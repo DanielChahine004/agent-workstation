@@ -335,10 +335,26 @@ struct Take {
     bad_files: Vec<(String, String)>,
 }
 
+#[cfg(target_os = "linux")]
 fn read(p: &str) -> Res<String> {
     std::fs::read_to_string(p).map_err(|e| Error::io("read", std::path::Path::new(p), e).into())
 }
 
+/// `(all ticks, idle ticks)` of the machine since boot (macOS: `host_statistics`).
+#[cfg(not(target_os = "linux"))]
+fn cpu_ticks() -> Res<(u64, u64)> {
+    let mut info = libc::host_cpu_load_info { cpu_ticks: [0; libc::CPU_STATE_MAX as usize] };
+    let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
+    // SAFETY: host_statistics fills `info` (HOST_CPU_LOAD_INFO_COUNT integers) for the host port of this process
+    #[allow(deprecated)] // libc marks mach_host_self deprecated in favour of the mach2 crate; one call here is not worth a new dependency
+    let rc = unsafe { libc::host_statistics(libc::mach_host_self(), libc::HOST_CPU_LOAD_INFO, std::ptr::addr_of_mut!(info).cast(), &mut count) };
+    if rc != 0 {
+        return Err(Error::Other(format!("host_statistics(HOST_CPU_LOAD_INFO) failed with {rc}")).into());
+    }
+    Ok((info.cpu_ticks.iter().map(|t| u64::from(*t)).sum(), u64::from(info.cpu_ticks[libc::CPU_STATE_IDLE as usize])))
+}
+
+#[cfg(target_os = "linux")]
 fn cpu_ticks() -> Res<(u64, u64)> {
     let t = read("/proc/stat")?;
     // fallback: an absent text reads as empty, as Python
@@ -355,7 +371,46 @@ fn cpu_ticks() -> Res<(u64, u64)> {
     Ok((v.iter().sum(), v[3] + v.get(4).copied().unwrap_or(0)))
 }
 
+/// `(mem_total, mem_avail, swap_total, swap_free, [load 1, 5, 15 min])`, from `/proc` on Linux.
+#[cfg(target_os = "linux")]
+fn mem_and_load() -> Res<(u64, u64, u64, u64, Vec<f64>)> {
+    let mi = platform::parse_meminfo(&read("/proc/meminfo")?)?;
+    let mget = |k: &str| mi.get(k).copied().ok_or_else(|| Error::Other(format!("/proc/meminfo has no {k}")));
+    let la = read("/proc/loadavg")?;
+    let lv: Vec<f64> = la
+        .split_whitespace()
+        .take(3)
+        .map(|x| x.parse::<f64>().map_err(|e| Error::Other(format!("/proc/loadavg: {x:?} is not a number: {e}"))))
+        .collect::<std::result::Result<_, _>>()?;
+    if lv.len() < 3 {
+        return Err(Error::Other(format!("/proc/loadavg: unexpected text {la:?}")).into());
+    }
+    Ok((mget("MemTotal")?, mget("MemAvailable")?, mget("SwapTotal")?, mget("SwapFree")?, lv))
+}
+
+/// The same on macOS: `vm_stat` and `hw.memsize` (see `platform`), `vm.swapusage`, `getloadavg`.
+#[cfg(not(target_os = "linux"))]
+fn mem_and_load() -> Res<(u64, u64, u64, u64, Vec<f64>)> {
+    let (avail, total) = platform::mem_avail_total()?;
+    let (swap_total, swap_free) = platform::swap_total_free()?;
+    let mut lv = [0.0f64; 3];
+    // SAFETY: getloadavg writes at most 3 doubles into the array
+    if unsafe { libc::getloadavg(lv.as_mut_ptr(), 3) } != 3 {
+        return Err(Error::Other("getloadavg gave fewer than 3 averages".into()).into());
+    }
+    Ok((total, avail, swap_total, swap_free, lv.to_vec()))
+}
+
+/// `pid -> (cpu ticks, resident bytes)` for every process, from the process table of the Posix back-end (`ps`; no `/proc` on macOS).
+#[cfg(not(target_os = "linux"))]
+fn scan_procs() -> Res<HashMap<u32, (u64, u64)>> {
+    let clk = rustix::param::clock_ticks_per_second() as f64;
+    let all = crate::run::ptable::snapshot()?;
+    Ok(all.iter().map(|p| (u32::try_from(p.pid).expect("a pid is positive"), ((p.cpu_usec as f64 / 1e6 * clk) as u64, p.rss))).collect())
+}
+
 /// `pid -> (utime + stime ticks, resident bytes)` for every readable process.
+#[cfg(target_os = "linux")]
 fn scan_procs() -> Res<HashMap<u32, (u64, u64)>> {
     let page = rustix::param::page_size() as u64;
     let mut out = HashMap::new();
@@ -575,24 +630,13 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache) -> Res<Status> {
     let (t1, i1) = first.cpu;
     let (t2, i2) = cur.cpu;
     let busy = 100.0 * (1.0 - (i2.saturating_sub(i1)) as f64 / (t2.saturating_sub(t1)).max(1) as f64);
-    let mi = platform::parse_meminfo(&read("/proc/meminfo")?)?;
-    let mget = |k: &str| mi.get(k).copied().ok_or_else(|| Error::Other(format!("/proc/meminfo has no {k}")));
-    let la = read("/proc/loadavg")?;
-    let lv: Vec<f64> = la
-        .split_whitespace()
-        .take(3)
-        .map(|x| x.parse::<f64>().map_err(|e| Error::Other(format!("/proc/loadavg: {x:?} is not a number: {e}"))))
-        .collect::<std::result::Result<_, _>>()?;
-    if lv.len() < 3 {
-        return Err(Error::Other(format!("/proc/loadavg: unexpected text {la:?}")).into());
-    }
-    let (swap_total, swap_free) = (mget("SwapTotal")?, mget("SwapFree")?);
+    let (mem_total, mem_avail, swap_total, swap_free, lv) = mem_and_load()?;
     let machine = Machine {
         ncpu,
         load: [round_to(lv[0], 2), round_to(lv[1], 2), round_to(lv[2], 2)],
         cpu_busy: round_to(busy, 1),
-        mem_total: mget("MemTotal")?,
-        mem_avail: mget("MemAvailable")?,
+        mem_total,
+        mem_avail,
         swap_used: swap_total.saturating_sub(swap_free),
         swap_free,
         swap_total,
@@ -639,6 +683,23 @@ pub(crate) fn jobs_slice_name(ctx: &Ctx) -> &'static str {
 }
 
 /// `(managed, command line, project)` of a process; None if it is gone.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn proc_detail(_ctx: &Ctx, pid: u32, _jobs_cg: &str) -> Option<(bool, String, Option<String>)> {
+    // macOS: no cgroups, so no process counts as managed, and no working folder is read; the project comes from the command line
+    let cmd = match crate::run::ptable::cmdline(i32::try_from(pid).expect("a pid fits an i32")) {
+        Ok(Some(argv)) => argv.join(" "),
+        Ok(None) => return None,
+        Err(e) => {
+            crate::core::fallback::used("process detail", format!("pid {pid}: {e}"), "the process left out of the unmanaged list");
+            return None;
+        }
+    };
+    static R: OnceLock<Regex> = OnceLock::new();
+    let project = re(&R, r"/Code/([^/\s]+)/").captures(&cmd).map(|m| m[1].to_string());
+    Some((false, cmd, project))
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn proc_detail(ctx: &Ctx, pid: u32, jobs_cg: &str) -> Option<(bool, String, Option<String>)> {
     let cg_path = std::path::PathBuf::from(format!("/proc/{pid}/cgroup"));
     let cg = crate::core::fallback::gone(std::fs::read_to_string(&cg_path), "process detail", &cg_path)?;

@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug)]
 pub struct Out {
+    /// The process id of the command that ran (it has ended).
+    pub pid: u32,
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
@@ -61,6 +63,7 @@ pub fn run(cmd: &mut Command, limit: Option<Duration>) -> Result<Out> {
     let so = t_out.join().map_err(|_| Error::Other(format!("the reader of {what}'s stdout panicked")))?.map_err(|e| Error::Other(format!("cannot read {what}'s stdout: {e}")))?;
     let se = t_err.join().map_err(|_| Error::Other(format!("the reader of {what}'s stderr panicked")))?.map_err(|e| Error::Other(format!("cannot read {what}'s stderr: {e}")))?;
     Ok(Out {
+        pid: child.id(),
         code: status.code(),
         stdout: String::from_utf8_lossy(&so).into_owned(),
         stderr: String::from_utf8_lossy(&se).into_owned(),

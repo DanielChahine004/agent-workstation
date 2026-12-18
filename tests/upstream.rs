@@ -756,7 +756,9 @@ fn a_bugzilla_error_names_the_host_in_lower_case_and_keeps_the_reason_not_the_ur
     // a real connection to a port nothing listens on (the port is free: it was bound a moment ago)
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let err = watch::Ureq.get(&format!("http://127.0.0.1:{port}/buglist.cgi?bug_id=11")).unwrap_err();
-    assert_eq!(err, "cannot connect ([Errno 111] Connection refused)");
+    // the errno of a refused connection: 111 on Linux, 61 on macOS
+    let errno = if cfg!(target_os = "linux") { 111 } else { 61 };
+    assert_eq!(err, format!("cannot connect ([Errno {errno}] Connection refused)"));
 }
 
 #[test]

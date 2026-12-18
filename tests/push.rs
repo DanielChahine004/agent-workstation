@@ -6,6 +6,7 @@
 //! Flow checked: subscribe through the core's proxy -> test push reaches the endpoint (token, headers, decrypted text) -> a failing
 //! job in the core is pushed to the subscribed device only -> Python's files are untouched.
 
+mod common;
 use job::push::crypto;
 use ring::agreement::{self, EphemeralPrivateKey};
 use ring::rand::SystemRandom;
@@ -190,12 +191,7 @@ impl Drop for Fx {
     fn drop(&mut self) {
         let _ = self.server.kill();
         let _ = self.server.wait();
-        for e in std::fs::read_dir("/proc").unwrap().flatten() {
-            let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() else { continue };
-            if std::fs::read_link(e.path().join("cwd")).is_ok_and(|c| c.starts_with(&self.dir)) {
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-        }
+        common::kill_processes_in(&self.dir);
     }
 }
 

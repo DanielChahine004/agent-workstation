@@ -1,6 +1,7 @@
 //! End to end: one test per finding of the Apps review (plan/apps/review_findings.md) that a request or a process can show. Each starts
 //! `job serve` on an ephemeral port with a scratch state folder (`tests/apps.rs` has the same harness) and the sample add-on.
 
+mod common;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -122,7 +123,7 @@ fn header<'a>(hs: &'a [(String, String)], k: &str) -> Option<&'a str> {
 }
 
 fn alive(pid: i32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists() && std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+    common::pid_alive(pid)
 }
 
 impl Drop for Fx {
@@ -130,12 +131,7 @@ impl Drop for Fx {
         let _ = self.server.kill();
         let _ = self.server.wait();
         // the commands the server started live in their own session and outlast it: end each one that runs in this test's folder
-        for e in std::fs::read_dir("/proc").unwrap().flatten() {
-            let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() else { continue };
-            if std::fs::read_link(e.path().join("cwd")).is_ok_and(|c| c.starts_with(&self.dir)) {
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-        }
+        common::kill_processes_in(&self.dir);
     }
 }
 
@@ -237,6 +233,8 @@ fn a_cross_site_request_does_not_start_a_while_open_command() {
 // ---------------------------------------------------------------- behaviour
 
 /// Behaviour 2: a server stops only the units it started (the unit prefix holds an id of its state folder).
+// Linux only: systemd
+#[cfg(target_os = "linux")]
 #[test]
 fn a_second_server_does_not_stop_the_first_servers_command() {
     let a = Fx::with_backend("units_a", "systemd", |apps, _| copy_sample(&apps.join("sample"), free_port(), "always"));
@@ -484,6 +482,8 @@ fn a_posix_commands_children_end_when_its_app_goes() {
     assert!(gone_within(pid, 20), "the grandchild outlived its app's stop");
 }
 
+// Linux only: needs the subreaper or systemd (README apps, macOS limits)
+#[cfg(target_os = "linux")]
 #[test]
 fn a_stopped_systemd_unit_ends_its_children() {
     let fx = Fx::with_backend("gc_systemd", "systemd", |apps, _| grandchild_app(apps));
@@ -507,6 +507,8 @@ fn children_of_a_command_that_exits_by_itself_are_ended() {
 }
 
 /// Re-check 9: a child that left the process group with setsid is ended with the app and with the server.
+// Linux only: needs the subreaper or systemd (README apps, macOS limits)
+#[cfg(target_os = "linux")]
 #[test]
 fn a_setsid_child_ends_with_the_app_and_with_the_server() {
     let mut fx = Fx::new("setsid", |apps, _| {
@@ -558,6 +560,8 @@ fn install_works_from_a_folder_that_is_also_a_project_app() {
 }
 
 /// Re-check 12, systemd back-end (test units only, `jobrs-test-app-*`): a killed server takes its units with it (the supervisor in each unit watches the server).
+// Linux only: needs the subreaper or systemd (README apps, macOS limits)
+#[cfg(target_os = "linux")]
 #[test]
 fn a_killed_server_takes_its_systemd_units_with_it() {
     let mut fx = Fx::with_backend("units_left", "systemd", |apps, _| grandchild_app(apps));
@@ -630,6 +634,8 @@ fn command_words_are_plain_ascii_and_install_prints_them_quoted_with_the_program
 }
 
 /// Re-check 15: a posix command ends when its supervisor is SIGKILLed (the command has its own parent-death signal).
+// Linux only: macOS gives the command no parent-death signal (plan/specs/apps_core.md, README apps)
+#[cfg(target_os = "linux")]
 #[test]
 fn a_posix_command_ends_when_its_supervisor_is_killed() {
     let fx = Fx::new("supkill", |apps, _| {
@@ -643,6 +649,8 @@ fn a_posix_command_ends_when_its_supervisor_is_killed() {
 }
 
 /// Re-check 16: a fork-and-exit hopper in the command's group is ended when the command exits.
+// Linux only: reads the working folder of every process from /proc
+#[cfg(target_os = "linux")]
 #[test]
 fn a_hopper_that_ignores_term_is_ended_when_its_command_exits() {
     let fx = Fx::new("hopper", |apps, _| {

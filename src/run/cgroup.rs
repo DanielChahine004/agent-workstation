@@ -271,6 +271,8 @@ mod tests {
         assert_eq!(dir("a"), Path::new("/sys/fs/cgroup/a"));
     }
 
+    // Linux only: cgroups
+    #[cfg(target_os = "linux")]
     #[test]
     fn this_process_has_a_cgroup_and_stats() {
         let me = own().unwrap();

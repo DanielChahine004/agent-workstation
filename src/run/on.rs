@@ -554,6 +554,7 @@ mod tests {
     }
 
     impl Fx {
+        #[cfg(target_os = "linux")]
         fn commit(&self, file: &str, text: &str) -> String {
             std::fs::write(self.repo.join(file), text).unwrap();
             sh(&self.repo, "git", &["add", "-A"]);
@@ -575,6 +576,7 @@ mod tests {
         }
 
         /// A hand-made `h_base` folder on the machine at the pushed commit.
+        #[cfg(target_os = "linux")]
         fn base(&self) -> PathBuf {
             let base = self.home.join("w/h_base");
             std::fs::create_dir_all(base.join("results")).unwrap();
@@ -625,6 +627,8 @@ mod tests {
         assert!(text(load_machines(&f.cfg, &banned())).contains("`env` must map NAMES"));
     }
 
+    // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
+    #[cfg(target_os = "linux")]
     #[test]
     fn unpushed_commit_refused_and_pushed_accepted() {
         let f = fx("on_pushed");
@@ -639,6 +643,8 @@ mod tests {
         assert!(e.contains("git rev-parse"), "{e}");
     }
 
+    // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
+    #[cfg(target_os = "linux")]
     #[test]
     fn copy_from_the_newest_h_folder_without_results_keeps_the_pixi_link_and_unpacks_the_commit() {
         let f = fx("on_copy");
@@ -656,6 +662,8 @@ mod tests {
         assert_eq!(f.prep(&f.pushed).unwrap().0, code, "a second run reuses the folder");
     }
 
+    // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
+    #[cfg(target_os = "linux")]
     #[test]
     fn base_folder_without_a_commit_file_is_read_from_its_name() {
         let f = fx("on_basename");
@@ -667,6 +675,8 @@ mod tests {
         assert!(Path::new(&code).join("run.py").exists());
     }
 
+    // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
+    #[cfg(target_os = "linux")]
     #[test]
     fn environment_change_refused_naming_the_file_and_the_folder_stays_absent() {
         let f = fx("on_env");
@@ -678,6 +688,8 @@ mod tests {
         assert!(!f.home.join(format!("w/h_{}", &new[..7])).exists());
     }
 
+    // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_change_in_the_compiled_extension_folder_is_refused_when_the_config_names_it() {
         let f = fx("on_ext");
@@ -704,6 +716,8 @@ mod tests {
         assert!(text(f.prep(&f.pushed)).contains("no h_* folder"));
     }
 
+    // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_base_commit_that_is_not_in_the_repo_is_refused_not_guessed() {
         let f = fx("on_unknownbase");

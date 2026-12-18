@@ -4,6 +4,8 @@
 //! `jobrs-test-<id>` in `jobrs-test.slice` (outside `jobs.slice`), each with `MemoryMax=256M`; the tests stop only the units
 //! of ids they made themselves.
 
+#![cfg(target_os = "linux")] // systemd exists on Linux only
+
 mod common;
 use job::core::config::Config;
 use job::core::record::JobRecord;

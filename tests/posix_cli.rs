@@ -62,6 +62,7 @@ impl Fx {
         std::fs::write(d.join(format!("{id}.json")), text).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     fn read_record(&self, id: &str) -> String {
         std::fs::read_to_string(self.state.join("jobs").join(format!("{id}.json"))).unwrap()
     }
@@ -129,6 +130,8 @@ fn forced_posix_pauses_resumes_and_stops() {
     assert_eq!(show["state"].as_str(), Some("stopped"), "{show}");
 }
 
+// Linux only: macOS has no systemd, and says so in another text
+#[cfg(target_os = "linux")]
 #[test]
 fn a_forced_systemd_that_cannot_be_reached_is_an_error_naming_it() {
     // no systemctl on PATH: systemd --user cannot answer
@@ -139,6 +142,8 @@ fn a_forced_systemd_that_cannot_be_reached_is_an_error_naming_it() {
     assert!(err.contains("JOB_BACKEND=systemd, but systemd --user is not reachable"), "{err}");
 }
 
+// Linux only: macOS has no systemd, and says so in another text
+#[cfg(target_os = "linux")]
 #[test]
 fn an_unreachable_systemd_that_is_not_forced_is_an_error_and_no_job_record_changes() {
     // A machine booted with systemd whose `systemctl` is not found: the call stops and names the cause and the way out.

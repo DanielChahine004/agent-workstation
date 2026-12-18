@@ -515,7 +515,7 @@ mod tests {
 
     #[test]
     fn is_active_says_not_active_only_for_exit_3_and_4() {
-        let out = |code| proc::Out { code, stdout: String::new(), stderr: "Failed to connect to bus".into() };
+        let out = |code| proc::Out { pid: 0, code, stdout: String::new(), stderr: "Failed to connect to bus".into() };
         assert!(is_active_from(&out(Some(0)), "u").unwrap());
         assert!(!is_active_from(&out(Some(3)), "u").unwrap() && !is_active_from(&out(Some(4)), "u").unwrap());
         for bad in [Some(1), Some(2), None] {

@@ -297,7 +297,21 @@ impl Agents {
         }
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] // macOS does not compare the registry's `procStart` (`d`)
     fn alive(&self, host: &str, pid: u32, d: &Value) -> bool {
+        // macOS has no /proc and no kernel start time in the process table `ps` reads: a session is alive while its pid runs
+        // (a reused pid is not told apart there)
+        #[cfg(not(target_os = "linux"))]
+        if host == "wsl" {
+            return match crate::run::ptable::cmdline(i32::try_from(pid).expect("a pid fits an i32")) {
+                Ok(argv) => argv.is_some(),
+                Err(e) => {
+                    crate::core::fallback::used("process table", format!("pid {pid}: {e}"), "the session counted as ended");
+                    false
+                }
+            };
+        }
+        #[cfg(target_os = "linux")]
         if host == "wsl" {
             let stat = format!("/proc/{pid}/stat");
             let Some(t) = crate::core::fallback::gone(std::fs::read_to_string(&stat), "process table", std::path::Path::new(&stat)) else { return false };

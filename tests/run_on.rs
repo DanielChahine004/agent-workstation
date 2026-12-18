@@ -2,6 +2,8 @@
 //! made-up remote HOME), so no real machine is contacted: refusals, the code copy, the command's quoting, `--fetch`, the record's `on`
 //! field and the per-machine queue.
 
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))] // the fixture parts only the Linux-gated tests use
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -184,6 +186,8 @@ fn refusals_name_the_cause_and_register_nothing() {
     assert!(!fx.state.join("jobs").exists() || std::fs::read_dir(fx.state.join("jobs")).unwrap().count() == 0, "a refused run leaves no record");
 }
 
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
 #[test]
 fn a_run_goes_to_the_machine_fetches_on_success_and_shows_its_machine() {
     let mut fx = Fx::new("e2e");
@@ -218,6 +222,8 @@ fn a_run_goes_to_the_machine_fetches_on_success_and_shows_its_machine() {
     assert_eq!(j["node"].as_str(), Some("node1"), "the status puts the job in its machine's column, read from the record's `on`");
 }
 
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
 #[test]
 fn a_failed_command_is_not_fetched_and_a_failed_fetch_fails_the_job() {
     let mut fx = Fx::new("fetchfail");
@@ -233,6 +239,8 @@ fn a_failed_command_is_not_fetched_and_a_failed_fetch_fails_the_job() {
     assert_eq!(s2["exit"].as_i64(), Some(0), "the command itself succeeded");
 }
 
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
 #[test]
 fn jobs_on_one_machine_run_one_at_a_time_in_order_and_share_runs_beside() {
     let mut fx = Fx::new("queue");

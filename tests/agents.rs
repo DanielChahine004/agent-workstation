@@ -3,6 +3,8 @@
 //! copied into `/dev/shm` (a path with no tmp, plan or scratch part, which the Python rules would read as notes), and its registry
 //! files are named by the pids of `sleep` processes this test starts.
 
+
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))] // helpers only the Linux-gated tests use
 use job::agents::project::Places;
 use job::agents::scan::Agents;
 use job::core::config::Config;
@@ -69,6 +71,8 @@ fn same(path: &str, got: &Value, want: &Value, out: &mut Vec<String>) {
     }
 }
 
+// Linux only: Python's answer was made on Linux, and a longer home path on macOS cuts the recent arguments earlier
+#[cfg(target_os = "linux")]
 #[test]
 fn the_scan_answers_as_python_does() {
     let (f, _places, agents) = fixture("agents");

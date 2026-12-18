@@ -635,9 +635,13 @@ pub fn file_list(root: &Path, rel: &str, now: f64) -> Result<Value, FileOut> {
     };
     let here = super::docs::files::fd_path(&dir).map_err(FileOut::Io)?;
     let mut names: Vec<std::ffi::OsString> = {
-        use std::os::fd::AsRawFd;
         let mut v = Vec::new();
-        for e in std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd())).map_err(FileOut::Io)? {
+        // macOS has no /proc/self/fd: the folder is read by the path of the open descriptor
+        #[cfg(target_os = "linux")]
+        let listing = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&dir));
+        #[cfg(not(target_os = "linux"))]
+        let listing = here.clone();
+        for e in std::fs::read_dir(listing).map_err(FileOut::Io)? {
             v.push(e.map_err(FileOut::Io)?.file_name());
         }
         v

@@ -281,8 +281,17 @@ pub(crate) fn fd_path(f: &std::fs::File) -> std::io::Result<PathBuf> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn fd_path(_f: &std::fs::File) -> std::io::Result<PathBuf> {
-    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "reading the real path of an open file is built for Linux only"))
+pub(crate) fn fd_path(f: &std::fs::File) -> std::io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStringExt;
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes a NUL-ended path of at most PATH_MAX bytes into the buffer
+    if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let n = buf.iter().position(|&b| b == 0).ok_or_else(|| std::io::Error::other("F_GETPATH gave no end of path"))?;
+    buf.truncate(n);
+    Ok(PathBuf::from(std::ffi::OsString::from_vec(buf)))
 }
 
 /// The file opened first, then checked: the real path of the open descriptor is below the folder and passes `file_refusal`, and

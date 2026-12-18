@@ -3,6 +3,9 @@
 //! of `tests/data/apps/sample/`: a page, a command that runs while the app is open, a proxied port, an inject script and a service
 //! worker. Every test copies the sample into its own folder and gives it its own free port.
 
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))] // helpers only the Linux-gated tests use
+mod common;
+
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -124,7 +127,7 @@ fn header<'a>(hs: &'a [(String, String)], k: &str) -> Option<&'a str> {
 }
 
 fn alive(pid: i32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists() && std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+    common::pid_alive(pid)
 }
 
 impl Drop for Fx {
@@ -132,12 +135,7 @@ impl Drop for Fx {
         let _ = self.server.kill();
         let _ = self.server.wait();
         // the commands the server started live in their own session and outlast it: end each one that runs in this test's folder
-        for e in std::fs::read_dir("/proc").unwrap().flatten() {
-            let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() else { continue };
-            if std::fs::read_link(e.path().join("cwd")).is_ok_and(|c| c.starts_with(&self.dir)) {
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-        }
+        common::kill_processes_in(&self.dir);
     }
 }
 
@@ -402,6 +400,8 @@ fn unit_active(unit: &str) -> bool {
     Command::new("systemctl").args(["--user", "is-active", "--quiet", unit]).status().unwrap().success()
 }
 
+// Linux only: systemd
+#[cfg(target_os = "linux")]
 #[test]
 fn an_always_command_is_a_systemd_user_unit_that_goes_with_its_folder() {
     // the unit is named `jobrs-test-app-<name>` in a test run (JOBRS_TEST_UNITS), so the live PC's `jobapp-*` units are never touched

@@ -561,6 +561,8 @@ fn note_failed_update(state_dir: &Path, tag: &str, why: &str) {
 /// this very binary is the new version, it started, so the record is cleared; otherwise the switch is rolled back.
 pub fn settle_dead_pending(cfg: &Config, home: &Path) -> R<Option<String>> {
     let vd = versions_dir(cfg, home);
+    // a fresh home has no versions folder yet
+    state::create_dir_all(&vd).map_err(|e| e.to_string())?;
     let Some(_lock) = state::FileLock::try_acquire(&vd.join(".switch.lock")).map_err(|e| e.to_string())? else { return Ok(None) };
     let Some(p) = read_pending(&vd)? else { return Ok(None) };
     if when::now() - p["at"].as_f64().unwrap_or(0.0) < START_GRACE_S {  // fallback: a record with no time counts as old

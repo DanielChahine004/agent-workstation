@@ -169,6 +169,8 @@ fn entries(p: &Path, bad: &mut Vec<(String, String)>) -> Vec<(std::fs::DirEntry,
                     }
                 }
             }
+            // by name: a message that two files hold is counted where first read, so the order must not depend on the file system
+            out.sort_by_key(|(e, _)| e.file_name());
             out
         }
     }

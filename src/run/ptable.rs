@@ -240,7 +240,7 @@ use std::time::Duration;
 
 #[cfg(target_os = "macos")]
 fn ps(args: &[&str]) -> Result<proc::Out> {
-    proc::run(Command::new("ps").args(args), Some(Duration::from_secs(10)))
+    proc::run(Command::new("/bin/ps").args(args), Some(Duration::from_secs(10)))
 }
 
 #[cfg(target_os = "macos")]
@@ -249,7 +249,8 @@ fn snapshot_os() -> Result<Vec<Proc>> {
     if !o.succeeded() {
         return Err(Error::Other(format!("ps failed: {}", o.stderr.trim())));
     }
-    parse_ps(&o.stdout)
+    // the `ps` that read the table is a child of this process and shows in it as running: it is not a process of any job
+    Ok(parse_ps(&o.stdout)?.into_iter().filter(|p| u32::try_from(p.pid) != Ok(o.pid)).collect())
 }
 
 #[cfg(target_os = "macos")]

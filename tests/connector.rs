@@ -426,11 +426,18 @@ fn b64_len(bytes: usize) -> usize {
 
 #[test]
 fn a_plan_picture_over_the_limit_is_scaled_down_to_a_jpeg_that_fits() {
-    // plan/feature_inventory.png is 185,267 bytes: 247,024 base64 characters, which Python's scaler sends and the first Rust build refused
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let raw = std::fs::read(root.join("plan/feature_inventory.png")).unwrap();
+    // a made-up noise picture (noise does not compress): over the limit as a PNG and wider than 1000 px, so the scaler must act
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("connector").join("picture_scaling");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.as_path();
+    let (w, h) = (1100u32, 300u32);
+    let mut x: u32 = 12345;
+    let noise: Vec<u8> = (0..w * h * 3).map(|_| { x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (x >> 24) as u8 }).collect();
+    image::save_buffer_with_format(root.join("noise.png"), &noise, w, h, image::ExtendedColorType::Rgb8, image::ImageFormat::Png).unwrap();
+    let raw = std::fs::read(root.join("noise.png")).unwrap();
     assert!(b64_len(raw.len()) > PICTURE_MAX, "the fixture is over the limit: {}", b64_len(raw.len()));
-    let v = file_get(root, "plan/feature_inventory.png").unwrap();
+    let v = file_get(root, "noise.png").unwrap();
     assert_eq!((v["kind"].clone(), v["mime"].clone(), v["size"].clone(), v["scaled"].clone()), (json!("image"), json!("image/jpeg"), json!(raw.len()), json!(true)));
     let data = v["data"].as_str().unwrap();
     assert!(data.len() <= PICTURE_MAX, "{} base64 characters", data.len());

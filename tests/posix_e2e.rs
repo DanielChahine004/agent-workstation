@@ -4,6 +4,7 @@
 //! the prefix `jobrs-test-`, so no record of Python's is ever looked at; each test stops only the jobs it made itself; no unit
 //! of systemd is created, stopped or read.
 
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))] // helpers only the Linux-gated tests use
 use job::core::config::Config;
 use job::core::record::JobRecord;
 use job::core::state::{all_jobs, State};
@@ -129,7 +130,9 @@ fn a_job_runs_in_its_own_unit_and_ends_done() {
     let cg = r.str("cgroup").unwrap();
     let pid = r.i64("unit_pid").unwrap();
     assert_eq!(cg, format!("posix:{pid}"), "the runner's pid names the job's tree");
-    assert!(!std::fs::read_to_string("/proc/self/cgroup").unwrap().is_empty() && !cg.contains("slice"), "no systemd unit: {cg}");
+    #[cfg(target_os = "linux")]
+    assert!(!std::fs::read_to_string("/proc/self/cgroup").unwrap().is_empty(), "this process has a cgroup");
+    assert!(!cg.contains("slice"), "no systemd unit: {cg}");
     assert!(r.f64("started").unwrap() > 0.0 && pid > 0);
     assert!(r.f64("mem_need").unwrap() as u64 == 256 << 20, "need is --mem: {}", r.to_text());
     assert!(fx.be.live().unwrap().contains(&id), "the pid file names a live runner");
@@ -340,7 +343,8 @@ fn readings_of_a_running_job_and_of_the_jobs_slice() {
     };
     assert!(s.cpu_usec > 0 && s.mem.unwrap() >= s.held.unwrap() && s.mem_peak.unwrap() >= s.mem.unwrap());
     assert!(s.pids.unwrap() >= 2, "runner and command: {s:?}");
-    assert!(s.runnable.is_some() && s.io.is_some(), "{s:?}");
+    // macOS keeps no I/O counters per process
+    assert!(s.runnable.is_some() && (!cfg!(target_os = "linux") || s.io.is_some()), "{s:?}");
     assert!(s.held.unwrap() < 256 << 20);
     let cg = r.str("cgroup").unwrap();
     assert!(fx.be.cgroup_held(cg).unwrap() >= 55 << 20);
@@ -358,6 +362,8 @@ fn readings_of_a_running_job_and_of_the_jobs_slice() {
     assert!(fx.be.stats(&r).is_none(), "no readings after the runner ends");
 }
 
+// Linux only: the runner is a child subreaper (macOS has none)
+#[cfg(target_os = "linux")]
 #[test]
 fn processes_the_command_orphans_stay_in_the_tree_and_die_with_the_job() {
     let mut fx = Fx::new("orphans");
@@ -457,6 +463,8 @@ fn finding_1_the_two_back_ends_never_claim_each_others_records() {
     assert_eq!(fx.rec(id).state(), "running", "a systemd job is not marked lost by the Posix back-end");
 }
 
+// Linux only: proportional memory (Pss) from smaps; macOS counts resident size
+#[cfg(target_os = "linux")]
 #[test]
 fn finding_2_memory_shared_after_a_fork_counts_once() {
     let mut fx = Fx::new("pss");
@@ -471,6 +479,8 @@ fn finding_2_memory_shared_after_a_fork_counts_once() {
     assert!(peak > 300e6 && peak < 900e6, "peak {peak} is one copy of the 400 MB, not five: {}", r.to_text());
 }
 
+// Linux only: ends the command by its session id, which the macOS process table does not give
+#[cfg(target_os = "linux")]
 #[test]
 fn finding_3_stop_and_reconcile_end_the_job_when_its_runner_is_gone() {
     let mut fx = Fx::new("runner_gone");

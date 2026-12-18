@@ -398,7 +398,14 @@ fn text_table(table: &toml::Table, key: &str, file_name: &str) -> Result<Vec<(St
     v.as_table().ok_or_else(bad)?.iter().map(|(k, l)| l.as_str().map(|l| (k.clone(), l.to_string())).ok_or_else(bad)).collect()
 }
 
+/// Total memory of this machine in bytes (macOS: `hw.memsize`).
+#[cfg(not(target_os = "linux"))]
+pub fn mem_total_bytes() -> Result<u64> {
+    crate::run::platform::mem_avail_total().map(|(_, total)| total)
+}
+
 /// `MemTotal` of this machine in bytes.
+#[cfg(target_os = "linux")]
 pub fn mem_total_bytes() -> Result<u64> {
     let p = Path::new("/proc/meminfo");
     let text = std::fs::read_to_string(p).map_err(|e| Error::io("read", p, e))?;
@@ -592,6 +599,7 @@ mod tests {
         assert_eq!(c.project_roots, [PathBuf::from("/h/A"), PathBuf::from("/b")]);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn mem_cap_default_is_three_quarters_of_ram() {
         let c = cfg(None, &[HOME]).unwrap();

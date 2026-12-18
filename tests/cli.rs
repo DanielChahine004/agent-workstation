@@ -29,7 +29,8 @@ impl Fx {
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli").join(format!("{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let (state, work) = (dir.join("state"), dir.join("work"));
+        // the project label comes from the folder below a project root, so the fixture owns its root and project, whatever the checkout is called
+        let (state, work) = (dir.join("state"), dir.join("code").join(PROJ));
         std::fs::create_dir_all(&state).unwrap();
         std::fs::create_dir_all(&work).unwrap();
         Fx { state, work, ids: vec![] }
@@ -46,6 +47,7 @@ impl Fx {
             .current_dir(&self.work)
             .env("HOME", std::env::var("HOME").unwrap())
             .env("JOBS_STATE", &self.state)
+            .env("JOB_PROJECT_ROOTS", self.work.parent().unwrap())
             // no config file: the live workstation's ~/.config/job/config.toml (python_cli, ports) must not change what a test sees
             .env("XDG_CONFIG_HOME", self.work.join("no-xdg"))
             .env("JOBRS_TEST_UNITS", "1")
@@ -359,6 +361,8 @@ fn prune_leaves_a_log_outside_the_state_folder() {
     assert!(!fx.state.join("jobs").join(format!("{id}.json")).exists());
 }
 
+// Linux only: the test runs GNU `timeout`, which macOS does not have
+#[cfg(target_os = "linux")]
 #[test]
 fn logs_follow_stops_when_the_reader_goes_away() {
     // Review finding: `job logs -f ID | head -2` hung until the job ended.

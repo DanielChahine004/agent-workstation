@@ -22,10 +22,11 @@ jobs:
   macos:
     if: ${{ !github.event.repository.private }}
     runs-on: macos-15
+    timeout-minutes: 30   # a hung test stops here, not at GitHub's 6 hours
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast   # every failing test in one run, not the first binary
       - name: install into a fresh home, run a job, open the dashboard, uninstall
         run: |
           set -eux

@@ -45,7 +45,9 @@ impl Drop for Fixture {
 
 /// The copied home; its sessions are alive as long as the returned value is.
 pub fn home_fixture(name: &str) -> Fixture {
-    let dir = PathBuf::from(format!("/dev/shm/jobrs-test-{name}-{}", std::process::id()));
+    // Linux: /dev/shm; elsewhere the temp folder (macOS: /var/folders/.../T, which has no tmp, plan or scratch part either)
+    let base = if cfg!(target_os = "linux") { PathBuf::from("/dev/shm") } else { std::env::temp_dir() };
+    let dir = base.join(format!("jobrs-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let home = dir.join("home");
     copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/agents/home"), &home, &home);
@@ -60,11 +62,14 @@ pub fn home_fixture(name: &str) -> Fixture {
     let mut sleepers = vec![];
     for t in &templates {
         let child = Command::new("sleep").arg("600").spawn().unwrap();
-        let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
-        let start = stat.rsplit_once(')').unwrap().1.split_whitespace().nth(19).unwrap().to_string();
         let mut d: Value = serde_json::from_str(&std::fs::read_to_string(t).unwrap()).unwrap();
         d["pid"] = json!(child.id());
-        d["procStart"] = json!(start);
+        // Linux: the kernel start time of the process (the scan tells a reused pid by it); macOS has none to read
+        #[cfg(target_os = "linux")]
+        {
+            let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+            d["procStart"] = json!(stat.rsplit_once(')').unwrap().1.split_whitespace().nth(19).unwrap().to_string());
+        }
         std::fs::write(sessions.join(format!("{}.json", child.id())), d.to_string()).unwrap();
         std::fs::remove_file(t).unwrap();
         sleepers.push(child);
@@ -80,4 +85,44 @@ pub fn skip_without_systemd(test: &str) -> bool {
         eprintln!("skipped {test}: needs a systemd user manager (systemctl --user), and none answers here");
     }
     !ok
+}
+
+/// SIGKILL every process whose working folder is below `dir` (the commands a test server started outlive it).
+/// Linux reads `/proc/<pid>/cwd`; macOS has no `/proc`, so it asks `lsof -d cwd` (`p<pid>` and `n<path>` lines).
+pub fn kill_processes_in(dir: &Path) {
+    #[cfg(target_os = "linux")]
+    for e in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() else { continue };
+        if std::fs::read_link(e.path().join("cwd")).is_ok_and(|c| c.starts_with(dir)) {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let out = Command::new("lsof").args(["-d", "cwd", "-Fpn"]).output().expect("run lsof");
+        let mut pid = 0;
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if let Some(p) = line.strip_prefix('p') {
+                pid = p.parse::<i32>().expect("lsof prints a pid after p");
+            } else if let Some(path) = line.strip_prefix('n') {
+                if pid > 0 && Path::new(path).starts_with(dir) {
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+            }
+        }
+    }
+}
+
+/// Whether the process runs (a zombie, which no one has reaped, does not).
+pub fn pid_alive(pid: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        Path::new(&format!("/proc/{pid}")).exists() && std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let out = Command::new("ps").args(["-o", "state=", "-p", &pid.to_string()]).output().expect("run ps");
+        let state = String::from_utf8_lossy(&out.stdout);
+        !state.trim().is_empty() && !state.trim().starts_with('Z')
+    }
 }

@@ -152,19 +152,23 @@ impl Runner for PosixRunner {
         let mut c = std::process::Command::new(&av[0]);
         c.args(&av[1..]);
         c.current_dir(u.dir).env("JOB_APP_NAME", u.name).env("JOB_APP_DIR", u.dir).env("JOB_APP_SECRET", u.secret).env("JOB_APP_STATE", u.data).stdin(std::process::Stdio::null()).stdout(out).stderr(err).process_group(0);
-        // SAFETY: the closure only calls prctl, which is async-signal-safe.
-        let server_pid = i32::try_from(std::process::id()).expect("a pid fits an i32");
-        unsafe {
-            c.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                // the server may have died between the fork and the prctl: then the signal will never come
-                if libc::getppid() != server_pid {
-                    return Err(std::io::Error::other("the server ended while its command was starting"));
-                }
-                Ok(())
-            });
+        // Linux only: macOS has no parent-death signal; there the supervisor's `--watch` ends the command when the server is gone
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: the closure only calls prctl and getppid, which are async-signal-safe.
+            let server_pid = i32::try_from(std::process::id()).expect("a pid fits an i32");
+            unsafe {
+                c.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    // the server may have died between the fork and the prctl: then the signal will never come
+                    if libc::getppid() != server_pid {
+                        return Err(std::io::Error::other("the server ended while its command was starting"));
+                    }
+                    Ok(())
+                });
+            }
         }
         if let Some(p) = u.port {
             c.env("PORT", p.to_string());

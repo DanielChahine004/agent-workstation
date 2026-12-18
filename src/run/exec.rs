@@ -459,8 +459,11 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     unsafe {
         cmd.pre_exec(|| {
             rustix::process::setsid().map_err(std::io::Error::from)?;
+            // Linux only: macOS has no OOM score, so the command keeps the default
+            #[cfg(target_os = "linux")]
             let fd = rustix::fs::open(rustix::cstr!("/proc/self/oom_score_adj"), rustix::fs::OFlags::WRONLY, rustix::fs::Mode::empty())
                 .map_err(std::io::Error::from)?;
+            #[cfg(target_os = "linux")]
             rustix::io::write(&fd, CHILD_OOM_ADJ.as_bytes()).map_err(std::io::Error::from)?;
             Ok(())
         });
@@ -672,6 +675,8 @@ mod tests {
         }
     }
 
+    // Linux only: reads the command's /proc/self/oom_score_adj
+    #[cfg(target_os = "linux")]
     #[test]
     fn done_job_has_header_footer_and_env() {
         let f = fx("exec_done");
@@ -933,7 +938,8 @@ mod tests {
         let r = f.rec(A);
         assert_eq!(r.state(), "queued");
         assert_eq!(r.str("gpu_wait"), Some("GPU check failed, retrying: nvidia-smi failed: driver not loaded"));
-        assert!(FileLock::try_acquire(&f.state.gpu_lock_path()).unwrap().is_some(), "the lock is given back while the check fails");
+        // the runner holds the lock for the moment of each check, so the lock is free between two checks, not at every instant
+        wait_until("the lock is given back while the check fails", || FileLock::try_acquire(&f.state.gpu_lock_path()).unwrap().is_some());
         *f.probe.1.lock().unwrap() = None;
         t.join().unwrap();
         let r = f.rec(A);

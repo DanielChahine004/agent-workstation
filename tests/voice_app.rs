@@ -3,6 +3,7 @@
 //! `voice` and `connector` blocks the page's call button and connector card draw from. The expected blocks are Python's
 //! (`voice_block` in job.py, `connector.dash_status` in connector.py), written here as literals.
 
+mod common;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -93,12 +94,7 @@ impl Drop for Fx {
         let _ = self.server.kill();
         let _ = self.server.wait();
         // the add-on's command outlives the server: end each process that runs in this test's folder
-        for e in std::fs::read_dir("/proc").unwrap().flatten() {
-            let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() else { continue };
-            if std::fs::read_link(e.path().join("cwd")).is_ok_and(|c| c.starts_with(&self.dir)) {
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-        }
+        common::kill_processes_in(&self.dir);
     }
 }
 

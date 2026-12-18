@@ -497,7 +497,7 @@ fn install_claude(home: &Path) {
         return;
     }
     println!("installing Claude Code (Anthropic's official installer; skip it with --no-claude)...");
-    let mut cmd = std::process::Command::new("bash");
+    let mut cmd = std::process::Command::new("/bin/bash");
     cmd.arg("-c").arg(crate::web::setup::installer_command());
     match proc::run(&mut cmd, Some(Duration::from_secs(300))) {
         Ok(o) if o.succeeded() => println!("Claude Code installed: open a terminal and type `claude` to sign in"),
@@ -611,7 +611,12 @@ fn start_detached(dry: bool, exe: &Path, sub: &str, name: &str, state_dir: &Path
         .map_err(|e| Error::Other(format!("cannot start `job {sub}`: {e}")))?;
     std::thread::sleep(Duration::from_millis(700));
     if let Some(st) = child.try_wait().map_err(|e| Error::Other(format!("cannot check `job {sub}`: {e}")))? {
-        return Err(Fail::Msg(format!("`job {sub}` ended at once ({st}); see {}", log.display())));
+        // the last lines of its log say why (a failure of a freshly installed dashboard is read here, not in a file to be found)
+        let tail = match std::fs::read_to_string(&log) {
+            Ok(t) => t.lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"),
+            Err(e) => format!("(its log cannot be read: {e})"),
+        };
+        return Err(Fail::Msg(format!("`job {sub}` ended at once ({st}); see {}\n{tail}", log.display())));
     }
     state::write_atomic(pidfile, child.id().to_string().as_bytes(), Mode::Default)?;
     println!("started `job {sub}` (pid {})", child.id());
@@ -712,7 +717,7 @@ pub fn stop_detached_as(dry: bool, name: &str, pidfile: &Path, force: bool) -> R
         Err(e) => return Err(Error::io("read", pidfile, e).into()),
     };
     let pid: i32 = text.trim().parse().map_err(|_| Fail::Msg(format!("{} does not hold a pid", pidfile.display())))?;
-    let ps = proc::run(std::process::Command::new("ps").args(["-o", "command=", "-p", &pid.to_string()]), Some(Duration::from_secs(10)))?;
+    let ps = proc::run(std::process::Command::new("/bin/ps").args(["-o", "command=", "-p", &pid.to_string()]), Some(Duration::from_secs(10)))?;
     let cmd = ps.stdout.trim().to_string();
     if cmd.is_empty() {
         println!("`job {name}` (pid {pid}) is not running");
@@ -748,7 +753,7 @@ pub fn stop_detached_as(dry: bool, name: &str, pidfile: &Path, force: bool) -> R
 
 /// Whether process `pid` runs (a zombie, ended but not yet collected, does not).
 fn alive(pid: i32) -> Res<bool> {
-    let ps = proc::run(std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]), Some(Duration::from_secs(10)))?;
+    let ps = proc::run(std::process::Command::new("/bin/ps").args(["-o", "stat=", "-p", &pid.to_string()]), Some(Duration::from_secs(10)))?;
     let st = ps.stdout.trim();
     Ok(!st.is_empty() && !st.starts_with('Z'))
 }
@@ -760,7 +765,7 @@ pub fn services_up(m: &Manifest) -> Res<()> {
         Kind::Posix => {
             for (name, pidfile) in &m.pids {
                 let pid = std::fs::read_to_string(pidfile).map_err(|e| Fail::Msg(format!("`job {name}`: cannot read {}: {e}", pidfile.display())))?;
-                let ps = proc::run(std::process::Command::new("ps").args(["-o", "stat=,command=", "-p", pid.trim()]), Some(Duration::from_secs(10)))?;
+                let ps = proc::run(std::process::Command::new("/bin/ps").args(["-o", "stat=,command=", "-p", pid.trim()]), Some(Duration::from_secs(10)))?;
                 let line = ps.stdout.trim();
                 if line.is_empty() || line.starts_with('Z') || !line.contains(&m.exe.display().to_string()) {
                     return Err(Fail::Msg(format!("`job {name}` is not running from {}", m.exe.display())));

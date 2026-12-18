@@ -1,5 +1,5 @@
 //! `job _supervise -- PROGRAM ARGS...`: the posix back-end starts every add-on command under this small process, which owns everything the
-//! command starts. It is a child subreaper (PR_SET_CHILD_SUBREAPER): a process the command starts and orphans, setsid or double forks
+//! command starts. On Linux it is a child subreaper (PR_SET_CHILD_SUBREAPER): a process the command starts and orphans, setsid or double forks
 //! included, becomes this process's descendant, and the `/proc` tree shows it. The command runs in a process group of its own.
 //! When this process gets SIGTERM (from `stop`, or from the kernel when the server dies: the server sets PR_SET_PDEATHSIG on it), or
 //! when the command exits (by itself or not), or when the process named by `--watch` (the server) is gone, every descendant is sent SIGTERM and, after a grace period, SIGKILL. Nothing the command
@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 
 const GRACE: Duration = Duration::from_secs(3);
 
-/// Every process below `me` in the process tree (children, and what orphans reparented to `me`), read from `/proc`.
-fn descendants(me: i32) -> Result<Vec<i32>, String> {
+/// Parent of every process: from `/proc` on Linux.
+#[cfg(target_os = "linux")]
+fn parents() -> Result<HashMap<i32, i32>, String> {
     let mut parent: HashMap<i32, i32> = HashMap::new();
     // fallback: an entry of /proc that cannot be read (its process ended) is skipped; /proc itself must read
     for e in std::fs::read_dir("/proc").map_err(|e| format!("cannot read /proc: {e}"))?.flatten() {
@@ -30,6 +31,19 @@ fn descendants(me: i32) -> Result<Vec<i32>, String> {
             parent.insert(pid, pp);
         }
     }
+    Ok(parent)
+}
+
+/// Parent of every process: from the process table of the Posix back-end (`ps`) where there is no `/proc` (macOS).
+#[cfg(not(target_os = "linux"))]
+fn parents() -> Result<HashMap<i32, i32>, String> {
+    let all = crate::run::ptable::snapshot().map_err(|e| e.to_string())?;
+    Ok(all.iter().map(|p| (p.pid, p.ppid)).collect())
+}
+
+/// Every process below `me` in the process tree (children, and on Linux what orphans reparented to `me`).
+fn descendants(me: i32) -> Result<Vec<i32>, String> {
+    let parent = parents()?;
     let mut found: Vec<i32> = vec![];
     let mut seen: HashSet<i32> = HashSet::from([me]);
     let mut frontier = vec![me];
@@ -75,10 +89,20 @@ fn end_all(me: i32) -> Result<(), String> {
 }
 
 /// The start time of a process (field 22 of its stat), so a reused pid is not taken for the server.
+#[cfg(target_os = "linux")]
 fn start_time(pid: i32) -> Option<String> {
     // fallback: a process with no readable stat is gone: its start time is none
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     stat[stat.rfind(')')? + 1..].split_whitespace().nth(19).map(str::to_string)
+}
+
+/// The start time of a process (`ps -o lstart=`), so a reused pid is not taken for the server.
+#[cfg(not(target_os = "linux"))]
+fn start_time(pid: i32) -> Option<String> {
+    // fallback: a process `ps` does not list (or a failed `ps`) is gone: its start time is none
+    let out = std::process::Command::new("/bin/ps").args(["-o", "lstart=", "-p", &pid.to_string()]).output().ok()?;
+    let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !t.is_empty()).then_some(t)
 }
 
 pub fn main(argv: &[String]) -> ExitCode {
@@ -97,7 +121,9 @@ pub fn main(argv: &[String]) -> ExitCode {
         eprintln!("job _supervise: usage: job _supervise PROGRAM [ARGS...]");
         return ExitCode::from(2);
     };
+    // Linux only: macOS has no subreaper, so a process the command orphans is not found afterwards (the command's group is still killed)
     // SAFETY: prctl with these arguments only sets a flag of this process.
+    #[cfg(target_os = "linux")]
     if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } != 0 {
         eprintln!("job _supervise: cannot become the subreaper: {}", std::io::Error::last_os_error());
         return ExitCode::from(1);
@@ -134,6 +160,8 @@ pub fn main(argv: &[String]) -> ExitCode {
     cmd.args(rest).process_group(0);
     // the command dies with this supervisor even when it is killed (SIGKILL runs no clean-up): the command's own parent-death signal
     // SAFETY: the closure only calls prctl and getppid, which are async-signal-safe
+    // Linux only: macOS has no parent-death signal, so the command ends only through the group kill of a live supervisor
+    #[cfg(target_os = "linux")]
     unsafe {
         cmd.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
