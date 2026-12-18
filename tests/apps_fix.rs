@@ -654,7 +654,8 @@ fn a_hopper_that_ignores_term_is_ended_when_its_command_exits() {
     assert_eq!(left, 0, "{left} process(es) of the hopper still run in the app folder");
 }
 
-/// Voice and push are installed from the repo's folders, which are also project apps: no warning tile for a folder that is the recorded source of the installed app, with the same content.
+/// Voice and push are installed from the repo's folders, which are also project apps, and a clone or worktree of the repo holds them too:
+/// no warning tile for a project folder with the same content as the installed app.
 #[test]
 fn a_project_folder_that_is_the_install_source_shows_no_tile_unless_it_changed() {
     let fx = Fx::new("srcdup", |_, code| {
@@ -669,6 +670,14 @@ fn a_project_folder_that_is_the_install_source_shows_no_tile_unless_it_changed()
     let n = names(&fx);
     assert_eq!(n.iter().filter(|t| t.0.starts_with("dup")).count(), 1, "one tile for dup, no warning: {n:?}");
     assert!(n.contains(&("dup".to_string(), false)));
+    // an identical copy in another project (a clone or worktree of the source repo) is the same app: still one tile
+    std::fs::create_dir_all(fx.dir.join("Code/proj-wt/apps/dup")).unwrap();
+    std::fs::write(fx.dir.join("Code/proj-wt/apps/dup/app.toml"), "page = \"i.html\"\n").unwrap();
+    std::fs::write(fx.dir.join("Code/proj-wt/apps/dup/i.html"), "one").unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let n = names(&fx);
+    assert_eq!(n.iter().filter(|t| t.0.starts_with("dup")).count(), 1, "the copy makes no tile: {n:?}");
+    std::fs::remove_dir_all(fx.dir.join("Code/proj-wt")).unwrap();
     // the source changes after the install: now a real collision
     std::fs::write(src.join("i.html"), "two").unwrap();
     fx.wait("the warning appears", 10, || names(&fx).iter().any(|t| t.0.starts_with("dup-error") && t.1).then_some(()));

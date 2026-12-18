@@ -54,9 +54,10 @@ pub fn scan(apps_dir: &Path, roots: &[PathBuf]) -> Vec<FolderApp> {
     let mut seen: HashMap<String, PathBuf> = HashMap::new();
     let mut add = |project: Option<String>, dir: PathBuf, listing: &mut Vec<FolderApp>| {
         let name = dir.file_name().expect("a folder has a name").to_string_lossy().into_owned();
-        // a project folder that is the recorded source of the installed app of this name, with the same content, is that app: no tile
+        // a project folder with the same content as the app that holds this name (its install source, or a clone or worktree of that
+        // source) is that app: no tile
         if let (Some(_), Some(other)) = (&project, seen.get(&name)) {
-            if is_install_source(other, &dir) {
+            if same_content(other, &dir) {
                 return;
             }
         }
@@ -124,13 +125,9 @@ fn content_hash(dir: &Path) -> Result<String, String> {
     Ok(ctx.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Is `project_dir` the folder `installed` was copied from (the `source` that `job app install` recorded in its `.job.json`), unchanged since?
-fn is_install_source(installed: &Path, project_dir: &Path) -> bool {
-    // fallback: an installed app with no readable record of its source (an older install, a hand-made folder) is not a copy of anything: the name clash shows
-    let Some(src) = std::fs::read_to_string(installed.join(".job.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("source").and_then(Value::as_str).map(PathBuf::from)) else { return false };
-    // fallback: a folder that cannot be resolved or read is not the source: the clash shows
-    let (Ok(a), Ok(b)) = (src.canonicalize(), project_dir.canonicalize()) else { return false };
-    a == b && matches!((content_hash(installed), content_hash(project_dir)), (Ok(x), Ok(y)) if x == y)
+/// Do the two folders hold the same files, by what `job app install` copies? An unreadable folder is not the same: the clash shows.
+fn same_content(installed: &Path, project_dir: &Path) -> bool {
+    matches!((content_hash(installed), content_hash(project_dir)), (Ok(x), Ok(y)) if x == y)
 }
 
 /// The folders (not hidden ones) inside `dir`, sorted; a missing `dir` has none. Any other read error becomes an error tile.
