@@ -1,0 +1,20 @@
+{
+ "alpha-study": "Alpha study paper",
+ "alpha_main": "Alpha main",
+ "beta_gpu": "Beta simulation",
+ "beta_sim": "Beta simulation",
+ "eta-validation": "Eta validation",
+ "iota-prs": "Iota pull requests",
+ "delta_audit": "Delta audit",
+ "epsilon_neutrons": "Epsilon neutron study",
+ "gamma-exp": "Experimental Gamma",
+ "jobs": "Workstation",
+ "opt/celeritas": "Celeritas",
+ "opt/gamma-exp": "Experimental Gamma",
+ "opt/geant4": "Geant4",
+ "opt/jobs": "Workstation",
+ "theta-optics-engine": "Theta optics engine",
+ "kappa-bugs": "Kappa bugs and PRs",
+ "zeta_audit_study_repo": "Zeta audit study",
+ "zeta_g4": "Zeta G4"
+}

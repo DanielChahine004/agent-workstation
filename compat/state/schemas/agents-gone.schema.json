@@ -1,0 +1,83 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "agents-gone.schema.json",
+ "title": "agents-gone",
+ "description": "session id -> its last record, kept as idle for GONE_KEEP_S",
+ "type": "object",
+ "additionalProperties": {
+  "type": "object",
+  "description": "Last known session record (the shape of Sampler.status()['agents'][i]); many more optional keys exist.",
+  "properties": {
+   "id": {
+    "type": "string"
+   },
+   "name": {
+    "type": "string"
+   },
+   "status": {
+    "type": "string"
+   },
+   "status_t": {
+    "type": "number",
+    "description": "required: records without it are dropped on load"
+   },
+   "status_since": {
+    "type": "integer"
+   },
+   "cwd": {
+    "type": "string"
+   },
+   "host": {
+    "type": "string"
+   },
+   "entrypoint": {
+    "type": "string"
+   },
+   "pid": {
+    "type": [
+     "integer",
+     "null"
+    ]
+   },
+   "started": {
+    "type": "integer"
+   },
+   "model": {
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "ctx": {
+    "type": [
+     "integer",
+     "null"
+    ]
+   },
+   "ctx_limit": {
+    "type": [
+     "integer",
+     "null"
+    ]
+   },
+   "activity": {
+    "type": [
+     "object",
+     "null"
+    ]
+   },
+   "jobs": {
+    "type": "array"
+   },
+   "summary": {
+    "type": "string"
+   },
+   "closed": {
+    "type": "boolean"
+   }
+  },
+  "required": [
+   "status_t"
+  ]
+ }
+}

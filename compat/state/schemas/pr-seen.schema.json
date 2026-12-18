@@ -1,0 +1,10 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "pr-seen.schema.json",
+ "title": "pr-seen",
+ "description": "'owner/repo#N' -> time of the Seen tap",
+ "type": "object",
+ "additionalProperties": {
+  "type": "number"
+ }
+}

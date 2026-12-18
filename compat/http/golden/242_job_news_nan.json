@@ -1,0 +1,98 @@
+{
+ "body_json": {
+  "jobs": [
+   {
+    "blocked": null,
+    "ended": "<epoch-s:float:-1h#2>",
+    "exit": 0,
+    "id": "0101-100000-aaa1",
+    "log": "<FX>/state/logs/0101-100000-aaa1.log",
+    "name": "fixture-done",
+    "out": null,
+    "out_exists": false,
+    "reason": null,
+    "started": "<epoch-s:float:-1h#1>",
+    "state": "done"
+   },
+   {
+    "blocked": null,
+    "ended": "<epoch-s:float:-1h#2>",
+    "exit": 1,
+    "id": "0101-100100-aaa2",
+    "log": "<FX>/state/logs/0101-100100-aaa2.log",
+    "name": "fixture-failed",
+    "out": null,
+    "out_exists": false,
+    "reason": null,
+    "started": "<epoch-s:float:-1h#1>",
+    "state": "failed"
+   },
+   {
+    "blocked": null,
+    "ended": "<epoch-s:float:-1h#2>",
+    "exit": null,
+    "id": "0101-100300-aaa4",
+    "log": "<FX>/state/logs/0101-100300-aaa4.log",
+    "name": "fixture-stopped",
+    "out": null,
+    "out_exists": false,
+    "reason": null,
+    "started": "<epoch-s:float:-1h#1>",
+    "state": "stopped"
+   },
+   {
+    "blocked": null,
+    "ended": "<epoch-s:float:+0h#2>",
+    "exit": 0,
+    "id": "0101-100400-aaa5",
+    "log": "<FX>/state/logs/0101-100400-aaa5.log",
+    "name": "fixture-done-2",
+    "out": null,
+    "out_exists": false,
+    "reason": null,
+    "started": "<epoch-s:float:-1h#1>",
+    "state": "done"
+   },
+   {
+    "blocked": null,
+    "ended": "<epoch-s:float:+0h#1>",
+    "exit": null,
+    "id": "0101-100200-aaa3",
+    "log": "<FX>/state/logs/0101-100200-aaa3.log",
+    "name": "fixture-held",
+    "out": null,
+    "out_exists": false,
+    "reason": null,
+    "started": null,
+    "state": "cancelled"
+   }
+  ],
+  "t": "<epoch-s:float:+0h#1>"
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/job-news",
+ "query": {
+  "session": [
+   "00000000-0000-4000-8000-0000000000a1"
+  ],
+  "since": [
+   "nan"
+  ]
+ },
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

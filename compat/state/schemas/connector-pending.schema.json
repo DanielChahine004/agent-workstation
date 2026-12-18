@@ -1,0 +1,54 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "connector-pending.schema.json",
+ "title": "connector-pending",
+ "description": "The one sign-in waiting for approval; absent when none.",
+ "type": "object",
+ "properties": {
+  "req_id": {
+   "type": "string"
+  },
+  "client_id": {
+   "type": "string"
+  },
+  "bind_hash": {
+   "type": "string"
+  },
+  "client_name": {
+   "type": "string"
+  },
+  "redirect_host": {
+   "type": "string"
+  },
+  "match_code": {
+   "type": "string",
+   "description": "4 letters"
+  },
+  "t_created": {
+   "type": "number"
+  },
+  "t_expires": {
+   "type": "number"
+  },
+  "redirect_uri": {
+   "type": "string"
+  },
+  "state": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "code_challenge": {
+   "type": "string"
+  },
+  "resource": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "req_id",
+  "client_id",
+  "t_expires"
+ ]
+}

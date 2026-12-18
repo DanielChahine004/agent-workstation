@@ -1,0 +1,70 @@
+{
+ "body_json": {
+  "added": 3,
+  "commit_subject": "",
+  "files": 1,
+  "id": "pk-1",
+  "ok": true,
+  "problem": null,
+  "removed": 1,
+  "repo": "example/widget",
+  "rows": [
+   {
+    "changed_since_yes": false,
+    "context": null,
+    "cur_n": 1,
+    "head": null,
+    "id": "a1",
+    "kind": "comment",
+    "last": null,
+    "n": 1,
+    "note": "",
+    "notes": [],
+    "open": true,
+    "packet_text": "made-up comment text",
+    "row_sha": "<HEX>",
+    "seen_n": 0,
+    "seen_notes": 0,
+    "state": "pending",
+    "text": "made-up comment text",
+    "tick_sha": "<HEX>",
+    "untold": 0,
+    "versions": [
+     {
+      "by": "manager",
+      "n": 1,
+      "t": "<epoch-s:float:+0h#1>",
+      "text": "made-up comment text"
+     }
+    ],
+    "where": "",
+    "why_not": ""
+   }
+  ],
+  "sends": 0,
+  "sent_t": null,
+  "sha": "<HEX>",
+  "status": "pending",
+  "title": "Made-up packet",
+  "untold": 0
+ },
+ "headers": {
+  "cache-control": "no-cache",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/approvals/pk-1/receipt",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

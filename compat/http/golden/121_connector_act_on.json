@@ -1,0 +1,33 @@
+{
+ "body_json": {
+  "by": "a page on this PC",
+  "ok": true,
+  "on": true,
+  "t": "<epoch-s:float:+0h#1>"
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "POST",
+ "path": "/api/connector/act",
+ "query": {},
+ "request": {
+  "body": {
+   "on": true,
+   "token": "{token}"
+  },
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Content-Type": "application/json",
+   "Sec-Fetch-Site": "same-origin",
+   "X-Requested-By": "jobs-dashboard"
+  }
+ },
+ "status": 200
+}

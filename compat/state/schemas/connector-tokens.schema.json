@@ -1,0 +1,68 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "connector-tokens.schema.json",
+ "title": "connector-tokens",
+ "description": "The current token pair (hashes only); at most one.",
+ "type": "object",
+ "properties": {
+  "client_id": {
+   "type": "string"
+  },
+  "access_sha256": {
+   "type": "string"
+  },
+  "access_exp": {
+   "type": "number"
+  },
+  "refresh_sha256": {
+   "type": "string"
+  },
+  "refresh_exp": {
+   "type": "number"
+  },
+  "approved_t": {
+   "type": [
+    "number",
+    "null"
+   ]
+  },
+  "resource": {
+   "type": "string"
+  },
+  "code_sha256": {
+   "type": "string"
+  },
+  "client_name": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "dead_refresh": {
+   "type": "array",
+   "description": "at most 50",
+   "items": {
+    "type": "string"
+   }
+  },
+  "last_call_t": {
+   "type": [
+    "number",
+    "null"
+   ]
+  },
+  "prev_refresh_sha256": {
+   "type": "string"
+  },
+  "rotated_t": {
+   "type": "number"
+  }
+ },
+ "required": [
+  "client_id",
+  "access_sha256",
+  "access_exp",
+  "refresh_sha256",
+  "refresh_exp"
+ ]
+}

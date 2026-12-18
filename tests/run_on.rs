@@ -1,0 +1,264 @@
+//! `job run --on MACHINE` end to end on the Posix back-end with a stand-in `ssh` first on PATH (it runs the remote script here, under a
+//! made-up remote HOME), so no real machine is contacted: refusals, the code copy, the command's quoting, `--fetch`, the record's `on`
+//! field and the per-machine queue.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static SEQ: AtomicU32 = AtomicU32::new(0);
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+fn sh(cwd: &Path, prog: &str, args: &[&str]) -> String {
+    let o = Command::new(prog).args(args).current_dir(cwd).output().unwrap();
+    assert!(o.status.success(), "{prog} {args:?}: {}", text(&o.stderr));
+    text(&o.stdout).trim().to_string()
+}
+
+/// The stand-in `ssh` and the machine's `pixi`, written once per test process.
+fn shared_bin() -> PathBuf {
+    static BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| {
+        let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("run_on").join(format!("bin-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let files = [
+            ("ssh", "#!/bin/bash\nwhile [ \"$1\" = -o ]; do shift 2; done\nexport HOME=\"$(cat \"$(dirname \"$0\")/homes/$1\")\"; shift\nexec bash -c \"$*\"\n"),
+            ("pixi", "#!/bin/bash\n[ \"$1 $2 $3\" = \"run --frozen --manifest-path\" ] || exit 9\nshift 4\nexec \"$@\"\n"),
+        ];
+        for (name, body) in files {
+            std::fs::write(d.join(name), body).unwrap();
+            std::fs::set_permissions(d.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        d
+    })
+    .clone()
+}
+
+struct Fx {
+    state: PathBuf,
+    repo: PathBuf,
+    remote: PathBuf,
+    out: PathBuf,
+    bin: PathBuf,
+    cfg: PathBuf,
+    pushed: String,
+    ids: Vec<String>,
+}
+
+impl Fx {
+    fn new(name: &str) -> Fx {
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("run_on").join(format!("{name}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (state, repo, remote, out, bare) = (dir.join("state"), dir.join("proj"), dir.join("remote"), dir.join("out"), dir.join("bare.git"));
+        for d in [&state, &remote] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // the machine: its alias is its HOME; `ssh [opts] HOME SCRIPT` runs SCRIPT here under that HOME, and its pixi runs the command after
+        // `run --frozen --manifest-path M`. The two executables are written once per process (a file written while another test forks can
+        // fail to start with "text file busy"); the machine's pixi is a link to the shared one.
+        let shared = shared_bin();
+        std::fs::create_dir_all(shared.join("homes")).unwrap();
+        let alias = format!("m{}-{n}", std::process::id());
+        std::fs::write(shared.join("homes").join(&alias), remote.display().to_string()).unwrap();
+        std::fs::create_dir_all(remote.join(".pixi/bin")).unwrap();
+        std::os::unix::fs::symlink(shared.join("pixi"), remote.join(".pixi/bin/pixi")).unwrap();
+        let bin = shared;
+        // the project repo with one pushed commit, and the machine's first code folder at that commit
+        sh(&dir, "git", &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        sh(&dir, "git", &["init", "-q", "-b", "main", repo.to_str().unwrap()]);
+        for (k, v) in [("user.email", "t@t"), ("user.name", "t")] {
+            sh(&repo, "git", &["config", k, v]);
+        }
+        std::fs::write(repo.join("pixi.toml"), "env one\n").unwrap();
+        sh(&repo, "git", &["add", "-A"]);
+        sh(&repo, "git", &["commit", "-qm", "one"]);
+        sh(&repo, "git", &["remote", "add", "origin", bare.to_str().unwrap()]);
+        sh(&repo, "git", &["push", "-q", "origin", "main"]);
+        let pushed = sh(&repo, "git", &["rev-parse", "HEAD"]);
+        std::fs::create_dir_all(remote.join("w/h_base")).unwrap();
+        std::fs::write(remote.join("w/h_base/.job_commit"), format!("{pushed}\n")).unwrap();
+        let cfg = dir.join("machines.toml");
+        std::fs::write(&cfg, format!("[node1]\nssh = \"{alias}\"\nroot = \"~/w\"\n")).unwrap();
+        Fx { state, repo, remote, out, bin, cfg, pushed, ids: vec![] }
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
+        for (k, _) in std::env::vars() {
+            if k.starts_with("JOB_") || k.starts_with("JOBS_") || k == "CLAUDE_CODE_SESSION_ID" {
+                c.env_remove(k);
+            }
+        }
+        c.args(args)
+            .current_dir(&self.repo)
+            .env("PATH", format!("{}:{}", self.bin.display(), std::env::var("PATH").unwrap()))
+            .env("HOME", std::env::var("HOME").unwrap())
+            .env("JOBS_STATE", &self.state)
+            .env("JOB_MACHINES", &self.cfg)
+            .env("JOB_NEVER_ON", "banned1")
+            .env("JOB_BACKEND", "posix")
+            .env("JOBRS_TEST_UNITS", "1")
+            .env("JOB_BY", "run-on-test")
+            .env("TZ", "UTC");
+        c
+    }
+
+    fn job(&self, args: &[&str]) -> Output {
+        self.cmd(args).output().expect("run job")
+    }
+
+    /// `job run --why .. --eta 1m <extra> -- <cmd>`; the job id on success.
+    fn run(&mut self, extra: &[&str], cmd: &[&str]) -> (Output, String) {
+        let mut a = vec!["run", "--why", "run on test", "--eta", "1m"];
+        a.extend_from_slice(extra);
+        a.push("--");
+        a.extend_from_slice(cmd);
+        let o = self.job(&a);
+        let id = text(&o.stdout).split_whitespace().next().unwrap_or("").to_string();
+        if id.len() == 16 {
+            self.ids.push(id.clone());
+        }
+        (o, id)
+    }
+
+    fn show(&self, id: &str) -> serde_json::Value {
+        serde_json::from_slice(&self.job(&["show", id]).stdout).unwrap()
+    }
+
+    fn wait_state(&self, id: &str, want: &str) -> serde_json::Value {
+        for _ in 0..120 {
+            let s = self.show(id);
+            if s["state"].as_str() == Some(want) {
+                return s;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        panic!("job {id} never reached {want}: {}", self.show(id));
+    }
+}
+
+impl Drop for Fx {
+    fn drop(&mut self) {
+        for id in &self.ids {
+            let _ = self.cmd(&["stop", "--force", id]).output();
+        }
+    }
+}
+
+#[test]
+fn run_help_lists_the_on_options() {
+    let fx = Fx::new("help");
+    let h = text(&fx.job(&["run", "--help"]).stdout);
+    for o in ["--on MACHINE", "--code COMMIT", "--fetch GLOB", "--fetch-to DIR", "--share"] {
+        assert!(h.contains(o), "{o} missing from:\n{h}");
+    }
+}
+
+#[test]
+fn refusals_name_the_cause_and_register_nothing() {
+    let mut fx = Fx::new("refuse");
+    let cases: [(&[&str], &str); 6] = [
+        (&["--on", "nowhere"], "unknown machine \"nowhere\"; known: node1"),
+        (&["--on", "banned1"], "never allowed"),
+        (&["--fetch", "*.json"], "only go with --on MACHINE"),
+        (&["--on", "node1", "--gpu"], "--gpu is the PC's GPU queue"),
+        (&["--on", "node1", "--code", "deadbeef"], "git rev-parse"),
+        (&["--share"], "only go with --on MACHINE"),
+    ];
+    for (extra, want) in cases {
+        let (o, _) = fx.run(extra, &["true"]);
+        assert!(!o.status.success(), "{extra:?} was accepted: {}", text(&o.stdout));
+        assert!(text(&o.stderr).contains(want), "{extra:?}: {}", text(&o.stderr));
+    }
+    // an unpushed commit
+    std::fs::write(fx.repo.join("x.txt"), "x").unwrap();
+    sh(&fx.repo, "git", &["add", "-A"]);
+    sh(&fx.repo, "git", &["commit", "-qm", "local"]);
+    let (o, _) = fx.run(&["--on", "node1"], &["true"]);
+    assert!(text(&o.stderr).contains("is not pushed"), "{}", text(&o.stderr));
+    assert!(!fx.state.join("jobs").exists() || std::fs::read_dir(fx.state.join("jobs")).unwrap().count() == 0, "a refused run leaves no record");
+}
+
+#[test]
+fn a_run_goes_to_the_machine_fetches_on_success_and_shows_its_machine() {
+    let mut fx = Fx::new("e2e");
+    let out = fx.out.display().to_string();
+    // JOB_CODE and HOME must be the machine's; the command's own quote and space must survive; one result file comes back
+    let script = "mkdir -p \"$JOB_CODE/results\"; echo ok > \"$JOB_CODE/results/r1.txt\"; echo skip > \"$JOB_CODE/results/s.dat\"; echo \"home=$HOME code=$JOB_CODE pwd=$(pwd) threads=$OMP_NUM_THREADS it's\"";
+    let (o, id) = fx.run(&["--on", "node1", "--project", "proj", "--fetch", "r*.txt", "--fetch-to", &out, "--threads", "3", "--wait"], &[script]);
+    let so = text(&o.stdout);
+    assert!(o.status.success(), "{so}{}", text(&o.stderr));
+    let show = fx.show(&id);
+    let code_dir = format!("{}/w/h_{}", fx.remote.display(), &fx.pushed[..7]);
+    assert_eq!(
+        (show["state"].as_str(), show["on"].as_str(), show["code"].as_str(), show["code_dir"].as_str(), show["share"].as_bool()),
+        (Some("done"), Some("node1"), Some(fx.pushed.as_str()), Some(code_dir.as_str()), Some(false)),
+        "{show}"
+    );
+    assert_eq!(show["fetched"], serde_json::json!(["r1.txt"]));
+    assert_eq!(show["mem_need"].as_u64(), Some(100 << 20), "an --on job needs only its ssh client's memory here");
+    assert_ne!(show["name"].as_str(), Some("ssh"), "the name comes from the user's command, not from the ssh call");
+    let log = text(&fx.job(&["logs", &id]).stdout);
+    assert!(log.contains(&format!("home={} code={code_dir} pwd={}/w/proj threads=3 it's", fx.remote.display(), fx.remote.display())), "{log}");
+    assert!(log.contains("### fetched 1 file(s) into ") && log.contains("r1.txt"), "{log}");
+    assert_eq!(std::fs::read_to_string(fx.out.join("r1.txt")).unwrap(), "ok\n");
+    assert!(!fx.out.join("s.dat").exists(), "only the pattern comes back");
+    assert!(PathBuf::from(&code_dir).join("pixi.toml").exists() && PathBuf::from(&code_dir).join(".job_commit").exists());
+    // ls --json and the status carry the machine
+    let ls: serde_json::Value = serde_json::from_slice(&fx.job(&["ls", "-a", "--json"]).stdout).unwrap();
+    let row = ls.as_array().unwrap().iter().find(|r| r["id"] == id.as_str()).unwrap();
+    assert_eq!((row["on"].as_str(), row["code"].as_str(), row["fetched"].clone()), (Some("node1"), Some(fx.pushed.as_str()), serde_json::json!(["r1.txt"])));
+    let status: serde_json::Value = serde_json::from_slice(&fx.job(&["json"]).stdout).unwrap();
+    let j = status["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id.as_str()).expect("the job is in the status");
+    assert_eq!(j["node"].as_str(), Some("node1"), "the status puts the job in its machine's column, read from the record's `on`");
+}
+
+#[test]
+fn a_failed_command_is_not_fetched_and_a_failed_fetch_fails_the_job() {
+    let mut fx = Fx::new("fetchfail");
+    let out = fx.out.display().to_string();
+    let (_, id) = fx.run(&["--on", "node1", "--fetch", "*.txt", "--fetch-to", &out], &["mkdir -p \"$JOB_CODE/results\"; echo 1 > \"$JOB_CODE/results/a.txt\"; exit 5"]);
+    let s = fx.wait_state(&id, "failed");
+    assert_eq!(s["exit"].as_i64(), Some(5));
+    assert!(!fx.out.exists(), "nothing is fetched after a failed run");
+    let (_, id2) = fx.run(&["--on", "node1", "--fetch", "nothing*.txt", "--fetch-to", &out, "--retry"], &["true"]);
+    let s2 = fx.wait_state(&id2, "failed");
+    let note = s2["note"].as_str().unwrap();
+    assert!(note.contains("fetch from node1 failed: fetch of \"nothing*.txt\" from node1 failed (rsync exit"), "{s2}");
+    assert_eq!(s2["exit"].as_i64(), Some(0), "the command itself succeeded");
+}
+
+#[test]
+fn jobs_on_one_machine_run_one_at_a_time_in_order_and_share_runs_beside() {
+    let mut fx = Fx::new("queue");
+    let (o, a) = fx.run(&["--on", "node1"], &["sleep 4"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    fx.wait_state(&a, "running");
+    let (_, b) = fx.run(&["--on", "node1"], &["echo second"]);
+    let (_, c) = fx.run(&["--on", "node1"], &["echo third"]);
+    let (_, sh) = fx.run(&["--on", "node1", "--share"], &["echo shared"]);
+    // the shared job starts at once; the two exclusive ones wait, b first
+    fx.wait_state(&sh, "done");
+    let sb = fx.wait_state(&b, "waiting");
+    assert_eq!(sb["note"].as_str(), Some(format!("waiting for node1: running {a}").as_str()), "{sb}");
+    let mut c_note = String::new();
+    for _ in 0..40 {
+        c_note = fx.show(&c)["note"].as_str().unwrap_or("").to_string();
+        if c_note.contains("queued behind") || c_note.contains("running") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    assert!(c_note.starts_with("waiting for node1: running"), "{c_note}");
+    // the PC's own memory check is not used: nothing about memory in the notes
+    assert!(fx.show(&b).get("mem_wait").is_none_or(|v| v.is_null()));
+    fx.wait_state(&a, "done");
+    let (sb, sc) = (fx.wait_state(&b, "done"), fx.wait_state(&c, "done"));
+    assert!(sb["started"].as_f64().unwrap() <= sc["started"].as_f64().unwrap(), "b joined first, so it starts first");
+    assert!(sb["started"].as_f64().unwrap() >= fx.show(&a)["ended"].as_f64().unwrap() - 0.5, "b waited for a");
+}

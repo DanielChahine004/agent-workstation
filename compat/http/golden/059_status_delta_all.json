@@ -1,0 +1,202 @@
+{
+ "body_json": {
+  "agents_perf": {
+   "call_ms_avg": "<ms:float>",
+   "calls": "<num:int>",
+   "first_ms": "<ms:int>",
+   "refresh_ms": "<ms:float>",
+   "refresh_ms_max": "<ms:float>"
+  },
+  "agents_ver": "<hash:str>",
+  "approvals": [
+   {
+    "actions": 1,
+    "added": 3,
+    "checks": 1,
+    "checks_pass": 1,
+    "ci_bad": 0,
+    "ci_pass": 2,
+    "ci_total": 2,
+    "decided": false,
+    "files": 1,
+    "id": "pk-1",
+    "not_tested": 0,
+    "pr": 1,
+    "removed": 1,
+    "repo": "example/widget",
+    "rows": [
+     {
+      "id": "a1",
+      "notes": 0,
+      "state": "pending"
+     }
+    ],
+    "sha": "<HEX>",
+    "status": "pending",
+    "t": "<epoch-s:float:+0h#1>",
+    "title": "Made-up packet"
+   }
+  ],
+  "approvals_skipped": 0,
+  "bad_records": 0,
+  "chat": {
+   "seq": 8,
+   "threads": {
+    "alpha": [
+     8,
+     8
+    ]
+   },
+   "v": "3366526a"
+  },
+  "github_ver": "<hash:str>",
+  "gpu_queue": [],
+  "gpu_users": [],
+  "headline": {
+   "big_job": null,
+   "failed_1h": 1,
+   "jobs_running": 0,
+   "needs_you": 0,
+   "working": 0
+  },
+  "history": [
+   {
+    "cpu": "<num:float>",
+    "cpu_by": {},
+    "gpu": null,
+    "gtemp": null,
+    "load": "<num:float>",
+    "mem": "<num:int>",
+    "mem_by": {
+     "(outside)": "<num:int>"
+    },
+    "t": "<epoch-s:float:+0h#1>",
+    "vram": null
+   }
+  ],
+  "jobs": [
+   {
+    "after": [
+     "0101-100200-aaa3"
+    ],
+    "by": "Alpha session",
+    "by_now": "Alpha session",
+    "cmd": "echo waiting",
+    "cwd": "<HOME>/Code/alpha",
+    "elapsed": "<s:int:lt10000>",
+    "eta": "",
+    "fail_kind": null,
+    "gpu": false,
+    "id": "0101-100500-aaa6",
+    "log": "<FX>/state/logs/0101-100500-aaa6.log",
+    "mem_limit": null,
+    "name": "fixture-waiting",
+    "name_set": true,
+    "nice": 10,
+    "node": null,
+    "project": "alpha",
+    "session": "00000000-0000-4000-8000-0000000000a1",
+    "slice": "jobs-alpha.slice",
+    "state": "waiting",
+    "submitted": "<epoch-s:float:-1h#1>",
+    "threads": 2,
+    "why": "made-up waiting run"
+   }
+  ],
+  "machine": {
+   "cpu_busy": "<num:float>",
+   "disks": null,
+   "gpu": null,
+   "jobs_cap": "<num:int>",
+   "jobs_mem": null,
+   "load": [
+    "<num:float>",
+    "<num:float>",
+    "<num:float>"
+   ],
+   "mem_avail": "<num:int>",
+   "mem_total": "<num:int>",
+   "ncpu": "<num:int>",
+   "psi_full": "<num:float>",
+   "swap_free": "<num:int>",
+   "swap_total": "<num:int>",
+   "swap_used": "<num:int>"
+  },
+  "plan_docs_ver": "<hash:str>",
+  "projects": [
+   {
+    "cpu_now": "<num:int>",
+    "jobs": 0,
+    "mem": "<num:int>",
+    "paused": 0,
+    "project": "alpha",
+    "queued": 1,
+    "unmanaged_cpu": "<num:int>"
+   }
+  ],
+  "questions": {
+   "open": []
+  },
+  "server_started": "<epoch-s:float:+0h#1>",
+  "slow_keys": [
+   "agent_collisions",
+   "auto_held",
+   "away",
+   "calendar",
+   "cli_auth",
+   "connector",
+   "nudge",
+   "scheduled",
+   "upstream",
+   "voice",
+   "wait_pill",
+   "waiting",
+   "workflows"
+  ],
+  "slow_ver": "<hash:str>",
+  "spec_projects_ver": "<hash:str>",
+  "static": "<hash:str>",
+  "static_same": true,
+  "t": "<epoch-s:float:+0h#2>",
+  "unmanaged": [],
+  "web_ver": "<HEX>"
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/status",
+ "query": {
+  "ahave": [
+   "<agents_ver>"
+  ],
+  "ghave": [
+   "<github_ver>"
+  ],
+  "have": [
+   "<static>"
+  ],
+  "pdv": [
+   "<plan_docs_ver>"
+  ],
+  "phave": [
+   "<spec_projects_ver>"
+  ],
+  "shave": [
+   "<slow_ver>"
+  ]
+ },
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

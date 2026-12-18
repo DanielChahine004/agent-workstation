@@ -1,0 +1,24 @@
+{
+ "body_json": {
+  "error": "the history file <FX>/state/analytics/history.jsonl does not exist"
+ },
+ "headers": {
+  "cache-control": "no-cache",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/analytics",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "gzip"
+  }
+ },
+ "status": 200
+}

@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sample add-on</title></head>
+<body>
+<h1 id="h">Sample add-on page</h1>
+<p id="out">asking the add-on's server...</p>
+<script>
+  // the page is sandboxed: its own server is reached through the proxy, relative to /apps/sample/
+  fetch("api/ping").then((r) => r.json()).then((j) => { document.getElementById("out").textContent = "server pid " + j.pid; }, (e) => { document.getElementById("out").textContent = "no server: " + e; });
+</script>
+</body></html>

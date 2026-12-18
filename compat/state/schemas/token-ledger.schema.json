@@ -1,0 +1,66 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "token-ledger.schema.json",
+ "title": "token-ledger",
+ "description": "Token-use ledger over transcripts (8 days).",
+ "type": "object",
+ "properties": {
+  "v": {
+   "type": "integer"
+  },
+  "files": {
+   "type": "object",
+   "description": "path -> read position",
+   "additionalProperties": {
+    "type": "array",
+    "description": "[bytes read up to, file size, mtime_ns]",
+    "items": {
+     "type": "integer"
+    },
+    "minItems": 3,
+    "maxItems": 3
+   }
+  },
+  "msgs": {
+   "type": "object",
+   "description": "message id -> record",
+   "additionalProperties": {
+    "type": "array",
+    "description": "[t, session id, model, input, output, cache write 5m, cache write 1h, cache read, fast]",
+    "items": {}
+   }
+  },
+  "sess": {
+   "type": "object",
+   "description": "session id -> summary",
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "ct": {
+      "type": "string",
+      "description": "custom title"
+     },
+     "an": {
+      "type": "string",
+      "description": "agent name"
+     },
+     "t": {
+      "type": "number"
+     },
+     "cwd": {
+      "type": "string"
+     },
+     "p": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "integer"
+      }
+     }
+    }
+   }
+  }
+ },
+ "required": [
+  "v"
+ ]
+}

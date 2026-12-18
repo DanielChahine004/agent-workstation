@@ -1,0 +1,23 @@
+{
+ "body_text": "forbidden host",
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "text/plain",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/status",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Host": "evil.example"
+  }
+ },
+ "status": 403
+}

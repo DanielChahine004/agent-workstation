@@ -1,0 +1,29 @@
+{
+ "body_json": {
+  "ok": false,
+  "why": "No session is idle."
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "POST",
+ "path": "/api/nudge",
+ "query": {},
+ "request": {
+  "body": {
+   "message": "made up"
+  },
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Content-Type": "application/json",
+   "X-Requested-By": "jobs-dashboard"
+  }
+ },
+ "status": 409
+}

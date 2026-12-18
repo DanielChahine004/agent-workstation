@@ -1,0 +1,1 @@
+{"type": "assistant", "sessionId": "workstation-background", "timestamp": "2025-12-06T05:36:40.000Z", "message": {"id": "bg-1", "model": "claude-haiku-5-5", "usage": {"input_tokens": 50, "output_tokens": 60, "cache_creation_input_tokens": 70, "cache_read_input_tokens": 80}}}

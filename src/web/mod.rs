@@ -1,0 +1,157 @@
+//! The dashboard server (design sections 1, 2, 6): `job serve`. Modules point down only: `web` uses `cli` (commands the page
+//! can press), `run` and `core`.
+//!
+//! One process: an HTTP pool answers from the latest sample; one sampler thread reads the machine and the jobs (every 0.5 s
+//! while someone watches, every 5 s otherwise). Built so far: the page and its files, `/api/status` (jobs, machine, history,
+//! headline, `auto_held`, `bad_records`, the `have` and `shave` deltas), the job buttons, `/api/log/`, `/api/job-news`. The sampler
+//! thread also starts held jobs after an idle hour (`idle`), and the timer thread runs the nightly backup (`timers`, `backup`).
+
+pub mod agents_api;
+pub mod apps;
+pub mod assets;
+pub mod backup;
+pub mod claude_files;
+pub mod cluster;
+pub mod connector;
+pub mod docs;
+pub mod gpu_users;
+pub mod health;
+pub mod http;
+pub mod idle;
+pub mod labels;
+pub mod machine;
+pub mod nudge;
+pub mod pagetoken;
+pub mod plan;
+pub mod pyurl;
+pub mod repos;
+pub mod route_list;
+pub mod routes;
+pub mod sample;
+pub mod server;
+pub mod setup;
+pub mod timers;
+pub mod upstream;
+pub mod versions;
+pub mod voice_act;
+pub mod voice_guard;
+pub mod winscan;
+pub mod workspaces;
+
+use crate::cli::ctx::Ctx;
+use crate::core::when;
+use crate::run::backend::Backend;
+use assets::Assets;
+use sample::Sample;
+use std::sync::{Arc, Condvar, Mutex};
+
+/// Someone looked at `/api/status` within this many seconds: sample fast.
+pub const VIEWER_S: f64 = 15.0;
+
+pub struct App {
+    pub ctx: Ctx,
+    /// The Claude Code sessions: the scan, the hook endpoint, the screenshots.
+    pub agents: Arc<crate::agents::scan::Agents>,
+    /// One-use page tokens (`GET /api/nudge-template` hands them out).
+    pub tokens: pagetoken::PageTokens,
+    /// The Go card's folders, and what starts and watches a session (replaced in tests).
+    pub go_paths: Arc<crate::gocard::GoPaths>,
+    pub go_hooks: crate::gocard::Hooks,
+    /// Opens a session link in the browser on this PC (replaced in tests).
+    pub opener: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    pub assets: Assets,
+    /// Project docs: the plans, Waiting items, chat, project pages, spec checklists (stage 5 part D).
+    pub docs: Arc<docs::Docs>,
+    /// The Claude plan gauges (stage 5, part F).
+    pub plan: plan::Plan,
+    /// When this process began, shown as `server_started`.
+    pub started: f64,
+    /// Nudges, chat replies and parking (stage 4, part C).
+    pub nudge: nudge::Nudge,
+    /// Disks, folder sizes, Windows drive scans, workspaces (stage 5, part G).
+    pub storage: Arc<machine::Storage>,
+    /// The CLAUDE.md map and the GitHub repositories list, for the phone connector (cached scans).
+    pub claude_files: claude_files::ClaudeFiles,
+    pub repos: repos::Repos,
+    /// The Apps tab: link tiles, folder apps and their add-on parts.
+    pub apps: apps::Apps,
+    latest: Mutex<Option<Result<Arc<Sample>, String>>>,
+    viewed: Mutex<f64>,
+    wake: (Mutex<bool>, Condvar),
+    /// The upstream watch: GitHub poll, bug ledger, experimental build, CI triage (stage 5, part E).
+    pub upstream: upstream::Upstream,
+}
+
+impl App {
+    pub fn new(ctx: Ctx) -> App {
+        let places = Arc::new(crate::agents::project::Places::from_config(&ctx.cfg, &ctx.home));
+        let agents = Arc::new(crate::agents::scan::Agents::new(places.clone(), ctx.state.clone()));
+        let nudge = nudge::Nudge::new(&ctx);
+        let docs = Arc::new(docs::Docs::new(&ctx));
+        nudge.set_docs(Arc::new(nudge::WebDocs(docs.clone())));
+        let go_paths = Arc::new(agents_api::go_paths(&ctx, &places));
+        let go_hooks = crate::gocard::launch::real_hooks(go_paths.clone());
+        let opener = agents_api::browser_opener(&places);
+        let upstream = upstream::Upstream::new(&ctx.cfg, ctx.state.dir());
+        let plan = plan::Plan::new(&ctx);
+        let storage = Arc::new(machine::Storage::system(&ctx));
+        labels::set_project_labels(&ctx.cfg.project_labels);
+        {
+            let places = places.clone();
+            labels::set_main_project(Arc::new(move |n| places.main_project(n)));
+        }
+        App { nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), apps: apps::Apps::new(&ctx.cfg), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), wake: (Mutex::new(false), Condvar::new()) }
+    }
+
+    /// Plugs the parts that need the whole app into each other: the upstream part sends its messages (CI triage, the wake-up, the Tell
+    /// button) through the nudge delivery. Called once by `serve`; a server built without it fails each such send with a named reason.
+    pub fn wire(self: &Arc<Self>) {
+        self.upstream.courier.set(Arc::new(nudge::NudgeCourier(Arc::downgrade(self))));
+    }
+
+    /// The back-end.
+    pub fn backend(&self) -> Result<&dyn Backend, String> {
+        self.ctx.be().map(|b| b as &dyn Backend).map_err(|f| crate::cli::ctx::describe(&f))
+    }
+
+    pub fn latest(&self) -> Option<Result<Arc<Sample>, String>> {
+        self.latest.lock().expect("latest lock").clone()
+    }
+
+    pub fn set_latest(&self, s: Result<Arc<Sample>, String>) {
+        // fallback: a failed sample has no data for the chat to read
+        if let Ok(sample) = &s {
+            self.docs.step(&self.ctx, &sample.v); // the chat reads what changed in the plans and the jobs (rate limited)
+        }
+        *self.latest.lock().expect("latest lock") = Some(s);
+    }
+
+    /// Note a status request; true if nobody had looked for a while (the sampler should wake at once).
+    pub fn viewer_seen(&self, now: f64) -> bool {
+        let mut v = self.viewed.lock().expect("viewed lock");
+        let stale = now - *v > VIEWER_S;
+        *v = now;
+        stale
+    }
+
+    /// Seconds since anybody last asked for the page's status; a very large number when nobody has.
+    pub fn idle_for(&self, now: f64) -> f64 {
+        now - *self.viewed.lock().expect("viewed lock")
+    }
+
+    pub fn watched(&self, now: f64) -> bool {
+        now - *self.viewed.lock().expect("viewed lock") < VIEWER_S
+    }
+
+    pub fn wake(&self) {
+        *self.wake.0.lock().expect("wake lock") = true;
+        self.wake.1.notify_all();
+    }
+
+    /// Sleep until `secs` pass or `wake` is called.
+    pub fn wait(&self, secs: f64) {
+        let g = self.wake.0.lock().expect("wake lock");
+        let (mut g, _) = self.wake.1.wait_timeout_while(g, std::time::Duration::from_secs_f64(secs), |w| !*w).expect("wake lock");
+        *g = false;
+    }
+}

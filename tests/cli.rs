@@ -1,0 +1,432 @@
+//! The command line end to end: the release-shaped binary on a scratch state folder, with real `systemd-run` units named
+//! `jobrs-test-<id>` in `jobrs-test.slice` (outside `jobs.slice`, `MemoryMax=256M`, set by `JOBRS_TEST_UNITS`).
+//!
+//! Safety (live PC, Python's workstation runs in daily use): scratch state under the crate's target folder; each test stops only
+//! the jobs it started itself.
+
+mod common;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static SEQ: AtomicU32 = AtomicU32::new(0);
+
+/// The scratch folder lies in this checkout, under `~/Code`: the first folder below it names the project.
+const PROJ: &str = "agent-workstation";
+
+struct Fx {
+    state: PathBuf,
+    work: PathBuf,
+    ids: Vec<String>,
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+impl Fx {
+    fn new(name: &str) -> Fx {
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli").join(format!("{name}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (state, work) = (dir.join("state"), dir.join("work"));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        Fx { state, work, ids: vec![] }
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
+        for (k, _) in std::env::vars() {
+            if k.starts_with("JOB_") || k.starts_with("JOBS_") || k == "CLAUDE_CODE_SESSION_ID" {
+                c.env_remove(k);
+            }
+        }
+        c.args(args)
+            .current_dir(&self.work)
+            .env("HOME", std::env::var("HOME").unwrap())
+            .env("JOBS_STATE", &self.state)
+            // no config file: the live workstation's ~/.config/job/config.toml (python_cli, ports) must not change what a test sees
+            .env("XDG_CONFIG_HOME", self.work.join("no-xdg"))
+            .env("JOBRS_TEST_UNITS", "1")
+            .env("JOB_BY", "cli-test")
+            .env("TZ", "UTC");
+        c
+    }
+
+    fn job(&self, args: &[&str]) -> Output {
+        self.cmd(args).output().expect("run job")
+    }
+
+    /// `job run ...` with the usual flags; returns (output, id printed first).
+    fn run(&mut self, extra: &[&str], cmd: &[&str]) -> (Output, String) {
+        let mut a = vec!["run", "--why", "cli test", "--eta", "1m", "--mem", "1G"];
+        a.extend_from_slice(extra);
+        a.push("--");
+        a.extend_from_slice(cmd);
+        let o = self.job(&a);
+        let id = text(&o.stdout).split_whitespace().next().unwrap_or("").to_string();
+        if id.len() == 16 {
+            self.ids.push(id.clone());
+        }
+        (o, id)
+    }
+}
+
+impl Drop for Fx {
+    fn drop(&mut self) {
+        for id in &self.ids {
+            let _ = self.cmd(&["stop", "--force", id]).output();
+        }
+    }
+}
+
+#[test]
+fn run_wait_in_a_real_unit_then_show_logs_and_ls() {
+    if common::skip_without_systemd("run_wait_in_a_real_unit_then_show_logs_and_ls") {
+        return;
+    }
+    let mut fx = Fx::new("run_wait");
+    let (o, id) = fx.run(&["--wait"], &["echo", "hello cli"]);
+    let out = text(&o.stdout);
+    assert!(o.status.success(), "{out}{}", text(&o.stderr));
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].starts_with(&format!("{id}  [{PROJ}] ")) && lines[0].contains(" threads  log: "), "{out}");
+    assert_eq!(lines[1], format!("{id} done exit=0"));
+    let logs = text(&fx.job(&["logs", &id]).stdout);
+    assert!(logs.contains("### $ echo 'hello cli'\nhello cli\n"), "{logs}");
+    assert!(logs.contains(" done (exit 0) after "), "{logs}");
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap();
+    assert_eq!((show["state"].as_str(), show["exit"].as_i64(), show["project"].as_str()), (Some("done"), Some(0), Some(PROJ)));
+    assert!(show["cpu_sec"].is_number() && show["mem_peak"].is_number(), "{show}");
+    let ls = text(&fx.job(&["ls", "-a"]).stdout);
+    assert!(ls.lines().next().unwrap().starts_with("ID                PROJECT            BY                   STATE       TIME CORES    MEM THR GPU  WHY"), "{ls}");
+    assert!(ls.contains(&format!("{id}  {PROJ:<18} cli-test             done ")), "{ls}");
+    let row = text(&fx.job(&["ls", "--by", "cli-test"]).stdout);
+    assert_eq!(row, format!("{id}  done      [{PROJ}] echo  cli test\n"));
+}
+
+#[test]
+fn a_failing_check_exits_with_its_code_and_says_why() {
+    if common::skip_without_systemd("a_failing_check_exits_with_its_code_and_says_why") {
+        return;
+    }
+    let mut fx = Fx::new("fail");
+    let (o, id) = fx.run(&["--wait", "--check"], &["sh", "-c", "echo bad >&2; exit 3"]);
+    assert_eq!(o.status.code(), Some(3));
+    let out = text(&o.stdout);
+    assert!(out.contains(&format!("{id} failed exit=3\nfailed: bad\n")), "{out}");
+    let ls = text(&fx.job(&["ls", "-a"]).stdout);
+    assert!(ls.contains("check-no"), "a check that said no reads check-no: {ls}");
+    // exit 97 of the job itself is not the stall code
+    let (o, _) = fx.run(&["--wait", "--check"], &["sh", "-c", "exit 97"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o.stdout).contains("the job itself failed with exit code 97"), "{}", text(&o.stdout));
+}
+
+#[test]
+fn pause_resume_stop_and_the_other_session_rule() {
+    if common::skip_without_systemd("pause_resume_stop_and_the_other_session_rule") {
+        return;
+    }
+    let mut fx = Fx::new("pause");
+    let o = fx
+        .cmd(&["run", "--why", "cli test", "--eta", "1m", "--mem", "1G", "--", "sleep", "60"])
+        .env("CLAUDE_CODE_SESSION_ID", "owner-session")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let id = text(&o.stdout).split_whitespace().next().unwrap().to_string();
+    fx.ids.push(id.clone());
+    for _ in 0..60 {
+        if text(&fx.job(&["ls"]).stdout).contains("running") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let p = text(&fx.job(&["pause", &id]).stdout);
+    assert_eq!(p, format!("{id} paused (CPU released, memory kept; `job resume {id}` continues it)\n"));
+    assert_eq!(text(&fx.job(&["resume", &id]).stdout), format!("{id} resumed\n"));
+    // another Claude session may not stop it without --force
+    let o = fx.cmd(&["stop", &id]).env("CLAUDE_CODE_SESSION_ID", "other-session").output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(text(&o.stderr), format!("job stop: {id} was started by another session (cli-test); add --force to stop it anyway\n"));
+    let s = fx.job(&["stop", &id]);
+    assert_eq!(text(&s.stdout), format!("stopping {id} [{PROJ}] sleep by cli-test\n{id} stopped\n"));
+    let w = fx.job(&["wait", &id]);
+    assert_eq!((w.status.code(), text(&w.stdout)), (Some(1), format!("{id} stopped exit=-15\n")));
+}
+
+#[test]
+fn held_jobs_chain_repoint_start_again_and_cancel() {
+    if common::skip_without_systemd("held_jobs_chain_repoint_start_again_and_cancel") {
+        return;
+    }
+    let mut fx = Fx::new("held");
+    let (o, a) = fx.run(&["--hold", "--out", "out.txt", "--disk", "1G"], &["echo", "first"]);
+    assert_eq!(text(&o.stdout), format!("{a}  [{PROJ}] held  start it with: job start {a}\n"));
+    let (o, b) = fx.run(&["--hold", "--out", "out.txt", "--disk", "1G", "--after", &a], &["echo", "second"]);
+    assert_eq!(text(&o.stdout), format!("{b}  [{PROJ}] held  after {a}  start it with: job start {b}\n"));
+    let r = text(&fx.job(&["repoint", &b, "--none"]).stdout);
+    assert!(r.ends_with("now waits for nothing\n") && r.contains("waited for cli test"), "{r}");
+    assert!(text(&fx.job(&["repoint", &b, "--after", &a]).stdout).contains(&format!("now waits for cli test ({a})")));
+    let bad = fx.job(&["repoint", &b]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(text(&bad.stderr).starts_with("job repoint: give the runs to wait for"));
+    assert_eq!(text(&fx.job(&["hold-ok", &a]).stdout), format!("{a} may start by itself when the PC is idle\n"));
+    assert_eq!(text(&fx.job(&["needs-ok", &a]).stdout), format!("{a} needs your OK before it starts\n"));
+    // starting b starts a first
+    let s = text(&fx.job(&["start", &b]).stdout);
+    assert_eq!(s, format!("started {b} and the 1 held job it waits for\n"));
+    let w = fx.job(&["wait", &b]);
+    assert_eq!((w.status.code(), text(&w.stdout)), (Some(0), format!("{b} done exit=0\n")));
+    let again = text(&fx.job(&["again", &a]).stdout);
+    let c = again.split_whitespace().next().unwrap().to_string();
+    fx.ids.push(c.clone());
+    assert_eq!(again, format!("{c}  held; start it with: job start {c}\n"));
+    assert_eq!(text(&fx.job(&["stop", &c]).stdout), format!("{c} cancelled\n"));
+    let rows: serde_json::Value = serde_json::from_slice(&fx.job(&["ls", "--json"]).stdout).unwrap();
+    let last = rows.as_array().unwrap().last().unwrap();
+    assert_eq!((last["id"].as_str(), last["state"].as_str(), last["again_of"].as_str()), (Some(c.as_str()), Some("cancelled"), Some(a.as_str())));
+    // an unknown id
+    let u = fx.job(&["stop", "9999-999999-ffff"]);
+    assert_eq!((u.status.code(), text(&u.stderr)), (Some(1), "job: no job matches '9999-999999-ffff' (see `job ls -a`)\n".to_string()));
+}
+
+#[test]
+fn usage_errors_and_help() {
+    let fx = Fx::new("usage");
+    let o = fx.job(&["run", "--", "echo", "x"]);
+    assert_eq!((o.status.code(), text(&o.stderr)), (Some(1), "job run: --why \"what this run is for\" is required\n".to_string()));
+    let o = fx.job(&["wait"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(text(&o.stderr).ends_with("job wait: error: the following arguments are required: id\n"));
+    let o = fx.job(&["ls", "--since", "not-a-time"]);
+    assert_eq!((o.status.code(), text(&o.stderr)), (Some(1), "job ls: --since like 2h, 2026-12-05 or 2026-12-05T08:00, not 'not-a-time'\n".to_string()));
+    let o = fx.job(&["zzz"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(text(&o.stderr).contains("argument sub: invalid choice: 'zzz'"));
+    let o = fx.job(&["upstream"]); // a command not ported: no `python_cli` configured, so it fails naming the key
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o.stderr).contains("`upstream` is not built") && text(&o.stderr).contains("`python_cli` (JOB_PYTHON_CLI)"), "{}", text(&o.stderr));
+    let o = fx.job(&["stop", "--help"]);
+    assert!(o.status.success() && text(&o.stdout).starts_with("usage: job stop [-h] [--force] id\n"));
+}
+
+#[test]
+fn json_status_and_prune() {
+    if common::skip_without_systemd("json_status_and_prune") {
+        return;
+    }
+    let mut fx = Fx::new("json");
+    let (_, id) = fx.run(&["--wait"], &["true"]);
+    let v: serde_json::Value = serde_json::from_slice(&fx.job(&["json"]).stdout).unwrap();
+    assert!(v["machine"]["ncpu"].as_u64().unwrap() >= 1 && v["jobs"].as_array().unwrap().iter().any(|j| j["id"] == id.as_str()), "{v}");
+    assert_eq!(v["bad_records"], 0);
+    let top = text(&fx.job(&["top"]).stdout);
+    assert!(top.starts_with("CPU ") && top.contains("PROJECT                  RUNNING QUEUED PAUSED  CORES     MEM UNMANAGED"), "{top}");
+    assert_eq!(text(&fx.job(&["prune", "30"]).stdout), "pruned 0 jobs older than 30 days\n");
+    assert_eq!(text(&fx.job(&["prune", "0"]).stdout), "pruned 1 jobs older than 0 days\n");
+    assert!(!fx.state.join("jobs").join(format!("{id}.json")).exists());
+}
+
+// ---------------------------------------------------------------- review findings (no unit is started by these)
+
+/// Write a record file the way Python would (`json.dumps(indent=1)`), into the scratch state.
+fn put_record(fx: &Fx, id: &str, body: &str) {
+    std::fs::create_dir_all(fx.state.join("jobs")).unwrap();
+    std::fs::write(fx.state.join("jobs").join(format!("{id}.json")), format!("{{\n \"id\": \"{id}\",\n{body}\n}}")).unwrap();
+}
+
+#[test]
+fn run_refuses_bad_threads_and_an_unreadable_eta() {
+    if common::skip_without_systemd("run_refuses_bad_threads_and_an_unreadable_eta") {
+        return;
+    }
+    let fx = Fx::new("bad_args");
+    let held = ["run", "--hold", "--why", "cli test", "--mem", "1G", "--out", "o.txt", "--disk", "1G"];
+    let try_run = |extra: &[&str]| {
+        let mut a = held.to_vec();
+        a.extend_from_slice(extra);
+        a.extend_from_slice(&["--", "true"]);
+        fx.job(&a)
+    };
+    let o = try_run(&["--eta", "1m", "--threads", "-5"]);
+    assert_eq!((o.status.code(), text(&o.stderr)), (Some(1), "job run: --threads must be 1 or more (0 means the default), not -5\n".to_string()));
+    let o = try_run(&["--eta", "1m", "--threads", "99999999999"]);
+    assert_eq!(o.status.code(), Some(1));
+    let o = try_run(&["--eta", "about 3h", "--threads", "2"]);
+    assert_eq!((o.status.code(), text(&o.stderr)), (Some(1), "job run: --eta like 40m, 1h45m or 1.5h, not 'about 3h'\n".to_string()));
+    assert!(!fx.state.join("jobs").exists() || std::fs::read_dir(fx.state.join("jobs")).unwrap().count() == 0, "a refused request writes no record");
+    assert!(try_run(&["--eta", "1h30m", "--threads", "2"]).status.success());
+}
+
+#[test]
+fn run_in_a_deleted_folder_fails_naming_the_cause() {
+    let fx = Fx::new("gone_cwd");
+    let c = fx.cmd(&["run", "--hold", "--why", "cli test", "--eta", "1m", "--mem", "1G", "--", "true"]);
+    let mut sh = Command::new("sh");
+    sh.arg("-c").arg(r#"mkdir gone && cd gone && rmdir ../gone && exec "$@""#).arg("sh").arg(c.get_program()).args(c.get_args()).current_dir(&fx.work);
+    for (k, v) in c.get_envs() {
+        match v {
+            Some(v) => sh.env(k, v),
+            None => sh.env_remove(k),
+        };
+    }
+    let o = sh.output().unwrap();
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o.stdout));
+    assert!(text(&o.stderr).contains("job run: cannot read the current directory:"), "{}", text(&o.stderr));
+    assert!(!fx.state.join("jobs").exists() || std::fs::read_dir(fx.state.join("jobs")).unwrap().count() == 0);
+}
+
+#[test]
+fn a_relative_state_folder_is_recorded_as_an_absolute_path() {
+    if common::skip_without_systemd("a_relative_state_folder_is_recorded_as_an_absolute_path") {
+        return;
+    }
+    let fx = Fx::new("rel_state");
+    let o = fx
+        .cmd(&["run", "--hold", "--why", "cli test", "--eta", "1m", "--mem", "1G", "--", "true"])
+        .env("JOBS_STATE", "relstate")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let id = text(&o.stdout).split_whitespace().next().unwrap().to_string();
+    let rec: serde_json::Value = serde_json::from_slice(&std::fs::read(fx.work.join("relstate/jobs").join(format!("{id}.json"))).unwrap()).unwrap();
+    assert_eq!(rec["log"].as_str(), Some(format!("{}/relstate/logs/{id}.log", fx.work.display()).as_str()));
+}
+
+#[test]
+fn another_implementations_running_job_is_listed_not_marked_lost_and_a_damaged_progress_file_is_empty() {
+    if common::skip_without_systemd("another_implementations_running_job_is_listed_not_marked_lost_and_a_damaged_progress_file_is_empty") {
+        return;
+    }
+    // Python's record (no `unit_prefix`), older than the 15 s settle time, running with no `jobrs-test-` unit: the test build
+    // must neither mark it lost (finding 2) nor fail on its damaged progress file (finding 1).
+    let fx = Fx::new("foreign");
+    let id = "1217-120500-ab01";
+    let log = fx.state.join("logs").join(format!("{id}.log"));
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "### start\nPROGRESS 3/10 fitting\n").unwrap();
+    put_record(&fx, id, &format!(
+        " \"name\": \"py\",\n \"project\": \"p\",\n \"by\": \"py\",\n \"why\": \"started by python\",\n \"state\": \"running\",\n \"submitted\": 1.0,\n \"started\": 2.0,\n \"log\": \"{}\"",
+        log.display()
+    ));
+    std::fs::create_dir_all(fx.state.join("progress")).unwrap();
+    std::fs::write(fx.state.join("progress").join(format!("{id}.json")), "[[1.0, 0.1").unwrap();
+    let o = fx.job(&["ls"]);
+    let (out, err) = (text(&o.stdout), text(&o.stderr));
+    assert!(o.status.success(), "{out}{err}");
+    assert!(out.contains(id) && out.contains("running") && out.contains("[30% 3/10]"), "{out}");
+    assert!(err.contains("damaged progress file") && err.contains(&format!("{id}.json")), "{err}");
+    let rec: serde_json::Value = serde_json::from_slice(&fx.job(&["show", id]).stdout).unwrap();
+    assert_eq!(rec["state"], "running", "{rec}");
+    // stop refuses it, and leaves the record alone
+    let s = fx.job(&["stop", "--force", id]);
+    assert_eq!(s.status.code(), Some(1));
+    assert!(text(&s.stderr).contains("another implementation"), "{}", text(&s.stderr));
+    let rec: serde_json::Value = serde_json::from_slice(&fx.job(&["show", id]).stdout).unwrap();
+    assert!(rec["state"] == "running" && rec.get("stopped_by").is_none(), "{rec}");
+}
+
+#[test]
+fn a_record_with_nan_infinity_and_a_huge_integer_is_listed_and_kept() {
+    if common::skip_without_systemd("a_record_with_nan_infinity_and_a_huge_integer_is_listed_and_kept") {
+        return;
+    }
+    let fx = Fx::new("nan");
+    let id = "1217-120501-ab02";
+    put_record(&fx, id, " \"state\": \"done\",\n \"submitted\": 5.0,\n \"ended\": 6.0,\n \"cpu_sec\": NaN,\n \"x\": Infinity,\n \"huge\": 1180591620717411303424,\n \"why\": \"caf\\u00e9\"");
+    let o = fx.job(&["ls", "-a"]);
+    assert!(text(&o.stdout).contains(id), "{}{}", text(&o.stdout), text(&o.stderr));
+    let j: serde_json::Value = serde_json::from_slice(&fx.job(&["json"]).stdout).unwrap();
+    assert_eq!(j["bad_records"], 0);
+    // a rewrite (hold-ok needs a held job; use again, which writes a new record, and prune, which reads this one)
+    assert_eq!(text(&fx.job(&["prune", "0"]).stdout), "pruned 1 jobs older than 0 days\n");
+}
+
+#[test]
+fn prune_leaves_a_log_outside_the_state_folder() {
+    let fx = Fx::new("prune_outside");
+    let id = "1217-120502-ab03";
+    let outside = fx.work.join("python-state-log.log");
+    std::fs::write(&outside, "keep me").unwrap();
+    put_record(&fx, id, &format!(" \"state\": \"done\",\n \"submitted\": 5.0,\n \"ended\": 6.0,\n \"log\": \"{}\"", outside.display()));
+    let o = fx.job(&["prune", "0"]);
+    assert_eq!(text(&o.stdout), "pruned 1 jobs older than 0 days\n");
+    assert!(text(&o.stderr).contains("is outside"), "{}", text(&o.stderr));
+    assert!(outside.exists(), "a file outside the state folder is never deleted");
+    assert!(!fx.state.join("jobs").join(format!("{id}.json")).exists());
+}
+
+#[test]
+fn logs_follow_stops_when_the_reader_goes_away() {
+    // Review finding: `job logs -f ID | head -2` hung until the job ended.
+    let fx = Fx::new("logs_pipe");
+    let id = "1217-120503-ab04";
+    let log = fx.work.join("grow.log");
+    std::fs::write(&log, "one\ntwo\nthree\n").unwrap();
+    put_record(&fx, id, &format!(" \"state\": \"running\",\n \"submitted\": 1.0,\n \"started\": 2.0,\n \"log\": \"{}\"", log.display()));
+    let mut grow = Command::new("sh").arg("-c").arg(format!("for i in $(seq 1 60); do echo more >> '{}'; sleep 0.25; done", log.display())).spawn().unwrap();
+    let c = fx.cmd(&["logs", "-f", id, "-n", "3"]);
+    let t0 = std::time::Instant::now();
+    let mut sh = Command::new("bash");
+    sh.arg("-c").arg(r#"timeout 12 "$@" | head -2 > /dev/null; echo ${PIPESTATUS[0]}"#).arg("bash").arg(c.get_program()).args(c.get_args()).current_dir(&fx.work);
+    for (k, v) in c.get_envs() {
+        match v {
+            Some(v) => sh.env(k, v),
+            None => sh.env_remove(k),
+        };
+    }
+    let o = sh.output().unwrap();
+    let _ = grow.kill();
+    let _ = grow.wait();
+    let rc = text(&o.stdout);
+    assert_eq!(rc.trim(), "0", "the command ends by itself, not by the 12 s timeout (124): {rc} {}", text(&o.stderr));
+    assert!(t0.elapsed().as_secs() < 11, "{:?}", t0.elapsed());
+}
+
+#[test]
+fn a_damaged_auto_held_file_is_an_error_and_a_missing_one_is_off() {
+    let fx = Fx::new("autoheld-damaged");
+    let ok = fx.job(&["auto-held", "off"]);
+    assert_eq!(ok.status.code(), Some(0), "{}", text(&ok.stderr));
+    std::fs::remove_file(fx.state.join("auto_held.json")).unwrap();
+    let missing = fx.cmd(&["auto-held"]).env("JOB_PORT", "9").output().unwrap();
+    assert_eq!(missing.status.code(), Some(0), "{}", text(&missing.stderr));
+    assert!(text(&missing.stdout).starts_with("run held jobs when the PC is idle for an hour: off"), "{}", text(&missing.stdout));
+    for damaged in ["{\"on\": tr", "[1, 2]", ""] {
+        std::fs::write(fx.state.join("auto_held.json"), damaged).unwrap();
+        let o = fx.cmd(&["auto-held"]).env("JOB_PORT", "9").output().unwrap();
+        assert_eq!(o.status.code(), Some(1), "damaged file {damaged:?} was read as a switch: {}", text(&o.stdout));
+        assert!(text(&o.stderr).contains("auto_held.json"), "{}", text(&o.stderr));
+    }
+}
+
+/// The commands the Rust tool has not ported (args.rs `NOT_BUILT`) run in the Python CLI named by `python_cli`, as an explicit, counted
+/// fallback; the stand-in here prints what it got and exits 3, so the arguments, the state folder and the exit code are all seen.
+#[test]
+fn an_unported_command_runs_in_the_configured_python_cli_with_a_logged_fallback() {
+    let fx = Fx::new("pycli");
+    let stand_in = fx.work.join("pycli.sh");
+    std::fs::write(&stand_in, "#!/bin/sh\necho \"args: $*\"\necho \"state: $JOBS_STATE\"\nexit 3\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for cmd in ["connector", "upstream", "approval", "workflows", "plan", "page", "nudge", "watchdog", "backup"] {
+        let mut c = fx.cmd(&[cmd, "news", "--mark"]);
+        // a command line: the program, then its own leading arguments
+        c.env("JOB_PYTHON_CLI", format!("{} lead", stand_in.display()));
+        let o = c.output().unwrap();
+        assert_eq!(o.status.code(), Some(3), "{cmd}: the exit code of the Python CLI is the command's");
+        assert_eq!(text(&o.stdout), format!("args: lead {cmd} news --mark\nstate: {}\n", fx.state.display()), "{cmd}");
+        let err = text(&o.stderr);
+        assert_eq!(err.lines().count(), 1, "{cmd}: one line on stderr: {err}");
+        assert!(err.starts_with("job: fallback #1 (python CLI):") && err.contains(&format!("`job {cmd}` is not built")) && err.contains("config key python_cli"), "{cmd}: {err}");
+    }
+    // a key that names a program that is not there fails naming the key, and an empty key too
+    let mut c = fx.cmd(&["upstream", "news"]);
+    c.env("JOB_PYTHON_CLI", "/nonexistent/python-cli");
+    let o = c.output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(text(&o.stderr).contains("cannot run the Python CLI `/nonexistent/python-cli` (config key python_cli)"), "{}", text(&o.stderr));
+}

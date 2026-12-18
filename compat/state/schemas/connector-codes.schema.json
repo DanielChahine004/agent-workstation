@@ -1,0 +1,40 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "connector-codes.schema.json",
+ "title": "connector-codes",
+ "description": "sha256(code) hex -> record",
+ "type": "object",
+ "additionalProperties": {
+  "type": "object",
+  "properties": {
+   "client_id": {
+    "type": "string"
+   },
+   "redirect_uri": {
+    "type": "string"
+   },
+   "code_challenge": {
+    "type": "string"
+   },
+   "resource": {
+    "type": "string"
+   },
+   "exp": {
+    "type": "number"
+   },
+   "approved_t": {
+    "type": [
+     "number",
+     "null"
+    ]
+   },
+   "used": {
+    "type": "boolean"
+   }
+  },
+  "required": [
+   "client_id",
+   "exp"
+  ]
+ }
+}

@@ -1,0 +1,40 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "connector-deliveries.schema.json",
+ "title": "connector-deliveries",
+ "description": "Messages delivered through message_session.",
+ "type": "object",
+ "properties": {
+  "items": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "sid": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "t": {
+      "type": "number"
+     },
+     "text": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "sid",
+     "t"
+    ]
+   }
+  }
+ },
+ "required": [
+  "items"
+ ]
+}

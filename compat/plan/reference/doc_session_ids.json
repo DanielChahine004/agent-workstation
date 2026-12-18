@@ -1,0 +1,32 @@
+[
+ [
+  "# A\n<!-- session: s1 -->\ntext\n## B\n<!-- session: s2-x -->\n",
+  [
+   "s1",
+   "s2-x"
+  ]
+ ],
+ [
+  "<!-- session: first -->\n# H\n<!-- session:  s3  -->\n```\n# C\n<!-- session: fenced -->\n```\n",
+  [
+   "fenced",
+   "s3"
+  ]
+ ],
+ [
+  "## Z\n<!--session:ok_id-->\n",
+  [
+   "ok_id"
+  ]
+ ],
+ [
+  "# Y\n\n<!-- session: not-directly-below -->\n",
+  []
+ ],
+ [
+  "\ufeff# BOM\r\n<!-- session: bom1 -->\r\n",
+  [
+   "bom1"
+  ]
+ ]
+]

@@ -1,0 +1,546 @@
+//! The `Systemd` back-end: one transient user unit per job, started with `systemd-run --user`.
+
+use super::backend::{Backend, JobStats, LaunchError, OomSnapshot};
+use super::proc;
+use super::{cgroup, oom};
+use crate::core::config::Config;
+use crate::core::record::JobRecord;
+use crate::core::state::{guard_unit, State};
+use crate::core::{Error, Result};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+/// Name of the jobs slice a project slice belongs to: `jobs-proj.slice` -> `jobs.slice`, `jobrs-test.slice` -> `jobrs.slice`
+/// (systemd nests `a-b.slice` under `a.slice`).
+pub fn jobs_slice_of(slice: &str) -> Result<String> {
+    let stem = slice
+        .strip_suffix(".slice")
+        .ok_or_else(|| Error::Record(format!("slice {slice:?} does not end in .slice")))?;
+    match stem.split_once('-') {
+        Some((top, _)) if !top.is_empty() => Ok(format!("{top}.slice")),
+        _ => Err(Error::Record(format!("slice {slice:?} is not a project slice (no `-`)"))),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Systemd {
+    config: Config,
+    state: State,
+    /// Path written to `JOB_CONFIG` of each unit.
+    config_path: PathBuf,
+    /// The binary the unit runs as `<exe> _exec ID`.
+    exe: PathBuf,
+    /// Unit name is `<unit_prefix><id>.service`. `job-` in production; tests use `jobrs-test-`.
+    unit_prefix: String,
+    /// The slice that holds every project slice, e.g. `jobs.slice`.
+    jobs_slice: String,
+    /// Config variables set in the caller's environment (`config::env_overrides`), passed on to every unit.
+    config_env: Vec<(String, String)>,
+    /// Test runs only: the test jobs slice has no limit by design, so reading the cap from the config is no fallback to log.
+    unlimited_slice_by_design: bool,
+    /// Test runs only: `MemoryMax` of every unit, whatever the record says (the live PC's safety rule).
+    memory_max_override: Option<String>,
+}
+
+impl Systemd {
+    pub fn new(config: Config, config_path: PathBuf, exe: PathBuf, unit_prefix: &str, jobs_slice: &str) -> Self {
+        let state = config.state();
+        Systemd { config, state, config_path, exe, unit_prefix: unit_prefix.to_string(), jobs_slice: jobs_slice.to_string(), config_env: vec![], unlimited_slice_by_design: false, memory_max_override: None }
+    }
+
+    /// Pass these config variables (`name`, `value`) to every unit with `--setenv`.
+    pub fn with_config_env(mut self, vars: Vec<(String, String)>) -> Self {
+        self.config_env = vars;
+        self
+    }
+
+    /// Give every unit this `MemoryMax` (and no swap) instead of the record's `--mem`: for test runs on a live machine.
+    pub fn with_memory_max(mut self, max: &str) -> Self {
+        self.memory_max_override = Some(max.to_string());
+        self.unlimited_slice_by_design = true;
+        self
+    }
+
+    pub fn unit(&self, id: &str) -> String {
+        format!("{}{id}.service", self.unit_prefix)
+    }
+
+    fn systemctl(&self, args: &[&str], limit: Option<Duration>) -> Result<proc::Out> {
+        proc::run(Command::new("systemctl").arg("--user").args(args), limit)
+    }
+
+    /// The `systemd-run` arguments for a job (job.py:13362-13392, plus `JOB_CONFIG` and the resolved state folder).
+    pub fn launch_args(&self, rec: &JobRecord) -> Result<Vec<String>> {
+        let need = |k: &str| rec.str(k).ok_or_else(|| Error::Record(format!("{}: record has no `{k}`", rec.id())));
+        let id = rec.id();
+        let nice = match rec.get("nice") {
+            None => 10,
+            Some(v) => v.as_i64().ok_or_else(|| Error::Record(format!("{id}: `nice` is not an integer")))?,
+        };
+        let unit = format!("{}{id}", self.unit_prefix);
+        let mut a: Vec<String> = vec![
+            "--user".into(),
+            "--quiet".into(),
+            "--collect".into(),
+            format!("--unit={unit}"),
+            format!("--slice={}", need("slice")?),
+            format!("--description=job {id} [{}] {}", need("project")?, need("name")?),
+            "-p".into(),
+            format!("Nice={nice}"),
+            "-p".into(),
+            "CPUWeight=100".into(),
+            "-p".into(),
+            "TimeoutStopSec=30".into(),
+            // OOMPolicy=stop: once the kernel kills one process of the job, systemd stops the whole unit (the runner gets
+            // SIGTERM, ends the command's process group and records "out of memory"). OOMPolicy=kill would SIGKILL the
+            // runner too, so nothing would record the end.
+            "-p".into(),
+            "KillMode=mixed".into(),
+            "-p".into(),
+            "OOMPolicy=stop".into(),
+            format!("--working-directory={}", need("cwd")?),
+            format!("--setenv=JOB_CONFIG={}", self.config_path.display()),
+            format!("--setenv=JOBS_STATE={}", self.state.dir().display()),
+        ];
+        for (k, v) in &self.config_env {
+            if k != "JOB_CONFIG" && k != "JOBS_STATE" {
+                a.push(format!("--setenv={k}={v}"));
+            }
+        }
+        let mem = self.memory_max_override.as_deref().or_else(|| rec.str("mem_limit").filter(|m| !m.is_empty()));
+        if let Some(m) = mem {
+            a.extend(["-p".into(), format!("MemoryMax={m}"), "-p".into(), "MemorySwapMax=0".into()]);
+        }
+        a.extend([self.exe.display().to_string(), "_exec".into(), id.to_string()]);
+        Ok(a)
+    }
+
+    /// Stop the program with the missing item named unless this machine can run the `Systemd` back-end: systemd 246 or
+    /// newer, cgroup v2, and `cpu` and `memory` delegated to the user manager.
+    pub fn check_support() -> Result<()> {
+        let v = proc::run(Command::new("systemd-run").arg("--version"), Some(Duration::from_secs(10)))?;
+        let bad = || Error::Other(format!("cannot read the systemd version from {:?}", v.stdout.lines().next()));
+        let n: u32 = v.stdout.split_whitespace().nth(1).ok_or_else(bad)?.parse().map_err(|_| bad())?;
+        if n < 246 {
+            return Err(Error::Other(format!("systemd {n} is too old: the Systemd back-end needs 246 or newer")));
+        }
+        let ctl = Path::new(cgroup::ROOT).join("cgroup.controllers");
+        if !ctl.exists() {
+            return Err(Error::Other(format!("{} is missing: cgroup v2 is required", ctl.display())));
+        }
+        let m = proc::run(Command::new("systemctl").args(["--user", "show", "-p", "ControlGroup", "--value", "--", "-.slice"]), Some(Duration::from_secs(10)))?;
+        let cg = m.stdout.trim();
+        if !m.succeeded() || cg.is_empty() {
+            return Err(Error::Other(format!("cannot reach the user systemd manager: {}", m.stderr.trim())));
+        }
+        let sub = cgroup::dir(cg).join("cgroup.subtree_control");
+        let text = std::fs::read_to_string(&sub).map_err(|e| Error::io("read", &sub, e))?;
+        for c in ["cpu", "memory"] {
+            if !text.split_whitespace().any(|x| x == c) {
+                return Err(Error::Other(format!("`{c}` is not in {}: the user manager has no {c} controller", sub.display())));
+            }
+        }
+        Ok(())
+    }
+
+    /// `(ControlGroup, MemoryMax)` of the jobs slice from systemd. A slice that is not active has an empty cgroup.
+    fn jobs_slice_props(&self) -> Result<(Option<PathBuf>, Option<u64>)> {
+        let o = self.systemctl(&["show", &self.jobs_slice, "-p", "ControlGroup", "-p", "MemoryMax"], Some(Duration::from_secs(10)))?;
+        if !o.succeeded() {
+            return Err(Error::Other(format!("systemctl show {}: {}", self.jobs_slice, o.stderr.trim())));
+        }
+        parse_slice_props(&o.stdout, &self.jobs_slice)
+    }
+}
+
+/// The cap when the jobs slice says `MemoryMax=infinity`: the configured `mem_cap`, else 75 % of RAM (design section 7;
+/// Python's fixed 12 GiB is not used, other machines have other RAM). Each use is logged and counted.
+fn unlimited_slice_cap(config: &Config, slice: &str) -> Result<u64> {
+    let cap = config.mem_cap()?;
+    let source = if config.mem_cap_set.is_some() { "the configured `mem_cap`" } else { "75 % of RAM" };
+    // once per process: the memory guard asks every second
+    crate::core::fallback::used_once(&format!("{slice} {source}"), "jobs memory cap", format!("{slice} has MemoryMax=infinity"), &format!("{} ({source})", oom::gb(cap)));
+    Ok(cap)
+}
+
+/// Memory the jobs slice holds. A slice with no cgroup holds nothing (no job runs in it), unless `strict`: then it is an error.
+fn slice_held(cg: Option<PathBuf>, slice: &str, strict: bool) -> Result<u64> {
+    match cg {
+        Some(d) => cgroup::held(&d),
+        None if strict => Err(Error::Other(format!("{slice} has no cgroup, so its memory cannot be read"))),
+        None => Ok(0), // the slice has no cgroup: no job runs in it
+    }
+}
+
+fn parse_slice_props(text: &str, slice: &str) -> Result<(Option<PathBuf>, Option<u64>)> {
+    let (mut cg, mut max) = (None, None);
+    for line in text.lines() {
+        match line.split_once('=') {
+            Some(("ControlGroup", v)) if !v.is_empty() => cg = Some(cgroup::dir(v)),
+            Some(("MemoryMax", "infinity")) => max = None,
+            Some(("MemoryMax", v)) => {
+                max = Some(v.parse().map_err(|_| Error::Other(format!("systemctl show {slice}: bad MemoryMax {v:?}")))?)
+            }
+            _ => {}
+        }
+    }
+    Ok((cg, max))
+}
+
+/// `systemctl is-active` result: exit 0 is active, 3 is inactive or failed, 4 is no such unit. Any other exit (1: cannot reach
+/// the bus, say) says nothing about the unit and is an error, never "not active".
+fn is_active_from(o: &proc::Out, unit: &str) -> Result<bool> {
+    match o.code {
+        Some(0) => Ok(true),
+        Some(3 | 4) => Ok(false),
+        c => Err(Error::Other(format!("systemctl is-active {unit}: exit {c:?}: {}", o.stderr.trim()))),
+    }
+}
+
+/// `systemctl list-units` lines -> ids of the job units that exist (active, activating, deactivating, reloading).
+pub fn parse_live_units(text: &str, prefix: &str) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 3 || !matches!(f[2], "active" | "activating" | "deactivating" | "reloading") {
+            continue;
+        }
+        if let Some(id) = f[0].strip_prefix(prefix).and_then(|r| r.strip_suffix(".service")) {
+            if crate::core::record::is_job_id(id) {
+                ids.insert(id.to_string());
+            }
+        }
+    }
+    ids
+}
+
+impl Backend for Systemd {
+    fn unit_prefix(&self) -> &str {
+        &self.unit_prefix
+    }
+
+    fn launch(&self, rec: &JobRecord) -> std::result::Result<(), LaunchError> {
+        guard_unit("start", &self.unit(rec.id()))?;
+        let args = self.launch_args(rec)?;
+        let o = proc::run(Command::new("systemd-run").args(&args), Some(Duration::from_secs(30)))?;
+        if o.succeeded() {
+            Ok(())
+        } else {
+            Err(LaunchError::Start(format!("systemd-run failed: {}", o.stderr.trim())))
+        }
+    }
+
+    fn is_active(&self, id: &str) -> Result<bool> {
+        let o = self.systemctl(&["is-active", "--quiet", &self.unit(id)], Some(Duration::from_secs(10)))?;
+        is_active_from(&o, &self.unit(id))
+    }
+
+    fn live(&self) -> Result<HashSet<String>> {
+        let o = self.systemctl(&["list-units", &format!("{}*", self.unit_prefix), "--all", "--plain", "--no-legend"], Some(Duration::from_secs(10)))?;
+        if !o.succeeded() {
+            return Err(Error::Other(format!("systemctl list-units failed: {}", o.stderr.trim())));
+        }
+        Ok(parse_live_units(&o.stdout, &self.unit_prefix))
+    }
+
+    fn stop(&self, id: &str, grace: Duration) -> Result<()> {
+        guard_unit("stop", &self.unit(id))?;
+        let o = self.systemctl(&["stop", &self.unit(id)], Some(grace + Duration::from_secs(15)))?;
+        // A unit that is already gone is a stop that happened; anything else is a failure.
+        if o.succeeded() || o.stderr.contains("not loaded") {
+            Ok(())
+        } else {
+            Err(Error::Other(format!("systemctl stop {}: {}", self.unit(id), o.stderr.trim())))
+        }
+    }
+
+    fn freeze(&self, id: &str) -> Result<()> {
+        guard_unit("freeze", &self.unit(id))?;
+        let o = self.systemctl(&["freeze", &self.unit(id)], Some(Duration::from_secs(15)));
+        match o {
+            Ok(o) if o.succeeded() => Ok(()),
+            Ok(o) => Err(Error::Other(o.stderr.trim().to_string())),
+            Err(e) => {
+                // The kernel may finish freezing after systemctl gave up: undo it.
+                let thaw = match self.thaw(id) {
+                    Ok(()) => String::new(),
+                    Err(t) => format!("; thawing it again also failed, so it may be left frozen: {t}"),
+                };
+                Err(Error::Other(format!("timed out (a process stuck in I/O?): {e}{thaw}")))
+            }
+        }
+    }
+
+    fn thaw(&self, id: &str) -> Result<()> {
+        guard_unit("thaw", &self.unit(id))?;
+        let o = self.systemctl(&["thaw", &self.unit(id)], Some(Duration::from_secs(15)))?;
+        if o.succeeded() {
+            Ok(())
+        } else {
+            Err(Error::Other(o.stderr.trim().to_string()))
+        }
+    }
+
+    fn stats(&self, rec: &JobRecord) -> Option<JobStats> {
+        let cg = rec.str("cgroup")?;
+        let s = cgroup::stats(cg)?;
+        Some(JobStats {
+            cpu_usec: s.cpu_usec,
+            mem: s.mem,
+            mem_peak: s.mem_peak,
+            held: cgroup::held_or_gone(cg, cgroup::held(&cgroup::dir(cg))),
+            pids: s.pids,
+            runnable: cgroup::runnable(cg),
+            io: cgroup::io(cg),
+            cpu_some_usec: s.cpu_some_usec,
+            cpu_full_usec: s.cpu_full_usec,
+        })
+    }
+
+    fn jobs_cap(&self) -> Result<u64> {
+        match self.jobs_slice_props()?.1 {
+            Some(n) => Ok(n),
+            None if self.unlimited_slice_by_design => self.config.mem_cap(),
+            None => unlimited_slice_cap(&self.config, &self.jobs_slice),
+        }
+    }
+
+    fn jobs_held(&self) -> Result<u64> {
+        slice_held(self.jobs_slice_props()?.0, &self.jobs_slice, false)
+    }
+
+    fn ensure_jobs_slice(&self) -> Result<()> {
+        let o = self.systemctl(&["start", "--", &self.jobs_slice], Some(Duration::from_secs(30)))?;
+        if o.code != Some(0) {
+            return Err(Error::Other(format!("cannot start {}: {}", self.jobs_slice, o.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    fn jobs_held_strict(&self) -> Result<u64> {
+        slice_held(self.jobs_slice_props()?.0, &self.jobs_slice, true)
+    }
+
+    fn cgroup_held(&self, cg: &str) -> Result<u64> {
+        cgroup::held(&cgroup::dir(cg))
+    }
+
+    fn oom_snapshot(&self, cgroup_rel: &str) -> OomSnapshot {
+        OomSnapshot(cgroup::oom_events(cgroup_rel))
+    }
+
+    fn oom_note(&self, rec: &JobRecord, cg: &str, before: &OomSnapshot) -> Option<String> {
+        let kills = cgroup::oom_kill(cg);
+        if kills == 0 {
+            return None;
+        }
+        // These readings only word the note; the kill itself is certain, so a failed reading degrades the words, not the fact.
+        let slice = match self.jobs_slice_props() {
+            // fallback: no jobs slice folder: the kill note names no folder; the kill itself is certain
+            Ok(p) => p.0.unwrap_or_default(),
+            Err(e) => {
+                crate::core::fallback::used("memory-kill note", e, "no jobs slice folder");
+                PathBuf::new()
+            }
+        };
+        // fallback: logged each time by fallback::used
+        let cap_text = self.jobs_cap().map(oom::gb).unwrap_or_else(|e| {
+            crate::core::fallback::used("memory-kill note", e, "`?` for the jobs cap");
+            "?".into()
+        });
+        let limit = oom::oom_limit(cg, &before.0, rec, &slice, &cap_text);
+        let capped = oom::oom_cap_hit(cg, &before.0, &slice);
+        let peak = cgroup::stats(cg).and_then(|s| s.mem_peak);
+        let others = if capped { self.others(rec.id()) } else { vec![] };
+        Some(oom::kill_note(kills, &limit, &oom::oom_hint(peak, capped, &others)))
+    }
+
+    fn own_cgroup(&self) -> Result<String> {
+        cgroup::own()
+    }
+}
+
+impl Systemd {
+    /// `(name, bytes held)` of the other live jobs with a readable cgroup, largest first.
+    fn others(&self, skip: &str) -> Vec<(String, u64)> {
+        let scan = match crate::core::state::all_jobs(&self.state) {
+            Ok(s) => s,
+            Err(e) => {
+                // the hint is only advice added to a kill note: leave the list out and say why
+                crate::core::fallback::used_once("others", "other jobs in a memory-kill note", e, "no list");
+                return vec![];
+            }
+        };
+        let mut out: Vec<(String, u64)> = scan
+            .jobs
+            .iter()
+            .filter(|j| j.id() != skip && matches!(j.state(), "running" | "paused"))
+            .filter_map(|j| {
+                let cg = j.str("cgroup")?;
+                let held = cgroup::held_or_gone(cg, self.cgroup_held(cg)).filter(|h| *h > 0)?;
+                // fallback: a job with no name is shown by its ID
+                Some((j.str("name").unwrap_or(j.id()).to_string(), held))
+            })
+            .collect();
+        out.sort_by_key(|x| std::cmp::Reverse(x.1));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::config::Config;
+
+    #[test]
+    fn a_slice_with_no_cgroup_holds_nothing_for_the_start_check_and_is_an_error_for_the_guard() {
+        assert_eq!(slice_held(None, "jobs.slice", false).unwrap(), 0);
+        assert!(slice_held(None, "jobs.slice", true).unwrap_err().to_string().contains("jobs.slice has no cgroup"));
+    }
+
+    fn sd() -> Systemd {
+        let cfg = Config::parse(None, "x", &|n| match n {
+            "HOME" => Some("/hm/u".into()),
+            "JOBS_STATE" => Some("/state/dir".into()),
+            _ => None,
+        })
+        .unwrap();
+        Systemd::new(cfg, "/cfg/job.toml".into(), "/bin/job".into(), "job-", "jobs.slice")
+    }
+
+    fn rec(extra: &str) -> JobRecord {
+        JobRecord::parse(&format!(
+            r#"{{"id":"1217-110000-ab05","state":"starting","name":"sleep","project":"proj","slice":"jobs-proj.slice","cwd":"/w","nice":10{extra}}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn launch_args_follow_python() {
+        // Expected from job.py launch() (13362-13392): the same flags in the same order; design section 5 adds the two
+        // --setenv (JOB_CONFIG, resolved state folder) and the binary in place of python3 + job.py.
+        let a = sd().launch_args(&rec("")).unwrap();
+        let expect = [
+            "--user",
+            "--quiet",
+            "--collect",
+            "--unit=job-1217-110000-ab05",
+            "--slice=jobs-proj.slice",
+            "--description=job 1217-110000-ab05 [proj] sleep",
+            "-p",
+            "Nice=10",
+            "-p",
+            "CPUWeight=100",
+            "-p",
+            "TimeoutStopSec=30",
+            "-p",
+            "KillMode=mixed",
+            "-p",
+            "OOMPolicy=stop",
+            "--working-directory=/w",
+            "--setenv=JOB_CONFIG=/cfg/job.toml",
+            "--setenv=JOBS_STATE=/state/dir",
+            "/bin/job",
+            "_exec",
+            "1217-110000-ab05",
+        ];
+        assert_eq!(a, expect);
+    }
+
+    #[test]
+    fn config_variables_are_passed_after_the_state_folder() {
+        let a = sd().with_config_env(vec![("JOBS_MEM_CAP".into(), "300M".into()), ("JOBS_STATE".into(), "/ignored".into())]).launch_args(&rec("")).unwrap();
+        let i = a.iter().position(|x| x == "--setenv=JOBS_STATE=/state/dir").unwrap();
+        assert_eq!(a[i + 1], "--setenv=JOBS_MEM_CAP=300M");
+        assert_eq!(a[i + 2], "/bin/job");
+    }
+
+    #[test]
+    fn mem_limit_adds_a_hard_cap_before_the_command() {
+        let a = sd().launch_args(&rec(r#","mem_limit":"256M""#)).unwrap();
+        let i = a.iter().position(|x| x == "MemoryMax=256M").unwrap();
+        assert_eq!(a[i - 1], "-p");
+        assert_eq!(a[i + 1..i + 3], ["-p", "MemorySwapMax=0"]);
+        assert_eq!(a[i + 3], "/bin/job");
+        let none = sd().launch_args(&rec(r#","mem_limit":null"#)).unwrap();
+        assert!(!none.iter().any(|x| x.starts_with("MemoryMax")));
+    }
+
+    #[test]
+    fn test_prefix_changes_the_unit_name() {
+        let mut s = sd();
+        s.unit_prefix = "jobrs-test-".into();
+        let a = s.launch_args(&rec("")).unwrap();
+        assert!(a.contains(&"--unit=jobrs-test-1217-110000-ab05".to_string()));
+        assert_eq!(s.unit("x"), "jobrs-test-x.service");
+    }
+
+    #[test]
+    fn missing_record_keys_are_errors() {
+        let r = JobRecord::parse(r#"{"id":"1217-110000-ab05","state":"starting"}"#).unwrap();
+        assert!(sd().launch_args(&r).unwrap_err().to_string().contains("slice"));
+    }
+
+    #[test]
+    fn jobs_slice_from_project_slice() {
+        assert_eq!(jobs_slice_of("jobs-alpha_main.slice").unwrap(), "jobs.slice");
+        assert_eq!(jobs_slice_of("jobrs-test.slice").unwrap(), "jobrs.slice");
+        assert!(jobs_slice_of("jobs.slice").is_err());
+        assert!(jobs_slice_of("x").is_err());
+    }
+
+    #[test]
+    fn list_units_parse() {
+        let t = "  job-1217-101344-08fc.service  loaded active   running job 1217-101344-08fc [p] x\n\
+                 job-1217-101345-832c.service  loaded inactive dead    job\n\
+                 job-1217-101346-8958.service  loaded deactivating stop-sigterm job\n\
+                 jobs-analytics.service  loaded active running x\n\
+                 job-notanid.service loaded active running y\n";
+        let ids = parse_live_units(t, "job-");
+        let mut v: Vec<_> = ids.into_iter().collect();
+        v.sort();
+        assert_eq!(v, ["1217-101344-08fc", "1217-101346-8958"]);
+    }
+
+    #[test]
+    fn slice_props() {
+        let (cg, max) = parse_slice_props("ControlGroup=/user.slice/jobs.slice\nMemoryMax=12884901888\n", "jobs.slice").unwrap();
+        assert_eq!((cg.unwrap(), max), (PathBuf::from("/sys/fs/cgroup/user.slice/jobs.slice"), Some(12884901888)));
+        let (cg, max) = parse_slice_props("ControlGroup=\nMemoryMax=infinity\n", "jobs.slice").unwrap();
+        assert_eq!((cg, max), (None, None));
+        assert!(parse_slice_props("MemoryMax=lots\n", "jobs.slice").is_err());
+    }
+
+    #[test]
+    fn is_active_says_not_active_only_for_exit_3_and_4() {
+        let out = |code| proc::Out { code, stdout: String::new(), stderr: "Failed to connect to bus".into() };
+        assert!(is_active_from(&out(Some(0)), "u").unwrap());
+        assert!(!is_active_from(&out(Some(3)), "u").unwrap() && !is_active_from(&out(Some(4)), "u").unwrap());
+        for bad in [Some(1), Some(2), None] {
+            assert!(is_active_from(&out(bad), "u").unwrap_err().to_string().contains("Failed to connect to bus"), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_unlimited_slice_uses_the_cap_and_says_so() {
+        let cfg = |vars: &'static [(&'static str, &'static str)]| {
+            Config::parse(None, "x", &move |n| vars.iter().find(|(k, _)| *k == n).map(|(_, v)| v.to_string())).unwrap()
+        };
+        let before = crate::core::fallback::count();
+        assert_eq!(unlimited_slice_cap(&cfg(&[("HOME", "/h"), ("JOBS_MEM_CAP", "3G")]), "jobs.slice").unwrap(), 3 << 30);
+        let ram = unlimited_slice_cap(&cfg(&[("HOME", "/h")]), "jobs.slice").unwrap();
+        assert_eq!(ram, crate::core::config::mem_total_bytes().unwrap() / 4 * 3);
+        assert!(crate::core::fallback::count() >= before + 2, "each use is counted");
+    }
+
+    #[test]
+    fn this_machine_supports_the_backend() {
+        if std::process::Command::new("systemctl").args(["--user", "show-environment"]).output().is_ok_and(|o| o.status.success()) {
+            Systemd::check_support().unwrap();
+        } else {
+            eprintln!("skipped this_machine_supports_the_backend: needs a systemd user manager (systemctl --user), and none answers here");
+        }
+    }
+}

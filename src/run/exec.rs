@@ -1,0 +1,980 @@
+//! The runner (`job _exec ID`): runs inside the job's unit. It waits for `--after` jobs, memory and the GPU, runs the command
+//! with its output in the log, and writes the end state (job.py:13429 `cmd_exec`).
+
+use super::backend::{Backend, OomSnapshot};
+use super::gpu::{wait_for_gpu, GpuProbe, NvidiaSmi, Turn};
+use super::on;
+use super::backend::UNIT_PREFIX_KEY;
+use super::choose::{runner_kind, Kind};
+use super::posix::{Posix, MEMORY_MAX_ENV};
+use super::systemd::{jobs_slice_of, Systemd};
+use super::{cgroup, env, memcheck, preflight, reason};
+use crate::core::config::{config_path, Config};
+use crate::core::record::{JobRecord, LIVE};
+use crate::core::state::{open_append, remove_file, FileLock, State};
+use crate::core::units::fmt_dur;
+use crate::core::{when, Error, Result};
+use rustix::process::{kill_process_group, Pid, Signal};
+use serde_json::Value;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The command's `oom_score_adj`: the kernel kills it before the runner that records the end.
+pub const CHILD_OOM_ADJ: &str = "300";
+
+/// Waits of the runner's loops.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// Between looks at the `--after` jobs.
+    pub after_poll: Duration,
+    /// A job waiting for memory looks again this often.
+    pub mem_wait: Duration,
+    /// Between looks at the GPU queue.
+    pub gpu_poll: Duration,
+    /// Between looks at the running command.
+    pub child_poll: Duration,
+    /// After SIGTERM, the command's process group gets SIGKILL after this long (systemd's own backstop is 30 s).
+    pub kill_after: Duration,
+    /// Between memory-limit readings by a back-end that enforces `--mem` itself.
+    pub watch_every: Duration,
+    /// Between GPU utilisation readings while a `--gpu` job's command runs (`gpu_busy_sec`).
+    pub gpu_sample: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing {
+            after_poll: Duration::from_secs(3),
+            mem_wait: Duration::from_secs(memcheck::WAIT_S),
+            gpu_poll: Duration::from_secs(2),
+            child_poll: Duration::from_millis(250),
+            kill_after: Duration::from_secs(20),
+            watch_every: Duration::from_secs(1),
+            gpu_sample: Duration::from_secs(5),
+        }
+    }
+}
+
+/// A stop request (SIGTERM or SIGINT) and the command's process group, if it runs.
+#[derive(Debug, Default)]
+pub struct Stop {
+    flag: AtomicBool,
+    at: Mutex<Option<Instant>>,
+    child_pgid: AtomicI32,
+}
+
+impl Stop {
+    pub fn is_set(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    /// Record the request (the first one's time) and send SIGTERM to the command's process group.
+    pub fn request(&self) {
+        if !self.flag.swap(true, Ordering::SeqCst) {
+            *self.at.lock().expect("stop lock") = Some(Instant::now());
+        }
+        self.signal(Signal::TERM);
+    }
+
+    fn since(&self) -> Option<Duration> {
+        self.at.lock().expect("stop lock").map(|t| t.elapsed())
+    }
+
+    fn signal(&self, sig: Signal) {
+        if let Some(pg) = Pid::from_raw(self.child_pgid.load(Ordering::SeqCst)) {
+            match kill_process_group(pg, sig) {
+                Ok(()) => {}
+                // fallback: ESRCH means the group has already ended, as Python's ProcessLookupError
+                Err(rustix::io::Errno::SRCH) => {}
+                Err(e) => eprintln!("job: cannot send {sig:?} to process group {}: {e}", pg.as_raw_nonzero()),
+            }
+        }
+    }
+}
+
+/// Install SIGTERM and SIGINT handlers before anything else, so an early `job stop` is still recorded as `stopped`.
+pub fn install_signals() -> Result<Arc<Stop>> {
+    let stop = Arc::new(Stop::default());
+    let mut sigs = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT])
+        .map_err(|e| Error::Other(format!("cannot install signal handlers: {e}")))?;
+    let s = stop.clone();
+    std::thread::spawn(move || {
+        for _ in sigs.forever() {
+            s.request();
+        }
+    });
+    Ok(stop)
+}
+
+pub struct Ctx<'a> {
+    pub state: &'a State,
+    pub cfg: &'a Config,
+    pub be: &'a dyn Backend,
+    pub probe: &'a dyn GpuProbe,
+    pub timing: Timing,
+    pub home: &'a Path,
+}
+
+/// Entry point of `job _exec ID`. Exit 0 when the end was recorded (whatever the command's exit); 1 when the runner itself
+/// failed (the cause is on stderr and, when the record can be written, in the record's note).
+pub fn main(id: &str) -> ExitCode {
+    match from_env(id) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("job _exec {id}: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn from_env(id: &str) -> Result<()> {
+    let stop = install_signals()?;
+    let cfg = Config::load()?;
+    let state = cfg.state();
+    match setup_and_run(&cfg, &state, id, &stop) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            // Record the cause so the job does not sit as live until it is marked lost; if even that fails, say so too.
+            let note = format!("the runner failed: {e}");
+            match state.update_job(id, |r| {
+                if r.is_live() {
+                    r.set("state", "failed");
+                    r.set("ended", when::now());
+                    r.set("note", note.clone());
+                }
+            }) {
+                Ok(_) => match remove_file(&state.env_path(id)) {
+                    Ok(_) => Err(e),
+                    Err(e3) => Err(Error::Other(format!("{e}; and the environment file could not be removed: {e3}"))),
+                },
+                Err(e2) => Err(Error::Other(format!("{e}; and the record could not be updated: {e2}"))),
+            }
+        }
+    }
+}
+
+fn setup_and_run(cfg: &Config, state: &State, id: &str, stop: &Stop) -> Result<()> {
+    let rec = state.read_job(id)?;
+    let exe = std::env::current_exe().map_err(|e| Error::Other(format!("cannot find the running binary: {e}")))?;
+    let cfg_path = config_path(&crate::core::config::real_env)?;
+    let (be, probe): (Box<dyn Backend>, Box<dyn GpuProbe>) = match runner_kind()? {
+        Kind::Posix => {
+            // The runner leads its own session (a launcher's `sh` is gone) and, on Linux, adopts the command's orphans.
+            rustix::process::setsid().map_err(|e| Error::Other(format!("cannot start a session for the runner: {e}")))?;
+            #[cfg(target_os = "linux")]
+            rustix::process::set_child_subreaper(Some(rustix::process::getpid())).map_err(|e| Error::Other(format!("cannot become a child subreaper: {e}")))?;
+            // fallback: a record with no unit prefix is Python's, whose prefix is `job-`
+            let prefix = rec.str(UNIT_PREFIX_KEY).unwrap_or(super::backend::DEFAULT_UNIT_PREFIX).to_string();
+            let mut be = Posix::new(cfg.clone(), cfg_path, exe, &prefix);
+            if let Some(m) = env_opt(MEMORY_MAX_ENV)? {
+                be = be.with_memory_max(&m);
+            }
+            (Box::new(be), Box::new(NvidiaSmi::posix(cfg)))
+        }
+        Kind::Systemd => {
+            let slice = rec.str("slice").ok_or_else(|| Error::Record(format!("{id}: record has no `slice`")))?;
+            let jobs_slice = jobs_slice_of(slice)?;
+            let cg = cgroup::own()?;
+            // The unit is named `<prefix><id>.service`; the runner asks about units with the same prefix.
+            let prefix = cg
+                .rsplit('/')
+                .next()
+                .and_then(|n| n.strip_suffix(&format!("{id}.service")))
+                .ok_or_else(|| Error::Other(format!("not running in a unit named <prefix>{id}.service (cgroup {cg})")))?
+                .to_string();
+            (Box::new(Systemd::new(cfg.clone(), cfg_path, exe, &prefix, &jobs_slice)), Box::new(NvidiaSmi::new(cfg, &jobs_slice)))
+        }
+    };
+    let home = std::env::var("HOME").map(std::path::PathBuf::from).map_err(|_| Error::Config("HOME is not set".into()))?;
+    let ctx = Ctx { state, cfg, be: &*be, probe: &*probe, timing: Timing::default(), home: &home };
+    run(&ctx, id, stop)
+}
+
+/// An environment variable that may be unset (None); any other failure is an error.
+fn env_opt(name: &str) -> Result<Option<String>> {
+    match std::env::var(name) {
+        Ok(v) => Ok(Some(v)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(e) => Err(Error::Config(format!("{name}: {e}"))),
+    }
+}
+
+fn stamp() -> Result<String> {
+    when::format_in(when::now(), &when::local_zone(), "%Y-%m-%d %H:%M:%S")
+}
+
+/// Python's `str(value)` for the few fields written into the log header.
+fn py_str(v: Option<&Value>) -> String {
+    match v {
+        None | Some(Value::Null) => "None".into(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Bool(b)) => if *b { "True" } else { "False" }.into(),
+        Some(o) => o.to_string(),
+    }
+}
+
+fn need_str<'a>(rec: &'a JobRecord, k: &str) -> Result<&'a str> {
+    rec.str(k).ok_or_else(|| Error::Record(format!("{}: record has no `{k}`", rec.id())))
+}
+
+fn stop_note(state: &State, id: &str, place: &str) -> Result<String> {
+    let by = state.read_job(id)?.str("stopped_by").filter(|b| !b.is_empty()).map(str::to_string);
+    // fallback: no session name means no "from" text
+    Ok(["stopped".to_string(), by.map(|b| format!("from {b}")).unwrap_or_default(), place.to_string()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" "))
+}
+
+fn rc_of(s: std::process::ExitStatus) -> i64 {
+    // fallback: a status with neither code nor signal cannot occur; 0 for the signal
+    s.code().map(i64::from).unwrap_or_else(|| -(s.signal().unwrap_or(0) as i64))
+}
+
+/// `round(x, 1)` of Python (correctly rounded decimal, half to even on the exact binary value).
+/// Adds utilisation x time since the last reading to a GPU job's busy seconds. A reading that gives nothing (no `nvidia-smi`, or it
+/// failed) adds nothing, logged and counted once, as Python's `gpu_sample` does silently.
+fn gpu_sample(probe: &dyn GpuProbe, busy: &mut Option<(f64, Instant)>) {
+    let Some((b, t)) = busy.as_mut() else { return };
+    let now = Instant::now();
+    match probe.util() {
+        Ok(Some(u)) => *b += u / 100.0 * now.duration_since(*t).as_secs_f64(),
+        // fallback: a missing reading adds nothing, as Python
+        Ok(None) => {
+            crate::core::fallback::used_once("none", "GPU busy reading", "no GPU utilisation to read", "no GPU time added");
+        }
+        Err(e) => {
+            crate::core::fallback::used_once("err", "GPU busy reading", e, "no GPU time added");
+        }
+    }
+    *t = now;
+}
+
+fn round1(x: f64) -> f64 {
+    format!("{x:.1}").parse().expect("a formatted float parses")
+}
+
+/// Run one job to its end state. `Ok` means the end (or a stop, a skip, back to held) is recorded.
+pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
+    let state = ctx.state;
+    let rec = state.read_job(id)?;
+    let mut envmap = state.read_env(id)?;
+    env::repoint_pyhook(&mut envmap, &ctx.cfg.opt_root.join("jobs/pyhook"), &env::ensure_pyhook(state)?);
+    let cg = ctx.be.own_cgroup()?;
+    let pid = std::process::id();
+    let mut log = open_append(&state.log_path(id))?;
+
+    let after = rec.after()?;
+    if !after.is_empty() {
+        // --after: wait until every dependency is done; give up if one of them did not succeed.
+        state.update_job(id, |r| {
+            r.set("state", "waiting");
+            r.set("cgroup", cg.clone());
+            r.set("unit_pid", pid);
+        })?;
+        loop {
+            if stop.is_set() {
+                let note = stop_note(state, id, &format!("while waiting for {}", after.join(", ")))?;
+                state.update_job(id, |r| {
+                    r.set("state", "stopped");
+                    r.set("ended", when::now());
+                    r.set("note", note.clone());
+                })?;
+                remove_file(&state.env_path(id))?;
+                return Ok(());
+            }
+            let mut deps: Vec<JobRecord> = Vec::new();
+            for d in &after {
+                deps.push(match state.read_job_opt(d)? {
+                    Some(r) => r,
+                    // a dependency whose record is gone (pruned) counts as lost, as in Python; an unreadable one is an error
+                    None => JobRecord::parse(&format!(r#"{{"id":{},"state":"lost"}}"#, Value::String(d.clone()))).expect("a literal record"),
+                });
+            }
+            super::control::reconcile(state, ctx.be, &mut deps)?;
+            let bad: Vec<&JobRecord> = deps.iter().filter(|d| !LIVE.contains(&d.state()) && !matches!(d.state(), "done" | "held")).collect();
+            if !bad.is_empty() {
+                let note = format!("skipped: {}", bad.iter().map(|d| format!("{} {}", d.id(), d.state())).collect::<Vec<_>>().join(", "));
+                use std::io::Write;
+                log.write_all(format!("### {} {note}\n", stamp()?).as_bytes()).map_err(|e| Error::io("write", &state.log_path(id), e))?;
+                state.update_job(id, |r| {
+                    r.set("state", "skipped");
+                    r.set("ended", when::now());
+                    r.set("note", note.clone());
+                })?;
+                remove_file(&state.env_path(id))?;
+                return Ok(());
+            }
+            // held dependencies are not started yet (or put back): wait, do not skip
+            let held: Vec<&str> = deps.iter().filter(|d| d.state() == "held").map(|d| d.id()).collect();
+            let want: Option<String> = (!held.is_empty()).then(|| format!("waiting for held job {}", held.join(", ")));
+            if state.read_job(id)?.str("note").map(str::to_string) != want {
+                // fallback: no note means null
+                state.update_job(id, |r| r.set("note", want.clone().map(Value::String).unwrap_or(Value::Null)))?;
+            }
+            if deps.iter().all(|d| d.state() == "done") {
+                break;
+            }
+            std::thread::sleep(ctx.timing.after_poll);
+        }
+    }
+
+    let back_to_held = |why: String| -> Result<()> {
+        // ready to be started again once fixed; the environment file stays
+        state.update_job(id, |r| {
+            r.set("state", "held");
+            r.set("blocked", why.clone());
+            for k in ["started", "queued_at", "cgroup", "unit_pid", "gpu_wait", "launched", "note"] {
+                r.set(k, Value::Null);
+            }
+        })?;
+        Ok(())
+    };
+    let disks = |rec: &JobRecord| -> Result<Option<preflight::Disks>> {
+        if rec.f64("disk").is_some_and(|d| d != 0.0) {
+            Ok(Some(preflight::read_disks(ctx.cfg)?))
+        } else {
+            Ok(None)
+        }
+    };
+
+    // before waiting for memory: a job that can never fit goes back to held, not into the wait
+    if let Some(why) = preflight::preflight(state, ctx.be, &rec, disks(&rec)?.as_ref(), ctx.home)? {
+        return back_to_held(why);
+    }
+    // before the GPU queue: never hold the GPU while waiting for memory
+    // an --on job holds only its ssh client here: no PC memory check
+    let on_name = rec.str("on").filter(|o| !o.is_empty()).map(String::from);
+    let is_on = on_name.is_some();
+    let mem_wait = if is_on { Some(on::ON_MEM) } else { memcheck::wait_for_memory(state, ctx.be, id, &rec, &|| stop.is_set(), ctx.timing.mem_wait)? };
+    let need = match mem_wait {
+        Some(n) => n,
+        None => {
+            let note = stop_note(state, id, "while waiting for memory")?;
+            let g = state.lock_db()?;
+            let mut r = state.read_job(id)?;
+            r.remove("mem_wait");
+            r.set("state", "stopped");
+            r.set("ended", when::now());
+            r.set("note", note);
+            state.write_job(&g, &mut r)?;
+            drop(g);
+            remove_file(&state.env_path(id))?;
+            return Ok(());
+        }
+    };
+    let mut gpu_lock: Option<FileLock> = None;
+    // the machine's own queue, not the PC's GPU one
+    if let Some(on_name) = &on_name {
+        if !on::queue_wait(state, ctx.be, id, &rec, &|| stop.is_set(), ctx.timing.gpu_poll)? {
+            let note = stop_note(state, id, &format!("while waiting for {on_name}"))?;
+            state.update_job(id, |r| {
+                r.set("state", "stopped");
+                r.set("ended", when::now());
+                r.set("note", note.clone());
+            })?;
+            remove_file(&state.env_path(id))?;
+            return Ok(());
+        }
+    }
+    if rec.bool("gpu") == Some(true) {
+        let mark = |r: &mut JobRecord| {
+            r.set("cgroup", cg.clone());
+            r.set("unit_pid", pid);
+        };
+        match wait_for_gpu(state, ctx.be, ctx.probe, id, &mark, &|| stop.is_set(), ctx.timing.gpu_poll)? {
+            Turn::Taken(l) => gpu_lock = Some(l),
+            Turn::Stopped => {
+                let note = stop_note(state, id, "while queued for the GPU")?;
+                state.update_job(id, |r| {
+                    r.set("state", "stopped");
+                    r.set("ended", when::now());
+                    r.set("note", note.clone());
+                })?;
+                remove_file(&state.env_path(id))?;
+                return Ok(());
+            }
+        }
+    }
+    // things may have changed while it waited
+    if let Some(why) = preflight::preflight(state, ctx.be, &rec, disks(&rec)?.as_ref(), ctx.home)? {
+        return back_to_held(why);
+    }
+
+    // A job paused while it waited (nothing of it runs yet to freeze) starts only once it is resumed.
+    let started = loop {
+        let g = state.lock_db()?;
+        let mut r = state.read_job(id)?;
+        if r.state() != "paused" {
+            let started = when::now();
+            r.set("state", "running");
+            r.set("started", started);
+            r.set("cgroup", cg.clone());
+            r.set("unit_pid", pid);
+            r.set("mem_need", need);
+            state.write_job(&g, &mut r)?;
+            break started;
+        }
+        drop(g);
+        if stop.is_set() {
+            let note = stop_note(state, id, "while paused")?;
+            state.update_job(id, |r| {
+                r.set("state", "stopped");
+                r.set("ended", when::now());
+                r.set("note", note.clone());
+            })?;
+            remove_file(&state.env_path(id))?;
+            return Ok(());
+        }
+        std::thread::sleep(ctx.timing.child_poll);
+    };
+    let oom0: OomSnapshot = ctx.be.oom_snapshot(&cg);
+    let header = format!(
+        "### job {id} [{}] by {} -- {}\n### {}  cwd={}  threads={}\n### $ {}\n",
+        py_str(rec.get("project")),
+        py_str(rec.get("by")),
+        py_str(rec.get("why")),
+        stamp()?,
+        py_str(rec.get("cwd")),
+        py_str(rec.get("threads")),
+        py_str(rec.get("cmd"))
+    );
+    {
+        use std::io::Write;
+        log.write_all(header.as_bytes()).map_err(|e| Error::io("write", &state.log_path(id), e))?;
+    }
+    let log_err = log.try_clone().map_err(|e| Error::io("duplicate", &state.log_path(id), e))?;
+    let mut cmd = Command::new("/bin/bash");
+    cmd.arg("-c")
+        .arg(need_str(&rec, "cmd")?)
+        .current_dir(need_str(&rec, "cwd")?)
+        .env_clear()
+        .envs(&envmap)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_err));
+    // SAFETY: the closure runs between fork and exec and calls only async-signal-safe syscalls without allocating
+    // (`setsid`, `open`, `write`, `close`); an error makes the spawn fail loudly with its cause.
+    unsafe {
+        cmd.pre_exec(|| {
+            rustix::process::setsid().map_err(std::io::Error::from)?;
+            let fd = rustix::fs::open(rustix::cstr!("/proc/self/oom_score_adj"), rustix::fs::OFlags::WRONLY, rustix::fs::Mode::empty())
+                .map_err(std::io::Error::from)?;
+            rustix::io::write(&fd, CHILD_OOM_ADJ.as_bytes()).map_err(std::io::Error::from)?;
+            Ok(())
+        });
+    }
+    // fallback: message text only
+    // fallback: the directory name in this error message only; a record without one shows a question mark
+    let mut child = cmd.spawn().map_err(|e| Error::Other(format!("cannot start the command (bash -c in {}): {e}", rec.str("cwd").unwrap_or("?"))))?;
+    stop.child_pgid.store(child.id() as i32, Ordering::SeqCst); // setsid: the group id is the pid
+    ctx.be.note_command(id, child.id())?;
+    if stop.is_set() {
+        stop.request();
+    }
+    let mut watched: Option<Instant> = None;
+    // a --gpu job's GPU busy time: utilisation x time since the last reading (job.py `gpu_sample`)
+    let mut gpu_busy: Option<(f64, Instant)> = (rec.bool("gpu") == Some(true)).then(|| (0.0, Instant::now()));
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| Error::Other(format!("cannot wait for the command: {e}")))? {
+            break s;
+        }
+        // orphans of the command that have ended are collected now, not at the end (a zombie holds a process slot)
+        ctx.be.reap_orphans(child.id())?;
+        // A back-end with no cgroup limit enforces `--mem` here; over it, the job is stopped like `job stop` does.
+        if watched.is_none_or(|t| t.elapsed() >= ctx.timing.watch_every) {
+            watched = Some(Instant::now());
+            if ctx.be.watch(&rec, &cg).is_some() {
+                stop.request();
+            }
+        }
+        if gpu_busy.as_ref().is_some_and(|(_, t)| t.elapsed() >= ctx.timing.gpu_sample) {
+            gpu_sample(ctx.probe, &mut gpu_busy);
+        }
+        // KillMode=mixed: systemd signals only this runner; escalate ourselves before its 30 s timeout.
+        if stop.since().is_some_and(|t| t > ctx.timing.kill_after) {
+            stop.signal(Signal::KILL);
+        }
+        std::thread::sleep(ctx.timing.child_poll);
+    };
+    let rc = rc_of(status);
+    gpu_sample(ctx.probe, &mut gpu_busy);
+    ctx.be.cleanup(&cg)?;
+    let final_peak = ctx.be.final_peak();
+
+    let cur = state.read_job(id)?;
+    let s = ctx.be.stats(&cur);
+    if s.is_none() {
+        crate::core::fallback::used("end-of-run readings", format!("no cgroup readings for {id}"), "cpu_sec and mem_peak null");
+    }
+    let oom_note = ctx.be.oom_note(&cur, &cg, &oom0);
+    let (end_state, note): (&str, Option<String>) = if let Some(n) = oom_note {
+        ("failed", Some(n))
+    } else if stop.is_set() {
+        let by = cur.str("stopped_by").filter(|b| !b.is_empty()).is_some();
+        ("stopped", if by { Some(stop_note(state, id, "")?) } else { None })
+    } else {
+        (if rc == 0 { "done" } else { "failed" }, None)
+    };
+    // --fetch: only a run that ended `done` is fetched; a failed fetch fails the job, with the cause
+    let (end_state, note, fetched) = if is_on {
+        let mut lg = open_append(&state.log_path(id))?;
+        let e = on::fetch_if_done(&["ssh"], &["rsync"], (&ctx.cfg.machines_file, &ctx.cfg.never_on), &rec, end_state, note, &mut lg);
+        (e.state, e.note, e.fetched)
+    } else {
+        (end_state.to_string(), note, None)
+    };
+    {
+        use std::io::Write;
+        let footer = format!(
+            "\n### {} {end_state} (exit {rc}) after {}{}\n",
+            stamp()?,
+            fmt_dur(Some(when::now() - started)),
+            // fallback: no note means no text
+            note.as_ref().map(|n| format!("  {n}")).unwrap_or_default()
+        );
+        // the command has ended, so no one else writes the log now
+        open_append(&state.log_path(id))?.write_all(footer.as_bytes()).map_err(|e| Error::io("write", &state.log_path(id), e))?;
+    }
+    let why_failed = (end_state == "failed").then(|| {
+        // once, from the log's tail (the footer line is already in it)
+        // fallback: logged each time by fallback::used
+        let cap = ctx.be.jobs_cap_text().unwrap_or_else(|e| {
+            crate::core::fallback::used("jobs cap text", e, "`?`");
+            "?".into()
+        });
+        reason::failure_reason(&reason::tail_text(&state.log_path(id), 200), 160, &cap)
+    });
+    let cpu_sec = s.as_ref().map(|s| round1(s.cpu_usec as f64 / 1e6));
+    // CPU pressure: `cpu_wait_sec` = some thread waited for a CPU, `cpu_stall_sec` = all did (null without a reading)
+    let psi = |u: Option<u64>| u.map(|u| round1(u as f64 / 1e6));
+    let (cpu_wait_sec, cpu_stall_sec) = (s.as_ref().and_then(|s| psi(s.cpu_some_usec)), s.as_ref().and_then(|s| psi(s.cpu_full_usec)));
+    let gpu_busy_sec = gpu_busy.map(|(b, _)| round1(b));
+    // the samples of a short job miss its peak; the finished command's own accounting does not
+    let mem_peak = match (s.as_ref().and_then(|s| s.mem_peak), final_peak) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    state.update_job(id, |r| {
+        r.set("state", end_state.clone());
+        if let Some(files) = &fetched {
+            r.set("fetched", files.clone());
+        }
+        r.set("exit", rc);
+        r.set("ended", when::now());
+        // fallback: an unmeasured value is stored as null
+        r.set("note", note.clone().map(Value::String).unwrap_or(Value::Null));
+        // fallback: an unmeasured value is stored as null
+        r.set("cpu_sec", cpu_sec.map(Value::from).unwrap_or(Value::Null));
+        // fallback: an unmeasured value is stored as null
+        r.set("mem_peak", mem_peak.map(Value::from).unwrap_or(Value::Null));
+        // fallback: an unmeasured value is stored as null (a job without --gpu has no GPU time)
+        r.set("gpu_busy_sec", gpu_busy_sec.map(Value::from).unwrap_or(Value::Null));
+        // fallback: an unmeasured value is stored as null
+        r.set("cpu_wait_sec", cpu_wait_sec.map(Value::from).unwrap_or(Value::Null));
+        // fallback: an unmeasured value is stored as null
+        r.set("cpu_stall_sec", cpu_stall_sec.map(Value::from).unwrap_or(Value::Null));
+        if let Some((line, hint)) = &why_failed {
+            r.set("reason", if line.is_empty() { Value::Null } else { Value::String(line.clone()) });
+            // fallback: an unmeasured value is stored as null
+            r.set("hint", hint.clone().map(Value::String).unwrap_or(Value::Null));
+        }
+    })?;
+    remove_file(&state.env_path(id))?;
+    drop(gpu_lock);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::state::all_jobs;
+    use crate::core::testutil::scratch;
+    use crate::run::fake::{Fake, Probe};
+    use serde_json::json;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    struct Fx {
+        cfg: Config,
+        state: State,
+        fake: Fake,
+        probe: Probe,
+        home: std::path::PathBuf,
+    }
+
+    fn fast() -> Timing {
+        Timing {
+            after_poll: Duration::from_millis(30),
+            mem_wait: Duration::from_millis(30),
+            gpu_poll: Duration::from_millis(30),
+            child_poll: Duration::from_millis(20),
+            kill_after: Duration::from_millis(400),
+            watch_every: Duration::from_millis(100),
+            gpu_sample: Duration::from_millis(50),
+        }
+    }
+
+    fn fx(name: &str) -> Fx {
+        let dir = scratch(name);
+        let home = std::env::var("HOME").unwrap();
+        let sd = dir.display().to_string();
+        let cfg = Config::parse(None, "t", &|n| match n {
+            "HOME" => Some(home.clone()),
+            "JOBS_STATE" => Some(sd.clone()),
+            _ => None,
+        })
+        .unwrap();
+        let state = cfg.state();
+        state.ensure_dirs().unwrap();
+        Fx { cfg, state, fake: Fake::new(), probe: Probe(Default::default(), Default::default(), Default::default()), home: home.into() }
+    }
+
+    impl Fx {
+        fn ctx(&self) -> Ctx<'_> {
+            Ctx { state: &self.state, cfg: &self.cfg, be: &self.fake, probe: &self.probe, timing: fast(), home: &self.home }
+        }
+
+        fn submit(&self, id: &str, cmd: &str, extra: serde_json::Value) {
+            let hook = env::ensure_pyhook(&self.state).unwrap();
+            let e = env::make_env([("PATH".to_string(), std::env::var("PATH").unwrap())], id, "p", 1, &self.home, &hook, false);
+            self.state.write_env(id, &e).unwrap();
+            let mut rec = json!({
+                "id": id, "name": "t", "project": "p", "by": "tester", "why": "unit test", "cmd": cmd,
+                "cwd": env!("CARGO_MANIFEST_DIR"), "gpu": false, "threads": 1, "mem_limit": "1M", "nice": 10, "after": [],
+                "state": "starting", "submitted": when::now(), "slice": "jobs-p.slice",
+            });
+            for (k, v) in extra.as_object().unwrap() {
+                rec[k] = v.clone();
+            }
+            let mut r = JobRecord::from_value(rec).unwrap();
+            let g = self.state.lock_db().unwrap();
+            self.state.write_job(&g, &mut r).unwrap();
+        }
+
+        fn rec(&self, id: &str) -> JobRecord {
+            self.state.read_job(id).unwrap()
+        }
+
+        fn log(&self, id: &str) -> String {
+            std::fs::read_to_string(self.state.log_path(id)).unwrap()
+        }
+    }
+
+    const A: &str = "1217-120000-aa01";
+    const B: &str = "1217-120000-aa02";
+
+    fn wait_until(what: &str, f: impl Fn() -> bool) {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(20), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn done_job_has_header_footer_and_env() {
+        let f = fx("exec_done");
+        f.submit(A, "echo out; echo err >&2; echo adj=$(cat /proc/self/oom_score_adj) id=$JOB_ID", json!({}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        let r = f.rec(A);
+        assert_eq!((r.state(), r.i64("exit")), ("done", Some(0)), "{}", r.to_text());
+        assert_eq!(r.str("cgroup"), Some("/fake.slice/job-test.service"));
+        assert_eq!(r.i64("unit_pid"), Some(std::process::id() as i64));
+        assert!(r.get("note").unwrap().is_null() && r.get("cpu_sec").unwrap().is_null() && r.get("mem_peak").unwrap().is_null());
+        assert_eq!(r.i64("mem_need"), Some(1 << 20));
+        let log = f.log(A);
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines[0], format!("### job {A} [p] by tester -- unit test"));
+        assert!(lines[1].starts_with("### 20") && lines[1].ends_with(&format!("  cwd={}  threads=1", env!("CARGO_MANIFEST_DIR"))), "{log}");
+        assert!(lines[2].starts_with("### $ echo out; echo err >&2;"), "{log}");
+        assert!(log.contains("\nout\nerr\nadj=300 id=1217-120000-aa01\n"), "the command's output and OOM score: {log}");
+        assert!(log.contains("\n\n### 20") && log.trim_end().ends_with("s"), "{log}");
+        assert!(lines.last().unwrap().contains(" done (exit 0) after 0s"), "{log}");
+        assert!(!f.state.env_path(A).exists());
+    }
+
+    #[test]
+    fn the_end_record_keeps_cpu_wait_and_stall_and_a_gpu_job_its_busy_time() {
+        use crate::run::backend::JobStats;
+        // job.py tests/test_memguard.py `test_end_record_keeps_cpu_wait_and_gpu_busy`: pressure totals 3e6 and 1e6 usec give 3.0 and 1.0 s
+        let stats = JobStats { cpu_usec: 1_000_000, mem: Some(0), mem_peak: Some(0), held: None, pids: Some(1), runnable: None, io: None, cpu_some_usec: Some(3_000_000), cpu_full_usec: Some(1_000_000) };
+        let f = fx("exec_psi_gpu");
+        *f.fake.stats.lock().unwrap() = Some(stats);
+        *f.probe.2.lock().unwrap() = Some(50.0);
+        f.submit(A, "sleep 1", json!({"gpu": true}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        let r = f.rec(A);
+        assert_eq!((r.state(), r.f64("cpu_sec"), r.f64("cpu_wait_sec"), r.f64("cpu_stall_sec")), ("done", Some(1.0), Some(3.0), Some(1.0)), "{}", r.to_text());
+        // 50 % of the command's wall time (`ended - started` also holds the setup and the end bookkeeping, so a margin)
+        let wall = r.f64("ended").unwrap() - r.f64("started").unwrap();
+        let busy = r.f64("gpu_busy_sec").unwrap();
+        // (a loaded machine stretches the wall time but not the 1 s command, so the busy time may only fall short of half the wall time)
+        assert!(busy > 0.4 && busy < 0.5 * wall + 0.1, "busy {busy} s for {wall} s at 50 %");
+        // a job without --gpu has no GPU time: null; no cgroup readings: both waits null
+        let f = fx("exec_psi_none");
+        f.submit(B, "echo go", json!({}));
+        run(&f.ctx(), B, &Stop::default()).unwrap();
+        let r = f.rec(B);
+        for k in ["gpu_busy_sec", "cpu_wait_sec", "cpu_stall_sec"] {
+            assert!(r.get(k).is_some_and(|v| v.is_null()), "{k}: {}", r.to_text());
+        }
+    }
+
+    #[test]
+    fn the_command_gets_exactly_the_env_file() {
+        let f = fx("exec_env");
+        f.submit(A, "env | sort | grep -E '^(JOB_ID|OMP_NUM_THREADS|PYTHONPATH|SECRET)='; echo n=$(env | wc -l)", json!({}));
+        // the stored PYTHONPATH names the Python tool's hook folder: the runner replaces it
+        let mut e = f.state.read_env(A).unwrap();
+        e.insert("PYTHONPATH".into(), f.cfg.opt_root.join("jobs/pyhook").display().to_string());
+        e.insert("SECRET".into(), "kept".into());
+        let m: serde_json::Map<String, Value> = e.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+        f.state.write_env(A, &m).unwrap();
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        let log = f.log(A);
+        assert!(log.contains("JOB_ID=1217-120000-aa01\n") && log.contains("OMP_NUM_THREADS=1\n") && log.contains("SECRET=kept\n"), "{log}");
+        assert!(log.contains(&format!("PYTHONPATH={}\n", f.state.pyhook_dir().display())), "{log}");
+    }
+
+    #[test]
+    fn failed_job_has_exit_reason_and_hint() {
+        let f = fx("exec_failed");
+        f.submit(A, "echo 'bash: nothing: command not found' >&2; exit 127", json!({}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        let r = f.rec(A);
+        assert_eq!((r.state(), r.i64("exit")), ("failed", Some(127)));
+        assert_eq!(r.str("reason"), Some("bash: nothing: command not found"));
+        assert_eq!(r.str("hint"), Some(reason::HINT_ENV));
+        assert!(f.log(A).contains(" failed (exit 127) after "));
+    }
+
+    #[test]
+    fn dependency_that_failed_skips_and_one_that_is_done_lets_it_run() {
+        let f = fx("exec_after");
+        f.submit(A, "exit 1", json!({"state": "failed", "ended": 1.0}));
+        f.submit(B, "echo b", json!({"after": [A]}));
+        run(&f.ctx(), B, &Stop::default()).unwrap();
+        let r = f.rec(B);
+        assert_eq!(r.state(), "skipped");
+        assert_eq!(r.str("note"), Some(format!("skipped: {A} failed").as_str()));
+        assert!(f.log(B).contains(&format!(" skipped: {A} failed\n")));
+        assert!(!f.state.env_path(B).exists());
+        // a missing dependency counts as lost
+        let c = "1217-120000-aa03";
+        f.submit(c, "echo c", json!({"after": ["1217-120000-ffff"]}));
+        run(&f.ctx(), c, &Stop::default()).unwrap();
+        assert_eq!(f.rec(c).str("note"), Some("skipped: 1217-120000-ffff lost"));
+        // done dependency
+        let d = "1217-120000-aa04";
+        f.submit(d, "echo d", json!({"state": "done", "ended": 1.0}));
+        let e = "1217-120000-aa05";
+        f.submit(e, "echo e", json!({"after": [d]}));
+        run(&f.ctx(), e, &Stop::default()).unwrap();
+        assert_eq!(f.rec(e).state(), "done");
+    }
+
+    #[test]
+    fn held_dependency_is_waited_for_with_a_note_not_skipped() {
+        let f = fx("exec_after_held");
+        f.submit(A, "echo a", json!({"state": "held"}));
+        f.submit(B, "echo b", json!({"after": [A]}));
+        let f = std::sync::Arc::new(f);
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), B, &Stop::default()).unwrap());
+        wait_until("the waiting note", || f.rec(B).str("note") == Some(format!("waiting for held job {A}").as_str()));
+        assert_eq!(f.rec(B).state(), "waiting");
+        f.state.update_job(A, |r| r.set("state", "done")).unwrap();
+        t.join().unwrap();
+        let r = f.rec(B);
+        assert_eq!(r.state(), "done");
+        assert!(r.get("note").unwrap().is_null(), "the wait note is cleared: {}", r.to_text());
+    }
+
+    #[test]
+    fn a_stop_before_the_start_is_recorded_as_stopped() {
+        let f = fx("exec_stop_early");
+        f.submit(A, "echo never", json!({"stopped_by": "someone"}));
+        let stop = Stop::default();
+        stop.request();
+        run(&f.ctx(), A, &stop).unwrap();
+        let r = f.rec(A);
+        assert_eq!(r.state(), "stopped");
+        assert_eq!(r.str("note"), Some("stopped from someone while waiting for memory"));
+        assert!(!f.state.env_path(A).exists());
+    }
+
+    #[test]
+    fn a_stop_signals_the_command_group_and_escalates_to_kill() {
+        let f = fx("exec_stop_kill");
+        // TERM is ignored by bash and inherited as ignored by sleep: only the escalation ends it
+        f.submit(A, "trap '' TERM; sleep 30", json!({"stopped_by": "me"}));
+        let stop = std::sync::Arc::new(Stop::default());
+        let s = stop.clone();
+        let st = f.state.clone();
+        let t0 = Instant::now();
+        std::thread::spawn(move || {
+            wait_until("running", || st.read_job(A).unwrap().state() == "running");
+            std::thread::sleep(Duration::from_millis(200));
+            s.request();
+        });
+        run(&f.ctx(), A, &stop).unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(10), "escalation after kill_after (0.4 s)");
+        let r = f.rec(A);
+        assert_eq!((r.state(), r.i64("exit")), ("stopped", Some(-9)), "{}", r.to_text());
+        assert_eq!(r.str("note"), Some("stopped from me"));
+    }
+
+    #[test]
+    fn a_missing_directory_puts_the_job_back_to_held() {
+        let f = fx("exec_held");
+        f.submit(A, "echo x", json!({"cwd": "/no/such/dir", "queued_at": 5.0, "note": "n"}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        let r = f.rec(A);
+        assert_eq!(r.state(), "held");
+        assert_eq!(r.str("blocked"), Some("the working directory /no/such/dir does not exist"));
+        for k in ["started", "queued_at", "cgroup", "unit_pid", "gpu_wait", "launched", "note"] {
+            assert!(r.get(k).unwrap().is_null(), "{k}");
+        }
+        assert!(f.state.env_path(A).exists(), "the env file stays for the next start");
+    }
+
+    #[test]
+    fn a_job_that_can_never_fit_goes_back_to_held() {
+        let f = fx("exec_never");
+        f.submit(A, "echo x", json!({"mem_limit": "13G"})); // the fake cap is 12 GB
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        let r = f.rec(A);
+        assert_eq!(r.state(), "held");
+        assert_eq!(r.str("blocked"), Some("this job needs 13.0 GB (--mem), so it can never fit under the 12.0 GB cap"));
+    }
+
+    #[test]
+    fn too_little_memory_waits_then_starts() {
+        let f = std::sync::Arc::new(fx("exec_mem_wait"));
+        f.fake.held.store(11800 << 20, SeqCst); // 200 MB left under the 12 GB cap
+        f.submit(A, "echo go", json!({"mem_limit": "512M"}));
+        f.submit(B, "echo go", json!({"mem_limit": "512M"}));
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
+        wait_until("mem_wait", || f.rec(A).str("mem_wait").is_some());
+        assert_eq!(f.rec(A).state(), "waiting");
+        f.fake.held.store(10 << 30, SeqCst); // now 2 GB left
+        t.join().unwrap();
+        let r = f.rec(A);
+        assert_eq!(r.state(), "done");
+        assert!(!r.contains("mem_wait"), "the reason is cleared: {}", r.to_text());
+        assert_eq!(r.i64("mem_need"), Some(512 << 20));
+    }
+
+    #[test]
+    fn force_mem_skips_the_wait_but_not_the_never_check() {
+        let f = fx("exec_force");
+        f.fake.held.store(12 << 30, SeqCst); // the cap is full
+        f.submit(A, "echo go", json!({"mem_limit": "512M", "force_mem": true}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        assert_eq!(f.rec(A).state(), "done");
+    }
+
+    #[test]
+    fn gpu_jobs_run_in_queue_order_and_hold_the_lock() {
+        let f = std::sync::Arc::new(fx("exec_gpu_queue"));
+        // The GPU is busy with a process outside the queue, so A (queued first) is head but cannot start; B queues behind A.
+        *f.probe.0.lock().unwrap() = vec!["x, pid 1".into()];
+        f.submit(A, "sleep 0.6; echo A", json!({"gpu": true}));
+        let g = f.clone();
+        let ta = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
+        wait_until("A holds the head of the queue", || f.rec(A).str("gpu_wait").is_some());
+        f.submit(B, "echo B", json!({"gpu": true}));
+        let g = f.clone();
+        let tb = std::thread::spawn(move || run(&g.ctx(), B, &Stop::default()).unwrap());
+        wait_until("B queued", || f.rec(B).state() == "queued");
+        assert!(f.rec(B).f64("queued_at").unwrap() > f.rec(A).f64("queued_at").unwrap());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(f.rec(B).get("gpu_wait").is_none_or(|v| v.is_null()), "only the head looks at the GPU");
+        f.probe.0.lock().unwrap().clear(); // the GPU is free: A, the head, takes it
+        wait_until("A running", || f.rec(A).state() == "running");
+        assert!(FileLock::try_acquire(&f.state.gpu_lock_path()).unwrap().is_none(), "the GPU lock is held while A runs");
+        assert_eq!(f.rec(B).state(), "queued", "B waits while A holds the GPU");
+        ta.join().unwrap();
+        tb.join().unwrap();
+        assert_eq!((f.rec(A).state(), f.rec(B).state()), ("done", "done"));
+        assert!(f.rec(A).f64("ended").unwrap() <= f.rec(B).f64("started").unwrap(), "B started after A ended");
+        assert!(FileLock::try_acquire(&f.state.gpu_lock_path()).unwrap().is_some(), "released at the end");
+    }
+
+    #[test]
+    fn a_process_outside_the_queue_with_the_gpu_open_holds_the_job_back() {
+        let f = std::sync::Arc::new(fx("exec_gpu_outside"));
+        *f.probe.0.lock().unwrap() = vec!["? (outside the manager), pid 99".into()];
+        f.submit(A, "echo A", json!({"gpu": true}));
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
+        wait_until("gpu_wait", || f.rec(A).str("gpu_wait").is_some());
+        assert_eq!(f.rec(A).str("gpu_wait"), Some("GPU in use by ? (outside the manager), pid 99"));
+        assert_eq!(f.rec(A).state(), "queued");
+        assert!(FileLock::try_acquire(&f.state.gpu_lock_path()).unwrap().is_some(), "the lock is given back while the GPU is in use");
+        f.probe.0.lock().unwrap().clear();
+        t.join().unwrap();
+        let r = f.rec(A);
+        assert_eq!(r.state(), "done");
+        assert!(r.get("gpu_wait").unwrap().is_null());
+    }
+
+    #[test]
+    fn a_failed_gpu_check_keeps_the_job_queued_and_it_runs_once_the_check_works() {
+        // Review finding: a failed nvidia-smi ended the queued job as `failed`. Python waits; so does this.
+        let f = std::sync::Arc::new(fx("exec_gpu_check_fails"));
+        *f.probe.1.lock().unwrap() = Some("nvidia-smi failed: driver not loaded".into());
+        f.submit(A, "echo A", json!({"gpu": true}));
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
+        wait_until("gpu_wait", || f.rec(A).str("gpu_wait").is_some());
+        let r = f.rec(A);
+        assert_eq!(r.state(), "queued");
+        assert_eq!(r.str("gpu_wait"), Some("GPU check failed, retrying: nvidia-smi failed: driver not loaded"));
+        assert!(FileLock::try_acquire(&f.state.gpu_lock_path()).unwrap().is_some(), "the lock is given back while the check fails");
+        *f.probe.1.lock().unwrap() = None;
+        t.join().unwrap();
+        let r = f.rec(A);
+        assert_eq!(r.state(), "done");
+        assert!(r.get("gpu_wait").unwrap().is_null());
+    }
+
+    #[test]
+    fn an_unreadable_dependency_record_is_an_error_naming_the_file_not_a_lost_job() {
+        // Review finding: any read error on an --after record was turned into a `lost` dependency.
+        let f = fx("exec_after_unreadable");
+        f.submit(B, "echo b", json!({"after": [A]}));
+        std::fs::write(f.state.job_path(A), "{not json").unwrap();
+        let e = run(&f.ctx(), B, &Stop::default()).unwrap_err().to_string();
+        assert!(e.contains(&format!("{A}.json")), "{e}");
+        assert_ne!(f.rec(B).state(), "skipped");
+    }
+
+    #[test]
+    fn a_stop_while_queued_for_the_gpu() {
+        let f = std::sync::Arc::new(fx("exec_gpu_stop"));
+        *f.probe.0.lock().unwrap() = vec!["x, pid 1".into()];
+        f.submit(A, "echo A", json!({"gpu": true}));
+        let stop = std::sync::Arc::new(Stop::default());
+        let (g, s) = (f.clone(), stop.clone());
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &s).unwrap());
+        wait_until("gpu_wait", || f.rec(A).str("gpu_wait").is_some());
+        stop.request();
+        t.join().unwrap();
+        let r = f.rec(A);
+        assert_eq!((r.state(), r.str("note")), ("stopped", Some("stopped while queued for the GPU")));
+    }
+
+    #[test]
+    fn nothing_but_the_job_files_change() {
+        let f = fx("exec_files");
+        f.submit(A, "echo x", json!({}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(f.state.dir()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["db.lock", "env", "jobs", "logs", "pyhook"]);
+        assert_eq!(all_jobs(&f.state).unwrap().jobs.len(), 1);
+    }
+}

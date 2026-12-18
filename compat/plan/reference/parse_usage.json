@@ -1,0 +1,82 @@
+[
+ [
+  "Current session: 12% used (resets 8pm (America/Chicago))\nCurrent week (all models): 3.5% used (resets Dec 9, 1:20am (America/Chicago))\n",
+  1765000000.0,
+  {
+   "five_hour": {
+    "pct": 12.0,
+    "resets": 1765072800.0
+   },
+   "week": {
+    "pct": 3.5,
+    "resets": 1765264800.0
+   }
+  }
+ ],
+ [
+  "  Current session : <1 % used, resets 12am (UTC)\nCurrent week (all models): 100% used\nWhat's contributing\nCurrent session: 50% used\n",
+  1765000000.0,
+  {
+   "five_hour": {
+    "pct": 0.5,
+    "resets": 1765065600.0
+   },
+   "week": {
+    "pct": 100.0,
+    "resets": null
+   }
+  }
+ ],
+ [
+  "Current session: 101% used (resets 8pm (UTC))\nCurrent week (all models): 40% used (resets 9am (UTC))",
+  1765000000.0,
+  {
+   "five_hour": null,
+   "week": {
+    "pct": 40.0,
+    "resets": 1765011600.0
+   }
+  }
+ ],
+ [
+  "Current session: 7% used (resets soon)\n",
+  1765000000.0,
+  {
+   "five_hour": {
+    "pct": 7.0,
+    "resets": null
+   },
+   "week": null
+  }
+ ],
+ [
+  "nothing\n",
+  1765000000.0,
+  {
+   "five_hour": null,
+   "week": null
+  }
+ ],
+ [
+  "",
+  1765000000.0,
+  {
+   "five_hour": null,
+   "week": null
+  }
+ ],
+ [
+  "current WEEK (ALL MODELS): 0.5% used (resets Dec 7, 9am (UTC))\nCurrent session: 5% used",
+  1765000000.0,
+  {
+   "five_hour": {
+    "pct": 5.0,
+    "resets": null
+   },
+   "week": {
+    "pct": 0.5,
+    "resets": 1765098000.0
+   }
+  }
+ ]
+]

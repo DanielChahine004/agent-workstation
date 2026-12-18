@@ -1,0 +1,21 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "connector-act.schema.json",
+ "title": "connector-act",
+ "description": "Switch: may voice send messages. Absent = off.",
+ "type": "object",
+ "properties": {
+  "on": {
+   "type": "boolean"
+  },
+  "by": {
+   "type": "string"
+  },
+  "t": {
+   "type": "number"
+  }
+ },
+ "required": [
+  "on"
+ ]
+}

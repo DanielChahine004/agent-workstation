@@ -1,0 +1,14 @@
+usage: job who [-h] [--roster PATH] [--json] [--objectives]
+
+Reads the roster (default ~/.claude/roster.md) and each session's Now: line under its heading in
+the projects' correspondence.md. A session is found by its id if the dashboard answers within 1 s,
+else by title. The age is when the section last changed per the dashboard's doc tracking
+(state/doc_track.json), else the file's modification time; over 3 days is stale. Flags: 10 or more
+compactions, no live session, Now line over 24 h old on a live session. Roster file: --roster,
+else the `roster` config key or $JOB_ROSTER (default ~/.claude/roster.md). Always exits 0.
+
+options:
+  -h, --help     show this help message and exit
+  --roster PATH  roster file (default ~/.claude/roster.md)
+  --json         the rows as a JSON list
+  --objectives   list the project folders whose CLAUDE.md has no Objective

@@ -1,0 +1,10 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "delivery-runs.schema.json",
+ "title": "delivery-runs",
+ "description": "ids of the headless delivery runs the Claude app lists as sessions",
+ "type": "array",
+ "items": {
+  "type": "string"
+ }
+}

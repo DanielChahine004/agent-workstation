@@ -1,0 +1,145 @@
+//! The delivery guard of a voice message (`src/web/voice_guard.rs`, Python `voice_guard.py` and `voice_guard_check`). The expected exit
+//! codes and denial lines were produced by running Python's own `voice_guard.py` (~/opt/jobs, 18 Dec 2026) on the same calls; the three
+//! end-to-end cases use a stand-in `claude` that runs the hook it is given in `--settings`, as Claude Code does.
+
+use job::cli::ctx::Ctx;
+use job::core::config::Config;
+use job::web::nudge::{Headless, voice_deliver};
+use job::web::App;
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+
+const MSG: &str = "hello there from the phone, a fairly long approved text for the preview case";
+const TO: &str = "Workstation manager";
+
+fn call(extra: Value) -> Value {
+    let mut i = json!({"to": TO, "message": MSG});
+    for (k, v) in extra.as_object().unwrap() {
+        if v.is_null() { i.as_object_mut().unwrap().remove(k); } else { i[k] = v.clone(); }
+    }
+    json!({"tool_name": "SendMessage", "tool_input": i})
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("voice_guard").join(name);
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn hook(d: &Path, stdin: &str) -> i32 {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_job")).arg("_voice-guard").arg(d).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    c.wait().unwrap().code().unwrap()
+}
+
+#[test]
+fn the_hook_decides_as_pythons_voice_guard() {
+    let denied = "the recipient or the text differs from the approved message";
+    let shape = "wrong fields: call SendMessage with exactly the fields `to` and `message` (load its schema with ToolSearch first). Got: ";
+    let long = "x".repeat(201);
+    let cut = format!("{}\u{2026}", &MSG[..30]);
+    let cut_bad = format!("{} changed\u{2026}", &MSG[..30]);
+    // (name, call text, exit code, denial line (tool, why, kind) or none): from running voice_guard.py
+    type Denial<'a> = Option<(Value, String, &'a str)>;
+    let cases: Vec<(&str, String, i32, Denial)> = vec![
+        ("approved plain", call(json!({})).to_string(), 0, None),
+        ("toolsearch", json!({"tool_name": "ToolSearch", "tool_input": {"query": "select:SendMessage"}}).to_string(), 0, None),
+        ("other tool", json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}).to_string(), 2, Some((json!("Bash"), "only the approved SendMessage call may run".into(), "altered"))),
+        ("other text", call(json!({"message": "changed"})).to_string(), 2, Some((json!("SendMessage"), denied.into(), "altered"))),
+        ("other recipient", call(json!({"to": "Someone else"})).to_string(), 2, Some((json!("SendMessage"), denied.into(), "altered"))),
+        ("mirror fields", call(json!({"recipient": TO, "content": MSG, "type": "message", "recipient_kind": "name"})).to_string(), 0, None),
+        ("mirror wrong content", call(json!({"recipient": TO, "content": "nope"})).to_string(), 2, Some((json!("SendMessage"), denied.into(), "altered"))),
+        ("cut preview", call(json!({"content": cut})).to_string(), 0, None),
+        ("cut preview not a prefix", call(json!({"content": cut_bad})).to_string(), 2, Some((json!("SendMessage"), denied.into(), "altered"))),
+        ("free summary", call(json!({"summary": "Relay the results message"})).to_string(), 0, None),
+        ("long summary", call(json!({"summary": long})).to_string(), 2, Some((json!("SendMessage"), format!("{shape}summary"), "shape"))),
+        ("unknown field", call(json!({"extra": "x"})).to_string(), 2, Some((json!("SendMessage"), format!("{shape}extra, message, to"), "shape"))),
+        ("missing message", json!({"tool_name": "SendMessage", "tool_input": {"recipient": TO, "content": MSG}}).to_string(), 2, Some((json!("SendMessage"), format!("{shape}content, recipient"), "shape"))),
+        ("not a call", "not a call".into(), 2, Some((Value::Null, "only the approved SendMessage call may run".into(), "altered"))),
+    ];
+    for (name, text, code, den) in cases {
+        let d = job::web::voice_guard::guard_dir(&scratch(name), TO, MSG).unwrap();
+        assert_eq!(hook(&d, &text), code, "{name}");
+        let line = std::fs::read_to_string(d.join("denied.jsonl")).ok().map(|t| serde_json::from_str::<Value>(t.trim()).unwrap());
+        assert_eq!(line, den.map(|(t, w, k)| json!({"tool": t, "why": w, "kind": k})), "{name}");
+        assert_eq!(d.join("allowed").exists(), code == 0 && name != "toolsearch", "{name}: only an approved send leaves the marker");
+    }
+    // a second approved send is denied; no expected values or a broken folder denies
+    let d = job::web::voice_guard::guard_dir(&scratch("twice"), TO, MSG).unwrap();
+    assert_eq!((hook(&d, &call(json!({})).to_string()), hook(&d, &call(json!({})).to_string())), (0, 2));
+    assert_eq!(hook(&scratch("missing").join("nope"), &call(json!({})).to_string()), 2, "an error denies");
+}
+
+#[test]
+fn the_folder_is_private_and_the_settings_name_the_hook() {
+    let d = job::web::voice_guard::guard_dir(&scratch("modes"), TO, MSG).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(std::fs::metadata(d.join("expected.json")).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(d.join("expected.json")).unwrap()).unwrap(), json!({"to": TO, "message": MSG}));
+    let exe = Path::new("/opt/x/job");
+    let s: Value = serde_json::from_str(&job::web::voice_guard::settings(job::web::nudge::Side::Wsl, exe, Path::new("/s/vg/t1"), None).unwrap()).unwrap();
+    let h = &s["hooks"]["PreToolUse"][0];
+    assert_eq!((h["matcher"].clone(), h["hooks"][0]["type"].clone(), h["hooks"][0]["command"].clone()), (json!("*"), json!("command"), json!("/opt/x/job _voice-guard /s/vg/t1")));
+    let w: Value = serde_json::from_str(&job::web::voice_guard::settings(job::web::nudge::Side::Windows, exe, Path::new("/s/vg/t1"), Some("Ubuntu")).unwrap()).unwrap();
+    assert_eq!(w["hooks"]["PreToolUse"][0]["hooks"][0]["command"], json!("wsl.exe -d Ubuntu --exec //opt/x/job _voice-guard //s/vg/t1"));
+    assert!(job::web::voice_guard::settings(job::web::nudge::Side::Wsl, exe, Path::new("/s/a b"), None).is_err(), "an unsafe path is refused");
+}
+
+/// The stand-in `claude`: reads the hook command from `--settings`, runs it on the call named in `mode` (next to the script), then
+/// prints `SENT Alpha` whatever the hook said, as a model that claims success would.
+const STAND_IN: &str = r#"#!/usr/bin/python3
+import json, subprocess, sys, re, os
+argv = sys.argv
+prompt = argv[argv.index("-p") + 1]
+cmd = json.loads(argv[argv.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]["command"] if "--settings" in argv else None
+msg = re.search(r"Titles: Alpha\. <msg>(.*)</msg>", prompt, re.S).group(1)
+mode = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mode")).read().strip()
+open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "argv.json"), "w").write(json.dumps(argv))
+send = {"approved": msg, "other": msg + " (changed)"}.get(mode)
+if send is not None and cmd:
+    call = {"tool_name": "SendMessage", "tool_input": {"to": "Alpha", "message": send}}
+    subprocess.run(cmd, shell=True, input=json.dumps(call), text=True)
+print("SENT Alpha")
+"#;
+
+fn run_voice(mode: &str) -> (Value, Value) {
+    let dir = scratch(&format!("run_{mode}"));
+    std::fs::create_dir_all(dir.join("state")).unwrap();
+    std::fs::create_dir_all(dir.join("Code")).unwrap();
+    let claude = dir.join("claude");
+    std::fs::write(&claude, STAND_IN).unwrap();
+    std::fs::write(dir.join("mode"), mode).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\nclaude_cmd = \"{1}\"\n", dir.display(), claude.display());
+    let home = dir.display().to_string();
+    let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
+    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.clone())));
+    app.docs.load().unwrap();
+    let mut h = Headless::from_ctx(&app.ctx);
+    h.guard_exe = PathBuf::from(env!("CARGO_BIN_EXE_job"));
+    app.nudge.set_deliver(Arc::new(h));
+    let agents = [json!({"id": "s1", "name": "Alpha", "status": "idle", "host": "wsl", "status_t": 1.0, "jobs": [], "user_t": 0, "git_t": 0})];
+    let out = voice_deliver(&app, &agents, "s1", MSG);
+    assert!(app.nudge.wait_sent(20.0));
+    let argv: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("argv.json")).unwrap()).unwrap();
+    assert!(std::fs::read_dir(dir.join("state/voice_guard")).unwrap().next().is_none(), "the guard folder is removed after the run");
+    (out, argv)
+}
+
+#[test]
+fn a_voice_run_is_delivered_only_when_the_guard_saw_the_approved_send() {
+    // Python's answers on the same stand-in (review of 18 Dec: "the delivery guard saw no approved send"; the altered text is job.py's)
+    let (out, argv) = run_voice("nothing");
+    assert_eq!(out, json!({"delivered": false, "why": "the delivery guard saw no approved send"}));
+    let a = argv.as_array().unwrap();
+    assert!(a.iter().any(|x| x == "--settings"), "every voice run carries the guard: {a:?}");
+    assert!(!a[a.iter().position(|x| x == "-p").unwrap() + 1].as_str().unwrap().contains("voice_guard"), "the folder never reaches the model");
+    assert_eq!(run_voice("approved").0, json!({"delivered": true, "why": ""}));
+    assert_eq!(run_voice("other").0, json!({"delivered": false, "why": "voice message altered in delivery (blocked)"}));
+}

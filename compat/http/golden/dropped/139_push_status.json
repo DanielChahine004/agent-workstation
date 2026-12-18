@@ -1,0 +1,43 @@
+{
+ "body_json": {
+  "kinds": [
+   "finished",
+   "needs_you",
+   "job",
+   "idle",
+   "collision",
+   "pr",
+   "question",
+   "project",
+   "sched",
+   "waiting",
+   "upstream"
+  ],
+  "label": "Fixture phone",
+  "ok": true,
+  "snooze_until": 0
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "POST",
+ "path": "/api/push/status",
+ "query": {},
+ "request": {
+  "body": {
+   "endpoint": "https://push.example.invalid/fixture-1"
+  },
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Content-Type": "application/json",
+   "X-Requested-By": "jobs-dashboard"
+  }
+ },
+ "status": 200
+}

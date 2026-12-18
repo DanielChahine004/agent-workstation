@@ -1,0 +1,10 @@
+# Voice call: the header's call button, the call bar with its transcript, and the voice connector card on the Map.
+# Install: `job app install apps/voice` (copies this folder into the workstation's apps folder). Remove: delete that folder.
+name = "Voice call"
+group = "Workstation"
+note = "call button, call bar and the voice connector card"
+icon = "app"
+command = "python3 server.py"
+run = "always"
+api = true
+inject = "inject.js"

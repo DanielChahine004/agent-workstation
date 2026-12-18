@@ -1,0 +1,8196 @@
+{
+ "now": 1795780800.0,
+ "pr_items": [
+  {
+   "name": "changes requested",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "a/b"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/a/b/pull/7",
+    "isDraft": false,
+    "state": "OPEN",
+    "mergedAt": null,
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": "CHANGES_REQUESTED",
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "committedDate": "2026-11-25T12:00:00Z",
+        "statusCheckRollup": {
+         "state": "SUCCESS",
+         "contexts": {
+          "checkRunCountsByState": [
+           {
+            "state": "SUCCESS",
+            "count": 4
+           },
+           {
+            "state": "FAILURE",
+            "count": 1
+           },
+           {
+            "state": "WEIRD",
+            "count": 2
+           }
+          ],
+          "statusContextCountsByState": [
+           {
+            "state": "PENDING",
+            "count": 1
+           }
+          ]
+         }
+        }
+       }
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": []
+    },
+    "reviewThreads": {
+     "totalCount": 0,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "a/b",
+    "repo_label": "b",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/a/b/pull/7",
+    "draft": false,
+    "updated": 1795694400,
+    "status": "Changes requested",
+    "rank": 0,
+    "reason": "changes_requested",
+    "ci": "passing",
+    "sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": 4,
+    "ci_fail": 1,
+    "ci_total": 8,
+    "threads_open": 0,
+    "stamp": "1795694400.ddddddd"
+   }
+  },
+  {
+   "name": "ci failing",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "celeritas-project/celeritas"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/celeritas-project/celeritas/pull/7",
+    "isDraft": false,
+    "state": "OPEN",
+    "mergedAt": null,
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": null,
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "committedDate": "2026-11-25T12:00:00Z",
+        "statusCheckRollup": {
+         "state": "FAILURE"
+        }
+       }
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": []
+    },
+    "reviewThreads": {
+     "totalCount": 0,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "celeritas-project/celeritas",
+    "repo_label": "Celeritas",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/celeritas-project/celeritas/pull/7",
+    "draft": false,
+    "updated": 1795694400,
+    "status": "CI failing",
+    "rank": 0,
+    "reason": "ci_failing",
+    "ci": "failing",
+    "sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": null,
+    "ci_fail": null,
+    "ci_total": null,
+    "threads_open": 0,
+    "stamp": "1795694400.ddddddd"
+   }
+  },
+  {
+   "name": "conflict",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "geant4/geant4"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/geant4/geant4/pull/7",
+    "isDraft": false,
+    "state": "OPEN",
+    "mergedAt": null,
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": null,
+    "mergeable": "CONFLICTING",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "committedDate": "2026-11-25T12:00:00Z",
+        "statusCheckRollup": {
+         "state": "SUCCESS",
+         "contexts": {
+          "checkRunCountsByState": [
+           {
+            "state": "SUCCESS",
+            "count": 4
+           },
+           {
+            "state": "FAILURE",
+            "count": 1
+           },
+           {
+            "state": "WEIRD",
+            "count": 2
+           }
+          ],
+          "statusContextCountsByState": [
+           {
+            "state": "PENDING",
+            "count": 1
+           }
+          ]
+         }
+        }
+       }
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": []
+    },
+    "reviewThreads": {
+     "totalCount": 0,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "geant4/geant4",
+    "repo_label": "Geant4",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/geant4/geant4/pull/7",
+    "draft": false,
+    "updated": 1795694400,
+    "status": "Merge conflict",
+    "rank": 0,
+    "reason": "conflict",
+    "ci": "passing",
+    "sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": 4,
+    "ci_fail": 1,
+    "ci_total": 8,
+    "threads_open": 0,
+    "stamp": "1795694400.ddddddd"
+   }
+  },
+  {
+   "name": "two new comments",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "a/b-c_d"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/a/b-c_d/pull/7",
+    "isDraft": false,
+    "state": "OPEN",
+    "mergedAt": null,
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": null,
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "committedDate": "2026-11-25T12:00:00Z",
+        "statusCheckRollup": {
+         "state": "SUCCESS",
+         "contexts": {
+          "checkRunCountsByState": [
+           {
+            "state": "SUCCESS",
+            "count": 4
+           },
+           {
+            "state": "FAILURE",
+            "count": 1
+           },
+           {
+            "state": "WEIRD",
+            "count": 2
+           }
+          ],
+          "statusContextCountsByState": [
+           {
+            "state": "PENDING",
+            "count": 1
+           }
+          ]
+         }
+        }
+       }
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": [
+      {
+       "author": {
+        "login": "rev",
+        "__typename": "User"
+       },
+       "createdAt": "2026-11-26T12:00:00Z"
+      },
+      {
+       "author": {
+        "login": "rev2",
+        "__typename": "User"
+       },
+       "createdAt": "2026-11-27T00:00:00Z"
+      },
+      {
+       "author": {
+        "login": "codecov[bot]",
+        "__typename": "Bot"
+       },
+       "createdAt": "2026-11-27T07:12:00Z"
+      },
+      {
+       "author": {
+        "login": "me",
+        "__typename": "User"
+       },
+       "createdAt": "2026-11-24T12:00:00Z"
+      }
+     ]
+    },
+    "reviewThreads": {
+     "totalCount": 0,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "a/b-c_d",
+    "repo_label": "b c d",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/a/b-c_d/pull/7",
+    "draft": false,
+    "updated": 1795694400,
+    "status": "2 new comments",
+    "rank": 0,
+    "reason": "comments",
+    "ci": "passing",
+    "sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": 4,
+    "ci_fail": 1,
+    "ci_total": 8,
+    "threads_open": 0,
+    "stamp": "1795694400.ddddddd",
+    "newest": 1795737600
+   }
+  },
+  {
+   "name": "comment seen",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "a/b"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/a/b/pull/7",
+    "isDraft": false,
+    "state": "OPEN",
+    "mergedAt": null,
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": null,
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "committedDate": "2026-11-25T12:00:00Z",
+        "statusCheckRollup": {
+         "state": "SUCCESS",
+         "contexts": {
+          "checkRunCountsByState": [
+           {
+            "state": "SUCCESS",
+            "count": 4
+           },
+           {
+            "state": "FAILURE",
+            "count": 1
+           },
+           {
+            "state": "WEIRD",
+            "count": 2
+           }
+          ],
+          "statusContextCountsByState": [
+           {
+            "state": "PENDING",
+            "count": 1
+           }
+          ]
+         }
+        }
+       }
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": [
+      {
+       "author": {
+        "login": "rev",
+        "__typename": "User"
+       },
+       "createdAt": "2026-11-26T12:00:00Z"
+      }
+     ]
+    },
+    "reviewThreads": {
+     "totalCount": 0,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 1795777200.0,
+   "item": {
+    "repo": "a/b",
+    "repo_label": "b",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/a/b/pull/7",
+    "draft": false,
+    "updated": 1795694400,
+    "status": "Waiting for review \u00b7 2 days",
+    "rank": 1,
+    "reason": "waiting",
+    "ci": "passing",
+    "sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": 4,
+    "ci_fail": 1,
+    "ci_total": 8,
+    "threads_open": 0,
+    "stamp": "1795694400.ddddddd"
+   }
+  },
+  {
+   "name": "comment before my commit",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "a/b"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/a/b/pull/7",
+    "isDraft": false,
+    "state": "OPEN",
+    "mergedAt": null,
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": null,
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "committedDate": "2026-11-25T12:00:00Z",
+        "statusCheckRollup": {
+         "state": "SUCCESS",
+         "contexts": {
+          "checkRunCountsByState": [
+           {
+            "state": "SUCCESS",
+            "count": 4
+           },
+           {
+            "state": "FAILURE",
+            "count": 1
+           },
+           {
+            "state": "WEIRD",
+            "count": 2
+           }
+          ],
+          "statusContextCountsByState": [
+           {
+            "state": "PENDING",
+            "count": 1
+           }
+          ]
+         }
+        }
+       }
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": [
+      {
+       "author": {
+        "login": "rev",
+        "__typename": "User"
+       },
+       "createdAt": "2026-11-22T12:00:00Z"
+      }
+     ]
+    },
+    "reviewThreads": {
+     "totalCount": 0,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "a/b",
+    "repo_label": "b",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/a/b/pull/7",
+    "draft": false,
+    "updated": 1795694400,
+    "status": "Waiting for review \u00b7 2 days",
+    "rank": 1,
+    "reason": "waiting",
+    "ci": "passing",
+    "sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": 4,
+    "ci_fail": 1,
+    "ci_total": 8,
+    "threads_open": 0,
+    "stamp": "1795694400.ddddddd"
+   }
+  },
+  {
+   "name": "thread open and resolved",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "a/b"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/a/b/pull/7",
+    "isDraft": false,
+    "state": "OPEN",
+    "mergedAt": null,
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": null,
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "committedDate": "2026-11-25T12:00:00Z",
+        "statusCheckRollup": {
+         "state": "SUCCESS",
+         "contexts": {
+          "checkRunCountsByState": [
+           {
+            "state": "SUCCESS",
+            "count": 4
+           },
+           {
+            "state": "FAILURE",
+            "count": 1
+           },
+           {
+            "state": "WEIRD",
+            "count": 2
+           }
+          ],
+          "statusContextCountsByState": [
+           {
+            "state": "PENDING",
+            "count": 1
+           }
+          ]
+         }
+        }
+       }
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": []
+    },
+    "reviewThreads": {
+     "totalCount": 2,
+     "nodes": [
+      {
+       "isResolved": false,
+       "comments": {
+        "nodes": [
+         {
+          "author": {
+           "login": "rev",
+           "__typename": "User"
+          },
+          "createdAt": "2026-11-26T12:00:00Z"
+         }
+        ]
+       }
+      },
+      {
+       "isResolved": true,
+       "comments": {
+        "nodes": [
+         {
+          "author": {
+           "login": "rev",
+           "__typename": "User"
+          },
+          "createdAt": "2026-11-27T00:00:00Z"
+         }
+        ]
+       }
+      }
+     ]
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "a/b",
+    "repo_label": "b",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/a/b/pull/7",
+    "draft": false,
+    "updated": 1795694400,
+    "status": "1 new comment",
+    "rank": 0,
+    "reason": "comments",
+    "ci": "passing",
+    "sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": 4,
+    "ci_fail": 1,
+    "ci_total": 8,
+    "threads_open": 1,
+    "stamp": "1795694400.ddddddd",
+    "newest": 1795694400
+   }
+  },
+  {
+   "name": "review commented",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "a/b"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/a/b/pull/7",
+    "isDraft": false,
+    "state": "OPEN",
+    "mergedAt": null,
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": null,
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "committedDate": "2026-11-25T12:00:00Z",
+        "statusCheckRollup": {
+         "state": "SUCCESS",
+         "contexts": {
+          "checkRunCountsByState": [
+           {
+            "state": "SUCCESS",
+            "count": 4
+           },
+           {
+            "state": "FAILURE",
+            "count": 1
+           },
+           {
+            "state": "WEIRD",
+            "count": 2
+           }
+          ],
+          "statusContextCountsByState": [
+           {
+            "state": "PENDING",
+            "count": 1
+           }
+          ]
+         }
+        }
+       }
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": [
+      {
+       "author": {
+        "login": "rev",
+        "__typename": "User"
+       },
+       "state": "COMMENTED",
+       "submittedAt": "2026-11-26T12:00:00Z"
+      },
+      {
+       "author": {
+        "login": "rev2",
+        "__typename": "User"
+       },
+       "state": "APPROVED",
+       "submittedAt": "2026-11-27T00:00:00Z"
+      }
+     ]
+    },
+    "comments": {
+     "nodes": []
+    },
+    "reviewThreads": {
+     "totalCount": 0,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "a/b",
+    "repo_label": "b",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/a/b/pull/7",
+    "draft": false,
+    "updated": 1795694400,
+    "status": "1 new comment",
+    "rank": 0,
+    "reason": "comments",
+    "ci": "passing",
+    "sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": 4,
+    "ci_fail": 1,
+    "ci_total": 8,
+    "threads_open": 0,
+    "stamp": "1795694400.ddddddd",
+    "newest": 1795694400
+   }
+  },
+  {
+   "name": "approved",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "a/b"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/a/b/pull/7",
+    "isDraft": false,
+    "state": "OPEN",
+    "mergedAt": null,
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": "APPROVED",
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "committedDate": "2026-11-25T12:00:00Z",
+        "statusCheckRollup": {
+         "state": "SUCCESS",
+         "contexts": {
+          "checkRunCountsByState": [
+           {
+            "state": "SUCCESS",
+            "count": 4
+           },
+           {
+            "state": "FAILURE",
+            "count": 1
+           },
+           {
+            "state": "WEIRD",
+            "count": 2
+           }
+          ],
+          "statusContextCountsByState": [
+           {
+            "state": "PENDING",
+            "count": 1
+           }
+          ]
+         }
+        }
+       }
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": []
+    },
+    "reviewThreads": {
+     "totalCount": 0,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "a/b",
+    "repo_label": "b",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/a/b/pull/7",
+    "draft": false,
+    "updated": 1795694400,
+    "status": "Approved \u2014 ready to merge",
+    "rank": 1,
+    "reason": "approved",
+    "ci": "passing",
+    "sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": 4,
+    "ci_fail": 1,
+    "ci_total": 8,
+    "threads_open": 0,
+    "stamp": "1795694400.ddddddd"
+   }
+  },
+  {
+   "name": "ci running",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "a/b"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/a/b/pull/7",
+    "isDraft": false,
+    "state": "OPEN",
+    "mergedAt": null,
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": null,
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "committedDate": "2026-11-25T12:00:00Z",
+        "statusCheckRollup": {
+         "state": "PENDING"
+        }
+       }
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": []
+    },
+    "reviewThreads": {
+     "totalCount": 0,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "a/b",
+    "repo_label": "b",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/a/b/pull/7",
+    "draft": false,
+    "updated": 1795694400,
+    "status": "CI running",
+    "rank": 1,
+    "reason": "ci_running",
+    "ci": "running",
+    "sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": null,
+    "ci_fail": null,
+    "ci_total": null,
+    "threads_open": 0,
+    "stamp": "1795694400.ddddddd"
+   }
+  },
+  {
+   "name": "draft",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "a/b"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/a/b/pull/7",
+    "isDraft": true,
+    "state": "OPEN",
+    "mergedAt": null,
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": null,
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": []
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": []
+    },
+    "reviewThreads": {
+     "totalCount": 0,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "a/b",
+    "repo_label": "b",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/a/b/pull/7",
+    "draft": true,
+    "updated": 1795694400,
+    "status": "Draft",
+    "rank": 1,
+    "reason": "draft",
+    "ci": null,
+    "sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": null,
+    "ci_fail": null,
+    "ci_total": null,
+    "threads_open": 0,
+    "stamp": "1795694400.ddddddd"
+   }
+  },
+  {
+   "name": "waiting 10 days",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "a/b"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/a/b/pull/7",
+    "isDraft": false,
+    "state": "OPEN",
+    "mergedAt": null,
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": null,
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "committedDate": "2026-11-17T12:00:00Z"
+       }
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": []
+    },
+    "reviewThreads": {
+     "totalCount": 0,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "a/b",
+    "repo_label": "b",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/a/b/pull/7",
+    "draft": false,
+    "updated": 1795694400,
+    "status": "Waiting for review \u00b7 10 days",
+    "rank": 1,
+    "reason": "waiting",
+    "ci": null,
+    "sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": null,
+    "ci_fail": null,
+    "ci_total": null,
+    "threads_open": 0,
+    "stamp": "1795694400.ddddddd"
+   }
+  },
+  {
+   "name": "waiting 1 day",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "a/b"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/a/b/pull/7",
+    "isDraft": false,
+    "state": "OPEN",
+    "mergedAt": null,
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-26T00:00:00Z",
+    "reviewDecision": null,
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "committedDate": "2026-11-26T07:12:00Z"
+       }
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": []
+    },
+    "reviewThreads": {
+     "totalCount": 0,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "a/b",
+    "repo_label": "b",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/a/b/pull/7",
+    "draft": false,
+    "updated": 1795694400,
+    "status": "Waiting for review \u00b7 1 day",
+    "rank": 1,
+    "reason": "waiting",
+    "ci": null,
+    "sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": null,
+    "ci_fail": null,
+    "ci_total": null,
+    "threads_open": 0,
+    "stamp": "1795694400.ddddddd"
+   }
+  },
+  {
+   "name": "merged",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "a/b"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/a/b/pull/7",
+    "isDraft": false,
+    "state": "MERGED",
+    "mergedAt": "2026-11-25T12:00:00Z",
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": null,
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "committedDate": "2026-11-25T12:00:00Z",
+        "statusCheckRollup": {
+         "state": "SUCCESS",
+         "contexts": {
+          "checkRunCountsByState": [
+           {
+            "state": "SUCCESS",
+            "count": 4
+           },
+           {
+            "state": "FAILURE",
+            "count": 1
+           },
+           {
+            "state": "WEIRD",
+            "count": 2
+           }
+          ],
+          "statusContextCountsByState": [
+           {
+            "state": "PENDING",
+            "count": 1
+           }
+          ]
+         }
+        }
+       }
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": []
+    },
+    "reviewThreads": {
+     "totalCount": 0,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "a/b",
+    "repo_label": "b",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/a/b/pull/7",
+    "draft": false,
+    "updated": 1795608000,
+    "status": "Merged 2 days ago",
+    "rank": 2,
+    "reason": "merged",
+    "ci": null,
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": 4,
+    "ci_fail": 1,
+    "ci_total": 8,
+    "threads_open": 0,
+    "stamp": "1795694400.ddddddd"
+   }
+  },
+  {
+   "name": "closed",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "a/b"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/a/b/pull/7",
+    "isDraft": false,
+    "state": "CLOSED",
+    "mergedAt": null,
+    "closedAt": "2026-11-27T09:36:00Z",
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": null,
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "committedDate": "2026-11-25T12:00:00Z",
+        "statusCheckRollup": {
+         "state": "SUCCESS",
+         "contexts": {
+          "checkRunCountsByState": [
+           {
+            "state": "SUCCESS",
+            "count": 4
+           },
+           {
+            "state": "FAILURE",
+            "count": 1
+           },
+           {
+            "state": "WEIRD",
+            "count": 2
+           }
+          ],
+          "statusContextCountsByState": [
+           {
+            "state": "PENDING",
+            "count": 1
+           }
+          ]
+         }
+        }
+       }
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": []
+    },
+    "reviewThreads": {
+     "totalCount": 0,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "a/b",
+    "repo_label": "b",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/a/b/pull/7",
+    "draft": false,
+    "updated": 1795772160,
+    "status": "Closed 2 h ago",
+    "rank": 2,
+    "reason": "closed",
+    "ci": null,
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": 4,
+    "ci_fail": 1,
+    "ci_total": 8,
+    "threads_open": 0,
+    "stamp": "1795694400.ddddddd"
+   }
+  },
+  {
+   "name": "closed no time",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "a/b"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/a/b/pull/7",
+    "isDraft": false,
+    "state": "CLOSED",
+    "mergedAt": null,
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": null,
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": 3,
+    "additions": 10,
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {
+        "committedDate": "2026-11-25T12:00:00Z",
+        "statusCheckRollup": {
+         "state": "SUCCESS",
+         "contexts": {
+          "checkRunCountsByState": [
+           {
+            "state": "SUCCESS",
+            "count": 4
+           },
+           {
+            "state": "FAILURE",
+            "count": 1
+           },
+           {
+            "state": "WEIRD",
+            "count": 2
+           }
+          ],
+          "statusContextCountsByState": [
+           {
+            "state": "PENDING",
+            "count": 1
+           }
+          ]
+         }
+        }
+       }
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": []
+    },
+    "reviewThreads": {
+     "totalCount": 0,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "a/b",
+    "repo_label": "b",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/a/b/pull/7",
+    "draft": false,
+    "updated": 1795694400,
+    "status": "Closed yesterday",
+    "rank": 2,
+    "reason": "closed",
+    "ci": null,
+    "files": 3,
+    "added": 10,
+    "removed": 4,
+    "ci_pass": 4,
+    "ci_fail": 1,
+    "ci_total": 8,
+    "threads_open": 0,
+    "stamp": "1795694400.ddddddd"
+   }
+  },
+  {
+   "name": "no figures",
+   "pr": {
+    "repository": {
+     "nameWithOwner": "a/b"
+    },
+    "number": 7,
+    "title": " PR 7 ",
+    "url": "https://github.com/a/b/pull/7",
+    "isDraft": false,
+    "state": "OPEN",
+    "mergedAt": null,
+    "closedAt": null,
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-17T12:00:00Z",
+    "reviewDecision": null,
+    "mergeable": "MERGEABLE",
+    "author": {
+     "login": "me",
+     "__typename": "User"
+    },
+    "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+    "changedFiles": null,
+    "additions": "x",
+    "deletions": 4,
+    "commits": {
+     "nodes": [
+      {
+       "commit": {}
+      }
+     ]
+    },
+    "reviews": {
+     "nodes": []
+    },
+    "comments": {
+     "nodes": []
+    },
+    "reviewThreads": {
+     "totalCount": 30,
+     "nodes": []
+    },
+    "reviewRequests": {
+     "totalCount": 0
+    }
+   },
+   "me": "me",
+   "seen": 0.0,
+   "item": {
+    "repo": "a/b",
+    "repo_label": "b",
+    "number": 7,
+    "title": "PR 7",
+    "url": "https://github.com/a/b/pull/7",
+    "draft": false,
+    "updated": 1795694400,
+    "status": "Waiting for review \u00b7 10 days",
+    "rank": 1,
+    "reason": "waiting",
+    "ci": null,
+    "sha": "dddddddddddddddddddddddddddddddddddddddd",
+    "files": null,
+    "added": null,
+    "removed": 4,
+    "ci_pass": null,
+    "ci_fail": null,
+    "ci_total": null,
+    "threads_open": null,
+    "stamp": "1795694400.ddddddd"
+   }
+  }
+ ],
+ "req_items": [
+  {
+   "pr": {
+    "repository": {
+     "nameWithOwner": "x/y_z"
+    },
+    "number": 3,
+    "title": "T",
+    "url": "u",
+    "isDraft": false,
+    "state": "OPEN",
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-25T12:00:00Z",
+    "author": {
+     "login": "bob"
+    }
+   },
+   "item": {
+    "repo": "x/y_z",
+    "repo_label": "y z",
+    "number": 3,
+    "title": "T",
+    "url": "u",
+    "draft": false,
+    "updated": 1795694400,
+    "status": "Review requested by bob",
+    "rank": 0,
+    "reason": "review_requested",
+    "ci": null,
+    "by": "bob"
+   }
+  },
+  {
+   "pr": {
+    "repository": {
+     "nameWithOwner": "x/y"
+    },
+    "number": 4,
+    "title": "T",
+    "url": "u",
+    "isDraft": true,
+    "state": "OPEN",
+    "updatedAt": "2026-11-26T12:00:00Z",
+    "createdAt": "2026-11-25T12:00:00Z",
+    "author": null
+   },
+   "item": {
+    "repo": "x/y",
+    "repo_label": "y",
+    "number": 4,
+    "title": "T",
+    "url": "u",
+    "draft": true,
+    "updated": 1795694400,
+    "status": "Review requested by someone",
+    "rank": 0,
+    "reason": "review_requested",
+    "ci": null,
+    "by": "someone"
+   }
+  }
+ ],
+ "ci_items": [
+  {
+   "repo": {
+    "nameWithOwner": "me/a",
+    "isArchived": false,
+    "pushedAt": "2026-11-26T12:00:00Z",
+    "defaultBranchRef": {
+     "name": "main",
+     "target": {
+      "statusCheckRollup": {
+       "state": "FAILURE"
+      },
+      "committedDate": "2026-11-27T00:00:00Z",
+      "messageHeadline": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+      "url": ""
+     }
+    }
+   },
+   "item": {
+    "repo": "me/a",
+    "name": "a",
+    "repo_label": "a",
+    "branch": "main",
+    "status": "main CI failing",
+    "rank": 0,
+    "reason": "ci_failing",
+    "url": "https://github.com/me/a",
+    "headline": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+    "updated": 1795737600
+   }
+  },
+  {
+   "repo": {
+    "nameWithOwner": "me/b",
+    "isArchived": false,
+    "pushedAt": "2026-11-26T12:00:00Z",
+    "defaultBranchRef": {
+     "name": "",
+     "target": {
+      "statusCheckRollup": {
+       "state": "PENDING"
+      },
+      "committedDate": "2026-11-27T00:00:00Z",
+      "messageHeadline": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+      "url": ""
+     }
+    }
+   },
+   "item": {
+    "repo": "me/b",
+    "name": "b",
+    "repo_label": "b",
+    "branch": "main",
+    "status": "main CI running",
+    "rank": 1,
+    "reason": "ci_running",
+    "url": "https://github.com/me/b",
+    "headline": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+    "updated": 1795737600
+   }
+  },
+  {
+   "repo": {
+    "nameWithOwner": "me/c",
+    "isArchived": false,
+    "pushedAt": "2026-11-26T12:00:00Z",
+    "defaultBranchRef": {
+     "name": "main",
+     "target": {
+      "statusCheckRollup": {
+       "state": "SUCCESS"
+      },
+      "committedDate": "2026-11-27T00:00:00Z",
+      "messageHeadline": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+      "url": ""
+     }
+    }
+   },
+   "item": null
+  },
+  {
+   "repo": {
+    "nameWithOwner": "me/d",
+    "isArchived": false,
+    "pushedAt": "2026-11-26T12:00:00Z",
+    "defaultBranchRef": {
+     "name": "main",
+     "target": {
+      "statusCheckRollup": {
+       "state": null
+      },
+      "committedDate": "2026-11-27T00:00:00Z",
+      "messageHeadline": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+      "url": ""
+     }
+    }
+   },
+   "item": null
+  }
+ ],
+ "labels": {
+  "Celeritas-Project/Celeritas": "Celeritas",
+  "geant4/geant4": "Geant4",
+  "me/alpha_g4": "alpha g4",
+  "me/a--b": "a b",
+  "x": "x",
+  "a/": "a/"
+ },
+ "queries": {
+  "prs": "fragment PRF on PullRequest { repository{nameWithOwner} number title url isDraft state mergedAt closedAt updatedAt createdAt reviewDecision mergeable headRefOid changedFiles additions deletions author{login __typename} commits(last:1){nodes{commit{committedDate statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}} reviews(last:10){nodes{author{login __typename} state submittedAt}} comments(last:5){nodes{author{login __typename} createdAt}} reviewThreads(last:20){totalCount nodes{isResolved comments(last:1){nodes{author{login __typename} createdAt}}}} reviewRequests{totalCount} } fragment REQ on PullRequest { repository{nameWithOwner} number title url isDraft state updatedAt createdAt author{login} } query { open: search(query: \"is:pr author:me is:open sort:updated-desc\", type: ISSUE, first: 50) { nodes { ...PRF } } recent: search(query: \"is:pr author:me is:closed updated:>2026-11-13 sort:updated-desc\", type: ISSUE, first: 30) { nodes { ...PRF } } requested: search(query: \"is:pr is:open review-requested:me sort:updated-desc\", type: ISSUE, first: 20) { nodes { ...REQ } } }",
+  "view": "query { repository(owner: \"o\", name: \"r-1\") { pullRequest(number: 12) { number title state isDraft updatedAt headRefOid changedFiles additions deletions commits(last: 50) { totalCount nodes { commit { oid committedDate messageHeadline additions deletions changedFilesIfAvailable parents { totalCount } statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}} } } } tail: commits(last: 3) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name conclusion } ... on StatusContext { context state } } } } } } } comments(last: 100) { nodes { databaseId createdAt body author{login __typename} } } reviews(last: 100) { nodes { databaseId state submittedAt body author{login __typename} } } reviewThreads(last: 100) { totalCount nodes { isResolved path line originalLine comments(first: 50) { nodes { databaseId createdAt body author{login __typename} pullRequestReview { databaseId } replyTo { databaseId } } } } } } } }"
+ },
+ "clean": [
+  [
+   "a `code` **bold** @who x  y\n z",
+   260,
+   "a code bold who x y z"
+  ],
+  [
+   "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+   20,
+   "word word word word \u2026"
+  ],
+  [
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   10,
+   "xxxxxxxxxx \u2026"
+  ],
+  [
+   "$`m`$ __u__ @a_b-c",
+   260,
+   "$m$ u a_b-c"
+  ]
+ ],
+ "view_files": {
+  "rest": [
+   {
+    "filename": "a.py",
+    "status": "modified",
+    "additions": 3,
+    "deletions": 1,
+    "patch": "@@ -1,3 +1,4 @@ def f():\n a\n-b\n+c\n+d\n e\n@@ -20,2 +21,2 @@\n x\n-y\n+z"
+   },
+   {
+    "filename": "new.cc",
+    "status": "added",
+    "additions": 9,
+    "deletions": 0,
+    "patch": "@@ -0,0 +1,9 @@\n+// licence\n+// more\n+\n+int main() {}\n+x\n+y\n+z\n+w\n+v"
+   },
+   {
+    "filename": "bin.png",
+    "status": "added",
+    "additions": 0,
+    "deletions": 0
+   },
+   {
+    "filename": "r.md",
+    "status": "renamed",
+    "additions": 0,
+    "deletions": 0,
+    "patch": "@@ -1 +1 @@\n context only"
+   },
+   {
+    "status": "no name"
+   }
+  ],
+  "files": [
+   {
+    "path": "a.py",
+    "add": 3,
+    "rem": 1,
+    "status": "modified",
+    "hunks": 2,
+    "ctx": [
+     "def f():"
+    ],
+    "head": [
+     " a",
+     "-b",
+     "+c",
+     "+d",
+     " e",
+     " x"
+    ]
+   },
+   {
+    "path": "new.cc",
+    "add": 9,
+    "rem": 0,
+    "status": "added",
+    "hunks": 1,
+    "ctx": [],
+    "head": [
+     "+int main() {}",
+     "+x",
+     "+y",
+     "+z",
+     "+w",
+     "+v"
+    ]
+   },
+   {
+    "path": "bin.png",
+    "add": 0,
+    "rem": 0,
+    "status": "added",
+    "hunks": null,
+    "ctx": [],
+    "head": []
+   },
+   {
+    "path": "r.md",
+    "add": 0,
+    "rem": 0,
+    "status": "renamed",
+    "hunks": 1,
+    "ctx": [],
+    "head": [
+     " context only"
+    ]
+   }
+  ]
+ },
+ "view": {
+  "data": {
+   "repository": {
+    "pullRequest": {
+     "number": 7,
+     "title": " My PR ",
+     "state": "OPEN",
+     "isDraft": false,
+     "updatedAt": "2026-11-27T00:00:00Z",
+     "headRefOid": "feedbeeffeedbeeffeedbeeffeedbeeffeedbeef",
+     "changedFiles": 4,
+     "additions": 12,
+     "deletions": 5,
+     "commits": {
+      "totalCount": 6,
+      "nodes": [
+       {
+        "commit": {
+         "oid": "c1",
+         "committedDate": "2026-11-21T12:00:00Z",
+         "messageHeadline": "subject c1",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         }
+        }
+       },
+       {
+        "commit": {
+         "oid": "c2",
+         "committedDate": "2026-11-22T12:00:00Z",
+         "messageHeadline": "subject c2",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": {
+          "state": "SUCCESS",
+          "contexts": {
+           "checkRunCountsByState": [
+            {
+             "state": "SUCCESS",
+             "count": 3
+            }
+           ],
+           "statusContextCountsByState": []
+          }
+         }
+        }
+       },
+       {
+        "commit": {
+         "oid": "c3",
+         "committedDate": "2026-11-23T12:00:00Z",
+         "messageHeadline": "subject c3",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 2
+         }
+        }
+       },
+       {
+        "commit": {
+         "oid": "c4",
+         "committedDate": "2026-11-24T12:00:00Z",
+         "messageHeadline": "subject c4",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": {
+          "state": "SUCCESS",
+          "contexts": {
+           "checkRunCountsByState": [
+            {
+             "state": "FAILURE",
+             "count": 1
+            },
+            {
+             "state": "SUCCESS",
+             "count": 2
+            }
+           ],
+           "statusContextCountsByState": []
+          }
+         }
+        }
+       },
+       {
+        "commit": {
+         "oid": "c5",
+         "committedDate": "2026-11-25T12:00:00Z",
+         "messageHeadline": "subject c5",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         }
+        }
+       },
+       {
+        "commit": {
+         "oid": "c6",
+         "committedDate": "2026-11-26T12:00:00Z",
+         "messageHeadline": "subject c6",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": {
+          "state": "SUCCESS",
+          "contexts": {
+           "checkRunCountsByState": [
+            {
+             "state": "PENDING",
+             "count": 2
+            }
+           ],
+           "statusContextCountsByState": []
+          }
+         }
+        }
+       }
+      ]
+     },
+     "tail": {
+      "nodes": [
+       {
+        "commit": {
+         "oid": "c4",
+         "statusCheckRollup": {
+          "contexts": {
+           "nodes": [
+            {
+             "__typename": "CheckRun",
+             "name": "build",
+             "conclusion": "FAILURE"
+            },
+            {
+             "__typename": "StatusContext",
+             "context": "lint",
+             "state": "ERROR"
+            },
+            {
+             "__typename": "CheckRun",
+             "name": "ok",
+             "conclusion": "SUCCESS"
+            }
+           ]
+          }
+         }
+        }
+       }
+      ]
+     },
+     "comments": {
+      "nodes": [
+       {
+        "databaseId": 1,
+        "createdAt": "2026-11-23T12:00:00Z",
+        "body": "plain `x` @alice",
+        "author": {
+         "login": "alice",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 2,
+        "createdAt": "2026-11-24T12:00:00Z",
+        "body": "mine",
+        "author": {
+         "login": "me",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 3,
+        "createdAt": "2026-11-25T12:00:00Z",
+        "body": "later",
+        "author": {
+         "login": "carol",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 4,
+        "createdAt": "2026-11-25T12:00:00Z",
+        "body": "bot",
+        "author": {
+         "login": "ci[bot]",
+         "__typename": "User"
+        }
+       },
+       {
+        "createdAt": "2026-11-26T12:00:00Z",
+        "body": "no id",
+        "author": null
+       }
+      ]
+     },
+     "reviews": {
+      "nodes": [
+       {
+        "databaseId": 10,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-24T00:00:00Z",
+        "body": "looks **odd**",
+        "author": {
+         "login": "rev",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 11,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-24T12:00:00Z",
+        "body": "",
+        "author": {
+         "login": "rev2",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 12,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-25T00:00:00Z",
+        "body": "mine",
+        "author": {
+         "login": "me",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 13,
+        "state": "PENDING",
+        "submittedAt": "2026-11-25T12:00:00Z",
+        "body": "pending",
+        "author": {
+         "login": "rev3",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 14,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-25T12:00:00Z",
+        "body": "x",
+        "author": {
+         "login": "x[bot]",
+         "__typename": "User"
+        }
+       }
+      ]
+     },
+     "reviewThreads": {
+      "totalCount": 3,
+      "nodes": [
+       {
+        "isResolved": false,
+        "path": "a.py",
+        "line": 12,
+        "originalLine": 10,
+        "comments": {
+         "nodes": [
+          {
+           "databaseId": 20,
+           "createdAt": "2026-11-24T00:00:00Z",
+           "body": "fix this",
+           "author": {
+            "login": "rev",
+            "__typename": "User"
+           },
+           "pullRequestReview": {
+            "databaseId": 10
+           },
+           "replyTo": null
+          },
+          {
+           "databaseId": 21,
+           "createdAt": "2026-11-24T02:24:00Z",
+           "body": "done",
+           "author": {
+            "login": "me",
+            "__typename": "User"
+           },
+           "pullRequestReview": {
+            "databaseId": 10
+           },
+           "replyTo": {
+            "databaseId": 20
+           }
+          }
+         ]
+        }
+       },
+       {
+        "isResolved": true,
+        "path": "b.py",
+        "line": null,
+        "originalLine": 4,
+        "comments": {
+         "nodes": [
+          {
+           "databaseId": 22,
+           "createdAt": "2026-11-24T12:00:00Z",
+           "body": "ok?",
+           "author": {
+            "login": "rev2",
+            "__typename": "User"
+           },
+           "pullRequestReview": {
+            "databaseId": 11
+           },
+           "replyTo": null
+          }
+         ]
+        }
+       },
+       {
+        "isResolved": false,
+        "path": "c.py",
+        "line": null,
+        "originalLine": null,
+        "comments": {
+         "nodes": [
+          {
+           "databaseId": 23,
+           "createdAt": "2026-11-24T12:00:00Z",
+           "body": "again",
+           "author": {
+            "login": "rev2",
+            "__typename": "User"
+           },
+           "pullRequestReview": {
+            "databaseId": 11
+           },
+           "replyTo": {
+            "databaseId": 22
+           }
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "me": "me",
+  "rest": [
+   {
+    "filename": "a.py",
+    "status": "modified",
+    "additions": 3,
+    "deletions": 1,
+    "patch": "@@ -1,3 +1,4 @@ def f():\n a\n-b\n+c\n+d\n e\n@@ -20,2 +21,2 @@\n x\n-y\n+z"
+   },
+   {
+    "filename": "new.cc",
+    "status": "added",
+    "additions": 9,
+    "deletions": 0,
+    "patch": "@@ -0,0 +1,9 @@\n+// licence\n+// more\n+\n+int main() {}\n+x\n+y\n+z\n+w\n+v"
+   },
+   {
+    "filename": "bin.png",
+    "status": "added",
+    "additions": 0,
+    "deletions": 0
+   },
+   {
+    "filename": "r.md",
+    "status": "renamed",
+    "additions": 0,
+    "deletions": 0,
+    "patch": "@@ -1 +1 @@\n context only"
+   },
+   {
+    "status": "no name"
+   }
+  ],
+  "old": {
+   "revs": [
+    {
+     "oid": "c2",
+     "ci": {
+      "pass": 1,
+      "fail": 0,
+      "stop": 0,
+      "skip": 0,
+      "pend": 0
+     }
+    },
+    {
+     "oid": "c6",
+     "ci": {
+      "pass": 0,
+      "fail": 0,
+      "stop": 0,
+      "skip": 0,
+      "pend": 1
+     }
+    }
+   ]
+  },
+  "now": 1795780800.0,
+  "view": {
+   "title": "My PR",
+   "state": "open",
+   "draft": false,
+   "stamp": "1795737600.feedbee",
+   "added": 12,
+   "removed": 5,
+   "files_total": 4,
+   "files": [
+    {
+     "path": "a.py",
+     "add": 3,
+     "rem": 1,
+     "status": "modified",
+     "hunks": 2,
+     "ctx": [
+      "def f():"
+     ],
+     "head": [
+      " a",
+      "-b",
+      "+c",
+      "+d",
+      " e",
+      " x"
+     ]
+    },
+    {
+     "path": "new.cc",
+     "add": 9,
+     "rem": 0,
+     "status": "added",
+     "hunks": 1,
+     "ctx": [],
+     "head": [
+      "+int main() {}",
+      "+x",
+      "+y",
+      "+z",
+      "+w",
+      "+v"
+     ]
+    },
+    {
+     "path": "bin.png",
+     "add": 0,
+     "rem": 0,
+     "status": "added",
+     "hunks": null,
+     "ctx": [],
+     "head": []
+    },
+    {
+     "path": "r.md",
+     "add": 0,
+     "rem": 0,
+     "status": "renamed",
+     "hunks": 1,
+     "ctx": [],
+     "head": [
+      " context only"
+     ]
+    }
+   ],
+   "revs": [
+    {
+     "oid": "c2",
+     "t": 1795348800,
+     "subjects": [
+      "subject c1",
+      "subject c2"
+     ],
+     "merge": false,
+     "nfiles": null,
+     "add": 4,
+     "rem": 2,
+     "ci": {
+      "pass": 3,
+      "fail": 0,
+      "stop": 0,
+      "skip": 0,
+      "pend": 0
+     },
+     "bad": null
+    },
+    {
+     "oid": "c4",
+     "t": 1795521600,
+     "subjects": [
+      "subject c3",
+      "subject c4"
+     ],
+     "merge": false,
+     "nfiles": 1,
+     "add": 2,
+     "rem": 1,
+     "ci": {
+      "pass": 2,
+      "fail": 1,
+      "stop": 0,
+      "skip": 0,
+      "pend": 0
+     },
+     "bad": [
+      "build",
+      "lint"
+     ]
+    },
+    {
+     "oid": "c6",
+     "t": 1795694400,
+     "subjects": [
+      "subject c5",
+      "subject c6"
+     ],
+     "merge": false,
+     "nfiles": null,
+     "add": 4,
+     "rem": 2,
+     "ci": {
+      "pass": 0,
+      "fail": 0,
+      "stop": 0,
+      "skip": 0,
+      "pend": 2
+     },
+     "bad": null
+    }
+   ],
+   "pushes_cut": false,
+   "commits_total": 6,
+   "marks": [
+    {
+     "id": "c1",
+     "kind": "comment",
+     "t": 1795435200,
+     "who": "alice",
+     "text": "plain x alice",
+     "open": false
+    },
+    {
+     "id": "r10",
+     "kind": "review",
+     "t": 1795478400,
+     "who": "rev",
+     "text": "looks odd",
+     "items": [
+      {
+       "where": "a.py:12",
+       "text": "fix this",
+       "ids": [
+        20,
+        21
+       ],
+       "reply": false,
+       "resolved": false,
+       "ours": true
+      },
+      {
+       "where": "a.py:12",
+       "text": "done",
+       "ids": [
+        20,
+        21
+       ],
+       "reply": true,
+       "resolved": false,
+       "ours": true
+      }
+     ],
+     "open": true,
+     "open_n": 1
+    },
+    {
+     "id": "c2",
+     "kind": "ours",
+     "t": 1795521600,
+     "who": "you",
+     "text": "mine",
+     "open": false
+    },
+    {
+     "id": "r11",
+     "kind": "review",
+     "t": 1795521600,
+     "who": "rev2",
+     "text": "",
+     "items": [
+      {
+       "where": "b.py:4",
+       "text": "ok?",
+       "ids": [
+        22
+       ],
+       "reply": false,
+       "resolved": true,
+       "ours": false
+      },
+      {
+       "where": "c.py",
+       "text": "again",
+       "ids": [
+        23
+       ],
+       "reply": true,
+       "resolved": false,
+       "ours": false
+      }
+     ],
+     "open": true,
+     "open_n": 1
+    },
+    {
+     "id": "c3",
+     "kind": "comment",
+     "t": 1795608000,
+     "who": "carol",
+     "text": "later",
+     "open": true
+    },
+    {
+     "id": "cx5",
+     "kind": "comment",
+     "t": 1795694400,
+     "who": "deleted account",
+     "text": "no id",
+     "open": true
+    }
+   ],
+   "no_ci": false,
+   "head_t": 1795694400,
+   "threads": 3,
+   "open_threads": 2,
+   "pending": null,
+   "t": 1795780800
+  }
+ },
+ "view_noci": {
+  "data": {
+   "repository": {
+    "pullRequest": {
+     "number": 7,
+     "title": " My PR ",
+     "state": "OPEN",
+     "isDraft": false,
+     "updatedAt": "2026-11-27T00:00:00Z",
+     "headRefOid": "feedbeeffeedbeeffeedbeeffeedbeeffeedbeef",
+     "changedFiles": 4,
+     "additions": 12,
+     "deletions": 5,
+     "commits": {
+      "totalCount": 2,
+      "nodes": [
+       {
+        "commit": {
+         "oid": "n1",
+         "committedDate": "2026-11-24T12:00:00Z",
+         "messageHeadline": "subject n1",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       },
+       {
+        "commit": {
+         "oid": "n2",
+         "committedDate": "2026-11-25T12:00:00Z",
+         "messageHeadline": "subject n2",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       }
+      ]
+     },
+     "tail": {
+      "nodes": []
+     },
+     "comments": {
+      "nodes": [
+       {
+        "databaseId": 1,
+        "createdAt": "2026-11-23T12:00:00Z",
+        "body": "plain `x` @alice",
+        "author": {
+         "login": "alice",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 2,
+        "createdAt": "2026-11-24T12:00:00Z",
+        "body": "mine",
+        "author": {
+         "login": "me",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 3,
+        "createdAt": "2026-11-25T12:00:00Z",
+        "body": "later",
+        "author": {
+         "login": "carol",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 4,
+        "createdAt": "2026-11-25T12:00:00Z",
+        "body": "bot",
+        "author": {
+         "login": "ci[bot]",
+         "__typename": "User"
+        }
+       },
+       {
+        "createdAt": "2026-11-26T12:00:00Z",
+        "body": "no id",
+        "author": null
+       }
+      ]
+     },
+     "reviews": {
+      "nodes": [
+       {
+        "databaseId": 10,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-24T00:00:00Z",
+        "body": "looks **odd**",
+        "author": {
+         "login": "rev",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 11,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-24T12:00:00Z",
+        "body": "",
+        "author": {
+         "login": "rev2",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 12,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-25T00:00:00Z",
+        "body": "mine",
+        "author": {
+         "login": "me",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 13,
+        "state": "PENDING",
+        "submittedAt": "2026-11-25T12:00:00Z",
+        "body": "pending",
+        "author": {
+         "login": "rev3",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 14,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-25T12:00:00Z",
+        "body": "x",
+        "author": {
+         "login": "x[bot]",
+         "__typename": "User"
+        }
+       }
+      ]
+     },
+     "reviewThreads": {
+      "totalCount": 90,
+      "nodes": []
+     }
+    }
+   }
+  },
+  "view": {
+   "title": "My PR",
+   "state": "open",
+   "draft": false,
+   "stamp": "1795737600.feedbee",
+   "added": 12,
+   "removed": 5,
+   "files_total": 4,
+   "files": [],
+   "revs": [
+    {
+     "oid": "n1",
+     "t": 1795521600,
+     "subjects": [
+      "subject n1"
+     ],
+     "merge": false,
+     "nfiles": 1,
+     "add": 2,
+     "rem": 1,
+     "ci": null,
+     "bad": null
+    },
+    {
+     "oid": "n2",
+     "t": 1795608000,
+     "subjects": [
+      "subject n2"
+     ],
+     "merge": false,
+     "nfiles": 1,
+     "add": 2,
+     "rem": 1,
+     "ci": null,
+     "bad": null
+    }
+   ],
+   "pushes_cut": false,
+   "commits_total": 2,
+   "marks": [
+    {
+     "id": "c1",
+     "kind": "comment",
+     "t": 1795435200,
+     "who": "alice",
+     "text": "plain x alice",
+     "open": false
+    },
+    {
+     "id": "r10",
+     "kind": "review",
+     "t": 1795478400,
+     "who": "rev",
+     "text": "looks odd",
+     "items": [],
+     "open": false,
+     "open_n": 0
+    },
+    {
+     "id": "c2",
+     "kind": "ours",
+     "t": 1795521600,
+     "who": "you",
+     "text": "mine",
+     "open": false
+    },
+    {
+     "id": "r11",
+     "kind": "review",
+     "t": 1795521600,
+     "who": "rev2",
+     "text": "",
+     "items": [],
+     "open": false,
+     "open_n": 0
+    },
+    {
+     "id": "c3",
+     "kind": "comment",
+     "t": 1795608000,
+     "who": "carol",
+     "text": "later",
+     "open": true
+    },
+    {
+     "id": "cx5",
+     "kind": "comment",
+     "t": 1795694400,
+     "who": "deleted account",
+     "text": "no id",
+     "open": true
+    }
+   ],
+   "no_ci": true,
+   "head_t": 1795608000,
+   "threads": 90,
+   "open_threads": null,
+   "pending": null,
+   "t": 1795780800
+  }
+ },
+ "view_many": {
+  "data": {
+   "repository": {
+    "pullRequest": {
+     "number": 7,
+     "title": " My PR ",
+     "state": "OPEN",
+     "isDraft": false,
+     "updatedAt": "2026-11-27T00:00:00Z",
+     "headRefOid": "feedbeeffeedbeeffeedbeeffeedbeeffeedbeef",
+     "changedFiles": 4,
+     "additions": 12,
+     "deletions": 5,
+     "commits": {
+      "totalCount": 70,
+      "nodes": [
+       {
+        "commit": {
+         "oid": "m0",
+         "committedDate": "2026-10-28T12:00:00Z",
+         "messageHeadline": "subject m0",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       },
+       {
+        "commit": {
+         "oid": "m1",
+         "committedDate": "2026-10-28T18:00:00Z",
+         "messageHeadline": "subject m1",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       },
+       {
+        "commit": {
+         "oid": "m2",
+         "committedDate": "2026-10-29T00:00:00Z",
+         "messageHeadline": "subject m2",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       },
+       {
+        "commit": {
+         "oid": "m3",
+         "committedDate": "2026-10-29T06:00:00Z",
+         "messageHeadline": "subject m3",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       },
+       {
+        "commit": {
+         "oid": "m4",
+         "committedDate": "2026-10-29T12:00:00Z",
+         "messageHeadline": "subject m4",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       },
+       {
+        "commit": {
+         "oid": "m5",
+         "committedDate": "2026-10-29T18:00:00Z",
+         "messageHeadline": "subject m5",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       },
+       {
+        "commit": {
+         "oid": "m6",
+         "committedDate": "2026-10-30T00:00:00Z",
+         "messageHeadline": "subject m6",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       },
+       {
+        "commit": {
+         "oid": "m7",
+         "committedDate": "2026-10-30T06:00:00Z",
+         "messageHeadline": "subject m7",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       },
+       {
+        "commit": {
+         "oid": "m8",
+         "committedDate": "2026-10-30T12:00:00Z",
+         "messageHeadline": "subject m8",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       },
+       {
+        "commit": {
+         "oid": "m9",
+         "committedDate": "2026-10-30T18:00:00Z",
+         "messageHeadline": "subject m9",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       },
+       {
+        "commit": {
+         "oid": "m10",
+         "committedDate": "2026-10-31T00:00:00Z",
+         "messageHeadline": "subject m10",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       },
+       {
+        "commit": {
+         "oid": "m11",
+         "committedDate": "2026-10-31T06:00:00Z",
+         "messageHeadline": "subject m11",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       },
+       {
+        "commit": {
+         "oid": "m12",
+         "committedDate": "2026-10-31T12:00:00Z",
+         "messageHeadline": "subject m12",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       },
+       {
+        "commit": {
+         "oid": "m13",
+         "committedDate": "2026-10-31T18:00:00Z",
+         "messageHeadline": "subject m13",
+         "additions": 2,
+         "deletions": 1,
+         "changedFilesIfAvailable": 1,
+         "parents": {
+          "totalCount": 1
+         },
+         "statusCheckRollup": null
+        }
+       }
+      ]
+     },
+     "tail": {
+      "nodes": []
+     },
+     "comments": {
+      "nodes": [
+       {
+        "databaseId": 1,
+        "createdAt": "2026-11-23T12:00:00Z",
+        "body": "plain `x` @alice",
+        "author": {
+         "login": "alice",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 2,
+        "createdAt": "2026-11-24T12:00:00Z",
+        "body": "mine",
+        "author": {
+         "login": "me",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 3,
+        "createdAt": "2026-11-25T12:00:00Z",
+        "body": "later",
+        "author": {
+         "login": "carol",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 4,
+        "createdAt": "2026-11-25T12:00:00Z",
+        "body": "bot",
+        "author": {
+         "login": "ci[bot]",
+         "__typename": "User"
+        }
+       },
+       {
+        "createdAt": "2026-11-26T12:00:00Z",
+        "body": "no id",
+        "author": null
+       }
+      ]
+     },
+     "reviews": {
+      "nodes": [
+       {
+        "databaseId": 10,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-24T00:00:00Z",
+        "body": "looks **odd**",
+        "author": {
+         "login": "rev",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 11,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-24T12:00:00Z",
+        "body": "",
+        "author": {
+         "login": "rev2",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 12,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-25T00:00:00Z",
+        "body": "mine",
+        "author": {
+         "login": "me",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 13,
+        "state": "PENDING",
+        "submittedAt": "2026-11-25T12:00:00Z",
+        "body": "pending",
+        "author": {
+         "login": "rev3",
+         "__typename": "User"
+        }
+       },
+       {
+        "databaseId": 14,
+        "state": "COMMENTED",
+        "submittedAt": "2026-11-25T12:00:00Z",
+        "body": "x",
+        "author": {
+         "login": "x[bot]",
+         "__typename": "User"
+        }
+       }
+      ]
+     },
+     "reviewThreads": {
+      "totalCount": 3,
+      "nodes": [
+       {
+        "isResolved": false,
+        "path": "a.py",
+        "line": 12,
+        "originalLine": 10,
+        "comments": {
+         "nodes": [
+          {
+           "databaseId": 20,
+           "createdAt": "2026-11-24T00:00:00Z",
+           "body": "fix this",
+           "author": {
+            "login": "rev",
+            "__typename": "User"
+           },
+           "pullRequestReview": {
+            "databaseId": 10
+           },
+           "replyTo": null
+          },
+          {
+           "databaseId": 21,
+           "createdAt": "2026-11-24T02:24:00Z",
+           "body": "done",
+           "author": {
+            "login": "me",
+            "__typename": "User"
+           },
+           "pullRequestReview": {
+            "databaseId": 10
+           },
+           "replyTo": {
+            "databaseId": 20
+           }
+          }
+         ]
+        }
+       },
+       {
+        "isResolved": true,
+        "path": "b.py",
+        "line": null,
+        "originalLine": 4,
+        "comments": {
+         "nodes": [
+          {
+           "databaseId": 22,
+           "createdAt": "2026-11-24T12:00:00Z",
+           "body": "ok?",
+           "author": {
+            "login": "rev2",
+            "__typename": "User"
+           },
+           "pullRequestReview": {
+            "databaseId": 11
+           },
+           "replyTo": null
+          }
+         ]
+        }
+       },
+       {
+        "isResolved": false,
+        "path": "c.py",
+        "line": null,
+        "originalLine": null,
+        "comments": {
+         "nodes": [
+          {
+           "databaseId": 23,
+           "createdAt": "2026-11-24T12:00:00Z",
+           "body": "again",
+           "author": {
+            "login": "rev2",
+            "__typename": "User"
+           },
+           "pullRequestReview": {
+            "databaseId": 11
+           },
+           "replyTo": {
+            "databaseId": 22
+           }
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  "view": {
+   "title": "My PR",
+   "state": "open",
+   "draft": false,
+   "stamp": "1795737600.feedbee",
+   "added": 12,
+   "removed": 5,
+   "files_total": 4,
+   "files": [],
+   "revs": [
+    {
+     "oid": "m1",
+     "t": 1793210400,
+     "subjects": [
+      "subject m0",
+      "subject m1"
+     ],
+     "merge": false,
+     "nfiles": null,
+     "add": 4,
+     "rem": 2,
+     "ci": null,
+     "bad": null
+    },
+    {
+     "oid": "m5",
+     "t": 1793296800,
+     "subjects": [
+      "subject m2",
+      "subject m3",
+      "subject m4",
+      "subject m5"
+     ],
+     "merge": false,
+     "nfiles": null,
+     "add": 8,
+     "rem": 4,
+     "ci": null,
+     "bad": null
+    },
+    {
+     "oid": "m9",
+     "t": 1793383200,
+     "subjects": [
+      "subject m6",
+      "subject m7",
+      "subject m8",
+      "subject m9"
+     ],
+     "merge": false,
+     "nfiles": null,
+     "add": 8,
+     "rem": 4,
+     "ci": null,
+     "bad": null
+    },
+    {
+     "oid": "m13",
+     "t": 1793469600,
+     "subjects": [
+      "subject m10",
+      "subject m11",
+      "subject m12",
+      "subject m13"
+     ],
+     "merge": false,
+     "nfiles": null,
+     "add": 8,
+     "rem": 4,
+     "ci": null,
+     "bad": null
+    }
+   ],
+   "pushes_cut": true,
+   "commits_total": 70,
+   "marks": [
+    {
+     "id": "c1",
+     "kind": "comment",
+     "t": 1795435200,
+     "who": "alice",
+     "text": "plain x alice",
+     "open": false
+    },
+    {
+     "id": "r10",
+     "kind": "review",
+     "t": 1795478400,
+     "who": "rev",
+     "text": "looks odd",
+     "items": [
+      {
+       "where": "a.py:12",
+       "text": "fix this",
+       "ids": [
+        20,
+        21
+       ],
+       "reply": false,
+       "resolved": false,
+       "ours": true
+      },
+      {
+       "where": "a.py:12",
+       "text": "done",
+       "ids": [
+        20,
+        21
+       ],
+       "reply": true,
+       "resolved": false,
+       "ours": true
+      }
+     ],
+     "open": true,
+     "open_n": 1
+    },
+    {
+     "id": "c2",
+     "kind": "ours",
+     "t": 1795521600,
+     "who": "you",
+     "text": "mine",
+     "open": false
+    },
+    {
+     "id": "r11",
+     "kind": "review",
+     "t": 1795521600,
+     "who": "rev2",
+     "text": "",
+     "items": [
+      {
+       "where": "b.py:4",
+       "text": "ok?",
+       "ids": [
+        22
+       ],
+       "reply": false,
+       "resolved": true,
+       "ours": false
+      },
+      {
+       "where": "c.py",
+       "text": "again",
+       "ids": [
+        23
+       ],
+       "reply": true,
+       "resolved": false,
+       "ours": false
+      }
+     ],
+     "open": true,
+     "open_n": 1
+    },
+    {
+     "id": "c3",
+     "kind": "comment",
+     "t": 1795608000,
+     "who": "carol",
+     "text": "later",
+     "open": true
+    },
+    {
+     "id": "cx5",
+     "kind": "comment",
+     "t": 1795694400,
+     "who": "deleted account",
+     "text": "no id",
+     "open": true
+    }
+   ],
+   "no_ci": false,
+   "head_t": 1793469600,
+   "threads": 3,
+   "open_threads": 2,
+   "pending": null,
+   "t": 1795780800
+  }
+ },
+ "poll": {
+  "open": {
+   "nodes": [
+    {
+     "repository": {
+      "nameWithOwner": "o/r"
+     },
+     "number": 1,
+     "title": " PR 1 ",
+     "url": "https://github.com/o/r/pull/1",
+     "isDraft": false,
+     "state": "OPEN",
+     "mergedAt": null,
+     "closedAt": null,
+     "updatedAt": "2026-11-26T12:00:00Z",
+     "createdAt": "2026-11-17T12:00:00Z",
+     "reviewDecision": null,
+     "mergeable": "MERGEABLE",
+     "author": {
+      "login": "me",
+      "__typename": "User"
+     },
+     "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+     "changedFiles": 3,
+     "additions": 10,
+     "deletions": 4,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "committedDate": "2026-11-25T12:00:00Z",
+         "statusCheckRollup": {
+          "state": "SUCCESS",
+          "contexts": {
+           "checkRunCountsByState": [
+            {
+             "state": "SUCCESS",
+             "count": 4
+            },
+            {
+             "state": "FAILURE",
+             "count": 1
+            },
+            {
+             "state": "WEIRD",
+             "count": 2
+            }
+           ],
+           "statusContextCountsByState": [
+            {
+             "state": "PENDING",
+             "count": 1
+            }
+           ]
+          }
+         }
+        }
+       }
+      ]
+     },
+     "reviews": {
+      "nodes": []
+     },
+     "comments": {
+      "nodes": [
+       {
+        "author": {
+         "login": "rev",
+         "__typename": "User"
+        },
+        "createdAt": "2026-11-26T12:00:00Z"
+       }
+      ]
+     },
+     "reviewThreads": {
+      "totalCount": 0,
+      "nodes": []
+     },
+     "reviewRequests": {
+      "totalCount": 0
+     }
+    },
+    {
+     "repository": {
+      "nameWithOwner": "me/own"
+     },
+     "number": 2,
+     "title": " PR 2 ",
+     "url": "https://github.com/me/own/pull/2",
+     "isDraft": false,
+     "state": "OPEN",
+     "mergedAt": null,
+     "closedAt": null,
+     "updatedAt": "2026-11-26T12:00:00Z",
+     "createdAt": "2026-11-17T12:00:00Z",
+     "reviewDecision": null,
+     "mergeable": "MERGEABLE",
+     "author": {
+      "login": "me",
+      "__typename": "User"
+     },
+     "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+     "changedFiles": 3,
+     "additions": 10,
+     "deletions": 4,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "committedDate": "2026-11-25T12:00:00Z",
+         "statusCheckRollup": {
+          "state": "SUCCESS",
+          "contexts": {
+           "checkRunCountsByState": [
+            {
+             "state": "SUCCESS",
+             "count": 4
+            },
+            {
+             "state": "FAILURE",
+             "count": 1
+            },
+            {
+             "state": "WEIRD",
+             "count": 2
+            }
+           ],
+           "statusContextCountsByState": [
+            {
+             "state": "PENDING",
+             "count": 1
+            }
+           ]
+          }
+         }
+        }
+       }
+      ]
+     },
+     "reviews": {
+      "nodes": []
+     },
+     "comments": {
+      "nodes": []
+     },
+     "reviewThreads": {
+      "totalCount": 0,
+      "nodes": []
+     },
+     "reviewRequests": {
+      "totalCount": 0
+     }
+    },
+    {
+     "repository": {
+      "nameWithOwner": "celeritas-project/celeritas"
+     },
+     "number": 3,
+     "title": " PR 3 ",
+     "url": "https://github.com/celeritas-project/celeritas/pull/3",
+     "isDraft": false,
+     "state": "OPEN",
+     "mergedAt": null,
+     "closedAt": null,
+     "updatedAt": "2026-11-26T12:00:00Z",
+     "createdAt": "2026-11-17T12:00:00Z",
+     "reviewDecision": null,
+     "mergeable": "UNKNOWN",
+     "author": {
+      "login": "me",
+      "__typename": "User"
+     },
+     "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+     "changedFiles": 3,
+     "additions": 10,
+     "deletions": 4,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "committedDate": "2026-11-25T12:00:00Z",
+         "statusCheckRollup": {
+          "state": "SUCCESS",
+          "contexts": {
+           "checkRunCountsByState": [
+            {
+             "state": "SUCCESS",
+             "count": 4
+            },
+            {
+             "state": "FAILURE",
+             "count": 1
+            },
+            {
+             "state": "WEIRD",
+             "count": 2
+            }
+           ],
+           "statusContextCountsByState": [
+            {
+             "state": "PENDING",
+             "count": 1
+            }
+           ]
+          }
+         }
+        }
+       }
+      ]
+     },
+     "reviews": {
+      "nodes": []
+     },
+     "comments": {
+      "nodes": []
+     },
+     "reviewThreads": {
+      "totalCount": 0,
+      "nodes": []
+     },
+     "reviewRequests": {
+      "totalCount": 0
+     }
+    },
+    {
+     "repository": {
+      "nameWithOwner": "Other/X"
+     },
+     "number": 4,
+     "title": " PR 4 ",
+     "url": "https://github.com/Other/X/pull/4",
+     "isDraft": false,
+     "state": "OPEN",
+     "mergedAt": null,
+     "closedAt": null,
+     "updatedAt": "2026-11-26T12:00:00Z",
+     "createdAt": "2026-11-17T12:00:00Z",
+     "reviewDecision": "APPROVED",
+     "mergeable": "MERGEABLE",
+     "author": {
+      "login": "me",
+      "__typename": "User"
+     },
+     "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+     "changedFiles": 3,
+     "additions": 10,
+     "deletions": 4,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "committedDate": "2026-11-25T12:00:00Z",
+         "statusCheckRollup": {
+          "state": "SUCCESS",
+          "contexts": {
+           "checkRunCountsByState": [
+            {
+             "state": "SUCCESS",
+             "count": 4
+            },
+            {
+             "state": "FAILURE",
+             "count": 1
+            },
+            {
+             "state": "WEIRD",
+             "count": 2
+            }
+           ],
+           "statusContextCountsByState": [
+            {
+             "state": "PENDING",
+             "count": 1
+            }
+           ]
+          }
+         }
+        }
+       }
+      ]
+     },
+     "reviews": {
+      "nodes": []
+     },
+     "comments": {
+      "nodes": []
+     },
+     "reviewThreads": {
+      "totalCount": 0,
+      "nodes": []
+     },
+     "reviewRequests": {
+      "totalCount": 0
+     }
+    }
+   ]
+  },
+  "recent": {
+   "nodes": [
+    {
+     "repository": {
+      "nameWithOwner": "o/r"
+     },
+     "number": 9,
+     "title": " PR 9 ",
+     "url": "https://github.com/o/r/pull/9",
+     "isDraft": false,
+     "state": "MERGED",
+     "mergedAt": "2026-11-24T12:00:00Z",
+     "closedAt": null,
+     "updatedAt": "2026-11-26T12:00:00Z",
+     "createdAt": "2026-11-17T12:00:00Z",
+     "reviewDecision": null,
+     "mergeable": "MERGEABLE",
+     "author": {
+      "login": "me",
+      "__typename": "User"
+     },
+     "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+     "changedFiles": 3,
+     "additions": 10,
+     "deletions": 4,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "committedDate": "2026-11-25T12:00:00Z",
+         "statusCheckRollup": {
+          "state": "SUCCESS",
+          "contexts": {
+           "checkRunCountsByState": [
+            {
+             "state": "SUCCESS",
+             "count": 4
+            },
+            {
+             "state": "FAILURE",
+             "count": 1
+            },
+            {
+             "state": "WEIRD",
+             "count": 2
+            }
+           ],
+           "statusContextCountsByState": [
+            {
+             "state": "PENDING",
+             "count": 1
+            }
+           ]
+          }
+         }
+        }
+       }
+      ]
+     },
+     "reviews": {
+      "nodes": []
+     },
+     "comments": {
+      "nodes": []
+     },
+     "reviewThreads": {
+      "totalCount": 0,
+      "nodes": []
+     },
+     "reviewRequests": {
+      "totalCount": 0
+     }
+    },
+    {
+     "repository": {
+      "nameWithOwner": "o/r"
+     },
+     "number": 10,
+     "title": " PR 10 ",
+     "url": "https://github.com/o/r/pull/10",
+     "isDraft": false,
+     "state": "CLOSED",
+     "mergedAt": null,
+     "closedAt": "2026-11-07T12:00:00Z",
+     "updatedAt": "2026-11-07T12:00:00Z",
+     "createdAt": "2026-11-17T12:00:00Z",
+     "reviewDecision": null,
+     "mergeable": "MERGEABLE",
+     "author": {
+      "login": "me",
+      "__typename": "User"
+     },
+     "headRefOid": "dddddddddddddddddddddddddddddddddddddddd",
+     "changedFiles": 3,
+     "additions": 10,
+     "deletions": 4,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "committedDate": "2026-11-25T12:00:00Z",
+         "statusCheckRollup": {
+          "state": "SUCCESS",
+          "contexts": {
+           "checkRunCountsByState": [
+            {
+             "state": "SUCCESS",
+             "count": 4
+            },
+            {
+             "state": "FAILURE",
+             "count": 1
+            },
+            {
+             "state": "WEIRD",
+             "count": 2
+            }
+           ],
+           "statusContextCountsByState": [
+            {
+             "state": "PENDING",
+             "count": 1
+            }
+           ]
+          }
+         }
+        }
+       }
+      ]
+     },
+     "reviews": {
+      "nodes": []
+     },
+     "comments": {
+      "nodes": []
+     },
+     "reviewThreads": {
+      "totalCount": 0,
+      "nodes": []
+     },
+     "reviewRequests": {
+      "totalCount": 0
+     }
+    }
+   ]
+  },
+  "requested": {
+   "nodes": [
+    {
+     "repository": {
+      "nameWithOwner": "x/y_z"
+     },
+     "number": 3,
+     "title": "T",
+     "url": "u",
+     "isDraft": false,
+     "state": "OPEN",
+     "updatedAt": "2026-11-26T12:00:00Z",
+     "createdAt": "2026-11-25T12:00:00Z",
+     "author": {
+      "login": "bob"
+     }
+    },
+    {
+     "repository": {
+      "nameWithOwner": "x/y"
+     },
+     "number": 4,
+     "title": "T",
+     "url": "u",
+     "isDraft": true,
+     "state": "OPEN",
+     "updatedAt": "2026-11-26T12:00:00Z",
+     "createdAt": "2026-11-25T12:00:00Z",
+     "author": null
+    }
+   ]
+  },
+  "repos": {
+   "viewer": {
+    "repositories": {
+     "nodes": [
+      {
+       "nameWithOwner": "me/a",
+       "isArchived": false,
+       "pushedAt": "2026-11-26T12:00:00Z",
+       "defaultBranchRef": {
+        "name": "main",
+        "target": {
+         "statusCheckRollup": {
+          "state": "FAILURE"
+         },
+         "committedDate": "2026-11-27T00:00:00Z",
+         "messageHeadline": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+         "url": ""
+        }
+       }
+      },
+      {
+       "nameWithOwner": "me/old",
+       "isArchived": false,
+       "pushedAt": "2026-10-18T12:00:00Z",
+       "defaultBranchRef": {
+        "name": "main",
+        "target": {
+         "statusCheckRollup": {
+          "state": "FAILURE"
+         },
+         "committedDate": "2026-11-27T00:00:00Z",
+         "messageHeadline": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+         "url": ""
+        }
+       }
+      },
+      {
+       "nameWithOwner": "me/ok",
+       "isArchived": false,
+       "pushedAt": "2026-11-26T12:00:00Z",
+       "defaultBranchRef": {
+        "name": "main",
+        "target": {
+         "statusCheckRollup": {
+          "state": "SUCCESS"
+         },
+         "committedDate": "2026-11-27T00:00:00Z",
+         "messageHeadline": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+         "url": ""
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  "now": 1795780800.0,
+  "login": "me",
+  "state": {
+   "checked": 1795780800,
+   "ok_at": 1795780800,
+   "error": null,
+   "login": "me",
+   "needs": [
+    {
+     "repo": "o/r",
+     "repo_label": "r",
+     "number": 1,
+     "title": "PR 1",
+     "url": "https://github.com/o/r/pull/1",
+     "draft": false,
+     "updated": 1795694400,
+     "status": "1 new comment",
+     "rank": 0,
+     "reason": "comments",
+     "ci": "passing",
+     "sha": "dddddddddddddddddddddddddddddddddddddddd",
+     "files": 3,
+     "added": 10,
+     "removed": 4,
+     "ci_pass": 4,
+     "ci_fail": 1,
+     "ci_total": 8,
+     "threads_open": 0,
+     "stamp": "1795694400.ddddddd",
+     "newest": 1795694400
+    },
+    {
+     "repo": "x/y_z",
+     "repo_label": "y z",
+     "number": 3,
+     "title": "T",
+     "url": "u",
+     "draft": false,
+     "updated": 1795694400,
+     "status": "Review requested by bob",
+     "rank": 0,
+     "reason": "review_requested",
+     "ci": null,
+     "by": "bob"
+    },
+    {
+     "repo": "x/y",
+     "repo_label": "y",
+     "number": 4,
+     "title": "T",
+     "url": "u",
+     "draft": true,
+     "updated": 1795694400,
+     "status": "Review requested by someone",
+     "rank": 0,
+     "reason": "review_requested",
+     "ci": null,
+     "by": "someone"
+    }
+   ],
+   "waiting": [
+    {
+     "repo": "me/own",
+     "repo_label": "own",
+     "number": 2,
+     "title": "PR 2",
+     "url": "https://github.com/me/own/pull/2",
+     "draft": false,
+     "updated": 1795694400,
+     "status": "Waiting for review \u00b7 2 days",
+     "rank": 1,
+     "reason": "waiting",
+     "ci": "passing",
+     "sha": "dddddddddddddddddddddddddddddddddddddddd",
+     "files": 3,
+     "added": 10,
+     "removed": 4,
+     "ci_pass": 4,
+     "ci_fail": 1,
+     "ci_total": 8,
+     "threads_open": 0,
+     "stamp": "1795694400.ddddddd"
+    },
+    {
+     "repo": "celeritas-project/celeritas",
+     "repo_label": "Celeritas",
+     "number": 3,
+     "title": "PR 3",
+     "url": "https://github.com/celeritas-project/celeritas/pull/3",
+     "draft": false,
+     "updated": 1795694400,
+     "status": "Waiting for review \u00b7 2 days",
+     "rank": 1,
+     "reason": "waiting",
+     "ci": "passing",
+     "sha": "dddddddddddddddddddddddddddddddddddddddd",
+     "files": 3,
+     "added": 10,
+     "removed": 4,
+     "ci_pass": 4,
+     "ci_fail": 1,
+     "ci_total": 8,
+     "threads_open": 0,
+     "stamp": "1795694400.ddddddd"
+    },
+    {
+     "repo": "Other/X",
+     "repo_label": "X",
+     "number": 4,
+     "title": "PR 4",
+     "url": "https://github.com/Other/X/pull/4",
+     "draft": false,
+     "updated": 1795694400,
+     "status": "Approved \u2014 ready to merge",
+     "rank": 1,
+     "reason": "approved",
+     "ci": "passing",
+     "sha": "dddddddddddddddddddddddddddddddddddddddd",
+     "files": 3,
+     "added": 10,
+     "removed": 4,
+     "ci_pass": 4,
+     "ci_fail": 1,
+     "ci_total": 8,
+     "threads_open": 0,
+     "stamp": "1795694400.ddddddd"
+    }
+   ],
+   "recent": [
+    {
+     "repo": "o/r",
+     "repo_label": "r",
+     "number": 9,
+     "title": "PR 9",
+     "url": "https://github.com/o/r/pull/9",
+     "draft": false,
+     "updated": 1795521600,
+     "status": "Merged 3 days ago",
+     "rank": 2,
+     "reason": "merged",
+     "ci": null,
+     "files": 3,
+     "added": 10,
+     "removed": 4,
+     "ci_pass": 4,
+     "ci_fail": 1,
+     "ci_total": 8,
+     "threads_open": 0,
+     "stamp": "1795694400.ddddddd"
+    }
+   ],
+   "ci": [
+    {
+     "repo": "me/a",
+     "name": "a",
+     "repo_label": "a",
+     "branch": "main",
+     "status": "main CI failing",
+     "rank": 0,
+     "reason": "ci_failing",
+     "url": "https://github.com/me/a",
+     "headline": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+     "updated": 1795737600
+    }
+   ],
+   "counts": {
+    "needs": 3,
+    "open": {
+     "r": 1,
+     "Celeritas": 1,
+     "X": 1
+    }
+   }
+  },
+  "queries": [
+   "query { viewer { login } }"
+  ]
+ },
+ "seen": {
+  "first": [
+   200,
+   "ok"
+  ],
+  "state_after": {
+   "checked": 1795780800,
+   "ok_at": 1795780800,
+   "error": null,
+   "login": "me",
+   "needs": [
+    {
+     "repo": "x/y_z",
+     "repo_label": "y z",
+     "number": 3,
+     "title": "T",
+     "url": "u",
+     "draft": false,
+     "updated": 1795694400,
+     "status": "Review requested by bob",
+     "rank": 0,
+     "reason": "review_requested",
+     "ci": null,
+     "by": "bob"
+    },
+    {
+     "repo": "x/y",
+     "repo_label": "y",
+     "number": 4,
+     "title": "T",
+     "url": "u",
+     "draft": true,
+     "updated": 1795694400,
+     "status": "Review requested by someone",
+     "rank": 0,
+     "reason": "review_requested",
+     "ci": null,
+     "by": "someone"
+    }
+   ],
+   "waiting": [
+    {
+     "repo": "me/own",
+     "repo_label": "own",
+     "number": 2,
+     "title": "PR 2",
+     "url": "https://github.com/me/own/pull/2",
+     "draft": false,
+     "updated": 1795694400,
+     "status": "Waiting for review \u00b7 2 days",
+     "rank": 1,
+     "reason": "waiting",
+     "ci": "passing",
+     "sha": "dddddddddddddddddddddddddddddddddddddddd",
+     "files": 3,
+     "added": 10,
+     "removed": 4,
+     "ci_pass": 4,
+     "ci_fail": 1,
+     "ci_total": 8,
+     "threads_open": 0,
+     "stamp": "1795694400.ddddddd"
+    },
+    {
+     "repo": "celeritas-project/celeritas",
+     "repo_label": "Celeritas",
+     "number": 3,
+     "title": "PR 3",
+     "url": "https://github.com/celeritas-project/celeritas/pull/3",
+     "draft": false,
+     "updated": 1795694400,
+     "status": "Waiting for review \u00b7 2 days",
+     "rank": 1,
+     "reason": "waiting",
+     "ci": "passing",
+     "sha": "dddddddddddddddddddddddddddddddddddddddd",
+     "files": 3,
+     "added": 10,
+     "removed": 4,
+     "ci_pass": 4,
+     "ci_fail": 1,
+     "ci_total": 8,
+     "threads_open": 0,
+     "stamp": "1795694400.ddddddd"
+    },
+    {
+     "repo": "Other/X",
+     "repo_label": "X",
+     "number": 4,
+     "title": "PR 4",
+     "url": "https://github.com/Other/X/pull/4",
+     "draft": false,
+     "updated": 1795694400,
+     "status": "Approved \u2014 ready to merge",
+     "rank": 1,
+     "reason": "approved",
+     "ci": "passing",
+     "sha": "dddddddddddddddddddddddddddddddddddddddd",
+     "files": 3,
+     "added": 10,
+     "removed": 4,
+     "ci_pass": 4,
+     "ci_fail": 1,
+     "ci_total": 8,
+     "threads_open": 0,
+     "stamp": "1795694400.ddddddd"
+    },
+    {
+     "repo": "o/r",
+     "repo_label": "r",
+     "number": 1,
+     "title": "PR 1",
+     "url": "https://github.com/o/r/pull/1",
+     "draft": false,
+     "updated": 1795694400,
+     "status": "Waiting for review",
+     "rank": 1,
+     "reason": "waiting",
+     "ci": "passing",
+     "sha": "dddddddddddddddddddddddddddddddddddddddd",
+     "files": 3,
+     "added": 10,
+     "removed": 4,
+     "ci_pass": 4,
+     "ci_fail": 1,
+     "ci_total": 8,
+     "threads_open": 0,
+     "stamp": "1795694400.ddddddd"
+    }
+   ],
+   "recent": [
+    {
+     "repo": "o/r",
+     "repo_label": "r",
+     "number": 9,
+     "title": "PR 9",
+     "url": "https://github.com/o/r/pull/9",
+     "draft": false,
+     "updated": 1795521600,
+     "status": "Merged 3 days ago",
+     "rank": 2,
+     "reason": "merged",
+     "ci": null,
+     "files": 3,
+     "added": 10,
+     "removed": 4,
+     "ci_pass": 4,
+     "ci_fail": 1,
+     "ci_total": 8,
+     "threads_open": 0,
+     "stamp": "1795694400.ddddddd"
+    }
+   ],
+   "ci": [
+    {
+     "repo": "me/a",
+     "name": "a",
+     "repo_label": "a",
+     "branch": "main",
+     "status": "main CI failing",
+     "rank": 0,
+     "reason": "ci_failing",
+     "url": "https://github.com/me/a",
+     "headline": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+     "updated": 1795737600
+    }
+   ],
+   "counts": {
+    "needs": 2,
+    "open": {
+     "r": 1,
+     "Celeritas": 1,
+     "X": 1
+    }
+   }
+  },
+  "again": [
+   409,
+   "the pull request is not flagged for a new comment"
+  ],
+  "unknown": [
+   404,
+   "no such pull request"
+  ],
+  "seen_file": {
+   "o/r#1": 1795780805.0
+  },
+  "now": 1795780805.0
+ },
+ "view_lookup": {
+  "loading": {
+   "o/r#1": [
+    200,
+    {
+     "error": null,
+     "loading": true,
+     "stamp": "1795694400.ddddddd",
+     "repo": "o/r",
+     "number": 1
+    }
+   ],
+   "O/R#1": [
+    200,
+    {
+     "error": null,
+     "loading": true,
+     "stamp": "1795694400.ddddddd",
+     "repo": "o/r",
+     "number": 1
+    }
+   ],
+   "o/r#99": [
+    404,
+    null
+   ],
+   "me/own#2": [
+    200,
+    {
+     "error": null,
+     "loading": true,
+     "stamp": "1795694400.ddddddd",
+     "repo": "me/own",
+     "number": 2
+    }
+   ]
+  },
+  "fetched": [
+   3,
+   2
+  ],
+  "after": {
+   "o/r#1": [
+    200,
+    {
+     "title": "My PR",
+     "state": "open",
+     "draft": false,
+     "stamp": "1795737600.feedbee",
+     "t": 1795780980,
+     "added": 12,
+     "removed": 5,
+     "files_total": 4,
+     "files": [
+      {
+       "path": "a.py",
+       "add": 3,
+       "rem": 1,
+       "status": "modified",
+       "hunks": 2,
+       "ctx": [
+        "def f():"
+       ],
+       "head": [
+        " a",
+        "-b",
+        "+c",
+        "+d",
+        " e",
+        " x"
+       ]
+      },
+      {
+       "path": "new.cc",
+       "add": 9,
+       "rem": 0,
+       "status": "added",
+       "hunks": 1,
+       "ctx": [],
+       "head": [
+        "+int main() {}",
+        "+x",
+        "+y",
+        "+z",
+        "+w",
+        "+v"
+       ]
+      },
+      {
+       "path": "bin.png",
+       "add": 0,
+       "rem": 0,
+       "status": "added",
+       "hunks": null,
+       "ctx": [],
+       "head": []
+      },
+      {
+       "path": "r.md",
+       "add": 0,
+       "rem": 0,
+       "status": "renamed",
+       "hunks": 1,
+       "ctx": [],
+       "head": [
+        " context only"
+       ]
+      }
+     ],
+     "revs": [
+      {
+       "oid": "c2",
+       "t": 1795348800,
+       "subjects": [
+        "subject c1",
+        "subject c2"
+       ],
+       "merge": false,
+       "nfiles": null,
+       "add": 4,
+       "rem": 2,
+       "ci": {
+        "pass": 3,
+        "fail": 0,
+        "stop": 0,
+        "skip": 0,
+        "pend": 0
+       },
+       "bad": null
+      },
+      {
+       "oid": "c4",
+       "t": 1795521600,
+       "subjects": [
+        "subject c3",
+        "subject c4"
+       ],
+       "merge": false,
+       "nfiles": 1,
+       "add": 2,
+       "rem": 1,
+       "ci": {
+        "pass": 2,
+        "fail": 1,
+        "stop": 0,
+        "skip": 0,
+        "pend": 0
+       },
+       "bad": [
+        "build",
+        "lint"
+       ]
+      },
+      {
+       "oid": "c6",
+       "t": 1795694400,
+       "subjects": [
+        "subject c5",
+        "subject c6"
+       ],
+       "merge": false,
+       "nfiles": null,
+       "add": 4,
+       "rem": 2,
+       "ci": {
+        "pass": 0,
+        "fail": 0,
+        "stop": 0,
+        "skip": 0,
+        "pend": 2
+       },
+       "bad": null
+      }
+     ],
+     "pushes_cut": false,
+     "commits_total": 6,
+     "marks": [
+      {
+       "id": "c1",
+       "kind": "comment",
+       "t": 1795435200,
+       "who": "alice",
+       "text": "plain x alice",
+       "open": false
+      },
+      {
+       "id": "r10",
+       "kind": "review",
+       "t": 1795478400,
+       "who": "rev",
+       "text": "looks odd",
+       "items": [
+        {
+         "where": "a.py:12",
+         "text": "fix this",
+         "ids": [
+          20,
+          21
+         ],
+         "reply": false,
+         "resolved": false,
+         "ours": true
+        },
+        {
+         "where": "a.py:12",
+         "text": "done",
+         "ids": [
+          20,
+          21
+         ],
+         "reply": true,
+         "resolved": false,
+         "ours": true
+        }
+       ],
+       "open": true,
+       "open_n": 1
+      },
+      {
+       "id": "c2",
+       "kind": "ours",
+       "t": 1795521600,
+       "who": "you",
+       "text": "mine",
+       "open": false
+      },
+      {
+       "id": "r11",
+       "kind": "review",
+       "t": 1795521600,
+       "who": "rev2",
+       "text": "",
+       "items": [
+        {
+         "where": "b.py:4",
+         "text": "ok?",
+         "ids": [
+          22
+         ],
+         "reply": false,
+         "resolved": true,
+         "ours": false
+        },
+        {
+         "where": "c.py",
+         "text": "again",
+         "ids": [
+          23
+         ],
+         "reply": true,
+         "resolved": false,
+         "ours": false
+        }
+       ],
+       "open": true,
+       "open_n": 1
+      },
+      {
+       "id": "c3",
+       "kind": "comment",
+       "t": 1795608000,
+       "who": "carol",
+       "text": "later",
+       "open": true
+      },
+      {
+       "id": "cx5",
+       "kind": "comment",
+       "t": 1795694400,
+       "who": "deleted account",
+       "text": "no id",
+       "open": true
+      }
+     ],
+     "no_ci": false,
+     "head_t": 1795694400,
+     "threads": 3,
+     "open_threads": 2,
+     "pending": null,
+     "asked": "1795694400.ddddddd",
+     "repo": "o/r",
+     "number": 1,
+     "current": "1795694400.ddddddd",
+     "error": null
+    }
+   ],
+   "O/R#1": [
+    200,
+    {
+     "title": "My PR",
+     "state": "open",
+     "draft": false,
+     "stamp": "1795737600.feedbee",
+     "t": 1795780980,
+     "added": 12,
+     "removed": 5,
+     "files_total": 4,
+     "files": [
+      {
+       "path": "a.py",
+       "add": 3,
+       "rem": 1,
+       "status": "modified",
+       "hunks": 2,
+       "ctx": [
+        "def f():"
+       ],
+       "head": [
+        " a",
+        "-b",
+        "+c",
+        "+d",
+        " e",
+        " x"
+       ]
+      },
+      {
+       "path": "new.cc",
+       "add": 9,
+       "rem": 0,
+       "status": "added",
+       "hunks": 1,
+       "ctx": [],
+       "head": [
+        "+int main() {}",
+        "+x",
+        "+y",
+        "+z",
+        "+w",
+        "+v"
+       ]
+      },
+      {
+       "path": "bin.png",
+       "add": 0,
+       "rem": 0,
+       "status": "added",
+       "hunks": null,
+       "ctx": [],
+       "head": []
+      },
+      {
+       "path": "r.md",
+       "add": 0,
+       "rem": 0,
+       "status": "renamed",
+       "hunks": 1,
+       "ctx": [],
+       "head": [
+        " context only"
+       ]
+      }
+     ],
+     "revs": [
+      {
+       "oid": "c2",
+       "t": 1795348800,
+       "subjects": [
+        "subject c1",
+        "subject c2"
+       ],
+       "merge": false,
+       "nfiles": null,
+       "add": 4,
+       "rem": 2,
+       "ci": {
+        "pass": 3,
+        "fail": 0,
+        "stop": 0,
+        "skip": 0,
+        "pend": 0
+       },
+       "bad": null
+      },
+      {
+       "oid": "c4",
+       "t": 1795521600,
+       "subjects": [
+        "subject c3",
+        "subject c4"
+       ],
+       "merge": false,
+       "nfiles": 1,
+       "add": 2,
+       "rem": 1,
+       "ci": {
+        "pass": 2,
+        "fail": 1,
+        "stop": 0,
+        "skip": 0,
+        "pend": 0
+       },
+       "bad": [
+        "build",
+        "lint"
+       ]
+      },
+      {
+       "oid": "c6",
+       "t": 1795694400,
+       "subjects": [
+        "subject c5",
+        "subject c6"
+       ],
+       "merge": false,
+       "nfiles": null,
+       "add": 4,
+       "rem": 2,
+       "ci": {
+        "pass": 0,
+        "fail": 0,
+        "stop": 0,
+        "skip": 0,
+        "pend": 2
+       },
+       "bad": null
+      }
+     ],
+     "pushes_cut": false,
+     "commits_total": 6,
+     "marks": [
+      {
+       "id": "c1",
+       "kind": "comment",
+       "t": 1795435200,
+       "who": "alice",
+       "text": "plain x alice",
+       "open": false
+      },
+      {
+       "id": "r10",
+       "kind": "review",
+       "t": 1795478400,
+       "who": "rev",
+       "text": "looks odd",
+       "items": [
+        {
+         "where": "a.py:12",
+         "text": "fix this",
+         "ids": [
+          20,
+          21
+         ],
+         "reply": false,
+         "resolved": false,
+         "ours": true
+        },
+        {
+         "where": "a.py:12",
+         "text": "done",
+         "ids": [
+          20,
+          21
+         ],
+         "reply": true,
+         "resolved": false,
+         "ours": true
+        }
+       ],
+       "open": true,
+       "open_n": 1
+      },
+      {
+       "id": "c2",
+       "kind": "ours",
+       "t": 1795521600,
+       "who": "you",
+       "text": "mine",
+       "open": false
+      },
+      {
+       "id": "r11",
+       "kind": "review",
+       "t": 1795521600,
+       "who": "rev2",
+       "text": "",
+       "items": [
+        {
+         "where": "b.py:4",
+         "text": "ok?",
+         "ids": [
+          22
+         ],
+         "reply": false,
+         "resolved": true,
+         "ours": false
+        },
+        {
+         "where": "c.py",
+         "text": "again",
+         "ids": [
+          23
+         ],
+         "reply": true,
+         "resolved": false,
+         "ours": false
+        }
+       ],
+       "open": true,
+       "open_n": 1
+      },
+      {
+       "id": "c3",
+       "kind": "comment",
+       "t": 1795608000,
+       "who": "carol",
+       "text": "later",
+       "open": true
+      },
+      {
+       "id": "cx5",
+       "kind": "comment",
+       "t": 1795694400,
+       "who": "deleted account",
+       "text": "no id",
+       "open": true
+      }
+     ],
+     "no_ci": false,
+     "head_t": 1795694400,
+     "threads": 3,
+     "open_threads": 2,
+     "pending": null,
+     "asked": "1795694400.ddddddd",
+     "repo": "o/r",
+     "number": 1,
+     "current": "1795694400.ddddddd",
+     "error": null
+    }
+   ],
+   "o/r#99": [
+    404,
+    null
+   ],
+   "me/own#2": [
+    200,
+    {
+     "title": "My PR",
+     "state": "open",
+     "draft": false,
+     "stamp": "1795737600.feedbee",
+     "t": 1795780800,
+     "added": 12,
+     "removed": 5,
+     "files_total": 4,
+     "files": [
+      {
+       "path": "a.py",
+       "add": 3,
+       "rem": 1,
+       "status": "modified",
+       "hunks": 2,
+       "ctx": [
+        "def f():"
+       ],
+       "head": [
+        " a",
+        "-b",
+        "+c",
+        "+d",
+        " e",
+        " x"
+       ]
+      },
+      {
+       "path": "new.cc",
+       "add": 9,
+       "rem": 0,
+       "status": "added",
+       "hunks": 1,
+       "ctx": [],
+       "head": [
+        "+int main() {}",
+        "+x",
+        "+y",
+        "+z",
+        "+w",
+        "+v"
+       ]
+      },
+      {
+       "path": "bin.png",
+       "add": 0,
+       "rem": 0,
+       "status": "added",
+       "hunks": null,
+       "ctx": [],
+       "head": []
+      },
+      {
+       "path": "r.md",
+       "add": 0,
+       "rem": 0,
+       "status": "renamed",
+       "hunks": 1,
+       "ctx": [],
+       "head": [
+        " context only"
+       ]
+      }
+     ],
+     "revs": [
+      {
+       "oid": "c2",
+       "t": 1795348800,
+       "subjects": [
+        "subject c1",
+        "subject c2"
+       ],
+       "merge": false,
+       "nfiles": null,
+       "add": 4,
+       "rem": 2,
+       "ci": {
+        "pass": 3,
+        "fail": 0,
+        "stop": 0,
+        "skip": 0,
+        "pend": 0
+       },
+       "bad": null
+      },
+      {
+       "oid": "c4",
+       "t": 1795521600,
+       "subjects": [
+        "subject c3",
+        "subject c4"
+       ],
+       "merge": false,
+       "nfiles": 1,
+       "add": 2,
+       "rem": 1,
+       "ci": {
+        "pass": 2,
+        "fail": 1,
+        "stop": 0,
+        "skip": 0,
+        "pend": 0
+       },
+       "bad": [
+        "build",
+        "lint"
+       ]
+      },
+      {
+       "oid": "c6",
+       "t": 1795694400,
+       "subjects": [
+        "subject c5",
+        "subject c6"
+       ],
+       "merge": false,
+       "nfiles": null,
+       "add": 4,
+       "rem": 2,
+       "ci": {
+        "pass": 0,
+        "fail": 0,
+        "stop": 0,
+        "skip": 0,
+        "pend": 2
+       },
+       "bad": null
+      }
+     ],
+     "pushes_cut": false,
+     "commits_total": 6,
+     "marks": [
+      {
+       "id": "c1",
+       "kind": "comment",
+       "t": 1795435200,
+       "who": "alice",
+       "text": "plain x alice",
+       "open": false
+      },
+      {
+       "id": "r10",
+       "kind": "review",
+       "t": 1795478400,
+       "who": "rev",
+       "text": "looks odd",
+       "items": [
+        {
+         "where": "a.py:12",
+         "text": "fix this",
+         "ids": [
+          20,
+          21
+         ],
+         "reply": false,
+         "resolved": false,
+         "ours": true
+        },
+        {
+         "where": "a.py:12",
+         "text": "done",
+         "ids": [
+          20,
+          21
+         ],
+         "reply": true,
+         "resolved": false,
+         "ours": true
+        }
+       ],
+       "open": true,
+       "open_n": 1
+      },
+      {
+       "id": "c2",
+       "kind": "ours",
+       "t": 1795521600,
+       "who": "you",
+       "text": "mine",
+       "open": false
+      },
+      {
+       "id": "r11",
+       "kind": "review",
+       "t": 1795521600,
+       "who": "rev2",
+       "text": "",
+       "items": [
+        {
+         "where": "b.py:4",
+         "text": "ok?",
+         "ids": [
+          22
+         ],
+         "reply": false,
+         "resolved": true,
+         "ours": false
+        },
+        {
+         "where": "c.py",
+         "text": "again",
+         "ids": [
+          23
+         ],
+         "reply": true,
+         "resolved": false,
+         "ours": false
+        }
+       ],
+       "open": true,
+       "open_n": 1
+      },
+      {
+       "id": "c3",
+       "kind": "comment",
+       "t": 1795608000,
+       "who": "carol",
+       "text": "later",
+       "open": true
+      },
+      {
+       "id": "cx5",
+       "kind": "comment",
+       "t": 1795694400,
+       "who": "deleted account",
+       "text": "no id",
+       "open": true
+      }
+     ],
+     "no_ci": false,
+     "head_t": 1795694400,
+     "threads": 3,
+     "open_threads": 2,
+     "pending": null,
+     "asked": "1795694400.ddddddd",
+     "repo": "me/own",
+     "number": 2,
+     "current": "1795694400.ddddddd",
+     "error": null
+    }
+   ],
+   "celeritas-project/celeritas#3": [
+    200,
+    {
+     "title": "My PR",
+     "state": "open",
+     "draft": false,
+     "stamp": "1795737600.feedbee",
+     "t": 1795780800,
+     "added": 12,
+     "removed": 5,
+     "files_total": 4,
+     "files": [
+      {
+       "path": "a.py",
+       "add": 3,
+       "rem": 1,
+       "status": "modified",
+       "hunks": 2,
+       "ctx": [
+        "def f():"
+       ],
+       "head": [
+        " a",
+        "-b",
+        "+c",
+        "+d",
+        " e",
+        " x"
+       ]
+      },
+      {
+       "path": "new.cc",
+       "add": 9,
+       "rem": 0,
+       "status": "added",
+       "hunks": 1,
+       "ctx": [],
+       "head": [
+        "+int main() {}",
+        "+x",
+        "+y",
+        "+z",
+        "+w",
+        "+v"
+       ]
+      },
+      {
+       "path": "bin.png",
+       "add": 0,
+       "rem": 0,
+       "status": "added",
+       "hunks": null,
+       "ctx": [],
+       "head": []
+      },
+      {
+       "path": "r.md",
+       "add": 0,
+       "rem": 0,
+       "status": "renamed",
+       "hunks": 1,
+       "ctx": [],
+       "head": [
+        " context only"
+       ]
+      }
+     ],
+     "revs": [
+      {
+       "oid": "c2",
+       "t": 1795348800,
+       "subjects": [
+        "subject c1",
+        "subject c2"
+       ],
+       "merge": false,
+       "nfiles": null,
+       "add": 4,
+       "rem": 2,
+       "ci": {
+        "pass": 3,
+        "fail": 0,
+        "stop": 0,
+        "skip": 0,
+        "pend": 0
+       },
+       "bad": null
+      },
+      {
+       "oid": "c4",
+       "t": 1795521600,
+       "subjects": [
+        "subject c3",
+        "subject c4"
+       ],
+       "merge": false,
+       "nfiles": 1,
+       "add": 2,
+       "rem": 1,
+       "ci": {
+        "pass": 2,
+        "fail": 1,
+        "stop": 0,
+        "skip": 0,
+        "pend": 0
+       },
+       "bad": [
+        "build",
+        "lint"
+       ]
+      },
+      {
+       "oid": "c6",
+       "t": 1795694400,
+       "subjects": [
+        "subject c5",
+        "subject c6"
+       ],
+       "merge": false,
+       "nfiles": null,
+       "add": 4,
+       "rem": 2,
+       "ci": {
+        "pass": 0,
+        "fail": 0,
+        "stop": 0,
+        "skip": 0,
+        "pend": 2
+       },
+       "bad": null
+      }
+     ],
+     "pushes_cut": false,
+     "commits_total": 6,
+     "marks": [
+      {
+       "id": "c1",
+       "kind": "comment",
+       "t": 1795435200,
+       "who": "alice",
+       "text": "plain x alice",
+       "open": false
+      },
+      {
+       "id": "r10",
+       "kind": "review",
+       "t": 1795478400,
+       "who": "rev",
+       "text": "looks odd",
+       "items": [
+        {
+         "where": "a.py:12",
+         "text": "fix this",
+         "ids": [
+          20,
+          21
+         ],
+         "reply": false,
+         "resolved": false,
+         "ours": true
+        },
+        {
+         "where": "a.py:12",
+         "text": "done",
+         "ids": [
+          20,
+          21
+         ],
+         "reply": true,
+         "resolved": false,
+         "ours": true
+        }
+       ],
+       "open": true,
+       "open_n": 1
+      },
+      {
+       "id": "c2",
+       "kind": "ours",
+       "t": 1795521600,
+       "who": "you",
+       "text": "mine",
+       "open": false
+      },
+      {
+       "id": "r11",
+       "kind": "review",
+       "t": 1795521600,
+       "who": "rev2",
+       "text": "",
+       "items": [
+        {
+         "where": "b.py:4",
+         "text": "ok?",
+         "ids": [
+          22
+         ],
+         "reply": false,
+         "resolved": true,
+         "ours": false
+        },
+        {
+         "where": "c.py",
+         "text": "again",
+         "ids": [
+          23
+         ],
+         "reply": true,
+         "resolved": false,
+         "ours": false
+        }
+       ],
+       "open": true,
+       "open_n": 1
+      },
+      {
+       "id": "c3",
+       "kind": "comment",
+       "t": 1795608000,
+       "who": "carol",
+       "text": "later",
+       "open": true
+      },
+      {
+       "id": "cx5",
+       "kind": "comment",
+       "t": 1795694400,
+       "who": "deleted account",
+       "text": "no id",
+       "open": true
+      }
+     ],
+     "no_ci": false,
+     "head_t": 1795694400,
+     "threads": 3,
+     "open_threads": 2,
+     "pending": null,
+     "asked": "1795694400.ddddddd",
+     "repo": "celeritas-project/celeritas",
+     "number": 3,
+     "current": "1795694400.ddddddd",
+     "error": null
+    }
+   ],
+   "Other/X#4": [
+    200,
+    {
+     "title": "My PR",
+     "state": "open",
+     "draft": false,
+     "stamp": "1795737600.feedbee",
+     "t": 1795780800,
+     "added": 12,
+     "removed": 5,
+     "files_total": 4,
+     "files": [
+      {
+       "path": "a.py",
+       "add": 3,
+       "rem": 1,
+       "status": "modified",
+       "hunks": 2,
+       "ctx": [
+        "def f():"
+       ],
+       "head": [
+        " a",
+        "-b",
+        "+c",
+        "+d",
+        " e",
+        " x"
+       ]
+      },
+      {
+       "path": "new.cc",
+       "add": 9,
+       "rem": 0,
+       "status": "added",
+       "hunks": 1,
+       "ctx": [],
+       "head": [
+        "+int main() {}",
+        "+x",
+        "+y",
+        "+z",
+        "+w",
+        "+v"
+       ]
+      },
+      {
+       "path": "bin.png",
+       "add": 0,
+       "rem": 0,
+       "status": "added",
+       "hunks": null,
+       "ctx": [],
+       "head": []
+      },
+      {
+       "path": "r.md",
+       "add": 0,
+       "rem": 0,
+       "status": "renamed",
+       "hunks": 1,
+       "ctx": [],
+       "head": [
+        " context only"
+       ]
+      }
+     ],
+     "revs": [
+      {
+       "oid": "c2",
+       "t": 1795348800,
+       "subjects": [
+        "subject c1",
+        "subject c2"
+       ],
+       "merge": false,
+       "nfiles": null,
+       "add": 4,
+       "rem": 2,
+       "ci": {
+        "pass": 3,
+        "fail": 0,
+        "stop": 0,
+        "skip": 0,
+        "pend": 0
+       },
+       "bad": null
+      },
+      {
+       "oid": "c4",
+       "t": 1795521600,
+       "subjects": [
+        "subject c3",
+        "subject c4"
+       ],
+       "merge": false,
+       "nfiles": 1,
+       "add": 2,
+       "rem": 1,
+       "ci": {
+        "pass": 2,
+        "fail": 1,
+        "stop": 0,
+        "skip": 0,
+        "pend": 0
+       },
+       "bad": [
+        "build",
+        "lint"
+       ]
+      },
+      {
+       "oid": "c6",
+       "t": 1795694400,
+       "subjects": [
+        "subject c5",
+        "subject c6"
+       ],
+       "merge": false,
+       "nfiles": null,
+       "add": 4,
+       "rem": 2,
+       "ci": {
+        "pass": 0,
+        "fail": 0,
+        "stop": 0,
+        "skip": 0,
+        "pend": 2
+       },
+       "bad": null
+      }
+     ],
+     "pushes_cut": false,
+     "commits_total": 6,
+     "marks": [
+      {
+       "id": "c1",
+       "kind": "comment",
+       "t": 1795435200,
+       "who": "alice",
+       "text": "plain x alice",
+       "open": false
+      },
+      {
+       "id": "r10",
+       "kind": "review",
+       "t": 1795478400,
+       "who": "rev",
+       "text": "looks odd",
+       "items": [
+        {
+         "where": "a.py:12",
+         "text": "fix this",
+         "ids": [
+          20,
+          21
+         ],
+         "reply": false,
+         "resolved": false,
+         "ours": true
+        },
+        {
+         "where": "a.py:12",
+         "text": "done",
+         "ids": [
+          20,
+          21
+         ],
+         "reply": true,
+         "resolved": false,
+         "ours": true
+        }
+       ],
+       "open": true,
+       "open_n": 1
+      },
+      {
+       "id": "c2",
+       "kind": "ours",
+       "t": 1795521600,
+       "who": "you",
+       "text": "mine",
+       "open": false
+      },
+      {
+       "id": "r11",
+       "kind": "review",
+       "t": 1795521600,
+       "who": "rev2",
+       "text": "",
+       "items": [
+        {
+         "where": "b.py:4",
+         "text": "ok?",
+         "ids": [
+          22
+         ],
+         "reply": false,
+         "resolved": true,
+         "ours": false
+        },
+        {
+         "where": "c.py",
+         "text": "again",
+         "ids": [
+          23
+         ],
+         "reply": true,
+         "resolved": false,
+         "ours": false
+        }
+       ],
+       "open": true,
+       "open_n": 1
+      },
+      {
+       "id": "c3",
+       "kind": "comment",
+       "t": 1795608000,
+       "who": "carol",
+       "text": "later",
+       "open": true
+      },
+      {
+       "id": "cx5",
+       "kind": "comment",
+       "t": 1795694400,
+       "who": "deleted account",
+       "text": "no id",
+       "open": true
+      }
+     ],
+     "no_ci": false,
+     "head_t": 1795694400,
+     "threads": 3,
+     "open_threads": 2,
+     "pending": null,
+     "asked": "1795694400.ddddddd",
+     "repo": "Other/X",
+     "number": 4,
+     "current": "1795694400.ddddddd",
+     "error": null
+    }
+   ],
+   "o/r#9": [
+    200,
+    {
+     "title": "My PR",
+     "state": "open",
+     "draft": false,
+     "stamp": "1795737600.feedbee",
+     "t": 1795780980,
+     "added": 12,
+     "removed": 5,
+     "files_total": 4,
+     "files": [
+      {
+       "path": "a.py",
+       "add": 3,
+       "rem": 1,
+       "status": "modified",
+       "hunks": 2,
+       "ctx": [
+        "def f():"
+       ],
+       "head": [
+        " a",
+        "-b",
+        "+c",
+        "+d",
+        " e",
+        " x"
+       ]
+      },
+      {
+       "path": "new.cc",
+       "add": 9,
+       "rem": 0,
+       "status": "added",
+       "hunks": 1,
+       "ctx": [],
+       "head": [
+        "+int main() {}",
+        "+x",
+        "+y",
+        "+z",
+        "+w",
+        "+v"
+       ]
+      },
+      {
+       "path": "bin.png",
+       "add": 0,
+       "rem": 0,
+       "status": "added",
+       "hunks": null,
+       "ctx": [],
+       "head": []
+      },
+      {
+       "path": "r.md",
+       "add": 0,
+       "rem": 0,
+       "status": "renamed",
+       "hunks": 1,
+       "ctx": [],
+       "head": [
+        " context only"
+       ]
+      }
+     ],
+     "revs": [
+      {
+       "oid": "c2",
+       "t": 1795348800,
+       "subjects": [
+        "subject c1",
+        "subject c2"
+       ],
+       "merge": false,
+       "nfiles": null,
+       "add": 4,
+       "rem": 2,
+       "ci": {
+        "pass": 3,
+        "fail": 0,
+        "stop": 0,
+        "skip": 0,
+        "pend": 0
+       },
+       "bad": null
+      },
+      {
+       "oid": "c4",
+       "t": 1795521600,
+       "subjects": [
+        "subject c3",
+        "subject c4"
+       ],
+       "merge": false,
+       "nfiles": 1,
+       "add": 2,
+       "rem": 1,
+       "ci": {
+        "pass": 2,
+        "fail": 1,
+        "stop": 0,
+        "skip": 0,
+        "pend": 0
+       },
+       "bad": [
+        "build",
+        "lint"
+       ]
+      },
+      {
+       "oid": "c6",
+       "t": 1795694400,
+       "subjects": [
+        "subject c5",
+        "subject c6"
+       ],
+       "merge": false,
+       "nfiles": null,
+       "add": 4,
+       "rem": 2,
+       "ci": {
+        "pass": 0,
+        "fail": 0,
+        "stop": 0,
+        "skip": 0,
+        "pend": 2
+       },
+       "bad": null
+      }
+     ],
+     "pushes_cut": false,
+     "commits_total": 6,
+     "marks": [
+      {
+       "id": "c1",
+       "kind": "comment",
+       "t": 1795435200,
+       "who": "alice",
+       "text": "plain x alice",
+       "open": false
+      },
+      {
+       "id": "r10",
+       "kind": "review",
+       "t": 1795478400,
+       "who": "rev",
+       "text": "looks odd",
+       "items": [
+        {
+         "where": "a.py:12",
+         "text": "fix this",
+         "ids": [
+          20,
+          21
+         ],
+         "reply": false,
+         "resolved": false,
+         "ours": true
+        },
+        {
+         "where": "a.py:12",
+         "text": "done",
+         "ids": [
+          20,
+          21
+         ],
+         "reply": true,
+         "resolved": false,
+         "ours": true
+        }
+       ],
+       "open": true,
+       "open_n": 1
+      },
+      {
+       "id": "c2",
+       "kind": "ours",
+       "t": 1795521600,
+       "who": "you",
+       "text": "mine",
+       "open": false
+      },
+      {
+       "id": "r11",
+       "kind": "review",
+       "t": 1795521600,
+       "who": "rev2",
+       "text": "",
+       "items": [
+        {
+         "where": "b.py:4",
+         "text": "ok?",
+         "ids": [
+          22
+         ],
+         "reply": false,
+         "resolved": true,
+         "ours": false
+        },
+        {
+         "where": "c.py",
+         "text": "again",
+         "ids": [
+          23
+         ],
+         "reply": true,
+         "resolved": false,
+         "ours": false
+        }
+       ],
+       "open": true,
+       "open_n": 1
+      },
+      {
+       "id": "c3",
+       "kind": "comment",
+       "t": 1795608000,
+       "who": "carol",
+       "text": "later",
+       "open": true
+      },
+      {
+       "id": "cx5",
+       "kind": "comment",
+       "t": 1795694400,
+       "who": "deleted account",
+       "text": "no id",
+       "open": true
+      }
+     ],
+     "no_ci": false,
+     "head_t": 1795694400,
+     "threads": 3,
+     "open_threads": 2,
+     "pending": null,
+     "asked": "1795694400.ddddddd",
+     "repo": "o/r",
+     "number": 9,
+     "current": "1795694400.ddddddd",
+     "error": null
+    }
+   ],
+   "o/r#10": [
+    404,
+    null
+   ],
+   "x/req#3": [
+    404,
+    null
+   ]
+  },
+  "views_file": {
+   "me/own#2": {
+    "title": "My PR",
+    "state": "open",
+    "draft": false,
+    "stamp": "1795737600.feedbee",
+    "t": 1795780800,
+    "added": 12,
+    "removed": 5,
+    "files_total": 4,
+    "files": [
+     {
+      "path": "a.py",
+      "add": 3,
+      "rem": 1,
+      "status": "modified",
+      "hunks": 2,
+      "ctx": [
+       "def f():"
+      ],
+      "head": [
+       " a",
+       "-b",
+       "+c",
+       "+d",
+       " e",
+       " x"
+      ]
+     },
+     {
+      "path": "new.cc",
+      "add": 9,
+      "rem": 0,
+      "status": "added",
+      "hunks": 1,
+      "ctx": [],
+      "head": [
+       "+int main() {}",
+       "+x",
+       "+y",
+       "+z",
+       "+w",
+       "+v"
+      ]
+     },
+     {
+      "path": "bin.png",
+      "add": 0,
+      "rem": 0,
+      "status": "added",
+      "hunks": null,
+      "ctx": [],
+      "head": []
+     },
+     {
+      "path": "r.md",
+      "add": 0,
+      "rem": 0,
+      "status": "renamed",
+      "hunks": 1,
+      "ctx": [],
+      "head": [
+       " context only"
+      ]
+     }
+    ],
+    "revs": [
+     {
+      "oid": "c2",
+      "t": 1795348800,
+      "subjects": [
+       "subject c1",
+       "subject c2"
+      ],
+      "merge": false,
+      "nfiles": null,
+      "add": 4,
+      "rem": 2,
+      "ci": {
+       "pass": 3,
+       "fail": 0,
+       "stop": 0,
+       "skip": 0,
+       "pend": 0
+      },
+      "bad": null
+     },
+     {
+      "oid": "c4",
+      "t": 1795521600,
+      "subjects": [
+       "subject c3",
+       "subject c4"
+      ],
+      "merge": false,
+      "nfiles": 1,
+      "add": 2,
+      "rem": 1,
+      "ci": {
+       "pass": 2,
+       "fail": 1,
+       "stop": 0,
+       "skip": 0,
+       "pend": 0
+      },
+      "bad": [
+       "build",
+       "lint"
+      ]
+     },
+     {
+      "oid": "c6",
+      "t": 1795694400,
+      "subjects": [
+       "subject c5",
+       "subject c6"
+      ],
+      "merge": false,
+      "nfiles": null,
+      "add": 4,
+      "rem": 2,
+      "ci": {
+       "pass": 0,
+       "fail": 0,
+       "stop": 0,
+       "skip": 0,
+       "pend": 2
+      },
+      "bad": null
+     }
+    ],
+    "pushes_cut": false,
+    "commits_total": 6,
+    "marks": [
+     {
+      "id": "c1",
+      "kind": "comment",
+      "t": 1795435200,
+      "who": "alice",
+      "text": "plain x alice",
+      "open": false
+     },
+     {
+      "id": "r10",
+      "kind": "review",
+      "t": 1795478400,
+      "who": "rev",
+      "text": "looks odd",
+      "items": [
+       {
+        "where": "a.py:12",
+        "text": "fix this",
+        "ids": [
+         20,
+         21
+        ],
+        "reply": false,
+        "resolved": false,
+        "ours": true
+       },
+       {
+        "where": "a.py:12",
+        "text": "done",
+        "ids": [
+         20,
+         21
+        ],
+        "reply": true,
+        "resolved": false,
+        "ours": true
+       }
+      ],
+      "open": true,
+      "open_n": 1
+     },
+     {
+      "id": "c2",
+      "kind": "ours",
+      "t": 1795521600,
+      "who": "you",
+      "text": "mine",
+      "open": false
+     },
+     {
+      "id": "r11",
+      "kind": "review",
+      "t": 1795521600,
+      "who": "rev2",
+      "text": "",
+      "items": [
+       {
+        "where": "b.py:4",
+        "text": "ok?",
+        "ids": [
+         22
+        ],
+        "reply": false,
+        "resolved": true,
+        "ours": false
+       },
+       {
+        "where": "c.py",
+        "text": "again",
+        "ids": [
+         23
+        ],
+        "reply": true,
+        "resolved": false,
+        "ours": false
+       }
+      ],
+      "open": true,
+      "open_n": 1
+     },
+     {
+      "id": "c3",
+      "kind": "comment",
+      "t": 1795608000,
+      "who": "carol",
+      "text": "later",
+      "open": true
+     },
+     {
+      "id": "cx5",
+      "kind": "comment",
+      "t": 1795694400,
+      "who": "deleted account",
+      "text": "no id",
+      "open": true
+     }
+    ],
+    "no_ci": false,
+    "head_t": 1795694400,
+    "threads": 3,
+    "open_threads": 2,
+    "pending": null,
+    "asked": "1795694400.ddddddd"
+   },
+   "celeritas-project/celeritas#3": {
+    "title": "My PR",
+    "state": "open",
+    "draft": false,
+    "stamp": "1795737600.feedbee",
+    "t": 1795780800,
+    "added": 12,
+    "removed": 5,
+    "files_total": 4,
+    "files": [
+     {
+      "path": "a.py",
+      "add": 3,
+      "rem": 1,
+      "status": "modified",
+      "hunks": 2,
+      "ctx": [
+       "def f():"
+      ],
+      "head": [
+       " a",
+       "-b",
+       "+c",
+       "+d",
+       " e",
+       " x"
+      ]
+     },
+     {
+      "path": "new.cc",
+      "add": 9,
+      "rem": 0,
+      "status": "added",
+      "hunks": 1,
+      "ctx": [],
+      "head": [
+       "+int main() {}",
+       "+x",
+       "+y",
+       "+z",
+       "+w",
+       "+v"
+      ]
+     },
+     {
+      "path": "bin.png",
+      "add": 0,
+      "rem": 0,
+      "status": "added",
+      "hunks": null,
+      "ctx": [],
+      "head": []
+     },
+     {
+      "path": "r.md",
+      "add": 0,
+      "rem": 0,
+      "status": "renamed",
+      "hunks": 1,
+      "ctx": [],
+      "head": [
+       " context only"
+      ]
+     }
+    ],
+    "revs": [
+     {
+      "oid": "c2",
+      "t": 1795348800,
+      "subjects": [
+       "subject c1",
+       "subject c2"
+      ],
+      "merge": false,
+      "nfiles": null,
+      "add": 4,
+      "rem": 2,
+      "ci": {
+       "pass": 3,
+       "fail": 0,
+       "stop": 0,
+       "skip": 0,
+       "pend": 0
+      },
+      "bad": null
+     },
+     {
+      "oid": "c4",
+      "t": 1795521600,
+      "subjects": [
+       "subject c3",
+       "subject c4"
+      ],
+      "merge": false,
+      "nfiles": 1,
+      "add": 2,
+      "rem": 1,
+      "ci": {
+       "pass": 2,
+       "fail": 1,
+       "stop": 0,
+       "skip": 0,
+       "pend": 0
+      },
+      "bad": [
+       "build",
+       "lint"
+      ]
+     },
+     {
+      "oid": "c6",
+      "t": 1795694400,
+      "subjects": [
+       "subject c5",
+       "subject c6"
+      ],
+      "merge": false,
+      "nfiles": null,
+      "add": 4,
+      "rem": 2,
+      "ci": {
+       "pass": 0,
+       "fail": 0,
+       "stop": 0,
+       "skip": 0,
+       "pend": 2
+      },
+      "bad": null
+     }
+    ],
+    "pushes_cut": false,
+    "commits_total": 6,
+    "marks": [
+     {
+      "id": "c1",
+      "kind": "comment",
+      "t": 1795435200,
+      "who": "alice",
+      "text": "plain x alice",
+      "open": false
+     },
+     {
+      "id": "r10",
+      "kind": "review",
+      "t": 1795478400,
+      "who": "rev",
+      "text": "looks odd",
+      "items": [
+       {
+        "where": "a.py:12",
+        "text": "fix this",
+        "ids": [
+         20,
+         21
+        ],
+        "reply": false,
+        "resolved": false,
+        "ours": true
+       },
+       {
+        "where": "a.py:12",
+        "text": "done",
+        "ids": [
+         20,
+         21
+        ],
+        "reply": true,
+        "resolved": false,
+        "ours": true
+       }
+      ],
+      "open": true,
+      "open_n": 1
+     },
+     {
+      "id": "c2",
+      "kind": "ours",
+      "t": 1795521600,
+      "who": "you",
+      "text": "mine",
+      "open": false
+     },
+     {
+      "id": "r11",
+      "kind": "review",
+      "t": 1795521600,
+      "who": "rev2",
+      "text": "",
+      "items": [
+       {
+        "where": "b.py:4",
+        "text": "ok?",
+        "ids": [
+         22
+        ],
+        "reply": false,
+        "resolved": true,
+        "ours": false
+       },
+       {
+        "where": "c.py",
+        "text": "again",
+        "ids": [
+         23
+        ],
+        "reply": true,
+        "resolved": false,
+        "ours": false
+       }
+      ],
+      "open": true,
+      "open_n": 1
+     },
+     {
+      "id": "c3",
+      "kind": "comment",
+      "t": 1795608000,
+      "who": "carol",
+      "text": "later",
+      "open": true
+     },
+     {
+      "id": "cx5",
+      "kind": "comment",
+      "t": 1795694400,
+      "who": "deleted account",
+      "text": "no id",
+      "open": true
+     }
+    ],
+    "no_ci": false,
+    "head_t": 1795694400,
+    "threads": 3,
+    "open_threads": 2,
+    "pending": null,
+    "asked": "1795694400.ddddddd"
+   },
+   "Other/X#4": {
+    "title": "My PR",
+    "state": "open",
+    "draft": false,
+    "stamp": "1795737600.feedbee",
+    "t": 1795780800,
+    "added": 12,
+    "removed": 5,
+    "files_total": 4,
+    "files": [
+     {
+      "path": "a.py",
+      "add": 3,
+      "rem": 1,
+      "status": "modified",
+      "hunks": 2,
+      "ctx": [
+       "def f():"
+      ],
+      "head": [
+       " a",
+       "-b",
+       "+c",
+       "+d",
+       " e",
+       " x"
+      ]
+     },
+     {
+      "path": "new.cc",
+      "add": 9,
+      "rem": 0,
+      "status": "added",
+      "hunks": 1,
+      "ctx": [],
+      "head": [
+       "+int main() {}",
+       "+x",
+       "+y",
+       "+z",
+       "+w",
+       "+v"
+      ]
+     },
+     {
+      "path": "bin.png",
+      "add": 0,
+      "rem": 0,
+      "status": "added",
+      "hunks": null,
+      "ctx": [],
+      "head": []
+     },
+     {
+      "path": "r.md",
+      "add": 0,
+      "rem": 0,
+      "status": "renamed",
+      "hunks": 1,
+      "ctx": [],
+      "head": [
+       " context only"
+      ]
+     }
+    ],
+    "revs": [
+     {
+      "oid": "c2",
+      "t": 1795348800,
+      "subjects": [
+       "subject c1",
+       "subject c2"
+      ],
+      "merge": false,
+      "nfiles": null,
+      "add": 4,
+      "rem": 2,
+      "ci": {
+       "pass": 3,
+       "fail": 0,
+       "stop": 0,
+       "skip": 0,
+       "pend": 0
+      },
+      "bad": null
+     },
+     {
+      "oid": "c4",
+      "t": 1795521600,
+      "subjects": [
+       "subject c3",
+       "subject c4"
+      ],
+      "merge": false,
+      "nfiles": 1,
+      "add": 2,
+      "rem": 1,
+      "ci": {
+       "pass": 2,
+       "fail": 1,
+       "stop": 0,
+       "skip": 0,
+       "pend": 0
+      },
+      "bad": [
+       "build",
+       "lint"
+      ]
+     },
+     {
+      "oid": "c6",
+      "t": 1795694400,
+      "subjects": [
+       "subject c5",
+       "subject c6"
+      ],
+      "merge": false,
+      "nfiles": null,
+      "add": 4,
+      "rem": 2,
+      "ci": {
+       "pass": 0,
+       "fail": 0,
+       "stop": 0,
+       "skip": 0,
+       "pend": 2
+      },
+      "bad": null
+     }
+    ],
+    "pushes_cut": false,
+    "commits_total": 6,
+    "marks": [
+     {
+      "id": "c1",
+      "kind": "comment",
+      "t": 1795435200,
+      "who": "alice",
+      "text": "plain x alice",
+      "open": false
+     },
+     {
+      "id": "r10",
+      "kind": "review",
+      "t": 1795478400,
+      "who": "rev",
+      "text": "looks odd",
+      "items": [
+       {
+        "where": "a.py:12",
+        "text": "fix this",
+        "ids": [
+         20,
+         21
+        ],
+        "reply": false,
+        "resolved": false,
+        "ours": true
+       },
+       {
+        "where": "a.py:12",
+        "text": "done",
+        "ids": [
+         20,
+         21
+        ],
+        "reply": true,
+        "resolved": false,
+        "ours": true
+       }
+      ],
+      "open": true,
+      "open_n": 1
+     },
+     {
+      "id": "c2",
+      "kind": "ours",
+      "t": 1795521600,
+      "who": "you",
+      "text": "mine",
+      "open": false
+     },
+     {
+      "id": "r11",
+      "kind": "review",
+      "t": 1795521600,
+      "who": "rev2",
+      "text": "",
+      "items": [
+       {
+        "where": "b.py:4",
+        "text": "ok?",
+        "ids": [
+         22
+        ],
+        "reply": false,
+        "resolved": true,
+        "ours": false
+       },
+       {
+        "where": "c.py",
+        "text": "again",
+        "ids": [
+         23
+        ],
+        "reply": true,
+        "resolved": false,
+        "ours": false
+       }
+      ],
+      "open": true,
+      "open_n": 1
+     },
+     {
+      "id": "c3",
+      "kind": "comment",
+      "t": 1795608000,
+      "who": "carol",
+      "text": "later",
+      "open": true
+     },
+     {
+      "id": "cx5",
+      "kind": "comment",
+      "t": 1795694400,
+      "who": "deleted account",
+      "text": "no id",
+      "open": true
+     }
+    ],
+    "no_ci": false,
+    "head_t": 1795694400,
+    "threads": 3,
+    "open_threads": 2,
+    "pending": null,
+    "asked": "1795694400.ddddddd"
+   },
+   "o/r#1": {
+    "title": "My PR",
+    "state": "open",
+    "draft": false,
+    "stamp": "1795737600.feedbee",
+    "t": 1795780980,
+    "added": 12,
+    "removed": 5,
+    "files_total": 4,
+    "files": [
+     {
+      "path": "a.py",
+      "add": 3,
+      "rem": 1,
+      "status": "modified",
+      "hunks": 2,
+      "ctx": [
+       "def f():"
+      ],
+      "head": [
+       " a",
+       "-b",
+       "+c",
+       "+d",
+       " e",
+       " x"
+      ]
+     },
+     {
+      "path": "new.cc",
+      "add": 9,
+      "rem": 0,
+      "status": "added",
+      "hunks": 1,
+      "ctx": [],
+      "head": [
+       "+int main() {}",
+       "+x",
+       "+y",
+       "+z",
+       "+w",
+       "+v"
+      ]
+     },
+     {
+      "path": "bin.png",
+      "add": 0,
+      "rem": 0,
+      "status": "added",
+      "hunks": null,
+      "ctx": [],
+      "head": []
+     },
+     {
+      "path": "r.md",
+      "add": 0,
+      "rem": 0,
+      "status": "renamed",
+      "hunks": 1,
+      "ctx": [],
+      "head": [
+       " context only"
+      ]
+     }
+    ],
+    "revs": [
+     {
+      "oid": "c2",
+      "t": 1795348800,
+      "subjects": [
+       "subject c1",
+       "subject c2"
+      ],
+      "merge": false,
+      "nfiles": null,
+      "add": 4,
+      "rem": 2,
+      "ci": {
+       "pass": 3,
+       "fail": 0,
+       "stop": 0,
+       "skip": 0,
+       "pend": 0
+      },
+      "bad": null
+     },
+     {
+      "oid": "c4",
+      "t": 1795521600,
+      "subjects": [
+       "subject c3",
+       "subject c4"
+      ],
+      "merge": false,
+      "nfiles": 1,
+      "add": 2,
+      "rem": 1,
+      "ci": {
+       "pass": 2,
+       "fail": 1,
+       "stop": 0,
+       "skip": 0,
+       "pend": 0
+      },
+      "bad": [
+       "build",
+       "lint"
+      ]
+     },
+     {
+      "oid": "c6",
+      "t": 1795694400,
+      "subjects": [
+       "subject c5",
+       "subject c6"
+      ],
+      "merge": false,
+      "nfiles": null,
+      "add": 4,
+      "rem": 2,
+      "ci": {
+       "pass": 0,
+       "fail": 0,
+       "stop": 0,
+       "skip": 0,
+       "pend": 2
+      },
+      "bad": null
+     }
+    ],
+    "pushes_cut": false,
+    "commits_total": 6,
+    "marks": [
+     {
+      "id": "c1",
+      "kind": "comment",
+      "t": 1795435200,
+      "who": "alice",
+      "text": "plain x alice",
+      "open": false
+     },
+     {
+      "id": "r10",
+      "kind": "review",
+      "t": 1795478400,
+      "who": "rev",
+      "text": "looks odd",
+      "items": [
+       {
+        "where": "a.py:12",
+        "text": "fix this",
+        "ids": [
+         20,
+         21
+        ],
+        "reply": false,
+        "resolved": false,
+        "ours": true
+       },
+       {
+        "where": "a.py:12",
+        "text": "done",
+        "ids": [
+         20,
+         21
+        ],
+        "reply": true,
+        "resolved": false,
+        "ours": true
+       }
+      ],
+      "open": true,
+      "open_n": 1
+     },
+     {
+      "id": "c2",
+      "kind": "ours",
+      "t": 1795521600,
+      "who": "you",
+      "text": "mine",
+      "open": false
+     },
+     {
+      "id": "r11",
+      "kind": "review",
+      "t": 1795521600,
+      "who": "rev2",
+      "text": "",
+      "items": [
+       {
+        "where": "b.py:4",
+        "text": "ok?",
+        "ids": [
+         22
+        ],
+        "reply": false,
+        "resolved": true,
+        "ours": false
+       },
+       {
+        "where": "c.py",
+        "text": "again",
+        "ids": [
+         23
+        ],
+        "reply": true,
+        "resolved": false,
+        "ours": false
+       }
+      ],
+      "open": true,
+      "open_n": 1
+     },
+     {
+      "id": "c3",
+      "kind": "comment",
+      "t": 1795608000,
+      "who": "carol",
+      "text": "later",
+      "open": true
+     },
+     {
+      "id": "cx5",
+      "kind": "comment",
+      "t": 1795694400,
+      "who": "deleted account",
+      "text": "no id",
+      "open": true
+     }
+    ],
+    "no_ci": false,
+    "head_t": 1795694400,
+    "threads": 3,
+    "open_threads": 2,
+    "pending": null,
+    "asked": "1795694400.ddddddd"
+   },
+   "o/r#9": {
+    "title": "My PR",
+    "state": "open",
+    "draft": false,
+    "stamp": "1795737600.feedbee",
+    "t": 1795780980,
+    "added": 12,
+    "removed": 5,
+    "files_total": 4,
+    "files": [
+     {
+      "path": "a.py",
+      "add": 3,
+      "rem": 1,
+      "status": "modified",
+      "hunks": 2,
+      "ctx": [
+       "def f():"
+      ],
+      "head": [
+       " a",
+       "-b",
+       "+c",
+       "+d",
+       " e",
+       " x"
+      ]
+     },
+     {
+      "path": "new.cc",
+      "add": 9,
+      "rem": 0,
+      "status": "added",
+      "hunks": 1,
+      "ctx": [],
+      "head": [
+       "+int main() {}",
+       "+x",
+       "+y",
+       "+z",
+       "+w",
+       "+v"
+      ]
+     },
+     {
+      "path": "bin.png",
+      "add": 0,
+      "rem": 0,
+      "status": "added",
+      "hunks": null,
+      "ctx": [],
+      "head": []
+     },
+     {
+      "path": "r.md",
+      "add": 0,
+      "rem": 0,
+      "status": "renamed",
+      "hunks": 1,
+      "ctx": [],
+      "head": [
+       " context only"
+      ]
+     }
+    ],
+    "revs": [
+     {
+      "oid": "c2",
+      "t": 1795348800,
+      "subjects": [
+       "subject c1",
+       "subject c2"
+      ],
+      "merge": false,
+      "nfiles": null,
+      "add": 4,
+      "rem": 2,
+      "ci": {
+       "pass": 3,
+       "fail": 0,
+       "stop": 0,
+       "skip": 0,
+       "pend": 0
+      },
+      "bad": null
+     },
+     {
+      "oid": "c4",
+      "t": 1795521600,
+      "subjects": [
+       "subject c3",
+       "subject c4"
+      ],
+      "merge": false,
+      "nfiles": 1,
+      "add": 2,
+      "rem": 1,
+      "ci": {
+       "pass": 2,
+       "fail": 1,
+       "stop": 0,
+       "skip": 0,
+       "pend": 0
+      },
+      "bad": [
+       "build",
+       "lint"
+      ]
+     },
+     {
+      "oid": "c6",
+      "t": 1795694400,
+      "subjects": [
+       "subject c5",
+       "subject c6"
+      ],
+      "merge": false,
+      "nfiles": null,
+      "add": 4,
+      "rem": 2,
+      "ci": {
+       "pass": 0,
+       "fail": 0,
+       "stop": 0,
+       "skip": 0,
+       "pend": 2
+      },
+      "bad": null
+     }
+    ],
+    "pushes_cut": false,
+    "commits_total": 6,
+    "marks": [
+     {
+      "id": "c1",
+      "kind": "comment",
+      "t": 1795435200,
+      "who": "alice",
+      "text": "plain x alice",
+      "open": false
+     },
+     {
+      "id": "r10",
+      "kind": "review",
+      "t": 1795478400,
+      "who": "rev",
+      "text": "looks odd",
+      "items": [
+       {
+        "where": "a.py:12",
+        "text": "fix this",
+        "ids": [
+         20,
+         21
+        ],
+        "reply": false,
+        "resolved": false,
+        "ours": true
+       },
+       {
+        "where": "a.py:12",
+        "text": "done",
+        "ids": [
+         20,
+         21
+        ],
+        "reply": true,
+        "resolved": false,
+        "ours": true
+       }
+      ],
+      "open": true,
+      "open_n": 1
+     },
+     {
+      "id": "c2",
+      "kind": "ours",
+      "t": 1795521600,
+      "who": "you",
+      "text": "mine",
+      "open": false
+     },
+     {
+      "id": "r11",
+      "kind": "review",
+      "t": 1795521600,
+      "who": "rev2",
+      "text": "",
+      "items": [
+       {
+        "where": "b.py:4",
+        "text": "ok?",
+        "ids": [
+         22
+        ],
+        "reply": false,
+        "resolved": true,
+        "ours": false
+       },
+       {
+        "where": "c.py",
+        "text": "again",
+        "ids": [
+         23
+        ],
+        "reply": true,
+        "resolved": false,
+        "ours": false
+       }
+      ],
+      "open": true,
+      "open_n": 1
+     },
+     {
+      "id": "c3",
+      "kind": "comment",
+      "t": 1795608000,
+      "who": "carol",
+      "text": "later",
+      "open": true
+     },
+     {
+      "id": "cx5",
+      "kind": "comment",
+      "t": 1795694400,
+      "who": "deleted account",
+      "text": "no id",
+      "open": true
+     }
+    ],
+    "no_ci": false,
+    "head_t": 1795694400,
+    "threads": 3,
+    "open_threads": 2,
+    "pending": null,
+    "asked": "1795694400.ddddddd"
+   }
+  },
+  "query_example": "query { repository(owner: \"me\", name: \"own\") { pullRequest(number: 2) { number title state isDraft updatedAt headRefOid changedFiles additions deletions commits(last: 50) { totalCount nodes { commit { oid committedDate messageHeadline additions deletions changedFilesIfAvailable parents { totalCount } statusCheckRollup{state contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}} } } } tail: commits(last: 3) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { nodes { __typename ... on CheckRun { name conclusion } ... on StatusContext { context state } } } } } } } comments(last: 100) { nodes { databaseId createdAt body author{login __typename} } } reviews(last: 100) { nodes { databaseId state submittedAt body author{login __typename} } } reviewThreads(last: 100) { totalCount nodes { isResolved path line originalLine comments(first: 50) { nodes { databaseId createdAt body author{login __typename} pullRequestReview { databaseId } replyTo { databaseId } } } } } } } }",
+  "failing": [
+   {
+    "me/own#2": {
+     "error": "second line",
+     "retry_at": 1795781520,
+     "loading": true,
+     "stamp": "1795694400.ddddddd",
+     "repo": "me/own",
+     "number": 2
+    },
+    "calls": 10
+   },
+   {
+    "me/own#2": {
+     "error": "second line",
+     "retry_at": 1795781520,
+     "loading": true,
+     "stamp": "1795694400.ddddddd",
+     "repo": "me/own",
+     "number": 2
+    },
+    "calls": 10
+   },
+   {
+    "me/own#2": {
+     "error": "second line",
+     "retry_at": 1795782060,
+     "loading": true,
+     "stamp": "1795694400.ddddddd",
+     "repo": "me/own",
+     "number": 2
+    },
+    "calls": 10
+   },
+   {
+    "me/own#2": {
+     "error": "second line",
+     "retry_at": 1795782060,
+     "loading": true,
+     "stamp": "1795694400.ddddddd",
+     "repo": "me/own",
+     "number": 2
+    },
+    "calls": 10
+   }
+  ]
+ },
+ "gh_watch": {
+  "items": {
+   "github_pr:o/r:5": {
+    "kind": "github_pr",
+    "repo": "o/r",
+    "number": 5,
+    "url": "https://github.com/o/r/pull/5",
+    "slugs": [
+     "a",
+     "b"
+    ]
+   },
+   "github_issue:o/r:6": {
+    "kind": "github_issue",
+    "repo": "o/r",
+    "number": 6,
+    "url": "https://github.com/o/r/issues/6",
+    "slugs": []
+   },
+   "github_pr:o/gone:9": {
+    "kind": "github_pr",
+    "repo": "o/gone",
+    "number": 9,
+    "url": "u",
+    "slugs": []
+   }
+  },
+  "data": [
+   {
+    "viewer": {
+     "login": "Me"
+    },
+    "r0": {
+     "pullRequest": {
+      "state": "OPEN",
+      "reviewDecision": null,
+      "comments": {
+       "nodes": [
+        {
+         "id": "C1",
+         "body": "first",
+         "author": {
+          "login": "rev"
+         }
+        }
+       ]
+      },
+      "reviews": {
+       "nodes": []
+      },
+      "reviewThreads": {
+       "nodes": [
+        {
+         "comments": {
+          "nodes": [
+           {
+            "id": "C2",
+            "body": "inline",
+            "author": {
+             "login": "rev"
+            }
+           }
+          ]
+         }
+        }
+       ]
+      },
+      "commits": {
+       "nodes": [
+        {
+         "commit": {
+          "statusCheckRollup": {
+           "state": "PENDING"
+          }
+         }
+        }
+       ]
+      }
+     }
+    },
+    "r1": {
+     "issue": {
+      "state": "OPEN",
+      "comments": {
+       "nodes": [
+        {
+         "id": "I1",
+         "body": "mine",
+         "author": {
+          "login": "me"
+         }
+        }
+       ]
+      }
+     }
+    },
+    "r2": {
+     "pullRequest": null
+    }
+   },
+   {
+    "viewer": {
+     "login": "Me"
+    },
+    "r0": {
+     "pullRequest": {
+      "state": "MERGED",
+      "reviewDecision": "APPROVED",
+      "comments": {
+       "nodes": [
+        {
+         "id": "C1",
+         "body": "first",
+         "author": {
+          "login": "rev"
+         }
+        },
+        {
+         "id": "C3",
+         "body": "mine",
+         "author": {
+          "login": "ME"
+         }
+        },
+        {
+         "id": "C4",
+         "body": "  new   words\n here ",
+         "author": null
+        }
+       ]
+      },
+      "reviews": {
+       "nodes": [
+        {
+         "id": "R1",
+         "state": "CHANGES_REQUESTED",
+         "body": "",
+         "author": {
+          "login": "rev"
+         }
+        },
+        {
+         "id": "R2",
+         "state": "PENDING",
+         "body": "",
+         "author": {
+          "login": "p"
+         }
+        }
+       ]
+      },
+      "reviewThreads": {
+       "nodes": [
+        {
+         "comments": {
+          "nodes": [
+           {
+            "id": "C2",
+            "body": "inline",
+            "author": {
+             "login": "rev"
+            }
+           }
+          ]
+         }
+        }
+       ]
+      },
+      "commits": {
+       "nodes": [
+        {
+         "commit": {
+          "statusCheckRollup": {
+           "state": "FAILURE"
+          }
+         }
+        }
+       ]
+      }
+     }
+    },
+    "r1": {
+     "issue": {
+      "state": "CLOSED",
+      "comments": {
+       "nodes": [
+        {
+         "id": "I1",
+         "body": "mine",
+         "author": {
+          "login": "me"
+         }
+        },
+        {
+         "id": "I2",
+         "body": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+         "author": {
+          "login": "bob"
+         }
+        }
+       ]
+      }
+     }
+    },
+    "r2": {
+     "pullRequest": null
+    }
+   }
+  ],
+  "now": 1795780800.0,
+  "first": [
+   {
+    "github_pr:o/r:5": {
+     "state": "OPEN",
+     "decision": null,
+     "ci": null,
+     "seen": [
+      "C1",
+      "C2"
+     ]
+    },
+    "github_issue:o/r:6": {
+     "state": "OPEN",
+     "decision": null,
+     "ci": null,
+     "seen": [
+      "I1"
+     ]
+    }
+   },
+   [],
+   [
+    "GitHub: o/gone#9 not found"
+   ]
+  ],
+  "second": [
+   {
+    "github_pr:o/r:5": {
+     "state": "MERGED",
+     "decision": "APPROVED",
+     "ci": "FAILURE",
+     "seen": [
+      "C1",
+      "C2",
+      "C3",
+      "C4",
+      "R1",
+      "R2"
+     ]
+    },
+    "github_issue:o/r:6": {
+     "state": "CLOSED",
+     "decision": null,
+     "ci": null,
+     "seen": [
+      "I1",
+      "I2"
+     ]
+    }
+   },
+   [
+    {
+     "id": "0a66a9e3d3be",
+     "t": 1795781400,
+     "kind": "comment",
+     "source": "R PR 5",
+     "text": "New comment by someone: new words here",
+     "url": "https://github.com/o/r/pull/5",
+     "slugs": [
+      "a",
+      "b"
+     ],
+     "read": false
+    },
+    {
+     "id": "02f2594dccc9",
+     "t": 1795781400,
+     "kind": "review",
+     "source": "R PR 5",
+     "text": "New review by rev: changes requested",
+     "url": "https://github.com/o/r/pull/5",
+     "slugs": [
+      "a",
+      "b"
+     ],
+     "read": false
+    },
+    {
+     "id": "5ca05da46288",
+     "t": 1795781400,
+     "kind": "status",
+     "source": "R PR 5",
+     "text": "Pull request merged",
+     "url": "https://github.com/o/r/pull/5",
+     "slugs": [
+      "a",
+      "b"
+     ],
+     "read": false
+    },
+    {
+     "id": "0d51dd43e493",
+     "t": 1795781400,
+     "kind": "review",
+     "source": "R PR 5",
+     "text": "Review decision: approved",
+     "url": "https://github.com/o/r/pull/5",
+     "slugs": [
+      "a",
+      "b"
+     ],
+     "read": false
+    },
+    {
+     "id": "8235bc900c61",
+     "t": 1795781400,
+     "kind": "ci",
+     "source": "R PR 5",
+     "text": "CI failed",
+     "url": "https://github.com/o/r/pull/5",
+     "slugs": [
+      "a",
+      "b"
+     ],
+     "read": false
+    },
+    {
+     "id": "c5b2d2e2414a",
+     "t": 1795781400,
+     "kind": "comment",
+     "source": "R issue 6",
+     "text": "New comment by bob: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+     "url": "https://github.com/o/r/issues/6",
+     "slugs": [],
+     "read": false
+    },
+    {
+     "id": "8ba27db3f522",
+     "t": 1795781400,
+     "kind": "status",
+     "source": "R issue 6",
+     "text": "Issue closed",
+     "url": "https://github.com/o/r/issues/6",
+     "slugs": [],
+     "read": false
+    }
+   ],
+   [
+    "GitHub: o/gone#9 not found"
+   ]
+  ],
+  "query": "query { viewer { login } r0: repository(owner: \"o\", name: \"r\") { pullRequest(number: 5) { state reviewDecision comments(last: 30) { nodes { id body author { login } } } reviews(last: 30) { nodes { id state body author { login } } } reviewThreads(last: 30) { nodes { comments(last: 10) { nodes { id body author { login } } } } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } r1: repository(owner: \"o\", name: \"r\") { issue(number: 6) { state comments(last: 30) { nodes { id body author { login } } } } } r2: repository(owner: \"o\", name: \"gone\") { pullRequest(number: 9) { state reviewDecision comments(last: 30) { nodes { id body author { login } } } reviews(last: 30) { nodes { id state body author { login } } } reviewThreads(last: 30) { nodes { comments(last: 10) { nodes { id body author { login } } } } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } } }",
+  "query_items": [
+   [
+    "github_pr",
+    "o/r",
+    5
+   ],
+   [
+    "github_issue",
+    "o/r",
+    6
+   ],
+   [
+    "github_pr",
+    "o/gone",
+    9
+   ]
+  ]
+ },
+ "bugzilla": {
+  "items": {
+   "bugzilla:b:11": {
+    "kind": "bugzilla",
+    "repo": "b",
+    "number": 11,
+    "url": "https://bugzilla-geant4.web.cern.ch/show_bug.cgi?id=11",
+    "slugs": [
+     "s"
+    ]
+   },
+   "bugzilla:b:12": {
+    "kind": "bugzilla",
+    "repo": "b",
+    "number": 12,
+    "url": "https://bugzilla-geant4.web.cern.ch/show_bug.cgi?id=12",
+    "slugs": []
+   }
+  },
+  "csv": [
+   "\ufeffbug_id,bug_status,resolution,changeddate\n11,NEW,,2026-11-01 10:00:00\n12,NEW,,2026-11-01 11:00:00\n",
+   "bug_id,bug_status,resolution,changeddate\n11,RESOLVED,FIXED,2026-11-02 10:00:00\n12,NEW,,2026-11-01 11:00:00\n"
+  ],
+  "xml": [
+   "<?xml version=\"1.0\"?><bugzilla><bug><bug_id>11</bug_id><bug_status>NEW</bug_status><resolution></resolution><reporter>rep@x.org</reporter><delta_ts>2026-11-01 10:00:00</delta_ts><long_desc isprivate=\"0\"><commentid>1</commentid><who name=\"Rep\">rep@x.org</who><thetext>desc</thetext></long_desc></bug><bug><bug_id>12</bug_id><bug_status>NEW</bug_status><resolution></resolution><reporter>rep@x.org</reporter><delta_ts>2026-11-02 10:00:00</delta_ts></bug></bugzilla>",
+   "<?xml version=\"1.0\"?><bugzilla><bug><bug_id>11</bug_id><bug_status>RESOLVED</bug_status><resolution>FIXED</resolution><reporter>rep@x.org</reporter><delta_ts>2026-11-01 10:00:00</delta_ts><long_desc isprivate=\"0\"><commentid>1</commentid><who name=\"Rep\">rep@x.org</who><thetext>desc</thetext></long_desc><long_desc isprivate=\"0\"><commentid>2</commentid><who name=\"Dev &amp; Co\">dev@x.org</who><thetext>fixed &lt;now&gt;   please</thetext></long_desc><long_desc isprivate=\"0\"><commentid>3</commentid><who name=\"a@b\">x@x.org</who><thetext>anon</thetext></long_desc><long_desc isprivate=\"1\"><commentid>4</commentid><who name=\"Y\">y@x.org</who><thetext>private</thetext></long_desc></bug></bugzilla>"
+  ],
+  "first": [
+   {
+    "bugzilla:b:11": {
+     "changeddate": "2026-11-01 10:00:00",
+     "status": "NEW",
+     "resolution": "",
+     "comments": [
+      "1"
+     ]
+    },
+    "bugzilla:b:12": {
+     "changeddate": "2026-11-01 11:00:00",
+     "status": "NEW",
+     "resolution": "",
+     "comments": []
+    }
+   },
+   [],
+   []
+  ],
+  "second": [
+   {
+    "bugzilla:b:12": {
+     "changeddate": "2026-11-01 11:00:00",
+     "status": "NEW",
+     "resolution": "",
+     "comments": []
+    },
+    "bugzilla:b:11": {
+     "changeddate": "2026-11-02 10:00:00",
+     "status": "RESOLVED",
+     "resolution": "FIXED",
+     "comments": [
+      "1",
+      "2",
+      "3"
+     ]
+    }
+   },
+   [
+    {
+     "id": "87d285df72aa",
+     "t": 1795784400,
+     "kind": "comment",
+     "source": "Geant4 Bugzilla 11",
+     "text": "New comment by Dev & Co: fixed <now> please",
+     "url": "https://bugzilla-geant4.web.cern.ch/show_bug.cgi?id=11",
+     "slugs": [
+      "s"
+     ],
+     "read": false
+    },
+    {
+     "id": "84e9444d3628",
+     "t": 1795784400,
+     "kind": "comment",
+     "source": "Geant4 Bugzilla 11",
+     "text": "New comment by someone: anon",
+     "url": "https://bugzilla-geant4.web.cern.ch/show_bug.cgi?id=11",
+     "slugs": [
+      "s"
+     ],
+     "read": false
+    },
+    {
+     "id": "9d44027a0cba",
+     "t": 1795784400,
+     "kind": "status",
+     "source": "Geant4 Bugzilla 11",
+     "text": "Status changed from NEW to RESOLVED FIXED",
+     "url": "https://bugzilla-geant4.web.cern.ch/show_bug.cgi?id=11",
+     "slugs": [
+      "s"
+     ],
+     "read": false
+    }
+   ],
+   []
+  ],
+  "failed": [
+   {
+    "bugzilla:b:11": {
+     "changeddate": "2026-11-02 10:00:00",
+     "status": "RESOLVED",
+     "resolution": "FIXED",
+     "comments": [
+      "1",
+      "2",
+      "3"
+     ]
+    },
+    "bugzilla:b:12": {
+     "changeddate": "2026-11-01 11:00:00",
+     "status": "NEW",
+     "resolution": "",
+     "comments": []
+    }
+   },
+   [],
+   [
+    "bugzilla-geant4.web.cern.ch: HTTP 500"
+   ]
+  ],
+  "bad_csv": [
+   {
+    "bugzilla:b:11": {
+     "changeddate": "2026-11-02 10:00:00",
+     "status": "RESOLVED",
+     "resolution": "FIXED",
+     "comments": [
+      "1",
+      "2",
+      "3"
+     ]
+    },
+    "bugzilla:b:12": {
+     "changeddate": "2026-11-01 11:00:00",
+     "status": "NEW",
+     "resolution": "",
+     "comments": []
+    }
+   },
+   [],
+   [
+    "bugzilla-geant4.web.cern.ch: unexpected reply"
+   ]
+  ],
+  "urls": [
+   "https://bugzilla-geant4.web.cern.ch/buglist.cgi?bug_id=11,12&ctype=csv&columnlist=bug_status,resolution,changeddate",
+   "https://bugzilla-geant4.web.cern.ch/show_bug.cgi?ctype=xml&id=11&id=12",
+   "https://bugzilla-geant4.web.cern.ch/buglist.cgi?bug_id=11,12&ctype=csv&columnlist=bug_status,resolution,changeddate",
+   "https://bugzilla-geant4.web.cern.ch/show_bug.cgi?ctype=xml&id=11",
+   "https://bugzilla-geant4.web.cern.ch/buglist.cgi?bug_id=11,12&ctype=csv&columnlist=bug_status,resolution,changeddate",
+   "https://bugzilla-geant4.web.cern.ch/buglist.cgi?bug_id=11,12&ctype=csv&columnlist=bug_status,resolution,changeddate"
+  ],
+  "now": 1795780800.0,
+  "label": "Geant4 Bugzilla 11"
+ },
+ "block": {
+  "doc": {
+   "last": {
+    "t": 1795780770,
+    "ok": false,
+    "errors": [
+     "GitHub: boom",
+     "x"
+    ],
+    "watched": 4
+   },
+   "news": [
+    {
+     "id": "0123456789ab",
+     "t": 1795780700,
+     "source": "S1",
+     "text": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+     "url": "u1",
+     "read": false
+    },
+    {
+     "id": "abcdef012345",
+     "t": 1795780600,
+     "source": "S2",
+     "text": "t2",
+     "url": "u2",
+     "read": true
+    },
+    {
+     "id": "111111111111",
+     "t": 1795780500,
+     "source": "S3",
+     "text": "t3",
+     "url": "u3"
+    },
+    {
+     "id": "0000000003e8",
+     "t": 1795779800,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003e9",
+     "t": 1795779799,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003ea",
+     "t": 1795779798,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003eb",
+     "t": 1795779797,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003ec",
+     "t": 1795779796,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003ed",
+     "t": 1795779795,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003ee",
+     "t": 1795779794,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003ef",
+     "t": 1795779793,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003f0",
+     "t": 1795779792,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003f1",
+     "t": 1795779791,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003f2",
+     "t": 1795779790,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003f3",
+     "t": 1795779789,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    }
+   ],
+   "items": {}
+  },
+  "block": {
+   "t": 1795780770,
+   "ok": false,
+   "errors": [
+    "GitHub: boom",
+    "x"
+   ],
+   "watched": 4,
+   "news": [
+    {
+     "id": "0123456789ab",
+     "t": 1795780700,
+     "source": "S1",
+     "text": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+     "url": "u1"
+    },
+    {
+     "id": "111111111111",
+     "t": 1795780500,
+     "source": "S3",
+     "text": "t3",
+     "url": "u3"
+    },
+    {
+     "id": "0000000003e8",
+     "t": 1795779800,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003e9",
+     "t": 1795779799,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003ea",
+     "t": 1795779798,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003eb",
+     "t": 1795779797,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003ec",
+     "t": 1795779796,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003ed",
+     "t": 1795779795,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003ee",
+     "t": 1795779794,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003ef",
+     "t": 1795779793,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003f0",
+     "t": 1795779792,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003f1",
+     "t": 1795779791,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003f2",
+     "t": 1795779790,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    },
+    {
+     "id": "0000000003f3",
+     "t": 1795779789,
+     "source": "S",
+     "text": "x",
+     "url": "u"
+    }
+   ]
+  }
+ },
+ "turn_text": {
+  "now": 1795780800.0,
+  "agents": [
+   {
+    "id": "sess-1",
+    "name": "Upstream manager"
+   },
+   {
+    "id": "sess-2",
+    "name": "Other"
+   }
+  ],
+  "cases": [
+   [
+    "sess-1",
+    "Upstream: 14 new replies (checked just now). After recording each in the ledger run `job upstream news --mark`.\n- S: x  u\n- S: x  u\n- S: x  u\n- S: x  u\n- S: x  u\n- S: x  u\n- S: x  u\n- S: x  u\n- S: x  u\n- S: x  u\n+4 more: `job upstream news`\nUpstream check failed just now: GitHub: boom; x"
+   ],
+   [
+    "sess-2",
+    ""
+   ],
+   [
+    "nope",
+    ""
+   ],
+   [
+    "",
+    ""
+   ]
+  ],
+  "stale": {
+   "doc": {
+    "last": {
+     "t": 1795734000,
+     "ok": true,
+     "errors": [],
+     "watched": 1
+    },
+    "news": []
+   },
+   "text": "Upstream check is stale: last ran 13 h ago."
+  }
+ },
+ "ago": [
+  [
+   0,
+   "just now"
+  ],
+  [
+   89,
+   "just now"
+  ],
+  [
+   90,
+   "2 min ago"
+  ],
+  [
+   5399,
+   "90 min ago"
+  ],
+  [
+   5400,
+   "2 h ago"
+  ],
+  [
+   172799,
+   "48 h ago"
+  ],
+  [
+   172800,
+   "2 days ago"
+  ],
+  [
+   10000000.0,
+   "116 days ago"
+  ],
+  [
+   -5,
+   "just now"
+  ]
+ ],
+ "watchlist": {
+  "text": "bugzilla\tgeant4\t12\thttps://x/show_bug.cgi?id=12\ta,b\ngithub_pr\to/r\t5\tu\t\ngithub_issue\tbad repo\t5\tu\ts\nbugzilla\tz\tx\tu\ts\nshort\tline\ngithub_pr\to/r.x_y-z\t7\tu\ts,,t\n",
+  "parsed": [
+   {
+    "kind": "bugzilla",
+    "repo": "geant4",
+    "number": 12,
+    "url": "https://x/show_bug.cgi?id=12",
+    "slugs": [
+     "a",
+     "b"
+    ]
+   },
+   {
+    "kind": "github_pr",
+    "repo": "o/r",
+    "number": 5,
+    "url": "u",
+    "slugs": []
+   },
+   {
+    "kind": "github_pr",
+    "repo": "o/r.x_y-z",
+    "number": 7,
+    "url": "u",
+    "slugs": [
+     "s",
+     "t"
+    ]
+   }
+  ]
+ },
+ "exp_build": {
+  "cases": {
+   "good": {
+    "doc": {
+     "schema": 1,
+     "generated": "generated-v",
+     "release_base": "release_base-v",
+     "branch": "branch-v",
+     "tip_commit": "tip_commit-v",
+     "tip_date": "tip_date-v",
+     "install_commit": "install_commit-v",
+     "n_changes": "n_changes-v",
+     "n_counted": "n_counted-v",
+     "counts_by_kind": "counts_by_kind-v",
+     "changes": [
+      {
+       "commit": "abc",
+       "title": "t",
+       "kind": "fix",
+       "row": 1,
+       "extra": 5
+      },
+      {
+       "commit": "def",
+       "title": "u",
+       "kind": "feature"
+      }
+     ]
+    },
+    "view": {
+     "configured": true,
+     "build": {
+      "generated": "generated-v",
+      "release_base": "release_base-v",
+      "branch": "branch-v",
+      "tip_commit": "tip_commit-v",
+      "tip_date": "tip_date-v",
+      "install_commit": "install_commit-v",
+      "n_changes": "n_changes-v",
+      "n_counted": "n_counted-v",
+      "counts_by_kind": "counts_by_kind-v",
+      "changes": [
+       {
+        "row": 1,
+        "commit": "abc",
+        "date": null,
+        "title": "t",
+        "geant4_bugzilla": null,
+        "bugzilla_note": null,
+        "review_stage": null,
+        "kind": "fix",
+        "superseded_by_row": null,
+        "check_against_stock": null
+       },
+       {
+        "row": null,
+        "commit": "def",
+        "date": null,
+        "title": "u",
+        "geant4_bugzilla": null,
+        "bugzilla_note": null,
+        "review_stage": null,
+        "kind": "feature",
+        "superseded_by_row": null,
+        "check_against_stock": null
+       }
+      ]
+     }
+    }
+   },
+   "schema2": {
+    "doc": {
+     "schema": 2,
+     "generated": "generated-v",
+     "release_base": "release_base-v",
+     "branch": "branch-v",
+     "tip_commit": "tip_commit-v",
+     "tip_date": "tip_date-v",
+     "install_commit": "install_commit-v",
+     "n_changes": "n_changes-v",
+     "n_counted": "n_counted-v",
+     "counts_by_kind": "counts_by_kind-v",
+     "changes": [
+      {
+       "commit": "abc",
+       "title": "t",
+       "kind": "fix",
+       "row": 1,
+       "extra": 5
+      },
+      {
+       "commit": "def",
+       "title": "u",
+       "kind": "feature"
+      }
+     ]
+    },
+    "view": {
+     "configured": true,
+     "error": "the build file <PATH> is not in the expected format (schema 1)"
+    }
+   },
+   "missing": {
+    "doc": {
+     "schema": 1,
+     "generated": "generated-v",
+     "release_base": "release_base-v",
+     "tip_commit": "tip_commit-v",
+     "tip_date": "tip_date-v",
+     "install_commit": "install_commit-v",
+     "n_counted": "n_counted-v",
+     "counts_by_kind": "counts_by_kind-v",
+     "changes": [
+      {
+       "commit": "abc",
+       "title": "t",
+       "kind": "fix",
+       "row": 1,
+       "extra": 5
+      },
+      {
+       "commit": "def",
+       "title": "u",
+       "kind": "feature"
+      }
+     ]
+    },
+    "view": {
+     "configured": true,
+     "error": "the build file <PATH> lacks branch, n_changes"
+    }
+   },
+   "list": {
+    "doc": [
+     1
+    ],
+    "view": {
+     "configured": true,
+     "error": "the build file <PATH> is not in the expected format (schema 1)"
+    }
+   },
+   "bad_change": {
+    "doc": {
+     "schema": 1,
+     "generated": "generated-v",
+     "release_base": "release_base-v",
+     "branch": "branch-v",
+     "tip_commit": "tip_commit-v",
+     "tip_date": "tip_date-v",
+     "install_commit": "install_commit-v",
+     "n_changes": "n_changes-v",
+     "n_counted": "n_counted-v",
+     "counts_by_kind": "counts_by_kind-v",
+     "changes": [
+      {
+       "commit": "a",
+       "title": "t"
+      }
+     ]
+    },
+    "view": {
+     "configured": true,
+     "error": "the build file <PATH> has a change without a commit, title or kind"
+    }
+   },
+   "not_list": {
+    "doc": {
+     "schema": 1,
+     "generated": "generated-v",
+     "release_base": "release_base-v",
+     "branch": "branch-v",
+     "tip_commit": "tip_commit-v",
+     "tip_date": "tip_date-v",
+     "install_commit": "install_commit-v",
+     "n_changes": "n_changes-v",
+     "n_counted": "n_counted-v",
+     "counts_by_kind": "counts_by_kind-v",
+     "changes": {
+      "a": 1
+     }
+    },
+    "view": {
+     "configured": true,
+     "error": "the build file <PATH> has a change without a commit, title or kind"
+    }
+   },
+   "true_schema": {
+    "doc": {
+     "schema": true,
+     "generated": "generated-v",
+     "release_base": "release_base-v",
+     "branch": "branch-v",
+     "tip_commit": "tip_commit-v",
+     "tip_date": "tip_date-v",
+     "install_commit": "install_commit-v",
+     "n_changes": "n_changes-v",
+     "n_counted": "n_counted-v",
+     "counts_by_kind": "counts_by_kind-v",
+     "changes": [
+      {
+       "commit": "abc",
+       "title": "t",
+       "kind": "fix",
+       "row": 1,
+       "extra": 5
+      },
+      {
+       "commit": "def",
+       "title": "u",
+       "kind": "feature"
+      }
+     ]
+    },
+    "view": {
+     "configured": true,
+     "build": {
+      "generated": "generated-v",
+      "release_base": "release_base-v",
+      "branch": "branch-v",
+      "tip_commit": "tip_commit-v",
+      "tip_date": "tip_date-v",
+      "install_commit": "install_commit-v",
+      "n_changes": "n_changes-v",
+      "n_counted": "n_counted-v",
+      "counts_by_kind": "counts_by_kind-v",
+      "changes": [
+       {
+        "row": 1,
+        "commit": "abc",
+        "date": null,
+        "title": "t",
+        "geant4_bugzilla": null,
+        "bugzilla_note": null,
+        "review_stage": null,
+        "kind": "fix",
+        "superseded_by_row": null,
+        "check_against_stock": null
+       },
+       {
+        "row": null,
+        "commit": "def",
+        "date": null,
+        "title": "u",
+        "geant4_bugzilla": null,
+        "bugzilla_note": null,
+        "review_stage": null,
+        "kind": "feature",
+        "superseded_by_row": null,
+        "check_against_stock": null
+       }
+      ]
+     }
+    }
+   }
+  },
+  "bad_json": {
+   "configured": true,
+   "error": "the build file <PATH> could not be read (JSONDecodeError)"
+  },
+  "missing_file": {
+   "configured": true,
+   "error": "the build file <PATH> lacks branch, n_changes"
+  },
+  "unset": {
+   "configured": false
+  }
+ }
+}

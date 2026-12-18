@@ -1,0 +1,7 @@
+usage: job auto-held [-h] [{on,off,status}]
+
+positional arguments:
+  {on,off,status}
+
+options:
+  -h, --help       show this help message and exit

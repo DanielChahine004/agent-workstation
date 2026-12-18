@@ -1,0 +1,35 @@
+{
+ "body_text": "bad kinds",
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "text/plain",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "POST",
+ "path": "/api/push/subscribe",
+ "query": {},
+ "request": {
+  "body": {
+   "kinds": [
+    "nope"
+   ],
+   "subscription": {
+    "endpoint": "https://push.example.invalid/fixture-1",
+    "keys": {
+     "auth": "AAECAwQFBgcICQoLDA0ODw",
+     "p256dh": "BAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8"
+    }
+   }
+  },
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Content-Type": "application/json",
+   "X-Requested-By": "jobs-dashboard"
+  }
+ },
+ "status": 400
+}

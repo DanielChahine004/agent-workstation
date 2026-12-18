@@ -1,0 +1,28 @@
+{
+ "body_text": "made-up notes file\n",
+ "headers": {
+  "cache-control": "private, no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'",
+  "content-type": "text/plain; charset=utf-8",
+  "cross-origin-resource-policy": "same-origin",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/plan-doc/alpha/file",
+ "query": {
+  "path": [
+   "notes.txt"
+  ]
+ },
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

@@ -1,0 +1,18 @@
+//! Shared base: config, state files, job records, time.
+
+pub mod away;
+pub mod config;
+pub mod error;
+pub mod fallback;
+pub mod pyjson;
+pub mod random;
+pub mod record;
+pub mod state;
+pub mod units;
+pub mod versions;
+pub mod when;
+
+#[cfg(test)]
+pub(crate) mod testutil;
+
+pub use error::{Error, Result};

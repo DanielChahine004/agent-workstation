@@ -1,0 +1,11 @@
+usage: job session [-h] {propose,ls,dismiss} ...
+
+positional arguments:
+  {propose,ls,dismiss}
+    propose             queue a session (title, place, folder, model, prompt); only the user's Go
+                        starts it
+    ls                  queued and recently started sessions
+    dismiss             drop a ready, failed or needs_desk record
+
+options:
+  -h, --help            show this help message and exit

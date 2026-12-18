@@ -1,0 +1,710 @@
+//! Config (design section 7): one TOML file, each key overridable by an environment variable.
+//!
+//! File: `$JOB_CONFIG`, else `$XDG_CONFIG_HOME/job/config.toml`, else `~/.config/job/config.toml`. A missing file means
+//! defaults; an unknown key or a bad value is an error that names the key. An empty environment variable counts as unset.
+
+use super::state::State;
+use super::units::parse_size;
+use super::{Error, Result};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    pub state_dir: PathBuf,
+    pub host: String,
+    pub port: u16,
+    pub reserve_threads: u32,
+    /// Bytes; None = 75 % of RAM, worked out by [`Config::mem_cap`].
+    pub mem_cap_set: Option<u64>,
+    pub project_roots: Vec<PathBuf>,
+    pub opt_root: PathBuf,
+    pub win_code: Option<PathBuf>,
+    pub claude_homes: Vec<PathBuf>,
+    /// Whether `claude_homes` was set (file or environment), not defaulted.
+    pub claude_homes_set: bool,
+    pub desktop_sessions: Option<PathBuf>,
+    pub roster: PathBuf,
+    pub away_file: PathBuf,
+    pub away_log: PathBuf,
+    pub claude_cmd: String,
+    /// Whether `claude_cmd` was set (file or environment), not defaulted.
+    pub claude_cmd_set: bool,
+    pub claude_win_exe: Option<String>,
+    pub claude_win_cwd: Option<String>,
+    /// The Windows folder the nudge and delivery runs start in (Python `NUDGE_WIN_CWD`); none means such a run fails naming this key.
+    pub nudge_win_cwd: Option<String>,
+    pub bugs_ledger_cmd: Option<String>,
+    /// The Python CLI that runs the commands this tool has not ported (`job connector`, `upstream`, ...): a command line split on
+    /// whitespace, e.g. `/usr/bin/python3 /home/user/opt/jobs/job.py`. None means such a command fails naming this key.
+    pub python_cli: Option<String>,
+    pub upstream_owner: Option<String>,
+    /// The GitHub user whose repositories `/api/repos` lists (Python `REPOS_OWNER`); none means that route says so.
+    pub github_owner: Option<String>,
+    pub upstream_wake_session: Option<String>,
+    pub exp_build_file: Option<PathBuf>,
+    pub correspondence_check_cmd: Option<String>,
+    pub win_python: Option<String>,
+    pub wsl_vhdx: Option<PathBuf>,
+    pub backups_dir: PathBuf,
+    pub backups_keep: u32,
+    /// The cluster machines of `job run --on` (Python `JOB_MACHINES`): one table per machine.
+    pub machines_file: PathBuf,
+    /// The system apps: one folder per app (`app.toml` and its page), found without a rebuild (`web::apps`).
+    pub apps_dir: PathBuf,
+    /// The link tiles of the Apps tab (Python's `apps.json`); none set means no link tiles.
+    pub apps_json: Option<PathBuf>,
+    /// Where the tiles' preview pictures are kept.
+    pub app_previews_dir: PathBuf,
+    /// The command that makes the previews, run as `CMD --apps <apps_json> --dir <app_previews_dir>`; none means no previews are made.
+    pub app_previews_cmd: Option<String>,
+    /// Hand-written project labels (`[project_labels]` in the file, no environment variable): project name or last folder -> label.
+    pub project_labels: Vec<(String, String)>,
+    /// Display aliases of renamed project folders (`[project_aliases]` in the file, no environment variable): old name -> current name.
+    pub project_aliases: Vec<(String, String)>,
+    /// Machines `job run --on` never uses, whatever the machine list says (`never_on`): hosts that banned this PC.
+    pub never_on: Vec<String>,
+    /// SSH aliases of the cluster machines drawn on the Map (`cluster_nodes`); none means no cluster view.
+    pub cluster_nodes: Vec<String>,
+    /// The name the Map prints over the cluster view (`cluster_label`).
+    pub cluster_label: String,
+    /// Title of the session that is never nudged (`coordinator_session`).
+    pub coordinator_session: String,
+    /// GitHub `OWNER/REPO` whose releases are the main line of the Versions page (`update_repo`).
+    pub update_repo: String,
+    /// Forks added with `job version fork add OWNER/REPO` (`forks`): their releases hang below the main tag they are based on.
+    pub forks: Vec<String>,
+    /// `auto` takes each new release of the line in use when the dashboard is idle; `stay` only shows it (`update`).
+    pub update: UpdateMode,
+    /// Where the downloaded releases are kept (`versions_dir`); none means `<XDG data home or ~/.local/share>/job/versions`.
+    pub versions_dir: Option<PathBuf>,
+}
+
+/// The `update` key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateMode {
+    Auto,
+    Stay,
+}
+
+impl UpdateMode {
+    pub fn word(self) -> &'static str {
+        match self {
+            UpdateMode::Auto => "auto",
+            UpdateMode::Stay => "stay",
+        }
+    }
+}
+
+/// The main line unless the config names another.
+pub const DEFAULT_UPDATE_REPO: &str = "DanielChahine004/agent-workstation";
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Path,
+    PathList,
+    Str,
+    StrList,
+    U16,
+    U32,
+    Size,
+}
+
+/// (key, environment variable, kind). The env names are the table of design section 7; where that table gives one variable
+/// for two keys (`JOB_BACKUPS`), the second key gets `<name>_KEEP`.
+const KEYS: &[(&str, &str, Kind)] = &[
+    ("state_dir", "JOBS_STATE", Kind::Path),
+    ("host", "JOB_HOST", Kind::Str),
+    ("port", "JOB_PORT", Kind::U16),
+    ("reserve_threads", "JOB_RESERVE", Kind::U32),
+    ("mem_cap", "JOBS_MEM_CAP", Kind::Size),
+    ("project_roots", "JOB_PROJECT_ROOTS", Kind::PathList),
+    ("opt_root", "JOBS_OPT", Kind::Path),
+    ("win_code", "JOBS_WIN_CODE", Kind::Path),
+    ("claude_homes", "JOB_CLAUDE_HOMES", Kind::PathList),
+    ("desktop_sessions", "JOB_DESKTOP_SESSIONS", Kind::Path),
+    ("roster", "JOB_ROSTER", Kind::Path),
+    ("away_file", "JOB_AWAY_FILE", Kind::Path),
+    ("away_log", "JOB_AWAY_LOG", Kind::Path),
+    ("claude_cmd", "JOBS_CLAUDE_WSL", Kind::Str),
+    ("claude_win_exe", "JOBS_CLAUDE_EXE", Kind::Str),
+    ("claude_win_cwd", "JOB_CLAUDE_WIN_CWD", Kind::Str),
+    ("nudge_win_cwd", "JOB_NUDGE_WIN_CWD", Kind::Str),
+    ("bugs_ledger_cmd", "JOB_BUGS_LEDGER", Kind::Str),
+    ("python_cli", "JOB_PYTHON_CLI", Kind::Str),
+    ("upstream_owner", "JOB_UPSTREAM_OWNER", Kind::Str),
+    ("github_owner", "JOB_GITHUB_OWNER", Kind::Str),
+    ("upstream_wake_session", "JOB_UPSTREAM_WAKE_SESSION", Kind::Str),
+    ("exp_build_file", "JOB_EXP_BUILD_FILE", Kind::Path),
+    ("correspondence_check_cmd", "CORRESPONDENCE_HOOKS_DIR", Kind::Str),
+    ("win_python", "JOB_WIN_PYTHON", Kind::Str),
+    ("wsl_vhdx", "JOB_WSL_VHDX", Kind::Path),
+    ("backups_dir", "JOB_BACKUPS", Kind::Path),
+    ("backups_keep", "JOB_BACKUPS_KEEP", Kind::U32),
+    ("machines_file", "JOB_MACHINES", Kind::Path),
+    ("update_repo", "JOB_UPDATE_REPO", Kind::Str),
+    ("forks", "JOB_FORKS", Kind::StrList),
+    ("update", "JOB_UPDATE", Kind::Str),
+    ("versions_dir", "JOB_VERSIONS_DIR", Kind::Path),
+    ("apps_dir", "JOB_APPS_DIR", Kind::Path),
+    ("apps_json", "JOB_APPS_JSON", Kind::Path),
+    ("app_previews_dir", "JOB_APP_PREVIEWS_DIR", Kind::Path),
+    ("app_previews_cmd", "JOB_APP_PREVIEWS_CMD", Kind::Str),
+    ("cluster_nodes", "JOB_CLUSTER_NODES", Kind::StrList),
+    ("cluster_label", "JOB_CLUSTER_LABEL", Kind::Str),
+    ("coordinator_session", "JOB_COORDINATOR_SESSION", Kind::Str),
+    ("never_on", "JOB_NEVER_ON", Kind::StrList),
+];
+
+/// A value from the file or the environment, before it is typed.
+enum Raw {
+    Toml(toml::Value),
+    Env(String),
+}
+
+/// Environment lookup: name -> value (unset = None).
+pub type EnvFn<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// The process environment: `None` when `name` is unset; a value that is not valid UTF-8 is logged and counted as a fallback, then treated as unset.
+pub fn real_env(name: &str) -> Option<String> {
+    match std::env::var(name) {
+        Ok(v) => Some(v),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(e) => {
+            crate::core::fallback::used_once(name, "environment variable", format!("{name}: {e}"), "unset");
+            None
+        }
+    }
+}
+
+/// `OWNER/REPO` as GitHub names them (letters, digits, `-`, `_`, `.`), or an error naming the key.
+fn repo_name(key: &str, v: Option<String>) -> Result<Option<String>> {
+    let Some(v) = v else { return Ok(None) };
+    if crate::core::versions::valid_repo(&v) {
+        Ok(Some(v))
+    } else {
+        Err(Error::Config(format!("key `{key}`: expected a GitHub name like OWNER/REPO, got {v:?}")))
+    }
+}
+
+fn env_nonempty(env: EnvFn, name: &str) -> Option<String> {
+    env(name).filter(|v| !v.is_empty())
+}
+
+/// Make a path absolute against the current folder (no symlink resolution). A unit runs in the job's folder, so a relative
+/// path handed to it would name a different place.
+fn absolute(p: PathBuf, what: &str) -> Result<PathBuf> {
+    std::path::absolute(&p).map_err(|e| Error::Config(format!("{what}: cannot make {} absolute: {e}", p.display())))
+}
+
+/// Path of the config file (absolute).
+pub fn config_path(env: EnvFn) -> Result<PathBuf> {
+    let home = home(env)?;
+    if let Some(p) = env_nonempty(env, "JOB_CONFIG") {
+        return absolute(expand(&p, &home, "JOB_CONFIG")?, "JOB_CONFIG");
+    }
+    Ok(match env_nonempty(env, "XDG_CONFIG_HOME") {
+        Some(x) => absolute(PathBuf::from(x).join("job/config.toml"), "XDG_CONFIG_HOME")?,
+        None => home.join(".config/job/config.toml"),
+    })
+}
+
+/// Every config variable set (and not empty) in `env`, as `(name, value)`, for the unit of a job: the runner there must
+/// resolve the same config as the command that started it. Path values are made absolute. `JOBS_STATE` is left out (the
+/// launcher passes the resolved state folder) as is `JOB_CONFIG` (passed with the resolved file).
+pub fn env_overrides(env: EnvFn) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for (_, var, kind) in KEYS {
+        if *var == "JOBS_STATE" {
+            continue;
+        }
+        let Some(v) = env_nonempty(env, var) else { continue };
+        let v = match kind {
+            Kind::Path => abs_text(&v, var)?,
+            Kind::PathList => v.split(':').map(|p| if p.is_empty() { Ok(String::new()) } else { abs_text(p, var) }).collect::<Result<Vec<_>>>()?.join(":"),
+            _ => v,
+        };
+        out.push((var.to_string(), v));
+    }
+    Ok(out)
+}
+
+fn abs_text(p: &str, var: &str) -> Result<String> {
+    if p.starts_with('/') || p.starts_with('~') {
+        Ok(p.to_string())
+    } else {
+        Ok(absolute(PathBuf::from(p), var)?.display().to_string())
+    }
+}
+
+/// [`env_overrides`] of this process's environment.
+pub fn process_env_overrides() -> Result<Vec<(String, String)>> {
+    env_overrides(&real_env)
+}
+
+fn home(env: EnvFn) -> Result<PathBuf> {
+    env_nonempty(env, "HOME").map(PathBuf::from).ok_or_else(|| Error::Config("HOME is not set".into()))
+}
+
+fn expand(s: &str, home: &Path, what: &str) -> Result<PathBuf> {
+    if s == "~" {
+        Ok(home.to_path_buf())
+    } else if let Some(rest) = s.strip_prefix("~/") {
+        Ok(home.join(rest))
+    } else if s.starts_with('~') {
+        Err(Error::Config(format!("{what}: `~user` paths are not supported: {s:?}")))
+    } else {
+        Ok(PathBuf::from(s))
+    }
+}
+
+impl Config {
+    /// Load from the real environment and the config file.
+    pub fn load() -> Result<Config> {
+        let path = config_path(&real_env)?;
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => Some(t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(Error::io("read config", &path, e)),
+        };
+        Self::parse(text.as_deref(), &path.display().to_string(), &real_env)
+    }
+
+    /// Build a config from the file's text (None = no file) and an environment lookup. `file_name` is only for messages.
+    pub fn parse(file: Option<&str>, file_name: &str, env: EnvFn) -> Result<Config> {
+        let home = home(env)?;
+        let table: toml::Table = match file {
+            Some(t) => t.parse().map_err(|e| Error::Config(format!("{file_name}: {e}")))?,
+            None => toml::Table::new(),
+        };
+        for k in table.keys() {
+            if !KEYS.iter().any(|(name, ..)| name == k) && k != "project_labels" && k != "project_aliases" {
+                return Err(Error::Config(format!("unknown key `{k}` in {file_name}")));
+            }
+        }
+        let mut raw: HashMap<&str, (Raw, String)> = HashMap::new();
+        for (key, var, _) in KEYS {
+            if let Some(v) = env_nonempty(env, var) {
+                raw.insert(key, (Raw::Env(v), format!("env {var}")));
+            } else if let Some(v) = table.get(*key) {
+                raw.insert(key, (Raw::Toml(v.clone()), file_name.to_string()));
+            }
+        }
+        let t = Typed { raw, home: &home };
+
+        // fallback: optional config key: absent means its documented default
+        let xdg_state = env_nonempty(env, "XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/state"));
+        let claude = home.join(".claude");
+        // fallback: optional config key: absent means its documented default
+        let port = t.u32("port", 1, 65535)?.unwrap_or(8765);
+        Ok(Config {
+            // fallback: optional config key: absent means its documented default
+            state_dir: absolute(t.path("state_dir")?.unwrap_or_else(|| xdg_state.join("job")), "state_dir")?,
+            // fallback: optional config key: absent means its documented default
+            host: t.str("host")?.unwrap_or_else(|| "127.0.0.1".into()),
+            port: u16::try_from(port).expect("range checked"),
+            // fallback: optional config key: absent means its documented default
+            reserve_threads: t.u32("reserve_threads", 0, u32::MAX)?.unwrap_or(2),
+            mem_cap_set: t.size("mem_cap")?,
+            // fallback: optional config key: absent means its documented default
+            project_roots: t.paths("project_roots")?.unwrap_or_else(|| vec![home.join("Code")]),
+            // fallback: optional config key: absent means its documented default
+            opt_root: t.path("opt_root")?.unwrap_or_else(|| home.join("opt")),
+            win_code: t.path("win_code")?,
+            // fallback: optional config key: absent means its documented default
+            claude_homes_set: t.raw.contains_key("claude_homes"),
+            // fallback: optional config key: absent means its documented default (the Claude home of this user)
+            claude_homes: t.paths("claude_homes")?.unwrap_or_else(|| vec![claude.clone()]),
+            desktop_sessions: t.path("desktop_sessions")?,
+            // fallback: optional config key: absent means its documented default
+            roster: t.path("roster")?.unwrap_or_else(|| claude.join("roster.md")),
+            // fallback: optional config key: absent means its documented default
+            away_file: t.path("away_file")?.unwrap_or_else(|| claude.join("away-mode.md")),
+            // fallback: optional config key: absent means its documented default
+            away_log: t.path("away_log")?.unwrap_or_else(|| claude.join("away-log.md")),
+            // fallback: optional config key: absent means its documented default
+            claude_cmd_set: t.raw.contains_key("claude_cmd"),
+            // fallback: optional config key: absent means its documented default, and `claude_cmd_set` says it was absent
+            claude_cmd: t.str("claude_cmd")?.unwrap_or_else(|| "claude".into()),
+            claude_win_exe: t.str("claude_win_exe")?,
+            claude_win_cwd: t.str("claude_win_cwd")?,
+            nudge_win_cwd: t.str("nudge_win_cwd")?,
+            bugs_ledger_cmd: t.str("bugs_ledger_cmd")?,
+            python_cli: t.str("python_cli")?,
+            upstream_owner: t.str("upstream_owner")?,
+            github_owner: t.str("github_owner")?,
+            upstream_wake_session: t.str("upstream_wake_session")?,
+            exp_build_file: t.path("exp_build_file")?,
+            correspondence_check_cmd: t.str("correspondence_check_cmd")?,
+            win_python: t.str("win_python")?,
+            wsl_vhdx: t.path("wsl_vhdx")?,
+            // fallback: optional config key: absent means its documented default
+            backups_dir: t.path("backups_dir")?.unwrap_or_else(|| home.join(".local/state/job-backups")),
+            // fallback: optional config key: absent means its documented default
+            backups_keep: t.u32("backups_keep", 1, u32::MAX)?.unwrap_or(14),
+            // fallback: optional config key: absent means its documented default
+            machines_file: t.path("machines_file")?.unwrap_or_else(|| home.join(".config/jobs/machines.toml")),
+            // fallback: optional config key: absent means its documented default (the main line)
+            update_repo: repo_name("update_repo", t.str("update_repo")?)?.unwrap_or_else(|| DEFAULT_UPDATE_REPO.into()),
+            // fallback: optional config key: absent means no forks
+            forks: t.strs("forks")?.unwrap_or_default().into_iter().map(|f| repo_name("forks", Some(f)).map(|r| r.expect("given"))).collect::<Result<Vec<_>>>()?,
+            update: match t.str("update")?.as_deref() {
+                // fallback: optional config key: absent means "stay": nothing changes without the user's tap
+                None | Some("stay") => UpdateMode::Stay,
+                Some("auto") => UpdateMode::Auto,
+                Some(other) => return Err(Error::Config(format!("key `update`: expected \"auto\" or \"stay\", got {other:?}"))),
+            },
+            versions_dir: t.path("versions_dir")?,
+            // fallback: optional config key: absent means its documented default
+            apps_dir: t.path("apps_dir")?.unwrap_or_else(|| home.join(".local/share/job-rs/apps")),
+            apps_json: t.path("apps_json")?,
+            app_previews_dir: match t.path("app_previews_dir")? {
+                Some(p) => p,
+                // fallback: optional config key: absent means its documented default
+                None => absolute(t.path("state_dir")?.unwrap_or_else(|| xdg_state.join("job")), "state_dir")?.join("app-previews"),
+            },
+            app_previews_cmd: t.str("app_previews_cmd")?,
+            project_labels: text_table(&table, "project_labels", file_name)?,
+            project_aliases: text_table(&table, "project_aliases", file_name)?,
+            // fallback: optional config key: absent means no machine is banned
+            never_on: t.strs("never_on")?.unwrap_or_default(),
+            // fallback: optional config key: absent means no cluster
+            cluster_nodes: t.strs("cluster_nodes")?.unwrap_or_default(),
+            // fallback: optional config key: absent means its documented default
+            cluster_label: t.str("cluster_label")?.unwrap_or_else(|| "CLUSTER".into()),
+            // fallback: optional config key: absent means its documented default
+            coordinator_session: t.str("coordinator_session")?.unwrap_or_else(|| "Coordinator".into()),
+        })
+    }
+
+    /// The state folder as a [`State`].
+    pub fn state(&self) -> State {
+        State::new(&self.state_dir)
+    }
+
+    /// The jobs memory cap in bytes: `mem_cap` if set, else 75 % of RAM (`MemTotal`). Unreadable RAM is an error.
+    pub fn mem_cap(&self) -> Result<u64> {
+        match self.mem_cap_set {
+            Some(b) => Ok(b),
+            None => Ok(mem_total_bytes()? / 4 * 3),
+        }
+    }
+}
+
+/// A table of text values (`[project_labels]`, `[project_aliases]`) in file order; absent means empty, anything else is an error naming the key.
+fn text_table(table: &toml::Table, key: &str, file_name: &str) -> Result<Vec<(String, String)>> {
+    let Some(v) = table.get(key) else { return Ok(vec![]) };
+    let bad = || Error::Config(format!("{key} in {file_name} must be a table of text values"));
+    v.as_table().ok_or_else(bad)?.iter().map(|(k, l)| l.as_str().map(|l| (k.clone(), l.to_string())).ok_or_else(bad)).collect()
+}
+
+/// `MemTotal` of this machine in bytes.
+pub fn mem_total_bytes() -> Result<u64> {
+    let p = Path::new("/proc/meminfo");
+    let text = std::fs::read_to_string(p).map_err(|e| Error::io("read", p, e))?;
+    let kb = text
+        .lines()
+        .find_map(|l| l.strip_prefix("MemTotal:"))
+        .and_then(|r| r.trim().strip_suffix("kB"))
+        .ok_or_else(|| Error::Other("/proc/meminfo has no readable MemTotal line; set `mem_cap`".into()))?
+        .trim()
+        .parse::<u64>()
+        .map_err(|e| Error::Other(format!("/proc/meminfo MemTotal is not a number ({e}); set `mem_cap`")))?;
+    Ok(kb * 1024)
+}
+
+struct Typed<'a> {
+    raw: HashMap<&'a str, (Raw, String)>,
+    home: &'a Path,
+}
+
+impl Typed<'_> {
+    fn bad(key: &str, src: &str, want: &str, got: impl std::fmt::Display) -> Error {
+        Error::Config(format!("key `{key}` ({src}): expected {want}, got {got}"))
+    }
+
+    fn string(&self, key: &str) -> Result<Option<(String, &str)>> {
+        match self.raw.get(key) {
+            None => Ok(None),
+            Some((Raw::Env(s), src)) => Ok(Some((s.clone(), src))),
+            Some((Raw::Toml(toml::Value::String(s)), src)) => Ok(Some((s.clone(), src))),
+            Some((Raw::Toml(v), src)) => Err(Self::bad(key, src, "a string", v)),
+        }
+    }
+
+    fn str(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.string(key)?.map(|(s, _)| s))
+    }
+
+    fn path(&self, key: &str) -> Result<Option<PathBuf>> {
+        match self.string(key)? {
+            None => Ok(None),
+            Some((s, src)) => expand(&s, self.home, &format!("key `{key}` ({src})")).map(Some),
+        }
+    }
+
+    /// A list of strings; from the environment, comma separated.
+    fn strs(&self, key: &str) -> Result<Option<Vec<String>>> {
+        match self.raw.get(key) {
+            None => Ok(None),
+            Some((Raw::Env(s), _)) => Ok(Some(s.split(',').map(|x| x.trim()).filter(|x| !x.is_empty()).map(String::from).collect())),
+            Some((Raw::Toml(toml::Value::Array(a)), src)) => {
+                let v: Option<Vec<String>> = a.iter().map(|x| x.as_str().map(String::from)).collect();
+                v.map(Some).ok_or_else(|| Self::bad(key, src, "a list of strings", toml::Value::Array(a.clone())))
+            }
+            Some((Raw::Toml(v), src)) => Err(Self::bad(key, src, "a list of strings", v)),
+        }
+    }
+
+    fn paths(&self, key: &str) -> Result<Option<Vec<PathBuf>>> {
+        let expand_all = |items: Vec<String>, src: &str| -> Result<Vec<PathBuf>> {
+            items.iter().map(|s| expand(s, self.home, &format!("key `{key}` ({src})"))).collect()
+        };
+        match self.raw.get(key) {
+            None => Ok(None),
+            Some((Raw::Env(s), src)) => {
+                let v = s.split(':').filter(|p| !p.is_empty()).map(String::from).collect();
+                Ok(Some(expand_all(v, src)?))
+            }
+            Some((Raw::Toml(toml::Value::Array(a)), src)) => {
+                let v: Option<Vec<String>> = a.iter().map(|x| x.as_str().map(String::from)).collect();
+                let v = v.ok_or_else(|| Self::bad(key, src, "a list of strings", toml::Value::Array(a.clone())))?;
+                Ok(Some(expand_all(v, src)?))
+            }
+            Some((Raw::Toml(v), src)) => Err(Self::bad(key, src, "a list of strings", v)),
+        }
+    }
+
+    fn u32(&self, key: &str, lo: u32, hi: u32) -> Result<Option<u32>> {
+        let n: i128 = match self.raw.get(key) {
+            None => return Ok(None),
+            Some((Raw::Env(s), src)) => s.trim().parse().map_err(|_| Self::bad(key, src, "an integer", format!("{s:?}")))?,
+            Some((Raw::Toml(toml::Value::Integer(i)), _)) => i128::from(*i),
+            Some((Raw::Toml(v), src)) => return Err(Self::bad(key, src, "an integer", v)),
+        };
+        let src = &self.raw[key].1;
+        if n < i128::from(lo) || n > i128::from(hi) {
+            return Err(Self::bad(key, src, &format!("an integer from {lo} to {hi}"), n));
+        }
+        Ok(Some(n as u32))
+    }
+
+    fn size(&self, key: &str) -> Result<Option<u64>> {
+        match self.raw.get(key) {
+            None => Ok(None),
+            Some((Raw::Env(s), src)) => parse_size(s).map(Some).map_err(|_| Self::bad(key, src, "a size like 12G", format!("{s:?}"))),
+            Some((Raw::Toml(toml::Value::String(s)), src)) => {
+                parse_size(s).map(Some).map_err(|_| Self::bad(key, src, "a size like 12G", format!("{s:?}")))
+            }
+            Some((Raw::Toml(toml::Value::Integer(i)), src)) => {
+                u64::try_from(*i).map(Some).map_err(|_| Self::bad(key, src, "bytes, not negative", i))
+            }
+            Some((Raw::Toml(v), src)) => Err(Self::bad(key, src, "a size like 12G", v)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(file: Option<&str>, vars: &[(&str, &str)]) -> Result<Config> {
+        let m: HashMap<String, String> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        Config::parse(file, "test.toml", &|k| m.get(k).cloned())
+    }
+
+    const HOME: (&str, &str) = ("HOME", "/h");
+
+    #[test]
+    fn a_relative_state_dir_becomes_absolute() {
+        // Review finding: a relative JOBS_STATE reached the unit unchanged and named another folder there.
+        let c = cfg(None, &[HOME, ("JOBS_STATE", "relstate")]).unwrap();
+        assert_eq!(c.state_dir, std::env::current_dir().unwrap().join("relstate"));
+        let c = cfg(Some("state_dir = \"also/rel\""), &[HOME]).unwrap();
+        assert!(c.state_dir.is_absolute() && c.state_dir.ends_with("also/rel"));
+    }
+
+    #[test]
+    fn every_set_config_variable_goes_to_the_unit() {
+        // Review finding: only JOB_CONFIG and JOBS_STATE reached the runner, so it applied other limits than the caller.
+        let m: HashMap<String, String> = [("HOME", "/h"), ("JOBS_MEM_CAP", "300M"), ("JOB_PROJECT_ROOTS", "/a:rel/b"), ("JOB_PORT", ""), ("JOBS_STATE", "/s"), ("PATH", "/bin")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let got = env_overrides(&|k| m.get(k).cloned()).unwrap();
+        let cwd = std::env::current_dir().unwrap().display().to_string();
+        assert_eq!(got, [("JOBS_MEM_CAP".to_string(), "300M".to_string()), ("JOB_PROJECT_ROOTS".to_string(), format!("/a:{cwd}/rel/b"))]);
+    }
+
+    #[test]
+    fn defaults() {
+        let c = cfg(None, &[HOME]).unwrap();
+        assert_eq!(c.state_dir, Path::new("/h/.local/state/job"));
+        assert_eq!((c.host.as_str(), c.port, c.reserve_threads, c.backups_keep), ("127.0.0.1", 8765, 2, 14));
+        assert_eq!(c.mem_cap_set, None);
+        assert_eq!(c.project_roots, [PathBuf::from("/h/Code")]);
+        assert_eq!(c.opt_root, Path::new("/h/opt"));
+        assert_eq!(c.roster, Path::new("/h/.claude/roster.md"));
+        assert_eq!(c.away_file, Path::new("/h/.claude/away-mode.md"));
+        assert_eq!(c.backups_dir, Path::new("/h/.local/state/job-backups"));
+        assert_eq!(c.claude_cmd, "claude");
+        assert!(!c.claude_cmd_set && !c.claude_homes_set);
+        assert!(c.win_code.is_none() && c.bugs_ledger_cmd.is_none() && c.python_cli.is_none());
+    }
+
+    #[test]
+    fn xdg_state_home_moves_the_default_state_dir() {
+        let c = cfg(None, &[HOME, ("XDG_STATE_HOME", "/x/state")]).unwrap();
+        assert_eq!(c.state_dir, Path::new("/x/state/job"));
+    }
+
+    #[test]
+    fn file_values_and_tilde() {
+        let c = cfg(
+            Some("state_dir = \"~/s\"\nport = 9000\nmem_cap = \"12G\"\nproject_roots = [\"~/A\", \"/b\"]\nclaude_cmd = \"c\"\n"),
+            &[HOME],
+        )
+        .unwrap();
+        assert_eq!(c.state_dir, Path::new("/h/s"));
+        assert_eq!(c.port, 9000);
+        assert_eq!(c.mem_cap_set, Some(12 * 1024 * 1024 * 1024));
+        assert_eq!(c.mem_cap().unwrap(), 12_884_901_888);
+        assert_eq!(c.project_roots, [PathBuf::from("/h/A"), PathBuf::from("/b")]);
+        assert_eq!(c.claude_cmd, "c");
+        assert!(c.claude_cmd_set);
+    }
+
+    #[test]
+    fn env_beats_file() {
+        let c = cfg(Some("port = 9000\nstate_dir = \"/file\""), &[HOME, ("JOB_PORT", "9100"), ("JOBS_STATE", "/env/s")]).unwrap();
+        assert_eq!((c.port, c.state_dir.as_path()), (9100, Path::new("/env/s")));
+    }
+
+    #[test]
+    fn empty_env_is_unset() {
+        let c = cfg(Some("port = 9000"), &[HOME, ("JOB_PORT", "")]).unwrap();
+        assert_eq!(c.port, 9000);
+    }
+
+    #[test]
+    fn env_lists_are_colon_separated() {
+        let c = cfg(None, &[HOME, ("JOB_PROJECT_ROOTS", "~/A::/b:")]).unwrap();
+        assert_eq!(c.project_roots, [PathBuf::from("/h/A"), PathBuf::from("/b")]);
+    }
+
+    #[test]
+    fn mem_cap_default_is_three_quarters_of_ram() {
+        let c = cfg(None, &[HOME]).unwrap();
+        let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap();
+        let kb: u64 = meminfo.lines().next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+        assert_eq!(c.mem_cap().unwrap(), kb * 1024 / 4 * 3);
+    }
+
+    #[test]
+    fn unknown_key_names_the_key() {
+        let e = cfg(Some("prot = 1"), &[HOME]).unwrap_err().to_string();
+        assert!(e.contains("unknown key `prot`") && e.contains("test.toml"), "{e}");
+    }
+
+    #[test]
+    fn bad_values_name_the_key_and_the_source() {
+        type Case<'a> = (Option<&'a str>, &'a [(&'a str, &'a str)], &'a str);
+        let cases: [Case; 8] = [
+            (Some("port = \"x\""), &[HOME], "key `port` (test.toml)"),
+            (Some("port = 70000"), &[HOME], "key `port`"),
+            (Some("port = 0"), &[HOME], "key `port`"),
+            (None, &[HOME, ("JOB_PORT", "abc")], "key `port` (env JOB_PORT)"),
+            (Some("mem_cap = \"lots\""), &[HOME], "key `mem_cap`"),
+            (Some("reserve_threads = -1"), &[HOME], "key `reserve_threads`"),
+            (Some("project_roots = \"x\""), &[HOME], "key `project_roots`"),
+            (Some("state_dir = \"~bob/s\""), &[HOME], "key `state_dir`"),
+        ];
+        for (file, vars, want) in cases {
+            let e = cfg(file, vars).unwrap_err().to_string();
+            assert!(e.contains(want), "{file:?} {vars:?}: {e}");
+        }
+    }
+
+    #[test]
+    fn broken_toml_and_missing_home_are_errors() {
+        assert!(cfg(Some("port = "), &[HOME]).unwrap_err().to_string().contains("test.toml"));
+        assert!(cfg(None, &[]).unwrap_err().to_string().contains("HOME"));
+    }
+
+    #[test]
+    fn config_path_order() {
+        let p = |vars: &[(&str, &str)]| {
+            let m: HashMap<String, String> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            config_path(&|k| m.get(k).cloned()).unwrap()
+        };
+        assert_eq!(p(&[HOME]), Path::new("/h/.config/job/config.toml"));
+        assert_eq!(p(&[HOME, ("XDG_CONFIG_HOME", "/x")]), Path::new("/x/job/config.toml"));
+        assert_eq!(p(&[HOME, ("XDG_CONFIG_HOME", "/x"), ("JOB_CONFIG", "~/c.toml")]), Path::new("/h/c.toml"));
+    }
+
+    #[test]
+    fn every_key_is_in_the_table_and_the_struct_default_parses() {
+        // Each key of the design table can be set from the file with a value of its kind.
+        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nmem_cap=\"1G\"\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
+                    win_code=\"/w\"\nclaude_homes=[\"/c\"]\ndesktop_sessions=\"/d\"\nroster=\"/r\"\naway_file=\"/af\"\naway_log=\"/al\"\n\
+                    claude_cmd=\"cc\"\nclaude_win_exe=\"e\"\nclaude_win_cwd=\"w\"\nnudge_win_cwd=\"nw\"\nbugs_ledger_cmd=\"b\"\npython_cli=\"p q\"\nupstream_owner=\"u\"\ngithub_owner=\"go\"\n\
+                    upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
+                    backups_dir=\"/bd\"\nbackups_keep=3\nmachines_file=\"/m.toml\"\n\
+                    update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
+                    apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\n";
+        assert_eq!(KEYS.len(), 41);
+        let c = cfg(Some(file), &[HOME]).unwrap();
+        assert_eq!(c.backups_keep, 3);
+        assert_eq!(c.machines_file, Path::new("/m.toml"));
+        assert_eq!((c.apps_dir.as_path(), c.apps_json.as_deref(), c.app_previews_dir.as_path(), c.app_previews_cmd.as_deref()), (Path::new("/ad"), Some(Path::new("/aj")), Path::new("/ap"), Some("pv")));
+        let d = cfg(None, &[HOME]).unwrap();
+        assert_eq!((d.apps_dir.as_path(), d.apps_json.as_deref(), d.app_previews_cmd.as_deref()), (Path::new("/h/.local/share/job-rs/apps"), None, None));
+        assert_eq!(d.app_previews_dir, d.state_dir.join("app-previews"));
+        assert_eq!(cfg(None, &[HOME]).unwrap().machines_file, Path::new("/h/.config/jobs/machines.toml"));
+        assert_eq!(c.nudge_win_cwd.as_deref(), Some("nw"));
+        assert_eq!(c.python_cli.as_deref(), Some("p q"));
+        assert_eq!(c.github_owner.as_deref(), Some("go"));
+        assert_eq!(c.claude_win_cwd.as_deref(), Some("w"));
+        assert_eq!(cfg(None, &[HOME, ("JOB_NUDGE_WIN_CWD", "/mnt/c/n")]).unwrap().nudge_win_cwd.as_deref(), Some("/mnt/c/n"));
+        assert_eq!(cfg(None, &[HOME]).unwrap().nudge_win_cwd, None);
+        assert_eq!(c.wsl_vhdx.as_deref(), Some(Path::new("/v")));
+        assert_eq!((c.update_repo.as_str(), c.forks.as_slice(), c.update, c.versions_dir.as_deref()), ("o/r", &["a/b".to_string(), "c/d".to_string()][..], UpdateMode::Auto, Some(Path::new("/vd"))));
+    }
+
+    #[test]
+    fn the_update_keys_have_defaults_and_refuse_bad_values() {
+        let c = cfg(None, &[HOME]).unwrap();
+        assert_eq!((c.update_repo.as_str(), c.forks.len(), c.update, c.versions_dir.clone()), (DEFAULT_UPDATE_REPO, 0, UpdateMode::Stay, None));
+        let c = cfg(None, &[HOME, ("JOB_FORKS", "a/b, c/d"), ("JOB_UPDATE", "auto")]).unwrap();
+        assert_eq!((c.forks, c.update), (vec!["a/b".to_string(), "c/d".to_string()], UpdateMode::Auto));
+        for (file, key) in [("update = \"sometimes\"\n", "update"), ("update_repo = \"nope\"\n", "update_repo"), ("forks = [\"a/b\", \"x y/z\"]\n", "forks"), ("forks = \"a/b\"\n", "forks")] {
+            let e = cfg(Some(file), &[HOME]).unwrap_err().to_string();
+            assert!(e.contains(key), "{file}: {e}");
+        }
+    }
+
+    #[test]
+    fn project_labels_are_a_table_of_text_and_empty_by_default() {
+        assert!(cfg(None, &[HOME]).unwrap().project_labels.is_empty());
+        let c = cfg(Some("[project_labels]\n\"opt/jobs\" = \"Workstation\"\nalpha = \"Alpha one\"\n"), &[HOME]).unwrap();
+        assert_eq!(c.project_labels, [("opt/jobs".to_string(), "Workstation".to_string()), ("alpha".to_string(), "Alpha one".to_string())], "file order");
+        let e = cfg(Some("[project_labels]\nalpha = 3\n"), &[HOME]).unwrap_err().to_string();
+        assert!(e.contains("project_labels"), "{e}");
+        assert!(cfg(Some("project_labels = \"x\"\n"), &[HOME]).is_err());
+    }
+
+    #[test]
+    fn cluster_and_alias_keys_default_to_nothing_and_read_from_file_or_environment() {
+        let c = cfg(None, &[HOME]).unwrap();
+        assert_eq!((c.cluster_nodes.len(), c.cluster_label.as_str(), c.project_aliases.len()), (0, "CLUSTER", 0));
+        assert_eq!(c.coordinator_session, "Coordinator");
+        let c = cfg(Some("coordinator_session = \"Boss\"\n"), &[HOME]).unwrap();
+        assert_eq!(c.coordinator_session, "Boss");
+        let c = cfg(Some("cluster_nodes = [\"a\", \"b\"]\ncluster_label = \"LAB\"\n[project_aliases]\nold = \"new\"\n"), &[HOME]).unwrap();
+        assert_eq!((c.cluster_nodes, c.cluster_label.as_str(), c.project_aliases), (vec!["a".to_string(), "b".to_string()], "LAB", vec![("old".to_string(), "new".to_string())]));
+        let c = cfg(Some("cluster_nodes = [\"a\"]\n"), &[HOME, ("JOB_CLUSTER_NODES", "x, y")]).unwrap();
+        assert_eq!(c.cluster_nodes, ["x", "y"], "the environment wins, comma separated");
+        assert!(cfg(Some("[project_aliases]\nold = 3\n"), &[HOME]).unwrap_err().to_string().contains("project_aliases"));
+        assert!(cfg(Some("cluster_nodes = \"a\"\n"), &[HOME]).is_err());
+    }
+}

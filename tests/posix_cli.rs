@@ -1,0 +1,227 @@
+//! The command line on the `Posix` back-end, chosen by `JOB_BACKEND=posix` and (with no `systemctl` on PATH) on its own:
+//! scratch state under the crate's target folder, `JOBRS_TEST_UNITS=1` (prefix `jobrs-test-`, 256M cap), no systemd unit made.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static SEQ: AtomicU32 = AtomicU32::new(0);
+
+struct Fx {
+    state: PathBuf,
+    work: PathBuf,
+    /// A PATH folder with the few tools the runner needs and no `systemctl`.
+    bin: PathBuf,
+    env: Vec<(&'static str, String)>,
+    ids: Vec<String>,
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+impl Fx {
+    fn new(name: &str, env: &[(&'static str, &str)]) -> Fx {
+        let n = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("posix_cli").join(format!("{name}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (state, work, bin) = (dir.join("state"), dir.join("work"), dir.join("bin"));
+        for d in [&state, &work, &bin] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        for tool in ["sh", "bash", "nice", "sleep", "echo", "cat"] {
+            let real = ["/usr/bin", "/bin"].iter().map(|d| PathBuf::from(d).join(tool)).find(|p| p.exists()).unwrap_or_else(|| panic!("{tool} not found"));
+            std::os::unix::fs::symlink(real, bin.join(tool)).unwrap();
+        }
+        Fx { state, work, bin, env: env.iter().map(|(k, v)| (*k, v.to_string())).collect(), ids: vec![] }
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
+        for (k, _) in std::env::vars() {
+            if k.starts_with("JOB_") || k.starts_with("JOBS_") || k == "CLAUDE_CODE_SESSION_ID" {
+                c.env_remove(k);
+            }
+        }
+        c.args(args)
+            .current_dir(&self.work)
+            .env("HOME", std::env::var("HOME").unwrap())
+            .env("JOBS_STATE", &self.state)
+            .env("JOBRS_TEST_UNITS", "1")
+            .env("JOB_BY", "posix-cli-test")
+            .env("TZ", "UTC");
+        for (k, v) in &self.env {
+            c.env(k, v.replace("@BIN@", &self.bin.display().to_string()));
+        }
+        c
+    }
+
+    fn write_record(&self, id: &str, text: &str) {
+        let d = self.state.join("jobs");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(format!("{id}.json")), text).unwrap();
+    }
+
+    fn read_record(&self, id: &str) -> String {
+        std::fs::read_to_string(self.state.join("jobs").join(format!("{id}.json"))).unwrap()
+    }
+
+    fn job(&self, args: &[&str]) -> Output {
+        self.cmd(args).output().expect("run job")
+    }
+
+    fn run(&mut self, extra: &[&str], cmd: &[&str]) -> (Output, String) {
+        let mut a = vec!["run", "--why", "posix cli test", "--eta", "1m", "--mem", "1G"];
+        a.extend_from_slice(extra);
+        a.push("--");
+        a.extend_from_slice(cmd);
+        let o = self.job(&a);
+        let id = text(&o.stdout).split_whitespace().next().unwrap_or("").to_string();
+        if id.len() == 16 {
+            self.ids.push(id.clone());
+        }
+        (o, id)
+    }
+}
+
+impl Drop for Fx {
+    fn drop(&mut self) {
+        for id in &self.ids {
+            let _ = self.cmd(&["stop", "--force", id]).output();
+        }
+    }
+}
+
+#[test]
+fn forced_posix_runs_waits_shows_and_lists() {
+    let mut fx = Fx::new("forced", &[("JOB_BACKEND", "posix")]);
+    let (o, id) = fx.run(&["--wait"], &["echo", "hello posix"]);
+    let out = text(&o.stdout);
+    assert!(o.status.success(), "{out}{}", text(&o.stderr));
+    assert!(out.contains(&format!("{id} done exit=0")), "{out}");
+    let logs = text(&fx.job(&["logs", &id]).stdout);
+    assert!(logs.contains("### $ echo 'hello posix'\nhello posix\n") && logs.contains(" done (exit 0) after "), "{logs}");
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap();
+    assert_eq!((show["state"].as_str(), show["exit"].as_i64(), show["unit_prefix"].as_str()), (Some("done"), Some(0), Some("jobrs-test-")));
+    assert!(show["cpu_sec"].is_number() && show["mem_peak"].is_number(), "{show}");
+    assert!(show["cgroup"].as_str().unwrap().starts_with("posix:"), "{show}");
+    assert!(fx.state.join("posix").is_dir(), "pid files live in the state folder");
+    let ls = text(&fx.job(&["ls", "-a"]).stdout);
+    assert!(ls.contains(&id) && ls.contains("done"), "{ls}");
+}
+
+#[test]
+fn forced_posix_pauses_resumes_and_stops() {
+    let mut fx = Fx::new("pause", &[("JOB_BACKEND", "posix")]);
+    let (o, id) = fx.run(&[], &["sleep", "60"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    for _ in 0..60 {
+        if text(&fx.job(&["ls"]).stdout).contains("running") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    assert_eq!(text(&fx.job(&["pause", &id]).stdout), format!("{id} paused (CPU released, memory kept; `job resume {id}` continues it)\n"));
+    assert_eq!(text(&fx.job(&["resume", &id]).stdout), format!("{id} resumed\n"));
+    let s = fx.job(&["stop", &id]);
+    assert!(s.status.success(), "{}{}", text(&s.stdout), text(&s.stderr));
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap();
+    assert_eq!(show["state"].as_str(), Some("stopped"), "{show}");
+}
+
+#[test]
+fn a_forced_systemd_that_cannot_be_reached_is_an_error_naming_it() {
+    // no systemctl on PATH: systemd --user cannot answer
+    let fx = Fx::new("no_systemd_forced", &[("JOB_BACKEND", "systemd"), ("PATH", "@BIN@")]);
+    let o = fx.job(&["ls"]);
+    assert!(!o.status.success());
+    let err = text(&o.stderr);
+    assert!(err.contains("JOB_BACKEND=systemd, but systemd --user is not reachable"), "{err}");
+}
+
+#[test]
+fn an_unreachable_systemd_that_is_not_forced_is_an_error_and_no_job_record_changes() {
+    // A machine booted with systemd whose `systemctl` is not found: the call stops and names the cause and the way out.
+    // (A machine not booted with systemd, such as a container, picks Posix by itself; `choose.rs` tests that case.)
+    assert!(std::path::Path::new("/run/systemd/system").is_dir(), "this test needs a machine booted with systemd");
+    let fx = Fx::new("no_systemd_auto", &[("PATH", "@BIN@")]);
+    // a running job of the systemd back-end (record without a back-end key; the test build's unit prefix, which a Posix build would have claimed)
+    let rec = format!(
+        r#"{{"id":"1217-070000-aaaa","state":"running","submitted":{0},"started":{0},"name":"theirs","cmd":"sleep 1","project":"p","unit_prefix":"jobrs-test-","cgroup":"/user.slice/jobrs-test.slice/jobrs-test-1217-070000-aaaa.service"}}"#,
+        job::core::when::now() - 120.0
+    );
+    fx.write_record("1217-070000-aaaa", &rec);
+    let o = fx.job(&["ls"]);
+    assert!(!o.status.success(), "{}", text(&o.stdout));
+    let err = text(&o.stderr);
+    assert!(err.contains("not reachable") && err.contains("JOB_BACKEND=posix"), "{err}");
+    assert!(fx.read_record("1217-070000-aaaa").contains("\"running\""), "the systemd job was left alone");
+}
+
+#[test]
+fn a_bad_back_end_name_is_an_error() {
+    let fx = Fx::new("bad_name", &[("JOB_BACKEND", "launchd")]);
+    let o = fx.job(&["ls"]);
+    assert!(!o.status.success());
+    assert!(text(&o.stderr).contains("use `posix` or `systemd`"), "{}", text(&o.stderr));
+}
+
+#[test]
+fn serve_and_memguard_say_which_back_end_they_chose_on_their_first_line() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let fx = Fx::new("first_line", &[("JOB_BACKEND", "posix")]);
+    // `job serve` on an ephemeral port (never 8765-8767 or 8790); the line goes to stderr, before the address on stdout
+    let mut serve = fx.cmd(&["serve", "--port", "0"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut first = String::new();
+    BufReader::new(serve.stderr.take().unwrap()).read_line(&mut first).unwrap();
+    serve.kill().unwrap();
+    serve.wait().unwrap();
+    assert_eq!(first.trim(), "job serve: back-end: Posix (forced by JOB_BACKEND=posix)");
+    let mut guard = fx.cmd(&["memguard"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut first = String::new();
+    BufReader::new(guard.stderr.take().unwrap()).read_line(&mut first).unwrap();
+    guard.kill().unwrap();
+    guard.wait().unwrap();
+    assert_eq!(first.trim(), "job memguard: back-end: Posix (forced by JOB_BACKEND=posix)");
+}
+
+/// job.py `log_refusal` (tests/test_memguard.py `test_refusals_are_logged`): each memory refusal of `job run` and of `job start` leaves one
+/// line in `refusals.jsonl` with `t`, `how`, `project`, `id` and `why`. Expected `how`, `project` and `id` are Python's: `run` has the
+/// project of the working folder and no id; `start` has the held record's own project and id.
+#[test]
+fn a_memory_refusal_of_run_and_of_start_leaves_a_line_in_refusals_jsonl() {
+    let mut fx = Fx::new("refusals", &[("JOB_BACKEND", "posix")]);
+    let refusals = |fx: &Fx| -> Vec<serde_json::Value> {
+        std::fs::read_to_string(fx.state.join("refusals.jsonl")).map(|t| t.lines().map(|l| serde_json::from_str(l).unwrap()).collect()).unwrap_or_default()
+    };
+    assert!(refusals(&fx).is_empty());
+    // run: far more than the machine has, so it can never fit
+    let (o, _) = fx.run(&["--mem", "900000G"], &["echo", "x"]);
+    assert_eq!(o.status.code(), Some(1), "{}{}", text(&o.stdout), text(&o.stderr));
+    assert!(text(&o.stderr).contains("job run: refused: this job needs"), "{}", text(&o.stderr));
+    let got = refusals(&fx);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!((got[0]["how"].as_str(), got[0]["id"].is_null()), (Some("run"), true), "{}", got[0]);
+    assert!(got[0]["project"].is_string() && got[0]["t"].as_f64().unwrap() > 1e9, "{}", got[0]);
+    assert!(got[0]["why"].as_str().unwrap().contains("can never fit"), "{}", got[0]);
+    // start: 11 GB of the 12 GB cap are kept for a job that has just started, so a held 2 GB job is refused
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    fx.write_record(
+        "1218-000000-bbbb",
+        &format!(r#"{{"id":"1218-000000-bbbb","name":"just started","project":"demo","state":"running","cmd":"sleep 1","cwd":"/tmp","started":{now},"submitted":{now},"mem_need":{},"cgroup":"posix:none","after":[],"slice":"jobs-demo.slice"}}"#, 11u64 << 30),
+    );
+    fx.write_record(
+        "1218-000001-aaaa",
+        r#"{"id":"1218-000001-aaaa","name":"held","project":"demo","state":"held","cmd":"echo x","cwd":"/tmp","mem_limit":"2G","submitted":1.0,"after":[],"gpu":false,"threads":1,"nice":10,"slice":"jobs-demo.slice","log":"/tmp/none.log","why":"t","by":"t"}"#,
+    );
+    std::fs::create_dir_all(fx.state.join("env")).unwrap();
+    std::fs::write(fx.state.join("env/1218-000001-aaaa.json"), "{}").unwrap();
+    let o = fx.job(&["start", "1218-000001-aaaa"]);
+    assert_eq!(o.status.code(), Some(1), "{}{}", text(&o.stdout), text(&o.stderr));
+    assert!(format!("{}{}", text(&o.stdout), text(&o.stderr)).contains("refused: too little memory"), "{}{}", text(&o.stdout), text(&o.stderr));
+    let got = refusals(&fx);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!((got[1]["how"].as_str(), got[1]["project"].as_str(), got[1]["id"].as_str()), (Some("start"), Some("demo"), Some("1218-000001-aaaa")), "{}", got[1]);
+    assert!(got[1]["why"].as_str().unwrap().starts_with("too little memory"), "{}", got[1]);
+}

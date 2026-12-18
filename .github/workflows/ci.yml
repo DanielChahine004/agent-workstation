@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+    paths-ignore: ['plan/**', '*.md']   # notes and docs need no build; saves Actions minutes
+  pull_request:
+    paths-ignore: ['plan/**', '*.md']
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: python3 tools/check_fallbacks.py
+
+  # macOS runs only while the repo is public: on a private repo GitHub bills macOS minutes at 10 times Linux
+  macos:
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: install into a fresh home, run a job, open the dashboard, uninstall
+        run: |
+          set -eux
+          cargo build --release --locked
+          export HOME="$(mktemp -d)" JOB_PORT=18765
+          mkdir -p "$HOME/.local/bin" && cp target/release/job "$HOME/.local/bin/job"
+          export PATH="$HOME/.local/bin:$PATH"
+          JOB_NO_CLAUDE=1 job install --no-open | tee install.log
+          tail -1 install.log | grep -q "http://localhost:18765"
+          for i in $(seq 1 20); do curl -fsS -o /dev/null http://localhost:18765/ && break; sleep 1; done
+          curl -fsS -o /dev/null http://localhost:18765/
+          id=$(job run --why "macOS smoke" --by ci -- echo hello | grep "log:" | awk '{print $1}')
+          job wait "$id"
+          job logs "$id" | grep -q hello
+          job uninstall --purge

@@ -1,0 +1,82 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "session-go.schema.json",
+ "title": "session-go",
+ "description": "Records are dropped 24 h after they end; a record stuck in starting for 5 min is failed.",
+ "type": "array",
+ "items": {
+  "type": "object",
+  "properties": {
+   "id": {
+    "type": "string",
+    "description": "8 hex digits",
+    "pattern": "^[0-9a-f]{8}$"
+   },
+   "title": {
+    "type": "string"
+   },
+   "place": {
+    "type": "string",
+    "description": "wsl|windows"
+   },
+   "dir": {
+    "type": "string"
+   },
+   "model": {
+    "type": "string"
+   },
+   "mode": {
+    "type": "string",
+    "description": "auto|default|acceptEdits|plan"
+   },
+   "why": {
+    "type": "string"
+   },
+   "by": {
+    "type": "string"
+   },
+   "prompt": {
+    "type": "string"
+   },
+   "created": {
+    "type": "number"
+   },
+   "status": {
+    "type": "string",
+    "description": "ready|starting|started|failed|dismissed|needs_desk"
+   },
+   "link": {
+    "type": "string"
+   },
+   "note": {
+    "type": "string"
+   },
+   "error": {
+    "type": "string"
+   },
+   "claimed_t": {
+    "type": "number"
+   },
+   "started_t": {
+    "type": "number"
+   },
+   "done_t": {
+    "type": "number"
+   },
+   "blank": {
+    "type": "boolean"
+   }
+  },
+  "required": [
+   "id",
+   "title",
+   "place",
+   "dir",
+   "model",
+   "mode",
+   "prompt",
+   "created",
+   "status"
+  ]
+ }
+}

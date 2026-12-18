@@ -1,0 +1,142 @@
+//! The fallback lint runs with `cargo test`, so it cannot be skipped (plan/fault_log.md, "Rust core substituted defaults on errors").
+use std::path::Path;
+use std::process::Command;
+
+fn lint(root: &Path) -> (bool, String) {
+    let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/check_fallbacks.py");
+    let o = Command::new("python3").arg(tool).arg(root).output().expect("python3 runs");
+    (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+}
+
+#[test]
+fn src_has_no_unannotated_fallback() {
+    let (ok, out) = lint(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+    assert!(ok, "silent fallbacks in src/ (fix the code, or add `// fallback: <why>`):\n{out}");
+}
+
+fn scratch(name: &str, text: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("jobrs-test-lint-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("a.rs"), text).unwrap();
+    d
+}
+
+/// Each case is a line the lint must catch, with the review finding or the form it stands for.
+const FORMS: [(&str, &str); 39] = [
+    // the two stage 2b mistakes
+    ("cwd", "fn f() {\n    let cwd = std::env::current_dir().unwrap_or_default();\n}\n"),
+    ("cgroup", "fn f(p: &str) -> u64 {\n    std::fs::read_to_string(p).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0)\n}\n"),
+    // the older forms
+    ("let", "fn f() {\n    let _ = std::fs::remove_file(\"x\");\n}\n"),
+    ("okq", "fn f() -> Option<u64> {\n    std::fs::read_to_string(\"x\").ok()?;\n    None\n}\n"),
+    // the forms the stage 3 reviews found missed
+    ("ok_and_then", "fn f(p: &str) -> Option<u64> {\n    std::fs::read_to_string(p).ok().and_then(|t| t.parse().ok())\n}\n"),
+    ("ok_flatten", "fn f(v: Vec<Result<u8, ()>>) -> Vec<u8> {\n    v.into_iter().map(|r| r.ok()).flatten().collect()\n}\n"),
+    ("if_let_ok", "fn f(p: &str) -> u64 {\n    if let Ok(t) = std::fs::read_to_string(p) {\n        t.len() as u64\n    } else {\n        0\n    }\n}\n"),
+    ("if_let_some_else", "fn f(o: Option<u64>) -> u64 {\n    if let Some(v) = o {\n        v\n    } else {\n        0\n    }\n}\n"),
+    ("let_ok_else", "fn f(v: &[String]) {\n    for p in v {\n        let Ok(t) = std::fs::read_to_string(p) else { continue };\n        drop(t);\n    }\n}\n"),
+    ("match_err_arm", "fn f(p: &str) -> u64 {\n    match std::fs::read_to_string(p) {\n        Ok(t) => t.len() as u64,\n        Err(_) => 0,\n    }\n}\n"),
+    ("unwrap_or_else_closure", "fn f(p: &str) -> String {\n    std::fs::read_to_string(p).unwrap_or_else(|_| String::new())\n}\n"),
+    ("filter_map_result_ok", "fn f(v: Vec<Result<u8, ()>>) -> Vec<u8> {\n    v.into_iter().filter_map(Result::ok).collect()\n}\n"),
+    ("flatten_read_dir", "fn f() {\n    for e in std::fs::read_dir(\"/\").unwrap().flatten() {\n        drop(e);\n    }\n}\n"),
+    ("ok_unused", "fn f() {\n    let r = std::fs::remove_file(\"x\").ok();\n    drop(r);\n}\n"),
+    ("underscore_assign", "fn f() {\n    _ = std::fs::remove_file(\"x\");\n}\n"),
+    ("map_or", "fn f(o: Option<u64>) -> u64 {\n    o.map_or(0, |v| v + 1)\n}\n"),
+    ("ok_in_closure", "fn f(v: &[&str]) -> Vec<u64> {\n    v.iter().filter_map(|x| x.parse().ok()).collect()\n}\n"),
+    ("note_in_string", "fn f(o: Option<u64>) -> u64 {\n    let m = \"// fallback: this text is only a string literal\"; o.unwrap_or(m.len() as u64)\n}\n"),
+    // the forms the stage 3 fix round 2 review found missed (spacing, naming, matching, a nonsense note, a one-line cfg(test) item)
+    ("let_named_underscore", "fn f() {\n    let _ignored = std::fs::remove_file(\"x\");\n}\n"),
+    ("drop_result", "fn f() {\n    drop(std::fs::remove_file(\"x\"));\n}\n"),
+    ("err_named_underscore", "fn f(p: &str) -> u64 {\n    match std::fs::read_to_string(p) {\n        Ok(t) => t.len() as u64,\n        Err(_e) => 0,\n    }\n}\n"),
+    ("err_dots", "fn f(p: &str) -> u64 {\n    match std::fs::read_to_string(p) {\n        Ok(t) => t.len() as u64,\n        Err(..) => 0,\n    }\n}\n"),
+    ("err_bound_and_dropped", "fn f(p: &str) -> u64 {\n    match std::fs::read_to_string(p) {\n        Ok(t) => t.len() as u64,\n        Err(e) => 0,\n    }\n}\n"),
+    ("wild_arm_default", "fn f(p: &str) -> u64 {\n    match std::fs::read_to_string(p) {\n        Ok(t) => t.len() as u64,\n        _ => 0,\n    }\n}\n"),
+    ("is_ok", "fn f() -> bool {\n    std::fs::remove_file(\"x\").is_ok()\n}\n"),
+    ("unwrap_or_path_call", "fn f(o: Option<u64>) -> u64 {\n    Option::unwrap_or(o, 0)\n}\n"),
+    ("result_ok_path_call", "fn f(r: Result<u8, ()>) -> Option<u8> {\n    Result::ok(r)\n}\n"),
+    ("ok_space", "fn f(p: &str) -> Option<String> {\n    std::fs::read_to_string(p).ok ()\n}\n"),
+    ("ok_split_lines", "fn f(p: &str) -> Option<String> {\n    std::fs::read_to_string(p)\n        .ok\n        ()\n}\n"),
+    ("if_let_ok_space", "fn f(p: &str) -> u64 {\n    if let Ok (t) = std::fs::read_to_string(p) {\n        t.len() as u64\n    } else {\n        0\n    }\n}\n"),
+    ("unwrap_or_space", "fn f(o: Option<u64>) -> u64 {\n    o.unwrap_or (0)\n}\n"),
+    ("or_else_ok", "fn f(p: &str) -> Result<String, ()> {\n    std::fs::read_to_string(p).or_else(|_| Ok(String::new()))\n}\n"),
+    ("if_let_err", "fn f(p: &str) {\n    if let Err(_) = std::fs::read_to_string(p) {}\n}\n"),
+    ("if_let_some_else_suffixed", "fn f(o: Option<u64>) -> u64 {\n    if let Some(v) = o {\n        v\n    } else {\n        0u64\n    }\n}\n"),
+    ("let_some_else_return", "fn f(m: &std::collections::HashMap<u8, u64>) -> u64 {\n    let Some(v) = m.get(&1) else { return 0 };\n    *v\n}\n"),
+    ("none_arm_default", "fn f(o: Option<u64>) -> u64 {\n    match o {\n        Some(v) => v,\n        None => 0,\n    }\n}\n"),
+    ("cfg_test_one_line_item", "#[cfg(test)] use std::fmt;\nfn f() { let _ = std::fs::remove_file(\"x\"); }\n"),
+    ("nonsense_reason", "fn f(o: Option<u64>) -> u64 {\n    // fallback: a a a a\n    o.unwrap_or(0)\n}\n"),
+    ("short_reason", "fn f(o: Option<u64>) -> u64 {\n    // fallback: x\n    o.unwrap_or(0)\n}\n"),
+];
+
+#[test]
+fn lint_fails_on_every_planted_form_and_accepts_a_real_annotation() {
+    for (name, text) in FORMS {
+        let d = scratch(name, text);
+        let (ok, out) = lint(&d);
+        assert!(!ok, "{name}: the lint accepted a silent fallback:\n{out}");
+        let _ = std::fs::remove_dir_all(&d);
+        // a real note of four or more words, on the hit's own line or on the line above, is accepted; the two dodges are not
+        if name == "note_in_string" || name == "short_reason" || name == "nonsense_reason" {
+            continue;
+        }
+        // the lint names the hit's line (`a.rs:N:`); put the note on the line above it
+        let n: usize = out.split("a.rs:").nth(1).and_then(|r| r.split(':').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{name}: no line in {out}"));
+        let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
+        lines.insert(n - 1, "    // fallback: the test says this is wanted here".into());
+        let d2 = scratch(&format!("{name}-noted"), &lines.join("\n"));
+        let (ok2, out2) = lint(&d2);
+        assert!(ok2, "{name}: a note of 8 words was refused:\n{out2}");
+        let _ = std::fs::remove_dir_all(&d2);
+    }
+}
+
+#[test]
+fn a_note_must_be_a_real_comment_of_four_words_and_covers_its_own_hit() {
+    let ok = |text: &str, name: &str| {
+        let d = scratch(name, text);
+        let r = lint(&d);
+        let _ = std::fs::remove_dir_all(&d);
+        r.0
+    };
+    // three words: refused; four: accepted
+    assert!(!ok("fn f(o: Option<u8>) -> u8 {\n    // fallback: three short words\n    o.unwrap_or(0)\n}\n", "w3"));
+    assert!(ok("fn f(o: Option<u8>) -> u8 {\n    // fallback: now four short words\n    o.unwrap_or(0)\n}\n", "w4"));
+    // a note on the same line, after the code
+    assert!(ok("fn f(o: Option<u8>) -> u8 {\n    o.unwrap_or(0) // fallback: now four short words\n}\n", "same"));
+    // a note a line too far above covers nothing
+    assert!(!ok("fn f(o: Option<u8>) -> u8 {\n    // fallback: now four short words\n    let x = 1;\n    o.unwrap_or(x)\n}\n", "far"));
+    // a note above a code line does not cover a hit two lines down in a later statement
+    assert!(!ok("fn f(o: Option<u8>) -> u8 {\n    let y = 2; // fallback: now four short words\n    o.unwrap_or(y)\n}\n", "other-line"));
+}
+
+#[test]
+fn lint_skips_cfg_test_blocks_only() {
+    let d = scratch("cfgtest", "fn f() {}\n#[cfg(test)]\nmod t {\n    fn g() { let _ = 1; }\n}\nfn h() { let _ = 2; }\n");
+    let (ok, out) = lint(&d);
+    assert!(!ok && out.contains(":6:") && !out.contains(":4:"), "{out}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn an_err_arm_that_returns_the_error_or_counts_the_fallback_is_not_a_hit() {
+    let d = scratch(
+        "err-arms",
+        "fn f(p: &str) -> Result<u64, String> {\n    match std::fs::read_to_string(p) {\n        Ok(t) => Ok(t.len() as u64),\n        Err(e) => return Err(format!(\"{e}\")),\n    }\n}\n\
+         fn g(p: &str) -> Result<u64, String> {\n    match std::fs::read_to_string(p) {\n        Ok(t) => Ok(t.len() as u64),\n        Err(e) => Err(e.to_string()),\n    }\n}\n\
+         fn h(p: &str) -> u64 {\n    match std::fs::read_to_string(p) {\n        Ok(t) => t.len() as u64,\n        Err(e) => {\n            fallback::used(\"read\", &e.to_string(), \"zero\");\n            0\n        }\n    }\n}\n",
+    );
+    let (ok, out) = lint(&d);
+    assert!(ok, "{out}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Stage 4 merge: the agents fixture `tests/data/agents/home/Code/alpha/correspondence.md` matched `.gitignore`, so it was in the part-B worktree
+/// but in no commit, and the two agents tests failed in the merged checkout (plan/fault_log.md). A fixture Git would not keep fails here.
+#[test]
+fn no_test_data_file_is_ignored_by_git() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let o = Command::new("git").current_dir(root).args(["ls-files", "--others", "--ignored", "--exclude-standard", "--", "tests/data"]).output().expect("git runs");
+    assert!(o.status.success(), "git ls-files: {}", String::from_utf8_lossy(&o.stderr));
+    let ignored = String::from_utf8_lossy(&o.stdout);
+    assert!(ignored.trim().is_empty(), "files under tests/data that .gitignore hides (add `!path` to .gitignore):\n{ignored}");
+}

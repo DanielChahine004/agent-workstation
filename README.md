@@ -1,0 +1,128 @@
+# job: a workload manager and dashboard for a shared computer
+
+`job` runs long commands with fair CPU shares and a shared memory cap, keeps a record of every run, and serves a phone-friendly dashboard of jobs, agents and machines.
+
+## Install
+
+One line, then nothing else to do:
+
+| System | Paste this into a terminal |
+|---|---|
+| Linux, macOS | `curl -fsSL https://github.com/DanielChahine004/agent-workstation/releases/latest/download/install.sh \| sh` |
+| Windows (PowerShell; needs WSL, the script says how if it is missing) | `irm https://github.com/DanielChahine004/agent-workstation/releases/latest/download/install.ps1 \| iex` |
+
+The installer asks nothing. It downloads one binary, checks its checksum, writes `~/.config/job/config.toml` with the defaults (a busy port 8765 gives the next free one, and says so), starts the dashboard and the memory guard as background services, and installs Claude Code too with Anthropic's official installer (user level, no admin password) when it is missing; a failed Claude Code install is one printed line, and the Setup page then has an Install button. It then opens the dashboard on its Setup page, which lists what else the workstation can use and adds it with one click, and prints the address as the last line: <http://localhost:8765>. Opt out of Claude Code with `--no-claude` (or `JOB_NO_CLAUDE=1`); `--ask` asks for the port, threads and memory cap. The Setup page is always at `Machine → Setup`.
+
+## Everyday use
+```
+job run --why "what it produces" --by "who" [--eta 40m] [--gpu] -- COMMAND
+job ls            # jobs, live first
+job wait ID       # until it ends
+job logs ID -f
+job --help        # every command
+curl localhost:8765/api/routes   # every route the dashboard serves, as JSON
+```
+
+## Versions: pick one, stay on it, or update
+`Machine → Versions` lists every release, newest first, with the one you use ringed. One tap on **Use** switches to that release (also older ones); your jobs and settings stay, and jobs that are running keep running. A switch downloads the release for your machine, checks its SHA-256, keeps it, points the installed `job` at it with one atomic rename and restarts the dashboard and the memory guard. The previous version is always kept: `job use previous` goes back.
+
+```
+job update                  # the newest release of the line you use (same as: job use latest)
+job use v0.3.0              # a given release; job use latest; job use previous
+job use v0.3.0-lab.1 --fork someone/lab
+job version                 # the list in the terminal
+```
+
+Two modes (`update = "auto"` or `"stay"` in the config file; the page switches them): **Update by itself** (the default of a new install) takes the newest release once a day, only when nobody has looked at the dashboard for 10 minutes; the page says "Updated to vX at HH:MM". **Stay on this one** changes nothing by itself and shows an Update button when a newer release is out. A build from source (no release marker) shows its commit, cannot take a mode, and can still use a release; `job use previous` returns to the source build. The page needs the releases of GitHub (unauthenticated API, cached for an hour; when GitHub cannot be reached the page shows the cached list and "offline since HH:MM").
+
+The state folder carries a format number (`format` in it). A version that reads a lower number refuses to start and names the version that wrote the folder; `job use` refuses such a switch before it changes anything.
+
+## Make your own version
+1. Fork the repository on GitHub and change what you like.
+2. Tag it `vX.Y.Z-name.N` (for example `v0.3.0-lab.1`: your first change on top of `v0.3.0`) with the first line of the message saying what it adds: `git tag -a v0.3.0-lab.1 -m "Adds a lab-booking app"`, then `git push origin v0.3.0-lab.1`. The release workflow builds the binaries and `install.sh` of your fork; nothing in it names the original repository.
+3. Others add your fork with `job version fork add you/repo` (or the box on the Versions page). Your release then hangs below the main release it is based on: the highest main tag that your tag starts with, else the tag your notes name (`Based on v0.3.0`), else it is listed at the bottom as "base unknown".
+4. A fresh install of your fork: `curl -fsSL https://github.com/you/repo/releases/latest/download/install.sh | sh`; any install takes `--version TAG` and `--repo OWNER/REPO` (`... | sh -s -- --version v0.3.0 --repo you/repo`).
+
+Voice actions: when "Voice may act" is on, the phone connector may ask the dashboard (`POST /api/connector/run`) to press a button; a light button runs at once, a weighty one waits for your tap on the Map card for 5 minutes, and anything `never` in `/api/routes` is refused.
+
+## Add-on apps
+Small apps can plug into the dashboard; `job app new NAME` creates one from a template.
+
+## Uninstall
+```
+job uninstall [--purge]     # removes what `job install` wrote; --purge also removes logs and pid files
+rm ~/.local/bin/job
+```
+
+## Build from source
+```
+cargo build --release --locked      # target/release/job
+target/release/job install          # same as the installer, with this binary
+```
+Settings: `~/.config/job/config.toml`; each key also has a `JOB_*` environment variable.
+
+## Runs on another machine: `job run --on MACHINE`
+```
+job run --on node1 [--code COMMIT] [--fetch 'GLOB' --fetch-to DIR] [--share] --why "..." -- COMMAND
+```
+- The machine list is `~/.config/jobs/machines.toml` (config key `machines_file`), one table per machine:
+  ```
+  [node1]
+  ssh = "node1"                 # ssh alias
+  root = "~/work"               # working root on the machine
+  env_files = ["pixi.toml", "pixi.lock"]   # must match the newest code folder, else refused
+  env = { PIXI_CACHE_DIR = "/tmp/pixi-cache-$USER" }   # optional; $NAME expands on the machine
+  ```
+- `--code` (default: HEAD of the job's repo; must be pushed) is unpacked once into `<root>/h_<short>`; the command runs in `<root>/<project>` under `pixi run --frozen` with `JOB_CODE` set to the code folder.
+- `$JOB_CODE` and `$HOME` in the command's words expand on the machine (`-- python '$JOB_CODE/run.py'`); for any other shell feature, wrap the command in `bash -c '...'`.
+- `--fetch GLOB` copies `<code>/results/GLOB` back after success; a failed copy fails the job.
+- Config keys for the cluster: `cluster_nodes` (`JOB_CLUSTER_NODES`, comma-separated ssh aliases; default none, so the Map shows no cluster view), `cluster_label` (`JOB_CLUSTER_LABEL`, default `CLUSTER`) and `never_on` (`JOB_NEVER_ON`: machines `--on` refuses, whatever the machine list says). `coordinator_session` (`JOB_COORDINATOR_SESSION`, default `Coordinator`) is the title of the one session the nudge never messages. `[project_aliases]` maps an old project folder name to its current name for display.
+- One `--on` job at a time per machine, in queue order; `--share` runs beside the others. `--gpu` with `--on` is refused.
+
+## Apps: the Apps tab and add-ons
+The dashboard's Apps tab is part of the core. An app is a folder; an agent or `job app new` makes it, and the dashboard shows it at once (no rebuild, no restart). Everything a custom function needs (a page, a background command, a route to its server, a script that adds to the dashboard, a service worker) is declared by the app's `app.toml`.
+```
+job app new NAME [--project P] [--url URL] [--note TEXT]    # make the folder: app.toml and a starter index.html
+job app install FOLDER                                      # copy a ready-made app folder (such as apps/voice) into the apps folder
+job app ls [--json]                                         # every app, what it declares, the error of a broken app.toml
+```
+- Where: project apps in `<project root>/<project>/apps/<name>/` (tile grouped under the project's name), system apps in the config key `apps_dir` (`JOB_APPS_DIR`, default `~/.local/share/job-rs/apps`; group "Workstation"). The folder name is the address: lower-case letters, digits, single hyphens.
+- Link tiles (a public https address, with a preview picture, opened inside the dashboard when the site allows framing) are `apps.json` (config key `apps_json`, `JOB_APPS_JSON`; same file as the Python workstation's). Previews are made by the command in `app_previews_cmd` (`JOB_APP_PREVIEWS_CMD`), run as `CMD --apps <apps_json> --dir <app_previews_dir>`; without it tiles show icons.
+- A missing or broken `app.toml` shows the tile with its error. Nothing is hidden and nothing falls back.
+
+`app.toml` (every key optional, but the file must declare at least one of `page`, `url`, `command`, `api`, `inject`, `service_worker`; any other key is an error):
+```
+name = "Voice call"                  # tile name (default: the folder name)
+icon = "app"                         # tile icon: doc, map, play, globe, link or app (default app)
+group = "Tools"                      # tile group (default: the project name, or "Workstation")
+note = "one short line"              # the tile's hover text
+page = "index.html"                  # a file in the folder, served sandboxed at /apps/<name>/ and opened in the viewer
+url = "https://example.org/x"        # instead of page: a link tile (https only; not both)
+command = "python3 server.py"        # a background command, run in the app folder as an argument list (no shell; or ["python3", "server.py"]): a file of the folder, or python3/python/node/bash/sh/deno/bun/uv and then a file of the folder; no word starts with / or ~ or (the file word) -, has `..`, holds a space, or holds $ ` ; & | < > * ?; env PORT (only with api), JOB_APP_SECRET, JOB_APP_NAME, JOB_APP_DIR
+run = "while-open"                   # required with command: "while-open" (while the app is open or called, 30 s after) or "always"
+api = true                           # the core picks a free port, gives it to the command in $PORT (127.0.0.1), and forwards /apps/<name>/api/* to it; `port = N` is refused
+inject = "inject.js"                 # a script the dashboard page loads after start (adds a header button, a card, ...)
+service_worker = "worker.js"         # served at /apps/<name>/sw.js (register it from the inject script)
+```
+- Every answer under `/apps/<name>/` (page, any file, the command's proxied answers) carries `Content-Security-Policy: sandbox` (no same-origin), and the viewer frames a folder app without `allow-same-origin`: a page, an SVG it navigates to or an answer of its command cannot read the dashboard's storage or call its `/api/*`. Only the `inject` script and the service worker (`.js` files) run in the dashboard's origin. The server adds a script at the start of the page that puts the app's token on its `fetch` and XMLHttpRequest calls to `api/...`; calls without the token from another origin get 403. The `inject` script runs in the dashboard page itself, with its rights.
+- The command is a systemd user unit named `jobapp-<id>-<name>` (`<id>`: a hash of this server's state folder, so a server stops only the units it started; no slice: not a job, not counted against the jobs' memory cap), or a child process when the back-end is `posix` (it ends with the server). A command that stops is started again after 30 s at the earliest; a failed start, or an exit with its last output line, shows in the app's tile (`addon.error` in `/api/apps`; an app with no page then shows as an error tile). A change to `command` or the folder in `app.toml` restarts it. The core sends each call to the command with `X-Job-App-Secret` (the command's `$JOB_APP_SECRET`, new at each start): the command refuses a call without it, so only this server reaches it.
+- Code runs only from system apps: a project app (`<project>/apps/<name>/`, which a `git pull` can change) can only show a page, and a project `app.toml` that names `command`, `api`, `inject` or `service_worker` is an error tile ("copy it in with `job app install PATH`"). `job app install PATH` makes a snapshot copy in your apps folder and prints the command it will run; a later change in the source changes nothing until you install again. There is no `job app trust`. On the posix back-end each command runs under `job _supervise` in its own process group: stop, and a dead server, end the command and every process it started (a systemd unit ends its cgroup). The supervisor is a child subreaper: a child that left the group with `setsid`, and everything a command that exits by itself leaves behind, is ended too. A systemd unit runs the command the same way (under `job _supervise --watch SERVER_PID`), so it too ends when the server stops or dies.
+- The sample is `tests/data/apps/sample/` (page, command, api, inject, service worker); `tests/apps.rs` tests each part.
+
+### Voice call add-on (`apps/voice/`)
+The header's call button (with the answering-model button), the call bar with its transcript, and the voice connector card on the Map (approve, refuse, disconnect, "Voice may act") are an add-on, not core code: look and behaviour are Python's (its CSS, markup and call code, copied). It adds nothing to a dashboard that does not install it.
+```
+job app install apps/voice        # copies the folder to <apps_dir>/voice and writes .job.json {"state_dir": ...}; refused if "voice" exists
+rm -r <apps_dir>/voice            # removes it: within about 20 s the open page reloads without the button and the card
+```
+1. Flow: the page loads `inject.js` (listed by `/api/addons`) -> it adds the button, bar and card, and every 4 s asks `/apps/voice/api/state` -> `server.py` (the app's `command`, `run = "always"`, `api = true`: a port the core picks) reads `<state>/voice.json` (the voice server's address, as Python) and `<state>/connector/*.json` -> the button shows when `voice.json` exists; the card shows a pending request or a connection.
+2. A call goes straight from the page to the voice server (token, then WebSocket); `voice_audio.js` (Python's stamped copy) is served from the app folder. Approve, Refuse, Disconnect and the switch post to the core's `/api/connector/*` routes.
+3. A fault shows where it belongs: a bad `voice.json` or an unreadable connector file gives an error on the button's tap or on the card; a server that does not answer gives the same on the button.
+4. Not in the add-on: the voice server and the connector service are untouched. A `#connect=CODE` link works (the code is read from the address the page was opened with).
+Tests: `tests/voice_app.rs` (install, the two blocks, served files) and the page smoke (`compat/page/page_smoke.py`: button, card, a call that stops at the microphone, all gone with the folder).
+
+### Push alerts (the add-on in `apps/push/`)
+Phone and browser notifications as an app: its command `job _push serve` reads `/api/status` and sends Web Push (RFC 8291, 8292); its `inject.js` puts the bell and panel in the header; its `sw.js` shows the notifications. Install: `apps/push/install.sh --sub https://DASHBOARD [--from PYTHON_STATE/webpush]` (copies the folder into the apps folder and makes its state; `--from` copies Python's keys and subscriptions, read only). Details: `apps/push/README.md`; tests: `tests/push.rs` (a stand-in push endpoint), `tests/push_events.rs` (the same pushes as Python's `Notifier`).
+
+## Licence
+MIT: see `LICENSE`.

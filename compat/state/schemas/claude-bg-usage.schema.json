@@ -1,0 +1,53 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "claude-bg-usage.schema.json",
+ "title": "claude-bg-usage",
+ "description": "A transcript-shaped line per model of one `claude -p` reply.",
+ "type": "object",
+ "properties": {
+  "type": {
+   "type": "string",
+   "enum": [
+    "assistant"
+   ]
+  },
+  "sessionId": {
+   "type": "string"
+  },
+  "timestamp": {
+   "type": "string",
+   "description": "UTC ISO-8601 with ms, Z"
+  },
+  "message": {
+   "type": "object",
+   "properties": {
+    "model": {
+     "type": "string"
+    },
+    "usage": {
+     "type": "object",
+     "properties": {
+      "input_tokens": {
+       "type": "integer"
+      },
+      "output_tokens": {
+       "type": "integer"
+      },
+      "cache_creation_input_tokens": {
+       "type": "integer"
+      },
+      "cache_read_input_tokens": {
+       "type": "integer"
+      }
+     }
+    }
+   }
+  }
+ },
+ "required": [
+  "type",
+  "sessionId",
+  "timestamp",
+  "message"
+ ]
+}

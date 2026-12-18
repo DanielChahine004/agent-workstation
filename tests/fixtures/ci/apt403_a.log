@@ -1,0 +1,228 @@
+build-docs / dev	UNKNOWN STEP	﻿2026-12-17T00:33:47.9497502Z Current runner version: '2.338.2'
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9515787Z ##[group]Runner Image Provisioner
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9516468Z Hosted Compute Agent
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9516866Z Version: 20261111.635
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9517381Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9517895Z Build Date: 2026-11-11T01:49:01Z
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9518384Z Worker ID: {1640efaa-485a-4d70-a2b4-c0734a3d5113}
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9518901Z Region: us-west-2
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9519282Z Cloud: AWS
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9519673Z ##[endgroup]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9520534Z ##[group]Operating System
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9520960Z Ubuntu
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9521338Z 24.04.5
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9521690Z LTS
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9522088Z ##[endgroup]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9522465Z ##[group]Runner Image
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9522870Z Image: ubuntu-24.04
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9523475Z Version: 20261129.29.1
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9524414Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9525561Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9526229Z ##[endgroup]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9528301Z ##[group]GITHUB_TOKEN Permissions
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9530023Z Actions: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9530434Z ArtifactMetadata: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9530864Z Attestations: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9531301Z Checks: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9531676Z CodeQuality: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9532054Z Contents: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9532445Z Deployments: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9532826Z Discussions: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9533413Z Drives: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9533798Z Issues: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9534157Z Metadata: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9534637Z Models: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9535005Z Packages: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9535460Z Pages: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9535836Z PullRequests: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9536221Z RepositoryProjects: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9536681Z SecurityEvents: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9537082Z Statuses: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9537486Z VulnerabilityAlerts: read
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9537909Z ##[endgroup]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9539552Z Secret source: None
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9540200Z Cache mode: write
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9540698Z Prepare workflow directory
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9922225Z Prepare all required actions
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:47.9984495Z Getting action download info
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:48.5150510Z Download action repository 'actions/checkout@v7' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.2883472Z Download action repository 'actions/setup-python@v7' (SHA:6d4fd22b20465ccc0f7354476588e8df7c9ca0e0)
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.3810418Z Download action repository 'actions/upload-artifact@v7' (SHA:cf430e030ddbb5b0abf93d22962f4752f3646cd9)
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.5869149Z Uses: celeritas-project/celeritas/.github/workflows/build-docs.yml@refs/pull/2717/merge (b0c1a1b96107313f4f391380dc7176c67080876f)
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.5873900Z Complete job name: build-docs / dev
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6650582Z ##[group]Run actions/checkout@v7
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6652018Z with:
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6653067Z   repository: celeritas-project/celeritas
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6663522Z   token: ***
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6664505Z   ssh-strict: true
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6665353Z   ssh-user: git
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6666135Z   persist-credentials: true
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6667021Z   clean: true
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6667733Z   sparse-checkout-cone-mode: true
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6668631Z   fetch-depth: 1
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6669334Z   fetch-tags: false
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6670020Z   show-progress: true
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6670766Z   lfs: false
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6671424Z   submodules: false
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6672166Z   set-safe-directory: true
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6672986Z   allow-unsafe-pr-checkout: false
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6674344Z env:
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6675031Z   CELER_CMAKE_PRESET: doc-check
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6675835Z   CELER_TARGET: doxygen
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6676719Z   CELER_UPLOAD_DIR: build/doc/doxygen-html
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6677886Z   CELER_RETENTION_DAYS: 1
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:49.6678633Z ##[endgroup]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.3228683Z Syncing repository: celeritas-project/celeritas
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.3230108Z ##[group]Getting Git version info
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.3230514Z Working directory is '/home/runner/work/celeritas/celeritas'
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.3231116Z [command]/usr/bin/git version
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4089381Z git version 2.56.1
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4102624Z ##[endgroup]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4110334Z Temporarily overriding HOME='/home/runner/work/_temp/d37b4e8b-c8ba-4d93-a777-3a140ed813e2' before making global git config changes
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4111071Z Adding repository directory to the temporary git global config as a safe directory
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4114415Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/celeritas/celeritas
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4157780Z Deleting the contents of '/home/runner/work/celeritas/celeritas'
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4159449Z ##[group]Determining repository object format
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4160575Z ##[endgroup]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4161263Z ##[group]Initializing the repository
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4164293Z [command]/usr/bin/git init /home/runner/work/celeritas/celeritas
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4676703Z hint: Using 'master' as the name for the initial branch. This default branch name
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4677343Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4677924Z hint: to use in all of your new repositories, which will suppress this warning,
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4678306Z hint: call:
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4678547Z hint:
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4679405Z hint: 	git config --global init.defaultBranch <name>
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4679852Z hint:
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4680226Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4680705Z hint: 'development'. The just-created branch can be renamed via this command:
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4681099Z hint:
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4681428Z hint: 	git branch -m <name>
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4681707Z hint:
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4682046Z hint: Disable this message with "git config set advice.defaultBranchName false"
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4689381Z Initialized empty Git repository in /home/runner/work/celeritas/celeritas/.git/
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4697225Z [command]/usr/bin/git remote add origin https://github.com/celeritas-project/celeritas
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4744620Z ##[endgroup]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4745221Z ##[group]Disabling automatic garbage collection
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4746797Z [command]/usr/bin/git config --local gc.auto 0
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4767873Z ##[endgroup]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4768372Z ##[group]Setting up auth
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4768844Z Removing SSH command configuration
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4772784Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.4797780Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.6032803Z Removing HTTP extra header
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.6038488Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.6065552Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.6205550Z Removing includeIf entries pointing to credentials config files
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.6209442Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.6233131Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.6377597Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-7e82e93b-bf67-42cf-af9e-28f0d7e7ed8a.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.6402240Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/celeritas/celeritas/.git.path /home/runner/work/_temp/git-credentials-7e82e93b-bf67-42cf-af9e-28f0d7e7ed8a.config
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.6423535Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/celeritas/celeritas/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-7e82e93b-bf67-42cf-af9e-28f0d7e7ed8a.config
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.6444380Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-7e82e93b-bf67-42cf-af9e-28f0d7e7ed8a.config
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.6465179Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-7e82e93b-bf67-42cf-af9e-28f0d7e7ed8a.config
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.6483815Z ##[endgroup]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.6484460Z ##[group]Fetching the repository
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:51.6488765Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +b0c1a1b96107313f4f391380dc7176c67080876f:refs/remotes/pull/2717/merge
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.3228334Z From https://github.com/celeritas-project/celeritas
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.3228918Z  * [new ref]         b0c1a1b96107313f4f391380dc7176c67080876f -> pull/2717/merge
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.3238609Z ##[endgroup]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.3239545Z ##[group]Determining the checkout info
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.3240240Z ##[endgroup]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.3240763Z [command]/usr/bin/git sparse-checkout disable
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.3290530Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.3311819Z ##[group]Checking out the ref
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.3315249Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/2717/merge
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4292518Z Note: switching to 'refs/remotes/pull/2717/merge'.
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4292854Z 
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4293645Z You are in 'detached HEAD' state. You can look around, make experimental
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4294319Z changes and commit them, and you can discard any commits you make in this
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4294949Z state without impacting any branches by switching back to a branch.
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4295264Z 
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4295545Z If you want to create a new branch to retain commits you create, you may
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4296080Z do so (now or later) by using -c with the switch command. Example:
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4296353Z 
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4296561Z   git switch -c <new-branch-name>
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4296820Z 
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4296955Z Or undo this operation with:
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4297195Z 
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4297301Z   git switch -
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4297594Z 
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4297856Z Turn off this advice by setting config variable advice.detachedHead to false
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4298216Z 
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4298900Z HEAD is now at b0c1a1b Merge 540156195cb6cc81ab9f7eff247f12d8bd15aa27 into 7255cb91eb4a4f98ab86300d98892b285a73cc5d
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4304197Z ##[endgroup]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4339029Z [command]/usr/bin/git log -1 --format=%H
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4356304Z b0c1a1b96107313f4f391380dc7176c67080876f
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4532411Z ##[group]Run sudo apt-get -y update
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4532791Z ^[[36;1msudo apt-get -y update^[[0m
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4533081Z ^[[36;1msudo apt-get -y install \^[[0m
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.4533608Z ^[[36;1m    cmake graphviz ninja-build doxygen nlohmann-json3-dev^[[0m
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.7304140Z shell: /usr/bin/bash -e {0}
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.7304579Z env:
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.7304810Z   CELER_CMAKE_PRESET: doc-check
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.7305123Z   CELER_TARGET: doxygen
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.7305420Z   CELER_UPLOAD_DIR: build/doc/doxygen-html
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.7305697Z   CELER_RETENTION_DAYS: 1
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.7306038Z ##[endgroup]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.8010396Z Get:1 file:/etc/apt/apt-mirrors.txt Mirrorlist [152 B]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.8191554Z Hit:2 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble InRelease
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.8236609Z Get:3 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-updates InRelease [126 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.8328492Z Get:4 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-backports InRelease [126 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.8425566Z Get:5 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-security InRelease [126 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.8954688Z Get:6 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages [1549 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.9089314Z Err:14 https://packages.microsoft.com/ubuntu/24.04/prod noble InRelease
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.9089765Z   403  Forbidden [IP: 13.107.213.70 443]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.9364299Z Get:7 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-updates/main Translation-en [329 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.9441301Z Get:8 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-updates/universe amd64 Packages [1757 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.9666283Z Get:9 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-updates/universe Translation-en [363 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.9744762Z Get:10 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-updates/restricted amd64 Packages [2082 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:53.9969759Z Get:11 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-updates/restricted Translation-en [471 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:54.0034594Z Get:12 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-updates/multiverse amd64 Packages [50.7 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:54.0069990Z Get:13 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-updates/multiverse Translation-en [14.9 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:54.0091926Z Get:15 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-backports/universe amd64 Packages [31.2 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:54.0127246Z Get:16 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-security/main amd64 Packages [1315 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:54.0305237Z Get:17 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-security/main Translation-en [261 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:54.0366139Z Get:18 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-security/universe amd64 Packages [1292 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:54.0548934Z Get:19 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-security/universe Translation-en [275 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:54.0599332Z Get:20 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-security/restricted amd64 Packages [1979 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:54.0820555Z Get:21 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-security/restricted Translation-en [451 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:54.0912349Z Get:22 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-security/multiverse amd64 Packages [54.3 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:33:54.0949000Z Get:23 http://us-west-2.ec2.archive.ubuntu.com/ubuntu noble-security/multiverse Translation-en [13.5 kB]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.7324474Z Reading package lists...
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.7453358Z E: Failed to fetch https://packages.microsoft.com/ubuntu/24.04/prod/dists/noble/InRelease  403  Forbidden [IP: 13.107.213.70 443]
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.7454031Z E: The repository 'https://packages.microsoft.com/ubuntu/24.04/prod noble InRelease' is no longer signed.
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.7479130Z ##[error]Process completed with exit code 100.
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.7617253Z Post job cleanup.
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8267386Z [command]/usr/bin/git version
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8295867Z git version 2.56.1
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8318507Z Temporarily overriding HOME='/home/runner/work/_temp/e93c2f3e-c08d-4514-859f-179cde122c2b' before making global git config changes
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8319813Z Adding repository directory to the temporary git global config as a safe directory
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8322285Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/celeritas/celeritas
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8344975Z Removing SSH command configuration
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8349142Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8373412Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8522786Z Removing HTTP extra header
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8526841Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8549345Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8693415Z Removing includeIf entries pointing to credentials config files
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8697158Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8716607Z includeif.gitdir:/home/runner/work/celeritas/celeritas/.git.path
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8717264Z includeif.gitdir:/home/runner/work/celeritas/celeritas/.git/worktrees/*.path
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8717868Z includeif.gitdir:/github/workspace/.git.path
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8718325Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8722355Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/celeritas/celeritas/.git.path
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8737790Z /home/runner/work/_temp/git-credentials-7e82e93b-bf67-42cf-af9e-28f0d7e7ed8a.config
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8744736Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/celeritas/celeritas/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-7e82e93b\-bf67\-42cf\-af9e\-28f0d7e7ed8a\.config
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8769617Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/celeritas/celeritas/.git/worktrees/*.path
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8787529Z /home/runner/work/_temp/git-credentials-7e82e93b-bf67-42cf-af9e-28f0d7e7ed8a.config
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8791561Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/celeritas/celeritas/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-7e82e93b\-bf67\-42cf\-af9e\-28f0d7e7ed8a\.config
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8812154Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8827637Z /github/runner_temp/git-credentials-7e82e93b-bf67-42cf-af9e-28f0d7e7ed8a.config
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8832361Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-7e82e93b\-bf67\-42cf\-af9e\-28f0d7e7ed8a\.config
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8852983Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8868879Z /github/runner_temp/git-credentials-7e82e93b-bf67-42cf-af9e-28f0d7e7ed8a.config
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8873770Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-7e82e93b\-bf67\-42cf\-af9e\-28f0d7e7ed8a\.config
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.8895670Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.9037158Z Removing credentials config '/home/runner/work/_temp/git-credentials-7e82e93b-bf67-42cf-af9e-28f0d7e7ed8a.config'
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.9143742Z Evaluate and set job outputs
+build-docs / dev	UNKNOWN STEP	2026-12-17T00:34:01.9150097Z Cleaning up orphan processes

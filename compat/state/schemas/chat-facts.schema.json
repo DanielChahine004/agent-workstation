@@ -1,0 +1,30 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "chat-facts.schema.json",
+ "title": "chat-facts",
+ "description": "Last-seen facts for Chat.step.",
+ "type": "object",
+ "properties": {
+  "floor": {
+   "type": "number"
+  },
+  "projects": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "object",
+    "description": "what the last look at the project saw",
+    "properties": {
+     "heads": {
+      "type": "object"
+     },
+     "wait": {
+      "type": "array"
+     }
+    }
+   }
+  }
+ },
+ "required": [
+  "projects"
+ ]
+}

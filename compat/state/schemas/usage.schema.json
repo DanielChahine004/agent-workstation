@@ -1,0 +1,55 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "usage.schema.json",
+ "title": "usage",
+ "description": "Machine use per hour per owner.",
+ "type": "object",
+ "properties": {
+  "buckets": {
+   "type": "object",
+   "description": "key = unix hour start, as decimal string",
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "by": {
+      "type": "object",
+      "description": "owner -> sums",
+      "additionalProperties": {
+       "type": "object",
+       "properties": {
+        "cpu": {
+         "type": "number",
+         "description": "core-seconds"
+        },
+        "gpu": {
+         "type": "number",
+         "description": "GPU busy-seconds"
+        },
+        "gpu_held": {
+         "type": "number",
+         "description": "seconds a managed job held the GPU"
+        }
+       }
+      }
+     },
+     "est": {
+      "type": "integer",
+      "description": "1 = estimated from job records before live sampling"
+     }
+    },
+    "required": [
+     "by"
+    ]
+   }
+  },
+  "live_since": {
+   "type": "number"
+  },
+  "backfilled": {
+   "type": "boolean"
+  }
+ },
+ "required": [
+  "buckets"
+ ]
+}

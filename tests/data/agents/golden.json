@@ -1,0 +1,547 @@
+{
+ "agents": [
+  {
+   "activity": {
+    "arg": "@HOME@/Code/beta/notes.md",
+    "pending": false,
+    "t": 1797401120.0,
+    "tool": "Read"
+   },
+   "asked": "Tidy up the shared fit script when you have a moment please",
+   "asks": [],
+   "cache_expires": 1797401420,
+   "compacting": false,
+   "compactions": [],
+   "ctx": 1130,
+   "ctx_auto": false,
+   "ctx_hist": [
+    [
+     1797401090.0,
+     1030
+    ],
+    [
+     1797401120.0,
+     1130
+    ]
+   ],
+   "ctx_limit": null,
+   "cwd": "@HOME@/Code/beta",
+   "doing": "Reading notes",
+   "edits": {
+    "@HOME@/Code/alpha/fit.py": 1797401090.0
+   },
+   "entrypoint": "cli",
+   "git_t": 0,
+   "helpers": [],
+   "home": [],
+   "host": "wsl",
+   "id": "22222222-2222-4222-8222-222222222222",
+   "job_progress": null,
+   "jobs": [],
+   "last_text": "Tidied the shared script.",
+   "model": "claude-sonnet-5-5",
+   "models": {
+    "claude-sonnet-5-5": 2
+   },
+   "name": "beta",
+   "needs_msg": null,
+   "needs_plain": null,
+   "needs_you": false,
+   "open_questions": 0,
+   "open_url": null,
+   "pid": "<pid-b>",
+   "project_label": "Beta",
+   "projects": [
+    {
+     "n": 2,
+     "name": "beta"
+    },
+    {
+     "n": 1,
+     "name": "alpha"
+    }
+   ],
+   "recent": [
+    {
+     "arg": "@HOME@/Code/alpha/fit.py",
+     "pending": false,
+     "phrase": "Editing fit",
+     "t": 1797401090.0,
+     "tool": "Edit"
+    },
+    {
+     "arg": "@HOME@/Code/beta/notes.md",
+     "pending": false,
+     "phrase": "Reading notes",
+     "t": 1797401120.0,
+     "tool": "Read"
+    }
+   ],
+   "rel": [
+    {
+     "dir": "wsl",
+     "label": "Beta",
+     "n": 3,
+     "name": "beta",
+     "note": null,
+     "path": "~/Code/beta"
+    },
+    {
+     "dir": "wsl",
+     "label": "Alpha",
+     "n": 1,
+     "name": "alpha",
+     "note": null,
+     "path": "~/Code/alpha"
+    }
+   ],
+   "replace": "",
+   "shots": [],
+   "started": 1797400000,
+   "status": "idle",
+   "status_since": 1503,
+   "status_t": 1797400500.0,
+   "subagents": {
+    "active": 0,
+    "models": {},
+    "n": 0
+   },
+   "summary": "Tidied the shared script.",
+   "user_t": 1797401060.0,
+   "waiting_bg": false,
+   "waiting_for": null,
+   "waiting_job": null,
+   "waits_on": []
+  },
+  {
+   "activity": {
+    "arg": "Search the code",
+    "pending": true,
+    "t": 1797401080.0,
+    "tool": "Agent"
+   },
+   "asked": "Please fit the widget model against the made-up reference data and report the error back to me",
+   "asks": [
+    {
+     "id": "tu6",
+     "questions": [
+      {
+       "header": "Reference",
+       "multi": false,
+       "options": [
+        {
+         "description": "first",
+         "label": "Made-up A"
+        },
+        {
+         "description": "second",
+         "label": "Made-up B"
+        }
+       ],
+       "question": "Which reference should I use?"
+      }
+     ],
+     "t": 1797401060.0
+    }
+   ],
+   "cache_expires": 1797404697,
+   "compacting": false,
+   "compactions": [
+    1797401055.0
+   ],
+   "ctx": 5400,
+   "ctx_auto": false,
+   "ctx_hist": [
+    [
+     1797401010.0,
+     5300
+    ],
+    [
+     1797401020.0,
+     5300
+    ],
+    [
+     1797401030.0,
+     5300
+    ],
+    [
+     1797401040.0,
+     6420
+    ],
+    [
+     1797401050.0,
+     5300
+    ],
+    [
+     1797401060.0,
+     5300
+    ],
+    [
+     1797401070.0,
+     5300
+    ],
+    [
+     1797401080.0,
+     5300
+    ],
+    [
+     1797401085.0,
+     5300
+    ],
+    [
+     1797401090.0,
+     5300
+    ],
+    [
+     1797401095.0,
+     5300
+    ],
+    [
+     1797401097.0,
+     5400
+    ]
+   ],
+   "ctx_limit": null,
+   "cwd": "@HOME@/Code/alpha",
+   "doing": "Waiting on fit widget",
+   "edits": {
+    "@HOME@/Code/alpha/fit.py": 1797401095.0,
+    "@HOME@/Code/beta/shared.py": 1797401090.0
+   },
+   "entrypoint": "cli",
+   "git_t": 1797401040.0,
+   "helpers": [
+    {
+     "ctx": null,
+     "ended": null,
+     "kind": "shell",
+     "now": "",
+     "started": 1797401070,
+     "state": "running",
+     "title": "waiting for the thing",
+     "waits": []
+    },
+    {
+     "ctx": null,
+     "ended": 1797401099,
+     "kind": "shell",
+     "now": "",
+     "started": 1797401097,
+     "state": "done",
+     "title": "long script",
+     "waits": []
+    },
+    {
+     "ctx": 60,
+     "ended": 1797401083,
+     "kind": "subagent",
+     "model": "claude-haiku-5-5",
+     "now": "",
+     "started": 1797401080,
+     "state": "done",
+     "title": "Search the code",
+     "type": "Searching"
+    }
+   ],
+   "home": [
+    {
+     "dir": "wsl",
+     "label": "Alpha",
+     "name": "alpha",
+     "note": null,
+     "path": "~/Code/alpha"
+    }
+   ],
+   "host": "wsl",
+   "id": "11111111-1111-4111-8111-111111111111",
+   "job_progress": {
+    "eta_s": 900,
+    "name": "fit widget",
+    "pct": 40
+   },
+   "jobs": [
+    {
+     "ended": null,
+     "fail_kind": null,
+     "id": "0101-100000-aaa1",
+     "label": "fit widget",
+     "started": 1797401500.0,
+     "state": "running"
+    },
+    {
+     "ended": 1797400100.0,
+     "fail_kind": "broke",
+     "id": "0101-090000-bbb2",
+     "label": "old",
+     "started": 1797400000.0,
+     "state": "failed"
+    }
+   ],
+   "last_text": "All tests pass. The fit error is 3.2 percent.",
+   "model": "claude-opus-5-5",
+   "models": {
+    "claude-haiku-5-5": 1,
+    "claude-opus-5-5": 12
+   },
+   "name": "Alpha session",
+   "needs_msg": null,
+   "needs_plain": "Asked you a question",
+   "needs_you": true,
+   "open_questions": 1,
+   "open_url": null,
+   "pid": "<pid-a>",
+   "project_label": "Alpha",
+   "projects": [
+    {
+     "n": 13,
+     "name": "alpha"
+    },
+    {
+     "n": 1,
+     "name": "beta"
+    }
+   ],
+   "recent": [
+    {
+     "arg": "@HOME@/Code/alpha/data/table.csv",
+     "pending": false,
+     "phrase": "Reading table",
+     "t": 1797401010.0,
+     "tool": "Read"
+    },
+    {
+     "arg": "@HOME@/Code/alpha/notes.txt",
+     "pending": false,
+     "phrase": "Reading notes",
+     "t": 1797401020.0,
+     "tool": "Read"
+    },
+    {
+     "arg": "@HOME@/Code/alpha/fit.py",
+     "pending": false,
+     "phrase": "Editing fit",
+     "t": 1797401030.0,
+     "tool": "Edit"
+    },
+    {
+     "arg": "cd @HOME@/Code/alpha && git commit -m x && pytest -q",
+     "pending": false,
+     "phrase": "Git: committing",
+     "t": 1797401040.0,
+     "tool": "Bash"
+    },
+    {
+     "arg": "job wait 0101-100000-aaa1",
+     "pending": true,
+     "phrase": "Waiting on fit widget",
+     "t": 1797401050.0,
+     "tool": "Bash"
+    },
+    {
+     "arg": "",
+     "pending": true,
+     "phrase": "Asking you a question",
+     "t": 1797401060.0,
+     "tool": "AskUserQuestion"
+    },
+    {
+     "arg": "sleep 600 && echo done",
+     "pending": false,
+     "phrase": "Running a command",
+     "t": 1797401070.0,
+     "tool": "Bash"
+    },
+    {
+     "arg": "Search the code",
+     "pending": true,
+     "phrase": "Delegating: Search the code",
+     "t": 1797401080.0,
+     "tool": "Agent"
+    },
+    {
+     "arg": "screenshot",
+     "pending": false,
+     "phrase": "Using the browser",
+     "t": 1797401085.0,
+     "tool": "mcp__claude-in-chrome__computer"
+    },
+    {
+     "arg": "@HOME@/Code/beta/shared.py",
+     "pending": false,
+     "phrase": "Editing shared",
+     "t": 1797401090.0,
+     "tool": "Edit"
+    },
+    {
+     "arg": "@HOME@/Code/alpha/fit.py",
+     "pending": false,
+     "phrase": "Editing fit",
+     "t": 1797401095.0,
+     "tool": "Edit"
+    },
+    {
+     "arg": "python3 long.py",
+     "pending": false,
+     "phrase": "Running long",
+     "t": 1797401097.0,
+     "tool": "Bash"
+    }
+   ],
+   "rel": [
+    {
+     "dir": "wsl",
+     "label": "Alpha",
+     "n": 18,
+     "name": "alpha",
+     "note": null,
+     "path": "~/Code/alpha"
+    },
+    {
+     "dir": "wsl",
+     "label": "Beta",
+     "n": 1,
+     "name": "beta",
+     "note": null,
+     "path": "~/Code/beta"
+    }
+   ],
+   "replace": "",
+   "shots": [
+    {
+     "id": "77ac1d0fad727ee1",
+     "t": 1797401086.0,
+     "tool": "Browser"
+    }
+   ],
+   "started": 1797400990,
+   "status": "busy",
+   "status_since": 913,
+   "status_t": 1797401090.0,
+   "subagents": {
+    "active": 1,
+    "models": {
+     "claude-haiku-5-5": 1
+    },
+    "n": 1
+   },
+   "summary": "All tests pass.",
+   "user_t": 1797401000.0,
+   "waiting_bg": false,
+   "waiting_for": null,
+   "waiting_job": "0101-100000-aaa1",
+   "waits_on": [
+    "0101-100000-aaa1"
+   ]
+  }
+ ],
+ "collisions": [
+  {
+   "agents": [
+    "Alpha session",
+    "beta"
+   ],
+   "files": [
+    "@HOME@/Code/alpha/fit.py"
+   ],
+   "label": "Alpha",
+   "project": "alpha"
+  }
+ ],
+ "headline": {
+  "big_job": {
+   "eta_s": 900,
+   "name": "fit widget",
+   "pct": 40,
+   "project": "Alpha"
+  },
+  "failed_1h": 1,
+  "jobs_running": 1,
+  "needs_you": 1,
+  "working": 0
+ },
+ "now": 1797402003.0,
+ "questions": [
+  {
+   "agent": "Alpha session",
+   "id": "tu6",
+   "open_url": null,
+   "questions": [
+    {
+     "header": "Reference",
+     "multi": false,
+     "options": [
+      {
+       "description": "first",
+       "label": "Made-up A"
+      },
+      {
+       "description": "second",
+       "label": "Made-up B"
+      }
+     ],
+     "question": "Which reference should I use?"
+    }
+   ],
+   "session": "11111111-1111-4111-8111-111111111111",
+   "t": 1797401060.0
+  }
+ ],
+ "who": {
+  "headings": [
+   {
+    "now": null,
+    "sid": null,
+    "t": 1797394800.0,
+    "title": "Alpha"
+   },
+   {
+    "now": "fitting the widget.",
+    "sid": "11111111-1111-4111-8111-111111111111",
+    "t": 1797398400.0,
+    "title": "Alpha session"
+   }
+  ],
+  "lines": [
+   "- Alpha session: The made-up widget fit and its error figure. Reports every result in one line. Now (1 h ago): fitting the widget.",
+   "- beta: Tidying shared scripts. Now: none written",
+   "- Missing session [no live session]: nothing. Now: none written"
+  ],
+  "rows": [
+   {
+    "flags": [],
+    "message_when": "a result is ready",
+    "now": "fitting the widget.",
+    "now_t": 1797398400.0,
+    "responsible": "The made-up widget fit and its error figure. Reports every result in one line.",
+    "roster_title": "Alpha session",
+    "source": "@HOME@/Code/alpha/correspondence.md",
+    "stale": false,
+    "title": "Alpha session"
+   },
+   {
+    "flags": [],
+    "message_when": "it breaks",
+    "now": null,
+    "now_t": null,
+    "responsible": "Tidying shared scripts",
+    "roster_title": "beta (WSL)",
+    "source": null,
+    "stale": false,
+    "title": "beta"
+   },
+   {
+    "flags": [
+     "no live session"
+    ],
+    "message_when": "never",
+    "now": null,
+    "now_t": null,
+    "responsible": "nothing",
+    "roster_title": "Missing session",
+    "source": null,
+    "stale": false,
+    "title": "Missing session"
+   }
+  ]
+ }
+}

@@ -1,0 +1,28 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "timers.schema.json",
+ "title": "timers",
+ "description": "timer name -> when it last ran",
+ "type": "object",
+ "additionalProperties": {
+  "type": "object",
+  "description": "{last, [failed, error]}",
+  "properties": {
+   "last": {
+    "type": "number",
+    "description": "unix time the timer last ran, or was first seen"
+   },
+   "failed": {
+    "type": "number",
+    "description": "unix time of the last failed run"
+   },
+   "error": {
+    "type": "string",
+    "description": "why it failed"
+   }
+  },
+  "required": [
+   "last"
+  ]
+ }
+}

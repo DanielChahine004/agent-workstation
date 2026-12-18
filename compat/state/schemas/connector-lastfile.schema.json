@@ -1,0 +1,24 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "connector-lastfile.schema.json",
+ "title": "connector-lastfile",
+ "description": "Last file a voice chat fetched. Absent until one is fetched.",
+ "type": "object",
+ "properties": {
+  "path": {
+   "type": "string",
+   "description": "<=300 chars"
+  },
+  "size": {
+   "type": "integer"
+  },
+  "t": {
+   "type": "number"
+  }
+ },
+ "required": [
+  "path",
+  "size",
+  "t"
+ ]
+}

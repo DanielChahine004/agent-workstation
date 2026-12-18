@@ -1,0 +1,52 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "analytics-history.schema.json",
+ "title": "analytics-history",
+ "description": "Daily measure history.",
+ "type": "object",
+ "properties": {
+  "date": {
+   "type": "string",
+   "description": "YYYY-MM-DD"
+  },
+  "measure": {
+   "type": "string"
+  },
+  "value": {
+   "type": [
+    "number",
+    "null"
+   ],
+   "description": "None when status is unverified"
+  },
+  "whole": {
+   "type": [
+    "number",
+    "null"
+   ]
+  },
+  "status": {
+   "type": "string",
+   "description": "ok|unverified"
+  },
+  "why": {
+   "type": "string"
+  },
+  "parts": {
+   "type": "object"
+  },
+  "partial": {
+   "type": "boolean"
+  },
+  "counted_from": {
+   "type": "string"
+  },
+  "unparsable_lines": {
+   "type": "integer"
+  }
+ },
+ "required": [
+  "date",
+  "measure"
+ ]
+}

@@ -1,0 +1,8 @@
+usage: job update [-h] [--no-restart]
+
+Take the newest release of the line in use (the main repository, or the fork this build
+came from): the same as `job use latest`.
+
+options:
+  -h, --help    show this help message and exit
+  --no-restart  switch, but leave the running dashboard and memory guard as they are

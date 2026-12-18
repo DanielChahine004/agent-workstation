@@ -1,0 +1,28 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "connector-decision.schema.json",
+ "title": "connector-decision",
+ "description": "The dashboard's Approve for a pending request (Refuse deletes pending instead).",
+ "type": "object",
+ "properties": {
+  "req_id": {
+   "type": "string"
+  },
+  "decision": {
+   "type": "string",
+   "enum": [
+    "approve"
+   ]
+  },
+  "t": {
+   "type": "number"
+  },
+  "client_id": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "req_id",
+  "decision"
+ ]
+}

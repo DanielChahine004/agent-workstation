@@ -1,0 +1,96 @@
+{
+ "body_json": {
+  "new_dir": "<HOME>/Code",
+  "records": [
+   {
+    "by": "Alpha session",
+    "created": "<epoch-s:float:+0h#1>",
+    "dir": "<HOME>/Code/alpha",
+    "done_t": "<epoch-s:float:+0h#2>",
+    "error": "",
+    "id": "a0000001",
+    "link": "",
+    "mode": "auto",
+    "model": "claude-sonnet-5-5",
+    "note": "",
+    "place": "wsl",
+    "prompt": "Made-up prompt 1.",
+    "status": "dismissed",
+    "title": "Made-up session 1",
+    "why": "made up"
+   },
+   {
+    "by": "Alpha session",
+    "created": "<epoch-s:float:+0h#1>",
+    "dir": "<HOME>/Code/alpha",
+    "error": "",
+    "id": "a0000002",
+    "link": "",
+    "mode": "auto",
+    "model": "claude-sonnet-5-5",
+    "note": "",
+    "place": "wsl",
+    "prompt": "Made-up prompt 2.",
+    "status": "ready",
+    "title": "Made-up session 2",
+    "why": "made up"
+   },
+   {
+    "by": "Alpha session",
+    "created": "<epoch-s:float:+0h#1>",
+    "dir": "<HOME>/Code/alpha",
+    "error": "",
+    "id": "a0000003",
+    "link": "https://example.invalid/made-up-session",
+    "mode": "auto",
+    "model": "claude-sonnet-5-5",
+    "note": "",
+    "place": "wsl",
+    "prompt": "Made-up prompt 3.",
+    "started_t": "<epoch-s:float:+0h#2>",
+    "status": "started",
+    "title": "Made-up session 3",
+    "why": "made up"
+   },
+   {
+    "by": "Alpha session",
+    "created": "<epoch-s:float:+0h#1>",
+    "dir": "<HOME>/Code/alpha",
+    "done_t": "<epoch-s:float:+0h#2>",
+    "error": "made-up start failure",
+    "id": "a0000004",
+    "link": "",
+    "mode": "auto",
+    "model": "claude-sonnet-5-5",
+    "note": "",
+    "place": "wsl",
+    "prompt": "Made-up prompt 4.",
+    "status": "failed",
+    "title": "Made-up session 4",
+    "why": "made up"
+   }
+  ],
+  "wsl_cli": {
+   "error": "no Claude binary: cannot read <HOME>/.claude/remote/ccd-cli (No such file or directory)"
+  }
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/session-go",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

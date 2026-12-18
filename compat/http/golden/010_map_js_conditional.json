@@ -1,0 +1,22 @@
+{
+ "body_len": 0,
+ "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+ "headers": {
+  "cache-control": "no-cache",
+  "etag": "\"<etag>\"",
+  "vary": "Accept-Encoding",
+  "x-content-type-options": "nosniff"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/map.js",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity",
+   "If-None-Match": "<etag of the answer above>"
+  }
+ },
+ "status": 304
+}

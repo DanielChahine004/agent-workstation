@@ -1,0 +1,838 @@
+//! `job run --on MACHINE`: run the command on a cluster machine (Part A of plan/specs/machines_map_build.md; reference: the Python draft
+//! `job.py` at commit 38ab811 in `~/opt/jobs-run-on`).
+//!
+//! The job stays a local job whose command is one ssh call, so records, logs, `--after` chains and the dashboard work as for any job.
+//! What differs: no PC memory check and no PC GPU queue (a per-machine queue instead), and the code is a pushed commit unpacked on the
+//! machine. Every network call goes through [`ssh_run`] (and the `rsync` of [`fetch_results`]); the program name is a parameter, so tests
+//! put a stand-in `ssh` in place and never reach a real machine.
+
+use super::backend::Backend;
+use super::control::reconcile;
+use crate::core::record::JobRecord;
+use crate::core::state::{all_jobs, State};
+use crate::core::{when, Error, Result};
+use serde_json::Value;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// The ssh options of `tools/cluster_status.py`: one shared connection per node (ControlMaster), no prompts.
+pub const SSH_OPTS: [&str; 10] =
+    ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm-cluster-%C", "-o", "ControlPersist=60"];
+/// What an `--on` job holds on this PC (its ssh client): about 0.1 GB.
+pub const ON_MEM: u64 = 100 << 20;
+/// The files that must not differ between the newest `h_*` folder's commit and the commit to run.
+pub const ENV_FILES: [&str; 2] = ["pixi.toml", "pixi.lock"];
+/// Thread variables set on the machine from `--threads`.
+pub const THREAD_VARS: [&str; 7] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "RAYON_NUM_THREADS", "NUMBA_NUM_THREADS", "POLARS_MAX_THREADS", "JOB_THREADS"];
+/// The time one ssh call may take (the code copy).
+const SSH_TIMEOUT: Duration = Duration::from_secs(600);
+
+fn err<T>(msg: impl Into<String>) -> Result<T> {
+    Err(Error::Other(msg.into()))
+}
+
+/// One machine of the config file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Machine {
+    pub name: String,
+    /// The ssh alias.
+    pub ssh: String,
+    /// The working root on the machine (shared-disk layout: `<root>/<project>`, `<root>/h_<commit>`).
+    pub root: String,
+    /// The machine's pixi binary.
+    pub pixi: String,
+    /// Paths that must match between the base folder's commit and the new one, else the run is refused.
+    pub env_files: Vec<String>,
+    /// Variables exported before the command (the `env` table), in name order; a value may name a remote variable as `$NAME`.
+    pub env: Vec<(String, String)>,
+}
+
+/// The machines of `file` (sorted by name); a machine named in `never_on` (the config key: hosts that banned this PC) is refused. A missing or unreadable file, or an entry without `ssh` and `root`, is an error.
+pub fn load_machines(file: &Path, never_on: &[String]) -> Result<Vec<Machine>> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(e) => {
+            return err(format!(
+                "job run --on: no machine list: {e}. Write {} with one table per machine: [node1] ssh = \"node1\", root = \"~/work\".",
+                file.display()
+            ))
+        }
+    };
+    let raw: toml::Table = text.parse().map_err(|e| Error::Other(format!("job run --on: {} is not valid TOML: {e}", file.display())))?;
+    let mut out = Vec::new();
+    for (name, v) in &raw {
+        let t = v.as_table();
+        let field = |k: &str| t.and_then(|t| t.get(k)).and_then(toml::Value::as_str).filter(|s| !s.is_empty());
+        let (Some(ssh), Some(root)) = (field("ssh"), field("root")) else {
+            return err(format!("job run --on: {}: machine {name:?} needs `ssh` (the alias) and `root` (its working root)", file.display()));
+        };
+        if never(never_on, name) || never(never_on, ssh) {
+            return err(format!("job run --on: {name:?} is never allowed (it banned this PC); remove it from {}", file.display()));
+        }
+        let env_files = match t.and_then(|t| t.get("env_files")) {
+            None => ENV_FILES.iter().map(|s| s.to_string()).collect(),
+            Some(toml::Value::Array(a)) => {
+                let v: Option<Vec<String>> = a.iter().map(|x| x.as_str().map(String::from)).collect();
+                match v {
+                    Some(v) => v,
+                    None => return err(format!("job run --on: {}: machine {name:?}: `env_files` must be a list of paths", file.display())),
+                }
+            }
+            Some(_) => return err(format!("job run --on: {}: machine {name:?}: `env_files` must be a list of paths", file.display())),
+        };
+        let mut env: Vec<(String, String)> = Vec::new();
+        match t.and_then(|t| t.get("env")) {
+            None => {}
+            Some(toml::Value::Table(e)) => {
+                for (k, v) in e {
+                    let good = k.chars().next().is_some_and(|c| c.is_ascii_uppercase() || c == '_') && k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+                    match v.as_str() {
+                        Some(v) if good => env.push((k.clone(), v.to_string())),
+                        _ => return err(format!("job run --on: {}: machine {name:?}: `env` must map NAMES (A-Z, 0-9, _) to strings; {k:?} does not", file.display())),
+                    }
+                }
+            }
+            Some(_) => return err(format!("job run --on: {}: machine {name:?}: `env` must be a table of NAME = \"value\"", file.display())),
+        }
+        env.sort();
+        // fallback: `pixi` is optional in the machine list; the documented default is the pixi of a standard install
+        let pixi = field("pixi").unwrap_or("~/.pixi/bin/pixi");
+        out.push(Machine { name: name.clone(), ssh: ssh.to_string(), root: root.to_string(), pixi: pixi.to_string(), env_files, env });
+    }
+    Ok(out)
+}
+
+/// Whether `name` is one of `never_on`, ignoring case.
+fn never(never_on: &[String], name: &str) -> bool {
+    never_on.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// The machine called `name`; unknown and never-allowed names are refused (the unknown one with the list of known names).
+pub fn machine_for(file: &Path, never_on: &[String], name: &str) -> Result<Machine> {
+    let ms = load_machines(file, never_on)?;
+    if never(never_on, name) {
+        return err(format!("job run --on: {name:?} is never allowed (it banned this PC)"));
+    }
+    match ms.iter().find(|m| m.name == name) {
+        Some(m) => Ok(m.clone()),
+        None => {
+            let known: Vec<&str> = ms.iter().map(|m| m.name.as_str()).collect();
+            err(format!("job run --on: unknown machine {name:?}; known: {}", if known.is_empty() { "none".into() } else { known.join(", ") }))
+        }
+    }
+}
+
+/// One command word for the machine's shell: quoted as `sq`, except `$JOB_CODE`, `${JOB_CODE}`, `$HOME` and `${HOME}`, which expand on
+/// the machine (every real `--on` command names its code folder; the user's first runs failed on a literal `$JOB_CODE`).
+pub fn word_q(s: &str) -> String {
+    const VARS: [&str; 2] = ["JOB_CODE", "HOME"];
+    let (mut out, mut lit, mut rest) = (String::new(), String::new(), s);
+    while !rest.is_empty() {
+        let hit = VARS.iter().find_map(|v| {
+            let braced = format!("${{{v}}}");
+            if rest.starts_with(&braced) {
+                return Some((v, braced.len()));
+            }
+            let bare = format!("${v}");
+            let next = rest[bare.len().min(rest.len())..].chars().next();
+            (rest.starts_with(&bare) && !next.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')).then_some((v, bare.len()))
+        });
+        match hit {
+            Some((v, n)) => {
+                if !lit.is_empty() {
+                    out += &sq(&lit);
+                    lit.clear();
+                }
+                out += &format!("\"${v}\"");
+                rest = &rest[n..];
+            }
+            None => {
+                let c = rest.chars().next().expect("rest is not empty");
+                lit.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    if !lit.is_empty() || out.is_empty() {
+        out += &sq(&lit);
+    }
+    out
+}
+
+/// Python's `shlex.quote`.
+pub fn sq(s: &str) -> String {
+    if s.is_empty() {
+        return "''".into();
+    }
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c)) {
+        return s.to_string();
+    }
+    format!("'{}'", s.replace('\'', "'\"'\"'"))
+}
+
+/// A path for the machine's shell, double-quoted so a leading `~` becomes `$HOME` there and nothing else but `$` expands.
+pub fn remote_path(p: &str) -> String {
+    let (head, rest) = if p == "~" {
+        ("$HOME", "")
+    } else if p.starts_with("~/") {
+        ("$HOME", &p[1..])
+    } else {
+        ("", p)
+    };
+    format!("\"{head}{}\"", rest.replace('\\', "\\\\").replace('"', "\\\"").replace('`', "\\`"))
+}
+
+/// `s` inside double quotes for the machine's shell, with no expansion at all.
+fn literal(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace('`', "\\`").replace('$', "\\$")
+}
+
+/// The exit code as text.
+fn code_text(c: Option<i32>) -> String {
+    match c {
+        Some(c) => c.to_string(),
+        None => "signal".into(),
+    }
+}
+
+/// What an ssh call gave.
+#[derive(Debug)]
+pub struct Reply {
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// One ssh call to the machine with `script` as the remote command line and `stdin` as its input. The one place that touches the network.
+pub fn ssh_run(ssh: &[&str], m: &Machine, script: &str, stdin: Vec<u8>, timeout: Duration) -> Result<Reply> {
+    let mut child = Command::new(ssh[0])
+        .args(&ssh[1..])
+        .args(SSH_OPTS)
+        .arg(&m.ssh)
+        .arg(script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| Error::Other(format!("job run --on: cannot start {}: {e}", ssh[0])))?;
+    let mut sin = child.stdin.take().expect("piped");
+    let writer = std::thread::spawn(move || {
+        // a closed pipe means the remote command stopped reading; its exit code and stderr tell why
+        let r = sin.write_all(&stdin);
+        drop(sin);
+        r
+    });
+    let mut out = child.stdout.take().expect("piped");
+    let mut errp = child.stderr.take().expect("piped");
+    let ro = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        out.read_to_end(&mut v).map(|_| v)
+    });
+    let re = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        errp.read_to_end(&mut v).map(|_| v)
+    });
+    let t0 = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {}
+            Err(e) => return err(format!("job run --on: cannot wait for {}: {e}", ssh[0])),
+        }
+        if t0.elapsed() > timeout {
+            child.kill().map_err(|e| Error::Other(format!("job run --on: cannot stop {}: {e}", ssh[0])))?;
+            child.wait().map_err(|e| Error::Other(format!("job run --on: cannot wait for {}: {e}", ssh[0])))?;
+            return err(format!("job run --on: the machine ({}) did not answer in time while the code was copied", m.ssh));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let stdout = ro.join().map_err(|_| Error::Other("job run --on: the ssh output reader panicked".into()))?.map_err(|e| Error::Other(format!("job run --on: cannot read ssh output: {e}")))?;
+    let stderr = re.join().map_err(|_| Error::Other("job run --on: the ssh output reader panicked".into()))?.map_err(|e| Error::Other(format!("job run --on: cannot read ssh output: {e}")))?;
+    match writer.join().map_err(|_| Error::Other("job run --on: the ssh input writer panicked".into()))? {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe && status.code() != Some(0) => {} // the remote command refused; its stderr says why
+        Err(e) => return err(format!("job run --on: cannot send the code to {}: {e}", m.ssh)),
+    }
+    Ok(Reply { code: status.code(), stdout, stderr })
+}
+
+fn git_raw(cwd: &Path, args: &[&str]) -> Result<std::process::Output> {
+    Command::new("git").arg("-C").arg(cwd).args(args).output().map_err(|e| Error::Other(format!("job run --on: cannot run git: {e}")))
+}
+
+fn git_out(cwd: &Path, args: &[&str]) -> Result<String> {
+    let r = git_raw(cwd, args)?;
+    if !r.status.success() {
+        let why = String::from_utf8_lossy(&r.stderr).trim().to_string();
+        return err(format!(
+            "job run --on: git {} failed in {}: {}",
+            args.join(" "),
+            cwd.display(),
+            if why.is_empty() { format!("exit {}", code_text(r.status.code())) } else { why }
+        ));
+    }
+    Ok(String::from_utf8_lossy(&r.stdout).trim().to_string())
+}
+
+/// The full id of the commit to run (default HEAD of `cwd`'s repo); refused unless a remote branch contains it.
+pub fn resolve_code(cwd: &Path, commit: Option<&str>) -> Result<String> {
+    // fallback: no `--code` means the commit the job's repo is at (documented: default HEAD)
+    let want = commit.unwrap_or("HEAD");
+    let full = git_out(cwd, &["rev-parse", "--verify", &format!("{want}^{{commit}}")])?;
+    if git_out(cwd, &["branch", "-r", "--contains", &full])?.is_empty() {
+        return err(format!("job run --on: commit {} is not pushed (no remote branch contains it); push it first, or pass --code with a pushed commit", &full[..7]));
+    }
+    Ok(full)
+}
+
+/// Step 1 on the machine: does `<root>/h_<short>` exist; else which `h_*` folder is the newest, and at which commit.
+const PROBE: &str = r#"set -e
+R=__ROOT__; D="$R/h___SHORT__"
+echo "threads $(nproc)"; echo "code $D"
+if [ -d "$D" ]; then echo "exists 1"; exit 0; fi
+base=$(ls -dt "$R"/h_*/ 2>/dev/null | grep -v '\.\(new\|tmp\)\.' | head -1 || true); base=${base%/}
+[ -n "$base" ] || { echo "no h_* folder under $R to copy the environment from; make the first one by hand" >&2; exit 3; }
+echo "base $base"
+if [ -f "$base/.job_commit" ]; then echo "basecommit $(cat "$base/.job_commit")"; else echo "basecommit $(basename "$base" | sed 's/^h_//')"; fi
+"#;
+
+/// Step 2 on the machine: copy the base folder without `results/` (its `.pixi` link stays a link), unpack the commit over the copy.
+const COPY: &str = r#"set -e
+D=__CODE__; base=__BASE__
+if [ -d "$D" ]; then cat >/dev/null; exit 0; fi
+T="$D.tmp.$$"; rm -rf "$T"; mkdir -p "$T"; trap 'rm -rf "$T"' EXIT
+rsync -a --exclude=/results/ "$base"/ "$T"/
+tar -x -C "$T"
+echo __COMMIT__ > "$T/.job_commit"
+if [ -d "$D" ]; then exit 0; fi
+mv "$T" "$D"; trap - EXIT
+"#;
+
+fn answer(r: &Reply, m: &Machine) -> Result<std::collections::HashMap<String, String>> {
+    let e = String::from_utf8_lossy(&r.stderr).trim().to_string();
+    if r.code != Some(0) {
+        return err(format!(
+            "job run --on: {}",
+            if e.is_empty() { format!("the machine {} refused (exit {})", m.ssh, code_text(r.code)) } else { e }
+        ));
+    }
+    Ok(String::from_utf8_lossy(&r.stdout).lines().filter_map(|l| l.split_once(' ')).map(|(k, v)| (k.to_string(), v.trim().to_string())).collect())
+}
+
+/// Make `<root>/h_<short>` on the machine (once) from the pushed commit. Returns (the folder there, the machine's thread count).
+/// Refuses, naming the cause, when one of `m.env_files` differs between the newest existing `h_*` folder's commit and `commit`.
+pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str) -> Result<(String, u32)> {
+    let short = &commit[..7];
+    let probe = PROBE.replace("__ROOT__", &remote_path(&m.root)).replace("__SHORT__", short);
+    let got = answer(&ssh_run(ssh, m, &probe, Vec::new(), SSH_TIMEOUT)?, m)?;
+    let need = |k: &str| got.get(k).cloned().ok_or_else(|| Error::Other(format!("job run --on: unexpected answer from {}: no `{k}` line", m.ssh)));
+    let code = need("code")?;
+    let threads: u32 = need("threads")?.parse().map_err(|e| Error::Other(format!("job run --on: {} gave no thread count: {e}", m.ssh)))?;
+    if got.contains_key("exists") {
+        return Ok((code, threads));
+    }
+    let (base, base_commit) = (need("base")?, need("basecommit")?);
+    let base_full = git_out(cwd, &["rev-parse", "--verify", &format!("{base_commit}^{{commit}}")]).map_err(|e| {
+        Error::Other(format!("job run --on: cannot tell whether the environment changed: the commit of {base} ({base_commit}) is not in this repo ({e})"))
+    })?;
+    if !m.env_files.is_empty() {
+        let mut args = vec!["diff", "--name-only", &base_full[..], commit, "--"];
+        args.extend(m.env_files.iter().map(String::as_str));
+        let changed = git_out(cwd, &args)?;
+        if let Some(f) = changed.lines().next() {
+            return err(format!(
+                "job run --on: environment changed: {f} differs between {base} (commit {}) and {short} (a new environment is a separate decision)",
+                &base_full[..7]
+            ));
+        }
+    }
+    let tar = git_raw(cwd, &["archive", commit])?;
+    if !tar.status.success() {
+        return err(format!("job run --on: git archive {short} failed: {}", String::from_utf8_lossy(&tar.stderr).trim()));
+    }
+    let copy = COPY.replace("__CODE__", &sq(&code)).replace("__BASE__", &sq(&base)).replace("__COMMIT__", commit);
+    answer(&ssh_run(ssh, m, &copy, tar.stdout, SSH_TIMEOUT)?, m)?;
+    Ok((code, threads))
+}
+
+/// The local command string of an `--on` job: one ssh call. A single word is shell text for the machine, several are one argv.
+/// The remote script is single-quoted for the PC's shell, so `$HOME` and `~` expand on the machine only.
+pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, words: &[String], nice: u32) -> String {
+    let inner = if words.len() == 1 { format!("bash -c {}", sq(&words[0])) } else { words.iter().map(|w| word_q(w)).collect::<Vec<_>>().join(" ") };
+    let mut vars: Vec<String> = THREAD_VARS.iter().map(|v| format!("{v}={threads}")).collect();
+    // a value in double quotes: `$NAME` expands on the machine; `"`, `\\` and backquote are escaped
+    vars.extend(m.env.iter().map(|(k, v)| format!("{k}=\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"").replace('`', "\\`"))));
+    let script = format!(
+        "set -e; R={}; W=\"$R/{}\"; mkdir -p \"$W\"; cd \"$W\"; export JOB_CODE={}; export {}; exec nice -n {nice} {} run --frozen --manifest-path \"$JOB_CODE/pixi.toml\" {inner}",
+        remote_path(&m.root),
+        literal(project),
+        remote_path(code_dir),
+        vars.join(" "),
+        remote_path(&m.pixi),
+    );
+    let mut parts: Vec<String> = vec!["ssh".into()];
+    parts.extend(SSH_OPTS.iter().map(|s| sq(s)));
+    parts.push(sq(&m.ssh));
+    parts.push(sq(&script));
+    parts.join(" ")
+}
+
+/// Whether the `--on` job `me` may start among all job records `jobs`: it waits while another job runs on its machine, and until it is
+/// first in line (by the time it joined the queue) among the machine's waiting jobs that do not `--share`.
+pub fn queue_state(jobs: &[JobRecord], me: &JobRecord) -> (bool, Option<String>) {
+    let on = me.str("on").expect("the runner asks for an --on job, whose record has `on`");
+    let mine: Vec<&JobRecord> = jobs.iter().filter(|j| j.str("on") == Some(on) && j.id() != me.id()).collect();
+    let busy: Vec<&str> = mine.iter().filter(|j| matches!(j.state(), "running" | "paused")).map(|j| j.id()).collect();
+    // (time it joined the queue, id) of every exclusive job in line, `me` included
+    let mut line: Vec<(f64, &str)> = Vec::new();
+    for j in mine.iter().copied().chain(std::iter::once(me)) {
+        if j.bool("share") != Some(true) && matches!(j.state(), "starting" | "waiting") {
+            if let Some(q) = j.f64("queued_at").filter(|q| *q != 0.0) {
+                line.push((q, j.id()));
+            }
+        }
+    }
+    line.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
+    if !busy.is_empty() {
+        return (false, Some(format!("waiting for {on}: running {}", busy.join(", "))));
+    }
+    match line.first() {
+        Some((_, head)) if *head != me.id() => (false, Some(format!("waiting for {on}: queued behind {head}"))),
+        _ => (true, None),
+    }
+}
+
+/// In the job's runner: the machine's own queue (a `--share` job does not wait). Returns false if a stop arrived while waiting.
+pub fn queue_wait(state: &State, be: &dyn Backend, id: &str, rec: &JobRecord, stopped: &dyn Fn() -> bool, pause: Duration) -> Result<bool> {
+    if rec.bool("share") == Some(true) {
+        return Ok(true);
+    }
+    state.update_job(id, |r| {
+        r.set("state", "waiting");
+        r.set("queued_at", when::now());
+    })?;
+    loop {
+        if stopped() {
+            return Ok(false);
+        }
+        let mut jobs = all_jobs(state)?.jobs;
+        reconcile(state, be, &mut jobs)?;
+        let me = state.read_job(id)?;
+        let (go, want) = queue_state(&jobs, &me);
+        if me.str("note").map(String::from) != want {
+            let note = match &want {
+                Some(w) => Value::String(w.clone()),
+                None => Value::Null,
+            };
+            state.update_job(id, |r| r.set("note", note.clone()))?;
+        }
+        if go {
+            return Ok(true);
+        }
+        std::thread::sleep(pause);
+    }
+}
+
+/// What the end of an `--on` job is after `--fetch`: the state and note to record, and the files fetched.
+#[derive(Debug, PartialEq)]
+pub struct Ended {
+    pub state: String,
+    pub note: Option<String>,
+    pub fetched: Option<Vec<String>>,
+}
+
+/// After a run: only one that ended `done` is fetched; a failed fetch makes the job `failed`, with the cause. The names of the files
+/// fetched are written at the end of `log`. `machines`: the machine list file and the `never_on` names.
+pub fn fetch_if_done(ssh: &[&str], rsync: &[&str], machines: (&Path, &[String]), rec: &JobRecord, state: &str, note: Option<String>, log: &mut dyn Write) -> Ended {
+    let patterns: Vec<String> = match rec.get("fetch").and_then(Value::as_array) {
+        Some(a) => a.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+        // fallback: a record without --fetch has no patterns to fetch
+        None => Vec::new(),
+    };
+    let on_name = rec.str("on").unwrap_or("?"); // fallback: message text only; a fetching record always has `on`
+    if state != "done" || patterns.is_empty() {
+        return Ended { state: state.into(), note, fetched: None };
+    }
+    match fetch_results(ssh, rsync, machines, rec, &patterns, log) {
+        Ok(files) => Ended { state: state.into(), note, fetched: Some(files) },
+        Err(e) => Ended { state: "failed".into(), note: Some(format!("fetch from {} failed: {e}", on_name)), fetched: None },
+    }
+}
+
+/// rsync `<code_dir>/results/GLOB` from the machine to `--fetch-to` (default `results/` of the job's cwd) for each pattern; the files
+/// fetched, named at the end of `log`.
+fn fetch_results(ssh: &[&str], rsync: &[&str], machines: (&Path, &[String]), rec: &JobRecord, patterns: &[String], log: &mut dyn Write) -> Result<Vec<String>> {
+    let on = rec.str("on").ok_or_else(|| Error::Record(format!("{}: --fetch without `on`", rec.id())))?;
+    let m = machine_for(machines.0, machines.1, on)?;
+    let code_dir = rec.str("code_dir").ok_or_else(|| Error::Record(format!("{}: --fetch without `code_dir`", rec.id())))?;
+    let cwd = rec.str("cwd").ok_or_else(|| Error::Record(format!("{}: no `cwd`", rec.id())))?;
+    let dest: PathBuf = match rec.str("fetch_to").filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None => Path::new(cwd).join("results"),
+    };
+    std::fs::create_dir_all(&dest).map_err(|e| Error::io("create", &dest, e))?;
+    let e_arg = ssh.iter().chain(SSH_OPTS.iter()).map(|s| sq(s)).collect::<Vec<_>>().join(" ");
+    let mut got: Vec<String> = Vec::new();
+    for g in patterns {
+        let r = Command::new(rsync[0])
+            .args(&rsync[1..])
+            .args(["-a", "--out-format=%n", "-e", &e_arg])
+            .arg(format!("{}:{code_dir}/results/{g}", m.ssh))
+            .arg(format!("{}/", dest.display()))
+            .output()
+            .map_err(|e| Error::Other(format!("cannot start {}: {e}", rsync[0])))?;
+        if !r.status.success() {
+            let tail: Vec<char> = String::from_utf8_lossy(&r.stderr).trim().chars().collect();
+            let tail: String = tail[tail.len().saturating_sub(300)..].iter().collect();
+            return err(format!("fetch of {g:?} from {on} failed (rsync exit {}): {tail}", code_text(r.status.code())));
+        }
+        got.extend(String::from_utf8_lossy(&r.stdout).lines().filter(|n| !n.trim().is_empty() && !n.ends_with('/')).map(String::from));
+    }
+    writeln!(log, "### fetched {} file(s) into {}: {}", got.len(), dest.display(), got.join(", ")).map_err(|e| Error::Other(format!("cannot write the log: {e}")))?;
+    Ok(got)
+}
+
+#[cfg(test)]
+mod tests {
+    fn banned() -> Vec<String> {
+        vec!["Banned1".to_string()]
+    }
+
+    use super::*;
+    use crate::core::testutil::scratch;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn sh(cwd: &Path, prog: &str, args: &[&str]) -> String {
+        let o = Command::new(prog).args(args).current_dir(cwd).output().unwrap();
+        assert!(o.status.success(), "{prog} {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    /// A stand-in `ssh [opts] ALIAS SCRIPT`, run as `bash <file>` (a file that is only read cannot hit "text file busy" when another test
+    /// forks): the file `homes/ALIAS` next to it holds the made-up machine's HOME, and SCRIPT runs here under that HOME, as the machine would.
+    fn fake_ssh(dir: &Path, alias: &str, home: &Path) -> PathBuf {
+        std::fs::create_dir_all(dir.join("homes")).unwrap();
+        std::fs::write(dir.join("homes").join(alias), home.display().to_string()).unwrap();
+        let p = dir.join("fake_ssh.sh");
+        std::fs::write(&p, "while [ \"$1\" = -o ]; do shift 2; done\nexport HOME=\"$(cat \"$(dirname \"$0\")/homes/$1\")\"; shift\nexec bash -c \"$*\"\n").unwrap();
+        p
+    }
+
+    struct Fx {
+        dir: PathBuf,
+        home: PathBuf,
+        repo: PathBuf,
+        cfg: PathBuf,
+        ssh: PathBuf,
+        pushed: String,
+    }
+
+    /// A temporary home, a machine list with one machine (`node1`, root `~/w`), and a repo with one pushed commit.
+    fn fx(name: &str) -> Fx {
+        let dir = scratch(name);
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join("w")).unwrap();
+        let cfg = dir.join("machines.toml");
+        std::fs::write(&cfg, "[node1]\nssh = \"node1\"\nroot = \"~/w\"\n").unwrap();
+        let (bare, repo) = (dir.join("bare.git"), dir.join("proj"));
+        sh(&dir, "git", &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        sh(&dir, "git", &["init", "-q", "-b", "main", repo.to_str().unwrap()]);
+        for (k, v) in [("user.email", "t@t"), ("user.name", "t")] {
+            sh(&repo, "git", &["config", k, v]);
+        }
+        std::fs::write(repo.join("pixi.toml"), "env one\n").unwrap();
+        std::fs::write(repo.join("run.py"), "print(1)\n").unwrap();
+        sh(&repo, "git", &["add", "-A"]);
+        sh(&repo, "git", &["commit", "-qm", "one"]);
+        sh(&repo, "git", &["remote", "add", "origin", bare.to_str().unwrap()]);
+        sh(&repo, "git", &["push", "-q", "origin", "main"]);
+        let pushed = sh(&repo, "git", &["rev-parse", "HEAD"]);
+        let ssh = fake_ssh(&dir, "node1", &home);
+        Fx { dir, home, repo, cfg, ssh, pushed }
+    }
+
+    impl Fx {
+        fn commit(&self, file: &str, text: &str) -> String {
+            std::fs::write(self.repo.join(file), text).unwrap();
+            sh(&self.repo, "git", &["add", "-A"]);
+            sh(&self.repo, "git", &["commit", "-qm", text]);
+            sh(&self.repo, "git", &["rev-parse", "HEAD"])
+        }
+
+        /// The stand-in ssh as a command: `bash <file>`.
+        fn ssh(&self) -> [&str; 2] {
+            ["bash", self.ssh.to_str().unwrap()]
+        }
+
+        fn machine(&self) -> Machine {
+            machine_for(&self.cfg, &[], "node1").unwrap()
+        }
+
+        fn prep(&self, commit: &str) -> Result<(String, u32)> {
+            prepare_code(&self.ssh(), &self.machine(), &self.repo, commit)
+        }
+
+        /// A hand-made `h_base` folder on the machine at the pushed commit.
+        fn base(&self) -> PathBuf {
+            let base = self.home.join("w/h_base");
+            std::fs::create_dir_all(base.join("results")).unwrap();
+            std::fs::write(base.join("results/old.json"), "{}").unwrap();
+            std::fs::write(base.join("pixi.toml"), "env one\n").unwrap();
+            std::fs::write(base.join("run.py"), "old\n").unwrap();
+            std::fs::write(base.join("built.so"), "compiled\n").unwrap();
+            std::fs::write(base.join(".job_commit"), format!("{}\n", self.pushed)).unwrap();
+            let shared = self.dir.join("shared_env");
+            std::fs::create_dir_all(&shared).unwrap();
+            std::os::unix::fs::symlink(&shared, base.join(".pixi")).unwrap();
+            base
+        }
+    }
+
+    fn text(e: Result<impl std::fmt::Debug>) -> String {
+        e.unwrap_err().to_string()
+    }
+
+    #[test]
+    fn unknown_machine_refused_with_the_known_names() {
+        let f = fx("on_unknown");
+        assert!(text(machine_for(&f.cfg, &banned(), "nowhere")).contains("unknown machine \"nowhere\"; known: node1"));
+    }
+
+    #[test]
+    fn a_never_on_machine_is_refused_by_name_and_in_the_machine_list() {
+        let f = fx("on_banned");
+        assert!(text(machine_for(&f.cfg, &banned(), "banned1")).contains("never allowed"));
+        std::fs::write(&f.cfg, "[banned1]\nssh = \"banned1\"\nroot = \"~/w\"\n").unwrap();
+        assert!(text(machine_for(&f.cfg, &banned(), "node1")).contains("never allowed"));
+        std::fs::write(&f.cfg, "[head]\nssh = \"Banned1\"\nroot = \"~/w\"\n").unwrap();
+        assert!(text(load_machines(&f.cfg, &banned())).contains("never allowed"));
+    }
+
+    #[test]
+    fn missing_or_incomplete_config_is_an_error_not_an_empty_list() {
+        let f = fx("on_config");
+        std::fs::remove_file(&f.cfg).unwrap();
+        assert!(text(load_machines(&f.cfg, &banned())).contains("no machine list"));
+        std::fs::write(&f.cfg, "[node1]\nssh = \"node1\"\n").unwrap();
+        assert!(text(load_machines(&f.cfg, &banned())).contains("needs `ssh` (the alias) and `root`"));
+        std::fs::write(&f.cfg, "[node1]\nssh = \"node1\"\nroot = \"~/w\"\nenv_files = [\"pixi.toml\", \"extra_env\"]\n").unwrap();
+        assert_eq!(f.machine().env_files, ["pixi.toml", "extra_env"]);
+        std::fs::write(&f.cfg, "[node1]\nssh = \"node1\"\nroot = \"~/w\"\nenv = { B = \"2\", A = \"1\" }\n").unwrap();
+        assert_eq!(f.machine().env, [("A".to_string(), "1".to_string()), ("B".into(), "2".into())]);
+        std::fs::write(&f.cfg, "[node1]\nssh = \"node1\"\nroot = \"~/w\"\nenv = { \"a-b\" = \"1\" }\n").unwrap();
+        assert!(text(load_machines(&f.cfg, &banned())).contains("`env` must map NAMES"));
+    }
+
+    #[test]
+    fn unpushed_commit_refused_and_pushed_accepted() {
+        let f = fx("on_pushed");
+        let local = f.commit("run.py", "print(2)\n");
+        assert!(text(resolve_code(&f.repo, None)).contains(&format!("commit {} is not pushed", &local[..7])));
+        assert_eq!(resolve_code(&f.repo, Some(&f.pushed[..7])).unwrap(), f.pushed);
+        // a folder in no repository (the scratch folders lie inside this one)
+        let bare = PathBuf::from(format!("/dev/shm/jobrs-on-norepo-{}", std::process::id()));
+        std::fs::create_dir_all(&bare).unwrap();
+        let e = text(resolve_code(&bare, None));
+        std::fs::remove_dir_all(&bare).unwrap();
+        assert!(e.contains("git rev-parse"), "{e}");
+    }
+
+    #[test]
+    fn copy_from_the_newest_h_folder_without_results_keeps_the_pixi_link_and_unpacks_the_commit() {
+        let f = fx("on_copy");
+        let base = f.base();
+        let (code, threads) = f.prep(&f.pushed).unwrap();
+        let d = PathBuf::from(&code);
+        assert_eq!(d, f.home.join(format!("w/h_{}", &f.pushed[..7])));
+        assert_eq!(std::fs::read_to_string(d.join("run.py")).unwrap(), "print(1)\n", "the commit over the copy");
+        assert_eq!(std::fs::read_to_string(d.join("built.so")).unwrap(), "compiled\n", "the copy's other files stay");
+        assert!(d.join(".pixi").symlink_metadata().unwrap().file_type().is_symlink(), "the shared environment is kept");
+        assert!(!d.join("results").exists(), "results/ is not copied");
+        assert_eq!(std::fs::read_to_string(d.join(".job_commit")).unwrap().trim(), f.pushed);
+        assert!(threads >= 1);
+        assert!(base.join("results/old.json").exists(), "the base folder is untouched");
+        assert_eq!(f.prep(&f.pushed).unwrap().0, code, "a second run reuses the folder");
+    }
+
+    #[test]
+    fn base_folder_without_a_commit_file_is_read_from_its_name() {
+        let f = fx("on_basename");
+        let base = f.home.join(format!("w/h_{}", &f.pushed[..7]));
+        std::fs::create_dir_all(&base).unwrap();
+        let next = f.commit("run.py", "print(2)\n");
+        sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
+        let (code, _) = f.prep(&next).unwrap();
+        assert!(Path::new(&code).join("run.py").exists());
+    }
+
+    #[test]
+    fn environment_change_refused_naming_the_file_and_the_folder_stays_absent() {
+        let f = fx("on_env");
+        f.base();
+        let new = f.commit("pixi.toml", "env two\n");
+        sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
+        let e = text(f.prep(&new));
+        assert!(e.contains("environment changed: pixi.toml differs between"), "{e}");
+        assert!(!f.home.join(format!("w/h_{}", &new[..7])).exists());
+    }
+
+    #[test]
+    fn a_change_in_the_compiled_extension_folder_is_refused_when_the_config_names_it() {
+        let f = fx("on_ext");
+        std::fs::write(&f.cfg, "[node1]\nssh = \"node1\"\nroot = \"~/w\"\nenv_files = [\"pixi.toml\", \"pixi.lock\", \"extra_env\"]\n").unwrap();
+        std::fs::create_dir_all(f.repo.join("extra_env")).unwrap();
+        std::fs::write(f.repo.join("extra_env/lib.rs"), "a\n").unwrap();
+        sh(&f.repo, "git", &["add", "-A"]);
+        sh(&f.repo, "git", &["commit", "-qm", "ext"]);
+        let at = sh(&f.repo, "git", &["rev-parse", "HEAD"]);
+        let base = f.base();
+        std::fs::write(base.join(".job_commit"), format!("{at}\n")).unwrap();
+        let same = f.commit("run.py", "print(3)\n");
+        sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
+        assert!(f.prep(&same).is_ok(), "a change outside the listed paths passes");
+        let changed = f.commit("extra_env/lib.rs", "b\n");
+        sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
+        // the newest folder is now h_<same>, at commit `same`
+        assert!(text(f.prep(&changed)).contains("environment changed: extra_env/lib.rs differs between"));
+    }
+
+    #[test]
+    fn no_h_folder_to_copy_is_refused() {
+        let f = fx("on_nobase");
+        assert!(text(f.prep(&f.pushed)).contains("no h_* folder"));
+    }
+
+    #[test]
+    fn a_base_commit_that_is_not_in_the_repo_is_refused_not_guessed() {
+        let f = fx("on_unknownbase");
+        std::fs::create_dir_all(f.home.join("w/h_deadbee")).unwrap();
+        assert!(text(f.prep(&f.pushed)).contains("cannot tell whether the environment changed"));
+    }
+
+    #[test]
+    fn home_and_tilde_expand_on_the_machine_only_and_quotes_survive() {
+        let f = fx("on_quote");
+        let remote = f.dir.join("remote_home");
+        fake_ssh(&f.dir, "remote", &remote);
+        let m = Machine { ssh: "remote".into(), ..f.machine() };
+        std::fs::create_dir_all(remote.join(".pixi/bin")).unwrap();
+        // the machine's pixi
+        let pixi = remote.join("pixi.sh");
+        std::fs::write(&pixi, "[ \"$1 $2 $3\" = \"run --frozen --manifest-path\" ] || exit 9\nshift 4\nexec \"$@\"\n").unwrap();
+        std::fs::write(remote.join(".pixi/bin/pixi"), format!("#!/bin/bash\nexec bash {} \"$@\"\n", pixi.display())).unwrap();
+        let wrap = format!("ssh() {{ bash {} \"$@\"; }}; ", f.ssh.display());
+        let run = |cmd: &str| Command::new("bash").arg("-c").arg(format!("{wrap}{cmd}")).output().unwrap();
+        std::fs::set_permissions(remote.join(".pixi/bin/pixi"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cmd = remote_command(&m, "~/w/h_abc", "proj", 12, &["echo $HOME $JOB_CODE $OMP_NUM_THREADS; pwd; echo \"it's here\"".into()], 5);
+        let r = run(&cmd);
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let out = String::from_utf8_lossy(&r.stdout).to_string();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], format!("{} {}/w/h_abc 12", remote.display(), remote.display()));
+        assert_eq!(lines[1], format!("{}/w/proj", remote.display()));
+        assert_eq!(lines[2], "it's here");
+        assert!(!cmd.contains(&std::env::var("HOME").unwrap()), "nothing of the PC's home goes to the machine");
+        let argv = remote_command(&m, "~/w/h_abc", "proj", 4, &["python".into(), "-c".into(), "print('a b')".into()], 5);
+        let r = run(&argv.replacen("python", "echo", 1));
+        assert_eq!(String::from_utf8_lossy(&r.stdout).trim(), "-c print('a b')", "{}", String::from_utf8_lossy(&r.stderr));
+        // the script has the options of cluster_status.py and the nice level
+        assert!(cmd.contains("ControlMaster=auto") && cmd.contains("nice -n 5"));
+        // $JOB_CODE and $HOME in a word expand on the machine; other `$` text stays literal
+        let r = run(&remote_command(&m, "~/w/h_abc", "proj", 4, &["echo".into(), "$JOB_CODE/a.py".into(), "${HOME}|$JOB_CODEX|$PATHX|it's".into()], 5));
+        assert_eq!(String::from_utf8_lossy(&r.stdout).trim(), format!("{0}/w/h_abc/a.py {0}|$JOB_CODEX|$PATHX|it's", remote.display()), "{}", String::from_utf8_lossy(&r.stderr));
+        assert_eq!(word_q("$JOB_CODE"), "\"$JOB_CODE\"");
+        assert_eq!(word_q(""), "''");
+        // the machine's `env` table: exported before the command, `$NAME` expanded on the machine, quotes kept literal
+        let me = Machine { env: vec![("PIXI_CACHE_DIR".into(), "/tmp/pc-$HOME".into()), ("Q".into(), "a \"b\" `c`".into())], ..m.clone() };
+        let r = run(&remote_command(&me, "~/w/h_abc", "proj", 4, &["echo \"$PIXI_CACHE_DIR|$Q\"".into()], 5));
+        assert_eq!(String::from_utf8_lossy(&r.stdout).trim(), format!("/tmp/pc-{}|a \"b\" `c`", remote.display()), "{}", String::from_utf8_lossy(&r.stderr));
+    }
+
+    fn q(id: &str, state: &str, queued: Option<f64>, share: bool, on: &str) -> JobRecord {
+        JobRecord::from_value(serde_json::json!({"id": id, "on": on, "state": state, "queued_at": queued, "share": share})).unwrap()
+    }
+
+    #[test]
+    fn queue_runs_after_the_running_job_in_order_of_joining() {
+        let mut jobs = vec![q("r", "running", None, false, "node1"), q("b", "waiting", Some(20.0), false, "node1"), q("a", "waiting", Some(10.0), false, "node1")];
+        assert!(!queue_state(&jobs, &jobs[1]).0);
+        assert!(queue_state(&jobs, &jobs[2]).1.unwrap().contains("running r"));
+        jobs[0] = q("r", "done", None, false, "node1");
+        assert!(queue_state(&jobs, &jobs[2]).0, "a joined first");
+        assert_eq!(queue_state(&jobs, &jobs[1]), (false, Some("waiting for node1: queued behind a".into())));
+    }
+
+    #[test]
+    fn other_machines_do_not_block_and_a_shared_running_job_blocks_an_exclusive_one() {
+        let mut jobs = vec![q("r", "running", None, false, "node2"), q("s", "running", None, true, "node1"), q("a", "waiting", Some(10.0), false, "node1")];
+        assert!(!queue_state(&jobs, &jobs[2]).0);
+        jobs[1] = q("s", "done", None, true, "node1");
+        assert!(queue_state(&jobs, &jobs[2]).0, "a job on another machine never blocks");
+    }
+
+    #[test]
+    fn a_share_job_does_not_hold_the_line() {
+        let jobs = vec![q("r", "done", None, false, "node1"), q("sh", "waiting", Some(5.0), true, "node1"), q("a", "waiting", Some(10.0), false, "node1")];
+        assert!(queue_state(&jobs, &jobs[2]).0);
+    }
+
+    fn fetch_fx(name: &str) -> (Fx, JobRecord, PathBuf) {
+        let f = fx(name);
+        let code = f.home.join("w/h_a");
+        std::fs::create_dir_all(code.join("results/sub")).unwrap();
+        std::fs::write(code.join("results/a1.json"), "1").unwrap();
+        std::fs::write(code.join("results/a2.json"), "2").unwrap();
+        std::fs::write(code.join("results/b.csv"), "x").unwrap();
+        let out = f.dir.join("out");
+        let rec = JobRecord::from_value(serde_json::json!({
+            "id": "j1", "state": "running", "on": "node1", "cwd": f.dir.display().to_string(), "code_dir": code.display().to_string(),
+            "fetch": ["a*.json", "b.csv"], "fetch_to": out.display().to_string()
+        }))
+        .unwrap();
+        (f, rec, out)
+    }
+
+    #[test]
+    fn fetch_only_after_success() {
+        let (f, rec, out) = fetch_fx("on_fetch_state");
+        for s in ["failed", "stopped", "lost"] {
+            let mut log = Vec::new();
+            let e = fetch_if_done(&f.ssh(), &["rsync"], (&f.cfg, &[]), &rec, s, Some("n".into()), &mut log);
+            assert_eq!(e, Ended { state: s.into(), note: Some("n".into()), fetched: None });
+            assert!(log.is_empty());
+        }
+        assert!(!out.exists(), "nothing was copied");
+    }
+
+    #[test]
+    fn fetch_after_success_copies_each_glob_and_names_the_files() {
+        let (f, rec, out) = fetch_fx("on_fetch_ok");
+        // rsync reaches the stand-in ssh through -e, as it reaches the real one
+        let mut log = Vec::new();
+        let e = fetch_if_done(&f.ssh(), &["rsync"], (&f.cfg, &[]), &rec, "done", None, &mut log);
+        assert_eq!(e.state, "done", "{:?}", e.note);
+        let mut got = e.fetched.clone().unwrap();
+        got.sort();
+        assert_eq!(got, ["a1.json", "a2.json", "b.csv"]);
+        assert_eq!(std::fs::read_to_string(out.join("a2.json")).unwrap(), "2");
+        assert!(!out.join("sub").exists());
+        let l = String::from_utf8(log).unwrap();
+        assert!(l.starts_with("### fetched 3 file(s) into ") && l.contains("a1.json") && l.contains("b.csv"), "{l}");
+    }
+
+    #[test]
+    fn a_failed_fetch_fails_the_job_with_the_cause() {
+        let (f, mut rec, _) = fetch_fx("on_fetch_bad");
+        let bin = f.dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake_rsync = bin.join("rsync.sh");
+        std::fs::write(&fake_rsync, "echo 'rsync: link_stat failed: No such file' >&2\nexit 23\n").unwrap();
+        rec.set("fetch", serde_json::json!(["a*.json"]));
+        let e = fetch_if_done(&f.ssh(), &["bash", fake_rsync.to_str().unwrap()], (&f.cfg, &[]), &rec, "done", None, &mut Vec::new());
+        assert_eq!(e.state, "failed");
+        let note = e.note.unwrap();
+        assert!(note.contains("fetch from node1 failed: fetch of \"a*.json\" from node1 failed (rsync exit 23)"), "{note}");
+    }
+}

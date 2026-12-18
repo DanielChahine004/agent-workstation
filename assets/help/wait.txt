@@ -1,0 +1,10 @@
+usage: job wait [-h] [--through-stall] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help       show this help message and exit
+  --through-stall  keep waiting even if the job is marked 'may be stuck' (without it, exit 97
+                   means the job is STILL RUNNING, not stopped; a job that itself failed with exit
+                   code 97 makes `job wait` exit 1)

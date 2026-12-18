@@ -1,0 +1,775 @@
+//! The one-shot status the CLI prints (`ls`, `top`, `json`): job records with live readings, the machine, the projects.
+//! Python's `Sampler().status()` (job.py:12448-12900), without the agents scan (stage 4) and the disk reading.
+
+use super::ctx::{Ctx, Res};
+use super::held::{dead_dep, disk_getter};
+use super::text::{fail_kind, job_name};
+use crate::core::record::JobRecord;
+use crate::core::state::JobCache;
+use crate::core::{when, Error};
+use crate::run::backend::{Backend, JobStats};
+use crate::run::control::reconcile;
+use crate::run::proc;
+use crate::run::platform;
+use regex::Regex;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// Jobs that ended this long ago still show in `job ls`.
+pub const RECENT_S: f64 = 24.0 * 3600.0;
+/// The display name of a project folder: its `[project_aliases]` entry (old name -> current name) of the config.
+fn alias(ctx: &Ctx, n: &str) -> String {
+    // fallback: a name with no alias is shown as it is
+    ctx.cfg.project_aliases.iter().find(|(a, _)| a == n).map(|(_, b)| b.clone()).unwrap_or_else(|| n.to_string())
+}
+
+/// The folders whose first sub-folder names a project: `project_roots`, `win_code`, then `opt_root` (flagged: only a folder the docs
+/// scan knows is a project there).
+fn bases(ctx: &Ctx) -> Vec<(String, bool)> {
+    let mut v: Vec<(String, bool)> = ctx.cfg.project_roots.iter().map(|p| (p.display().to_string(), false)).collect();
+    if let Some(w) = &ctx.cfg.win_code {
+        v.push((w.display().to_string(), false));
+    }
+    v.push((ctx.cfg.opt_root.display().to_string(), true));
+    v
+}
+
+/// The project a job's cwd lies in, for display. A stored project that is not the cwd's last part was chosen on purpose
+/// (`--project`, or the script's project): kept. A folder under `~/opt` counts when it has a plan (`web::docs`).
+pub fn project_now(ctx: &Ctx, cwd: Option<&str>, stored: Option<&str>) -> String {
+    // fallback: an absent text reads as empty, as Python
+    let p = cwd.unwrap_or("").replace('\\', "/");
+    let p = p.trim_end_matches('/');
+    // fallback: an absent text reads as empty, as Python
+    let last = p.rsplit('/').next().unwrap_or("");
+    if let Some(s) = stored.filter(|s| !s.is_empty() && *s != last) {
+        return alias(ctx, s);
+    }
+    for (base, is_opt) in bases(ctx) {
+        if let Some(rest) = p.strip_prefix(&format!("{base}/")) {
+            // fallback: a split always yields a first piece; the default is never used
+            let top = rest.split('/').next().unwrap_or("");
+            if is_opt && !crate::web::docs::view::is_opt_project(&ctx.cfg, top) {
+                continue;
+            }
+            // fallback: a name with no alias keeps itself, as Python
+            return alias(ctx, top);
+        }
+    }
+    // fallback: a name with no alias keeps itself, as Python
+    alias(ctx, stored.filter(|s| !s.is_empty()).unwrap_or(last))
+}
+
+// ---------------------------------------------------------------- progress
+
+fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(pat).expect("fixed pattern"))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Progress {
+    pub done: Option<f64>,
+    pub total: Option<f64>,
+    pub frac: f64,
+    pub label: String,
+    pub at: f64,
+}
+
+/// Latest progress a job reported in its log: `PROGRESS 6/13 [label]` or `PROGRESS 46% [label]` (anywhere in the line), or a
+/// tqdm bar, in the last 16 kB. None if the log has neither or does not exist.
+pub fn log_progress(path: &str) -> Option<Progress> {
+    use std::io::{Read, Seek, SeekFrom};
+    static EXPLICIT: OnceLock<Regex> = OnceLock::new();
+    static TQDM: OnceLock<Regex> = OnceLock::new();
+    static SPLIT: OnceLock<Regex> = OnceLock::new();
+    // fallback: a log or /proc file that is gone or unreadable gives no reading, as Python returns None
+    let md = std::fs::metadata(path).ok()?;
+    // fallback: a log or /proc file that is gone or unreadable gives no reading, as Python returns None
+    let mut f = std::fs::File::open(path).ok()?;
+    // fallback: a log or /proc file that is gone or unreadable gives no reading, as Python returns None
+    f.seek(SeekFrom::Start(md.len().saturating_sub(16384))).ok()?;
+    let mut b = Vec::new();
+    // fallback: a log or /proc file that is gone or unreadable gives no reading, as Python returns None
+    f.read_to_end(&mut b).ok()?;
+    let data = String::from_utf8_lossy(&b).into_owned();
+    // fallback: a log or /proc file that is gone or unreadable gives no reading, as Python returns None
+    let mtime = md.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
+    let explicit = re(&EXPLICIT, r"PROGRESS\s+(?:(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*%)\s*(.*)");
+    let tqdm = re(&TQDM, r"(\d+)%\|[^|\n]*\|\s*(\d+)/(\d+)");
+    let lines: Vec<&str> = re(&SPLIT, r"[\r\n]+").split(&data).collect();
+    for line in lines.iter().rev() {
+        if let Some(m) = explicit.captures(line) {
+            let label: String = m[4].trim().chars().take(80).collect();
+            if let Some(d) = m.get(1) {
+                let (done, total): (f64, f64) = (d.as_str().parse().expect("the pattern matched digits only"), m[2].parse().expect("the pattern matched digits only"));
+                if total <= 0.0 {
+                    continue;
+                }
+                return Some(Progress { done: Some(done), total: Some(total), frac: (done / total).min(1.0), label, at: mtime });
+            }
+            let pct: f64 = m[3].parse().expect("the pattern matched digits only");
+            return Some(Progress { done: None, total: None, frac: (pct / 100.0).min(1.0), label, at: mtime });
+        }
+        if let Some(m) = tqdm.captures(line) {
+            let (done, total): (f64, f64) = (m[2].parse().expect("the pattern matched digits only"), m[3].parse().expect("the pattern matched digits only"));
+            if total > 0.0 {
+                return Some(Progress { done: Some(done), total: Some(total), frac: (done / total).min(1.0), label: String::new(), at: mtime });
+            }
+        }
+    }
+    None
+}
+
+/// Seconds left in a job, or None. `steps` is `(time, frac, done)` at each change, starting with the first value seen.
+pub fn time_left(elapsed: f64, pr: &Progress, steps: &[(f64, f64, Option<f64>)]) -> Option<f64> {
+    let f = pr.frac;
+    if steps.len() >= 3 && f < 1.0 {
+        let d: Vec<f64> = steps.windows(2).map(|w| w[1].0 - w[0].0).collect();
+        let d = &d[d.len().saturating_sub(5)..];
+        let df = (steps[steps.len() - 1].1 - steps[steps.len() - 1 - d.len()].1) / d.len() as f64;
+        if df > 0.0 {
+            return Some((d.iter().sum::<f64>() / d.len() as f64 * (1.0 - f) / df).round_ties_even());
+        }
+    }
+    if pr.done.is_none() && (0.02..1.0).contains(&f) && elapsed > 60.0 {
+        return Some((elapsed * (1.0 - f) / f).round_ties_even());
+    }
+    None
+}
+
+type Steps = Vec<(f64, f64, Option<f64>)>;
+
+/// The steps stored in a progress file. A missing file is empty. A damaged file (SCHEMA.md convention 3, and Python's
+/// `except (OSError, ValueError)`) is read as empty too, and logged once per file with the file named.
+fn read_steps(path: &std::path::Path) -> Res<Steps> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => match serde_json::from_str::<Vec<Vec<Value>>>(&t) {
+            Ok(rows) => Ok(rows
+                .into_iter()
+                // fallback: an absent figure counts as 0, as Python
+                .map(|r| (r.first().and_then(Value::as_f64).unwrap_or(0.0), r.get(1).and_then(Value::as_f64).unwrap_or(0.0), r.get(2).and_then(Value::as_f64)))
+                .collect()),
+            Err(e) => {
+                crate::core::fallback::used_once(&path.display().to_string(), "damaged progress file", format!("{}: not a list of steps: {e}", path.display()), "no steps");
+                Ok(vec![])
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(Error::io("read", path, e).into()),
+    }
+}
+
+/// Times at which the job's progress changed, kept in `state/progress` so a restart does not lose them.
+fn steps_of(ctx: &Ctx, j: &JobRecord, pr: &Progress) -> Res<Steps> {
+    let path = ctx.state.progress_path(j.id());
+    let mut st = read_steps(&path)?;
+    let key = ((pr.frac * 1e6).round_ties_even() / 1e6, pr.done);
+    // the preview server shows the steps kept so far and keeps none of its own
+    if st.last().is_none_or(|l| (l.1, l.2) != key) && j.state() == "running" && !crate::core::state::is_shadow() {
+        // a paused job's progress does not move; a resume is not a step
+        st.push(((when::now() * 10.0).round_ties_even() / 10.0, key.0, key.1));
+        crate::core::state::create_dir_all(&ctx.state.progress_dir())?;
+        let rows: Vec<Value> = st.iter().map(|s| json!([s.0, s.1, s.2])).collect();
+        let text = serde_json::to_string(&rows).expect("json");
+        crate::core::state::write_atomic(&path, text.as_bytes(), crate::core::state::Mode::Default)?;
+    }
+    Ok(st)
+}
+
+/// Python's `format(x, "g")`.
+pub fn fmt_g(x: f64) -> String {
+    if x == 0.0 {
+        return "0".into();
+    }
+    let s = format!("{:.5e}", x);
+    let (mant, e) = s.split_once('e').expect("exponent");
+    let e: i32 = e.parse().expect("int exponent");
+    if (-4..6).contains(&e) {
+        let digits = (5 - e).max(0) as usize;
+        let t = format!("{x:.digits$}");
+        if t.contains('.') {
+            t.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            t
+        }
+    } else {
+        let m = if mant.contains('.') { mant.trim_end_matches('0').trim_end_matches('.') } else { mant };
+        format!("{m}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs())
+    }
+}
+
+/// The "may be stuck" text of a running job whose stall mark is not hidden by output after it; None otherwise.
+pub fn stall_note(j: &JobRecord, now: f64) -> Option<String> {
+    if j.state() != "running" {
+        return None;
+    }
+    let st = j.get("stalled").filter(|v| v.is_number()).and_then(Value::as_f64).filter(|x| *x != 0.0)?;
+    let log = j.str("log")?;
+    // fallback: a log or /proc file that is gone or unreadable gives no reading, as Python returns None
+    let mtime = std::fs::metadata(log).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
+    if mtime > st {
+        return None;
+    }
+    Some(format!("May be stuck: no output for {} min", (((now - st) / 60.0).round_ties_even() as i64).max(1)))
+}
+
+// ---------------------------------------------------------------- machine
+
+#[derive(Debug, Clone)]
+pub struct Gpu {
+    pub name: String,
+    pub util: i64,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub temp: Option<f64>,
+    pub fan: Option<f64>,
+    pub power: Option<f64>,
+    pub power_limit: Option<f64>,
+    pub throttle: Vec<&'static str>,
+}
+
+/// One reading of the GPU from `nvidia-smi`. No `nvidia-smi` on the machine means no GPU (None); one that fails is an error.
+pub fn gpu_info() -> Res<Option<Gpu>> {
+    let smi = if std::path::Path::new("/usr/lib/wsl/lib/nvidia-smi").exists() { "/usr/lib/wsl/lib/nvidia-smi" } else { "nvidia-smi" };
+    let o = match proc::run(
+        Command::new(smi).args([
+            "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,fan.speed,power.draw,power.limit,clocks_throttle_reasons.active",
+            "--format=csv,noheader,nounits",
+        ]),
+        Some(Duration::from_secs(4)),
+    ) {
+        Ok(o) => o,
+        Err(Error::Other(m)) if m.contains("No such file") => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if !o.succeeded() {
+        return Err(Error::Other(format!("nvidia-smi failed: {}", o.stderr.trim())).into());
+    }
+    parse_gpu(&o.stdout).map(Some)
+}
+
+pub fn parse_gpu(text: &str) -> Res<Gpu> {
+    let line = text.lines().next().ok_or_else(|| Error::Other("nvidia-smi printed nothing".into()))?;
+    let f: Vec<&str> = line.split(',').map(str::trim).collect();
+    if f.len() < 9 {
+        return Err(Error::Other(format!("nvidia-smi: unexpected line {line:?}")).into());
+    }
+    let bad = |what: &str| Error::Other(format!("nvidia-smi: bad {what} in {line:?}"));
+    // fallback: a field that does not parse is None, as Python
+    let num = |x: &str| x.parse::<f64>().ok();
+    // fallback: a mask that does not parse counts as 0 flags, as Python
+    let bits = i64::from_str_radix(f[8].trim_start_matches("0x"), 16).unwrap_or(0);
+    let throttle: Vec<&'static str> = [(0x40, "hardware thermal"), (0x20, "software thermal"), (0x08, "hardware slowdown"), (0x80, "power brake"), (0x04, "power cap")]
+        .iter()
+        .filter(|(b, _)| bits & b != 0)
+        .map(|(_, w)| *w)
+        .collect();
+    Ok(Gpu {
+        name: f[0].to_string(),
+        util: f[1].parse().map_err(|_| bad("utilization"))?,
+        mem_used: f[2].parse::<u64>().map_err(|_| bad("memory.used"))? << 20,
+        mem_total: f[3].parse::<u64>().map_err(|_| bad("memory.total"))? << 20,
+        temp: num(f[4]),
+        fan: num(f[5]),
+        power: num(f[6]),
+        power_limit: num(f[7]),
+        throttle,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct Machine {
+    pub ncpu: usize,
+    pub load: [f64; 3],
+    pub cpu_busy: f64,
+    pub mem_total: u64,
+    pub mem_avail: u64,
+    pub swap_used: u64,
+    pub swap_free: u64,
+    pub swap_total: u64,
+    pub gpu: Option<Gpu>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProjectRow {
+    pub project: String,
+    pub jobs: u64,
+    pub queued: u64,
+    pub paused: u64,
+    pub cpu_now: i64,
+    pub mem: u64,
+    pub unmanaged_cpu: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Unmanaged {
+    pub pid: u32,
+    pub cpu_now: i64,
+    pub rss: u64,
+    pub project: Option<String>,
+    pub cmd: String,
+}
+
+pub struct Status {
+    pub t: f64,
+    pub machine: Machine,
+    pub jobs: Vec<JobRecord>,
+    pub gpu_queue: Vec<String>,
+    pub projects: Vec<ProjectRow>,
+    pub unmanaged: Vec<Unmanaged>,
+    pub bad_records: usize,
+    /// `(file name, cause)` of each unreadable record file.
+    pub bad_files: Vec<(String, String)>,
+}
+
+struct Take {
+    at: Instant,
+    jobs: Vec<JobRecord>,
+    cg: HashMap<String, JobStats>,
+    procs: HashMap<u32, (u64, u64)>,
+    cpu: (u64, u64),
+    bad: usize,
+    bad_files: Vec<(String, String)>,
+}
+
+fn read(p: &str) -> Res<String> {
+    std::fs::read_to_string(p).map_err(|e| Error::io("read", std::path::Path::new(p), e).into())
+}
+
+fn cpu_ticks() -> Res<(u64, u64)> {
+    let t = read("/proc/stat")?;
+    // fallback: an absent text reads as empty, as Python
+    let first = t.lines().next().unwrap_or("");
+    let v: Vec<u64> = first
+        .split_whitespace()
+        .skip(1)
+        .map(|x| x.parse::<u64>().map_err(|e| Error::Other(format!("/proc/stat: {x:?} is not a number: {e}"))))
+        .collect::<std::result::Result<_, _>>()?;
+    if v.len() < 4 {
+        return Err(Error::Other(format!("/proc/stat: unexpected first line {first:?}")).into());
+    }
+    // fallback: an absent figure counts as 0, as Python
+    Ok((v.iter().sum(), v[3] + v.get(4).copied().unwrap_or(0)))
+}
+
+/// `pid -> (utime + stime ticks, resident bytes)` for every readable process.
+fn scan_procs() -> Res<HashMap<u32, (u64, u64)>> {
+    let page = rustix::param::page_size() as u64;
+    let mut out = HashMap::new();
+    let proc = std::path::Path::new("/proc");
+    for e in std::fs::read_dir(proc).map_err(|e| Error::io("read_dir", proc, e))? {
+        let e = e.map_err(|e| Error::io("read_dir", proc, e))?;
+        // not a process folder (`cpuinfo`, `self`, ...)
+        // fallback: a folder under /proc whose name is not a number is not a process
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        let stat = std::path::PathBuf::from(format!("/proc/{pid}/stat"));
+        let Some(s) = crate::core::fallback::gone(std::fs::read_to_string(&stat), "process table", &stat) else { continue };
+        let bad = || Error::Other(format!("{}: unexpected format: {s:?}", stat.display()));
+        let i = s.rfind(')').ok_or_else(bad)?;
+        let rest: Vec<&str> = s[i + 2..].split_whitespace().collect();
+        let field = |k: usize| rest.get(k).ok_or_else(bad)?.parse::<u64>().map_err(|_| bad());
+        out.insert(pid, (field(11)? + field(12)?, field(21)? * page));
+    }
+    Ok(out)
+}
+
+fn take(ctx: &Ctx, be: &dyn Backend, do_reconcile: bool, cache: &mut JobCache) -> Res<Take> {
+    let at = Instant::now();
+    let scan = cache.scan(&ctx.state)?;
+    let mut jobs = scan.jobs;
+    if do_reconcile {
+        reconcile(&ctx.state, be, &mut jobs)?;
+    }
+    let mut cg = HashMap::new();
+    for j in &jobs {
+        if matches!(j.state(), "running" | "paused") && j.str("cgroup").is_some_and(|c| !c.is_empty()) {
+            if let Some(mut s) = be.stats(j) {
+                if j.state() != "running" {
+                    s.runnable = None;
+                }
+                cg.insert(j.id().to_string(), s);
+            }
+        }
+    }
+    let (mut bad, mut bad_files) = (scan.bad_records, scan.bad_files);
+    if do_reconcile {
+        for (file, cause) in be.damaged()? {
+            bad += 1;
+            bad_files.push((file, cause));
+        }
+    }
+    Ok(Take { at, jobs, cg, procs: scan_procs()?, cpu: cpu_ticks()?, bad, bad_files })
+}
+
+fn round_to(x: f64, places: i32) -> f64 {
+    let m = 10f64.powi(places);
+    (x * m).round_ties_even() / m
+}
+
+/// Take two samples 0.6 s apart and work out what every job and the machine are doing right now.
+pub fn status(ctx: &Ctx) -> Res<Status> {
+    status_with(ctx, &mut JobCache::new())
+}
+
+/// [`status`] with a job cache that outlives the call: the server keeps one, so a record caught half-written between two samples
+/// is shown from its last good copy.
+pub fn status_with(ctx: &Ctx, cache: &mut JobCache) -> Res<Status> {
+    let be = ctx.be()?;
+    // the preview server marks no job lost: it writes nothing
+    let first = take(ctx, be, !crate::core::state::is_shadow(), cache)?;
+    let mut runs: HashMap<String, Vec<f64>> = HashMap::new();
+    for (id, s) in &first.cg {
+        if let Some(r) = s.runnable {
+            runs.insert(id.clone(), vec![r as f64]);
+        }
+    }
+    std::thread::sleep(Duration::from_millis(600));
+    let cur = take(ctx, be, false, cache)?;
+    let dt = cur.at.duration_since(first.at).as_secs_f64().max(1e-3);
+    let now = when::now();
+    let ncpu = platform::ncpu()?;
+    let mut jobs = cur.jobs;
+    for j in jobs.iter_mut() {
+        let id = j.id().to_string();
+        if let Some(s) = cur.cg.get(&id) {
+            let p = first.cg.get(&id);
+            match p {
+                Some(p) => j.set("cpu_now", ((s.cpu_usec as f64 - p.cpu_usec as f64) / 1e6 / dt * 100.0).round_ties_even() as i64),
+                None => j.set("cpu_now", Value::Null),
+            }
+            // fallback: an unmeasured value is shown as null, as Python None
+            j.set("mem_now", s.mem.map(Value::from).unwrap_or(Value::Null));
+            // fallback: an unmeasured value is shown as null, as Python None
+            j.set("pids", s.pids.map(Value::from).unwrap_or(Value::Null));
+            // fallback: an unmeasured value is shown as null, as Python None
+            j.set("mem_peak", s.mem_peak.map(Value::from).unwrap_or(Value::Null));
+            if let (Some(a), Some(b)) = (s.io, p.and_then(|p| p.io)) {
+                j.set("io_read", ((a.0 as f64 - b.0 as f64) / dt).round_ties_even().max(0.0) as i64);
+                j.set("io_write", ((a.1 as f64 - b.1 as f64) / dt).round_ties_even().max(0.0) as i64);
+            }
+            j.set("cpu_sec", round_to(s.cpu_usec as f64 / 1e6, 1));
+            // oversubscription: ready-to-run threads well above the allowance
+            match s.runnable {
+                None => {
+                    runs.remove(&id);
+                }
+                Some(n) => {
+                    let r = runs.entry(id.clone()).or_default();
+                    r.push(n as f64);
+                    let keep = r.len().saturating_sub(20);
+                    r.drain(..keep);
+                    let avg = r.iter().sum::<f64>() / r.len() as f64;
+                    // fallback: a job with no thread count uses the CPU count, as Python
+                    let thr = j.f64("threads").filter(|t| *t != 0.0).unwrap_or(ncpu as f64);
+                    j.set("runnable", avg.round_ties_even() as i64);
+                    if r.len() >= 2 && avg > (2.0 * thr).max(thr + 8.0) {
+                        j.set("oversub", true);
+                    }
+                }
+            }
+        }
+        j.remove("env_file");
+        if j.bool("name_set") != Some(true) && j.str("cmd").is_some_and(|c| !c.is_empty()) {
+            let n = job_name(j.str("cmd").expect("checked"));
+            j.set("name", n);
+        }
+        // fallback: an absent figure counts as 0, as Python
+        let paused = j.f64("paused_sec").unwrap_or(0.0) + if j.state() == "paused" { j.f64("paused_at").filter(|x| *x != 0.0).map(|a| now - a).unwrap_or(0.0) } else { 0.0 };
+        if j.state() == "held" {
+            j.set("elapsed", Value::Null);
+        } else {
+            // fallback: a job with no such time counts as now, as Python
+            let end = j.f64("ended").filter(|x| *x != 0.0).unwrap_or(now);
+            // fallback: a job with no such time counts as now, as Python
+            let start = j.f64("started").filter(|x| *x != 0.0).or_else(|| j.f64("submitted").filter(|x| *x != 0.0)).unwrap_or(now);
+            j.set("elapsed", (end - start - paused).round_ties_even() as i64);
+        }
+        let fk = fail_kind(j.state(), j.str("note"), j.get("exit"), j.str("cmd"), j.bool("check") == Some(true));
+        // fallback: an unmeasured value is shown as null, as Python None
+        j.set("fail_kind", fk.map(Value::from).unwrap_or(Value::Null));
+        if matches!(j.state(), "running" | "paused") {
+            if let Some(log) = j.str("log").filter(|l| !l.is_empty()).map(String::from) {
+                if let Some(pr) = log_progress(&log) {
+                    let steps = steps_of(ctx, j, &pr)?;
+                    // fallback: an absent figure counts as 0, as Python
+                    let elapsed = j.f64("elapsed").unwrap_or(0.0);
+                    let left = time_left(elapsed, &pr, &steps);
+                    let mut m = Map::new();
+                    // fallback: an unmeasured value is shown as null, as Python None
+                    m.insert("done".into(), pr.done.map(Value::from).unwrap_or(Value::Null));
+                    // fallback: an unmeasured value is shown as null, as Python None
+                    m.insert("total".into(), pr.total.map(Value::from).unwrap_or(Value::Null));
+                    m.insert("frac".into(), json!(pr.frac));
+                    m.insert("label".into(), json!(pr.label));
+                    m.insert("at".into(), json!(pr.at));
+                    // fallback: an unmeasured value is shown as null, as Python None
+                    m.insert("left".into(), left.map(Value::from).unwrap_or(Value::Null));
+                    // the times progress moved, for the page's time-left marks (the last 80)
+                    let last: Vec<Value> = steps[steps.len().saturating_sub(80)..].iter().map(|s| json!([s.0, s.1, s.2])).collect();
+                    m.insert("steps".into(), Value::Array(last));
+                    j.set("progress", Value::Object(m));
+                }
+            }
+        }
+    }
+    // a cluster job belongs to its node's column on the Map, not to this PC's gauges (job.py 12846);
+    // a job run with `job run --on MACHINE` names its machine in its record, which wins
+    for j in jobs.iter_mut() {
+        let on = j.str("on").filter(|o| !o.is_empty()).map(String::from);
+        // fallback: older records and hand-built ssh runs have no `on`; the machine is read from the ssh command, as Python's Map does
+        let node = on.or_else(|| j.str("cmd").and_then(|c| super::cluster::job_node(c, &ctx.cfg.cluster_nodes)).map(String::from));
+        // fallback: a job that runs on no cluster node has node null, as Python None
+        j.set("node", node.map(Value::from).unwrap_or(Value::Null));
+    }
+    for (jid, n) in super::cluster::node_queue_order(&jobs, &ctx.cfg.cluster_nodes) {
+        let j = jobs.iter_mut().find(|j| j.id() == jid).expect("an id from the list");
+        j.set("node_place", n);
+    }
+    // jobs shown: live and held ones, then the last 30 that ended in the last 24 h
+    // fallback: a job with no such time counts as now, as Python
+    let recent = |j: &JobRecord| now - j.f64("ended").filter(|x| *x != 0.0).unwrap_or(now) < RECENT_S;
+    let keep: Vec<JobRecord> = jobs.iter().filter(|j| j.is_live() || j.state() == "held" || recent(j)).cloned().collect();
+    let mut shown: Vec<JobRecord> = keep.iter().filter(|j| j.is_live() || j.state() == "held").cloned().collect();
+    let ended: Vec<JobRecord> = keep.iter().filter(|j| !j.is_live() && j.state() != "held").cloned().collect();
+    shown.extend(ended[ended.len().saturating_sub(30)..].iter().cloned());
+    for j in shown.iter_mut() {
+        let now_p = project_now(ctx, j.str("cwd"), j.str("project"));
+        if Some(now_p.as_str()) != j.str("project") {
+            // fallback: an unmeasured value is shown as null, as Python None
+            let old = j.get("project").cloned().unwrap_or(Value::Null);
+            j.set("project_rec", old);
+            j.set("project", now_p);
+        }
+    }
+    let by_id: HashMap<String, JobRecord> = jobs.iter().map(|j| (j.id().to_string(), j.clone())).collect();
+    let disk = disk_getter(ctx);
+    let get = |id: &str| by_id.get(id).cloned().or_else(|| disk(id));
+    for j in shown.iter_mut() {
+        if j.state() == "held" {
+            // fallback: an unmeasured value is shown as null, as Python None
+            j.set("dead_dep", dead_dep(j, &get).map(Value::from).unwrap_or(Value::Null));
+            j.set("needs_ok", super::held::needs_ok(j));
+        }
+    }
+    // unmanaged heavy processes: anything burning CPU outside the jobs slice
+    let clk = rustix::param::clock_ticks_per_second() as f64;
+    let jobs_cg = format!("/{}/", jobs_slice_name(ctx));
+    let mut unmanaged: Vec<Unmanaged> = Vec::new();
+    for (pid, (ticks, rss)) in &cur.procs {
+        let Some(prev) = first.procs.get(pid) else { continue };
+        let pct = (ticks.saturating_sub(prev.0)) as f64 / clk / dt * 100.0;
+        if pct < 40.0 || *pid == std::process::id() {
+            continue;
+        }
+        if let Some((managed, cmd, project)) = proc_detail(ctx, *pid, &jobs_cg) {
+            if !managed {
+                unmanaged.push(Unmanaged { pid: *pid, cpu_now: pct.round_ties_even() as i64, rss: *rss, project, cmd: cmd.chars().take(200).collect() });
+            }
+        }
+    }
+    unmanaged.sort_by_key(|u| std::cmp::Reverse(u.cpu_now));
+    // machine
+    let (t1, i1) = first.cpu;
+    let (t2, i2) = cur.cpu;
+    let busy = 100.0 * (1.0 - (i2.saturating_sub(i1)) as f64 / (t2.saturating_sub(t1)).max(1) as f64);
+    let mi = platform::parse_meminfo(&read("/proc/meminfo")?)?;
+    let mget = |k: &str| mi.get(k).copied().ok_or_else(|| Error::Other(format!("/proc/meminfo has no {k}")));
+    let la = read("/proc/loadavg")?;
+    let lv: Vec<f64> = la
+        .split_whitespace()
+        .take(3)
+        .map(|x| x.parse::<f64>().map_err(|e| Error::Other(format!("/proc/loadavg: {x:?} is not a number: {e}"))))
+        .collect::<std::result::Result<_, _>>()?;
+    if lv.len() < 3 {
+        return Err(Error::Other(format!("/proc/loadavg: unexpected text {la:?}")).into());
+    }
+    let (swap_total, swap_free) = (mget("SwapTotal")?, mget("SwapFree")?);
+    let machine = Machine {
+        ncpu,
+        load: [round_to(lv[0], 2), round_to(lv[1], 2), round_to(lv[2], 2)],
+        cpu_busy: round_to(busy, 1),
+        mem_total: mget("MemTotal")?,
+        mem_avail: mget("MemAvailable")?,
+        swap_used: swap_total.saturating_sub(swap_free),
+        swap_free,
+        swap_total,
+        gpu: gpu_info()?,
+    };
+    // projects: per-project sums of the live jobs, plus the unmanaged load
+    let mut projects: Vec<ProjectRow> = Vec::new();
+    let row = |name: &str, projects: &mut Vec<ProjectRow>| -> usize {
+        if let Some(i) = projects.iter().position(|p| p.project == name) {
+            return i;
+        }
+        projects.push(ProjectRow { project: name.to_string(), jobs: 0, queued: 0, paused: 0, cpu_now: 0, mem: 0, unmanaged_cpu: 0 });
+        projects.len() - 1
+    };
+    for j in shown.iter().filter(|j| j.is_live()) {
+        // fallback: an absent text reads as empty, as Python
+        let i = row(j.str("project").unwrap_or(""), &mut projects);
+        let p = &mut projects[i];
+        p.jobs += (j.state() == "running") as u64;
+        p.paused += (j.state() == "paused") as u64;
+        p.queued += matches!(j.state(), "queued" | "starting" | "waiting") as u64;
+        // fallback: an absent figure counts as 0, as Python
+        p.cpu_now += j.i64("cpu_now").unwrap_or(0);
+        // fallback: an absent figure counts as 0, as Python
+        p.mem += j.f64("mem_now").unwrap_or(0.0) as u64;
+    }
+    for u in &unmanaged {
+        // fallback: a process with no project is listed as (other), as Python
+        let i = row(u.project.as_deref().unwrap_or("(other)"), &mut projects);
+        projects[i].unmanaged_cpu += u.cpu_now;
+    }
+    projects.sort_by_key(|p| std::cmp::Reverse(p.cpu_now + p.unmanaged_cpu));
+    let gpu_queue: Vec<String> = jobs.iter().filter(|j| j.bool("gpu") == Some(true) && matches!(j.state(), "starting" | "queued")).map(|j| j.id().to_string()).collect();
+    unmanaged.truncate(12);
+    Ok(Status { t: now, machine, jobs: shown, gpu_queue, projects, unmanaged, bad_records: cur.bad, bad_files: cur.bad_files.clone() })
+}
+
+pub(crate) fn jobs_slice_name(ctx: &Ctx) -> &'static str {
+    if ctx.test_units {
+        super::ctx::TEST_JOBS_SLICE
+    } else {
+        "jobs.slice"
+    }
+}
+
+/// `(managed, command line, project)` of a process; None if it is gone.
+pub(crate) fn proc_detail(ctx: &Ctx, pid: u32, jobs_cg: &str) -> Option<(bool, String, Option<String>)> {
+    let cg_path = std::path::PathBuf::from(format!("/proc/{pid}/cgroup"));
+    let cg = crate::core::fallback::gone(std::fs::read_to_string(&cg_path), "process detail", &cg_path)?;
+    let cmd_path = std::path::PathBuf::from(format!("/proc/{pid}/cmdline"));
+    let cmd = crate::core::fallback::gone(std::fs::read(&cmd_path), "process detail", &cmd_path).map(|b| String::from_utf8_lossy(&b).replace('\0', " ").trim().to_string())?;
+    // fallback: an unreadable /proc link shows empty
+    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).map(|p| p.display().to_string()).unwrap_or_default();
+    let mut project = ctx.cfg.project_roots.iter().find_map(|r| {
+        // fallback: a working directory outside every project root belongs to no project
+        std::path::Path::new(&cwd).strip_prefix(r).ok().and_then(|p| p.components().next()).map(|c| c.as_os_str().to_string_lossy().into_owned())
+    });
+    if project.is_none() {
+        static R: OnceLock<Regex> = OnceLock::new();
+        project = re(&R, r"/Code/([^/\s]+)/").captures(&cmd).map(|m| m[1].to_string());
+    }
+    Some((cg.contains(jobs_cg), cmd, project))
+}
+
+/// The status as the `json` command prints it. Keys of features built in later stages (agents, headline, disks) are absent.
+pub fn to_json(s: &Status) -> Value {
+    let g = &s.machine.gpu;
+    let gpu = g.as_ref().map(|g| {
+        json!({"name": g.name, "util": g.util, "mem_used": g.mem_used, "mem_total": g.mem_total, "temp": g.temp, "fan": g.fan,
+               "power": g.power, "power_limit": g.power_limit, "throttle": g.throttle})
+    });
+    let m = &s.machine;
+    let mut v = json!({
+        "t": s.t,
+        "machine": {"ncpu": m.ncpu, "load": m.load, "cpu_busy": m.cpu_busy, "mem_total": m.mem_total, "mem_avail": m.mem_avail,
+                    "swap_used": m.swap_used, "swap_free": m.swap_free, "swap_total": m.swap_total, "gpu": gpu},
+        "jobs": s.jobs.iter().map(record_value).collect::<Vec<_>>(),
+        "gpu_queue": s.gpu_queue,
+        "projects": s.projects.iter().map(|p| json!({"project": p.project, "jobs": p.jobs, "queued": p.queued, "paused": p.paused,
+            "cpu_now": p.cpu_now, "mem": p.mem, "unmanaged_cpu": p.unmanaged_cpu})).collect::<Vec<_>>(),
+        "unmanaged": s.unmanaged.iter().map(|u| json!({"pid": u.pid, "cpu_now": u.cpu_now, "rss": u.rss, "project": u.project, "cmd": u.cmd})).collect::<Vec<_>>(),
+        "bad_records": s.bad_records,
+    });
+    // each unreadable record file by name and cause (only when there is one: Python's status has no such key)
+    if !s.bad_files.is_empty() {
+        v["bad_files"] = json!(s.bad_files.iter().map(|(f, e)| json!({"file": f, "error": e})).collect::<Vec<_>>());
+    }
+    v
+}
+
+/// A record as a JSON object (key order kept).
+pub fn record_value(j: &JobRecord) -> Value {
+    let mut m = Map::new();
+    for k in j.keys() {
+        // fallback: an unmeasured value is shown as null, as Python None
+        m.insert(k.clone(), j.get(k).cloned().unwrap_or(Value::Null));
+    }
+    Value::Object(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn damaged_progress_file_is_empty_and_logged_once() {
+        // Review finding: `[[1.0, 0.1` made the whole `job ls` fail; Python reads it as no steps.
+        let d = crate::core::testutil::scratch("progress_damaged");
+        let p = d.join("1217-120500-ab01.json");
+        std::fs::write(&p, "[[1.0, 0.1").unwrap();
+        assert!(read_steps(&p).unwrap().is_empty());
+        let key = format!("damaged progress file\0{}", p.display());
+        assert!(!crate::core::fallback::used_once(&p.display().to_string(), "damaged progress file", "x", "x"), "first read logs; a second does not: {key}");
+        std::fs::write(&p, "[[1.5, 0.25, null]]").unwrap();
+        assert_eq!(read_steps(&p).unwrap(), vec![(1.5, 0.25, None)]);
+        assert!(read_steps(&d.join("missing.json")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn g_format_as_python() {
+        // Values from Python's format(x, "g").
+        for (x, want) in [(6.0, "6"), (13.0, "13"), (0.5, "0.5"), (1e6, "1e+06"), (123456.0, "123456"), (1234567.0, "1.23457e+06"), (0.0001, "0.0001"), (0.00001, "1e-05"), (2.5, "2.5")] {
+            assert_eq!(fmt_g(x), want, "{x}");
+        }
+    }
+
+    #[test]
+    fn progress_forms() {
+        let d = crate::core::testutil::scratch("progress");
+        let p = d.join("a.log");
+        std::fs::write(&p, "x\nPROGRESS 6/13 fitting\n").unwrap();
+        let pr = log_progress(p.to_str().unwrap()).unwrap();
+        assert_eq!((pr.done, pr.total, pr.label.as_str()), (Some(6.0), Some(13.0), "fitting"));
+        assert!((pr.frac - 6.0 / 13.0).abs() < 1e-12);
+        std::fs::write(&p, "PROGRESS 46% half\r\n").unwrap();
+        let pr = log_progress(p.to_str().unwrap()).unwrap();
+        assert_eq!((pr.done, pr.frac), (None, 0.46));
+        std::fs::write(&p, " 40%|####      | 4/10 [00:01<00:02]\r").unwrap();
+        let pr = log_progress(p.to_str().unwrap()).unwrap();
+        assert_eq!((pr.done, pr.total), (Some(4.0), Some(10.0)));
+        std::fs::write(&p, "nothing here\n").unwrap();
+        assert!(log_progress(p.to_str().unwrap()).is_none());
+        assert!(log_progress(d.join("missing").to_str().unwrap()).is_none());
+    }
+
+    #[test]
+    fn time_left_rules() {
+        let pr = |frac, done| Progress { done, total: None, frac, label: String::new(), at: 0.0 };
+        // a percentage only: a straight line after 60 s
+        assert_eq!(time_left(100.0, &pr(0.25, None), &[]), Some(300.0));
+        assert_eq!(time_left(50.0, &pr(0.25, None), &[]), None);
+        assert_eq!(time_left(100.0, &pr(0.25, Some(1.0)), &[]), None);
+        // steps: 3 steps ten seconds apart, 0.1 each, now at 0.3: 10 s per 0.1, 0.7 left -> 70 s
+        let steps = [(0.0, 0.1, None), (10.0, 0.2, None), (20.0, 0.3, None)];
+        assert_eq!(time_left(20.0, &pr(0.3, None), &steps), Some(70.0));
+    }
+
+    #[test]
+    fn gpu_line() {
+        let g = parse_gpu("NVIDIA GeForce RTX 2080 Ti, 12, 1024, 11264, 41, 30, 20.5, 250.0, 0x0000000000000004\n").unwrap();
+        assert_eq!((g.util, g.mem_used, g.mem_total, g.temp), (12, 1024 << 20, 11264 << 20, Some(41.0)));
+        assert_eq!(g.throttle, ["power cap"]);
+        let g = parse_gpu("X, 0, 1, 2, [N/A], [N/A], [N/A], [N/A], 0x0\n").unwrap();
+        assert_eq!(g.temp, None);
+        assert!(parse_gpu("X, 0, 1\n").is_err());
+        assert!(parse_gpu("").is_err());
+    }
+
+    #[test]
+    fn stall_note_needs_a_quiet_log() {
+        let d = crate::core::testutil::scratch("stall");
+        let log = d.join("l.log");
+        std::fs::write(&log, "x").unwrap();
+        let mt = std::fs::metadata(&log).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+        let j = |st: f64, state: &str| JobRecord::parse(&format!(r#"{{"id":"a","state":"{state}","stalled":{st},"log":"{}"}}"#, log.display())).unwrap();
+        assert_eq!(stall_note(&j(mt + 5.0, "running"), mt + 125.0).unwrap(), "May be stuck: no output for 2 min");
+        assert_eq!(stall_note(&j(mt - 5.0, "running"), mt + 125.0), None); // output after the mark hides it
+        assert_eq!(stall_note(&j(mt + 5.0, "paused"), mt + 125.0), None);
+    }
+}

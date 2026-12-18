@@ -1,0 +1,155 @@
+{
+ "body_json": {
+  "days": [
+   {
+    "by": {},
+    "day": "<date:-29d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-28d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-27d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-26d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-25d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-24d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-23d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-22d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-21d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-20d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-19d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-18d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-17d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-16d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-15d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-14d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-13d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-12d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-11d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-10d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-9d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-8d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-7d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-6d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-5d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-4d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-3d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-2d>"
+   },
+   {
+    "by": {},
+    "day": "<date:-1d>"
+   },
+   {
+    "by": {},
+    "day": "<date:+0d>"
+   }
+  ],
+  "live_since": "<epoch-s:float:+0h#2>",
+  "now": "<epoch-s:float:+0h#3>",
+  "since": "<epoch-s:int:+0d#1>",
+  "today": {
+   "by": {},
+   "day": "<date:+0d>"
+  },
+  "week": {
+   "by": {}
+  }
+ },
+ "headers": {
+  "cache-control": "no-cache",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/usage",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

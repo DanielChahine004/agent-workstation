@@ -1,0 +1,240 @@
+//! The job record: a JSON object whose unknown keys, null values and number kinds survive a read-modify-write.
+//!
+//! Python writes `null` for a key (`"eta": null`) and omits others; a reader may tell the two apart (`"k" in rec`). So the
+//! record keeps the whole object and offers typed accessors, instead of a struct that would drop or default keys.
+
+use super::{Error, Result};
+use serde::Serialize;
+use serde_json::{ser::PrettyFormatter, Map, Value};
+
+/// States a job counts as live in (`job.py` LIVE).
+pub const LIVE: [&str; 5] = ["starting", "waiting", "queued", "running", "paused"];
+/// States of an ended job.
+pub const ENDED: [&str; 6] = ["done", "failed", "stopped", "lost", "skipped", "cancelled"];
+
+/// True for `MMDD-HHMMSS-xxxx` (4 digits, 6 digits, 4 lower-case hex).
+pub fn is_job_id(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 16
+        && b[4] == b'-'
+        && b[11] == b'-'
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[5..11].iter().all(u8::is_ascii_digit)
+        && b[12..].iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobRecord(Map<String, Value>);
+
+impl JobRecord {
+    /// A record from a parsed JSON value. It must be an object with string `id` and `state`.
+    pub fn from_value(v: Value) -> Result<Self> {
+        let Value::Object(m) = v else {
+            return Err(Error::Record("job record is not a JSON object".into()));
+        };
+        for key in ["id", "state"] {
+            if !m.get(key).is_some_and(Value::is_string) {
+                return Err(Error::Record(format!("job record has no string `{key}`")));
+            }
+        }
+        Ok(JobRecord(m))
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        let v: Value = serde_json::from_str(&super::pyjson::encode_nonfinite(text)).map_err(|e| Error::Record(format!("job record is not JSON: {e}")))?;
+        Self::from_value(v)
+    }
+
+    /// The record as Python writes it: `json.dumps(rec, indent=1)`, no trailing newline.
+    pub fn to_text(&self) -> String {
+        let mut out = Vec::new();
+        let fmt = PrettyFormatter::with_indent(b" ");
+        let mut ser = serde_json::Serializer::with_formatter(&mut out, fmt);
+        self.0.serialize(&mut ser).expect("a JSON map always serialises");
+        let text = String::from_utf8(out).expect("serde_json writes UTF-8");
+        super::pyjson::ascii_escape(&super::pyjson::decode_nonfinite(&text))
+    }
+
+    pub fn id(&self) -> &str {
+        self.str("id").expect("checked in from_value")
+    }
+
+    pub fn state(&self) -> &str {
+        self.str("state").expect("checked in from_value")
+    }
+
+    /// `submitted`, 0 when absent or not a number (Python sorts on `rec.get("submitted", 0)`).
+    pub fn submitted(&self) -> f64 {
+        // fallback: a record with no submit time counts as 0, as Python
+        self.f64("submitted").unwrap_or(0.0)
+    }
+
+    pub fn is_live(&self) -> bool {
+        LIVE.contains(&self.state())
+    }
+
+    /// The `after` list: absent or null is empty; anything but a list of strings is an error (a job that ran without waiting
+    /// for a dependency it was told to wait for would start too early).
+    pub fn after(&self) -> Result<Vec<String>> {
+        let bad = |what: &str| Error::Record(format!("{}: `after` {what}", self.id()));
+        match self.0.get("after") {
+            None | Some(Value::Null) => Ok(vec![]),
+            Some(Value::Array(a)) => a.iter().map(|v| v.as_str().map(str::to_string).ok_or_else(|| bad("holds a value that is not a job id string"))).collect(),
+            Some(_) => Err(bad("is not a list")),
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.0.get(key)
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
+    /// The string at `key`; None when absent, null or not a string.
+    pub fn str(&self, key: &str) -> Option<&str> {
+        self.0.get(key).and_then(Value::as_str)
+    }
+
+    pub fn f64(&self, key: &str) -> Option<f64> {
+        self.0.get(key).and_then(Value::as_f64)
+    }
+
+    pub fn i64(&self, key: &str) -> Option<i64> {
+        self.0.get(key).and_then(Value::as_i64)
+    }
+
+    pub fn bool(&self, key: &str) -> Option<bool> {
+        self.0.get(key).and_then(Value::as_bool)
+    }
+
+    pub fn set(&mut self, key: &str, v: impl Into<Value>) {
+        self.0.insert(key.to_string(), v.into());
+    }
+
+    pub fn remove(&mut self, key: &str) -> Option<Value> {
+        self.0.shift_remove(key)
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.0.keys()
+    }
+
+    /// Python's `_write` rule (job.py:107): "may be stuck" marks a running job only.
+    pub(crate) fn before_write(&mut self) {
+        if self.state() != "running" {
+            self.0.shift_remove("stalled");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"{
+ "id": "1217-110000-ab05",
+ "name": "sleep",
+ "state": "done",
+ "submitted": 1797465600.25,
+ "eta": null,
+ "threads": 22,
+ "ratio": 1.0,
+ "after": [],
+ "future_key": {"nested": [1, 2.5, null]},
+ "note": "café"
+}"#;
+
+    #[test]
+    fn unknown_keys_nulls_and_number_kinds_survive() {
+        let mut r = JobRecord::parse(SAMPLE).unwrap();
+        r.set("state", "failed");
+        let back = JobRecord::parse(&r.to_text()).unwrap();
+        assert_eq!(back.state(), "failed");
+        assert!(back.contains("eta") && back.get("eta") == Some(&Value::Null));
+        assert_eq!(back.get("threads").unwrap().to_string(), "22"); // int stays int
+        assert_eq!(back.get("ratio").unwrap().to_string(), "1.0"); // float stays float
+        assert_eq!(back.get("future_key").unwrap().to_string(), r#"{"nested":[1,2.5,null]}"#);
+        assert_eq!(back.str("note"), Some("café"));
+        let keys: Vec<_> = back.keys().cloned().collect();
+        assert_eq!(keys[..3], ["id", "name", "state"]); // order kept
+    }
+
+    #[test]
+    fn floats_survive_a_read_and_write_to_the_last_digit() {
+        // 1797467722.2722425 is a timestamp Rust wrote and Python printed back with `json.dumps`: serde_json without
+        // `float_roundtrip` read it as the next double down and wrote ...2423.
+        let r = JobRecord::parse(r#"{"id":"a","state":"x","submitted":1797467722.2722425,"t":0.1}"#).unwrap();
+        assert!(r.to_text().contains("\"submitted\": 1797467722.2722425,"), "{}", r.to_text());
+        assert_eq!(r.f64("submitted"), Some(1797467722.2722425));
+    }
+
+    #[test]
+    fn text_is_python_indent_1() {
+        let r = JobRecord::parse(r#"{"id":"1217-110000-ab05","state":"done","after":["x"],"e":{}}"#).unwrap();
+        // json.dumps(rec, indent=1), computed by Python 3 for the same object.
+        let expect = "{\n \"id\": \"1217-110000-ab05\",\n \"state\": \"done\",\n \"after\": [\n  \"x\"\n ],\n \"e\": {}\n}";
+        assert_eq!(r.to_text(), expect);
+    }
+
+    #[test]
+    fn bad_records_are_refused() {
+        for s in ["[]", "{}", r#"{"id":"x"}"#, r#"{"id":1,"state":"done"}"#, r#"{"id":"x","state":null}"#, "nope"] {
+            assert!(JobRecord::parse(s).is_err(), "{s}");
+        }
+    }
+
+    #[test]
+    fn non_ascii_is_written_as_python_does() {
+        // Python 3: json.dumps({"id": "a", "state": "x", "why": "café 日本"}, indent=1)
+        let r = JobRecord::parse("{\"id\":\"a\",\"state\":\"x\",\"why\":\"café 日本\"}").unwrap();
+        assert_eq!(r.to_text(), "{\n \"id\": \"a\",\n \"state\": \"x\",\n \"why\": \"caf\\u00e9 \\u65e5\\u672c\"\n}");
+        assert_eq!(JobRecord::parse(&r.to_text()).unwrap().str("why"), Some("café 日本")); // and reads back
+    }
+
+    #[test]
+    fn nan_infinity_and_big_ints_are_read_and_kept_as_python_does() {
+        // Python's json.loads reads all of these; a record with them is listed, and survives a rewrite unchanged.
+        let text = "{\n \"id\": \"a\",\n \"state\": \"done\",\n \"cpu_sec\": NaN,\n \"x\": [\n  Infinity,\n  -Infinity\n ],\n \"huge\": 1180591620717411303424\n}";
+        let r = JobRecord::parse(text).unwrap();
+        assert_eq!(r.state(), "done");
+        assert_eq!(r.to_text(), text);
+    }
+
+    #[test]
+    fn after_is_a_list_of_ids_or_an_error() {
+        let after = |s: &str| JobRecord::parse(&format!(r#"{{"id":"a","state":"x"{s}}}"#)).unwrap().after();
+        assert!(after("").unwrap().is_empty() && after(r#","after":null"#).unwrap().is_empty());
+        assert_eq!(after(r#","after":["x","y"]"#).unwrap(), ["x", "y"]);
+        for bad in [r#","after":"x""#, r#","after":["x",1]"#, r#","after":{"a":1}"#] {
+            assert!(after(bad).unwrap_err().to_string().contains("`after`"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn stalled_only_on_running() {
+        let mut r = JobRecord::parse(r#"{"id":"a","state":"paused","stalled":true}"#).unwrap();
+        r.before_write();
+        assert!(!r.contains("stalled"));
+        let mut r = JobRecord::parse(r#"{"id":"a","state":"running","stalled":true}"#).unwrap();
+        r.before_write();
+        assert!(r.contains("stalled"));
+    }
+
+    #[test]
+    fn job_id_shape() {
+        assert!(is_job_id("1217-110000-ab05"));
+        for s in ["1217-110000-AB05", "1217-11000-ab05", "1217-110000-ab0", "x217-110000-ab05", "1217_110000-ab05"] {
+            assert!(!is_job_id(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn live_states() {
+        let r = JobRecord::parse(r#"{"id":"a","state":"queued"}"#).unwrap();
+        assert!(r.is_live());
+        let r = JobRecord::parse(r#"{"id":"a","state":"held"}"#).unwrap();
+        assert!(!r.is_live());
+    }
+}

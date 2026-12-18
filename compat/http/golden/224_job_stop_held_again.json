@@ -1,0 +1,24 @@
+{
+ "body_text": "0101-100200-aaa3 already finished",
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "text/plain",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "POST",
+ "path": "/api/stop/0101-100200-aaa3",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Content-Type": "application/json",
+   "X-Requested-By": "jobs-dashboard"
+  }
+ },
+ "status": 409
+}

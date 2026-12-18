@@ -1,0 +1,23 @@
+{
+ "body_len": 46726,
+ "body_sha256": "3370839e93de1abc095fa6959505626a27a28e2e20846a97e35fe060e1817daa",
+ "headers": {
+  "cache-control": "no-cache",
+  "content-length": "<body-length>",
+  "content-type": "text/javascript; charset=utf-8",
+  "etag": "\"<etag>\"",
+  "vary": "Accept-Encoding",
+  "x-content-type-options": "nosniff"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/sysmap.js",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

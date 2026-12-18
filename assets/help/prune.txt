@@ -1,0 +1,7 @@
+usage: job prune [-h] [days]
+
+positional arguments:
+  days
+
+options:
+  -h, --help  show this help message and exit

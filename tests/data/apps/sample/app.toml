@@ -1,0 +1,11 @@
+# A minimal add-on: a page, a background command with an API, a script for the dashboard and a service worker.
+name = "Sample add-on"
+group = "Samples"
+note = "page, command while open, API, inject, service worker"
+icon = "app"
+page = "index.html"
+command = "python3 server.py"
+run = "while-open"
+api = true
+inject = "inject.js"
+service_worker = "worker.js"

@@ -1,0 +1,81 @@
+{
+ "body_json": {
+  "added": 3,
+  "asked": "1767225603.abc1233",
+  "commits_total": 1,
+  "current": "1767225603.abc1233",
+  "draft": false,
+  "error": null,
+  "files": [
+   {
+    "add": 3,
+    "ctx": [
+     "made_up()"
+    ],
+    "head": [
+     "+made up"
+    ],
+    "hunks": 1,
+    "path": "x.py",
+    "rem": 1,
+    "status": "modified"
+   }
+  ],
+  "files_total": 1,
+  "head_t": 1767225700,
+  "marks": [],
+  "no_ci": false,
+  "number": 3,
+  "open_threads": 0,
+  "pending": null,
+  "pushes_cut": false,
+  "removed": 1,
+  "repo": "example/widget",
+  "revs": [
+   {
+    "add": 3,
+    "bad": null,
+    "ci": null,
+    "merge": false,
+    "nfiles": 1,
+    "oid": "abc1233",
+    "rem": 1,
+    "subjects": [
+     "made-up change"
+    ],
+    "t": 1767225700
+   }
+  ],
+  "stamp": "1767225603.abc1233",
+  "state": "open",
+  "t": 1767225800,
+  "threads": 0,
+  "title": "Made-up change 3"
+ },
+ "headers": {
+  "cache-control": "no-cache",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/pr-view",
+ "query": {
+  "number": [
+   "3"
+  ],
+  "repo": [
+   "example/widget"
+  ]
+ },
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

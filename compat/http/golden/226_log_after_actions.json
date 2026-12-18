@@ -1,0 +1,26 @@
+{
+ "body_text": "line 29 of made-up log 0101-100400-aaa5\nline 30 of made-up log 0101-100400-aaa5",
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "text/plain; charset=utf-8",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/log/0101-100400-aaa5",
+ "query": {
+  "n": [
+   "2"
+  ]
+ },
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

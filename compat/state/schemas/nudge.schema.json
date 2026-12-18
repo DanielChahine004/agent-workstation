@@ -1,0 +1,81 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "nudge.schema.json",
+ "title": "nudge",
+ "description": "The last Nudge request.",
+ "type": "object",
+ "properties": {
+  "id": {
+   "type": "string"
+  },
+  "epoch": {
+   "type": "integer"
+  },
+  "idle": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "targets": {
+   "type": "array",
+   "items": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   }
+  },
+  "ids": {
+   "type": "object",
+   "description": "title -> session id",
+   "additionalProperties": {
+    "type": "string"
+   }
+  },
+  "auto": {
+   "type": "boolean"
+  },
+  "parked": {
+   "type": "array"
+  },
+  "houses": {
+   "type": "array"
+  },
+  "away_mode": {
+   "type": "boolean"
+  },
+  "state": {
+   "type": "string",
+   "description": "sending|working|done|..."
+  },
+  "nudged": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "failed": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "additionalProperties": {
+     "type": "string"
+    }
+   }
+  },
+  "done_t": {
+   "type": "number"
+  },
+  "message": {
+   "type": "string"
+  },
+  "edited": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "id",
+  "state"
+ ]
+}

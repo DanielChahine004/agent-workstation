@@ -1,0 +1,87 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "pr-views.schema.json",
+ "title": "pr-views",
+ "description": "'owner/repo#N' -> picture of the pull request",
+ "type": "object",
+ "additionalProperties": {
+  "type": "object",
+  "properties": {
+   "title": {
+    "type": "string"
+   },
+   "state": {
+    "type": "string"
+   },
+   "draft": {
+    "type": "boolean"
+   },
+   "stamp": {
+    "type": "string"
+   },
+   "t": {
+    "type": "integer"
+   },
+   "added": {
+    "type": "integer"
+   },
+   "removed": {
+    "type": "integer"
+   },
+   "files_total": {
+    "type": "integer"
+   },
+   "files": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "path": {
+       "type": "string"
+      },
+      "add": {
+       "type": "integer"
+      },
+      "rem": {
+       "type": "integer"
+      },
+      "status": {
+       "type": "string"
+      },
+      "hunks": {
+       "type": "integer"
+      }
+     }
+    }
+   },
+   "revs": {
+    "type": "array"
+   },
+   "pushes_cut": {
+    "type": "boolean"
+   },
+   "commits_total": {
+    "type": "integer"
+   },
+   "marks": {
+    "type": "array"
+   },
+   "no_ci": {
+    "type": "boolean"
+   },
+   "head_t": {
+    "type": "integer"
+   },
+   "threads": {
+    "type": "integer"
+   },
+   "open_threads": {
+    "type": "integer"
+   },
+   "pending": {},
+   "asked": {
+    "type": "string"
+   }
+  }
+ }
+}

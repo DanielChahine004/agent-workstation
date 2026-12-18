@@ -1,0 +1,61 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "project-results.schema.json",
+ "title": "project-results",
+ "description": "Project metric results.",
+ "type": "object",
+ "properties": {
+  "results": {
+   "type": "object",
+   "description": "item id -> last result",
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "h": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "description": "met|failing|no_data|error|..."
+     },
+     "value": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "note": {
+      "type": "string"
+     },
+     "t": {
+      "type": "number"
+     }
+    }
+   }
+  },
+  "base": {
+   "type": "object",
+   "properties": {
+    "head": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "files": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "number"
+     }
+    },
+    "job_t": {
+     "type": "number"
+    }
+   }
+  }
+ },
+ "required": [
+  "results",
+  "base"
+ ]
+}

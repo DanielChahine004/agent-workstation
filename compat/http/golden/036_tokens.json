@@ -1,0 +1,38 @@
+{
+ "body_json": {
+  "last_run": null,
+  "pace": {
+   "at_risk": false,
+   "known": false,
+   "why": "no reading of the week"
+  },
+  "state": "missing",
+  "t": "<epoch-s:float:+0h#1>",
+  "week": {
+   "end": "<epoch-s:float:+0h#2>",
+   "exact": false,
+   "resets": null,
+   "start": "<epoch-s:float:-168h#1>"
+  },
+  "why": "log directory <FX>/state/tokenlog does not exist"
+ },
+ "headers": {
+  "cache-control": "no-cache",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/tokens",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

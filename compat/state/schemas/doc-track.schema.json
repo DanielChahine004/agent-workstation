@@ -1,0 +1,63 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "doc-track.schema.json",
+ "title": "doc-track",
+ "description": "project name -> record",
+ "type": "object",
+ "additionalProperties": {
+  "type": "object",
+  "properties": {
+   "secs": {
+    "type": "object",
+    "description": "section key -> {h,t,hn,tt,g?}",
+    "additionalProperties": {
+     "type": "object",
+     "properties": {
+      "h": {
+       "type": "string",
+       "description": "heading text"
+      },
+      "t": {
+       "type": "number",
+       "description": "last change"
+      },
+      "hn": {
+       "type": "string"
+      },
+      "tt": {
+       "type": "number"
+      },
+      "g": {
+       "type": "number",
+       "description": "time the section vanished"
+      }
+     }
+    }
+   },
+   "seen": {
+    "type": "object",
+    "description": "section key -> body lines last shown",
+    "additionalProperties": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "wait": {
+    "type": "object",
+    "description": "waiting-item id -> first seen time",
+    "additionalProperties": {
+     "type": [
+      "number",
+      "null"
+     ]
+    }
+   }
+  },
+  "required": [
+   "secs",
+   "seen"
+  ]
+ }
+}

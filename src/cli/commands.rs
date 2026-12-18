@@ -1,0 +1,752 @@
+//! The commands of this stage: `run ls top show logs wait stop pause resume json prune start again repoint hold-ok needs-ok
+//! auto-held` (job.py:13395-13966).
+
+use super::args::Parsed;
+use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res};
+use super::held::{self, after_of};
+use super::out::{ls_row, paused_note, print_jobs, py_json, state_word};
+use super::register::{failure_of, mem_submit_hint, register};
+use super::status::{project_now, record_value, stall_note, status, to_json};
+use crate::core::record::JobRecord;
+use crate::core::state::remove_file;
+use crate::core::units::fmt_bytes;
+use crate::core::when::{self, local_zone, parse_since};
+use crate::run::control::{pause_job, reconcile, resume_job, stop_job};
+use crate::run::launch::launch;
+use crate::run::platform;
+use crate::run::reason::{splitlines, tail_text};
+use serde_json::Value;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::time::Duration;
+
+/// `job wait` exits with this when the job is still running and may be stuck.
+pub const STALL_EXIT: i32 = 97;
+
+fn flush() {
+    // fallback: a closed stdout cannot be reported on stdout
+    let _ = std::io::stdout().flush();
+}
+
+/// A value as Python prints it with `{x}`: `None` for missing or null.
+fn pystr(v: Option<&Value>) -> String {
+    match v {
+        None | Some(Value::Null) => "None".into(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Bool(b)) => (if *b { "True" } else { "False" }).into(),
+        Some(other) => other.to_string(),
+    }
+}
+
+fn other_session_msg(j: &JobRecord, verb: &str, force: bool) -> Option<String> {
+    let me = crate::core::config::real_env("CLAUDE_CODE_SESSION_ID").filter(|s| !s.is_empty());
+    let owner = j.str("session").filter(|s| !s.is_empty());
+    let (Some(me), Some(owner)) = (me, owner) else { return None };
+    if force || me == owner {
+        return None;
+    }
+    // fallback: a job with no session name shows the first 8 characters of its owner
+    let who = j.str("by").filter(|b| !b.is_empty()).map(String::from).unwrap_or_else(|| owner.chars().take(8).collect());
+    Some(format!("job {verb}: {} was started by another session ({who}); add --force to {verb} it anyway", j.id()))
+}
+
+// ---------------------------------------------------------------- run
+
+pub fn cmd_run(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    let (rec, how) = register(ctx, p)?;
+    // fallback: a job with no project shows nothing
+    let (id, project) = (rec.id().to_string(), rec.str("project").unwrap_or("").to_string());
+    // fallback: a job with no thread count counts as 0, as Python
+    let threads = rec.i64("threads").unwrap_or(0);
+    let after = after_of(&rec);
+    // an --on job holds no memory on this PC: the hint about this PC's memory does not apply
+    if rec.str("on").is_none() {
+        if let Some(h) = mem_submit_hint(&rec, &ctx.jobs()?) {
+            eprintln!("{h}");
+        }
+    }
+    // fallback: a job with no cwd shows nothing
+    let note = how.as_ref().map(|h| format!("note: project '{project}' taken {h} (cwd is {}); pass --project to override", rec.str("cwd").unwrap_or("")));
+    let gpu = p.flag("gpu");
+    let after_txt = if after.is_empty() { String::new() } else { format!("  after {}", after.join(",")) };
+    if rec.state() == "held" {
+        if let Some(n) = &note {
+            eprintln!("{n}");
+        }
+        println!("{id}  [{project}] held{}{after_txt}  start it with: job start {id}", if gpu { " +GPU" } else { "" });
+        if p.flag("wait") {
+            return cmd_wait(ctx, &id, false);
+        }
+        return Ok(0);
+    }
+    let be = ctx.be()?;
+    launch(&ctx.state, be, &rec)?;
+    if !gpu {
+        let mut exclude = after.clone();
+        exclude.push(id.clone());
+        let mut jobs = ctx.jobs()?;
+        reconcile(&ctx.state, be, &mut jobs)?;
+        let others: Vec<&JobRecord> =
+            jobs.iter().filter(|j| j.str("project") == Some(project.as_str()) && !exclude.iter().any(|e| e == j.id()) && j.is_live() && j.bool("gpu") != Some(true)).collect();
+        if !others.is_empty() {
+            // fallback: a job with no thread count counts as 0, as Python
+            let (n, used) = (others.len(), others.iter().map(|j| j.i64("threads").unwrap_or(0)).sum::<i64>());
+            let avail = i64::from(platform::default_threads(ctx.cfg.reserve_threads)?);
+            if used + threads > avail {
+                eprintln!(
+                    "note: {n} other CPU job{} of project '{project}' already running or due to start ({used} threads); with this one they share the project's cores, and too many threads at once waste ~1/3 of the CPU. Consider --after ID (run in turn) or --threads N for each job.",
+                    if n > 1 { "s" } else { "" }
+                );
+            }
+        }
+    }
+    if let Some(n) = &note {
+        eprintln!("{n}");
+    }
+    // fallback: a job with no log path shows nothing
+    println!("{id}  [{project}] {threads} threads{}{after_txt}  log: {}", if gpu { " +GPU queue" } else { "" }, rec.str("log").unwrap_or(""));
+    flush();
+    if p.flag("follow") {
+        return cmd_logs_follow(ctx, &id, 50);
+    }
+    if p.flag("wait") {
+        return cmd_wait(ctx, &id, false);
+    }
+    Ok(0)
+}
+
+// ---------------------------------------------------------------- ls, top, show, json
+
+fn select_jobs(ctx: &Ctx, since: Option<&str>, by: Option<&str>, project: Option<&str>) -> Res<Vec<JobRecord>> {
+    let t0 = match since.filter(|s| !s.is_empty()) {
+        Some(s) => {
+            let t = s.trim();
+            Some(parse_since(t, when::now(), &local_zone()).map_err(|_| Fail::Msg(format!("job ls: --since like 2h, 2026-12-05 or 2026-12-05T08:00, not {}", py_repr(t))))?)
+        }
+        None => None,
+    };
+    let mut jobs = ctx.jobs()?;
+    reconcile(&ctx.state, ctx.be()?, &mut jobs)?;
+    let mut out = Vec::new();
+    for j in jobs {
+        if let Some(t0) = t0 {
+            // fallback: a job with no end time sorts as ended at 0, as Python
+            if !["submitted", "started", "ended"].iter().any(|k| j.f64(k).unwrap_or(0.0) >= t0) {
+                continue;
+            }
+        }
+        if let Some(by) = by.filter(|b| !b.is_empty()) {
+            // fallback: a job with no session name shows the first 8 characters of its owner
+            if j.str("by") != Some(by) && !j.str("session").unwrap_or("").starts_with(by) {
+                continue;
+            }
+        }
+        if let Some(pr) = project.filter(|p| !p.is_empty()) {
+            if j.str("project") != Some(pr) && project_now(ctx, j.str("cwd"), j.str("project")) != pr {
+                continue;
+            }
+        }
+        out.push(j);
+    }
+    Ok(out)
+}
+
+pub fn cmd_ls(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    let (since, by, project, as_json) = (p.val("since"), p.val("by"), p.val("project"), p.flag("json"));
+    if as_json || since.is_some() || by.is_some() || project.is_some() {
+        let rows: Vec<Value> = select_jobs(ctx, since, by, project)?.iter().map(|j| ls_row(ctx, j)).collect();
+        if as_json {
+            println!("{}", py_json(&Value::Array(rows), None));
+        } else {
+            for r in &rows {
+                let r = JobRecord::from_value(r.clone())?;
+                let blocked = r.str("blocked").filter(|b| !b.is_empty());
+                let word = if blocked.is_some() { "blocked".to_string() } else { state_word(&r) };
+                // fallback: absent optional note reads as empty text
+                let mem_wait = r.str("mem_wait").filter(|m| !m.is_empty()).map(|m| format!("[Waiting for memory: {m}] ")).unwrap_or_default();
+                // fallback: absent optional note reads as empty text
+                let paused = paused_note(&r).map(|n| format!("[{n}] ")).unwrap_or_default();
+                // fallback: absent optional note reads as empty text
+                let blk = blocked.map(|b| format!("[Blocked: {b}] ")).unwrap_or_default();
+                println!(
+                    "{}  {word:<9} [{}] {}  {mem_wait}{paused}{blk}{}",
+                    r.id(),
+                    // fallback: a job with no project shows nothing
+                    r.str("project").unwrap_or(""),
+                    pystr(r.get("name")),
+                    // fallback: a job with no why shows nothing
+                    r.str("why").unwrap_or("")
+                );
+            }
+        }
+        return Ok(0);
+    }
+    let st = status(ctx)?;
+    if !p.flag("all") {
+        print_jobs(ctx, &st.jobs)?;
+    } else {
+        let mut jobs = ctx.jobs()?;
+        reconcile(&ctx.state, ctx.be()?, &mut jobs)?;
+        let now = when::now();
+        for j in jobs.iter_mut() {
+            let pr = project_now(ctx, j.str("cwd"), j.str("project"));
+            j.set("project", pr);
+            // fallback: a job with no end time sorts as ended at 0, as Python
+            let end = j.f64("ended").filter(|x| *x != 0.0).unwrap_or(now);
+            // fallback: a job with no start time starts at its submit time, as Python
+            let start = j.f64("started").filter(|x| *x != 0.0).unwrap_or_else(|| j.submitted());
+            j.set("elapsed", (end - start).round_ties_even() as i64);
+        }
+        print_jobs(ctx, &jobs)?;
+    }
+    if !st.unmanaged.is_empty() {
+        let items: Vec<String> =
+            // fallback: a process with no project shows ?
+            st.unmanaged.iter().take(6).map(|u| format!("{} pid {} {:.1} cores", u.project.as_deref().unwrap_or("?"), u.pid, u.cpu_now as f64 / 100.0)).collect();
+        println!("\nunmanaged heavy processes (not under `job`): {}", items.join(", "));
+    }
+    if st.bad_records > 0 {
+        let n = st.bad_records;
+        println!("\n{n} job record file{} could not be read and {} not listed (see the jobs folder)", if n > 1 { "s" } else { "" }, if n > 1 { "are" } else { "is" });
+        for (f, why) in &st.bad_files {
+            println!("  {f}: {why}");
+        }
+    }
+    Ok(0)
+}
+
+pub fn cmd_top(ctx: &Ctx) -> Res<i32> {
+    let st = status(ctx)?;
+    let m = &st.machine;
+    let mut gpu = String::new();
+    if let Some(g) = &m.gpu {
+        gpu = format!("  |  GPU {}% {}/{}", g.util, fmt_bytes(Some(g.mem_used as f64)), fmt_bytes(Some(g.mem_total as f64)));
+        if let Some(t) = g.temp {
+            gpu += &format!(" {t:.0}°C");
+        }
+        if !g.throttle.is_empty() {
+            gpu += &format!(" throttled: {}", g.throttle.join(", "));
+        }
+    }
+    println!(
+        "CPU {:.0}% of {} threads, load {:?}  |  RAM {}/{}, swap {}{gpu}",
+        m.cpu_busy,
+        m.ncpu,
+        m.load[0],
+        fmt_bytes(Some((m.mem_total - m.mem_avail.min(m.mem_total)) as f64)),
+        fmt_bytes(Some(m.mem_total as f64)),
+        fmt_bytes(Some(m.swap_used as f64))
+    );
+    println!("\n{:<24} {:>7} {:>6} {:>6} {:>6} {:>7} {:>9}", "PROJECT", "RUNNING", "QUEUED", "PAUSED", "CORES", "MEM", "UNMANAGED");
+    for p in &st.projects {
+        println!(
+            "{:<24} {:>7} {:>6} {:>6} {:>6.1} {:>7} {:>9.1}",
+            super::out::clip(&p.project, 24),
+            p.jobs,
+            p.queued,
+            p.paused,
+            p.cpu_now as f64 / 100.0,
+            fmt_bytes(Some(p.mem as f64)),
+            p.unmanaged_cpu as f64 / 100.0
+        );
+    }
+    if !st.gpu_queue.is_empty() {
+        println!("\nGPU queue: {}", st.gpu_queue.join(", "));
+    }
+    println!();
+    let live: Vec<JobRecord> = st.jobs.iter().filter(|j| j.is_live()).cloned().collect();
+    print_jobs(ctx, &live)?;
+    Ok(0)
+}
+
+pub fn cmd_show(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    let mut j = ctx.find(p.id())?;
+    j.remove("env_file");
+    println!("{}", py_json(&record_value(&j), Some(1)));
+    Ok(0)
+}
+
+pub fn cmd_json(ctx: &Ctx) -> Res<i32> {
+    println!("{}", py_json(&to_json(&status(ctx)?), None));
+    Ok(0)
+}
+
+// ---------------------------------------------------------------- logs, wait
+
+fn read_tail(path: &str, n: usize) -> String {
+    tail_text(Path::new(path), n)
+}
+
+pub fn cmd_logs(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    let j = ctx.find(p.id())?;
+    // fallback: -n is optional; 50 is its documented default
+    let n = p.int("n").unwrap_or(50);
+    // Python's `splitlines()[-n:]` with a negative n gives every line but the first |n|; 0 gives all.
+    let n = if n > 0 { n as usize } else { usize::MAX };
+    if !p.flag("follow") {
+        // fallback: a job with no log path shows nothing
+        println!("{}", read_tail(j.str("log").unwrap_or(""), n));
+        return Ok(0);
+    }
+    cmd_logs_follow(ctx, j.id(), n)
+}
+
+fn is_live(ctx: &Ctx, id: &str) -> Res<bool> {
+    Ok(ctx.state.read_job(id)?.is_live())
+}
+
+fn cmd_logs_follow(ctx: &Ctx, id: &str, n: usize) -> Res<i32> {
+    // fallback: a job with no log path shows nothing
+    let log = ctx.state.read_job(id)?.str("log").unwrap_or("").to_string();
+    while !Path::new(&log).exists() {
+        // the runner creates it a moment after submit
+        if !is_live(ctx, id)? {
+            return Ok(0);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let io_err = |e: std::io::Error| Fail::Core(crate::core::Error::io("read", Path::new(&log), e));
+    let mut f = std::fs::File::open(&log).map_err(io_err)?;
+    let end = f.seek(SeekFrom::End(0)).map_err(io_err)?;
+    f.seek(SeekFrom::Start(end.saturating_sub(64 * 1024))).map_err(io_err)?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).map_err(io_err)?;
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    let lines = splitlines(&text);
+    let from = lines.len().saturating_sub(if n == usize::MAX { lines.len() } else { n });
+    let mut out = std::io::stdout();
+    // Python prints a blank line here even when the log is still empty (the runner has created the file but not written its
+    // header); that line depends on timing, so it is left out.
+    if from < lines.len() && !emit(&mut out, format!("{}\n", lines[from..].join("\n")).as_bytes())? {
+        return Ok(0);
+    }
+    loop {
+        let mut chunk = Vec::new();
+        f.read_to_end(&mut chunk).map_err(io_err)?;
+        if !chunk.is_empty() {
+            if !emit(&mut out, String::from_utf8_lossy(&chunk).as_bytes())? {
+                return Ok(0);
+            }
+        } else if !is_live(ctx, id)? {
+            let mut rest = Vec::new();
+            f.read_to_end(&mut rest).map_err(io_err)?; // anything written just before it ended
+            emit(&mut out, String::from_utf8_lossy(&rest).as_bytes())?;
+            return Ok(0);
+        } else {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+/// Write and flush to stdout. `Ok(false)`: the reader went away (`| head`), so the command ends quietly as Python does at a
+/// BrokenPipeError; any other write failure is an error.
+fn emit(out: &mut std::io::Stdout, bytes: &[u8]) -> Res<bool> {
+    match out.write_all(bytes).and_then(|()| out.flush()) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(false),
+        Err(e) => Err(Fail::Msg(format!("job logs: cannot write to the output: {e}"))),
+    }
+}
+
+/// How often `job wait` looks at the record.
+const WAIT_POLL: Duration = Duration::from_millis(1000);
+
+pub fn cmd_wait(ctx: &Ctx, id: &str, through_stall: bool) -> Res<i32> {
+    let id = ctx.find(id)?.id().to_string();
+    let be = ctx.be()?;
+    let mut told = false;
+    let j = loop {
+        let mut one = [ctx.state.read_job(&id)?];
+        reconcile(&ctx.state, be, &mut one)?;
+        let j = one.into_iter().next().expect("one");
+        if j.state() == "held" {
+            // nobody has started it yet: not an end
+            if !told {
+                println!("held: waiting for someone to start it");
+                flush();
+                told = true;
+            }
+            std::thread::sleep(WAIT_POLL);
+            continue;
+        }
+        if !j.is_live() {
+            break j;
+        }
+        if !through_stall {
+            let r = ctx.state.read_job(&id)?; // reconcile can take a while: the job may have ended meanwhile, and that result wins
+            if !r.is_live() {
+                break r;
+            }
+            if let Some(note) = stall_note(&r, when::now()) {
+                // stdout, not stderr: a `| tail` hides the exit code but keeps the line
+                println!(
+                    "{id} still running. {note}, low activity, past the expected time of {}. Not stopped. Check: job logs {id}. Keep waiting: job wait {id} --through-stall (exit {STALL_EXIT})",
+                    pystr(r.get("eta"))
+                );
+                flush();
+                return Ok(STALL_EXIT);
+            }
+        }
+        std::thread::sleep(WAIT_POLL);
+    };
+    // fallback: absent optional note reads as empty text
+    let note = j.str("note").filter(|n| !n.is_empty()).map(|n| format!("  ({n})")).unwrap_or_default();
+    println!("{} {} exit={}{note}", j.id(), j.state(), pystr(j.get("exit")));
+    if j.state() == "failed" {
+        let (reason, hint) = failure_of(ctx, &j)?;
+        if !reason.is_empty() {
+            println!("failed: {reason}");
+        }
+        if let Some(h) = hint.filter(|h| !h.is_empty()) {
+            println!("hint: {h}");
+        }
+    }
+    let rc = j.get("exit").and_then(Value::as_i64);
+    if j.state() == "failed" && rc == Some(i64::from(STALL_EXIT)) {
+        // 97 from `job wait` means "still running": keep the two apart
+        println!("the job itself failed with exit code {STALL_EXIT} (it has ended; `job wait` exits 1, not {STALL_EXIT})");
+        return Ok(1);
+    }
+    Ok(if j.state() == "done" {
+        0
+    } else {
+        match rc {
+            Some(c) if 0 < c && c < 256 => c as i32,
+            _ => 1, // fallback: an exit status outside 1 to 255 shows as 1
+        }
+    })
+}
+
+// ---------------------------------------------------------------- start, again, repoint, hold-ok, needs-ok, auto-held
+
+pub fn cmd_start(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    let id = ctx.find(p.id())?.id().to_string();
+    let (ok, msg) = held::start_job(ctx, &id, &who_am_i(None), p.flag("force_mem"))?;
+    println!("{msg}");
+    Ok(if ok { 0 } else { 1 })
+}
+
+pub fn cmd_again(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    let id = ctx.find(p.id())?.id().to_string();
+    let mut notes = Vec::new();
+    let (ok, msg) = held::again_job(ctx, &id, &mut notes)?;
+    if ok {
+        println!("{msg}  held; start it with: job start {msg}");
+    } else {
+        println!("{msg}");
+    }
+    for n in notes {
+        println!("note: {n}");
+    }
+    Ok(if ok { 0 } else { 1 })
+}
+
+pub fn cmd_repoint(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    let after = p.all("after");
+    if !after.is_empty() == p.flag("none") {
+        eprintln!("job repoint: give the runs to wait for with --after RUN (repeatable), or --none; not both, not neither");
+        return Ok(1);
+    }
+    let j = ctx.find(p.id())?;
+    if let Some(m) = other_session_msg(&j, "repoint", p.flag("force")) {
+        eprintln!("{m}");
+        return Ok(1);
+    }
+    let mut ids = Vec::new();
+    for x in &after {
+        ids.push(ctx.find(x)?.id().to_string());
+    }
+    let (ok, msg) = held::repoint_job(ctx, j.id(), &ids)?;
+    if ok {
+        println!("{msg}");
+    } else {
+        eprintln!("{msg}");
+    }
+    Ok(if ok { 0 } else { 1 })
+}
+
+pub fn cmd_hold_ok(ctx: &Ctx, p: &Parsed, value_needs_ok: bool) -> Res<i32> {
+    let id = ctx.find(p.id())?.id().to_string();
+    let (ok, msg) = held::set_needs_ok(ctx, &id, value_needs_ok)?;
+    println!("{msg}");
+    Ok(if ok { 0 } else { 1 })
+}
+
+pub fn cmd_auto_held(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    // fallback: the mode is optional; status is the default
+    let mode = p.pos.first().map(String::as_str).unwrap_or("status");
+    if mode == "on" || mode == "off" {
+        held::auto_held_set(ctx, mode == "on", &who_am_i(None))?;
+    }
+    let d = held::auto_held_get(ctx)?;
+    let by = match (&d.by, d.t) {
+        (_, Some(t)) if t != 0.0 => {
+            // fallback: no setter name shows None, as Python
+            format!(" (set by {}, {})", d.by.as_deref().unwrap_or("None"), when::format_in(t, &local_zone(), "%Y-%m-%d %H:%M")?)
+        }
+        _ => String::new(),
+    };
+    println!("run held jobs when the PC is idle for an hour: {}{by}", if d.on { "on" } else { "off" });
+    if mode == "status" {
+        // the dashboard server knows the idle clock: ask it, if it answers
+        match ask_server(ctx) {
+            Ok(Some(ah)) => {
+                if let Some(reason) = ah.get("reason").and_then(Value::as_str) {
+                    println!("{reason}");
+                    if let Some(nb) = ah.get("n_blocked").filter(|v| !v.is_null()) {
+                        println!(
+                            "held jobs: {} blocked (cannot start until fixed or repointed), {} only waiting, {} need your OK (a job can be in two groups)",
+                            pystr(Some(nb)),
+                            pystr(ah.get("n_waiting")),
+                            pystr(ah.get("n_needs_ok"))
+                        );
+                    }
+                }
+            }
+            Ok(None) => println!("(the dashboard is not answering, so no idle clock to show)"),
+            Err(why) => println!("(the dashboard answered, but the idle clock cannot be read: {why})"),
+        }
+    }
+    Ok(0)
+}
+
+/// A connect error that says the dashboard is not running or does not accept in time; any other error (no permission, no route, an
+/// address this PC does not have) is a fault of the configured address and is reported.
+fn dashboard_is_down(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::TimedOut)
+}
+
+/// `GET /api/status?since=<now>` on the dashboard, 3 s at most; its `auto_held` block. `Ok(None)`: no dashboard accepted the
+/// connection (it is not running). `Err`: it answered, or the exchange failed, in a way this command cannot read.
+fn ask_server(ctx: &Ctx) -> Result<Option<Value>, String> {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let to = Duration::from_secs(3);
+    let addr = (ctx.cfg.host.as_str(), ctx.cfg.port)
+        .to_socket_addrs()
+        .map_err(|e| format!("cannot resolve the dashboard address {}:{}: {e}", ctx.cfg.host, ctx.cfg.port))?
+        .next()
+        .ok_or_else(|| format!("the dashboard address {}:{} has no IP address", ctx.cfg.host, ctx.cfg.port))?;
+    let mut s = match TcpStream::connect_timeout(&addr, to) {
+        Ok(s) => s,
+        // fallback: a dashboard that is not running or does not accept in time has no idle clock to show
+        Err(e) if dashboard_is_down(&e) => return Ok(None),
+        Err(e) => return Err(format!("cannot connect to the dashboard at {addr}: {e}")),
+    };
+    s.set_read_timeout(Some(to)).map_err(|e| format!("socket: {e}"))?;
+    s.set_write_timeout(Some(to)).map_err(|e| format!("socket: {e}"))?;
+    let req = format!("GET /api/status?since={} HTTP/1.1\r\nHost: {}:{}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n", when::now(), ctx.cfg.host, ctx.cfg.port);
+    s.write_all(req.as_bytes()).map_err(|e| format!("sending the request: {e}"))?;
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).map_err(|e| format!("reading the answer: {e}"))?;
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").ok_or("the answer has no header end")?;
+    let status = head.lines().next().ok_or("the answer has no status line")?;
+    if !status.contains(" 200") {
+        return Err(format!("the answer was {status:?}, not 200"));
+    }
+    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { dechunk(body)? } else { body.to_string() };
+    let v: Value = serde_json::from_str(&body).map_err(|e| format!("the answer is not JSON: {e}"))?;
+    Ok(v.get("auto_held").filter(|v| !v.is_null()).cloned())
+}
+
+fn dechunk(body: &str) -> Result<String, String> {
+    let bad = || "the answer's chunked body is malformed".to_string();
+    let mut out = String::new();
+    let mut rest = body;
+    loop {
+        let (len, after) = rest.split_once("\r\n").ok_or_else(bad)?;
+        let n = usize::from_str_radix(len.split(';').next().ok_or_else(bad)?.trim(), 16).map_err(|_| bad())?;
+        if n == 0 {
+            return Ok(out);
+        }
+        out.push_str(after.get(..n).ok_or_else(bad)?);
+        rest = after.get(n + 2..).ok_or_else(bad)?;
+    }
+}
+
+// ---------------------------------------------------------------- stop, pause, resume, prune
+
+pub fn cmd_stop(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    let j = ctx.find(p.id())?;
+    if let Some(m) = other_session_msg(&j, "stop", p.flag("force")) {
+        eprintln!("{m}");
+        return Ok(1);
+    }
+    if j.state() == "held" {
+        let (ok, msg) = held::cancel_job(ctx, j.id(), &who_am_i(None))?;
+        println!("{msg}");
+        return Ok(if ok { 0 } else { 1 });
+    }
+    if !j.is_live() {
+        println!("{} already {}", j.id(), j.state());
+        return Ok(0);
+    }
+    println!("stopping {} [{}] {} by {}", j.id(), pystr(j.get("project")), pystr(j.get("name")), pystr(j.get("by")));
+    flush();
+    let j = stop_job(&ctx.state, ctx.be()?, j.id(), None)?;
+    println!("{} {}", j.id(), j.state());
+    Ok(0)
+}
+
+pub fn cmd_pause(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    let j = ctx.find(p.id())?;
+    if let Some(m) = other_session_msg(&j, "pause", p.flag("force")) {
+        eprintln!("{m}");
+        return Ok(1);
+    }
+    let (ok, msg) = pause_job(&ctx.state, ctx.be()?, j.id(), None)?;
+    println!("{msg}");
+    Ok(if ok { 0 } else { 1 })
+}
+
+pub fn cmd_resume(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    let id = ctx.find(p.id())?.id().to_string();
+    let (ok, msg) = resume_job(&ctx.state, ctx.be()?, &id)?;
+    println!("{msg}");
+    Ok(if ok { 0 } else { 1 })
+}
+
+/// The log file `job prune` may delete for a record: the record's `log` only if it lies inside the state folder's `logs/`
+/// (no `..` in it), else the log the runner writes for that id. The record's path outside is reported by the caller.
+fn prunable_log(state: &crate::core::state::State, rec: &JobRecord) -> (std::path::PathBuf, Option<String>) {
+    let own = state.log_path(rec.id());
+    match rec.str("log").filter(|l| !l.is_empty()) {
+        None => (own, None),
+        Some(l) => {
+            let p = std::path::PathBuf::from(l);
+            let inside = p.starts_with(state.logs_dir()) && !p.components().any(|c| matches!(c, std::path::Component::ParentDir));
+            if inside {
+                (p, None)
+            } else {
+                (own, Some(format!("job prune: {}: log {l} is outside {}; left in place", rec.id(), state.logs_dir().display())))
+            }
+        }
+    }
+}
+
+pub fn cmd_prune(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    // fallback: the mode is optional; status is the default
+    let days: i64 = p.pos.first().map(|d| d.trim().parse().expect("validated at parse time")).unwrap_or(30);
+    let cutoff = when::now() - days as f64 * 86400.0;
+    // Under db.lock, so a `job run --after OLD` or a repoint cannot name a record while it is deleted.
+    let _g = ctx.state.lock_db()?;
+    let jobs = ctx.jobs()?;
+    // a chain's records stay
+    let needed: std::collections::HashSet<String> = jobs.iter().filter(|j| j.is_live() || j.state() == "held").flat_map(after_of).collect();
+    let mut n = 0;
+    for j in &jobs {
+        // fallback: a job with no end time sorts as ended at 0, as Python
+        if !j.is_live() && j.state() != "held" && !needed.contains(j.id()) && j.f64("ended").unwrap_or(0.0) < cutoff {
+            remove_file(&ctx.state.job_path(j.id()))?;
+            let (log, outside) = prunable_log(&ctx.state, j);
+            if let Some(m) = outside {
+                eprintln!("{m}");
+            }
+            remove_file(&log)?;
+            remove_file(&ctx.state.env_path(j.id()))?; // a job lost in a reboot kept its environment
+            n += 1;
+        }
+    }
+    println!("pruned {n} jobs older than {days} days");
+    Ok(0)
+}
+
+/// `job du [-n N]`: measure the WSL folders now (the dashboard does this every 6 h) and list the N biggest.
+pub fn cmd_du(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    // fallback: -n is optional; 30 lines is the default, as Python
+    let n = p.int("n").unwrap_or(30);
+    if n < 0 {
+        return Err(Fail::Msg(format!("job du: -n must not be negative, not {n}")));
+    }
+    let n = n as usize;
+    let store = crate::web::machine::Storage::system(ctx);
+    let v = store.du_scan()?;
+    println!("scanned in {} s ({} folders unreadable without root)", v["took"], v["unreadable"]);
+    let mut rows: Vec<(&str, u64)> = v["entries"].as_array().expect("du_scan builds a list").iter().map(|e| (e[0].as_str().expect("path"), e[1].as_u64().expect("size"))).collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.1)); // stable, as Python's sorted by -size
+    for (path, size) in rows.into_iter().take(n) {
+        println!("{:8.1} GB  {path}", size as f64 / (1u64 << 30) as f64);
+    }
+    Ok(0)
+}
+
+/// `job serve [--host H] [--port P]`: the dashboard. Defaults come from the config (`host`, `port`); port 0 picks a free one
+/// (the chosen address is printed).
+pub fn cmd_serve(ctx: Ctx, p: &Parsed) -> Res<i32> {
+    // fallback: --host is optional; the config host is the default
+    let host = p.val("host").map(String::from).unwrap_or_else(|| ctx.cfg.host.clone());
+    let port = match p.int("port") {
+        None => ctx.cfg.port,
+        Some(n) => u16::try_from(n).map_err(|_| Fail::Msg(format!("job serve: --port {n} is not a port number (0 to 65535)")))?,
+    };
+    if !crate::core::state::is_shadow() {
+        // the state folder says which format it has and which version wrote it, so an older binary refuses it and names that version
+        let run = crate::cli::versions::running(&ctx.cfg, &ctx.home).map_err(Fail::Msg)?;
+        match crate::cli::versions::settle_dead_pending(&ctx.cfg, &ctx.home) {
+            Ok(Some(m)) => eprintln!("job serve: {m}"),
+            Ok(None) => {}
+            Err(e) => eprintln!("job serve: cannot settle an unchecked switch: {e}"),
+        }
+        crate::core::versions::write_format(&ctx.cfg.state_dir, &run.tag.or(run.commit).unwrap_or_else(|| "a build from source".into()))?;  // fallback: a build with no marker is named by this phrase in the state format file
+    }
+    crate::web::server::serve(ctx, &host, port)
+}
+
+/// `job memguard`: the long-running memory guard (its own process; Python's `cmd_memguard`).
+pub fn cmd_memguard(ctx: &Ctx) -> Res<i32> {
+    if crate::core::state::is_shadow() {
+        return Err(Fail::Msg("job memguard: refused in shadow mode (read only): the guard freezes and thaws jobs".into()));
+    }
+    let be = ctx.be()?;
+    eprintln!("job memguard: {}", ctx.choice()?.line());
+    crate::run::memguard::main_loop(&ctx.state, be)?;
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_deletes_only_logs_inside_the_state_folder() {
+        // Review finding: prune removed the file a record's `log` named, wherever it was.
+        let st = crate::core::state::State::new("/s/state");
+        let rec = |log: &str| JobRecord::parse(&format!(r#"{{"id":"1217-120000-aa01","state":"done","log":"{log}"}}"#)).unwrap();
+        let own = std::path::PathBuf::from("/s/state/logs/1217-120000-aa01.log");
+        assert_eq!(prunable_log(&st, &rec("/s/state/logs/1217-120000-aa01.log")), (own.clone(), None));
+        for outside in ["/old/state/logs/1217-120000-aa01.log", "/s/state/logs/../../etc/x", "/s/state/jobs/1217-120000-aa01.json", "rel/x.log"] {
+            let (path, msg) = prunable_log(&st, &rec(outside));
+            assert_eq!(path, own, "{outside}");
+            assert!(msg.unwrap().contains(outside), "{outside}");
+        }
+        assert_eq!(prunable_log(&st, &JobRecord::parse(r#"{"id":"1217-120000-aa01","state":"done"}"#).unwrap()), (own, None));
+    }
+
+    #[test]
+    fn chunked_bodies() {
+        assert_eq!(dechunk("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"), Ok("hello world".to_string()));
+        assert_eq!(dechunk("a;ext=1\r\n0123456789\r\n0\r\n\r\n"), Ok("0123456789".to_string()));
+        assert!(dechunk("5\r\nhel").is_err());
+        assert!(dechunk("zz\r\nx").is_err());
+    }
+
+    #[test]
+    fn python_none_and_the_other_session_text() {
+        assert_eq!(pystr(None), "None");
+        assert_eq!(pystr(Some(&Value::Null)), "None");
+        assert_eq!(pystr(Some(&serde_json::json!(-15))), "-15");
+        assert_eq!(pystr(Some(&serde_json::json!(true))), "True");
+    }
+
+    #[test]
+    fn only_a_refused_or_timed_out_connection_means_the_dashboard_is_down() {
+        use std::io::{Error, ErrorKind::*};
+        for k in [ConnectionRefused, TimedOut] {
+            assert!(dashboard_is_down(&Error::from(k)), "{k:?}");
+        }
+        // EACCES, ENETUNREACH and EADDRNOTAVAIL (fix round 2 review, finding on commands.rs:518) are faults of the address
+        for k in [PermissionDenied, NetworkUnreachable, AddrNotAvailable, HostUnreachable] {
+            assert!(!dashboard_is_down(&Error::from(k)), "{k:?}");
+        }
+    }
+}

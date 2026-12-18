@@ -1,0 +1,166 @@
+//! The routes of the docs part: `GET /api/plan-doc/<p>/file`, `GET /api/plan-doc/<p>/plan/<file>`, `GET /api/project-page`,
+//! `GET /api/chat`, `POST /api/plan-doc/<p>/seen`, `POST /api/waiting/<id>/done`, `POST /api/projects/<name>/run` (job.py `H.do_GET`
+//! and `H.post`). The caller has already checked Host and CSRF.
+
+use super::files::{doc_file, doc_file_headers, doc_headers, doc_image};
+use super::util::unquote_strict;
+use crate::core::state::is_shadow;
+use crate::web::http::{parse_qs, Out, Req};
+use crate::web::pyurl::py_int;
+use crate::web::routes::read_body;
+use crate::web::App;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// The most `POST /api/plan-doc/<p>/seen` takes (job.py `read_body(..., 65536)`).
+const SEEN_BODY_MAX: usize = 65536;
+
+fn fail(what: &str, e: impl std::fmt::Display) -> Out {
+    eprintln!("job serve: {what}: {e}");
+    Out::text(500, &format!("{what}: {e}"))
+}
+
+fn not_found() -> Out {
+    Out::text(404, "not found")
+}
+
+pub fn owns_get(path: &str) -> bool {
+    path.starts_with("/api/plan-doc/") || path == "/api/project-page" || path == "/api/chat"
+}
+
+/// The agents list of the latest sample, and its `replaced` map.
+fn agents_of(app: &App) -> (Vec<Value>, Option<Value>) {
+    match app.latest() {
+        Some(Ok(s)) => (s.v.get("agents").and_then(Value::as_array).cloned().unwrap_or_default(), s.v.get("replaced").cloned()), // fallback: a sample with no agents list has none
+        // the page's other keys say the sample failed; these routes still answer from the files
+        _ => (vec![], None),
+    }
+}
+
+pub fn get(app: &Arc<App>, req: &Req) -> Out {
+    let path = req.path();
+    let docs = &app.docs;
+    if path.starts_with("/api/plan-doc/") {
+        if rx!(r"^/api/plan-doc/[^/]+/file$").is_match(&path) {
+            // `u.path.split("/")[3]`
+            let name = unquote_strict(path.split('/').nth(3).expect("the pattern has four parts"));
+            let rel = req.param("path");
+            let d = match name.as_deref().map(|n| docs.roots.doc_dir(n)).transpose() {
+                Ok(d) => d.and_then(|x| x),
+                Err(e) => return fail("plan file", e),
+            };
+            return match doc_file(d.as_deref(), rel.as_deref()) {
+                Err(e) => Out::new(e.code, e.msg, "text/plain; charset=utf-8"),
+                Ok((mime, body)) => {
+                    let download = parse_qs(&req.query()).iter().filter(|(k, _)| k == "dl").map(|(_, v)| v.as_str()).collect::<Vec<_>>() == ["1"];
+                    let mut out = Out::new(200, body, &mime);
+                    for (k, v) in doc_file_headers(&mime, rel.as_deref().expect("a served file had a path").trim(), download) {
+                        out = out.header(&k, &v);
+                    }
+                    out
+                }
+            };
+        }
+        let Some(m) = rx!(r"^/api/plan-doc/([^/]+)/plan/([^/]+)$").captures(&path) else { return not_found() };
+        let (name, file) = (unquote_strict(&m[1]), unquote_strict(&m[2]));
+        let d = match name.as_deref().map(|n| docs.roots.doc_dir(n)).transpose() {
+            Ok(d) => d.and_then(|x| x),
+            Err(e) => return fail("plan photo", e),
+        };
+        return match doc_image(d.as_deref(), file.as_deref()) {
+            Ok(Some((mime, body))) => {
+                let mut out = Out::new(200, body, mime);
+                for (k, v) in doc_headers(mime) {
+                    out = out.header(&k, &v);
+                }
+                // a sampler of this page runs only while the page is open (job.py `note_doc_view`)
+                if let (Some(n), Some(f)) = (&name, &file) {
+                    crate::web::cluster::note_doc_view(app.ctx.state.dir(), n, f);
+                }
+                out
+            }
+            Ok(None) => not_found(),
+            Err(e) => fail("plan photo", e),
+        };
+    }
+    if path == "/api/project-page" {
+        let name = req.param("project").unwrap_or_default(); // fallback: no project parameter is the empty name, which no project has
+        let (agents, replaced) = agents_of(app);
+        return match docs.project_page(&name, &agents, replaced.as_ref()) {
+            Ok(Some(v)) => Out::json(200, &v).header("Cache-Control", "no-cache"),
+            Ok(None) => not_found(),
+            Err(e) => fail("project page", e),
+        };
+    }
+    // /api/chat
+    let since = match req.param("since") {
+        None => 0,
+        Some(s) => match py_int(&s) {
+            Some(n) => n,
+            None => return Out::text(400, "bad query"),
+        },
+    };
+    let thread = req.param("thread").unwrap_or_else(|| "all".into()); // fallback: no thread parameter means every thread, as Python
+    Out::json(200, &docs.chat().view(&thread, since)).gz()
+}
+
+/// The body limit of a docs POST route (the body is read only when the route takes one).
+pub fn body_limit(path: &str) -> Option<usize> {
+    rx!(r"^/api/plan-doc/[^/]+/seen$").is_match(path).then_some(SEEN_BODY_MAX)
+}
+
+fn shadow_refusal() -> Out {
+    Out::json(409, &json!({"error": "shadow mode: use the live dashboard"}))
+}
+
+/// The answer to a docs POST, or None when the path is not one of these routes.
+pub fn post(app: &Arc<App>, req: &Req) -> Option<Out> {
+    let path = req.path();
+    let docs = &app.docs;
+    if let Some(m) = rx!(r"^/api/plan-doc/([^/]+)/seen$").captures(&path) {
+        if is_shadow() {
+            return Some(shadow_refusal());
+        }
+        let body = match read_body(req, SEEN_BODY_MAX) {
+            Ok(b) => b,
+            Err((code, text)) => return Some(Out::text(code, text)),
+        };
+        let want = body.get("keys").or_else(|| body.get("all"));
+        let want: Option<HashMap<String, String>> = want.and_then(Value::as_object).and_then(|o| o.iter().map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string()))).collect());
+        let Some(want) = want else { return Some(Out::text(400, "bad request")) };
+        let name = unquote_strict(&m[1]);
+        let d = match name.as_deref().map(|n| docs.roots.doc_dir(n)).transpose() {
+            Ok(d) => d.and_then(|x| x),
+            Err(e) => return Some(fail("seen", e)),
+        };
+        let (Some(name), Some(d)) = (name, d) else { return Some(Out::text(404, "no such project")) };
+        let text = match super::files::doc_read(&d) {
+            Ok((_, t, _)) => t,
+            Err(e) => return Some(Out::text(e.code, &e.msg)),
+        };
+        return Some(Out::json(200, &json!({"ok": true, "marked": docs.track().mark_seen(&name, &text, Some(&want))})));
+    }
+    if let Some(m) = rx!(r"^/api/waiting/([0-9a-f]{12})/done$").captures(&path) {
+        if is_shadow() {
+            return Some(shadow_refusal());
+        }
+        return Some(match docs.done().add(&m[1]) {
+            Ok(()) => {
+                app.wake();
+                Out::json(200, &json!({"ok": true}))
+            }
+            Err(e) => fail("waiting done", e),
+        });
+    }
+    if let Some(m) = rx!(r"^/api/projects/([A-Za-z0-9._-]{1,80})/run$").captures(&path) {
+        if is_shadow() {
+            return Some(shadow_refusal());
+        }
+        return Some(match docs.specs().request_run(&m[1]) {
+            Some(n) => Out::json(200, &json!({"ok": true, "queued": n})),
+            None => Out::text(404, "no such project"),
+        });
+    }
+    None
+}

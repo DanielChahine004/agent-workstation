@@ -1,0 +1,523 @@
+{
+ "job_node": [
+  [
+   "ssh node1 python fit.py",
+   "node1"
+  ],
+  [
+   "ssh -o BatchMode=yes node2 ./run.sh",
+   "node2"
+  ],
+  [
+   "ssh -p 2222 -i ~/.ssh/k user@node3 nvidia-smi",
+   "node3"
+  ],
+  [
+   "ssh -t node4",
+   "node4"
+  ],
+  [
+   "/usr/bin/ssh -J gate1 node1 ls",
+   "node1"
+  ],
+  [
+   "bash -c 'ssh node1 \"cd x && ./go\"'",
+   "node1"
+  ],
+  [
+   "sh -lc 'ssh node3 true'",
+   "node3"
+  ],
+  [
+   "zsh -ec \"ssh node4 x\"",
+   "node4"
+  ],
+  [
+   "bash -c 'bash -c \"ssh node1 x\"'",
+   "node1"
+  ],
+  [
+   "ssh -- node1 ls",
+   "node1"
+  ],
+  [
+   "ssh -- -o node1",
+   null
+  ],
+  [
+   "ssh -4 -6 node1",
+   "node1"
+  ],
+  [
+   "ssh -oBatchMode=yes node1",
+   "node1"
+  ],
+  [
+   "ssh -l me node1",
+   "node1"
+  ],
+  [
+   "ssh -W x:1 node1",
+   "node1"
+  ],
+  [
+   "ssh - node1",
+   null
+  ],
+  [
+   "ssh -p",
+   null
+  ],
+  [
+   "ssh -o node1",
+   null
+  ],
+  [
+   "ssh root@node1",
+   "node1"
+  ],
+  [
+   "ssh a@b@node1",
+   "node1"
+  ],
+  [
+   "ssh node1@x",
+   null
+  ],
+  [
+   "python ssh_node1.py",
+   null
+  ],
+  [
+   "ssh gate1 ls",
+   null
+  ],
+  [
+   "ssh somewhere",
+   null
+  ],
+  [
+   "echo ssh node1",
+   null
+  ],
+  [
+   "scp a node1:b",
+   null
+  ],
+  [
+   "ssh",
+   null
+  ],
+  [
+   "",
+   null
+  ],
+  [
+   null,
+   null
+  ],
+  [
+   "ssh -o 'unterminated node1",
+   null
+  ],
+  [
+   "bash",
+   null
+  ],
+  [
+   "bash -c",
+   null
+  ],
+  [
+   "bash -x -c 'ssh node1'",
+   null
+  ],
+  [
+   "env ssh node1",
+   null
+  ],
+  [
+   "nohup ssh node1",
+   null
+  ],
+  [
+   "SSH node1",
+   null
+  ],
+  [
+   "ssh NODE1",
+   null
+  ],
+  [
+   "ssh node1.example.org",
+   null
+  ],
+  [
+   "ssh 'node1'",
+   "node1"
+  ],
+  [
+   "ssh \"node3\" x",
+   "node3"
+  ],
+  [
+   "/opt/bin/ssh/ node1",
+   "node1"
+  ],
+  [
+   "ssh\tnode1",
+   "node1"
+  ],
+  [
+   "ssh  node2  ",
+   "node2"
+  ]
+ ],
+ "queue_order": [
+  [
+   [
+    {
+     "id": "c",
+     "node": "node1",
+     "state": "waiting",
+     "after": [],
+     "submitted": 3,
+     "queued_at": null
+    },
+    {
+     "id": "a",
+     "node": "node1",
+     "state": "waiting",
+     "after": [],
+     "submitted": 1,
+     "queued_at": null
+    },
+    {
+     "id": "b",
+     "node": "node1",
+     "state": "waiting",
+     "after": [],
+     "submitted": 2,
+     "queued_at": 0.5
+    }
+   ],
+   {
+    "b": 1,
+    "a": 2,
+    "c": 3
+   }
+  ],
+  [
+   [
+    {
+     "id": "late",
+     "node": "node1",
+     "state": "waiting",
+     "after": [
+      "early"
+     ],
+     "submitted": 1,
+     "queued_at": null
+    },
+    {
+     "id": "early",
+     "node": "node1",
+     "state": "waiting",
+     "after": [],
+     "submitted": 2,
+     "queued_at": null
+    },
+    {
+     "id": "mid",
+     "node": "node1",
+     "state": "waiting",
+     "after": [],
+     "submitted": 1.5,
+     "queued_at": null
+    }
+   ],
+   {
+    "mid": 1,
+    "early": 2,
+    "late": 3
+   }
+  ],
+  [
+   [
+    {
+     "id": "run",
+     "node": "node1",
+     "state": "running",
+     "after": [],
+     "submitted": 0,
+     "queued_at": null
+    },
+    {
+     "id": "w1",
+     "node": "node1",
+     "state": "waiting",
+     "after": [
+      "run"
+     ],
+     "submitted": 2,
+     "queued_at": null
+    },
+    {
+     "id": "w0",
+     "node": "node1",
+     "state": "waiting",
+     "after": [],
+     "submitted": 1,
+     "queued_at": null
+    }
+   ],
+   {
+    "w0": 1,
+    "w1": 2
+   }
+  ],
+  [
+   [
+    {
+     "id": "n1",
+     "node": "node2",
+     "state": "waiting",
+     "after": [],
+     "submitted": 5,
+     "queued_at": null
+    },
+    {
+     "id": "c1",
+     "node": "node1",
+     "state": "waiting",
+     "after": [],
+     "submitted": 9,
+     "queued_at": null
+    },
+    {
+     "id": "h",
+     "node": "node1",
+     "state": "held",
+     "after": [],
+     "submitted": 0,
+     "queued_at": null
+    },
+    {
+     "id": "r",
+     "node": "node1",
+     "state": "running",
+     "after": [],
+     "submitted": 0,
+     "queued_at": null
+    },
+    {
+     "id": "pc",
+     "node": null,
+     "state": "waiting",
+     "after": [],
+     "submitted": 0,
+     "queued_at": null
+    }
+   ],
+   {
+    "c1": 1,
+    "n1": 1
+   }
+  ],
+  [
+   [
+    {
+     "id": "a",
+     "node": "node1",
+     "state": "waiting",
+     "after": [],
+     "submitted": 1,
+     "queued_at": 0.0
+    },
+    {
+     "id": "b",
+     "node": "node1",
+     "state": "waiting",
+     "after": [],
+     "submitted": 0.5,
+     "queued_at": null
+    },
+    {
+     "id": "z",
+     "node": "node1",
+     "state": "waiting",
+     "after": [],
+     "submitted": 1,
+     "queued_at": 0.0
+    },
+    {
+     "id": "y",
+     "node": "node1",
+     "state": "waiting",
+     "after": [],
+     "submitted": 1,
+     "queued_at": 0.0
+    }
+   ],
+   {
+    "a": 1,
+    "y": 2,
+    "z": 3,
+    "b": 4
+   }
+  ],
+  [
+   [
+    {
+     "id": "a",
+     "node": "node1",
+     "state": "queued",
+     "after": [],
+     "submitted": 5,
+     "queued_at": null
+    },
+    {
+     "id": "b",
+     "node": "node1",
+     "state": "waiting",
+     "after": [],
+     "submitted": 5,
+     "queued_at": null
+    },
+    {
+     "id": "c",
+     "node": "node3",
+     "state": "queued",
+     "after": [],
+     "submitted": 1,
+     "queued_at": null
+    },
+    {
+     "id": "d",
+     "node": "node4",
+     "state": "waiting",
+     "after": [
+      "c"
+     ],
+     "submitted": 2,
+     "queued_at": null
+    }
+   ],
+   {
+    "a": 1,
+    "b": 2,
+    "c": 1,
+    "d": 1
+   }
+  ],
+  [
+   [
+    {
+     "id": "p",
+     "node": "node1",
+     "state": "waiting",
+     "after": [
+      "q"
+     ],
+     "submitted": 1,
+     "queued_at": null
+    },
+    {
+     "id": "q",
+     "node": "node1",
+     "state": "waiting",
+     "after": [
+      "p"
+     ],
+     "submitted": 2,
+     "queued_at": null
+    }
+   ],
+   {
+    "p": 1,
+    "q": 2
+   }
+  ],
+  [
+   [
+    {
+     "id": "x",
+     "node": "node1",
+     "state": "waiting",
+     "after": [
+      "y",
+      "z"
+     ],
+     "submitted": 1,
+     "queued_at": null
+    },
+    {
+     "id": "y",
+     "node": "node1",
+     "state": "waiting",
+     "after": [
+      "z"
+     ],
+     "submitted": 2,
+     "queued_at": null
+    },
+    {
+     "id": "z",
+     "node": "node1",
+     "state": "waiting",
+     "after": [],
+     "submitted": 3,
+     "queued_at": null
+    },
+    {
+     "id": "w",
+     "node": "node1",
+     "state": "waiting",
+     "after": [
+      "nobody"
+     ],
+     "submitted": 0.1,
+     "queued_at": null
+    }
+   ],
+   {
+    "w": 1,
+    "z": 2,
+    "y": 3,
+    "x": 4
+   }
+  ],
+  [
+   [
+    {
+     "id": "nosub",
+     "node": "node1",
+     "state": "waiting"
+    },
+    {
+     "id": "b",
+     "node": "node1",
+     "state": "queued",
+     "submitted": 4,
+     "queued_at": null
+    },
+    {
+     "id": "a",
+     "node": "node1",
+     "state": "queued",
+     "submitted": null,
+     "queued_at": 3
+    }
+   ],
+   {
+    "nosub": 1,
+    "a": 2,
+    "b": 3
+   }
+  ],
+  [
+   [],
+   {}
+  ]
+ ]
+}

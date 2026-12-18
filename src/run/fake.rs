@@ -1,0 +1,134 @@
+//! A back-end with no system behind it, for in-process tests of the runner.
+
+use super::backend::{Backend, JobStats, LaunchError, OomSnapshot};
+use super::gpu::GpuProbe;
+use crate::core::record::JobRecord;
+use crate::core::{Error, Result};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+
+pub struct Fake {
+    pub cap: u64,
+    pub held: AtomicU64,
+    pub live: Mutex<Option<HashSet<String>>>,
+    pub cgroup: String,
+    pub prefix: String,
+    /// Set: `launch` fails with an error that is not a refusal by systemd-run (it timed out, say).
+    pub launch_other: std::sync::atomic::AtomicBool,
+    /// Memory held per cgroup path (missing: 0); a path in `unreadable` makes the reading fail.
+    pub cg_held: Mutex<std::collections::HashMap<String, u64>>,
+    pub unreadable: Mutex<HashSet<String>>,
+    /// Ids whose unit is active.
+    pub active: Mutex<HashSet<String>>,
+    /// Ids with a memory-kill note.
+    pub oom: Mutex<std::collections::HashMap<String, String>>,
+    /// `freeze:ID` and `thaw:ID`, in order.
+    pub acts: Mutex<Vec<String>>,
+    /// Set: the jobs slice has no cgroup (`jobs_held_strict` fails).
+    pub no_slice: std::sync::atomic::AtomicBool,
+    /// The end-of-run cgroup readings `stats` gives (None: no reading).
+    pub stats: Mutex<Option<JobStats>>,
+}
+
+impl Fake {
+    pub fn new() -> Fake {
+        Fake { cap: 12 << 30, held: AtomicU64::new(0), live: Mutex::new(Some(HashSet::new())), cgroup: "/fake.slice/job-test.service".into(), prefix: "job-".into(), launch_other: Default::default(), cg_held: Default::default(), unreadable: Default::default(), active: Default::default(), oom: Default::default(), acts: Default::default(), no_slice: Default::default(), stats: Default::default() }
+    }
+}
+
+impl Fake {
+    /// What the jobs slice holds now.
+    pub fn set_used(&self, b: u64) {
+        self.held.store(b, Ordering::SeqCst);
+    }
+}
+
+impl Backend for Fake {
+    fn unit_prefix(&self) -> &str {
+        &self.prefix
+    }
+    fn launch(&self, _: &JobRecord) -> std::result::Result<(), LaunchError> {
+        if self.launch_other.load(Ordering::SeqCst) {
+            return Err(LaunchError::Other(Error::Other("systemd-run timed out after 30 s".into())));
+        }
+        Err(LaunchError::Start("the fake back-end starts nothing".into()))
+    }
+    fn is_active(&self, id: &str) -> Result<bool> {
+        Ok(self.active.lock().unwrap().contains(id))
+    }
+    fn live(&self) -> Result<HashSet<String>> {
+        self.live.lock().unwrap().clone().ok_or_else(|| Error::Other("cannot list units".into()))
+    }
+    fn stop(&self, _: &str, _: Duration) -> Result<()> {
+        Ok(())
+    }
+    fn freeze(&self, id: &str) -> Result<()> {
+        self.acts.lock().unwrap().push(format!("freeze:{id}"));
+        Ok(())
+    }
+    fn thaw(&self, id: &str) -> Result<()> {
+        self.acts.lock().unwrap().push(format!("thaw:{id}"));
+        Ok(())
+    }
+    fn stats(&self, _: &JobRecord) -> Option<JobStats> {
+        self.stats.lock().unwrap().clone()
+    }
+    fn jobs_cap(&self) -> Result<u64> {
+        Ok(self.cap)
+    }
+    fn jobs_held(&self) -> Result<u64> {
+        Ok(self.held.load(Ordering::SeqCst))
+    }
+    fn ensure_jobs_slice(&self) -> Result<()> {
+        self.no_slice.store(false, Ordering::SeqCst);
+        self.acts.lock().unwrap().push("start-slice".into());
+        Ok(())
+    }
+    fn jobs_held_strict(&self) -> Result<u64> {
+        if self.no_slice.load(Ordering::SeqCst) {
+            return Err(Error::Other("jobs.slice has no cgroup, so its memory cannot be read".into()));
+        }
+        self.jobs_held()
+    }
+    fn cgroup_held(&self, cg: &str) -> Result<u64> {
+        if self.unreadable.lock().unwrap().contains(cg) {
+            return Err(Error::Other(format!("{cg}: memory.stat is unreadable")));
+        }
+        // fallback: test double: a cgroup the test did not set holds 0
+        Ok(self.cg_held.lock().unwrap().get(cg).copied().unwrap_or(0))
+    }
+    fn oom_snapshot(&self, _: &str) -> OomSnapshot {
+        OomSnapshot::default()
+    }
+    fn oom_note(&self, _: &JobRecord, _: &str, _: &OomSnapshot) -> Option<String> {
+        None
+    }
+    fn oom_killed(&self, rec: &JobRecord) -> Option<String> {
+        self.oom.lock().unwrap().get(rec.id()).cloned()
+    }
+    fn own_cgroup(&self) -> Result<String> {
+        Ok(self.cgroup.clone())
+    }
+}
+
+/// A GPU probe whose answer the test sets.
+/// `.1` set: the probe fails with that text.
+/// The GPU probe of the tests: the processes with the GPU open, an error to give, and the utilisation to report (percent).
+pub struct Probe(pub Mutex<Vec<String>>, pub Mutex<Option<String>>, pub Mutex<Option<f64>>);
+
+impl GpuProbe for Probe {
+    fn others(&self) -> Result<Vec<String>> {
+        if let Some(e) = self.1.lock().unwrap().clone() {
+            return Err(Error::Other(e));
+        }
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn util(&self) -> Result<Option<f64>> {
+        if let Some(e) = self.1.lock().unwrap().clone() {
+            return Err(Error::Other(e));
+        }
+        Ok(*self.2.lock().unwrap())
+    }
+}

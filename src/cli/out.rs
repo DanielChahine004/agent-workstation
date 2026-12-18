@@ -1,0 +1,264 @@
+//! Output the way Python prints it: `json.dumps`, the job table, `ls` rows.
+
+use super::ctx::{Ctx, Res};
+use super::held::{held_blocked, disk_getter};
+use super::status::{fmt_g, project_now, stall_note};
+use super::text::fail_kind;
+use crate::core::record::JobRecord;
+use crate::core::units::{fmt_bytes, fmt_dur};
+use crate::core::when;
+use serde_json::Value;
+
+fn escape(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
+                let mut buf = [0u16; 2];
+                for u in c.encode_utf16(&mut buf) {
+                    out.push_str(&format!("\\u{u:04x}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// `json.dumps(v)` (`indent` None: one line with `, ` and `: `) or `json.dumps(v, indent=n)`; non-ASCII is escaped.
+pub fn py_json(v: &Value, indent: Option<usize>) -> String {
+    fn go(v: &Value, indent: Option<usize>, level: usize, out: &mut String) {
+        match v {
+            Value::Array(a) if a.is_empty() => out.push_str("[]"),
+            Value::Object(o) if o.is_empty() => out.push_str("{}"),
+            Value::Array(a) => {
+                out.push('[');
+                for (i, x) in a.iter().enumerate() {
+                    sep(i, indent, level + 1, out);
+                    go(x, indent, level + 1, out);
+                }
+                close(indent, level, out);
+                out.push(']');
+            }
+            Value::Object(o) => {
+                out.push('{');
+                for (i, (k, x)) in o.iter().enumerate() {
+                    sep(i, indent, level + 1, out);
+                    escape(k, out);
+                    out.push_str(": ");
+                    go(x, indent, level + 1, out);
+                }
+                close(indent, level, out);
+                out.push('}');
+            }
+            Value::String(s) => escape(s, out),
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    fn sep(i: usize, indent: Option<usize>, level: usize, out: &mut String) {
+        match indent {
+            Some(n) => {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push('\n');
+                out.push_str(&" ".repeat(n * level));
+            }
+            None => {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+            }
+        }
+    }
+    fn close(indent: Option<usize>, level: usize, out: &mut String) {
+        if let Some(n) = indent {
+            out.push('\n');
+            out.push_str(&" ".repeat(n * level));
+        }
+    }
+    let mut out = String::new();
+    go(v, indent, 0, &mut out);
+    out
+}
+
+/// Characters 0..n of a string, as Python's `s[:n]`.
+pub fn clip(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+fn pad(s: &str, w: usize) -> String {
+    let n = s.chars().count();
+    format!("{s}{}", " ".repeat(w.saturating_sub(n)))
+}
+
+fn rpad(s: &str, w: usize) -> String {
+    let n = s.chars().count();
+    format!("{}{s}", " ".repeat(w.saturating_sub(n)))
+}
+
+pub fn paused_note(j: &JobRecord) -> Option<String> {
+    let ap = j.get("auto_paused").filter(|v| !v.is_null() && **v != Value::Bool(false))?;
+    if j.state() != "paused" {
+        return None;
+    }
+    // fallback: no reason shows nothing
+    let reason = ap.get("reason").and_then(Value::as_str).unwrap_or("");
+    Some(format!("paused by memory guard: {reason}"))
+}
+
+/// The state as `job ls` prints it: a failed job whose check said no reads `check-no`.
+pub fn state_word(j: &JobRecord) -> String {
+    let kind = match j.get("fail_kind") {
+        Some(v) => v.as_str().map(String::from),
+        None => fail_kind(j.state(), j.str("note"), j.get("exit"), j.str("cmd"), j.bool("check") == Some(true)).map(String::from),
+    };
+    if kind.as_deref() == Some("check") {
+        "check-no".into()
+    } else {
+        j.state().to_string()
+    }
+}
+
+fn fmt_progress(pr: Option<&Value>) -> String {
+    let Some(p) = pr.and_then(Value::as_object) else { return String::new() }; // fallback: a job with no progress record shows no progress text
+    // fallback: a progress record with no fraction shows 0 %
+    let frac = p.get("frac").and_then(Value::as_f64).unwrap_or(0.0);
+    let total = p.get("total").and_then(Value::as_f64).filter(|t| *t != 0.0);
+    let n = match total {
+        // fallback: a progress record with no count shows 0
+        Some(t) => format!(" {}/{}", fmt_g(p.get("done").and_then(Value::as_f64).unwrap_or(0.0)), fmt_g(t)),
+        None => String::new(), // fallback: a progress record without this field shows nothing for it
+    };
+    let left = match p.get("left").and_then(Value::as_f64).filter(|l| *l != 0.0) {
+        Some(l) => format!(" ~{} left", fmt_dur(Some(l))),
+        None => String::new(), // fallback: a progress record without this field shows nothing for it
+    };
+    format!("[{:.0}%{n}{left}] ", (frac * 100.0))
+}
+
+/// The job table of `job ls` and `job top`.
+pub fn print_jobs(ctx: &Ctx, jobs: &[JobRecord]) -> Res<()> {
+    println!("{} {} {} {} {} {} {} {} GPU  WHY", pad("ID", 17), pad("PROJECT", 18), pad("BY", 20), pad("STATE", 8), rpad("TIME", 7), rpad("CORES", 5), rpad("MEM", 6), rpad("THR", 3));
+    let now = when::now();
+    let get = disk_getter(ctx);
+    for j in jobs {
+        let block: Option<String> = if j.state() == "held" {
+            if j.contains("dead_dep") {
+                j.str("blocked").filter(|s| !s.is_empty()).or_else(|| j.str("dead_dep").filter(|s| !s.is_empty())).map(String::from)
+            } else {
+                held_blocked(j, &get)
+            }
+        } else {
+            None
+        };
+        // fallback: a job with no session name shows ?
+        let by = j.str("by_now").filter(|s| !s.is_empty()).or_else(|| j.str("by").filter(|s| !s.is_empty())).unwrap_or("?");
+        // fallback: no CPU reading shows -
+        let cores = j.f64("cpu_now").map(|c| format!("{:.1}", c / 100.0)).unwrap_or_else(|| "-".into());
+        let thr = match j.get("threads") {
+            Some(Value::Null) | None => "-".to_string(),
+            // fallback: a non-integer value is shown as its JSON text, as Python str()
+            Some(v) => v.as_i64().map(|n| n.to_string()).unwrap_or_else(|| v.to_string()),
+        };
+        let mut notes = String::new();
+        if j.bool("oversub") == Some(true) {
+            // fallback: an unknown runnable count shows None, as Python
+            notes += &format!("[OVERSUBSCRIBED {} threads] ", j.i64("runnable").map(|n| n.to_string()).unwrap_or_else(|| "None".into()));
+        }
+        if let Some(n) = stall_note(j, now) {
+            notes += &format!("[{n}] ");
+        }
+        if let Some(m) = j.str("mem_wait").filter(|m| !m.is_empty()) {
+            notes += &format!("[Waiting for memory: {m}] ");
+        }
+        if let Some(n) = paused_note(j) {
+            notes += &format!("[{n}] ");
+        }
+        if let Some(b) = &block {
+            notes += &format!("[Blocked: {b}] ");
+        }
+        let state = if block.is_some() { "blocked".to_string() } else { state_word(j) };
+        println!(
+            "{} {} {} {} {} {} {} {} {}  {}{}{}",
+            pad(j.id(), 17),
+            // fallback: a record with no project shows an empty project, as Python
+            pad(&clip(j.str("project").unwrap_or(""), 18), 18),
+            pad(&clip(by, 20), 20),
+            pad(&state, 8),
+            rpad(&fmt_dur(j.f64("elapsed")), 7),
+            rpad(&cores, 5),
+            rpad(&fmt_bytes(j.f64("mem_now")), 6),
+            rpad(&thr, 3),
+            if j.bool("gpu") == Some(true) { "yes" } else { "   " },
+            notes,
+            fmt_progress(j.get("progress")),
+            // fallback: a record with no why shows nothing
+            clip(j.str("why").unwrap_or(""), 60),
+        );
+    }
+    Ok(())
+}
+
+/// One row of `job ls --json`.
+pub fn ls_row(ctx: &Ctx, j: &JobRecord) -> Value {
+    const FIELDS: [&str; 22] = [
+        "id", "name", "project", "state", "why", "cmd", "cwd", "out", "out_exists", "submitted", "started", "ended", "exit", "reason", "log", "start_by", "reboot", "again_of", "mem_wait",
+        "blocked", "check", "auto_paused",
+    ];
+    let mut m = serde_json::Map::new();
+    for k in FIELDS {
+        // fallback: an absent key or reading shows as JSON null, as Python dict.get returns None
+        m.insert(k.to_string(), j.get(k).cloned().unwrap_or(Value::Null));
+    }
+    // an --on job also shows where it ran, which commit and which files came back; other rows keep their keys
+    for k in ["on", "code", "fetched"] {
+        if let Some(v) = j.get(k) {
+            m.insert(k.to_string(), v.clone());
+        }
+    }
+    m.insert("project".into(), Value::String(project_now(ctx, j.str("cwd"), j.str("project"))));
+    let out_exists = match j.str("out").filter(|o| !o.is_empty()) {
+        Some(o) => Value::Bool(std::path::Path::new(o).exists()),
+        None => Value::Null,
+    };
+    m.insert("out_exists".into(), out_exists);
+    m.insert("reboot".into(), Value::Bool(j.get("reboot").is_some_and(|v| !v.is_null() && *v != Value::Bool(false) && v.as_i64() != Some(0) && v.as_str() != Some(""))));
+    let fk = fail_kind(j.state(), j.str("note"), j.get("exit"), j.str("cmd"), j.bool("check") == Some(true));
+    // fallback: an absent key or reading shows as JSON null, as Python dict.get returns None
+    m.insert("fail_kind".into(), fk.map(Value::from).unwrap_or(Value::Null));
+    let get = disk_getter(ctx);
+    let blocked = if j.state() == "held" { held_blocked(j, &get) } else { None };
+    // fallback: an absent key or reading shows as JSON null, as Python dict.get returns None
+    m.insert("blocked".into(), blocked.map(Value::from).unwrap_or(Value::Null));
+    Value::Object(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn json_as_python() {
+        // Values from Python's json.dumps.
+        let v = json!({"a": [1, 2.5, null, true], "b": {"c": "é\u{1f600}\"x"}, "e": [], "f": {}});
+        assert_eq!(py_json(&v, None), "{\"a\": [1, 2.5, null, true], \"b\": {\"c\": \"\\u00e9\\ud83d\\ude00\\\"x\"}, \"e\": [], \"f\": {}}");
+        assert_eq!(py_json(&json!({"a": [1, {"b": 2}], "c": []}), Some(1)), "{\n \"a\": [\n  1,\n  {\n   \"b\": 2\n  }\n ],\n \"c\": []\n}");
+    }
+
+    #[test]
+    fn progress_text() {
+        let v = json!({"frac": 0.4615384615, "done": 6.0, "total": 13.0, "left": 125.0});
+        assert_eq!(fmt_progress(Some(&v)), "[46% 6/13 ~2m05s left] ");
+        assert_eq!(fmt_progress(Some(&json!({"frac": 0.5, "done": null, "total": null, "left": null}))), "[50%] ");
+        assert_eq!(fmt_progress(None), "");
+    }
+}

@@ -1,0 +1,22 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "voice-guard-expected.schema.json",
+ "title": "voice-guard-expected",
+ "description": "The one SendMessage call a voice delivery run may make. Exactly these two keys.",
+ "type": "object",
+ "properties": {
+  "to": {
+   "type": "string",
+   "description": "the one approved recipient title"
+  },
+  "message": {
+   "type": "string",
+   "description": "the one approved text, compared byte for byte"
+  }
+ },
+ "required": [
+  "to",
+  "message"
+ ],
+ "additionalProperties": false
+}

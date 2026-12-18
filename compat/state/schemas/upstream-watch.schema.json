@@ -1,0 +1,120 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "upstream-watch.schema.json",
+ "title": "upstream-watch",
+ "description": "Upstream watcher state. Never committed.",
+ "type": "object",
+ "properties": {
+  "last": {
+   "type": "object",
+   "properties": {
+    "t": {
+     "type": "integer"
+    },
+    "ok": {
+     "type": "boolean"
+    },
+    "errors": {
+     "type": "array"
+    },
+    "watched": {
+     "type": "integer"
+    }
+   }
+  },
+  "items": {
+   "type": "object",
+   "description": "watch key -> snapshot (GitHub or Bugzilla)",
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "state": {
+      "type": "string"
+     },
+     "decision": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "ci": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "seen": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "changeddate": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string"
+     },
+     "resolution": {
+      "type": "string"
+     },
+     "comments": {
+      "type": "array"
+     }
+    }
+   }
+  },
+  "news": {
+   "type": "array",
+   "description": "at most UPSTREAM_NEWS_MAX=200",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "t": {
+      "type": "integer"
+     },
+     "kind": {
+      "type": "string"
+     },
+     "source": {
+      "type": "string"
+     },
+     "text": {
+      "type": "string"
+     },
+     "url": {
+      "type": "string"
+     },
+     "slugs": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "read": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "id",
+     "t",
+     "text"
+    ]
+   }
+  },
+  "bz": {
+   "type": "object",
+   "properties": {
+    "t": {
+     "type": "integer"
+    },
+    "errors": {
+     "type": "array"
+    }
+   }
+  }
+ }
+}

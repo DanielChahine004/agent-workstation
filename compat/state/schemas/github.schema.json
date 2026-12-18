@@ -1,0 +1,311 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "github.schema.json",
+ "title": "github",
+ "description": "Pull requests and CI.",
+ "type": "object",
+ "properties": {
+  "checked": {
+   "type": "integer"
+  },
+  "ok_at": {
+   "type": "integer"
+  },
+  "error": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "login": {
+   "type": "string"
+  },
+  "needs": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "repo": {
+      "type": "string"
+     },
+     "repo_label": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer"
+     },
+     "title": {
+      "type": "string"
+     },
+     "url": {
+      "type": "string"
+     },
+     "draft": {
+      "type": "boolean"
+     },
+     "updated": {
+      "type": "integer"
+     },
+     "status": {
+      "type": "string"
+     },
+     "rank": {
+      "type": "integer"
+     },
+     "reason": {
+      "type": "string",
+      "description": "review_requested|ci_failing|ci_running|comments|waiting|merged|closed"
+     },
+     "ci": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "files": {
+      "type": "integer"
+     },
+     "added": {
+      "type": "integer"
+     },
+     "removed": {
+      "type": "integer"
+     },
+     "ci_pass": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "ci_fail": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "ci_total": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "threads_open": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "stamp": {
+      "type": "string"
+     },
+     "by": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "repo",
+     "number",
+     "reason"
+    ]
+   }
+  },
+  "waiting": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "repo": {
+      "type": "string"
+     },
+     "repo_label": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer"
+     },
+     "title": {
+      "type": "string"
+     },
+     "url": {
+      "type": "string"
+     },
+     "draft": {
+      "type": "boolean"
+     },
+     "updated": {
+      "type": "integer"
+     },
+     "status": {
+      "type": "string"
+     },
+     "rank": {
+      "type": "integer"
+     },
+     "reason": {
+      "type": "string",
+      "description": "review_requested|ci_failing|ci_running|comments|waiting|merged|closed"
+     },
+     "ci": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "files": {
+      "type": "integer"
+     },
+     "added": {
+      "type": "integer"
+     },
+     "removed": {
+      "type": "integer"
+     },
+     "ci_pass": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "ci_fail": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "ci_total": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "threads_open": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "stamp": {
+      "type": "string"
+     },
+     "by": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "repo",
+     "number",
+     "reason"
+    ]
+   }
+  },
+  "recent": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "repo": {
+      "type": "string"
+     },
+     "repo_label": {
+      "type": "string"
+     },
+     "number": {
+      "type": "integer"
+     },
+     "title": {
+      "type": "string"
+     },
+     "url": {
+      "type": "string"
+     },
+     "draft": {
+      "type": "boolean"
+     },
+     "updated": {
+      "type": "integer"
+     },
+     "status": {
+      "type": "string"
+     },
+     "rank": {
+      "type": "integer"
+     },
+     "reason": {
+      "type": "string",
+      "description": "review_requested|ci_failing|ci_running|comments|waiting|merged|closed"
+     },
+     "ci": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "files": {
+      "type": "integer"
+     },
+     "added": {
+      "type": "integer"
+     },
+     "removed": {
+      "type": "integer"
+     },
+     "ci_pass": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "ci_fail": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "ci_total": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "threads_open": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "stamp": {
+      "type": "string"
+     },
+     "by": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "repo",
+     "number",
+     "reason"
+    ]
+   }
+  },
+  "ci": {
+   "type": "array",
+   "items": {
+    "type": "object"
+   }
+  },
+  "counts": {
+   "type": "object",
+   "properties": {
+    "needs": {
+     "type": "integer"
+    },
+    "open": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "integer"
+     }
+    }
+   }
+  }
+ }
+}

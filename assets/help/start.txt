@@ -1,0 +1,8 @@
+usage: job start [-h] [--force-mem] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help   show this help message and exit
+  --force-mem  start even if too little memory is free now

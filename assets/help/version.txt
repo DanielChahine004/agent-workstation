@@ -1,0 +1,11 @@
+usage: job version [-h] [words ...]
+
+Show the versions: `job version` lists the releases of the main line with the releases of
+the added forks below the tag each is based on, and marks the one in use. `job version fork
+add OWNER/REPO` and `job version fork rm OWNER/REPO` change the forks in the config file.
+
+positional arguments:
+  words       nothing, `list`, `fork add OWNER/REPO` or `fork rm OWNER/REPO`
+
+options:
+  -h, --help  show this help message and exit

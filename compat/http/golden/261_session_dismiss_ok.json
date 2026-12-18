@@ -1,0 +1,42 @@
+{
+ "body_json": {
+  "by": "Alpha session",
+  "created": "<epoch-s:float:+0h#1>",
+  "dir": "<HOME>/Code/alpha",
+  "done_t": "<epoch-s:float:+0h#2>",
+  "error": "",
+  "id": "a0000001",
+  "link": "",
+  "mode": "auto",
+  "model": "claude-sonnet-5-5",
+  "note": "",
+  "place": "wsl",
+  "prompt": "Made-up prompt 1.",
+  "status": "dismissed",
+  "title": "Made-up session 1",
+  "why": "made up"
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "POST",
+ "path": "/api/session/dismiss",
+ "query": {},
+ "request": {
+  "body": {
+   "id": "a0000001"
+  },
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Content-Type": "application/json",
+   "X-Requested-By": "jobs-dashboard"
+  }
+ },
+ "status": 200
+}

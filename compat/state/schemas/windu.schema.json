@@ -1,0 +1,59 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "windu.schema.json",
+ "title": "windu",
+ "description": "Windows drive size scan.",
+ "type": "object",
+ "properties": {
+  "tree": {
+   "type": "object",
+   "properties": {
+    "n": {
+     "type": "string",
+     "description": "name"
+    },
+    "s": {
+     "type": "integer",
+     "description": "bytes"
+    },
+    "c": {
+     "type": "array",
+     "description": "children, same shape",
+     "items": {
+      "type": "object"
+     }
+    },
+    "o": {
+     "type": "integer",
+     "description": "bytes not in children"
+    }
+   },
+   "required": [
+    "n",
+    "s"
+   ]
+  },
+  "files": {
+   "type": "integer"
+  },
+  "unreadable": {
+   "type": "integer"
+  },
+  "hardlinked": {
+   "type": "integer"
+  },
+  "took": {
+   "type": "number"
+  },
+  "cpu": {
+   "type": "number"
+  },
+  "t": {
+   "type": "number"
+  }
+ },
+ "required": [
+  "tree",
+  "t"
+ ]
+}

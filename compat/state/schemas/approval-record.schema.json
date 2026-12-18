@@ -1,0 +1,100 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "approval-record.schema.json",
+ "title": "approval-record",
+ "description": "The user's decisions on a packet's rows.",
+ "type": "object",
+ "properties": {
+  "id": {
+   "type": "string"
+  },
+  "t": {
+   "type": "number"
+  },
+  "by": {
+   "type": "string"
+  },
+  "packet_sha256": {
+   "type": "string"
+  },
+  "sends": {
+   "type": "integer"
+  },
+  "rows": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "verdict": {
+      "type": "string"
+     },
+     "text": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "n": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "edited": {
+      "type": "boolean"
+     },
+     "text_sha256": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "packet_sha256": {
+      "type": "string"
+     },
+     "draft_sha256": {
+      "type": "string"
+     },
+     "at_state": {
+      "type": "string"
+     },
+     "at_note": {
+      "type": "string"
+     },
+     "row_sha": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string"
+     },
+     "where": {
+      "type": "string"
+     },
+     "head": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "t": {
+      "type": "number"
+     },
+     "send": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id",
+     "verdict"
+    ]
+   }
+  }
+ },
+ "required": [
+  "id",
+  "rows"
+ ]
+}

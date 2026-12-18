@@ -1,0 +1,92 @@
+[
+ [
+  "resets Dec 2, 1:20am (America/Chicago)",
+  1765000000.0,
+  1764660000.0
+ ],
+ [
+  "resets 8pm (America/Chicago)",
+  1765000000.0,
+  1765072800.0
+ ],
+ [
+  "resets 12am (UTC)",
+  1765000000.0,
+  1765065600.0
+ ],
+ [
+  "resets 12:30pm (UTC)",
+  1765000000.0,
+  1765024200.0
+ ],
+ [
+  "resets Jan 3, 9am (Pacific/Auckland)",
+  1765000000.0,
+  1767384000.0
+ ],
+ [
+  "resets Dec 30, 11:59pm (America/New_York)",
+  1765000000.0,
+  1767157140.0
+ ],
+ [
+  "resets 13pm (UTC)",
+  1765000000.0,
+  null
+ ],
+ [
+  "resets 8pm",
+  1765000000.0,
+  null
+ ],
+ [
+  "resets 8pm (Not/AZone)",
+  1765000000.0,
+  null
+ ],
+ [
+  "resets Foo 3, 8pm (UTC)",
+  1765000000.0,
+  null
+ ],
+ [
+  "(resets 5:00 AM (Europe/London))",
+  1765000000.0,
+  1765083600.0
+ ],
+ [
+  "no reset here",
+  1765000000.0,
+  null
+ ],
+ [
+  "Resets Jun 30, 1am (UTC)",
+  1765000000.0,
+  1751245200.0
+ ],
+ [
+  "resets 8pm (utc)",
+  1765000000.0,
+  null
+ ],
+ [
+  "resets 8pm (america/chicago)",
+  1765000000.0,
+  null
+ ],
+ [
+  "resets 8pm (US/Pacific)",
+  1765000000.0,
+  null
+ ],
+ [
+  "resets 8pm (Asia/Calcutta)",
+  1765000000.0,
+  null
+ ],
+ [
+  "resets 8pm (Etc/UTC)",
+  1765000000.0,
+  1765051200.0
+ ]
+]

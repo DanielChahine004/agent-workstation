@@ -1,0 +1,13 @@
+# Push alerts: phone and browser notifications for what happens on this workstation (an agent finishes or needs you, a job ends or
+# fails, the PC is idle, agents collide, a question waits, memory runs out, upstream news, pull requests).
+# command: `job _push serve` (src/push) watches the core's /api/status and sends Web Push; api: the page's subscribe calls reach it (on a port the core picks)
+# through /apps/push/api/*; inject: the bell and its panel in the dashboard's header; service_worker: shows the notifications.
+name = "Push alerts"
+icon = "app"
+group = "Workstation"
+note = "Notifications on your phone when an agent finishes or needs you, or a job ends"
+command = ["sh", "serve.sh"]
+run = "always"
+api = true
+inject = "inject.js"
+service_worker = "sw.js"

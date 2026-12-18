@@ -1,0 +1,66 @@
+{
+ "body_json": {
+  "has_page": false,
+  "label": "Alpha",
+  "large": "roadmap",
+  "measure_names": [],
+  "measures": [],
+  "now": [
+   {
+    "session": "Alpha session",
+    "t": "<epoch-s:float:+0h#1>",
+    "text": "checking the made-up widget against the made-up reference; one run left."
+   }
+  ],
+  "objective": null,
+  "problems": [],
+  "project": "alpha",
+  "results": [],
+  "roadmap": [],
+  "side": [],
+  "t": null,
+  "waiting": [
+   {
+    "agent": "Alpha session",
+    "id": "c068e341c866",
+    "project": "alpha",
+    "project_label": "Alpha",
+    "session": "00000000-0000-4000-8000-0000000000a1",
+    "t": "<epoch-s:float:+0h#1>",
+    "text": "Approve the made-up widget design."
+   },
+   {
+    "agent": "Alpha session",
+    "id": "a53add28db7e",
+    "project": "alpha",
+    "project_label": "Alpha",
+    "session": "00000000-0000-4000-8000-0000000000a1",
+    "t": "<epoch-s:float:+0h#1>",
+    "text": "Task one, made up."
+   }
+  ]
+ },
+ "headers": {
+  "cache-control": "no-cache",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/project-page",
+ "query": {
+  "project": [
+   "alpha"
+  ]
+ },
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

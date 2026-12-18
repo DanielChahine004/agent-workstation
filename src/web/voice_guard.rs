@@ -1,0 +1,185 @@
+//! The delivery guard of a voice message (Python `job.py` `voice_guard_dir`, `voice_guard_settings`, `voice_guard_check` and
+//! `voice_guard.py`). A voice delivery run gets one PreToolUse hook that allows exactly one SendMessage with the approved recipient
+//! and text; the dashboard reports "delivered" only when the hook allowed that call. The hook is this binary's `_voice-guard DIR`
+//! command, so no Python is needed. `DIR` (mode 700) holds `expected.json` (mode 600), written before the run starts; the model
+//! never sees `DIR`'s path or contents. An allowed call creates `DIR/allowed`; a denied call adds one line to `DIR/denied.jsonl`.
+
+use super::nudge::Side;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs::{DirBuilder, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+/// Fields Claude Code itself adds to the call before the hook sees it: copies of `to` and `message` ("=name": must equal that
+/// approved value) and two constants.
+const MIRROR: &[(&str, &str)] = &[("recipient", "=to"), ("content", "=message"), ("type", "message"), ("recipient_kind", "name")];
+const SHAPE: &str = "wrong fields: call SendMessage with exactly the fields `to` and `message` (load its schema with ToolSearch first). Got: ";
+
+fn safe_path(x: &str) -> bool {
+    !x.is_empty() && x.bytes().all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(&b))
+}
+
+/// The folder (mode 700) under `base` for one delivery to title `to`, holding `expected.json` (mode 600).
+pub fn guard_dir(base: &Path, to: &str, message: &str) -> Result<PathBuf, String> {
+    DirBuilder::new().recursive(true).create(base).map_err(|e| format!("cannot create {}: {e}", base.display()))?;
+    let mut b = [0u8; 8];
+    crate::core::random::fill(&mut b).map_err(|e| format!("cannot read random bytes: {e}"))?;
+    let d = base.join(format!("tmp{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>()));
+    DirBuilder::new().mode(0o700).create(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+    let p = d.join("expected.json");
+    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p).map_err(|e| format!("cannot create {}: {e}", p.display()))?;
+    f.write_all(json!({"to": to, "message": message}).to_string().as_bytes()).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+    Ok(d)
+}
+
+/// The `--settings` JSON of a voice delivery run: one PreToolUse hook on every tool, `exe _voice-guard d`. A Windows run reaches the
+/// WSL binary through wsl.exe. Err on an unsafe path or distro name.
+pub fn settings(side: Side, exe: &Path, d: &Path, distro: Option<&str>) -> Result<String, String> {
+    let (exe, d) = (exe.display().to_string(), d.display().to_string());
+    for x in [&exe, &d] {
+        if !safe_path(x) {
+            return Err(format!("unsafe guard path {x:?}"));
+        }
+    }
+    let cmd = match side {
+        Side::Wsl => format!("{exe} _voice-guard {d}"),
+        Side::Windows => {
+            let distro = distro.filter(|s| !s.is_empty()).unwrap_or("Ubuntu"); // fallback: no distro name is Ubuntu, as Python
+            if !safe_path(distro) || distro.contains('/') {
+                return Err(format!("unsafe distro name {distro:?}"));
+            }
+            // Git Bash (the hook shell on Windows) rewrites an argument that starts with one "/" into a Windows path; "//" is left alone
+            // by Git Bash, cmd and PowerShell, and Linux reads it as "/"
+            format!("wsl.exe -d {distro} --exec /{exe} _voice-guard /{d}")
+        }
+    };
+    Ok(json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd}]}]}}).to_string())
+}
+
+fn cut(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+fn shape(inp: Option<&Value>) -> String {
+    // fallback: a tool_input that is not an object has no field names to list, as Python
+    let mut keys: Vec<String> = inp.and_then(Value::as_object).map(|o| o.keys().map(|k| cut(k, 30)).collect()).unwrap_or_default();
+    keys.sort();
+    format!("{SHAPE}{}", cut(&keys.join(", "), 120))
+}
+
+/// `(allow, reason)` for one tool call (the hook's stdin, parsed) against folder `d`. Creates `d/allowed` when it allows.
+pub fn decide(d: &Path, call: &Value) -> Result<(bool, String), String> {
+    let p = d.join("expected.json");
+    let exp: Value = serde_json::from_str(&std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?).map_err(|e| format!("{}: {e}", p.display()))?;
+    let name = call.get("tool_name").and_then(Value::as_str);
+    if call.is_object() && name == Some("ToolSearch") {
+        return Ok((true, "a schema lookup".into())); // reads tool definitions only; the run needs it to load SendMessage's schema
+    }
+    if name != Some("SendMessage") {
+        return Ok((false, "only the approved SendMessage call may run".into()));
+    }
+    let inp = call.get("tool_input");
+    let known = |k: &str| matches!(k, "to" | "message" | "summary") || MIRROR.iter().any(|(m, _)| *m == k);
+    let Some(o) = inp.and_then(Value::as_object).filter(|o| o.keys().all(|k| known(k)) && o.contains_key("to") && o.contains_key("message")) else {
+        // a wrong shape, not a changed message: nothing is sent, and the run is told the right shape so it can try again
+        return Ok((false, shape(inp)));
+    };
+    let differs = "the recipient or the text differs from the approved message";
+    if o["to"] != exp["to"] || o["message"] != exp["message"] {
+        return Ok((false, differs.into()));
+    }
+    for (k, want) in MIRROR {
+        let Some(v) = o.get(*k) else { continue };
+        let w: Value = match want.strip_prefix('=') {
+            Some(f) => exp[f].clone(),
+            None => json!(want),
+        };
+        let preview = *k == "content"
+            && v.as_str().zip(w.as_str()).is_some_and(|(v, w)| v.ends_with('\u{2026}') && v.chars().count() > 1 && w.starts_with(&v[..v.len() - '\u{2026}'.len_utf8()])); // a shortened preview
+        if *v != w && !preview {
+            return Ok((false, differs.into()));
+        }
+    }
+    // `summary` is a label for the sender's own transcript row and is not transmitted (SendMessage's schema), so its words are free
+    if let Some(s) = o.get("summary") {
+        if !s.as_str().is_some_and(|s| s.chars().count() <= 200) {
+            return Ok((false, format!("{SHAPE}summary")));
+        }
+    }
+    // create_new: of two calls, even at once, only one creates the marker
+    match OpenOptions::new().write(true).create_new(true).mode(0o600).open(d.join("allowed")) {
+        Ok(_) => Ok((true, "the approved message".into())),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok((false, "the approved message was already sent".into())),
+        Err(e) => Err(format!("cannot create the marker: {e}")),
+    }
+}
+
+/// The hook (`job _voice-guard DIR`): exit 0 allows, exit 2 denies. Any error denies, because Claude Code lets a call through when a
+/// hook fails with another exit code.
+pub fn hook_main(d: &Path, stdin: &mut dyn Read) -> i32 {
+    let run = || -> Result<i32, String> {
+        let mut text = String::new();
+        stdin.read_to_string(&mut text).map_err(|e| format!("cannot read the call: {e}"))?;
+        let call: Value = serde_json::from_str(&text).unwrap_or(Value::Null); // fallback: a call that does not parse is the null call, which `decide` denies, as Python
+        let (ok, why) = decide(d, &call)?;
+        if ok {
+            println!("{}", json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "permissionDecisionReason": why}}));
+            return Ok(0);
+        }
+        let rec = json!({"tool": call.get("tool_name"), "why": why, "kind": if why.starts_with(SHAPE) { "shape" } else { "altered" }});
+        let p = d.join("denied.jsonl");
+        let mut f = OpenOptions::new().append(true).create(true).mode(0o600).open(&p).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+        writeln!(f, "{rec}").map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+        eprintln!("Denied: {why}");
+        Ok(2)
+    };
+    let mut run = run;
+    // fallback: an error denies the call (exit 2) after naming the cause on stderr
+    run().unwrap_or_else(|e| {
+        eprintln!("Denied: the guard failed ({e})");
+        2
+    })
+}
+
+/// After a guarded run: a title counts as sent only if the guard allowed the one call (`d/allowed`). A denied call of another tool,
+/// or of SendMessage with another recipient or text, marks the delivery failed ("voice message altered in delivery"); a SendMessage
+/// call with the wrong fields (kind "shape": the run guessed the schema) does not, because nothing was sent and the run may try
+/// again. Each denial is printed to stderr (tool and reason, never the text). Returns `(results, altered)`.
+pub fn check(d: &Path, titles: &[String], res: HashMap<String, Option<String>>) -> Result<(HashMap<String, Option<String>>, bool), String> {
+    let mut altered = false;
+    match std::fs::read_to_string(d.join("denied.jsonl")) {
+        Ok(t) => {
+            for line in t.lines() {
+                let rec: Value = serde_json::from_str(line).unwrap_or(Value::Null); // fallback: a bad line reads as {}, as Python
+                // fallback: a missing field prints as None, as Python
+                let s = |k: &str| match rec.get(k) {
+                    Some(Value::String(x)) => x.clone(),
+                    Some(v) => v.to_string(),
+                    None => "None".to_string(),
+                };
+                eprintln!("voice guard denied: {}: {}", cut(&s("tool"), 40), cut(&s("why"), 200));
+                if rec.get("kind").and_then(Value::as_str) != Some("shape") {
+                    altered = true;
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {} // no denied call: no file
+        Err(e) => return Err(format!("cannot read {}: {e}", d.join("denied.jsonl").display())),
+    }
+    let allowed = d.join("allowed").exists();
+    let mut out = HashMap::new();
+    for t in titles {
+        let r: Option<String> = res.get(t).and_then(|v| v.clone());
+        let v = if altered {
+            Some("voice message altered in delivery (blocked)".to_string())
+        } else if r.is_none() && !allowed {
+            Some("the delivery guard saw no approved send".to_string())
+        } else {
+            r
+        };
+        out.insert(t.clone(), v);
+    }
+    Ok((out, altered))
+}

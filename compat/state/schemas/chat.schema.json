@@ -1,0 +1,56 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "chat.schema.json",
+ "title": "chat",
+ "description": "One line = one message.",
+ "type": "object",
+ "properties": {
+  "id": {
+   "type": "string"
+  },
+  "seq": {
+   "type": "integer",
+   "description": "a changed message is appended again with a higher seq"
+  },
+  "t": {
+   "type": "number"
+  },
+  "t0": {
+   "type": "number",
+   "description": "first time, bursts merged"
+  },
+  "project": {
+   "type": "string"
+  },
+  "sid": {
+   "type": "string"
+  },
+  "who": {
+   "type": "string"
+  },
+  "kind": {
+   "type": "string"
+  },
+  "text": {
+   "type": "string"
+  },
+  "outcome": {
+   "type": "string"
+  },
+  "fail": {
+   "type": "boolean"
+  },
+  "n": {
+   "type": "integer"
+  },
+  "key": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "id",
+  "t",
+  "project",
+  "text"
+ ]
+}

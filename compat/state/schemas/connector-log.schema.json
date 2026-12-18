@@ -1,0 +1,63 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "connector-log.schema.json",
+ "title": "connector-log",
+ "description": "One line per connector request. Rotated copy log.jsonl.1 has the same shape.",
+ "type": "object",
+ "properties": {
+  "t": {
+   "type": "number"
+  },
+  "endpoint": {
+   "type": "string"
+  },
+  "method": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "tool": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "status": {
+   "type": "integer"
+  },
+  "outcome": {
+   "type": "string"
+  },
+  "ms": {
+   "type": "number"
+  },
+  "bytes_out": {
+   "type": "integer"
+  },
+  "client": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "first 8 chars of client id"
+  },
+  "session": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "path": {
+   "type": "string"
+  },
+  "size": {
+   "type": "integer"
+  }
+ },
+ "required": [
+  "t",
+  "endpoint",
+  "status"
+ ]
+}

@@ -1,0 +1,53 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "plan-usage.schema.json",
+ "title": "plan-usage",
+ "description": "Latest plan reading.",
+ "type": "object",
+ "properties": {
+  "t": {
+   "type": "number"
+  },
+  "five_hour": {
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "pct": {
+     "type": "number"
+    },
+    "resets": {
+     "type": "number"
+    }
+   }
+  },
+  "week": {
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "pct": {
+     "type": "number"
+    },
+    "resets": {
+     "type": "number"
+    }
+   }
+  },
+  "error": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "attempt": {
+   "type": "number"
+  },
+  "stop": {}
+ },
+ "required": [
+  "t"
+ ]
+}

@@ -1,0 +1,9 @@
+# Keep a build near the machine's fair share: at most 4 compile or link
+# steps at once, and each rust-lld link uses at most 4 threads (4 x 4 = 16).
+# Without this, parallel test-binary links each take every core.
+# Override for one run with CARGO_BUILD_JOBS=N.
+[build]
+jobs = 4
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-Wl,--threads=4"]

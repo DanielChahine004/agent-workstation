@@ -1,0 +1,35 @@
+{
+ "body_json": [
+  {
+   "embed": false,
+   "embed_why": "the site did not answer or its certificate failed",
+   "group": "Fixture",
+   "img": null,
+   "name": "Made-up app",
+   "note": "one made-up tile",
+   "own": false,
+   "preview": "none",
+   "slug": "made-up-app",
+   "url": "https://example.invalid/app"
+  }
+ ],
+ "headers": {
+  "cache-control": "no-cache",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/apps",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

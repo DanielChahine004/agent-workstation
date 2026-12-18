@@ -1,0 +1,68 @@
+[
+ [
+  "cat /home/user/Code/alpha/src/main.rs",
+  [
+   "alpha"
+  ]
+ ],
+ [
+  "cd ~/Code/beta && ls ~/opt/jobs/x",
+  [
+   "beta",
+   "opt/jobs"
+  ]
+ ],
+ [
+  "C:\\Users\\user\\Code\\gamma\\a.txt /mnt/c/Users/user/Desktop/dd/x",
+  [
+   "gamma",
+   "Desktop/dd"
+  ]
+ ],
+ [
+  "/home/user/Code/alpha/correspondence.md",
+  []
+ ],
+ [
+  "vim /home/user/Code/alpha/plan/x.md ~/Code/zed/src",
+  [
+   "zed"
+  ]
+ ],
+ [
+  "echo $HOME/Code/delta/f and ${HOME}/Code/eps/g",
+  [
+   "delta",
+   "eps"
+  ]
+ ],
+ [
+  "no path here",
+  []
+ ],
+ [
+  "/home/user/Code/a.b./x",
+  [
+   "a.b"
+  ]
+ ],
+ [
+  "tmp /home/user/Code/alpha/tmp/x ~/Code/keep/y",
+  [
+   "keep"
+  ]
+ ],
+ [
+  "/home/user/Code/star*/x /home/user/Code/real/x",
+  [
+   "star",
+   "real"
+  ]
+ ],
+ [
+  "~/Code/alpha/.claude/settings ~/Code/own/a",
+  [
+   "own"
+  ]
+ ]
+]

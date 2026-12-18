@@ -1,0 +1,94 @@
+{
+ "body_json": {
+  "roots": [
+   {
+    "id": "wsl-code",
+    "items": [
+     {
+      "branch": null,
+      "build": null,
+      "corr": true,
+      "kind": "folder",
+      "label": "Alpha",
+      "md": false,
+      "name": "alpha",
+      "note": "",
+      "objective": null,
+      "of": null,
+      "pins": [],
+      "repo": null,
+      "size": 45056
+     },
+     {
+      "branch": null,
+      "build": null,
+      "corr": true,
+      "kind": "project",
+      "label": "Beta",
+      "md": false,
+      "name": "beta",
+      "note": "",
+      "objective": null,
+      "of": null,
+      "pins": [],
+      "repo": null,
+      "size": 12288
+     },
+     {
+      "branch": null,
+      "build": null,
+      "corr": false,
+      "kind": "folder",
+      "label": "Inbox",
+      "md": false,
+      "name": "inbox",
+      "note": "",
+      "objective": null,
+      "of": null,
+      "pins": [],
+      "repo": null,
+      "size": 4096
+     }
+    ],
+    "name": "WSL ~/Code",
+    "path": "<HOME>/Code",
+    "size": 65536
+   },
+   {
+    "id": "win-code",
+    "items": [],
+    "name": "Windows Code",
+    "path": "<FX>/wincode",
+    "size": null
+   },
+   {
+    "id": "opt",
+    "items": [],
+    "name": "Shared builds ~/opt",
+    "path": "<HOME>/opt",
+    "size": null
+   }
+  ],
+  "sized_t": "<epoch-s:float:+0h#2>",
+  "t": "<epoch-s:float:+0h#1>"
+ },
+ "headers": {
+  "cache-control": "no-cache",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/workspaces",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

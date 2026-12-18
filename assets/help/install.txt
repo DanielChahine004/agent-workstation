@@ -1,0 +1,20 @@
+usage: job install [-h] [-y] [--ask] [--no-claude] [--dry-run] [--kind KIND] [--no-open]
+
+Write config.toml and set up the dashboard and the memory guard: systemd user units on
+Linux with systemd, launchd agents on macOS, two detached processes elsewhere. Writes
+only paths that do not exist yet, and records them for `job uninstall`. Asks nothing: the
+defaults and the JOB_* variables are used (a busy default port gives the next free one).
+Then installs Claude Code with Anthropic's official installer (user level, no admin
+password; a failure is one printed line, not an install failure), waits for the dashboard,
+opens it on its Setup page in a browser (xdg-open, open or wslview; none is not an error)
+and prints its URL as the last line.
+
+options:
+  -h, --help     show this help message and exit
+  -y, --yes      accepted and ignored (old scripts pass it): nothing is asked by default
+  --ask          ask for the port, the threads kept free and the memory cap (needs a terminal)
+  --no-claude    do not install Claude Code (also JOB_NO_CLAUDE=1)
+  --dry-run      write the files, but print the systemctl, loginctl, launchctl and
+                 process starts and the Claude Code install instead of running them
+  --no-open      do not open the dashboard in a browser
+  --kind KIND    systemd, launchd or posix (default: this machine's, or JOB_BACKEND)

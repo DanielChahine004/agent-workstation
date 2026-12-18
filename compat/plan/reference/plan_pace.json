@@ -1,0 +1,252 @@
+[
+ [
+  "fresh week, 2 days in",
+  {
+   "pct": 20.0,
+   "resets": 1765259200.0
+  },
+  1765000000.0,
+  [],
+  {
+   "at_risk": false,
+   "known": false,
+   "why": "no reading of the week in the last 24 hours before this one"
+  }
+ ],
+ [
+  "rate from history, at risk",
+  {
+   "pct": 80.0,
+   "resets": 1765259200.0
+  },
+  1765000000.0,
+  [
+   [
+    1764928000.0,
+    5.0,
+    null,
+    60.0,
+    1765259200.0
+   ],
+   [
+    1764964000.0,
+    5.0,
+    null,
+    70.0,
+    1765259200.0
+   ]
+  ],
+  {
+   "at_reset": 152.0,
+   "at_risk": true,
+   "basis_h": 20.0,
+   "early_s": 187200.0,
+   "full": 1765072000.0,
+   "known": true,
+   "rate_per_h": 1.0,
+   "why": ""
+  }
+ ],
+ [
+  "rate from history, not at risk",
+  {
+   "pct": 50.0,
+   "resets": 1765259200.0
+  },
+  1765000000.0,
+  [
+   [
+    1764928000.0,
+    5.0,
+    null,
+    49.0,
+    1765259200.0
+   ]
+  ],
+  {
+   "at_reset": 53.6,
+   "at_risk": false,
+   "basis_h": 20.0,
+   "known": true,
+   "rate_per_h": 0.05,
+   "why": ""
+  }
+ ],
+ [
+  "no history in the last 24 h",
+  {
+   "pct": 50.0,
+   "resets": 1765259200.0
+  },
+  1765000000.0,
+  [
+   [
+    1764892000.0,
+    5.0,
+    null,
+    40.0,
+    1765259200.0
+   ]
+  ],
+  {
+   "at_risk": false,
+   "known": false,
+   "why": "no reading of the week in the last 24 hours before this one"
+  }
+ ],
+ [
+  "history too short (5 h)",
+  {
+   "pct": 50.0,
+   "resets": 1765259200.0
+  },
+  1765000000.0,
+  [
+   [
+    1764982000.0,
+    5.0,
+    null,
+    45.0,
+    1765259200.0
+   ]
+  ],
+  {
+   "at_risk": false,
+   "known": false,
+   "why": "only 5.0 h of readings to take the rate from (needs 6 h)"
+  }
+ ],
+ [
+  "limit reached",
+  {
+   "pct": 100.0,
+   "resets": 1765259200.0
+  },
+  1765000000.0,
+  [],
+  {
+   "at_risk": false,
+   "known": false,
+   "why": "the week's limit is reached"
+  }
+ ],
+ [
+  "reading before the reset",
+  {
+   "pct": 10.0,
+   "resets": 1764999995.0
+  },
+  1765000000.0,
+  [],
+  {
+   "at_risk": false,
+   "known": false,
+   "why": "the reading is from before the reset"
+  }
+ ],
+ [
+  "no week",
+  null,
+  1765000000.0,
+  [],
+  {
+   "at_risk": false,
+   "known": false,
+   "why": "no reading of the week"
+  }
+ ],
+ [
+  "no read time",
+  {
+   "pct": 10.0,
+   "resets": 1765259200.0
+  },
+  null,
+  [],
+  {
+   "at_risk": false,
+   "known": false,
+   "why": "no reading of the week"
+  }
+ ],
+ [
+  "week began 3 h ago",
+  {
+   "pct": 5.0,
+   "resets": 1765594000.0
+  },
+  1765000000.0,
+  [],
+  {
+   "at_risk": false,
+   "known": false,
+   "why": "only 3.0 h of readings to take the rate from (needs 6 h)"
+  }
+ ],
+ [
+  "week began 12 h ago, rate",
+  {
+   "pct": 30.0,
+   "resets": 1765561600.0
+  },
+  1765000000.0,
+  [],
+  {
+   "at_reset": 420.0,
+   "at_risk": true,
+   "basis_h": 12.0,
+   "early_s": 460800.0,
+   "full": 1765100800.0,
+   "known": true,
+   "rate_per_h": 2.5,
+   "why": ""
+  }
+ ],
+ [
+  "lower than before (rounding)",
+  {
+   "pct": 48.0,
+   "resets": 1765259200.0
+  },
+  1765000000.0,
+  [
+   [
+    1764928000.0,
+    5.0,
+    null,
+    49.0,
+    1765259200.0
+   ]
+  ],
+  {
+   "at_reset": 48.0,
+   "at_risk": false,
+   "basis_h": 20.0,
+   "known": true,
+   "rate_per_h": 0.0,
+   "why": ""
+  }
+ ],
+ [
+  "history of another week",
+  {
+   "pct": 50.0,
+   "resets": 1765259200.0
+  },
+  1765000000.0,
+  [
+   [
+    1764928000.0,
+    5.0,
+    null,
+    10.0,
+    1764654400.0
+   ]
+  ],
+  {
+   "at_risk": false,
+   "known": false,
+   "why": "no reading of the week in the last 24 hours before this one"
+  }
+ ]
+]

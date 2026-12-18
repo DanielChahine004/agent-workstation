@@ -1,0 +1,7 @@
+correspondence.md
+/target
+__pycache__/
+/.claude/worktrees/
+!/tests/data/**/correspondence.md
+/dist
+plan/

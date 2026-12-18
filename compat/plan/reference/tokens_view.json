@@ -1,0 +1,739 @@
+{
+ "tokenlog_empty_week": {
+  "hist": [
+   [
+    1764928000.0,
+    5.0,
+    null,
+    30.0,
+    1765259200.0
+   ],
+   [
+    1764964000.0,
+    5.0,
+    null,
+    35.0,
+    1765259200.0
+   ]
+  ],
+  "plan": {
+   "error": null,
+   "five_hour": {
+    "pct": 10.0,
+    "resets": 1765007200.0
+   },
+   "t": 1764999940.0,
+   "week": {
+    "pct": 40.0,
+    "resets": 1765259200.0
+   }
+  },
+  "view": {
+   "by_process": [],
+   "by_session": [],
+   "calls": 0,
+   "last_run": 1764999400.0,
+   "pace": {
+    "at_reset": 76.03836530442035,
+    "at_risk": false,
+    "basis_h": 20.0,
+    "known": true,
+    "rate_per_h": 0.5,
+    "why": ""
+   },
+   "state": "ok",
+   "t": 1765000000.0,
+   "total": 0,
+   "watch": {
+    "a": {
+     "den": 0,
+     "num": 0,
+     "second": 0.0,
+     "second_den": 0,
+     "share": 0.0
+    },
+    "b": {
+     "den": 0,
+     "num": 0,
+     "second": 0.0,
+     "second_den": 0,
+     "second_num": 0,
+     "share": 0.0
+    },
+    "c": {
+     "busiest_per_day": 0.0,
+     "days": 4.000011574074074,
+     "per_session_day": 0.0,
+     "sessions": 0,
+     "wakeups": 0
+    }
+   },
+   "week": {
+    "end": 1765000000.0,
+    "exact": true,
+    "resets": 1765259200.0,
+    "start": 1764654400.0
+   },
+   "why": ""
+  }
+ },
+ "tokenlog_nofiles": {
+  "hist": [
+   [
+    1764928000.0,
+    5.0,
+    null,
+    30.0,
+    1765259200.0
+   ],
+   [
+    1764964000.0,
+    5.0,
+    null,
+    35.0,
+    1765259200.0
+   ]
+  ],
+  "plan": {
+   "error": null,
+   "five_hour": {
+    "pct": 10.0,
+    "resets": 1765007200.0
+   },
+   "t": 1764999940.0,
+   "week": {
+    "pct": 40.0,
+    "resets": 1765259200.0
+   }
+  },
+  "view": {
+   "last_run": null,
+   "pace": {
+    "at_reset": 76.03836530442035,
+    "at_risk": false,
+    "basis_h": 20.0,
+    "known": true,
+    "rate_per_h": 0.5,
+    "why": ""
+   },
+   "state": "missing",
+   "t": 1765000000.0,
+   "week": {
+    "end": 1765000000.0,
+    "exact": true,
+    "resets": 1765259200.0,
+    "start": 1764654400.0
+   },
+   "why": "the log has no weekly files yet"
+  }
+ },
+ "tokenlog_nostate": {
+  "hist": [
+   [
+    1764928000.0,
+    5.0,
+    null,
+    30.0,
+    1765259200.0
+   ],
+   [
+    1764964000.0,
+    5.0,
+    null,
+    35.0,
+    1765259200.0
+   ]
+  ],
+  "plan": {
+   "error": null,
+   "five_hour": {
+    "pct": 10.0,
+    "resets": 1765007200.0
+   },
+   "t": 1764999940.0,
+   "week": {
+    "pct": 40.0,
+    "resets": 1765259200.0
+   }
+  },
+  "view": {
+   "last_run": null,
+   "pace": {
+    "at_reset": 76.03836530442035,
+    "at_risk": false,
+    "basis_h": 20.0,
+    "known": true,
+    "rate_per_h": 0.5,
+    "why": ""
+   },
+   "state": "missing",
+   "t": 1765000000.0,
+   "week": {
+    "end": 1765000000.0,
+    "exact": true,
+    "resets": 1765259200.0,
+    "start": 1764654400.0
+   },
+   "why": "the log has no state file, so its last run is unknown"
+  }
+ },
+ "tokenlog_ok": {
+  "hist": [
+   [
+    1764928000.0,
+    5.0,
+    null,
+    30.0,
+    1765259200.0
+   ],
+   [
+    1764964000.0,
+    5.0,
+    null,
+    35.0,
+    1765259200.0
+   ]
+  ],
+  "plan": {
+   "error": null,
+   "five_hour": {
+    "pct": 10.0,
+    "resets": 1765007200.0
+   },
+   "t": 1764999940.0,
+   "week": {
+    "pct": 40.0,
+    "resets": 1765259200.0
+   }
+  },
+  "view": {
+   "by_process": [
+    {
+     "calls": 9,
+     "name": "main",
+     "share": 0.5774647887323944,
+     "w": 41000000.0
+    },
+    {
+     "calls": 5,
+     "name": "subagent",
+     "share": 0.4225352112676056,
+     "w": 30000000.0
+    }
+   ],
+   "by_session": [
+    {
+     "calls": 3,
+     "name": "proj0",
+     "share": 0.2112676056338028,
+     "w": 15000000.0
+    },
+    {
+     "calls": 2,
+     "name": "proj1",
+     "share": 0.15492957746478872,
+     "w": 11000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj2",
+     "share": 0.1267605633802817,
+     "w": 9000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj3",
+     "share": 0.11267605633802817,
+     "w": 8000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj0",
+     "share": 0.09859154929577464,
+     "w": 7000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj1",
+     "share": 0.08450704225352113,
+     "w": 6000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj2",
+     "share": 0.07042253521126761,
+     "w": 5000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj3",
+     "share": 0.056338028169014086,
+     "w": 4000000.0
+    },
+    {
+     "calls": 3,
+     "name": "others (3)",
+     "others": true,
+     "share": 0.08450704225352113,
+     "w": 6000000.0
+    }
+   ],
+   "calls": 14,
+   "last_run": 1764999400.0,
+   "pace": {
+    "at_reset": 76.03836530442035,
+    "at_risk": false,
+    "basis_h": 20.0,
+    "known": true,
+    "rate_per_h": 0.5,
+    "why": ""
+   },
+   "state": "ok",
+   "t": 1765000000.0,
+   "total": 71000000.0,
+   "watch": {
+    "a": {
+     "den": 71000000.0,
+     "num": 20000000.0,
+     "second": 0.6666666666666666,
+     "second_den": 30000000.0,
+     "share": 0.28169014084507044
+    },
+    "b": {
+     "den": 30000000.0,
+     "num": 0,
+     "second": 0.29577464788732394,
+     "second_den": 71000000.0,
+     "second_num": 21000000.0,
+     "share": 0.0
+    },
+    "c": {
+     "busiest_per_day": 0.4999985532449269,
+     "days": 4.000011574074074,
+     "per_session_day": 0.10714254712391291,
+     "sessions": 7,
+     "wakeups": 3
+    }
+   },
+   "week": {
+    "end": 1765000000.0,
+    "exact": true,
+    "resets": 1765259200.0,
+    "start": 1764654400.0
+   },
+   "why": ""
+  }
+ },
+ "tokenlog_ok_noplan": {
+  "hist": [],
+  "plan": null,
+  "view": {
+   "by_process": [
+    {
+     "calls": 10,
+     "name": "main",
+     "share": 0.5945945945945946,
+     "w": 44000000.0
+    },
+    {
+     "calls": 5,
+     "name": "subagent",
+     "share": 0.40540540540540543,
+     "w": 30000000.0
+    }
+   ],
+   "by_session": [
+    {
+     "calls": 3,
+     "name": "proj0",
+     "share": 0.20270270270270271,
+     "w": 15000000.0
+    },
+    {
+     "calls": 2,
+     "name": "proj3",
+     "share": 0.14864864864864866,
+     "w": 11000000.0
+    },
+    {
+     "calls": 2,
+     "name": "proj1",
+     "share": 0.14864864864864866,
+     "w": 11000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj2",
+     "share": 0.12162162162162163,
+     "w": 9000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj0",
+     "share": 0.0945945945945946,
+     "w": 7000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj1",
+     "share": 0.08108108108108109,
+     "w": 6000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj2",
+     "share": 0.06756756756756757,
+     "w": 5000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj3",
+     "share": 0.05405405405405406,
+     "w": 4000000.0
+    },
+    {
+     "calls": 3,
+     "name": "others (3)",
+     "others": true,
+     "share": 0.08108108108108109,
+     "w": 6000000.0
+    }
+   ],
+   "calls": 15,
+   "last_run": 1764999400.0,
+   "pace": {
+    "at_risk": false,
+    "known": false,
+    "why": "no reading of the week"
+   },
+   "state": "ok",
+   "t": 1765000000.0,
+   "total": 74000000.0,
+   "watch": {
+    "a": {
+     "den": 74000000.0,
+     "num": 20000000.0,
+     "second": 0.6666666666666666,
+     "second_den": 30000000.0,
+     "share": 0.2702702702702703
+    },
+    "b": {
+     "den": 30000000.0,
+     "num": 0,
+     "second": 0.28378378378378377,
+     "second_den": 74000000.0,
+     "second_num": 21000000.0,
+     "share": 0.0
+    },
+    "c": {
+     "busiest_per_day": 0.2857138133038801,
+     "days": 7.000011574074074,
+     "per_session_day": 0.053571339994477524,
+     "sessions": 8,
+     "wakeups": 3
+    }
+   },
+   "week": {
+    "end": 1765000000.0,
+    "exact": false,
+    "resets": null,
+    "start": 1764395200.0
+   },
+   "why": ""
+  }
+ },
+ "tokenlog_problems": {
+  "hist": [
+   [
+    1764928000.0,
+    5.0,
+    null,
+    30.0,
+    1765259200.0
+   ],
+   [
+    1764964000.0,
+    5.0,
+    null,
+    35.0,
+    1765259200.0
+   ]
+  ],
+  "plan": {
+   "error": null,
+   "five_hour": {
+    "pct": 10.0,
+    "resets": 1765007200.0
+   },
+   "t": 1764999940.0,
+   "week": {
+    "pct": 40.0,
+    "resets": 1765259200.0
+   }
+  },
+  "view": {
+   "by_process": [
+    {
+     "calls": 9,
+     "name": "main",
+     "share": 0.5774647887323944,
+     "w": 41000000.0
+    },
+    {
+     "calls": 5,
+     "name": "subagent",
+     "share": 0.4225352112676056,
+     "w": 30000000.0
+    }
+   ],
+   "by_session": [
+    {
+     "calls": 3,
+     "name": "proj0",
+     "share": 0.2112676056338028,
+     "w": 15000000.0
+    },
+    {
+     "calls": 2,
+     "name": "proj1",
+     "share": 0.15492957746478872,
+     "w": 11000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj2",
+     "share": 0.1267605633802817,
+     "w": 9000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj3",
+     "share": 0.11267605633802817,
+     "w": 8000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj0",
+     "share": 0.09859154929577464,
+     "w": 7000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj1",
+     "share": 0.08450704225352113,
+     "w": 6000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj2",
+     "share": 0.07042253521126761,
+     "w": 5000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj3",
+     "share": 0.056338028169014086,
+     "w": 4000000.0
+    },
+    {
+     "calls": 3,
+     "name": "others (3)",
+     "others": true,
+     "share": 0.08450704225352113,
+     "w": 6000000.0
+    }
+   ],
+   "calls": 14,
+   "last_run": 1764999400.0,
+   "pace": {
+    "at_reset": 76.03836530442035,
+    "at_risk": false,
+    "basis_h": 20.0,
+    "known": true,
+    "rate_per_h": 0.5,
+    "why": ""
+   },
+   "state": "problems",
+   "t": 1765000000.0,
+   "total": 71000000.0,
+   "watch": {
+    "a": {
+     "den": 71000000.0,
+     "num": 20000000.0,
+     "second": 0.6666666666666666,
+     "second_den": 30000000.0,
+     "share": 0.28169014084507044
+    },
+    "b": {
+     "den": 30000000.0,
+     "num": 0,
+     "second": 0.29577464788732394,
+     "second_den": 71000000.0,
+     "second_num": 21000000.0,
+     "share": 0.0
+    },
+    "c": {
+     "busiest_per_day": 0.4999985532449269,
+     "days": 4.000011574074074,
+     "per_session_day": 0.10714254712391291,
+     "sessions": 7,
+     "wakeups": 3
+    }
+   },
+   "week": {
+    "end": 1765000000.0,
+    "exact": true,
+    "resets": 1765259200.0,
+    "start": 1764654400.0
+   },
+   "why": "the log's problems file holds 2 line(s): some transcript lines could not be read"
+  }
+ },
+ "tokenlog_stale": {
+  "hist": [
+   [
+    1764928000.0,
+    5.0,
+    null,
+    30.0,
+    1765259200.0
+   ],
+   [
+    1764964000.0,
+    5.0,
+    null,
+    35.0,
+    1765259200.0
+   ]
+  ],
+  "plan": {
+   "error": null,
+   "five_hour": {
+    "pct": 10.0,
+    "resets": 1765007200.0
+   },
+   "t": 1764999940.0,
+   "week": {
+    "pct": 40.0,
+    "resets": 1765259200.0
+   }
+  },
+  "view": {
+   "by_process": [
+    {
+     "calls": 9,
+     "name": "main",
+     "share": 0.5774647887323944,
+     "w": 41000000.0
+    },
+    {
+     "calls": 5,
+     "name": "subagent",
+     "share": 0.4225352112676056,
+     "w": 30000000.0
+    }
+   ],
+   "by_session": [
+    {
+     "calls": 3,
+     "name": "proj0",
+     "share": 0.2112676056338028,
+     "w": 15000000.0
+    },
+    {
+     "calls": 2,
+     "name": "proj1",
+     "share": 0.15492957746478872,
+     "w": 11000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj2",
+     "share": 0.1267605633802817,
+     "w": 9000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj3",
+     "share": 0.11267605633802817,
+     "w": 8000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj0",
+     "share": 0.09859154929577464,
+     "w": 7000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj1",
+     "share": 0.08450704225352113,
+     "w": 6000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj2",
+     "share": 0.07042253521126761,
+     "w": 5000000.0
+    },
+    {
+     "calls": 1,
+     "name": "proj3",
+     "share": 0.056338028169014086,
+     "w": 4000000.0
+    },
+    {
+     "calls": 3,
+     "name": "others (3)",
+     "others": true,
+     "share": 0.08450704225352113,
+     "w": 6000000.0
+    }
+   ],
+   "calls": 14,
+   "last_run": 1764982000.0,
+   "pace": {
+    "at_reset": 76.03836530442035,
+    "at_risk": false,
+    "basis_h": 20.0,
+    "known": true,
+    "rate_per_h": 0.5,
+    "why": ""
+   },
+   "state": "stale",
+   "t": 1765000000.0,
+   "total": 71000000.0,
+   "watch": {
+    "a": {
+     "den": 71000000.0,
+     "num": 20000000.0,
+     "second": 0.6666666666666666,
+     "second_den": 30000000.0,
+     "share": 0.28169014084507044
+    },
+    "b": {
+     "den": 30000000.0,
+     "num": 0,
+     "second": 0.29577464788732394,
+     "second_den": 71000000.0,
+     "second_num": 21000000.0,
+     "share": 0.0
+    },
+    "c": {
+     "busiest_per_day": 0.4999985532449269,
+     "days": 4.000011574074074,
+     "per_session_day": 0.10714254712391291,
+     "sessions": 7,
+     "wakeups": 3
+    }
+   },
+   "week": {
+    "end": 1765000000.0,
+    "exact": true,
+    "resets": 1765259200.0,
+    "start": 1764654400.0
+   },
+   "why": "the log last ran 5.0 h ago (limit 3 h)"
+  }
+ }
+}

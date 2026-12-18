@@ -1,0 +1,23 @@
+{
+ "body_len": 199568,
+ "body_sha256": "cdbc01d0837ab1bae1cc8f2d347219ef0af23205214f5380cf66c7db18d6c7ca",
+ "headers": {
+  "cache-control": "no-cache",
+  "content-length": "<body-length>",
+  "content-type": "text/javascript; charset=utf-8",
+  "etag": "\"<etag>\"",
+  "vary": "Accept-Encoding",
+  "x-content-type-options": "nosniff"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/map.js",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

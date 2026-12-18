@@ -1,0 +1,82 @@
+{
+ "body_json": {
+  "added": 3,
+  "commit_subject": "",
+  "files": 1,
+  "id": "pk-1",
+  "ok": true,
+  "problem": null,
+  "removed": 1,
+  "repo": "example/widget",
+  "rows": [
+   {
+    "changed_since_yes": false,
+    "context": null,
+    "cur_n": 2,
+    "head": null,
+    "id": "a1",
+    "kind": "comment",
+    "last": null,
+    "n": 1,
+    "note": "",
+    "notes": [
+     {
+      "by": "you",
+      "t": "<epoch-s:float:+0h#1>",
+      "text": "made-up note"
+     }
+    ],
+    "open": true,
+    "packet_text": "made-up comment text",
+    "row_sha": "<HEX>",
+    "seen_n": 2,
+    "seen_notes": 1,
+    "state": "pending",
+    "text": "made-up draft text",
+    "tick_sha": "<HEX>",
+    "untold": 1,
+    "versions": [
+     {
+      "by": "manager",
+      "n": 1,
+      "t": "<epoch-s:float:+0h#1>",
+      "text": "made-up comment text"
+     },
+     {
+      "by": "you",
+      "n": 2,
+      "t": "<epoch-s:float:+0h#1>",
+      "text": "made-up draft text"
+     }
+    ],
+    "where": "",
+    "why_not": ""
+   }
+  ],
+  "sends": 0,
+  "sent_t": null,
+  "sha": "<HEX>",
+  "status": "pending",
+  "title": "Made-up packet",
+  "untold": 1
+ },
+ "headers": {
+  "cache-control": "no-cache",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/approvals/pk-1/receipt",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

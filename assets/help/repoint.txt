@@ -1,0 +1,10 @@
+usage: job repoint [-h] [--after RUN] [--none] [--force] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help   show this help message and exit
+  --after RUN  a run to wait for; repeat for several
+  --none       wait for nothing
+  --force      repoint even if another session started the job

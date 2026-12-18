@@ -1,0 +1,25 @@
+{
+ "body_len": 558598,
+ "body_sha256": "6a1175cca34d29bf4f081e32563c214f3a92441dbc301d7f36cceae0a35b84fb",
+ "headers": {
+  "cache-control": "no-cache",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'none'",
+  "content-type": "text/html; charset=utf-8",
+  "etag": "\"<etag>\"",
+  "vary": "Accept-Encoding",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

@@ -1,0 +1,68 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "approval-work.schema.json",
+ "title": "approval-work",
+ "description": "Draft versions and notes per row.",
+ "type": "object",
+ "properties": {
+  "rows": {
+   "type": "object",
+   "description": "row id -> workspace",
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "versions": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "n": {
+         "type": "integer"
+        },
+        "by": {
+         "type": "string"
+        },
+        "t": {
+         "type": "number"
+        },
+        "text": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "notes": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      }
+     },
+     "seen_n": {
+      "type": "integer"
+     },
+     "seen_notes": {
+      "type": "integer"
+     },
+     "told_n": {
+      "type": "integer"
+     },
+     "told_notes_you": {
+      "type": "integer"
+     },
+     "mgr_n": {
+      "type": "integer"
+     },
+     "mgr_notes": {
+      "type": "integer"
+     },
+     "packet_text": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ },
+ "required": [
+  "rows"
+ ]
+}

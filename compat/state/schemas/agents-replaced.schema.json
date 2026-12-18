@@ -1,0 +1,10 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "agents-replaced.schema.json",
+ "title": "agents-replaced",
+ "description": "old session id -> id that replaced it (/clear), oldest first, at most REPL_MAX entries",
+ "type": "object",
+ "additionalProperties": {
+  "type": "string"
+ }
+}

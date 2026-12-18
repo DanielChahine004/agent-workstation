@@ -1,0 +1,32 @@
+{
+ "body_json": {
+  "ok": false,
+  "why": "No open session has that name."
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "POST",
+ "path": "/api/say",
+ "query": {},
+ "request": {
+  "body": {
+   "message": "y",
+   "session": "x",
+   "token": "{token}"
+  },
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Content-Type": "application/json",
+   "Sec-Fetch-Site": "same-origin",
+   "X-Requested-By": "jobs-dashboard"
+  }
+ },
+ "status": 404
+}

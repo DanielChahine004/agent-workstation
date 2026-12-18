@@ -1,0 +1,15 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "upstream-wake.schema.json",
+ "title": "upstream-wake",
+ "description": "Absent = off, to UPSTREAM_WAKE_SESSION.",
+ "type": "object",
+ "properties": {
+  "on": {
+   "type": "boolean"
+  },
+  "session": {
+   "type": "string"
+  }
+ }
+}

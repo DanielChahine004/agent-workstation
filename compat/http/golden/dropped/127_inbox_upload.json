@@ -1,0 +1,32 @@
+{
+ "body_json": {
+  "ok": true,
+  "path": "inbox/99999999-999999-made_up.txt",
+  "size": 14
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "POST",
+ "path": "/api/inbox",
+ "query": {},
+ "request": {
+  "body": {
+   "raw_len": 14
+  },
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Sec-Fetch-Site": "same-origin",
+   "X-File-Name": "made%20up.txt",
+   "X-Page-Token": "{token}",
+   "X-Requested-By": "jobs-dashboard"
+  }
+ },
+ "status": 200
+}

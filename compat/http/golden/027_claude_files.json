@@ -1,0 +1,65 @@
+{
+ "body_json": {
+  "sides": [
+   {
+    "bare": 0,
+    "dirs": [],
+    "files": [],
+    "folders": [],
+    "have": [],
+    "name": "Windows",
+    "root": "<FX>"
+   },
+   {
+    "bare": 3,
+    "dirs": [
+     "alpha",
+     "beta",
+     "inbox"
+    ],
+    "files": [],
+    "folders": [
+     {
+      "md": false,
+      "name": "alpha",
+      "size": 45056
+     },
+     {
+      "md": false,
+      "name": "beta",
+      "size": 12288
+     },
+     {
+      "md": false,
+      "name": "inbox",
+      "size": 4096
+     }
+    ],
+    "have": [],
+    "name": "WSL",
+    "root": "<HOME>"
+   }
+  ],
+  "sized_t": "<epoch-s:float:+0h#1>",
+  "t": "<epoch-s:float:+0h#2>"
+ },
+ "headers": {
+  "cache-control": "no-cache",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/claude-files",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

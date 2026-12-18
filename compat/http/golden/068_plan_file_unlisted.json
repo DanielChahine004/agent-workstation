@@ -1,0 +1,28 @@
+{
+ "body_text": "# Alpha project\n\n## Alpha session\n<!-- session: 00000000-0000-4000-8000-0000000000a1 -->\nNow: checking the made-up widget against the made-up reference; one run left.\n\n### Widget error falls with more samples\n\n![widget](plan/widget.png)\n\nwidget.png: error against sample count, made-up numbers.\n\n### Waiting on you\n\n- Approve the made-up widget design.\n\n- [ ] Task one, made up.\n- [x] Task two, made up.\n  - done with a made-up note.\n",
+ "headers": {
+  "cache-control": "private, no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'",
+  "content-type": "text/plain; charset=utf-8",
+  "cross-origin-resource-policy": "same-origin",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/plan-doc/alpha/file",
+ "query": {
+  "path": [
+   "correspondence.md"
+  ]
+ },
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

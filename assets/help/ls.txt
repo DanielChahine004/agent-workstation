@@ -1,0 +1,10 @@
+usage: job ls [-h] [-a] [--since WHEN] [--by NAME] [--project PROJECT] [--json]
+
+options:
+  -h, --help         show this help message and exit
+  -a, --all          every recorded job
+  --since WHEN       jobs submitted, started or ended since 2h, 2026-12-05, 2026-12-05T08:00 or a
+                     unix time
+  --by NAME          only jobs run by this name, or by a session whose id starts with it
+  --project PROJECT  only this project's jobs
+  --json             a JSON list of every job (or those matching --since/--by/--project)

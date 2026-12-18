@@ -1,0 +1,21 @@
+{
+ "body_len": 2759,
+ "body_sha256": "dc1a95500887ebc9f6860a8eb51a61c15f189d57d0d8535733b5c04dc3df38ac",
+ "headers": {
+  "cache-control": "max-age=86400",
+  "content-length": "<body-length>",
+  "content-type": "image/png",
+  "x-content-type-options": "nosniff"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/icon-maskable-512.png",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

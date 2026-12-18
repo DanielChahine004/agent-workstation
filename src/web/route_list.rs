@@ -1,0 +1,146 @@
+//! The list of what `job serve` serves, for the phone connector's view registry and the voice `act` tool (`GET /api/routes`).
+//! The router (`routes.rs` and the modules it hands paths to) does not read this table; `tests/routes_list.rs` fails when
+//! the router and the table differ.
+
+use serde_json::{json, Value};
+
+/// One key of a POST body: name, JSON type, whether the route refuses a body without it.
+pub type Key = (&'static str, &'static str, bool);
+
+pub struct Route {
+    pub method: &'static str,
+    /// A pattern; `<name>` stands for one path segment.
+    pub path: &'static str,
+    /// `view` (JSON or text read), `action` (changes something), `asset` (a file), `page` (the dashboard page).
+    pub kind: &'static str,
+    /// `weighty`: a voice action that changes or stops work, starts an install or deletes; `light` otherwise; `never`: not a voice
+    /// action at all (hook and connector plumbing, not buttons). Weights follow the user's choices of 18 Dec 2026 recorded in the voice
+    /// plan (voice_acts_plan.md, Choices): buttons that change voice's own power are open to voice, as weighty acts.
+    pub weight: &'static str,
+    pub purpose: &'static str,
+    pub body: &'static [Key],
+    /// The query keys the route reads (a POST that takes none lists none; `voice_act` refuses any other key).
+    pub query: &'static [&'static str],
+    /// A concrete path the route serves (the test drives it).
+    pub example: &'static str,
+    /// The body the test sends with `example`; a POST that would act is probed with a body its route refuses at once.
+    pub probe: &'static str,
+}
+
+const fn g(path: &'static str, kind: &'static str, purpose: &'static str, example: &'static str) -> Route {
+    Route { method: "GET", path, kind, weight: "light", purpose, body: &[], query: &[], example, probe: "" }
+}
+const fn p(path: &'static str, weight: &'static str, purpose: &'static str, body: &'static [Key], example: &'static str, probe: &'static str) -> Route {
+    Route { method: "POST", path, kind: "action", weight, purpose, body, query: &[], example, probe }
+}
+
+const fn pq(path: &'static str, weight: &'static str, purpose: &'static str, query: &'static [&'static str], example: &'static str) -> Route {
+    Route { method: "POST", path, kind: "action", weight, purpose, body: &[], query, example, probe: "" }
+}
+/// A GET that voice must not reach through `run`: the connector's own read, or a page route that answers only the page.
+const fn gn(path: &'static str, purpose: &'static str, example: &'static str) -> Route {
+    Route { method: "GET", path, kind: "view", weight: "never", purpose, body: &[], query: &[], example, probe: "" }
+}
+
+pub static ROUTES: &[Route] = &[
+    g("/", "page", "The dashboard page.", "/"),
+    g("/index.html", "page", "The dashboard page (same as /).", "/index.html"),
+    g("/map.js", "asset", "The Map's script.", "/map.js"),
+    g("/manifest.webmanifest", "asset", "The phone app manifest.", "/manifest.webmanifest"),
+    g("/fonts/<file>.woff2", "asset", "A font file of the page.", "/fonts/ibm-plex-mono-400-cyrillic-ext.woff2"),
+    g("/icon-192.png", "asset", "App icon, 192 px.", "/icon-192.png"),
+    g("/icon-512.png", "asset", "App icon, 512 px.", "/icon-512.png"),
+    g("/icon-maskable-512.png", "asset", "App icon, 512 px, maskable.", "/icon-maskable-512.png"),
+    g("/api/routes", "view", "This list: every route the dashboard serves.", "/api/routes"),
+    g("/api/versions", "view", "The Versions page: releases with forks, the version in use, the update mode.", "/api/versions"),
+    g("/api/status", "view", "The whole dashboard state: jobs, sessions, machine, gauges.", "/api/status"),
+    g("/api/apps", "view", "The Apps tab's tiles: link tiles, then folder apps.", "/api/apps"),
+    g("/api/addons", "view", "The inject scripts and service workers of the installed add-on apps.", "/api/addons"),
+    g("/api/app-preview/<slug>", "asset", "The preview picture of a link tile.", "/api/app-preview/none"),
+    g("/apps/<name>/", "page", "A folder app's page, or one of its files (served sandboxed).", "/apps/none/"),
+    g("/api/setup", "view", "What the Setup page shows: tools installed or missing.", "/api/setup"),
+    g("/api/session-go", "view", "The Go card's session records.", "/api/session-go"),
+    g("/api/nudge-template", "view", "The nudge text and a one-use page token.", "/api/nudge-template"),
+    g("/api/job-news", "view", "News lines about jobs since a given time.", "/api/job-news"),
+    g("/api/shot/<session>/<image>", "view", "One kept session screenshot.", "/api/shot/00000000/0000000000000000"),
+    g("/api/cluster", "page", "The cluster status page (HTML).", "/api/cluster"),
+    g("/api/cluster/live", "view", "Live numbers of the cluster machines.", "/api/cluster/live"),
+    g("/api/cluster/nodes", "view", "The cluster machine list.", "/api/cluster/nodes"),
+    g("/api/plan-doc/<project>/file", "view", "A file of a project's plan folder (query `path`).", "/api/plan-doc/demo/file?path=plan/x.md"),
+    g("/api/plan-doc/<project>/plan/<file>", "view", "One photo of a project's plan folder.", "/api/plan-doc/demo/plan/x.png"),
+    g("/api/project-page", "view", "One project's page data.", "/api/project-page?project=demo"),
+    g("/api/chat", "view", "The chat messages of the dashboard.", "/api/chat"),
+    g("/api/bugs", "view", "The upstream bug ledger.", "/api/bugs"),
+    g("/api/exp-build", "view", "State of the experimental Geant4 build.", "/api/exp-build"),
+    g("/api/pr-view", "view", "One pull request's view (query).", "/api/pr-view"),
+    g("/api/usage", "view", "Claude usage spend, last 30 days.", "/api/usage"),
+    g("/api/tokens", "view", "Token gauge of the Claude sessions.", "/api/tokens"),
+    g("/api/usage-breakdown", "view", "Usage broken down by project or session.", "/api/usage-breakdown"),
+    g("/api/workspaces", "view", "The workspaces list.", "/api/workspaces"),
+    g("/api/claude-files", "view", "The Claude configuration files, by side.", "/api/claude-files"),
+    g("/api/repos", "view", "The GitHub repositories list.", "/api/repos"),
+    g("/api/disk-tree", "view", "Disk use as a folder tree.", "/api/disk-tree"),
+    g("/api/log/<job>", "view", "The log of one job.", "/api/log/0101-100000-aaa1"),
+    p("/api/agent-event", "never", "A Claude hook reports a session event (any JSON object; this PC only).", &[], "/api/agent-event", "{}"),
+    p("/api/open-session/<id>", "light", "Open a session's Claude link in the browser on this PC.", &[], "/api/open-session/none", ""),
+    p("/api/session/go", "weighty", "Press Go on a proposed session: start it.", &[("id", "string", true), ("shown", "string", true)], "/api/session/go", "{}"),
+    p("/api/session/new", "weighty", "Start a new session.", &[("place", "string", true), ("dir", "string", true), ("model", "string", true)], "/api/session/new", "{}"),
+    p("/api/session/dismiss", "light", "Dismiss a proposed session.", &[("id", "string", true)], "/api/session/dismiss", "{}"),
+    p("/api/connector/deliver", "never", "Deliver a message to a session (connector, this PC only).", &[("session_id", "string", true), ("text", "string", true)], "/api/connector/deliver", "{}"),
+    p("/api/connector/reply", "never", "A session's reply to a delivery (connector, this PC only).", &[("session_id", "string", true), ("text", "string", true), ("t", "number", true)], "/api/connector/reply", "{}"),
+    p("/api/connector/file", "never", "Read or list a project file (connector, this PC only).", &[("op", "string", true), ("path", "string", true)], "/api/connector/file", "{}"),
+    p("/api/connector/run", "never", "Run a voice action: at once, or after the user's tap (connector, this PC only).", &[("method", "string", true), ("path", "string", true), ("body", "object", false)], "/api/connector/run", "{}"),
+    gn("/api/connector/pending/<id>", "Read the state of a voice action that waits for a tap (connector, this PC only).", "/api/connector/pending/0000000000000000"),
+    gn("/api/voice-acts", "The voice actions waiting for the user's tap (the Map's card).", "/api/voice-acts"),
+    p("/api/voice-acts/<id>/approve", "never", "Approve a waiting voice action (the page only; needs a page token).", &[("token", "string", true)], "/api/voice-acts/0000000000000000/approve", ""),
+    p("/api/voice-acts/<id>/refuse", "never", "Refuse a waiting voice action (the page only; needs a page token).", &[("token", "string", true)], "/api/voice-acts/0000000000000000/refuse", ""),
+    p("/api/connector/approve", "never", "Approve a phone sign-in request.", &[("req_id", "string", true), ("code", "string", false)], "/api/connector/approve", "{}"),
+    p("/api/connector/refuse", "weighty", "Refuse a phone sign-in request.", &[("req_id", "string", true), ("code", "string", false)], "/api/connector/refuse", "{}"),
+    p("/api/connector/check", "never", "Check a sign-in code.", &[("req_id", "string", true), ("code", "string", true)], "/api/connector/check", "{}"),
+    p("/api/connector/disconnect", "weighty", "Disconnect the phone connector.", &[], "/api/connector/disconnect", ""),
+    p("/api/connector/act", "weighty", "Turn the voice `act` tool on or off.", &[("on", "boolean", true)], "/api/connector/act", "{}"),
+    p("/api/away", "weighty", "Turn away mode on (with a return time) or off.", &[("on", "boolean", true), ("return", "string", false), ("note", "string", false)], "/api/away", "{}"),
+    p("/api/nudge", "light", "Nudge the idle sessions to continue.", &[("message", "string", false)], "/api/nudge", "{\"message\": 1}"),
+    p("/api/say", "light", "Send one message to one session.", &[("session", "string", true), ("message", "string", true)], "/api/say", "{}"),
+    p("/api/auto-held", "weighty", "Turn the automatic start of held jobs on or off, or start one now.", &[("on", "boolean", false), ("rush", "boolean", false)], "/api/auto-held", "{}"),
+    p("/api/plan-doc/<project>/seen", "light", "Mark plan-doc sections as seen.", &[("keys", "object", true)], "/api/plan-doc/demo/seen", "{\"keys\": {}}"),
+    p("/api/waiting/<id>/done", "light", "Mark a waiting item as dealt with.", &[], "/api/waiting/000000000000/done", ""),
+    p("/api/projects/<project>/run", "weighty", "Queue a project's run.", &[], "/api/projects/demo/run", ""),
+    p("/api/pr-seen", "light", "Mark a pull request as seen.", &[("repo", "string", true), ("number", "integer", true)], "/api/pr-seen", "{}"),
+    p("/api/upstream/check", "light", "Check the upstream watch now.", &[], "/api/upstream/check", ""),
+    p("/api/upstream/tell", "weighty", "Tell the sessions about upstream news.", &[], "/api/upstream/tell", "{}"),
+    p("/api/upstream/<id>/seen", "light", "Mark an upstream item as seen.", &[], "/api/upstream/000000000000/seen", ""),
+    p("/api/cli-auth/start", "weighty", "Start a Claude sign-in.", &[], "/api/cli-auth/start", ""),
+    p("/api/cli-auth/code", "weighty", "Hand the sign-in code to Claude.", &[("code", "string", true)], "/api/cli-auth/code", "{}"),
+    p("/api/setup/install", "weighty", "Install Claude Code from the Setup page.", &[("item", "string", true)], "/api/setup/install", "{}"),
+    p("/api/versions/use", "weighty", "Switch to another release (restarts the dashboard).", &[("tag", "string", true), ("repo", "string", false)], "/api/versions/use", "{}"),
+    p("/api/versions/mode", "weighty", "Set the update mode: auto or stay.", &[("mode", "string", true)], "/api/versions/mode", "{}"),
+    p("/api/versions/fork", "weighty", "Add or remove a fork (OWNER/REPO) on the Versions page.", &[("repo", "string", true), ("add", "boolean", false), ("rm", "boolean", false)], "/api/versions/fork", "{}"),
+    pq("/api/du/rescan", "light", "Rescan the disk use (query `d` for one drive).", &["d"], "/api/du/rescan?d=none"),
+    p("/apps/<name>/api/<path>", "never", "A call to a folder app's own command, passed on by the core with the app's secret (add-on plumbing, not a button).", &[], "/apps/none/api/x", "{}"),
+    p("/api/stop/<job>", "weighty", "Stop a running job, or cancel a held one.", &[], "/api/stop/0101-100000-aaa1", ""),
+    p("/api/pause/<job>", "light", "Freeze a running job.", &[], "/api/pause/0101-100000-aaa1", ""),
+    p("/api/resume/<job>", "light", "Unfreeze a paused job.", &[], "/api/resume/0101-100000-aaa1", ""),
+    p("/api/start/<job>", "light", "Start a held job.", &[], "/api/start/0101-100000-aaa1", ""),
+    p("/api/again/<job>", "weighty", "Register a finished job again as a held job.", &[], "/api/again/0101-100000-aaa1", ""),
+    p("/api/hold-ok/<job>", "weighty", "Let a held job start by itself.", &[], "/api/hold-ok/0101-100000-aaa1", ""),
+    p("/api/needs-ok/<job>", "weighty", "Make a held job wait for a Start.", &[], "/api/needs-ok/0101-100000-aaa1", ""),
+];
+
+/// The table as the JSON `GET /api/routes` answers.
+pub fn to_json() -> Value {
+    let routes: Vec<Value> = ROUTES
+        .iter()
+        .map(|r| {
+            let mut v = json!({"method": r.method, "path": r.path, "kind": r.kind, "weight": r.weight, "purpose": r.purpose, "example": r.example});
+            if !r.query.is_empty() {
+                v["query"] = json!(r.query);
+            }
+            if r.method == "POST" {
+                v["body"] = r.body.iter().map(|(n, t, req)| json!({"name": n, "type": t, "required": req})).collect();
+            }
+            v
+        })
+        .collect();
+    json!({"routes": routes})
+}

@@ -1,0 +1,111 @@
+{
+ "files": {
+  "bg.jsonl": [
+   276,
+   276
+  ],
+  "projA/sidA.jsonl": [
+   2357,
+   2357
+  ],
+  "projB/sidB.jsonl": [
+   661,
+   661
+  ],
+  "projB/sidB/subagents/agent-1.jsonl": [
+   357,
+   357
+  ]
+ },
+ "msgs": {
+  "bg-1": [
+   1764999400.0,
+   "workstation-background",
+   "claude-haiku-5-5",
+   50,
+   60,
+   70,
+   0,
+   80,
+   0
+  ],
+  "m1": [
+   1764992800.0,
+   "sidA",
+   "claude-opus-5-5",
+   100,
+   250,
+   300,
+   0,
+   4000,
+   0
+  ],
+  "m2": [
+   1764996400.0,
+   "sidA",
+   "claude-sonnet-5-5",
+   10,
+   20,
+   7,
+   9,
+   500,
+   1
+  ],
+  "m4": [
+   1764998800.0,
+   "sidA",
+   "claude-opus-5-5",
+   5,
+   5,
+   0,
+   0,
+   0,
+   0
+  ],
+  "m6": [
+   1764989200.0,
+   "sidB",
+   "claude-opus-5-5",
+   1000,
+   2000,
+   0,
+   0,
+   50000,
+   0
+  ],
+  "m7": [
+   1764989200.0,
+   "sidB",
+   "claude-opus-5-5",
+   10,
+   20,
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "sess": {
+  "sidA": {
+   "an": "agent-a",
+   "ct": "My A session",
+   "cwd": "/home/user/Code/alpha",
+   "p": {
+    "alpha": 2,
+    "beta": 1,
+    "opt/geant4": 1
+   },
+   "t": 1764998800.0
+  },
+  "sidB": {
+   "cwd": "/home/user/Code/gamma",
+   "p": {
+    "gamma": 1
+   },
+   "t": 1764989200.0
+  },
+  "workstation-background": {
+   "t": 1764999400.0
+  }
+ }
+}

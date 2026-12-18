@@ -1,0 +1,9 @@
+usage: job _restart [-h] [--verify]
+
+Restart the dashboard and the memory guard through the back-end that installed them
+(used by the dashboard after a switch it was asked for).
+
+options:
+  -h, --help  show this help message and exit
+  --verify    wait for the dashboard to answer as the pending new version; if it does not, put
+              the old version back

@@ -1,0 +1,150 @@
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	﻿2026-12-17T00:50:16.3652579Z Current runner version: '2.338.2'
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3672799Z ##[group]Runner Image Provisioner
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3673763Z Hosted Compute Agent
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3674248Z Version: 20261111.635
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3674743Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3675327Z Build Date: 2026-11-11T01:49:01Z
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3675818Z Worker ID: {205a1b5f-9de6-4400-8263-6a411f27b256}
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3676305Z Region: us-west-2
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3676720Z Cloud: AWS
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3677090Z ##[endgroup]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3678120Z ##[group]Operating System
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3678562Z Ubuntu
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3678947Z 24.04.5
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3679310Z LTS
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3679671Z ##[endgroup]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3680081Z ##[group]Runner Image
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3680516Z Image: ubuntu-24.04
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3680909Z Version: 20261129.29.1
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3681819Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3683113Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3683848Z ##[endgroup]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3685888Z ##[group]GITHUB_TOKEN Permissions
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3687877Z Actions: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3688279Z ArtifactMetadata: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3688759Z Attestations: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3689156Z Checks: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3689540Z CodeQuality: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3689932Z Contents: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3690308Z Deployments: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3690705Z Discussions: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3691101Z Drives: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3691455Z Issues: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3691842Z Metadata: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3692300Z Models: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3692698Z Packages: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3693343Z Pages: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3693714Z PullRequests: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3694141Z RepositoryProjects: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3694580Z SecurityEvents: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3694981Z Statuses: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3695398Z VulnerabilityAlerts: read
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3695861Z ##[endgroup]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3697704Z Secret source: None
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3698392Z Cache mode: write
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.3699097Z Prepare workflow directory
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.4091718Z Prepare all required actions
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.4149251Z Getting action download info
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:16.8383184Z Download action repository 'actions/checkout@v7' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.2935492Z Uses: celeritas-project/celeritas/.github/workflows/build-spack.yml@refs/pull/2744/merge (9b30d2b59a5677b584e011a31037390fd64b20e1)
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.2939575Z Complete job name: build-spack / vecgeom-g4@11.2
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3545080Z ##[group]Run actions/checkout@v7
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3545871Z with:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3546330Z   repository: celeritas-project/celeritas
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3550015Z   token: ***
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3550454Z   ssh-strict: true
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3550897Z   ssh-user: git
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3551357Z   persist-credentials: true
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3551822Z   clean: true
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3552259Z   sparse-checkout-cone-mode: true
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3552777Z   fetch-depth: 1
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3553460Z   fetch-tags: false
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3554026Z   show-progress: true
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3554472Z   lfs: false
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3554887Z   submodules: false
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3555347Z   set-safe-directory: true
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3555837Z   allow-unsafe-pr-checkout: false
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3556583Z env:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3557001Z   CELER_CMAKE_PRESET: vecgeom
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3557545Z   CELER_RUN_NAME: spack-vecgeom-g4@11.2
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3558177Z   CC: clang-18
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3558562Z   CXX: clang++-18
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3558982Z   CXXSTD: 20
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:18.3559369Z ##[endgroup]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:20.7451166Z Syncing repository: celeritas-project/celeritas
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:20.7453246Z ##[group]Getting Git version info
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:20.7454449Z Working directory is '/home/runner/work/celeritas/celeritas'
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:20.7455635Z [command]/usr/bin/git version
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:20.8638756Z git version 2.56.1
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:20.8653169Z ##[endgroup]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:20.8661433Z Temporarily overriding HOME='/home/runner/work/_temp/dcbaeca6-3770-48b9-9ec3-f984af677b8b' before making global git config changes
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:20.8663649Z Adding repository directory to the temporary git global config as a safe directory
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:20.8665988Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/celeritas/celeritas
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:20.9024819Z Deleting the contents of '/home/runner/work/celeritas/celeritas'
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:20.9028258Z ##[group]Determining repository object format
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:20.9030660Z ##[endgroup]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:20.9032113Z ##[group]Initializing the repository
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:20.9033863Z [command]/usr/bin/git init /home/runner/work/celeritas/celeritas
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0234443Z hint: Using 'master' as the name for the initial branch. This default branch name
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0236269Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0237566Z hint: to use in all of your new repositories, which will suppress this warning,
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0238648Z hint: call:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0239160Z hint:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0239860Z hint: 	git config --global init.defaultBranch <name>
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0240691Z hint:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0241530Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0243162Z hint: 'development'. The just-created branch can be renamed via this command:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0244591Z hint:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0245321Z hint: 	git branch -m <name>
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0246106Z hint:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0247302Z hint: Disable this message with "git config set advice.defaultBranchName false"
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0249406Z Initialized empty Git repository in /home/runner/work/celeritas/celeritas/.git/
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0256446Z [command]/usr/bin/git remote add origin https://github.com/celeritas-project/celeritas
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0307255Z ##[endgroup]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0308496Z ##[group]Disabling automatic garbage collection
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0309788Z [command]/usr/bin/git config --local gc.auto 0
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0332810Z ##[endgroup]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0334121Z ##[group]Setting up auth
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0334768Z Removing SSH command configuration
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0337922Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.0365234Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.2891220Z Removing HTTP extra header
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.2895682Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.2924995Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.3072578Z Removing includeIf entries pointing to credentials config files
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.3077731Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.3101229Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.3254398Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-3f3235e1-e19d-4679-b1f7-a39ea6ae386f.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.3281353Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/celeritas/celeritas/.git.path /home/runner/work/_temp/git-credentials-3f3235e1-e19d-4679-b1f7-a39ea6ae386f.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.3301503Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/celeritas/celeritas/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-3f3235e1-e19d-4679-b1f7-a39ea6ae386f.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.3323451Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-3f3235e1-e19d-4679-b1f7-a39ea6ae386f.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.3344838Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-3f3235e1-e19d-4679-b1f7-a39ea6ae386f.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.3363232Z ##[endgroup]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.3363795Z ##[group]Fetching the repository
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:21.3368660Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +9b30d2b59a5677b584e011a31037390fd64b20e1:refs/remotes/pull/2744/merge
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.6702054Z From https://github.com/celeritas-project/celeritas
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.6703069Z  * [new ref]         9b30d2b59a5677b584e011a31037390fd64b20e1 -> pull/2744/merge
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.6705841Z ##[endgroup]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.6706407Z ##[group]Determining the checkout info
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.6707076Z ##[endgroup]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.6710906Z [command]/usr/bin/git sparse-checkout disable
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.6765743Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.6787089Z ##[group]Checking out the ref
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.6789540Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/2744/merge
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7784027Z Note: switching to 'refs/remotes/pull/2744/merge'.
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7784383Z 
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7784613Z You are in 'detached HEAD' state. You can look around, make experimental
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7785184Z changes and commit them, and you can discard any commits you make in this
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7785618Z state without impacting any branches by switching back to a branch.
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7785841Z 
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7786055Z If you want to create a new branch to retain commits you create, you may
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7786448Z do so (now or later) by using -c with the switch command. Example:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7786669Z 
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7786776Z   git switch -c <new-branch-name>
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7786990Z 
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7787097Z Or undo this operation with:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7787330Z 
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7787442Z   git switch -
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7787589Z 
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7787787Z Turn off this advice by setting config variable advice.detachedHead to false
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:50:22.7788018Z 

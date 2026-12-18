@@ -1,0 +1,2612 @@
+[
+ {
+  "name": "agent_finished_after_30s",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "a1",
+       "last_text": null,
+       "name": "A1",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a1",
+       "project_label": "Alpha",
+       "status": "busy",
+       "status_t": 1800000100,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "Fixed the fit.",
+      "job": null,
+      "kind": "finished",
+      "open_url": "https://claude.ai/code/a1",
+      "tag": "agent-a1",
+      "title": "A1 finished",
+      "url": "/#agent-a1"
+     }
+    ],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "a1",
+       "last_text": null,
+       "name": "A1",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a1",
+       "project_label": "Alpha",
+       "status": "idle",
+       "status_t": 1800000140,
+       "summary": "Fixed the fit."
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "agent_finished_under_30s_is_quiet",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "a1",
+       "last_text": null,
+       "name": "A1",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a1",
+       "project_label": "Alpha",
+       "status": "busy",
+       "status_t": 1800000100,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "a1",
+       "last_text": null,
+       "name": "A1",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a1",
+       "project_label": "Alpha",
+       "status": "idle",
+       "status_t": 1800000120,
+       "summary": "x"
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "agent_finished_no_summary",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "a1",
+       "last_text": null,
+       "name": "A1",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a1",
+       "project_label": "Alpha",
+       "status": "busy",
+       "status_t": 1800000100,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "Finished.",
+      "job": null,
+      "kind": "finished",
+      "open_url": "https://claude.ai/code/a1",
+      "tag": "agent-a1",
+      "title": "A1 finished",
+      "url": "/#agent-a1"
+     }
+    ],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "a1",
+       "last_text": null,
+       "name": "A1",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a1",
+       "project_label": "Alpha",
+       "status": "idle",
+       "status_t": 1800000200,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "needs_you",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "a2",
+       "last_text": null,
+       "name": "A2",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a2",
+       "project_label": "Alpha",
+       "status": "busy",
+       "status_t": 1800000100,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "Wants to run a command \u2014 approve?",
+      "job": null,
+      "kind": "needs_you",
+      "open_url": "https://claude.ai/code/a2",
+      "tag": "agent-a2",
+      "title": "A2 needs you",
+      "url": "/#agent-a2"
+     }
+    ],
+    "needs": [
+     [
+      "a2",
+      "Claude needs your permission to use Bash"
+     ]
+    ],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "a2",
+       "last_text": null,
+       "name": "A2",
+       "needs_msg": "Claude needs your permission to use Bash",
+       "needs_plain": "Wants to run a command \u2014 approve?",
+       "needs_you": true,
+       "open_url": "https://claude.ai/code/a2",
+       "project_label": "Alpha",
+       "status": "busy",
+       "status_t": 1800000100,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001005,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "job_failed",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [
+      {
+       "blocked": null,
+       "check": false,
+       "cmd": "python3 fit_model.py",
+       "elapsed": 10,
+       "ended": null,
+       "exit": null,
+       "fail_kind": null,
+       "id": "0101-100000-aaa1",
+       "log": "@LOG@",
+       "name": "fit_model.py",
+       "project": "alpha",
+       "session": null,
+       "state": "running"
+      }
+     ],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "Alpha \u00b7 fit_model: step 2 failed to converge",
+      "job": "0101-100000-aaa1",
+      "kind": "job",
+      "open_url": null,
+      "tag": "job-0101-100000-aaa1",
+      "title": "fit model failed",
+      "url": "/#job-0101-100000-aaa1"
+     }
+    ],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [
+      {
+       "blocked": null,
+       "check": false,
+       "cmd": "python3 fit_model.py",
+       "elapsed": 10,
+       "ended": 1800001009,
+       "exit": 3,
+       "fail_kind": "broke",
+       "id": "0101-100000-aaa1",
+       "log": "@LOG@",
+       "name": "fit_model.py",
+       "project": "alpha",
+       "session": null,
+       "state": "failed"
+      }
+     ],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "job_failed_with_session_link",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "s9",
+       "last_text": null,
+       "name": "S9",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/s9",
+       "project_label": "Alpha",
+       "status": "idle",
+       "status_t": 1800000050,
+       "summary": null
+      }
+     ],
+     "jobs": [
+      {
+       "blocked": null,
+       "check": false,
+       "cmd": "python3 fit_model.py",
+       "elapsed": 10,
+       "ended": null,
+       "exit": null,
+       "fail_kind": null,
+       "id": "0101-100000-aaa2",
+       "log": "@LOG@",
+       "name": "fit_model.py",
+       "project": "alpha",
+       "session": "s9",
+       "state": "running"
+      }
+     ],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "Alpha \u00b7 fit_model: step 2 failed to converge",
+      "job": "0101-100000-aaa2",
+      "kind": "job",
+      "open_url": "https://claude.ai/code/s9",
+      "tag": "job-0101-100000-aaa2",
+      "title": "fit model failed",
+      "url": "/#job-0101-100000-aaa2"
+     }
+    ],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "s9",
+       "last_text": null,
+       "name": "S9",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/s9",
+       "project_label": "Alpha",
+       "status": "idle",
+       "status_t": 1800000050,
+       "summary": null
+      }
+     ],
+     "jobs": [
+      {
+       "blocked": null,
+       "check": false,
+       "cmd": "python3 fit_model.py",
+       "elapsed": 10,
+       "ended": 1800001009,
+       "exit": 1,
+       "fail_kind": "broke",
+       "id": "0101-100000-aaa2",
+       "log": "@LOG@",
+       "name": "fit_model.py",
+       "project": "alpha",
+       "session": "s9",
+       "state": "failed"
+      }
+     ],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "job_done_long",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [
+      {
+       "blocked": null,
+       "check": false,
+       "cmd": "python3 fit_model.py",
+       "elapsed": 10,
+       "ended": null,
+       "exit": null,
+       "fail_kind": null,
+       "id": "0101-100000-aaa3",
+       "log": "@LOG@",
+       "name": "fit_model.py",
+       "project": "alpha",
+       "session": null,
+       "state": "running"
+      }
+     ],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "Alpha",
+      "job": "0101-100000-aaa3",
+      "kind": "job",
+      "open_url": null,
+      "tag": "job-0101-100000-aaa3",
+      "title": "fit model finished (1h 2m)",
+      "url": "/#job-0101-100000-aaa3"
+     }
+    ],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [
+      {
+       "blocked": null,
+       "check": false,
+       "cmd": "python3 fit_model.py",
+       "elapsed": 3725,
+       "ended": 1800001009,
+       "exit": 0,
+       "fail_kind": null,
+       "id": "0101-100000-aaa3",
+       "log": "@LOG@",
+       "name": "fit_model.py",
+       "project": "alpha",
+       "session": null,
+       "state": "done"
+      }
+     ],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "job_done_short_is_quiet",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [
+      {
+       "blocked": null,
+       "check": false,
+       "cmd": "python3 fit_model.py",
+       "elapsed": 10,
+       "ended": null,
+       "exit": null,
+       "fail_kind": null,
+       "id": "0101-100000-aaa4",
+       "log": "@LOG@",
+       "name": "fit_model.py",
+       "project": "alpha",
+       "session": null,
+       "state": "running"
+      }
+     ],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [
+      {
+       "blocked": null,
+       "check": false,
+       "cmd": "python3 fit_model.py",
+       "elapsed": 100,
+       "ended": 1800001009,
+       "exit": 0,
+       "fail_kind": null,
+       "id": "0101-100000-aaa4",
+       "log": "@LOG@",
+       "name": "fit_model.py",
+       "project": "alpha",
+       "session": null,
+       "state": "done"
+      }
+     ],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "job_check_failed_is_quiet",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [
+      {
+       "blocked": null,
+       "check": true,
+       "cmd": "python3 fit_model.py",
+       "elapsed": 10,
+       "ended": null,
+       "exit": null,
+       "fail_kind": null,
+       "id": "0101-100000-aaa5",
+       "log": "@LOG@",
+       "name": "fit_model.py",
+       "project": "alpha",
+       "session": null,
+       "state": "running"
+      }
+     ],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [
+      {
+       "blocked": null,
+       "check": true,
+       "cmd": "python3 fit_model.py",
+       "elapsed": 10,
+       "ended": 1800001009,
+       "exit": 1,
+       "fail_kind": "check",
+       "id": "0101-100000-aaa5",
+       "log": "@LOG@",
+       "name": "fit_model.py",
+       "project": "alpha",
+       "session": null,
+       "state": "failed"
+      }
+     ],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "job_blocked_held",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [
+      {
+       "blocked": null,
+       "check": false,
+       "cmd": "python3 fit_model.py",
+       "elapsed": 10,
+       "ended": null,
+       "exit": null,
+       "fail_kind": null,
+       "id": "0101-100000-aaa6",
+       "log": "@LOG@",
+       "name": "fit_model.py",
+       "project": "alpha",
+       "session": null,
+       "state": "running"
+      }
+     ],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "Alpha \u00b7 a step before it failed",
+      "job": "0101-100000-aaa6",
+      "kind": "job",
+      "open_url": null,
+      "tag": "job-0101-100000-aaa6",
+      "title": "fit model could not start",
+      "url": "/#job-0101-100000-aaa6"
+     }
+    ],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [
+      {
+       "blocked": "a step before it failed",
+       "check": false,
+       "cmd": "python3 fit_model.py",
+       "elapsed": 10,
+       "ended": 1800001009,
+       "exit": null,
+       "fail_kind": null,
+       "id": "0101-100000-aaa6",
+       "log": "@LOG@",
+       "name": "fit_model.py",
+       "project": "alpha",
+       "session": null,
+       "state": "held"
+      }
+     ],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "pc_idle_after_10_min",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "a1",
+       "last_text": null,
+       "name": "A1",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a1",
+       "project_label": "Alpha",
+       "status": "busy",
+       "status_t": 1800000900,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "a1",
+       "last_text": null,
+       "name": "A1",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a1",
+       "project_label": "Alpha",
+       "status": "idle",
+       "status_t": 1800000900,
+       "summary": "s"
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001001,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000002,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "a1",
+       "last_text": null,
+       "name": "A1",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a1",
+       "project_label": "Alpha",
+       "status": "idle",
+       "status_t": 1800000900,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001300,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "Nothing has run for 10 min",
+      "job": null,
+      "kind": "idle",
+      "open_url": null,
+      "tag": "idle",
+      "title": "PC is idle",
+      "url": "/"
+     }
+    ],
+    "needs": [],
+    "now": 1800000003,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "a1",
+       "last_text": null,
+       "name": "A1",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a1",
+       "project_label": "Alpha",
+       "status": "idle",
+       "status_t": 1800000900,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001700,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "collision",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "a1",
+       "last_text": null,
+       "name": "A1",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a1",
+       "project_label": "Alpha",
+       "status": "idle",
+       "status_t": 1800000100,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "Both changed score dose, README",
+      "job": null,
+      "kind": "collision",
+      "open_url": null,
+      "tag": "collision-alpha|Ann,Bob",
+      "title": "Ann and Bob are both editing Alpha",
+      "url": "/"
+     }
+    ],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [
+      {
+       "agents": [
+        "Ann",
+        "Bob"
+       ],
+       "files": [
+        "src/score_dose.py",
+        "README.md"
+       ],
+       "label": "Alpha",
+       "project": "alpha"
+      }
+     ],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "a1",
+       "last_text": null,
+       "name": "A1",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a1",
+       "project_label": "Alpha",
+       "status": "idle",
+       "status_t": 1800000100,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "The agents may overwrite each other's changes",
+      "job": null,
+      "kind": "collision",
+      "open_url": null,
+      "tag": "collision-alpha|Ann,Bob,Cy",
+      "title": "Ann, Bob and Cy are all editing Alpha",
+      "url": "/"
+     }
+    ],
+    "needs": [],
+    "now": 1800000002,
+    "status": {
+     "agent_collisions": [
+      {
+       "agents": [
+        "Ann",
+        "Bob",
+        "Cy"
+       ],
+       "files": [],
+       "label": null,
+       "project": "alpha"
+      }
+     ],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [],
+       "id": "a1",
+       "last_text": null,
+       "name": "A1",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a1",
+       "project_label": "Alpha",
+       "status": "idle",
+       "status_t": 1800000100,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001020,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "question_open_over_60s",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [
+        {
+         "id": "q1",
+         "questions": [
+          {
+           "question": "Which grid?"
+          },
+          {
+           "question": "Which seed?"
+          }
+         ],
+         "t": 1800001000.0
+        }
+       ],
+       "compactions": [],
+       "id": "a3",
+       "last_text": null,
+       "name": "A3",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a3",
+       "project_label": "Alpha",
+       "status": "busy",
+       "status_t": 1800000900,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [
+        {
+         "id": "q1",
+         "questions": [
+          {
+           "question": "Which grid?"
+          },
+          {
+           "question": "Which seed?"
+          }
+         ],
+         "t": 1800001000.0
+        }
+       ],
+       "compactions": [],
+       "id": "a3",
+       "last_text": null,
+       "name": "A3",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a3",
+       "project_label": "Alpha",
+       "status": "busy",
+       "status_t": 1800000900,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001030,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "The question selector is up in its session: Which grid? (+1 more)",
+      "job": null,
+      "kind": "question",
+      "open_url": "https://claude.ai/code/a3",
+      "tag": "agent-a3",
+      "title": "A3 asked you",
+      "url": "/#agent-a3"
+     }
+    ],
+    "needs": [],
+    "now": 1800000002,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [
+        {
+         "id": "q1",
+         "questions": [
+          {
+           "question": "Which grid?"
+          },
+          {
+           "question": "Which seed?"
+          }
+         ],
+         "t": 1800001000.0
+        }
+       ],
+       "compactions": [],
+       "id": "a3",
+       "last_text": null,
+       "name": "A3",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a3",
+       "project_label": "Alpha",
+       "status": "busy",
+       "status_t": 1800000900,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001070,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000003,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [
+        {
+         "id": "q1",
+         "questions": [
+          {
+           "question": "Which grid?"
+          },
+          {
+           "question": "Which seed?"
+          }
+         ],
+         "t": 1800001000.0
+        }
+       ],
+       "compactions": [],
+       "id": "a3",
+       "last_text": null,
+       "name": "A3",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a3",
+       "project_label": "Alpha",
+       "status": "busy",
+       "status_t": 1800000900,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001080,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "upstream_news_and_failed_check",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "a reply on issue 7",
+      "job": null,
+      "kind": "upstream",
+      "open_url": null,
+      "tag": "upstream-n1",
+      "title": "Geant4 tracker",
+      "url": "/#upstream"
+     }
+    ],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [
+       {
+        "id": "n1",
+        "source": "Geant4 tracker",
+        "text": "a reply on issue 7",
+        "url": "https://example.invalid/n1"
+       }
+      ],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "gh timed out",
+      "job": null,
+      "kind": "upstream",
+      "open_url": null,
+      "tag": "upstream-check",
+      "title": "Upstream check failed",
+      "url": "/#upstream"
+     }
+    ],
+    "needs": [],
+    "now": 1800000002,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001020,
+     "upstream": {
+      "errors": [
+       "gh timed out"
+      ],
+      "news": [
+       {
+        "id": "n1",
+        "source": "Geant4 tracker",
+        "text": "a reply on issue 7",
+        "url": "https://example.invalid/n1"
+       }
+      ],
+      "ok": false
+     }
+    }
+   },
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000003,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001030,
+     "upstream": {
+      "errors": [
+       "gh timed out"
+      ],
+      "news": [
+       {
+        "id": "n1",
+        "source": "Geant4 tracker",
+        "text": "a reply on issue 7",
+        "url": "https://example.invalid/n1"
+       }
+      ],
+      "ok": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "memory_episode",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 1.0,
+      "swap_free": 6442450944,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "swap 0.5 GB of 8.0 GB free; programs stalled waiting for memory 30% of the last minute; jobs hold 11.0 GB of their 12.0 GB cap. New jobs wait; pause or stop a big one to free memory.",
+      "job": null,
+      "kind": "job",
+      "open_url": null,
+      "tag": "job-memory",
+      "title": "Memory is running out",
+      "url": "/"
+     }
+    ],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 11811160064,
+      "psi_full": 30.0,
+      "swap_free": 536870912,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000002,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 11811160064,
+      "psi_full": 30.0,
+      "swap_free": 536870912,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001020,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000003,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 1.0,
+      "swap_free": 6442450944,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001030,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000004,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 11811160064,
+      "psi_full": 30.0,
+      "swap_free": 536870912,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001040,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "memory_guard",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [
+      {
+       "blocked": null,
+       "check": false,
+       "cmd": "python3 fit_model.py",
+       "elapsed": 10,
+       "ended": null,
+       "exit": null,
+       "fail_kind": null,
+       "id": "0101-100000-bbb1",
+       "log": "@LOG@",
+       "name": "fit_model.py",
+       "project": "alpha",
+       "session": null,
+       "state": "running"
+      }
+     ],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "memory is short: 1.2 GB free",
+      "job": "0101-100000-bbb1",
+      "kind": "job",
+      "open_url": null,
+      "tag": "job-0101-100000-bbb1",
+      "title": "Paused by the memory guard: fit_model.py",
+      "url": "/"
+     }
+    ],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [
+      {
+       "auto_paused": {
+        "reason": "memory is short: 1.2 GB free",
+        "t": 1800001005.0
+       },
+       "blocked": null,
+       "check": false,
+       "cmd": "python3 fit_model.py",
+       "elapsed": 10,
+       "ended": null,
+       "exit": null,
+       "fail_kind": null,
+       "id": "0101-100000-bbb1",
+       "log": "@LOG@",
+       "name": "fit_model.py",
+       "project": "alpha",
+       "session": null,
+       "state": "paused"
+      }
+     ],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000002,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [
+      {
+       "auto_resumed": {
+        "after": 9,
+        "t": 1800001015.0
+       },
+       "blocked": null,
+       "check": false,
+       "cmd": "python3 fit_model.py",
+       "elapsed": 10,
+       "ended": null,
+       "exit": null,
+       "fail_kind": null,
+       "id": "0101-100000-bbb1",
+       "log": "@LOG@",
+       "name": "fit_model.py",
+       "project": "alpha",
+       "session": null,
+       "state": "running"
+      }
+     ],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001020,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "scheduled_task_failed",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [
+      {
+       "name": "nightly",
+       "runs": [
+        {
+         "id": "r1",
+         "state": "done"
+        }
+       ]
+      }
+     ],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "exit 2",
+      "job": null,
+      "kind": "sched",
+      "open_url": null,
+      "tag": "sched-nightly",
+      "title": "nightly failed",
+      "url": "/"
+     }
+    ],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [
+      {
+       "name": "nightly",
+       "runs": [
+        {
+         "id": "r2",
+         "reason": "exit 2",
+         "state": "failed"
+        }
+       ]
+      }
+     ],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "compactions",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+       ],
+       "id": "a4",
+       "last_text": null,
+       "name": "A4",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a4",
+       "project_label": "Alpha",
+       "status": "idle",
+       "status_t": 1800000100,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "10 compactions: replace this session with a fresh one.",
+      "job": null,
+      "kind": "waiting",
+      "open_url": "https://claude.ai/code/a4",
+      "tag": "waiting-a4:10",
+      "title": "A4: replace soon",
+      "url": "/"
+     }
+    ],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+       ],
+       "id": "a4",
+       "last_text": null,
+       "name": "A4",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a4",
+       "project_label": "Alpha",
+       "status": "idle",
+       "status_t": 1800000100,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "12 compactions: replace this session with a fresh one.",
+      "job": null,
+      "kind": "waiting",
+      "open_url": "https://claude.ai/code/a4",
+      "tag": "waiting-a4:12",
+      "title": "A4: replace now",
+      "url": "/"
+     }
+    ],
+    "needs": [],
+    "now": 1800000002,
+    "status": {
+     "agent_collisions": [],
+     "agents": [
+      {
+       "asks": [],
+       "compactions": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11
+       ],
+       "id": "a4",
+       "last_text": null,
+       "name": "A4",
+       "needs_msg": null,
+       "needs_plain": null,
+       "needs_you": false,
+       "open_url": "https://claude.ai/code/a4",
+       "project_label": "Alpha",
+       "status": "idle",
+       "status_t": 1800000100,
+       "summary": null
+      }
+     ],
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001020,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ },
+ {
+  "name": "pull_requests",
+  "steps": [
+   {
+    "expect": [],
+    "needs": [],
+    "now": 1800000000,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "github": {
+      "ci": [],
+      "error": null,
+      "login": "me",
+      "needs": [],
+      "recent": [],
+      "waiting": [
+       {
+        "branch": "main",
+        "by": "sam",
+        "ci": "passing",
+        "headline": "test_x failed",
+        "name": "widget",
+        "number": 1,
+        "rank": 1,
+        "reason": "waiting",
+        "repo": "ex/widget",
+        "repo_label": "Widget",
+        "status": "Waiting for review",
+        "title": "Change 1",
+        "url": "https://example.invalid/ex/widget/pull/1"
+       },
+       {
+        "branch": "main",
+        "by": "sam",
+        "ci": "passing",
+        "headline": "test_x failed",
+        "name": "widget",
+        "number": 4,
+        "rank": 1,
+        "reason": "waiting",
+        "repo": "ex/widget",
+        "repo_label": "Widget",
+        "status": "Waiting for review",
+        "title": "Change 4",
+        "url": "https://example.invalid/ex/widget/pull/4"
+       }
+      ]
+     },
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001000,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "Change 1",
+      "job": null,
+      "kind": "pr",
+      "open_url": "https://example.invalid/ex/widget/pull/1",
+      "tag": "pr-ex/widget#1",
+      "title": "Widget PR: needs your reply",
+      "url": "/"
+     }
+    ],
+    "needs": [],
+    "now": 1800000001,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "github": {
+      "ci": [],
+      "error": null,
+      "login": "me",
+      "needs": [
+       {
+        "branch": "main",
+        "by": "sam",
+        "ci": "passing",
+        "headline": "test_x failed",
+        "name": "widget",
+        "number": 1,
+        "rank": 0,
+        "reason": "waiting",
+        "repo": "ex/widget",
+        "repo_label": "Widget",
+        "status": "Needs your reply",
+        "title": "Change 1",
+        "url": "https://example.invalid/ex/widget/pull/1"
+       }
+      ],
+      "recent": [],
+      "waiting": [
+       {
+        "branch": "main",
+        "by": "sam",
+        "ci": "passing",
+        "headline": "test_x failed",
+        "name": "widget",
+        "number": 4,
+        "rank": 1,
+        "reason": "waiting",
+        "repo": "ex/widget",
+        "repo_label": "Widget",
+        "status": "Waiting for review",
+        "title": "Change 4",
+        "url": "https://example.invalid/ex/widget/pull/4"
+       }
+      ]
+     },
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001010,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "Change 2 \u00b7 from sam",
+      "job": null,
+      "kind": "pr",
+      "open_url": "https://example.invalid/ex/widget/pull/2",
+      "tag": "pr-ex/widget#2",
+      "title": "Widget: review requested",
+      "url": "/"
+     }
+    ],
+    "needs": [],
+    "now": 1800000002,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "github": {
+      "ci": [],
+      "error": null,
+      "login": "me",
+      "needs": [
+       {
+        "branch": "main",
+        "by": "sam",
+        "ci": "passing",
+        "headline": "test_x failed",
+        "name": "widget",
+        "number": 2,
+        "rank": 2,
+        "reason": "review_requested",
+        "repo": "ex/widget",
+        "repo_label": "Widget",
+        "status": "Needs your reply",
+        "title": "Change 2",
+        "url": "https://example.invalid/ex/widget/pull/2"
+       },
+       {
+        "branch": "main",
+        "by": "sam",
+        "ci": "passing",
+        "headline": "test_x failed",
+        "name": "widget",
+        "number": 1,
+        "rank": 0,
+        "reason": "changes_requested",
+        "repo": "ex/widget",
+        "repo_label": "Widget",
+        "status": "Needs your reply",
+        "title": "Change 1",
+        "url": "https://example.invalid/ex/widget/pull/1"
+       }
+      ],
+      "recent": [],
+      "waiting": [
+       {
+        "branch": "main",
+        "by": "sam",
+        "ci": "passing",
+        "headline": "test_x failed",
+        "name": "widget",
+        "number": 4,
+        "rank": 1,
+        "reason": "waiting",
+        "repo": "ex/widget",
+        "repo_label": "Widget",
+        "status": "Waiting for review",
+        "title": "Change 4",
+        "url": "https://example.invalid/ex/widget/pull/4"
+       }
+      ]
+     },
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001020,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "test_x failed",
+      "job": null,
+      "kind": "pr",
+      "open_url": "https://example.invalid/ex/widget/pull/0",
+      "tag": "pr-ci:ex/widget",
+      "title": "widget: main CI failing",
+      "url": "/"
+     }
+    ],
+    "needs": [],
+    "now": 1800000003,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "github": {
+      "ci": [
+       {
+        "branch": "main",
+        "by": "sam",
+        "ci": "passing",
+        "headline": "test_x failed",
+        "name": "widget",
+        "number": 0,
+        "rank": 0,
+        "reason": "ci_failing",
+        "repo": "ex/widget",
+        "repo_label": "Widget",
+        "status": "Needs your reply",
+        "title": "Change 0",
+        "url": "https://example.invalid/ex/widget/pull/0"
+       }
+      ],
+      "error": null,
+      "login": "me",
+      "needs": [
+       {
+        "branch": "main",
+        "by": "sam",
+        "ci": "passing",
+        "headline": "test_x failed",
+        "name": "widget",
+        "number": 1,
+        "rank": 0,
+        "reason": "changes_requested",
+        "repo": "ex/widget",
+        "repo_label": "Widget",
+        "status": "Needs your reply",
+        "title": "Change 1",
+        "url": "https://example.invalid/ex/widget/pull/1"
+       }
+      ],
+      "recent": [],
+      "waiting": [
+       {
+        "branch": "main",
+        "by": "sam",
+        "ci": "passing",
+        "headline": "test_x failed",
+        "name": "widget",
+        "number": 4,
+        "rank": 1,
+        "reason": "waiting",
+        "repo": "ex/widget",
+        "repo_label": "Widget",
+        "status": "Waiting for review",
+        "title": "Change 4",
+        "url": "https://example.invalid/ex/widget/pull/4"
+       }
+      ]
+     },
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001030,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   },
+   {
+    "expect": [
+     {
+      "body": "Change 4",
+      "job": null,
+      "kind": "pr",
+      "open_url": "https://example.invalid/ex/widget/pull/4",
+      "tag": "pr-ex/widget#4",
+      "title": "Widget PR merged",
+      "url": "/"
+     }
+    ],
+    "needs": [],
+    "now": 1800000004,
+    "status": {
+     "agent_collisions": [],
+     "agents": [],
+     "github": {
+      "ci": [],
+      "error": null,
+      "login": "me",
+      "needs": [
+       {
+        "branch": "main",
+        "by": "sam",
+        "ci": "passing",
+        "headline": "test_x failed",
+        "name": "widget",
+        "number": 1,
+        "rank": 0,
+        "reason": "changes_requested",
+        "repo": "ex/widget",
+        "repo_label": "Widget",
+        "status": "Needs your reply",
+        "title": "Change 1",
+        "url": "https://example.invalid/ex/widget/pull/1"
+       }
+      ],
+      "recent": [
+       {
+        "branch": "main",
+        "by": "sam",
+        "ci": "passing",
+        "headline": "test_x failed",
+        "name": "widget",
+        "number": 4,
+        "rank": 0,
+        "reason": "merged",
+        "repo": "ex/widget",
+        "repo_label": "Widget",
+        "status": "Needs your reply",
+        "title": "Change 4",
+        "url": "https://example.invalid/ex/widget/pull/4"
+       }
+      ],
+      "waiting": []
+     },
+     "jobs": [],
+     "machine": {
+      "jobs_cap": 12884901888,
+      "jobs_mem": 1073741824,
+      "psi_full": 0.0,
+      "swap_free": 4294967296,
+      "swap_total": 8589934592
+     },
+     "scheduled": [],
+     "t": 1800001040,
+     "upstream": {
+      "errors": [],
+      "news": [],
+      "ok": true
+     }
+    }
+   }
+  ]
+ }
+]

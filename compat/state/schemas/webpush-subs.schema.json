@@ -1,0 +1,48 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "webpush-subs.schema.json",
+ "title": "webpush-subs",
+ "description": "push subscriptions",
+ "type": "array",
+ "items": {
+  "type": "object",
+  "properties": {
+   "endpoint": {
+    "type": "string"
+   },
+   "keys": {
+    "type": "object",
+    "properties": {
+     "p256dh": {
+      "type": "string"
+     },
+     "auth": {
+      "type": "string"
+     }
+    }
+   },
+   "created": {
+    "type": "integer"
+   },
+   "label": {
+    "type": "string"
+   },
+   "kinds": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "snooze_until": {
+    "type": "number"
+   },
+   "kinds_v": {
+    "type": "integer"
+   }
+  },
+  "required": [
+   "endpoint",
+   "keys"
+  ]
+ }
+}

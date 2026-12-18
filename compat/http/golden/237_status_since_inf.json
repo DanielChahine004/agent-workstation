@@ -1,0 +1,668 @@
+{
+ "body_json": {
+  "agent_collisions": [],
+  "agents": [],
+  "agents_perf": {
+   "call_ms_avg": "<ms:float>",
+   "calls": "<num:int>",
+   "first_ms": "<ms:int>",
+   "refresh_ms": "<ms:float>",
+   "refresh_ms_max": "<ms:float>"
+  },
+  "agents_ver": "<hash:str>",
+  "approvals": [
+   {
+    "actions": 1,
+    "added": 3,
+    "checks": 1,
+    "checks_pass": 1,
+    "ci_bad": 0,
+    "ci_pass": 2,
+    "ci_total": 2,
+    "decided": false,
+    "files": 1,
+    "id": "pk-1",
+    "not_tested": 0,
+    "pr": 1,
+    "removed": 1,
+    "repo": "example/widget",
+    "rows": [
+     {
+      "id": "a1",
+      "notes": 1,
+      "state": "pending"
+     }
+    ],
+    "sha": "<HEX>",
+    "status": "pending",
+    "t": "<epoch-s:float:+0h#1>",
+    "title": "Made-up packet"
+   }
+  ],
+  "approvals_skipped": 0,
+  "auto_held": {
+   "idle_for_s": "<s:int:lt1000>",
+   "idle_since": null,
+   "n_blocked": 0,
+   "n_needs_ok": 1,
+   "n_waiting": 0,
+   "next": null,
+   "next_name": null,
+   "on": true,
+   "reason": "Nothing eligible: all held jobs need your OK.",
+   "rush": false,
+   "starts_at": null
+  },
+  "away": {
+   "bad": false,
+   "error": null,
+   "log": [],
+   "log_t": null,
+   "note": "",
+   "on": false,
+   "passed": false,
+   "return": null,
+   "return_t": null
+  },
+  "bad_records": 0,
+  "calendar": {
+   "events": [
+    {
+     "all_day": false,
+     "busy": true,
+     "calendar": "Fixture",
+     "deadline": false,
+     "end": "<epoch-s:float:+2h#2>",
+     "start": "<epoch-s:float:+1h#1>",
+     "title": "Made-up meeting"
+    },
+    {
+     "all_day": false,
+     "busy": false,
+     "calendar": "Workstation",
+     "deadline": true,
+     "end": "<epoch-s:float:+25h#2>",
+     "start": "<epoch-s:float:+24h#1>",
+     "title": "Made-up deadline"
+    }
+   ],
+   "stale": false,
+   "written": "<epoch-s:float:+0h#1>"
+  },
+  "chat": {
+   "seq": 8,
+   "threads": {
+    "alpha": [
+     8,
+     8
+    ]
+   },
+   "v": "3366526a"
+  },
+  "cli_auth": {
+   "logged_in": true,
+   "msg": "Signed in",
+   "signing_in": false,
+   "url": null
+  },
+  "connector": {
+   "act": {
+    "by": "a page over Tailscale",
+    "on": true,
+    "t": "<epoch-s:float:+0h#1>"
+   },
+   "base": "https://fixture.example.ts.net",
+   "connected": null,
+   "last_file": {
+    "path": "alpha/notes.txt",
+    "size": 20,
+    "t": 1767225900
+   },
+   "pending": null
+  },
+  "github": {
+   "checked": "<epoch-s:int:+0h#1>",
+   "ci": [],
+   "counts": {
+    "needs": 0,
+    "open": {}
+   },
+   "error": "cannot run gh: No such file or directory",
+   "login": "fixture-user",
+   "needs": [],
+   "ok_at": 1767225800,
+   "recent": [],
+   "waiting": [
+    {
+     "ci": "passing",
+     "draft": false,
+     "number": 3,
+     "rank": 1,
+     "reason": "waiting",
+     "repo": "example/widget",
+     "repo_label": "example/widget",
+     "stamp": "1767225603.abc1233",
+     "status": "Waiting for review",
+     "title": "Made-up change 3",
+     "updated": 1767225603,
+     "url": "https://example.invalid/example/widget/pull/3"
+    },
+    {
+     "ci": "passing",
+     "draft": false,
+     "number": 1,
+     "rank": 1,
+     "reason": "waiting",
+     "repo": "example/widget",
+     "repo_label": "example/widget",
+     "stamp": "1767225601.abc1231",
+     "status": "Waiting for review",
+     "title": "Made-up change 1",
+     "updated": 1767225601,
+     "url": "https://example.invalid/example/widget/pull/1"
+    }
+   ]
+  },
+  "github_ver": "<hash:str>",
+  "gpu_queue": [],
+  "gpu_users": [],
+  "headline": {
+   "big_job": null,
+   "failed_1h": 1,
+   "jobs_running": 0,
+   "needs_you": 0,
+   "working": 0
+  },
+  "history": [],
+  "history_since": Infinity,
+  "jobs": [
+   {
+    "after": [
+     "0101-100200-aaa3"
+    ],
+    "by": "Alpha session",
+    "by_now": "Alpha session",
+    "cmd": "echo waiting",
+    "cwd": "<HOME>/Code/alpha",
+    "elapsed": "<s:int:lt10000>",
+    "eta": "",
+    "fail_kind": null,
+    "gpu": false,
+    "id": "0101-100500-aaa6",
+    "log": "<FX>/state/logs/0101-100500-aaa6.log",
+    "mem_limit": null,
+    "name": "fixture-waiting",
+    "name_set": true,
+    "nice": 10,
+    "node": null,
+    "project": "alpha",
+    "session": "00000000-0000-4000-8000-0000000000a1",
+    "slice": "jobs-alpha.slice",
+    "state": "waiting",
+    "submitted": "<epoch-s:float:-1h#1>",
+    "threads": 2,
+    "why": "made-up waiting run"
+   },
+   {
+    "after": [],
+    "again_of": "0101-100000-aaa1",
+    "by": "Alpha session",
+    "by_now": "Alpha session",
+    "chips": [
+     "2 threads"
+    ],
+    "cmd": "echo done",
+    "cwd": "<HOME>/Code/alpha",
+    "dead_dep": null,
+    "disk_warn": null,
+    "elapsed": null,
+    "eta": "",
+    "fail_kind": null,
+    "gpu": false,
+    "id": "<JOBID3>",
+    "log": "<FX>/state/logs/<JOBID3>.log",
+    "mem_limit": null,
+    "name": "fixture-done",
+    "name_set": true,
+    "needs_ok": true,
+    "nice": 10,
+    "node": null,
+    "project": "alpha",
+    "session": "00000000-0000-4000-8000-0000000000a1",
+    "slice": "jobs-alpha.slice",
+    "state": "held",
+    "submitted": "<epoch-s:float:+0h#1>",
+    "threads": 2,
+    "why": "made-up finished run"
+   },
+   {
+    "after": [],
+    "by": "Alpha session",
+    "by_now": "Alpha session",
+    "cmd": "echo done",
+    "cwd": "<HOME>/Code/alpha",
+    "elapsed": "<s:int:lt10000>",
+    "ended": "<epoch-s:float:-1h#3>",
+    "eta": "",
+    "exit": 0,
+    "fail_kind": null,
+    "gpu": false,
+    "id": "0101-100000-aaa1",
+    "log": "<FX>/state/logs/0101-100000-aaa1.log",
+    "mem_limit": null,
+    "mem_need": 2147483648,
+    "name": "fixture-done",
+    "name_set": true,
+    "nice": 10,
+    "node": null,
+    "project": "alpha",
+    "session": "00000000-0000-4000-8000-0000000000a1",
+    "slice": "jobs-alpha.slice",
+    "started": "<epoch-s:float:-1h#2>",
+    "state": "done",
+    "submitted": "<epoch-s:float:-1h#1>",
+    "threads": 2,
+    "why": "made-up finished run"
+   },
+   {
+    "after": [],
+    "by": "Alpha session",
+    "by_now": "Alpha session",
+    "cmd": "false",
+    "cwd": "<HOME>/Code/alpha",
+    "elapsed": "<s:int:lt10000>",
+    "ended": "<epoch-s:float:-1h#3>",
+    "eta": "",
+    "exit": 1,
+    "fail_kind": "broke",
+    "fail_line": "line 30 of made-up log 0101-100100-aaa2",
+    "gpu": false,
+    "id": "0101-100100-aaa2",
+    "log": "<FX>/state/logs/0101-100100-aaa2.log",
+    "mem_limit": null,
+    "mem_need": 2147483648,
+    "name": "fixture-failed",
+    "name_set": true,
+    "nice": 10,
+    "node": null,
+    "project": "alpha",
+    "session": "00000000-0000-4000-8000-0000000000a1",
+    "slice": "jobs-alpha.slice",
+    "started": "<epoch-s:float:-1h#2>",
+    "state": "failed",
+    "submitted": "<epoch-s:float:-1h#1>",
+    "threads": 2,
+    "why": "made-up failed run"
+   },
+   {
+    "after": [],
+    "by": "Alpha session",
+    "by_now": "Alpha session",
+    "cmd": "sleep 1",
+    "cwd": "<HOME>/Code/alpha",
+    "elapsed": "<s:int:lt10000>",
+    "ended": "<epoch-s:float:-1h#3>",
+    "eta": "",
+    "fail_kind": null,
+    "gpu": false,
+    "id": "0101-100300-aaa4",
+    "log": "<FX>/state/logs/0101-100300-aaa4.log",
+    "mem_limit": null,
+    "mem_need": 2147483648,
+    "name": "fixture-stopped",
+    "name_set": true,
+    "nice": 10,
+    "node": null,
+    "project": "alpha",
+    "session": "00000000-0000-4000-8000-0000000000a1",
+    "slice": "jobs-alpha.slice",
+    "started": "<epoch-s:float:-1h#2>",
+    "state": "stopped",
+    "stopped_by": "the dashboard",
+    "submitted": "<epoch-s:float:-1h#1>",
+    "threads": 2,
+    "why": "made-up stopped run"
+   },
+   {
+    "after": [],
+    "by": "Alpha session",
+    "by_now": "Alpha session",
+    "cmd": "echo two",
+    "cwd": "<HOME>/Code/alpha",
+    "elapsed": "<s:int:lt10000>",
+    "ended": "<epoch-s:float:+0h#3>",
+    "eta": "",
+    "exit": 0,
+    "fail_kind": null,
+    "gpu": false,
+    "id": "0101-100400-aaa5",
+    "log": "<FX>/state/logs/0101-100400-aaa5.log",
+    "mem_limit": null,
+    "mem_need": 2147483648,
+    "name": "fixture-done-2",
+    "name_set": true,
+    "nice": 10,
+    "node": null,
+    "project": "alpha",
+    "session": "00000000-0000-4000-8000-0000000000a1",
+    "slice": "jobs-alpha.slice",
+    "started": "<epoch-s:float:-1h#2>",
+    "state": "done",
+    "submitted": "<epoch-s:float:-1h#1>",
+    "threads": 2,
+    "why": "made-up second run"
+   },
+   {
+    "after": [
+     "0101-100100-aaa2"
+    ],
+    "by": "Alpha session",
+    "by_now": "Alpha session",
+    "cmd": "echo held",
+    "cwd": "<HOME>/Code/alpha",
+    "elapsed": "<s:int:lt10000>",
+    "ended": "<epoch-s:float:+0h#2>",
+    "eta": "",
+    "fail_kind": null,
+    "gpu": false,
+    "id": "0101-100200-aaa3",
+    "log": "<FX>/state/logs/0101-100200-aaa3.log",
+    "mem_limit": null,
+    "name": "fixture-held",
+    "name_set": true,
+    "needs_ok": true,
+    "nice": 10,
+    "node": null,
+    "note": "cancelled before it started from the dashboard",
+    "project": "alpha",
+    "session": "00000000-0000-4000-8000-0000000000a1",
+    "slice": "jobs-alpha.slice",
+    "state": "cancelled",
+    "stopped_by": "the dashboard",
+    "submitted": "<epoch-s:float:-1h#1>",
+    "threads": 2,
+    "why": "made-up held run"
+   }
+  ],
+  "machine": {
+   "cpu_busy": "<num:float>",
+   "disks": {
+    "breakdown": {
+     "entries": [
+      [
+       "<str>",
+       "<num:int>"
+      ]
+     ],
+     "t": "<epoch-s:float:+0h#1>",
+     "took": "<num:int>",
+     "unreadable": "<num:int>"
+    },
+    "scans": {
+     "C:": {
+      "error": "<str>"
+     },
+     "D:": {
+      "error": "<str>"
+     }
+    },
+    "volumes": [
+     {
+      "free": "<num:int>",
+      "name": "<str>",
+      "total": "<num:int>"
+     }
+    ],
+    "wsl": {
+     "free": "<num:int>",
+     "image": null,
+     "image_drive": null,
+     "total": "<num:int>",
+     "used": "<num:int>"
+    }
+   },
+   "gpu": null,
+   "jobs_cap": "<num:int>",
+   "jobs_mem": null,
+   "load": [
+    "<num:float>",
+    "<num:float>",
+    "<num:float>"
+   ],
+   "mem_avail": "<num:int>",
+   "mem_total": "<num:int>",
+   "ncpu": "<num:int>",
+   "psi_full": "<num:float>",
+   "swap_free": "<num:int>",
+   "swap_total": "<num:int>",
+   "swap_used": "<num:int>"
+  },
+  "nudge": {
+   "failed": [],
+   "idle_now": [],
+   "last": null,
+   "nudged": [],
+   "parked": [],
+   "sent_t": null,
+   "state": "none",
+   "wait_s": 0
+  },
+  "plan_docs": [
+   {
+    "chg": [],
+    "error": null,
+    "imgs": {
+     "widget.png": "<stamp:str>"
+    },
+    "label": "Alpha",
+    "name": "alpha",
+    "secs": [
+     {
+      "h": "da39a3ee5e6b4b0d",
+      "key": "Alpha project",
+      "line": 0,
+      "new": false,
+      "t": "<epoch-s:float:+0h#1>",
+      "ts": "<epoch-s:float:+0h#1>"
+     },
+     {
+      "h": "da39a3ee5e6b4b0d",
+      "key": "Alpha project \u203a Alpha session",
+      "line": 2,
+      "new": false,
+      "sid": "00000000-0000-4000-8000-0000000000a1",
+      "t": "<epoch-s:float:+0h#1>",
+      "ts": "<epoch-s:float:+0h#1>",
+      "tt": "<epoch-s:float:+0h#1>"
+     },
+     {
+      "h": "48121e2eb020a077",
+      "key": "Alpha project \u203a Alpha session \u203a Widget error falls with more samples",
+      "line": 6,
+      "new": false,
+      "t": "<epoch-s:float:+0h#1>",
+      "ts": "<epoch-s:float:+0h#1>"
+     },
+     {
+      "h": "e9ac2a0762b99ca6",
+      "key": "Alpha project \u203a Alpha session \u203a Waiting on you",
+      "line": 12,
+      "new": false,
+      "t": "<epoch-s:float:+0h#1>",
+      "ts": "<epoch-s:float:+0h#1>"
+     }
+    ],
+    "sv": "<hash:str>",
+    "text": "# Alpha project\n\n## Alpha session\n<!-- session: 00000000-0000-4000-8000-0000000000a1 -->\nNow: checking the made-up widget against the made-up reference; one run left.\n\n### Widget error falls with more samples\n\n![widget](plan/widget.png)\n\nwidget.png: error against sample count, made-up numbers.\n\n### Waiting on you\n\n- Approve the made-up widget design.\n\n- [ ] Task one, made up.\n- [x] Task two, made up.\n  - done with a made-up note.\n",
+    "ver": "8f77f9faccb9c6be",
+    "waiting": [
+     {
+      "agent": "Alpha session",
+      "id": "c068e341c866",
+      "project": "alpha",
+      "project_label": "Alpha",
+      "session": "00000000-0000-4000-8000-0000000000a1",
+      "t": "<epoch-s:float:+0h#1>",
+      "text": "Approve the made-up widget design."
+     },
+     {
+      "agent": "Alpha session",
+      "id": "a53add28db7e",
+      "project": "alpha",
+      "project_label": "Alpha",
+      "session": "00000000-0000-4000-8000-0000000000a1",
+      "t": "<epoch-s:float:+0h#1>",
+      "text": "Task one, made up."
+     }
+    ]
+   }
+  ],
+  "plan_docs_ver": "<hash:str>",
+  "projects": [
+   {
+    "cpu_now": "<num:int>",
+    "jobs": 0,
+    "mem": "<num:int>",
+    "paused": 0,
+    "project": "alpha",
+    "queued": 1,
+    "unmanaged_cpu": "<num:int>"
+   }
+  ],
+  "questions": {
+   "open": []
+  },
+  "scheduled": [],
+  "server_started": "<epoch-s:float:+0h#1>",
+  "slow_keys": [
+   "agent_collisions",
+   "auto_held",
+   "away",
+   "calendar",
+   "cli_auth",
+   "connector",
+   "nudge",
+   "scheduled",
+   "upstream",
+   "voice",
+   "wait_pill",
+   "waiting",
+   "workflows"
+  ],
+  "slow_ver": "<hash:str>",
+  "spec_projects": [
+   {
+    "checked_t": "<epoch-s:float:+0h#1>",
+    "counts": {
+     "by_hand": 0,
+     "failing": 0,
+     "met": 1,
+     "needs_you": 1,
+     "no_data": 0
+    },
+    "items": [
+     {
+      "checked_t": "<epoch-s:float:+0h#1>",
+      "id": "widget-error",
+      "inferred": false,
+      "note": "",
+      "question": "",
+      "status": "met",
+      "target": "at most 5",
+      "title": "Widget error below 5",
+      "value": "3",
+      "why": ""
+     },
+     {
+      "checked_t": null,
+      "id": "design-ok",
+      "inferred": false,
+      "note": "",
+      "question": "Is the made-up design approved?",
+      "status": "needs_you",
+      "target": "Your decision",
+      "title": "Design approved",
+      "value": null,
+      "why": ""
+     }
+    ],
+    "name": "alpha",
+    "queued": 0,
+    "root_name": "alpha",
+    "running_item": null,
+    "title": "Alpha (made up)",
+    "total": 2
+   }
+  ],
+  "spec_projects_ver": "<hash:str>",
+  "static": "<hash:str>",
+  "t": "<epoch-s:float:+0h#2>",
+  "unmanaged": [],
+  "upstream": {
+   "errors": [],
+   "news": [
+    {
+     "id": "abcdef012345",
+     "source": "made-up tracker",
+     "t": "<epoch-s:int:+0h#1>",
+     "text": "made-up reply two",
+     "url": "https://example.invalid/news/abcdef012345"
+    }
+   ],
+   "ok": true,
+   "t": "<epoch-s:int:+0h#1>",
+   "watched": 0
+  },
+  "voice": {
+   "url": "https://fixture.example.ts.net:8445"
+  },
+  "wait_pill": false,
+  "waiting": [
+   {
+    "agent": "Alpha session",
+    "id": "a53add28db7e",
+    "open_url": null,
+    "project": "alpha",
+    "project_label": "Alpha",
+    "session": "00000000-0000-4000-8000-0000000000a1",
+    "t": "<epoch-s:float:+0h#1>",
+    "text": "Task one, made up."
+   },
+   {
+    "agent": "Alpha session",
+    "id": "c068e341c866",
+    "open_url": null,
+    "project": "alpha",
+    "project_label": "Alpha",
+    "session": "00000000-0000-4000-8000-0000000000a1",
+    "t": "<epoch-s:float:+0h#1>",
+    "text": "Approve the made-up widget design."
+   }
+  ],
+  "web_ver": "<HEX>",
+  "workflows": []
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/status",
+ "query": {
+  "since": [
+   "inf"
+  ]
+ },
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

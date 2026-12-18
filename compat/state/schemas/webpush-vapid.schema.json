@@ -1,0 +1,22 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "webpush-vapid.schema.json",
+ "title": "webpush-vapid",
+ "description": "Web Push VAPID key pair (secret).",
+ "type": "object",
+ "properties": {
+  "private": {
+   "type": "string"
+  },
+  "public": {
+   "type": "string"
+  },
+  "created": {
+   "type": "integer"
+  }
+ },
+ "required": [
+  "private",
+  "public"
+ ]
+}

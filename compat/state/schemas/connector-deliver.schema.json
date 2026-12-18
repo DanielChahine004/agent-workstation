@@ -1,0 +1,15 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "connector-deliver.schema.json",
+ "title": "connector-deliver",
+ "description": "Shared secret for connector -> dashboard calls.",
+ "type": "object",
+ "properties": {
+  "secret": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "secret"
+ ]
+}

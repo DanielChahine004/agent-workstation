@@ -1,0 +1,10 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "job-env.schema.json",
+ "title": "job-env",
+ "description": "Environment of the command: variable name -> string. Contents are the submitting shell's environment and may hold secrets; never copy values.",
+ "type": "object",
+ "additionalProperties": {
+  "type": "string"
+ }
+}

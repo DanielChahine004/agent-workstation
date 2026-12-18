@@ -1,0 +1,16 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "connector-public.schema.json",
+ "title": "connector-public",
+ "description": "Public base of the connector.",
+ "type": "object",
+ "properties": {
+  "base": {
+   "type": "string",
+   "description": "public base URL"
+  }
+ },
+ "required": [
+  "base"
+ ]
+}

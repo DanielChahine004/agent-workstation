@@ -1,0 +1,24 @@
+{
+ "body_text": "bad query",
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-type": "text/plain",
+  "x-content-type-options": "nosniff"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "http://example.invalid/api/job-news",
+ "query": {
+  "since": [
+   "x"
+  ]
+ },
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 400
+}

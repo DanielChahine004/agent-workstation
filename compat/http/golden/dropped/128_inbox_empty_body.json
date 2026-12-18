@@ -1,0 +1,30 @@
+{
+ "body_json": {
+  "ok": false,
+  "why": "The file is empty."
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "POST",
+ "path": "/api/inbox",
+ "query": {},
+ "request": {
+  "body": {
+   "raw_len": 0
+  },
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Sec-Fetch-Site": "same-origin",
+   "X-Page-Token": "{token}",
+   "X-Requested-By": "jobs-dashboard"
+  }
+ },
+ "status": 400
+}

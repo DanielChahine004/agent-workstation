@@ -1,0 +1,15 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "job-progress.schema.json",
+ "title": "job-progress",
+ "description": "[[unix time, fraction 0..1, done count or null], ...]; a step is appended when progress changes while running",
+ "type": "array",
+ "items": {
+  "type": "array",
+  "items": {
+   "type": "number"
+  },
+  "minItems": 2,
+  "maxItems": 3
+ }
+}

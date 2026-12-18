@@ -1,0 +1,67 @@
+usage: job [-h]
+           {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune} ...
+
+job -- shared workload manager for this WSL machine (24 threads, one GPU).
+
+Every long CPU/GPU run from any project or agent goes through here, so that:
+  * each project gets an equal, kernel-enforced CPU share (systemd slice jobs-<project>.slice);
+    a project running alone can still use the whole machine, and nothing starves;
+  * thread-count env vars are set for you (OMP/MKL/OPENBLAS/NUMEXPR/NUMBA/POLARS/RAYON, JOB_THREADS);
+  * --gpu jobs queue for the single GPU and run one at a time;
+  * everyone sees who runs what, why, and what it costs: `job ls`, `job top`, http://localhost:8765.
+
+  job run --why "..." [--by NAME] [--name N] [--gpu] [--eta 2h] [--threads N] [--mem 8G]
+          [--project P] [--cwd DIR] [--nice N] [--follow | --wait] -- CMD...
+          [--after ID ...] [--retry]
+          [--hold [--auto-ok]] [--out PATH] [--disk 20G]
+  job start ID | again ID            (start a held job and the held jobs it waits for; a new held copy of an ended job)
+  job ls [-a] [--since 2h] [--by NAME] [--project P] [--json] | show ID | logs ID [-f] [-n N] | stop ID | pause ID | resume ID
+  job wait ID [--through-stall] | top | json | serve | mcp
+  (`job wait` exit 97 = the job is STILL RUNNING and may be stuck; see README.md)
+  job prune [DAYS] | du
+
+Jobs run as transient systemd user services (job-<id>.service), so they survive the shell, the
+agent session and Claude restarts; a running or queued job does not survive `wsl --shutdown` (shown as "lost", and
+"stopped by a restart" with a Run again button), but a held job (`job run --hold`) does: it has no unit yet.
+See README.md next to this file.
+
+positional arguments:
+  {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune}
+    run                 start a managed job
+    ls (list)           running, queued and last-24h jobs
+    top                 machine + per-project summary
+    start               start a held job (and the held jobs it waits for)
+    hold-ok             a held job may start by itself when the PC is idle
+    needs-ok            a held job needs your OK and never starts by itself
+    auto-held           run held jobs when the PC is idle for an hour: on, off or status
+    repoint             change which runs a held job waits for (--after) or make it wait for none
+                        (--none)
+    again               a new held copy of an ended, lost or held job
+    wait                block until the job ends (exit 97: STILL RUNNING and may be stuck)
+    json                status as JSON
+    du                  rescan WSL folder sizes now (the dashboard does this every 6 h)
+    serve               dashboard at http://localhost:8765
+    mcp                 read-only MCP server on stdio
+    connector           MCP connector for a claude.ai voice chat, on 127.0.0.1: read tools, and
+                        messages to sessions while the dashboard's Voice may act switch is on (see
+                        connector.py)
+    who                 every standing agent session: what it is responsible for and its Now: line
+    upstream            watch the upstream PRs, issues and Bugzilla reports in the bug ledger
+                        (read-only)
+    approval            the PR manager's side of an approval receipt's workspace: drafts and
+                        notes, written as manager
+    workflows           Claude Code workflow runs of the last 24 h and the saved workflows (read-
+                        only)
+    plan                obsolete: prints a notice pointing to correspondence.md
+    page                check a project's plan/page.json
+    nudge               send the dashboard's nudge to every idle standing session (same as the
+                        Away sheet button)
+    memguard            long-running: freeze the newest growing job near the jobs memory cap, thaw
+                        it when memory frees (service jobs-memguard)
+    watchdog            check the dashboard, the upstream watcher and the code age; one phone push
+                        per new problem (exit 1 if any)
+    backup              archive state/ to ~/opt/jobs-backups/state-YYYYMMDD.tar.gz (mode 600,
+                        newest 14 kept)
+
+options:
+  -h, --help            show this help message and exit

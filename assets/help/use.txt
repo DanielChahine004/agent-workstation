@@ -1,0 +1,14 @@
+usage: job use [-h] [--fork FORK] [--no-restart] tag
+
+Switch the workstation to another version: download that release for this machine, check
+its SHA-256, keep it, point the installed `job` at it and restart the dashboard and the
+memory guard. Jobs that are running are separate processes and keep running. The version
+used before is kept: `job use previous` goes back.
+
+positional arguments:
+  tag           a release tag such as v0.3.0, `latest` (the newest on the line in use) or `previous`
+
+options:
+  -h, --help    show this help message and exit
+  --fork FORK   take the release from this fork, OWNER/REPO (add it first with `job version fork add`)
+  --no-restart  switch, but leave the running dashboard and memory guard as they are

@@ -1,0 +1,311 @@
+{
+ "body_json": {
+  "details": {
+   "f:windows-code": {
+    "applies": "every project in the Windows Code folder",
+    "checks": [],
+    "gaps": [
+     {
+      "detail": "configured place does not exist",
+      "path": "<WINHOME>/Code",
+      "what": "folder does not exist"
+     }
+    ],
+    "id": "f:windows-code",
+    "name": "Rules for every project here",
+    "owners": [],
+    "path": "<WINHOME>/Code",
+    "processes": [],
+    "rules": []
+   },
+   "l:windows": {
+    "applies": "every session on the Windows side",
+    "checks": [],
+    "gaps": [
+     {
+      "detail": "configured place does not exist",
+      "path": "<WINHOME>/.claude",
+      "what": "folder does not exist"
+     }
+    ],
+    "id": "l:windows",
+    "name": "Global",
+    "owners": [],
+    "path": null,
+    "processes": [],
+    "rules": []
+   },
+   "l:wsl": {
+    "applies": "every session on the WSL side",
+    "checks": [],
+    "gaps": [
+     {
+      "detail": "expected a link to <WINHOME>/.claude/CLAUDE.md: source_missing",
+      "path": "<HOME>/.claude/CLAUDE.md",
+      "what": "link pair source missing"
+     },
+     {
+      "detail": "expected a link to <WINHOME>/.claude/agents: source_missing",
+      "path": "<HOME>/.claude/agents",
+      "what": "link pair source missing"
+     },
+     {
+      "detail": "expected a link to <WINHOME>/.claude/roster.md: source_missing",
+      "path": "<HOME>/.claude/roster.md",
+      "what": "link pair source missing"
+     },
+     {
+      "detail": "configured place does not exist",
+      "path": "<HOME>/opt",
+      "what": "folder does not exist"
+     }
+    ],
+    "id": "l:wsl",
+    "name": "Global",
+    "owners": [],
+    "path": null,
+    "processes": [],
+    "rules": []
+   },
+   "p:<HOME>/Code/alpha": {
+    "checks": [],
+    "gaps": [
+     {
+      "detail": "no `## Objective` sentence",
+      "path": "<HOME>/Code/alpha",
+      "what": "no objective sentence"
+     }
+    ],
+    "git": false,
+    "has_correspondence": true,
+    "id": "p:<HOME>/Code/alpha",
+    "name": "alpha",
+    "objective": null,
+    "owners": [],
+    "path": "<HOME>/Code/alpha",
+    "processes": [],
+    "remote": null,
+    "rules": []
+   },
+   "p:<HOME>/Code/inbox": {
+    "checks": [],
+    "gaps": [
+     {
+      "detail": "no `## Objective` sentence",
+      "path": "<HOME>/Code/inbox",
+      "what": "no objective sentence"
+     }
+    ],
+    "git": false,
+    "has_correspondence": false,
+    "id": "p:<HOME>/Code/inbox",
+    "name": "inbox",
+    "objective": null,
+    "owners": [],
+    "path": "<HOME>/Code/inbox",
+    "processes": [],
+    "remote": null,
+    "rules": []
+   }
+  },
+  "generated": "9999-99-99T99:99:99+99:99",
+  "places": [
+   {
+    "counts": {
+     "checks": 0,
+     "gaps": 1,
+     "others_checks": 0,
+     "others_ci": 0,
+     "others_rules": 0,
+     "processes": 0,
+     "projects": 0,
+     "rules": 0,
+     "with_session": 0
+    },
+    "folded": [],
+    "id": "windows-code",
+    "label": "Windows Code folder",
+    "paths": [
+     "<WINHOME>/Code"
+    ],
+    "tiles": [
+     {
+      "counts": {
+       "checks": 0,
+       "others_checks": 0,
+       "others_ci": 0,
+       "others_rules": 0,
+       "processes": 0,
+       "rules": 0
+      },
+      "gaps": 1,
+      "id": "f:windows-code",
+      "kind": "folder",
+      "name": "Rules for every project here",
+      "note": null,
+      "owner": null,
+      "owners": [],
+      "region": "windows-code"
+     }
+    ]
+   },
+   {
+    "counts": {
+     "checks": 0,
+     "gaps": 2,
+     "others_checks": 0,
+     "others_ci": 0,
+     "others_rules": 0,
+     "processes": 0,
+     "projects": 2,
+     "rules": 0,
+     "with_session": 0
+    },
+    "folded": [
+     {
+      "counts": {
+       "checks": 0,
+       "others_checks": 0,
+       "others_ci": 0,
+       "others_rules": 0,
+       "processes": 0,
+       "rules": 0
+      },
+      "gaps": 1,
+      "id": "p:<HOME>/Code/alpha",
+      "kind": "project",
+      "name": "alpha",
+      "note": null,
+      "owner": null,
+      "owners": [],
+      "region": "wsl-code"
+     },
+     {
+      "counts": {
+       "checks": 0,
+       "others_checks": 0,
+       "others_ci": 0,
+       "others_rules": 0,
+       "processes": 0,
+       "rules": 0
+      },
+      "gaps": 1,
+      "id": "p:<HOME>/Code/inbox",
+      "kind": "project",
+      "name": "inbox",
+      "note": null,
+      "owner": null,
+      "owners": [],
+      "region": "wsl-code"
+     }
+    ],
+    "id": "wsl-code",
+    "label": "WSL Code folder",
+    "paths": [
+     "<HOME>/Code"
+    ],
+    "tiles": []
+   },
+   {
+    "counts": {
+     "checks": 0,
+     "gaps": 5,
+     "others_checks": 0,
+     "others_ci": 0,
+     "others_rules": 0,
+     "processes": 0,
+     "projects": 0,
+     "rules": 0,
+     "with_session": 0
+    },
+    "folded": [],
+    "id": "machine-wide",
+    "label": "Shared installs and global rules",
+    "paths": [
+     "<WINHOME>/.claude",
+     "<HOME>/.claude",
+     "<HOME>/opt"
+    ],
+    "tiles": [
+     {
+      "counts": {
+       "checks": 0,
+       "others_checks": 0,
+       "others_ci": 0,
+       "others_rules": 0,
+       "processes": 0,
+       "rules": 0
+      },
+      "gaps": 4,
+      "id": "l:wsl",
+      "kind": "layer",
+      "name": "Global",
+      "note": "WSL side",
+      "owner": null,
+      "owners": [],
+      "region": "machine-wide"
+     },
+     {
+      "counts": {
+       "checks": 0,
+       "others_checks": 0,
+       "others_ci": 0,
+       "others_rules": 0,
+       "processes": 0,
+       "rules": 0
+      },
+      "gaps": 1,
+      "id": "l:windows",
+      "kind": "layer",
+      "name": "Global",
+      "note": "Windows side",
+      "owner": null,
+      "owners": [],
+      "region": "machine-wide"
+     }
+    ]
+   }
+  ],
+  "process_groups": [],
+  "processes": {},
+  "scan": {
+   "failed_t": null,
+   "t": "<epoch-s:float:+0h#1>"
+  },
+  "schema": 4,
+  "totals": {
+   "checks": 0,
+   "gaps": 8,
+   "io_kinded": 0,
+   "others_checks": 0,
+   "others_ci": 0,
+   "others_rules": 0,
+   "processes": 0,
+   "projects": 2,
+   "rules": 0,
+   "scripts_run": 0,
+   "steps": 0,
+   "taggable": 0,
+   "with_session": 0
+  }
+ },
+ "headers": {
+  "cache-control": "no-cache",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/sysmap",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

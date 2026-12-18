@@ -1,0 +1,15 @@
+usage: job session propose [-h] --title TITLE --place PLACE --dir DIR --model MODEL [--mode MODE]
+                           [--why WHY] [--by BY] (--prompt PROMPT | --prompt-file PROMPT_FILE)
+
+options:
+  -h, --help            show this help message and exit
+  --title TITLE
+  --place PLACE         wsl or windows
+  --dir DIR             folder; for windows a C:\... path
+  --model MODEL         claude-opus-5-5 or claude-sonnet-5-5 or claude-haiku-5-5 or claude-
+                        fable-5-2
+  --mode MODE           auto, default, acceptEdits, plan
+  --why WHY
+  --by BY
+  --prompt PROMPT
+  --prompt-file PROMPT_FILE

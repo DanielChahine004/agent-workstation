@@ -1,0 +1,38 @@
+[package]
+name = "job"
+version = "0.1.0"
+edition = "2021"
+description = "Workload manager: job runner, queue and CLI"
+license = "MIT"
+repository = "https://github.com/DanielChahine004/agent-workstation"
+readme = "README.md"
+build = "build.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "arbitrary_precision"] }
+toml = { version = "0.8", features = ["preserve_order"] }
+jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
+regex = "1"
+signal-hook = "0.3"
+flate2 = "1"
+sha1 = "0.10"
+libc = "0.2"
+rustix = { version = "1", features = ["fs", "thread", "rand", "std", "process", "param"] }
+tar = "0.4"
+ureq = "2"
+# Web Push (RFC 8291 / 8292): ECDH, HKDF, AES-128-GCM and ES256 for the push add-on. ring is already in the lock (ureq's TLS); no new crate
+ring = "0.17"
+quick-xml = "0.42.0"
+csv = "1.4.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+indexmap = { version = "2.15.0", features = ["serde"] }
+# the connector's text check: NFKC and general categories as Python's `unicodedata` gives them (both already in the lock through `ureq`)
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
+# the connector file route scales a picture over its limit down to a JPEG (Python: tools/scale_image.py in a headless browser)
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+
+[profile.release]
+lto = "thin"
+strip = true

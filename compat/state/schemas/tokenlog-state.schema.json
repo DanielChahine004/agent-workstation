@@ -1,0 +1,24 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "tokenlog-state.schema.json",
+ "title": "tokenlog-state",
+ "description": "Read positions and titles of the standing token log.",
+ "type": "object",
+ "properties": {
+  "files": {
+   "type": "object"
+  },
+  "agent_calls": {
+   "type": "object"
+  },
+  "titles": {
+   "type": "object"
+  },
+  "cwds": {
+   "type": "object"
+  },
+  "wf_names": {
+   "type": "object"
+  }
+ }
+}

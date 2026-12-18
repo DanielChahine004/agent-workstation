@@ -1,0 +1,140 @@
+{
+ "body_json": {
+  "labels": {
+   "alpha": "Alpha"
+  },
+  "messages": [
+   {
+    "fail": false,
+    "id": "m5",
+    "kind": "job",
+    "n": 5,
+    "outcome": "done",
+    "project": "alpha",
+    "seq": 5,
+    "sid": "00000000-0000-4000-8000-0000000000a1",
+    "t": "<epoch-s:float:-1h#1>",
+    "text": "made-up finished run",
+    "who": "Alpha session"
+   },
+   {
+    "fail": true,
+    "id": "m6",
+    "kind": "job",
+    "n": 6,
+    "outcome": "failed",
+    "project": "alpha",
+    "seq": 6,
+    "sid": "00000000-0000-4000-8000-0000000000a1",
+    "t": "<epoch-s:float:-1h#1>",
+    "text": "made-up failed run",
+    "who": "Alpha session"
+   },
+   {
+    "fail": false,
+    "id": "m7",
+    "kind": "job",
+    "n": 7,
+    "outcome": "stopped",
+    "project": "alpha",
+    "seq": 7,
+    "sid": "00000000-0000-4000-8000-0000000000a1",
+    "t": "<epoch-s:float:-1h#1>",
+    "text": "made-up stopped run",
+    "who": "Alpha session"
+   },
+   {
+    "fail": false,
+    "id": "m8",
+    "kind": "job",
+    "n": 8,
+    "outcome": "done",
+    "project": "alpha",
+    "seq": 8,
+    "sid": "00000000-0000-4000-8000-0000000000a1",
+    "t": "<epoch-s:float:+0h#1>",
+    "text": "made-up second run",
+    "who": "Alpha session"
+   },
+   {
+    "id": "m1",
+    "kind": "now",
+    "n": 1,
+    "project": "alpha",
+    "seq": 1,
+    "sid": "00000000-0000-4000-8000-0000000000a1",
+    "t": "<epoch-s:float:+0h#1>",
+    "text": "checking the made-up widget against the made-up reference; one run left.",
+    "who": "Alpha session"
+   },
+   {
+    "id": "m2",
+    "img": "widget.png",
+    "kind": "image",
+    "n": 2,
+    "project": "alpha",
+    "seq": 2,
+    "sid": "00000000-0000-4000-8000-0000000000a1",
+    "t": "<epoch-s:float:+0h#1>",
+    "text": "widget",
+    "v": "<hash:str>",
+    "who": "Alpha session"
+   },
+   {
+    "id": "m3",
+    "kind": "wait",
+    "n": 3,
+    "needs": true,
+    "project": "alpha",
+    "seq": 3,
+    "sid": "00000000-0000-4000-8000-0000000000a1",
+    "t": "<epoch-s:float:+0h#1>",
+    "text": "Approve the made-up widget design.",
+    "who": "Alpha session"
+   },
+   {
+    "id": "m4",
+    "kind": "wait",
+    "n": 4,
+    "needs": true,
+    "project": "alpha",
+    "seq": 4,
+    "sid": "00000000-0000-4000-8000-0000000000a1",
+    "t": "<epoch-s:float:+0h#1>",
+    "text": "Task one, made up.",
+    "who": "Alpha session"
+   }
+  ],
+  "names": {},
+  "seq": 8,
+  "unmatched": 0,
+  "v": "<hash:str>"
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-encoding": "gzip",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/chat",
+ "query": {
+  "since": [
+   "0"
+  ],
+  "thread": [
+   "all"
+  ]
+ },
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "gzip"
+  }
+ },
+ "status": 200
+}

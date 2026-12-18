@@ -1,0 +1,23 @@
+{
+ "body_len": 6912,
+ "body_sha256": "f8c22ec1804bd6966b70f43ac7c327025645b4c09597117fca2a5a6c750106fe",
+ "headers": {
+  "cache-control": "public, max-age=31536000, immutable",
+  "content-length": "<body-length>",
+  "content-type": "font/woff2",
+  "etag": "\"<etag>\"",
+  "vary": "Accept-Encoding",
+  "x-content-type-options": "nosniff"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/fonts/ibm-plex-mono-400-cyrillic-ext.woff2",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

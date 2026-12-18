@@ -1,0 +1,39 @@
+{
+ "body_json": {
+  "current": {
+   "by": "you",
+   "n": 2,
+   "t": "<epoch-s:float:+0h#1>",
+   "text": "made-up draft text"
+  },
+  "ok": false,
+  "why": "Row 1 has a newer version (2, by you)."
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "POST",
+ "path": "/api/approvals/pk-1/draft",
+ "query": {},
+ "request": {
+  "body": {
+   "base_n": 1,
+   "row": "a1",
+   "text": "another made-up text",
+   "token": "{token}"
+  },
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Content-Type": "application/json",
+   "Sec-Fetch-Site": "same-origin",
+   "X-Requested-By": "jobs-dashboard"
+  }
+ },
+ "status": 409
+}

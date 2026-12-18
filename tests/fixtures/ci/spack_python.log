@@ -1,0 +1,400 @@
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:13.9706574Z   CELER_RUN_NAME: spack-vecgeom-g4@11.2
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:13.9706865Z   CC: clang-18
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:13.9707106Z   CXX: clang++-18
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:13.9707318Z   CXXSTD: 20
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:13.9707559Z   CELER_SPACK_ENV: /home/runner/work/celeritas/celeritas
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:13.9707909Z   CELER_SPACK_VIEW: /opt/view
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:13.9708152Z   SPACK_COLOR: always
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:13.9708414Z   SPACK_DISABLE_LOCAL_CONFIG: 1
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:13.9708711Z   SPACK_ROOT: /home/runner/work/celeritas/celeritas/spack-src
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:13.9709042Z   USE_BUILDCACHE: only
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:13.9709271Z ##[endgroup]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:14.7468643Z ^[[0;32m[e]^[[0m ^[[0;90mjj453jr^[[0m glibc^[[0m^[[0;36m@2.39^[[0m /usr^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:14.7512404Z [ ]^[[0m ^[[0;90mi6ydsac^[[0m g4tendl^[[0m^[[0;36m@1.4^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:14.7534447Z [ ]^[[0m ^[[0;90mxqeokue^[[0m g4saiddata^[[0m^[[0;36m@2.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:14.7554046Z [ ]^[[0m ^[[0;90mq35zzsp^[[0m g4realsurface^[[0m^[[0;36m@2.2^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:14.7583964Z [ ]^[[0m ^[[0;90mi7k5pkf^[[0m g4radioactivedecay^[[0m^[[0;36m@5.6^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:15.3926053Z [ ]^[[0m ^[[0;90mxqeokue^[[0m g4saiddata^[[0m^[[0;36m@2.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:15.4341406Z ^[[0;32m[+]^[[0m ^[[0;90mxqeokue^[[0m g4saiddata^[[0m^[[0;36m@2.0^[[0m /opt/spack/g4saiddata/2.0/xqeokue^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:15.4394909Z [ ]^[[0m ^[[0;90mc77d6lh^[[0m g4pii^[[0m^[[0;36m@1.3^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:15.4646766Z [ ]^[[0m ^[[0;90mi7k5pkf^[[0m g4radioactivedecay^[[0m^[[0;36m@5.6^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:15.9323108Z ^[[0;32m[+]^[[0m ^[[0;90mi7k5pkf^[[0m g4radioactivedecay^[[0m^[[0;36m@5.6^[[0m /opt/spack/g4radioactivedecay/5.6/i7k5pkf^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:15.9379924Z [ ]^[[0m ^[[0;90mhwgmbee^[[0m g4photonevaporation^[[0m^[[0;36m@5.7^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:16.1475582Z [ ]^[[0m ^[[0;90mc77d6lh^[[0m g4pii^[[0m^[[0;36m@1.3^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:16.2051662Z [ ]^[[0m ^[[0;90mq35zzsp^[[0m g4realsurface^[[0m^[[0;36m@2.2^[[0m relocating^[[0;90m (2s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:16.5664174Z ^[[0;32m[+]^[[0m ^[[0;90mq35zzsp^[[0m g4realsurface^[[0m^[[0;36m@2.2^[[0m /opt/spack/g4realsurface/2.2/q35zzsp^[[0;90m (2s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:16.5722534Z [ ]^[[0m ^[[0;90mm6uomj6^[[0m g4particlexs^[[0m^[[0;36m@4.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:17.1183464Z ^[[0;32m[+]^[[0m ^[[0;90mc77d6lh^[[0m g4pii^[[0m^[[0;36m@1.3^[[0m /opt/spack/g4pii/1.3/c77d6lh^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:17.1236043Z [ ]^[[0m ^[[0;90m7qhx3f7^[[0m g4ndl^[[0m^[[0;36m@4.7.1^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:17.2985435Z [ ]^[[0m ^[[0;90mm6uomj6^[[0m g4particlexs^[[0m^[[0;36m@4.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:17.3599649Z [ ]^[[0m ^[[0;90mhwgmbee^[[0m g4photonevaporation^[[0m^[[0;36m@5.7^[[0m relocating^[[0;90m (2s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:18.0912517Z ^[[0;32m[+]^[[0m ^[[0;90mm6uomj6^[[0m g4particlexs^[[0m^[[0;36m@4.0^[[0m /opt/spack/g4particlexs/4.0/m6uomj6^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:18.0963641Z [ ]^[[0m ^[[0;90mat7tx5w^[[0m g4incl^[[0m^[[0;36m@1.2^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:18.2197696Z ^[[0;32m[+]^[[0m ^[[0;90mhwgmbee^[[0m g4photonevaporation^[[0m^[[0;36m@5.7^[[0m /opt/spack/g4photonevaporation/5.7/hwgmbee^[[0;90m (3s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:18.2249936Z [ ]^[[0m ^[[0;90m6s65gm3^[[0m g4ensdfstate^[[0m^[[0;36m@2.3^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:18.9164594Z [ ]^[[0m ^[[0;90m6s65gm3^[[0m g4ensdfstate^[[0m^[[0;36m@2.3^[[0m relocating^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:18.9620233Z ^[[0;32m[+]^[[0m ^[[0;90m6s65gm3^[[0m g4ensdfstate^[[0m^[[0;36m@2.3^[[0m /opt/spack/g4ensdfstate/2.3/6s65gm3^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:18.9671281Z [ ]^[[0m ^[[0;90mqx3h5gw^[[0m g4emlow^[[0m^[[0;36m@8.5^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:18.9886103Z [ ]^[[0m ^[[0;90mat7tx5w^[[0m g4incl^[[0m^[[0;36m@1.2^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:19.0267063Z ^[[0;32m[+]^[[0m ^[[0;90mat7tx5w^[[0m g4incl^[[0m^[[0;36m@1.2^[[0m /opt/spack/g4incl/1.2/at7tx5w^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:19.0316469Z [ ]^[[0m ^[[0;90mjdfxjxk^[[0m g4abla^[[0m^[[0;36m@3.3^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:19.8535888Z [ ]^[[0m ^[[0;90mjdfxjxk^[[0m g4abla^[[0m^[[0;36m@3.3^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:19.8950177Z ^[[0;32m[+]^[[0m ^[[0;90mjdfxjxk^[[0m g4abla^[[0m^[[0;36m@3.3^[[0m /opt/spack/g4abla/3.3/jdfxjxk^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:19.8982352Z ^[[0;32m[e]^[[0m ^[[0;90meml7ejx^[[0m gmake^[[0m^[[0;36m@4.3^[[0m /usr^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:19.9046250Z [ ]^[[0m ^[[0;90m7p52yyy^[[0m nghttp2^[[0m^[[0;36m@1.67.1^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:20.8905932Z [ ]^[[0m ^[[0;90m7p52yyy^[[0m nghttp2^[[0m^[[0;36m@1.67.1^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:20.9688984Z ^[[0;32m[+]^[[0m ^[[0;90m7p52yyy^[[0m nghttp2^[[0m^[[0;36m@1.67.1^[[0m /opt/spack/nghttp2/1.67.1/7p52yyy^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:20.9745750Z [ ]^[[0m ^[[0;90mrcenohb^[[0m span-lite^[[0m^[[0;36m@0.11.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:21.8224295Z [ ]^[[0m ^[[0;90mrcenohb^[[0m span-lite^[[0m^[[0;36m@0.11.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:21.8920863Z ^[[0;32m[+]^[[0m ^[[0;90mrcenohb^[[0m span-lite^[[0m^[[0;36m@0.11.0^[[0m /opt/spack/span-lite/0.11.0/rcenohb^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:21.8977286Z [ ]^[[0m ^[[0;90m5kyy7sp^[[0m libjpeg-turbo^[[0m^[[0;36m@3.1.3^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:22.7026712Z [ ]^[[0m ^[[0;90m5kyy7sp^[[0m libjpeg-turbo^[[0m^[[0;36m@3.1.3^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:22.8197571Z ^[[0;32m[+]^[[0m ^[[0;90m5kyy7sp^[[0m libjpeg-turbo^[[0m^[[0;36m@3.1.3^[[0m /opt/spack/libjpeg-turbo/3.1.3/5kyy7sp^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:22.8256052Z [ ]^[[0m ^[[0;90mpnf6xaz^[[0m fmt^[[0m^[[0;36m@12.2.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:23.6508515Z [ ]^[[0m ^[[0;90mpnf6xaz^[[0m fmt^[[0m^[[0;36m@12.2.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:23.7277963Z ^[[0;32m[+]^[[0m ^[[0;90mpnf6xaz^[[0m fmt^[[0m^[[0;36m@12.2.0^[[0m /opt/spack/fmt/12.2.0/pnf6xaz^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:23.7321395Z [ ]^[[0m ^[[0;90mnqebvrq^[[0m ^[[1mnlohmann-json^[[0m^[[0;36m@3.12.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:24.5658699Z [ ]^[[0m ^[[0;90mnqebvrq^[[0m ^[[1mnlohmann-json^[[0m^[[0;36m@3.12.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:24.6481916Z ^[[0;32m[+]^[[0m ^[[0;90mnqebvrq^[[0m ^[[1mnlohmann-json^[[0m^[[0;36m@3.12.0^[[0m /opt/spack/nlohmann-json/3.12.0/nqebvrq^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:24.6539651Z [ ]^[[0m ^[[0;90mi723lkb^[[0m libiconv^[[0m^[[0;36m@1.18^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:25.3536390Z [ ]^[[0m ^[[0;90mi723lkb^[[0m libiconv^[[0m^[[0;36m@1.18^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:25.4769997Z ^[[0;32m[+]^[[0m ^[[0;90mi723lkb^[[0m libiconv^[[0m^[[0;36m@1.18^[[0m /opt/spack/libiconv/1.18/i723lkb^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:25.4830872Z [ ]^[[0m ^[[0;90mazbdnvi^[[0m lz4^[[0m^[[0;36m@1.10.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:26.3452064Z [ ]^[[0m ^[[0;90mazbdnvi^[[0m lz4^[[0m^[[0;36m@1.10.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:26.4088098Z ^[[0;32m[+]^[[0m ^[[0;90mazbdnvi^[[0m lz4^[[0m^[[0;36m@1.10.0^[[0m /opt/spack/lz4/1.10.0/azbdnvi^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:26.4143576Z [ ]^[[0m ^[[0;90mulzzuca^[[0m zstd^[[0m^[[0;36m@1.5.7^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:27.1070538Z [ ]^[[0m ^[[0;90mulzzuca^[[0m zstd^[[0m^[[0;36m@1.5.7^[[0m relocating^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:27.1883229Z ^[[0;32m[+]^[[0m ^[[0;90mulzzuca^[[0m zstd^[[0m^[[0;36m@1.5.7^[[0m /opt/spack/zstd/1.5.7/ulzzuca^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:27.1935935Z [ ]^[[0m ^[[0;90mkpbbzd6^[[0m veccore^[[0m^[[0;36m@0.8.2^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:27.8171972Z [ ]^[[0m ^[[0;90mkpbbzd6^[[0m veccore^[[0m^[[0;36m@0.8.2^[[0m relocating^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:27.8844625Z ^[[0;32m[+]^[[0m ^[[0;90mkpbbzd6^[[0m veccore^[[0m^[[0;36m@0.8.2^[[0m /opt/spack/veccore/0.8.2/kpbbzd6^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:27.8907728Z [ ]^[[0m ^[[0;90ms5xrfnw^[[0m bzip2^[[0m^[[0;36m@1.0.8^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:28.8264079Z [ ]^[[0m ^[[0;90ms5xrfnw^[[0m bzip2^[[0m^[[0;36m@1.0.8^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:28.8875398Z ^[[0;32m[+]^[[0m ^[[0;90ms5xrfnw^[[0m bzip2^[[0m^[[0;36m@1.0.8^[[0m /opt/spack/bzip2/1.0.8/s5xrfnw^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:28.8916501Z [ ]^[[0m ^[[0;90msbgcpwr^[[0m ^[[1mcovfie^[[0m^[[0;36m@0.16.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:29.5788884Z [ ]^[[0m ^[[0;90msbgcpwr^[[0m ^[[1mcovfie^[[0m^[[0;36m@0.16.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:29.6750829Z ^[[0;32m[+]^[[0m ^[[0;90msbgcpwr^[[0m ^[[1mcovfie^[[0m^[[0;36m@0.16.0^[[0m /opt/spack/covfie/0.16.0/sbgcpwr^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:29.6805559Z [ ]^[[0m ^[[0;90m5lmxaus^[[0m util-linux-uuid^[[0m^[[0;36m@2.41^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:30.5479108Z [ ]^[[0m ^[[0;90m5lmxaus^[[0m util-linux-uuid^[[0m^[[0;36m@2.41^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:30.7219623Z ^[[0;32m[+]^[[0m ^[[0;90m5lmxaus^[[0m util-linux-uuid^[[0m^[[0;36m@2.41^[[0m /opt/spack/util-linux-uuid/2.41/5lmxaus^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:30.7278528Z [ ]^[[0m ^[[0;90myzfu3gx^[[0m libxcrypt^[[0m^[[0;36m@4.5.2^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:30.9337765Z [ ]^[[0m ^[[0;90mqx3h5gw^[[0m g4emlow^[[0m^[[0;36m@8.5^[[0m relocating^[[0;90m (12s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:32.2023382Z [ ]^[[0m ^[[0;90myzfu3gx^[[0m libxcrypt^[[0m^[[0;36m@4.5.2^[[0m relocating^[[0;90m (2s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:32.2844652Z ^[[0;32m[+]^[[0m ^[[0;90myzfu3gx^[[0m libxcrypt^[[0m^[[0;36m@4.5.2^[[0m /opt/spack/libxcrypt/4.5.2/yzfu3gx^[[0;90m (2s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:32.2912375Z [ ]^[[0m ^[[0;90mxias2w3^[[0m xz^[[0m^[[0;36m@5.8.3^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:33.0029285Z [ ]^[[0m ^[[0;90mxias2w3^[[0m xz^[[0m^[[0;36m@5.8.3^[[0m relocating^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:33.1408026Z ^[[0;32m[+]^[[0m ^[[0;90mxias2w3^[[0m xz^[[0m^[[0;36m@5.8.3^[[0m /opt/spack/xz/5.8.3/xias2w3^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:33.1461307Z [ ]^[[0m ^[[0;90ms3ihdby^[[0m xproto^[[0m^[[0;36m@7.0.31^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:34.5827924Z [ ]^[[0m ^[[0;90ms3ihdby^[[0m xproto^[[0m^[[0;36m@7.0.31^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:34.6539683Z ^[[0;32m[+]^[[0m ^[[0;90ms3ihdby^[[0m xproto^[[0m^[[0;36m@7.0.31^[[0m /opt/spack/xproto/7.0.31/s3ihdby^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:34.6600803Z [ ]^[[0m ^[[0;90m2j35z6s^[[0m libffi^[[0m^[[0;36m@3.5.2^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:35.3862810Z [ ]^[[0m ^[[0;90m2j35z6s^[[0m libffi^[[0m^[[0;36m@3.5.2^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:35.4416196Z ^[[0;32m[+]^[[0m ^[[0;90m2j35z6s^[[0m libffi^[[0m^[[0;36m@3.5.2^[[0m /opt/spack/libffi/3.5.2/2j35z6s^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:35.4454398Z [ ]^[[0m ^[[0;90mcjgnd7w^[[0m ^[[1mgoogletest^[[0m^[[0;36m@1.18.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:36.2953594Z [ ]^[[0m ^[[0;90mcjgnd7w^[[0m ^[[1mgoogletest^[[0m^[[0;36m@1.18.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:36.4181370Z ^[[0;32m[+]^[[0m ^[[0;90mcjgnd7w^[[0m ^[[1mgoogletest^[[0m^[[0;36m@1.18.0^[[0m /opt/spack/googletest/1.18.0/cjgnd7w^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:36.4248371Z [ ]^[[0m ^[[0;90mzyhnsm5^[[0m ncurses^[[0m^[[0;36m@6.6^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:36.8255344Z ^[[0;32m[+]^[[0m ^[[0;90mqx3h5gw^[[0m g4emlow^[[0m^[[0;36m@8.5^[[0m /opt/spack/g4emlow/8.5/qx3h5gw^[[0;90m (18s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:36.8312055Z [ ]^[[0m ^[[0;90mt7uyfra^[[0m rngstreams^[[0m^[[0;36m@1.0.1^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:37.2126355Z [ ]^[[0m ^[[0;90mzyhnsm5^[[0m ncurses^[[0m^[[0;36m@6.6^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:37.8455483Z ^[[0;32m[+]^[[0m ^[[0;90mzyhnsm5^[[0m ncurses^[[0m^[[0;36m@6.6^[[0m /opt/spack/ncurses/6.6/zyhnsm5^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:37.8511378Z [ ]^[[0m ^[[0;90mw45b5n7^[[0m xtrans^[[0m^[[0;36m@1.6.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:38.5810039Z [ ]^[[0m ^[[0;90mw45b5n7^[[0m xtrans^[[0m^[[0;36m@1.6.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:38.6641638Z ^[[0;32m[+]^[[0m ^[[0;90mw45b5n7^[[0m xtrans^[[0m^[[0;36m@1.6.0^[[0m /opt/spack/xtrans/1.6.0/w45b5n7^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:38.6698920Z [ ]^[[0m ^[[0;90mu2ucvkc^[[0m zlib-ng^[[0m^[[0;36m@2.3.3^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:38.7192330Z [ ]^[[0m ^[[0;90mt7uyfra^[[0m rngstreams^[[0m^[[0;36m@1.0.1^[[0m relocating^[[0;90m (2s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:38.7710783Z ^[[0;32m[+]^[[0m ^[[0;90mt7uyfra^[[0m rngstreams^[[0m^[[0;36m@1.0.1^[[0m /opt/spack/rngstreams/1.0.1/t7uyfra^[[0;90m (2s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:38.7764411Z [ ]^[[0m ^[[0;90mvyb5pvt^[[0m libmd^[[0m^[[0;36m@1.1.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:39.1514297Z [ ]^[[0m ^[[0;90mi6ydsac^[[0m g4tendl^[[0m^[[0;36m@1.4^[[0m relocating^[[0;90m (25s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:39.4558673Z [ ]^[[0m ^[[0;90mvyb5pvt^[[0m libmd^[[0m^[[0;36m@1.1.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:39.5204214Z ^[[0;32m[+]^[[0m ^[[0;90mvyb5pvt^[[0m libmd^[[0m^[[0;36m@1.1.0^[[0m /opt/spack/libmd/1.1.0/vyb5pvt^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:39.5236900Z [ ]^[[0m ^[[0;90mxoflngm^[[0m ^[[1mninja^[[0m^[[0;36m@1.13.2^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:39.5574574Z [ ]^[[0m ^[[0;90mu2ucvkc^[[0m zlib-ng^[[0m^[[0;36m@2.3.3^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:39.6151617Z ^[[0;32m[+]^[[0m ^[[0;90mu2ucvkc^[[0m zlib-ng^[[0m^[[0;36m@2.3.3^[[0m /opt/spack/zlib-ng/2.3.3/u2ucvkc^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:39.6218285Z [ ]^[[0m ^[[0;90mq2lyvwt^[[0m vdt^[[0m^[[0;36m@0.4.6^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:40.2664947Z [ ]^[[0m ^[[0;90mq2lyvwt^[[0m vdt^[[0m^[[0;36m@0.4.6^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:40.3354060Z ^[[0;32m[+]^[[0m ^[[0;90mq2lyvwt^[[0m vdt^[[0m^[[0;36m@0.4.6^[[0m /opt/spack/vdt/0.4.6/q2lyvwt^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:40.3411773Z [ ]^[[0m ^[[0;90mtlhyv5e^[[0m gsl^[[0m^[[0;36m@2.8^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:40.6114963Z [ ]^[[0m ^[[0;90mxoflngm^[[0m ^[[1mninja^[[0m^[[0;36m@1.13.2^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:40.7237180Z ^[[0;32m[+]^[[0m ^[[0;90mxoflngm^[[0m ^[[1mninja^[[0m^[[0;36m@1.13.2^[[0m /opt/spack/ninja/1.13.2/xoflngm^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:40.7296085Z [ ]^[[0m ^[[0;90m33w2cr4^[[0m hiredis^[[0m^[[0;36m@1.1.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:41.2471071Z [ ]^[[0m ^[[0;90mtlhyv5e^[[0m gsl^[[0m^[[0;36m@2.8^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:41.4145344Z [ ]^[[0m ^[[0;90m33w2cr4^[[0m hiredis^[[0m^[[0;36m@1.1.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:41.5018047Z ^[[0;32m[+]^[[0m ^[[0;90m33w2cr4^[[0m hiredis^[[0m^[[0;36m@1.1.0^[[0m /opt/spack/hiredis/1.1.0/33w2cr4^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:41.5057072Z [ ]^[[0m ^[[0;90mcbhpett^[[0m xxhash^[[0m^[[0;36m@0.8.3^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:41.6206307Z ^[[0;32m[+]^[[0m ^[[0;90mtlhyv5e^[[0m gsl^[[0m^[[0;36m@2.8^[[0m /opt/spack/gsl/2.8/tlhyv5e^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:41.6274105Z [ ]^[[0m ^[[0;90mafdm3hv^[[0m ^[[1mcli11^[[0m^[[0;36m@2.7.1^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:42.1945626Z [ ]^[[0m ^[[0;90mcbhpett^[[0m xxhash^[[0m^[[0;36m@0.8.3^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:42.2724820Z ^[[0;32m[+]^[[0m ^[[0;90mcbhpett^[[0m xxhash^[[0m^[[0;36m@0.8.3^[[0m /opt/spack/xxhash/0.8.3/cbhpett^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:42.2791719Z [ ]^[[0m ^[[0;90me4f2qs3^[[0m pcre2^[[0m^[[0;36m@10.44^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:42.3134435Z [ ]^[[0m ^[[0;90mafdm3hv^[[0m ^[[1mcli11^[[0m^[[0;36m@2.7.1^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:42.3764456Z ^[[0;32m[+]^[[0m ^[[0;90mafdm3hv^[[0m ^[[1mcli11^[[0m^[[0;36m@2.7.1^[[0m /opt/spack/cli11/2.7.1/afdm3hv^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:42.3821443Z [ ]^[[0m ^[[0;90mlvwunph^[[0m giflib^[[0m^[[0;36m@5.2.2^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:42.9886603Z [ ]^[[0m ^[[0;90me4f2qs3^[[0m pcre2^[[0m^[[0;36m@10.44^[[0m relocating^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:43.0754644Z [ ]^[[0m ^[[0;90mlvwunph^[[0m giflib^[[0m^[[0;36m@5.2.2^[[0m relocating^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:43.1293112Z ^[[0;32m[+]^[[0m ^[[0;90me4f2qs3^[[0m pcre2^[[0m^[[0;36m@10.44^[[0m /opt/spack/pcre2/10.44/e4f2qs3^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:43.1354571Z [ ]^[[0m ^[[0;90mhtp7jjr^[[0m clhep^[[0m^[[0;36m@2.4.7.2^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:43.1478617Z ^[[0;32m[+]^[[0m ^[[0;90mlvwunph^[[0m giflib^[[0m^[[0;36m@5.2.2^[[0m /opt/spack/giflib/5.2.2/lvwunph^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:43.1544807Z [ ]^[[0m ^[[0;90m77n5nbx^[[0m readline^[[0m^[[0;36m@8.3^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:43.8361090Z [ ]^[[0m ^[[0;90m77n5nbx^[[0m readline^[[0m^[[0;36m@8.3^[[0m relocating^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:43.8811372Z [ ]^[[0m ^[[0;90mhtp7jjr^[[0m clhep^[[0m^[[0;36m@2.4.7.2^[[0m relocating^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:43.9514975Z ^[[0;32m[+]^[[0m ^[[0;90m77n5nbx^[[0m readline^[[0m^[[0;36m@8.3^[[0m /opt/spack/readline/8.3/77n5nbx^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:43.9570898Z [ ]^[[0m ^[[0;90mombwdzd^[[0m unuran^[[0m^[[0;36m@1.11.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:44.1058470Z ^[[0;32m[+]^[[0m ^[[0;90mhtp7jjr^[[0m clhep^[[0m^[[0;36m@2.4.7.2^[[0m /opt/spack/clhep/2.4.7.2/htp7jjr^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:44.1124319Z [ ]^[[0m ^[[0;90mkmy67on^[[0m libbsd^[[0m^[[0;36m@0.12.2^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:44.6754265Z [ ]^[[0m ^[[0;90mombwdzd^[[0m unuran^[[0m^[[0;36m@1.11.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:44.8291443Z [ ]^[[0m ^[[0;90mkmy67on^[[0m libbsd^[[0m^[[0;36m@0.12.2^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:44.8567035Z ^[[0;32m[+]^[[0m ^[[0;90mombwdzd^[[0m unuran^[[0m^[[0;36m@1.11.0^[[0m /opt/spack/unuran/1.11.0/ombwdzd^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:44.8754254Z [ ]^[[0m ^[[0;90mnburxlq^[[0m libxml2^[[0m^[[0;36m@2.15.3^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:45.0044996Z ^[[0;32m[+]^[[0m ^[[0;90mkmy67on^[[0m libbsd^[[0m^[[0;36m@0.12.2^[[0m /opt/spack/libbsd/0.12.2/kmy67on^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:45.0113356Z [ ]^[[0m ^[[0;90mxq62k7c^[[0m pigz^[[0m^[[0;36m@2.8^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:45.6218812Z [ ]^[[0m ^[[0;90mnburxlq^[[0m libxml2^[[0m^[[0;36m@2.15.3^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:45.7266490Z ^[[0;32m[+]^[[0m ^[[0;90mi6ydsac^[[0m g4tendl^[[0m^[[0;36m@1.4^[[0m /opt/spack/g4tendl/1.4/i6ydsac^[[0;90m (31s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:45.7311096Z [ ]^[[0m ^[[0;90m7qr6p4q^[[0m ^[[1mlibpng^[[0m^[[0;36m@1.6.58^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:45.7502561Z ^[[0;32m[+]^[[0m ^[[0;90mnburxlq^[[0m libxml2^[[0m^[[0;36m@2.15.3^[[0m /opt/spack/libxml2/2.15.3/nburxlq^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:45.7557701Z [ ]^[[0m ^[[0;90m5dzsqku^[[0m openssl^[[0m^[[0;36m@3.6.1^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:45.8063379Z [ ]^[[0m ^[[0;90mxq62k7c^[[0m pigz^[[0m^[[0;36m@2.8^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:45.8621606Z ^[[0;32m[+]^[[0m ^[[0;90mxq62k7c^[[0m pigz^[[0m^[[0;36m@2.8^[[0m /opt/spack/pigz/2.8/xq62k7c^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:45.8680075Z [ ]^[[0m ^[[0;90m26ursv2^[[0m libtiff^[[0m^[[0;36m@4.7.1^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:46.3888953Z [ ]^[[0m ^[[0;90m7qr6p4q^[[0m ^[[1mlibpng^[[0m^[[0;36m@1.6.58^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:46.4771370Z ^[[0;32m[+]^[[0m ^[[0;90m7qr6p4q^[[0m ^[[1mlibpng^[[0m^[[0;36m@1.6.58^[[0m /opt/spack/libpng/1.6.58/7qr6p4q^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:46.4811800Z [ ]^[[0m ^[[0;90mpkriogg^[[0m ^[[1mccache^[[0m^[[0;36m@4.12.1^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:46.5976317Z [ ]^[[0m ^[[0;90m26ursv2^[[0m libtiff^[[0m^[[0;36m@4.7.1^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:46.6963431Z [ ]^[[0m ^[[0;90m5dzsqku^[[0m openssl^[[0m^[[0;36m@3.6.1^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:46.7658281Z ^[[0;32m[+]^[[0m ^[[0;90m26ursv2^[[0m libtiff^[[0m^[[0;36m@4.7.1^[[0m /opt/spack/libtiff/4.7.1/26ursv2^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:46.7717971Z [ ]^[[0m ^[[0;90m42ctswy^[[0m sqlite^[[0m^[[0;36m@3.53.1^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:46.9724720Z ^[[0;32m[+]^[[0m ^[[0;90m5dzsqku^[[0m openssl^[[0m^[[0;36m@3.6.1^[[0m /opt/spack/openssl/3.6.1/5dzsqku^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:46.9779259Z [ ]^[[0m ^[[0;90m5slnjdg^[[0m gdbm^[[0m^[[0;36m@1.26^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:47.1560243Z [ ]^[[0m ^[[0;90mpkriogg^[[0m ^[[1mccache^[[0m^[[0;36m@4.12.1^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:47.2467331Z ^[[0;32m[+]^[[0m ^[[0;90mpkriogg^[[0m ^[[1mccache^[[0m^[[0;36m@4.12.1^[[0m /opt/spack/ccache/4.12.1/pkriogg^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:47.2523656Z [ ]^[[0m ^[[0;90mayfkvpb^[[0m expat^[[0m^[[0;36m@2.8.5^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:47.7033808Z [ ]^[[0m ^[[0;90m42ctswy^[[0m sqlite^[[0m^[[0;36m@3.53.1^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:47.7961610Z [ ]^[[0m ^[[0;90m5slnjdg^[[0m gdbm^[[0m^[[0;36m@1.26^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:47.9209652Z [ ]^[[0m ^[[0;90mayfkvpb^[[0m expat^[[0m^[[0;36m@2.8.5^[[0m relocating^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:47.9237957Z ^[[0;32m[+]^[[0m ^[[0;90m5slnjdg^[[0m gdbm^[[0m^[[0;36m@1.26^[[0m /opt/spack/gdbm/1.26/5slnjdg^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:47.9314388Z [ ]^[[0m ^[[0;90mtts7egm^[[0m libice^[[0m^[[0;36m@1.1.2^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:48.0008451Z ^[[0;32m[+]^[[0m ^[[0;90mayfkvpb^[[0m expat^[[0m^[[0;36m@2.8.5^[[0m /opt/spack/expat/2.8.5/ayfkvpb^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:48.0061333Z [ ]^[[0m ^[[0;90mhnns3n7^[[0m tar^[[0m^[[0;36m@1.35^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:48.0180720Z ^[[0;32m[+]^[[0m ^[[0;90m42ctswy^[[0m sqlite^[[0m^[[0;36m@3.53.1^[[0m /opt/spack/sqlite/3.53.1/42ctswy^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:48.0242811Z [ ]^[[0m ^[[0;90m6rhdhmy^[[0m freetype^[[0m^[[0;36m@2.14.3^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:48.7128712Z [ ]^[[0m ^[[0;90mhnns3n7^[[0m tar^[[0m^[[0;36m@1.35^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:48.7924827Z [ ]^[[0m ^[[0;90m6rhdhmy^[[0m freetype^[[0m^[[0;36m@2.14.3^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:48.8023761Z ^[[0;32m[+]^[[0m ^[[0;90mhnns3n7^[[0m tar^[[0m^[[0;36m@1.35^[[0m /opt/spack/tar/1.35/hnns3n7^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:48.8083681Z [ ]^[[0m ^[[0;90mtno332g^[[0m curl^[[0m^[[0;36m@8.21.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:48.8838948Z [ ]^[[0m ^[[0;90mtts7egm^[[0m libice^[[0m^[[0;36m@1.1.2^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:48.9473211Z ^[[0;32m[+]^[[0m ^[[0;90m6rhdhmy^[[0m freetype^[[0m^[[0;36m@2.14.3^[[0m /opt/spack/freetype/2.14.3/6rhdhmy^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:48.9531492Z [ ]^[[0m ^[[0;90mgdolhkg^[[0m gettext^[[0m^[[0;36m@1.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:48.9540508Z ^[[0;32m[+]^[[0m ^[[0;90mtts7egm^[[0m libice^[[0m^[[0;36m@1.1.2^[[0m /opt/spack/libice/1.1.2/tts7egm^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:49.5156716Z [ ]^[[0m ^[[0;90mtno332g^[[0m curl^[[0m^[[0;36m@8.21.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:49.6196697Z ^[[0;32m[+]^[[0m ^[[0;90mtno332g^[[0m curl^[[0m^[[0;36m@8.21.0^[[0m /opt/spack/curl/8.21.0/tno332g^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:49.6242040Z [ ]^[[0m ^[[0;90mg6l7ti2^[[0m ^[[1mcmake^[[0m^[[0;36m@3.31.12^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:49.6273501Z [ ]^[[0m ^[[0;90mzjp667r^[[0m xerces-c^[[0m^[[0;36m@3.3.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:49.8699714Z [ ]^[[0m ^[[0;90mgdolhkg^[[0m gettext^[[0m^[[0;36m@1.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:50.6202109Z [ ]^[[0m ^[[0;90mzjp667r^[[0m xerces-c^[[0m^[[0;36m@3.3.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:50.7311813Z ^[[0;32m[+]^[[0m ^[[0;90mgdolhkg^[[0m gettext^[[0m^[[0;36m@1.0^[[0m /opt/spack/gettext/1.0/gdolhkg^[[0;90m (2s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:50.7394323Z [ ]^[[0m ^[[0;90mswm55g3^[[0m python^[[0m^[[0;36m@3.14.5^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:50.9143259Z ^[[0;32m[+]^[[0m ^[[0;90mzjp667r^[[0m xerces-c^[[0m^[[0;36m@3.3.0^[[0m /opt/spack/xerces-c/3.3.0/zjp667r^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:50.9185839Z [ ]^[[0m ^[[0;90m2zwcyrm^[[0m ^[[1mvecgeom^[[0m^[[0;36m@2.2.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:50.9762263Z [ ]^[[0m ^[[0;90mg6l7ti2^[[0m ^[[1mcmake^[[0m^[[0;36m@3.31.12^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:51.6408805Z [ ]^[[0m ^[[0;90m2zwcyrm^[[0m ^[[1mvecgeom^[[0m^[[0;36m@2.2.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:51.8857932Z ^[[0;32m[+]^[[0m ^[[0;90m2zwcyrm^[[0m ^[[1mvecgeom^[[0m^[[0;36m@2.2.0^[[0m /opt/spack/vecgeom/2.2.0/2zwcyrm^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:52.2523350Z ^[[0;32m[+]^[[0m ^[[0;90mg6l7ti2^[[0m ^[[1mcmake^[[0m^[[0;36m@3.31.12^[[0m /opt/spack/cmake/3.31.12/g6l7ti2^[[0;90m (3s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:51:54.3770627Z [ ]^[[0m ^[[0;90m7qhx3f7^[[0m g4ndl^[[0m^[[0;36m@4.7.1^[[0m relocating^[[0;90m (38s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:00.5141117Z ^[[0;32m[+]^[[0m ^[[0;90m7qhx3f7^[[0m g4ndl^[[0m^[[0;36m@4.7.1^[[0m /opt/spack/g4ndl/4.7.1/7qhx3f7^[[0;90m (44s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:00.5185470Z [ ]^[[0m ^[[0;90mrqc3re7^[[0m geant4-data^[[0m^[[0;36m@11.2.2^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:01.4749459Z [ ]^[[0m ^[[0;90mrqc3re7^[[0m geant4-data^[[0m^[[0;36m@11.2.2^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:01.5158895Z ^[[0;32m[+]^[[0m ^[[0;90mrqc3re7^[[0m geant4-data^[[0m^[[0;36m@11.2.2^[[0m /opt/spack/geant4-data/11.2.2/rqc3re7^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:01.5196967Z [ ]^[[0m ^[[0;90mnp4fzji^[[0m ^[[1mgeant4^[[0m^[[0;36m@11.2.2^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:04.4905761Z [ ]^[[0m ^[[0;90mnp4fzji^[[0m ^[[1mgeant4^[[0m^[[0;36m@11.2.2^[[0m relocating^[[0;90m (3s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:07.5920619Z ^[[0;32m[+]^[[0m ^[[0;90mnp4fzji^[[0m ^[[1mgeant4^[[0m^[[0;36m@11.2.2^[[0m /opt/spack/geant4/11.2.2/np4fzji^[[0;90m (6s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:07.5956653Z [ ]^[[0m ^[[0;90mvr7xh53^[[0m ^[[1mg4vg^[[0m^[[0;36m@1.1.0^[[0m fetching from build cache^[[0;90m (0s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:08.5329665Z [ ]^[[0m ^[[0;90mvr7xh53^[[0m ^[[1mg4vg^[[0m^[[0;36m@1.1.0^[[0m relocating^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:08.6099034Z ^[[0;32m[+]^[[0m ^[[0;90mvr7xh53^[[0m ^[[1mg4vg^[[0m^[[0;36m@1.1.0^[[0m /opt/spack/g4vg/1.1.0/vr7xh53^[[0;90m (1s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.1644835Z [ ]^[[0m ^[[0;90mswm55g3^[[0m python^[[0m^[[0;36m@3.14.5^[[0m no binary available^[[0;90m (31s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.1700607Z ^[[0;31m[x]^[[0m ^[[0;90mswm55g3^[[0m python^[[0m^[[0;36m@3.14.5^[[0m failed: /tmp/runner/spack-stage/spack-stage-python-3.14.5-swm55g3g7zgy6zmjtakkehiaglrhvbgc-6cjww7z2.log^[[0;90m (31s)^[[0m
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.2888127Z ^[[1;31m==>^[[0m Error: The following packages failed to install:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.2888490Z ^[[1;34m==>^[[0m Updating view at /opt/view
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.2889235Z python@3.14.5/swm55g3g7zgy6zmjtakkehiaglrhvbgc: /tmp/runner/spack-stage/spack-stage-python-3.14.5-swm55g3g7zgy6zmjtakkehiaglrhvbgc-6cjww7z2.log
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3850374Z ##[error]Process completed with exit code 1.
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3856961Z ##[end-action id=__self.install;outcome=failure;conclusion=failure;duration_ms=67419]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3860058Z ##[start-action display=Upload spack config+lockfile on new concretization or failures;id=__self.__actions_upload-artifact]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3894465Z ##[group]Run actions/upload-artifact@v7
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3894676Z with:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3894972Z   name: spack-649c2d9d7a236eeeaec007ae77ec73ea7f4e6e918593df63588a03bc420df504-spack-5
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3895335Z   path: /home/runner/work/celeritas/celeritas/spack.*
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3895558Z   retention-days: 1
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3895723Z   if-no-files-found: warn
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3895904Z   compression-level: 6
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3896066Z   overwrite: false
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3896230Z   include-hidden-files: false
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3896406Z   archive: true
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3896560Z env:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3896713Z   CELER_CMAKE_PRESET: vecgeom
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3896907Z   CELER_RUN_NAME: spack-vecgeom-g4@11.2
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3897101Z   CC: clang-18
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3897244Z   CXX: clang++-18
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3897397Z   CXXSTD: 20
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3897674Z   CELER_SPACK_ENV: /home/runner/work/celeritas/celeritas
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3897929Z   CELER_SPACK_VIEW: /opt/view
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3898121Z   SPACK_COLOR: always
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3898315Z   SPACK_DISABLE_LOCAL_CONFIG: 1
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3898696Z   SPACK_ROOT: /home/runner/work/celeritas/celeritas/spack-src
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.3898962Z ##[endgroup]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.4982667Z With the provided path, there will be 3 files uploaded
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.4986400Z Artifact name is valid!
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:21.4986759Z Root directory input is valid!
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:22.0372206Z Uploading artifact: spack-649c2d9d7a236eeeaec007ae77ec73ea7f4e6e918593df63588a03bc420df504-spack-5.zip
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:22.0398129Z Beginning upload of artifact content to blob storage
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:22.5672355Z Uploaded bytes 15002
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:22.6531265Z Finished uploading artifact content to blob storage!
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:22.6531865Z SHA256 digest of uploaded artifact is 14e48cf01d5deb94f2fa29c8717d96834bcb6765f6c93bc9d64c9558a70e9ca8
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:22.6532299Z Finalizing artifact upload
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2335423Z Artifact spack-649c2d9d7a236eeeaec007ae77ec73ea7f4e6e918593df63588a03bc420df504-spack-5 successfully finalized. Artifact ID 17066529614
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2336513Z Artifact spack-649c2d9d7a236eeeaec007ae77ec73ea7f4e6e918593df63588a03bc420df504-spack-5 has been successfully uploaded! Final size is 15002 bytes. Artifact ID is 17066529614
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2338456Z Artifact download URL: https://github.com/celeritas-project/celeritas/actions/runs/49942458000/artifacts/17066529614
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2417096Z ##[end-action id=__self.__actions_upload-artifact;outcome=success;conclusion=success;duration_ms=1855]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2419188Z ##[start-action display=Upload logs only if install failed;id=__self.__actions_upload-artifact_2]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2449558Z ##[group]Run actions/upload-artifact@v7
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2449773Z with:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2450086Z   name: spack-logs-649c2d9d7a236eeeaec007ae77ec73ea7f4e6e918593df63588a03bc420df504-spack-5
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2450444Z   path: /tmp/runner/spack-stage/*.log
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2450654Z   if-no-files-found: warn
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2450843Z   compression-level: 6
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2451014Z   overwrite: false
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2451194Z   include-hidden-files: false
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2451395Z   archive: true
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2451546Z env:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2451713Z   CELER_CMAKE_PRESET: vecgeom
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2451912Z   CELER_RUN_NAME: spack-vecgeom-g4@11.2
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2452109Z   CC: clang-18
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2452270Z   CXX: clang++-18
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2452425Z   CXXSTD: 20
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2452615Z   CELER_SPACK_ENV: /home/runner/work/celeritas/celeritas
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2452858Z   CELER_SPACK_VIEW: /opt/view
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2453696Z   SPACK_COLOR: always
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2453880Z   SPACK_DISABLE_LOCAL_CONFIG: 1
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2454113Z   SPACK_ROOT: /home/runner/work/celeritas/celeritas/spack-src
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.2454356Z ##[endgroup]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.3578781Z With the provided path, there will be 1 file uploaded
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.3582550Z Artifact name is valid!
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.3583099Z Root directory input is valid!
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.7291657Z Uploading artifact: spack-logs-649c2d9d7a236eeeaec007ae77ec73ea7f4e6e918593df63588a03bc420df504-spack-5.zip
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:23.7319208Z Beginning upload of artifact content to blob storage
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.0739578Z Uploaded bytes 258
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.1620348Z Finished uploading artifact content to blob storage!
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.1621022Z SHA256 digest of uploaded artifact is 45eb3ee7096d075a484ce594f6527ae705ec851f53347fbcd4ce75ab62673a9d
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.1621504Z Finalizing artifact upload
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.7244236Z Artifact spack-logs-649c2d9d7a236eeeaec007ae77ec73ea7f4e6e918593df63588a03bc420df504-spack-5 successfully finalized. Artifact ID 17065669269
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.7245056Z Artifact spack-logs-649c2d9d7a236eeeaec007ae77ec73ea7f4e6e918593df63588a03bc420df504-spack-5 has been successfully uploaded! Final size is 258 bytes. Artifact ID is 17065669269
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.7247188Z Artifact download URL: https://github.com/celeritas-project/celeritas/actions/runs/49942458000/artifacts/17065669269
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.7324927Z ##[end-action id=__self.__actions_upload-artifact_2;outcome=success;conclusion=success;duration_ms=1490]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.7327529Z ##[start-action display=List installed dependencies;id=__self.__run_2]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.7331038Z ##[end-action id=__self.__run_2;outcome=skipped;conclusion=skipped;duration_ms=0]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.7334646Z ##[start-action display=Push Spack installation to buildcache;id=__self.push-buildcache]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.7340292Z ##[end-action id=__self.push-buildcache;outcome=skipped;conclusion=skipped;duration_ms=0]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.7342088Z ##[start-action display=Build dependent Spack environment;id=__self.__run_3]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.7344202Z ##[end-action id=__self.__run_3;outcome=skipped;conclusion=skipped;duration_ms=0]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.7345577Z ##[start-action display=Update environment and create rc file;id=__self.__run_4]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.7346776Z ##[end-action id=__self.__run_4;outcome=skipped;conclusion=skipped;duration_ms=0]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.7527154Z Post job cleanup.
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.7530361Z ##[start-action display=Checkout Spack packages;id=__f4faaf0d-d381-404d-8c2f-8cbf1668fab5.checkout-spack-pkg]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.7568472Z Post job cleanup.
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8220445Z [command]/usr/bin/git version
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8251695Z git version 2.56.1
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8273563Z Temporarily overriding HOME='/home/runner/work/_temp/48a9e398-47ca-4479-b591-b591c523745f' before making global git config changes
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8274107Z Adding repository directory to the temporary git global config as a safe directory
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8277374Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/celeritas/celeritas/spack-pkg
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8301385Z Removing SSH command configuration
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8305848Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8331147Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8513170Z Removing HTTP extra header
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8516401Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8541588Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8712677Z Removing includeIf entries pointing to credentials config files
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8717006Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8738857Z includeif.gitdir:/home/runner/work/celeritas/celeritas/spack-pkg/.git.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8739519Z includeif.gitdir:/home/runner/work/celeritas/celeritas/spack-pkg/.git/worktrees/*.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8740083Z includeif.gitdir:/github/workspace/spack-pkg/.git.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8740507Z includeif.gitdir:/github/workspace/spack-pkg/.git/worktrees/*.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8745179Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/celeritas/celeritas/spack-pkg/.git.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8763142Z /home/runner/work/_temp/git-credentials-12279a61-6625-45ba-86dd-644c61ec1ff5.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8776042Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/celeritas/celeritas/spack-pkg/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-12279a61\-6625\-45ba\-86dd\-644c61ec1ff5\.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8801107Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/celeritas/celeritas/spack-pkg/.git/worktrees/*.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8819675Z /home/runner/work/_temp/git-credentials-12279a61-6625-45ba-86dd-644c61ec1ff5.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8825527Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/celeritas/celeritas/spack-pkg/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-12279a61\-6625\-45ba\-86dd\-644c61ec1ff5\.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8847940Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/spack-pkg/.git.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8864699Z /github/runner_temp/git-credentials-12279a61-6625-45ba-86dd-644c61ec1ff5.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8869827Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/spack-pkg/.git.path \/github\/runner_temp\/git\-credentials\-12279a61\-6625\-45ba\-86dd\-644c61ec1ff5\.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8892366Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/spack-pkg/.git/worktrees/*.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8909583Z /github/runner_temp/git-credentials-12279a61-6625-45ba-86dd-644c61ec1ff5.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8914637Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/spack-pkg/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-12279a61\-6625\-45ba\-86dd\-644c61ec1ff5\.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.8938089Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.9109707Z Removing credentials config '/home/runner/work/_temp/git-credentials-12279a61-6625-45ba-86dd-644c61ec1ff5.config'
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.9169646Z ##[end-action id=__f4faaf0d-d381-404d-8c2f-8cbf1668fab5.checkout-spack-pkg;outcome=success;conclusion=success;duration_ms=163]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.9171903Z ##[start-action display=Checkout Spack;id=__f4faaf0d-d381-404d-8c2f-8cbf1668fab5.checkout-spack]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.9213021Z Post job cleanup.
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.9951379Z [command]/usr/bin/git version
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:24.9983224Z git version 2.56.1
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0007483Z Temporarily overriding HOME='/home/runner/work/_temp/294e1a08-c885-4043-aba5-0db3c6b6aa90' before making global git config changes
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0008404Z Adding repository directory to the temporary git global config as a safe directory
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0011982Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/celeritas/celeritas/spack-src
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0037529Z Removing SSH command configuration
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0047106Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0071846Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0227242Z Removing HTTP extra header
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0230443Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0254116Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0402744Z Removing includeIf entries pointing to credentials config files
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0406773Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0425429Z includeif.gitdir:/home/runner/work/celeritas/celeritas/spack-src/.git.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0425898Z includeif.gitdir:/home/runner/work/celeritas/celeritas/spack-src/.git/worktrees/*.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0426308Z includeif.gitdir:/github/workspace/spack-src/.git.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0426713Z includeif.gitdir:/github/workspace/spack-src/.git/worktrees/*.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0430476Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/celeritas/celeritas/spack-src/.git.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0447259Z /home/runner/work/_temp/git-credentials-6b76147a-3413-4d47-9b8a-94f16c51dc21.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0459567Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/celeritas/celeritas/spack-src/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-6b76147a\-3413\-4d47\-9b8a\-94f16c51dc21\.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0484453Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/celeritas/celeritas/spack-src/.git/worktrees/*.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0505211Z /home/runner/work/_temp/git-credentials-6b76147a-3413-4d47-9b8a-94f16c51dc21.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0510102Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/celeritas/celeritas/spack-src/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-6b76147a\-3413\-4d47\-9b8a\-94f16c51dc21\.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0534190Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/spack-src/.git.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0551474Z /github/runner_temp/git-credentials-6b76147a-3413-4d47-9b8a-94f16c51dc21.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0556676Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/spack-src/.git.path \/github\/runner_temp\/git\-credentials\-6b76147a\-3413\-4d47\-9b8a\-94f16c51dc21\.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0579485Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/spack-src/.git/worktrees/*.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0595668Z /github/runner_temp/git-credentials-6b76147a-3413-4d47-9b8a-94f16c51dc21.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0600583Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/spack-src/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-6b76147a\-3413\-4d47\-9b8a\-94f16c51dc21\.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0624723Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0771960Z Removing credentials config '/home/runner/work/_temp/git-credentials-6b76147a-3413-4d47-9b8a-94f16c51dc21.config'
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0830612Z ##[end-action id=__f4faaf0d-d381-404d-8c2f-8cbf1668fab5.checkout-spack;outcome=success;conclusion=success;duration_ms=165]
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.0879502Z Post job cleanup.
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1530534Z [command]/usr/bin/git version
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1558963Z git version 2.56.1
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1581412Z Temporarily overriding HOME='/home/runner/work/_temp/eb81ec66-0ba8-4297-8257-e37b1c2cde2b' before making global git config changes
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1582266Z Adding repository directory to the temporary git global config as a safe directory
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1585561Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/celeritas/celeritas
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1609566Z Removing SSH command configuration
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1614151Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1638186Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1794364Z Removing HTTP extra header
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1794862Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1820361Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1966997Z Removing includeIf entries pointing to credentials config files
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1971183Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1988628Z includeif.gitdir:/home/runner/work/celeritas/celeritas/.git.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1989012Z includeif.gitdir:/home/runner/work/celeritas/celeritas/.git/worktrees/*.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1989344Z includeif.gitdir:/github/workspace/.git.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1989651Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.1993981Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/celeritas/celeritas/.git.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.2010746Z /home/runner/work/_temp/git-credentials-3f3235e1-e19d-4679-b1f7-a39ea6ae386f.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.2017174Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/celeritas/celeritas/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-3f3235e1\-e19d\-4679\-b1f7\-a39ea6ae386f\.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.2047432Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/celeritas/celeritas/.git/worktrees/*.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.2064294Z /home/runner/work/_temp/git-credentials-3f3235e1-e19d-4679-b1f7-a39ea6ae386f.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.2070611Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/celeritas/celeritas/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-3f3235e1\-e19d\-4679\-b1f7\-a39ea6ae386f\.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.2094766Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.2111206Z /github/runner_temp/git-credentials-3f3235e1-e19d-4679-b1f7-a39ea6ae386f.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.2116467Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-3f3235e1\-e19d\-4679\-b1f7\-a39ea6ae386f\.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.2140175Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.2156589Z /github/runner_temp/git-credentials-3f3235e1-e19d-4679-b1f7-a39ea6ae386f.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.2161803Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-3f3235e1\-e19d\-4679\-b1f7\-a39ea6ae386f\.config
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.2185949Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.2334232Z Removing credentials config '/home/runner/work/_temp/git-credentials-3f3235e1-e19d-4679-b1f7-a39ea6ae386f.config'
+build-spack / vecgeom-g4@11.2	UNKNOWN STEP	2026-12-17T00:52:25.2441612Z Cleaning up orphan processes

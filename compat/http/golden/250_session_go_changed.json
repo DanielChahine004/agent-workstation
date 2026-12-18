@@ -1,0 +1,29 @@
+{
+ "body_text": "a0000002 changed after the card was shown; reload and read it again",
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "text/plain",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "POST",
+ "path": "/api/session/go",
+ "query": {},
+ "request": {
+  "body": {
+   "id": "a0000002",
+   "shown": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Content-Type": "application/json",
+   "Sec-Fetch-Site": "same-origin",
+   "X-Page-Token": "{token}",
+   "X-Requested-By": "jobs-dashboard"
+  }
+ },
+ "status": 409
+}

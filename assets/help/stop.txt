@@ -1,0 +1,8 @@
+usage: job stop [-h] [--force] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help  show this help message and exit
+  --force     also for a job another session started

@@ -1,0 +1,66 @@
+{
+ "body_json": {
+  "cut": false,
+  "entries": [
+   {
+    "age_s": "<s:int:lt1000>",
+    "kind": "folder",
+    "name": ".workstation",
+    "size": null
+   },
+   {
+    "age_s": "<s:int:lt1000>",
+    "kind": "file",
+    "name": "correspondence.md",
+    "size": 434
+   },
+   {
+    "age_s": "<s:int:lt1000>",
+    "kind": "folder",
+    "name": "data",
+    "size": null
+   },
+   {
+    "age_s": "<s:int:lt1000>",
+    "kind": "file",
+    "name": "notes.txt",
+    "size": 19
+   },
+   {
+    "age_s": "<s:int:lt1000>",
+    "kind": "folder",
+    "name": "plan",
+    "size": null
+   }
+  ],
+  "folder": "alpha",
+  "hidden": 0,
+  "ok": true,
+  "total": 5
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "POST",
+ "path": "/api/connector/file",
+ "query": {},
+ "request": {
+  "body": {
+   "op": "list",
+   "path": "alpha"
+  },
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Content-Type": "application/json",
+   "X-Connector-Secret": "{secret}",
+   "X-Requested-By": "jobs-dashboard"
+  }
+ },
+ "status": 200
+}

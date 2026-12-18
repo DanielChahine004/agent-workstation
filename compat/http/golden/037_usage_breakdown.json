@@ -1,0 +1,68 @@
+{
+ "body_json": {
+  "history": [],
+  "msgs": 0,
+  "perf": {
+   "files": 0,
+   "read_mb": 0.0,
+   "refresh_ms": "<ms:float>",
+   "sum_ms": "<ms:float>"
+  },
+  "plan": null,
+  "ready": true,
+  "t": "<epoch-s:float:+0h#1>",
+  "unknown_models": [],
+  "windows": {
+   "five_hour": {
+    "end": "<epoch-s:float:+0h#2>",
+    "exact": false,
+    "n": 0,
+    "other": null,
+    "projects": [],
+    "series": {
+     "n": 24,
+     "rows": [],
+     "step": 3600,
+     "t0": "<epoch-s:float:-1d#1>"
+    },
+    "start": "<epoch-s:float:-5h#1>",
+    "total": 0
+   },
+   "week": {
+    "end": "<epoch-s:float:+0h#2>",
+    "exact": false,
+    "n": 0,
+    "other": null,
+    "projects": [],
+    "series": {
+     "n": 169,
+     "rows": [],
+     "step": 3600,
+     "t0": "<epoch-s:float:-7d#1>"
+    },
+    "start": "<epoch-s:float:-168h#1>",
+    "total": 0
+   }
+  }
+ },
+ "headers": {
+  "cache-control": "no-cache",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "etag": "\"<etag>\"",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/usage-breakdown",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "gzip"
+  }
+ },
+ "status": 200
+}

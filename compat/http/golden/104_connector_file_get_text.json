@@ -1,0 +1,34 @@
+{
+ "body_json": {
+  "cut": false,
+  "kind": "text",
+  "ok": true,
+  "size": 19,
+  "text": "made-up notes file\n"
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "POST",
+ "path": "/api/connector/file",
+ "query": {},
+ "request": {
+  "body": {
+   "op": "get",
+   "path": "alpha/notes.txt"
+  },
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Content-Type": "application/json",
+   "X-Connector-Secret": "{secret}",
+   "X-Requested-By": "jobs-dashboard"
+  }
+ },
+ "status": 200
+}

@@ -1,0 +1,30 @@
+{
+ "body_json": {
+  "uploads": [
+   {
+    "path": "inbox/99999999-999999-made_up.txt",
+    "size": 14,
+    "t": "<epoch-s:float:+0h#1>"
+   }
+  ]
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/inbox",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

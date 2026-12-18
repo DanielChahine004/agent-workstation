@@ -1,0 +1,18 @@
+{
+ "body_text": "<!DOCTYPE HTML>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <title>Error response</title>\n    </head>\n    <body>\n        <h1>Error response</h1>\n        <p>Error code: 501</p>\n        <p>Message: Unsupported method ('DELETE').</p>\n        <p>Error code explanation: 501 - Server does not support this operation.</p>\n    </body>\n</html>\n",
+ "headers": {
+  "content-length": "<body-length>",
+  "content-type": "text/html;charset=utf-8"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "DELETE",
+ "path": "/",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 501
+}

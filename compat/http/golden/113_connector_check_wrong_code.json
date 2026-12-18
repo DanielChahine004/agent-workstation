@@ -1,0 +1,31 @@
+{
+ "body_json": {
+  "ok": false,
+  "why": "Wrong code."
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "POST",
+ "path": "/api/connector/check",
+ "query": {},
+ "request": {
+  "body": {
+   "code": "ZZZZ",
+   "req_id": "req-fixture-1"
+  },
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Content-Type": "application/json",
+   "Cookie": "jobs_signin=fixture-signin-cookie",
+   "X-Requested-By": "jobs-dashboard"
+  }
+ },
+ "status": 403
+}

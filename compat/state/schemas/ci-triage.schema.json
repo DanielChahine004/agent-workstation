@@ -1,0 +1,45 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "ci-triage.schema.json",
+ "title": "ci-triage",
+ "description": "Failed CI jobs of upstream pull requests, classed, and whether each was sent.",
+ "type": "object",
+ "properties": {
+  "jobs": {
+   "type": "object",
+   "description": "'owner/repo#N@sha:jobid' -> one failed CI job and whether the PR manager was told",
+   "additionalProperties": {
+    "type": "object",
+    "properties": {
+     "cls": {
+      "type": "string"
+     },
+     "line": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "url": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "description": "unsent|sent|sending|skip"
+     },
+     "tries": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "cls",
+     "status",
+     "tries"
+    ]
+   }
+  }
+ },
+ "required": [
+  "jobs"
+ ]
+}

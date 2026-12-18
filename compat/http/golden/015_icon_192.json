@@ -1,0 +1,21 @@
+{
+ "body_len": 1481,
+ "body_sha256": "7ddbc79b8a780fbf95594558e1c11d3d3204cbeb40d583178deb349bf9e5e102",
+ "headers": {
+  "cache-control": "max-age=86400",
+  "content-length": "<body-length>",
+  "content-type": "image/png",
+  "x-content-type-options": "nosniff"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/icon-192.png",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

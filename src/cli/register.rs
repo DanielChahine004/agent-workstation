@@ -1,0 +1,527 @@
+//! `job run`: check the request and write the job's record and environment file (job.py:13249 `register`).
+
+use super::args::Parsed;
+use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res};
+use super::text::{job_name, plain_problems, shlex_join, shlex_split};
+use crate::core::record::JobRecord;
+use crate::core::units::parse_size;
+use crate::core::when::{self, eta_seconds};
+use crate::run::backend::stamp;
+use crate::run::env::{ensure_pyhook, make_env, scrub_env};
+use crate::run::memcheck;
+use crate::run::oom::{gb, mem_suggest};
+use crate::run::on;
+use crate::run::platform;
+use crate::run::reason::{failure_reason, tail_text};
+use regex::Regex;
+use serde_json::{json, Value};
+use std::path::{Component, Path, PathBuf};
+
+/// A run expected over this long needs `--review FILE`.
+const LONG_ETA_S: f64 = 2.0 * 3600.0;
+/// `--auto-ok` runs may start unattended: at most this long.
+const AUTO_OK_MAX_ETA_S: f64 = 3600.0;
+const SCRIPT_EXT: [&str; 6] = [".sh", ".py", ".jl", ".R", ".m", ".js"];
+const RETRY_FAILS: usize = 3;
+const RETRY_FAST_S: f64 = 60.0;
+const RETRY_WINDOW_S: f64 = 3600.0;
+
+fn die<T>(msg: impl Into<String>) -> Res<T> {
+    Err(Fail::Msg(msg.into()))
+}
+
+/// Lexical `os.path.normpath`.
+fn normpath(p: &str) -> String {
+    let abs = p.starts_with('/');
+    let mut out: Vec<&str> = Vec::new();
+    for c in p.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                if out.last().is_some_and(|l| *l != "..") {
+                    out.pop();
+                } else if !abs {
+                    out.push("..");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    let j = out.join("/");
+    if abs {
+        format!("/{j}")
+    } else if j.is_empty() {
+        ".".into()
+    } else {
+        j
+    }
+}
+
+/// The current folder; an error that names the cause when it cannot be read (the folder was deleted, say).
+fn current_dir() -> Res<PathBuf> {
+    std::env::current_dir().map_err(|e| Fail::Msg(format!("job run: cannot read the current directory: {e}")))
+}
+
+/// `Path(c).resolve()`: absolute, symlinks followed in the part of the path that exists, the rest kept as written.
+fn resolve(p: &Path) -> Res<PathBuf> {
+    let abs = if p.is_absolute() { p.to_path_buf() } else { current_dir()?.join(p) };
+    let mut cur = PathBuf::from("/");
+    for c in abs.components() {
+        match c {
+            Component::ParentDir => {
+                cur.pop();
+            }
+            Component::Normal(n) => {
+                let next = cur.join(n);
+                match std::fs::canonicalize(&next) {
+                    Ok(r) => cur = r,
+                    // fallback: a part that does not exist (or lies below a file) is kept as written, as Python Path.resolve does
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(rustix::io::Errno::NOTDIR.raw_os_error()) => cur = next,
+                    Err(e) => return Err(Fail::Msg(format!("job run: cannot resolve {}: {e}", next.display()))),
+                }
+            }
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+        }
+    }
+    Ok(cur)
+}
+
+/// Map a checkout on a Windows drive mounted under `/mnt` (`<drive>/.../Code/X/...`) to the WSL one (`<project root>/X/...`) if that exists.
+fn resolve_cwd(ctx: &Ctx, c: &Path) -> Res<PathBuf> {
+    let c = resolve(c)?;
+    let parts: Vec<String> = c.components().map(|x| x.as_os_str().to_string_lossy().into_owned()).collect();
+    // parts[0] is "/"
+    if parts.len() > 2 && parts[1] == "mnt" {
+        if let (Some(i), Some(root)) = (parts.iter().position(|p| p == "Code"), ctx.cfg.project_roots.first()) {
+            let cand = parts[i + 1..].iter().fold(root.clone(), |a, p| a.join(p));
+            if cand.exists() {
+                return Ok(cand);
+            }
+        }
+    }
+    Ok(c)
+}
+
+fn project_of_path(ctx: &Ctx, p: &Path) -> Option<String> {
+    // fallback: a path outside every project root belongs to no project
+    ctx.cfg.project_roots.iter().find_map(|r| p.strip_prefix(r).ok().and_then(|x| x.components().next()).map(|c| c.as_os_str().to_string_lossy().into_owned()))
+}
+
+/// Project a job belongs to, and how that was decided: a script named in the command wins over the folder it runs in.
+fn infer_project(ctx: &Ctx, cmd: &str, cwd: &Path) -> (String, Option<String>) {
+    let here = project_of_path(ctx, cwd);
+    // Python: an unbalanced quote falls back to splitting on whitespace.
+    // fallback: Python does the same: a command shlex cannot split is split on white space
+    let toks = shlex_split(cmd).unwrap_or_else(|_| cmd.split_whitespace().map(String::from).collect());
+    for t in toks {
+        // fallback: a token with no equals sign is the whole token
+        let t = t.split_once('=').map_or(t.as_str(), |(_, b)| b).to_string();
+        if !ctx.cfg.project_roots.iter().any(|r| t.starts_with(&format!("{}/", r.display()))) {
+            continue;
+        }
+        let p = Path::new(&t);
+        // fallback: Python Path.name is "" for a path with no last part
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let suffix = match name.rfind('.') {
+            Some(i) if i > 0 && i < name.len() - 1 => &name[i..],
+            _ => "",
+        };
+        let exec = rustix::fs::access(p, rustix::fs::Access::EXEC_OK).is_ok(); // fallback: a file that cannot be tested for execute permission counts as not executable
+        let is_script = p.is_file() && (SCRIPT_EXT.contains(&suffix) || exec);
+        let proj = project_of_path(ctx, p);
+        if let Some(proj) = proj {
+            if is_script && Some(&proj) != here.as_ref() {
+                return (proj, Some(format!("from {name}")));
+            }
+        }
+    }
+    // fallback: Python Path.name is "" for a path with no last part
+    (here.unwrap_or_else(|| cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), None)
+}
+
+/// `(reason, hint)` of a failed record: the stored ones, else read from its log (not stored).
+pub fn failure_of(ctx: &Ctx, rec: &JobRecord) -> Res<(String, Option<String>)> {
+    if let Some(r) = rec.str("reason").filter(|r| !r.is_empty()) {
+        return Ok((r.to_string(), rec.str("hint").map(String::from)));
+    }
+    match rec.str("log").filter(|l| !l.is_empty()) {
+        Some(log) => Ok(failure_reason(&tail_text(Path::new(log), 200), 160, &ctx.be()?.jobs_cap_text()?)),
+        None => Ok((String::new(), None)),
+    }
+}
+
+/// `(n, last reason)` when this same command in this folder ended `failed` within a minute of starting at least 3 times in the
+/// last hour; only records written in the window are read.
+fn retry_guard(ctx: &Ctx, cmd: &str, cwd: &Path, on: Option<&str>) -> Res<Option<(usize, String)>> {
+    let now = when::now();
+    let rd = match std::fs::read_dir(ctx.state.jobs_dir()) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(crate::core::Error::io("list", &ctx.state.jobs_dir(), e).into()),
+    };
+    let mut hits: Vec<(f64, JobRecord)> = Vec::new();
+    for e in rd {
+        let e = e.map_err(|e| crate::core::Error::io("list", &ctx.state.jobs_dir(), e))?;
+        if !e.file_name().to_string_lossy().ends_with(".json") {
+            continue;
+        }
+        let Some(md) = crate::core::fallback::gone(e.metadata(), "retry guard", &e.path()) else { continue };
+        // fallback: a file whose age cannot be read counts as infinitely old, as Python os.stat failing in its caller
+        let age = md.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| now - d.as_secs_f64()).unwrap_or(f64::MAX);
+        if age > RETRY_WINDOW_S + 60.0 {
+            continue; // a record is last written when the job ends
+        }
+        let Some(text) = crate::core::fallback::gone(std::fs::read_to_string(e.path()), "retry guard", &e.path()) else { continue };
+        let r = match JobRecord::parse(&text) {
+            Ok(r) => r,
+            Err(err) => {
+                // the guard is advice only: a damaged record cannot count as a failed run, and is named once
+                crate::core::fallback::used_once(&e.path().display().to_string(), "retry guard", format!("{}: {err}", e.path().display()), "skipping the record");
+                continue;
+            }
+        };
+        // an --on job's `cmd` is the ssh call; the command the user gave is `run_cmd`
+        let theirs = if on.is_some() { r.str("run_cmd") } else { r.str("cmd") };
+        if r.state() != "failed" || theirs != Some(cmd) || r.str("on") != on || r.str("cwd") != Some(&cwd.display().to_string()) {
+            continue;
+        }
+        if let (Some(st), Some(en)) = (r.f64("started").filter(|x| *x != 0.0), r.f64("ended").filter(|x| *x != 0.0)) {
+            if now - en < RETRY_WINDOW_S && en - st < RETRY_FAST_S {
+                hits.push((en, r));
+            }
+        }
+    }
+    if hits.len() < RETRY_FAILS {
+        return Ok(None);
+    }
+    let last = hits.iter().max_by(|a, b| a.0.total_cmp(&b.0)).expect("not empty");
+    let reason = failure_of(ctx, &last.1)?.0;
+    Ok(Some((hits.len(), if reason.is_empty() { "see its log".into() } else { reason })))
+}
+
+/// One warning line for `job run`, or None: `--mem` below the largest peak of the same command and directory, or no `--mem`
+/// and no earlier run. Advice only.
+pub fn mem_submit_hint(rec: &JobRecord, jobs: &[JobRecord]) -> Option<String> {
+    let limit = memcheck::mem_limit(rec);
+    let runs = memcheck::runs(rec, jobs);
+    if let (Some(limit), false) = (limit, runs.is_empty()) {
+        // fallback: a past run without a memory peak counts as 0 in the estimate, as Python
+        let peak = runs.iter().map(|j| j.f64("mem_peak").unwrap_or(0.0) as u64).max().unwrap_or(0);
+        if limit < peak {
+            return Some(format!(
+                "warning: --mem {} is below the largest peak of this command in this directory ({}, last {} run{}); the job may be killed; consider --mem {}",
+                // fallback: a past run without a memory limit has none to show
+                rec.str("mem_limit").unwrap_or(""),
+                gb(peak),
+                runs.len(),
+                if runs.len() > 1 { "s" } else { "" },
+                mem_suggest(peak)
+            ));
+        }
+    }
+    if limit.is_none() && runs.is_empty() {
+        let (guess, kind) = if rec.bool("gpu") == Some(true) { (memcheck::NEED_GPU_DEFAULT, " for a GPU job") } else { (memcheck::NEED_DEFAULT, "") };
+        return Some(format!(
+            "warning: no --mem and no earlier run of this command in this directory, so memory is only the {} default guess{kind}; if the job needs more, pass --mem (e.g. --mem {})",
+            gb(guess),
+            mem_suggest(guess)
+        ));
+    }
+    None
+}
+
+/// A new job id that has no record file and no env file yet. Call with `db.lock` held.
+fn fresh_id(state: &crate::core::state::State) -> Res<String> {
+    fresh_id_from(state, when::new_job_id)
+}
+
+fn fresh_id_from(state: &crate::core::state::State, mut next: impl FnMut() -> crate::core::Result<String>) -> Res<String> {
+    for _ in 0..50 {
+        let id = next()?;
+        if !state.job_path(&id).exists() && !state.env_path(&id).exists() {
+            return Ok(id);
+        }
+    }
+    die("job run: cannot find an unused job id after 50 tries")
+}
+
+/// Check a `job run` request and write the job's record and environment file (state `held` with `--hold`, else `starting`).
+/// Returns the record and how the project was inferred. Starts nothing.
+pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
+    let words = p.pos.clone();
+    if words.is_empty() {
+        return die("job run: no command (put it after --)");
+    }
+    let why = p.val("why").map(str::trim).filter(|w| !w.is_empty()).map(String::from);
+    let Some(why) = why else { return die("job run: --why \"what this run is for\" is required") };
+    let bad = plain_problems(&why);
+    if !bad.is_empty() {
+        eprintln!("job: --why should say in plain words what the run is for (it shows on the dashboard); found: {}", bad.join(", "));
+    }
+    let mem = p.val("mem").map(String::from);
+    if let Some(m) = mem.as_deref().filter(|m| !m.is_empty()) {
+        if !Regex::new(r"^\d+(\.\d+)?[KMGT]?$").expect("fixed").is_match(m) {
+            return die("job run: --mem like 8G");
+        }
+    }
+    let disk = match p.val("disk").filter(|d| !d.is_empty()) {
+        Some(d) => match parse_size(d) {
+            Ok(n) if n > 0 => Some(n),
+            _ => return die("job run: --disk like 20G (K, M, G or T)"),
+        },
+        None => None,
+    };
+    let review = match p.val("review").filter(|r| !r.is_empty()) {
+        None => None,
+        Some(r) => {
+            let ex = if let Some(rest) = r.strip_prefix("~/") { ctx.home.join(rest).display().to_string() } else { r.to_string() };
+            Some(if ex.starts_with('/') { normpath(&ex) } else { normpath(&format!("{}/{ex}", current_dir()?.display())) })
+        }
+    };
+    let eta = p.val("eta").map(String::from);
+    let eta_s = eta.as_deref().and_then(eta_seconds);
+    if let (Some(e), None) = (eta.as_deref().filter(|e| !e.is_empty()), eta_s) {
+        // an eta the tool cannot read would switch off the 2-hour review gate and the late and stuck checks
+        return die(format!("job run: --eta like 40m, 1h45m or 1.5h, not {}", py_repr(e)));
+    }
+    if eta_s.is_some_and(|s| s > LONG_ETA_S) && !review.as_deref().is_some_and(|r| Path::new(r).is_file()) {
+        return die("job run: Runs over 2 hours need an independent review first (the `delegation` skill, independent review of big decisions). Save the review's findings to a file and pass --review FILE.");
+    }
+    // fallback: --nice is optional; 10 is its documented default
+    let nice = p.int("nice").unwrap_or(10);
+    if !(0..=19).contains(&nice) {
+        return die("job run: --nice must be 0..19 (user services cannot raise priority)");
+    }
+    let (hold, gpu) = (p.flag("hold"), p.flag("gpu"));
+    let on_name = p.val("on").filter(|o| !o.is_empty()).map(String::from);
+    if on_name.is_none() && (p.val("code").is_some() || !p.all("fetch").is_empty() || p.val("fetch_to").is_some() || p.flag("share")) {
+        return die("job run: --code, --fetch, --fetch-to and --share only go with --on MACHINE");
+    }
+    if on_name.is_some() && gpu {
+        return die("job run: --gpu is the PC's GPU queue; with --on the job uses the machine's own GPUs (add --share to run beside other jobs there)");
+    }
+    if (p.flag("needs_ok") || p.flag("auto_ok")) && !hold {
+        return die("job run: --auto-ok and --needs-ok only go with --hold");
+    }
+    if p.flag("auto_ok") {
+        let Some(s) = eta_s else { return die("job run: --auto-ok needs an --eta (a run that may start by itself must say how long it takes)") };
+        if s > AUTO_OK_MAX_ETA_S {
+            return die("job run: --auto-ok is only for runs of 1 hour or less; this --eta is longer");
+        }
+        if gpu {
+            return die("job run: --auto-ok does not go with --gpu (a GPU run starts only with your OK)");
+        }
+    }
+    let (out_given, disk_given) = (p.val("out").filter(|o| !o.is_empty()), p.val("disk").filter(|d| !d.is_empty()));
+    if hold && !(out_given.is_some() && disk_given.is_some()) {
+        let missing: Vec<&str> = [("--out PATH", out_given), ("--disk 20G", disk_given)].iter().filter(|(_, v)| v.is_none()).map(|(f, _)| *f).collect();
+        eprintln!("job: a held job should say where its output goes and how much disk it needs: add {}. Registered anyway.", missing.join(" and "));
+    }
+    if eta.as_deref().is_none_or(str::is_empty) {
+        eprintln!("job: no --eta given; add one (like --eta 40m) so the dashboard can tell when the run is late.");
+    }
+    let cmd = if words.len() == 1 { words[0].clone() } else { shlex_join(&words) };
+    let cwd_arg = match p.val("cwd").filter(|c| !c.is_empty()) {
+        Some(c) => c.to_string(),
+        None => current_dir()?.display().to_string(),
+    };
+    let cwd = resolve_cwd(ctx, Path::new(&cwd_arg))?;
+    if !cwd.is_dir() {
+        return die(format!("job run: no such directory {}", cwd.display()));
+    }
+    if !p.flag("retry") {
+        if let Some((n, last)) = retry_guard(ctx, &cmd, &cwd, on_name.as_deref())? {
+            eprintln!("job: this command failed within a minute {n} times in the last hour (last: {last}). Fix the cause first, or add --retry to run it anyway.");
+            return Err(Fail::Code(2));
+        }
+    }
+    let (project, how) = match p.val("project").filter(|x| !x.is_empty()) {
+        Some(x) => (x.to_string(), None),
+        None => infer_project(ctx, &cmd, &cwd),
+    };
+    let by = who_am_i(p.val("by"));
+    let out = p.val("out").filter(|o| !o.is_empty()).map(|o| {
+        let ex = if let Some(rest) = o.strip_prefix("~/") { ctx.home.join(rest).display().to_string() } else { o.to_string() };
+        if ex.starts_with('/') {
+            normpath(&ex)
+        } else {
+            normpath(&format!("{}/{ex}", cwd.display()))
+        }
+    });
+    // Every job may use the whole machine (less the reserve); the kernel's per-project fair share decides who gets the cores.
+    if p.int("threads").is_some_and(|t| t < 0 || t > i64::from(u32::MAX)) {
+        // fallback: message text only; the value was just checked below 1
+        return die(format!("job run: --threads must be 1 or more (0 means the default), not {}", p.int("threads").unwrap_or(0)));
+    }
+    let threads = match p.int("threads").filter(|t| *t != 0) {
+        Some(t) => t,
+        None => i64::from(platform::default_threads(ctx.cfg.reserve_threads)?),
+    };
+    let mut on_rec: Vec<(&str, Value)> = Vec::new();
+    let mut cmd = cmd;
+    let mut threads = threads;
+    if let Some(name) = &on_name {
+        let m = on::machine_for(&ctx.cfg.machines_file, &ctx.cfg.never_on, name)?;
+        let commit = on::resolve_code(&cwd, p.val("code").filter(|c| !c.is_empty()))?;
+        let (code_dir, m_threads) = on::prepare_code(&["ssh"], &m, &cwd, &commit)?;
+        // the machine's threads, not the PC's: half of them unless --threads says
+        threads = match p.int("threads").filter(|t| *t != 0) {
+            Some(t) => t,
+            None => i64::from((m_threads / 2).max(1)),
+        };
+        let fetch_to = match p.val("fetch_to").filter(|d| !d.is_empty()) {
+            Some(d) => {
+                let ex = if let Some(rest) = d.strip_prefix("~/") { ctx.home.join(rest).display().to_string() } else { d.to_string() };
+                Value::String(if ex.starts_with('/') { normpath(&ex) } else { normpath(&format!("{}/{ex}", current_dir()?.display())) })
+            }
+            None => Value::Null,
+        };
+        on_rec = vec![
+            ("on", json!(name)),
+            ("code", json!(commit)),
+            ("code_dir", json!(code_dir)),
+            ("share", json!(p.flag("share"))),
+            ("fetch", json!(p.all("fetch"))),
+            ("fetch_to", fetch_to),
+            ("run_cmd", json!(cmd)),
+        ];
+        cmd = on::remote_command(&m, &code_dir, &project, threads as u32, &words, 5);
+    }
+    let mut after: Vec<String> = Vec::new();
+    for key in p.all("after") {
+        let dep = ctx.find(&key)?;
+        if after.iter().any(|a| a == dep.id()) {
+            continue;
+        }
+        if hold && dep.state() == "done" {
+            continue; // already satisfied; pruning it later must not break the chain
+        }
+        after.push(dep.id().to_string());
+    }
+    let force_mem = p.flag("force_mem");
+    let be = ctx.be()?;
+    let probe = JobRecord::from_value(json!({"id": "probe", "state": "starting", "mem_limit": mem, "cmd": cmd, "cwd": cwd.display().to_string(), "on": on_name}))?;
+    let reading = memcheck::reading(be)?;
+    let jobs = ctx.jobs()?;
+    let need = memcheck::need(&probe, &jobs);
+    if let Some(never) = memcheck::never(&reading, &need) {
+        ctx.state.log_refusal("run", Some(project.as_str()), None, &never);
+        return die(format!("job run: refused: {never}."));
+    }
+    if !hold && after.is_empty() && !gpu && !force_mem {
+        // a queued job (--after, --gpu) waits for memory instead
+        let kept = memcheck::promised(&jobs, "", when::now(), &|cg| crate::run::cgroup::held_or_gone(cg, be.cgroup_held(cg)));
+        if let Some(why) = memcheck::problem(&probe, &reading, &need, kept) {
+            ctx.state.log_refusal("run", Some(project.as_str()), None, &why);
+            return die(format!("job run: refused: {why}. Retry later, or add --hold or --after ID to register it, or --force-mem to start anyway."));
+        }
+    }
+    ctx.state.ensure_dirs()?;
+    let hook = ensure_pyhook(&ctx.state)?;
+    // Ids are minute-and-second plus 16 random bits, so they repeat over a year: take one no record or env file holds, under
+    // the lock that guards the write, so a repeat never overwrites another job.
+    let g = ctx.state.lock_db()?;
+    let id = fresh_id(&ctx.state)?;
+    let base = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()));
+    let env = make_env(base, &id, &project, threads as u32, &ctx.home, &hook, Path::new("/run/WSL/1_interop").exists());
+    ctx.state.write_env(&id, &if hold { scrub_env(&env) } else { env })?;
+    // fallback: --name is optional; the name derives from the command
+    let name = p.val("name").filter(|n| !n.is_empty()).map(String::from).unwrap_or_else(|| match on_rec.iter().find(|(k, _)| *k == "run_cmd") {
+        Some((_, Value::String(c))) => job_name(c),
+        _ => job_name(&cmd),
+    });
+    let mut rec = JobRecord::from_value(json!({
+        "id": id, "name": name, "name_set": p.val("name").is_some_and(|n| !n.is_empty()) || on_name.is_some(),
+        "project": project, "by": by, "session": crate::core::config::real_env("CLAUDE_CODE_SESSION_ID"),
+        "why": why, "eta": eta, "cmd": cmd, "cwd": cwd.display().to_string(), "gpu": gpu, "threads": threads,
+        "mem_limit": mem, "nice": nice, "after": after, "state": if hold { "held" } else { "starting" },
+        "submitted": when::now(), "log": ctx.state.log_path(&id).display().to_string(), "slice": ctx.slice_for(&project),
+    }))?;
+    stamp(&mut rec, be); // which implementation's units run this job; only that one may mark or stop it
+    if let Some(o) = out {
+        rec.set("out", o);
+    }
+    for (k, v) in on_rec {
+        rec.set(k, v);
+    }
+    if force_mem {
+        rec.set("force_mem", true);
+    }
+    if p.flag("check") {
+        rec.set("check", true);
+    }
+    if let Some(r) = review {
+        rec.set("review", r);
+    }
+    if let Some(d) = disk {
+        rec.set("disk", d);
+    }
+    if hold {
+        rec.set("needs_ok", Value::Bool(!p.flag("auto_ok"))); // fails safe: a held job needs your OK unless --auto-ok
+    } else {
+        rec.set("boot_id", platform::boot_id()?);
+    }
+    ctx.state.write_job(&g, &mut rec)?;
+    drop(g);
+    Ok((rec, how))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_id_already_in_use_is_never_taken() {
+        // Review finding: a repeated id overwrote another job's record.
+        let st = crate::core::state::State::new(crate::core::testutil::scratch("fresh_id"));
+        st.ensure_dirs().unwrap();
+        let g = st.lock_db().unwrap();
+        st.write_job(&g, &mut JobRecord::parse(r#"{"id":"1217-120000-aa01","state":"done"}"#).unwrap()).unwrap();
+        st.write_env("1217-120000-aa02", &serde_json::Map::new()).unwrap();
+        let mut ids = ["1217-120000-aa01", "1217-120000-aa02", "1217-120000-aa03"].into_iter();
+        assert_eq!(fresh_id_from(&st, || Ok(ids.next().unwrap().to_string())).unwrap(), "1217-120000-aa03");
+        let all_taken = fresh_id_from(&st, || Ok("1217-120000-aa01".to_string()));
+        assert!(matches!(all_taken, Err(Fail::Msg(m)) if m.contains("unused job id")));
+    }
+
+    #[test]
+    fn resolve_follows_links_in_the_part_that_exists() {
+        // Python: Path('<d>/lnk/nope').resolve() == '<d>/real/nope' (lnk is a link to real); '<d>/lnk/../x' is '<d>/x' once lnk is followed
+        let d = crate::core::testutil::scratch("resolve_links");
+        let d = std::fs::canonicalize(&d).unwrap();
+        std::fs::create_dir_all(d.join("real/sub")).unwrap();
+        std::os::unix::fs::symlink(d.join("real/sub"), d.join("lnk")).unwrap();
+        assert_eq!(resolve(&d.join("lnk/nope")).unwrap(), d.join("real/sub/nope"));
+        assert_eq!(resolve(&d.join("lnk/../x")).unwrap(), d.join("real/x"));
+        assert_eq!(resolve(&d.join("a/../b/./c")).unwrap(), d.join("b/c"));
+        std::fs::write(d.join("file"), "x").unwrap();
+        assert_eq!(resolve(&d.join("file/below")).unwrap(), d.join("file/below"), "below a file: kept as written");
+        // an error other than "not there" is an error: a link loop
+        std::os::unix::fs::symlink(d.join("loop"), d.join("loop")).unwrap();
+        assert!(matches!(resolve(&d.join("loop/x")), Err(Fail::Msg(m)) if m.contains("cannot resolve")));
+    }
+
+    #[test]
+    fn normpath_as_python() {
+        assert_eq!(normpath("/a/b/../c//d/./e"), "/a/c/d/e");
+        assert_eq!(normpath("/.."), "/");
+        assert_eq!(normpath("a/../.."), "..");
+        assert_eq!(normpath(""), ".");
+    }
+
+    #[test]
+    fn mem_hint_words() {
+        let j = |s: &str| JobRecord::parse(s).unwrap();
+        let rec = j(r#"{"id":"n","state":"starting","cmd":"c","cwd":"/w","mem_limit":null}"#);
+        let hint = mem_submit_hint(&rec, &[]).unwrap();
+        assert_eq!(hint, "warning: no --mem and no earlier run of this command in this directory, so memory is only the 2.0 GB default guess; if the job needs more, pass --mem (e.g. --mem 3G)");
+        let past = j(r#"{"id":"o","state":"done","cmd":"c","cwd":"/w","mem_peak":4294967296,"ended":5.0}"#);
+        let small = j(r#"{"id":"n","state":"starting","cmd":"c","cwd":"/w","mem_limit":"1G"}"#);
+        assert_eq!(
+            mem_submit_hint(&small, std::slice::from_ref(&past)).unwrap(),
+            "warning: --mem 1G is below the largest peak of this command in this directory (4.0 GB, last 1 run); the job may be killed; consider --mem 6G"
+        );
+        let fine = j(r#"{"id":"n","state":"starting","cmd":"c","cwd":"/w","mem_limit":"8G"}"#);
+        assert_eq!(mem_submit_hint(&fine, &[past]), None);
+    }
+}

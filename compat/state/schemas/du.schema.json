@@ -1,0 +1,32 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "du.schema.json",
+ "title": "du",
+ "description": "WSL folder-size scan.",
+ "type": "object",
+ "properties": {
+  "t": {
+   "type": "number"
+  },
+  "took": {
+   "type": "integer"
+  },
+  "entries": {
+   "type": "array",
+   "description": "[path, bytes]; only >= 256 MiB or '/'",
+   "items": {
+    "type": "array",
+    "items": {},
+    "minItems": 2,
+    "maxItems": 2
+   }
+  },
+  "unreadable": {
+   "type": "integer"
+  }
+ },
+ "required": [
+  "t",
+  "entries"
+ ]
+}

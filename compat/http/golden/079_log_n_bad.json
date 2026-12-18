@@ -1,0 +1,26 @@
+{
+ "body_text": "line 1 of made-up log 0101-100100-aaa2\nline 2 of made-up log 0101-100100-aaa2\nline 3 of made-up log 0101-100100-aaa2\nline 4 of made-up log 0101-100100-aaa2\nline 5 of made-up log 0101-100100-aaa2\nline 6 of made-up log 0101-100100-aaa2\nline 7 of made-up log 0101-100100-aaa2\nline 8 of made-up log 0101-100100-aaa2\nline 9 of made-up log 0101-100100-aaa2\nline 10 of made-up log 0101-100100-aaa2\nline 11 of made-up log 0101-100100-aaa2\nline 12 of made-up log 0101-100100-aaa2\nline 13 of made-up log 0101-100100-aaa2\nline 14 of made-up log 0101-100100-aaa2\nline 15 of made-up log 0101-100100-aaa2\nline 16 of made-up log 0101-100100-aaa2\nline 17 of made-up log 0101-100100-aaa2\nline 18 of made-up log 0101-100100-aaa2\nline 19 of made-up log 0101-100100-aaa2\nline 20 of made-up log 0101-100100-aaa2\nline 21 of made-up log 0101-100100-aaa2\nline 22 of made-up log 0101-100100-aaa2\nline 23 of made-up log 0101-100100-aaa2\nline 24 of made-up log 0101-100100-aaa2\nline 25 of made-up log 0101-100100-aaa2\nline 26 of made-up log 0101-100100-aaa2\nline 27 of made-up log 0101-100100-aaa2\nline 28 of made-up log 0101-100100-aaa2\nline 29 of made-up log 0101-100100-aaa2\nline 30 of made-up log 0101-100100-aaa2",
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "text/plain; charset=utf-8",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/log/0101-100100-aaa2",
+ "query": {
+  "n": [
+   "x"
+  ]
+ },
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

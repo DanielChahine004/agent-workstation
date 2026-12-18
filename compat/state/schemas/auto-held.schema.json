@@ -1,0 +1,22 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "auto-held.schema.json",
+ "title": "auto-held",
+ "description": "Absent = off.",
+ "type": "object",
+ "properties": {
+  "on": {
+   "type": "boolean"
+  },
+  "by": {
+   "type": "string"
+  },
+  "t": {
+   "type": "number",
+   "description": "unix time"
+  }
+ },
+ "required": [
+  "on"
+ ]
+}

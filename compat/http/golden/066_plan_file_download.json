@@ -1,0 +1,32 @@
+{
+ "body_text": "x,y\n1,2\n3,4\n",
+ "headers": {
+  "cache-control": "private, no-store",
+  "content-disposition": "attachment; filename*=UTF-8''table.csv",
+  "content-length": "<body-length>",
+  "content-security-policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'",
+  "content-type": "text/plain; charset=utf-8",
+  "cross-origin-resource-policy": "same-origin",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/api/plan-doc/alpha/file",
+ "query": {
+  "dl": [
+   "1"
+  ],
+  "path": [
+   "data/table.csv"
+  ]
+ },
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

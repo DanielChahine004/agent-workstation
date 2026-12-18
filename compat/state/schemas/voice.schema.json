@@ -1,0 +1,16 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "voice.schema.json",
+ "title": "voice",
+ "description": "Voice server address.",
+ "type": "object",
+ "properties": {
+  "url": {
+   "type": "string",
+   "description": "https URL of the voice server"
+  }
+ },
+ "required": [
+  "url"
+ ]
+}

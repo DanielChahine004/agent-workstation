@@ -1,0 +1,24 @@
+//! Job running: the `Backend` trait and its `Systemd` back-end, the `_exec` runner, memory start check, GPU queue,
+//! stop/pause/resume. Depends on `core` only.
+
+pub mod backend;
+pub mod choose;
+pub mod cgroup;
+pub mod control;
+pub mod env;
+#[cfg(test)]
+pub(crate) mod fake;
+pub mod exec;
+pub mod gpu;
+pub mod launch;
+pub mod memcheck;
+pub mod memguard;
+pub mod on;
+pub mod oom;
+pub mod platform;
+pub mod posix;
+pub mod preflight;
+pub mod proc;
+pub mod ptable;
+pub mod reason;
+pub mod systemd;

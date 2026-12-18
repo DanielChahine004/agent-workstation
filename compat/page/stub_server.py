@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""A stand-in dashboard server for the page smoke test: serves a page folder and answers the API from the Python reference
+goldens (compat/http/golden), un-masked (placeholders like "<num:int>" become numbers, "<epoch-s:...>" become times near now).
+Gives the page every status block (agents, github, approvals, calendar, ...) that the Rust server does not build yet, so the
+page's code paths for them run.
+
+    stub_server.py PAGE_DIR [--port 0]      prints "serving on http://127.0.0.1:PORT"
+"""
+import gzip, http.server, json, re, sys, time
+from pathlib import Path
+
+GOLD = Path(__file__).resolve().parent.parent / "http" / "golden"
+
+
+def unmask(v, now):
+    if isinstance(v, dict):
+        return {k: unmask(x, now) for k, x in v.items()}
+    if isinstance(v, list):
+        return [unmask(x, now) for x in v]
+    if isinstance(v, str):
+        m = re.fullmatch(r"<epoch-s:(float|int):([+-]\d+)h#\d+>", v)
+        if m:
+            t = now + int(m.group(2)) * 3600 - 5
+            return t if m.group(1) == "float" else int(t)
+        if v == "<num:int>":
+            return 1000
+        if v == "<num:float>":
+            return 12.5
+        if v == "<str>":
+            return "text"
+        if v == "<HEX>":
+            return "0123456789abcdef"
+    return v
+
+
+def goldens():
+    out = {}
+    for f in sorted(GOLD.glob("*.json")):
+        d = json.loads(f.read_text())
+        if d.get("status") == 200 and "body_json" in d and d["method"] == "GET":
+            out.setdefault((d["path"], json.dumps(d["query"], sort_keys=True)), d)
+    return out
+
+
+def main():
+    page = Path(sys.argv[1])
+    port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 0
+    gold = goldens()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def send(self, code, body, ctype):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            path, _, qs = self.path.partition("?")
+            from urllib.parse import parse_qs
+            q = json.dumps({k: v for k, v in parse_qs(qs).items()}, sort_keys=True)
+            if path in ("/", "/index.html"):
+                return self.send(200, (page / "index.html").read_bytes(), "text/html; charset=utf-8")
+            if path == "/map.js":
+                return self.send(200, (page / "map.js").read_bytes(), "text/javascript; charset=utf-8")
+            if path == "/sw.js":
+                return self.send(200, (page / "sw.js").read_bytes(), "text/javascript; charset=utf-8")
+            if path.startswith("/fonts/") and (page / path[1:]).is_file():
+                return self.send(200, (page / path[1:]).read_bytes(), "font/woff2")
+            if path == "/api/status":
+                d = json.loads(json.dumps(gold[("/api/status", "{}")]["body_json"]))
+                body = unmask(d, time.time())
+                body["t"] = time.time()
+                now = body["t"]
+                # the reference fixture has no agent session; one made-up record makes the page draw an agent card
+                body["agents"] = [{"id": "00000000-0000-4000-8000-0000000000a1", "name": "Alpha session", "cwd": "/home/x/Code/alpha", "host": "pc", "entrypoint": "cli",
+                                   "pid": 123, "started": now - 3600, "status_t": now, "model": "claude-opus-4", "ctx": 50000, "ctx_limit": 200000, "state": "working",
+                                   "activity": {}, "jobs": [], "summary": "made-up work", "closed": False, "project": "alpha", "last_t": now - 5}]
+                return self.send(200, json.dumps(body).encode(), "application/json")
+            if path == "/api/session-go":   # the Go card's list (a route of Python's main, not in the 36e2476 goldens): none proposed
+                return self.send(200, json.dumps({"records": [], "wsl_cli": {"version": "2.1.345"}, "new_dir": "/made/up/folder"}).encode(), "application/json")
+            if path == "/api/apps":   # the Apps tab's tiles: Python's recorded answer (golden/dropped holds it since the route was once dropped)
+                return self.send(200, json.dumps(json.loads((GOLD / "dropped" / "023_apps.json").read_text())["body_json"]).encode(), "application/json")
+            if path == "/api/addons":   # the add-ons list (apps branch, not in the goldens): none installed
+                return self.send(200, b"[]", "application/json")
+            g = gold.get((path, q)) or gold.get((path, "{}"))
+            if g:
+                body = unmask(g["body_json"], time.time())
+                if path == "/api/pr-view":   # the reference fixture's pushes carry no commit subjects; real ones do
+                    for r in body.get("revs", []):
+                        r.setdefault("subjects", ["made-up commit"])
+                return self.send(200, json.dumps(body).encode(), "application/json")
+            return self.send(404, b"not found", "text/plain")
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
+    print(f"serving on http://127.0.0.1:{srv.server_address[1]}", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

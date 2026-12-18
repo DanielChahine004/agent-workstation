@@ -1,0 +1,32 @@
+{
+ "body_json": {
+  "answered": false,
+  "why": "no such session is followed"
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-security-policy": "frame-ancestors 'self'",
+  "content-type": "application/json",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "SAMEORIGIN"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "POST",
+ "path": "/api/connector/reply",
+ "query": {},
+ "request": {
+  "body": {
+   "session_id": "x",
+   "t": 1,
+   "text": "y"
+  },
+  "headers": {
+   "Accept-Encoding": "identity",
+   "Content-Type": "application/json",
+   "X-Connector-Secret": "{secret}",
+   "X-Requested-By": "jobs-dashboard"
+  }
+ },
+ "status": 404
+}

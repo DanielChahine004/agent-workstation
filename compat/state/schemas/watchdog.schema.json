@@ -1,0 +1,10 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "watchdog.schema.json",
+ "title": "watchdog",
+ "description": "problem key -> time first seen; empty when none",
+ "type": "object",
+ "additionalProperties": {
+  "type": "number"
+ }
+}

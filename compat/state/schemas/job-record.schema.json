@@ -1,0 +1,287 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "job-record.schema.json",
+ "title": "job-record",
+ "description": "One job. Keys beyond these may be present (additionalProperties open); keys listed are those job.py writes.",
+ "type": "object",
+ "properties": {
+  "id": {
+   "type": "string",
+   "description": "<MMDD-HHMMSS-xxxx>, equals the file stem",
+   "pattern": "^\\d{4}-\\d{6}-[0-9a-f]{4}$"
+  },
+  "name": {
+   "type": "string",
+   "description": "short name; job_name(cmd) unless --name"
+  },
+  "name_set": {
+   "type": "boolean",
+   "description": "true when --name was given (absent on old records)"
+  },
+  "project": {
+   "type": "string",
+   "description": "project label (cwd folder under ~/Code)"
+  },
+  "by": {
+   "type": "string",
+   "description": "--by text"
+  },
+  "session": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "CLAUDE_CODE_SESSION_ID at submit"
+  },
+  "why": {
+   "type": "string",
+   "description": "--why text"
+  },
+  "eta": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "--eta text, e.g. 40m"
+  },
+  "cmd": {
+   "type": "string",
+   "description": "the command line as one string"
+  },
+  "cwd": {
+   "type": "string",
+   "description": "working directory"
+  },
+  "gpu": {
+   "type": "boolean"
+  },
+  "threads": {
+   "type": "integer",
+   "description": "$JOB_THREADS given to the job"
+  },
+  "mem_limit": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "--mem, e.g. 8G; MemoryMax of the unit"
+  },
+  "nice": {
+   "type": "integer"
+  },
+  "after": {
+   "type": "array",
+   "description": "ids this job waits for (absent on one old record)",
+   "items": {
+    "type": "string"
+   }
+  },
+  "state": {
+   "type": "string",
+   "description": "one of the enum",
+   "enum": [
+    "held",
+    "starting",
+    "waiting",
+    "queued",
+    "running",
+    "paused",
+    "done",
+    "failed",
+    "stopped",
+    "lost",
+    "skipped",
+    "cancelled"
+   ]
+  },
+  "submitted": {
+   "type": "number",
+   "description": "unix time"
+  },
+  "log": {
+   "type": "string",
+   "description": "path of logs/<id>.log"
+  },
+  "slice": {
+   "type": "string",
+   "description": "systemd slice name"
+  },
+  "out": {
+   "type": "string",
+   "description": "--out path"
+  },
+  "force_mem": {
+   "type": "boolean"
+  },
+  "check": {
+   "type": "boolean",
+   "description": "--check"
+  },
+  "review": {
+   "type": "string",
+   "description": "--review FILE"
+  },
+  "disk": {
+   "type": "integer",
+   "description": "--disk, bytes"
+  },
+  "needs_ok": {
+   "type": "boolean",
+   "description": "held job needs the user's Start; absent for non-held"
+  },
+  "boot_id": {
+   "type": "string",
+   "description": "machine boot id when started (absent for held)"
+  },
+  "again_of": {
+   "type": "string",
+   "description": "id this held job was re-registered from (job again)"
+  },
+  "launched": {
+   "type": "number",
+   "description": "unix time the unit was started"
+  },
+  "start_by": {
+   "type": "string",
+   "description": "who started a held job"
+  },
+  "auto_started": {
+   "type": "boolean",
+   "description": "started by the idle runner"
+  },
+  "started": {
+   "type": [
+    "number",
+    "null"
+   ],
+   "description": "unix time the command began"
+  },
+  "ended": {
+   "type": [
+    "number",
+    "null"
+   ],
+   "description": "unix time"
+  },
+  "exit": {
+   "type": "integer",
+   "description": "exit code; -9 = killed/refused"
+  },
+  "cpu_sec": {
+   "type": "number"
+  },
+  "mem_peak": {
+   "type": "integer",
+   "description": "bytes"
+  },
+  "mem_need": {
+   "type": "integer",
+   "description": "bytes assumed at start"
+  },
+  "cgroup": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "unit_pid": {
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "queued_at": {
+   "type": [
+    "number",
+    "null"
+   ],
+   "description": "GPU queue entry time"
+  },
+  "gpu_wait": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "why the GPU job still waits"
+  },
+  "paused_sec": {
+   "type": "integer",
+   "description": "seconds spent paused"
+  },
+  "paused_at": {
+   "type": "number"
+  },
+  "paused_from": {},
+  "auto_paused": {
+   "type": "object",
+   "description": "memory-guard freeze: {t, reason, slice_bytes}"
+  },
+  "auto_resumed": {
+   "type": "object",
+   "description": "{t, after}"
+  },
+  "note": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "end note"
+  },
+  "reason": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "one-line failure reason, <=160 chars"
+  },
+  "hint": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "advice shown with reason"
+  },
+  "blocked": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "why a held job cannot start"
+  },
+  "stopped_by": {
+   "type": "string",
+   "description": "who stopped it"
+  },
+  "no_progress_noted": {
+   "type": "number",
+   "description": "time the no-PROGRESS notice was added"
+  },
+  "oversub_noted": {
+   "type": "boolean"
+  },
+  "stalled": {
+   "type": "boolean",
+   "description": "running job may be stuck; dropped when state != running"
+  },
+  "snooze_until": {
+   "type": "number"
+  },
+  "mem_wait": {}
+ },
+ "required": [
+  "id",
+  "name",
+  "project",
+  "by",
+  "why",
+  "cmd",
+  "cwd",
+  "gpu",
+  "threads",
+  "nice",
+  "state",
+  "submitted",
+  "log",
+  "slice"
+ ]
+}

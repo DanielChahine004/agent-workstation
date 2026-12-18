@@ -1,0 +1,48 @@
+{
+ "body_json": {
+  "background_color": "#0f1318",
+  "display": "standalone",
+  "icons": [
+   {
+    "purpose": "any",
+    "sizes": "192x192",
+    "src": "/icon-192.png?v=<mtime>",
+    "type": "image/png"
+   },
+   {
+    "purpose": "any",
+    "sizes": "512x512",
+    "src": "/icon-512.png?v=<mtime>",
+    "type": "image/png"
+   },
+   {
+    "purpose": "maskable",
+    "sizes": "512x512",
+    "src": "/icon-maskable-512.png?v=<mtime>",
+    "type": "image/png"
+   }
+  ],
+  "name": "Workstation",
+  "scope": "/",
+  "short_name": "Workstation",
+  "start_url": "/",
+  "theme_color": "#0f1318"
+ },
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-type": "application/manifest+json",
+  "x-content-type-options": "nosniff"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "//manifest.webmanifest",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 200
+}

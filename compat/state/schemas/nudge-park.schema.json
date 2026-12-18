@@ -1,0 +1,58 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "nudge-park.schema.json",
+ "title": "nudge-park",
+ "description": "Sessions parked after a nudge changed nothing.",
+ "type": "object",
+ "properties": {
+  "watch": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "object",
+    "description": "{t, title, auto, wait}",
+    "properties": {
+     "t": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "t"
+    ]
+   }
+  },
+  "parked": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "object",
+    "description": "{t, why, title, wait, last_t}",
+    "properties": {
+     "t": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "t"
+    ]
+   }
+  },
+  "house": {
+   "type": "object",
+   "description": "session id -> time of last housekeeping nudge",
+   "additionalProperties": {
+    "type": "number"
+   }
+  },
+  "last_auto": {
+   "type": [
+    "number",
+    "null"
+   ]
+  },
+  "last_manual": {
+   "type": [
+    "number",
+    "null"
+   ]
+  }
+ }
+}

@@ -1,0 +1,18 @@
+{
+ "body_text": "",
+ "headers": {
+  "content-length": "<mismatch:357!=0>",
+  "content-type": "text/html;charset=utf-8"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "HEAD",
+ "path": "/",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 501
+}

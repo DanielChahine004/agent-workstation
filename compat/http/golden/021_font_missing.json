@@ -1,0 +1,20 @@
+{
+ "body_text": "not found",
+ "headers": {
+  "cache-control": "no-store",
+  "content-length": "<body-length>",
+  "content-type": "text/plain",
+  "x-content-type-options": "nosniff"
+ },
+ "http_version": "HTTP/1.1",
+ "method": "GET",
+ "path": "/fonts/nope.woff2",
+ "query": {},
+ "request": {
+  "body": null,
+  "headers": {
+   "Accept-Encoding": "identity"
+  }
+ },
+ "status": 404
+}

@@ -1,0 +1,12 @@
+usage: job uninstall [-h] [--dry-run] [--purge]
+
+Remove exactly what `job install` wrote (listed in install.json next to config.toml).
+Logs and pid files stay unless --purge; --purge removes only those that install
+created, never a log that existed before. An install that stopped half way is undone:
+a service that is not installed or not loaded is logged and skipped.
+
+options:
+  -h, --help  show this help message and exit
+  --dry-run   remove the files, but print the systemctl, launchctl and kill calls
+              instead of running them
+  --purge     also remove the logs and pid files that install created

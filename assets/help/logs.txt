@@ -1,0 +1,9 @@
+usage: job logs [-h] [-f] [-n N] id
+
+positional arguments:
+  id
+
+options:
+  -h, --help    show this help message and exit
+  -f, --follow
+  -n N

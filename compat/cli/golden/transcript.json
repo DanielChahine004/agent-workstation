@@ -1,0 +1,950 @@
+{
+ "python_workstation_commit": "5223754a5184af89dfe70098bd759fbb1f8ace74",
+ "python_workstation_dirty": false,
+ "steps": [
+  {
+   "name": "help-run",
+   "argv": [
+    "job",
+    "run",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: job run [-h] [--why WHY] [--by BY] [--name NAME] [--project PROJECT] [--cwd CWD] [--gpu]\n               [--on MACHINE] [--code COMMIT] [--fetch GLOB] [--fetch-to DIR] [--share]\n               [--eta ETA] [--review FILE] [--threads THREADS] [--after ID] [--hold] [--auto-ok]\n               [--out PATH] [--disk SIZE] [--mem MEM] [--force-mem] [--check] [--nice NICE]\n               [--retry] [--follow | --wait]\n               ...\n\npositional arguments:\n  cmd\n\noptions:\n  -h, --help         show this help message and exit\n  --why WHY          what this run is for (required, shown to everyone)\n  --by BY            who is running it: your session title (default $JOB_BY)\n  --name NAME        short label (default: the command's first word)\n  --project PROJECT  default: the ~/Code/<project> of a script named in the command, else of --cwd\n  --cwd CWD          working directory (default: current; /mnt/c/.../Code/X maps to ~/Code/X)\n  --gpu              needs the GPU: waits for its turn, one GPU job at a time\n  --on MACHINE       run on a cluster machine from ~/.config/jobs/machines.toml (see --code,\n                     --fetch); skips this PC's memory check and GPU queue; one --on job at a time\n                     per machine unless --share\n  --code COMMIT      with --on: the pushed commit to run (default: HEAD of the job's repo);\n                     unpacked once into <root>/h_<short> on the machine\n  --fetch GLOB       with --on: after success, copy <code>/results/GLOB back (repeatable); a\n                     failed copy fails the job\n  --fetch-to DIR     with --on: where --fetch puts files (default: results/ in the job's cwd)\n  --share            with --on: run beside other jobs on the machine instead of waiting for it to\n                     be free (e.g. GPU jobs that fit together)\n  --eta ETA          expected duration, e.g. 40m or 3h\n  --review FILE      file of the independent review of this run's purpose; required for --eta over\n                     2h\n  --threads THREADS  thread pool size (default 22; the kernel shares the cores)\n  --after ID         start only after this job finishes successfully (repeatable); skipped if it\n                     does not\n  --hold             register the job but do not start it: it waits, held, until `job start ID`\n                     (or the dashboard)\n  --auto-ok          with --hold: a cheap, repeatable run already agreed in the plan, which may\n                     start by itself when the PC is idle (without it a held job waits for the\n                     user's Start)\n  --out PATH         where the job writes its output (shown by `job ls --json`; sizes --disk)\n  --disk SIZE        output size to expect, e.g. 20G: Start is refused if too little disk stays\n                     free\n  --mem MEM          hard memory cap, e.g. 8G: the job is killed above it; also the need the start\n                     check uses (default: the largest peak of its last 3 runs, else 2G, 4G with\n                     --gpu)\n  --force-mem        start even if too little memory is free now (the start check would refuse or\n                     keep it waiting)\n  --check            this run is a check (tests, a lint, a review script): if it exits above 0 the\n                     job reads \"check said no\", not a fault; a signal, time limit, memory kill or\n                     missing program still counts as broken\n  --nice NICE\n  --retry            run even if this exact command failed within a minute 3 times in the last\n                     hour\n  --follow, -f       stream the log until the job ends\n  --wait             block until done; exit status mirrors the job (exit 97 = STILL RUNNING and\n                     may be stuck, as for `job wait`; carry on with `job wait ID --through-stall`)\n",
+   "stderr": ""
+  },
+  {
+   "name": "help-ls",
+   "argv": [
+    "job",
+    "ls",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: job ls [-h] [-a] [--since WHEN] [--by NAME] [--project PROJECT] [--json]\n\noptions:\n  -h, --help         show this help message and exit\n  -a, --all          every recorded job\n  --since WHEN       jobs submitted, started or ended since 2h, 2026-12-05, 2026-12-05T08:00 or a\n                     unix time\n  --by NAME          only jobs run by this name, or by a session whose id starts with it\n  --project PROJECT  only this project's jobs\n  --json             a JSON list of every job (or those matching --since/--by/--project)\n",
+   "stderr": ""
+  },
+  {
+   "name": "help-wait",
+   "argv": [
+    "job",
+    "wait",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: job wait [-h] [--through-stall] id\n\npositional arguments:\n  id\n\noptions:\n  -h, --help       show this help message and exit\n  --through-stall  keep waiting even if the job is marked 'may be stuck' (without it, exit 97\n                   means the job is STILL RUNNING, not stopped; a job that itself failed with exit\n                   code 97 makes `job wait` exit 1)\n",
+   "stderr": ""
+  },
+  {
+   "name": "help-logs",
+   "argv": [
+    "job",
+    "logs",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: job logs [-h] [-f] [-n N] id\n\npositional arguments:\n  id\n\noptions:\n  -h, --help    show this help message and exit\n  -f, --follow\n  -n N\n",
+   "stderr": ""
+  },
+  {
+   "name": "help-stop",
+   "argv": [
+    "job",
+    "stop",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: job stop [-h] [--force] id\n\npositional arguments:\n  id\n\noptions:\n  -h, --help  show this help message and exit\n  --force     also for a job another session started\n",
+   "stderr": ""
+  },
+  {
+   "name": "help-pause",
+   "argv": [
+    "job",
+    "pause",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: job pause [-h] [--force] id\n\npositional arguments:\n  id\n\noptions:\n  -h, --help  show this help message and exit\n  --force     also for a job another session started\n",
+   "stderr": ""
+  },
+  {
+   "name": "help-resume",
+   "argv": [
+    "job",
+    "resume",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: job resume [-h] id\n\npositional arguments:\n  id\n\noptions:\n  -h, --help  show this help message and exit\n",
+   "stderr": ""
+  },
+  {
+   "name": "help-hold-ok",
+   "argv": [
+    "job",
+    "hold-ok",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: job hold-ok [-h] id\n\npositional arguments:\n  id\n\noptions:\n  -h, --help  show this help message and exit\n",
+   "stderr": ""
+  },
+  {
+   "name": "help-start",
+   "argv": [
+    "job",
+    "start",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: job start [-h] [--force-mem] id\n\npositional arguments:\n  id\n\noptions:\n  -h, --help   show this help message and exit\n  --force-mem  start even if too little memory is free now\n",
+   "stderr": ""
+  },
+  {
+   "name": "help-again",
+   "argv": [
+    "job",
+    "again",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: job again [-h] id\n\npositional arguments:\n  id\n\noptions:\n  -h, --help  show this help message and exit\n",
+   "stderr": ""
+  },
+  {
+   "name": "help-repoint",
+   "argv": [
+    "job",
+    "repoint",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: job repoint [-h] [--after RUN] [--none] [--force] id\n\npositional arguments:\n  id\n\noptions:\n  -h, --help   show this help message and exit\n  --after RUN  a run to wait for; repeat for several\n  --none       wait for nothing\n  --force      repoint even if another session started the job\n",
+   "stderr": ""
+  },
+  {
+   "name": "help-top",
+   "argv": [
+    "job",
+    "top",
+    "--help"
+   ],
+   "exit": 0,
+   "stdout": "usage: job top [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
+   "stderr": ""
+  },
+  {
+   "name": "run-no-why",
+   "argv": [
+    "job",
+    "run",
+    "--",
+    "echo",
+    "x"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "job run: --why \"what this run is for\" is required\n"
+  },
+  {
+   "name": "run-echo",
+   "argv": [
+    "job",
+    "run",
+    "--wait",
+    "--why",
+    "compat capture",
+    "--by",
+    "compat",
+    "--eta",
+    "1m",
+    "--mem",
+    "1G",
+    "--",
+    "echo",
+    "hello compat"
+   ],
+   "exit": 0,
+   "stdout": "<ID1>  [work] 22 threads  log: <STATE>/logs/<ID1>.log\n<ID1> done exit=0\n",
+   "stderr": ""
+  },
+  {
+   "name": "logs-echo",
+   "argv": [
+    "job",
+    "logs",
+    "<ID1>"
+   ],
+   "exit": 0,
+   "stdout": "### job <ID1> [work] by compat -- compat capture\n### 9999-99-99 99:99:99  cwd=<CWD>  threads=22\n### $ echo 'hello compat'\nhello compat\n\n### 9999-99-99 99:99:99 done (exit 0) after 9s\n",
+   "stderr": ""
+  },
+  {
+   "name": "run-sleep1",
+   "argv": [
+    "job",
+    "run",
+    "--wait",
+    "--why",
+    "compat capture",
+    "--by",
+    "compat",
+    "--eta",
+    "1m",
+    "--mem",
+    "1G",
+    "--",
+    "sleep",
+    "1"
+   ],
+   "exit": 0,
+   "stdout": "<ID2>  [work] 22 threads  log: <STATE>/logs/<ID2>.log\n<ID2> done exit=0\n",
+   "stderr": ""
+  },
+  {
+   "name": "run-fail",
+   "argv": [
+    "job",
+    "run",
+    "--wait",
+    "--check",
+    "--why",
+    "compat capture",
+    "--by",
+    "compat",
+    "--eta",
+    "1m",
+    "--mem",
+    "1G",
+    "--",
+    "sh",
+    "-c",
+    "echo bad >&2; exit 3"
+   ],
+   "exit": 3,
+   "stdout": "<ID3>  [work] 22 threads  log: <STATE>/logs/<ID3>.log\n<ID3> failed exit=3\nfailed: bad\n",
+   "stderr": ""
+  },
+  {
+   "name": "logs-fail",
+   "argv": [
+    "job",
+    "logs",
+    "<ID3>"
+   ],
+   "exit": 0,
+   "stdout": "### job <ID3> [work] by compat -- compat capture\n### 9999-99-99 99:99:99  cwd=<CWD>  threads=22\n### $ sh -c 'echo bad >&2; exit 3'\nbad\n\n### 9999-99-99 99:99:99 failed (exit 3) after 9s\n",
+   "stderr": ""
+  },
+  {
+   "name": "run-bg",
+   "argv": [
+    "job",
+    "run",
+    "--why",
+    "compat capture",
+    "--by",
+    "compat",
+    "--eta",
+    "1m",
+    "--mem",
+    "1G",
+    "--",
+    "sleep",
+    "60"
+   ],
+   "exit": 0,
+   "stdout": "<ID4>  [work] 22 threads  log: <STATE>/logs/<ID4>.log\n",
+   "stderr": ""
+  },
+  {
+   "name": "ls-running",
+   "argv": [
+    "job",
+    "ls"
+   ],
+   "exit": 0,
+   "stdout": "ID                PROJECT            BY                   STATE       TIME CORES    MEM THR GPU  WHY\n<ID4>             work               compat               running       9s   9.9     9U  22      compat capture\n<ID1>             work               compat               done          9s     -      -  22      compat capture\n<ID2>             work               compat               done          9s     -      -  22      compat capture\n<ID3>             work               compat               check-no      9s     -      -  22      compat capture\n",
+   "stderr": ""
+  },
+  {
+   "name": "top-running",
+   "argv": [
+    "job",
+    "top"
+   ],
+   "exit": 0,
+   "stdout": "CPU 9% of 9 threads, load 9.9  |  RAM 9U/9U, swap 9U  |  GPU 9% 9U/9U 9°C\n\nPROJECT                  RUNNING QUEUED PAUSED  CORES     MEM UNMANAGED\nwork                           1      0      0    9.9      9U       9.9\n\nID                PROJECT            BY                   STATE       TIME CORES    MEM THR GPU  WHY\n<ID4>             work               compat               running       9s   9.9     9U  22      compat capture\n",
+   "stderr": ""
+  },
+  {
+   "name": "pause",
+   "argv": [
+    "job",
+    "pause",
+    "<ID4>"
+   ],
+   "exit": 0,
+   "stdout": "<ID4> paused (CPU released, memory kept; `job resume <ID4>` continues it)\n",
+   "stderr": ""
+  },
+  {
+   "name": "ls-paused",
+   "argv": [
+    "job",
+    "ls"
+   ],
+   "exit": 0,
+   "stdout": "ID                PROJECT            BY                   STATE       TIME CORES    MEM THR GPU  WHY\n<ID4>             work               compat               paused        9s   9.9     9U  22      compat capture\n<ID1>             work               compat               done          9s     -      -  22      compat capture\n<ID2>             work               compat               done          9s     -      -  22      compat capture\n<ID3>             work               compat               check-no      9s     -      -  22      compat capture\n",
+   "stderr": ""
+  },
+  {
+   "name": "resume",
+   "argv": [
+    "job",
+    "resume",
+    "<ID4>"
+   ],
+   "exit": 0,
+   "stdout": "<ID4> resumed\n",
+   "stderr": ""
+  },
+  {
+   "name": "stop",
+   "argv": [
+    "job",
+    "stop",
+    "<ID4>"
+   ],
+   "exit": 0,
+   "stdout": "stopping <ID4> [work] sleep by compat\n<ID4> stopped\n",
+   "stderr": ""
+  },
+  {
+   "name": "wait-stopped",
+   "argv": [
+    "job",
+    "wait",
+    "<ID4>"
+   ],
+   "exit": 1,
+   "stdout": "<ID4> stopped exit=-15\n",
+   "stderr": ""
+  },
+  {
+   "name": "logs-stopped",
+   "argv": [
+    "job",
+    "logs",
+    "-n",
+    "5",
+    "<ID4>"
+   ],
+   "exit": 0,
+   "stdout": "### job <ID4> [work] by compat -- compat capture\n### 9999-99-99 99:99:99  cwd=<CWD>  threads=22\n### $ sleep 60\n\n### 9999-99-99 99:99:99 stopped (exit -15) after 9s\n",
+   "stderr": ""
+  },
+  {
+   "name": "hold",
+   "argv": [
+    "job",
+    "run",
+    "--hold",
+    "--why",
+    "compat capture",
+    "--by",
+    "compat",
+    "--eta",
+    "1m",
+    "--mem",
+    "1G",
+    "--out",
+    "out.txt",
+    "--disk",
+    "1G",
+    "--",
+    "echo",
+    "held"
+   ],
+   "exit": 0,
+   "stdout": "<ID5>  [work] held  start it with: job start <ID5>\n",
+   "stderr": ""
+  },
+  {
+   "name": "hold-second",
+   "argv": [
+    "job",
+    "run",
+    "--hold",
+    "--why",
+    "compat capture",
+    "--by",
+    "compat",
+    "--eta",
+    "1m",
+    "--mem",
+    "1G",
+    "--out",
+    "out.txt",
+    "--disk",
+    "1G",
+    "--after",
+    "<ID5>",
+    "--",
+    "echo",
+    "second"
+   ],
+   "exit": 0,
+   "stdout": "<ID6>  [work] held  after <ID5>  start it with: job start <ID6>\n",
+   "stderr": ""
+  },
+  {
+   "name": "ls-held",
+   "argv": [
+    "job",
+    "ls"
+   ],
+   "exit": 0,
+   "stdout": "ID                PROJECT            BY                   STATE       TIME CORES    MEM THR GPU  WHY\n<ID5>             work               compat               held           -     -      -  22      compat capture\n<ID6>             work               compat               held           -     -      -  22      compat capture\n<ID1>             work               compat               done          9s     -      -  22      compat capture\n<ID2>             work               compat               done          9s     -      -  22      compat capture\n<ID3>             work               compat               check-no      9s     -      -  22      compat capture\n<ID4>             work               compat               stopped       9s     -      -  22      compat capture\n",
+   "stderr": ""
+  },
+  {
+   "name": "repoint-none",
+   "argv": [
+    "job",
+    "repoint",
+    "<ID6>",
+    "--none"
+   ],
+   "exit": 0,
+   "stdout": "<ID6> (compat capture) repointed: waited for compat capture (<ID5>); now waits for nothing\n",
+   "stderr": ""
+  },
+  {
+   "name": "repoint-after",
+   "argv": [
+    "job",
+    "repoint",
+    "<ID6>",
+    "--after",
+    "<ID5>"
+   ],
+   "exit": 0,
+   "stdout": "<ID6> (compat capture) repointed: waited for nothing; now waits for compat capture (<ID5>)\n",
+   "stderr": ""
+  },
+  {
+   "name": "hold-ok",
+   "argv": [
+    "job",
+    "hold-ok",
+    "<ID5>"
+   ],
+   "exit": 0,
+   "stdout": "<ID5> may start by itself when the PC is idle\n",
+   "stderr": ""
+  },
+  {
+   "name": "needs-ok",
+   "argv": [
+    "job",
+    "needs-ok",
+    "<ID5>"
+   ],
+   "exit": 0,
+   "stdout": "<ID5> needs your OK before it starts\n",
+   "stderr": ""
+  },
+  {
+   "name": "start",
+   "argv": [
+    "job",
+    "start",
+    "<ID5>"
+   ],
+   "exit": 0,
+   "stdout": "started <ID5>\n",
+   "stderr": ""
+  },
+  {
+   "name": "wait-held",
+   "argv": [
+    "job",
+    "wait",
+    "<ID5>"
+   ],
+   "exit": 0,
+   "stdout": "<ID5> done exit=0\n",
+   "stderr": ""
+  },
+  {
+   "name": "again",
+   "argv": [
+    "job",
+    "again",
+    "<ID5>"
+   ],
+   "exit": 0,
+   "stdout": "<ID7>  held; start it with: job start <ID7>\n",
+   "stderr": ""
+  },
+  {
+   "name": "ls-after-again",
+   "argv": [
+    "job",
+    "ls"
+   ],
+   "exit": 0,
+   "stdout": "ID                PROJECT            BY                   STATE       TIME CORES    MEM THR GPU  WHY\n<ID6>             work               compat               held           -     -      -  22      compat capture\n<ID7>             work               compat               held           -     -      -  22      compat capture\n<ID1>             work               compat               done          9s     -      -  22      compat capture\n<ID2>             work               compat               done          9s     -      -  22      compat capture\n<ID3>             work               compat               check-no      9s     -      -  22      compat capture\n<ID4>             work               compat               stopped       9s     -      -  22      compat capture\n<ID5>             work               compat               done          9s     -      -  22      compat capture\n",
+   "stderr": ""
+  },
+  {
+   "name": "stop-held",
+   "argv": [
+    "job",
+    "stop",
+    "<ID7>"
+   ],
+   "exit": 0,
+   "stdout": "<ID7> cancelled\n",
+   "stderr": ""
+  },
+  {
+   "name": "ls-all",
+   "argv": [
+    "job",
+    "ls",
+    "-a"
+   ],
+   "exit": 0,
+   "stdout": "ID                PROJECT            BY                   STATE       TIME CORES    MEM THR GPU  WHY\n<ID1>             work               compat               done          9s     -      -  22      compat capture\n<ID2>             work               compat               done          9s     -      -  22      compat capture\n<ID3>             work               compat               check-no      9s     -      -  22      compat capture\n<ID4>             work               compat               stopped       9s     -      -  22      compat capture\n<ID5>             work               compat               done          9s     -      -  22      compat capture\n<ID6>             work               compat               held          9s     -      -  22      compat capture\n<ID7>             work               compat               cancelled      9s     -      -  22      compat capture\n",
+   "stderr": ""
+  },
+  {
+   "name": "ls-json",
+   "argv": [
+    "job",
+    "ls",
+    "--json"
+   ],
+   "exit": 0,
+   "stdout": "[\n {\n  \"again_of\": null,\n  \"auto_paused\": null,\n  \"blocked\": null,\n  \"check\": null,\n  \"cmd\": \"echo 'hello compat'\",\n  \"cwd\": \"<CWD>\",\n  \"ended\": \"<epoch-s:float:+0d>\",\n  \"exit\": 0,\n  \"fail_kind\": null,\n  \"id\": \"<ID1>\",\n  \"log\": \"<STATE>/logs/<ID1>.log\",\n  \"mem_wait\": null,\n  \"name\": \"echo\",\n  \"out\": null,\n  \"out_exists\": null,\n  \"project\": \"work\",\n  \"reason\": null,\n  \"reboot\": false,\n  \"start_by\": null,\n  \"started\": \"<epoch-s:float:+0d>\",\n  \"state\": \"done\",\n  \"submitted\": \"<epoch-s:float:+0d>\",\n  \"why\": \"compat capture\"\n },\n {\n  \"again_of\": null,\n  \"auto_paused\": null,\n  \"blocked\": null,\n  \"check\": null,\n  \"cmd\": \"sleep 1\",\n  \"cwd\": \"<CWD>\",\n  \"ended\": \"<epoch-s:float:+0d>\",\n  \"exit\": 0,\n  \"fail_kind\": null,\n  \"id\": \"<ID2>\",\n  \"log\": \"<STATE>/logs/<ID2>.log\",\n  \"mem_wait\": null,\n  \"name\": \"sleep\",\n  \"out\": null,\n  \"out_exists\": null,\n  \"project\": \"work\",\n  \"reason\": null,\n  \"reboot\": false,\n  \"start_by\": null,\n  \"started\": \"<epoch-s:float:+0d>\",\n  \"state\": \"done\",\n  \"submitted\": \"<epoch-s:float:+0d>\",\n  \"why\": \"compat capture\"\n },\n {\n  \"again_of\": null,\n  \"auto_paused\": null,\n  \"blocked\": null,\n  \"check\": true,\n  \"cmd\": \"sh -c 'echo bad >&2; exit 3'\",\n  \"cwd\": \"<CWD>\",\n  \"ended\": \"<epoch-s:float:+0d>\",\n  \"exit\": 3,\n  \"fail_kind\": \"check\",\n  \"id\": \"<ID3>\",\n  \"log\": \"<STATE>/logs/<ID3>.log\",\n  \"mem_wait\": null,\n  \"name\": \"exit\",\n  \"out\": null,\n  \"out_exists\": null,\n  \"project\": \"work\",\n  \"reason\": \"bad\",\n  \"reboot\": false,\n  \"start_by\": null,\n  \"started\": \"<epoch-s:float:+0d>\",\n  \"state\": \"failed\",\n  \"submitted\": \"<epoch-s:float:+0d>\",\n  \"why\": \"compat capture\"\n },\n {\n  \"again_of\": null,\n  \"auto_paused\": null,\n  \"blocked\": null,\n  \"check\": null,\n  \"cmd\": \"sleep 60\",\n  \"cwd\": \"<CWD>\",\n  \"ended\": \"<epoch-s:float:+0d>\",\n  \"exit\": -15,\n  \"fail_kind\": null,\n  \"id\": \"<ID4>\",\n  \"log\": \"<STATE>/logs/<ID4>.log\",\n  \"mem_wait\": null,\n  \"name\": \"sleep\",\n  \"out\": null,\n  \"out_exists\": null,\n  \"project\": \"work\",\n  \"reason\": null,\n  \"reboot\": false,\n  \"start_by\": null,\n  \"started\": \"<epoch-s:float:+0d>\",\n  \"state\": \"stopped\",\n  \"submitted\": \"<epoch-s:float:+0d>\",\n  \"why\": \"compat capture\"\n },\n {\n  \"again_of\": null,\n  \"auto_paused\": null,\n  \"blocked\": null,\n  \"check\": null,\n  \"cmd\": \"echo held\",\n  \"cwd\": \"<CWD>\",\n  \"ended\": \"<epoch-s:float:+0d>\",\n  \"exit\": 0,\n  \"fail_kind\": null,\n  \"id\": \"<ID5>\",\n  \"log\": \"<STATE>/logs/<ID5>.log\",\n  \"mem_wait\": null,\n  \"name\": \"echo held\",\n  \"out\": \"<CWD>/out.txt\",\n  \"out_exists\": false,\n  \"project\": \"work\",\n  \"reason\": null,\n  \"reboot\": false,\n  \"start_by\": \"compat\",\n  \"started\": \"<epoch-s:float:+0d>\",\n  \"state\": \"done\",\n  \"submitted\": \"<epoch-s:float:+0d>\",\n  \"why\": \"compat capture\"\n },\n {\n  \"again_of\": null,\n  \"auto_paused\": null,\n  \"blocked\": null,\n  \"check\": null,\n  \"cmd\": \"echo second\",\n  \"cwd\": \"<CWD>\",\n  \"ended\": null,\n  \"exit\": null,\n  \"fail_kind\": null,\n  \"id\": \"<ID6>\",\n  \"log\": \"<STATE>/logs/<ID6>.log\",\n  \"mem_wait\": null,\n  \"name\": \"echo second\",\n  \"out\": \"<CWD>/out.txt\",\n  \"out_exists\": false,\n  \"project\": \"work\",\n  \"reason\": null,\n  \"reboot\": false,\n  \"start_by\": null,\n  \"started\": null,\n  \"state\": \"held\",\n  \"submitted\": \"<epoch-s:float:+0d>\",\n  \"why\": \"compat capture\"\n },\n {\n  \"again_of\": \"<ID5>\",\n  \"auto_paused\": null,\n  \"blocked\": null,\n  \"check\": null,\n  \"cmd\": \"echo held\",\n  \"cwd\": \"<CWD>\",\n  \"ended\": \"<epoch-s:float:+0d>\",\n  \"exit\": null,\n  \"fail_kind\": null,\n  \"id\": \"<ID7>\",\n  \"log\": \"<STATE>/logs/<ID7>.log\",\n  \"mem_wait\": null,\n  \"name\": \"echo held\",\n  \"out\": \"<CWD>/out.txt\",\n  \"out_exists\": false,\n  \"project\": \"work\",\n  \"reason\": null,\n  \"reboot\": false,\n  \"start_by\": null,\n  \"started\": null,\n  \"state\": \"cancelled\",\n  \"submitted\": \"<epoch-s:float:+0d>\",\n  \"why\": \"compat capture\"\n }\n]\n",
+   "stderr": ""
+  },
+  {
+   "name": "ls-by",
+   "argv": [
+    "job",
+    "ls",
+    "--by",
+    "compat"
+   ],
+   "exit": 0,
+   "stdout": "<ID1>  done      [work] echo  compat capture\n<ID2>  done      [work] sleep  compat capture\n<ID3>  check-no  [work] exit  compat capture\n<ID4>  stopped   [work] sleep  compat capture\n<ID5>  done      [work] echo held  compat capture\n<ID6>  held      [work] echo second  compat capture\n<ID7>  cancelled [work] echo held  compat capture\n",
+   "stderr": ""
+  },
+  {
+   "name": "ls-by-none",
+   "argv": [
+    "job",
+    "ls",
+    "--by",
+    "nobody"
+   ],
+   "exit": 0,
+   "stdout": "",
+   "stderr": ""
+  },
+  {
+   "name": "ls-since",
+   "argv": [
+    "job",
+    "ls",
+    "--since",
+    "1h"
+   ],
+   "exit": 0,
+   "stdout": "<ID1>  done      [work] echo  compat capture\n<ID2>  done      [work] sleep  compat capture\n<ID3>  check-no  [work] exit  compat capture\n<ID4>  stopped   [work] sleep  compat capture\n<ID5>  done      [work] echo held  compat capture\n<ID6>  held      [work] echo second  compat capture\n<ID7>  cancelled [work] echo held  compat capture\n",
+   "stderr": ""
+  },
+  {
+   "name": "ls-since-future",
+   "argv": [
+    "job",
+    "ls",
+    "--since",
+    "2099-01-01"
+   ],
+   "exit": 0,
+   "stdout": "",
+   "stderr": ""
+  },
+  {
+   "name": "ls-since-bad",
+   "argv": [
+    "job",
+    "ls",
+    "--since",
+    "not-a-time"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "job ls: --since like 9h, 2026-12-05 or 2026-12-05T08:00, not 'not-a-time'\n"
+  },
+  {
+   "name": "ls-project",
+   "argv": [
+    "job",
+    "ls",
+    "--project",
+    "work"
+   ],
+   "exit": 0,
+   "stdout": "<ID1>  done      [work] echo  compat capture\n<ID2>  done      [work] sleep  compat capture\n<ID3>  check-no  [work] exit  compat capture\n<ID4>  stopped   [work] sleep  compat capture\n<ID5>  done      [work] echo held  compat capture\n<ID6>  held      [work] echo second  compat capture\n<ID7>  cancelled [work] echo held  compat capture\n",
+   "stderr": ""
+  },
+  {
+   "name": "ls-project-none",
+   "argv": [
+    "job",
+    "ls",
+    "--project",
+    "nowhere"
+   ],
+   "exit": 0,
+   "stdout": "",
+   "stderr": ""
+  },
+  {
+   "name": "ls-json-project",
+   "argv": [
+    "job",
+    "ls",
+    "--json",
+    "--project",
+    "work",
+    "--since",
+    "1h"
+   ],
+   "exit": 0,
+   "stdout": "[\n {\n  \"again_of\": null,\n  \"auto_paused\": null,\n  \"blocked\": null,\n  \"check\": null,\n  \"cmd\": \"echo 'hello compat'\",\n  \"cwd\": \"<CWD>\",\n  \"ended\": \"<epoch-s:float:+0d>\",\n  \"exit\": 0,\n  \"fail_kind\": null,\n  \"id\": \"<ID1>\",\n  \"log\": \"<STATE>/logs/<ID1>.log\",\n  \"mem_wait\": null,\n  \"name\": \"echo\",\n  \"out\": null,\n  \"out_exists\": null,\n  \"project\": \"work\",\n  \"reason\": null,\n  \"reboot\": false,\n  \"start_by\": null,\n  \"started\": \"<epoch-s:float:+0d>\",\n  \"state\": \"done\",\n  \"submitted\": \"<epoch-s:float:+0d>\",\n  \"why\": \"compat capture\"\n },\n {\n  \"again_of\": null,\n  \"auto_paused\": null,\n  \"blocked\": null,\n  \"check\": null,\n  \"cmd\": \"sleep 1\",\n  \"cwd\": \"<CWD>\",\n  \"ended\": \"<epoch-s:float:+0d>\",\n  \"exit\": 0,\n  \"fail_kind\": null,\n  \"id\": \"<ID2>\",\n  \"log\": \"<STATE>/logs/<ID2>.log\",\n  \"mem_wait\": null,\n  \"name\": \"sleep\",\n  \"out\": null,\n  \"out_exists\": null,\n  \"project\": \"work\",\n  \"reason\": null,\n  \"reboot\": false,\n  \"start_by\": null,\n  \"started\": \"<epoch-s:float:+0d>\",\n  \"state\": \"done\",\n  \"submitted\": \"<epoch-s:float:+0d>\",\n  \"why\": \"compat capture\"\n },\n {\n  \"again_of\": null,\n  \"auto_paused\": null,\n  \"blocked\": null,\n  \"check\": true,\n  \"cmd\": \"sh -c 'echo bad >&2; exit 3'\",\n  \"cwd\": \"<CWD>\",\n  \"ended\": \"<epoch-s:float:+0d>\",\n  \"exit\": 3,\n  \"fail_kind\": \"check\",\n  \"id\": \"<ID3>\",\n  \"log\": \"<STATE>/logs/<ID3>.log\",\n  \"mem_wait\": null,\n  \"name\": \"exit\",\n  \"out\": null,\n  \"out_exists\": null,\n  \"project\": \"work\",\n  \"reason\": \"bad\",\n  \"reboot\": false,\n  \"start_by\": null,\n  \"started\": \"<epoch-s:float:+0d>\",\n  \"state\": \"failed\",\n  \"submitted\": \"<epoch-s:float:+0d>\",\n  \"why\": \"compat capture\"\n },\n {\n  \"again_of\": null,\n  \"auto_paused\": null,\n  \"blocked\": null,\n  \"check\": null,\n  \"cmd\": \"sleep 60\",\n  \"cwd\": \"<CWD>\",\n  \"ended\": \"<epoch-s:float:+0d>\",\n  \"exit\": -15,\n  \"fail_kind\": null,\n  \"id\": \"<ID4>\",\n  \"log\": \"<STATE>/logs/<ID4>.log\",\n  \"mem_wait\": null,\n  \"name\": \"sleep\",\n  \"out\": null,\n  \"out_exists\": null,\n  \"project\": \"work\",\n  \"reason\": null,\n  \"reboot\": false,\n  \"start_by\": null,\n  \"started\": \"<epoch-s:float:+0d>\",\n  \"state\": \"stopped\",\n  \"submitted\": \"<epoch-s:float:+0d>\",\n  \"why\": \"compat capture\"\n },\n {\n  \"again_of\": null,\n  \"auto_paused\": null,\n  \"blocked\": null,\n  \"check\": null,\n  \"cmd\": \"echo held\",\n  \"cwd\": \"<CWD>\",\n  \"ended\": \"<epoch-s:float:+0d>\",\n  \"exit\": 0,\n  \"fail_kind\": null,\n  \"id\": \"<ID5>\",\n  \"log\": \"<STATE>/logs/<ID5>.log\",\n  \"mem_wait\": null,\n  \"name\": \"echo held\",\n  \"out\": \"<CWD>/out.txt\",\n  \"out_exists\": false,\n  \"project\": \"work\",\n  \"reason\": null,\n  \"reboot\": false,\n  \"start_by\": \"compat\",\n  \"started\": \"<epoch-s:float:+0d>\",\n  \"state\": \"done\",\n  \"submitted\": \"<epoch-s:float:+0d>\",\n  \"why\": \"compat capture\"\n },\n {\n  \"again_of\": null,\n  \"auto_paused\": null,\n  \"blocked\": null,\n  \"check\": null,\n  \"cmd\": \"echo second\",\n  \"cwd\": \"<CWD>\",\n  \"ended\": null,\n  \"exit\": null,\n  \"fail_kind\": null,\n  \"id\": \"<ID6>\",\n  \"log\": \"<STATE>/logs/<ID6>.log\",\n  \"mem_wait\": null,\n  \"name\": \"echo second\",\n  \"out\": \"<CWD>/out.txt\",\n  \"out_exists\": false,\n  \"project\": \"work\",\n  \"reason\": null,\n  \"reboot\": false,\n  \"start_by\": null,\n  \"started\": null,\n  \"state\": \"held\",\n  \"submitted\": \"<epoch-s:float:+0d>\",\n  \"why\": \"compat capture\"\n },\n {\n  \"again_of\": \"<ID5>\",\n  \"auto_paused\": null,\n  \"blocked\": null,\n  \"check\": null,\n  \"cmd\": \"echo held\",\n  \"cwd\": \"<CWD>\",\n  \"ended\": \"<epoch-s:float:+0d>\",\n  \"exit\": null,\n  \"fail_kind\": null,\n  \"id\": \"<ID7>\",\n  \"log\": \"<STATE>/logs/<ID7>.log\",\n  \"mem_wait\": null,\n  \"name\": \"echo held\",\n  \"out\": \"<CWD>/out.txt\",\n  \"out_exists\": false,\n  \"project\": \"work\",\n  \"reason\": null,\n  \"reboot\": false,\n  \"start_by\": null,\n  \"started\": null,\n  \"state\": \"cancelled\",\n  \"submitted\": \"<epoch-s:float:+0d>\",\n  \"why\": \"compat capture\"\n }\n]\n",
+   "stderr": ""
+  },
+  {
+   "name": "top",
+   "argv": [
+    "job",
+    "top"
+   ],
+   "exit": 0,
+   "stdout": "CPU 9% of 9 threads, load 9.9  |  RAM 9U/9U, swap 9U  |  GPU 9% 9U/9U 9°C\n\nPROJECT                  RUNNING QUEUED PAUSED  CORES     MEM UNMANAGED\n\nID                PROJECT            BY                   STATE       TIME CORES    MEM THR GPU  WHY\n",
+   "stderr": ""
+  },
+  {
+   "name": "run-follow",
+   "argv": [
+    "job",
+    "run",
+    "--follow",
+    "--why",
+    "compat capture",
+    "--by",
+    "compat",
+    "--eta",
+    "1m",
+    "--mem",
+    "1G",
+    "--",
+    "sh",
+    "-c",
+    "echo followed; sleep 1; echo end"
+   ],
+   "exit": 0,
+   "stdout": "<ID8>  [work] 22 threads  log: <STATE>/logs/<ID8>.log\n### job <ID8> [work] by compat -- compat capture\n### 9999-99-99 99:99:99  cwd=<CWD>  threads=22\n### $ sh -c 'echo followed; sleep 1; echo end'\nfollowed\nend\n\n### 9999-99-99 99:99:99 done (exit 0) after 9s\n",
+   "stderr": ""
+  },
+  {
+   "name": "run-logs-f",
+   "argv": [
+    "job",
+    "run",
+    "--why",
+    "compat capture",
+    "--by",
+    "compat",
+    "--eta",
+    "1m",
+    "--mem",
+    "1G",
+    "--",
+    "sh",
+    "-c",
+    "echo line1; sleep 2; echo line2"
+   ],
+   "exit": 0,
+   "stdout": "<ID9>  [work] 22 threads  log: <STATE>/logs/<ID9>.log\n",
+   "stderr": ""
+  },
+  {
+   "name": "logs-f",
+   "argv": [
+    "job",
+    "logs",
+    "-f",
+    "<ID9>"
+   ],
+   "exit": 0,
+   "stdout": "### job <ID9> [work] by compat -- compat capture\n### 9999-99-99 99:99:99  cwd=<CWD>  threads=22\n### $ sh -c 'echo line1; sleep 2; echo line2'\nline1\nline2\n\n### 9999-99-99 99:99:99 done (exit 0) after 9s\n",
+   "stderr": ""
+  },
+  {
+   "name": "logs-f-ended",
+   "argv": [
+    "job",
+    "logs",
+    "-f",
+    "-n",
+    "1",
+    "<ID9>"
+   ],
+   "exit": 0,
+   "stdout": "### 9999-99-99 99:99:99 done (exit 0) after 9s\n",
+   "stderr": ""
+  },
+  {
+   "name": "run-stall",
+   "argv": [
+    "job",
+    "run",
+    "--why",
+    "compat capture",
+    "--by",
+    "compat",
+    "--eta",
+    "1m",
+    "--mem",
+    "1G",
+    "--",
+    "sh",
+    "-c",
+    "while [ ! -e release ]; do sleep 0.2; done"
+   ],
+   "exit": 0,
+   "stdout": "<ID10>  [work] 22 threads  log: <STATE>/logs/<ID10>.log\n",
+   "stderr": ""
+  },
+  {
+   "name": "wait-stalled",
+   "argv": [
+    "job",
+    "wait",
+    "<ID10>"
+   ],
+   "exit": 97,
+   "stdout": "<ID10> still running. May be stuck: no output for 1 min, low activity, past the expected time of 9m. Not stopped. Check: job logs <ID10>. Keep waiting: job wait <ID10> --through-stall (exit 97)\n",
+   "stderr": ""
+  },
+  {
+   "name": "wait-through-stall",
+   "argv": [
+    "job",
+    "wait",
+    "--through-stall",
+    "<ID10>"
+   ],
+   "exit": 0,
+   "stdout": "<ID10> done exit=0\n",
+   "stderr": ""
+  },
+  {
+   "name": "run-exit97",
+   "argv": [
+    "job",
+    "run",
+    "--wait",
+    "--check",
+    "--why",
+    "compat capture",
+    "--by",
+    "compat",
+    "--eta",
+    "1m",
+    "--mem",
+    "1G",
+    "--",
+    "sh",
+    "-c",
+    "exit 97"
+   ],
+   "exit": 1,
+   "stdout": "<ID11>  [work] 22 threads  log: <STATE>/logs/<ID11>.log\n<ID11> failed exit=97\nthe job itself failed with exit code 97 (it has ended; `job wait` exits 1, not 97)\n",
+   "stderr": ""
+  },
+  {
+   "name": "run-other",
+   "argv": [
+    "job",
+    "run",
+    "--why",
+    "compat capture",
+    "--by",
+    "compat",
+    "--eta",
+    "1m",
+    "--mem",
+    "1G",
+    "--",
+    "sleep",
+    "60"
+   ],
+   "exit": 0,
+   "stdout": "<ID12>  [work] 22 threads  log: <STATE>/logs/<ID12>.log\n",
+   "stderr": ""
+  },
+  {
+   "name": "stop-other-refused",
+   "argv": [
+    "job",
+    "stop",
+    "<ID12>"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "job stop: <ID12> was started by another session (compat); add --force to stop it anyway\n"
+  },
+  {
+   "name": "pause-other-refused",
+   "argv": [
+    "job",
+    "pause",
+    "<ID12>"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "job pause: <ID12> was started by another session (compat); add --force to pause it anyway\n"
+  },
+  {
+   "name": "pause-other-force",
+   "argv": [
+    "job",
+    "pause",
+    "--force",
+    "<ID12>"
+   ],
+   "exit": 0,
+   "stdout": "<ID12> paused (CPU released, memory kept; `job resume <ID12>` continues it)\n",
+   "stderr": ""
+  },
+  {
+   "name": "resume-other",
+   "argv": [
+    "job",
+    "resume",
+    "<ID12>"
+   ],
+   "exit": 0,
+   "stdout": "<ID12> resumed\n",
+   "stderr": ""
+  },
+  {
+   "name": "stop-own",
+   "argv": [
+    "job",
+    "stop",
+    "<ID12>"
+   ],
+   "exit": 0,
+   "stdout": "stopping <ID12> [work] sleep by compat\n<ID12> stopped\n",
+   "stderr": ""
+  },
+  {
+   "name": "run-other2",
+   "argv": [
+    "job",
+    "run",
+    "--why",
+    "compat capture",
+    "--by",
+    "compat",
+    "--eta",
+    "1m",
+    "--mem",
+    "1G",
+    "--",
+    "sleep",
+    "60"
+   ],
+   "exit": 0,
+   "stdout": "<ID13>  [work] 22 threads  log: <STATE>/logs/<ID13>.log\n",
+   "stderr": ""
+  },
+  {
+   "name": "stop-other-force",
+   "argv": [
+    "job",
+    "stop",
+    "--force",
+    "<ID13>"
+   ],
+   "exit": 0,
+   "stdout": "stopping <ID13> [work] sleep by compat\n<ID13> stopped\n",
+   "stderr": ""
+  },
+  {
+   "name": "wait-unknown",
+   "argv": [
+    "job",
+    "wait",
+    "<ID14>"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "job: no job matches '<ID14>' (see `job ls -a`)\n"
+  },
+  {
+   "name": "stop-unknown",
+   "argv": [
+    "job",
+    "stop",
+    "<ID14>"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "job: no job matches '<ID14>' (see `job ls -a`)\n"
+  },
+  {
+   "name": "logs-unknown",
+   "argv": [
+    "job",
+    "logs",
+    "<ID14>"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "job: no job matches '<ID14>' (see `job ls -a`)\n"
+  },
+  {
+   "name": "start-unknown",
+   "argv": [
+    "job",
+    "start",
+    "<ID14>"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "job: no job matches '<ID14>' (see `job ls -a`)\n"
+  },
+  {
+   "name": "again-unknown",
+   "argv": [
+    "job",
+    "again",
+    "<ID14>"
+   ],
+   "exit": 1,
+   "stdout": "",
+   "stderr": "job: no job matches '<ID14>' (see `job ls -a`)\n"
+  }
+ ]
+}
