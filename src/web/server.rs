@@ -463,9 +463,8 @@ pub fn serve(ctx: Ctx, host: &str, port: u16) -> Res<i32> {
     app.docs.load()?;
     let mut sampler = Sampler::new(when::now(), Arc::clone(&app.storage));
     app.storage.start_loops().map_err(|e| Fail::Msg(format!("job serve: {e}")))?;
-    let first: Sample = sampler.sample(&app.ctx, &app.agents)?;
-    app.plan.spend.add_sample(&first.v);
-    app.set_latest(Ok(Arc::new(first)));
+    // a failed first reading (a slow `nvidia-smi`, say) is reported like any later one, and the server still starts (20 Dec 2026)
+    sample_once(&app, &mut sampler);
     super::upstream::handlers::start_threads(&app).map_err(|e| Fail::Msg(format!("job serve: cannot start a thread: {e}")))?;
     let addr = listener.local_addr().map_err(|e| Fail::Msg(format!("job serve: the server has no address: {e}")))?;
     println!("serving on http://{addr}");
