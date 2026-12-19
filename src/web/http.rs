@@ -206,7 +206,9 @@ pub fn finish(mut o: Out, req: &Req) -> Resp {
     // not an event stream (read as it arrives) and not an answer that already names its encoding (a proxied app answer)
     let named = o.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("Content-Encoding"));
     let zippable = (o.gz || (text_like && !ctype.starts_with("text/event-stream"))) && !o.encoded && !named;
-    let zipped = zippable && body.len() > 1024 && req.accepts_gzip();
+    // a cache must key such an answer on Accept-Encoding, whether this client asked for gzip or not
+    let varies = zippable && body.len() > 1024;
+    let zipped = varies && req.accepts_gzip();
     if zipped {
         body = gzip(&body, 5);
     }
@@ -222,7 +224,7 @@ pub fn finish(mut o: Out, req: &Req) -> Resp {
         h.push(("Cache-Control".into(), "no-store".into()));
     }
     let mut extra = o.headers;
-    if zippable && body.len() > 1024 && !has(&extra, "Vary") {
+    if varies && !has(&extra, "Vary") {
         extra.push(("Vary".into(), "Accept-Encoding".into()));
     }
     // hardening: nosniff everywhere; the page itself is never framed; HTML and /api/* may be framed by the same origin only
