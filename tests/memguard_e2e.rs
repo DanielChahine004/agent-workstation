@@ -155,6 +155,11 @@ fn a_growing_test_job_is_frozen_near_the_lowered_cap_and_thawed_when_memory_free
     let rb = fx.wait(&b, "thawed by the guard", |r| r.state() == "running" && r.get("auto_resumed").is_some()); // the guard writes auto_resumed just after the thaw
     assert!(rb.get("auto_paused").is_none(), "{}", rb.to_text());
     assert!(!Fx::frozen(&rb), "cgroup still frozen");
+    // the guard prints its line just after writing the record, so give the line a moment (a full test run once read it too early)
+    let t0 = std::time::Instant::now();
+    while !guard_out().contains(&format!("thawed {b} after ")) && t0.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     assert!(guard_out().contains(&format!("thawed {b} after ")), "{}", guard_out());
     assert!(std::fs::read_to_string(fx.state.log_path(&b)).unwrap().contains(" resumed by the memory guard after "));
 }
