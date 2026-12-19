@@ -12,6 +12,7 @@ pub mod util;
 #[cfg(test)]
 pub mod testutil;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Seconds since the epoch; tests inject their own.
@@ -53,6 +54,35 @@ impl Claude for Unconfigured {
     }
 }
 
+/// A machine whose configuration names no `claude` (a fresh install): the gauges ask the `claude` the Setup page finds, looked up
+/// again at each call, so a Claude Code installed after the dashboard started is used without a restart.
+struct Found {
+    search: crate::web::setup::Search,
+    cwd: PathBuf,
+}
+
+impl Found {
+    fn cli(&self) -> Result<ClaudeCli, String> {
+        let exe = self.search.claude().ok_or("Claude Code is not installed on this machine: install it on the Setup page (Machine → Setup)")?;
+        Ok(ClaudeCli { exe: exe.display().to_string(), cwd: self.cwd.clone() })
+    }
+}
+
+impl Claude for Found {
+    fn usage(&self) -> Result<String, String> {
+        self.cli()?.usage()
+    }
+    fn version(&self) -> Result<String, String> {
+        self.cli()?.version()
+    }
+    fn auth_status(&self) -> Result<String, String> {
+        self.cli()?.auth_status()
+    }
+    fn login(&self) -> Result<Login, String> {
+        self.cli()?.login()
+    }
+}
+
 /// Everything the gauges keep, shared by the routes and the poll threads.
 pub struct Plan {
     pub usage: PlanUsage,
@@ -74,7 +104,8 @@ fn claude_of(ctx: &Ctx) -> Arc<dyn Claude> {
         // the WSL `claude` is asked only when the configuration names it: Python always asks the Windows claude.exe, so a default
         // would quietly ask another program than the one whose answers the page is used to (stage 5 review F)
         (None, _) if cfg.claude_cmd_set => Arc::new(ClaudeCli { exe: cfg.claude_cmd.clone(), cwd: own }),
-        (None, _) => Arc::new(Unconfigured("no `claude` is configured for the gauges: set claude_win_exe and claude_win_cwd (JOBS_CLAUDE_EXE and JOB_CLAUDE_WIN_CWD) for the Windows claude Python runs, or claude_cmd (JOBS_CLAUDE_WSL) for a claude on this side".into())),
+        // none named (a fresh install): the `claude` this machine has, as the Setup page finds it
+        (None, _) => Arc::new(Found { search: crate::web::setup::Search::system(&ctx.home), cwd: own }),
     }
 }
 
@@ -194,19 +225,19 @@ mod tests {
     }
 
     #[test]
-    fn no_claude_is_asked_unless_the_configuration_names_one() {
-        // Python always runs the Windows claude.exe; a default WSL `claude` would answer for another program (stage 5 review F, high)
-        let c = claude_of(&ctx(""));
-        for why in [c.usage(), c.version(), c.auth_status()] {
-            let e = why.unwrap_err();
-            assert!(e.contains("no `claude` is configured") && e.contains("claude_win_exe") && e.contains("claude_cmd"), "{e}");
-        }
-        // the Windows exe without its folder: named
-        let e = claude_of(&ctx("claude_win_exe = \"claude.exe\"\n")).usage().unwrap_err();
-        assert!(e.contains("claude_win_cwd"), "{e}");
-        // a claude named on purpose is asked (here a program that does not exist: the error is its own, not "not configured")
-        let e = claude_of(&ctx("claude_cmd = \"/nonexistent/claude-for-the-test\"\n")).usage().unwrap_err();
-        assert!(!e.contains("is configured"), "{e}");
+    fn a_fresh_install_asks_the_claude_the_setup_page_finds_and_says_so_when_there_is_none() {
+        // 20 Dec 2026: a fresh install put Claude Code in ~/.local/bin, but the gauges asked only a configured claude: "not available"
+        let d = crate::core::testutil::scratch("plan-mod-found");
+        let bin = d.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let f = Found { search: crate::web::setup::Search { dirs: vec![bin.clone()], tailscale_apps: vec![] }, cwd: d.clone() };
+        let e = f.version().unwrap_err();
+        assert!(e.contains("not installed") && e.contains("Setup page"), "{e}");
+        let exe = bin.join("claude");
+        std::fs::write(&exe, "#!/bin/sh\necho 2.1.9 '(Claude Code)'\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(f.version().unwrap().contains("2.1.9"), "a Claude Code installed after start is used without a restart");
     }
 
     #[test]

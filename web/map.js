@@ -2482,6 +2482,7 @@
     draw();
   }
   window.addEventListener("status", (ev) => { snap = ev.detail || snap; draw(); });
-  setInterval(poll, POLL_MS);
+  // no cluster configured: the first answer says so and the polling stops (a reload picks up a cluster added later)
+  const pollT = setInterval(() => { if (doc && Array.isArray(doc.cluster_nodes) && !doc.cluster_nodes.length) { clearInterval(pollT); return; } poll(); }, POLL_MS);
   poll();
 })();

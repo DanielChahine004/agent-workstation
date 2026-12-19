@@ -61,6 +61,16 @@ impl Search {
         Search { dirs, tailscale_apps: TAILSCALE_APPS.iter().map(PathBuf::from).collect() }
     }
 
+    /// Where the `tailscale` program is (PATH, the usual places, the macOS app, the Windows one from WSL).
+    pub fn tailscale(&self) -> Option<PathBuf> {
+        self.find(&ITEMS[1])
+    }
+
+    /// Where the `claude` program is, as the Setup page's Claude Code card finds it.
+    pub fn claude(&self) -> Option<PathBuf> {
+        self.find(&ITEMS[0])
+    }
+
     fn find(&self, item: &Item) -> Option<PathBuf> {
         let mut places: Vec<PathBuf> = self.dirs.iter().map(|d| d.join(item.program)).collect();
         if item.id == "tailscale" {
@@ -140,8 +150,92 @@ pub fn get(app: &App) -> Out {
     };
     let os = if cfg!(target_os = "macos") { "macos" } else { "linux" };
     // fallback: the page asks only whether the button may show, the reason comes from the install request
-    let body = json!({"os": os, "can_install": can_install().is_ok(), "items": detect(&Search::system(&app.ctx.home)), "install": install});
+    let search = Search::system(&app.ctx.home);
+    let body = json!({"os": os, "can_install": can_install().is_ok(), "items": detect(&search), "install": install, "phone": phone(&search, app.ctx.cfg.port)});
     Out::json(200, &body).header("Cache-Control", "no-store")
+}
+
+/// Where `tailscale serve` sends the phone: the HTTPS address `https://<this machine>.<tailnet>.ts.net/` (port 443, tailnet only).
+/// `{state, url, qr_svg, detail}`: state is `no_tailscale` (not found), `off` (Tailscale not running or not signed in), `ready`
+/// (443 serves this dashboard: url and qr_svg set), `free` (443 serves nothing: the button can add it) or `taken` (443 serves
+/// something else: never replaced; detail names it).
+pub fn phone(s: &Search, port: u16) -> Value {
+    let Some(ts) = s.tailscale() else { return json!({"state": "no_tailscale"}) };
+    let run = |args: &[&str]| -> Result<Value, String> {
+        let o = proc::run(std::process::Command::new(&ts).args(args), Some(Duration::from_secs(CHECK_S))).map_err(|e| e.to_string())?;
+        if !o.succeeded() {
+            // fallback: a tailscale that printed nothing gets a fixed reason
+            return Err(o.stderr.trim().lines().last().or_else(|| o.stdout.trim().lines().last()).unwrap_or("tailscale gave no message").to_string());
+        }
+        // fallback: `serve status --json` prints nothing at all when nothing is served
+        if o.stdout.trim().is_empty() { return Ok(json!({})); }
+        serde_json::from_str(&o.stdout).map_err(|e| format!("tailscale {} is not JSON: {e}", args.join(" ")))
+    };
+    let st = match run(&["status", "--json"]) {
+        Ok(v) => v,
+        Err(e) => return json!({"state": "off", "detail": e}),
+    };
+    // fallback: a status without these keys is a Tailscale that is not up
+    let host = st["Self"]["DNSName"].as_str().unwrap_or("").trim_end_matches('.').to_string();
+    if st["BackendState"].as_str() != Some("Running") || host.is_empty() {
+        return json!({"state": "off", "detail": st["BackendState"].as_str().unwrap_or("not running")});
+    }
+    let serve = match run(&["serve", "status", "--json"]) {
+        Ok(v) => v,
+        Err(e) => return json!({"state": "off", "detail": e}),
+    };
+    let url = format!("https://{host}/");
+    match served_443(&serve, &host) {
+        None => json!({"state": "free", "url": url}),
+        Some(target) if proxies_to(&target, port) => json!({"state": "ready", "url": url, "qr_svg": qr_svg(&url)}),
+        Some(target) => json!({"state": "taken", "url": url, "detail": format!("{url} already serves {target}")}),
+    }
+}
+
+/// What `/` on port 443 of `host` serves, from `tailscale serve status --json` (`Web["<host>:443"].Handlers["/"]`): its Proxy
+/// target, or its other handler as JSON. None when 443 serves nothing.
+fn served_443(serve: &Value, host: &str) -> Option<String> {
+    let h = &serve["Web"][format!("{host}:443")]["Handlers"]["/"];
+    if h.is_null() { return None; }
+    Some(h["Proxy"].as_str().map_or_else(|| h.to_string(), str::to_string))
+}
+
+fn proxies_to(target: &str, port: u16) -> bool {
+    let t = target.trim_end_matches('/');
+    [format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}"), format!("127.0.0.1:{port}"), format!("localhost:{port}"), port.to_string()].iter().any(|x| t == x)
+}
+
+fn qr_svg(url: &str) -> Option<String> {
+    use qrcode::render::svg;
+    // fallback: an address too long for a QR code shows the address alone (the page writes it out too)
+    let code = qrcode::QrCode::new(url.as_bytes()).ok()?;
+    Some(code.render::<svg::Color>().min_dimensions(200, 200).dark_color(svg::Color("#000")).light_color(svg::Color("#fff")).build())
+}
+
+/// `POST /api/setup/phone` (no body): `tailscale serve --bg --https=443 http://127.0.0.1:<port>`, tailnet only (never Funnel).
+/// Refused when 443 already serves something else, so an existing Tailscale setup is never replaced.
+pub fn post_phone(app: &App) -> Out {
+    let s = Search::system(&app.ctx.home);
+    let port = app.ctx.cfg.port;
+    let now = phone(&s, port);
+    match now["state"].as_str() {
+        Some("ready") => return Out::json(200, &now),
+        Some("free") => {}
+        // fallback: every state has a detail or none, and none shows the state alone
+        _ => return Out::text(409, &format!("cannot add the phone address: {} {}", now["state"].as_str().unwrap_or("?"), now["detail"].as_str().unwrap_or(""))),
+    }
+    let Some(ts) = s.tailscale() else { return Out::text(409, "Tailscale is not installed") };
+    let target = format!("http://127.0.0.1:{port}");
+    match proc::run(std::process::Command::new(&ts).args(["serve", "--bg", "--https=443", &target]), Some(Duration::from_secs(30))) {
+        Ok(o) if o.succeeded() => Out::json(200, &phone(&s, port)),
+        // fallback: a tailscale that printed nothing gets a fixed reason
+        Ok(o) => {
+            let said: String = o.stderr.lines().chain(o.stdout.lines()).map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ").chars().take(400).collect();
+            // fallback: a tailscale that printed nothing gets a fixed reason
+            Out::text(409, &format!("tailscale serve said: {}", if said.is_empty() { "no message" } else { &said }))
+        }
+        Err(e) => Out::text(500, &format!("cannot run tailscale serve: {e}")),
+    }
 }
 
 /// The install button is refused on Windows itself (the workstation runs in WSL there, where this is Linux).
@@ -309,4 +403,30 @@ mod tests {
     fn the_installer_command_is_the_official_one() {
         assert_eq!(installer_command(), "curl -fsSL https://claude.ai/install.sh | bash");
     }
+
+    fn ts_stub(dir: &Path, status: &str, serve: &str) -> Search {
+        let bin = dir.join("bin");
+        let script = format!("case \"$1 $2\" in\n  'status --json') cat <<'E'\n{status}\nE\n;;\n  'serve status') cat <<'E'\n{serve}\nE\n;;\n  *) echo \"$@\" > {log}; exit 0;;\nesac", log = dir.join("served").display());
+        stub(&bin, "tailscale", &script);
+        Search { dirs: vec![bin], tailscale_apps: vec![] }
+    }
+
+    #[test]
+    fn the_phone_card_says_where_the_phone_goes_and_never_takes_a_port_443_that_serves_something_else() {
+        // 20 Dec 2026: a fresh install had no step that put the dashboard on the phone
+        let d = crate::core::testutil::scratch("setup-phone");
+        let up = r#"{"BackendState":"Running","Self":{"DNSName":"box.tail1.ts.net."}}"#;
+        assert_eq!(phone(&Search { dirs: vec![d.join("none")], tailscale_apps: vec![] }, 8765)["state"], "no_tailscale");
+        assert_eq!(phone(&ts_stub(&d.join("a"), r#"{"BackendState":"Stopped","Self":{"DNSName":""}}"#, ""), 8765)["state"], "off");
+        let free = phone(&ts_stub(&d.join("b"), up, ""), 8765);
+        assert_eq!((free["state"].as_str(), free["url"].as_str()), (Some("free"), Some("https://box.tail1.ts.net/")));
+        let mine = r#"{"Web":{"box.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8765"}}}}}"#;
+        let ready = phone(&ts_stub(&d.join("c"), up, mine), 8765);
+        assert_eq!(ready["state"], "ready");
+        assert!(ready["qr_svg"].as_str().is_some_and(|q| q.contains("<svg")), "{ready}");
+        let other = phone(&ts_stub(&d.join("e"), up, mine), 8767);
+        assert_eq!(other["state"], "taken", "443 serves another port: never replaced");
+        assert!(other["detail"].as_str().unwrap().contains("127.0.0.1:8765"));
+    }
+
 }

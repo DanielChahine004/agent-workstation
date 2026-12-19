@@ -104,6 +104,11 @@ button:focus-visible, summary:focus-visible, .chart:focus-visible { outline: 2px
   .hdr .tab { padding: 6px 9px; }
   .live:not(.stale):not(.down) #livetext { display: none; }
   .live:not(.stale):not(.down) { padding: 4px 8px; }
+  /* stale or lost: the row keeps its layout (the user, 20 Dec 2026: a wrap "staggers the top row"); the dot changes colour in
+     place and its words float just under it, over the page, never in the row */
+  .topright .live { position: relative; }
+  .topright .live #livetext { position: absolute; top: calc(100% + 4px); right: 0; z-index: 30;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
 }
 .summary { font-size: 0.8rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .titles { min-width: 0; }
@@ -1015,13 +1020,11 @@ dialog.sheet:not([open]) { display: none; }
   .hdr { flex-wrap: nowrap; gap: 4px; }
   .hdr .tabs { gap: 0; }
   .hdr .tab { padding: 6px 2px; gap: 3px; font-size: 0.75rem; min-height: 44px; min-width: 44px; }   /* five tabs (Setup added) must fit 375 px, each a 44 px tap target */
-  /* a stale or lost status needs its words, which do not fit beside five tabs and the bell: bell and status take a second row */
-  .hdr:has(.live.stale), .hdr:has(.live.down) { flex-wrap: wrap; row-gap: 0; }   /* the 44 px tabs' own padding spaces the rows */
-  .hdr:has(.live.stale) .topright, .hdr:has(.live.down) .topright { margin-left: auto; }
+
   .hdr .tab .badge { padding: 1px 3px; font-size: 0.7rem; }
   .topright { gap: 4px; }
 
-  .topright .live { padding: 4px 6px; }
+  .topright .live { padding: 4px 8px; }   /* the same as the fresh dot, so a stale dot keeps the row in place */
   .hdr .titles { display: contents; }
   .hdr h1 { order: 1; flex: 1; }
   .hdr .topright { order: 2; }
@@ -1510,6 +1513,7 @@ a.wxbtn { text-decoration: none; }
 .su h2.su-h { margin: 0 0 4px; font-size: 1.3rem; }
 .su-sub { margin: 0 0 14px; color: var(--muted); }
 .su-tag { margin: 16px 0 8px; font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); }
+.su-qr svg { display: block; width: 168px; height: 168px; margin: 8px 0; border-radius: 6px; }
 .su-row { display: flex; gap: 12px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 8px; }
 .su-mark { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; background: var(--soft); color: var(--faint); }
 .su-mark.ok { background: rgba(76, 187, 127, 0.16); color: var(--ok); }
@@ -2730,7 +2734,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       bpFits = [...new Set(fits)].map((txt) => `<b>Bugs</b>${txt ? " · " + txt : ""}`);
       b.push(`<button type="button" class="mpill${nd || nn ? " warn" : ""}" data-sh="bp"><span id="bpfit">${bpFits[0]}</span></button>`);
     }
-    if (st.away) { const ap = awayPill(awayCur(st)); b.push(`<button type="button" class="mpill${ap.warn ? " warn" : ""}" data-sh="away">${esc(ap.text)}</button>`); }
+    // the Away pill shows once away mode has been used here (on, a return time, a log or a file error), not on a fresh install
+    const aw = st.away;
+    if (aw && (aw.on || aw.bad || aw.return || (aw.log && aw.log.length))) { const ap = awayPill(awayCur(st)); b.push(`<button type="button" class="mpill${ap.warn ? " warn" : ""}" data-sh="away">${esc(ap.text)}</button>`); }
     const nh = (st.jobs || []).filter((j) => j.state === "held").length;   // runs agents registered for you to start
     const nbl = (st.jobs || []).filter((j) => j.state === "held" && j.dead_dep).length;   // their chain can never finish: amber, they cannot start by themselves
     if (nh) b.push(`<button type="button" class="mpill${nbl ? " warn" : ""}" data-sh="held">${nh} held job${nh > 1 ? "s" : ""}${nbl ? ` · ${nbl} blocked` : ""}</button>`);
@@ -2841,13 +2847,31 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (found(c)) cstate += " \u00b7 sign in: open a terminal and type claude";
     const html = `${SU.msg ? `<div class="su-state bad" role="alert">${esc(SU.msg)}</div>` : ""}<div class="su-row"><div class="su-mark ok">\u2713</div><div class="su-txt"><div class="su-name">Workstation</div><div class="su-why">Runs your jobs and shows this page.</div><div class="su-state">running \u00b7 ${esc(location.host)}</div></div></div>
       <div class="su-tag">Needed for agents</div>
-      ${row(cmark[0], cmark[1] || "need", "Claude Code", ["An AI assistant that works on your computer's files.", "Installing adds the claude program; you then sign in with your Claude account."], cstate, ccls, cbtn)}
+      ${row(cmark[0], cmark[1] || "need", "Claude Code", ["The AI agents' program; sign in once with your Claude account."], cstate, ccls, cbtn)}
       <div class="su-tag">Optional</div>
-      ${row(...mk(t), "Tailscale", ["A private link between your own devices.", "Lets you open this page on your phone, away from home."], stateOf(t), t.error ? "bad" : "", t.found ? "" : link("https://tailscale.com/download", "Get it \u2197"))}
-      ${row(...mk(p), "Python 3", ["A common programming language.", "Needed only for the Voice call app. Most computers have it."], stateOf(p), p.error ? "bad" : "", p.found ? "" : link("https://www.python.org/downloads/", "How \u2197"))}`;
+      ${row(...mk(t), "Tailscale", ["A private link between your own devices, so your phone can open this page."], stateOf(t), t.error ? "bad" : "", t.found ? "" : link("https://tailscale.com/download", "Get it \u2197"))}
+      ${phoneRow(d.phone)}
+      ${row(...mk(p), "Python 3", ["Only for the Voice call app."], stateOf(p), p.error ? "bad" : "", p.found ? "" : link("https://www.python.org/downloads/", "How \u2197"))}`;
     setInner(body, html);
   }
+  // Your phone: the address Tailscale serves this page at (tailnet only), as a link and a QR code; one button adds it when port 443 is free.
+  function phoneRow(ph) {
+    if (!ph) return "";
+    const st = ph.state, pre = "Your phone";
+    if (st === "ready") return `<div class="su-row"><div class="su-mark ok">\u2713</div><div class="su-txt"><div class="su-name">${pre}</div><div class="su-why">Scan with the phone's camera (Tailscale on, same account).</div><div class="su-qr">${ph.qr_svg || ""}</div><div class="su-state"><a href="${esc(ph.url)}" target="_blank" rel="noopener">${esc(ph.url)}</a></div></div></div>`;
+    const why = st === "no_tailscale" ? "Install Tailscale first." : st === "off" ? "Turn Tailscale on and sign in on this computer." : st === "free" ? "One tap serves this page to your own devices only." : `Port 443 is in use: ${esc(ph.detail || "")}`;
+    const btn = st === "free" ? `<button type="button" class="su-btn pri" id="su-phone"${SU.busy ? " disabled" : ""}>Add</button>` : "";
+    return `<div class="su-row"><div class="su-mark">\u2014</div><div class="su-txt"><div class="su-name">${pre}</div><div class="su-why">${why}</div></div>${btn}</div>`;
+  }
   document.addEventListener("click", (ev) => {
+    if (ev.target.closest("#su-phone") && !SU.busy) {
+      SU.busy = true; SU.msg = ""; setupDraw();
+      fetch("/api/setup/phone", { method: "POST", headers: { "X-Requested-By": "jobs-dashboard" } })
+        .then(async (r) => { if (!r.ok) throw new Error((await r.text()).trim() || String(r.status)); })
+        .catch((e) => { SU.msg = `Could not add the phone address: ${e.message || e}`; })
+        .finally(() => { SU.busy = false; setupLoad(); });
+      return;
+    }
     if (ev.target.closest("#su-done")) { setTab("map", "push"); return; }
     const b = ev.target.closest("#su-install"); if (!b || SU.busy) return;
     SU.busy = true; SU.msg = ""; setupDraw();
@@ -3080,6 +3104,15 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   const setStyle = (x, p, v) => { const el = el$(x), k = "_s" + p; if (el[k] !== v) { el[k] = v; el.style[p] = v; } };
 
   function setLive(kind, text) { setCls("live", ("live " + kind).trim()); setText("livetext", text); }
+  // Where "Open Tailscale" goes on a phone that reached this page through Tailscale (a *.ts.net address): Android opens the app
+  // itself; an iPhone or iPad opens the app's App Store page, whose Open button starts it (iOS gives apps no public link to it). "" elsewhere.
+  function tsOpen() {
+    if (!/\.ts\.net$/i.test(location.hostname)) return "";
+    const ua = navigator.userAgent;
+    if (/Android/i.test(ua)) return "intent://#Intent;package=com.tailscale.ipn;end";
+    if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "https://apps.apple.com/app/tailscale/id1470499037";
+    return "";
+  }
   function notice(html) {
     const n = $("notice");
     if (!html) { setHide(n, true); if (n.firstChild) { n.innerHTML = ""; innerMemo.delete(n); } return; }
@@ -3621,7 +3654,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   function bpModel(st) {
     const g = st && st.github && Array.isArray(st.github.needs) ? st.github : null;
     const d = bp.doc, E = d && Array.isArray(d.entries) ? d.entries : [];
-    const m = { a: [], b: [], c: [], d: [], g, doc: d, any: !!(g || E.length) };
+    // a machine with no ledger and no pull requests of its own (a fresh install, GitHub not signed in) shows no Bugs pill
+    const gAny = !!g && ["needs", "waiting", "recent", "ci"].some((k) => Array.isArray(g[k]) && g[k].length);
+    const m = { a: [], b: [], c: [], d: [], g, doc: d, any: !!(gAny || E.length) };
     const byUrl = new Map();
     for (const e of E) {
       const k = e.stage === "closed" || e.stage === "dropped" ? "d" : e.waiting_on === "user" ? "a"
@@ -6542,7 +6577,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
         console.error("status pull failed", e);
         setLive("down", "Not answering");
         reach(reached);
-        notice(`<strong>The jobs service is not answering.</strong>` + (pcDown
+        notice(pcDown && tsOpen() ? `<strong>Can't reach your PC.</strong><p>Is Tailscale on on this device?</p><p><a class="su-btn pri" href="${tsOpen()}">Open Tailscale</a></p><details><summary>details</summary><p>Or the PC is off or asleep. On the PC: <code>systemctl --user restart jobs-dashboard</code>. Jobs, agents and machine are hidden until it answers.</p></details>`
+          : `<strong>The jobs service is not answering.</strong>` + (pcDown
           ? `<p>The PC may be off, or this device off Tailscale. On the PC: <code>systemctl --user restart jobs-dashboard</code>.</p><p>Jobs, agents and machine are hidden until it answers.</p>`
           : `<p>WSL may be stopped, or the service needs a restart: <code>systemctl --user restart jobs-dashboard</code>.</p>`));
       } finally { busy = false; }

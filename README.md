@@ -1,19 +1,36 @@
-# job: a workload manager and dashboard for a shared computer
+# Agent workstation
 
-`job` runs long commands with fair CPU shares and a shared memory cap, keeps a record of every run, and serves a phone-friendly dashboard of jobs, agents and machines.
+Run AI coding agents and long jobs on your own computer, and watch them from your phone.
 
 ## Install
 
-One line, then nothing else to do:
-
-| System | Paste this into a terminal |
+| System | Paste into a terminal |
 |---|---|
 | Linux, macOS | `curl -fsSL https://github.com/DanielChahine004/agent-workstation/releases/latest/download/install.sh \| sh` |
-| Windows (PowerShell; needs WSL, the script says how if it is missing) | `irm https://github.com/DanielChahine004/agent-workstation/releases/latest/download/install.ps1 \| iex` |
+| Windows (needs WSL) | `irm https://github.com/DanielChahine004/agent-workstation/releases/latest/download/install.ps1 \| iex` |
+
+The dashboard then opens on its Setup page:
+
+1. **Claude Code**: sign in once (open a terminal, type `claude`).
+2. **Your phone**: install [Tailscale](https://tailscale.com/download) on the computer and phone, tap **Add**, scan the code.
+3. **Run a job**: `job run --why "what it makes" -- COMMAND`.
+
+Agents: Claude Code today; other providers, including local models, are planned.
+
+<details><summary>What the installer does</summary>
 
 The installer asks nothing. It downloads one binary, checks its checksum, writes `~/.config/job/config.toml` with the defaults (a busy port 8765 gives the next free one, and says so), starts the dashboard and the memory guard as background services, and installs Claude Code too with Anthropic's official installer (user level, no admin password) when it is missing; a failed Claude Code install is one printed line, and the Setup page then has an Install button. It then opens the dashboard on its Setup page, which lists what else the workstation can use and adds it with one click, and prints the address as the last line: <http://localhost:8765>. Opt out of Claude Code with `--no-claude` (or `JOB_NO_CLAUDE=1`); `--ask` asks for the port, threads and memory cap. The Setup page is always at `Machine → Setup`.
 
-## Everyday use
+</details>
+
+<details><summary>Your phone, in detail</summary>
+
+**Add** runs `tailscale serve --bg --https=443 http://127.0.0.1:PORT`: the dashboard at `https://<computer>.<tailnet>.ts.net/`, for your own Tailscale devices only (never public). It is refused when port 443 already serves something else. On Linux, Tailscale may first need `sudo tailscale set --operator=$USER`; the Setup page then shows that message. The page keeps an offline copy on the phone: with Tailscale off it says so and has an **Open Tailscale** button.
+
+</details>
+
+<details><summary>Everyday use</summary>
+
 ```
 job run --why "what it produces" --by "who" [--eta 40m] [--gpu] -- COMMAND
 job ls            # jobs, live first
@@ -23,7 +40,10 @@ job --help        # every command
 curl localhost:8765/api/routes   # every route the dashboard serves, as JSON
 ```
 
-## Versions: pick one, stay on it, or update
+</details>
+
+<details><summary>Versions: pick one, stay on it, or update</summary>
+
 `Machine → Versions` lists every release, newest first, with the one you use ringed. One tap on **Use** switches to that release (also older ones); your jobs and settings stay, and jobs that are running keep running. A switch downloads the release for your machine, checks its SHA-256, keeps it, points the installed `job` at it with one atomic rename and restarts the dashboard and the memory guard. The previous version is always kept: `job use previous` goes back.
 
 ```
@@ -37,7 +57,10 @@ Two modes (`update = "auto"` or `"stay"` in the config file; the page switches t
 
 The state folder carries a format number (`format` in it). A version that reads a lower number refuses to start and names the version that wrote the folder; `job use` refuses such a switch before it changes anything.
 
-## Make your own version
+</details>
+
+<details><summary>Make your own version</summary>
+
 1. Fork the repository on GitHub and change what you like.
 2. Tag it `vX.Y.Z-name.N` (for example `v0.3.0-lab.1`: your first change on top of `v0.3.0`) with the first line of the message saying what it adds: `git tag -a v0.3.0-lab.1 -m "Adds a lab-booking app"`, then `git push origin v0.3.0-lab.1`. The release workflow builds the binaries and `install.sh` of your fork; nothing in it names the original repository.
 3. Others add your fork with `job version fork add you/repo` (or the box on the Versions page). Your release then hangs below the main release it is based on: the highest main tag that your tag starts with, else the tag your notes name (`Based on v0.3.0`), else it is listed at the bottom as "base unknown".
@@ -45,23 +68,35 @@ The state folder carries a format number (`format` in it). A version that reads 
 
 Voice actions: when "Voice may act" is on, the phone connector may ask the dashboard (`POST /api/connector/run`) to press a button; a light button runs at once, a weighty one waits for your tap on the Map card for 5 minutes, and anything `never` in `/api/routes` is refused.
 
-## Add-on apps
+</details>
+
+<details><summary>Add-on apps</summary>
+
 Small apps can plug into the dashboard; `job app new NAME` creates one from a template.
 
-## Uninstall
+</details>
+
+<details><summary>Uninstall</summary>
+
 ```
 job uninstall [--purge]     # removes what `job install` wrote; --purge also removes logs and pid files
 rm ~/.local/bin/job
 ```
 
-## Build from source
+</details>
+
+<details><summary>Build from source</summary>
+
 ```
 cargo build --release --locked      # target/release/job
 target/release/job install          # same as the installer, with this binary
 ```
 Settings: `~/.config/job/config.toml`; each key also has a `JOB_*` environment variable.
 
-## Runs on another machine: `job run --on MACHINE`
+</details>
+
+<details><summary>Runs on another machine: `job run --on MACHINE`</summary>
+
 ```
 job run --on node1 [--code COMMIT] [--fetch 'GLOB' --fetch-to DIR] [--share] --why "..." -- COMMAND
 ```
@@ -79,7 +114,10 @@ job run --on node1 [--code COMMIT] [--fetch 'GLOB' --fetch-to DIR] [--share] --w
 - Config keys for the cluster: `cluster_nodes` (`JOB_CLUSTER_NODES`, comma-separated ssh aliases; default none, so the Map shows no cluster view), `cluster_label` (`JOB_CLUSTER_LABEL`, default `CLUSTER`) and `never_on` (`JOB_NEVER_ON`: machines `--on` refuses, whatever the machine list says). `coordinator_session` (`JOB_COORDINATOR_SESSION`, default `Coordinator`) is the title of the one session the nudge never messages. `[project_aliases]` maps an old project folder name to its current name for display.
 - One `--on` job at a time per machine, in queue order; `--share` runs beside the others. `--gpu` with `--on` is refused.
 
-## Apps: the Apps tab and add-ons
+</details>
+
+<details><summary>Apps: the Apps tab and add-ons</summary>
+
 The dashboard's Apps tab is part of the core. An app is a folder; an agent or `job app new` makes it, and the dashboard shows it at once (no rebuild, no restart). Everything a custom function needs (a page, a background command, a route to its server, a script that adds to the dashboard, a service worker) is declared by the app's `app.toml`.
 ```
 job app new NAME [--project P] [--url URL] [--note TEXT]    # make the folder: app.toml and a starter index.html
@@ -126,5 +164,8 @@ Tests: `tests/voice_app.rs` (install, the two blocks, served files) and the page
 ### Push alerts (the add-on in `apps/push/`)
 Phone and browser notifications as an app: its command `job _push serve` reads `/api/status` and sends Web Push (RFC 8291, 8292); its `inject.js` puts the bell and panel in the header; its `sw.js` shows the notifications. Install: `apps/push/install.sh --sub https://DASHBOARD [--from PYTHON_STATE/webpush]` (copies the folder into the apps folder and makes its state; `--from` copies Python's keys and subscriptions, read only). Details: `apps/push/README.md`; tests: `tests/push.rs` (a stand-in push endpoint), `tests/push_events.rs` (the same pushes as Python's `Notifier`).
 
+</details>
+
 ## Licence
+
 MIT: see `LICENSE`.

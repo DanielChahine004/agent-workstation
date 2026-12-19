@@ -46,6 +46,10 @@ pub fn get(app: &App, path: &str) -> Out {
     let page = path == "/api/cluster";
     let (file, mime) = match path {
         "/api/cluster" => (app.ctx.cfg.opt_root.join("jobs/plan/cluster_status.html"), "text/html; charset=utf-8"),
+        // no cluster in the configuration (every fresh install): an empty list, and the sampler is not woken
+        "/api/cluster/nodes" if app.ctx.cfg.cluster_nodes.is_empty() => {
+            return Out::json(200, &serde_json::json!({"cluster_nodes": [], "cluster_label": app.ctx.cfg.cluster_label})).header("Cache-Control", "no-store");
+        }
         "/api/cluster/nodes" => {
             // the Map shows the nodes: the sampler runs while it is open, even before the first sample
             note_doc_view(app.ctx.state.dir(), "jobs", "cluster_status.html");
