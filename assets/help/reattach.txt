@@ -1,0 +1,12 @@
+usage: job reattach [-h] id
+
+A cluster job (job run --on) runs detached on its machine, so a lost link
+ends the job here but not the run there. job reattach starts a new job that
+follows that run to its exit code, then fetches its results as the first job
+would have. The new job waits for nothing and joins no machine queue.
+
+positional arguments:
+  id
+
+options:
+  -h, --help  show this help message and exit

@@ -179,6 +179,7 @@ fn run(args: &[String]) -> Res<i32> {
         "prune" => commands::cmd_prune(&ctx, &p),
         "start" => commands::cmd_start(&ctx, &p),
         "again" => commands::cmd_again(&ctx, &p),
+        "reattach" => commands::cmd_reattach(&ctx, &p),
         "repoint" => commands::cmd_repoint(&ctx, &p),
         "hold-ok" => commands::cmd_hold_ok(&ctx, &p, false),
         "needs-ok" => commands::cmd_hold_ok(&ctx, &p, true),

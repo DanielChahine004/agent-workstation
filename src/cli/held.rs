@@ -383,6 +383,14 @@ pub fn again_job(ctx: &Ctx, id: &str, notes: &mut Vec<String>) -> Res<(bool, Str
             rec.set(k, v.clone());
         }
     }
+    // a follower of a cluster run (`job reattach`) is run again as the job it followed: a fresh run, not another follower
+    if let (Some(run), Some(cmd)) = (src.str("reattach_of"), src.str("cmd")) {
+        let fixed = format!("'J={run}; '");
+        if cmd.matches(fixed.as_str()).count() != 1 {
+            return Ok((false, format!("{id} follows the run of {run}, but its command does not name that run once")));
+        }
+        rec.set("cmd", cmd.replacen(fixed.as_str(), crate::run::on::RUN_ID_PART, 1));
+    }
     let all = ctx.jobs()?;
     let mut after: Vec<String> = Vec::new();
     for d in after_of(&src) {

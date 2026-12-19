@@ -15,6 +15,7 @@ pub fn help(cmd: &str) -> Option<&'static str> {
         "needs-ok" => include_str!("../../assets/help/needs-ok.txt"),
         "start" => include_str!("../../assets/help/start.txt"),
         "again" => include_str!("../../assets/help/again.txt"),
+        "reattach" => include_str!("../../assets/help/reattach.txt"),
         "repoint" => include_str!("../../assets/help/repoint.txt"),
         "top" => include_str!("../../assets/help/top.txt"),
         "show" => include_str!("../../assets/help/show.txt"),

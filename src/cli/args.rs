@@ -105,6 +105,7 @@ pub static SHOW: Spec = Spec { cmd: "show", opts: &[HELP], pos: &["id"], optiona
 pub static HOLD_OK: Spec = Spec { cmd: "hold-ok", opts: &[HELP], pos: &["id"], optional_pos: 0, remainder: false };
 pub static NEEDS_OK: Spec = Spec { cmd: "needs-ok", opts: &[HELP], pos: &["id"], optional_pos: 0, remainder: false };
 pub static AGAIN: Spec = Spec { cmd: "again", opts: &[HELP], pos: &["id"], optional_pos: 0, remainder: false };
+pub static REATTACH: Spec = Spec { cmd: "reattach", opts: &[HELP], pos: &["id"], optional_pos: 0, remainder: false };
 pub static START: Spec = Spec { cmd: "start", opts: &[HELP, o(&["--force-mem"], "force_mem", Kind::Flag)], pos: &["id"], optional_pos: 0, remainder: false };
 pub static REPOINT: Spec = Spec {
     cmd: "repoint",
@@ -179,6 +180,7 @@ pub fn spec_of(cmd: &str) -> Option<&'static Spec> {
         "hold-ok" => &HOLD_OK,
         "needs-ok" => &NEEDS_OK,
         "again" => &AGAIN,
+        "reattach" => &REATTACH,
         "start" => &START,
         "repoint" => &REPOINT,
         "top" => &TOP,
@@ -206,7 +208,7 @@ pub const NOT_BUILT: &[&str] = &["connector", "upstream", "approval", "workflows
 
 /// The names the top-level usage lists.
 pub const CHOICES: &[&str] = &[
-    "run", "_exec", "ls", "list", "top", "start", "hold-ok", "needs-ok", "auto-held", "repoint", "again", "show", "stop", "pause", "resume", "wait", "logs", "json", "du", "serve",
+    "run", "_exec", "ls", "list", "top", "start", "hold-ok", "needs-ok", "auto-held", "repoint", "again", "reattach", "show", "stop", "pause", "resume", "wait", "logs", "json", "du", "serve",
     "use", "update", "version", "mcp", "connector", "who", "upstream", "approval", "workflows", "plan", "page", "nudge", "memguard", "watchdog", "backup", "prune",
 ];
 

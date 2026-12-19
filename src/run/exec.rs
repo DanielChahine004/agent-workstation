@@ -502,6 +502,22 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         std::thread::sleep(ctx.timing.child_poll);
     };
     let rc = rc_of(status);
+    // a stopped --on job also stops its run on the machine, which a lost link would have left going (it runs detached)
+    let remote_stop_failed: Option<String> = match (&on_name, stop.is_set()) {
+        (Some(name), true) => {
+            let run_id = rec.str("reattach_of").unwrap_or(id); // a follower stops the run it follows
+            let said = on::machine_for(&ctx.cfg.machines_file, &ctx.cfg.never_on, name)
+                .and_then(|m| on::stop_remote(&["ssh"], &m, need_str(&rec, "project")?, run_id));
+            let line = match &said {
+                Ok(t) => format!("### stopping the run on {name}: {t}\n"),
+                Err(e) => format!("### stopping the run on {name} failed: {e}\n"),
+            };
+            use std::io::Write;
+            open_append(&state.log_path(id))?.write_all(line.as_bytes()).map_err(|e| Error::io("write", &state.log_path(id), e))?;
+            said.err().map(|e| format!("the run on {name} may still be going: {e}"))
+        }
+        _ => None,
+    };
     gpu_sample(ctx.probe, &mut gpu_busy);
     ctx.be.cleanup(&cg)?;
     let final_peak = ctx.be.final_peak();
@@ -516,7 +532,12 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         ("failed", Some(n))
     } else if stop.is_set() {
         let by = cur.str("stopped_by").filter(|b| !b.is_empty()).is_some();
-        ("stopped", if by { Some(stop_note(state, id, "")?) } else { None })
+        let n = if by { Some(stop_note(state, id, "")?) } else { None };
+        let n = match (n, remote_stop_failed) {
+            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+            (a, b) => a.or(b),
+        };
+        ("stopped", n)
     } else {
         (if rc == 0 { "done" } else { "failed" }, None)
     };

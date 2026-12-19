@@ -357,26 +357,73 @@ pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str) -> Resu
     Ok((code, threads))
 }
 
+/// The part of an `--on` job's command that names its run on the machine: the job's own ID, read from `$JOB_ID` on this PC.
+/// `job reattach` replaces it with the ID of the run to follow.
+pub const RUN_ID_PART: &str = "\"J=$JOB_ID; \"";
+
+/// The machine's shell lines that set `W` (the project's working folder) and `D` (the run's folder, `W/.job/$J`).
+fn run_dir_lines(m: &Machine, project: &str) -> String {
+    format!("R={}; W=\"$R/{}\"; D=\"$W/.job/$J\"", remote_path(&m.root), literal(project))
+}
+
 /// The local command string of an `--on` job: one ssh call. A single word is shell text for the machine, several are one argv.
 /// The remote script is single-quoted for the PC's shell, so `$HOME` and `~` expand on the machine only.
+///
+/// The command runs detached on the machine (its own session, `nohup`), writing its output to `D/log` and its exit code to `D/exit`,
+/// so a lost link leaves it running (the UTS VPN ends every link after 10 h, 20 Dec 2026). The ssh call only follows `D/log` until the
+/// run ends and exits with its code. A run already started in `D` is followed, not started again: that is how `job reattach` works.
+/// A run that is gone without an exit-code file (killed, or the machine restarted) fails with that cause.
 pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, words: &[String], nice: u32) -> String {
     let inner = if words.len() == 1 { format!("bash -c {}", sq(&words[0])) } else { words.iter().map(|w| word_q(w)).collect::<Vec<_>>().join(" ") };
     let mut vars: Vec<String> = THREAD_VARS.iter().map(|v| format!("{v}={threads}")).collect();
     // a value in double quotes: `$NAME` expands on the machine; `"`, `\\` and backquote are escaped
     vars.extend(m.env.iter().map(|(k, v)| format!("{k}=\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"").replace('`', "\\`"))));
+    // the detached runner: `$1` is the run's folder; the exit code is written whole (renamed into place) once the command ends
+    let runner = format!(
+        "nice -n {nice} {} run --frozen --manifest-path \"$JOB_CODE/pixi.toml\" {inner}; c=$?; echo $c > \"$1/exit.part\" && mv \"$1/exit.part\" \"$1/exit\"",
+        remote_path(&m.pixi),
+    );
     let script = format!(
-        "set -e; R={}; W=\"$R/{}\"; mkdir -p \"$W\"; cd \"$W\"; export JOB_CODE={}; export {}; exec nice -n {nice} {} run --frozen --manifest-path \"$JOB_CODE/pixi.toml\" {inner}",
-        remote_path(&m.root),
-        literal(project),
+        "set -e; [ -n \"$J\" ] || {{ echo 'job run --on: no job ID for the run folder' >&2; exit 2; }}; {}; mkdir -p \"$W\"; cd \"$W\"; export JOB_CODE={}; export {}; \
+         if [ ! -f \"$D/pid\" ]; then mkdir -p \"$D\"; setsid nohup bash -c {} job-run \"$D\" > \"$D/log\" 2>&1 < /dev/null & echo $! > \"$D/pid\"; \
+         else echo \"### following the run already started in $D\"; fi; \
+         tail -n +1 -F --pid=\"$(cat \"$D/pid\")\" \"$D/log\" 2>/dev/null || true; \
+         if [ -f \"$D/exit\" ]; then exit \"$(cat \"$D/exit\")\"; fi; \
+         echo \"### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted\" >&2; exit 1",
+        run_dir_lines(m, project),
         remote_path(code_dir),
         vars.join(" "),
-        remote_path(&m.pixi),
+        sq(&runner),
     );
     let mut parts: Vec<String> = vec!["ssh".into()];
     parts.extend(SSH_OPTS.iter().map(|s| sq(s)));
     parts.push(sq(&m.ssh));
+    parts.push(RUN_ID_PART.into());
     parts.push(sq(&script));
     parts.join(" ")
+}
+
+/// The command of a job that follows the run of job `run_id` instead of starting its own: `cmd` (the original job's command) with its
+/// run ID fixed. A command without [`RUN_ID_PART`] was registered before runs were detached, so its run cannot be found.
+pub fn reattach_command(cmd: &str, run_id: &str) -> Result<String> {
+    if cmd.matches(RUN_ID_PART).count() != 1 || !run_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return err(format!("job reattach: {run_id} was started before cluster runs were detached (job 0.1.3), so its run on the machine cannot be followed"));
+    }
+    Ok(cmd.replacen(RUN_ID_PART, &format!("'J={run_id}; '"), 1))
+}
+
+/// Stop the detached run of job `run_id` on machine `m` (its whole process group); what the machine said, for the job's log.
+pub fn stop_remote(ssh: &[&str], m: &Machine, project: &str, run_id: &str) -> Result<String> {
+    let script = format!(
+        "J={}; {}; if [ -f \"$D/exit\" ]; then echo \"the run had already ended\"; elif [ -f \"$D/pid\" ] && kill -TERM -- -\"$(cat \"$D/pid\")\" 2>/dev/null; then echo \"the run on the machine was stopped\"; else echo \"no running run found in $D\"; fi",
+        sq(run_id),
+        run_dir_lines(m, project)
+    );
+    let r = ssh_run(ssh, m, &script, Vec::new(), Duration::from_secs(60))?;
+    if r.code != Some(0) {
+        return err(format!("stopping the run on {} failed (ssh exit {}): {}", m.name, code_text(r.code), String::from_utf8_lossy(&r.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&r.stdout).trim().to_string())
 }
 
 /// Whether the `--on` job `me` may start among all job records `jobs`: it waits while another job runs on its machine, and until it is
@@ -406,7 +453,8 @@ pub fn queue_state(jobs: &[JobRecord], me: &JobRecord) -> (bool, Option<String>)
 
 /// In the job's runner: the machine's own queue (a `--share` job does not wait). Returns false if a stop arrived while waiting.
 pub fn queue_wait(state: &State, be: &dyn Backend, id: &str, rec: &JobRecord, stopped: &dyn Fn() -> bool, pause: Duration) -> Result<bool> {
-    if rec.bool("share") == Some(true) {
+    // a follower of a run already on the machine (`job reattach`) adds no work there
+    if rec.bool("share") == Some(true) || rec.str("reattach_of").is_some() {
         return Ok(true);
     }
     state.update_job(id, |r| {
@@ -503,6 +551,73 @@ mod tests {
     use super::*;
     use crate::core::testutil::scratch;
     use std::os::unix::fs::PermissionsExt;
+
+    /// A machine whose pixi runs the command as given, and a shell runner that calls the stand-in ssh; for the detached-run tests.
+    fn detached_fx(name: &str) -> (Fx, Machine, PathBuf, impl Fn(&str, &str) -> std::process::Output) {
+        let f = fx(name);
+        let remote = f.dir.join("remote_home");
+        fake_ssh(&f.dir, "remote", &remote);
+        let m = Machine { ssh: "remote".into(), ..f.machine() };
+        std::fs::create_dir_all(remote.join(".pixi/bin")).unwrap();
+        std::fs::write(remote.join(".pixi/bin/pixi"), "#!/bin/bash\nshift 4\nexec \"$@\"\n").unwrap();
+        std::fs::set_permissions(remote.join(".pixi/bin/pixi"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let wrap = format!("ssh() {{ bash {} \"$@\"; }}; ", f.ssh.display());
+        let run = move |cmd: &str, id: &str| Command::new("bash").arg("-c").arg(format!("{wrap}{cmd}")).env("JOB_ID", id).output().unwrap();
+        (f, m, remote, run)
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_lost_link_leaves_the_run_going_and_reattaching_follows_it_to_its_exit_code() {
+        let (_f, m, remote, run) = detached_fx("on_detach");
+        let id = "1220-102800-aaaa";
+        let cmd = remote_command(&m, "~/w/h_abc", "proj", 2, &["echo first; sleep 2; echo second; exit 3".into()], 5);
+        // the link drops after 0.5 s: the local ssh call and its follower are killed, the run on the machine is not
+        let lost = run(&format!("export -f ssh; setsid bash -c {} & p=$!; sleep 0.5; kill -KILL -- -$p; wait", sq(&cmd)), id);
+        assert_ne!(lost.status.code(), Some(3));
+        let d = remote.join("w/proj/.job").join(id);
+        assert!(d.join("pid").exists() && !d.join("exit").exists(), "the run is still going: {}{}", String::from_utf8_lossy(&lost.stdout), String::from_utf8_lossy(&lost.stderr));
+        // a new job follows the same run: its whole log, then its exit code
+        let again = reattach_command(&cmd, id).unwrap();
+        let r = run(&again, "1220-110000-bbbb");
+        let out = String::from_utf8_lossy(&r.stdout).to_string();
+        assert_eq!(r.status.code(), Some(3), "{out}{}", String::from_utf8_lossy(&r.stderr));
+        assert!(out.contains("following the run already started") && out.contains("first\nsecond"), "{out}");
+        assert_eq!(std::fs::read_to_string(d.join("exit")).unwrap().trim(), "3");
+        assert!(!remote.join("w/proj/.job/1220-110000-bbbb").exists(), "the follower starts no run of its own");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_run_gone_without_its_exit_code_fails_with_that_cause_and_a_stop_ends_the_run_on_the_machine() {
+        let (f, m, remote, run) = detached_fx("on_gone");
+        let id = "1220-102800-cccc";
+        let cmd = remote_command(&m, "~/w/h_abc", "proj", 2, &["sleep 30".into()], 5);
+        let _ = run(&format!("export -f ssh; setsid bash -c {} & p=$!; sleep 0.5; kill -KILL -- -$p; wait", sq(&cmd)), id);
+        let d = remote.join("w/proj/.job").join(id);
+        let pid: i32 = std::fs::read_to_string(d.join("pid")).unwrap().trim().parse().unwrap();
+        let alive = |p: i32| std::path::Path::new(&format!("/proc/{p}")).exists();
+        assert!(alive(pid));
+        let ssh = f.ssh();
+        assert_eq!(stop_remote(&ssh, &m, "proj", id).unwrap(), "the run on the machine was stopped");
+        for _ in 0..50 {
+            if !alive(pid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(!alive(pid), "the stop ends the run on the machine");
+        let r = run(&reattach_command(&cmd, id).unwrap(), "1220-110000-dddd");
+        assert_eq!(r.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&r.stderr).contains("ended without writing its exit code"));
+        assert_eq!(stop_remote(&ssh, &m, "proj", "1220-000000-none").unwrap(), format!("no running run found in {}/w/proj/.job/1220-000000-none", remote.display()));
+    }
+
+    #[test]
+    fn a_command_from_before_detached_runs_cannot_be_reattached() {
+        let e = reattach_command("ssh -o BatchMode=yes node1 'exec nice -n 5 pixi run x'", "1220-045904-022e").unwrap_err().to_string();
+        assert!(e.contains("before cluster runs were detached"), "{e}");
+    }
 
     fn sh(cwd: &Path, prog: &str, args: &[&str]) -> String {
         let o = Command::new(prog).args(args).current_dir(cwd).output().unwrap();
@@ -737,7 +852,12 @@ mod tests {
         std::fs::write(&pixi, "[ \"$1 $2 $3\" = \"run --frozen --manifest-path\" ] || exit 9\nshift 4\nexec \"$@\"\n").unwrap();
         std::fs::write(remote.join(".pixi/bin/pixi"), format!("#!/bin/bash\nexec bash {} \"$@\"\n", pixi.display())).unwrap();
         let wrap = format!("ssh() {{ bash {} \"$@\"; }}; ", f.ssh.display());
-        let run = |cmd: &str| Command::new("bash").arg("-c").arg(format!("{wrap}{cmd}")).output().unwrap();
+        let n = std::cell::Cell::new(0);
+        // each call is a job of its own, with its own run folder
+        let run = |cmd: &str| {
+            n.set(n.get() + 1);
+            Command::new("bash").arg("-c").arg(format!("{wrap}{cmd}")).env("JOB_ID", format!("1220-000000-{:04}", n.get())).output().unwrap()
+        };
         std::fs::set_permissions(remote.join(".pixi/bin/pixi"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let cmd = remote_command(&m, "~/w/h_abc", "proj", 12, &["echo $HOME $JOB_CODE $OMP_NUM_THREADS; pwd; echo \"it's here\"".into()], 5);
         let r = run(&cmd);

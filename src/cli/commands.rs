@@ -441,6 +441,39 @@ pub fn cmd_again(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     Ok(if ok { 0 } else { 1 })
 }
 
+/// `job reattach ID`: after a lost link ended the cluster job ID, a new job follows ID's run on the machine (it runs detached) to its
+/// exit code, then fetches as ID would have. The new job waits for nothing and joins no machine queue.
+pub fn cmd_reattach(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    let src = ctx.find(p.id())?;
+    let id = src.id().to_string();
+    if src.str("on").is_none_or(str::is_empty) {
+        return Err(Fail::Msg(format!("job reattach: {id} is not a cluster job (job run --on)")));
+    }
+    if src.is_live() {
+        return Err(Fail::Msg(format!("job reattach: {id} is still {}", src.state())));
+    }
+    let run_id = src.str("reattach_of").unwrap_or(&id).to_string(); // a follower whose own link was lost follows the same run
+    let cmd = crate::run::on::reattach_command(src.str("cmd").ok_or_else(|| Fail::Msg(format!("job reattach: {id} has no command")))?, &run_id)?;
+    let mut notes = Vec::new();
+    let (ok, new) = held::again_job(ctx, &id, &mut notes)?;
+    if !ok {
+        return Err(Fail::Msg(format!("job reattach: {new}")));
+    }
+    ctx.state.update_job(&new, |r| {
+        r.set("cmd", cmd.clone());
+        r.set("reattach_of", run_id.clone());
+        r.set("after", Value::Array(vec![]));
+    })?;
+    let (ok, msg) = held::start_job(ctx, &new, &who_am_i(None), false)?;
+    if !ok {
+        return Err(Fail::Msg(format!("job reattach: {new} was made but did not start: {msg}; start it with: job start {new}")));
+    }
+    let rec = ctx.state.read_job(&new)?;
+    // fallback: a job with no log path shows nothing
+    println!("{new}  follows the run of {run_id} on {}  log: {}", rec.str("on").unwrap_or("?"), rec.str("log").unwrap_or(""));
+    Ok(0)
+}
+
 pub fn cmd_repoint(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let after = p.all("after");
     if !after.is_empty() == p.flag("none") {

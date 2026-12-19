@@ -270,3 +270,93 @@ fn jobs_on_one_machine_run_one_at_a_time_in_order_and_share_runs_beside() {
     assert!(sb["started"].as_f64().unwrap() <= sc["started"].as_f64().unwrap(), "b joined first, so it starts first");
     assert!(sb["started"].as_f64().unwrap() >= fx.show(&a)["ended"].as_f64().unwrap() - 0.5, "b waited for a");
 }
+
+/// Kill the follower of job `id`'s run (the `tail` the ssh call runs): what a lost link does to the job on this PC.
+#[cfg(target_os = "linux")]
+fn drop_link(fx: &Fx, id: &str) {
+    let log = format!("{}/w/proj/.job/{id}/log", fx.remote.display());
+    for _ in 0..80 {
+        if Command::new("pkill").args(["-KILL", "-f", &format!("tail -n \\+1 -F --pid=[0-9]+ {log}")]).status().unwrap().success() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("no follower of {id} to kill");
+}
+
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lost_link_fails_the_job_but_not_the_run_and_reattach_follows_it_and_fetches() {
+    let mut fx = Fx::new("reattach");
+    let out = fx.out.display().to_string();
+    let script = "echo started; sleep 3; mkdir -p \"$JOB_CODE/results\"; echo ok > \"$JOB_CODE/results/r1.txt\"; echo finished";
+    let (_, id) = fx.run(&["--on", "node1", "--project", "proj", "--fetch", "r*.txt", "--fetch-to", &out], &[script]);
+    drop_link(&fx, &id);
+    let s = fx.wait_state(&id, "failed");
+    assert!(!fx.out.join("r1.txt").exists(), "{s}");
+    let run_dir = fx.remote.join("w/proj/.job").join(&id);
+    assert!(!run_dir.join("exit").exists(), "the run had not ended when the link dropped");
+    // On a real machine the run goes on after the link drops. Here the machine is this PC, so the job's end killed the run with the
+    // job's other processes (the unit test in src/run/on.rs follows a live run); write what the run would have left when it ended.
+    std::fs::create_dir_all(fx.remote.join(format!("w/h_{}/results", &fx.pushed[..7]))).unwrap();
+    std::fs::write(fx.remote.join(format!("w/h_{}/results/r1.txt", &fx.pushed[..7])), "ok\n").unwrap();
+    std::fs::write(run_dir.join("log"), "started\nfinished\n").unwrap();
+    std::fs::write(run_dir.join("exit"), "0\n").unwrap();
+    let o = fx.job(&["reattach", &id]);
+    let so = text(&o.stdout);
+    assert!(o.status.success(), "{so}{}", text(&o.stderr));
+    let new = so.split_whitespace().next().unwrap().to_string();
+    fx.ids.push(new.clone());
+    assert!(so.contains(&format!("follows the run of {id} on node1")), "{so}");
+    let mut s2 = fx.show(&new);
+    for _ in 0..120 {
+        s2 = fx.show(&new);
+        if matches!(s2["state"].as_str(), Some("done" | "failed" | "stopped" | "lost")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    assert_eq!(s2["state"].as_str(), Some("done"), "{} {} {}", s2["state"], s2["note"], text(&fx.job(&["logs", &new]).stdout));
+    assert_eq!((s2["reattach_of"].as_str(), s2["fetched"].clone()), (Some(id.as_str()), serde_json::json!(["r1.txt"])), "{s2}");
+    let log = text(&fx.job(&["logs", &new]).stdout);
+    assert!(log.contains("following the run already started") && log.contains("started\nfinished"), "{log}");
+    assert_eq!(std::fs::read_to_string(fx.out.join("r1.txt")).unwrap(), "ok\n");
+    // run again, the follower is a fresh run of the original, in a run folder of its own
+    let a = text(&fx.job(&["again", &new]).stdout);
+    let again = a.split_whitespace().next().unwrap().to_string();
+    let cmd = fx.show(&again)["cmd"].as_str().unwrap().to_string();
+    assert!(cmd.contains("\"J=$JOB_ID; \"") && !cmd.contains(&format!("J={id}")), "{cmd}");
+    let _ = fx.job(&["stop", &again]);
+    // a job that is not a cluster job is refused by name
+    let (_, here) = fx.run(&["--wait"], &["true"]);
+    let r = fx.job(&["reattach", &here]);
+    assert!(!r.status.success() && text(&r.stderr).contains("is not a cluster job"), "{}", text(&r.stderr));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stopping_a_cluster_job_stops_its_run_on_the_machine() {
+    let mut fx = Fx::new("stopremote");
+    let (_, id) = fx.run(&["--on", "node1", "--project", "proj"], &["sleep 60"]);
+    let pid_file = fx.remote.join("w/proj/.job").join(&id).join("pid");
+    for _ in 0..80 {
+        if pid_file.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_string();
+    let o = fx.job(&["stop", &id]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    fx.wait_state(&id, "stopped");
+    let log = text(&fx.job(&["logs", &id]).stdout);
+    assert!(log.contains("### stopping the run on node1: the run on the machine was stopped"), "{log}");
+    for _ in 0..50 {
+        if !Path::new(&format!("/proc/{pid}")).exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("the run on the machine (pid {pid}) is still going after the stop");
+}
