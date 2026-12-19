@@ -963,15 +963,25 @@ fn nudge_send_inner(app: &Arc<App>, req: &Outgoing) -> Result<(Vec<String>, Vec<
     let _one: MutexGuard<'_, ()> = app.nudge.send.lock().expect("send lock");
     create_dir_all(ctx.state.dir()).map_err(|e| e.to_string())?;
     let _flock = FileLock::acquire(&ctx.state.dir().join("nudge-send.lock")).map_err(|e| e.to_string())?;
+    let results: Mutex<HashMap<String, Option<String>>> = Mutex::new(HashMap::new());
+    // a local-model session (`job agent`) reads its inbox file; no delivery run is needed (agents::provider)
+    let local_home = crate::agents::provider::local_home(ctx.state.dir());
+    // a nudge names each session's id in `ids`; a chat reply (`/api/say`) names its one session in `say_sid`
+    let local_sid = |t: &String| req.ids.get(t).cloned().flatten().or_else(|| req.say_sid.clone().filter(|_| req.targets.len() == 1)).filter(|sid| crate::agents::provider::is_local(&local_home, sid));
     let mut groups: Vec<((Side, bool), Vec<String>)> = vec![]; // at most two runs per side; a message to all goes in runs of ALL_RUN
     for (t, side) in &req.targets {
+        if let Some(sid) = local_sid(t) {
+            let message = req.message.clone().unwrap_or_else(|| nudge_message(req.away_mode, req.houses.contains(t))); // fallback: no custom text: the standard text
+            let why = crate::agents::provider::deliver(&local_home, &sid, "dashboard", &message, when::now()).err().map(|e| e.to_string());
+            results.lock().expect("results lock").insert(t.clone(), why);
+            continue;
+        }
         let key = (*side, req.houses.contains(t));
         match groups.iter_mut().find(|g| g.0 == key && (req.kind != ALL_KIND || g.1.len() < ALL_RUN)) {
             Some(g) => g.1.push(t.clone()),
             None => groups.push((key, vec![t.clone()])),
         }
     }
-    let results: Mutex<HashMap<String, Option<String>>> = Mutex::new(HashMap::new());
     let deliver = app.nudge.deliver();
     std::thread::scope(|s| {
         for ((side, house), titles) in &groups {

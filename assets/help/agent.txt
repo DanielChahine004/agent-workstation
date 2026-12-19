@@ -1,0 +1,16 @@
+usage: job agent [-h] --endpoint URL --model NAME [--name NAME] [--cwd DIR] [--once] [--max-steps N] TASK...
+
+Runs an agent on a model behind an OpenAI-style chat endpoint (LM Studio, Ollama, llama.cpp,
+OpenAI, DeepSeek). It has four tools: Read, Write, Bash (2 minute limit) and AskUserQuestion.
+The session shows on the Map like a Claude Code session; its questions reach the phone; the
+dashboard's messages reach it between turns; its tokens count on the usage gauge at no plan share.
+Without --once it waits for messages after each answer until it is stopped.
+
+options:
+  -h, --help       show this help message and exit
+  --endpoint URL   the endpoint's base, e.g. http://localhost:1234/v1
+  --model NAME     the model name the endpoint knows
+  --name NAME      the session's name on the Map (default: the folder's name)
+  --cwd DIR        the working folder (default: the current folder)
+  --once           end after the first answer with no tool call
+  --max-steps N    model calls per message before it stops (default 30)

@@ -27,6 +27,9 @@ pub struct Places {
     pub win_code: Option<PathBuf>,
     /// `(host, home)` of each `.claude` folder: `windows` when it lies under `/mnt/`, else `wsl`.
     pub claude_homes: Vec<(String, PathBuf)>,
+    /// `(host, home)` of each other provider's sessions folder, laid out as a `.claude` folder (`agents::provider`); kept apart from
+    /// `claude_homes`, whose first and Windows entries also stand for Claude's settings and launcher.
+    pub agent_homes: Vec<(String, PathBuf)>,
     pub desktop_sessions: Option<PathBuf>,
     pub roster: PathBuf,
     re_win: Option<Regex>,
@@ -50,6 +53,11 @@ pub fn host_of_home(p: &Path) -> &'static str {
 }
 
 impl Places {
+    /// Every folder that holds agent sessions: Claude's, then the other providers'.
+    pub fn session_homes(&self) -> impl Iterator<Item = &(String, PathBuf)> {
+        self.claude_homes.iter().chain(self.agent_homes.iter())
+    }
+
     pub fn from_config(cfg: &Config, home: &Path) -> Places {
         let code = cfg.project_roots.first().cloned().expect("config has at least one project root");
         let code_name = file_name(&code);
@@ -70,6 +78,7 @@ impl Places {
             opt: cfg.opt_root.clone(),
             win_code: cfg.win_code.clone(),
             claude_homes,
+            agent_homes: vec![("wsl".to_string(), super::provider::local_home(&cfg.state_dir))],
             desktop_sessions: cfg.desktop_sessions.clone(),
             roster: cfg.roster.clone(),
             re_win,

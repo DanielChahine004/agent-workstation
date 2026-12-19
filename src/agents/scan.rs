@@ -331,7 +331,7 @@ impl Agents {
         let mut live: Ord<(String, Value)> = Ord::default();
         g.changed.clear();
         g.bad_reg.clear();
-        for (host, home) in &self.places.claude_homes {
+        for (host, home) in self.places.session_homes() {
             let root = home.join("sessions");
             let rd = match std::fs::read_dir(&root) {
                 Ok(rd) => rd,
@@ -408,8 +408,8 @@ impl Agents {
             return;
         }
         let slug: String = s.reg.get("cwd").and_then(Value::as_str).unwrap_or("").chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect(); // fallback: Python does the same: no cwd gives the slug of an empty folder
-        let mut homes: Vec<&PathBuf> = self.places.claude_homes.iter().filter(|(h, _)| *h == s.host).map(|(_, p)| p).collect();
-        homes.extend(self.places.claude_homes.iter().filter(|(h, _)| *h != s.host).map(|(_, p)| p));
+        let mut homes: Vec<&PathBuf> = self.places.session_homes().filter(|(h, _)| *h == s.host).map(|(_, p)| p).collect();
+        homes.extend(self.places.session_homes().filter(|(h, _)| *h != s.host).map(|(_, p)| p));
         for r in &homes {
             let p = r.join("projects").join(&slug).join(format!("{}.jsonl", s.id));
             if p.exists() {

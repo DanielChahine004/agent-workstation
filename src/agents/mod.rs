@@ -3,9 +3,11 @@
 
 pub mod b64;
 pub mod docs;
+pub mod local_agent;
 pub mod mcp;
 pub mod owners;
 pub mod project;
+pub mod provider;
 pub mod scan;
 pub mod status;
 pub mod text;

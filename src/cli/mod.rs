@@ -205,6 +205,7 @@ fn run(args: &[String]) -> Res<i32> {
         "memguard" => commands::cmd_memguard(&ctx),
         "install" => install::cmd_install(&ctx, &p),
         "uninstall" => install::cmd_uninstall(&ctx, &p),
+        "agent" => commands::cmd_agent(&ctx, &p),
         "who" => crate::agents::who::cmd_who(&ctx, &crate::agents::who::WhoArgs { roster: p.val("roster"), json: p.flag("json"), objectives: p.flag("objectives") }),
         "use" => versions::cmd_use(&ctx, &p),
         "update" => versions::cmd_update(&ctx, &p),

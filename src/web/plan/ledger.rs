@@ -627,6 +627,19 @@ mod tests {
     }
 
     #[test]
+    fn a_local_agents_tokens_are_counted_at_no_plan_share() {
+        let d = crate::core::testutil::scratch("plan-ledger-local");
+        let home = crate::agents::provider::local_home(&d);
+        let s = crate::agents::local_agent::Session::create(&home, "notes", &d).unwrap();
+        s.assistant("lfm", vec![], &serde_json::json!({"prompt_tokens": 100, "completion_tokens": 7})).unwrap();
+        let mut l = Ledger::new(d.join("l.json"), vec![home.join("projects")], d.join("none.jsonl"), Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
+        l.refresh();
+        let m = l.msgs.values().next().expect("the local message is counted");
+        assert_eq!((m.model.as_str(), m.v[0], m.v[1], m.sid.as_str()), ("local/lfm", 100, 7, s.sid.as_str()));
+        assert_eq!(super::super::breakdown::usage_weight(m), (0.0, true), "no plan share, and not an unknown model");
+    }
+
+    #[test]
     fn a_malformed_line_is_counted_and_the_rest_is_read() {
         let d = crate::core::testutil::scratch("plan-ledger-bad");
         let root = d.join("projects");
