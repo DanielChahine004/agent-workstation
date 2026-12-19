@@ -109,7 +109,8 @@ impl Projects {
         match std::fs::symlink_metadata(&gitfile) {
             Ok(m) if m.is_file() => {}
             Ok(_) => return Ok(name.to_string()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(name.to_string()),
+            // a name that is a file, not a folder (`CLAUDE.md` in the code root): no `.git` inside it, as Python's isfile() says
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(name.to_string()),
             Err(e) => return Err(format!("cannot stat {}: {e}", gitfile.display())),
         }
         let raw = std::fs::read(&gitfile).map_err(|e| format!("cannot read {}: {e}", gitfile.display()))?;
@@ -231,7 +232,7 @@ impl Projects {
         let git = std::fs::symlink_metadata(dir.join(".git"));
         let is_worktree = match &git {
             Ok(m) => m.is_file(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => false,
             Err(e) => return Err(format!("cannot stat {}: {e}", dir.join(".git").display())),
         };
         let is_dir = std::fs::symlink_metadata(dir).map_err(|e| format!("cannot stat {}: {e}", dir.display()))?.is_dir();
@@ -283,6 +284,17 @@ mod tests {
         let d = crate::core::testutil::scratch(&format!("plan-projects-{name}"));
         let p = Projects::new(vec![d.join("Code")], d.join("opt"), None, &reference_home());
         (p, d)
+    }
+
+    #[test]
+    fn a_file_in_the_code_root_is_no_project_and_no_error() {
+        // 19 Dec: `~/Code/CLAUDE.md` named in a session's log made the whole usage breakdown fail with "cannot stat .../CLAUDE.md/.git"
+        let (p, d) = kit("file-in-root");
+        std::fs::create_dir_all(d.join("Code")).unwrap();
+        std::fs::write(d.join("Code/CLAUDE.md"), "rules\n").unwrap();
+        assert_eq!(p.main_project("CLAUDE.md"), Ok("CLAUDE.md".to_string()));
+        let (_, skipped) = p.session_homes(1000.0);
+        assert!(skipped.is_empty(), "{skipped:?}");
     }
 
     #[test]
