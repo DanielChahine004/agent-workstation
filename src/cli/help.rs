@@ -31,6 +31,7 @@ pub fn help(cmd: &str) -> Option<&'static str> {
         "version" => include_str!("../../assets/help/version.txt"),
         "_restart" => include_str!("../../assets/help/_restart.txt"),
         "who" => include_str!("../../assets/help/who.txt"),
+        "agent" => include_str!("../../assets/help/agent.txt"),
         "mcp" => include_str!("../../assets/help/mcp.txt"),
         "session" => include_str!("../../assets/help/session.txt"),
         "session propose" => include_str!("../../assets/help/session-propose.txt"),

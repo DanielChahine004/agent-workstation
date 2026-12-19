@@ -1,0 +1,437 @@
+//! `job agent`: a small agent loop for a model behind an OpenAI-style chat endpoint (LM Studio, Ollama, llama.cpp, OpenAI, DeepSeek).
+//! It writes its session as Claude Code does (`agents::provider`): a registry entry with its state, a transcript of its turns, and
+//! an inbox it reads between turns. So the Map shows it, its questions reach the phone, its tokens reach the ledger, and the
+//! dashboard's messages reach it, with the code those use for Claude.
+//!
+//! Flow: task -> model -> tool calls (Read, Write, Bash, AskUserQuestion) -> results -> model ... -> an answer with no tool call ->
+//! idle until the inbox has a message -> model ...
+
+use super::provider;
+use crate::core::error::{Error, Result};
+use serde_json::{json, Value};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// What `job agent` was asked.
+pub struct Args {
+    pub name: String,
+    pub cwd: PathBuf,
+    /// The chat endpoint's base, e.g. `http://host:1234/v1`.
+    pub endpoint: String,
+    pub model: String,
+    pub task: String,
+    /// End after the first answer with no tool call, instead of waiting for messages.
+    pub once: bool,
+    /// Model calls allowed per message before the agent stops and says so.
+    pub max_steps: usize,
+}
+
+const BASH_LIMIT: Duration = Duration::from_secs(120);
+const READ_LIMIT: usize = 100_000;
+
+fn tools() -> Value {
+    let f = |name: &str, desc: &str, props: Value, req: &[&str]| json!({"type": "function", "function": {"name": name, "description": desc, "parameters": {"type": "object", "properties": props, "required": req}}});
+    json!([
+        f("Read", "Read a text file.", json!({"file_path": {"type": "string"}}), &["file_path"]),
+        f("Write", "Write a text file, replacing it.", json!({"file_path": {"type": "string"}, "content": {"type": "string"}}), &["file_path", "content"]),
+        f("Bash", "Run a shell command in the working folder (2 minute limit); start longer runs with `job run`.", json!({"command": {"type": "string"}}), &["command"]),
+        f("AskUserQuestion", "Ask the user one question and wait for the answer.", json!({"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}}}), &["question", "options"]),
+    ])
+}
+
+fn system_prompt(cwd: &Path) -> String {
+    format!("You are an agent working in the folder {}. Use the tools to do the task. Ask the user only when you cannot go on without an answer. When the task is done, answer in one or two sentences with no tool call.", cwd.display())
+}
+
+fn stamp() -> String {
+    jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+}
+
+fn ms() -> f64 {
+    (crate::core::when::now() * 1000.0).round()
+}
+
+fn uuid() -> String {
+    let mut b = [0u8; 16];
+    rustix::rand::getrandom(&mut b, rustix::rand::GetRandomFlags::empty()).expect("the kernel gives random bytes");
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+}
+
+/// The files of one session.
+pub struct Session {
+    pub sid: String,
+    pub registry: PathBuf,
+    pub transcript: PathBuf,
+    pub inbox: PathBuf,
+    reg: Value,
+    inbox_off: u64,
+}
+
+impl Session {
+    pub fn create(home: &Path, name: &str, cwd: &Path) -> Result<Session> {
+        let sid = uuid();
+        let pid = std::process::id();
+        let slug: String = cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let io = |p: &Path, e: std::io::Error| Error::Other(format!("cannot write {}: {e}", p.display()));
+        for d in [home.join("sessions"), home.join("projects").join(&slug), home.join("inbox")] {
+            std::fs::create_dir_all(&d).map_err(|e| io(&d, e))?;
+        }
+        let s = Session {
+            registry: home.join("sessions").join(format!("{pid}.json")),
+            transcript: home.join("projects").join(&slug).join(format!("{sid}.jsonl")),
+            inbox: provider::inbox(home, &sid),
+            reg: json!({"sessionId": sid, "pid": pid, "procStart": proc_start(pid), "cwd": cwd.to_string_lossy(), "status": "busy", "statusUpdatedAt": ms(),
+                        "startedAt": ms(), "entrypoint": "local-agent", "kind": "interactive", "name": name}),
+            sid,
+            inbox_off: 0,
+        };
+        std::fs::write(&s.inbox, "").map_err(|e| io(&s.inbox, e))?;
+        // the transcript exists before the registry entry: the Map looks for it when it first sees the entry, then only every 30 s
+        std::fs::write(&s.transcript, "").map_err(|e| io(&s.transcript, e))?;
+        s.write_registry()?;
+        Ok(s)
+    }
+
+    fn write_registry(&self) -> Result<()> {
+        let tmp = self.registry.with_extension("json.tmp");
+        std::fs::write(&tmp, self.reg.to_string()).and_then(|_| std::fs::rename(&tmp, &self.registry)).map_err(|e| Error::Other(format!("cannot write {}: {e}", self.registry.display())))
+    }
+
+    pub fn set_status(&mut self, status: &str) -> Result<()> {
+        self.reg["status"] = json!(status);
+        self.reg["statusUpdatedAt"] = json!(ms());
+        self.write_registry()
+    }
+
+    fn append(&self, line: Value) -> Result<()> {
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&self.transcript).map_err(|e| Error::Other(format!("cannot open {}: {e}", self.transcript.display())))?;
+        writeln!(f, "{line}").map_err(|e| Error::Other(format!("cannot write {}: {e}", self.transcript.display())))
+    }
+
+    fn base(&self, kind: &str) -> Value {
+        // the order matters: the Map skips lines that begin with `{"type":` (Claude's bookkeeping lines); a turn begins as Claude's do
+        json!({"parentUuid": null, "isSidechain": false, "type": kind, "sessionId": self.sid, "uuid": uuid(), "timestamp": stamp(), "cwd": self.reg["cwd"], "entrypoint": "local-agent"})
+    }
+
+    pub fn user_text(&self, text: &str) -> Result<()> {
+        let mut l = self.base("user");
+        l["message"] = json!({"role": "user", "content": text});
+        self.append(l)
+    }
+
+    fn tool_result(&self, id: &str, text: &str, is_error: bool) -> Result<()> {
+        let mut l = self.base("user");
+        l["message"] = json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": text, "is_error": is_error}]});
+        self.append(l)
+    }
+
+    pub(crate) fn assistant(&self, model: &str, content: Vec<Value>, usage: &Value) -> Result<()> {
+        let mut l = self.base("assistant");
+        l["requestId"] = json!(format!("local-{}", uuid()));
+        l["message"] = json!({"id": format!("local-{}", uuid()), "role": "assistant", "model": format!("{}/{model}", provider::LOCAL), "content": content,
+                              "usage": {"input_tokens": usage["prompt_tokens"].as_u64().unwrap_or(0), "output_tokens": usage["completion_tokens"].as_u64().unwrap_or(0), // fallback: an endpoint that reports no usage counts 0 tokens
+                                        "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}});
+        self.append(l)
+    }
+
+    /// New inbox messages since the last call.
+    pub fn inbox_new(&mut self) -> Result<Vec<String>> {
+        let t = std::fs::read(&self.inbox).map_err(|e| Error::Other(format!("cannot read {}: {e}", self.inbox.display())))?;
+        let new = &t[(self.inbox_off as usize).min(t.len())..];
+        let Some(end) = new.iter().rposition(|c| *c == b'\n') else { return Ok(vec![]) }; // a half-written last line waits for its end
+        self.inbox_off += end as u64 + 1;
+        String::from_utf8_lossy(&new[..end]).lines().filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str::<Value>(l).ok().and_then(|v| v["text"].as_str().map(String::from)).ok_or_else(|| Error::Other(format!("an inbox line is not a message: {l}"))))
+            .collect()
+    }
+
+    pub fn end(&self) {
+        if let Err(e) = std::fs::remove_file(&self.registry) {
+            eprintln!("job agent: cannot remove {}: {e}", self.registry.display());
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn proc_start(pid: u32) -> Value {
+    // the kernel start time, as the Map's liveness check compares it (a reused pid has another one)
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(t) => t.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().nth(19)).map_or(Value::Null, |s| json!(s)),
+        Err(_) => Value::Null, // fallback: no start time: the Map then checks the pid alone
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn proc_start(_pid: u32) -> Value {
+    Value::Null
+}
+
+/// One chat call. Returns the model's message and the usage block.
+pub fn chat(endpoint: &str, model: &str, messages: &[Value]) -> Result<(Value, Value)> {
+    let url = format!("{}/chat/completions", endpoint.trim_end_matches('/'));
+    let body = json!({"model": model, "messages": messages, "tools": tools(), "tool_choice": "auto"});
+    let r = ureq::post(&url).timeout(Duration::from_secs(600)).set("Content-Type", "application/json").send_string(&body.to_string());
+    let v: Value = match r {
+        Ok(r) => {
+            let t = r.into_string().map_err(|e| Error::Other(format!("{url}: cannot read the answer: {e}")))?;
+            serde_json::from_str(&t).map_err(|e| Error::Other(format!("{url}: the answer is not JSON: {e}")))?
+        }
+        Err(ureq::Error::Status(c, r)) => return Err(Error::Other(format!("{url}: HTTP {c}: {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>()))),
+        Err(e) => return Err(Error::Other(format!("{url}: {e}"))),
+    };
+    let msg = v["choices"][0]["message"].clone();
+    if !msg.is_object() {
+        return Err(Error::Other(format!("{url}: the answer has no choices[0].message: {}", v.to_string().chars().take(300).collect::<String>())));
+    }
+    Ok((msg, v["usage"].clone()))
+}
+
+fn resolve(cwd: &Path, p: &str) -> PathBuf {
+    let p = Path::new(p);
+    if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) }
+}
+
+/// Runs one tool. `Ok(text)` is the result; `Err(text)` a result the model is told is an error.
+fn run_tool(s: &mut Session, cwd: &Path, name: &str, input: &Value) -> std::result::Result<String, String> {
+    let arg = |k: &str| input[k].as_str().ok_or_else(|| format!("{name}: `{k}` is missing or not text"));
+    match name {
+        "Read" => {
+            let p = resolve(cwd, arg("file_path")?);
+            let t = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+            Ok(if t.len() > READ_LIMIT { format!("{}\n[cut at {READ_LIMIT} bytes]", &t[..t.floor_char_boundary(READ_LIMIT)]) } else { t })
+        }
+        "Write" => {
+            let p = resolve(cwd, arg("file_path")?);
+            std::fs::write(&p, arg("content")?).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+            Ok(format!("wrote {}", p.display()))
+        }
+        "Bash" => {
+            let o = crate::run::proc::run(std::process::Command::new("sh").arg("-c").arg(arg("command")?).current_dir(cwd), Some(BASH_LIMIT)).map_err(|e| e.to_string())?;
+            let out = format!("{}{}", o.stdout, o.stderr);
+            if o.succeeded() { Ok(out) } else { Err(format!("the command failed\n{out}")) }
+        }
+        "AskUserQuestion" => {
+            // the question is pending in the transcript while the status says waiting: the Map and the phone show it
+            s.set_status("waiting").map_err(|e| e.to_string())?;
+            let answer = loop {
+                match s.inbox_new() {
+                    Ok(m) if !m.is_empty() => break m.join("\n"),
+                    Ok(_) => std::thread::sleep(Duration::from_secs(1)),
+                    Err(e) => return Err(e.to_string()),
+                }
+            };
+            s.set_status("busy").map_err(|e| e.to_string())?;
+            Ok(format!("The user answered: {answer}"))
+        }
+        _ => Err(format!("there is no tool named {name}")),
+    }
+}
+
+/// The transcript form of a tool call: Claude's input keys, so the Map's Now line and question reading work unchanged.
+fn tool_use_block(id: &str, name: &str, input: &Value) -> Value {
+    let input = if name == "AskUserQuestion" {
+        let opts: Vec<Value> = input["options"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(|l| json!({"label": l})).collect()).unwrap_or_default(); // fallback: a question with no options lists none
+        json!({"questions": [{"question": input["question"], "header": "", "multiSelect": false, "options": opts}]})
+    } else {
+        input.clone()
+    };
+    json!({"type": "tool_use", "id": id, "name": name, "input": input})
+}
+
+/// Runs the model until it answers with no tool call. Returns that answer.
+fn turn(a: &Args, s: &mut Session, messages: &mut Vec<Value>) -> Result<String> {
+    for _ in 0..a.max_steps {
+        for m in s.inbox_new()? {
+            s.user_text(&m)?;
+            messages.push(json!({"role": "user", "content": m}));
+        }
+        let (msg, usage) = chat(&a.endpoint, &a.model, messages)?;
+        let text = msg["content"].as_str().unwrap_or("").to_string(); // fallback: a message with only tool calls has no text
+        let calls: Vec<Value> = msg["tool_calls"].as_array().cloned().unwrap_or_default(); // fallback: no tool_calls key is no call
+        let mut content = vec![];
+        if !text.trim().is_empty() {
+            content.push(json!({"type": "text", "text": text}));
+        }
+        let mut parsed = vec![];
+        for c in &calls {
+            let id = c["id"].as_str().map(String::from).unwrap_or_else(|| format!("call-{}", uuid())); // fallback: an endpoint that gives no call id gets one
+            let name = c["function"]["name"].as_str().unwrap_or("").to_string(); // a nameless call is answered "no tool named"
+            let raw = c["function"]["arguments"].as_str().unwrap_or("{}"); // fallback: no arguments is an empty object
+            let input: std::result::Result<Value, String> = serde_json::from_str(raw).map_err(|e| format!("the arguments are not JSON ({e}): {raw}"));
+            content.push(tool_use_block(&id, &name, input.as_ref().unwrap_or(&json!({}))));
+            parsed.push((id, name, input));
+        }
+        s.assistant(&a.model, content, &usage)?;
+        messages.push(json!({"role": "assistant", "content": text, "tool_calls": if calls.is_empty() { Value::Null } else { json!(calls) }}));
+        if calls.is_empty() {
+            return Ok(text);
+        }
+        for (id, name, input) in parsed {
+            let r = input.and_then(|i| run_tool(s, &a.cwd, &name, &i));
+            let (out, bad) = match r {
+                Ok(t) => (t, false),
+                Err(t) => (t, true),
+            };
+            s.tool_result(&id, &out, bad)?;
+            messages.push(json!({"role": "tool", "tool_call_id": id, "content": out}));
+        }
+    }
+    Err(Error::Other(format!("stopped after {} model calls without a final answer", a.max_steps)))
+}
+
+/// The loop. Ends after the first answer with `once`, else on SIGTERM (the registry entry then stays until the Map sees the pid gone).
+pub fn run(a: &Args, home: &Path) -> Result<()> {
+    let mut s = Session::create(home, &a.name, &a.cwd)?;
+    eprintln!("job agent: session {} ({}), model {} at {}", s.sid, a.name, a.model, a.endpoint);
+    let mut messages = vec![json!({"role": "system", "content": system_prompt(&a.cwd)}), json!({"role": "user", "content": a.task})];
+    s.user_text(&a.task)?;
+    loop {
+        let r = turn(a, &mut s, &mut messages);
+        if let Err(e) = &r {
+            // the failure is the session's last line, so the Map and the next message see it; the session stays for a retry
+            eprintln!("job agent: {e}");
+            s.assistant(&a.model, vec![json!({"type": "text", "text": format!("Failed: {e}")})], &Value::Null)?;
+        }
+        if a.once {
+            s.set_status("idle")?;
+            s.end();
+            return r.map(|_| ());
+        }
+        s.set_status("idle")?;
+        let m = loop {
+            let m = s.inbox_new()?;
+            if !m.is_empty() {
+                break m;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        };
+        s.set_status("busy")?;
+        for t in m {
+            s.user_text(&t)?;
+            messages.push(json!({"role": "user", "content": t}));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpListener;
+
+    /// A chat endpoint that answers each request with the next canned message, and records the requests.
+    fn stub(answers: Vec<Value>) -> (String, std::sync::mpsc::Receiver<Value>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for a in answers {
+                let (mut c, _) = l.accept().unwrap();
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut len = 0;
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h == "\r\n" {
+                        break;
+                    }
+                    if let Some(v) = h.to_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let mut b = vec![0; len];
+                r.read_exact(&mut b).unwrap();
+                tx.send(serde_json::from_slice(&b).unwrap()).unwrap();
+                let body = json!({"choices": [{"message": a}], "usage": {"prompt_tokens": 100, "completion_tokens": 7}}).to_string();
+                write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        (url, rx)
+    }
+
+    fn call(id: &str, name: &str, args: Value) -> Value {
+        json!({"id": id, "type": "function", "function": {"name": name, "arguments": args.to_string()}})
+    }
+
+    #[test]
+    fn the_agent_edits_a_file_with_tools_and_writes_a_transcript_the_map_and_ledger_read() {
+        let d = crate::core::testutil::scratch("local_agent_edit");
+        let (cwd, home) = (d.join("proj"), d.join("home"));
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(cwd.join("notes.txt"), "one\n").unwrap();
+        let (url, rx) = stub(vec![
+            json!({"role": "assistant", "content": "", "tool_calls": [call("c1", "Read", json!({"file_path": "notes.txt"}))]}),
+            json!({"role": "assistant", "content": null, "tool_calls": [call("c2", "Write", json!({"file_path": "notes.txt", "content": "one\ntwo\n"}))]}),
+            json!({"role": "assistant", "content": "Added the line two."}),
+        ]);
+        let a = Args { name: "notes".into(), cwd: cwd.clone(), endpoint: url, model: "lfm".into(), task: "add a line two to notes.txt".into(), once: true, max_steps: 5 };
+        run(&a, &home).unwrap();
+        assert_eq!(std::fs::read_to_string(cwd.join("notes.txt")).unwrap(), "one\ntwo\n");
+        let reqs: Vec<Value> = rx.try_iter().collect();
+        assert_eq!(reqs.len(), 3);
+        assert_eq!(reqs[1]["messages"].as_array().unwrap().last().unwrap(), &json!({"role": "tool", "tool_call_id": "c1", "content": "one\n"}), "the file text goes back to the model");
+        // the transcript: Claude's shape, the local model priced by its prefix, tool results tied to their calls
+        let tx = std::fs::read_dir(home.join("projects")).unwrap().next().unwrap().unwrap().path();
+        let f = std::fs::read_dir(&tx).unwrap().next().unwrap().unwrap().path();
+        let lines: Vec<Value> = std::fs::read_to_string(&f).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let kinds: Vec<&str> = lines.iter().map(|l| l["type"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["user", "assistant", "user", "assistant", "user", "assistant"]);
+        assert_eq!(lines[1]["message"]["model"], "local/lfm");
+        assert_eq!(lines[1]["message"]["usage"]["input_tokens"], 100);
+        assert_eq!(lines[1]["message"]["content"][0], json!({"type": "tool_use", "id": "c1", "name": "Read", "input": {"file_path": "notes.txt"}}));
+        assert_eq!(lines[2]["message"]["content"][0]["tool_use_id"], "c1");
+        assert!(crate::agents::transcript::ts(lines[0]["timestamp"].as_str()).is_some(), "the time stamp parses as the Map reads it");
+        assert!(std::fs::read_to_string(&f).unwrap().lines().all(|l| !l.starts_with("{\"type\":")), "no turn looks like a bookkeeping line to the Map");
+        // `once` ends the session: its registry entry is gone
+        assert_eq!(std::fs::read_dir(home.join("sessions")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_question_waits_in_the_waiting_state_until_the_inbox_answers_it() {
+        let d = crate::core::testutil::scratch("local_agent_ask");
+        let (cwd, home) = (d.join("proj"), d.join("home"));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let (url, rx) = stub(vec![
+            json!({"role": "assistant", "content": "", "tool_calls": [call("q1", "AskUserQuestion", json!({"question": "Which colour?", "options": ["red", "blue"]}))]}),
+            json!({"role": "assistant", "content": "Blue it is."}),
+        ]);
+        let a = Args { name: "ask".into(), cwd, endpoint: url, model: "lfm".into(), task: "pick a colour".into(), once: true, max_steps: 5 };
+        let h2 = home.clone();
+        let t = std::thread::spawn(move || run(&a, &h2));
+        let reg = home.join("sessions").join(format!("{}.json", std::process::id()));
+        let t0 = std::time::Instant::now();
+        let r = loop {
+            let r: Value = std::fs::read_to_string(&reg).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+            if r["status"] == "waiting" || t0.elapsed() > Duration::from_secs(10) {
+                break r;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(r["status"], "waiting");
+        assert_eq!(r["entrypoint"], "local-agent");
+        let sid = r["sessionId"].as_str().unwrap();
+        provider::deliver(&home, sid, "dashboard", "blue", 1.0).unwrap();
+        t.join().unwrap().unwrap();
+        let reqs: Vec<Value> = rx.try_iter().collect();
+        assert_eq!(reqs[1]["messages"].as_array().unwrap().last().unwrap()["content"], "The user answered: blue");
+        let f = std::fs::read_dir(std::fs::read_dir(home.join("projects")).unwrap().next().unwrap().unwrap().path()).unwrap().next().unwrap().unwrap().path();
+        let t = std::fs::read_to_string(f).unwrap();
+        assert!(t.contains(r#""name":"AskUserQuestion","input":{"questions":[{"question":"Which colour?","header":"","multiSelect":false,"options":[{"label":"red"},{"label":"blue"}]}]}"#), "{t}");
+    }
+
+    #[test]
+    fn an_endpoint_that_fails_is_reported_and_the_session_says_so() {
+        let d = crate::core::testutil::scratch("local_agent_fail");
+        let (cwd, home) = (d.join("proj"), d.join("home"));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let a = Args { name: "down".into(), cwd, endpoint: "http://127.0.0.1:9/v1".into(), model: "lfm".into(), task: "x".into(), once: true, max_steps: 5 };
+        let e = run(&a, &home).unwrap_err().to_string();
+        assert!(e.contains("127.0.0.1:9/v1/chat/completions"), "{e}");
+        let f = std::fs::read_dir(std::fs::read_dir(home.join("projects")).unwrap().next().unwrap().unwrap().path()).unwrap().next().unwrap().unwrap().path();
+        assert!(std::fs::read_to_string(f).unwrap().contains("Failed: "));
+    }
+}

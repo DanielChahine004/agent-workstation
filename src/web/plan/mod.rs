@@ -117,7 +117,7 @@ impl Plan {
         let zone = when::local_zone();
         let claude = claude_of(ctx);
         let projects = Arc::new(Projects::new(ctx.cfg.project_roots.clone(), ctx.cfg.opt_root.clone(), ctx.cfg.win_code.clone(), &ctx.home));
-        let roots = ctx.cfg.claude_homes.iter().map(|h| h.join("projects")).collect();
+        let roots = ctx.cfg.claude_homes.iter().map(|h| h.join("projects")).chain([crate::agents::provider::local_home(&ctx.cfg.state_dir).join("projects")]).collect();
         let ledger = Ledger::new(dir.join("token_ledger.json"), roots, dir.join("claude_bg_usage.jsonl"), clock.clone(), zone.clone(), Arc::clone(&projects));
         let started = std::time::Instant::now();
         let steady: Clock = Arc::new(move || started.elapsed().as_secs_f64());

@@ -37,6 +37,9 @@ const PRICE_FALLBACK: &str = "claude-opus-5-5";
 /// `(prices, known)` for a model id; a dated or `[1m]` id finds its base row; an unknown model gets the Opus 5.5 row and false.
 pub fn price_row(model: &str) -> ([f64; 5], bool) {
     let m = model.split('[').next().expect("a split has a first piece").trim().to_lowercase();
+    if m.starts_with(&format!("{}/", crate::agents::provider::LOCAL)) {
+        return ([0.0; 5], true); // a local model (`job agent`) costs no plan share; its tokens still count
+    }
     let undated = Regex::new(r"-[0-9]{8}$").expect("pattern is valid").replace(&m, "").into_owned();
     for k in [m.as_str(), undated.as_str()] {
         if let Some((_, p)) = PRICES.iter().find(|(n, _)| *n == k) {
@@ -511,6 +514,11 @@ mod tests {
         check("breakdown.json");
         check("breakdown_noplan.json");
         check("breakdown_big.json");
+    }
+
+    #[test]
+    fn a_local_model_is_priced_at_nothing_and_counts_as_known() {
+        assert_eq!(price_row("local/lfm2.5-1.2b-instruct"), ([0.0; 5], true));
     }
 
     #[test]
