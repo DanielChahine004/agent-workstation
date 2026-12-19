@@ -149,8 +149,8 @@ pub fn get(app: &App) -> Out {
         Err(e) => return Out::text(500, &format!("setup: {e}")),
     };
     let os = if cfg!(target_os = "macos") { "macos" } else { "linux" };
-    // fallback: the page asks only whether the button may show, the reason comes from the install request
     let search = Search::system(&app.ctx.home);
+    // fallback: the page asks only whether the button may show, the reason comes from the install request
     let body = json!({"os": os, "can_install": can_install().is_ok(), "items": detect(&search), "install": install, "phone": phone(&search, app.ctx.cfg.port)});
     Out::json(200, &body).header("Cache-Control", "no-store")
 }
@@ -178,6 +178,7 @@ pub fn phone(s: &Search, port: u16) -> Value {
     // fallback: a status without these keys is a Tailscale that is not up
     let host = st["Self"]["DNSName"].as_str().unwrap_or("").trim_end_matches('.').to_string();
     if st["BackendState"].as_str() != Some("Running") || host.is_empty() {
+        // fallback: a status with no state is shown as not running
         return json!({"state": "off", "detail": st["BackendState"].as_str().unwrap_or("not running")});
     }
     let serve = match run(&["serve", "status", "--json"]) {
@@ -197,6 +198,7 @@ pub fn phone(s: &Search, port: u16) -> Value {
 fn served_443(serve: &Value, host: &str) -> Option<String> {
     let h = &serve["Web"][format!("{host}:443")]["Handlers"]["/"];
     if h.is_null() { return None; }
+    // fallback: a handler that is not a proxy (a folder, a text) is named by its JSON
     Some(h["Proxy"].as_str().map_or_else(|| h.to_string(), str::to_string))
 }
 

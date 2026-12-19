@@ -44,7 +44,7 @@ def main():
             pg.on("console", lambda m: errors.append(f"console {m.type}: {m.text}") if m.type == "error" and "Failed to load resource" not in m.text else None)
             pg.goto(base + "/#setup", wait_until="load")
             pg.wait_for_selector("#sec-setup .su-row", timeout=10000)
-            pg.wait_for_function("document.querySelectorAll('#sec-setup .su-row').length === 4", timeout=5000)
+            pg.wait_for_function("document.querySelectorAll('#sec-setup .su-row').length === 5", timeout=5000)
             rows = pg.eval_on_selector_all("#sec-setup .su-row", "els => els.map(e => ({name: e.querySelector('.su-name').textContent, state: e.querySelector('.su-state').textContent, button: (e.querySelector('.su-btn') || {}).textContent || null}))")
             report["rows"] = rows
             report["setup_shown"] = pg.eval_on_selector("#sec-setup", "e => !e.hidden")
@@ -65,7 +65,7 @@ def main():
             br.close()
         names = [r["name"] for r in report["rows"]]
         claude = report["rows"][1]
-        ok = (names == ["Workstation", "Claude Code", "Tailscale", "Python 3"] and claude["button"] == "Install" and claude["state"] == "not found"
+        ok = (names == ["Workstation", "Claude Code", "Tailscale", "Your phone", "Python 3"] and claude["button"] == "Install" and claude["state"] == "not found"
               and report["setup_shown"] and report["other_tabs_hidden"] and report["fits_width"]
               and "sign in: open a terminal and type claude" in report["after_install"]["state"] and report["after_install"]["button"] is None
               and report["link_opens_setup"] and report["done_leaves"])

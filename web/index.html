@@ -2857,11 +2857,11 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   // Your phone: the address Tailscale serves this page at (tailnet only), as a link and a QR code; one button adds it when port 443 is free.
   function phoneRow(ph) {
     if (!ph) return "";
-    const st = ph.state, pre = "Your phone";
-    if (st === "ready") return `<div class="su-row"><div class="su-mark ok">\u2713</div><div class="su-txt"><div class="su-name">${pre}</div><div class="su-why">Scan with the phone's camera (Tailscale on, same account).</div><div class="su-qr">${ph.qr_svg || ""}</div><div class="su-state"><a href="${esc(ph.url)}" target="_blank" rel="noopener">${esc(ph.url)}</a></div></div></div>`;
-    const why = st === "no_tailscale" ? "Install Tailscale first." : st === "off" ? "Turn Tailscale on and sign in on this computer." : st === "free" ? "One tap serves this page to your own devices only." : `Port 443 is in use: ${esc(ph.detail || "")}`;
+    const st = ph.state, name = "Your phone", why = "Open this page on your phone, from anywhere (your own devices only).";
+    if (st === "ready") return `<div class="su-row" data-su="${name}"><div class="su-mark ok">\u2713</div><div class="su-txt"><div class="su-name">${name}</div><div class="su-why">Scan with the phone's camera (Tailscale on, same account).</div><div class="su-qr">${ph.qr_svg || ""}</div><div class="su-state"><a href="${esc(ph.url)}" target="_blank" rel="noopener">${esc(ph.url)}</a></div></div></div>`;
+    const state = st === "no_tailscale" ? "needs Tailscale" : st === "off" ? "Tailscale is off on this computer" : st === "free" ? "not added yet" : `port 443 already in use: ${ph.detail || ""}`;
     const btn = st === "free" ? `<button type="button" class="su-btn pri" id="su-phone"${SU.busy ? " disabled" : ""}>Add</button>` : "";
-    return `<div class="su-row"><div class="su-mark">\u2014</div><div class="su-txt"><div class="su-name">${pre}</div><div class="su-why">${why}</div></div>${btn}</div>`;
+    return `<div class="su-row" data-su="${name}"><div class="su-mark">\u2014</div><div class="su-txt"><div class="su-name">${name}</div><div class="su-why">${why}</div><div class="su-state">${esc(state)}</div></div>${btn}</div>`;
   }
   document.addEventListener("click", (ev) => {
     if (ev.target.closest("#su-phone") && !SU.busy) {

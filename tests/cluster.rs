@@ -86,7 +86,7 @@ fn a_served_plan_picture_marks_its_view_and_a_bad_name_marks_nothing() {
 /// of `cluster_response` for a non-page answer: no policy header.
 #[test]
 fn the_nodes_route_serves_the_file_and_marks_a_view_even_before_the_first_sample() {
-    let (app, dir) = fx("nodes");
+    let (app, dir) = fx_with("nodes", "cluster_nodes = [\"n1\"]\n");
     let mark = dir.join("state/doc_views/jobs__cluster_status.html");
     let o = get(&app, "/api/cluster/nodes");
     assert_eq!((o.code, o.body.clone(), o.ctype.clone()), (404, b"no sample yet".to_vec(), Some("text/plain".into())));
@@ -94,7 +94,7 @@ fn the_nodes_route_serves_the_file_and_marks_a_view_even_before_the_first_sample
     std::fs::write(dir.join("state/cluster_nodes.json"), r#"{"t": 1}"#).unwrap();
     let o = get(&app, "/api/cluster/nodes");
     // the answer carries the config's cluster keys; with none configured: no nodes and the default label
-    let want = serde_json::json!({"t": 1, "cluster_nodes": [], "cluster_label": "CLUSTER"});
+    let want = serde_json::json!({"t": 1, "cluster_nodes": ["n1"], "cluster_label": "CLUSTER"});
     assert_eq!((o.code, serde_json::from_slice::<serde_json::Value>(&o.body).unwrap(), o.ctype.clone().unwrap()), (200, want, "application/json".into()));
     assert_eq!(header(&o, "Cache-Control"), Some("no-store"));
     assert_eq!(header(&o, "X-Content-Type-Options"), Some("nosniff"));
@@ -112,4 +112,15 @@ fn the_nodes_route_adds_the_configured_nodes_and_label_and_refuses_a_sample_that
     assert_eq!((v["cluster_nodes"].clone(), v["cluster_label"].clone(), v["nodes"].clone()), (serde_json::json!(["n1", "n2"]), serde_json::json!("LAB"), serde_json::json!({})));
     std::fs::write(dir.join("state/cluster_nodes.json"), "[1]").unwrap();
     assert_eq!(get(&app, "/api/cluster/nodes").code, 500);
+}
+
+/// A machine with no cluster in its configuration (every fresh install, 20 Dec 2026): an empty list, and no view mark (no sampler).
+#[test]
+fn with_no_cluster_configured_the_nodes_route_answers_an_empty_list_and_wakes_no_sampler() {
+    let (app, dir) = fx("nodes-none");
+    let o = get(&app, "/api/cluster/nodes");
+    assert_eq!(o.code, 200);
+    let v: serde_json::Value = serde_json::from_slice(&o.body).unwrap();
+    assert_eq!(v["cluster_nodes"], serde_json::json!([]));
+    assert!(!dir.join("state/doc_views/jobs__cluster_status.html").exists(), "no sampler is woken");
 }
