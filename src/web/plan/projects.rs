@@ -109,7 +109,7 @@ impl Projects {
         match std::fs::symlink_metadata(&gitfile) {
             Ok(m) if m.is_file() => {}
             Ok(_) => return Ok(name.to_string()),
-            // a name that is a file, not a folder (`CLAUDE.md` in the code root): no `.git` inside it, as Python's isfile() says
+            // fallback: a name that is a file, not a folder (`CLAUDE.md` in the code root) has no `.git` inside it, as Python's isfile() says
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(name.to_string()),
             Err(e) => return Err(format!("cannot stat {}: {e}", gitfile.display())),
         }
@@ -232,6 +232,7 @@ impl Projects {
         let git = std::fs::symlink_metadata(dir.join(".git"));
         let is_worktree = match &git {
             Ok(m) => m.is_file(),
+            // fallback: no `.git`, or the path is a file and not a folder: not a worktree (the folder check below then skips a file)
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => false,
             Err(e) => return Err(format!("cannot stat {}: {e}", dir.join(".git").display())),
         };

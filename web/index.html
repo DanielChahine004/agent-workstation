@@ -2744,16 +2744,21 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (hadFocus && document.activeElement.id !== "sesspill" && $("sesspill")) $("sesspill").focus({ preventScroll: true });   // the redraw replaced the button
   }
   // One row of pills: while the last pill sits below the first, the Bugs pill takes its next shorter text.
-  var bpFits = [];
+  // Measuring makes the browser lay out the page, so a fit is kept for the same pills at the same window width (most polls change
+  // neither) and only a new text or width measures again.
+  var bpFits = [], pillFit = { key: "", i: -1 };
   function fitPills() {
     const row = $("mappills"), s = $("bpfit");
     if (!row || !s || !row.firstElementChild) return;
+    const key = memo["mappills"] + "\n" + bpFits.join("\n") + "\n" + window.innerWidth;
+    if (key === pillFit.key && pillFit.i >= 0) { if (s.innerHTML !== bpFits[pillFit.i]) s.innerHTML = bpFits[pillFit.i]; return; }
     const one = () => row.lastElementChild.offsetTop === row.firstElementChild.offsetTop;
     for (let i = 0; i < bpFits.length; i++) {
       if (s.innerHTML !== bpFits[i]) s.innerHTML = bpFits[i];
-      if (one()) return;
+      if (one() || i === bpFits.length - 1) { pillFit = { key, i }; return; }
     }
   }
+  if (document.fonts) document.fonts.ready.then(() => { pillFit.key = ""; fitPills(); });   // the web font changes widths: fit again once
   window.addEventListener("resize", () => { if (window.__lastStatus) renderPills(window.__lastStatus); });
   document.addEventListener("click", (ev) => {   // the Sessions button: switch the map, label at once
     if (!ev.target.closest("#sesspill") || !window.mapSessions) return;
@@ -3767,12 +3772,15 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       : `<h3 class="bph">${inner}</h3>`) + (on && n ? body() : !fold ? body() : "") + `</div>`;
   };
   // After a redraw: show "more" on long detail values (titles are one line, cut by CSS with "…").
+  // All reads first, then all writes: a write between two reads makes the browser lay out the whole page again for each row.
   function bpFit(root) {
+    const flips = [];
     for (const v of root.querySelectorAll(".bpdv:not(.full) > .bpvt")) {
       if (!v.clientHeight) continue;   // (a closed row: measured when it opens)
       const over = v.scrollHeight > v.clientHeight + 1, b = v.nextElementSibling;
-      if (b && b.hidden === over) b.hidden = !over;
+      if (b && b.hidden === over) flips.push([b, !over]);
     }
+    for (const [b, h] of flips) b.hidden = h;
   }
   // ---------- Bugs & PRs overview, above the list (spec bugs_prs_overview): columns = five stages, rows = repos, one square per bug or PR.
   // The square's colour: public (the ledger entry has an upstream URL) and/or in the experimental build (its experimental_build_commit is a
@@ -4008,8 +4016,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   }
   function fxPick(lane, col) {
     const s = bp.sel;
-    const mm = last && bpModel(last), any = (L) => L.some((x) => (lane == null || x.lane === lane) && (col == null || x.col === col));
-    if (!last || !(lane === XB_LANE ? xbLoose(mm).length : any(fxInfo(mm).filter((x) => x.col != null)))) return;   // a box with no item: nothing changes
+    if (!last) return;   // a box with no item is picked too: the list then says there is nothing there
     bp.sel = s && s.lane === lane && s.col === col ? null : { lane, col };
     bpKeepView(() => { if (last) renderBP(last); });
   }

@@ -201,7 +201,12 @@ pub fn finish(mut o: Out, req: &Req) -> Resp {
     let mut body = std::mem::take(&mut o.body);
     // fallback: a reply with no content type sends none
     let ctype = o.ctype.clone().unwrap_or_default();
-    let zipped = o.gz && !o.encoded && body.len() > 1024 && req.accepts_gzip();
+    // text answers over 1 KiB go compressed (JSON, scripts, HTML, SVG): on a phone link the bytes, not the server, set the wait
+    let text_like = ctype.starts_with("application/json") || ctype.starts_with("text/") || ctype.contains("javascript") || ctype.starts_with("image/svg");
+    // not an event stream (read as it arrives) and not an answer that already names its encoding (a proxied app answer)
+    let named = o.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("Content-Encoding"));
+    let zippable = (o.gz || (text_like && !ctype.starts_with("text/event-stream"))) && !o.encoded && !named;
+    let zipped = zippable && body.len() > 1024 && req.accepts_gzip();
     if zipped {
         body = gzip(&body, 5);
     }
@@ -217,6 +222,9 @@ pub fn finish(mut o: Out, req: &Req) -> Resp {
         h.push(("Cache-Control".into(), "no-store".into()));
     }
     let mut extra = o.headers;
+    if zippable && body.len() > 1024 && !has(&extra, "Vary") {
+        extra.push(("Vary".into(), "Accept-Encoding".into()));
+    }
     // hardening: nosniff everywhere; the page itself is never framed; HTML and /api/* may be framed by the same origin only
     if !has(&extra, "X-Content-Type-Options") {
         extra.push(("X-Content-Type-Options".into(), "nosniff".into()));
@@ -279,6 +287,26 @@ mod tests {
 
     fn req(target: &str, hs: &[(&str, &str)]) -> Req {
         Req { method: "GET".into(), target: target.into(), headers: hs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), body: vec![], content_length: None, peer: None }
+    }
+
+    #[test]
+    fn text_answers_over_1_kib_go_compressed_and_streams_and_encoded_answers_do_not() {
+        // 19 Dec 2026: /api/bugs (64 KB), /api/exp-build and the apps' scripts went to the phone uncompressed
+        let gz = [("Accept-Encoding", "gzip, deflate")];
+        let big = "x".repeat(4000);
+        let enc = |r: &Resp| r.headers.iter().find(|(n, _)| n == "Content-Encoding").map(|(_, v)| v.clone());
+        for ct in ["application/json", "text/javascript; charset=utf-8", "text/css", "image/svg+xml"] {
+            let r = finish(Out::new(200, big.clone(), ct), &req("/api/bugs", &gz));
+            assert_eq!(enc(&r).as_deref(), Some("gzip"), "{ct}");
+            assert!(r.body.len() < 200, "{ct}: {} bytes", r.body.len());
+            assert!(r.headers.iter().any(|(n, v)| n == "Vary" && v == "Accept-Encoding"), "{ct}");
+        }
+        assert_eq!(enc(&finish(Out::new(200, big.clone(), "application/json"), &req("/api/bugs", &[]))), None, "a client that does not ask");
+        assert_eq!(enc(&finish(Out::new(200, "{}", "application/json"), &req("/api/bugs", &gz))), None, "under 1 KiB");
+        assert_eq!(enc(&finish(Out::new(200, big.clone(), "text/event-stream"), &req("/api/x", &gz))), None, "an event stream");
+        assert_eq!(enc(&finish(Out::new(200, big.clone(), "image/png"), &req("/x.png", &gz))), None, "a picture");
+        let r = finish(Out::new(200, big.clone(), "text/html").header("Content-Encoding", "br"), &req("/apps/x/", &gz));
+        assert_eq!(r.body.len(), 4000, "an answer that names its own encoding is sent as it is");
     }
 
     #[test]
