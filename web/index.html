@@ -3740,8 +3740,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
         ["Updated", esc(e.updated ? `${e.updated} (${bpDayAgo(e.updated)})` : "")]];
       if (it.k === "a") extra = it.prs.map(bpSeenBtn).join("");   // a bug that waits on you, with its pull request flagged for a new comment
     }
-    const x = xbChange(it), xs = it.bug && it.bug.experimental_build_commit ? xbState() : null;
-    if (!x && xs && xs.b) det.push(["Experimental build", esc(`commit ${String(it.bug.experimental_build_commit).slice(0, 7)} is not in the build's list`)]);
+    const x = xbChange(it), xs = xbCommits(it).length ? xbState() : null;
+    if (!x && xs && xs.b) det.push(["Experimental build", esc(`${xbCommits(it).length > 1 ? "commits" : "commit"} ${xbCommits(it).map((c) => c.slice(0, 7)).join(", ")} ${xbCommits(it).length > 1 ? "are" : "is"} not in the build's list`)]);
     if (x) det.push(["In our build", esc(`since ${xbDay(x.date)} · commit ${x.commit.slice(0, 7)} · ${x.title}`)], ["Against stock", esc(x.check_against_stock || "no check recorded")]);
     if (it.pr || it.prs) pics = (it.pr ? [it.pr] : it.prs).map((p) => pvMini(p, st)).join("") || (it.bug && bpUps(it.bug).some((u) => u.kind === "github_pr") ? pvNf("not fetched yet") : "");
     return { id, title, body: `${pics}${bpLines(id, det)}${extra}` };
@@ -3793,11 +3793,11 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   }
   const fxPublic = (it) => (it.bug ? (Array.isArray(it.bug.upstream) ? it.bug.upstream : []).some((u) => u && u.url) : !!it.pr.url);
   function fxKind(it) {
-    const pub = fxPublic(it), c = it.bug && it.bug.experimental_build_commit;
-    if (!c) return pub ? "pub" : "none";
+    const pub = fxPublic(it), cs = xbCommits(it);
+    if (!cs.length) return pub ? "pub" : "none";
     const s = xbState();
     if (!s || !s.b) return "unk";   // the build file is unset, unreadable or not read yet: not "public only"
-    return s.b.changes.some((x) => x.commit === String(c)) ? (pub ? "both" : "ours") : pub ? "pub" : "none";
+    return s.b.changes.some((x) => cs.includes(x.commit)) ? (pub ? "both" : "ours") : pub ? "pub" : "none";
   }
   const fxLane = (it) => bpComp(it) || "Other";
   const fxLaneRank = (n) => (n === "Other" ? 1e6 : FX_LANES.includes(n) ? FX_LANES.indexOf(n) : 100);
@@ -3841,7 +3841,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   function renderBuildLine(m, sel) {
     const el = fx.root.querySelector(".fxxb"), xs = xbState();
     let html = "", bad = false, tap = false;
-    const held = [].concat(m.a, m.b, m.c, m.d).filter((it) => it.bug && it.bug.experimental_build_commit).length;
+    const held = [].concat(m.a, m.b, m.c, m.d).filter((it) => xbCommits(it).length).length;
     const unknown = held ? ` ${fxN(held, "item")} may be in your build.` : "";
     if (xs && xs.err) { html = esc(`Experimental build: ${xs.err}.${unknown}`); bad = true; }
     else if (!xs) { if (held) html = esc((xb.doc ? "No experimental build file is set:" : "Reading the experimental build:") + unknown); }
@@ -3968,13 +3968,15 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   function xbLoose(m) {
     const s = xbState();
     if (!s || !s.b) return [];
-    const named = new Set([].concat(m.a, m.b, m.c, m.d).filter((it) => it.bug && it.bug.experimental_build_commit).map((it) => String(it.bug.experimental_build_commit)));
+    const named = new Set([].concat(m.a, m.b, m.c, m.d).flatMap(xbCommits));
     return s.b.changes.filter((c) => !named.has(c.commit)).map((c) => { const sup = c.kind === "superseded";
       return { c, id: "xb:" + c.commit, sup, nol: !sup && /^fix/.test(c.kind) }; });
   }
-  function xbChange(it) {   // the build's change that holds this bug's fix, or null
-    const c = it && it.bug && it.bug.experimental_build_commit, s = c && xbState();
-    return s && s.b ? s.b.changes.find((x) => x.commit === String(c)) || null : null;
+  // A bug's experimental_build_commit: one commit, or a list when the build fixed the bug in several commits.
+  const xbCommits = (it) => { const c = it && it.bug && it.bug.experimental_build_commit; return !c ? [] : (Array.isArray(c) ? c : [c]).filter(Boolean).map(String); };
+  function xbChange(it) {   // the build's change that holds this bug's fix (the first of its commits found), or null
+    const cs = xbCommits(it), s = cs.length && xbState();
+    return s && s.b ? s.b.changes.find((x) => cs.includes(x.commit)) || null : null;
   }
   // A change of the build with no ledger entry: a short row (kind, date, commit), marked when it is a bug fix.
   function xbRow(x, st) {
