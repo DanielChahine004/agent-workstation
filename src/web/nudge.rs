@@ -967,6 +967,7 @@ fn nudge_send_inner(app: &Arc<App>, req: &Outgoing) -> Result<(Vec<String>, Vec<
     // a local-model session (`job agent`) reads its inbox file; no delivery run is needed (agents::provider)
     let local_home = crate::agents::provider::local_home(ctx.state.dir());
     // a nudge names each session's id in `ids`; a chat reply (`/api/say`) names its one session in `say_sid`
+    // fallback: a target with no session id is not a local session and goes to the delivery run
     let local_sid = |t: &String| req.ids.get(t).cloned().flatten().or_else(|| req.say_sid.clone().filter(|_| req.targets.len() == 1)).filter(|sid| crate::agents::provider::is_local(&local_home, sid));
     let mut groups: Vec<((Side, bool), Vec<String>)> = vec![]; // at most two runs per side
     for (t, side) in &req.targets {

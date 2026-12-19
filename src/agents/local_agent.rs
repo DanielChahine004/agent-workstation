@@ -145,6 +145,7 @@ impl Session {
         let Some(end) = new.iter().rposition(|c| *c == b'\n') else { return Ok(vec![]) }; // a half-written last line waits for its end
         self.inbox_off += end as u64 + 1;
         String::from_utf8_lossy(&new[..end]).lines().filter(|l| !l.trim().is_empty())
+            // fallback: a line that is not JSON with a text field is an error (the .ok() only turns it into that error)
             .map(|l| serde_json::from_str::<Value>(l).ok().and_then(|v| v["text"].as_str().map(String::from)).ok_or_else(|| Error::Other(format!("an inbox line is not a message: {l}"))))
             .collect()
     }
@@ -160,6 +161,7 @@ impl Session {
 fn proc_start(pid: u32) -> Value {
     // the kernel start time, as the Map's liveness check compares it (a reused pid has another one)
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // fallback: a stat line with no start time gives none; the Map then checks the pid alone
         Ok(t) => t.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().nth(19)).map_or(Value::Null, |s| json!(s)),
         Err(_) => Value::Null, // fallback: no start time: the Map then checks the pid alone
     }
@@ -180,6 +182,7 @@ pub fn chat(endpoint: &str, model: &str, messages: &[Value]) -> Result<(Value, V
             let t = r.into_string().map_err(|e| Error::Other(format!("{url}: cannot read the answer: {e}")))?;
             serde_json::from_str(&t).map_err(|e| Error::Other(format!("{url}: the answer is not JSON: {e}")))?
         }
+        // fallback: an error answer whose body cannot be read is reported with its status alone
         Err(ureq::Error::Status(c, r)) => return Err(Error::Other(format!("{url}: HTTP {c}: {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>()))),
         Err(e) => return Err(Error::Other(format!("{url}: {e}"))),
     };
@@ -259,9 +262,11 @@ fn turn(a: &Args, s: &mut Session, messages: &mut Vec<Value>) -> Result<String> 
         let mut parsed = vec![];
         for c in &calls {
             let id = c["id"].as_str().map(String::from).unwrap_or_else(|| format!("call-{}", uuid())); // fallback: an endpoint that gives no call id gets one
-            let name = c["function"]["name"].as_str().unwrap_or("").to_string(); // a nameless call is answered "no tool named"
+            // fallback: a nameless call is answered "no tool named"
+            let name = c["function"]["name"].as_str().unwrap_or("").to_string();
             let raw = c["function"]["arguments"].as_str().unwrap_or("{}"); // fallback: no arguments is an empty object
             let input: std::result::Result<Value, String> = serde_json::from_str(raw).map_err(|e| format!("the arguments are not JSON ({e}): {raw}"));
+            // fallback: arguments that are not JSON are shown as {} in the transcript; the model is told the parse error
             content.push(tool_use_block(&id, &name, input.as_ref().unwrap_or(&json!({}))));
             parsed.push((id, name, input));
         }
