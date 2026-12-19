@@ -815,6 +815,26 @@ pub fn cmd_memguard(ctx: &Ctx) -> Res<i32> {
     Ok(0)
 }
 
+/// `job agent`: a local-model agent session (`agents::local_agent`).
+pub fn cmd_agent(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    let need = |k: &str| p.val(k).map(String::from).ok_or_else(|| Fail::Msg(format!("job agent: --{k} is required (see job agent --help)")));
+    let (endpoint, model) = (need("endpoint")?, need("model")?);
+    let cwd = match p.val("cwd") {
+        Some(c) => std::path::PathBuf::from(c),
+        None => std::env::current_dir().map_err(|e| Fail::Msg(format!("job agent: no current folder: {e}")))?,
+    };
+    let cwd = cwd.canonicalize().map_err(|e| Fail::Msg(format!("job agent: {}: {e}", cwd.display())))?;
+    let name = p.val("name").map(String::from).unwrap_or_else(|| cwd.file_name().map_or_else(|| "agent".into(), |n| n.to_string_lossy().into_owned())); // fallback: the folder's name, as the Map names a Claude session
+    let task = p.pos.join(" ");
+    if task.trim().is_empty() {
+        return Err(Fail::Msg("job agent: give the task".into()));
+    }
+    let max_steps = usize::try_from(p.int("max_steps").unwrap_or(30)).map_err(|_| Fail::Msg("job agent: --max-steps must be 0 or more".into()))?; // fallback: 30 model calls per message
+    let a = crate::agents::local_agent::Args { name, cwd, endpoint, model, task, once: p.flag("once"), max_steps };
+    crate::agents::local_agent::run(&a, &crate::agents::provider::local_home(ctx.state.dir())).map_err(|e| Fail::Msg(format!("job agent: {e}")))?;
+    Ok(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -861,24 +881,4 @@ mod tests {
             assert!(!dashboard_is_down(&Error::from(k)), "{k:?}");
         }
     }
-}
-
-/// `job agent`: a local-model agent session (`agents::local_agent`).
-pub fn cmd_agent(ctx: &Ctx, p: &Parsed) -> Res<i32> {
-    let need = |k: &str| p.val(k).map(String::from).ok_or_else(|| Fail::Msg(format!("job agent: --{k} is required (see job agent --help)")));
-    let (endpoint, model) = (need("endpoint")?, need("model")?);
-    let cwd = match p.val("cwd") {
-        Some(c) => std::path::PathBuf::from(c),
-        None => std::env::current_dir().map_err(|e| Fail::Msg(format!("job agent: no current folder: {e}")))?,
-    };
-    let cwd = cwd.canonicalize().map_err(|e| Fail::Msg(format!("job agent: {}: {e}", cwd.display())))?;
-    let name = p.val("name").map(String::from).unwrap_or_else(|| cwd.file_name().map_or_else(|| "agent".into(), |n| n.to_string_lossy().into_owned())); // fallback: the folder's name, as the Map names a Claude session
-    let task = p.pos.join(" ");
-    if task.trim().is_empty() {
-        return Err(Fail::Msg("job agent: give the task".into()));
-    }
-    let max_steps = usize::try_from(p.int("max_steps").unwrap_or(30)).map_err(|_| Fail::Msg("job agent: --max-steps must be 0 or more".into()))?; // fallback: 30 model calls per message
-    let a = crate::agents::local_agent::Args { name, cwd, endpoint, model, task, once: p.flag("once"), max_steps };
-    crate::agents::local_agent::run(&a, &crate::agents::provider::local_home(ctx.state.dir())).map_err(|e| Fail::Msg(format!("job agent: {e}")))?;
-    Ok(0)
 }
