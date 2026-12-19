@@ -505,7 +505,8 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     // a stopped --on job also stops its run on the machine, which a lost link would have left going (it runs detached)
     let remote_stop_failed: Option<String> = match (&on_name, stop.is_set()) {
         (Some(name), true) => {
-            let run_id = rec.str("reattach_of").unwrap_or(id); // a follower stops the run it follows
+            // fallback: a job that follows no other run stops its own; a follower stops the run it follows
+            let run_id = rec.str("reattach_of").unwrap_or(id);
             let said = on::machine_for(&ctx.cfg.machines_file, &ctx.cfg.never_on, name)
                 .and_then(|m| on::stop_remote(&["ssh"], &m, need_str(&rec, "project")?, run_id));
             let line = match &said {
@@ -516,6 +517,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             open_append(&state.log_path(id))?.write_all(line.as_bytes()).map_err(|e| Error::io("write", &state.log_path(id), e))?;
             said.err().map(|e| format!("the run on {name} may still be going: {e}"))
         }
+        // fallback: a job that was not stopped, or not a cluster job, has no run on a machine to stop
         _ => None,
     };
     gpu_sample(ctx.probe, &mut gpu_busy);

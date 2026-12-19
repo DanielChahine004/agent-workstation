@@ -452,7 +452,8 @@ pub fn cmd_reattach(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     if src.is_live() {
         return Err(Fail::Msg(format!("job reattach: {id} is still {}", src.state())));
     }
-    let run_id = src.str("reattach_of").unwrap_or(&id).to_string(); // a follower whose own link was lost follows the same run
+    // fallback: a job that follows no other run is followed itself; a follower whose own link was lost follows the same run
+    let run_id = src.str("reattach_of").unwrap_or(&id).to_string();
     let cmd = crate::run::on::reattach_command(src.str("cmd").ok_or_else(|| Fail::Msg(format!("job reattach: {id} has no command")))?, &run_id)?;
     let mut notes = Vec::new();
     let (ok, new) = held::again_job(ctx, &id, &mut notes)?;
