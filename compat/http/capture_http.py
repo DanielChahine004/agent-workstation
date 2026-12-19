@@ -578,7 +578,8 @@ def warm(port, secs=120):
                and j["agents_perf"]["refresh_ms"] is not None),
               ("/api/sysmap", lambda j: bool(j.get("details"))),
               ("/api/claude-files", lambda j: bool(j.get("sides"))),
-              ("/api/usage-breakdown", lambda j: j.get("ready") is True)]
+              ("/api/usage-breakdown", lambda j: j.get("ready") is True),
+              ("/api/apps", lambda j: all(t.get("embed_why") != "not checked yet" for t in j))]   # the first embed check has answered
     t0 = time.time()
     for path, ok in checks:
         while True:

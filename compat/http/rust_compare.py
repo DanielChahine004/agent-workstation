@@ -296,6 +296,13 @@ def main():
             if time.time() - t0 > 60:
                 raise SystemExit("rust_compare: the usage breakdown never became ready")
             time.sleep(0.3)
+        while True:   # the first embed check of the link tiles has answered: `embed` is no longer null (the golden says false)
+            st, _, b = ch.do(port, "GET", "/api/apps", {"Accept-Encoding": "identity"}, None, None, None)
+            if st == 200 and all(t.get("embed_why") != "not checked yet" for t in json.loads(b)):
+                break
+            if time.time() - t0 > 60:
+                raise SystemExit("rust_compare: the first embed check never answered")
+            time.sleep(0.3)
         warm_storage(port)
         manifest = json.loads((fx / "manifest.json").read_text())
         ctx = normalise.Ctx(fx, src, tmp, port, manifest["jobs"], manifest["built"])

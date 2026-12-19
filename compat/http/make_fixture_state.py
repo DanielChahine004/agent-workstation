@@ -109,6 +109,11 @@ def build(out):
     for d in (home / "Code" / "inbox", state / "jobs", state / "logs", state / "env", state / "connector", aux / "approvals"):
         d.mkdir(parents=True)
 
+    # The chat shows a finished job only if it ended after "floor", which the server sets to local midnight on its first look. Fixture jobs
+    # end up to an hour before the build, so a capture in the first hour after midnight (the capture runs in UTC) dropped the oldest two.
+    # A floor written here (epoch second 1, before every fixture time) makes the chat the same at any time of day.
+    w(state / "chat_facts.json", json.dumps({"floor": 1.0, "projects": {}}))
+
     # --- projects under $HOME/Code
     a = home / "Code" / "alpha"
     # a registered project (spec checklist): one metric item (read from a file, no command runs) and one manual item
