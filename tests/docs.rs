@@ -196,7 +196,20 @@ fn the_plan_the_waiting_items_the_chat_and_the_checklist_come_from_the_files() {
     let keys = again["slow_keys"].as_array().unwrap();
     assert!(keys.contains(&json!("wait_pill")) && keys.contains(&json!("waiting")), "{keys:?}");
     assert!(keys.windows(2).all(|w| w[0].as_str() < w[1].as_str()), "sorted: {keys:?}");
-    let slow = fx.status(&format!("?shave={}", s["slow_ver"].as_str().unwrap()));
+    // the slow parts may change between two requests on a busy machine (a new version, sent whole): ask again with the newest
+    // version until it holds, then the held version leaves them out
+    let mut ver = s["slow_ver"].as_str().unwrap().to_string();
+    let mut held = None;
+    for _ in 0..10 {
+        let slow = fx.status(&format!("?shave={ver}"));
+        let now = slow["slow_ver"].as_str().unwrap().to_string();
+        if now == ver {
+            held = Some(slow);
+            break;
+        }
+        ver = now;
+    }
+    let slow = held.expect("the slow parts' version held for two requests in a row within 10 tries");
     assert!(slow.get("waiting").is_none() && slow.get("wait_pill").is_none());
 }
 
