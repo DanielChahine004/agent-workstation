@@ -5677,6 +5677,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       fv.text = text; $("fv-copy").hidden = false;
       const page = it.path.match(/^plan\/([^\/]+\.html)$/i);
       if (page) body.innerHTML = `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" title="${esc(it.path)}" src="/api/plan-doc/${encodeURIComponent(it.pj)}/plan/${encodeURIComponent(page[1])}"></iframe>`;
+      else if (/\.html?$/i.test(it.path)) body.innerHTML = `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" title="${esc(it.path)}" src="${esc(url)}&page=1"></iframe>`;   // any size: the server sandboxes it
       else if (text.length > FV_TEXT_MAX) why(`${text.length} characters: too long to show here. Download it, or copy the text.`);
       else if (/\.(md|markdown)$/i.test(it.path)) {
         const dir = it.path.includes("/") ? it.path.slice(0, it.path.lastIndexOf("/")) : "";

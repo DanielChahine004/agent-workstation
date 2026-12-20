@@ -53,6 +53,8 @@ impl Fx {
         std::fs::write(a.join("plan/widget.png"), b"\x89PNG\r\n\x1a\nmade up").unwrap();
         std::fs::write(a.join("plan/metric.json"), r#"{"error": 3}"#).unwrap();
         std::fs::write(a.join("notes.txt"), "made-up notes file\n").unwrap();
+        // an .html file over the viewer's text limit (1,000,000 characters): it still opens as a page
+        std::fs::write(a.join("deck.html"), format!("<!doctype html><title>Made-up deck</title><p>{}</p>", "x".repeat(1_100_000))).unwrap();
         std::fs::write(a.join("CLAUDE.md"), "## Objective\nObjective: Show the made-up widget.\nMeasures: error stays low; runs finish\n").unwrap();
         std::fs::write(
             a.join(".workstation/spec.toml"),
@@ -305,6 +307,16 @@ fn files_photos_and_the_project_page() {
     // a second dl value turns the download off (Python compares the whole list with ["1"])
     let (_, h2, _) = fx.raw("GET", "/api/plan-doc/alpha/file?path=notes.txt&dl=1&dl=1", &[], "");
     assert!(!h2.iter().any(|(k, _)| k == "content-disposition"));
+    // page=1: an .html file is a sandboxed page, whatever its size; without it, the same file is sandboxed text
+    let (c, h, b) = fx.raw("GET", "/api/plan-doc/alpha/file?path=deck.html&page=1", &[], "");
+    let hv = |h: &[(String, String)], k: &str| h.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap_or_default();
+    assert_eq!((c, b.len() > 1_100_000, hv(&h, "content-type")), (200, true, "text/html; charset=utf-8".to_string()));
+    assert!(hv(&h, "content-security-policy").starts_with("sandbox allow-scripts;") && hv(&h, "content-security-policy").contains("connect-src 'none'"), "{h:?}");
+    assert_eq!(hv(&h, "x-content-type-options"), "nosniff");
+    let (_, h, _) = fx.raw("GET", "/api/plan-doc/alpha/file?path=deck.html", &[], "");
+    assert!(hv(&h, "content-type").starts_with("text/plain") && hv(&h, "content-security-policy").starts_with("sandbox;"), "{h:?}");
+    let (_, h, _) = fx.raw("GET", "/api/plan-doc/alpha/file?path=notes.txt&page=1", &[], "");
+    assert!(hv(&h, "content-type").starts_with("text/plain"), "page=1 makes a page of an .html file only: {h:?}");
     assert_eq!(fx.get("/api/plan-doc/alpha/file?path=../beta/correspondence.md"), (403, json!("A path with \"..\" is not served.")));
     assert_eq!(fx.get("/api/plan-doc/alpha/file"), (403, json!("Give a path relative to this project's folder.")));
     assert_eq!(fx.get("/api/plan-doc/nope/file?path=notes.txt"), (404, json!("There is no such project.")));

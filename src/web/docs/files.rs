@@ -16,6 +16,9 @@ pub const DOC_IMG_MAX: usize = 20_000_000;
 /// An HTML viewer runs scripts, so it must never act as the dashboard, even when its address is opened directly: the sandbox gives it
 /// an origin of its own (no dashboard data, storage or API), and nothing but its own inline code and data: images may load.
 pub const DOC_HTML_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'";
+/// A project's `.html` file opened as a page from the file viewer (`file?page=1`): the plan pages' sandbox (scripts, no network, no
+/// origin), with the fonts and media a self-contained page carries as `data:` addresses.
+pub const DOC_FILE_PAGE_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'";
 
 /// Why a doc could not be shown: the HTTP code and the text for the page.
 #[derive(Debug, Clone, PartialEq)]

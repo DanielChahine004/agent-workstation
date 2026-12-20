@@ -53,7 +53,24 @@ pub fn get(app: &Arc<App>, req: &Req) -> Out {
             return match doc_file(d.as_deref(), rel.as_deref()) {
                 Err(e) => Out::new(e.code, e.msg, "text/plain; charset=utf-8"),
                 Ok((mime, body)) => {
-                    let download = parse_qs(&req.query()).iter().filter(|(k, _)| k == "dl").map(|(_, v)| v.as_str()).collect::<Vec<_>>() == ["1"];
+                    let q = parse_qs(&req.query());
+                    let flag = |name: &str| q.iter().filter(|(k, _)| k == name).map(|(_, v)| v.as_str()).collect::<Vec<_>>() == ["1"];
+                    let download = flag("dl");
+                    let rel_t = rel.as_deref().expect("a served file had a path").trim();
+                    // `page=1`: an .html file as a sandboxed page (the file viewer's frame), whatever its size
+                    if flag("page") && !download && mime.starts_with("text/plain") && rx!(r"(?i)\.html?$").is_match(rel_t) {
+                        let mut out = Out::new(200, body, "text/html; charset=utf-8");
+                        for (k, v) in [
+                            ("X-Content-Type-Options", "nosniff"),
+                            ("Cache-Control", "private, no-store"),
+                            ("Cross-Origin-Resource-Policy", "same-origin"),
+                            ("Referrer-Policy", "no-referrer"),
+                            ("Content-Security-Policy", super::files::DOC_FILE_PAGE_CSP),
+                        ] {
+                            out = out.header(k, v);
+                        }
+                        return out;
+                    }
                     let mut out = Out::new(200, body, &mime);
                     for (k, v) in doc_file_headers(&mime, rel.as_deref().expect("a served file had a path").trim(), download) {
                         out = out.header(&k, &v);
