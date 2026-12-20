@@ -4,9 +4,9 @@
     voice_act_smoke.py --job PATH_TO_JOB_BINARY [--shot FILE]
 
 Starts `job serve --port 0` on the synthetic fixture state (never port 8765), switches "Voice may act" on, registers one held job and
-asks to stop it through `POST /api/connector/run` with the connector secret the server wrote (as the voice connector does). The page
-must show one card under the pills; a poll redraw must not replace the card; Approve must cancel the job with `stopped_by` "voice,
-approved on the dashboard page" and the card must go. Runs under a Python with playwright (PAGE_TEST_PYTHON, see run_smoke.sh).
+asks to let it start by itself (`/api/hold-ok/<job>`, a weighty act; a stop is light since 20 Dec 2026) through
+`POST /api/connector/run` with the connector secret the server wrote (as the voice connector does). The page must show one card under
+the pills; a poll redraw must not replace the card; Approve must set the job's `needs_ok` to false and the card must go. Runs under a Python with playwright (PAGE_TEST_PYTHON, see run_smoke.sh).
 """
 import argparse, json, os, shutil, subprocess, sys, tempfile, time, urllib.request
 from pathlib import Path
@@ -35,7 +35,7 @@ def main():
     state = fx / "state"
     (state / "connector").mkdir(parents=True, exist_ok=True)
     (state / "connector" / "act.json").write_text(json.dumps({"on": True, "by": "smoke", "t": time.time()}))
-    (state / "jobs" / f"{JOB}.json").write_text(json.dumps({"id": JOB, "state": "held", "submitted": time.time() - 1260, "name": "alpha dev fields, beta calibration", "cmd": "true", "project": "alpha_main"}))
+    (state / "jobs" / f"{JOB}.json").write_text(json.dumps({"id": JOB, "state": "held", "submitted": time.time() - 1260, "name": "alpha dev fields, beta calibration", "cmd": "true", "project": "alpha_main", "needs_ok": True}))
     env = dict(os.environ, HOME=str(fx / "home"), JOBS_STATE=str(state), JOB_CONFIG=str(tmp / "none.toml"), JOBRS_TEST_UNITS="1", JOB_BACKUPS=str(tmp / "backups"))
     env.update(json.loads((fx / "env.json").read_text()))
     srv = subprocess.Popen([a.job, "serve", "--port", "0"], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -45,7 +45,7 @@ def main():
         assert port != 8765
         base = f"http://127.0.0.1:{port}"
         secret = json.loads((state / "connector" / "deliver.json").read_text())["secret"]
-        ans = call(base, "POST", "/api/connector/run", secret, {"method": "POST", "path": f"/api/stop/{JOB}", "body": {}})
+        ans = call(base, "POST", "/api/connector/run", secret, {"method": "POST", "path": f"/api/hold-ok/{JOB}", "body": {}})
         rep["run_answer"] = {k: ans[k] for k in ("state",)}
         with sync_playwright() as p:
             br = p.chromium.launch()
@@ -70,24 +70,24 @@ def main():
                 pg.screenshot(path=a.shot)
             pg.click(".vact-ok")
             pg.wait_for_selector(".vact", state="detached", timeout=10000)
-            pg.wait_for_function("document.getElementById('vruns').textContent.includes('Voice: cancel a held job')", timeout=10000)
+            pg.wait_for_function("document.getElementById('vruns').textContent.includes('Voice: let a held job start by itself')", timeout=10000)
             rep["map_line"] = pg.inner_text("#vruns")
             rep["line_under_pills"] = pg.evaluate("document.getElementById('mappills').getBoundingClientRect().bottom <= document.getElementById('vruns').getBoundingClientRect().top + 1")
             pg.evaluate("document.getElementById('vruns').__kept = 1")
             time.sleep(4)   # poll redraws
-            rep["line_kept_through_redraws"] = pg.evaluate("document.getElementById('vruns').__kept === 1 && document.getElementById('vruns').textContent.includes('Voice: cancel a held job')")
+            rep["line_kept_through_redraws"] = pg.evaluate("document.getElementById('vruns').__kept === 1 && document.getElementById('vruns').textContent.includes('Voice: let a held job start by itself')")
             if a.shot_line:
                 pg.evaluate("window.scrollTo(0, document.getElementById('mappills').getBoundingClientRect().top + scrollY - 12)")
                 pg.screenshot(path=a.shot_line)
             br.close()
         rec = json.loads((state / "jobs" / f"{JOB}.json").read_text())
-        rep["job"] = {"state": rec["state"], "stopped_by": rec.get("stopped_by")}
+        rep["job"] = {"state": rec["state"], "needs_ok": rec.get("needs_ok")}
         mm = lambda t: int(t.split(":")[0]) * 60 + int(t.split(" ")[0].split(":")[1])
-        ok = (rep["run_answer"]["state"] == "pending" and rep["cards"] == 1 and rep["title"].startswith("Voice asks: cancel a held job")
-              and rep["line"].startswith("Cancel") and "alpha dev fields" in rep["line"] and "alpha_main" in rep["detail"] and rep["under_pills"] and rep["fits_width"]
+        ok = (rep["run_answer"]["state"] == "pending" and rep["cards"] == 1 and rep["title"].startswith("Voice asks: let a held job start by itself")
+              and rep["line"].startswith("Let") and "alpha dev fields" in rep["line"] and "alpha_main" in rep["detail"] and rep["under_pills"] and rep["fits_width"]
               and rep["kept_through_redraws"] and mm(rep["left_after_5s"]) <= mm(rep["left_at_start"]) - 3
-              and rep["map_line"].startswith("Voice: cancel a held job \u00b7 ") and rep["line_under_pills"] and rep["line_kept_through_redraws"]
-              and rep["job"] == {"state": "cancelled", "stopped_by": "voice, approved on the dashboard page"})
+              and rep["map_line"].startswith("Voice: let a held job start by itself \u00b7 ") and rep["line_under_pills"] and rep["line_kept_through_redraws"]
+              and rep["job"] == {"state": "held", "needs_ok": False})
         rep["js_errors"] = errors
         print(json.dumps(rep, indent=1))
         return 0 if ok and not errors else 1
