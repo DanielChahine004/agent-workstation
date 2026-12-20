@@ -130,7 +130,7 @@ fn files_under(d: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn adding_a_machine_sets_up_the_key_the_lists_and_the_map_without_a_restart_and_never_keeps_the_password() {
-    let fx = Fx::new("ok", "# my config\nport = 9\ncluster_label = \"LAB\"\n", Some("# mine\n[charm]\nssh = \"charm\"\nroot = \"~/w\"\n"));
+    let fx = Fx::new("ok", "# my config\nport = 9\ncluster_label = \"LAB\"\n", Some("# mine\n[node-a]\nssh = \"node-a\"\nroot = \"~/w\"\n"));
     assert_eq!(fx.get("/api/cluster/nodes")["cluster_nodes"], serde_json::json!([]));
     std::fs::write(fx.dir.join("state/cluster_nodes.json"), r#"{"t": 1}"#).unwrap(); // the sampler's file, which the route serves once a node is listed
     let (c, b) = fx.add("macbook-air.local", "me", PW);
@@ -141,7 +141,7 @@ fn adding_a_machine_sets_up_the_key_the_lists_and_the_map_without_a_restart_and_
     assert!(fx.dir.join("home/.ssh/id_ed25519.pub").exists());
     assert_eq!(fx.read("home/.ssh/config"), "Host macbook-air\n  HostName macbook-air.local\n  User me\n");
     let m = fx.read("machines.toml");
-    assert!(m.starts_with("# mine\n[charm]") && m.ends_with("[macbook-air]\nssh = \"macbook-air\"\nroot = \"~/workstation\"\n"), "{m}");
+    assert!(m.starts_with("# mine\n[node-a]") && m.ends_with("[macbook-air]\nssh = \"macbook-air\"\nroot = \"~/workstation\"\n"), "{m}");
     let c = fx.read("config.toml");
     assert!(c.starts_with("# my config\nport = 9\n") && c.contains("cluster_label = \"LAB\"") && c.contains("cluster_nodes = [\"macbook-air\"]"), "{c}");
     // live: the running server's Map list has the node with no restart
@@ -156,7 +156,7 @@ fn adding_a_machine_sets_up_the_key_the_lists_and_the_map_without_a_restart_and_
         }
         std::thread::sleep(Duration::from_millis(200));
     };
-    assert_eq!(states, [("charm".to_string(), "reachable".to_string()), ("macbook-air".to_string(), "reachable".to_string())]);
+    assert_eq!(states, [("node-a".to_string(), "reachable".to_string()), ("macbook-air".to_string(), "reachable".to_string())]);
     // the password: not in argv of any stand-in call, not in the askpass helper, not in any file or the server's log
     let argv = fx.read("standin/argv.log");
     assert!(argv.contains("ssh-copy-id -i ") && argv.contains("me@macbook-air.local") && argv.contains("ssh -o BatchMode=yes"), "{argv}");

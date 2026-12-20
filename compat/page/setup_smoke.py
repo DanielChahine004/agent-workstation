@@ -44,8 +44,8 @@ def main():
             pg.on("console", lambda m: errors.append(f"console {m.type}: {m.text}") if m.type == "error" and "Failed to load resource" not in m.text else None)
             pg.goto(base + "/#setup", wait_until="load")
             pg.wait_for_selector("#sec-setup .su-row", timeout=10000)
-            pg.wait_for_function("document.querySelectorAll('#sec-setup .su-row').length === 5", timeout=5000)
-            rows = pg.eval_on_selector_all("#sec-setup .su-row", "els => els.map(e => ({name: e.querySelector('.su-name').textContent, state: e.querySelector('.su-state').textContent, button: (e.querySelector('.su-btn') || {}).textContent || null}))")
+            pg.wait_for_function("document.querySelectorAll('#sec-setup .su-row').length === 6", timeout=5000)
+            rows = pg.eval_on_selector_all("#sec-setup .su-row", "els => els.map(e => ({name: e.querySelector('.su-name').textContent, state: (e.querySelector('.su-state') || {}).textContent || null, button: (e.querySelector('.su-btn') || {}).textContent || null}))")
             report["rows"] = rows
             report["setup_shown"] = pg.eval_on_selector("#sec-setup", "e => !e.hidden")
             report["other_tabs_hidden"] = pg.eval_on_selector_all("[data-tab]:not([data-tab=setup])", "els => els.every(e => e.hidden || e.getClientRects().length === 0)")
@@ -55,7 +55,7 @@ def main():
                 pg.screenshot(path=a.shot)
             pg.click("#su-install")
             pg.wait_for_function("[...document.querySelectorAll('#sec-setup .su-row')].some(r => r.querySelector('.su-name').textContent === 'Claude Code' && r.querySelector('.su-state').textContent.includes('found · 9.9.9'))", timeout=40000)
-            report["after_install"] = pg.eval_on_selector_all("#sec-setup .su-row", "els => els.map(e => ({name: e.querySelector('.su-name').textContent, state: e.querySelector('.su-state').textContent, button: (e.querySelector('.su-btn') || {}).textContent || null}))")[1]
+            report["after_install"] = pg.eval_on_selector_all("#sec-setup .su-row", "els => els.map(e => ({name: e.querySelector('.su-name').textContent, state: (e.querySelector('.su-state') || {}).textContent || null, button: (e.querySelector('.su-btn') || {}).textContent || null}))")[1]
             # the Machine tab links to the page, and Done goes back to the Map
             pg.goto(base + "/#storage", wait_until="load")
             pg.click("#su-link")
@@ -65,7 +65,7 @@ def main():
             br.close()
         names = [r["name"] for r in report["rows"]]
         claude = report["rows"][1]
-        ok = (names == ["Workstation", "Claude Code", "Tailscale", "Your phone", "Python 3"] and claude["button"] == "Install" and claude["state"] == "not found"
+        ok = (names == ["Workstation", "Claude Code", "Tailscale", "Add a machine", "Your phone", "Python 3"] and claude["button"] == "Install" and claude["state"] == "not found"
               and report["setup_shown"] and report["other_tabs_hidden"] and report["fits_width"]
               and "sign in: open a terminal and type claude" in report["after_install"]["state"] and report["after_install"]["button"] is None
               and report["link_opens_setup"] and report["done_leaves"])

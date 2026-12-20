@@ -2763,7 +2763,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   var bpFits = [], pillFit = { key: "", i: -1 };
   function fitPills() {
     const row = $("mappills"), s = $("bpfit");
-    if (!row || !s || !row.firstElementChild) return;
+    // a hidden row (the Map tab not shown) measures as one line: fit nothing then, the observer below fits it once it has a width
+    if (!row || !s || !row.firstElementChild || !row.offsetWidth) return;
     const key = memo["mappills"] + "\n" + bpFits.join("\n") + "\n" + window.innerWidth;
     if (key === pillFit.key && pillFit.i >= 0) { if (s.innerHTML !== bpFits[pillFit.i]) s.innerHTML = bpFits[pillFit.i]; return; }
     const one = () => row.lastElementChild.offsetTop === row.firstElementChild.offsetTop;
@@ -2773,6 +2774,11 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     }
   }
   if (document.fonts) document.fonts.ready.then(() => { pillFit.key = ""; fitPills(); });   // the web font changes widths: fit again once
+  if (window.ResizeObserver) {   // the row's width changes when the Map tab is shown (from 0) or the page is resized: fit again
+    let pillW = -1;
+    const watch = () => { const r = $("mappills"); if (!r) return; new ResizeObserver(() => { if (r.offsetWidth && r.offsetWidth !== pillW) { pillW = r.offsetWidth; pillFit.key = ""; fitPills(); } else if (!r.offsetWidth) pillW = 0; }).observe(r); };
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", watch); else watch();
+  }
   window.addEventListener("resize", () => { if (window.__lastStatus) renderPills(window.__lastStatus); });
   document.addEventListener("click", (ev) => {   // the Sessions button: switch the map, label at once
     if (!ev.target.closest("#sesspill") || !window.mapSessions) return;

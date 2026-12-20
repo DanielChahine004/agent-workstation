@@ -438,8 +438,8 @@ mod tests {
         std::fs::write(&f, &t2).unwrap();
         let ms = on::load_machines(&f, &[]).unwrap();
         assert_eq!(ms.iter().map(|m| (m.name.as_str(), m.ssh.as_str(), m.root.as_str())).collect::<Vec<_>>(), [("box", "box", "~/workstation"), ("other", "other", "~/workstation")]);
-        let kept = machines_with("# mine\n[charm]\nssh = \"charm\"\nroot = \"~/w\"", "box");
-        assert!(kept.starts_with("# mine\n[charm]"), "{kept}");
+        let kept = machines_with("# mine\n[node-a]\nssh = \"node-a\"\nroot = \"~/w\"", "box");
+        assert!(kept.starts_with("# mine\n[node-a]"), "{kept}");
         std::fs::write(&f, kept).unwrap();
         assert_eq!(on::load_machines(&f, &[]).unwrap().len(), 2);
     }
@@ -462,8 +462,8 @@ mod tests {
 
     #[test]
     fn the_ssh_config_gets_one_host_block_and_refuses_a_name_it_has() {
-        let t = ssh_config_with("Host charm\n  HostName c\n", "box", "box.local", "me").unwrap();
-        assert_eq!(t, "Host charm\n  HostName c\n\nHost box\n  HostName box.local\n  User me\n");
+        let t = ssh_config_with("Host node-a\n  HostName c\n", "box", "box.local", "me").unwrap();
+        assert_eq!(t, "Host node-a\n  HostName c\n\nHost box\n  HostName box.local\n  User me\n");
         assert_eq!(ssh_config_with("", "box", "h", "u").unwrap(), "Host box\n  HostName h\n  User u\n");
         assert!(ssh_config_with(&t, "box", "x", "y").unwrap_err().contains("already has a Host box"));
         assert!(ssh_config_with("host a BOX\n", "box", "x", "y").is_err());
