@@ -92,6 +92,13 @@ def main():
                 pg.click(f'article[data-doc="{name}"] .ppgo')
                 pg.wait_for_selector("#pp-body .ppfoot", timeout=10000)
 
+            # (beside the tree) a "Waiting on you" toggle comes first in its agent's tab, though the file has a finding before it
+            pg.goto(base + "/#activity", wait_until="load")
+            pg.wait_for_selector('article[data-doc="alpha"] .plhead', timeout=10000)
+            pg.click('article[data-doc="alpha"] .plhead')
+            pg.wait_for_selector('article[data-doc="alpha"] details.pdtab', state="attached", timeout=10000)
+            rep["wait_first"] = pg.eval_on_selector('article[data-doc="alpha"] details.pdtab', "t => { const k = [...t.children].filter((x) => x.tagName !== 'SUMMARY'); return k.length > 1 && k[0].classList.contains('pdwait'); }")
+            pg.click('article[data-doc="alpha"] .plhead')
             open_page("alpha")
             pg.wait_for_selector('#pp-body [data-pp="tree"]', timeout=10000)
             rep["button"] = pg.text_content('#pp-body [data-pp="tree"]')
@@ -201,7 +208,7 @@ def main():
               and rep["sheet_run_link"] == "2026-01-01-000000-abcd" and rep["selected"] == 1 and rep["survives_redraw"]
               and rep["note_opened"] and rep["tree_still_open"] and rep["sheet_closed"] and rep["back_to_page"]
               and rep["error"] == "The tree file is not valid. plan/tree.jsonl line 3: parent \"nowhere\" is not an id in the file" and rep["error_hides_canvas"]
-              and rep["card_button"] == "Decision tree ›" and rep["card_no_page_button"])
+              and rep["wait_first"] and rep["card_button"] == "Decision tree ›" and rep["card_no_page_button"])
         rep["js_errors"] = errors
         print(json.dumps(rep, indent=1))
         return 0 if ok and not errors else 1

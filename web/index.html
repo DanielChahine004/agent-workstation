@@ -1988,7 +1988,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const closeTo = (lv) => { flush();
       while (stack.length && stack[stack.length - 1].lv >= lv) { const e = stack.pop();
         while (fold > e.fold) { out.push("</details>"); fold--; }
-        out.push("</details>"); }
+        out.push("</details>");
+        const tab = stack[stack.length - 1];   // a "Waiting on you" toggle moves to the top of its agent's tab, before the notes and findings
+        if (e.wait && tab && tab.lv === 2) out.splice(tab.at + 1, 0, ...out.splice(e.at)); }
       if (stack.length) curKey = stack[stack.length - 1].key; };
     while (i < L.length) {
       const l = L[i];
@@ -2040,7 +2042,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
               + (ses ? `<a class="aopen" data-ses="${ses[1]}" target="_blank" rel="noopener" hidden><span class="aoi">${SPARK}<span class="aol">Open in Claude</span></span></a>` : "") + "</span>"
               + (ses ? now : "");
           } else sum = `<span class="pdst k${k}">${inl(h[2])}</span>${age}${dot(nw || scan(i + (ses ? 2 : 1), -1).sub)}`;
-          stack.push({ lv, key: sec.key, fold, at: out.length });
+          stack.push({ lv, key: sec.key, fold, at: out.length, wait: !tab && /^waiting on you\s*$/i.test(h[2]) });
           // a tab with text before its first level-3 heading: opening the tab does not mark it read, opening the "Notes" toggle does
           out.push(`<details class="pdsec${tab ? " pdtab" : /^waiting on you\s*$/i.test(h[2]) ? " pdwait" : ""}" data-sk="${esc(sec.key)}" data-h="${esc(sec.h)}" data-def="0"${body && body.has ? ' data-nomark="1"' : ""}><summary>${sum}</summary>`);
           i += ses ? 2 : 1;
