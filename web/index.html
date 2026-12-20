@@ -879,6 +879,7 @@ a.jchip:hover { background: var(--soft); }
 @media (hover: hover) { .aopen:not(.clicked):hover .aoi { background: color-mix(in srgb, #D97757 20%, var(--panel)); } }
 .aopen:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; border-radius: 999px; }
 .aopen svg { width: 14px; height: 14px; flex: none; }
+.chips .jopen { margin: -9px 0; }   /* a job's Claude button sits in its chip row without making the row taller */
 .ameta a.open:hover { text-decoration: underline; }
 .a-desk { display: grid; gap: 6px; margin: 4px 0 0 26px; }
 .a-phone { display: none; gap: 8px; }
@@ -5494,7 +5495,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       return `<article class="job${j.state === "paused" ? " is-paused" : ""}${jobExp.has(j.id) ? " exp" : ""}" id="job-${esc(j.id)}" style="--jc:${jobColor(j)}">
         ${jobSummary(j, qpos)}<div class="jd"><div class="jhead"><span class="sw jsw"></span><span class="jname">${esc(j.name)}</span><span class="sp"></span><span class="pill s-${esc(j.state)}">${esc(j.state)}${qpos ? " #" + qpos : ""}</span></div>
         <div class="why">${esc(j.why)}</div>${waitTxt}${overTxt}${stallTxt}
-        <div class="chips">${chip(j.project)}<span>${jobDot(j)}by ${esc(j.by_now || j.by)}</span>${j.gpu ? "<span>GPU</span>" : ""}</div>
+        <div class="chips">${chip(j.project)}<span>${jobDot(j)}by ${esc(j.by_now || j.by)}</span>${jobClaude(j)}${j.gpu ? "<span>GPU</span>" : ""}</div>
         <div class="stats">
           <div class="stat"><span class="k">Cores</span><span class="v">${running ? `${cores(now)} <small>/ ${thr}</small>` : `– <small>/ ${thr}</small>`}</span>
             <div class="bar"><i style="width:${pct}%;background:var(--jc)"></i></div></div>
@@ -5679,6 +5680,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     for (const k of Object.keys(localStorage)) if (k.startsWith("jobs.plandoc.")) localStorage.removeItem(k);
   } catch (e) { /* private mode */ }
   // A section's marker names the session it began under; after /clear the same process runs as a new session (`replaced`, old -> newest id).
+  // An opened job card's Claude button: opens the session that started the job, while the dashboard knows that session's link.
+  const jobClaude = (j) => { const a = j.session && ((last && last.agents) || []).find((x) => x.id === sesOf(j.session)), u = a && /^https:\/\//.test(a.open_url || "") ? a.open_url : "";
+    return u ? `<a class="aopen jopen" href="${esc(u)}" target="_blank" rel="noopener" title="Open ${esc(a.name || "the session")} in Claude" aria-label="Open ${esc(a.name || "the session")} in Claude"><span class="aoi">${SPARK}<span class="aol">Open in Claude</span></span></a>` : ""; };
   const sesOf = (id) => { const r = last && last.replaced, n = r && typeof r === "object" && Object.prototype.hasOwnProperty.call(r, id) ? r[id] : null;
     return typeof n === "string" && /^[\w-]{1,64}$/.test(n) ? n : id; };
   const pdDoc = (name) => (last && Array.isArray(last.plan_docs) ? last.plan_docs.find((r) => r.name === name) || null : null);
