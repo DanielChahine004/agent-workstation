@@ -492,44 +492,21 @@
   #sec-map .sm-search button { position: absolute; right: 2px; top: 0; width: 40px; height: 40px; border: 0; background: none; color: var(--muted); font-size: 22px; line-height: 1; cursor: pointer; }
   #sec-map .sm-search button[hidden] { display: none; }
   #sec-map #sess-map[hidden], #sec-map .mapbox[hidden], #sec-map .mapkey[hidden] { display: none; }
-  #sec-map .sm-grid { display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start; }
-  #sec-map .smg { flex: 1 1 var(--w, 320px); min-width: 0; position: relative; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); padding: 5px 6px; }
-  #sec-map .smg > h4 { margin: 0 0 4px; font-size: 11px; font-weight: 600; color: var(--muted); }
-  #sec-map .smp { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 14px; position: relative; z-index: 1; }
-  #sec-map .sp { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; line-height: 1.2; padding: 2px 7px; border-radius: 999px;
-    color: var(--ink); border: 1.5px solid var(--c); background: color-mix(in srgb, var(--c) 20%, var(--panel)); }
-  #sec-map .sma { display: grid; grid-template-columns: repeat(var(--n, auto-fill), minmax(74px, 1fr)); gap: 5px; position: relative; z-index: 1; }
-  #sec-map .sc { display: flex; align-items: flex-start; gap: 5px; text-align: left; font: inherit; font-size: 11px; line-height: 1.25; padding: 3px 6px; min-height: 30px; box-sizing: border-box; align-items: center; min-width: 0; cursor: pointer;
-    border-radius: 8px; color: var(--muted); background: var(--panel); border: 1px solid var(--line); }
-  #sec-map .sc:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  #sec-map .sc .sd { flex: none; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--faint); box-sizing: border-box; }
-  #sec-map .sc .sn { min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: break-word;   /* break inside a word only when it cannot fit a line */ }
-  #sec-map .sc:not(.idle) { color: var(--ink); font-weight: 600; border-color: var(--c); background: color-mix(in srgb, var(--c) 14%, var(--panel)); }
+  #sec-map .sl-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+  #sec-map .sc { display: flex; align-items: center; gap: 10px; padding: 9px 4px 9px 6px; border-bottom: 1px solid var(--line); cursor: pointer; min-width: 0; color: var(--ink); }
+  #sec-map .sc:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  #sec-map .sc .sd { flex: none; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--faint); box-sizing: border-box; }
   #sec-map .sc:not(.idle) .sd { background: var(--c); border-color: var(--c); }
-  #sec-map .sc.needs { border: 2px solid var(--queue); padding: 2px 5px; background: color-mix(in srgb, var(--queue) 16%, var(--panel)); }
   #sec-map .sc.needs .sd { background: var(--queue); border-color: var(--queue); }
-  #sec-map .sc.idle:hover { border-color: var(--faint); }
-  #sec-map .sc.old { color: var(--faint); } #sec-map .sc.old .sd, #sec-map .sc.old .aopen { opacity: 0.5; }   /* faded by colour, not opacity: the name keeps 4.5 to 1 */
-  #sec-map .smg.none .sma { display: flex; flex-wrap: wrap; gap: 4px; }
-  #sec-map .smg.none .sc { min-height: 0; padding: 0 8px; border-radius: 999px; max-width: calc(50% - 2px); font-size: 11px; }
-  #sec-map .smg.none .sn { -webkit-line-clamp: 1; line-height: 1.3; }
-  #sec-map .smf { margin-bottom: 2px; }
-  #sec-map .smf > h3 { display: flex; align-items: center; gap: 5px; margin: 0 0 3px 2px; font-size: 11px; font-weight: 600; line-height: 1.2; color: var(--muted); }
-  #sec-map .smf > h3 .sf { width: 12px; height: 9px; }
-  #sec-map .sp { display: inline-flex; flex-direction: column; align-items: flex-start; border-radius: 10px; }
-  #sec-map .sp .sl { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #sec-map .sp.hasx { cursor: pointer; }
-  #sec-map .sp:not(.open) .sx { display: none; }   /* folded: the name only; open: the whole note, wrapped */
-  #sec-map .sp.open .sx { white-space: normal; overflow: visible; }
-  #sec-map .sp .sx { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 400; line-height: 1.15; color: var(--muted); }
-  #sec-map .sp .sf { width: 11px; height: 8px; margin-right: 4px; vertical-align: -0.5px; opacity: 0.8; }
-  #sec-map .sp .st { margin-left: 5px; font-size: 11px; font-weight: 500; color: var(--muted); }
-  #sec-map .sc { cursor: pointer; }
-  #sec-map .sc .aopen { min-width: 0; min-height: 0; margin: 0 -2px 0 auto; padding-left: 2px; }
-  #sec-map .sc .aoi { width: 18px; height: 18px; padding: 0; justify-content: center; }
-  #sec-map .sc .aoi svg { width: 11px; height: 11px; }
-  #sec-map .smg.none { border: 0; background: none; padding: 0; }
-  #sec-map .sml { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+  #sec-map .sc .sb { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  #sec-map .sc .sn { font-size: 15px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }   /* the whole name, wrapped: the name is how a session is found */
+  #sec-map .sc .ss { font-size: 13px; line-height: 1.3; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #sec-map .sc .sg { flex: none; font-size: 13px; color: var(--muted); text-align: right; }
+  #sec-map .sc .aopen { flex: none; min-width: 0; min-height: 0; margin: 0; padding: 0; }
+  #sec-map .sc .aoi { width: 32px; height: 32px; padding: 0; justify-content: center; }
+  #sec-map .sc .aoi svg { width: 16px; height: 16px; }
+  #sec-map .sl-more { display: block; width: 100%; text-align: left; padding: 12px 6px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
+  #sec-map .sm-none { padding: 12px 6px; color: var(--muted); }
   #sec-map .sml path { fill: none; stroke: var(--c); stroke-width: 1.5; opacity: 0.75; }
   #sec-map .sml path.weak { stroke-dasharray: 3 3; opacity: 0.55; }
   #sec-map .sml path.idle { stroke: var(--faint); opacity: 0.45; }
@@ -2004,123 +1981,43 @@
   }
 
 
-  // ---------- 5. Sessions map: which agents work on which project (the page's "Sessions" button swaps it for the job map)
-  // Agent -> its home project (solid: a heading of its own in that project's correspondence.md, else its most-worked project) and the
-  // projects it also edits a lot (dashed). Agents and projects joined by a line form one group (a card); loners go in a last group.
+  // ---------- 5. Sessions list: every session in one list, the one that ran most recently first (the page's "Sessions" button swaps
+  // it for the job map). A session with no Claude link (the usage gauge's probes, finished one-off chats) sits in a fold at the bottom.
   const sessEl = document.getElementById("sess-map"), SESS_KEY = "map-sessions";
-  const WEAK_N = 5, WEAK_SHARE = 0.1, OLD_S = 7 * 86400;
-  let sessOn = false, sessHTML = "", sessQ = "";   // sessQ: the search text, lower case
+  let sessOn = false, sessHTML = "", sessQ = "", restOpen = false;   // sessQ: the search text, lower case; restOpen: the fold, kept across redraws
   const searchEl = document.getElementById("sess-search"), qEl = document.getElementById("sess-search-in"), qClr = document.getElementById("sess-search-clear");
   try { sessOn = localStorage.getItem(SESS_KEY) === "1"; } catch (e) { /* in-memory */ }
   const RANK = { needs: 0, working: 1, done: 2, idle: 3 };
 
   function sessModel(st) {
-    const parent = new Map(), lab = new Map(), links = new Map(), dirs = new Map();
-    const find = (x) => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
-    const join = (a, b) => { for (const x of [a, b]) if (!parent.has(x)) parent.set(x, x); parent.set(find(a), find(b)); };
     // the search: a session stays when its name, one of its projects (name or label) or its Now line (the summary) holds the text
     const hit = (a) => !sessQ || [a.name, a.project_label, a.summary, ...(a.home || []).flatMap((p) => [p.name, p.label])].some((t) => typeof t === "string" && t.toLowerCase().includes(sessQ));
     const ags = (st.agents || []).filter(hit).map((a) => {
-      const [c, tx] = agState(a), idle = c === "idle" || W.isOld(a), cls = idle ? "idle" : c;
-      return { a, cls, tx, idle, old: idle && a.status_since > OLD_S };
+      const [c, tx] = agState(a), idle = c === "idle" || W.isOld(a);
+      return { a, cls: idle ? "idle" : c, tx, idle };
     });
-    for (const g of ags) {
-      const a = g.a, all = a.rel || [], tot = all.reduce((n, r) => n + r.n, 0), L = [];
-      const rel = all.filter((r) => r.dir !== null);   // a folder that is gone (a removed worktree) is no project; its edits still count in the share
-      for (const p of [...(a.home || []), ...rel]) { if (p.label && !lab.has(p.name)) lab.set(p.name, p.label); if (p.dir && !dirs.has(p.name)) dirs.set(p.name, p); }
-      let home = (a.home || []).map((p) => p.name);
-      // no heading: its main edits count as home only where the server also files the session (project_label), so a manager that
-      // edits other projects' files (the coordinator session) stays a generalist: no project, no lines
-      if (!home.length && rel.length && rel[0].n >= 0.5 * tot && a.project_label && norm(a.project_label) === norm(lab.get(rel[0].name) || rel[0].name)) home = [rel[0].name];
-      for (const p of home) L.push([p, 0]);
-      if (home.length) for (const r of rel) if (r.n >= WEAK_N && r.n >= WEAK_SHARE * tot && !home.includes(r.name)) L.push([r.name, 1]);
-      links.set(a.id, L);
-      parent.set("a:" + a.id, "a:" + a.id);
-      for (const [p] of L) join("a:" + a.id, "p:" + p);
-    }
-    const fam = (x) => x.toLowerCase().replace(/[^a-z0-9]/g, ""), names = [...new Set([...links.values()].flatMap((L) => L.map(([p]) => p)))];
-    for (const x of names) for (const y of names) { const a = fam(x), b = fam(y); if (x !== y && a.length >= 4 && b.startsWith(a)) join("p:" + x, "p:" + y); }   // alpha ~ alpha-prs
-    const groups = new Map(), loners = [];
-    for (const g of ags) {
-      if (!links.get(g.a.id).length) { loners.push(g); continue; }
-      const k = find("a:" + g.a.id);
-      if (!groups.has(k)) groups.set(k, { ags: [], projs: new Map() });
-      const G = groups.get(k);
-      G.ags.push(g);
-      for (const [p] of links.get(g.a.id)) G.projs.set(p, (G.projs.get(p) || 0) + 1);
-    }
-    const byName = (x, y) => (x.a.name || "").localeCompare(y.a.name || "");
-    const order = (x, y) => RANK[x.cls] - RANK[y.cls] || byName(x, y);
-    const gl = [...groups.values()];
-    for (const G of gl) G.ags.sort(order);
-    gl.sort((x, y) => (x.ags.every((g) => g.idle) ? 1 : 0) - (y.ags.every((g) => g.idle) ? 1 : 0) || (y.ags.length + y.projs.size) - (x.ags.length + x.projs.size));
-    loners.sort(order);
-    return { gl, loners, lab, links, dirs };
+    // working and waiting first, then the most recently idle
+    ags.sort((x, y) => RANK[x.cls] - RANK[y.cls] || (x.a.status_since || 0) - (y.a.status_since || 0) || (x.a.name || "").localeCompare(y.a.name || ""));
+    const linked = (g) => /^https:\/\//.test(g.a.open_url || "");
+    return { list: ags.filter(linked), rest: ags.filter((g) => !linked(g)) };
   }
 
   const SPARK = `<svg viewBox="-12 -12 24 24" aria-hidden="true"><g stroke="#D97757" stroke-width="2.4" stroke-linecap="round">${SPARK_RAYS.map(([a, l]) => { const r = a * Math.PI / 180; return `<line x1="${(0.6 * Math.sin(r)).toFixed(2)}" y1="${(-0.6 * Math.cos(r)).toFixed(2)}" x2="${((l - 1.2) * Math.sin(r)).toFixed(2)}" y2="${(-(l - 1.2) * Math.cos(r)).toFixed(2)}"/>`; }).join("")}</g></svg>`;
-  const FOLDER = `<svg class="sf" viewBox="0 0 16 12" aria-hidden="true"><path d="M1 2.2C1 1.5 1.5 1 2.2 1h3.4l1.4 1.6h6.8c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H2.2C1.5 11 1 10.5 1 9.8z" fill="currentColor"/></svg>`;
-  const chipHTML = (g, pidx, links) => {
-    const a = g.a, l = (links.get(a.id) || []).map(([p, w]) => `${pidx.get(p)}:${w}`).join(" ");
+  const rowHTML = (g) => {
+    const a = g.a;
     const open = /^https:\/\//.test(a.open_url || "") ? `<a class="aopen" href="${esc(a.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(a.name || "this session")} in Claude" title="Open in Claude"><span class="aoi">${SPARK}</span></a>` : "";
-    return `<div role="button" tabindex="0" class="sc ${g.cls}${g.old ? " old" : ""}" data-id="${esc(a.id)}" data-l="${l}" style="--c:${W.agent(a)}"><i class="sd"></i><span class="sn">${esc(a.name || "Session")}</span>${open}</div>`;
+    return `<div role="button" tabindex="0" class="sc ${g.cls}" data-id="${esc(a.id)}" style="--c:${W.agent(a)}"><i class="sd"></i><span class="sb"><span class="sn">${esc(a.name || "Session")}</span>${a.summary ? `<span class="ss">${esc(a.summary)}</span>` : ""}</span><span class="sg">${esc(g.idle ? span(a.status_since) : g.tx)}</span>${open}</div>`;
   };
 
   function sessHtml(m) {
-    const frames = { wsl: [], win: [] };
-    for (const G of m.gl) {   // a card sits in the folder most of its projects live in
-      const n = { wsl: 0, win: 0 };
-      for (const [p] of G.projs) { const d = (m.dirs.get(p) || {}).dir; if (d) n[d]++; }
-      G.frame = n.win > n.wsl ? "win" : "wsl";
-    }
-    const card = (G) => {
-      // pills sorted by plain name: a family (alpha, alpha-prs) sits side by side
-      const fk = (x) => x.toLowerCase().replace(/[^a-z0-9]/g, ""), ps = [...G.projs].sort((x, y) => fk(x[0]).localeCompare(fk(y[0]))), pidx = new Map(ps.map(([p], i) => [p, i]));
-      // a card is as wide as its chips or pills want (up to 320 px), so small groups sit side by side on a phone
-      const w = Math.round(Math.min(320, Math.max(102 * G.ags.length, ps.reduce((n, [p]) => n + Math.min(120, (m.lab.get(p) || plabel(p)).length * 5.9 + 22), 0)) + 16));
-      return `<section class="smg" style="--w:${G.ags.length === 1 ? 150 : Math.max(w, 120)}px"><div class="smp">${ps.map(([p], i) => `<span class="sp${sessOpenP.has(p) ? " open" : ""}${(m.dirs.get(p) || {}).note ? " hasx" : ""}" data-pi="${i}" data-p="${esc(p)}" title="${esc(((m.dirs.get(p) || {}).path || p) + ((m.dirs.get(p) || {}).note ? "\n" + m.dirs.get(p).note : ""))}" style="--c:${W.project(m.lab.get(p) || plabel(p))}"><span class="sl">${FOLDER}${esc(m.lab.get(p) || plabel(p))}${((m.dirs.get(p) || {}).dir || G.frame) !== G.frame ? `<b class="st">${m.dirs.get(p).dir === "win" ? "Windows" : "WSL"}</b>` : ""}</span>${(m.dirs.get(p) || {}).note ? `<span class="sx">${esc(m.dirs.get(p).note)}</span>` : ""}</span>`).join("")}</div>`
-        + `<div class="sma"${G.ags.length < 4 ? ` style="--n:${G.ags.length}"` : ""}>${G.ags.map((g) => chipHTML(g, pidx, m.links)).join("")}</div><svg class="sml" aria-hidden="true"></svg></section>`;
-    };
-    const frame = (cls, head, inner) => `<div class="smf ${cls}"><h3>${FOLDER}${head}</h3>${inner}</div>`;
-    const out = [];
-    // A frame's head is its operating system, led by the folder its projects share (the common parent of their paths in the status data).
-    const root = (k) => {
-      const ps = [];
-      for (const G of m.gl) if (G.frame === k) for (const [p] of G.projs) { const d = m.dirs.get(p); if (d && d.dir === k && d.path) ps.push(d.path.split(/[\\/]/).slice(0, -1)); }
-      if (!ps.length) return "";
-      const n = ps.reduce((a, s) => { let i = 0; while (i < a && i < s.length && s[i] === ps[0][i]) i++; return i; }, ps[0].length);
-      return ps[0].slice(0, n).join(k === "win" ? "\\" : "/");
-    };
-    for (const [k, name] of [["wsl", "WSL"], ["win", "Windows"]]) {
-      const gs = m.gl.filter((G) => G.frame === k), head = (root(k) ? root(k) + " · " : "") + name;
-      if (gs.length) out.push(frame(k, esc(head), `<div class="sm-grid">${gs.map(card).join("")}</div>`));
-    }
-    if (m.loners.length) out.push(frame("none", "No project (one-off chats)", `<div class="smg none"><div class="sma">${m.loners.map((g) => chipHTML(g, new Map(), m.links)).join("")}</div></div>`));
-    if (!out.length) return `<div class="sm-none">${sessQ ? "No session matches" : "No sessions yet"}</div>`;
-    return out.join("") + `<div class="sm-key">folder = project · box = agent · dashed = also edits · grey = idle</div>`;
+    if (!m.list.length && !m.rest.length) return `<div class="sm-none">${sessQ ? "No session matches" : "No sessions yet"}</div>`;
+    const fold = restOpen || !!sessQ;   // a search shows its matches in the fold too
+    let out = m.list.length ? `<div class="sl-list">${m.list.map(rowHTML).join("")}</div>` : "";
+    if (m.rest.length) out += `<button type="button" class="sl-more" aria-expanded="${fold}">${fold ? "▾" : "▸"} ${m.rest.length} more without a Claude link</button>`
+      + (fold ? `<div class="sl-list">${m.rest.map(rowHTML).join("")}</div>` : "");
+    return out;
   }
 
-  // curves from each chip's top edge to its project pills' bottom edges (positions are measured, so they follow any wrapping)
-  function drawLinks() {
-    for (const card of sessEl.querySelectorAll(".smg")) {
-      const sv = card.querySelector(".sml"), r0 = card.getBoundingClientRect();
-      if (!sv) continue;
-      const pills = [...card.querySelectorAll(".sp")].map((e) => e.getBoundingClientRect()), out = [];
-      for (const c of card.querySelectorAll(".sc[data-l]")) {
-        const r = c.getBoundingClientRect(), x1 = r.left + r.width / 2 - r0.left, y1 = r.top - r0.top, idle = c.classList.contains("idle");
-        for (const t of (c.dataset.l || "").split(" ").filter(Boolean)) {
-          const [i, w] = t.split(":"), q = pills[+i];
-          if (!q) continue;
-          const x2 = Math.min(q.right - 8, Math.max(q.left + 8, x1)) - r0.left, y2 = q.bottom - r0.top, ym = (y1 + y2) / 2;
-          const col = card.querySelectorAll(".sp")[+i].style.getPropertyValue("--c");
-          out.push(`<path class="${w === "1" ? "weak" : ""}${idle ? " idle" : ""}" style="--c:${col}" d="M${x1.toFixed(1)} ${y1.toFixed(1)}C${x1.toFixed(1)} ${ym.toFixed(1)} ${x2.toFixed(1)} ${ym.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}"/>`);
-        }
-      }
-      sv.innerHTML = out.join("");
-    }
-  }
-
-  const sessOpenP = new Set();   // folders whose note the reader opened (kept across redraws: it is part of the drawn HTML)
   function drawSess() {
     box.hidden = sessOn; keyEl.hidden = sessOn; sessEl.hidden = !sessOn; searchEl.hidden = !sessOn;
     if (!sessOn || !snap || !Array.isArray(snap.agents)) return;
@@ -2128,16 +2025,14 @@
     const m = sessModel(snap), html = sessHtml(m);
     if (html !== sessHTML) {   // rebuilt only when what is drawn changes, so a poll that changes nothing costs nothing
       const f = document.activeElement && sessEl.contains(document.activeElement) ? document.activeElement.dataset.id : null;
-      sessHTML = html; sessEl.innerHTML = html; drawLinks();
+      sessHTML = html; sessEl.innerHTML = html;
       if (f) { const e = [...sessEl.querySelectorAll(".sc")].find((x) => x.dataset.id === f); if (e) e.focus({ preventScroll: true }); }
     }
-    const tips = new Map(m.gl.flatMap((G) => G.ags).concat(m.loners).map((g) => [g.a.id, `${g.a.name}\n${g.tx} · ${span(g.a.status_since)}${g.a.summary ? "\n" + g.a.summary : ""}`]));
+    const tips = new Map(m.list.concat(m.rest).map((g) => [g.a.id, `${g.a.name}\n${g.tx} · ${span(g.a.status_since)}${g.a.summary ? "\n" + g.a.summary : ""}`]));
     for (const e of sessEl.querySelectorAll(".sc")) { const t = tips.get(e.dataset.id) || ""; if (e.title !== t) e.title = t; }   // the age ticks on without a rebuild
   }
-  sessEl.addEventListener("click", (ev) => {   // a folder with a note: tap to show or fold the note
-    const p = ev.target.closest(".sp.hasx");
-    if (p) { const k = p.dataset.p; if (!sessOpenP.delete(k)) sessOpenP.add(k); sessHTML = ""; drawSess(); }
-  });
+  sessEl.addEventListener("click", (ev) => { if (ev.target.closest(".sl-more") && !sessQ) { restOpen = !restOpen; sessHTML = ""; drawSess(); } });
+;
   sessEl.addEventListener("click", (ev) => { const c = ev.target.closest(".sc"); if (c && !ev.target.closest(".aopen")) go({ t: "agent", id: c.dataset.id }); });
   sessEl.addEventListener("keydown", (ev) => { const c = ev.target.closest(".sc"); if (c && ev.target === c && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); go({ t: "agent", id: c.dataset.id }); } });
   const sessSearch = (v) => { qEl.value = v; sessQ = v.trim().toLowerCase(); qClr.hidden = !v; sessHTML = ""; drawSess(); };   // the field sits outside #sess-map: a poll's redraw leaves its text, focus and caret alone
@@ -2156,8 +2051,8 @@
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(() => { const w = box.clientWidth; if (Math.abs(w - lastW) > 1) { lastW = w; schedule(); } }).observe(box);
     let sw = 0;
-    new ResizeObserver(() => { const w = sessEl.clientWidth, was = sw; sw = w; if (w) { if (!was) drawSess(); if (w !== was) drawLinks(); } }).observe(sessEl);   // columns re-flow: lines follow
-  } else window.addEventListener("resize", () => { schedule(); drawLinks(); });
+    new ResizeObserver(() => { const w = sessEl.clientWidth, was = sw; sw = w; if (w && !was) drawSess(); }).observe(sessEl);   // drawn when it first gets a width
+  } else window.addEventListener("resize", () => schedule());
   schedule();
   drawSess();
 })();
