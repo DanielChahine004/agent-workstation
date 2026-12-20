@@ -12,6 +12,8 @@ build = "build.rs"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "arbitrary_precision"] }
 toml = { version = "0.8", features = ["preserve_order"] }
+# the Setup page edits config.toml without losing its comments or other keys (already in the lock through toml)
+toml_edit = "0.22"
 jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 regex = "1"
 signal-hook = "0.3"

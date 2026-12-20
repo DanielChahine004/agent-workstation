@@ -9,6 +9,7 @@
 pub mod agents_api;
 pub mod apps;
 pub mod assets;
+pub mod add_machine;
 pub mod backup;
 pub mod claude_files;
 pub mod cluster;
@@ -75,6 +76,8 @@ pub struct App {
     pub repos: repos::Repos,
     /// The Apps tab: link tiles, folder apps and their add-on parts.
     pub apps: apps::Apps,
+    /// The Map's cluster machines: `cluster_nodes` of the config at start, plus each machine added from the Setup page since.
+    pub nodes: std::sync::RwLock<Vec<String>>,
     latest: Mutex<Option<Result<Arc<Sample>, String>>>,
     viewed: Mutex<f64>,
     wake: (Mutex<bool>, Condvar),
@@ -100,7 +103,7 @@ impl App {
             let places = places.clone();
             labels::set_main_project(Arc::new(move |n| places.main_project(n)));
         }
-        App { nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), apps: apps::Apps::new(&ctx.cfg), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), wake: (Mutex::new(false), Condvar::new()) }
+        App { nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), apps: apps::Apps::new(&ctx.cfg), nodes: std::sync::RwLock::new(ctx.cfg.cluster_nodes.clone()), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), wake: (Mutex::new(false), Condvar::new()) }
     }
 
     /// Plugs the parts that need the whole app into each other: the upstream part sends its messages (CI triage, the wake-up, the Tell

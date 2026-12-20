@@ -91,6 +91,7 @@ fn route_body_limit(path: &str) -> Option<usize> {
         "/api/cli-auth/code" => Some(CLI_AUTH_BODY_MAX),
         "/api/setup/install" => Some(super::setup::BODY_MAX),
         "/api/setup/phone" => Some(super::setup::BODY_MAX),
+        "/api/setup/machine" => Some(super::add_machine::BODY_MAX),
         "/api/versions/use" | "/api/versions/mode" | "/api/versions/fork" => Some(super::versions::BODY_MAX),
         "/api/session/go" | "/api/session/new" | "/api/session/dismiss" => Some(super::agents_api::SESSION_BODY_MAX),
         p => super::nudge::body_limit(p).or_else(|| super::docs::routes::body_limit(p)).or_else(|| super::connector::body_limit(p)).or_else(|| super::voice_act::body_limit(p)),
@@ -478,6 +479,9 @@ fn post(app: &Arc<App>, req: &Req) -> Out {
     }
     if path == "/api/setup/phone" {
         return super::setup::post_phone(app);
+    }
+    if path == "/api/setup/machine" {
+        return super::add_machine::post(app, req);
     }
     if path == "/api/setup/install" {
         return super::setup::post_install(app, req);

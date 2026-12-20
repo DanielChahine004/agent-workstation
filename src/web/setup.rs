@@ -151,7 +151,11 @@ pub fn get(app: &App) -> Out {
     let os = if cfg!(target_os = "macos") { "macos" } else { "linux" };
     let search = Search::system(&app.ctx.home);
     // fallback: the page asks only whether the button may show, the reason comes from the install request
-    let body = json!({"os": os, "can_install": can_install().is_ok(), "items": detect(&search), "install": install, "phone": phone(&search, app.ctx.cfg.port)});
+    let mut body = json!({"os": os, "can_install": can_install().is_ok(), "items": detect(&search), "install": install, "phone": phone(&search, app.ctx.cfg.port)});
+    // the machines listed for `job run --on` (a machine list that cannot be read is `machines_error`, shown in its row)
+    if let (Some(b), Value::Object(m)) = (body.as_object_mut(), super::add_machine::machines_view(app)) {
+        b.extend(m);
+    }
     Out::json(200, &body).header("Cache-Control", "no-store")
 }
 
