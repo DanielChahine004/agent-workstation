@@ -380,6 +380,15 @@ pub fn snapshot(st: &mut ViewState, env: &ViewEnv) -> Result<(String, Vec<Value>
                 m.remove("page");
             }
         }
+        // a decision tree can appear without the plan changing: its card gets the "Decision tree" button
+        let has_tree = d.join("plan").join("tree.jsonl").is_file();
+        if has_tree != m.get("tree").is_some_and(|p| p == &json!(true)) {
+            if has_tree {
+                m.insert("tree".into(), json!(true));
+            } else {
+                m.remove("tree");
+            }
+        }
         out.push(row.clone());
         new.insert(name.clone(), Cached { key, tv, row });
     }

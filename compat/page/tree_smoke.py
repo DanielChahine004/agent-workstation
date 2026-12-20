@@ -66,7 +66,6 @@ def main():
     for d in ("plan",):
         (gamma / d).mkdir(parents=True)
     (gamma / "correspondence.md").write_text("# Gamma project\n\n## Gamma session\nNow: a made-up project with a bad tree file.\n")
-    (gamma / "plan/page.json").write_text("{}\n")
     good = lines(STEPS[:2]).splitlines()
     (gamma / "plan/tree.jsonl").write_text("\n".join(good[:2] + ['{"id": "x", "parent": "nowhere", "state": "kept", "short": "x", "title": "x", "result": "x"}']) + "\n")
     env = dict(os.environ, HOME=str(fx / "home"), JOBS_STATE=str(fx / "state"), JOB_CONFIG=str(tmp / "none.toml"), JOBRS_TEST_UNITS="1", JOB_BACKUPS=str(tmp / "backups"), JOB_BACKEND="posix")
@@ -171,9 +170,13 @@ def main():
             pg.wait_for_function("document.getElementById('tree').hidden", timeout=3000)
             rep["back_to_page"] = pg.eval_on_selector("#pp-body", "e => e.getClientRects().length > 0")
             # the bad file: the error names the file and its line, and nothing is drawn
-            open_page("gamma")
-            pg.wait_for_selector('#pp-body [data-pp="tree"]', timeout=10000)
-            pg.click('#pp-body [data-pp="tree"]')
+            # gamma has no project page: its card's own "Decision tree" button opens the tree
+            pg.goto(base + "/#activity", wait_until="load")
+            pg.wait_for_selector('article[data-doc="gamma"] .plhead', timeout=10000)
+            pg.click('article[data-doc="gamma"] .plhead')
+            rep["card_button"] = pg.text_content('article[data-doc="gamma"] .pptr:not([hidden])', timeout=10000)
+            rep["card_no_page_button"] = pg.eval_on_selector('article[data-doc="gamma"] .ppgo:not(.pptr)', "e => e.hidden")
+            pg.click('article[data-doc="gamma"] .pptr')
             pg.wait_for_selector("#tr-err:not([hidden])", timeout=5000)
             rep["error"] = pg.inner_text("#tr-err").replace("\n", " ")
             rep["error_hides_canvas"] = pg.eval_on_selector("#tr-svg", "e => e.hidden")
@@ -185,7 +188,8 @@ def main():
               and rep["sheet"].startswith("Close | Delivery error test | 0.3 against 2.3 mm | kept") and rep["sheet_has_fig"] == 1 and rep["sheet_note_link"] == "notes/delivery.md"
               and rep["sheet_run_link"] == "2026-01-01-000000-abcd" and rep["selected"] == 1 and rep["survives_redraw"]
               and rep["note_opened"] and rep["tree_still_open"] and rep["sheet_closed"] and rep["back_to_page"]
-              and rep["error"] == "The tree file is not valid. plan/tree.jsonl line 3: parent \"nowhere\" is not an id in the file" and rep["error_hides_canvas"])
+              and rep["error"] == "The tree file is not valid. plan/tree.jsonl line 3: parent \"nowhere\" is not an id in the file" and rep["error_hides_canvas"]
+              and rep["card_button"] == "Decision tree ›" and rep["card_no_page_button"])
         rep["js_errors"] = errors
         print(json.dumps(rep, indent=1))
         return 0 if ok and not errors else 1

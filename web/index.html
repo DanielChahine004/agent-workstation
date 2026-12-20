@@ -5949,9 +5949,10 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     c.className = "agrp"; c.dataset.pk = "doc:" + name; c.dataset.doc = name;
     c.innerHTML = `<button type="button" class="plhead" data-pd="head" aria-expanded="false"><span class="plname"></span><span class="plnew" hidden></span><span class="plwait" hidden></span><span class="plchgd" hidden></span><span class="plcount"></span><span class="plline" hidden></span></button>
       <button type="button" class="ppgo" hidden>Project page ›</button>
+      <button type="button" class="ppgo pptr" hidden>Decision tree ›</button>
       <div class="pdview atext md" hidden></div>`;
     const q = (x) => c.querySelector(x);
-    c._pd = { head: q(".plhead"), name: q(".plname"), count: q(".plcount"), nnew: q(".plnew"), wait: q(".plwait"), chgd: q(".plchgd"), line: q(".plline"), view: q(".pdview"), pgo: q(".ppgo") };
+    c._pd = { head: q(".plhead"), name: q(".plname"), count: q(".plcount"), nnew: q(".plnew"), wait: q(".plwait"), chgd: q(".plchgd"), line: q(".plline"), view: q(".pdview"), pgo: q(".ppgo:not(.pptr)"), tgo: q(".pptr") };
     c._pd.view.addEventListener("toggle", (ev) => pdToggle(c, ev), true);
     pdCards.set(name, c);
     return c;
@@ -5972,6 +5973,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const line = (doc && doc.error) || "";
     setText(p.line, line); setHide(p.line, !line);
     setHide(p.pgo, !(open && doc && doc.page));   // a project with a page file gets the "Project page" button while its card is open
+    setHide(p.tgo, !(open && doc && doc.tree));   // and one with a tree file the "Decision tree" button
     if (p.head.getAttribute("aria-expanded") !== String(open)) p.head.setAttribute("aria-expanded", String(open));
     setHide(p.view, !open);
     if (open) pdPatch(p.view, !doc ? "" : v ? v.html : `<p class="hint warn">${esc(doc.error || "correspondence.md can't be shown")}</p>`, name);
@@ -6309,6 +6311,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (pp.asp.get(b.dataset.src) !== a) { pp.asp.set(b.dataset.src, a); ppDraw(); }
   }, true);
   document.addEventListener("click", (ev) => {
+    const tg = ev.target.closest && ev.target.closest(".pptr");
+    if (tg) { const c = tg.closest("article[data-doc]"), doc = c && pdDoc(c.dataset.doc); if (doc) { tr.label = doc.label || doc.name; trProbe(doc.name).then(trOpen); } return; }
     const go = ev.target.closest && ev.target.closest(".ppgo");
     if (go) { const c = go.closest("article[data-doc]"), doc = c && pdDoc(c.dataset.doc); if (doc) openSheet({ t: "page", name: doc.name, label: doc.label }); return; }
     const b = ev.target.closest && ev.target.closest("#pp-body [data-pp]");
@@ -6335,7 +6339,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   // tr holds everything the user changed (view, open node), so the 1 s redraw of the page and the refetch below never reset it.
   const TR_FILE = "plan/tree.jsonl", TR_STATES = ["kept", "dead", "open"], TR_CLS = { kept: "trk", dead: "trd", open: "tro" };
   const TR_COLW = 350, TR_ROW = 78, TR_NW = 300, TR_NH = 62, TR_LOD = 11 / 14;   // cards once the smallest card text (14 px) is at least 11 px on screen
-  const tr = { pj: "", has: false, text: null, err: "", nodes: null, pos: null, root: null, open: false, view: null, sel: "", mode: "", after: null, timer: 0, ptr: new Map(), busy: false };
+  const tr = { label: "", pj: "", has: false, text: null, err: "", nodes: null, pos: null, root: null, open: false, view: null, sel: "", mode: "", after: null, timer: 0, ptr: new Map(), busy: false };
   function trParse(text) {   // -> { nodes: [..in file order], root } or throws Error("plan/tree.jsonl line N: what is wrong")
     const nodes = [], byId = new Map();
     const bad = (n, m) => { throw new Error(`${TR_FILE} line ${n}: ${m}`); };
@@ -6466,7 +6470,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (tr.open) return;
     tr.open = true; tr.view = null; tr.sel = "";
     try { history.pushState(Object.assign({}, history.state, { tree: 1 }), "", location.href); } catch (e) {}
-    $("tr-title").textContent = ((pp.data && pp.data.label) || pp.name) + " · decision tree";
+    $("tr-title").textContent = (tr.pj === pp.name && pp.data && pp.data.label || tr.label || tr.pj) + " · decision tree";
     $("tree").hidden = false;
     trDraw();
     clearInterval(tr.timer); tr.timer = setInterval(() => trProbe(tr.pj), 5000);

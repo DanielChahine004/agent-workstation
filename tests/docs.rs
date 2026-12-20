@@ -352,6 +352,12 @@ fn files_photos_and_the_project_page() {
     assert_eq!(fx.raw("GET", &url, &[], "").0, 200);
     // the row of the plan tells the page that it has a project page
     assert_eq!(fx.until("the page flag", |s| s["plan_docs"][0]["page"] == true)["plan_docs"][0]["page"], true);
+    // a tree file gives the row its tree flag, and removing it takes the flag away
+    assert!(fx.status("")["plan_docs"][0].get("tree").is_none());
+    std::fs::write(fx.dir.join("code/alpha/plan/tree.jsonl"), "{}\n").unwrap();
+    fx.until("the tree flag", |s| s["plan_docs"][0]["tree"] == true);
+    std::fs::remove_file(fx.dir.join("code/alpha/plan/tree.jsonl")).unwrap();
+    fx.until("no tree flag", |s| s["plan_docs"][0].get("tree").is_none());
 }
 
 #[test]
