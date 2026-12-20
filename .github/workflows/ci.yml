@@ -17,6 +17,8 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --locked
       - run: python3 tools/check_fallbacks.py
+      - name: the double-click downloads build (Windows .cmd, Mac zip, Linux .deb)
+        run: sh installers/build-downloads.sh "${GITHUB_REPOSITORY}" v0.0.0 "$RUNNER_TEMP/downloads"
 
   # macOS runs only while the repo is public: on a private repo GitHub bills macOS minutes at 10 times Linux
   macos:

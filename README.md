@@ -1,25 +1,39 @@
 # Agent workstation
 
-Run AI coding agents and long jobs on your own computer, and watch them from your phone.
+Run AI agents and long jobs on your computers, and watch them from your phone.
 
-## Install
+## <img src="assets/readme/computer.svg" width="26" alt=""> 1. Your computer
+
+Download, then double-click. Setup opens by itself.
+
+<a href="https://github.com/DanielChahine004/agent-workstation/releases/latest/download/Install-Workstation.cmd"><img src="assets/readme/download-windows.svg" alt="Download for Windows"></a>
+<a href="https://github.com/DanielChahine004/agent-workstation/releases/latest/download/Install-Workstation-Mac.zip"><img src="assets/readme/download-mac.svg" alt="Download for Mac"></a>
+<a href="https://github.com/DanielChahine004/agent-workstation/releases/latest/download/agent-workstation.deb"><img src="assets/readme/download-linux.svg" alt="Download for Linux"></a>
+
+First open: your browser may ask to keep the file. Windows says "unknown publisher": **More info**, then **Run anyway**. Mac blocks it: **System Settings → Privacy & Security → Open Anyway**. Linux: the software installer opens it; then open **Agent workstation** from your apps.
+
+## <img src="assets/readme/machines.svg" width="26" alt=""> 2. Your other machines
+
+Setup page, **Add a machine**: its name, user and password.
+
+## <img src="assets/readme/phone.svg" width="26" alt=""> 3. Your phone
+
+Setup page, **Your phone**: scan the code, then **Add to Home Screen**.
+
+<details><summary>Install from a terminal instead</summary>
 
 | System | Paste into a terminal |
 |---|---|
 | Linux, macOS | `curl -fsSL https://github.com/DanielChahine004/agent-workstation/releases/latest/download/install.sh \| sh` |
 | Windows (needs WSL) | `irm https://github.com/DanielChahine004/agent-workstation/releases/latest/download/install.ps1 \| iex` |
 
-The dashboard then opens on its Setup page:
+Then: sign in to Claude Code once (open a terminal, type `claude`), and run a job with `job run --why "what it makes" -- COMMAND`. Agents: Claude Code today; other providers, including local models, are planned.
 
-1. **Claude Code**: sign in once (open a terminal, type `claude`).
-2. **Your phone**: install [Tailscale](https://tailscale.com/download) on the computer and phone, tap **Add**, scan the code.
-3. **Run a job**: `job run --why "what it makes" -- COMMAND`.
-
-Agents: Claude Code today; other providers, including local models, are planned.
+</details>
 
 <details><summary>What the installer does</summary>
 
-The installer asks nothing. It downloads one binary, checks its checksum, writes `~/.config/job/config.toml` with the defaults (a busy port 8765 gives the next free one, and says so), starts the dashboard and the memory guard as background services, and installs Claude Code too with Anthropic's official installer (user level, no admin password) when it is missing; a failed Claude Code install is one printed line, and the Setup page then has an Install button. It then opens the dashboard on its Setup page, which lists what else the workstation can use and adds it with one click, and prints the address as the last line: <http://localhost:8765>. Opt out of Claude Code with `--no-claude` (or `JOB_NO_CLAUDE=1`); `--ask` asks for the port, threads and memory cap. The Setup page is always at `Machine → Setup`.
+The installer asks nothing. It downloads one binary, checks its checksum, writes `~/.config/job/config.toml` with the defaults (a busy port 8765 gives the next free one, and says so), starts the dashboard and the memory guard as background services, and installs Claude Code too with Anthropic's official installer (user level, no admin password) when it is missing; a failed Claude Code install is one printed line, and the Setup page then has an Install button. On Windows the double-click download first turns WSL on if it is missing (one administrator prompt, then a restart; Ubuntu then asks once for a user name and password), and adds a hidden program at sign-in that keeps WSL running, so the dashboard stays up (the shortcut "Agent workstation (keeps WSL running)" in the Startup folder; delete it to stop that). It then opens the dashboard on its Setup page, which lists what else the workstation can use and adds it with one click, and prints the address as the last line: <http://localhost:8765>. Opt out of Claude Code with `--no-claude` (or `JOB_NO_CLAUDE=1`); `--ask` asks for the port, threads and memory cap. The Setup page is always at `Machine → Setup`.
 
 </details>
 
