@@ -123,8 +123,8 @@ fn query_pairs(target: &str) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
-/// The longest text the card may show for one act.
-const SHOWN_MAX: usize = 300;
+/// The longest text the card may show for one act (2,000 at the user's word, 20 Dec 2026: the card scrolls and still shows every word).
+const SHOWN_MAX: usize = 2000;
 
 /// Everything the act carries, as the card shows it: every body key in the route list's order, then the query; never cut.
 fn shown(r: &Route, body: &Map<String, Value>, target: &str) -> String {

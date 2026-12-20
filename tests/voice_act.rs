@@ -386,12 +386,15 @@ fn the_card_shows_every_body_key_in_list_order_and_the_title_follows_on_or_off()
 }
 
 #[test]
-fn an_act_whose_shown_text_is_over_300_characters_is_refused() {
+fn an_act_whose_shown_text_is_over_2000_characters_is_refused_and_a_longer_message_than_300_waits() {
     let f = fx("card_long");
-    let (c, v) = f.run("POST", "/api/away", json!({"on": false, "note": "x".repeat(300)}));
+    let (c, v) = f.run("POST", "/api/away", json!({"on": false, "note": "x".repeat(2000)}));
     assert_eq!((c, v["state"].clone()), (200, json!("refused")), "{v}");
-    assert!(v["why"].as_str().unwrap().contains("300"), "{v}");
+    assert!(v["why"].as_str().unwrap().contains("2000"), "{v}");
     assert!(!f.conn().join("pending").exists() || std::fs::read_dir(f.conn().join("pending")).unwrap().count() == 0);
+    let (c, v) = f.run("POST", "/api/away", json!({"on": false, "note": "x".repeat(1000)}));
+    assert_eq!(c, 200, "{v}");
+    assert_ne!(v["state"], json!("refused"), "a 1,000-character act waits for the tap: {v}");
 }
 
 #[test]
