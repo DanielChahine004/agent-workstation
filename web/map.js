@@ -492,6 +492,7 @@
   #sec-map .sm-search button { position: absolute; right: 2px; top: 0; width: 40px; height: 40px; border: 0; background: none; color: var(--muted); font-size: 22px; line-height: 1; cursor: pointer; }
   #sec-map .sm-search button[hidden] { display: none; }
   #sec-map #sess-map[hidden], #sec-map .mapbox[hidden], #sec-map .mapkey[hidden] { display: none; }
+  #sec-map.sess-on #cl-map { display: none; }
   #sec-map .sl-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
   #sec-map .sc { display: flex; align-items: center; gap: 10px; padding: 9px 4px 9px 6px; border-bottom: 1px solid var(--line); cursor: pointer; min-width: 0; color: var(--ink); }
   #sec-map .sc:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -2020,6 +2021,7 @@
 
   function drawSess() {
     box.hidden = sessOn; keyEl.hidden = sessOn; sessEl.hidden = !sessOn; searchEl.hidden = !sessOn;
+    sec.classList.toggle("sess-on", sessOn);   // the session list is for finding sessions: the cluster machines stay on the job map
     if (!sessOn || !snap || !Array.isArray(snap.agents)) return;
     if (sec.hidden || !sessEl.getClientRects().length) return;   // on another tab: drawn when it shows (refresh above)
     const m = sessModel(snap), html = sessHtml(m);
