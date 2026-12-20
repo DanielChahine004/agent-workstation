@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Page smoke of the decision-tree view: the project page's "Decision tree" button, the tree drawn from plan/tree.jsonl, zoom changing
+the level of detail, a tap opening the node sheet, pan and zoom surviving the page's 1 s redraw, and a bad file showing its line.
+
+    tree_smoke.py --job PATH_TO_JOB_BINARY [--shot-out FILE] [--shot-in FILE]
+
+Builds the fixture state of compat/http/make_fixture_state.py in a scratch folder and adds to it: alpha/plan/{page.json,tree.jsonl}
+(a made-up tree of 21 steps, all three states) and a project gamma with a tree file whose line 3 is bad. Starts `job serve --port 0`
+(never port 8765). Phone size (390 px). Runs under a Python with playwright (PAGE_TEST_PYTHON, see run_smoke.sh).
+"""
+import argparse, json, os, shutil, subprocess, sys, tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+# id, parent, state, short (<= 18), title (<= 32), result (<= 32)
+STEPS = [
+    ("r", None, "kept", "Widget model", "Widget model: samples to error", "error table"),
+    ("a", "r", "dead", "Smarter fit", "A smarter fit", "no gain"),
+    ("b", "r", "kept", "Noise", "Table noise", "matters only at the edge"),
+    ("c", "r", "kept", "Edge too deep", "Edge too deep on method X", "cause: the fit"),
+    ("c2", "c", "kept", "Calibration", "Three-point calibration", "is the cause"),
+    ("c3", "c2", "dead", "Refit", "Light-part refit", "misses the limit"),
+    ("c4", "c3", "dead", "20 repeats", "20 repeats", "still above the limit"),
+    ("c5", "c3", "kept", "+ correction", "+ extended correction", "sealed test passed"),
+    ("c7", "c2", "kept", "Edge shift", "Edge shift", "0.19 to 0.08 mm"),
+    ("c8", "c7", "kept", "Early/late", "Early and late tables", "error down"),
+    ("d", "r", "kept", "Version check", "Version 2 check", "+27 to +69 %"),
+    ("e", "r", "dead", "Old recipe in 3D", "Port the old recipe to 3D", "error up"),
+    ("e1", "e", "kept", "Table cause", "Why: the table", "found"),
+    ("e2", "e", "dead", "Escape fix", "Sideways-escape fix", "still worse"),
+    ("f", "r", "kept", "3D model", "3D: own lateral model", "target 2.5 to 3.2 %"),
+    ("f1", "f", "kept", "Head phantom", "Head phantom", "2.07 % against 2.99 %"),
+    ("f2", "f", "kept", "Delivery error", "Delivery error test", "0.3 against 2.3 mm"),
+    ("f3", "f", "dead", "Per-list tissue", "Per-list tissue calibration", "fails the rule"),
+    ("f4", "f", "dead", "Textbook beams", "Textbook beam numbers", "count worse"),
+    ("f5", "f", "open", "Count bias?", "Count bias per tissue?", "3 runs on the cluster"),
+    ("f6", "f5", "open", "Cluster run", "Cluster run", "queued"),
+]
+
+
+def lines(steps):
+    out = []
+    for i, (id, parent, state, short, title, result) in enumerate(steps):
+        o = {"id": id, "parent": parent, "state": state, "short": short, "title": title, "result": result}
+        if id == "f2":
+            o.update(note="notes/delivery.md#Result", fig="plan/widget.png", runs=["2026-01-01-000000-abcd"], date="2026-12-01")
+        out.append(json.dumps(o))
+    return "\n".join(out) + "\n"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--job", required=True)
+    ap.add_argument("--shot-out", help="save the zoomed-out 390 px screenshot here")
+    ap.add_argument("--shot-in", help="save the zoomed-in 390 px screenshot here")
+    a = ap.parse_args()
+    from playwright.sync_api import sync_playwright
+    tmp = Path(tempfile.mkdtemp(prefix="tree_smoke_"))
+    fx = tmp / "fx"
+    subprocess.run([sys.executable, str(HERE.parent / "http" / "make_fixture_state.py"), str(fx)], check=True, stdout=subprocess.DEVNULL)
+    alpha, gamma = fx / "home/Code/alpha", fx / "home/Code/gamma"
+    (alpha / "plan/page.json").write_text("{}\n")
+    (alpha / "plan/tree.jsonl").write_text(lines(STEPS))
+    (alpha / "notes").mkdir()
+    (alpha / "notes/delivery.md").write_text("# Result\nmade-up delivery note\n")
+    for d in ("plan",):
+        (gamma / d).mkdir(parents=True)
+    (gamma / "correspondence.md").write_text("# Gamma project\n\n## Gamma session\nNow: a made-up project with a bad tree file.\n")
+    (gamma / "plan/page.json").write_text("{}\n")
+    good = lines(STEPS[:2]).splitlines()
+    (gamma / "plan/tree.jsonl").write_text("\n".join(good[:2] + ['{"id": "x", "parent": "nowhere", "state": "kept", "short": "x", "title": "x", "result": "x"}']) + "\n")
+    env = dict(os.environ, HOME=str(fx / "home"), JOBS_STATE=str(fx / "state"), JOB_CONFIG=str(tmp / "none.toml"), JOBRS_TEST_UNITS="1", JOB_BACKUPS=str(tmp / "backups"), JOB_BACKEND="posix")
+    env.update(json.loads((fx / "env.json").read_text()))
+    srv = subprocess.Popen([a.job, "serve", "--port", "0"], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    errors, rep = [], {}
+    try:
+        port = int(srv.stdout.readline().strip().rsplit(":", 1)[1])
+        assert port != 8765
+        base = f"http://127.0.0.1:{port}"
+        with sync_playwright() as p:
+            br = p.chromium.launch()
+            ctx = br.new_context(viewport={"width": 390, "height": 844}, has_touch=True, color_scheme="dark")
+            pg = ctx.new_page()
+            pg.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+            pg.on("console", lambda m: errors.append(f"console {m.type}: {m.text}") if m.type == "error" and "Failed to load resource" not in m.text else None)
+
+            def open_page(name):
+                pg.goto(base + "/#activity", wait_until="load")
+                pg.wait_for_selector(".ppgo", state="attached", timeout=10000)
+                pg.evaluate("n => { const c = [...document.querySelectorAll('article[data-doc]')].find((x) => x.dataset.doc === n); if (!c) throw new Error('no card ' + n); c.querySelector('.plhead').click(); }", name)
+                pg.wait_for_selector(f'article[data-doc="{name}"] .ppgo:not([hidden])', timeout=10000)
+                pg.click(f'article[data-doc="{name}"] .ppgo')
+                pg.wait_for_selector("#pp-body .ppfoot", timeout=10000)
+
+            open_page("alpha")
+            pg.wait_for_selector('#pp-body [data-pp="tree"]', timeout=10000)
+            rep["button"] = pg.text_content('#pp-body [data-pp="tree"]')
+            pg.click('#pp-body [data-pp="tree"]')
+            pg.wait_for_selector("#tr-svg .trn", timeout=5000)
+            vp = pg.evaluate("({w: innerWidth, sw: document.documentElement.scrollWidth})")
+            rep["fits_width"] = vp["sw"] <= vp["w"] + 1
+            rep["nodes"] = pg.eval_on_selector_all("#tr-svg .trn", "els => els.length")
+            rep["states"] = sorted({c for c in pg.eval_on_selector_all("#tr-svg .trn", "els => els.map(e => e.getAttribute('class').split(' ')[1])")})
+            rep["edges"] = pg.eval_on_selector_all("#tr-svg .tre", "els => els.length")
+            rep["zoomed_out_mode"] = pg.eval_on_selector_all("#tr-svg .trdot", "els => els.length")
+            rep["zoomed_out_cards"] = pg.eval_on_selector_all("#tr-svg .trcard", "els => els.length")
+            rep["labels"] = pg.eval_on_selector_all("#tr-svg .trsh", "els => els.map(e => e.textContent)")[:3]
+            # the whole tree is inside the canvas at the start
+            rep["fitted"] = pg.evaluate("""() => { const s = document.getElementById('tr-svg').getBoundingClientRect(), g = document.getElementById('tr-g').getBoundingClientRect();
+              return g.left >= s.left - 1 && g.right <= s.right + 1 && g.top >= s.top - 1 && g.bottom <= s.bottom + 1; }""")
+            if a.shot_out:
+                pg.screenshot(path=a.shot_out)
+            # zoom in until the cards show: the level of detail changes; text on screen at least 11 px
+            for _ in range(8):
+                if pg.eval_on_selector_all("#tr-svg .trcard", "els => els.length"):
+                    break
+                pg.click("#tr-plus")
+            rep["zoomed_in_cards"] = pg.eval_on_selector_all("#tr-svg .trcard", "els => els.length")
+            rep["zoomed_in_dots"] = pg.eval_on_selector_all("#tr-svg .trdot", "els => els.length")
+            rep["card_text_px"] = round(pg.evaluate("() => parseFloat(getComputedStyle(document.querySelector('#tr-svg .trre')).fontSize) * document.getElementById('tr-g').getScreenCTM().a"), 1)
+            # pan with a drag, then centre the 3D branch: drag so that node f2 is in view
+            box = pg.eval_on_selector("#tr-svg", "e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; }")
+            tx0 = pg.evaluate("document.getElementById('tr-g').getAttribute('transform')")
+            pg.mouse.move(box[0] + 100, box[1] + 300); pg.mouse.down(); pg.mouse.move(box[0] + 60, box[1] + 240, steps=6); pg.mouse.up()
+            tx1 = pg.evaluate("document.getElementById('tr-g').getAttribute('transform')")
+            rep["pan_changed_view"] = tx0 != tx1
+            rep["pan_did_not_open_node"] = pg.eval_on_selector("#tr-node", "e => e.hidden")
+            # bring f2 into view (fit, then zoom in; drag if needed), then tap it
+            f2 = pg.evaluate("() => { const r = document.querySelector('[data-n=f2]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }")
+            if not (box[0] < f2[0] < box[0] + box[2] and box[1] < f2[1] < box[1] + box[3]):
+                pg.click("#tr-fit"); pg.click("#tr-plus"); pg.click("#tr-plus")
+                f2 = pg.evaluate("() => { const r = document.querySelector('[data-n=f2]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }")
+            rep["f2_on_screen"] = box[1] < f2[1] < box[1] + box[3]
+            if not rep["f2_on_screen"]:
+                pg.mouse.move(box[0] + 5, f2[1]); pg.mouse.down(); pg.mouse.move(box[0] + 5, box[1] + box[3] / 2, steps=8); pg.mouse.up()
+                f2 = pg.evaluate("() => { const r = document.querySelector('[data-n=f2]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }")
+            rep["f2_card_in_view"] = box[1] < f2[1] < box[1] + box[3] and box[0] < f2[0] < box[0] + box[2]
+            # centre the 3D branch (the card f and its child f2) for the zoomed-in screenshot, then tap f2
+            mid = pg.evaluate("""() => { const c = (id) => { const r = document.querySelector(`[data-n=${id}]`).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+              const a = c('f'), b = c('f2'); return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; }""")
+            if a.shot_in:
+                cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
+                pg.mouse.move(cx, cy); pg.mouse.down(); pg.mouse.move(2 * cx - mid[0], 2 * cy - mid[1], steps=8); pg.mouse.up()
+                pg.screenshot(path=a.shot_in)
+                f2 = pg.evaluate("() => { const r = document.querySelector('[data-n=f2]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }")
+                rep["f2_card_in_view"] = box[1] < f2[1] < box[1] + box[3] and box[0] < f2[0] < box[0] + box[2]
+            pg.mouse.click(f2[0], f2[1])
+            pg.wait_for_selector("#tr-node:not([hidden])", timeout=3000)
+            rep["sheet"] = " | ".join(x for x in pg.inner_text("#tr-node").split("\n") if x.strip())
+            rep["sheet_has_fig"] = pg.eval_on_selector_all("#tr-node img", "els => els.length")
+            rep["sheet_note_link"] = pg.eval_on_selector("#tr-node a.flink", "e => e.dataset.fp")
+            rep["sheet_run_link"] = pg.eval_on_selector("#tr-node a[data-tr-run]", "e => e.dataset.trRun")
+            rep["selected"] = pg.eval_on_selector_all("#tr-svg .trsel", "els => els.length")
+            # the page redraws every second: view and open node stay (3 s covers three redraws and a 5 s refetch is not needed)
+            before = [pg.evaluate("document.getElementById('tr-g').getAttribute('transform')"), pg.inner_text("#tr-node")]
+            pg.wait_for_timeout(6500)
+            after = [pg.evaluate("document.getElementById('tr-g').getAttribute('transform')"), pg.inner_text("#tr-node")]
+            rep["survives_redraw"] = before == after and pg.eval_on_selector_all("#tr-svg .trsel", "els => els.length") == 1
+            # the note link opens the file viewer over the tree
+            pg.click("#tr-node a.flink")
+            pg.wait_for_selector("#filedlg[open]", timeout=5000)
+            pg.wait_for_function("document.getElementById('fv-body').innerText.includes('made-up delivery note')", timeout=5000)
+            rep["note_opened"] = True
+            pg.click("#fv-back")
+            pg.wait_for_function("!document.getElementById('filedlg').open", timeout=5000)
+            rep["tree_still_open"] = pg.eval_on_selector("#tree", "e => !e.hidden")
+            # close the sheet by a tap on empty canvas, then Back closes the tree and returns to the page sheet
+            pg.click("#tr-node .trx")
+            rep["sheet_closed"] = pg.eval_on_selector("#tr-node", "e => e.hidden")
+            pg.click("#tr-back")
+            pg.wait_for_function("document.getElementById('tree').hidden", timeout=3000)
+            rep["back_to_page"] = pg.eval_on_selector("#pp-body", "e => e.getClientRects().length > 0")
+            # the bad file: the error names the file and its line, and nothing is drawn
+            open_page("gamma")
+            pg.wait_for_selector('#pp-body [data-pp="tree"]', timeout=10000)
+            pg.click('#pp-body [data-pp="tree"]')
+            pg.wait_for_selector("#tr-err:not([hidden])", timeout=5000)
+            rep["error"] = pg.inner_text("#tr-err").replace("\n", " ")
+            rep["error_hides_canvas"] = pg.eval_on_selector("#tr-svg", "e => e.hidden")
+            br.close()
+        ok = (rep["button"] == "Decision tree" and rep["fits_width"] and rep["nodes"] == len(STEPS) and rep["states"] == ["trd", "trk", "tro"] and rep["edges"] == len(STEPS) - 1
+              and rep["zoomed_out_mode"] == len(STEPS) and rep["zoomed_out_cards"] == 0 and rep["fitted"]
+              and rep["zoomed_in_cards"] == len(STEPS) and rep["zoomed_in_dots"] == 0 and rep["card_text_px"] >= 11
+              and rep["pan_changed_view"] and rep["pan_did_not_open_node"] and rep["f2_card_in_view"]
+              and rep["sheet"].startswith("Close | Delivery error test | 0.3 against 2.3 mm | kept") and rep["sheet_has_fig"] == 1 and rep["sheet_note_link"] == "notes/delivery.md"
+              and rep["sheet_run_link"] == "2026-01-01-000000-abcd" and rep["selected"] == 1 and rep["survives_redraw"]
+              and rep["note_opened"] and rep["tree_still_open"] and rep["sheet_closed"] and rep["back_to_page"]
+              and rep["error"] == "The tree file is not valid. plan/tree.jsonl line 3: parent \"nowhere\" is not an id in the file" and rep["error_hides_canvas"])
+        rep["js_errors"] = errors
+        print(json.dumps(rep, indent=1))
+        return 0 if ok and not errors else 1
+    finally:
+        srv.kill()
+        srv.wait()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

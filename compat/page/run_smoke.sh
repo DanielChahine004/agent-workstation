@@ -25,3 +25,5 @@ echo "== the Versions page at 390 px: lineage, forks, mode switch, scroll kept a
 "$py" "$d/versions_smoke.py" --job "$job" ${VERSIONS_SHOT:+--shot "$VERSIONS_SHOT"}
 echo "== the voice-act card at 390 px: a waiting act shows under the pills, survives redraws, Approve runs it, no JavaScript error"
 "$py" "$d/voice_act_smoke.py" --job "$job" ${VOICE_ACT_SHOT:+--shot "$VOICE_ACT_SHOT"} ${VOICE_MAP_SHOT:+--shot-line "$VOICE_MAP_SHOT"}
+echo "== the decision tree at 390 px: button, tree drawn, zoom changes the detail, a tap opens the node, view kept across redraws, a bad file names its line"
+"$py" "$d/tree_smoke.py" --job "$job" ${TREE_OUT_SHOT:+--shot-out "$TREE_OUT_SHOT"} ${TREE_IN_SHOT:+--shot-in "$TREE_IN_SHOT"}
