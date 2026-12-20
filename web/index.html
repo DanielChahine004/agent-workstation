@@ -6426,7 +6426,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   function trApply() {
     const v = tr.view, g = $("tr-g");
     if (!g) return;
-    if ((v.k >= TR_LOD ? "cards" : "dots") !== tr.mode) { trDraw(); return; }
+    if ((v.k >= TR_LOD ? "cards" : "dots") !== tr.mode || (tr.mode === "dots" && v.k !== tr.drawnK)) { trDraw(); return; }   // dots keep their screen size, so each zoom redraws them
     g.setAttribute("transform", `translate(${v.x.toFixed(2)} ${v.y.toFixed(2)}) scale(${v.k.toFixed(5)})`);
   }
   function trDraw() {
@@ -6438,18 +6438,32 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (tr.err) { $("tr-node").hidden = true; return; }
     if (!tr.view) trFit();
     const k = tr.view.k, cards = k >= TR_LOD;
-    tr.mode = cards ? "cards" : "dots";
-    const col = (n) => TR_CLS[n.state], o = [];
+    tr.mode = cards ? "cards" : "dots"; tr.drawnK = k;
+    const col = (n) => TR_CLS[n.state], o = [], u = 1 / k;   // u: one screen pixel in tree units (dots, lines and labels keep their screen size)
     for (const n of tr.nodes) if (n.parent !== null) {
       const [x1, y1] = tr.pos.get(n.parent), [x2, y2] = tr.pos.get(n.id), xs = cards ? x1 + TR_NW : x1, xm = (xs + x2) / 2;
-      o.push(`<path class="tre ${col(n)}${cards ? " trdet" : ""}" stroke-width="${cards ? 3 : 5}" d="M${xs} ${y1}C${xm} ${y1} ${xm} ${y2} ${x2} ${y2}"/>`);
+      const st = cards ? "" : ` style="stroke-width:${(2.5 * u).toFixed(2)};stroke-dasharray:${n.state === "dead" ? `${(5 * u).toFixed(2)} ${(4 * u).toFixed(2)}` : "none"}"`;
+      o.push(`<path class="tre ${col(n)}${cards ? " trdet" : ""}" stroke-width="3"${st} d="M${xs} ${y1}C${xm} ${y1} ${xm} ${y2} ${x2} ${y2}"/>`);
+    }
+    // zoomed out: a label is drawn only where it does not overlap one already placed, open steps first, then kept, then dead, shallow before deep
+    const shown = new Set();
+    if (!cards) {
+      const pri = { open: 0, kept: 1, dead: 2 }, placed = [], depth = (n) => { let d = 0; for (let p = n; p.parent !== null; p = tr.nodes.find((x) => x.id === p.parent)) d++; return d; };
+      const order = tr.nodes.map((n) => [n.id === tr.sel ? -1 : pri[n.state], depth(n), n]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
+      for (const n of order) {
+        const [x, y] = tr.pos.get(n.id), sx = x * k, sy = y * k, w = n.short.length * 7.2, bx = n.kids.length ? [sx - 4, sy - 20, sx - 4 + w, sy - 9] : [sx + 9, sy - 5.5, sx + 9 + w, sy + 5.5];
+        const hits = (a) => a[0] < bx[2] + 3 && bx[0] < a[2] + 3 && a[1] < bx[3] + 2 && bx[1] < a[3] + 2;
+        if (placed.some(hits) || tr.nodes.some((m) => { const [mx, my] = tr.pos.get(m.id); return m !== n && hits([mx * k - 6, my * k - 6, mx * k + 6, my * k + 6]); })) continue;
+        placed.push(bx); shown.add(n.id);
+      }
     }
     for (const n of tr.nodes) {
       const [x, y] = tr.pos.get(n.id), sel = n.id === tr.sel ? " trsel" : "";
       if (cards) o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}" transform="translate(${x} ${y - TR_NH / 2})"><rect class="trcard" width="${TR_NW}" height="${TR_NH}" rx="10"/>`
         + `<text class="trti" x="12" y="25">${esc(n.title)}</text><text class="trre" x="12" y="47">${esc(n.result)}</text></g>`);
-      else o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}"><circle class="trhit" cx="${x}" cy="${y}" r="34"/><circle class="trdot" cx="${x}" cy="${y}" r="13"/>`
-        + `<text class="trsh" x="${x - 6}" y="${y - 22}">${esc(n.short)}</text></g>`);
+      else o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}"><circle class="trhit" cx="${x}" cy="${y}" r="${(16 * u).toFixed(2)}"/>`
+        + `<circle class="trdot" cx="${x}" cy="${y}" r="${(5 * u).toFixed(2)}" style="stroke-width:${((sel ? 4 : 2) * u).toFixed(2)};stroke-dasharray:${n.state === "dead" ? `${(2.5 * u).toFixed(2)} ${(2 * u).toFixed(2)}` : "none"}"/>`
+        + (shown.has(n.id) ? `<text class="trsh" x="${n.kids.length ? x - 4 * u : x + 9 * u}" y="${n.kids.length ? y - 10 * u : y + 4 * u}" style="font-size:${(12 * u).toFixed(2)}px;stroke-width:${(3 * u).toFixed(2)}">${esc(n.short)}</text>` : "") + `</g>`);
     }
     svg.innerHTML = `<g id="tr-g" transform="translate(${tr.view.x.toFixed(2)} ${tr.view.y.toFixed(2)}) scale(${tr.view.k.toFixed(5)})">${o.join("")}</g>`;
     trNodeDraw();
@@ -6486,8 +6500,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   window.addEventListener("popstate", () => { if (tr.open && !(history.state && history.state.tree)) trHide(); });
   $("tr-back").addEventListener("click", () => history.back());
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && tr.open && !$("filedlg").open && !$("shotdlg").open) history.back(); });
-  $("tr-plus").addEventListener("click", () => { const b = trBox(); trZoomAt(1.5, b.width / 2, b.height / 2); });
-  $("tr-minus").addEventListener("click", () => { const b = trBox(); trZoomAt(1 / 1.5, b.width / 2, b.height / 2); });
+  $("tr-plus").addEventListener("click", () => { const b = trBox(); trZoomAt(2, b.width / 2, b.height / 2); });
+  $("tr-minus").addEventListener("click", () => { const b = trBox(); trZoomAt(1 / 2, b.width / 2, b.height / 2); });
   $("tr-fit").addEventListener("click", () => { trFit(); trApply(); });
   $("tr-svg").addEventListener("wheel", (ev) => { ev.preventDefault(); const b = trBox(); trZoomAt(Math.exp(-ev.deltaY * 0.0015), ev.clientX - b.left, ev.clientY - b.top); }, { passive: false });
   $("tr-svg").addEventListener("pointerdown", (ev) => {

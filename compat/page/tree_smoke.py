@@ -104,6 +104,10 @@ def main():
             rep["zoomed_out_mode"] = pg.eval_on_selector_all("#tr-svg .trdot", "els => els.length")
             rep["zoomed_out_cards"] = pg.eval_on_selector_all("#tr-svg .trcard", "els => els.length")
             rep["labels"] = pg.eval_on_selector_all("#tr-svg .trsh", "els => els.map(e => e.textContent)")[:3]
+            # zoomed out, labels keep a readable screen size and never overlap
+            rep["label_px"] = round(pg.evaluate("() => parseFloat(document.querySelector('#tr-svg .trsh').style.fontSize) * document.getElementById('tr-g').getScreenCTM().a"), 1)
+            rep["label_overlaps"] = pg.evaluate("""() => { const r = [...document.querySelectorAll('#tr-svg .trsh')].map((e) => e.getBoundingClientRect()); let n = 0;
+              for (let i = 0; i < r.length; i++) for (let j = i + 1; j < r.length; j++) if (r[i].left < r[j].right && r[j].left < r[i].right && r[i].top < r[j].bottom && r[j].top < r[i].bottom) n++; return n; }""")
             # the whole tree is inside the canvas at the start
             rep["fitted"] = pg.evaluate("""() => { const s = document.getElementById('tr-svg').getBoundingClientRect(), g = document.getElementById('tr-g').getBoundingClientRect();
               return g.left >= s.left - 1 && g.right <= s.right + 1 && g.top >= s.top - 1 && g.bottom <= s.bottom + 1; }""")
@@ -125,14 +129,15 @@ def main():
             rep["pan_changed_view"] = tx0 != tx1
             rep["pan_did_not_open_node"] = pg.eval_on_selector("#tr-node", "e => e.hidden")
             # bring f2 into view (fit, then zoom in; drag if needed), then tap it
-            f2 = pg.evaluate("() => { const r = document.querySelector('[data-n=f2]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }")
+            f2 = pg.evaluate("() => { const r = document.querySelector('[data-n=f2] .trcard, [data-n=f2] .trhit').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }")
             if not (box[0] < f2[0] < box[0] + box[2] and box[1] < f2[1] < box[1] + box[3]):
                 pg.click("#tr-fit"); pg.click("#tr-plus"); pg.click("#tr-plus")
-                f2 = pg.evaluate("() => { const r = document.querySelector('[data-n=f2]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }")
+                f2 = pg.evaluate("() => { const r = document.querySelector('[data-n=f2] .trcard, [data-n=f2] .trhit').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }")
             rep["f2_on_screen"] = box[1] < f2[1] < box[1] + box[3]
-            if not rep["f2_on_screen"]:
-                pg.mouse.move(box[0] + 5, f2[1]); pg.mouse.down(); pg.mouse.move(box[0] + 5, box[1] + box[3] / 2, steps=8); pg.mouse.up()
-                f2 = pg.evaluate("() => { const r = document.querySelector('[data-n=f2]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }")
+            if not (rep["f2_on_screen"] and box[0] < f2[0] < box[0] + box[2]):   # drag a point beside f2 to the middle (a drag that starts on a node would open it)
+                sx, sy = min(max(f2[0], box[0] + 5), box[0] + box[2] - 5), min(max(f2[1], box[1] + 5), box[1] + box[3] - 5)
+                pg.mouse.move(sx, sy); pg.mouse.down(); pg.mouse.move(sx + box[0] + box[2] / 2 - f2[0], sy + box[1] + box[3] / 2 - f2[1], steps=8); pg.mouse.up()
+                f2 = pg.evaluate("() => { const r = document.querySelector('[data-n=f2] .trcard, [data-n=f2] .trhit').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }")
             rep["f2_card_in_view"] = box[1] < f2[1] < box[1] + box[3] and box[0] < f2[0] < box[0] + box[2]
             # centre the 3D branch (the card f and its child f2) for the zoomed-in screenshot, then tap f2
             mid = pg.evaluate("""() => { const c = (id) => { const r = document.querySelector(`[data-n=${id}]`).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
@@ -141,7 +146,7 @@ def main():
                 cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
                 pg.mouse.move(cx, cy); pg.mouse.down(); pg.mouse.move(2 * cx - mid[0], 2 * cy - mid[1], steps=8); pg.mouse.up()
                 pg.screenshot(path=a.shot_in)
-                f2 = pg.evaluate("() => { const r = document.querySelector('[data-n=f2]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }")
+                f2 = pg.evaluate("() => { const r = document.querySelector('[data-n=f2] .trcard, [data-n=f2] .trhit').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }")
                 rep["f2_card_in_view"] = box[1] < f2[1] < box[1] + box[3] and box[0] < f2[0] < box[0] + box[2]
             pg.mouse.click(f2[0], f2[1])
             pg.wait_for_selector("#tr-node:not([hidden])", timeout=3000)
@@ -182,7 +187,7 @@ def main():
             rep["error_hides_canvas"] = pg.eval_on_selector("#tr-svg", "e => e.hidden")
             br.close()
         ok = (rep["button"] == "Decision tree" and rep["fits_width"] and rep["nodes"] == len(STEPS) and rep["states"] == ["trd", "trk", "tro"] and rep["edges"] == len(STEPS) - 1
-              and rep["zoomed_out_mode"] == len(STEPS) and rep["zoomed_out_cards"] == 0 and rep["fitted"]
+              and rep["label_px"] == 12 and rep["label_overlaps"] == 0 and rep["zoomed_out_mode"] == len(STEPS) and rep["zoomed_out_cards"] == 0 and rep["fitted"]
               and rep["zoomed_in_cards"] == len(STEPS) and rep["zoomed_in_dots"] == 0 and rep["card_text_px"] >= 11
               and rep["pan_changed_view"] and rep["pan_did_not_open_node"] and rep["f2_card_in_view"]
               and rep["sheet"].startswith("Close | Delivery error test | 0.3 against 2.3 mm | kept") and rep["sheet_has_fig"] == 1 and rep["sheet_note_link"] == "notes/delivery.md"
