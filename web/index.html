@@ -1360,6 +1360,37 @@ button.aw-go { background: var(--accent); color: #fff; border-color: var(--accen
 .ppmk i { display: block; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--faint); }
 .ppmk.has i { background: var(--accent); border-color: var(--accent); }
 .ppmk.on i { box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--ink); }
+/* Decision tree: full screen over the page. Edge colour and dash follow the child's state: kept blue solid, dead grey dashed, open amber. */
+.trv { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); overscroll-behavior: contain; }
+.trv[hidden] { display: none; }
+.trhead { display: flex; align-items: center; gap: 10px; padding: 10px 12px; padding-top: max(10px, env(safe-area-inset-top)); background: var(--panel); border-bottom: 1px solid var(--line); }
+.trhead button { flex: none; min-height: 40px; border: 1px solid var(--line); border-radius: 999px; padding: 0 14px; background: var(--soft); color: var(--ink); font: inherit; font-size: 0.9rem; }
+.trhead b { display: block; font-size: 1rem; overflow-wrap: anywhere; } .trhead span { display: block; font-size: 0.8rem; color: var(--muted); }
+.trwrap { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; }
+#tr-svg { display: block; width: 100%; height: 100%; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; font-family: var(--f-body); }
+.trz { position: absolute; right: 12px; bottom: 12px; display: grid; gap: 8px; }
+.trz button { width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--line); background: var(--soft); color: var(--ink); font-size: 1.3rem; line-height: 1; display: grid; place-items: center; padding: 0; }
+.trerr { margin: 16px; padding: 12px; border: 1px solid var(--bad); border-radius: 8px; color: var(--ink); overflow-wrap: anywhere; }
+.trerr b { color: var(--bad); }
+.trnode { flex: none; max-height: 52%; overflow-y: auto; padding: 12px 14px; background: var(--panel); border-top: 1px solid var(--line); display: grid; gap: 6px; font-size: 0.9rem; }
+.trnode[hidden] { display: none; }
+.trnode h3 { margin: 0; font-size: 1rem; overflow-wrap: anywhere; } .trnode p { margin: 0; overflow-wrap: anywhere; }
+.trnode .trst { font-size: 0.78rem; color: var(--muted); }
+.trnode img { max-width: 100%; max-height: 30vh; object-fit: contain; border-radius: 6px; cursor: zoom-in; justify-self: start; }
+.trnode a { color: var(--accent); } .trnode .trx { justify-self: end; min-height: 32px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--ink); padding: 0 12px; font: inherit; font-size: 0.85rem; }
+.trhint { flex: none; padding: 8px 14px; padding-bottom: max(8px, env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--line); color: var(--muted); font-size: 0.8rem; }
+.trhint i { display: inline-block; width: 16px; border-top: 3px solid; vertical-align: middle; margin: 0 4px 0 8px; }
+.trk { --c: #4c8dff; } .trd { --c: #5d6672; } .tro { --c: #e3a008; }
+.tre { fill: none; stroke: var(--c); }
+.trd.tre { stroke-dasharray: 10 8; } .trd.trdet { stroke-dasharray: 7 6; }
+.trn { cursor: pointer; }
+.trcard { fill: var(--soft); stroke: var(--c); stroke-width: 2; } .trd .trcard { fill: var(--panel); stroke-dasharray: 5 4; }
+.trti { font-size: 15px; font-weight: 700; fill: var(--ink); } .trd .trti { fill: var(--muted); }
+.trre { font-size: 14px; fill: var(--accent); } .trd .trre { fill: var(--faint); } .tro .trre { fill: #b07a00; }
+.trdot { fill: var(--c); stroke: var(--c); stroke-width: 5; } .trd .trdot { fill: var(--bg); stroke-dasharray: 6 5; }
+.trsh { font-size: 30px; font-weight: 700; fill: var(--ink); paint-order: stroke; stroke: var(--bg); stroke-width: 8; } .trd .trsh { fill: var(--muted); }
+.trsel .trcard { stroke-width: 5; } .trsel .trdot { stroke-width: 9; }
+.trhit { fill: transparent; stroke: none; }
 .ppfoot { margin-top: -8px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; font-size: 0.88rem; color: var(--muted); }
 #pp-body button.ppf { color: var(--muted); font-size: 0.88rem; }
 #pp-body button.ppf[aria-expanded="true"] { color: var(--accent); font-weight: 600; }
@@ -1868,6 +1899,13 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     <div class="row2"><button type="button" id="cf-no" autofocus>Cancel</button><button type="button" id="cf-yes"></button></div>
   </dialog>
 </main>
+<div class="trv" id="tree" hidden role="dialog" aria-label="Decision tree">
+  <div class="trhead"><button type="button" id="tr-back">&#8249; Back</button><div><b id="tr-title"></b><span id="tr-head-sub"></span></div></div>
+  <div class="trwrap"><svg id="tr-svg" aria-label="Decision tree"></svg><div class="trerr" id="tr-err" hidden></div>
+    <div class="trz" id="tr-zoom"><button type="button" id="tr-plus" aria-label="Zoom in">+</button><button type="button" id="tr-minus" aria-label="Zoom out">&#8722;</button><button type="button" id="tr-fit" aria-label="Fit the whole tree">&#10530;</button></div></div>
+  <div class="trnode" id="tr-node" hidden></div>
+  <div class="trhint">Pinch to zoom, drag to move, tap a step for its note, figure and runs.<br><i style="color:#4c8dff"></i>kept<i style="color:#5d6672;border-top-style:dashed"></i>dead end<i style="color:#e3a008"></i>open now</div>
+</div>
 
 <script>
 (() => {
@@ -6009,6 +6047,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       if (pp.name === name) { pp.data = d; pp.err = false; }
     } catch (e) { if (pp.name === name) pp.err = true; }
     pp.at = Date.now(); pp.busy = false;
+    trProbe(name);
     if (shOpen && shSel && shSel.k === "page") ppDraw();
   }
   // ---------- Chat: what changed, as short messages per project (GET /api/chat; the status carries only per-thread counts).
@@ -6253,6 +6292,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     // The quiet line: side results, working notes, page-file problems.
     const foot = [side.length ? `<button type="button" class="ppf" data-pp="side" aria-expanded="${pp.view === "side"}">${side.length} side result${side.length === 1 ? "" : "s"}</button>` : "",
       `<button type="button" class="ppf" data-pp="corr">Working notes</button>`,
+      tr.has && tr.pj === pp.name ? `<button type="button" class="ppf" data-pp="tree">Decision tree</button>` : "",
       pr.length ? `<button type="button" class="ppf" data-pp="prob" aria-expanded="${pp.view === "prob"}">${pr.length} page-file problem${pr.length === 1 ? "" : "s"}</button>` : ""]
       .filter(Boolean).join(`<span aria-hidden="true">·</span>`);
     const mid = oOpen ? `<div class="ppdl">${parts.map((x) => `<div><b>${x[0]}</b>${x[1]}</div>`).join("")}</div>`
@@ -6280,6 +6320,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     else if (k === "wait") pp.wait = !pp.wait;
     else if (k === "now") { if (!pp.now.delete(b.dataset.s)) pp.now.add(b.dataset.s); }
     else if (k === "fig") { $("sd-img").src = b.dataset.src; $("sd-cap").textContent = b.dataset.cap; $("sd-prev").disabled = true; $("sd-next").disabled = true; $("shotdlg").showModal(); return; }
+    else if (k === "tree") { trOpen(); return; }
     else if (k === "corr") {   // the project's correspondence card, open, in Activity
       const name = pp.name;
       closeSheet(() => { if (!pd.open.has(name)) { pd.open.add(name); pdStore(PD_OPEN, JSON.stringify([...pd.open])); } setTab("activity", "push"); pdRedraw();
@@ -6287,6 +6328,203 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       return;
     }
     ppDraw();
+  });
+
+  // ---------- Decision tree (plan/tree.jsonl of the open project): one SVG, tidy tree left to right, drag to pan, pinch and wheel to zoom.
+  // The file is read through /api/plan-doc/<project>/file; a missing file (404) means no button, any other failure or a bad line is shown.
+  // tr holds everything the user changed (view, open node), so the 1 s redraw of the page and the refetch below never reset it.
+  const TR_FILE = "plan/tree.jsonl", TR_STATES = ["kept", "dead", "open"], TR_CLS = { kept: "trk", dead: "trd", open: "tro" };
+  const TR_COLW = 350, TR_ROW = 78, TR_NW = 300, TR_NH = 62, TR_LOD = 11 / 14;   // cards once the smallest card text (14 px) is at least 11 px on screen
+  const tr = { pj: "", has: false, text: null, err: "", nodes: null, pos: null, root: null, open: false, view: null, sel: "", mode: "", after: null, timer: 0, ptr: new Map(), busy: false };
+  function trParse(text) {   // -> { nodes: [..in file order], root } or throws Error("plan/tree.jsonl line N: what is wrong")
+    const nodes = [], byId = new Map();
+    const bad = (n, m) => { throw new Error(`${TR_FILE} line ${n}: ${m}`); };
+    text.split("\n").forEach((raw, i) => {
+      const n = i + 1;
+      if (!raw.trim()) return;
+      let o;
+      try { o = JSON.parse(raw); } catch (e) { bad(n, "not valid JSON"); }
+      if (!o || typeof o !== "object" || Array.isArray(o)) bad(n, "not a JSON object");
+      for (const k of ["id", "short", "title", "result"]) if (typeof o[k] !== "string" || !o[k]) bad(n, `"${k}" must be a non-empty string`);
+      if (o.parent !== null && (typeof o.parent !== "string" || !o.parent)) bad(n, `"parent" must be an id, or null for the root`);
+      if (!TR_STATES.includes(o.state)) bad(n, `"state" must be kept, dead or open (got ${JSON.stringify(o.state)})`);
+      for (const [k, lim] of [["short", 18], ["title", 32], ["result", 32]]) if ([...o[k]].length > lim) bad(n, `"${k}" is ${[...o[k]].length} characters; at most ${lim}`);
+      for (const k of ["note", "fig"]) if (o[k] !== undefined && (typeof o[k] !== "string" || !o[k])) bad(n, `"${k}" must be a path`);
+      if (o.runs !== undefined && (!Array.isArray(o.runs) || o.runs.some((x) => typeof x !== "string" || !x))) bad(n, `"runs" must be a list of job ids`);
+      if (o.date !== undefined && !/^\d{4}-\d\d-\d\d$/.test(o.date)) bad(n, `"date" must be YYYY-MM-DD`);
+      if (byId.has(o.id)) bad(n, `id "${o.id}" is already used on line ${byId.get(o.id).line}`);
+      const nd = { ...o, line: n, kids: [] };
+      byId.set(o.id, nd); nodes.push(nd);
+    });
+    if (!nodes.length) throw new Error(`${TR_FILE} is empty: it needs one root line`);
+    const roots = nodes.filter((x) => x.parent === null);
+    if (!roots.length) throw new Error(`${TR_FILE} has no root: one line needs "parent": null`);
+    if (roots.length > 1) bad(roots[1].line, `a second root (line ${roots[0].line} is the root already)`);
+    for (const x of nodes) if (x.parent !== null) {
+      const p = byId.get(x.parent);
+      if (!p) bad(x.line, `parent "${x.parent}" is not an id in the file`);
+      p.kids.push(x);
+    }
+    const seen = new Set(), walk = [roots[0]];
+    while (walk.length) { const x = walk.pop(); seen.add(x.id); walk.push(...x.kids); }
+    const lost = nodes.find((x) => !seen.has(x.id));
+    if (lost) bad(lost.line, `"${lost.id}" is in a cycle and never reaches the root`);
+    return { nodes, root: roots[0] };
+  }
+  function trLayout(root) {   // leaves take rows in file order; a parent sits at the middle of its children
+    const pos = new Map(); let y = 0;
+    const lay = (n, d) => {
+      let cy;
+      if (n.kids.length) { const ys = n.kids.map((c) => lay(c, d + 1)); cy = (ys[0] + ys[ys.length - 1]) / 2; } else { cy = y; y += TR_ROW; }
+      pos.set(n.id, [d * TR_COLW, cy]);
+      return cy;
+    };
+    lay(root, 0);
+    return { pos, h: y };
+  }
+  function trSet(text) {   // text: the file's text; parse it, keep the view and the open node
+    tr.text = text; tr.err = "";
+    try {
+      const p = trParse(text); tr.nodes = p.nodes; tr.root = p.root;
+      const l = trLayout(p.root); tr.pos = l.pos; tr.h = l.h;
+      tr.w = Math.max(...[...l.pos.values()].map((v) => v[0])) + TR_COLW + 40;
+      if (tr.sel && !tr.nodes.some((x) => x.id === tr.sel)) tr.sel = "";
+    } catch (e) { tr.err = e.message; tr.nodes = null; tr.sel = ""; }
+  }
+  async function trProbe(name) {   // does the project have a tree file? (runs with every page-sheet load)
+    if (tr.busy) return;
+    tr.busy = true;
+    const before = `${tr.has}|${tr.err}|${tr.text}`;
+    try {
+      const r = await fetch(fileUrl(name, TR_FILE), { cache: "no-store" });
+      if (tr.pj !== name) { tr.pj = name; tr.text = null; tr.view = null; tr.sel = ""; }
+      if (r.status === 404) { tr.has = false; tr.text = null; tr.err = ""; }
+      else if (!r.ok) { tr.has = true; tr.nodes = null; tr.err = `${TR_FILE} could not be read: ${r.status} ${(await r.text()).slice(0, 200)}`; tr.text = null; }
+      else { tr.has = true; const t = await r.text(); if (t !== tr.text) trSet(t); }
+    } catch (e) { tr.has = true; tr.nodes = null; tr.err = `${TR_FILE} could not be read: ${e.message}`; tr.text = null; }
+    tr.busy = false;
+    if (shOpen && shSel && shSel.k === "page") ppDraw();
+    if (tr.open && before !== `${tr.has}|${tr.err}|${tr.text}`) trDraw();   // the tree is redrawn only when the file changed
+  }
+  const trSvg = () => $("tr-svg"), trBox = () => trSvg().getBoundingClientRect();
+  function trFit() {
+    const b = trBox(), bx = -40, by = -80, bw = tr.w + 280, bh = tr.h + 140;
+    const k = Math.min((b.width - 24) / bw, (b.height - 24) / bh);
+    tr.fitK = k;
+    tr.view = { k, x: 12 - bx * k, y: (b.height - bh * k) / 2 - by * k };
+  }
+  const trClamp = (k) => Math.min(Math.max(k, (tr.fitK || 0.1) * 0.6), 2.5);
+  function trZoomAt(f, cx, cy) {
+    const v = tr.view, k = trClamp(v.k * f), r = k / v.k;
+    v.x = cx - (cx - v.x) * r; v.y = cy - (cy - v.y) * r; v.k = k;
+    trApply();
+  }
+  function trApply() {
+    const v = tr.view, g = $("tr-g");
+    if (!g) return;
+    if ((v.k >= TR_LOD ? "cards" : "dots") !== tr.mode) { trDraw(); return; }
+    g.setAttribute("transform", `translate(${v.x.toFixed(2)} ${v.y.toFixed(2)}) scale(${v.k.toFixed(5)})`);
+  }
+  function trDraw() {
+    if (!tr.open) return;
+    $("tr-head-sub").textContent = tr.nodes ? `${tr.nodes.length} steps · ${tr.nodes.filter((x) => x.state === "open").length} open now` : "";
+    const svg = trSvg(), err = $("tr-err");
+    err.hidden = !tr.err; err.innerHTML = tr.err ? `<b>The tree file is not valid.</b><br>${esc(tr.err)}` : "";
+    svg.hidden = !!tr.err; $("tr-zoom").hidden = !!tr.err;
+    if (tr.err) { $("tr-node").hidden = true; return; }
+    if (!tr.view) trFit();
+    const k = tr.view.k, cards = k >= TR_LOD;
+    tr.mode = cards ? "cards" : "dots";
+    const col = (n) => TR_CLS[n.state], o = [];
+    for (const n of tr.nodes) if (n.parent !== null) {
+      const [x1, y1] = tr.pos.get(n.parent), [x2, y2] = tr.pos.get(n.id), xs = cards ? x1 + TR_NW : x1, xm = (xs + x2) / 2;
+      o.push(`<path class="tre ${col(n)}${cards ? " trdet" : ""}" stroke-width="${cards ? 3 : 5}" d="M${xs} ${y1}C${xm} ${y1} ${xm} ${y2} ${x2} ${y2}"/>`);
+    }
+    for (const n of tr.nodes) {
+      const [x, y] = tr.pos.get(n.id), sel = n.id === tr.sel ? " trsel" : "";
+      if (cards) o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}" transform="translate(${x} ${y - TR_NH / 2})"><rect class="trcard" width="${TR_NW}" height="${TR_NH}" rx="10"/>`
+        + `<text class="trti" x="12" y="25">${esc(n.title)}</text><text class="trre" x="12" y="47">${esc(n.result)}</text></g>`);
+      else o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}"><circle class="trhit" cx="${x}" cy="${y}" r="34"/><circle class="trdot" cx="${x}" cy="${y}" r="13"/>`
+        + `<text class="trsh" x="${x - 6}" y="${y - 22}">${esc(n.short)}</text></g>`);
+    }
+    svg.innerHTML = `<g id="tr-g" transform="translate(${tr.view.x.toFixed(2)} ${tr.view.y.toFixed(2)}) scale(${tr.view.k.toFixed(5)})">${o.join("")}</g>`;
+    trNodeDraw();
+  }
+  function trNodeDraw() {
+    const box = $("tr-node"), n = tr.nodes && tr.nodes.find((x) => x.id === tr.sel);
+    if (!n) { box.hidden = true; box.dataset.sig = ""; return; }
+    const runs = (n.runs || []).map((id) => { const j = jobById(id); return `<a href="#" data-tr-run="${esc(id)}">${esc(j ? jlabel(j) : id)}</a>`; }).join(" · ");
+    const h = `<button type="button" class="trx" data-tr="x">Close</button><h3>${esc(n.title)}</h3><p>${esc(n.result)}</p>`
+      + `<p class="trst">${{ kept: "kept", dead: "dead end", open: "open now" }[n.state]}${n.date ? " · " + esc(ppDate(n.date) || n.date) : ""}</p>`
+      + (n.fig ? `<img src="${esc(fileUrl(tr.pj, n.fig))}" alt="${esc(n.title)}" data-tr="fig" decoding="async">` : "")
+      + (n.note ? `<p>${fileA(tr.pj, n.note.replace(/#.*$/, ""), "Open the note" + (n.note.includes("#") ? " (" + esc(n.note.replace(/^[^#]*#/, "")) + ")" : ""))}</p>` : "")
+      + (runs ? `<p>Runs: ${runs}</p>` : "");
+    if (box.dataset.sig !== h) { box.innerHTML = h; box.dataset.sig = h; }   // an unchanged sheet is not rewritten: a picture would flicker
+    box.hidden = false;
+  }
+  function trOpen() {
+    if (tr.open) return;
+    tr.open = true; tr.view = null; tr.sel = "";
+    try { history.pushState(Object.assign({}, history.state, { tree: 1 }), "", location.href); } catch (e) {}
+    $("tr-title").textContent = ((pp.data && pp.data.label) || pp.name) + " · decision tree";
+    $("tree").hidden = false;
+    trDraw();
+    clearInterval(tr.timer); tr.timer = setInterval(() => trProbe(tr.pj), 5000);
+    $("tr-back").focus({ preventScroll: true });
+  }
+  function trHide() {
+    if (!tr.open) return;
+    tr.open = false; clearInterval(tr.timer); tr.ptr.clear();
+    $("tree").hidden = true; trSvg().innerHTML = ""; $("tr-node").innerHTML = ""; $("tr-node").dataset.sig = "";
+    const f = tr.after; tr.after = null;
+    if (f) f();
+  }
+  window.addEventListener("popstate", () => { if (tr.open && !(history.state && history.state.tree)) trHide(); });
+  $("tr-back").addEventListener("click", () => history.back());
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && tr.open && !$("filedlg").open && !$("shotdlg").open) history.back(); });
+  $("tr-plus").addEventListener("click", () => { const b = trBox(); trZoomAt(1.5, b.width / 2, b.height / 2); });
+  $("tr-minus").addEventListener("click", () => { const b = trBox(); trZoomAt(1 / 1.5, b.width / 2, b.height / 2); });
+  $("tr-fit").addEventListener("click", () => { trFit(); trApply(); });
+  $("tr-svg").addEventListener("wheel", (ev) => { ev.preventDefault(); const b = trBox(); trZoomAt(Math.exp(-ev.deltaY * 0.0015), ev.clientX - b.left, ev.clientY - b.top); }, { passive: false });
+  $("tr-svg").addEventListener("pointerdown", (ev) => {
+    trSvg().setPointerCapture(ev.pointerId);
+    tr.ptr.set(ev.pointerId, { x: ev.clientX, y: ev.clientY, x0: ev.clientX, y0: ev.clientY, t0: Date.now(), moved: false });
+  });
+  $("tr-svg").addEventListener("pointermove", (ev) => {
+    const p = tr.ptr.get(ev.pointerId);
+    if (!p || !tr.view) return;
+    const b = trBox();
+    if (tr.ptr.size === 1) {
+      tr.view.x += ev.clientX - p.x; tr.view.y += ev.clientY - p.y;
+      if (Math.hypot(ev.clientX - p.x0, ev.clientY - p.y0) > 6) p.moved = true;
+    } else if (tr.ptr.size === 2) {
+      const o = [...tr.ptr.entries()].find(([id]) => id !== ev.pointerId)[1];
+      const d0 = Math.hypot(p.x - o.x, p.y - o.y), d1 = Math.hypot(ev.clientX - o.x, ev.clientY - o.y);
+      const cx = (ev.clientX + o.x) / 2 - b.left, cy = (ev.clientY + o.y) / 2 - b.top, px = (p.x + o.x) / 2 - b.left, py = (p.y + o.y) / 2 - b.top;
+      tr.view.x += cx - px; tr.view.y += cy - py;
+      if (d0 > 0 && d1 > 0) trZoomAt(d1 / d0, cx, cy);
+      p.moved = true; o.moved = true;
+    }
+    p.x = ev.clientX; p.y = ev.clientY;
+    trApply();
+  });
+  const trUp = (ev) => {
+    const p = tr.ptr.get(ev.pointerId);
+    tr.ptr.delete(ev.pointerId);
+    if (!p || ev.type === "pointercancel" || p.moved || tr.ptr.size || Date.now() - p.t0 > 600) return;
+    const el = document.elementFromPoint(ev.clientX, ev.clientY), nd = el && el.closest && el.closest("[data-n]");
+    tr.sel = nd && nd.dataset.n !== tr.sel ? nd.dataset.n : "";
+    trDraw();
+  };
+  $("tr-svg").addEventListener("pointerup", trUp);
+  $("tr-svg").addEventListener("pointercancel", trUp);
+  $("tr-node").addEventListener("click", (ev) => {
+    const t = ev.target.closest("[data-tr], [data-tr-run]");
+    if (!t) return;
+    ev.preventDefault();
+    if (t.dataset.tr === "x") { tr.sel = ""; trDraw(); }
+    else if (t.dataset.tr === "fig") { $("sd-img").src = t.src; $("sd-cap").textContent = t.alt; $("sd-prev").disabled = true; $("sd-next").disabled = true; $("shotdlg").showModal(); }
+    else if (t.dataset.trRun) { const id = t.dataset.trRun; tr.after = () => openSheet({ t: "job", id }); history.back(); }
   });
 
   // ---------- Activity tab: one card per project (newest activity first), rows folded after ACT_ROWS
