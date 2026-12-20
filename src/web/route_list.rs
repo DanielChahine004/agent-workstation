@@ -81,6 +81,7 @@ pub static ROUTES: &[Route] = &[
     g("/api/repos", "view", "The GitHub repositories list.", "/api/repos"),
     g("/api/disk-tree", "view", "Disk use as a folder tree.", "/api/disk-tree"),
     g("/api/log/<job>", "view", "The log of one job.", "/api/log/0101-100000-aaa1"),
+    g("/api/job-viz/<job>", "view", "One job's live curves (PROGRESS pairs) and picture (VIEW line).", "/api/job-viz/0101-100000-aaa1"),
     p("/api/agent-event", "never", "A Claude hook reports a session event (any JSON object; this PC only).", &[], "/api/agent-event", "{}"),
     p("/api/open-session/<id>", "light", "Open a session's Claude link in the browser on this PC.", &[], "/api/open-session/none", ""),
     p("/api/session/go", "weighty", "Press Go on a proposed session: start it.", &[("id", "string", true), ("shown", "string", true)], "/api/session/go", "{}"),

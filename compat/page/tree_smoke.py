@@ -69,6 +69,12 @@ def main():
     (gamma / "correspondence.md").write_text("# Gamma project\n\n## Gamma session\nNow: a made-up project with a bad tree file.\n")
     good = lines(STEPS[:2]).splitlines()
     (gamma / "plan/tree.jsonl").write_text("\n".join(good[:2] + ['{"id": "x", "parent": "nowhere", "state": "kept", "short": "x", "title": "x", "result": "x"}']) + "\n")
+    rec_p = fx / "state/jobs/0101-100500-aaa6.json"   # its folder as this server sees it (the fixture records the bind-mounted path)
+    rec = json.loads(rec_p.read_text()); rec["cwd"] = str(alpha); rec_p.write_text(json.dumps(rec, indent=1))
+    # a waiting job whose log has curves (two passes) and a picture: the opened card draws them
+    with open(fx / "state/logs/0101-100500-aaa6.log", "a") as f:
+        f.write("PROGRESS 0/2 outer pass\nPROGRESS 5/300 nll 510.5 rO 1 flat 3\nPROGRESS 10/300 nll 509.1 rO 1.4 flat 3\nPROGRESS 15/300 nll 508.9 rO 2.2 flat 3\n"
+                "PROGRESS 1/2 outer pass\nPROGRESS 5/300 nll 482.7 rO 1 flat 3\nPROGRESS 10/300 nll=482.0 rO=1.3 flat=3\nVIEW plan/widget.png\n")
     env = dict(os.environ, HOME=str(fx / "home"), JOBS_STATE=str(fx / "state"), JOB_CONFIG=str(tmp / "none.toml"), JOBRS_TEST_UNITS="1", JOB_BACKUPS=str(tmp / "backups"), JOB_BACKEND="posix")
     env.update(json.loads((fx / "env.json").read_text()))
     srv = subprocess.Popen([a.job, "serve", "--port", "0"], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -99,6 +105,17 @@ def main():
             pg.wait_for_selector('article[data-doc="alpha"] details.pdtab', state="attached", timeout=10000)
             rep["wait_first"] = pg.eval_on_selector('article[data-doc="alpha"] details.pdtab', "t => { const k = [...t.children].filter((x) => x.tagName !== 'SUMMARY'); return k.length > 1 && k[0].classList.contains('pdwait'); }")
             pg.click('article[data-doc="alpha"] .plhead')
+            # (beside the tree) an opened job card draws its log's curves and its VIEW picture
+            pg.goto(base + "/", wait_until="load")
+            pg.wait_for_timeout(1500)
+            pg.evaluate("(() => { const b = document.createElement('button'); b.dataset.sh = 'jobs'; document.body.append(b); b.click(); b.remove(); })()")
+            pg.wait_for_selector("#job-0101-100500-aaa6 .jp", state="attached", timeout=10000)
+            pg.evaluate("document.querySelector('#job-0101-100500-aaa6 .jp').click()")
+            pg.wait_for_function("(() => { const i = document.querySelector('#job-0101-100500-aaa6 .jvin img'); return i && i.complete && i.naturalWidth > 0; })()", timeout=10000)
+            rep["viz_curves"] = pg.eval_on_selector_all("#job-0101-100500-aaa6 .jvk", "els => els.map((e) => e.textContent)")
+            rep["viz_passes"] = pg.eval_on_selector_all("#job-0101-100500-aaa6 .jvs .jvl", "els => els.length")
+            pg.wait_for_timeout(4000)   # a poll redraws the job list: the same picture element stays
+            rep["viz_kept"] = pg.evaluate("(() => { const i = document.querySelector('#job-0101-100500-aaa6 .jvin img'); return !!i && i.complete && i.naturalWidth > 0 && document.querySelectorAll('#job-0101-100500-aaa6 .jvs').length === 2; })()")
             open_page("alpha")
             pg.wait_for_selector('#pp-body [data-pp="tree"]', timeout=10000)
             rep["button"] = pg.text_content('#pp-body [data-pp="tree"]')
@@ -208,7 +225,7 @@ def main():
               and rep["sheet_run_link"] == "2026-01-01-000000-abcd" and rep["selected"] == 1 and rep["survives_redraw"]
               and rep["note_opened"] and rep["tree_still_open"] and rep["sheet_closed"] and rep["back_to_page"]
               and rep["error"] == "The tree file is not valid. plan/tree.jsonl line 3: parent \"nowhere\" is not an id in the file" and rep["error_hides_canvas"]
-              and rep["wait_first"] and rep["card_button"] == "Decision tree ›" and rep["card_no_page_button"])
+              and rep["wait_first"] and rep["viz_curves"] == ["nll, change from each pass's start", "rO", "Live picture"] and rep["viz_passes"] == 4 and rep["viz_kept"] and rep["card_button"] == "Decision tree ›" and rep["card_no_page_button"])
         rep["js_errors"] = errors
         print(json.dumps(rep, indent=1))
         return 0 if ok and not errors else 1

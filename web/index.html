@@ -879,7 +879,18 @@ a.jchip:hover { background: var(--soft); }
 @media (hover: hover) { .aopen:not(.clicked):hover .aoi { background: color-mix(in srgb, #D97757 20%, var(--panel)); } }
 .aopen:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; border-radius: 999px; }
 .aopen svg { width: 14px; height: 14px; flex: none; }
-.chips .jopen { margin: -9px 0; }   /* a job's Claude button sits in its chip row without making the row taller */
+.chips .jopen { margin: -9px 0; }
+.jviz:empty { display: none; }
+.jvin > div:empty { display: none; }
+.jvk { margin-top: 12px; font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.jvs { display: block; width: 100%; max-width: 440px; height: auto; margin-top: 2px; }
+.jvs .jvg { stroke: var(--line); stroke-width: 1; } .jvs .jvd { stroke: var(--muted); stroke-dasharray: 2 3; opacity: .7; }
+.jvs .jvy { fill: var(--muted); font-size: 11px; text-anchor: end; } .jvs .jvv { fill: var(--ink); font-size: 12px; }
+.jvs .jvl { fill: none; stroke: var(--jc, var(--accent)); stroke-width: 2; } .jvs .jvl.old { opacity: .45; } .jvs .jvp { fill: var(--jc, var(--accent)); }
+.jvn { font-size: 0.75rem; color: var(--muted); margin-top: 2px; }
+.jvmore { margin-top: 8px; }
+.jvin img { display: block; width: 100%; margin-top: 6px; border-radius: 6px; background: #fff; }
+.jvin iframe { display: block; width: 100%; height: 60vh; margin-top: 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }   /* a job's Claude button sits in its chip row without making the row taller */
 .ameta a.open:hover { text-decoration: underline; }
 .a-desk { display: grid; gap: 6px; margin: 4px 0 0 26px; }
 .a-phone { display: none; gap: 8px; }
@@ -2281,6 +2292,79 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     return Math.round(b / 1024) + " KB";
   };
   // Progress the job printed in its log (`PROGRESS 6/13 label`, `PROGRESS 46%`, or a tqdm bar).
+  // ---- An opened job card's live curves and picture (plan/specs/job_viz.md). In: GET /api/job-viz/<id>: a curve per name-number
+  // pair the job prints after PROGRESS i/N, and the file of its last VIEW line. Each job's drawing is one node kept across the poll's
+  // redraw of the job list (moved into the new card's .jviz), so the picture does not reload and the "more" choice stays.
+  const viz = new Map();
+  const VIZ_SHOW = 3;   // curves shown before "more"
+  const vizTicks = (lo, hi) => {   // 3 to 5 round gridline values covering lo..hi
+    if (hi <= lo) { const d = Math.abs(lo) * 0.05 || 1; lo -= d; hi += d; }
+    const raw = (hi - lo) / 3, mag = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((x) => (hi - lo) / x <= 3.5);
+    const t = []; for (let v = Math.floor(lo / step) * step; v <= hi + step * 1e-9; v += step) t.push(+v.toPrecision(12));
+    if (t[t.length - 1] < hi) t.push(+(t[t.length - 1] + step).toPrecision(12));
+    return { t, step };
+  };
+  const vizNum = (v, step) => { const d = Math.max(0, -Math.floor(Math.log10(step) + 1e-9)); const a = Math.abs(v);
+    return a !== 0 && (a >= 1e6 || a < 1e-3) ? v.toExponential(2) : v.toFixed(Math.min(d, 6)); };
+  const vizCurve = (c) => {
+    let segs = c.segs, all = segs.flat();
+    const spr = (a) => Math.max(...a) - Math.min(...a);
+    // several passes far apart on the axis (a fit restarted from a new start): each drawn as its change from its own start
+    const rel = segs.length > 1 && spr(segs[segs.length - 1]) < 0.1 * spr(all);
+    if (rel) { segs = segs.map((s) => s.map((v) => v - s[0])); all = segs.flat(); }
+    const { t, step } = vizTicks(Math.min(...all), Math.max(...all)), lo = t[0], hi = t[t.length - 1];
+    const W = 320, H = 96, L = 52, R = 56, n = all.length;
+    const X = (i) => L + (n > 1 ? i * (W - L - R) / (n - 1) : (W - L - R) / 2), Y = (v) => 8 + (hi - v) / (hi - lo) * (H - 16);
+    let g = t.map((v) => `<line x1="${L - 4}" x2="${W - R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" class="jvg"/><text x="${L - 8}" y="${(Y(v) + 4).toFixed(1)}" class="jvy">${esc((rel && v > 0 ? "+" : "") + vizNum(v, step))}</text>`).join("");
+    let i = 0;
+    segs.forEach((s, k) => {
+      if (k) g += `<line x1="${(X(i) - 3).toFixed(1)}" x2="${(X(i) - 3).toFixed(1)}" y1="4" y2="${H - 4}" class="jvd"/>`;
+      g += `<polyline points="${s.map((v, j) => X(i + j).toFixed(1) + "," + Y(v).toFixed(1)).join(" ")}" class="jvl${k < segs.length - 1 ? " old" : ""}"/>`;
+      i += s.length;
+    });
+    const v = all[n - 1];
+    g += `<circle cx="${X(n - 1).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="3.5" class="jvp"/><text x="${(X(n - 1) + 7).toFixed(1)}" y="${(Y(v) + 4).toFixed(1)}" class="jvv">${esc((rel && v > 0 ? "+" : "") + vizNum(v, step / 10))}</text>`;
+    return `<div class="jvk">${esc(c.name)}${rel ? ", change from each pass's start" : ""}</div><svg class="jvs" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(c.name)}: latest ${esc(String(c.segs.flat().pop()))}">${g}</svg>`
+      + (segs.length > 1 ? `<div class="jvn">${segs.length} passes, split by dashes</div>` : "");
+  };
+  const vizDraw = (id, v) => {
+    const d = v.data, moving = (d.metrics || []).filter((c) => { const a = c.segs.flat(); return a.length > 1 && Math.max(...a) > Math.min(...a); });
+    const shown = v.more ? moving : moving.slice(0, VIZ_SHOW), rest = moving.length - shown.length;
+    const curves = shown.map(vizCurve).join("") + (rest > 0 ? `<button type="button" class="jvmore" data-viz="${esc(id)}">${rest} more curve${rest > 1 ? "s" : ""} ›</button>` : "")
+      + (v.more && moving.length > VIZ_SHOW ? `<button type="button" class="jvmore" data-viz="${esc(id)}">Fewer curves</button>` : "");
+    if (v.cHTML !== curves) { v.cHTML = curves; v.c.innerHTML = curves; }
+    const w = d.view, key = w ? w.project + "/" + w.path : d.view_error ? "!" + d.view_error : "";
+    if (v.pKey !== key) {
+      v.pKey = key; v.pT = null;
+      v.p.innerHTML = w ? `<div class="jvk">Live picture</div>${/\.html?$/i.test(w.path) ? `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" title="${esc(w.path)}"></iframe>` : `<img alt="${esc(w.path)}">`}<div class="jvn jvage"></div>`
+        : d.view_error ? `<div class="jvk">Live picture</div><div class="hint warn">${esc(d.view_error)}</div>` : "";
+    }
+    if (w && v.pT !== w.t) {   // the job rewrote the file: load the new one into the same element
+      v.pT = w.t; const m = v.p.querySelector("img, iframe");
+      if (m) m.src = `/api/plan-doc/${encodeURIComponent(w.project)}/file?path=${encodeURIComponent(w.path)}&v=${w.t}${m.tagName === "IFRAME" ? "&page=1" : ""}`;
+    }
+    const a = v.p.querySelector(".jvage");
+    if (a && w) { const s = Math.max(0, ((last && last.t) || Date.now() / 1000) - w.t); a.textContent = `${w.path} · rewritten by the job · ${s < 90 ? Math.round(s) + " s" : span(s)} ago`; }
+  };
+  function vizSync() {
+    for (const art of document.querySelectorAll("#jobs article.job.exp")) {
+      const ph = art.querySelector(".jviz"); if (!ph) continue;
+      const id = ph.dataset.id;
+      let v = viz.get(id);
+      if (!v) { v = { el: document.createElement("div"), busy: false, more: false, text: "", data: null }; v.el.className = "jvin";
+        v.c = v.el.appendChild(document.createElement("div")); v.p = v.el.appendChild(document.createElement("div")); viz.set(id, v); }
+      if (v.el.parentNode !== ph) ph.replaceChildren(v.el);
+      if (v.data) vizDraw(id, v);
+      if (v.busy) continue;
+      v.busy = true;
+      fetch(`/api/job-viz/${encodeURIComponent(id)}`, { cache: "no-store" }).then((r) => r.ok ? r.text() : "").then((t) => {
+        v.busy = false; if (!t || t === v.text) return;
+        v.text = t; v.data = JSON.parse(t); vizDraw(id, v);
+      }).catch(() => { v.busy = false; });
+    }
+    for (const id of viz.keys()) if (!jobExp.has(id)) viz.delete(id);   // a closed or finished card frees its drawing
+  }
+  document.addEventListener("click", (ev) => { const b = ev.target.closest(".jvmore"); const v = b && viz.get(b.dataset.viz); if (v) { v.more = !v.more; vizDraw(b.dataset.viz, v); } });
   const progLine = (j) => {
     const p = j.progress;
     if (!p) return "";
@@ -5506,6 +5590,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
           <div class="stat"><span class="k">Started</span><span class="v">${clock(j.started || j.submitted)}</span><span class="v"><small class="mono">${esc(j.id)}</small></span></div>
         </div>
         ${progLine(j)}
+        ${local ? `<div class="jviz" data-id="${esc(j.id)}"></div>` : ""}
         ${pendLine}
         <details data-id="${esc(j.id)}"${open.has(j.id) ? " open" : ""}>
           <summary>Details</summary>
@@ -5517,6 +5602,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       </div></article>`;
     }).join("") : `<div class="empty">No managed jobs running. Agents start them with <code>job run --why "…" -- CMD</code>.</div>`);
 
+    vizSync();
     setHTML("fails", "");  // failures live in the Activity tab; the Now view stays about what is running
   }
   // "Outside the manager" and "Finished, last 24 h" are toggles, closed until opened; the choice is kept on this device.
@@ -6806,6 +6892,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   const togJob = (jp) => {
     const art = jp.closest("article.job"), on = art.classList.toggle("exp"), id = art.id.slice(4);
     jp.setAttribute("aria-expanded", String(on)); if (on) jobExp.add(id); else jobExp.delete(id);
+    if (on) vizSync();
   };
   document.addEventListener("click", (ev) => {
     const m = ev.target.closest(".metric .mini"); if (m && mqPhone.matches) togMini(m);

@@ -19,6 +19,7 @@ pub mod gpu_users;
 pub mod health;
 pub mod http;
 pub mod idle;
+pub mod jobviz;
 pub mod labels;
 pub mod machine;
 pub mod nudge;

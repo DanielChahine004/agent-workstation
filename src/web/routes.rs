@@ -141,6 +141,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         p if p.starts_with("/api/shot/") => super::agents_api::shot(app, p),
         p if super::cluster::owns_get(p) => super::cluster::get(app, p), // the cluster status page and its live numbers
         p if super::docs::routes::owns_get(p) => super::docs::routes::get(app, req),
+        p if super::jobviz::owns_get(p) => super::jobviz::get(app, req), // an opened job card's live curves and picture
         "/api/bugs" => super::upstream::handlers::bugs(app, req),
         "/api/exp-build" => super::upstream::handlers::exp_build(app),
         "/api/pr-view" => super::upstream::handlers::pr_view(app, req),
