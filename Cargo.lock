@@ -503,6 +503,7 @@ dependencies = [
  "signal-hook",
  "tar",
  "toml",
+ "toml_edit",
  "ureq",
 ]
 

@@ -32,10 +32,10 @@ pub fn note_doc_view(state_dir: &Path, name: &str, file: &str) {
 }
 
 /// The nodes sample with the config's `cluster_nodes` and `cluster_label` added, which tell the Map which machines to draw and what to call them.
-fn with_config(sample: &[u8], cfg: &crate::core::config::Config) -> Result<Vec<u8>, String> {
+fn with_config(sample: &[u8], nodes: &[String], cfg: &crate::core::config::Config) -> Result<Vec<u8>, String> {
     let mut v: serde_json::Value = serde_json::from_slice(sample).map_err(|e| e.to_string())?;
     let o = v.as_object_mut().ok_or("not an object")?;
-    o.insert("cluster_nodes".into(), serde_json::json!(cfg.cluster_nodes));
+    o.insert("cluster_nodes".into(), serde_json::json!(nodes));
     o.insert("cluster_label".into(), serde_json::json!(cfg.cluster_label));
     serde_json::to_vec(&v).map_err(|e| e.to_string())
 }
@@ -44,10 +44,11 @@ fn with_config(sample: &[u8], cfg: &crate::core::config::Config) -> Result<Vec<u
 /// sample as numbers per node): 404 "no sample yet" while the sampler has written nothing.
 pub fn get(app: &App, path: &str) -> Out {
     let page = path == "/api/cluster";
+    let nodes = app.nodes.read().expect("the nodes list lock").clone(); // live: a machine added on the Setup page shows without a restart
     let (file, mime) = match path {
         "/api/cluster" => (app.ctx.cfg.opt_root.join("jobs/plan/cluster_status.html"), "text/html; charset=utf-8"),
         // no cluster in the configuration (every fresh install): an empty list, and the sampler is not woken
-        "/api/cluster/nodes" if app.ctx.cfg.cluster_nodes.is_empty() => {
+        "/api/cluster/nodes" if nodes.is_empty() => {
             return Out::json(200, &serde_json::json!({"cluster_nodes": [], "cluster_label": app.ctx.cfg.cluster_label})).header("Cache-Control", "no-store");
         }
         "/api/cluster/nodes" => {
@@ -68,7 +69,7 @@ pub fn get(app: &App, path: &str) -> Out {
     };
     note_doc_view(app.ctx.state.dir(), "jobs", "cluster_status.html");
     let body = if path == "/api/cluster/nodes" {
-        match with_config(&body, &app.ctx.cfg) {
+        match with_config(&body, &nodes, &app.ctx.cfg) {
             Ok(b) => b,
             Err(e) => {
                 eprintln!("job serve: cluster: {} is not a JSON object: {e}", file.display());

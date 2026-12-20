@@ -113,6 +113,7 @@ pub static ROUTES: &[Route] = &[
     p("/api/cli-auth/start", "weighty", "Start a Claude sign-in.", &[], "/api/cli-auth/start", ""),
     p("/api/cli-auth/code", "weighty", "Hand the sign-in code to Claude.", &[("code", "string", true)], "/api/cli-auth/code", "{}"),
     p("/api/setup/install", "weighty", "Install Claude Code from the Setup page.", &[("item", "string", true)], "/api/setup/install", "{}"),
+    p("/api/setup/machine", "weighty", "Add a machine for `job run --on`: sets up an ssh key with the password (used once, not kept), lists it for the Map.", &[("host", "string", true), ("user", "string", true), ("password", "string", true)], "/api/setup/machine", "{}"),
     p("/api/setup/phone", "weighty", "Serve the dashboard to your own devices with Tailscale (tailnet only), for the phone.", &[], "/api/setup/phone", "{}"),
     p("/api/versions/use", "weighty", "Switch to another release (restarts the dashboard).", &[("tag", "string", true), ("repo", "string", false)], "/api/versions/use", "{}"),
     p("/api/versions/mode", "weighty", "Set the update mode: auto or stay.", &[("mode", "string", true)], "/api/versions/mode", "{}"),
