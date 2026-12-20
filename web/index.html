@@ -1372,11 +1372,18 @@ button.aw-go { background: var(--accent); color: #fff; border-color: var(--accen
 .trz button { width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--line); background: var(--soft); color: var(--ink); font-size: 1.3rem; line-height: 1; display: grid; place-items: center; padding: 0; }
 .trerr { margin: 16px; padding: 12px; border: 1px solid var(--bad); border-radius: 8px; color: var(--ink); overflow-wrap: anywhere; }
 .trerr b { color: var(--bad); }
-.trnode { flex: none; max-height: 52%; overflow-y: auto; padding: 12px 14px; background: var(--panel); border-top: 1px solid var(--line); display: grid; gap: 6px; font-size: 0.9rem; }
+.trnode { flex: none; max-height: 62%; overflow-y: auto; padding: 12px 14px; background: var(--panel); border-top: 1px solid var(--line); display: grid; gap: 6px; font-size: 0.9rem; }
 .trnode[hidden] { display: none; }
 .trnode h3 { margin: 0; font-size: 1rem; overflow-wrap: anywhere; } .trnode p { margin: 0; overflow-wrap: anywhere; }
 .trnode .trst { font-size: 0.78rem; color: var(--muted); }
-.trnode img { max-width: 100%; max-height: 30vh; object-fit: contain; border-radius: 6px; cursor: zoom-in; justify-self: start; }
+.trsb { font-weight: 600; border: 1.5px solid var(--c); border-radius: 8px; padding: 0 6px; color: var(--ink); } .trsb.trd { border-style: dashed; color: var(--muted); }
+.trnode .trl { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); margin-top: 4px; }
+.trnode .trtx { font-size: 0.95rem; line-height: 1.35; }
+.trnode .trcap { font-size: 0.8rem; color: var(--muted); } .trnode .trnp { font-size: 0.8rem; color: var(--faint); font-style: italic; }
+.trnode .trfd { display: flex; justify-content: center; gap: 4px; } .trfd button { width: 32px; height: 32px; border: 0; background: none; padding: 0; display: grid; place-items: center; }
+.trfd button::after { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--muted); } .trfd button[aria-pressed="true"]::after { background: var(--accent); border-color: var(--accent); }
+.trev rect { fill: var(--accent); }
+.trnode img { max-width: 100%; max-height: 34vh; background: #fff; object-fit: contain; border-radius: 6px; cursor: zoom-in; justify-self: start; }
 .trnode a { color: var(--accent); } .trnode .trx { justify-self: end; min-height: 32px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--ink); padding: 0 12px; font: inherit; font-size: 0.85rem; }
 .trhint { flex: none; padding: 8px 14px; padding-bottom: max(8px, env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--line); color: var(--muted); font-size: 0.8rem; }
 .trhint i { display: inline-block; width: 16px; border-top: 3px solid; vertical-align: middle; margin: 0 4px 0 8px; }
@@ -6353,7 +6360,11 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       if (o.parent !== null && (typeof o.parent !== "string" || !o.parent)) bad(n, `"parent" must be an id, or null for the root`);
       if (!TR_STATES.includes(o.state)) bad(n, `"state" must be kept, dead or open (got ${JSON.stringify(o.state)})`);
       for (const [k, lim] of [["short", 18], ["title", 32], ["result", 32]]) if ([...o[k]].length > lim) bad(n, `"${k}" is ${[...o[k]].length} characters; at most ${lim}`);
-      for (const k of ["note", "fig"]) if (o[k] !== undefined && (typeof o[k] !== "string" || !o[k])) bad(n, `"${k}" must be a path`);
+      if (o.fig !== undefined) bad(n, `"fig" is replaced by "figs": a list of {"path": ..., "caption": ...}`);
+      if (o.note !== undefined && (typeof o.note !== "string" || !o.note)) bad(n, `"note" must be a path`);
+      for (const [k, lim] of [["tried", 160], ["found", 200]]) if (o[k] !== undefined && (typeof o[k] !== "string" || !o[k] || [...o[k]].length > lim)) bad(n, `"${k}" must be one sentence of at most ${lim} characters`);
+      if (o.figs !== undefined && (!Array.isArray(o.figs) || o.figs.some((f) => !f || typeof f.path !== "string" || !f.path || typeof f.caption !== "string" || [...f.caption].length > 140)))
+        bad(n, `"figs" must be a list of {"path": ..., "caption": ...} with captions of at most 140 characters`);
       if (o.runs !== undefined && (!Array.isArray(o.runs) || o.runs.some((x) => typeof x !== "string" || !x))) bad(n, `"runs" must be a list of job ids`);
       if (o.date !== undefined && !/^\d{4}-\d\d-\d\d$/.test(o.date)) bad(n, `"date" must be YYYY-MM-DD`);
       if (byId.has(o.id)) bad(n, `id "${o.id}" is already used on line ${byId.get(o.id).line}`);
@@ -6460,8 +6471,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     for (const n of tr.nodes) {
       const [x, y] = tr.pos.get(n.id), sel = n.id === tr.sel ? " trsel" : "";
       if (cards) o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}" transform="translate(${x} ${y - TR_NH / 2})"><rect class="trcard" width="${TR_NW}" height="${TR_NH}" rx="10"/>`
-        + `<text class="trti" x="12" y="25">${esc(n.title)}</text><text class="trre" x="12" y="47">${esc(n.result)}</text></g>`);
-      else o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}"><circle class="trhit" cx="${x}" cy="${y}" r="${(16 * u).toFixed(2)}"/>`
+        + `<text class="trti" x="12" y="25">${esc(n.title)}</text><text class="trre" x="12" y="47">${esc(n.result)}</text>`
+        + (n.figs && n.figs.length ? `<g class="trev" transform="translate(${TR_NW - 30} 12)" aria-label="has a picture"><rect x="0" y="10" width="4" height="8"/><rect x="6" y="4" width="4" height="14"/><rect x="12" y="7" width="4" height="11"/></g>` : "") + `</g>`);
+      else o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}"><circle class="trhit" cx="${x}" cy="${y}" r="${Math.min(16 * u, TR_ROW / 2).toFixed(2)}"/>`
         + `<circle class="trdot" cx="${x}" cy="${y}" r="${(5 * u).toFixed(2)}" style="stroke-width:${((sel ? 4 : 2) * u).toFixed(2)};stroke-dasharray:${n.state === "dead" ? `${(2.5 * u).toFixed(2)} ${(2 * u).toFixed(2)}` : "none"}"/>`
         + (shown.has(n.id) ? `<text class="trsh" x="${n.kids.length ? x - 4 * u : x + 9 * u}" y="${n.kids.length ? y - 10 * u : y + 4 * u}" style="font-size:${(12 * u).toFixed(2)}px;stroke-width:${(3 * u).toFixed(2)}">${esc(n.short)}</text>` : "") + `</g>`);
     }
@@ -6472,11 +6484,15 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const box = $("tr-node"), n = tr.nodes && tr.nodes.find((x) => x.id === tr.sel);
     if (!n) { box.hidden = true; box.dataset.sig = ""; return; }
     const runs = (n.runs || []).map((id) => { const j = jobById(id); return `<a href="#" data-tr-run="${esc(id)}">${esc(j ? jlabel(j) : id)}</a>`; }).join(" · ");
-    const h = `<button type="button" class="trx" data-tr="x">Close</button><h3>${esc(n.title)}</h3><p>${esc(n.result)}</p>`
-      + `<p class="trst">${{ kept: "kept", dead: "dead end", open: "open now" }[n.state]}${n.date ? " · " + esc(ppDate(n.date) || n.date) : ""}</p>`
-      + (n.fig ? `<img src="${esc(fileUrl(tr.pj, n.fig))}" alt="${esc(n.title)}" data-tr="fig" decoding="async">` : "")
-      + (n.note ? `<p>${fileA(tr.pj, n.note.replace(/#.*$/, ""), "Open the note" + (n.note.includes("#") ? " (" + esc(n.note.replace(/^[^#]*#/, "")) + ")" : ""))}</p>` : "")
-      + (runs ? `<p>Runs: ${runs}</p>` : "");
+    const par = n.parent !== null && tr.nodes.find((x) => x.id === n.parent), figs = n.figs || [], fi = Math.min(tr.figI || 0, Math.max(figs.length - 1, 0)), f = figs[fi];
+    const h = `<button type="button" class="trx" data-tr="x">Close</button><h3>${esc(n.title)}</h3>`
+      + `<p class="trst"><b class="trsb ${TR_CLS[n.state]}">${{ kept: "kept", dead: "dead end", open: "open now" }[n.state]}</b>${par ? " · " + esc(par.short) : ""}${n.date ? " · " + esc(ppDate(n.date) || n.date) : ""}</p>`
+      + (n.tried ? `<p class="trl">Tried</p><p class="trtx">${esc(n.tried)}</p>` : "")
+      + `<p class="trl">Found</p><p class="trtx">${esc(n.found || n.result)}</p>`
+      + (f ? `<img src="${esc(fileUrl(tr.pj, f.path))}" alt="${esc(f.caption)}" data-tr="fig" decoding="async"><p class="trcap">${esc(f.caption)}</p>`
+        + (figs.length > 1 ? `<p class="trfd">${figs.map((_, i) => `<button type="button" data-tr="fi" data-i="${i}" aria-label="picture ${i + 1} of ${figs.length}" aria-pressed="${i === fi}"></button>`).join("")}</p>` : "")
+        : `<p class="trnp">No picture for this step yet.</p>`)
+      + ((n.note || runs) ? `<p class="trlk">${n.note ? fileA(tr.pj, n.note.replace(/#.*$/, ""), "Note" + (n.note.includes("#") ? ": " + esc(n.note.replace(/^[^#]*#/, "")) : "") + " ›") : ""}${n.note && runs ? " · " : ""}${runs ? "Runs: " + runs : ""}</p>` : "");
     if (box.dataset.sig !== h) { box.innerHTML = h; box.dataset.sig = h; }   // an unchanged sheet is not rewritten: a picture would flicker
     box.hidden = false;
   }
@@ -6531,8 +6547,13 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     tr.ptr.delete(ev.pointerId);
     if (!p || ev.type === "pointercancel" || p.moved || tr.ptr.size || Date.now() - p.t0 > 600) return;
     const el = document.elementFromPoint(ev.clientX, ev.clientY), nd = el && el.closest && el.closest("[data-n]");
-    tr.sel = nd && nd.dataset.n !== tr.sel ? nd.dataset.n : "";
+    tr.sel = nd && nd.dataset.n !== tr.sel ? nd.dataset.n : ""; tr.figI = 0;
     trDraw();
+    if (tr.sel) {   // the sheet takes the lower part of the screen: bring the tapped step into the part of the tree still showing
+      const b = trBox(), [x, y] = tr.pos.get(tr.sel), v = tr.view, sx = v.x + x * v.k, sy = v.y + y * v.k;
+      // the sheet may still grow as its picture loads (it takes at most 62 %), so aim for a fixed spot near the top
+      if (sy < 30 || sy > 130 || sx < 12 || sx > b.width - 60) { v.x += b.width / 3 - sx; v.y += 80 - sy; trApply(); }
+    }
   };
   $("tr-svg").addEventListener("pointerup", trUp);
   $("tr-svg").addEventListener("pointercancel", trUp);
@@ -6541,6 +6562,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (!t) return;
     ev.preventDefault();
     if (t.dataset.tr === "x") { tr.sel = ""; trDraw(); }
+    else if (t.dataset.tr === "fi") { tr.figI = +t.dataset.i; trNodeDraw(); }
     else if (t.dataset.tr === "fig") { $("sd-img").src = t.src; $("sd-cap").textContent = t.alt; $("sd-prev").disabled = true; $("sd-next").disabled = true; $("shotdlg").showModal(); }
     else if (t.dataset.trRun) { const id = t.dataset.trRun; tr.after = () => openSheet({ t: "job", id }); history.back(); }
   });
