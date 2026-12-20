@@ -63,6 +63,7 @@ fn tail(p: &Path) -> String {
         let mut b = Vec::new();
         f.read_to_end(&mut b)?;
         if from > 0 {
+            // fallback: a tail with no newline at all is one partial line, dropped whole
             let cut = b.iter().position(|&c| c == b'\n').map_or(b.len(), |i| i + 1);
             b.drain(..cut);
         }
@@ -83,6 +84,7 @@ fn number(s: &str) -> Option<f64> {
     if !s.bytes().any(|c| c.is_ascii_digit()) {
         return None;
     }
+    // fallback: a word that is not a number is no value (it is a name or the label)
     s.parse::<f64>().ok().filter(|x| x.is_finite())
 }
 
@@ -135,7 +137,7 @@ fn parse(text: &str) -> (Value, Option<String>) {
         if ps.is_empty() {
             continue;
         }
-        let (i, n) = (c[1].parse::<f64>().unwrap_or(0.0), c[2].parse::<f64>().unwrap_or(0.0));
+        let (i, n) = (c[1].parse::<f64>().expect("the pattern matched digits"), c[2].parse::<f64>().expect("the pattern matched digits"));
         let restart = matches!(last, Some((li, ln)) if i < li || n != ln);
         last = Some((i, n));
         if restart {
@@ -188,11 +190,14 @@ fn locate(app: &Arc<App>, cwd: &Path, v: &str) -> Result<Value, String> {
     let p = if Path::new(v).is_absolute() { PathBuf::from(v) } else { cwd.join(v) };
     let real = std::fs::canonicalize(&p).map_err(|e| format!("The job's picture {v} cannot be read: {e}."))?;
     let t = std::fs::metadata(&real).and_then(|m| m.modified()).map_err(|e| format!("The job's picture {v} cannot be read: {e}."))?;
+    // fallback: a file time before 1970 reads as 0, so the card says the picture is old
     let t = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     let mut d = real.parent();
     while let Some(dir) = d {
         if dir.join("correspondence.md").is_file() {
+            // fallback: the root folder has no name and is no project; doc_dir refuses the empty name
             let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            // fallback: a project the dashboard cannot look up is not one it shows; the loop goes on to the parent and ends in the error below
             let known = app.docs.roots.doc_dir(&name).ok().flatten().and_then(|x| std::fs::canonicalize(x).ok());
             if known.as_deref() == Some(dir) {
                 let rel = real.strip_prefix(dir).expect("dir is an ancestor").to_string_lossy().into_owned();
