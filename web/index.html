@@ -333,6 +333,7 @@ article.job { border-left: 4px solid var(--jc, var(--line)); }
 #sec-held.noheld { display: none !important; }
 .arow.held .ctl { margin-top: 6px; }
 .hchips { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.hchip.hdep { white-space: normal; min-width: 0; max-width: 100%; border-radius: 10px; }   /* a dependency named by its purpose wraps instead of running off the card */
 .hchip { font-size: 0.74rem; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
 .hwarn { font-size: 0.82rem; color: var(--queue); }
 .hblock { font-size: 0.82rem; color: var(--bad); font-weight: 600; }
@@ -5641,6 +5642,20 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   }
 
   // Held jobs: registered with `job run --hold`, not started. One card per project; Start and Cancel ask first.
+  // A held job's chips, with each "after NAME" told apart when several jobs go by that name (chains of runs of one script):
+  // the start of that job's purpose follows, so a job never seems to wait for itself.
+  const heldChips = (j) => {
+    const deps = (j.after || []).map((id) => jobById(id)), names = new Map();
+    for (const x of (last && last.jobs) || []) names.set(x.name, (names.get(x.name) || 0) + 1);
+    let k = 0;
+    return (j.chips || []).map((c) => {
+      if (!/^after /.test(c)) return c;
+      const d = deps[k++];
+      if (!d || (names.get(d.name) || 0) < 2) return c;
+      const w = String(d.why || "").trim();
+      return `after the ${nice(d.name)} for ${w.length > 40 ? w.slice(0, 39).trimEnd() + "…" : w || d.state}`;
+    });
+  };
   function renderHeld(st) {
     const held = st.jobs.filter((j) => j.state === "held").sort((a, b) => !!b.dead_dep - !!a.dead_dep), local = source && source.kind === "local", by = new Map();   // blocked first (the sort is stable)
     for (const j of held) { const k = projLabel(j); if (!by.has(k)) by.set(k, []); by.get(k).push(j); }
@@ -5666,7 +5681,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       <div class="atop"><span class="aname">${esc(nice(j.name))}</span><span class="sp"></span><span class="pill s-held">${j.dead_dep ? "blocked" : "held"}</span></div>
       ${j.why ? `<div class="awhy">${esc(j.why)}</div>` : ""}
       ${j.dead_dep ? `<div class="hdead">${esc(j.dead_dep)}</div><div class="hfix">its owner can repoint it: job repoint ${esc(j.id)} --after RUN, or --none</div>` : ""}
-      <div class="hchips">${j.needs_ok ? `<span class="hok">needs your OK</span>` : j.dead_dep ? "" : `<span class="hq">queued to auto-start</span>`}${j.eta ? `<span class="hchip">about ${esc(j.eta)}</span>` : ""}${(j.chips || []).map((c) => `<span class="hchip">${esc(c)}</span>`).join("")}</div>
+      <div class="hchips">${j.needs_ok ? `<span class="hok">needs your OK</span>` : j.dead_dep ? "" : `<span class="hq">queued to auto-start</span>`}${j.eta ? `<span class="hchip">about ${esc(j.eta)}</span>` : ""}${heldChips(j).map((c) => `<span class="hchip${/^after /.test(c) ? " hdep" : ""}">${esc(c)}</span>`).join("")}</div>
       ${j.disk_warn ? `<div class="hwarn">${esc(j.disk_warn)}</div>` : ""}${j.blocked ? `<div class="hblock">${esc(j.blocked)}</div>` : ""}
       ${local ? `<div class="ctl"><button type="button" data-act="start" data-id="${esc(j.id)}">Start…</button><button type="button" data-act="${j.needs_ok ? "hold-ok" : "needs-ok"}" data-id="${esc(j.id)}" title="${j.needs_ok ? "Let it start by itself after an idle hour" : "Make it wait for your Start"}">${j.needs_ok ? "Queue" : "Unqueue"}</button><button type="button" class="danger" data-act="cancel" data-id="${esc(j.id)}">Cancel…</button></div>` : ""}</div>`).join("")}</article>`).join(""));
   }
