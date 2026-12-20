@@ -104,9 +104,13 @@ impl Fx {
     fn stored(&self, id: &str) -> Value {
         serde_json::from_str(&std::fs::read_to_string(self.conn().join(format!("pending/{id}.json"))).unwrap()).unwrap()
     }
-    /// Asks to stop the held job (weighty) and returns the pending id.
-    fn ask_stop(&self) -> String {
-        let (c, v) = self.run("POST", &format!("/api/stop/{HELD}"), json!({}));
+    /// True once `/api/hold-ok/<HELD>` has run: the held job's record says it may start by itself (the fixture's record has no `needs_ok`).
+    fn ran(&self) -> bool {
+        self.job()["needs_ok"] == json!(false)
+    }
+    /// Asks to let the held job start by itself (weighty) and returns the pending id.
+    fn ask_weighty(&self) -> String {
+        let (c, v) = self.run("POST", &format!("/api/hold-ok/{HELD}"), json!({}));
         assert_eq!((c, v["state"].as_str()), (200, Some("pending")), "{v}");
         v["id"].as_str().unwrap().to_string()
     }
@@ -131,50 +135,62 @@ fn a_light_route_runs_at_once_and_the_answer_is_the_routes_own() {
 fn a_weighty_route_waits_for_the_tap_then_runs_by_voice_and_pending_gives_the_result() {
     let f = fx("weighty");
     let t0 = now();
-    let (c, v) = f.run("POST", &format!("/api/stop/{HELD}"), json!({}));
+    let (c, v) = f.run("POST", &format!("/api/hold-ok/{HELD}"), json!({}));
     assert_eq!((c, v["state"].as_str()), (200, Some("pending")), "{v}");
     let id = v["id"].as_str().unwrap().to_string();
     assert!((v["expires"].as_f64().unwrap() - t0 - 300.0).abs() < 5.0, "5 minutes: {v}");
-    assert_eq!(f.job()["state"], json!("held"), "nothing ran before the tap");
+    assert!(!f.ran(), "nothing ran before the tap");
     assert_eq!(f.pending(&id).1["state"], json!("waiting"));
     // the card's list: id, method, path, body, purpose, created, expires
     let acts = f.acts();
     let a = &acts["acts"][0];
-    assert_eq!((a["id"].clone(), a["method"].clone(), a["path"].clone()), (json!(id), json!("POST"), json!(format!("/api/stop/{HELD}"))));
-    assert_eq!(a["purpose"], json!("Stop a running job, or cancel a held one."));
+    assert_eq!((a["id"].clone(), a["method"].clone(), a["path"].clone()), (json!(id), json!("POST"), json!(format!("/api/hold-ok/{HELD}"))));
+    assert_eq!(a["purpose"], json!("Let a held job start by itself."));
     assert_eq!(a["touches"]["name"], json!("alpha dev fields"), "the job name from the job record");
     assert!(a["created"].is_number() && a["expires"].is_number());
     // the tap
     let (c, v) = f.page_post(&format!("/api/voice-acts/{id}/approve"), Some(&f.token()));
     assert_eq!((c, v["state"].as_str()), (200, Some("done")), "{v}");
     let j = f.job();
-    assert_eq!(j["state"], json!("cancelled"));
-    assert_eq!(j["stopped_by"], json!("voice, approved on the dashboard page"), "the record says who acted");
+    assert_eq!((j["state"].clone(), j["needs_ok"].clone()), (json!("held"), json!(false)));
     let (c, p) = f.pending(&id);
     assert_eq!((c, p["state"].clone(), p["status"].clone()), (200, json!("done"), json!(200)));
-    assert!(p["result"].as_str().unwrap().contains(HELD), "{p}"); // cancel_job's text names the job
+    assert!(p["result"].as_str().unwrap().contains(HELD), "{p}"); // set_needs_ok's text names the job
     assert!(f.acts()["acts"].as_array().unwrap().is_empty(), "gone from the card once done");
+}
+
+#[test]
+fn stop_is_light_so_voice_stops_a_held_job_at_once() {
+    let f = fx("stop_light");
+    let (c, v) = f.run("POST", &format!("/api/stop/{HELD}"), json!({}));
+    assert_eq!((c, v["state"].clone(), v["status"].clone()), (200, json!("done"), json!(200)), "{v}");
+    assert!(v["result"].as_str().unwrap().contains(HELD), "{v}");
+    let j = f.job();
+    assert_eq!((j["state"].clone(), j["stopped_by"].clone()), (json!("cancelled"), json!("voice")));
+    assert!(f.acts()["acts"].as_array().unwrap().is_empty(), "no card to tap");
+    let recent = f.acts()["recent"].clone();
+    assert_eq!(recent[0]["title"], json!("cancel a held job"), "the Map line still shows it: {recent}");
 }
 
 #[test]
 fn refuse_stores_refused_and_nothing_runs() {
     let f = fx("refuse");
-    let id = f.ask_stop();
+    let id = f.ask_weighty();
     let (c, v) = f.page_post(&format!("/api/voice-acts/{id}/refuse"), Some(&f.token()));
     assert_eq!(c, 200, "{v}");
     let (_, p) = f.pending(&id);
     assert_eq!((p["state"].clone(), p["why"].clone()), (json!("refused"), json!("refused by you in the app")));
-    assert_eq!(f.job()["state"], json!("held"));
+    assert!(!f.ran());
     // an act already refused cannot be approved: 409 with the reason
     let (c, v) = f.page_post(&format!("/api/voice-acts/{id}/approve"), Some(&f.token()));
     assert_eq!(c, 409, "{v}");
-    assert_eq!(f.job()["state"], json!("held"));
+    assert!(!f.ran());
 }
 
 #[test]
 fn after_five_minutes_the_act_is_expired_and_approve_refuses_it() {
     let f = fx("expiry");
-    let id = f.ask_stop();
+    let id = f.ask_weighty();
     let mut rec = f.stored(&id);
     assert_eq!(rec["expires"].as_f64().unwrap() - rec["created"].as_f64().unwrap(), 300.0);
     rec["created"] = json!(rec["created"].as_f64().unwrap() - 301.0);
@@ -186,13 +202,13 @@ fn after_five_minutes_the_act_is_expired_and_approve_refuses_it() {
     let (c, v) = f.page_post(&format!("/api/voice-acts/{id}/approve"), Some(&f.token()));
     assert_eq!(c, 409, "{v}");
     assert!(v.to_string().contains("expired"), "{v}");
-    assert_eq!(f.job()["state"], json!("held"), "an expired act never runs");
+    assert!(!f.ran(), "an expired act never runs");
 }
 
 #[test]
 fn an_approved_act_cannot_be_approved_twice() {
     let f = fx("twice");
-    let id = f.ask_stop();
+    let id = f.ask_weighty();
     assert_eq!(f.page_post(&format!("/api/voice-acts/{id}/approve"), Some(&f.token())).0, 200);
     let (c, _) = f.page_post(&format!("/api/voice-acts/{id}/approve"), Some(&f.token()));
     assert_eq!(c, 409);
@@ -253,7 +269,7 @@ fn a_wrong_or_missing_secret_or_a_foreign_peer_is_refused_and_nothing_ran() {
 #[test]
 fn the_connector_secret_cannot_call_the_page_routes() {
     let f = fx("secret_on_page");
-    let id = f.ask_stop();
+    let id = f.ask_weighty();
     let tok = f.token();
     for what in ["approve", "refuse"] {
         // the secret alone, then the secret with a live page token and the same-origin mark
@@ -266,7 +282,7 @@ fn the_connector_secret_cannot_call_the_page_routes() {
     }
     let listed = f.send("GET", "/api/voice-acts", None, vec![("Host", format!("127.0.0.1:{PORT}")), ("X-Connector-Secret", SECRET.into())], peer());
     assert_eq!(listed.0, 403, "{listed:?}");
-    assert_eq!(f.job()["state"], json!("held"));
+    assert!(!f.ran());
     assert_eq!(f.pending(&id).1["state"], json!("waiting"), "the act still waits, and the token was not spent");
     assert_eq!(f.page_post(&format!("/api/voice-acts/{id}/approve"), Some(&tok)).0, 200, "the same token works from the page");
 }
@@ -307,11 +323,11 @@ fn routes_that_record_who_acted_say_voice() {
 #[test]
 fn approve_is_refused_when_the_switch_is_off_at_the_tap() {
     let f = fx("switch_at_tap");
-    let id = f.ask_stop();
+    let id = f.ask_weighty();
     f.put("act.json", &json!({"on": false, "by": "test", "t": 1.0}));
     let (c, v) = f.page_post(&format!("/api/voice-acts/{id}/approve"), Some(&f.token()));
     assert_eq!((c, v["why"].clone()), (409, json!("voice actions are off")), "{v}");
-    assert_eq!(f.job()["state"], json!("held"), "nothing ran");
+    assert!(!f.ran(), "nothing ran");
     // refusing stays possible, so the card can be cleared
     assert_eq!(f.page_post(&format!("/api/voice-acts/{id}/refuse"), Some(&f.token())).0, 200);
 }
@@ -319,7 +335,7 @@ fn approve_is_refused_when_the_switch_is_off_at_the_tap() {
 #[test]
 fn an_act_left_running_by_another_server_run_is_failed_but_one_this_server_runs_stays_running() {
     let f = fx("crash");
-    let id = f.ask_stop();
+    let id = f.ask_weighty();
     let mut rec = f.stored(&id);
     rec["state"] = json!("running");
     rec["run_started"] = json!(now() - 500.0); // far over 120 s
@@ -336,16 +352,16 @@ fn an_act_left_running_by_another_server_run_is_failed_but_one_this_server_runs_
 }
 
 #[test]
-fn the_card_title_follows_the_jobs_state() {
+fn the_card_names_the_job_and_its_state() {
     let f = fx("title");
-    f.ask_stop();
-    assert_eq!(f.acts()["acts"][0]["title"], json!("cancel a held job"), "the fixture job is held");
+    f.ask_weighty();
+    assert_eq!(f.acts()["acts"][0]["title"], json!("let a held job start by itself"));
     let mut j = f.job();
     j["state"] = json!("running");
     j["started"] = json!(now() - 600.0);
     std::fs::write(f.dir.join(format!("state/jobs/{HELD}.json")), j.to_string()).unwrap();
     let a = f.acts();
-    assert_eq!(a["acts"][0]["title"], json!("stop a running job"));
+    assert_eq!(a["acts"][0]["title"], json!("let a held job start by itself"));
     assert!(a["acts"][0]["touches"]["detail"].as_str().unwrap().contains("running 10 min"), "{a}");
 }
 
@@ -389,7 +405,7 @@ fn a_query_key_the_route_list_does_not_name_is_refused_and_a_named_one_is_shown_
     assert_eq!(f.run("POST", "/api/du/rescan?d=none", json!({})).1["state"], json!("done"), "d is named in the list");
     assert_eq!(ROUTES.iter().find(|r| r.path == "/api/du/rescan").unwrap().query, &["d"]);
     // a weighty act with a named query would show it; none of the weighty routes names a key, so check the helper through the card of a plain one
-    let id = f.ask_stop();
+    let id = f.ask_weighty();
     assert_eq!(f.acts()["acts"][0]["id"], json!(id));
 }
 
@@ -397,7 +413,7 @@ fn a_query_key_the_route_list_does_not_name_is_refused_and_a_named_one_is_shown_
 fn forwarding_and_proxy_headers_are_refused_by_the_guard() {
     let f = fx("proxy_headers");
     for h in ["Forwarded", "X-Real-IP", "Via", "x-forwarded-for", "X-Forwarded-Host", "Tailscale-User-Login"] {
-        let body = json!({"method": "POST", "path": format!("/api/stop/{HELD}"), "body": {}});
+        let body = json!({"method": "POST", "path": format!("/api/hold-ok/{HELD}"), "body": {}});
         let (c, v) = f.send("POST", "/api/connector/run", Some(body), vec![("Host", format!("127.0.0.1:{PORT}")), ("X-Requested-By", "jobs-dashboard".into()), ("X-Connector-Secret", SECRET.into()), (h, "1.2.3.4".into())], peer());
         assert_eq!((c, v["state"].clone()), (403, json!("refused")), "{h}");
     }
@@ -407,7 +423,7 @@ fn forwarding_and_proxy_headers_are_refused_by_the_guard() {
 #[test]
 fn pending_takes_the_secret_as_the_header_and_refuses_without_it() {
     let f = fx("pending_header");
-    let id = f.ask_stop();
+    let id = f.ask_weighty();
     assert_eq!(f.pending(&id).0, 200, "the header the connector sends");
     let get = |h: Vec<(&str, String)>| f.send("GET", &format!("/api/connector/pending/{id}"), None, h, peer()).0;
     assert_eq!(get(vec![("Host", format!("127.0.0.1:{PORT}")), ("X-Connector-Secret", "nope".into())]), 403);
@@ -481,7 +497,7 @@ fn say_and_nudge_texts_by_voice_follow_the_delivery_text_rules() {
 #[test]
 fn a_secret_in_the_body_alone_is_refused() {
     let f = fx("body_secret");
-    let body = json!({"secret": SECRET, "method": "POST", "path": format!("/api/stop/{HELD}"), "body": {}});
+    let body = json!({"secret": SECRET, "method": "POST", "path": format!("/api/hold-ok/{HELD}"), "body": {}});
     let (c, v) = f.send("POST", "/api/connector/run", Some(body), vec![("Host", format!("127.0.0.1:{PORT}")), ("X-Requested-By", "jobs-dashboard".into())], peer());
     assert_eq!((c, v["state"].clone()), (403, json!("refused")), "{v}");
     assert!(!f.conn().join("pending").exists());
@@ -492,13 +508,13 @@ fn the_map_line_lists_voice_acts_of_the_last_15_minutes_newest_first() {
     let f = fx("runs");
     assert_eq!(f.acts()["recent"], json!([]));
     f.run("POST", "/api/waiting/0123456789ab/done", json!({})); // light
-    let id = f.ask_stop(); // weighty, not run yet: not in the list
+    let id = f.ask_weighty(); // weighty, not run yet: not in the list
     assert_eq!(f.acts()["recent"].as_array().unwrap().len(), 1);
     assert_eq!(f.page_post(&format!("/api/voice-acts/{id}/approve"), Some(&f.token())).0, 200);
     let recent = f.acts()["recent"].clone();
     let r = recent.as_array().unwrap();
     assert_eq!(r.len(), 2, "{recent}");
-    assert_eq!(r[0]["title"], json!("cancel a held job"), "newest first, titled as the card was");
+    assert_eq!(r[0]["title"], json!("let a held job start by itself"), "newest first, titled as the card was");
     assert!(r[0]["t"].as_f64().unwrap() >= r[1]["t"].as_f64().unwrap());
     assert_eq!(r[1]["title"], json!("mark a waiting item as dealt with"));
     // older than 15 minutes: gone from the list

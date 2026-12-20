@@ -120,7 +120,7 @@ fn the_endpoint_answers_the_table() {
     let list = v["routes"].as_array().unwrap();
     assert_eq!(list.len(), ROUTES.len());
     let stop = list.iter().find(|r| r["path"] == "/api/stop/<job>").unwrap();
-    assert_eq!((stop["method"].as_str(), stop["kind"].as_str(), stop["weight"].as_str()), (Some("POST"), Some("action"), Some("weighty")));
+    assert_eq!((stop["method"].as_str(), stop["kind"].as_str(), stop["weight"].as_str()), (Some("POST"), Some("action"), Some("light")));
     let away = list.iter().find(|r| r["path"] == "/api/away").unwrap();
     assert_eq!(away["body"][0], serde_json::json!({"name": "on", "type": "boolean", "required": true}));
     // the Host check of every other GET
