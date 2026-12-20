@@ -1941,7 +1941,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   // in this order: code span, image, markdown link, web address (left alone), bare path (not inside a longer path or an address)
   const F_ALL = new RegExp("(`[^`]+`)|!\\[([^\\]]*)\\]\\(([^()\\s]+)\\)|\\[([^\\]]+)\\]\\(([^()\\s]+)\\)|(https?:\\/\\/[^\\s)\\]]+)|(?<![\\w.\\/~:@-])(" + F_PATH + F_END + ")", "g");
   const fileUrl = (pj, path) => `/api/plan-doc/${encodeURIComponent(pj)}/file?path=${encodeURIComponent(path)}`;
-  const fileA = (pj, path, inner) => `<a class="flink" href="${esc(fileUrl(pj, path))}" data-pj="${esc(pj)}" data-fp="${esc(path)}">${inner}</a>`;
+  const fileA = (pj, path, inner, sec) => `<a class="flink" href="${esc(fileUrl(pj, path))}" data-pj="${esc(pj)}" data-fp="${esc(path)}"${sec ? ` data-sec="${esc(sec)}"` : ""}>${inner}</a>`;   // sec: a heading; the viewer shows that section alone
   // The project path a markdown target names, or "" for what is not a file (an address with a scheme, a #heading). In correspondence.md
   // it is relative to the project folder; inside an opened file, to that file's folder (dir), except a target starting plan/.
   const fileTarget = (target, dir) => {
@@ -5704,7 +5704,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   const fvDraw = async () => {
     const it = fv.stack[fv.stack.length - 1], seq = ++fv.seq, body = $("fv-body"), url = fileUrl(it.pj, it.path);
     fv.text = "";
-    $("fv-name").textContent = it.path;
+    $("fv-name").textContent = it.sec ? `${it.path} › ${it.sec}` : it.path;
     for (const id of ["fv-copy", "fv-open", "fv-dl"]) $(id).hidden = true;
     $("fv-copy").textContent = "Copy text";
     body.className = "fvbody"; body.innerHTML = `<p class="hint">Reading…</p>`;
@@ -5728,7 +5728,16 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
         const dir = it.path.includes("/") ? it.path.slice(0, it.path.lastIndexOf("/")) : "";
         const img = (target, alt) => { const p = fileTarget(target, dir); return p ? fileA(it.pj, p, `<img class="pdimg" src="${esc(fileUrl(it.pj, p))}" alt="${esc(alt || p)}" loading="lazy">`) : ""; };
         body.className = "fvbody atext md pdview fvmd";
-        body.innerHTML = md(text, { file: true, proj: it.pj, dir, img, n: 0, done: 0, chg: new Set() });
+        let part = text;
+        if (it.sec) {   // one section: from its heading to the next heading of the same or a higher level
+          const ls = text.split("\n"), hd = (l) => l.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/), at = ls.findIndex((l) => { const h = hd(l); return h && h[2] === it.sec.trim(); });
+          if (at < 0) { body.innerHTML = `<p class="fvwhy">${esc(it.path)} has no heading "${esc(it.sec)}".</p><p>${fileA(it.pj, it.path, "Open the whole file ›")}</p>`; return; }
+          const lv = hd(ls[at])[1].length; let end = ls.length;
+          for (let i = at + 1; i < ls.length; i++) { const h = hd(ls[i]); if (h && h[1].length <= lv) { end = i; break; } }
+          part = ls.slice(at, end).join("\n");
+        }
+        body.innerHTML = md(part, { file: true, proj: it.pj, dir, img, n: 0, done: 0, chg: new Set() })
+          + (it.sec ? `<p class="fvwhole">${fileA(it.pj, it.path, "Whole file ›")}</p>` : "");
       } else { body.innerHTML = "<pre></pre>"; body.firstChild.textContent = text; }
     } else if (type.startsWith("image/")) {   // from the server's address, whose headers sandbox it (an SVG can carry script)
       body.innerHTML = `<img alt="${esc(it.path)}" src="${esc(url)}">`;
@@ -5739,10 +5748,10 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     } else body.innerHTML = `<p class="hint">This kind of file is not shown here (${bytes(+r.headers.get("Content-Length"))}): use Download.</p>`;
     body.scrollTop = it.y || 0;
   };
-  const fileOpen = (pj, path) => {
+  const fileOpen = (pj, path, sec) => {
     const d = $("filedlg"), top = fv.stack[fv.stack.length - 1];
     if (top) top.y = $("fv-body").scrollTop;
-    fv.stack.push({ pj, path });
+    fv.stack.push({ pj, path, sec: sec || "" });
     history.pushState(Object.assign({}, history.state, { fv: fv.stack.length }), "", location.href);
     if (!d.open) d.showModal();
     fvDraw();
@@ -5766,7 +5775,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const a = ev.target.closest && ev.target.closest("a.flink");
     if (!a || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
     ev.preventDefault(); ev.stopPropagation();
-    fileOpen(a.dataset.pj, a.dataset.fp);
+    fileOpen(a.dataset.pj, a.dataset.fp, a.dataset.sec);
   }, true);
   // Outline state. held: project -> Map(section key -> Set of line texts): the changed lines of a section you opened, kept highlighted while you read
   // it although the server no longer reports them. pend: project -> Map(key -> until): a section you just marked read, its dot hidden until the
@@ -6492,7 +6501,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       + (f ? `<img src="${esc(fileUrl(tr.pj, f.path))}" alt="${esc(f.caption)}" data-tr="fig" decoding="async"><p class="trcap">${esc(f.caption)}</p>`
         + (figs.length > 1 ? `<p class="trfd">${figs.map((_, i) => `<button type="button" data-tr="fi" data-i="${i}" aria-label="picture ${i + 1} of ${figs.length}" aria-pressed="${i === fi}"></button>`).join("")}</p>` : "")
         : `<p class="trnp">No picture for this step yet.</p>`)
-      + ((n.note || runs) ? `<p class="trlk">${n.note ? fileA(tr.pj, n.note.replace(/#.*$/, ""), "Note" + (n.note.includes("#") ? ": " + esc(n.note.replace(/^[^#]*#/, "")) : "") + " ›") : ""}${n.note && runs ? " · " : ""}${runs ? "Runs: " + runs : ""}</p>` : "");
+      + ((n.note || runs) ? `<p class="trlk">${n.note ? fileA(tr.pj, n.note.replace(/#.*$/, ""), "Details" + (n.note.includes("#") ? ": " + esc(n.note.replace(/^[^#]*#/, "")) : "") + " ›", n.note.includes("#") ? n.note.replace(/^[^#]*#/, "") : "") : ""}${n.note && runs ? " · " : ""}${runs ? "Runs: " + runs : ""}</p>` : "");
     if (box.dataset.sig !== h) { box.innerHTML = h; box.dataset.sig = h; }   // an unchanged sheet is not rewritten: a picture would flicker
     box.hidden = false;
   }

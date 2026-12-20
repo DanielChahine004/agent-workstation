@@ -63,7 +63,7 @@ def main():
     (alpha / "plan/page.json").write_text("{}\n")
     (alpha / "plan/tree.jsonl").write_text(lines(STEPS))
     (alpha / "notes").mkdir()
-    (alpha / "notes/delivery.md").write_text("# Result\nmade-up delivery note\n")
+    (alpha / "notes/delivery.md").write_text("# Setup\nmade-up setup text\n\n# Result\nmade-up delivery note\n\n## Detail\nmade-up detail\n\n# Later\nmade-up later text\n")
     for d in ("plan",):
         (gamma / d).mkdir(parents=True)
     (gamma / "correspondence.md").write_text("# Gamma project\n\n## Gamma session\nNow: a made-up project with a bad tree file.\n")
@@ -169,7 +169,8 @@ def main():
             pg.click("#tr-node a.flink")
             pg.wait_for_selector("#filedlg[open]", timeout=5000)
             pg.wait_for_function("document.getElementById('fv-body').innerText.includes('made-up delivery note')", timeout=5000)
-            rep["note_opened"] = True
+            body = pg.inner_text("#fv-body")
+            rep["note_opened"] = "made-up detail" in body and "setup text" not in body and "later text" not in body and "Whole file" in body   # only the Result section, with its sub-section
             pg.click("#fv-back")
             pg.wait_for_function("!document.getElementById('filedlg').open", timeout=5000)
             rep["tree_still_open"] = pg.eval_on_selector("#tree", "e => !e.hidden")
