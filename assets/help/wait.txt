@@ -1,10 +1,13 @@
-usage: job wait [-h] [--through-stall] id
+usage: job wait [-h] [--through-stall] [--fail-fast] id [id ...]
 
 positional arguments:
-  id
+  id               one or more jobs; with several, each line is printed as its job ends
 
 options:
   -h, --help       show this help message and exit
   --through-stall  keep waiting even if the job is marked 'may be stuck' (without it, exit 97
                    means the job is STILL RUNNING, not stopped; a job that itself failed with exit
                    code 97 makes `job wait` exit 1)
+  --fail-fast      return at the first job that fails, stops, is skipped or lost, or is held
+                   behind a chain that can never run, with its cause and log; run it in the
+                   background so the session is woken when a job fails

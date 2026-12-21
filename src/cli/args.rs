@@ -93,7 +93,7 @@ pub static LS: Spec = Spec {
     remainder: false,
 };
 
-pub static WAIT: Spec = Spec { cmd: "wait", opts: &[HELP, o(&["--through-stall"], "through_stall", Kind::Flag)], pos: &["id"], optional_pos: 0, remainder: false };
+pub static WAIT: Spec = Spec { cmd: "wait", opts: &[HELP, o(&["--through-stall"], "through_stall", Kind::Flag), o(&["--fail-fast"], "fail_fast", Kind::Flag)], pos: &["id"], optional_pos: 0, remainder: false };
 
 pub static LOGS: Spec =
     Spec { cmd: "logs", opts: &[HELP, o(&["-f", "--follow"], "follow", Kind::Flag), o(&["-n"], "n", Kind::Int)], pos: &["id"], optional_pos: 0, remainder: false };
@@ -407,7 +407,8 @@ fn finish(spec: &'static Spec, mut p: Parsed, mut unrecognized: Vec<String>) -> 
         let missing: Vec<&str> = spec.pos[p.pos.len()..need].to_vec();
         return Err(sub_error(spec, &format!("the following arguments are required: {}", missing.join(", "))));
     }
-    if !spec.remainder && p.pos.len() > spec.pos.len() {
+    // `job wait ID [ID ...]`: the one command whose last positional takes several words
+    if !spec.remainder && spec.cmd != "wait" && p.pos.len() > spec.pos.len() {
         unrecognized.extend(p.pos.split_off(spec.pos.len()));
     }
     if spec.cmd == "auto-held" {
@@ -433,6 +434,14 @@ fn finish(spec: &'static Spec, mut p: Parsed, mut unrecognized: Vec<String>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_takes_several_ids_and_fail_fast_anywhere() {
+        let Ok(p) = parse(&WAIT, &s(&["a1", "--fail-fast", "b2", "c3"]), 22) else { panic!("wait refused several ids") };
+        assert_eq!(p.pos, s(&["a1", "b2", "c3"]));
+        assert!(p.flag("fail_fast"));
+        assert!(parse(&STOP, &s(&["a1", "b2"]), 22).is_err());   // other commands still take one id
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()

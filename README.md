@@ -49,6 +49,7 @@ The installer asks nothing. It downloads one binary, checks its checksum, writes
 job run --why "what it produces" --by "who" [--eta 40m] [--gpu] -- COMMAND
 job ls            # jobs, live first
 job wait ID       # until it ends
+job wait ID ID --fail-fast   # in the background: returns at the first that fails, with its cause
 job logs ID -f
 job --help        # every command
 curl localhost:8765/api/routes   # every route the dashboard serves, as JSON

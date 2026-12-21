@@ -389,11 +389,16 @@ pub fn cmd_wait(ctx: &Ctx, id: &str, through_stall: bool) -> Res<i32> {
         }
         std::thread::sleep(WAIT_POLL);
     };
+    report_end(ctx, &j)
+}
+
+/// The lines `job wait` prints for a job that has ended, and its exit code (0 done; the job's own code; 1 otherwise).
+fn report_end(ctx: &Ctx, j: &JobRecord) -> Res<i32> {
     // fallback: absent optional note reads as empty text
     let note = j.str("note").filter(|n| !n.is_empty()).map(|n| format!("  ({n})")).unwrap_or_default();
     println!("{} {} exit={}{note}", j.id(), j.state(), pystr(j.get("exit")));
     if j.state() == "failed" {
-        let (reason, hint) = failure_of(ctx, &j)?;
+        let (reason, hint) = failure_of(ctx, j)?;
         if !reason.is_empty() {
             println!("failed: {reason}");
         }
@@ -415,6 +420,77 @@ pub fn cmd_wait(ctx: &Ctx, id: &str, through_stall: bool) -> Res<i32> {
             _ => 1, // fallback: an exit status outside 1 to 255 shows as 1
         }
     })
+}
+
+/// `job wait ID [ID ...] [--fail-fast]`: wait for several jobs. Each line is printed as its job ends, as for one job. With
+/// --fail-fast it returns at the first that ends other than done (failed, stopped, skipped, lost) or is held behind a chain that can
+/// never run (blocked), with that job's cause and log; else when all have ended: 0 if all are done, else the first other code.
+/// Meant to run in the background, so the harness wakes the session when it returns.
+pub fn cmd_wait_many(ctx: &Ctx, ids: &[String], through_stall: bool, fail_fast: bool) -> Res<i32> {
+    let mut ids: Vec<String> = ids.iter().map(|i| ctx.find(i).map(|j| j.id().to_string())).collect::<Res<_>>()?;
+    ids.dedup();
+    let be = ctx.be()?;
+    let get = held::disk_getter(ctx);
+    let (mut ended, mut told_held, mut first_bad): (Vec<String>, Vec<String>, Option<i32>) = (vec![], vec![], None);
+    loop {
+        let mut live = 0;
+        for id in &ids {
+            if ended.contains(id) {
+                continue;
+            }
+            let mut one = [ctx.state.read_job(id)?];
+            reconcile(&ctx.state, be, &mut one)?;
+            let j = one.into_iter().next().expect("one");
+            if j.state() == "held" {
+                if let Some(why) = held::dead_dep(&j, &get) {
+                    println!("{id} blocked: {why}  (log: {})", ctx.state.log_path(id).display());
+                    flush();
+                    ended.push(id.clone());
+                    first_bad.get_or_insert(1);
+                    if fail_fast {
+                        return Ok(1);
+                    }
+                    continue;
+                }
+                if !told_held.contains(id) {
+                    println!("{id} held: waiting for someone to start it");
+                    flush();
+                    told_held.push(id.clone());
+                }
+                live += 1;
+                continue;
+            }
+            if j.is_live() {
+                if !through_stall {
+                    if let Some(note) = stall_note(&j, when::now()) {
+                        println!(
+                            "{id} still running. {note}, low activity, past the expected time of {}. Not stopped. Check: job logs {id}. Keep waiting: job wait {} --through-stall (exit {STALL_EXIT})",
+                            pystr(j.get("eta")),
+                            ids.join(" ")
+                        );
+                        flush();
+                        return Ok(STALL_EXIT);
+                    }
+                }
+                live += 1;
+                continue;
+            }
+            let rc = report_end(ctx, &j)?;
+            ended.push(id.clone());
+            if j.state() != "done" {
+                println!("log: {}", ctx.state.log_path(id).display());
+                flush();
+                first_bad.get_or_insert(rc.max(1));
+                if fail_fast {
+                    return Ok(rc.max(1));
+                }
+            }
+        }
+        if live == 0 {
+            return Ok(first_bad.unwrap_or(0));
+        }
+        std::thread::sleep(WAIT_POLL);
+    }
 }
 
 // ---------------------------------------------------------------- start, again, repoint, hold-ok, needs-ok, auto-held
