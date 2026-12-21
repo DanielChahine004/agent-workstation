@@ -487,6 +487,7 @@ pub fn cmd_wait_many(ctx: &Ctx, ids: &[String], through_stall: bool, fail_fast: 
             }
         }
         if live == 0 {
+            // fallback: no job ended other than done, so the wait succeeded
             return Ok(first_bad.unwrap_or(0));
         }
         std::thread::sleep(WAIT_POLL);
