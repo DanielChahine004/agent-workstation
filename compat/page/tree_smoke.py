@@ -43,7 +43,7 @@ def lines(steps):
     for i, (id, parent, state, short, title, result) in enumerate(steps):
         o = {"id": id, "parent": parent, "state": state, "short": short, "title": title, "result": result}
         if id == "f2":
-            o.update(note="notes/delivery.md#Result", tried="Shift the made-up beam by 2 mm and refit.", found="The fit finds the shift to 0.3 mm against 2.3 mm for the plan alone; kept.",
+            o.update(question="Does the fit find a 2 mm shift of the made-up beam better than the plan alone?", note="notes/delivery.md#Result", tried="Shift the made-up beam by 2 mm and refit.", found="The fit finds the shift to 0.3 mm against 2.3 mm for the plan alone; kept.",
                      figs=[{"path": "plan/widget.png", "caption": "First made-up picture."}, {"path": "plan/widget.png", "caption": "Second made-up picture."}], runs=["2026-01-01-000000-abcd"], date="2026-12-01")
         out.append(json.dumps(o))
     return "\n".join(out) + "\n"
@@ -220,7 +220,8 @@ def main():
               and rep["label_px"] == 12 and rep["label_overlaps"] == 0 and rep["zoomed_out_mode"] == len(STEPS) and rep["zoomed_out_cards"] == 0 and rep["fitted"]
               and rep["zoomed_in_cards"] == len(STEPS) and rep["zoomed_in_dots"] == 0 and rep["card_text_px"] >= 11
               and rep["pan_changed_view"] and rep["pan_did_not_open_node"] and rep["f2_card_in_view"]
-              and rep["sheet"].startswith("Close | Delivery error test | kept · ") and "TRIED | Shift the made-up beam" in rep["sheet"] and "FOUND | The fit finds" in rep["sheet"]
+              and rep["sheet"].startswith("Close | QUESTION | Does the fit find a 2 mm shift of the made-up beam better than the plan alone? | kept · ")
+              and "METHOD | Shift the made-up beam" in rep["sheet"] and "RESULT | The fit finds" in rep["sheet"] and "ANSWER | 0.3 against 2.3 mm" in rep["sheet"]
               and rep["second_caption"] == "Second made-up picture." and rep["evidence_marks"] == 1 and rep["sheet_has_fig"] == 1 and rep["sheet_note_link"] == "notes/delivery.md"
               and rep["sheet_run_link"] == "2026-01-01-000000-abcd" and rep["selected"] == 1 and rep["survives_redraw"]
               and rep["note_opened"] and rep["tree_still_open"] and rep["sheet_closed"] and rep["back_to_page"]

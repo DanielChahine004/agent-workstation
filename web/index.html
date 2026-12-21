@@ -1391,7 +1391,7 @@ button.aw-go { background: var(--accent); color: #fff; border-color: var(--accen
 .trnode .trst { font-size: 0.78rem; color: var(--muted); }
 .trsb { font-weight: 600; border: 1.5px solid var(--c); border-radius: 8px; padding: 0 6px; color: var(--ink); } .trsb.trd { border-style: dashed; color: var(--muted); }
 .trnode .trl { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); margin-top: 4px; }
-.trnode .trtx { font-size: 0.95rem; line-height: 1.35; }
+.trnode .trtx { font-size: 0.95rem; line-height: 1.35; } .trnode .trans { font-weight: 700; color: var(--accent); }
 .trnode .trcap { font-size: 0.8rem; color: var(--muted); } .trnode .trnp { font-size: 0.8rem; color: var(--faint); font-style: italic; }
 .trnode .trfd { display: flex; justify-content: center; gap: 4px; } .trfd button { width: 32px; height: 32px; border: 0; background: none; padding: 0; display: grid; place-items: center; }
 .trfd button::after { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--muted); } .trfd button[aria-pressed="true"]::after { background: var(--accent); border-color: var(--accent); }
@@ -6461,7 +6461,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   // The file is read through /api/plan-doc/<project>/file; a missing file (404) means no button, any other failure or a bad line is shown.
   // tr holds everything the user changed (view, open node), so the 1 s redraw of the page and the refetch below never reset it.
   const TR_FILE = "plan/tree.jsonl", TR_STATES = ["kept", "dead", "open"], TR_CLS = { kept: "trk", dead: "trd", open: "tro" };
-  const TR_COLW = 350, TR_ROW = 78, TR_NW = 300, TR_NH = 62, TR_LOD = 11 / 14;   // cards once the smallest card text (14 px) is at least 11 px on screen
+  const TR_COLW = 430, TR_ROW = 100, TR_NW = 380, TR_NH = 84, TR_LOD = 11 / 14;   // cards once the smallest card text (14 px) is at least 11 px on screen
   const tr = { label: "", pj: "", has: false, text: null, err: "", nodes: null, pos: null, root: null, open: false, view: null, sel: "", mode: "", after: null, timer: 0, ptr: new Map(), busy: false };
   function trParse(text) {   // -> { nodes: [..in file order], root } or throws Error("plan/tree.jsonl line N: what is wrong")
     const nodes = [], byId = new Map();
@@ -6478,6 +6478,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       for (const [k, lim] of [["short", 18], ["title", 32], ["result", 32]]) if ([...o[k]].length > lim) bad(n, `"${k}" is ${[...o[k]].length} characters; at most ${lim}`);
       if (o.fig !== undefined) bad(n, `"fig" is replaced by "figs": a list of {"path": ..., "caption": ...}`);
       if (o.note !== undefined && (typeof o.note !== "string" || !o.note)) bad(n, `"note" must be a path`);
+      if (o.question !== undefined && (typeof o.question !== "string" || !o.question || [...o.question].length > 80)) bad(n, `"question" must be the step's question in at most 80 characters`);
       for (const [k, lim] of [["tried", 160], ["found", 200]]) if (o[k] !== undefined && (typeof o[k] !== "string" || !o[k] || [...o[k]].length > lim)) bad(n, `"${k}" must be one sentence of at most ${lim} characters`);
       if (o.figs !== undefined && (!Array.isArray(o.figs) || o.figs.some((f) => !f || typeof f.path !== "string" || !f.path || typeof f.caption !== "string" || [...f.caption].length > 140)))
         bad(n, `"figs" must be a list of {"path": ..., "caption": ...} with captions of at most 140 characters`);
@@ -6587,7 +6588,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     for (const n of tr.nodes) {
       const [x, y] = tr.pos.get(n.id), sel = n.id === tr.sel ? " trsel" : "";
       if (cards) o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}" transform="translate(${x} ${y - TR_NH / 2})"><rect class="trcard" width="${TR_NW}" height="${TR_NH}" rx="10"/>`
-        + `<text class="trti" x="12" y="25">${esc(n.title)}</text><text class="trre" x="12" y="47">${esc(n.result)}</text>`
+        + `<text class="trti" x="12" y="25">${trLines(trQ(n)).map((l, i) => `<tspan x="12" dy="${i ? 19 : 0}">${esc(l)}</tspan>`).join("")}</text><text class="trre" x="12" y="${TR_NH - 15}">${esc(n.result)}</text>`
         + (n.figs && n.figs.length ? `<g class="trev" transform="translate(${TR_NW - 30} 12)" aria-label="has a picture"><rect x="0" y="10" width="4" height="8"/><rect x="6" y="4" width="4" height="14"/><rect x="12" y="7" width="4" height="11"/></g>` : "") + `</g>`);
       else o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}"><circle class="trhit" cx="${x}" cy="${y}" r="${Math.min(16 * u, TR_ROW / 2).toFixed(2)}"/>`
         + `<circle class="trdot" cx="${x}" cy="${y}" r="${(5 * u).toFixed(2)}" style="stroke-width:${((sel ? 4 : 2) * u).toFixed(2)};stroke-dasharray:${n.state === "dead" ? `${(2.5 * u).toFixed(2)} ${(2 * u).toFixed(2)}` : "none"}"/>`
@@ -6596,15 +6597,27 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     svg.innerHTML = `<g id="tr-g" transform="translate(${tr.view.x.toFixed(2)} ${tr.view.y.toFixed(2)}) scale(${tr.view.k.toFixed(5)})">${o.join("")}</g>`;
     trNodeDraw();
   }
+  const trQ = (n) => n.question || n.title;   // a step's label: its question; trees written before questions keep their title
+  function trLines(t) {   // the card label in at most two lines of about 40 characters (15 px bold on a 380 card), cut with … past that
+    const out = [""];
+    for (const w of t.split(" ")) {
+      const cur = out[out.length - 1];
+      if (!cur || (cur + " " + w).length <= 40) { out[out.length - 1] = cur ? cur + " " + w : w; continue; }
+      if (out.length === 2) { out[1] = out[1].replace(/[ ,;:]*$/, "") + "…"; return out; }
+      out.push(w);
+    }
+    return out;
+  }
   function trNodeDraw() {
     const box = $("tr-node"), n = tr.nodes && tr.nodes.find((x) => x.id === tr.sel);
     if (!n) { box.hidden = true; box.dataset.sig = ""; return; }
     const runs = (n.runs || []).map((id) => { const j = jobById(id); return `<a href="#" data-tr-run="${esc(id)}">${esc(j ? jlabel(j) : id)}</a>`; }).join(" · ");
     const par = n.parent !== null && tr.nodes.find((x) => x.id === n.parent), figs = n.figs || [], fi = Math.min(tr.figI || 0, Math.max(figs.length - 1, 0)), f = figs[fi];
-    const h = `<button type="button" class="trx" data-tr="x">Close</button><h3>${esc(n.title)}</h3>`
+    const h = `<button type="button" class="trx" data-tr="x">Close</button>${n.question ? `<p class="trl">Question</p>` : ""}<h3>${esc(trQ(n))}</h3>`
       + `<p class="trst"><b class="trsb ${TR_CLS[n.state]}">${{ kept: "kept", dead: "dead end", open: "open now" }[n.state]}</b>${par ? " · " + esc(par.short) : ""}${n.date ? " · " + esc(ppDate(n.date) || n.date) : ""}</p>`
-      + (n.tried ? `<p class="trl">Tried</p><p class="trtx">${esc(n.tried)}</p>` : "")
-      + `<p class="trl">Found</p><p class="trtx">${esc(n.found || n.result)}</p>`
+      + (n.tried ? `<p class="trl">Method</p><p class="trtx">${esc(n.tried)}</p>` : "")
+      + (n.found ? `<p class="trl">Result</p><p class="trtx">${esc(n.found)}</p>` : "")
+      + `<p class="trl">Answer</p><p class="trtx trans">${esc(n.result)}</p>`
       + (f ? `<img src="${esc(fileUrl(tr.pj, f.path))}" alt="${esc(f.caption)}" data-tr="fig" decoding="async"><p class="trcap">${esc(f.caption)}</p>`
         + (figs.length > 1 ? `<p class="trfd">${figs.map((_, i) => `<button type="button" data-tr="fi" data-i="${i}" aria-label="picture ${i + 1} of ${figs.length}" aria-pressed="${i === fi}"></button>`).join("")}</p>` : "")
         : `<p class="trnp">No picture for this step yet.</p>`)
