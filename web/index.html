@@ -1572,6 +1572,7 @@ a.wxbtn { text-decoration: none; }
 .su-form .su-two { display: flex; gap: 8px; }
 .su-form .su-two input { flex: 1; width: auto; }
 .su-form .su-btn { justify-self: end; }
+.su-sw { margin: -4px 0 10px 44px; font-size: 0.9rem; line-height: 1.4; display: grid; gap: 6px; } .su-sw p { margin: 0; } .su-cmd { display: inline-flex; gap: 6px; align-items: center; } .su-cmd code { background: var(--soft); border-radius: 6px; padding: 2px 6px; } .su-cmd .su-btn { padding: 2px 8px; }
 .su-qr svg { display: block; width: 168px; height: 168px; margin: 8px 0; border-radius: 6px; }
 .su-row { display: flex; gap: 12px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 8px; }
 .su-mark { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; background: var(--soft); color: var(--faint); }
@@ -2978,6 +2979,14 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       .then((d) => { SU.d = d; SU.err = null; setupDraw(); })
       .catch((e) => { SU.err = String(e.message || e); setupDraw(); });
   }
+  function accountRow(ac) {   // the signed-in Claude account, its weekly use (as above the Map) and the two switch steps; the page never handles a sign-in
+    const wk = last && last.plan_usage && last.plan_usage.week, pct = wk && wk.pct != null ? Math.round(wk.pct) : null;
+    const plan = ac.plan ? String(ac.plan).replace(/_/g, " ").replace(/^./, (x) => x.toUpperCase()) : "";
+    const state = ac.error ? `could not read: ${ac.error}` : ac.signed_in ? [ac.email, plan, pct != null ? `week ${pct}% used, ${100 - pct}% left` : ""].filter(Boolean).join(" \u00b7 ") : "not signed in";
+    const cp = (t) => `<span class="su-cmd"><code>${t}</code><button type="button" class="su-btn" data-su-copy="${t}">Copy</button></span>`;
+    const box = SU.sw ? `<div class="su-sw"><p>In a terminal on this computer:</p><p>1. ${cp("claude auth logout")}</p><p>2. ${cp("claude auth login")}</p><p>It prints a link to Anthropic's sign-in: open it and sign in with the other account. The workstation never sees the sign-in.</p><p class="su-sub">Sessions already running may keep the old account until restarted (not checked yet): restart them to be sure.</p></div>` : "";
+    return `<div class="su-row"><div class="su-mark ${ac.signed_in ? "ok" : ""}">${ac.signed_in ? "\u2713" : "!"}</div><div class="su-txt"><div class="su-name">Claude account</div><div class="su-state${ac.error ? " bad" : ""}">${esc(state)}</div></div><button type="button" class="su-btn" id="su-switch" aria-expanded="${!!SU.sw}">${ac.signed_in ? "Switch" : "Sign in"}</button></div>${box}`;
+  }
   function setupDraw() {
     const body = $("su-body");
     if (SU.err) { setInner(body, `<p class="su-state bad">Could not read the setup state: ${esc(SU.err)}</p>`); return; }
@@ -2997,10 +3006,12 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       cbtn = d.can_install ? `<button type="button" class="su-btn pri" id="su-install"${SU.busy ? " disabled" : ""}>${ins && ins.state !== "done" ? "Try again" : "Install"}</button>` : "";
       if (!d.can_install) cstate += " \u00b7 install it inside WSL";
     }
-    if (found(c)) cstate += " \u00b7 sign in: open a terminal and type claude";
+    const ac = d.account || {};
+    if (found(c) && !ac.signed_in) cstate += " \u00b7 sign in: open a terminal and type claude";
     const html = `${SU.msg ? `<div class="su-state${SU.msgOk ? " ok" : " bad"}" role="${SU.msgOk ? "status" : "alert"}">${esc(SU.msg)}</div>` : ""}<div class="su-row"><div class="su-mark ok">\u2713</div><div class="su-txt"><div class="su-name">Workstation</div><div class="su-why">Runs your jobs and shows this page.</div><div class="su-state">running \u00b7 ${esc(location.host)}</div></div></div>
       ${suTag(SU_ICON.pc, "This computer")}
       ${row(cmark[0], cmark[1] || "need", "Claude Code", ["The AI agents' program; sign in once with your Claude account."], cstate, ccls, cbtn)}
+      ${found(c) ? accountRow(ac) : ""}
       ${suTag("", "Optional")}
       ${row(...mk(t), "Tailscale", ["A private link between your own devices, so your phone can open this page."], stateOf(t), t.error ? "bad" : "", t.found ? "" : link("https://tailscale.com/download", "Get it \u2197"))}
       ${machinesHtml(d)}
@@ -3056,6 +3067,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       return;
     }
     if (ev.target.closest("#su-done")) { setTab("map", "push"); return; }
+    if (ev.target.closest("#su-switch")) { SU.sw = !SU.sw; setupDraw(); return; }
+    const cpb = ev.target.closest("[data-su-copy]");
+    if (cpb) { navigator.clipboard.writeText(cpb.dataset.suCopy).then(() => { cpb.textContent = "Copied"; }, () => { cpb.textContent = "Not copied"; }); return; }
     const b = ev.target.closest("#su-install"); if (!b || SU.busy) return;
     SU.busy = true; SU.msg = ""; SU.msgOk = false; setupDraw();
     fetch("/api/setup/install", { method: "POST", headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body: JSON.stringify({ item: "claude" }) })

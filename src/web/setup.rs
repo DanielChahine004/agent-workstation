@@ -151,12 +151,28 @@ pub fn get(app: &App) -> Out {
     let os = if cfg!(target_os = "macos") { "macos" } else { "linux" };
     let search = Search::system(&app.ctx.home);
     // fallback: the page asks only whether the button may show, the reason comes from the install request
-    let mut body = json!({"os": os, "can_install": can_install().is_ok(), "items": detect(&search), "install": install, "phone": phone(&search, app.ctx.cfg.port)});
+    let mut body = json!({"os": os, "can_install": can_install().is_ok(), "items": detect(&search), "install": install, "phone": phone(&search, app.ctx.cfg.port), "account": account(&search)});
     // the machines listed for `job run --on` (a machine list that cannot be read is `machines_error`, shown in its row)
     if let (Some(b), Value::Object(m)) = (body.as_object_mut(), super::add_machine::machines_view(app)) {
         b.extend(m);
     }
     Out::json(200, &body).header("Cache-Control", "no-store")
+}
+
+/// The Claude account this computer is signed in to, from Claude Code's own `claude auth status` (JSON): `{signed_in, email, plan}`,
+/// `{state: "no_claude"}`, or `{error}`. Only these three fields leave: no token, org id or other detail.
+pub fn account(s: &Search) -> Value {
+    let Some(c) = s.claude() else { return json!({"state": "no_claude"}) };
+    let o = match proc::run(std::process::Command::new(&c).args(["auth", "status"]), Some(Duration::from_secs(CHECK_S))) {
+        Ok(o) => o,
+        Err(e) => return json!({"error": format!("claude auth status: {e}")}),
+    };
+    let v: Value = match serde_json::from_str(o.stdout.trim()) {
+        Ok(v) => v,
+        Err(_) => return json!({"error": format!("claude auth status gave no account (this Claude Code may be too old): {}", o.stderr.trim().lines().last().or_else(|| o.stdout.trim().lines().last()).unwrap_or("no output"))}),
+    };
+    let plan = v.get("planTier").or_else(|| v.get("subscriptionType")).cloned().unwrap_or(Value::Null); // fallback: a missing plan is shown as no plan
+    json!({"signed_in": v.get("loggedIn") == Some(&Value::Bool(true)), "email": v.get("email"), "plan": plan})
 }
 
 /// Where `tailscale serve` sends the phone: the HTTPS address `https://<this machine>.<tailnet>.ts.net/` (port 443, tailnet only).
