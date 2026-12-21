@@ -11,3 +11,6 @@ options:
   --fail-fast      return at the first job that fails, stops, is skipped or lost, or is held
                    behind a chain that can never run, with its cause and log; run it in the
                    background so the session is woken when a job fails
+
+exit code: 0 if every job is done, else the first failing job's own code (or 1). A pipe such as
+`job wait ... | tail` reports tail's code instead; use `set -o pipefail` or no pipe.

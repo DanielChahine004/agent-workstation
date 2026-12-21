@@ -20,6 +20,10 @@ use std::time::{Duration, Instant};
 /// The ssh options of `tools/cluster_status.py`: one shared connection per node (ControlMaster), no prompts.
 pub const SSH_OPTS: [&str; 10] =
     ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm-cluster-%C", "-o", "ControlPersist=60"];
+/// The ssh options of a job's own connections (its long run or follow, its fetch): no shared connection. A shared master started by one
+/// job lives in that job's process group and dies when the job ends, taking every other job's session through it down (exit 255):
+/// three followers of 21 Dec 2026 ended together the second the first one finished.
+pub const SSH_OWN_OPTS: [&str; 8] = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ControlMaster=no", "-o", "ControlPath=none"];
 /// What an `--on` job holds on this PC (its ssh client): about 0.1 GB.
 pub const ON_MEM: u64 = 100 << 20;
 /// The files that must not differ between the newest `h_*` folder's commit and the commit to run.
@@ -396,7 +400,7 @@ pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, 
         sq(&runner),
     );
     let mut parts: Vec<String> = vec!["ssh".into()];
-    parts.extend(SSH_OPTS.iter().map(|s| sq(s)));
+    parts.extend(SSH_OWN_OPTS.iter().map(|s| sq(s)));
     parts.push(sq(&m.ssh));
     parts.push(RUN_ID_PART.into());
     parts.push(sq(&script));
@@ -406,6 +410,11 @@ pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, 
 /// The command of a job that follows the run of job `run_id` instead of starting its own: `cmd` (the original job's command) with its
 /// run ID fixed. A command without [`RUN_ID_PART`] was registered before runs were detached, so its run cannot be found.
 pub fn reattach_command(cmd: &str, run_id: &str) -> Result<String> {
+    // a follower's own command already names the run: following it again is the same command (21 Dec 2026: refused before)
+    let fixed = format!("'J={run_id}; '");
+    if cmd.matches(&fixed).count() == 1 && cmd.matches(RUN_ID_PART).count() == 0 {
+        return Ok(cmd.to_string());
+    }
     if cmd.matches(RUN_ID_PART).count() != 1 || !run_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return err(format!("job reattach: {run_id} was started before cluster runs were detached (job 0.1.3), so its run on the machine cannot be followed"));
     }
@@ -521,7 +530,7 @@ fn fetch_results(ssh: &[&str], rsync: &[&str], machines: (&Path, &[String]), rec
         None => Path::new(cwd).join("results"),
     };
     std::fs::create_dir_all(&dest).map_err(|e| Error::io("create", &dest, e))?;
-    let e_arg = ssh.iter().chain(SSH_OPTS.iter()).map(|s| sq(s)).collect::<Vec<_>>().join(" ");
+    let e_arg = ssh.iter().chain(SSH_OWN_OPTS.iter()).map(|s| sq(s)).collect::<Vec<_>>().join(" ");
     let mut got: Vec<String> = Vec::new();
     for g in patterns {
         let r = Command::new(rsync[0])
@@ -611,6 +620,14 @@ mod tests {
         assert_eq!(r.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&r.stderr).contains("ended without writing its exit code"));
         assert_eq!(stop_remote(&ssh, &m, "proj", "1220-000000-none").unwrap(), format!("no running run found in {}/w/proj/.job/1220-000000-none", remote.display()));
+    }
+
+    #[test]
+    fn a_follower_can_be_reattached_again() {
+        let first = format!("ssh node1 {RUN_ID_PART}'run'");
+        let follower = reattach_command(&first, "1221-173917-5e74").unwrap();
+        assert_eq!(reattach_command(&follower, "1221-173917-5e74").unwrap(), follower);
+        assert!(reattach_command(&follower, "1221-000000-other").is_err(), "a follower of one run cannot follow another");
     }
 
     #[test]
@@ -872,7 +889,8 @@ mod tests {
         let r = run(&argv.replacen("python", "echo", 1));
         assert_eq!(String::from_utf8_lossy(&r.stdout).trim(), "-c print('a b')", "{}", String::from_utf8_lossy(&r.stderr));
         // the script has the options of cluster_status.py and the nice level
-        assert!(cmd.contains("ControlMaster=auto") && cmd.contains("nice -n 5"));
+        // its own connection, never another job's shared one, and the nice level
+        assert!(cmd.contains("ControlPath=none") && !cmd.contains("ControlMaster=auto") && cmd.contains("nice -n 5"));
         // $JOB_CODE and $HOME in a word expand on the machine; other `$` text stays literal
         let r = run(&remote_command(&m, "~/w/h_abc", "proj", 4, &["echo".into(), "$JOB_CODE/a.py".into(), "${HOME}|$JOB_CODEX|$PATHX|it's".into()], 5));
         assert_eq!(String::from_utf8_lossy(&r.stdout).trim(), format!("{0}/w/h_abc/a.py {0}|$JOB_CODEX|$PATHX|it's", remote.display()), "{}", String::from_utf8_lossy(&r.stderr));
