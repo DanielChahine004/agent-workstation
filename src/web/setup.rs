@@ -169,6 +169,7 @@ pub fn account(s: &Search) -> Value {
     };
     let v: Value = match serde_json::from_str(o.stdout.trim()) {
         Ok(v) => v,
+        // fallback: the last line it printed is quoted as the reason; one that printed nothing gets a fixed text
         Err(_) => return json!({"error": format!("claude auth status gave no account (this Claude Code may be too old): {}", o.stderr.trim().lines().last().or_else(|| o.stdout.trim().lines().last()).unwrap_or("no output"))}),
     };
     let plan = v.get("planTier").or_else(|| v.get("subscriptionType")).cloned().unwrap_or(Value::Null); // fallback: a missing plan is shown as no plan
