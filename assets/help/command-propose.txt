@@ -3,9 +3,11 @@ usage: job command propose [-h] --title TITLE --why WHY --back BACK [--dir DIR]
 
 Files a card and runs nothing. The user sees the exact command, your reason and, for rm and
 git clean, every file it would delete; Run on the card runs it, and you get the result as a message.
-One plain command by a compiled program: no shell, script, sudo, pipe or wrapper (register a script
-with job run --hold). Refused: sealed or frozen folders, .git, Claude's own settings, hooks and
-rules, the workstation's own records, and whatever the config key command_never names.
+A card takes: rm [-r] PATH ..., git clean -f[dxX] [PATH ...], git push [--force | --force-with-lease
+| --delete] REMOTE REF ..., git branch -d|-D NAME ..., git tag -d NAME ... Options go first. For
+anything else register a script with job run --hold. Refused: sealed or frozen folders, .git,
+Claude's own settings, hooks and rules, the workstation's own records, system folders, and a push to
+an address the config key command_never names.
 
 options:
   -h, --help     show this help message and exit

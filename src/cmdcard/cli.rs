@@ -55,7 +55,8 @@ pub fn cmd_command(ctx: &Ctx, args: &[String]) -> Res<i32> {
             println!("{}", line(&r));
             match r["effect"]["files"].as_u64() {
                 Some(n) => println!("would delete {n} files, {}", super::run::size(r["effect"]["bytes"].as_u64().expect("a deletion has a size"))),
-                None => println!("not a deletion: the card says that the workstation cannot list what this changes"),
+                None if r["to"] != "" => println!("would push to {}", r["to"].as_str().expect("an address is text")),
+                None => {}
             }
             println!("Nothing has run. The user runs it with Run on the dashboard's Map; you then get its result.");
         }

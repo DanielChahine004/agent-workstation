@@ -8,6 +8,8 @@ use std::sync::Mutex;
 
 const TOKEN_S: f64 = 1800.0;
 const TOKEN_MAX: usize = 20;
+/// How far the clock may step back between a token's making and its use (a WSL clock is corrected by about a second now and then).
+const CLOCK_BACK_S: f64 = 5.0;
 
 #[derive(Default)]
 pub struct PageTokens {
@@ -34,7 +36,7 @@ impl PageTokens {
     pub fn issue(&self, now: f64) -> String {
         let tok = random_token();
         let mut m = self.tokens.lock().expect("token lock");
-        m.retain(|_, t| (0.0..TOKEN_S).contains(&(now - *t)));
+        m.retain(|_, t| (-CLOCK_BACK_S..TOKEN_S).contains(&(now - *t)));
         m.insert(tok.clone(), now);
         while m.len() > TOKEN_MAX {
             let oldest = m.iter().min_by(|a, b| a.1.total_cmp(b.1)).map(|(k, _)| k.clone()).expect("the map is not empty");
@@ -52,7 +54,7 @@ impl PageTokens {
         let tok = tok?;
         let mut m = self.tokens.lock().expect("token lock");
         let t = *m.get(tok)?;
-        if !(0.0..TOKEN_S).contains(&(now - t)) {
+        if !(-CLOCK_BACK_S..TOKEN_S).contains(&(now - t)) {
             return None;
         }
         m.remove(tok);
@@ -66,7 +68,7 @@ impl PageTokens {
 
     /// Is the token live (not used up)?
     pub fn is_live(&self, tok: Option<&str>, now: f64) -> bool {
-        tok.is_some_and(|t| self.tokens.lock().expect("token lock").get(t).is_some_and(|m| (0.0..TOKEN_S).contains(&(now - *m))))
+        tok.is_some_and(|t| self.tokens.lock().expect("token lock").get(t).is_some_and(|m| (-CLOCK_BACK_S..TOKEN_S).contains(&(now - *m))))
     }
 }
 
@@ -87,6 +89,9 @@ mod tests {
         assert_eq!(p.take(Some(&t), 1000.0 + 1800.0), None, "good for 30 minutes");
         assert_eq!(p.take(Some("forged"), 1000.0), None);
         assert_eq!(p.take(None, 1000.0), None);
+        let t = p.issue(1000.0);
+        p.issue(998.9);
+        assert_eq!(p.take(Some(&t), 998.9), Some(1000.0), "a clock that stepped back a second keeps the token");
     }
 
     #[test]

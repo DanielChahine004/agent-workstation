@@ -64,7 +64,7 @@ pub struct Config {
     pub project_aliases: Vec<(String, String)>,
     /// Machines `job run --on` never uses, whatever the machine list says (`never_on`): hosts that banned this PC.
     pub never_on: Vec<String>,
-    /// Text no command card may hold, nor the address of a remote it pushes to (`command_never`), matched without case.
+    /// Addresses no command card pushes to (`command_never`): text such as `github.com/owner/`, matched without case.
     pub command_never: Vec<String>,
     /// SSH aliases of the cluster machines drawn on the Map (`cluster_nodes`); none means no cluster view.
     pub cluster_nodes: Vec<String>,

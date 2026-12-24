@@ -1,5 +1,5 @@
-//! Running a tapped card: the program itself with its arguments, no shell, in its own process group, for at most ten minutes. It is not a
-//! managed job on purpose: `job again` would let an agent run it a second time without a tap.
+//! Running a tapped card: a deletion removes the listed files itself; anything else is the system's git with its arguments, no shell, in its
+//! own process group, for at most ten minutes. It is not a managed job on purpose: `job again` would let an agent run it again without a tap.
 
 use super::effect::Deletion;
 use super::{rules, CardError, OUT_MAX};
@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 pub const LIMIT_S: f64 = 600.0;
 
 pub struct Job {
-    pub program: PathBuf,
     pub args: Vec<String>,
     pub dir: PathBuf,
     pub deletion: Option<Deletion>,
@@ -55,10 +54,19 @@ fn read_end(p: &std::path::Path) -> std::io::Result<Vec<u8>> {
 
 /// Run it and wait. `limit_s` is [`LIMIT_S`] outside tests.
 pub fn run(j: &Job, limit_s: f64) -> Result<Ended, CardError> {
+    if let Some(d) = &j.deletion {
+        let (all, r) = (d.files().count(), d.remove());
+        let freed = format!("{} deleted, {} freed", count(r.files), size(r.bytes));
+        if r.problems.is_empty() {
+            return Ok(Ended { ok: true, result: format!("{freed}."), out: String::new() });
+        }
+        let out: Vec<char> = r.problems.join("\n").chars().take(OUT_MAX).collect();
+        return Ok(Ended { ok: false, result: format!("{freed}, {} not deleted.", count(all - r.files)), out: out.into_iter().collect() });
+    }
     let bad = |what: &str, e: std::io::Error| CardError::new(500, format!("{what}: {e}"));
     // a file, not a pipe: a program it leaves in the background would hold a pipe open for ever
     let log = std::fs::File::create(&j.log).map_err(|e| bad("cannot write its output file", e))?;
-    let mut c = Command::new(&j.program);
+    let mut c = Command::new(rules::system("git")?);
     rules::clean(&mut c).args(&j.args).current_dir(&j.dir).process_group(0);
     c.stdout(log.try_clone().map_err(|e| bad("cannot write its output file", e))?).stderr(log);
     let mut child = c.spawn().map_err(|e| bad("it could not start", e))?;
@@ -85,9 +93,5 @@ pub fn run(j: &Job, limit_s: f64) -> Result<Ended, CardError> {
         // fallback: no exit code means that a signal ended it
         st.code().map_or("Stopped by a signal".to_string(), |c| format!("Failed with exit code {c}"))
     };
-    let Some(d) = &j.deletion else { return Ok(Ended { ok: st.success() && !late, result: format!("{end}."), out }) };
-    let (all, left) = (d.files().count(), d.left());
-    let ok = st.success() && !late && left == 0;
-    let result = if ok { format!("{} deleted, {} freed.", count(all), size(d.bytes())) } else { format!("{end}: {} deleted, {} still there.", count(all - left), left) };
-    Ok(Ended { ok, result, out })
+    Ok(Ended { ok: st.success() && !late, result: format!("{end}."), out })
 }
