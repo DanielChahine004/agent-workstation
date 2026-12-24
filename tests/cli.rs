@@ -434,3 +434,37 @@ fn an_unported_command_runs_in_the_configured_python_cli_with_a_logged_fallback(
     assert_eq!(o.status.code(), Some(1));
     assert!(text(&o.stderr).contains("cannot run the Python CLI `/nonexistent/python-cli` (config key python_cli)"), "{}", text(&o.stderr));
 }
+
+#[test]
+fn a_scoring_run_is_recorded_listed_and_kept_by_again() {
+    if common::skip_without_systemd("a_scoring_run_is_recorded_listed_and_kept_by_again") {
+        return;
+    }
+    let mut fx = Fx::new("score");
+    let (o, s) = fx.run(&["--hold", "--score"], &["echo", "scored"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let (_, p) = fx.run(&["--hold"], &["echo", "plain"]);
+    let show = |id: &str| -> serde_json::Value { serde_json::from_slice(&fx.job(&["show", id]).stdout).unwrap() };
+    assert_eq!(show(&s).get("score"), Some(&serde_json::Value::Bool(true)));
+    assert_eq!(show(&p).get("score"), None);
+    // the table (`ls -a`) and the short rows (`ls --by`) both mark the scoring run, and only it
+    for args in [&["ls", "-a"][..], &["ls", "--by", "cli-test"][..]] {
+        let out = text(&fx.job(args).stdout);
+        let line = |id: &str| out.lines().find(|l| l.starts_with(id)).unwrap_or_else(|| panic!("{args:?}: no {id} in {out}")).to_string();
+        assert!(line(&s).contains("[scoring] "), "{args:?}: {out}");
+        assert!(!line(&p).contains("scoring"), "{args:?}: {out}");
+    }
+    let rows: serde_json::Value = serde_json::from_slice(&fx.job(&["ls", "--json"]).stdout).unwrap();
+    let row = |id: &str| rows.as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone();
+    assert_eq!(row(&s).get("score"), Some(&serde_json::Value::Bool(true)));
+    assert_eq!(row(&p).get("score"), None);
+    // `job again` keeps the flag
+    fx.job(&["stop", &s]);
+    let again = text(&fx.job(&["again", &s]).stdout);
+    let c = again.split_whitespace().next().unwrap().to_string();
+    fx.ids.push(c.clone());
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &c]).stdout).unwrap();
+    assert_eq!(show.get("score"), Some(&serde_json::Value::Bool(true)), "{again}");
+    let help = text(&fx.job(&["run", "--help"]).stdout);
+    assert!(help.contains("  --score            this run scores against held-out truth (only it may read sealed/ folders)\n"), "{help}");
+}

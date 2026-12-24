@@ -1,8 +1,8 @@
 usage: job run [-h] [--why WHY] [--by BY] [--name NAME] [--project PROJECT] [--cwd CWD] [--gpu]
                [--on MACHINE] [--code COMMIT] [--fetch GLOB] [--fetch-to DIR] [--share]
                [--eta ETA] [--review FILE] [--threads THREADS] [--after ID] [--hold] [--auto-ok]
-               [--out PATH] [--disk SIZE] [--mem MEM] [--force-mem] [--check] [--nice NICE]
-               [--retry] [--follow | --wait]
+               [--out PATH] [--disk SIZE] [--mem MEM] [--force-mem] [--check] [--score]
+               [--nice NICE] [--retry] [--follow | --wait]
                ...
 
 positional arguments:
@@ -48,6 +48,7 @@ options:
   --check            this run is a check (tests, a lint, a review script): if it exits above 0 the
                      job reads "check said no", not a fault; a signal, time limit, memory kill or
                      missing program still counts as broken
+  --score            this run scores against held-out truth (only it may read sealed/ folders)
   --nice NICE
   --retry            run even if this exact command failed within a minute 3 times in the last
                      hour
