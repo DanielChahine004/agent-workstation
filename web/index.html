@@ -6519,7 +6519,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
         if (o.state === "planned" && (typeof o[k] !== "string" || !o[k] || [...o[k]].length > lim)) bad(n, `a planned step needs "${k}" in at most ${lim} characters`);
         if (o.state !== "planned" && o[k] !== undefined) bad(n, `"${k}" belongs to planned steps only`);
       }
-      if (o.ok !== undefined && (o.state !== "planned" || !o.ok || typeof o.ok.at !== "string")) bad(n, `"ok" is {"at": time}, on a planned step, set by the Approve tap`);
+      if (o.ok !== undefined && (!o.ok || typeof o.ok.at !== "string")) bad(n, `"ok" is {"at": time}, set by the Approve tap; a step keeps it after it leaves planned`);
       if (o.wait !== undefined && (typeof o.wait !== "string" || !o.wait || [...o.wait].length > 200)) bad(n, `"wait" must be what the step needs from the user in at most 200 characters`);
       if (o.options !== undefined && (o.wait === undefined || !Array.isArray(o.options) || !o.options.length || o.options.length > 3 || o.options.some((x) => typeof x !== "string" || !x || [...x].length > 24)))
         bad(n, `"options" goes with "wait": 1 to 3 answers of at most 24 characters`);

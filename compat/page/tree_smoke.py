@@ -48,6 +48,8 @@ def lines(steps):
             o["result"] = result
         if id == "f7":
             o.update(question="Does one static image do as well as the time frames?", plan="Rerun the made-up fields with one summed image.", decides="Whether the method needs time frames.")
+        if id == "f1":
+            o["ok"] = {"at": "2026-12-01T00:00:00Z"}   # approved while planned, then run and kept: the approval stays as history
         if id == "f8":
             o.update(wait="Say whether to send the made-up app to the made-up collaborator.", options=["Yes, send it", "Not now"])
         if id == "f2":
