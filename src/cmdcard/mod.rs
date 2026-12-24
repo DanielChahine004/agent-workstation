@@ -99,9 +99,6 @@ pub fn shown_hash(r: &Value) -> Result<String, CardError> {
     Ok(sha256::hex(parts.join("\0").as_bytes()))
 }
 
-/// The most files the full list names; the card says how many more there are.
-const LIST_MAX: usize = 20_000;
-
 impl Store {
     pub fn of(ctx: &crate::cli::ctx::Ctx) -> Store {
         let mut own = vec![ctx.state.dir().to_path_buf()];
@@ -185,7 +182,15 @@ impl Store {
                 r["result"] = json!("The dashboard stopped while it ran, so part of it may be done.");
             }
         }
-        recs.retain(|r| r["done_t"].as_f64().is_none_or(|t| now - t <= KEEP_S));
+        let old = |r: &Value| r["done_t"].as_f64().is_some_and(|t| now - t > KEEP_S);
+        // a card's lock file goes with its record, never before: a file replaced under a run would read as a free lock
+        for r in recs.iter().filter(|r| _l.is_some() && old(r)) {
+            match std::fs::remove_file(self.run_lock(text(r, "id")?)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return refuse(500, format!("cannot remove a card's lock file: {e}")),
+                _ => {} // fallback: a card that was never tapped has no lock file
+            }
+        }
+        recs.retain(|r| !old(r));
         if _l.is_some() && recs != before {
             self.save(&recs)?;
         }
@@ -199,12 +204,7 @@ impl Store {
     /// Whether the dashboard that ran this card is gone: it holds the card's lock for as long as the command runs, however long that is.
     fn stopped(&self, r: &Value) -> Result<bool, CardError> {
         let p = self.run_lock(text(r, "id")?);
-        // held until the file is gone, so that nobody locks a file that is about to go
-        let free = FileLock::try_acquire(&p).map_err(|e| CardError::new(500, e.to_string()))?;
-        if free.is_some() {
-            std::fs::remove_file(&p).map_err(|e| CardError::new(500, format!("cannot remove {}: {e}", p.display())))?;
-        }
-        Ok(free.is_some())
+        Ok(FileLock::try_acquire(&p).map_err(|e| CardError::new(500, e.to_string()))?.is_some())
     }
 
     /// Change the card `id` under the lock.
@@ -236,7 +236,7 @@ impl Store {
         let name = |e: &effect::Entry| e.path.strip_prefix(&dir).unwrap_or(&e.path).display().to_string(); // fallback: a file outside the card's folder shows its full path
         // the empty folders first: nothing else on the card names them
         let all: Vec<Value> = d.empties().into_iter().map(|e| json!([format!("{}/", name(e)), null])).chain(d.files().map(|e| json!([name(e), e.bytes]))).collect();
-        Ok(json!({"files": &all[..all.len().min(LIST_MAX)], "more": all.len().saturating_sub(LIST_MAX), "same": r["effect"]["hash"] == d.hash()}))
+        Ok(json!({"files": all, "more": 0, "same": r["effect"]["hash"] == d.hash()}))
     }
 
     /// The user's tap: claim the card if it is the one the user saw (`shown`), check it all again, and hand back what to run. When the files
@@ -246,14 +246,8 @@ impl Store {
             return refuse(404, format!("no command card {id}"));
         }
         let Some(lock) = FileLock::try_acquire(&self.run_lock(id)).map_err(|e| CardError::new(500, e.to_string()))? else { return refuse(409, "this card is running") };
-        match self.claimed(id, shown, now) {
-            Ok((rec, c, dir)) => Ok((rec, run::Job { args: c.git.map(|g| g.args).unwrap_or_default(), lock, dir, deletion: c.deletion, log: self.state.dir().join(format!("command_card_{id}.log")) })), // fallback: a deletion of files asks nothing of git
-            Err(e) => {
-                let p = self.run_lock(id);
-                std::fs::remove_file(&p).map_err(|x| CardError::new(500, format!("{e}; and cannot remove {}: {x}", p.display())))?;
-                Err(e)
-            }
-        }
+        let (rec, c, dir) = self.claimed(id, shown, now)?;
+        Ok((rec, run::Job { args: c.git.map(|g| g.args).unwrap_or_default(), lock, dir, deletion: c.deletion, log: self.state.dir().join(format!("command_card_{id}.log")) })) // fallback: a deletion of files asks nothing of git
     }
 
     fn claimed(&self, id: &str, shown: &str, now: f64) -> Result<(Value, Checked, PathBuf), CardError> {
@@ -300,16 +294,13 @@ impl Store {
 
     /// Store how the command ended.
     pub fn finish(&self, id: &str, e: &run::Ended, now: f64) -> Result<Value, CardError> {
-        let p = self.run_lock(id);
-        let out = self.change(id, |r| {
+        self.change(id, |r| {
             r["status"] = json!(if e.ok { "done" } else { "failed" });
             r["done_t"] = json!(now);
             r["result"] = json!(e.result);
             r["out"] = json!(e.out);
             Ok(r.clone())
-        })?;
-        std::fs::remove_file(&p).map_err(|e| CardError::new(500, format!("cannot remove {}: {e}", p.display())))?;
-        Ok(out)
+        })
     }
 
     /// Note whether the session that asked got the result.

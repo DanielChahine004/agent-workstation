@@ -10,7 +10,8 @@ use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-pub const FILES_MAX: usize = 200_000;
+/// The most files and folders one card deletes: as many as its list shows.
+pub const FILES_MAX: usize = 20_000;
 const GROUPS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,7 +60,7 @@ impl Deletion {
         self.entries.iter().filter(|e| !e.dir)
     }
 
-    /// Folders that hold no listed file, the outermost only: a file's path does not tell that they go.
+    /// Folders that hold no listed file: a file's path does not tell that they go.
     pub fn empties(&self) -> Vec<&Entry> {
         let mut holds: std::collections::HashSet<&Path> = Default::default();
         for f in self.files() {
@@ -68,13 +69,7 @@ impl Deletion {
                 up = p.parent();
             }
         }
-        let mut out: Vec<&Entry> = vec![];
-        for e in self.entries.iter().filter(|e| e.dir && !holds.contains(e.path.as_path())) {
-            if !out.last().is_some_and(|o| e.path.starts_with(&o.path)) {
-                out.push(e);
-            }
-        }
-        out
+        self.entries.iter().filter(|e| e.dir && !holds.contains(e.path.as_path())).collect()
     }
 
     pub fn bytes(&self) -> u64 {
@@ -163,15 +158,15 @@ fn walk(root: &Path, own: &[PathBuf], out: &mut Vec<Entry>) -> Result<(), CardEr
         if *dev.get_or_insert(e.ino.0) != e.ino.0 {
             return refuse(400, format!("{} is another drive mounted inside the folder", p.display()));
         }
-        if out.len() >= FILES_MAX {
-            return refuse(400, format!("more than {FILES_MAX} files: split the deletion"));
-        }
         if e.dir {
             if is_repository(&p) {
                 return refuse(400, format!("nothing may be deleted there: {} is a git repository", p.display()));
             }
             for n in std::fs::read_dir(&p).map_err(bad)? {
                 todo.push(n.map_err(bad)?.path());
+                if out.len() + todo.len() >= FILES_MAX {
+                    return refuse(400, format!("more than {FILES_MAX} files and folders: split the deletion"));
+                }
             }
         }
         out.push(e);
@@ -227,6 +222,9 @@ pub fn of(form: &Form, dir: &Path, keep: &[PathBuf], own: &[PathBuf]) -> Result<
             return refuse(400, format!("nothing may be deleted there: {} is a git repository", g.display()));
         }
         walk(&real, own, &mut entries)?;
+    }
+    if entries.len() > FILES_MAX {
+        return refuse(400, format!("more than {FILES_MAX} files and folders: split the deletion"));
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     entries.dedup_by(|a, b| a.path == b.path);

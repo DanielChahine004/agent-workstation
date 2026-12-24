@@ -188,6 +188,12 @@ fn a_card_takes_only_its_short_list_and_nothing_protected() {
     git(&f.repo, &["remote", "add", "up", "git@github.com:Blocked/thing.git"]);
     git(&f.repo, &["remote", "add", "port", "ssh://git@github.com:22/blocked/thing.git"]);
     git(&f.repo, &["remote", "add", "run", "ext::sh -c id"]);
+    git(&f.repo, &["init", "-q", "--bare", f.dir.join("bare").to_str().unwrap()]);
+    git(&f.repo, &["init", "-q", "--bare", f.dir.join("frozen/r.git").to_str().unwrap()]);
+    git(&f.repo, &["remote", "add", "fz", f.dir.join("frozen/r.git").to_str().unwrap()]);
+    git(&f.repo, &["remote", "add", "many", f.dir.join("bare").to_str().unwrap()]);
+    git(&f.repo, &["remote", "set-url", "--add", "--push", "many", f.dir.join("bare").to_str().unwrap()]);
+    git(&f.repo, &["remote", "set-url", "--add", "--push", "many", "git@example.com:a/b.git"]);
     git(&f.repo, &["remote", "add", "up2", "git@github.com:/Blocked/thing.git"]);
     git(&f.repo, &["remote", "add", "up3", "https://github.com//blocked/thing"]);
     git(&f.repo, &["remote", "add", "up4", "https://github.com/%42locked/thing"]);
@@ -205,14 +211,18 @@ fn a_card_takes_only_its_short_list_and_nothing_protected() {
         ("git push up main".into(), "command_never"),
         ("git push port main".into(), "command_never"),
         ("git push up2 main".into(), "command_never"),
-        ("git push up3 main".into(), "command_never"),
-        ("git push up4 main".into(), "command_never"),
+        ("git push up3 main".into(), "not one a card can show"),
         ("git push o '@{-1}'".into(), "plain branch"),
+        ("git push fz HEAD:x".into(), "frozen folder"),
+        ("git push many HEAD:x".into(), "several addresses"),
+        ("git push -u o HEAD:x".into(), list),
+        ("git push --force-with-lease o HEAD:x".into(), "fetch o first"),
         ("git push o HEAD".into(), "HEAD:BRANCH"),
         ("git push o nosuch".into(), "no branch or tag"),
         ("git push o 'refs/heads/*:refs/heads/*'".into(), "plain branch"),
         ("git branch -D '@{-1}'".into(), "plain branch"),
         ("git branch -D nosuch".into(), "no branch nosuch"),
+        ("git push up4 main".into(), "not one a card can show"),
         (format!("rm -r {d}/store.git/objects/a"), "git repository"),
         ("rm 'a\u{34f}b'".into(), "hidden character"),
         ("rm 'a\u{fe0f}b'".into(), "hidden character"),
@@ -429,7 +439,7 @@ fn a_push_does_only_what_its_card_says_whatever_git_is_set_to() {
     git(&f.repo, &["commit", "-q", "--allow-empty", "-m", "y"]);
     git(&f.repo, &["tag", "-a", "-m", "t", "extra"]);
     // ordinary settings that would send feature to main, map it elsewhere, and add the tag
-    for (k, v) in [("push.default", "upstream"), ("branch.feature.remote", "o"), ("branch.feature.merge", "refs/heads/main"), ("remote.o.push", "refs/heads/feature:refs/heads/other"), ("push.followTags", "true"), ("submodule.recurse", "true"), ("push.recurseSubmodules", "on-demand")] {
+    for (k, v) in [("push.default", "upstream"), ("branch.feature.remote", "o"), ("branch.feature.merge", "refs/heads/main"), ("remote.o.push", "refs/heads/feature:refs/heads/other"), ("remote.o.receivepack", "false #"), ("remote.o.mirror", "true"), ("push.pushOption", "x"), ("push.followTags", "true"), ("submodule.recurse", "true"), ("push.recurseSubmodules", "on-demand")] {
         git(&f.repo, &["config", k, v]);
     }
     let main = out(&bare, &["rev-parse", "main"]);
@@ -479,9 +489,9 @@ fn empty_folders_are_listed_and_counted() {
     let f = fx("empty");
     std::fs::create_dir_all(f.repo.join("e1/e2")).unwrap();
     let r = f.file("rm -r e1 out").unwrap();
-    assert_eq!((r["effect"]["files"].as_u64(), r["effect"]["empty"].as_u64()), (Some(1), Some(1)));
+    assert_eq!((r["effect"]["files"].as_u64(), r["effect"]["empty"].as_u64()), (Some(1), Some(2)));
     let l = f.store().files(r["id"].as_str().unwrap()).unwrap();
-    assert_eq!((l["files"][0][0].as_str(), l["files"][1][0].as_str()), (Some("e1/"), Some("out/three.o")));
+    assert_eq!((l["files"][0][0].as_str(), l["files"][1][0].as_str(), l["files"][2][0].as_str()), (Some("e1/"), Some("e1/e2/"), Some("out/three.o")));
     assert_eq!(f.tap(&r).0, 200);
     assert!(f.ended(&r)["result"].as_str().unwrap().starts_with("1 file and 3 folders deleted"), "{}", f.ended(&r));
 }
@@ -494,13 +504,74 @@ fn a_very_deep_folder_and_a_very_full_one_are_listed_on_a_servers_small_stack() 
         deep.push("d");
     }
     std::fs::create_dir_all(&deep).unwrap();
-    for i in 0..20_000 {
+    for i in 0..18_000 {
         std::fs::write(f.repo.join(format!("tmp/f{i}")), "").unwrap();
     }
     let t = std::time::Instant::now();
     let (dir, repo, app) = (f.dir.clone(), f.repo.clone(), f.app.clone());
     let r = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || Fx { app, dir, repo }.file("rm -r tmp").unwrap()).unwrap().join().unwrap();
-    assert_eq!(r["effect"]["files"], 20_000);
+    assert_eq!(r["effect"]["files"], 18_000);
     assert!(t.elapsed().as_secs() < 15, "{:?}", t.elapsed());
+    for i in 0..2_000 {
+        std::fs::write(f.repo.join(format!("tmp/g{i}")), "").unwrap();
+    }
+    assert!(f.file("rm -rf tmp").unwrap_err().msg.contains("split the deletion"), "a card never deletes more than its list shows");
     f.store().dismiss(r["id"].as_str().unwrap(), job::core::when::now()).unwrap();
+}
+
+#[test]
+fn no_spelling_of_an_address_gets_past_the_ones_never_pushed_to() {
+    let f = fx("spelling");
+    git(&f.repo, &["remote", "add", "x", "."]);
+    let mut wrong = vec![];
+    for u in [
+        "[git@github.com]:blocked/t.git", "git@[github.com]:blocked/t", "ssh://git@[github.com]/blocked/t", "[git@github.com:22]:blocked/t", "https://github.com/x/../blocked/t", "https://github.com/./blocked/t", "https://ｇithub.com/blocked/t",
+        "https://git%C2%ADhub.com/blocked/t", "git@140.82.121.4:blocked/t", "https://0x8c527904/blocked/t", "git@github.com:./blocked/t", "git@github.com:x/../blocked/t", "https://github.com/%2e/blocked/t", "https://github.com\\blocked/t",
+        "https://a#@github.com/blocked/t", "https://github.com./blocked/t", "HTTPS://github.com/blocked/t", "git://github.com/blocked/t", "http://github.com/blocked/t", "ftp://github.com/blocked/t", "file:///tmp", "GitHub.com:Blocked/t", "https://u:p@ss@github.com/a/b",
+    ] {
+        git(&f.repo, &["remote", "set-url", "x", u]);
+        if let Ok(r) = f.file("git push x HEAD:refs/heads/m") {
+            wrong.push(format!("{u}: {r}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    git(&f.repo, &["remote", "set-url", "x", "git@github.com:someone/t.git"]);
+    assert_eq!(f.file("git push x HEAD:refs/heads/m").unwrap()["to"], "git@github.com:someone/t.git");
+    for (k, v, back) in [("core.sshCommand", "ssh -o HostName=github.com", "core.sshCommand"), ("ssh.variant", "ssh", "ssh.variant"), ("url.git@github.com:blocked/.insteadOf", "git@github.com:someone/", "url.git@github.com:blocked/")] {
+        git(&f.repo, &["config", k, v]);
+        let e = f.file("git push x HEAD:refs/heads/n").unwrap_err();
+        assert!(["could send", "command_never"].iter().any(|w| e.msg.contains(w)), "{k}: {e}");
+        git(&f.repo, &["config", "--remove-section", back.rsplit_once('.').map_or(back, |(a, _)| if a.starts_with("url") { back } else { a })]);
+    }
+}
+
+#[test]
+fn a_push_changes_no_branch_here_and_a_lease_names_what_it_replaces() {
+    let f = fx("here");
+    let bare = f.dir.join("bare");
+    git(&f.repo, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+    git(&f.repo, &["remote", "add", "o", bare.to_str().unwrap()]);
+    git(&f.repo, &["branch", "-M", "main"]);
+    git(&f.repo, &["branch", "gone"]);
+    git(&f.repo, &["push", "-q", "o", "main", "gone"]);
+    git(&f.repo, &["fetch", "-q", "o"]);
+    git(&f.repo, &["commit", "-q", "--allow-empty", "--amend", "-m", "new"]);
+    let r = f.file("git push --force-with-lease o main").unwrap();
+    let was = out(&bare, &["rev-parse", "--short=10", "main"]);
+    assert!(r["does"][0].as_str().unwrap().ends_with(&format!("replacing what is there if that is still {}", was.trim())), "{r}");
+    // someone else pushed since: the lease stops the push
+    let other = out(&bare, &["commit-tree", "-m", "theirs", "main^{tree}"]);
+    let made = Command::new("git").arg("-C").arg(&bare).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "commit-tree", "-m", "theirs", "main^{tree}"]).output().unwrap();
+    let theirs = if other.is_empty() { String::from_utf8(made.stdout).unwrap() } else { other };
+    git(&bare, &["update-ref", "refs/heads/main", theirs.trim()]);
+    assert_eq!(f.tap(&r).0, 200);
+    assert_eq!(f.ended(&r)["status"], "failed");
+    assert_eq!(out(&bare, &["rev-parse", "main"]), theirs);
+    // a fetch rule that writes straight onto branches here
+    git(&f.repo, &["config", "remote.o.fetch", "+refs/heads/*:refs/heads/*"]);
+    let r = f.file("git push --delete o gone").unwrap();
+    assert_eq!(f.tap(&r).0, 200);
+    assert_eq!(f.ended(&r)["status"], "done");
+    assert_eq!(out(&bare, &["for-each-ref", "--format=%(refname)"]), "refs/heads/main\n");
+    assert!(out(&f.repo, &["for-each-ref", "--format=%(refname)", "refs/heads"]).contains("refs/heads/gone"), "the branch here stays");
 }

@@ -28,7 +28,7 @@ pub enum Form {
 /// What git is asked, spelled out so that no git setting changes where it goes or what it touches.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GitRun {
-    /// Every address a push goes to; empty for a deletion here.
+    /// The address a push goes to; empty for a deletion here.
     pub to: String,
     /// One line for each branch or tag, with its commit: what the card shows, and what must still hold at the tap.
     pub does: Vec<String>,
@@ -120,26 +120,74 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String, CardError> {
     String::from_utf8(o.stdout).map_err(|_| CardError::new(400, "git printed a name that is not text"))
 }
 
-/// An address as `host/owner/repo`: lower case, percent codes read, no user, port or doubled slash, and an ssh alias as the host it stands for.
-fn plain_address(url: &str) -> Result<String, CardError> {
-    let (scheme, rest) = url.split_once("://").map_or(("", url), |(s, r)| (s, r)); // fallback: with no scheme it is git's short ssh form, or a folder
-    if scheme.is_empty() && (url.starts_with(['/', '.']) || !url.contains(':')) {
-        return Ok(url.to_lowercase());
+/// Where a push goes.
+struct Address {
+    /// What git gets, and what the card shows: the same without a user or password in an https address.
+    url: String,
+    shown: String,
+}
+
+/// An address in one of the few forms a card takes. Anything else is refused, since git, curl and ssh each read more spellings than a list of
+/// bad ones could name: a host of plain letters, a path without `.`, `..`, percent codes or doubled slashes, https or ssh or a folder here.
+fn address(url: &str, dir: &Path, never: &[String]) -> Result<Address, CardError> {
+    static FORMS: OnceLock<[Regex; 3]> = OnceLock::new();
+    let [https, ssh, short] = FORMS.get_or_init(|| {
+        let host = r"(?<host>[A-Za-z0-9][A-Za-z0-9.-]*)";
+        let path = r"(?<path>~?[A-Za-z0-9_][A-Za-z0-9._~+-]*(?:/[A-Za-z0-9._~+-]+)*/?)";
+        let user = r"(?:(?<user>[A-Za-z0-9_][A-Za-z0-9._-]*)@)?";
+        [
+            format!(r"^https://(?:(?<user>[A-Za-z0-9._~%:+!$-]*)@)?{host}(?::(?<port>\d+))?/{path}$"),
+            format!(r"^ssh://{user}{host}(?::(?<port>\d+))?/{path}$"),
+            format!(r"^{user}{host}:/?{path}$"),
+        ]
+        .map(|r| Regex::new(&r).expect("fixed pattern"))
+    });
+    let odd = || CardError::new(400, "the remote's address is not one a card can show: it takes https://HOST/PATH, ssh://[USER@]HOST/PATH, [USER@]HOST:PATH or a folder, plainly written");
+    if hidden_text(url) || url.is_empty() || url.starts_with('-') {
+        return Err(odd());
     }
-    let rest = String::from_utf8(crate::web::docs::util::unquote_bytes(rest)).map_err(|_| CardError::new(400, format!("{url} is not an address a card can show")))?;
-    let cut = rest.find(if scheme.is_empty() { ':' } else { '/' }).unwrap_or(rest.len()); // fallback: an address with no path is all host
-    let (host, path) = rest.split_at(cut);
-    let host = host.rsplit('@').next().expect("rsplit yields a piece");
-    let host = host.split(':').next().expect("split yields a piece");
-    let ssh = scheme.is_empty() || scheme.contains("ssh");
-    let host = if ssh && !host.is_empty() && !host.starts_with('-') {
-        let o = ask(Command::new(system("ssh")?).args(["-G", "--", host]))?;
-        String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.strip_prefix("hostname ").map(String::from)).ok_or_else(|| CardError::new(400, format!("ssh does not know the host of {url}")))?
-    } else {
-        host.to_string()
+    if !url.contains(':') || url.starts_with(['/', '.']) {
+        let real = dir.join(url).canonicalize().map_err(|e| CardError::new(400, format!("cannot read {url}: {e}")))?;
+        let place: PathBuf = real.components().take_while(|c| c.as_os_str() != ".git").collect();
+        if let Some(w) = protected(&place, &[]) {
+            return refuse(400, format!("the push would change {w}"));
+        }
+        let url = real.to_str().filter(|u| !hidden_text(u)).ok_or_else(odd)?.to_string();
+        return Ok(Address { shown: url.clone(), url });
+    }
+    let (secure, m) = match https.captures(url) {
+        Some(m) => (true, m),
+        None => (false, ssh.captures(url).or_else(|| short.captures(url)).ok_or_else(odd)?),
     };
-    let path: Vec<&str> = path.split(['/', ':']).filter(|p| !p.is_empty()).collect();
-    Ok(format!("{}/{}", host.trim_end_matches('.'), path.join("/")).to_lowercase())
+    if m["path"].split('/').any(|p| p == "." || p == "..") {
+        return Err(odd());
+    }
+    let host = if secure {
+        m["host"].to_string()
+    } else {
+        // the host an ssh alias stands for
+        let mut c = Command::new(system("ssh")?);
+        c.arg("-G");
+        for (flag, part) in [("-l", "user"), ("-p", "port")] {
+            if let Some(v) = m.name(part) {
+                c.args([flag, v.as_str()]);
+            }
+        }
+        let o = ask(c.args(["--", &m["host"]]))?;
+        String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.strip_prefix("hostname ").map(String::from)).ok_or_else(|| CardError::new(400, format!("ssh does not know the host {}", &m["host"])))?
+    };
+    let host = host.trim_end_matches('.').to_lowercase();
+    if !never.is_empty() {
+        if host.rsplit('.').next().is_some_and(|l| l.starts_with(|c: char| c.is_ascii_digit())) || host.contains(':') {
+            return refuse(400, format!("{host} is a bare number address, which cannot be compared with command_never"));
+        }
+        let plain = format!("{host}/{}", m["path"].to_lowercase());
+        if let Some(n) = never.iter().find(|n| !n.is_empty() && plain.contains(&n.to_lowercase())) {
+            return refuse(400, format!("the push goes to {plain}, which the config key command_never refuses (`{n}`)"));
+        }
+    }
+    let shown = if secure { url.replacen(&format!("{}@", m.name("user").map_or("", |u| u.as_str())), "", 1) } else { url.to_string() }; // fallback: with no user there is nothing to leave out
+    Ok(Address { url: url.to_string(), shown })
 }
 
 /// A branch or tag name written plainly: nothing git reads as "the one before", a range, a pattern or a commit.
@@ -149,12 +197,12 @@ fn plain_name(n: &str) -> Result<(), CardError> {
     if ok && !n.contains("..") && !n.ends_with('.') && !n.contains("//") { Ok(()) } else { refuse(400, format!("{n:?} is not a plain branch or tag name")) }
 }
 
-/// The short commit a full ref (or HEAD) holds here, or None when there is no such ref.
+/// The commit a full ref (or HEAD) holds here, or None when there is no such ref.
 fn commit(dir: &Path, r: &str) -> Result<Option<String>, CardError> {
     if r == "HEAD" {
-        return Ok(Some(git(dir, &["rev-parse", "--short=10", "--verify", "HEAD^{commit}"])?.trim().to_string()));
+        return Ok(Some(git(dir, &["rev-parse", "--verify", "HEAD^{commit}"])?.trim().to_string()));
     }
-    let l = git(dir, &["for-each-ref", "--format=%(refname) %(objectname:short=10)", r])?;
+    let l = git(dir, &["for-each-ref", "--format=%(refname) %(objectname)", r])?;
     Ok(l.lines().find_map(|l| l.strip_prefix(r).and_then(|x| x.strip_prefix(' ')).map(String::from)))
 }
 
@@ -189,23 +237,23 @@ fn push(opts: &[&str], names: &[&str], dir: &Path, never: &[String]) -> Result<G
         return refuse(400, "name the branch or tag to push");
     }
     let urls = git(dir, &["remote", "get-url", "--push", "--all", remote])?;
-    for u in urls.lines() {
-        if hidden_text(u) || u.contains("::") || u.starts_with('-') {
-            return refuse(400, format!("the address of {remote} is not one a card can show: {u:?}"));
-        }
-        if !never.is_empty() {
-            let plain = plain_address(u)?;
-            if let Some(n) = never.iter().find(|n| !n.is_empty() && plain.contains(&n.to_lowercase())) {
-                return refuse(400, format!("{remote} pushes to {plain}, which the config key command_never refuses (`{n}`)"));
-            }
-        }
+    let [url] = urls.lines().collect::<Vec<_>>()[..] else { return refuse(400, format!("{remote} pushes to several addresses: push to a remote with one")) };
+    let to = address(url, dir, never)?;
+    // git gets the address itself, not the remote's name: a remote's settings could send the push elsewhere or change branches here. What could
+    // still rewrite a bare address is refused.
+    let set = git(dir, &["config", "--list", "--name-only", "-z"])?;
+    if let Some(k) = set.split('\0').find(|k| ["core.sshcommand", "ssh.variant"].contains(&k.to_lowercase().as_str())) {
+        return refuse(400, format!("git's setting {k} could send the push elsewhere"));
     }
-    // an address may carry a password: never shown, stored or sent on
-    static SECRET: OnceLock<Regex> = OnceLock::new();
-    let to = SECRET.get_or_init(|| Regex::new(r"://[^/@, ]*@").expect("fixed pattern")).replace_all(&urls.lines().collect::<Vec<_>>().join(", "), "://").into_owned();
+    let named = git(dir, &["remote"])?.lines().any(|r| r == to.url);
+    let rewritten = set.split('\0').filter(|k| k.starts_with("url.")).any(|k| git(dir, &["config", "--get-all", k]).is_ok_and(|v| v.lines().any(|p| to.url.starts_with(p))));
+    if named || rewritten {
+        return refuse(400, format!("git's settings would rewrite the address {}", to.shown));
+    }
     let delete = opts.iter().any(|o| ["-d", "--delete"].contains(o));
-    let force = if opts.iter().any(|o| o.contains("force") || *o == "-f") { ", replacing what is there" } else { "" };
-    let (mut does, mut specs) = (vec![], vec![]);
+    let lease = opts.contains(&"--force-with-lease");
+    let force = opts.iter().any(|o| ["-f", "--force"].contains(o));
+    let (mut does, mut specs, mut leases) = (vec![], vec![], vec![]);
     for r in refs {
         if delete {
             plain_name(r)?;
@@ -230,17 +278,33 @@ fn push(opts: &[&str], names: &[&str], dir: &Path, never: &[String]) -> Result<G
             None if from == "HEAD" => return refuse(400, "name the branch: HEAD:BRANCH"),
             None => from.clone(),
         };
-        does.push(format!("{} ({at}) goes to {} there{force}", spoken(&from), spoken(&to)));
-        specs.push(format!("{from}:{to}"));
+        let over = if lease {
+            // fallback: what this repository last saw there; a tag or a branch never fetched is refused below
+            let seen = to.strip_prefix("refs/heads/").map(|b| commit(dir, &format!("refs/remotes/{remote}/{b}"))).transpose()?.flatten();
+            let seen = seen.ok_or_else(|| CardError::new(400, format!("--force-with-lease needs to know what {} was: fetch {remote} first", spoken(&to))))?;
+            leases.push(format!("--force-with-lease={to}:{seen}"));
+            format!(", replacing what is there if that is still {}", brief(&seen))
+        } else if force {
+            ", replacing what is there".into()
+        } else {
+            String::new()
+        };
+        does.push(format!("{} ({}) goes to {} there{over}", spoken(&from), brief(&at), spoken(&to)));
+        specs.push(format!("{at}:{to}"));
     }
-    // git's settings may not add a tag, a submodule or a mirror to what the card shows
-    let mirror = format!("remote.{remote}.mirror=false");
-    let mut args: Vec<String> = ["-c", "push.followTags=false", "-c", "submodule.recurse=false", "-c", &mirror, "push", "--no-follow-tags", "--recurse-submodules=no"].iter().map(|s| s.to_string()).collect();
-    args.extend(opts.iter().filter(|o| !["-d", "--delete"].contains(o)).map(|o| o.to_string()));
+    // git's settings may not add a tag, a submodule or an option to what the card shows
+    let mut args: Vec<String> = ["-c", "push.followTags=false", "-c", "submodule.recurse=false", "-c", "push.pushOption=", "push", "--no-follow-tags", "--recurse-submodules=no", "--receive-pack=git-receive-pack"].iter().map(|s| s.to_string()).collect();
+    args.extend(opts.iter().filter(|o| ["-f", "--force", "--atomic"].contains(o)).map(|o| o.to_string()));
+    args.extend(leases);
     args.push("--".into());
-    args.push(remote.to_string());
+    args.push(to.url);
     args.extend(specs);
-    Ok(GitRun { to, does, args })
+    Ok(GitRun { to: to.shown, does, args })
+}
+
+/// The first ten characters of a commit.
+fn brief(c: &str) -> &str {
+    c.get(..10).unwrap_or(c) // fallback: a shorter one is shown whole
 }
 
 /// Read a command as one of the forms, or refuse it.
@@ -318,7 +382,7 @@ pub fn check(cmd: &[String], dir: &Path, never: &[String], own: &[PathBuf]) -> R
         }
         "push" => {
             for o in &opts {
-                if !["-f", "--force", "--force-with-lease", "--force-if-includes", "-d", "--delete", "-u", "--set-upstream", "--atomic"].contains(o) {
+                if !["-f", "--force", "--force-with-lease", "-d", "--delete", "--atomic"].contains(o) {
                     return unknown(o);
                 }
             }
@@ -338,7 +402,7 @@ pub fn check(cmd: &[String], dir: &Path, never: &[String], own: &[PathBuf]) -> R
                 plain_name(n)?;
                 let full = format!("refs/{}/{n}", if kind == "branch" { "heads" } else { "tags" });
                 let at = commit(dir, &full)?.ok_or_else(|| CardError::new(400, format!("this repository has no {kind} {n}")))?;
-                does.push(format!("deletes {kind} {n} ({at})"));
+                does.push(format!("deletes {kind} {n} ({})", brief(&at)));
             }
             let args = std::iter::once(kind).chain(opts.iter().copied()).chain(["--"]).chain(names.iter().copied()).map(String::from).collect();
             Ok(Form::Git(GitRun { to: String::new(), does, args }))
