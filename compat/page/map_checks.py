@@ -13,6 +13,12 @@ POLL_WAIT_MS = 2600   # the page polls /api/status every 2 s; Python's `polls(pa
 MIN_TEXT_PX, MAX_TEXT_PX = 10, 22   # the text sizes a drawing may show on a desktop page
 SHOT = os.environ.get("DESKTOP_MAP_SHOT")   # save the desktop Map here
 
+# What makes the page wider than the screen: [page width, screen width, the elements past the right edge]. 24 Dec 2026: one run
+# under load was too wide and eight repeats were not, so a check that fails says which element it was.
+WIDER_JS = """() => { const W=innerWidth, out=[...document.querySelectorAll('body *')].filter(e=>{const r=e.getBoundingClientRect(); if(!r.width||r.right<=W) return false; for(let p=e.parentElement;p&&p!==document.body;p=p.parentElement){const s=getComputedStyle(p); if(s.overflowX!=='visible') return false;} return true;}).map(e=>e.tagName+'#'+e.id+'.'+String(e.className.baseVal??e.className).slice(0,50)+' '+e.getBoundingClientRect().right.toFixed(2)+' '+(e.textContent||'').trim().slice(0,50));
+ return [document.documentElement.scrollWidth, W, out.slice(0,8)] }"""
+
+
 def _polls(v, n):
     v.wait_for_timeout(POLL_WAIT_MS * n)
 
@@ -95,6 +101,7 @@ def cluster_columns(ctx, base):
     out["queue"] = v.evaluate("() => [...document.querySelectorAll('#cl-map .cln[data-node=node1] .cl-wait + text')].map((t) => [t.textContent.trim().split(/\\s+/)[0], +t.getAttribute('y')])")
     out["in_pc"] = v.evaluate("() => document.getElementById('map-svg').textContent.includes('clusterjob')")
     out["no_overflow"] = v.evaluate("() => document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+    out["wider"] = v.evaluate(WIDER_JS)
     out["icons"] = v.evaluate("""() => {
       const src = (lab) => [...document.querySelectorAll('.mini .mlabel svg.part')].find((e) => e.parentElement.textContent.trim().startsWith(lab)).innerHTML;
       const uniq = (h) => h.replace(/-[cd]\\d+(?=["\\)])/g, '');
@@ -157,7 +164,7 @@ def cluster_columns(ctx, base):
     chk([q[0] for q in c["queue"]] == ["1", "2"], f"queue numbered by place: {c['queue']}")
     chk(len(c["queue"]) == 2 and c["queue"][0][1] > c["queue"][1][1], f"the next job to start is not the lowest card: {c['queue']}")
     chk(not c["in_pc"], "a cluster job is in the PC scene")
-    chk(c["no_overflow"], "sideways scroll")
+    chk(c["no_overflow"], f"sideways scroll: {c['wider']}")
     want = c["icons"]["want"]
     chk(len(c["icons"]["got"]) == 3 and sorted(c["icons"]["got"]) == sorted(want), f"node icons differ from the local machine cards' (got {len(c['icons']['got'])})")
     chk(c["job_tap"] == [True, "job"], f"a tap on a cluster job did not open its job sheet: {c['job_tap']}")

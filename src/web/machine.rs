@@ -1282,6 +1282,12 @@ mod tests {
         let p = dir.join("python.exe");
         std::fs::write(&p, format!("#!/bin/sh\nif [ \"$1\" = -I ] && [ \"$2\" = -c ]; then echo {}; exit 0; fi\n{body}", if body.contains("PYFALSE") { "False" } else { "True" })).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // a file just written is "text file busy" while another test thread's fork still holds its write descriptor: wait that out
+        let t0 = std::time::Instant::now();
+        while std::process::Command::new(&p).args(["-I", "-c"]).output().is_err_and(|e| e.kind() == std::io::ErrorKind::ExecutableFileBusy) {
+            assert!(t0.elapsed().as_secs() < 10, "{} stays busy", p.display());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         p.display().to_string()
     }
 

@@ -116,6 +116,8 @@ def main():
                   const go = c.querySelector('.sgo'), nw = document.getElementById('sg-new'), vis = (e) => !!e && e.getClientRects().length > 0;
                   return { title: c.querySelector('.sgt').textContent, chips: [...c.querySelectorAll('.sgch span')].map((e) => e.textContent), go: go ? { visible: vis(go), disabled: go.disabled } : null,
                            new_visible: vis(nw), new_disabled: nw.disabled, fits: document.documentElement.scrollWidth <= innerWidth + 1 }; }""")
+                if go_card and not go_card["fits"]:
+                    go_card["wider"] = pg.evaluate(map_checks.WIDER_JS)
                 if go_card and go_card["go"]:
                     pg.locator("#sg-list .sgc", has_text="Smoke test session").locator(".sgd").click()
                     pg.wait_for_timeout(1500)
