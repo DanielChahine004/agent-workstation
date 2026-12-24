@@ -292,15 +292,19 @@ fn routes_approve_and_answer() {
 
     let (c, b) = ask(&a, "POST", "/api/tree/demo/step/c/approve", "");
     assert_eq!(c, 409, "a non-planned step: {b}");
-    let (c, b) = ask(&a, "POST", "/api/tree/demo/step/p/answer", r#"{"text":"left"}"#);
-    assert_eq!(c, 409, "no wait: {b}");
     for bad in [r#"{"text":""}"#.to_string(), r#"{"text":3}"#.into(), "{}".into(), json!({"text": long(501)}).to_string()] {
         assert_eq!(ask(&a, "POST", "/api/tree/demo/step/c/answer", &bad).0, 400, "{bad}");
     }
     assert_eq!(ask(&a, "POST", "/api/tree/demo/step/zz/approve", "").0, 404);
     assert_eq!(lines(&demo), before);
 
+    // a comment on a plan approves nothing, and the tree stays valid; an approved plan takes no more comments
+    assert_eq!(ask(&a, "POST", "/api/tree/demo/step/p/answer", r#"{"text":"use two"}"#).0, 200);
+    assert_eq!((lines(&demo)[2]["reply"]["text"].clone(), lines(&demo)[2].get("ok")), (json!("use two"), None));
+    assert!(tree::parse(&std::fs::read_to_string(demo.join("plan/tree.jsonl")).unwrap()).is_ok());
     assert_eq!(ask(&a, "POST", "/api/tree/demo/step/p/approve", "").0, 200);
+    let (c, b) = ask(&a, "POST", "/api/tree/demo/step/p/answer", r#"{"text":"left"}"#);
+    assert_eq!(c, 409, "approved, and no wait: {b}");
     let at = lines(&demo)[2]["ok"]["at"].as_str().unwrap().to_string();
     at.parse::<jiff::Timestamp>().unwrap_or_else(|e| panic!("{at}: {e}"));
     assert_eq!(ask(&a, "POST", "/api/tree/demo/step/c/answer", &json!({"text": long(500)}).to_string()).0, 200);
