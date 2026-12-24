@@ -15,7 +15,9 @@ SHOT = os.environ.get("DESKTOP_MAP_SHOT")   # save the desktop Map here
 
 # What makes the page wider than the screen: [page width, screen width, the elements past the right edge]. 24 Dec 2026: one run
 # under load was too wide and eight repeats were not, so a check that fails says which element it was.
+# 25 Dec: again under load, with no element past the edge; then it names the boxes whose content (text, a pseudo-element) sticks out.
 WIDER_JS = """() => { const W=innerWidth, out=[...document.querySelectorAll('body *')].filter(e=>{const r=e.getBoundingClientRect(); if(!r.width||r.right<=W) return false; for(let p=e.parentElement;p&&p!==document.body;p=p.parentElement){const s=getComputedStyle(p); if(s.overflowX!=='visible') return false;} return true;}).map(e=>e.tagName+'#'+e.id+'.'+String(e.className.baseVal??e.className).slice(0,50)+' '+e.getBoundingClientRect().right.toFixed(2)+' '+(e.textContent||'').trim().slice(0,50));
+ if (!out.length && document.documentElement.scrollWidth > W) out.push(...[...document.querySelectorAll('body *')].filter(e=>e.scrollWidth>e.clientWidth+1&&e.getBoundingClientRect().left+e.scrollWidth>W).map(e=>'content of '+e.tagName+'#'+e.id+'.'+String(e.className.baseVal??e.className).slice(0,50)+' '+e.scrollWidth+'>'+e.clientWidth));
  return [document.documentElement.scrollWidth, W, out.slice(0,8)] }"""
 
 
