@@ -624,9 +624,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         }
     }
     let allow_readable = p.flag("allow_sealed_readable");
-    if ctx.cfg.sealed_rule.is_none() {
-        eprintln!("job run: warning: no `sealed_rule` in the config, so no sealed folder is hidden from this job");
-    }
+    // No `sealed_rule` is a setting (the lockout is off), not a fault: no warning, which every job would print.
     let sealed = match lockout_of(ctx, &cwd, p.flag("score"), allow_readable)? {
         Ok(found) => found,
         Err(refused) => {
