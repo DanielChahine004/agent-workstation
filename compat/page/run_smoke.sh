@@ -39,6 +39,7 @@ step "== the command card at 390 px: a deletion drawn with its sizes and files, 
 step "== the message to every session at 390 px: who it reaches, Cancel and an empty box send nothing, a refusal keeps the text, the outcome is shown, no JavaScript error" "$py" "$d/message_all_smoke.py" --job "$job" ${COMMAND_SHOTS:+--shots "$COMMAND_SHOTS"}
 step "== what waits on the user at 390 px: the count on the Map, its list, a comment on a plan, Back to the list, no JavaScript error" "$py" "$d/waiting_smoke.py" --job "$job" ${COMMAND_SHOTS:+--shots "$COMMAND_SHOTS"}
 step "== the decision tree at 390 px: button, tree drawn, zoom changes the detail, a tap opens the node, view kept across redraws, a bad file names its line" "$py" "$d/tree_smoke.py" --job "$job" ${TREE_OUT_SHOT:+--shot-out "$TREE_OUT_SHOT"} ${TREE_IN_SHOT:+--shot-in "$TREE_IN_SHOT"}
+step "== a local agent's question at 390 and 1280 px: answer buttons, a tap and typed text reach its inbox, a draft survives redraws, a Claude question has none, no JavaScript error" "$py" "$d/qanswer_smoke.py" --job "$job" ${QANSWER_SHOTS:+--shots "$QANSWER_SHOTS"}
 wait
 bad=0
 for f in "$tmp"/*.title; do b=${f%.title}; cat "$f"; cat "$b.out"; r=$(cat "$b.rc"); [ "$r" = 0 ] || { echo "FAILED (exit $r)"; bad=1; }; done

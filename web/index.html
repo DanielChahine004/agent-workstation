@@ -1167,6 +1167,16 @@ button.lpq { display: flex; align-items: center; gap: 8px; width: 100%; min-heig
 .qh { font-size: 0.74rem; color: var(--muted); }
 .qo { margin: 0; padding-left: 1.2em; display: grid; gap: 3px; font-size: 0.86rem; }
 .qo span { color: var(--muted); }
+.qbtns { display: grid; gap: 6px; }
+.qopt { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1px; min-width: 0; min-height: 44px; padding: 6px 10px; border: 1px solid var(--accent); border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel)); color: var(--ink); font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.qopt span { font-size: 0.8rem; color: var(--muted); }
+.qopt[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 32%, var(--panel)); box-shadow: inset 0 0 0 1px var(--accent); }
+.qother { display: flex; gap: 6px; min-width: 0; }
+.qother input { flex: 1; min-width: 0; min-height: 44px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; }
+.qsend { flex: none; min-height: 44px; padding: 6px 14px; border: 1px solid var(--accent); border-radius: 10px; background: color-mix(in srgb, var(--accent) 10%, var(--panel)); color: var(--ink); font: inherit; cursor: pointer; }
+.qall .qsend { flex: 1; }
+.qopt:disabled, .qsend:disabled { opacity: 0.5; cursor: default; }
 .q.qold { border-left-width: 4px; padding-left: 12px; border-left-color: color-mix(in srgb, var(--queue) calc(100% * var(--qage, 0.2)), var(--line)); }
 .qf { display: flex; gap: 6px; min-width: 0; }
 .qf input { flex: 1 1 auto; min-width: 0; min-height: 36px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 0.9rem; }
@@ -4673,13 +4683,37 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   }
   xbPull(); setInterval(() => { if (!document.hidden) xbPull(); }, 30000);
 
-  // ---------- open questions: the server's `questions` block, AskUserQuestion selectors open in the agents' sessions (read-only
-  // here: the answer is given in the session itself). Drawn with setHTML, so the 1 s poll redraw leaves an unchanged list alone.
+  // ---------- open questions: the server's `questions` block, AskUserQuestion selectors open in the agents' sessions. A Claude
+  // session's question is read-only here (answered in its app); a local agent's (`local`) is answered here. Drawn card by card
+  // (drawQs), so the 1 s poll redraw leaves an unchanged card alone.
   let toastTimer = null;
   const toast = (t) => { const el = $("toast"); el.textContent = t; el.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 3200); };
+  // A local agent's card: what was picked, typed or sent, by entry, so it outlives a redraw of the card.
+  const qState = new Map();
+  const qKey = (x) => `${x.session}|${x.id}|${x.t}`;   // a model may reuse its tool call ids, so the id alone does not name the ask
+  const qSt = (k) => { let s = qState.get(k); if (!s) qState.set(k, s = { typed: {}, picked: {}, sent: "", busy: false }); return s; };
+  const qAnswer = (q, i, s) => {   // the answer to question i as it stands: "" for none
+    const typed = (s.typed[i] || "").trim(), picked = (q.options || []).map((o) => o.label).filter((l) => (s.picked[i] || []).includes(l));
+    return q.multi ? picked.concat(typed ? [typed] : []).join(", ") : typed || picked[0] || "";
+  };
+  const qControls = (x, q, i, s) => `<div class="qbtns">${(q.options || []).map((o, j) => `<button type="button" class="qopt" data-qi="${i}" data-qopt="${j}" aria-pressed="${(s.picked[i] || []).includes(o.label)}"${s.busy ? " disabled" : ""}><b>${esc(o.label)}</b>${o.description ? `<span>${esc(o.description)}</span>` : ""}</button>`).join("")}</div>` +
+    (q.multi ? `<div class="qh">Pick any, then Send</div>` : "");
+  const qInput = (i) => `<input type="text" data-qi="${i}" maxlength="2000" placeholder="Or type an answer" aria-label="Or type an answer" autocomplete="off">`;
+  const qSendBtn = `<button type="button" class="qsend">Send</button>`;
+  const qLocalBody = (x) => {
+    const s = qSt(qKey(x)), qs = x.questions || [], one = qs.length === 1;
+    const head = (q) => `${q.header ? `<div class="qh">${esc(q.header)}</div>` : ""}<div class="qx">${esc(q.question)}</div>`;
+    if (s.sent) return qs.map(head).join("") + `<div class="qx qsent">Sent: ${esc(s.sent)}</div>`;
+    return qs.map((q, i) => head(q) + qControls(x, q, i, s) + `<div class="qother">${qInput(i)}${one ? qSendBtn : ""}</div>`).join("") +
+      (one ? "" : `<div class="qother qall">${qSendBtn}</div>`);
+  };
+  const qAge = (x, T) => { const age = Math.max(0, T - x.t), old = age > 1800 && isFinite(age); return { age, old, qage: old ? Math.min(1, 0.2 + 0.8 * Math.log(age / 1800) / Math.log(48)).toFixed(2) : 0 }; };
   const qCard = (x, T) => {
     const open = /^https:\/\//.test(x.open_url || "") ? `<a class="aopen" href="${esc(x.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(x.agent || "this agent")} in Claude" title="Open in Claude"><span class="aoi">${SPARK}<span class="aol">Open in Claude</span></span></a>` : "";
-    const age = Math.max(0, T - x.t), old = age > 1800 && isFinite(age), qage = old ? Math.min(1, 0.2 + 0.8 * Math.log(age / 1800) / Math.log(48)).toFixed(2) : 0;
+    const { age, old, qage } = qAge(x, T);
+    if (x.local) {   // its age is written by drawQs, so the card is not redrawn each minute
+      return `<article class="q" data-qk="${esc(qKey(x))}" id="q-${esc(x.id)}"><div class="q1"><span class="qa">${agDot(x.agent)}${esc(x.agent || "An agent")}</span><span class="qt"></span></div>${qLocalBody(x)}<div class="qh">This agent runs on a local model, so it has no app: answer here.</div></article>`;
+    }
     const head = `<div class="q1"><span class="qa">${agDot(x.agent)}${esc(x.agent || "An agent")}</span><span class="qt${old ? " old" : ""}">${esc(ago(age))}</span>${open}</div>`;
     const body = (x.questions || []).map((q) => `${q.header ? `<div class="qh">${esc(q.header)}</div>` : ""}<div class="qx">${esc(q.question)}</div>` +
       ((q.options || []).length ? `<ul class="qo">${q.options.map((o) => `<li><b>${esc(o.label)}</b>${o.description ? ` <span>${esc(o.description)}</span>` : ""}</li>`).join("")}</ul>` : "") +
@@ -5167,8 +5201,91 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const n = b.open.reduce((k, x) => k + (x.questions || []).length, 0);
     sec.classList.toggle("noq", !authCard && !b.open.length);
     setText("q-aside", n ? `${n} waiting for you` : "");
-    setHTML("qs", b.open.map((x) => qCard(x, st.t)).join(""));
+    drawQs(b.open, st.t);
   }
+  // One element per question, rebuilt only when its HTML changes: a card being typed in is not replaced because another one changed.
+  // The list is oldest first, so cards that stay keep their order and are never moved (a move would drop the keyboard).
+  let qOpen = [], qT = 0;
+  const qHtml = new WeakMap();
+  const qSync = (card) => {   // the typed texts and the Send button of a local card, from its state
+    const x = qOpen.find((e) => qKey(e) === card.dataset.qk), send = card.querySelector(".qsend");
+    if (!x || !send) return;
+    const s = qSt(qKey(x));
+    for (const inp of card.querySelectorAll("input[data-qi]")) if (inp.value !== (s.typed[inp.dataset.qi] || "")) inp.value = s.typed[inp.dataset.qi] || "";
+    send.disabled = s.busy || !(x.questions || []).every((q, i) => qAnswer(q, i, s));
+  };
+  function drawQs(open, T) {
+    qOpen = open; qT = T;
+    const box = $("qs"), keys = new Set(open.map(qKey)), y = shOpen && shBody.contains(box) ? shBody.scrollTop : null;
+    for (const k of qState.keys()) if (!keys.has(k)) qState.delete(k);
+    let changed = false;
+    for (const el of [...box.children]) if (!keys.has(el.qk)) { el.remove(); changed = true; }
+    open.forEach((x, i) => {
+      const k = qKey(x), html = qCard(x, T);
+      let el = [...box.children].find((c) => c.qk === k);
+      if (!el || qHtml.get(el) !== html) {
+        const t = document.createElement("template"); t.innerHTML = html;
+        const fresh = t.content.firstElementChild, f = el && el.contains(document.activeElement) && document.activeElement;
+        const at = f && f.matches("input") ? { qi: f.dataset.qi, a: f.selectionStart, b: f.selectionEnd } : null;
+        fresh.qk = k; qHtml.set(fresh, html);
+        if (el) el.replaceWith(fresh); else box.insertBefore(fresh, box.children[i] || null);
+        el = fresh; changed = true;
+        qSync(el);
+        const inp = at && el.querySelector(`input[data-qi="${at.qi}"]`);
+        if (inp) { inp.focus({ preventScroll: true }); inp.setSelectionRange(at.a, at.b); }
+        syncAnims(el); keepScroll(el);
+      }
+      if (box.children[i] !== el) { box.insertBefore(el, box.children[i] || null); changed = true; }
+      if (x.local) {
+        const { age, old, qage } = qAge(x, T), qt = el.querySelector(".qt");
+        setText(qt, ago(age)); setFlag(qt, "old", old); setFlag(el, "qold", old);
+        if (old) el.style.setProperty("--qage", qage);
+      }
+    });
+    if (changed && y != null) { sheetSync(); if (Math.abs(shBody.scrollTop - y) > 1) shBody.scrollTop = y; }
+  }
+  async function qSend(card) {
+    const x = qOpen.find((e) => qKey(e) === card.dataset.qk);
+    if (!x) return;
+    const s = qSt(qKey(x));
+    if (s.busy || s.sent || !(x.questions || []).every((q, i) => qAnswer(q, i, s))) return;
+    const answers = Object.fromEntries(x.questions.map((q, i) => [q.question, qAnswer(q, i, s)]));
+    s.busy = true; drawQs(qOpen, qT);
+    try {
+      const r = await fetch(`/api/voice-question/${encodeURIComponent(x.id)}/answer`, { method: "POST", headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body: JSON.stringify({ answers }) });
+      if (!r.ok) { const t = await r.text(); let why = t; try { why = JSON.parse(t).why || t; } catch (e) {} throw new Error(why.slice(0, 200) || String(r.status)); }
+      s.sent = Object.values(answers).join("; ");
+    } catch (e) { toast("Not sent: " + (e instanceof TypeError ? "couldn't reach the PC" : e.message)); }
+    s.busy = false; drawQs(qOpen, qT);
+  }
+  $("qs").addEventListener("click", (ev) => {
+    const card = ev.target.closest("[data-qk]");
+    if (!card) return;
+    if (ev.target.closest(".qsend")) return qSend(card);
+    const b = ev.target.closest("[data-qopt]"), x = qOpen.find((e) => qKey(e) === card.dataset.qk);
+    if (!b || !x) return;
+    const i = b.dataset.qi, q = x.questions[i], label = q.options[b.dataset.qopt].label, s = qSt(qKey(x));
+    const had = s.picked[i] || [];
+    if (q.multi) s.picked[i] = had.includes(label) ? had.filter((l) => l !== label) : had.concat(label);
+    else { s.picked[i] = [label]; s.typed[i] = ""; }
+    drawQs(qOpen, qT);
+    if (!q.multi && x.questions.length === 1) qSend($("qs").querySelector(`[data-qk="${CSS.escape(qKey(x))}"]`));   // one single-choice question: the tap answers
+  });
+  $("qs").addEventListener("input", (ev) => {
+    const card = ev.target.closest("[data-qk]"), x = card && qOpen.find((e) => qKey(e) === card.dataset.qk);
+    if (!x) return;
+    const i = ev.target.dataset.qi, s = qSt(qKey(x));
+    s.typed[i] = ev.target.value;
+    if (!x.questions[i].multi && ev.target.value.trim() && (s.picked[i] || []).length) {   // typing replaces the pick
+      s.picked[i] = [];
+      for (const b of card.querySelectorAll(`.qopt[data-qi="${i}"]`)) b.setAttribute("aria-pressed", "false");
+      qHtml.set(card, qCard(x, qT));   // the card already shows this: no redraw under the keyboard
+    }
+    qSync(card);
+  });
+  $("qs").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.isComposing && ev.target.matches("input[data-qi]")) { ev.preventDefault(); qSend(ev.target.closest("[data-qk]")); }
+  });
   // Sheet closed: draw nothing, but keep what the map pills read (the noq flag).
   function qLight(st) {
     const sec = $("sec-q"), b = st.questions, a = st.cli_auth, auth = !!(a && a.logged_in === false);

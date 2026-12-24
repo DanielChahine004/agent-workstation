@@ -400,9 +400,63 @@ fn the_answer_route_writes_the_answer_to_a_local_question_into_its_inbox() {
         job::web::routes::handle(&f.app, &req).code
     };
     assert_eq!(post("q9", "blue", &[]), 404, "no such question");
-    assert_eq!(post("q1", "green", &[]), 422, "not an option");
+    assert_eq!(post("q1", " ", &[]), 422, "an empty answer");
     assert!(f.inbox().is_empty());
     assert_eq!(post("q1", "blue", &[]), 200);
     let m = f.inbox();
     assert_eq!((m.len(), m[0]["kind"].as_str(), m[0]["question"].as_str(), m[0]["text"].as_str()), (1, Some("answer"), Some("q1"), Some("blue")));
+}
+
+/// Spec `qanswer`: a local agent's question also takes a typed answer that is no option (AskUserQuestion's `Other`), up to 2000 chars.
+#[test]
+fn a_typed_answer_to_a_local_question_lands_in_its_inbox_as_an_answer() {
+    use job::web::http::Req;
+    let f = fx("typed");
+    let mut a = agent("l1", "Local");
+    a["asks"] = json!([{"id": "q1", "t": T0, "questions": [{"question": "Which colour?", "header": "", "multiSelect": false, "options": [{"label": "red"}]}]}]);
+    f.sessions(&[a]);
+    let post = |text: &str| {
+        let body = json!({"answers": {"Which colour?": text}}).to_string().into_bytes();
+        let headers: Vec<(String, String)> = vec![("Host".into(), "127.0.0.1:1".into()), ("X-Requested-By".into(), "jobs-dashboard".into()), ("Content-Length".into(), body.len().to_string())];
+        let out = job::web::routes::handle(&f.app, &Req { method: "POST".into(), target: "/api/voice-question/q1/answer".into(), headers, content_length: Some(body.len()), body, peer: None });
+        (out.code, String::from_utf8_lossy(&out.body).into_owned())
+    };
+    let (code, why) = post("");
+    assert_eq!(code, 422);
+    assert!(why.contains("is empty"), "{why}");
+    let (code, why) = post(&"x".repeat(2001));
+    assert_eq!(code, 422);
+    assert!(why.contains("over 2000 characters"), "{why}");
+    assert!(f.inbox().is_empty());
+    // 2000 characters of 4 bytes each: the longest answer the limit allows, past the old 8192-byte body
+    let long = "\u{1F600}".repeat(2000);
+    let (code, why) = post(&long);
+    assert_eq!(code, 200, "{why}");
+    let m = f.inbox();
+    assert_eq!((m.len(), m[0]["kind"].as_str(), m[0]["question"].as_str(), m[0]["text"].as_str()), (1, Some("answer"), Some("q1"), Some(long.as_str())));
+}
+
+/// Spec `qanswer`: the status marks the open questions of local sessions, and only those, so the page draws answer buttons.
+#[test]
+fn only_a_local_sessions_open_question_is_marked_local() {
+    use job::web::http::Req;
+    let f = fx("marked");
+    let ask = |id: &str| json!([{"id": id, "t": T0, "questions": [{"question": "Which?", "header": "", "multiSelect": false, "options": [{"label": "red"}]}]}]);
+    let (mut local, mut claude) = (agent("l1", "Local"), agent("b1", "Builder one"));
+    local["asks"] = ask("q1");
+    claude["asks"] = ask("q2");
+    let mut v = Map::new();
+    v.insert("agents".into(), json!([local, claude]));
+    v.insert("jobs".into(), json!([]));
+    v.insert("machine".into(), json!({}));
+    v.insert("history".into(), json!([]));
+    f.app.set_latest(Ok(Arc::new(Sample { v, t: T0, decision: Decision { block: json!({}), start: None, end_rush: false } })));
+    let headers = vec![("Host".to_string(), "127.0.0.1:1".to_string())];
+    let out = job::web::routes::handle(&f.app, &Req { method: "GET".into(), target: "/api/status".into(), headers, content_length: None, body: vec![], peer: None });
+    assert_eq!(out.code, 200);
+    let v: Value = serde_json::from_slice(&out.body).unwrap();
+    let open = v["questions"]["open"].as_array().unwrap();
+    let of = |id: &str| open.iter().find(|q| q["id"] == id).unwrap();
+    assert_eq!(of("q1")["local"], json!(true));
+    assert_eq!(of("q2").get("local"), None);
 }

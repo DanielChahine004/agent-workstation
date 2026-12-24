@@ -7,7 +7,8 @@
 //!    An answer given by voice writes the Map's voice line first.
 //! 3. The same route answers a local agent's open question (`job agent`, no hook holds it): the answer goes into its inbox as an
 //!    answer to that question's id, the only thing that answers it. The page only: voice may not. A process of the same user could
-//!    forge the request or the inbox line; that is out of scope.
+//!    forge the request or the inbox line; that is out of scope. Such a question is marked `local` in `questions.open` (the page draws
+//!    answer buttons for it) and also takes a typed answer that is no option (AskUserQuestion's `Other`).
 
 use super::connector::{answer, Store, SWITCH_ANSWER_FILE};
 use super::http::{Out, Req};
@@ -27,7 +28,10 @@ pub const ASK_PATH: &str = "/api/voice-question/ask";
 pub const ANSWER_ROUTE: &str = "/api/voice-question/<id>/answer";
 /// How long an ask is held for the voice answer.
 const WAIT_S: u64 = 120;
-const ANSWER_BODY_MAX: usize = 8192;
+// room for several typed answers of FREE_TEXT_MAX characters, escaped in JSON
+const ANSWER_BODY_MAX: usize = 65536;
+/// The longest typed answer to a local agent's question, in characters.
+const FREE_TEXT_MAX: usize = 2000;
 
 struct Ask {
     session: String,
@@ -126,8 +130,15 @@ fn joined_from(value: &str, labels: &[&str]) -> bool {
     })
 }
 
-/// Every question has exactly one answer and each answer is made of its question's options; else why not.
-fn check(questions: &[Value], answers: &Map<String, Value>) -> Result<(), String> {
+/// What an answer may be: made of the question's options, or (a local agent's question) any typed text.
+#[derive(Clone, Copy, PartialEq)]
+enum Takes {
+    Options,
+    FreeText,
+}
+
+/// Every question has exactly one answer, and each answer is what `takes` allows; else why not.
+fn check(questions: &[Value], answers: &Map<String, Value>, takes: Takes) -> Result<(), String> {
     let texts: Vec<&str> = questions.iter().filter_map(|q| text_of(q, "question")).collect();
     if let Some(k) = answers.keys().find(|k| !texts.contains(&k.as_str())) {
         return Err(format!("no question {k:?} was asked"));
@@ -137,8 +148,14 @@ fn check(questions: &[Value], answers: &Map<String, Value>) -> Result<(), String
         let Some(v) = v.as_str() else { return Err(format!("the answer to {text:?} must be a text")) };
         let labels: Vec<&str> = q["options"].as_array().into_iter().flatten().filter_map(label_of).collect(); // fallback: `question_ok` let in only questions with a list of options
         let multi = q.get("multiSelect").and_then(Value::as_bool) == Some(true);
-        if !(labels.contains(&v) || multi && joined_from(v, &labels)) {
-            return Err(format!("{v:?} is not an option of {text:?}"));
+        if labels.contains(&v) || multi && joined_from(v, &labels) {
+            continue;
+        }
+        match takes {
+            Takes::Options => return Err(format!("{v:?} is not an option of {text:?}")),
+            Takes::FreeText if v.trim().is_empty() => return Err(format!("the answer to {text:?} is empty")),
+            Takes::FreeText if v.chars().count() > FREE_TEXT_MAX => return Err(format!("the answer to {text:?} is over {FREE_TEXT_MAX} characters")),
+            Takes::FreeText => {}
         }
     }
     Ok(())
@@ -205,7 +222,7 @@ fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
         return give_local(app, req, id, &body, now);
     };
     let Some(answers) = body.get("answers").and_then(Value::as_object) else { return no(422, "send {\"answers\": {question: label}}") };
-    if let Err(why) = check(&ask.questions, answers) {
+    if let Err(why) = check(&ask.questions, answers, Takes::Options) {
         return no(422, &why);
     }
     // the hook asks no such question, but the server does not rely on it; the ask stays held for the tap
@@ -242,7 +259,7 @@ fn give_local(app: &Arc<App>, req: &Req, id: &str, body: &Map<String, Value>, no
     }
     let Some(answers) = body.get("answers").and_then(Value::as_object) else { return no(422, "send {\"answers\": {question: label}}") };
     let Some(questions) = q["questions"].as_array() else { return no(500, "the open question has no list of questions") };
-    if let Err(why) = check(questions, answers) {
+    if let Err(why) = check(questions, answers, Takes::FreeText) {
         return no(422, &why);
     }
     if actor(req) != PAGE_ACTOR {
@@ -269,7 +286,8 @@ fn shaped(q: &Value) -> Value {
     json!({"question": q["question"], "header": text_of(q, "header").unwrap_or(""), "multi": q.get("multiSelect").and_then(Value::as_bool) == Some(true), "options": options}) // fallback: a question with no header has none
 }
 
-/// Adds the held asks to the status' open questions, each in place of the scanned entry of the same tool use.
+/// Adds the held asks to the status' open questions, each in place of the scanned entry of the same tool use, and marks the entries
+/// of local sessions.
 pub fn add_open(app: &App, open: &mut Vec<Value>, agents: &[Value]) {
     let asks = app.voice_q.asks.lock().expect("voice question lock");
     for (id, a) in asks.iter().filter(|(_, a)| a.answers.is_none()) {
@@ -277,6 +295,13 @@ pub fn add_open(app: &App, open: &mut Vec<Value>, agents: &[Value]) {
         let url = agents.iter().find(|x| x["id"].as_str() == Some(a.session.as_str())).and_then(|x| x.get("open_url")).cloned().unwrap_or(Value::Null); // fallback: a session with no link shows null, as the other entries
         open.push(json!({"id": id, "session": a.session, "agent": name_of(agents, &a.session), "open_url": url, "t": a.asked,
                          "questions": a.questions.iter().map(shaped).collect::<Vec<_>>(), "voice_until": a.until}));
+    }
+    // a local agent has no app: the page draws answer buttons for its questions
+    let home = provider::local_home(app.ctx.state.dir());
+    for e in open.iter_mut() {
+        if e["session"].as_str().is_some_and(|s| provider::is_local(&home, s)) {
+            e["local"] = json!(true);
+        }
     }
     open.sort_by(|a, b| a["t"].as_f64().unwrap_or(0.0).total_cmp(&b["t"].as_f64().unwrap_or(0.0))); // fallback: a question always has a time
 }
