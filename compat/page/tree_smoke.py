@@ -287,7 +287,7 @@ def main():
             rep["error_hides_canvas"] = pg.eval_on_selector("#tr-svg", "e => e.hidden")
             br.close()
         ok = (rep["copied"] == "alpha step f7: Does one static image do as well as the time frames?" and rep["deep_link"] and rep["opens_on_map"] and rep["head"].endswith("Objective | Notes") and rep["objective"].startswith("Close | OBJECTIVE") and rep["halo"] == 1 and rep["f7_class"].startswith("trn trw") and rep["f7_approved_class"].startswith("trn trp") and "2 need you" in rep["head"]
-              and rep["planned_sheet"].startswith("Close | QUESTION | Does one static image do as well as the time frames? | Copy | planned · ") and "PLAN | Rerun" in rep["planned_sheet"] and "Approve this step" in rep["planned_sheet"]
+              and rep["planned_sheet"].startswith("Close | QUESTION | Does one static image do as well as the time frames? | Copy | needs you · ") and "PLAN | Rerun" in rep["planned_sheet"] and "Approve this step" in rep["planned_sheet"]
               and rep["approved"] and rep["file_ok"] and rep["wait_sheet"].startswith("Close | Blind validation app | Copy | needs you · ") and rep["answered"] and rep["file_reply"] == "Yes, send it" and not rep["halo_after"]
               and rep["fits_width"] and rep["nodes"] == len(STEPS) and rep["states"] == ["trd", "trk", "tro", "trw"] and rep["edges"] == len(STEPS) - 1
               and rep["label_px"] == 12 and rep["label_overlaps"] == 0 and rep["zoomed_out_mode"] == len(STEPS) and rep["zoomed_out_cards"] == 0 and rep["fitted"]
