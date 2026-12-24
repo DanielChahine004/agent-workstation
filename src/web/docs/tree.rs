@@ -1,0 +1,98 @@
+//! `GET /api/tree/<p>`, `GET /api/tree/<p>/step/<id>`, `POST /api/tree/<p>/step/<id>/approve|answer`: the decision tree of a
+//! project (`core/tree.rs`). The caller has already checked Host and, for a POST, CSRF (the page's own header): `ok` and
+//! `reply` are written only here. These POSTs are weight `never` in the route list, so voice cannot tap for the user.
+
+use super::files::doc_file;
+use super::util::{quote_all, unquote_strict};
+use super::Docs;
+use crate::core::tree::{self, Step, TreeError};
+use crate::web::http::{Out, Req};
+use crate::web::routes::read_body;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+/// `REPLY_MAX` characters, each at worst a 12-byte escaped surrogate pair, and the JSON around them.
+pub const ANSWER_BODY_MAX: usize = tree::REPLY_MAX * 12 + 100;
+
+fn refuse(e: TreeError) -> Out {
+    let code = match &e {
+        TreeError::NoFile | TreeError::NoStep(_) => 404,
+        TreeError::Invalid(_) => 422,
+        TreeError::Refused(_) => 409,
+        TreeError::Io(cause) => {
+            eprintln!("job serve: tree: {cause}");
+            500
+        }
+    };
+    Out::text(code, &e.to_string())
+}
+
+/// The folder of project `seg`, once its tree file passed the checks of `/api/plan-doc/<p>/file` (no link out of the project).
+fn folder(docs: &Docs, seg: &str) -> Result<(String, PathBuf), Out> {
+    let none = || Out::text(404, "There is no such project.");
+    let name = unquote_strict(seg).ok_or_else(none)?;
+    let dir = docs.roots.doc_dir(&name).map_err(|e| refuse(TreeError::Io(e)))?.ok_or_else(none)?;
+    doc_file(Some(&dir), Some(tree::FILE)).map_err(|e| Out::text(e.code, &e.msg))?;
+    Ok((name, dir))
+}
+
+fn fig_base(name: &str) -> String {
+    format!("/api/plan-doc/{}/file?path=", quote_all(name))
+}
+
+fn reply(v: &Value) -> Out {
+    Out::json(200, v).header("Cache-Control", "no-cache")
+}
+
+pub fn get(docs: &Docs, path: &str) -> Out {
+    let parts: Vec<&str> = path.split('/').skip(3).collect();
+    let (seg, id) = match parts.as_slice() {
+        [p] => (p, None),
+        [p, "step", id] => (p, Some(*id)),
+        _ => return Out::text(404, "not found"),
+    };
+    let (name, dir) = match folder(docs, seg) {
+        Ok(x) => x,
+        Err(o) => return o,
+    };
+    let t = match tree::load(&dir) {
+        Ok(t) => t,
+        Err(e) => return refuse(e),
+    };
+    let Some(id) = id else {
+        let steps: Vec<Value> = t.steps.iter().map(|s| Value::Object(s.obj.clone())).collect();
+        return reply(&json!({"steps": steps, "fig_base": fig_base(&name)}));
+    };
+    let id = unquote_strict(id);
+    let Some(step) = id.as_deref().and_then(|i| t.step(i)) else { return Out::text(404, "no such step") };
+    let mut v = step.obj.clone();
+    let parent_short = step.parent().and_then(|p| t.step(p)).and_then(|p| p.text("short"));
+    v.insert("parent_short".into(), json!(parent_short));
+    v.insert("kids".into(), t.steps.iter().filter(|s| s.parent() == Some(step.id())).map(Step::id).collect());
+    let urls: Vec<String> = step.obj.get("figs").and_then(Value::as_array).into_iter().flatten().map(|f| format!("{}{}", fig_base(&name), quote_all(f["path"].as_str().expect("a parsed fig has a path")))).collect(); // fallback: a step with no figs has no picture links
+    v.insert("fig_urls".into(), json!(urls));
+    reply(&Value::Object(v))
+}
+
+pub fn post(docs: &Docs, req: &Req, seg: &str, id: &str, answer: bool) -> Out {
+    let (_, dir) = match folder(docs, seg) {
+        Ok(x) => x,
+        Err(o) => return o,
+    };
+    let Some(id) = unquote_strict(id) else { return Out::text(404, "no such step") };
+    let done = if answer {
+        let body = match read_body(req, ANSWER_BODY_MAX) {
+            Ok(b) => b,
+            Err((code, text)) => return Out::text(code, text),
+        };
+        let text = body.get("text").and_then(Value::as_str).filter(|t| !t.trim().is_empty() && t.chars().count() <= tree::REPLY_MAX);
+        let Some(text) = text else { return Out::text(400, &format!("send {{\"text\": ...}} of 1 to {} characters", tree::REPLY_MAX)) };
+        tree::answer(&dir, &id, text)
+    } else {
+        tree::approve(&dir, &id)
+    };
+    match done {
+        Ok(()) => Out::json(200, &json!({"ok": true})),
+        Err(e) => refuse(e),
+    }
+}

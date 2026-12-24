@@ -1,0 +1,304 @@
+//! The decision tree of a project, `plan/tree.jsonl`: one step (a JSON object) a line. The rules are those of the page's
+//! `trParse` (web/index.html) plus the fields `plan`, `decides`, `ok`, `wait`, `options` and `reply`; the error wording is the
+//! page's. Every write holds `plan/.tree.lock`, checks the whole file as it would be, and replaces it by rename.
+
+use super::state::{create_dir_all, write_atomic, FileLock, Mode};
+use super::when;
+use regex::Regex;
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+pub const FILE: &str = "plan/tree.jsonl";
+const LOCK: &str = "plan/.tree.lock";
+pub const STATES: [&str; 4] = ["kept", "dead", "open", "planned"];
+/// The most characters of a user's answer.
+pub const REPLY_MAX: usize = 500;
+
+#[derive(Debug)]
+pub struct Step {
+    /// Line number in the file, from 1.
+    pub line: usize,
+    pub obj: Map<String, Value>,
+}
+
+impl Step {
+    /// A string field; None when the step has no such string.
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.obj.get(key).and_then(Value::as_str)
+    }
+
+    pub fn id(&self) -> &str {
+        self.text("id").expect("a parsed step has an id")
+    }
+
+    /// None for the root.
+    pub fn parent(&self) -> Option<&str> {
+        self.text("parent")
+    }
+
+    /// Needs the user: a `wait` that no `reply` has answered.
+    pub fn waiting(&self) -> bool {
+        self.obj.contains_key("wait") && !self.obj.contains_key("reply")
+    }
+}
+
+#[derive(Debug)]
+pub struct Tree {
+    /// The steps in file order.
+    pub steps: Vec<Step>,
+}
+
+impl Tree {
+    pub fn step(&self, id: &str) -> Option<&Step> {
+        self.steps.iter().find(|s| s.id() == id)
+    }
+}
+
+/// A string of 1 to `max` characters.
+fn short_text(v: &Value, max: usize) -> bool {
+    v.as_str().is_some_and(|s| !s.is_empty() && s.chars().count() <= max)
+}
+
+fn iso_time(v: Option<&Value>) -> bool {
+    v.and_then(Value::as_str).is_some_and(|s| Regex::new(r"^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)$").expect("fixed pattern").is_match(s) && s.parse::<jiff::Timestamp>().is_ok()) // fallback: a time that does not parse makes the step invalid, reported by line
+}
+
+/// The rules one line must satisfy on its own.
+fn check(o: &Map<String, Value>) -> Result<(), String> {
+    let planned = o.get("state").and_then(Value::as_str) == Some("planned");
+    for k in ["id", "short", "title", "result"] {
+        if k == "result" && planned && !o.contains_key(k) {
+            continue;
+        }
+        if !o.get(k).and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+            return Err(format!("\"{k}\" must be a non-empty string"));
+        }
+    }
+    match o.get("parent") {
+        Some(Value::Null) => {}
+        Some(Value::String(p)) if !p.is_empty() => {}
+        _ => return Err("\"parent\" must be an id, or null for the root".into()),
+    }
+    if !o.get("state").and_then(Value::as_str).is_some_and(|s| STATES.contains(&s)) {
+        let got = o.get("state").map(|v| format!(" (got {v})")).unwrap_or_default(); // fallback: a missing state has no value to show
+        return Err(format!("\"state\" must be kept, dead, open or planned{got}"));
+    }
+    for (k, max) in [("short", 18), ("title", 32), ("result", 32)] {
+        if let Some(n) = o.get(k).and_then(Value::as_str).map(|s| s.chars().count()).filter(|n| *n > max) {
+            return Err(format!("\"{k}\" is {n} characters; at most {max}"));
+        }
+    }
+    if o.contains_key("fig") {
+        return Err("\"fig\" is replaced by \"figs\": a list of {\"path\": ..., \"caption\": ...}".into());
+    }
+    if o.get("note").is_some_and(|v| !short_text(v, usize::MAX)) {
+        return Err("\"note\" must be a path".into());
+    }
+    if o.get("question").is_some_and(|v| !short_text(v, 80)) {
+        return Err("\"question\" must be the step's question in at most 80 characters".into());
+    }
+    for (k, max) in [("tried", 160), ("found", 200), ("wait", 200)] {
+        if o.get(k).is_some_and(|v| !short_text(v, max)) {
+            return Err(format!("\"{k}\" must be one sentence of at most {max} characters"));
+        }
+    }
+    let fig_ok = |f: &Value| f.get("path").is_some_and(|p| short_text(p, usize::MAX)) && f.get("caption").and_then(Value::as_str).is_some_and(|c| c.chars().count() <= 140);
+    if o.get("figs").is_some_and(|v| !v.as_array().is_some_and(|a| a.iter().all(fig_ok))) {
+        return Err("\"figs\" must be a list of {\"path\": ..., \"caption\": ...} with captions of at most 140 characters".into());
+    }
+    if o.get("runs").is_some_and(|v| !v.as_array().is_some_and(|a| a.iter().all(|x| short_text(x, usize::MAX)))) {
+        return Err("\"runs\" must be a list of job ids".into());
+    }
+    if o.get("date").is_some_and(|v| !v.as_str().is_some_and(|d| Regex::new(r"^\d{4}-\d\d-\d\d$").expect("fixed pattern").is_match(d))) {
+        return Err("\"date\" must be YYYY-MM-DD".into());
+    }
+    for (k, max) in [("plan", 160), ("decides", 120)] {
+        match o.get(k) {
+            Some(_) if !planned => return Err(format!("\"{k}\" is only for a planned step")),
+            Some(v) if short_text(v, max) => {}
+            None if !planned => {}
+            _ => return Err(format!("\"{k}\" must be one sentence of at most {max} characters on a planned step")),
+        }
+    }
+    if o.get("ok").is_some_and(|v| !iso_time(v.get("at"))) {
+        return Err("\"ok\" must be {\"at\": an ISO time}".into());
+    }
+    if let Some(v) = o.get("options") {
+        if !o.contains_key("wait") {
+            return Err("\"options\" needs \"wait\"".into());
+        }
+        if !v.as_array().is_some_and(|a| (1..=3).contains(&a.len()) && a.iter().all(|x| short_text(x, 24))) {
+            return Err("\"options\" must be a list of 1 to 3 strings of at most 24 characters".into());
+        }
+    }
+    if o.get("reply").is_some_and(|v| !(v.get("text").is_some_and(|t| short_text(t, REPLY_MAX)) && iso_time(v.get("at")))) {
+        return Err(format!("\"reply\" must be {{\"text\": at most {REPLY_MAX} characters, \"at\": an ISO time}}"));
+    }
+    Ok(())
+}
+
+/// The tree of a file's text, else `plan/tree.jsonl line N: what is wrong`.
+pub fn parse(text: &str) -> Result<Tree, String> {
+    let bad = |n: usize, m: String| format!("{FILE} line {n}: {m}");
+    let mut steps: Vec<Step> = vec![];
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for (i, raw) in text.split('\n').enumerate() {
+        let n = i + 1;
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(raw).map_err(|_| bad(n, "not valid JSON".into()))?;
+        let Value::Object(obj) = v else { return Err(bad(n, "not a JSON object".into())) };
+        check(&obj).map_err(|m| bad(n, m))?;
+        let step = Step { line: n, obj };
+        if let Some(&first) = at.get(step.id()) {
+            return Err(bad(n, format!("id \"{}\" is already used on line {}", step.id(), steps[first].line)));
+        }
+        at.insert(step.id().to_string(), steps.len());
+        steps.push(step);
+    }
+    if steps.is_empty() {
+        return Err(format!("{FILE} is empty: it needs one root line"));
+    }
+    let roots: Vec<&Step> = steps.iter().filter(|s| s.parent().is_none()).collect();
+    let Some(root) = roots.first() else { return Err(format!("{FILE} has no root: one line needs \"parent\": null")) };
+    if let Some(second) = roots.get(1) {
+        return Err(bad(second.line, format!("a second root (line {} is the root already)", root.line)));
+    }
+    let mut kids: HashMap<&str, Vec<&str>> = HashMap::new();
+    for s in &steps {
+        if let Some(p) = s.parent() {
+            if !at.contains_key(p) {
+                return Err(bad(s.line, format!("parent \"{p}\" is not an id in the file")));
+            }
+            kids.entry(p).or_default().push(s.id());
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut walk = vec![root.id()];
+    while let Some(id) = walk.pop() {
+        seen.insert(id);
+        if let Some(k) = kids.get(id) {
+            walk.extend(k);
+        }
+    }
+    if let Some(lost) = steps.iter().find(|s| !seen.contains(s.id())) {
+        return Err(bad(lost.line, format!("\"{}\" is in a cycle and never reaches the root", lost.id())));
+    }
+    Ok(Tree { steps })
+}
+
+#[derive(Debug)]
+pub enum TreeError {
+    /// The project has no tree file.
+    NoFile,
+    /// No step with this id.
+    NoStep(String),
+    /// The file, or the file as it would be after the change, breaks a rule.
+    Invalid(String),
+    /// The change is not allowed; the file is untouched.
+    Refused(String),
+    Io(super::Error),
+}
+
+impl std::fmt::Display for TreeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TreeError::NoFile => write!(f, "there is no {FILE}"),
+            TreeError::NoStep(id) => write!(f, "no step \"{id}\" in {FILE}"),
+            TreeError::Invalid(m) | TreeError::Refused(m) => f.write_str(m),
+            TreeError::Io(e) => e.fmt(f),
+        }
+    }
+}
+
+/// The file's text in project folder `dir`; None when there is no file.
+fn read_text(dir: &Path) -> Result<Option<String>, TreeError> {
+    let path = dir.join(FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(TreeError::Io(super::Error::io("read", &path, e))),
+    }
+}
+
+/// The tree of the project folder `dir`.
+pub fn load(dir: &Path) -> Result<Tree, TreeError> {
+    let text = read_text(dir)?.ok_or(TreeError::NoFile)?;
+    parse(&text).map_err(TreeError::Invalid)
+}
+
+/// Read, change and write under the lock. `change` gets the valid tree (None: no file yet) and returns the step's new object; the
+/// step with id `id` is replaced, or with `add` appended. Nothing is written unless the whole file is valid afterwards.
+fn write(dir: &Path, add: bool, change: impl FnOnce(Option<&Tree>) -> Result<(usize, Map<String, Value>), TreeError>) -> Result<(), TreeError> {
+    let path = dir.join(FILE);
+    if add {
+        create_dir_all(path.parent().expect("the file is in plan/")).map_err(TreeError::Io)?;
+    } else if read_text(dir)?.is_none() {
+        return Err(TreeError::NoFile); // no lock file is left in a project with no tree
+    }
+    let _lock = FileLock::acquire(&dir.join(LOCK)).map_err(TreeError::Io)?;
+    let text = read_text(dir)?;
+    let tree = match &text {
+        Some(t) => Some(parse(t).map_err(TreeError::Invalid)?),
+        None => None,
+    };
+    let (line, obj) = change(tree.as_ref())?;
+    let text = text.unwrap_or_default(); // fallback: a new file starts from empty text
+    let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
+    let new = Value::Object(obj).to_string();
+    if add {
+        while lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.pop();
+        }
+        lines.push(new);
+        lines.push(String::new());
+    } else {
+        lines[line - 1] = new;
+    }
+    let out = lines.join("\n");
+    parse(&out).map_err(TreeError::Invalid)?;
+    write_atomic(&path, out.as_bytes(), Mode::Default).map_err(TreeError::Io)
+}
+
+/// Append a step (the file and `plan/` are made for the first one).
+pub fn add(dir: &Path, obj: Map<String, Value>) -> Result<(), TreeError> {
+    write(dir, true, |_| Ok((0, obj)))
+}
+
+/// Change one step's object in place.
+pub fn update(dir: &Path, id: &str, change: impl FnOnce(&mut Map<String, Value>) -> Result<(), TreeError>) -> Result<(), TreeError> {
+    write(dir, false, |tree| {
+        let step = tree.ok_or(TreeError::NoFile)?.step(id).ok_or_else(|| TreeError::NoStep(id.to_string()))?;
+        let mut obj = step.obj.clone();
+        change(&mut obj)?;
+        Ok((step.line, obj))
+    })
+}
+
+fn now_iso() -> Result<String, TreeError> {
+    when::format_in(when::now(), &when::local_zone(), "%Y-%m-%dT%H:%M:%S%:z").map_err(TreeError::Io)
+}
+
+/// The user's Approve tap: `ok` on a planned step. Only the page's route calls this.
+pub fn approve(dir: &Path, id: &str) -> Result<(), TreeError> {
+    update(dir, id, |o| {
+        if o.get("state").and_then(Value::as_str) != Some("planned") {
+            return Err(TreeError::Refused(format!("step \"{id}\" is not planned: there is nothing to approve")));
+        }
+        o.insert("ok".into(), json!({"at": now_iso()?}));
+        Ok(())
+    })
+}
+
+/// The user's answer: `reply` on a step with a `wait`. Only the page's route calls this.
+pub fn answer(dir: &Path, id: &str, text: &str) -> Result<(), TreeError> {
+    update(dir, id, |o| {
+        if !o.contains_key("wait") {
+            return Err(TreeError::Refused(format!("step \"{id}\" asks nothing: it has no \"wait\"")));
+        }
+        o.insert("reply".into(), json!({"text": text, "at": now_iso()?}));
+        Ok(())
+    })
+}

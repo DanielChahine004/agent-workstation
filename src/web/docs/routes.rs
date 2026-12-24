@@ -1,5 +1,5 @@
 //! The routes of the docs part: `GET /api/plan-doc/<p>/file`, `GET /api/plan-doc/<p>/plan/<file>`, `GET /api/project-page`,
-//! `GET /api/chat`, `POST /api/plan-doc/<p>/seen`, `POST /api/waiting/<id>/done`, `POST /api/projects/<name>/run` (job.py `H.do_GET`
+//! `GET /api/chat`, `POST /api/plan-doc/<p>/seen`, `POST /api/waiting/<id>/done`, `POST /api/projects/<name>/run`, the `/api/tree` routes (`tree.rs`, (job.py `H.do_GET`
 //! and `H.post`). The caller has already checked Host and CSRF.
 
 use super::files::{doc_file, doc_file_headers, doc_headers, doc_image};
@@ -26,7 +26,7 @@ fn not_found() -> Out {
 }
 
 pub fn owns_get(path: &str) -> bool {
-    path.starts_with("/api/plan-doc/") || path == "/api/project-page" || path == "/api/chat"
+    path.starts_with("/api/plan-doc/") || path.starts_with("/api/tree/") || path == "/api/project-page" || path == "/api/chat"
 }
 
 /// The agents list of the latest sample, and its `replaced` map.
@@ -101,6 +101,9 @@ pub fn get(app: &Arc<App>, req: &Req) -> Out {
             Err(e) => fail("plan photo", e),
         };
     }
+    if path.starts_with("/api/tree/") {
+        return super::tree::get(docs, &path);
+    }
     if path == "/api/project-page" {
         let name = req.param("project").unwrap_or_default(); // fallback: no project parameter is the empty name, which no project has
         let (agents, replaced) = agents_of(app);
@@ -124,6 +127,9 @@ pub fn get(app: &Arc<App>, req: &Req) -> Out {
 
 /// The body limit of a docs POST route (the body is read only when the route takes one).
 pub fn body_limit(path: &str) -> Option<usize> {
+    if rx!(r"^/api/tree/[^/]+/step/[^/]+/answer$").is_match(path) {
+        return Some(super::tree::ANSWER_BODY_MAX);
+    }
     rx!(r"^/api/plan-doc/[^/]+/seen$").is_match(path).then_some(SEEN_BODY_MAX)
 }
 
@@ -157,6 +163,12 @@ pub fn post(app: &Arc<App>, req: &Req) -> Option<Out> {
             Err(e) => return Some(Out::text(e.code, &e.msg)),
         };
         return Some(Out::json(200, &json!({"ok": true, "marked": docs.track().mark_seen(&name, &text, Some(&want))})));
+    }
+    if let Some(m) = rx!(r"^/api/tree/([^/]+)/step/([^/]+)/(approve|answer)$").captures(&path) {
+        if is_shadow() {
+            return Some(shadow_refusal());
+        }
+        return Some(super::tree::post(docs, req, &m[1], &m[2], &m[3] == "answer"));
     }
     if let Some(m) = rx!(r"^/api/waiting/([0-9a-f]{12})/done$").captures(&path) {
         if is_shadow() {

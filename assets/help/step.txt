@@ -1,0 +1,32 @@
+usage: job step add  --id ID --parent P --state S --short SHORT --title TITLE [field ...]
+       job step set  ID [field ...] [--clear-wait] [--clear-reply]
+       job step list [--planned] [--waiting] [--answered] [--json]
+       job step show ID [--json]
+
+The project's decision tree, plan/tree.jsonl: one step a line. The project is the git top level of
+the current folder, or --project DIR. A write that would break the file is refused and changes
+nothing. ok and reply are the user's: only a tap on the project's map sets them.
+
+fields:
+  --parent P          the step this one branches from; none for the first step
+  --state S           kept, dead, open or planned
+  --short TEXT        label on the map, at most 18 characters
+  --title TEXT        at most 32 characters
+  --result TEXT       at most 32 characters; required except on planned
+  --question TEXT     at most 80 characters
+  --tried TEXT        at most 160 characters
+  --found TEXT        at most 200 characters
+  --plan TEXT         planned only, required: what the step would run, at most 160 characters
+  --decides TEXT      planned only, required: the decision its result settles, at most 120
+  --wait TEXT         what the step needs from the user, at most 200; turns the step amber
+  --option TEXT       with --wait, up to 3 times: an answer button, at most 24 characters
+  --fig PATH          a picture, path from the project folder; each takes its own --caption
+  --caption TEXT      at most 140 characters
+  --run JOBID         a run of this step; repeatable
+  --note PATH         a longer note
+  --date YYYY-MM-DD
+  --project DIR       the project folder
+
+In set, --option, --fig and --run replace the whole list. A step that leaves planned loses plan and
+decides; to become kept or dead it needs --result. A changed plan or decides removes ok. --wait on a
+step with a reply needs --clear-reply. Write a value that starts with - as --result=-3%.

@@ -27,6 +27,7 @@ pub mod routes;
 pub mod specs;
 pub mod text;
 pub mod track;
+pub mod tree;
 pub mod util;
 pub mod view;
 
