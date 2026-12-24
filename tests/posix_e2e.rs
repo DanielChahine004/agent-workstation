@@ -544,12 +544,19 @@ fn finding_5_the_peak_of_a_short_job_is_recorded() {
 #[test]
 fn finding_6_ended_orphans_are_collected_while_the_job_runs() {
     let mut fx = Fx::new("zombies");
-    let id = fx.start("for i in $(seq 200); do (sleep 0.01 &); done; sleep 6", json!({}));
+    let id = fx.start("for i in $(seq 200); do (sleep 0.01 &); done; echo all-started; sleep 300", json!({}));
     let r = fx.wait(&id, "running", |r| r.state() == "running");
     let runner = runner_of_job(&r);
-    std::thread::sleep(Duration::from_secs(3));
-    let zombies = ptable::snapshot().unwrap().iter().filter(|p| p.ppid == runner && ptable::is_zombie(p)).count();
-    assert_eq!(zombies, 0, "ended orphans stay zombies under the runner");
+    fx.wait(&id, "the 200 orphans", |_| fx.log(&id).lines().any(|l| l == "all-started"));
+    let left = || ptable::snapshot().unwrap().iter().filter(|p| p.ppid == runner).count();
+    // The command alone is left under the runner once every orphan has ended and been collected; a zombie never goes away by itself.
+    let t = std::time::Instant::now();
+    while left() > 1 {
+        assert!(t.elapsed() < Duration::from_secs(60), "{} processes stay under the runner: ended orphans are not collected", left());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(fx.rec(&id).is_live(), "the job still runs");
+    stop_job(&fx.state, &fx.be, &id, None).unwrap();
 }
 
 #[test]

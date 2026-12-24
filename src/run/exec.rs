@@ -928,7 +928,8 @@ mod tests {
         tb.join().unwrap();
         assert_eq!((f.rec(A).state(), f.rec(B).state()), ("done", "done"));
         assert!(f.rec(A).f64("ended").unwrap() <= f.rec(B).f64("started").unwrap(), "B started after A ended");
-        assert!(FileLock::try_acquire(&f.state.gpu_lock_path()).unwrap().is_some(), "released at the end");
+        // Waited for, not read once: a command another test is starting holds a copy of the lock from its fork to its exec.
+        wait_until("the GPU lock released at the end", || FileLock::try_acquire(&f.state.gpu_lock_path()).unwrap().is_some());
     }
 
     #[test]
