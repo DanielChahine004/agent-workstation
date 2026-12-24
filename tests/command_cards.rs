@@ -30,7 +30,7 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 fn fx(name: &str) -> Fx {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("command_cards").join(name);
+    let dir = std::env::temp_dir().join(format!("job-tests-{}", std::env::var("USER").unwrap_or_default())).join("command_cards").join(name);
     // not remove_dir_all: it holds a file open per level, and the deep test's folder has more levels than a process may open
     assert!(Command::new("/bin/rm").arg("-rf").arg(&dir).status().unwrap().success());
     std::fs::create_dir_all(dir.join("state")).unwrap();

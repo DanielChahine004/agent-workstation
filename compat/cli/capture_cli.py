@@ -158,7 +158,8 @@ def job_cmd():
 def clean_env(state):
     env = {k: v for k, v in os.environ.items() if not (k.startswith("JOB_") or k.startswith("JOBS_")
                                                          or k.startswith("COMPAT_") or k == "CLAUDE_CODE_SESSION_ID")}
-    env.update(JOBS_STATE=str(state), JOB_BY="compat", PYTHONWARNINGS="ignore", TZ="UTC", LC_ALL="C.UTF-8",
+    # the owner's own config (a lockout key, say) must not change what is compared: a config file that does not exist
+    env.update(JOBS_STATE=str(state), JOB_CONFIG=str(state / "no-config.toml"), JOB_BY="compat", PYTHONWARNINGS="ignore", TZ="UTC", LC_ALL="C.UTF-8",
                COLUMNS="100")
     return env
 

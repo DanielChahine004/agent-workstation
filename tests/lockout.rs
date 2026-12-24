@@ -35,7 +35,7 @@ struct Fx {
 impl Fx {
     fn new(name: &str, backend: &'static str) -> Fx {
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("lockout").join(format!("{name}-{}-{n}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("job-tests-{}", std::env::var("USER").unwrap_or_default())).join("lockout").join(format!("{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let work = dir.join("code/proj");
         std::fs::create_dir_all(work.join("plan")).unwrap();
@@ -304,7 +304,7 @@ fn a_job_outside_any_project_searches_nothing() {
     let r = fx.show(&id);
     assert!(took < std::time::Duration::from_secs(10), "{took:?}");
     let lines: Vec<&str> = err.lines().filter(|l| l.contains("not inside a project")).collect();
-    assert_eq!(lines, ["job run: not inside a project: no folders searched"], "{err}");
+    assert!(lines.is_empty(), "{err}");
     assert_eq!((&r["sealed_hidden"], &r["sealed_note"]), (&paths(&[]), &Value::from("not inside a project: no folders searched")));
 }
 

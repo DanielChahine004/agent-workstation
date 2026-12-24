@@ -153,8 +153,8 @@ struct Walked {
 }
 
 /// Search all of the project rooted at `root`, but not inside `.git`. A matching folder is not searched further; a matching
-/// link gives the folder it points at; other links are not followed. A folder that cannot be listed is an error: the job
-/// might still read what is below it.
+/// link gives the folder it points at; other links are not followed. A folder that cannot be listed but can be entered is an
+/// error: the job might still open names below it. One that cannot be entered is skipped.
 fn walk(rule: &Rule, root: &Path, max_folders: usize) -> Result<Walked> {
     let (mut found, mut repos, mut folders) = (Vec::new(), Vec::new(), 0usize);
     let mut todo = vec![root.to_path_buf()];
@@ -163,6 +163,12 @@ fn walk(rule: &Rule, root: &Path, max_folders: usize) -> Result<Walked> {
             Ok(l) => l,
             // fallback: a folder removed while the search runs holds nothing to hide
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir != root => continue,
+            // fallback: a folder this user can neither list nor enter (no search permission: `dir/.` cannot be read) holds
+            // nothing the job could reach; one it can enter but not list stays an error, for a job could open names below it
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && dir != root && std::fs::metadata(dir.join(".")).is_err() => {
+                crate::core::fallback::used_once("sealed search", "a folder that cannot be entered", &e, "skipped: the job cannot enter it either");
+                continue;
+            }
             Err(e) => return Err(Error::io("list", &dir, e)),
         };
         for entry in list {
@@ -247,8 +253,12 @@ mod tests {
 
     const RULE: &str = r#"{"folder_regex": "(?i)(?:^|[_.-])sealed$"}"#;
 
+    // outside the project: under target/, a sealed-named folder left by one run is hidden from the next by the lockout itself
     fn dir(name: &str) -> PathBuf {
-        std::fs::canonicalize(crate::core::testutil::scratch(name)).unwrap()
+        let d = std::env::temp_dir().join(format!("job-tests-{}", std::env::var("USER").unwrap_or_default())).join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d); // fallback: test helper: the folder may not exist yet
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::canonicalize(d).unwrap()
     }
 
     fn rule(d: &Path) -> Rule {
@@ -288,6 +298,31 @@ mod tests {
         want.sort();
         let got = walk(&rule(&d), &root, MAX_FOLDERS).unwrap();
         assert_eq!((got.folders, got.repos), (want, vec![root.clone()]));
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_entered_is_skipped_but_one_that_can_is_an_error() {
+        // 25 Dec 2026: a mode-000 folder left by a test stopped every job in its project
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("lockout_perm");
+        let root = mk(&d, "proj");
+        let shut = mk(&root, "shut");
+        mk(&shut, "inner_sealed");
+        let open = mk(&root, "open");
+        let found = mk(&root, "b_sealed");
+        let set = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        set(&shut, 0o000);
+        let got = walk(&rule(&d), &root, MAX_FOLDERS);
+        set(&open, 0o311); // enter but not list
+        let enterable = walk(&rule(&d), &root, MAX_FOLDERS);
+        set(&shut, 0o755);
+        set(&open, 0o755);
+        if std::fs::read_dir(&shut).is_ok() && std::env::var("USER").as_deref() == Ok("root") {
+            return; // root reads everything: nothing to test
+        }
+        assert_eq!(got.unwrap().folders, vec![found]);
+        let e = enterable.err().expect("a folder that can be entered but not listed is an error").to_string();
+        assert!(e.contains("open"), "{e}");
     }
 
     #[test]

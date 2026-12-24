@@ -284,9 +284,7 @@ pub fn lockout_of(ctx: &Ctx, cwd: &Path, score: bool, allowed: bool) -> Res<Resu
         Ok(found) => found,
         Err(refused) => return Ok(Err(refused)),
     };
-    if found.note.is_some() {
-        eprintln!("job run: {}", lockout::NO_PROJECT);
-    }
+    // outside any project nothing is hidden: the record's sealed_note says so; no line on stderr, which every such job would print
     if !found.folders.is_empty() && ctx.be()?.kind() == "posix" {
         let list = found.folders.join(", ");
         if !allowed {
