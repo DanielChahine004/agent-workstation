@@ -1,7 +1,7 @@
 //! The PreToolUse hook of `AskUserQuestion`: once a loop applies to the session, every path ends in an answer or a denial that
 //! says to park the question; an open selector would stall the loop.
 
-use super::judge::{self, irreversible, question_texts, Case, Outcome, Ruling, SAID_MAX};
+use super::judge::{self, irreversible, label_of, points_elsewhere, question_texts, Case, Outcome, Ruling, SAID_MAX};
 use super::{load, project_of, record};
 use crate::core::config::Config;
 use crate::core::when;
@@ -37,7 +37,8 @@ fn last_said(transcript: &Path) -> Result<String, String> {
 
 /// `None`: the hook prints nothing (no loop applies, or the user answers by voice).
 pub fn ask(cfg: &Config, home: &Path, input: &Value) -> Result<Option<Value>, String> {
-    if input["tool_name"] != "AskUserQuestion" || !input["tool_input"]["answers"].is_null() {
+    let answers = &input["tool_input"]["answers"];
+    if input["tool_name"] != "AskUserQuestion" || !(answers.is_null() || answers.as_object().is_some_and(Map::is_empty)) {
         return Ok(None);
     }
     let Some(session) = input["session_id"].as_str() else { return Err("the hook input has no session_id".into()) };
@@ -67,18 +68,44 @@ fn answer(cfg: &Config, project: &str, dir: &Path, session: &str, input: &Value)
         return Ok(None);
     }
     let questions = input["tool_input"]["questions"].as_array().filter(|q| !q.is_empty()).ok_or("the hook input has no questions")?;
-    let ruling = if questions.iter().flat_map(question_texts).any(irreversible) {
-        None
+    let path = input["transcript_path"].as_str().ok_or("the hook input has no transcript_path")?;
+    let said = last_said(Path::new(path))?;
+    let texts: Vec<&str> = questions.iter().flat_map(question_texts).collect();
+    // a question that points elsewhere ("go ahead with the plan above?") is judged by what it points at, too
+    let act = texts.iter().any(|t| irreversible(t)) || (texts.iter().any(|t| points_elsewhere(t)) && irreversible(&said));
+    // answers to a multi-select are joined by ", ": a label with a comma cannot be told from two
+    let comma = questions.iter().any(|q| q["multiSelect"] == true && q["options"].as_array().into_iter().flatten().filter_map(label_of).any(|l| l.contains(','))); // fallback: a question with no options has no label
+    let unasked = if act {
+        Some(("refused", "it names an act that needs the user's own tap"))
+    } else if comma {
+        Some(("parked", "a multiSelect label holds a comma, so its answer would be ambiguous"))
     } else {
-        let path = input["transcript_path"].as_str().ok_or("the hook input has no transcript_path")?;
-        let case = Case { project, dir, questions, data: vec![("the session's last text before the question", last_said(Path::new(path))?)] };
-        Some(judge::judge(cfg, &case))
+        None
     };
+    let ruling = unasked.is_none().then(|| {
+        let case = Case { project, dir, questions, data: vec![("the session's last text before the question", said)] };
+        let mut r = judge::judge(cfg, &case);
+        if r.outcome == Outcome::Answered {
+            // the loop may have been switched off, or run out, while the models thought
+            let ended = match load(cfg) {
+                Ok(l) if l.projects.get(project).is_some_and(|x| x.active(when::now())) => None,
+                Ok(_) => Some("the loop ended during the decision".to_string()),
+                Err(e) => Some(e),
+            };
+            if let Some(why) = ended {
+                (r.outcome, r.reason) = (Outcome::Failed, Some(why));
+            }
+        }
+        r
+    });
     let time = when::now();
     for (i, q) in questions.iter().enumerate() {
         let mut rec = match &ruling {
             Some(r) => r.record(i, &cfg.loop_challenger),
-            None => json!({"outcome": "refused", "reason": "it names an act that needs the user's own tap"}),
+            None => {
+                let (outcome, reason) = unasked.expect("no ruling means the question was not put to a model");
+                json!({"outcome": outcome, "reason": reason})
+            }
         };
         let head = [("time", json!(time)), ("project", json!(project)), ("session", json!(session)), ("kind", json!("question")),
                     ("question", q["question"].clone()), ("header", q["header"].clone()), ("options", q["options"].clone())];
@@ -87,7 +114,10 @@ fn answer(cfg: &Config, project: &str, dir: &Path, session: &str, input: &Value)
         }
         record(cfg, project, &rec)?;
     }
-    let Some(ruling) = ruling else { return Ok(Some(deny(format!("This needs the user's own tap: {PARK_IT}.")))) };
+    let Some(ruling) = ruling else {
+        let (_, reason) = unasked.expect("no ruling means the question was not put to a model");
+        return Ok(Some(deny(if act { format!("This needs the user's own tap: {PARK_IT}.") } else { format!("Not answered ({reason}): {PARK_IT}.") })));
+    };
     Ok(Some(match ruling.outcome {
         Outcome::Answered => allow(input, questions, &ruling)?,
         Outcome::Parked | Outcome::Failed => deny(format!("The loop's stand-in did not answer ({}): {PARK_IT}.", ruling.reason.as_deref().expect("a ruling that did not answer says why"))),

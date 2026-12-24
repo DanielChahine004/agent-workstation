@@ -1,5 +1,5 @@
 usage: job [-h]
-           {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune} ...
+           {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune,loop} ...
 
 job -- shared workload manager for this WSL machine (24 threads, one GPU).
 
@@ -26,7 +26,7 @@ agent session and Claude restarts; a running or queued job does not survive `wsl
 See README.md next to this file.
 
 positional arguments:
-  {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune}
+  {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune,loop}
     run                 start a managed job
     ls (list)           running, queued and last-24h jobs
     top                 machine + per-project summary
@@ -47,6 +47,8 @@ positional arguments:
                         connector.py); voice may answer selector questions while the switch
                         Answer by voice is on
     who                 every standing agent session: what it is responsible for and its Now: line
+    loop                let chosen projects keep working while you are away (on, off, status,
+                        log)
     upstream            watch the upstream PRs, issues and Bugzilla reports in the bug ledger
                         (read-only)
     approval            the PR manager's side of an approval receipt's workspace: drafts and

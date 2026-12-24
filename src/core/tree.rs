@@ -287,17 +287,21 @@ pub fn approve(dir: &Path, id: &str) -> Result<(), TreeError> {
 }
 
 /// The loop's stand-in approves (`job loop approve`): the same `ok`, marked `by`, which the user's tap never carries.
-pub fn approve_by_standin(dir: &Path, id: &str) -> Result<(), TreeError> {
-    set_ok(dir, id, Some("stand-in"))
+/// `judged` is the step as the stand-in read it: one that differs now is not approved.
+pub fn approve_by_standin(dir: &Path, id: &str, judged: &Map<String, Value>) -> Result<(), TreeError> {
+    set_ok(dir, id, Some(("stand-in", judged)))
 }
 
-fn set_ok(dir: &Path, id: &str, by: Option<&str>) -> Result<(), TreeError> {
+fn set_ok(dir: &Path, id: &str, by: Option<(&str, &Map<String, Value>)>) -> Result<(), TreeError> {
     update(dir, id, |o| {
         if o.get("state").and_then(Value::as_str) != Some("planned") {
             return Err(TreeError::Refused(format!("step \"{id}\" is not planned: there is nothing to approve")));
         }
         let mut ok = json!({"at": now_iso()?});
-        if let Some(by) = by {
+        if let Some((by, judged)) = by {
+            if o != judged {
+                return Err(TreeError::Refused(format!("step \"{id}\" changed while it was judged: it is not approved")));
+            }
             ok["by"] = json!(by);
         }
         o.insert("ok".into(), ok);

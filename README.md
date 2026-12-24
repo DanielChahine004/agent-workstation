@@ -189,7 +189,7 @@ Chosen projects keep working while you are away; a stand-in model answers their 
 ```
 job loop on PROJECT... [--for 8h] [--passes 40]     # off PROJECT|--all, status, log PROJECT
 ```
-Config: `[loop] concerns = "~/concerns.md"` (needed to answer), `models = ["fable", "opus"]`, `challenger = "opus"`. Claude Code hooks: `Stop` runs `job loop hook stop`; `PreToolUse` with matcher `AskUserQuestion` runs `job loop hook ask` with `timeout` 600. A session may run `job loop rest --why TEXT` (nothing left) and `job loop approve STEP_ID` (the stand-in approves a planned step). Acts that are hard to undo or reach other people are never answered.
+Config: `[loop] concerns = "~/concerns.md"` (needed to answer), `models = ["fable", "opus"]`, `challenger = "opus"`. Claude Code hooks: `Stop` runs `job loop hook stop`; `PreToolUse` with matcher `AskUserQuestion` runs `job loop hook ask` with `timeout` 600. A session may run `job loop rest --why TEXT` (nothing left) and `job loop approve STEP_ID` (the stand-in approves a planned step). Acts that are hard to undo or reach other people are never answered (a word list, and each model says so of its choice). The model calls may not read the `[loop] deny_read` globs (default: sealed, held-out, unblind, `.env*`, keys, credentials). A Claude session cannot switch on or extend the loop of its own project.
 
 </details>
 

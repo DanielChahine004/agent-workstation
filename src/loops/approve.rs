@@ -1,7 +1,7 @@
 //! `job loop approve STEP_ID`: the stand-in approves a planned step of a looped project.
 
 use super::judge::{self, irreversible, Case, Outcome};
-use super::{load, project_of, record};
+use super::{change, inside, load, project_of, record};
 use crate::core::config::Config;
 use crate::core::tree;
 use crate::core::when;
@@ -11,17 +11,29 @@ use std::path::{Path, PathBuf};
 const YES: &str = "Approve";
 const NO: &str = "Do not approve";
 /// The fields of a step that say what running it does.
-const TEXTS: [&str; 10] = ["short", "title", "question", "plan", "decides", "result", "tried", "found", "wait", "note"];
+const TEXTS: [&str; 11] = ["short", "title", "question", "plan", "decides", "result", "tried", "found", "wait", "note", "options"];
+
+/// The texts of a field: itself, or those of its list.
+fn strings(v: &Value) -> Vec<&str> {
+    match v {
+        Value::String(s) => vec![s],
+        Value::Array(a) => a.iter().flat_map(strings).collect(),
+        _ => vec![],
+    }
+}
 
 /// `Ok`: approved, with what to tell the session. `Err`: not approved, and why.
 pub fn approve(cfg: &Config, home: &Path, session: &str, at: &Path, project_dir: Option<&Path>, id: &str) -> Result<String, String> {
     let now = when::now();
     let loops = load(cfg)?;
-    let at: PathBuf = std::fs::canonicalize(project_dir.unwrap_or(at)).map_err(|e| format!("cannot resolve the project folder: {e}"))?; // fallback: without --project the current folder says where the session is
-    let project = project_of(cfg, home, &loops, session, &at, now)?.ok_or("no loop is on for this session's project: only the user approves")?;
+    // the project is the session's own (its heading, else the folder it runs in); `--project` may only confirm it
+    let project = project_of(cfg, home, &loops, session, at, now)?.ok_or("no loop is on for this session's project (`job loop status`): only the user approves")?;
     let dir = loops.projects[&project].dir.clone();
-    if project_dir.is_some() && !at.starts_with(&dir) {
-        return Err(format!("--project {} is not the looped project of this session ({})", at.display(), dir.display()));
+    if let Some(p) = project_dir {
+        let p: PathBuf = std::fs::canonicalize(p).map_err(|e| format!("cannot resolve --project {}: {e}", p.display()))?;
+        if !inside(&p, &dir)? {
+            return Err(format!("--project {} is not the looped project of this session ({})", p.display(), dir.display()));
+        }
     }
     let t = tree::load(&dir).map_err(|e| e.to_string())?;
     let step = t.step(id).ok_or_else(|| format!("no step \"{id}\" in {}", tree::FILE))?;
@@ -34,7 +46,7 @@ pub fn approve(cfg: &Config, home: &Path, session: &str, at: &Path, project_dir:
     let park = format!("park it (`job step set {id} --wait \"...\"`) and take the next work");
     let question = json!({"question": format!("Run the planned step {id} now? Approve only if running it serves a stated measure and breaks no constraint."),
                           "header": "Approve step", "options": [{"label": YES}, {"label": NO}]});
-    let ruling = if step.waiting() || TEXTS.iter().filter_map(|k| step.text(k)).any(irreversible) {
+    let ruling = if step.waiting() || TEXTS.iter().filter_map(|k| step.obj.get(*k)).flat_map(strings).any(irreversible) {
         None
     } else {
         let case = Case { project: &project, dir: &dir, questions: std::slice::from_ref(&question), data: vec![("the planned step", Value::Object(step.obj.clone()).to_string())] };
@@ -46,7 +58,17 @@ pub fn approve(cfg: &Config, home: &Path, session: &str, at: &Path, project_dir:
     };
     let yes = ruling.as_ref().is_some_and(|r| r.outcome == Outcome::Answered && r.answers[0]["choice"] == json!([YES]));
     // the step is written first: a record never says "approved" of a step that could not be written
-    let written = if yes { tree::approve_by_standin(&dir, id).map_err(|e| e.to_string()) } else { Ok(()) };
+    // the loop is checked and the step written under the loops' lock, so a `loop off` cannot fall between them
+    let written = if yes {
+        change(cfg, |l| {
+            if !l.projects.get(&project).is_some_and(|x| x.active(when::now())) {
+                return Err("the loop ended during the decision: only the user approves now".into());
+            }
+            tree::approve_by_standin(&dir, id, &step.obj).map_err(|e| e.to_string())
+        })
+    } else {
+        Ok(())
+    };
     if yes {
         // fallback: a failed write is recorded as failed and then returned as the error
         outcome = if written.is_ok() { "approved" } else { "failed" };

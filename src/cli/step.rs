@@ -132,7 +132,7 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
             return Err(TreeError::Refused("a planned step that becomes kept or dead needs --result".into()));
         }
         // an approval is of the plan the user read
-        if ["plan", "decides"].iter().any(|k| new.get(*k).is_some_and(|v| o.get(*k) != Some(v))) {
+        if ["title", "short", "question", "note", "plan", "decides"].iter().any(|k| new.get(*k).is_some_and(|v| o.get(*k) != Some(v))) {
             drop_key(o, "ok");
         }
         if was_planned && state.is_some_and(|s| s != "planned") {
@@ -163,7 +163,15 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
 
 fn flags(s: &Step) -> String {
     let marks = [(s.obj.contains_key("ok"), "ok"), (s.waiting(), "waiting"), (s.obj.contains_key("reply"), "answered")];
-    marks.iter().filter(|(on, _)| *on).map(|(_, name)| format!(" [{name}]")).collect()
+    let by = s.obj.get("ok").and_then(|ok| ok["by"].as_str());
+    marks
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, name)| match by.filter(|_| *name == "ok") {
+            Some(by) => format!(" [ok: {by}]"),
+            None => format!(" [{name}]"),
+        })
+        .collect()
 }
 
 fn list(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
