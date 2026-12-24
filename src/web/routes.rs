@@ -42,7 +42,7 @@ pub fn handle(app: &Arc<App>, req: &Req) -> Out {
 }
 
 /// [`handle`] for a request `voice_act` built itself: it may carry the voice mark.
-pub(crate) fn handle_voice(app: &Arc<App>, req: &Req) -> Out {
+pub fn handle_voice(app: &Arc<App>, req: &Req) -> Out {
     dispatch(app, req)
 }
 

@@ -133,7 +133,7 @@ pub fn objective(dir: &Path) -> Result<String, String> {
 
 /// The session ids this looped folder's correspondence.md names. A file that cannot be read is warned about and names none.
 /// `only` names the one session asked about: a file without its text is not parsed (compiling the patterns is the slow part).
-pub fn named_in(dir: &Path, only: Option<&str>) -> Vec<String> {
+fn named_in(dir: &Path, only: Option<&str>) -> Vec<String> {
     let md = dir.join("correspondence.md");
     match std::fs::read_to_string(&md) {
         Ok(t) if only.is_some_and(|s| !t.contains(s)) => vec![],

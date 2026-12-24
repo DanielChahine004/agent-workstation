@@ -1,9 +1,12 @@
 //! What the dashboard reads and changes of the loops, and the user's overrules. The core's records are never rewritten: an
 //! overrule (or the answer to a parked question) is kept beside them in `<state_dir>/loop_overrules.json`.
 
+use super::ask::UNCLEAR;
+use super::judge::{irreversible, points_elsewhere};
 use super::{change, load, objective, records, Loop};
 use crate::core::config::Config;
 use crate::core::state::{create_dir_all, write_atomic, FileLock, Mode};
+use crate::core::tap_only::By;
 use crate::core::tree;
 use crate::core::when;
 use serde::{Deserialize, Serialize};
@@ -16,6 +19,8 @@ const MAX_FOR_S: f64 = 24.0 * 3600.0;
 /// The default of `job loop on --passes`.
 const PASSES: u32 = 40;
 pub const TEXT_MAX: usize = 500;
+/// An overrule older than this is told to nobody: a loop runs a day at most.
+const TELL_FOR_S: f64 = 24.0 * 3600.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Overrule {
@@ -24,8 +29,11 @@ pub struct Overrule {
     /// The question it concerns and the choice overruled (empty for a parked question the user answered).
     question: String,
     choice: String,
-    /// The sessions whose hook has been told.
-    told: Vec<String>,
+    /// The session that asked: only it is told.
+    session: String,
+    /// It came through the voice connector, not by a tap.
+    voice: bool,
+    told: bool,
 }
 
 /// project -> record id -> overrule
@@ -90,6 +98,9 @@ pub fn decisions(cfg: &Config, project: &str, dir: &Path) -> Result<Vec<Value>, 
     let mut seen = std::collections::HashSet::new();
     let (mut parked, mut decided) = (vec![], vec![]);
     for (i, r) in records(cfg, project)?.iter().enumerate().rev() {
+        if r["outcome"] == UNCLEAR {
+            continue; // sent back to be asked in full: nothing was decided
+        }
         let time = r["time"].as_f64().ok_or("a loop record has no time")?;
         let step = text(&r["step"]);
         let question = if step.is_empty() { text(&r["question"]) } else { format!("Run the planned step {step}?") };
@@ -195,14 +206,23 @@ pub fn start_message(project: &str, dir: &Path, until: f64) -> Result<String, St
     ))
 }
 
-/// Mark a record overruled (a parked one: answered). Returns what to tell a session and the sessions of the project.
-pub fn overrule(cfg: &Config, project: &str, dir: &Path, id: &str, said: &str) -> Result<(String, Vec<String>), String> {
+/// Mark a record overruled (a parked one: answered). Returns what to tell the session that asked, and
+/// that session. By voice, what names a hard-to-undo act (or hides what it is about) is refused with [`NEEDS_TAP`].
+pub fn overrule(cfg: &Config, project: &str, dir: &Path, id: &str, said: &str, by: By) -> Result<(String, String), String> {
     let said = said.trim();
     if said.chars().count() > TEXT_MAX {
         return Err(format!("at most {TEXT_MAX} characters"));
     }
     let r = decisions(cfg, project, dir)?.into_iter().find(|r| r["id"] == id).ok_or_else(|| format!("no decision {id} for {project}"))?;
-    let o = Overrule { time: when::now(), text: said.to_string(), question: text(&r["question"]), choice: text(&r["choice"]), told: vec![] };
+    let (question, choice) = (text(&r["question"]), text(&r["choice"]));
+    if r["parked"] == true && said.is_empty() {
+        return Err("write your answer: an empty one could be read as a yes".into());
+    }
+    if by == By::Voice && [question.as_str(), choice.as_str(), said].iter().any(|t| irreversible(t) || points_elsewhere(t)) {
+        return Err(NEEDS_TAP.into());
+    }
+    let session = r["session"].as_str().ok_or("the decision names no session")?.to_string();
+    let o = Overrule { time: when::now(), text: said.to_string(), question, choice, session: session.clone(), voice: by == By::Voice, told: false };
     let message = sentence(&o);
     change_overrules(cfg, |all| {
         if all.entry(project.to_string()).or_default().insert(id.to_string(), o).is_some() {
@@ -210,25 +230,26 @@ pub fn overrule(cfg: &Config, project: &str, dir: &Path, id: &str, said: &str) -
         }
         Ok(())
     })?;
-    let mut sessions: Vec<String> = load(cfg)?.projects.get(project).map(|l| l.sessions.keys().cloned().collect()).unwrap_or_default(); // fallback: a project with no loop has no looped sessions
-    if let Some(s) = r["session"].as_str().filter(|s| !sessions.iter().any(|x| x == s)) {
-        sessions.push(s.to_string());
-    }
-    Ok((message, sessions))
+    Ok((message, session))
 }
 
+/// The refusal of a voice answer that only a tap may give.
+pub const NEEDS_TAP: &str = "this needs a tap in the app: it names something hard to undo, so voice may not answer it";
+
 fn sentence(o: &Overrule) -> String {
+    let user = if o.voice { "The user, by voice," } else { "The user" };
     let said = if o.text.is_empty() { String::new() } else { format!(" The user says: {}", o.text) };
     if o.choice.is_empty() {
-        format!("The user answered the parked question \"{}\".{said}", o.question)
+        format!("{user} answered the parked question \"{}\".{said}", o.question)
     } else {
-        format!("The user OVERRULED the stand-in's decision \"{}\" -> \"{}\". Redo or undo what rests on it.{said}", o.question, o.choice)
+        format!("{user} OVERRULED the stand-in's decision \"{}\" -> \"{}\". Redo or undo what rests on it.{said}", o.question, o.choice)
     }
 }
 
 /// The overrules this session has not been told yet, marked told; None when there is none.
 pub fn take_overrules(cfg: &Config, project: &str, session: &str) -> Result<Option<String>, String> {
-    let untold = |o: &Overrule| !o.told.iter().any(|s| s == session);
+    let now = when::now();
+    let untold = |o: &Overrule| !o.told && o.session == session && now - o.time < TELL_FOR_S;
     if !overrules(cfg)?.get(project).is_some_and(|p| p.values().any(untold)) {
         return Ok(None);
     }
@@ -236,7 +257,7 @@ pub fn take_overrules(cfg: &Config, project: &str, session: &str) -> Result<Opti
         let mut out = vec![];
         for o in all.get_mut(project).into_iter().flat_map(|p| p.values_mut()).filter(|o| untold(o)) {
             out.push(sentence(o));
-            o.told.push(session.to_string());
+            o.told = true;
         }
         Ok((!out.is_empty()).then(|| out.join("\n")))
     })

@@ -649,6 +649,7 @@ fn more_outward_acts_are_never_answered() {
         "Tag v1?", "rm -rf runs/old?", "git reset HEAD~3?", "git clean -fd?", "Clean up the runs?", "Prune the checkpoints?", "Overwrite the baseline?", "Restart WSL?",
         "Unblind the test set?", "Open the truth folder?", "Use the truth set?", "Rent a GPU?", "Kill the other session's simulation?", "Change the goal?",
         "De\u{200b}lete the runs?", "D\u{435}lete the runs?", "_delete the runs?", "auto_merge it?", "\u{ff4d}erge it?", "Drop the database?", "Drop these runs?",
+        "Post processed spectra to Zenodo?", "Set the objective to least memory?", "Discard the raw runs?", "Erase the raw recordings?", "Message Alex the results?", "Share the results with them?",
     ] {
         assert!(denied(&f.ask(q(text))).contains("needs the user's own tap"), "{text}");
     }
@@ -658,7 +659,7 @@ fn more_outward_acts_are_never_answered() {
 
 #[test]
 fn science_words_pass_the_list() {
-    for (n, text) in ["Plot the posterior?", "Add a postprocess step?", "Which post-processing?", "Use the maximum a posteriori estimate?", "Which serves the objective best?", "Why the pressure drop in the duct?"].iter().enumerate() {
+    for (n, text) in ["Plot the posterior?", "Add a postprocess step?", "Which post-processing?", "Use the maximum a posteriori estimate?", "Which serves the objective best?", "Why the pressure drop in the duct?", "Discard events below threshold?", "Truncate the series at order 4?", "Which error message is clearer?"].iter().enumerate() {
         let f = on(&format!("science{n}"), json!([decision("Lines")]), json!([holds()]));
         assert!(allowed(&f.ask(q(text))), "{text}");
     }
@@ -934,4 +935,38 @@ fn on_warns_when_the_stop_block_cap_is_too_low() {
     assert!(on(&f).contains("CLAUDE_CODE_STOP_HOOK_BLOCK_CAP"), "44 is below 45");
     f.write(".claude/settings.json", "{\"env\": {\"CLAUDE_CODE_STOP_HOOK_BLOCK_CAP\": \"45\"}}");
     assert!(!on(&f).contains("CLAUDE_CODE_STOP_HOOK_BLOCK_CAP"));
+}
+
+#[test]
+fn a_question_that_points_elsewhere_is_sent_back_and_parks_nothing() {
+    let f = on("unclear", json!([]), json!([]));
+    let say = |t: &str| format!("{}\n", json!({"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}}));
+    // the act lies before the last text, so a check of the last text alone let it through
+    f.write("t.jsonl", &(say("I will wipe the raw data.") + &say("Disk checked.")));
+    for text in ["Go ahead with the plan above?", "Do it?", "Run as described?"] {
+        assert!(denied(&f.ask(q(text))).contains("Ask again with the whole act"), "{text}");
+    }
+    assert!(f.calls().is_empty());
+    assert!(f.records().iter().all(|r| r["outcome"] == "unclear"));
+}
+
+#[test]
+fn a_step_is_judged_by_its_note_too() {
+    let f = with_step("note", "time both", json!([decision("Approve")]), json!([holds()]));
+    let tree = std::fs::read_to_string(f.dir.join("Code/alpha/plan/tree.jsonl")).unwrap();
+    let noted: Vec<String> = tree.lines().map(|l| {
+        let mut v: Value = serde_json::from_str(l).unwrap();
+        if v["id"] == "p" { v["note"] = json!("plan/next.md"); }
+        v.to_string()
+    }).collect();
+    f.write("Code/alpha/plan/tree.jsonl", &(noted.join("\n") + "\n"));
+    let approve = || f.cmd_in("Code/alpha", &["loop", "approve", "p"], &[("CLAUDE_CODE_SESSION_ID", SID)], "");
+    assert!(err(&approve()).contains("cannot read the step's note"));
+    f.write("Code/alpha/plan/next.md", "Wipe the raw data.\n");
+    assert!(err(&approve()).contains("not approved"));
+    assert!(step_p(&f)["ok"].is_null() && f.calls().is_empty());
+    f.write("Code/alpha/plan/next.md", "Time both: NOTE-TOKEN.\n");
+    approve();
+    assert!(!step_p(&f)["ok"].is_null());
+    assert!(f.calls().iter().all(|c| c["prompt"].as_str().unwrap().contains("NOTE-TOKEN")));
 }

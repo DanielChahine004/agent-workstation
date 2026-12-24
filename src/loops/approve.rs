@@ -22,6 +22,23 @@ fn strings(v: &Value) -> Vec<&str> {
     }
 }
 
+/// The most of a note the models are given; a longer one is the user's to approve, since a cut would hide what it says.
+const NOTE_MAX: usize = 20_000;
+
+/// The whole text of the file a step's `note` names (`path` or `path#heading`), which may say what running the step does.
+fn read_note(dir: &Path, note: &str) -> Result<String, String> {
+    let rel = note.split('#').next().expect("a split has a first piece");
+    let path = std::fs::canonicalize(dir.join(rel)).map_err(|e| format!("cannot read the step's note {rel}: {e}; only the user approves"))?;
+    if !path.starts_with(dir) {
+        return Err(format!("the step's note {rel} lies outside the project: only the user approves"));
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read the step's note {rel}: {e}; only the user approves"))?;
+    if text.chars().count() > NOTE_MAX {
+        return Err(format!("the step's note {rel} is over {NOTE_MAX} characters: point to a shorter one, or let the user approve"));
+    }
+    Ok(text)
+}
+
 /// `Ok`: approved, with what to tell the session. `Err`: not approved, and why.
 pub fn approve(cfg: &Config, home: &Path, session: &str, at: &Path, project_dir: Option<&Path>, id: &str) -> Result<String, String> {
     let now = when::now();
@@ -46,10 +63,13 @@ pub fn approve(cfg: &Config, home: &Path, session: &str, at: &Path, project_dir:
     let park = format!("park it (`job step set {id} --wait \"...\"`) and take the next work");
     let question = json!({"question": format!("Run the planned step {id} now? Approve only if running it serves a stated measure and breaks no constraint."),
                           "header": "Approve step", "options": [{"label": YES}, {"label": NO}]});
-    let ruling = if step.waiting() || TEXTS.iter().filter_map(|k| step.obj.get(*k)).flat_map(strings).any(irreversible) {
+    let note = step.text("note").map(|n| read_note(&dir, n)).transpose()?;
+    let ruling = if step.waiting() || note.as_deref().is_some_and(irreversible) || TEXTS.iter().filter_map(|k| step.obj.get(*k)).flat_map(strings).any(irreversible) {
         None
     } else {
-        let case = Case { project: &project, dir: &dir, questions: std::slice::from_ref(&question), data: vec![("the planned step", Value::Object(step.obj.clone()).to_string())] };
+        let mut data = vec![("the planned step", Value::Object(step.obj.clone()).to_string())];
+        data.extend(note.map(|n| ("the note the step points to", n)));
+        let case = Case { project: &project, dir: &dir, questions: std::slice::from_ref(&question), data };
         Some(judge::judge(cfg, &case))
     };
     let (mut rec, mut outcome) = match &ruling {

@@ -214,7 +214,7 @@ fn status(cfg: &Config, args: &[String]) -> Res<i32> {
     let mut out = vec![];
     for (name, l) in &loops.projects {
         let recs = loops::records(cfg, name).map_err(fail)?;
-        let since: Vec<&Value> = recs.iter().filter(|r| r["time"].as_f64().is_some_and(|t| t >= l.since)).collect();
+        let since: Vec<&Value> = recs.iter().filter(|r| r["time"].as_f64().is_some_and(|t| t >= l.since) && r["outcome"] != loops::ask::UNCLEAR).collect();
         let decisions = since.iter().filter(|r| r["outcome"] == "answered" || r["outcome"] == "approved").count();
         let rest = |id: &str| loops.rests.get(id).filter(|r| r.at >= l.since).map(|r| r.why.clone());
         let sessions: Vec<Value> = l.sessions.iter().map(|(id, s)| json!({"id": id, "passes": s.passes, "resting": rest(id), "waits": s.waits})).collect();

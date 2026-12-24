@@ -2,6 +2,7 @@
 //! `GET /api/chat`, `POST /api/plan-doc/<p>/seen`, `POST /api/waiting/<id>/done`, `POST /api/projects/<name>/run`, the `/api/tree` routes (`tree.rs`, (job.py `H.do_GET`
 //! and `H.post`). The caller has already checked Host and CSRF.
 
+use crate::core::tap_only::By;
 use super::files::{doc_file, doc_file_headers, doc_headers, doc_image};
 use super::util::unquote_strict;
 use crate::core::state::is_shadow;
@@ -188,7 +189,7 @@ fn loop_post(app: &Arc<App>, req: &Req, part: &str, overrule: bool) -> Out {
                 }
                 let until = body.get("until").and_then(Value::as_f64).expect("a loop starts only with an end time");
                 match crate::loops::web::start_message(&name, &dir, until) {
-                    Ok(m) => Out::json(200, &json!({"ok": true, "told_now": tell_idle(app, req, &crate::loops::named_in(&dir, None), "Loop", &m)})),
+                    Ok(m) => Out::json(200, &json!({"ok": true, "told_now": tell_idle(app, req, &own_sessions(app, &name, &dir), "Loop", &m)})),
                     Err(e) => refuse(500, &e),
                 }
             }
@@ -201,13 +202,20 @@ fn loop_post(app: &Arc<App>, req: &Req, part: &str, overrule: bool) -> Out {
         Some(Value::String(s)) => s,
         _ => return refuse(400, "`text` must be text"),
     };
-    match crate::loops::web::overrule(cfg, &name, &dir, id, said) {
-        Ok((message, sessions)) => {
+    let by = if crate::web::routes::actor(req) == crate::web::routes::PAGE_ACTOR { By::Tap } else { By::Voice };
+    match crate::loops::web::overrule(cfg, &name, &dir, id, said, by) {
+        Ok((message, session)) => {
             app.wake();
-            Out::json(200, &json!({"ok": true, "told_now": tell_idle(app, req, &sessions, "Overrule", &message)}))
+            Out::json(200, &json!({"ok": true, "told_now": tell_idle(app, req, &[session], "Overrule", &message)}))
         }
-        Err(e) => refuse(400, &e),
+        Err(e) => refuse(if e == crate::loops::web::NEEDS_TAP { 409 } else { 400 }, &e),
     }
+}
+
+/// The sessions the loop will hold: those that this project alone names (one that two projects name gets no loop).
+fn own_sessions(app: &Arc<App>, name: &str, dir: &std::path::Path) -> Vec<String> {
+    let claims = crate::loops::claims(&app.ctx.cfg, &app.ctx.home, &[(name, dir)], crate::core::when::now());
+    claims.into_iter().filter(|(_, by)| by.len() == 1 && by.contains(name)).map(|(s, _)| s).collect()
 }
 
 /// The sessions among `sessions` that are open and between turns, by the agents list.

@@ -41,13 +41,18 @@ impl Fx {
     }
 
     fn ask(&self, method: &str, target: &str, body: &str) -> (u16, Value) {
+        self.ask_as(None, method, target, body)
+    }
+
+    fn ask_as(&self, voice: Option<&str>, method: &str, target: &str, body: &str) -> (u16, Value) {
         let mut headers: Vec<(String, String)> = vec![("Host".into(), "127.0.0.1:1".into()), ("X-Requested-By".into(), "jobs-dashboard".into())];
+        headers.extend(voice.map(|v| (job::web::routes::VOICE_HEADER.to_string(), v.to_string())));
         let content_length = (method == "POST").then_some(body.len());
         if let Some(n) = content_length {
             headers.push(("Content-Length".into(), n.to_string()));
         }
         let req = Req { method: method.into(), target: target.into(), headers, content_length, body: body.as_bytes().to_vec(), peer: None };
-        let out = handle(&self.app, &req);
+        let out = if voice.is_some() { job::web::routes::handle_voice(&self.app, &req) } else { handle(&self.app, &req) };
         (out.code, serde_json::from_slice(&out.body).unwrap_or(Value::Null))
     }
 
@@ -167,4 +172,30 @@ fn only_the_first_switch_on_starts_the_sessions() {
     assert!(on(2.0)["told_now"].is_null(), "a new end time tells nobody");
     let text = job::loops::web::start_message("alpha", &f.dir.join("Code/alpha"), now() + 60.0).unwrap();
     assert!(text.contains("The loop is on for alpha until") && text.contains("Code/alpha"), "{text}");
+}
+
+#[test]
+fn voice_answers_no_hard_act_and_only_the_asker_is_told() {
+    let f = Fx::new("voice");
+    f.switch_on();
+    f.record(parked("Merge branch x?"));
+    f.record(parked("Blue or green?"));
+    let (_, a) = f.ask("GET", "/api/loop/alpha/decisions", "");
+    let id = |q: &str| a["records"].as_array().unwrap().iter().find(|r| r["question"] == q).unwrap()["id"].clone();
+    let post = |voice, q: &str, text: &str| f.ask_as(voice, "POST", "/api/loop/alpha/overrule", &json!({"id": id(q), "text": text}).to_string());
+    let (code, out) = post(Some("voice"), "Merge branch x?", "yes");
+    assert_eq!(code, 409, "{out}");
+    assert!(out["why"].as_str().unwrap().contains("needs a tap in the app"));
+    assert_eq!(post(None, "Merge branch x?", " ").0, 400, "an empty answer could be read as a yes");
+    assert_eq!(post(Some("voice"), "Blue or green?", "blue").0, 200);
+    let take = |s: &str| job::loops::web::take_overrules(f.app.docs.config(), "alpha", s).unwrap();
+    assert_eq!(take("22222222-2222-4333-8444-555555555555"), None);
+    assert!(take(SID).unwrap().contains("The user, by voice, answered"));
+    // a day later nobody is told
+    assert_eq!(post(None, "Merge branch x?", "yes").0, 200);
+    let file = f.dir.join("state/loop_overrules.json");
+    let mut all: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    all["alpha"][id("Merge branch x?").as_str().unwrap()]["time"] = json!(now() - 90000.0);
+    std::fs::write(&file, all.to_string()).unwrap();
+    assert_eq!(take(SID), None);
 }

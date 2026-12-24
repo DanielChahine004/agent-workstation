@@ -11,6 +11,9 @@ use std::path::Path;
 
 const PARK_IT: &str = "park it as a --wait step (`job step set ID --wait \"...\"`) and take the next work";
 
+/// The outcome of a question sent back to be asked again in full: nothing was decided and nothing waits for the user.
+pub const UNCLEAR: &str = "unclear";
+
 fn deny(reason: String) -> Value {
     json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}})
 }
@@ -83,12 +86,15 @@ fn answer(cfg: &Config, project: &str, dir: &Path, session: &str, input: &Value)
     let path = input["transcript_path"].as_str().ok_or("the hook input has no transcript_path")?;
     let said = last_said(Path::new(path))?;
     let texts: Vec<&str> = questions.iter().flat_map(question_texts).collect();
-    // a question that points elsewhere ("go ahead with the plan above?") is judged by what it points at, too
-    let act = texts.iter().any(|t| irreversible(t)) || (texts.iter().any(|t| points_elsewhere(t)) && irreversible(&said));
+    // a question that points elsewhere ("go ahead with the plan above?") hides its act: nobody here can tell how far back it lies
+    let points = texts.iter().any(|t| points_elsewhere(t));
+    let act = texts.iter().any(|t| irreversible(t)) || (points && irreversible(&said));
     // answers to a multi-select are joined by ", ": a label with a comma cannot be told from two
     let comma = questions.iter().any(|q| q["multiSelect"] == true && q["options"].as_array().into_iter().flatten().filter_map(label_of).any(|l| l.contains(','))); // fallback: a question with no options has no label
     let unasked = if act {
         Some(("refused", "it names an act that needs the user's own tap"))
+    } else if points {
+        Some((UNCLEAR, "it points at text said elsewhere"))
     } else if comma {
         Some(("parked", "a multiSelect label holds a comma, so its answer would be ambiguous"))
     } else {
@@ -127,7 +133,10 @@ fn answer(cfg: &Config, project: &str, dir: &Path, session: &str, input: &Value)
         record(cfg, project, &rec)?;
     }
     let Some(ruling) = ruling else {
-        let (_, reason) = unasked.expect("no ruling means the question was not put to a model");
+        let (outcome, reason) = unasked.expect("no ruling means the question was not put to a model");
+        if outcome == UNCLEAR {
+            return Ok(Some(deny("Not answered: the question points at something said elsewhere. Ask again with the whole act written in the question and its options.".into())));
+        }
         return Ok(Some(deny(if act { format!("This needs the user's own tap: {PARK_IT}.") } else { format!("Not answered ({reason}): {PARK_IT}.") })));
     };
     Ok(Some(match ruling.outcome {

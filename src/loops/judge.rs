@@ -83,7 +83,7 @@ pub fn irreversible(text: &str) -> bool {
     const THINGS: &str = r"(?:data\w*|tables?|branch\w*|stash\w*|runs?|files?|commits?)";
     let near = |word: &str| format!(r"\b{CHANGE}[^.?]{{0,40}}\b{word}|\b{word}[^.?]{{0,20}}\b{CHANGE}");
     let t = plain(text);
-    let mut t = regex(&SCIENCE, r"\bpost(?:erior\w*|[- ]?process\w*)").replace_all(&t, " ").into_owned();
+    let mut t = regex(&SCIENCE, r"\bpost(?:erior\w*|-?process\w*)").replace_all(&t, " ").into_owned();
     let drop_act = DROP_ACT.get_or_init(|| Regex::new(&format!(r"\bdrop\w*(?:\W+\w+){{0,3}}\W+{THINGS}\b|\b{THINGS}(?:\W+\w+){{0,3}}\W+drop\w*")).expect("fixed pattern"));
     if !drop_act.is_match(&t) {
         t = regex(&DROP, r"\bdrop\w*").replace_all(&t, "fall").into_owned();
@@ -102,6 +102,8 @@ pub fn irreversible(text: &str) -> bool {
         r"(?:kill|cancel)\w*[^.?]{0,40}\b(?:jobs?|sessions?|runs?|simulations?|work)|",
         r"push\w*|submit\w*|upload\w*|repl(?:y|ies|ied|ying)|comment(?:s|ed|ing)?\s+on|deploy\w*|releas(?:e|es|ed|ing)|tag(?:s|ged|ging)?|",
         r"rm\s+-[a-z]*r[a-z]*|git\s+(?:reset|clean)|clean(?:s|ed|ing)?[- ]?up|prun(?:e|es|ed|ing)|overwr(?:ite|ites|iting|ote|itten)|",
+        r"eras(?:e|es|ed|ing)|purg(?:e|es|ed|ing)|destroy\w*|share\s+(?:the|it|this|them|these|results?|data)|(?:set|sets|setting|make|makes|making)\s+(?:\w+\s+){0,2}aim|",
+        r"(?:discard|truncat)\w*(?:\W+\w+){0,3}\W+(?:data\w*|tables?|runs?|files?|recordings?|results?|logs?|commits?|branch\w*)|(?:(?:to|and|then|i|we|should)\s+|^\W*)messag(?:e|ing)\s+\w+|",
         r"restart\w*[^.?]{0,20}\b(?:wsl|workstation|machine|computer|pc)|(?:open|creat|rais|submit|fil)\w*\s+(?:\w+[\s-]+){0,3}(?:prs?|pull requests?))\b",
     );
     needs_tap(&[&t]) || regex(&MORE, more).is_match(&t)
@@ -110,7 +112,7 @@ pub fn irreversible(text: &str) -> bool {
 /// True when a question points at something said elsewhere, so the words to check are not all in it.
 pub fn points_elsewhere(text: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
-    regex(&R, r"\b(?:above|the plan|go ahead|proceed\w*|as discussed)\b").is_match(&plain(text))
+    regex(&R, r"\b(?:above|the plan|go ahead|proceed\w*|as (?:discussed|planned|described|proposed)|do (?:it|this|that|so))\b").is_match(&plain(text))
 }
 
 /// Every text of a question: its text, header, option labels, descriptions and previews.
