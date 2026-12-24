@@ -132,16 +132,15 @@ fn paths(dirs: &[&Path]) -> Value {
 }
 
 #[test]
-fn an_unset_rule_warns_on_one_line_and_hides_nothing() {
+fn an_unset_rule_is_silent_and_hides_nothing() {
+    // the lockout off is a setting, not a fault: every job would print a warning (25 Dec 2026)
     let mut fx = Fx::new("unset", "posix");
     fx.with_rule = false;
     fx.truth(&named("data"));
     let (o, id) = fx.run(&["--wait"], &["echo", "ran"]);
     let err = text(&o.stderr);
     assert!(o.status.success(), "{err}");
-    let lines: Vec<&str> = err.lines().filter(|l| l.contains("sealed_rule")).collect();
-    assert_eq!(lines.len(), 1, "{err}");
-    assert!(lines[0].starts_with("job run: warning: "), "{err}");
+    assert!(!err.contains("sealed"), "{err}");
     assert_eq!(fx.show(&id).get("sealed_hidden"), None);
 }
 
