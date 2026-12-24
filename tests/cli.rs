@@ -618,3 +618,44 @@ fn a_record_from_before_steps_still_shows_lists_and_runs_again() {
     let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &new]).stdout).unwrap();
     assert_eq!((show["why"].as_str(), show.get("step")), (Some("old"), None), "{show}");
 }
+
+#[test]
+fn a_git_worktree_with_no_tree_uses_the_tree_of_its_main_checkout() {
+    if common::skip_without_systemd("a_git_worktree_with_no_tree_uses_the_tree_of_its_main_checkout") {
+        return;
+    }
+    // outside this checkout, whose own tree would otherwise be found first
+    let top = std::env::temp_dir().join(format!("jobrs-worktree-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    std::fs::create_dir_all(top.join("main")).unwrap();
+    assert!(top.ancestors().all(|d| !d.join("plan/tree.jsonl").exists()), "{} lies below a tree", top.display());
+    let (main, wt) = (top.join("main"), top.join("wt"));
+    let git = |args: &[&str]| {
+        let mut c = Command::new("git");
+        for (k, _) in std::env::vars() {
+            if k.starts_with("GIT_") {
+                c.env_remove(k);
+            }
+        }
+        let o = c.arg("-C").arg(&main).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"]).args(args).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", text(&o.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+    git(&["worktree", "add", "-q", wt.to_str().unwrap()]);
+    let sub = wt.join("src");
+    std::fs::create_dir_all(&sub).unwrap();
+    let mut fx = Fx::new("worktree");
+    let args = ["--eta", "1m", "--step", "edge-fix", "--cwd", sub.to_str().unwrap()];
+    // neither the worktree nor the main checkout has a tree yet
+    let (o, _) = hold_with(&mut fx, &args);
+    assert!(refused(&o).contains("so only --step none works here"), "{}", text(&o.stderr));
+    write_tree(&main, TREE); // not committed, as an ignored plan/ is
+    let (o, id) = hold_with(&mut fx, &args);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap();
+    assert_eq!(show["step_short"].as_str(), Some("Can we fix the edge error?"), "{show}");
+    // the run stays in the worktree
+    assert_eq!(show["cwd"].as_str(), std::fs::canonicalize(&sub).unwrap().to_str(), "{show}");
+    std::fs::remove_dir_all(&top).unwrap();
+}

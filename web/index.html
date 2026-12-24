@@ -5832,7 +5832,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
           ${ctl}
         </details>
       </div></article>`;
-    }).join("") : `<div class="empty">No managed jobs running. Agents start them with <code>job run --why "…" -- CMD</code>.</div>`);
+    }).join("") : `<div class="empty">No managed jobs running. Agents start them with <code>job run --why "…" --step ID --eta 30m -- CMD</code>.</div>`);
 
     vizSync();
     setHTML("fails", "");  // failures live in the Activity tab; the Now view stays about what is running

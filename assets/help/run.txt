@@ -13,7 +13,7 @@ options:
   --why WHY          what this run is for (required, shown to everyone)
   --step ID          the step in the project's plan/tree.jsonl this run serves (required; `job
                      step list` shows the ids), or none; the tree is the first one found from
-                     --cwd upwards
+                     --cwd upwards, else that of the main git checkout
   --by BY            who is running it: your session title (default $JOB_BY)
   --name NAME        short label (default: the command's first word)
   --project PROJECT  default: the ~/Code/<project> of a script named in the command, else of --cwd

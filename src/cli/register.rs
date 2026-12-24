@@ -178,29 +178,63 @@ fn edit_distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// Check `--step id` against the tree of the first folder, from `cwd` upwards, that holds `plan/tree.jsonl`.
+/// The main checkout of the git repository `cwd` is in: the parent of its common `.git` folder. None when `cwd` is in no
+/// repository, or the common folder is not a `.git` (a bare repository, a submodule), which has no main checkout beside it.
+fn main_checkout(cwd: &Path) -> Res<Option<PathBuf>> {
+    let mut git = std::process::Command::new("git");
+    // `git -C` must answer for `cwd`, not for a repository a caller's hook points at; LC_ALL=C keeps the message readable below
+    git.arg("-C").arg(cwd).args(["rev-parse", "--git-common-dir"]).env_remove("GIT_DIR").env_remove("GIT_COMMON_DIR").env("LC_ALL", "C");
+    let o = git.output().map_err(|e| Fail::Msg(format!("job run: cannot run git to find the main checkout of {}: {e}", cwd.display())))?;
+    if !o.status.success() {
+        let err = String::from_utf8_lossy(&o.stderr);
+        if err.contains("not a git repository") {
+            return Ok(None);
+        }
+        return die(format!("job run: git cannot tell the main checkout of {}: {}", cwd.display(), err.trim()));
+    }
+    let out = String::from_utf8(o.stdout).map_err(|e| Fail::Msg(format!("job run: the git folder of {} is not UTF-8: {e}", cwd.display())))?;
+    // git answers relative to `cwd` or with an absolute path; `join` takes either
+    let common = resolve(&cwd.join(out.trim_end_matches('\n')))?;
+    Ok(if common.file_name().is_some_and(|n| n == ".git") { common.parent().map(Path::to_path_buf) } else { None })
+}
+
+/// The first folder, from `cwd` upwards, that holds `plan/tree.jsonl`, and its tree; else that of the main git checkout (a
+/// worktree does not have an ignored `plan/`).
+fn find_tree(cwd: &Path) -> Res<Option<(PathBuf, tree::Tree)>> {
+    let load = |dir: &Path| match tree::load(dir) {
+        Ok(t) => Ok(Some((dir.to_path_buf(), t))),
+        Err(TreeError::NoFile) => Ok(None),
+        Err(e) => die(format!("job run: {}: {e}", dir.display())),
+    };
+    for dir in cwd.ancestors() {
+        if let Some(found) = load(dir)? {
+            return Ok(Some(found));
+        }
+    }
+    match main_checkout(cwd)? {
+        Some(main) => load(&main),
+        None => Ok(None),
+    }
+}
+
+/// Check `--step id` against the tree [`find_tree`] gives for `cwd`.
 fn served_step(id: &str, cwd: &Path) -> Res<ServedStep> {
     if id == NO_STEP {
         return Ok(ServedStep { id: id.into(), short: None });
     }
-    for dir in cwd.ancestors() {
-        let found = match tree::load(dir) {
-            Ok(t) => t,
-            Err(TreeError::NoFile) => continue,
-            Err(e) => return die(format!("job run: {}: {e}", dir.display())),
-        };
-        let Some(step) = found.step(id) else {
-            let mut ids: Vec<&str> = found.steps.iter().map(|s| s.id()).collect();
-            ids.sort_by_key(|s| (edit_distance(id, s), *s));
-            ids.truncate(CLOSEST_STEPS);
-            return die(format!("job run: no step {id:?} in {}; closest: {} (job step list shows all), or --step {NO_STEP}", dir.join(tree::FILE).display(), ids.join(", ")));
-        };
-        if step.text("state") == Some("dead") {
-            return die(format!("job run: step {id} is dead; name a live step or {NO_STEP}"));
-        }
-        return Ok(ServedStep { id: id.into(), short: Some(step.text("short").expect("a parsed step has a short label").into()) });
+    let Some((dir, found)) = find_tree(cwd)? else {
+        return die(format!("job run: no {} in {} or any folder above it, so only --step {NO_STEP} works here", tree::FILE, cwd.display()));
+    };
+    let Some(step) = found.step(id) else {
+        let mut ids: Vec<&str> = found.steps.iter().map(|s| s.id()).collect();
+        ids.sort_by_key(|s| (edit_distance(id, s), *s));
+        ids.truncate(CLOSEST_STEPS);
+        return die(format!("job run: no step {id:?} in {}; closest: {} (job step list shows all), or --step {NO_STEP}", dir.join(tree::FILE).display(), ids.join(", ")));
+    };
+    if step.text("state") == Some("dead") {
+        return die(format!("job run: step {id} is dead; name a live step or {NO_STEP}"));
     }
-    die(format!("job run: no {} in {} or any folder above it, so only --step {NO_STEP} works here", tree::FILE, cwd.display()))
+    Ok(ServedStep { id: id.into(), short: Some(step.text("short").expect("a parsed step has a short label").into()) })
 }
 
 /// `(n, last reason)` when this same command in this folder ended `failed` within a minute of starting at least 3 times in the

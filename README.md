@@ -55,7 +55,7 @@ job --help        # every command
 curl localhost:8765/api/routes   # every route the dashboard serves, as JSON
 ```
 
-`--step` is required: the id of the step in the project's research tree (`plan/tree.jsonl`, written with `job step`) that the run serves, or `none`. `--eta` is required too.
+`--step` is required: the id of the step in the project's research tree (`plan/tree.jsonl`, written with `job step`) that the run serves, or `none`. The tree is found from the run's folder upwards, else in the main git checkout. `--eta` is required too.
 
 A job shows live on its dashboard card by printing lines to its log: `PROGRESS 60/300 loss 0.31 acc 0.87` draws a progress bar and one curve per name-number pair (a new pass starts where the step count goes back), and `VIEW plan/preds.png` shows that picture or `.html` page, reloaded each time the job rewrites it (the file must be inside a project folder the dashboard shows).
 
