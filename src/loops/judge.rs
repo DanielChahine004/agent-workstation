@@ -4,6 +4,7 @@
 use super::objective;
 use crate::core::config::Config;
 use crate::core::fallback;
+use crate::core::tap_only::needs_tap;
 use crate::core::tree::{self, TreeError};
 use crate::core::when;
 use regex::Regex;
@@ -24,29 +25,27 @@ pub const SAID_MAX: usize = 4000;
 const PARK: &str = "park";
 const FIELDS: [&str; 8] = ["why", "serves", "constraints", "evidence", "objection", "reply", "would_change", "undo"];
 
-/// True when a text names an act that is hard to undo or reaches other people. Starts from the voice hook's list.
+/// True when a text names an act that is hard to undo or reaches other people: the tap-only list (`core::tap_only`), and the
+/// acts a loop must not answer that the list does not have.
 pub fn irreversible(text: &str) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
+    static MORE: OnceLock<Regex> = OnceLock::new();
+    let more = MORE.get_or_init(|| {
         Regex::new(concat!(
-            r"(?i)--force|\b(?:",
-            r"merg(?:e|es|ed|ing)|delet\w*|remov\w*|wip(?:e|es|ed|ing)|drop(?:s|ped|ping)?\s+(?:\w+\s+){0,2}(?:branch|table|database|data|files?|commits?|stash|results?)|",
-            r"force[- ]?push\w*|force[- ]?mem|rewrit\w*[^.?]{0,30}history|history[^.?]{0,20}rewrit\w*|rebas\w*|reset --hard|migrat\w*|",
-            r"upstream|post(?:s|ed|ing)?|publish\w*|(?:make|making|go|going)\s+(?:\w+\s+){0,2}public|push\w*[^.?]{0,30}public|send(?:s|ing)?|sent|e-?mail\w*|",
-            r"shut(?:s|ting)?[- ]?down|(?:stop|kill|cancel)\w*[^.?]{0,40}\bjobs?|spend\w*|pay(?:s|ing|ment|ments)?|purchas\w*|buy(?:s|ing)?|",
+            r"(?i)\b(?:send(?:s|ing)?|sent|e-?mail\w*|spend\w*|pay(?:s|ing|ment|ments)?|purchas\w*|buy(?:s|ing)?|",
             r"seal(?:s|ed|ing)?|unseal\w*|held[- ]?out|passwords?|passphrases?|(?:api|ssh|secret|private|access)[- ]?keys?|keys or|credentials?|secrets?|",
-            r"(?:chang|edit|rewrit|updat|revis|redefin|replac|reword|relax|narrow|widen)\w*[^.?]{0,40}objective|objective[^.?]{0,20}chang\w*",
-            r")\b",
+            r"rewrit\w*[^.?]{0,30}history|history[^.?]{0,20}rewrit\w*|rebas\w*|(?:make|making|go|going)\s+(?:\w+\s+){0,2}public|push\w*[^.?]{0,30}public|",
+            r"(?:kill|cancel)\w*[^.?]{0,40}\bjobs?)\b",
         ))
         .expect("fixed pattern")
-    })
-    .is_match(text)
+    });
+    needs_tap(&[text]) || more.is_match(text)
 }
 
 /// Every text of a question: its text, header, option labels and descriptions.
 pub fn question_texts(q: &Value) -> Vec<&str> {
     let options = q["options"].as_array().into_iter().flatten(); // fallback: a question with no options has no option text to check
     let mut out: Vec<&str> = [&q["question"], &q["header"]].into_iter().filter_map(Value::as_str).collect();
+    // fallback: an option is a bare label or an object; the parts it lacks hold no text
     out.extend(options.flat_map(|o| [o.as_str(), o["label"].as_str(), o["description"].as_str()]).flatten());
     out
 }

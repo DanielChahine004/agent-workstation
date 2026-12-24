@@ -48,6 +48,7 @@ pub fn approve(cfg: &Config, home: &Path, session: &str, at: &Path, project_dir:
     // the step is written first: a record never says "approved" of a step that could not be written
     let written = if yes { tree::approve_by_standin(&dir, id).map_err(|e| e.to_string()) } else { Ok(()) };
     if yes {
+        // fallback: a failed write is recorded as failed and then returned as the error
         outcome = if written.is_ok() { "approved" } else { "failed" };
     } else if outcome == "answered" {
         outcome = "declined";
