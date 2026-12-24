@@ -181,9 +181,16 @@ fn loop_post(app: &Arc<App>, req: &Req, part: &str, overrule: bool) -> Out {
     if !overrule {
         let Some(on) = body.get("on").and_then(Value::as_bool) else { return refuse(400, "`on` must be true or false") };
         return match crate::loops::web::set(cfg, &name, &dir, on, body.get("until").and_then(Value::as_f64)) {
-            Ok(()) => {
+            Ok(started) => {
                 app.wake();
-                Out::json(200, &json!({"ok": true}))
+                if !started {
+                    return Out::json(200, &json!({"ok": true}));
+                }
+                let until = body.get("until").and_then(Value::as_f64).expect("a loop starts only with an end time");
+                match crate::loops::web::start_message(&name, &dir, until) {
+                    Ok(m) => Out::json(200, &json!({"ok": true, "told_now": tell_idle(app, req, &crate::loops::named_in(&dir, None), "Loop", &m)})),
+                    Err(e) => refuse(500, &e),
+                }
             }
             Err(e) => refuse(400, &e),
         };
@@ -197,25 +204,28 @@ fn loop_post(app: &Arc<App>, req: &Req, part: &str, overrule: bool) -> Out {
     match crate::loops::web::overrule(cfg, &name, &dir, id, said) {
         Ok((message, sessions)) => {
             app.wake();
-            Out::json(200, &json!({"ok": true, "told_now": tell_idle(app, req, &sessions, &message)}))
+            Out::json(200, &json!({"ok": true, "told_now": tell_idle(app, req, &sessions, "Overrule", &message)}))
         }
         Err(e) => refuse(400, &e),
     }
 }
 
-/// Hand an overrule to the project's idle sessions the way a chat reply goes; the others hear it from their next hook. Returns
+/// The sessions among `sessions` that are open and between turns, by the agents list.
+fn idle_of<'a>(agents: &[Value], sessions: &'a [String]) -> Vec<&'a String> {
+    sessions.iter().filter(|s| agents.iter().any(|a| a["id"] == s.as_str() && a["status"] == "idle" && a["closed"] != true)).collect()
+}
+
+/// Hand an overrule, or the start of a loop, to the project's idle sessions the way a chat reply goes; the others hear it from their next hook. Returns
 /// each idle session's answer.
-fn tell_idle(app: &Arc<App>, req: &Req, sessions: &[String], message: &str) -> Vec<Value> {
+fn tell_idle(app: &Arc<App>, req: &Req, sessions: &[String], button: &str, message: &str) -> Vec<Value> {
     let agents = match crate::web::nudge::agents_of(app) {
         Ok(a) => a,
         Err(e) => return vec![json!({"ok": false, "why": e})],
     };
-    let prefix = if crate::web::routes::actor(req) == crate::web::routes::PAGE_ACTOR { "Tapped Overrule in the dashboard:" } else { crate::web::connector::VOICE_PREFIX };
-    let idle = |id: &String| agents.iter().any(|a| a["id"] == id.as_str() && a["state"] != "working" && matches!(a["closed"], Value::Null | Value::Bool(false)));
-    sessions
-        .iter()
-        .filter(|s| idle(s))
-        .map(|s| crate::web::nudge::say_request_with(app, &agents, Some(&json!(s)), Some(&json!(message)), crate::core::when::now(), prefix, "chat", None).1)
+    let prefix = if crate::web::routes::actor(req) == crate::web::routes::PAGE_ACTOR { format!("Tapped {button} in the dashboard:") } else { crate::web::connector::VOICE_PREFIX.to_string() };
+    idle_of(&agents, sessions)
+        .into_iter()
+        .map(|s| crate::web::nudge::say_request_with(app, &agents, Some(&json!(s)), Some(&json!(message)), crate::core::when::now(), &prefix, "chat", None).1)
         .collect()
 }
 
@@ -280,4 +290,17 @@ pub fn post(app: &Arc<App>, req: &Req) -> Option<Out> {
         });
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_open_sessions_between_turns_are_idle() {
+        // the rows of the agents list carry `status`; a first version read `state`, which no row has, so a busy session counted as idle
+        let agents = [json!({"id": "a", "status": "idle", "closed": false}), json!({"id": "b", "status": "busy", "closed": false}), json!({"id": "c", "status": "idle", "closed": true}), json!({"id": "d", "status": "shell"})];
+        let all: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).to_vec();
+        assert_eq!(idle_of(&agents, &all), ["a"]);
+    }
 }

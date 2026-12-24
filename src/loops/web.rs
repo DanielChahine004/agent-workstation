@@ -154,13 +154,14 @@ pub fn card(cfg: &Config, project: &str, dir: &Path) -> Result<Option<Value>, St
     Ok(Some(out))
 }
 
-/// The page's switch: on (or a new end time for a loop that is on, which keeps its counts) or off.
-pub fn set(cfg: &Config, project: &str, dir: &Path, on: bool, until: Option<f64>) -> Result<(), String> {
+/// The page's switch: on (or a new end time for a loop that is on, which keeps its counts) or off. True when it started a loop:
+/// the hook speaks only at the end of a turn, so the project's idle sessions must then be told to begin ([`start_message`]).
+pub fn set(cfg: &Config, project: &str, dir: &Path, on: bool, until: Option<f64>) -> Result<bool, String> {
     let now = when::now();
     if !on {
         return change(cfg, |l| {
             l.projects.get_mut(project).ok_or_else(|| format!("no loop for {project}"))?.on = false;
-            Ok(())
+            Ok(false)
         });
     }
     let until = until.ok_or("no end time")?;
@@ -170,14 +171,28 @@ pub fn set(cfg: &Config, project: &str, dir: &Path, on: bool, until: Option<f64>
     objective(dir)?;
     change(cfg, |l| {
         match l.projects.get_mut(project) {
-            Some(x) if x.active(now) && x.dir != dir => return Err(format!("a loop named {project} is on for {}", x.dir.display())),
-            Some(x) if x.active(now) => x.until = until,
+            Some(x) if x.active(now) && x.dir != dir => Err(format!("a loop named {project} is on for {}", x.dir.display())),
+            Some(x) if x.active(now) => {
+                x.until = until;
+                Ok(false)
+            }
             _ => {
                 l.projects.insert(project.to_string(), Loop { dir: dir.to_path_buf(), on: true, since: now, until, passes: PASSES, used: 0, by: None, sessions: Default::default() });
+                Ok(true)
             }
         }
-        Ok(())
     })
+}
+
+/// What an idle session of a project hears when its loop is switched on.
+pub fn start_message(project: &str, dir: &Path, until: f64) -> Result<String, String> {
+    let until = when::format_in(until, &when::local_zone(), "%a %H:%M").map_err(|e| e.to_string())?;
+    Ok(format!(
+        "The loop is on for {project} until {until}. Work on without waiting: take the next step that best serves a measure of the objective \
+         (`job step list --project {}`). Ask decisions with the question selector; a stand-in answers them. Merges, deletions, posts, sealed data \
+         and the objective stay the user's. `job loop status` shows the loop; `job loop rest --why \"...\"` when nothing useful is left.",
+        dir.display()
+    ))
 }
 
 /// Mark a record overruled (a parked one: answered). Returns what to tell a session and the sessions of the project.

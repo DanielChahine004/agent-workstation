@@ -158,3 +158,13 @@ fn an_overrule_rides_along_with_the_next_question() {
     assert!(first.contains("tap") && first.contains("OVERRULED") && first.contains("Fonts from a web service?"), "{first}");
     assert!(!reason().contains("OVERRULED"));
 }
+
+#[test]
+fn only_the_first_switch_on_starts_the_sessions() {
+    let f = Fx::new("start");
+    let on = |h: f64| f.ask("POST", "/api/loop/alpha", &json!({"on": true, "until": now() + h * 3600.0}).to_string()).1;
+    assert!(on(1.0)["told_now"].is_array(), "a loop that starts tells the project's idle sessions");
+    assert!(on(2.0)["told_now"].is_null(), "a new end time tells nobody");
+    let text = job::loops::web::start_message("alpha", &f.dir.join("Code/alpha"), now() + 60.0).unwrap();
+    assert!(text.contains("The loop is on for alpha until") && text.contains("Code/alpha"), "{text}");
+}
