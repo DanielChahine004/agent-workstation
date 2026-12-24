@@ -407,6 +407,12 @@ fn ask_as(app: &Arc<App>, method: &str, target: &str, body: &str, from_page: boo
     if from_page {
         headers.push(("X-Requested-By".into(), "jobs-dashboard".into()));
     }
+    // the page's Approve: a one-use page token, from a request the browser marks as the page's own
+    let mut body = body.to_string();
+    if from_page && target.ends_with("/approve") {
+        headers.push(("Sec-Fetch-Site".into(), "same-origin".into()));
+        body = json!({"token": app.tokens.issue_now()}).to_string();
+    }
     let content_length = (method == "POST" && !body.is_empty()).then_some(body.len());
     if let Some(n) = content_length {
         headers.push(("Content-Length".into(), n.to_string()));

@@ -336,7 +336,7 @@ fn voice_cannot_approve_a_step_and_the_tap_can() {
     let (_, v) = f.send(request("POST", "/api/connector/run", Some(&json!({"method": "POST", "path": "/api/tree/demo/step/c/approve", "body": {}})), h, peer()));
     assert_eq!(v["state"], json!("refused"), "{v}");
     assert!(!std::fs::read_to_string(&tree).unwrap().contains("\"ok\""));
-    assert_eq!(f.page("/api/tree/demo/step/c/approve", &json!({})), (200, json!({"ok": true})));
+    assert_eq!(f.page("/api/tree/demo/step/c/approve", &json!({"token": f.app.tokens.issue_now()})), (200, json!({"ok": true})));
 }
 
 #[test]

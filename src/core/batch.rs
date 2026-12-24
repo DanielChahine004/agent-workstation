@@ -1,6 +1,6 @@
-//! Which planned steps one tap may approve together. A plan that names a merge, a deletion, a force-push, a post or message to
-//! someone, spending, sealed or held-out data or the objective, or that sets `reaches_others`, is approved one at a time.
-//! The words that already need a tap rather than a voice (`tap_only`) count here too; `MORE` adds the rest.
+//! Which planned steps one tap may approve together: only those the session marked `in_repo` (the plan reads and writes inside
+//! its own repo), and then only if no text in the step matches a deny word, a second guard against a wrong mark. The deny words
+//! are those that already need a tap rather than a voice (`tap_only`) and `MORE`. A match errs towards one at a time.
 
 use super::tap_only;
 use regex::Regex;
@@ -8,14 +8,37 @@ use serde_json::{Map, Value};
 use sha1::{Digest, Sha1};
 use std::sync::OnceLock;
 
-/// Matched without case, at the start of a word.
+/// Matched in lower-cased text with `_` read as a space. The first group counts inside a word too (resubmit, unsealed, repost),
+/// the second only at the start of a word.
 const MORE: &str = concat!(
-    r"(?i)(?:^|[^a-z0-9])(push\w*|send\w*|sent\b|submi(?:t|ss)\w*|repl(?:y|ies|ied|ying)\b|e-?mail\w*|",
-    r"spend\w*|spent\b|pay\b|pays\b|paying\b|paid\b|payments?\b|buy\w*|bought\b|purchas\w*|eras\w*|purg\w*|seal\w*|held[- ]?out|hold[- ]?out)",
+    r"(?s)(?:seal|submit|submiss|post|send)",
+    r"|(?:^|[^a-z0-9])(?:",
+    // removing and overwriting
+    r"rm\b|clean|prun|clear|overwrit|truncat|discard|replac|eras|purg|wip(?:e|es|ed|ing)\b|kill|cancel|halt|stop\w*\b.*\bjobs?\b|",
+    r"rewrit|squash|amend|push|",
+    // reaching people
+    r"prs?\b|pull[- ]?request|issue|comment|shar(?:e|es|ed|ing)\b|notif|messag|mail|e-?mail|tell|told\b|ask(?:s|ed|ing)?\b|invit|",
+    r"request\w* (?:a )?review|review request|tweet|sent\b|repl(?:y|ies|ied|ying)\b|",
+    // making things public
+    r"upload|releas|tag(?:s|ged|ging)?\b|deploy|public|expos|",
+    // spending
+    r"spend|spent\b|pay(?:s|ing|ments?)?\b|paid\b|buy|bought\b|purchas|credits?\b|rent(?:s|ed|ing|al)?\b|subscri|upgrad|",
+    // the objective
+    r"objectives?\b|goals?\b|done line|",
+    // held-out data
+    r"test[- ]?sets?\b|ground[- ]?truth|unblind|hidden|withh[eo]ld|held[- ]?out|hold[- ]?out",
+    r")|\$ ?[0-9]|/dev/null",
 );
 
-/// The fields of a step the user reads on its row and in its plan.
-const READ: [&str; 5] = ["title", "short", "question", "plan", "decides"];
+/// Every string anywhere in the step: a field added later is read without being listed here.
+fn strings<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+    match v {
+        Value::String(s) => out.push(s),
+        Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
+        Value::Object(m) => m.values().for_each(|x| strings(x, out)),
+        _ => {}
+    }
+}
 
 /// A step's content as the page drew it: an approval carries it back, and a step that differs now is not approved.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -36,10 +59,15 @@ pub fn why_not(step: &Map<String, Value>) -> Option<&'static str> {
     if step.get("reaches_others").is_some_and(|v| *v != Value::Bool(false)) {
         return Some("reaches other people: approve it on its own");
     }
+    if step.get("in_repo") != Some(&Value::Bool(true)) {
+        return Some("is not marked in_repo: approve it on its own");
+    }
     static R: OnceLock<Regex> = OnceLock::new();
     let more = R.get_or_init(|| Regex::new(MORE).expect("fixed pattern"));
+    let mut found = vec![];
+    step.values().for_each(|v| strings(v, &mut found));
     // `data_sealed/` names a sealed folder: an underscore separates words here
-    let texts: Vec<String> = READ.iter().filter_map(|k| step.get(*k).and_then(Value::as_str)).map(|t| t.replace('_', " ")).collect();
+    let texts: Vec<String> = found.iter().map(|t| t.replace('_', " ").to_lowercase()).collect();
     let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
     if tap_only::needs_tap(&texts) || texts.iter().any(|t| more.is_match(t)) {
         return Some("names something hard to undo or outside the repo: approve it on its own");

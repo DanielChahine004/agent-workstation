@@ -10,12 +10,12 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 QUESTION = {"open": [{"id": "q1", "session": "s1", "agent": "Gamma manager", "open_url": None, "t": 0, "questions": [{"question": "Switch the made-up model?", "header": "", "options": []}]}]}
-GROUPS = [("Answer", 2), ("Approve a plan", 4), ("Review", 1), ("Reply or fetch", 2)]
-TOTAL = 10   # the four groups and one item of alpha's correspondence.md
+GROUPS = [("Answer", 2), ("Approve a plan", 5), ("Review", 1), ("Reply or fetch", 2)]
+TOTAL = 11   # the four groups and one item of alpha's correspondence.md
 
 
 def seed(t):
-    plan = lambda i, q, **k: dict({"id": i, "parent": "r", "state": "planned", "title": "A made-up plan", "short": q, "question": q, "plan": "Rerun the made-up fit.", "decides": "which made-up method the draft keeps"}, **k)
+    plan = lambda i, q, **k: dict({"id": i, "parent": "r", "state": "planned", "title": "A made-up plan", "short": q, "question": q, "plan": "Rerun the made-up fit.", "decides": "which made-up method the draft keeps", "in_repo": True}, **k)
     root = {"id": "r", "parent": None, "state": "kept", "title": "Start", "short": "Start", "result": "ok"}
     item = lambda i, kind, title, **k: dict({"id": i, "kind": kind, "title": title, "reaches_others": False, "t": 1790000000}, **k)
     projects = {
@@ -23,7 +23,7 @@ def seed(t):
                    {"id": "w1", "parent": "r", "state": "open", "title": "Grid", "short": "Which grid?", "result": "built", "wait": "Which grid should the made-up run use?", "options": ["Fine"]}],
                   [item("rev1", "review", "Review the made-up draft: 4 of 9 items untapped", url="https://example.org/review"),
                    item("rep1", "reply", "Reply owed to a made-up collaborator about the gaps in the made-up list", file="plan/draft.txt", reaches_others=True)]),
-        "beta": ([root, plan("b1", "Is there real data?")], [item("get1", "fetch", "A made-up paper does not load: download it", url="https://example.org/paper")]),
+        "beta": ([root, plan("b1", "Is there real data?"), plan("b2", "Not marked in repo?", in_repo=False)], [item("get1", "fetch", "A made-up paper does not load: download it", url="https://example.org/paper")]),
     }
     (t / "home").mkdir()
     for name, (steps, items) in projects.items():
@@ -75,7 +75,7 @@ def run(job, br, width, shots, want):
             want(groups() == [(a, n, n) for a, n in GROUPS], f"{width}: the groups in order with their counts: {groups()}")
             want(rows() == TOTAL == count(), f"{width}: the list has {rows()} rows, the pill says {count()}")
             one = [r.inner_text().replace("\n", " ") for r in pg.locator("#wait-body .wr:has(.w1)").all()]
-            want(len(one) == 2 and "Send the draft?" in one[0] and "Open" in one[0] and "Reply owed" in one[1] and "Read draft" in one[1], f"{width}: one at a time: the submit plan and the reply: {one}")
+            want(len(one) == 3 and "Send the draft?" in one[0] and "Open" in one[0] and "Not marked in repo?" in one[1] and "Reply owed" in one[2] and "Read draft" in one[2], f"{width}: one at a time: the submit plan and the reply: {one}")
             want(pg.locator("#wait-body [data-wbatch]").inner_text() == "Approve the 3 in-repo plans", f"{width}: the batch button counts 3")
             sideways = "(() => [document.documentElement, document.getElementById('wait-body'), document.getElementById('wait-body').closest('.sh')].every((e) => e.scrollWidth <= e.clientWidth + 1))()"
             want(pg.evaluate(sideways), f"{width}: nothing scrolls sideways")
@@ -94,8 +94,8 @@ def run(job, br, width, shots, want):
             pg.set_viewport_size({"width": width, "height": 844})
             pg.click("#wait-body [data-wbatch]")
             pg.wait_for_function("!document.querySelector('#wait-body [data-wok]')", timeout=10000)
-            oks = {f"{p}/{i}": step(t, p, i).get("ok", {}).get("batch") for p, i in [("alpha", "p1"), ("alpha", "p2"), ("alpha", "p3"), ("beta", "b1")]}
-            want(oks == {"alpha/p1": True, "alpha/p2": True, "alpha/p3": None, "beta/b1": True}, f"{width}: the batch approved the in-repo plans only: {oks}")
+            oks = {f"{p}/{i}": step(t, p, i).get("ok", {}).get("batch") for p, i in [("alpha", "p1"), ("alpha", "p2"), ("alpha", "p3"), ("beta", "b1"), ("beta", "b2")]}
+            want(oks == {"alpha/p1": True, "alpha/p2": True, "alpha/p3": None, "beta/b1": True, "beta/b2": None}, f"{width}: the batch approved the in-repo plans only: {oks}")
             want("ok" not in step(t, "alpha", "p3"), f"{width}: the submit plan has no ok")
             pg.wait_for_timeout(3000)
             want(rows() == TOTAL - 3 == count(), f"{width}: after the batch, rows {rows()}, pill {count()}")

@@ -96,6 +96,9 @@ fn fields(p: &Parsed) -> Res<Map<String, Value>> {
     if p.flag("reaches_others") {
         o.insert("reaches_others".into(), json!(true));
     }
+    if p.flag("in_repo") {
+        o.insert("in_repo".into(), json!(true));
+    }
     if !p.all("option").is_empty() {
         o.insert("options".into(), json!(p.all("option")));
     }
@@ -153,6 +156,10 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
         // an approval is of the plan the user read
         if ["title", "short", "question", "note", "plan", "decides", "reaches_others"].iter().any(|k| new.get(*k).is_some_and(|v| o.get(*k) != Some(v))) {
             drop_key(o, "ok");
+        }
+        // `in_repo` is said of one plan: a new plan needs the flag again
+        if !new.contains_key("in_repo") && ["plan", "decides"].iter().any(|k| new.get(*k).is_some_and(|v| o.get(*k) != Some(v))) {
+            drop_key(o, "in_repo");
         }
         if was_planned && state.is_some_and(|s| s != "planned") {
             drop_key(o, "plan");

@@ -5070,6 +5070,11 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   }
   const wRedraw = () => { const st = window.__lastStatus; if (st) { renderWait(st); renderPills(st); applyBadge(needsCount(st)); } };
   const wPost = (url, body) => fetch(url, { method: "POST", headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+  async function pageToken() {   // an approval carries a one-use token only the page asks for
+    const t = await fetch("/api/nudge-template", { cache: "no-store" });
+    if (!t.ok) throw new Error("no page token (" + t.status + ")");
+    return (await t.json()).token;
+  }
   const wApproved = (pj, id, rev) => wHide.add(JSON.stringify(["p", pj, id, rev]));
   document.addEventListener("click", async (ev) => {
     const b = ev.target.closest("[data-wq], [data-wok], [data-wbatch], [data-witem]");
@@ -5088,12 +5093,12 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     try {
       if (b.dataset.wok !== undefined) {
         const { wok, id, rev } = b.dataset;
-        const r = await wPost(`/api/tree/${encodeURIComponent(wok)}/step/${encodeURIComponent(id)}/approve`, { rev });
+        const r = await wPost(`/api/tree/${encodeURIComponent(wok)}/step/${encodeURIComponent(id)}/approve`, { rev, token: await pageToken() });
         if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
         wApproved(wok, id, rev);
       } else {
         const steps = [...document.querySelectorAll("#wait-body [data-wok]")].map((x) => ({ project: x.dataset.wok, id: x.dataset.id, rev: x.dataset.rev }));   // what is drawn is what is sent
-        const r = await wPost("/api/tree/approve-batch", { steps });
+        const r = await wPost("/api/tree/approve-batch", { steps, token: await pageToken() });
         if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
         const v = await r.json(), ok = new Set(v.approved.map((x) => JSON.stringify([x.project, x.id])));
         for (const x of steps) if (ok.has(JSON.stringify([x.project, x.id]))) wApproved(x.project, x.id, x.rev);
@@ -7283,6 +7288,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   async function trPost(id, what, body) {   // approve or answer one step; the server writes the file, the refetch redraws
     tr.msg = null;
     try {
+      if (what === "approve") body = { token: await pageToken() };
       const r = await fetch(`/api/tree/${encodeURIComponent(tr.pj)}/step/${encodeURIComponent(id)}/${what}`, { method: "POST", headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
       if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
     } catch (e) { tr.msg = { id, text: `Not saved: ${e.message}` }; }

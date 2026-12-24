@@ -10,7 +10,7 @@ use crate::web::http::{parse_qs, Out, Req};
 use crate::web::pyurl::py_int;
 use crate::web::routes::read_body;
 use crate::web::App;
-use serde_json::{json, Value};
+use serde_json::{json, Value, Map};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -156,6 +156,22 @@ pub fn body_limit(path: &str) -> Option<usize> {
     rx!(r"^/api/plan-doc/[^/]+/seen$").is_match(path).then_some(SEEN_BODY_MAX)
 }
 
+/// The body of an approval, which only the dashboard page may give: it carries a one-use token from `GET /api/nudge-template` in a
+/// request the browser marks as the page's own. A bare request with the CSRF header approves nothing.
+fn page_body(app: &App, req: &Req, limit: usize) -> Result<Map<String, Value>, Out> {
+    let no = || Out::text(403, "Only the dashboard page can approve. Reload the page and try again.");
+    let body = match read_body(req, limit) {
+        Ok(b) => b,
+        Err((411, _)) => return Err(no()), // no body holds no token
+        Err((code, text)) => return Err(Out::text(code, text)),
+    };
+    let same_origin = req.header("Sec-Fetch-Site").is_some_and(|v| v.trim().eq_ignore_ascii_case("same-origin"));
+    if !same_origin || app.tokens.take(body.get("token").and_then(Value::as_str), crate::core::when::now()).is_none() {
+        return Err(no());
+    }
+    Ok(body)
+}
+
 fn shadow_refusal() -> Out {
     Out::json(409, &json!({"error": "shadow mode: use the live dashboard"}))
 }
@@ -280,7 +296,11 @@ pub fn post(app: &Arc<App>, req: &Req) -> Option<Out> {
         if is_shadow() {
             return Some(shadow_refusal());
         }
-        let out = super::tree::batch(docs, req);
+        let body = match page_body(app, req, super::tree::BATCH_BODY_MAX) {
+            Ok(b) => b,
+            Err(o) => return Some(o),
+        };
+        let out = super::tree::batch(docs, &body);
         app.wake();
         return Some(out);
     }
@@ -296,7 +316,13 @@ pub fn post(app: &Arc<App>, req: &Req) -> Option<Out> {
         if is_shadow() {
             return Some(shadow_refusal());
         }
-        return Some(super::tree::post(docs, req, &m[1], &m[2], &m[3] == "answer"));
+        if &m[3] == "answer" {
+            return Some(super::tree::answer(docs, req, &m[1], &m[2]));
+        }
+        return Some(match page_body(app, req, super::tree::ANSWER_BODY_MAX) {
+            Ok(body) => super::tree::approve(docs, &body, &m[1], &m[2]),
+            Err(o) => o,
+        });
     }
     if let Some(m) = rx!(r"^/api/waiting/([0-9a-f]{12})/done$").captures(&path) {
         if is_shadow() {

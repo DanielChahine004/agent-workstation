@@ -13,7 +13,7 @@ use crate::core::tree::{self, Step, TreeError};
 use crate::core::waititem;
 use crate::web::http::{Out, Req};
 use crate::web::routes::{actor, read_body, PAGE_ACTOR};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 
 /// `REPLY_MAX` characters, each at worst a 12-byte escaped surrogate pair, and the JSON around them.
@@ -79,39 +79,46 @@ pub fn get(docs: &Docs, path: &str) -> Out {
     reply(&Value::Object(v))
 }
 
-pub fn post(docs: &Docs, req: &Req, seg: &str, id: &str, answer: bool) -> Out {
-    let (_, dir) = match folder(docs, seg) {
-        Ok(x) => x,
-        Err(o) => return o,
-    };
-    let Some(id) = unquote_strict(id) else { return Out::text(404, "no such step") };
-    let done = if answer {
-        let body = match read_body(req, ANSWER_BODY_MAX) {
-            Ok(b) => b,
-            Err((code, text)) => return Out::text(code, text),
-        };
-        let text = body.get("text").and_then(Value::as_str).filter(|t| !t.trim().is_empty() && t.chars().count() <= tree::REPLY_MAX);
-        let Some(text) = text else { return Out::text(400, &format!("send {{\"text\": ...}} of 1 to {} characters", tree::REPLY_MAX)) };
-        let by = if actor(req) == PAGE_ACTOR { By::Tap } else { By::Voice };
-        tree::answer(&dir, &id, text, by)
-    } else if req.content_length.is_some_and(|n| n > 0) {
-        // the page's Approve sends `{}`; the list's row also sends the step it drew
-        let body = match read_body(req, ANSWER_BODY_MAX) {
-            Ok(b) => b,
-            Err((code, text)) => return Out::text(code, text),
-        };
-        match body.get("rev") {
-            None => tree::approve(&dir, &id),
-            Some(Value::String(r)) => tree::approve_seen(&dir, &id, &Rev(r.clone())),
-            Some(_) => return Out::text(400, "\"rev\" must be a string"),
-        }
-    } else {
-        tree::approve(&dir, &id)
-    };
+fn step_of(docs: &Docs, seg: &str, id: &str) -> Result<(PathBuf, String), Out> {
+    let (_, dir) = folder(docs, seg)?;
+    let id = unquote_strict(id).ok_or_else(|| Out::text(404, "no such step"))?;
+    Ok((dir, id))
+}
+
+fn written(done: Result<(), TreeError>) -> Out {
     match done {
         Ok(()) => Out::json(200, &json!({"ok": true})),
         Err(e) => refuse(e),
     }
+}
+
+/// The user's answer to a step (the route also serves voice, so it takes no page token).
+pub fn answer(docs: &Docs, req: &Req, seg: &str, id: &str) -> Out {
+    let (dir, id) = match step_of(docs, seg, id) {
+        Ok(x) => x,
+        Err(o) => return o,
+    };
+    let body = match read_body(req, ANSWER_BODY_MAX) {
+        Ok(b) => b,
+        Err((code, text)) => return Out::text(code, text),
+    };
+    let text = body.get("text").and_then(Value::as_str).filter(|t| !t.trim().is_empty() && t.chars().count() <= tree::REPLY_MAX);
+    let Some(text) = text else { return Out::text(400, &format!("send {{\"text\": ...}} of 1 to {} characters", tree::REPLY_MAX)) };
+    let by = if actor(req) == PAGE_ACTOR { By::Tap } else { By::Voice };
+    written(tree::answer(&dir, &id, text, by))
+}
+
+/// The Approve tap on one step. `body` passed the page-token check; the list's row also sends `rev`, the step it drew.
+pub fn approve(docs: &Docs, body: &Map<String, Value>, seg: &str, id: &str) -> Out {
+    let (dir, id) = match step_of(docs, seg, id) {
+        Ok(x) => x,
+        Err(o) => return o,
+    };
+    written(match body.get("rev") {
+        None => tree::approve(&dir, &id),
+        Some(Value::String(r)) => tree::approve_seen(&dir, &id, &Rev(r.clone())),
+        Some(_) => return Out::text(400, "\"rev\" must be a string"),
+    })
 }
 
 /// The most plans one batch tap approves, and its body's size.
@@ -120,11 +127,7 @@ pub const BATCH_BODY_MAX: usize = BATCH_MAX * 700;
 
 /// `POST /api/tree/approve-batch` `{"steps": [{"project", "id", "rev"}]}`: each step is judged again as it is written now; the
 /// eligible ones are approved, the others come back with why.
-pub fn batch(docs: &Docs, req: &Req) -> Out {
-    let body = match read_body(req, BATCH_BODY_MAX) {
-        Ok(b) => b,
-        Err((code, text)) => return Out::text(code, text),
-    };
+pub fn batch(docs: &Docs, body: &Map<String, Value>) -> Out {
     let asked: Option<Vec<(&str, &str, &str)>> = body.get("steps").and_then(Value::as_array).filter(|a| (1..=BATCH_MAX).contains(&a.len()))
         .and_then(|a| a.iter().map(|s| Some((s.get("project")?.as_str()?, s.get("id")?.as_str()?, s.get("rev")?.as_str()?))).collect());
     let Some(asked) = asked else { return Out::text(400, &format!("send {{\"steps\": [{{\"project\", \"id\", \"rev\"}}]}} of 1 to {BATCH_MAX} steps")) };
