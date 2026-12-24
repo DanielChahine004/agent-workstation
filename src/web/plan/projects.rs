@@ -263,8 +263,10 @@ impl Projects {
 pub fn doc_session_ids(text: &str) -> Vec<String> {
     let t = text.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = t.split('\n').collect();
-    let ses = Regex::new(r"^<!--\s*session:\s*([\w-]{1,64})\s*-->\s*$").expect("pattern is valid");
-    let head = Regex::new(r"^#{1,6}\s+").expect("pattern is valid");
+    static SES: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static HEAD: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let ses = SES.get_or_init(|| Regex::new(r"^<!--\s*session:\s*([\w-]{1,64})\s*-->\s*$").expect("pattern is valid"));
+    let head = HEAD.get_or_init(|| Regex::new(r"^#{1,6}\s+").expect("pattern is valid"));
     let mut out: Vec<String> = vec![];
     for (i, l) in lines.iter().enumerate().skip(1) {
         if let Some(m) = ses.captures(l) {

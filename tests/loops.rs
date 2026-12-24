@@ -775,3 +775,163 @@ fn small_faults() {
 fn help_lists_loop() {
     assert!(Fx::new("help").ok(&["--help"]).contains("\n    loop "));
 }
+
+// ---- the second review: behaviour ----
+
+fn bg(status: &str) -> Value {
+    json!([{"id": "b1", "type": "shell", "status": status, "description": "server"}])
+}
+
+fn stop_with(f: &Fx, extra: Value) -> Option<Value> {
+    f.hook("stop", &f.input(extra), &[])
+}
+
+#[test]
+fn a_background_task_or_cron_counts_as_waiting() {
+    let f = on("bgtask", json!([]), json!([]));
+    for _ in 0..4 {
+        assert_eq!(stop_with(&f, json!({"background_tasks": bg("running")})), None);
+    }
+    assert_eq!(stop_with(&f, json!({"session_crons": [{"id": "c1", "schedule": "*/5 * * * *"}]})), None);
+    assert_eq!(f.loops()["projects"]["alpha"]["used"], 0);
+    assert!(f.loops()["rests"].as_object().unwrap().is_empty(), "no spinning");
+    stop_with(&f, json!({"background_tasks": bg("running")}));
+    let s = f.ok(&["loop", "status"]);
+    assert!(s.contains("waits for background b1") && s.contains("since"), "{s}");
+    assert!(blocked(&stop_with(&f, json!({"background_tasks": bg("completed")}))));
+    assert!(!f.ok(&["loop", "status"]).contains("waits for"));
+}
+
+#[test]
+fn an_old_rest_is_ignored_and_a_spinning_rest_ends_with_a_task() {
+    let f = on("reon", json!([]), json!([]));
+    f.cmd(&["loop", "rest", "--why", "old"], &[("CLAUDE_CODE_SESSION_ID", SID)], "");
+    f.ok(&["loop", "off", "alpha"]);
+    f.ok(&["loop", "on", "alpha"]);
+    assert!(blocked(&f.stop()), "a rest from before this loop");
+    let f = on("spinbg", json!([]), json!([]));
+    for _ in 0..3 {
+        assert!(blocked(&f.stop()));
+    }
+    assert_eq!(f.stop(), None, "spinning");
+    assert!(blocked(&stop_with(&f, json!({"background_tasks": bg("completed")}))), "a task ended since");
+}
+
+#[test]
+fn a_waiting_job_past_the_end_is_not_continued() {
+    let f = on("pastend", json!([]), json!([]));
+    std::fs::create_dir_all(f.dir.join("state/jobs")).unwrap();
+    f.write("state/jobs/1224-000000-aaaa.json", &json!({"id": "1224-000000-aaaa", "state": "running", "session": SID}).to_string());
+    assert_eq!(f.stop(), None);
+    f.set_loops(|v| v["projects"]["alpha"]["until"] = json!(now() - 1.0));
+    f.write("state/jobs/1224-000000-aaaa.json", &json!({"id": "1224-000000-aaaa", "state": "done", "session": SID, "ended": now()}).to_string());
+    assert_eq!(f.stop(), None);
+}
+
+#[test]
+fn an_unlooped_session_reads_only_the_looped_projects() {
+    let f = on("unlooped", json!([]), json!([]));
+    // 3000 other projects: scanning them for a session no looped project names takes far longer than the limit
+    let heading = "## S\n<!-- session: 00000000-0000-4000-8000-000000000001 -->\nNow: x\n".repeat(20);
+    for i in 0..3000 {
+        std::fs::create_dir_all(f.dir.join(format!("Code/p{i}"))).unwrap();
+        f.write(&format!("Code/p{i}/correspondence.md"), &heading);
+    }
+    let input = f.input(json!({"cwd": f.dir.join("Code")}));
+    let t = std::time::Instant::now();
+    assert_eq!(f.hook("stop", &input, &[]), None);
+    assert!(t.elapsed().as_millis() < 100, "{:?}", t.elapsed());
+}
+
+#[test]
+fn an_unreadable_correspondence_file_warns_and_falls_to_the_folder() {
+    let f = on("badcorr", json!([decision("Lines")]), json!([holds()]));
+    std::fs::write(f.dir.join("Code/alpha/correspondence.md"), b"## S\n\xff\n").unwrap();
+    let o = f.cmd(&["loop", "hook", "stop"], &[], &f.input(json!({"cwd": f.dir.join("Code/beta")})).to_string());
+    assert!(o.status.success() && o.stdout.is_empty(), "an unlooped session never fails: {}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("correspondence.md"));
+    assert!(blocked(&f.stop()));
+    assert!(allowed(&f.ask(question())));
+}
+
+#[test]
+fn a_looped_ask_that_fails_denies() {
+    let f = on("askfail", json!([]), json!([]));
+    f.write("state/loop_decisions", "a file where the folder belongs");
+    assert!(denied(&f.ask(question())).contains("loop_decisions"));
+}
+
+#[test]
+fn a_damaged_loops_file_is_set_aside_by_off_all() {
+    let f = on("damaged", json!([]), json!([]));
+    f.write("state/loops.json", "{\"proj");
+    let out = f.ok(&["loop", "off", "--all"]);
+    assert!(out.contains("loops.json.damaged"), "{out}");
+    assert!(!f.dir.join("state/loops.json").exists());
+    f.ok(&["loop", "on", "alpha"]);
+}
+
+fn slow_stub(f: &Fx, before_answer: &str) {
+    let stub = STUB.replace("q = s[role]\n", &format!("q = s[role]\n{before_answer}\n"));
+    f.write("bin/claude", &stub);
+}
+
+#[test]
+fn a_grandchild_holding_the_output_does_not_hold_the_hook() {
+    let f = on("grandchild", json!([decision("Lines")]), json!([holds()]));
+    slow_stub(&f, "subprocess.Popen(['sleep', '30'])");
+    let t = std::time::Instant::now();
+    assert!(allowed(&f.ask(question())));
+    assert!(t.elapsed().as_secs() < 15, "{:?}", t.elapsed());
+    slow_stub(&f, "subprocess.Popen(['sleep', '30'], start_new_session=True)");
+    std::fs::remove_file(f.dir.join("calls.jsonl")).unwrap();
+    let t = std::time::Instant::now();
+    assert!(allowed(&f.ask(question())), "one that left the process group");
+    assert!(t.elapsed().as_secs() < 15, "{:?}", t.elapsed());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_model_run_dies_with_the_hook() {
+    let f = on("orphan", json!([decision("Lines")]), json!([holds()]));
+    slow_stub(&f, "open(d + '/pid', 'w').write(str(os.getpid()))\nimport time\ntime.sleep(30)");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
+    c.args(["loop", "hook", "ask"]).env_clear().env("PATH", format!("{}:/usr/bin:/bin", f.dir.join("bin").display())).env("HOME", &f.dir).env("JOB_CONFIG", f.dir.join("config.toml")).env("STUB_DIR", &f.dir);
+    let mut hook = c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    hook.stdin.take().unwrap().write_all(f.input(json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": question()}})).to_string().as_bytes()).unwrap();
+    let t = std::time::Instant::now();
+    let pid = loop {
+        match std::fs::read_to_string(f.dir.join("pid")) {
+            Ok(p) if !p.is_empty() => break p,
+            _ => assert!(t.elapsed().as_secs() < 10, "the stub never started"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    hook.kill().unwrap();
+    hook.wait().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let alive = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
+    assert!(!alive, "the model run {pid} outlived the hook");
+}
+
+#[test]
+fn the_stop_text_says_how_to_stop_and_what_to_do_before_resting() {
+    let f = on("stoptext", json!([]), json!([]));
+    let t = f.stop().unwrap()["reason"].as_str().unwrap().to_string();
+    for w in ["stop or wait", "job loop rest", "job loop approve", "job step list", "End servers", "commit", "push to your own remote", "Now:"] {
+        assert!(t.contains(w), "{w}: {t}");
+    }
+    assert!(t.split_whitespace().count() <= 120, "{} words", t.split_whitespace().count());
+}
+
+#[test]
+fn on_warns_when_the_stop_block_cap_is_too_low() {
+    let f = Fx::new("capwarn");
+    let on = |f: &Fx| String::from_utf8_lossy(&f.cmd(&["loop", "on", "alpha", "--passes", "40"], &[], "").stderr).into_owned();
+    assert!(on(&f).contains("CLAUDE_CODE_STOP_HOOK_BLOCK_CAP"), "no settings file");
+    std::fs::create_dir_all(f.dir.join(".claude")).unwrap();
+    f.write(".claude/settings.json", "{\"env\": {\"CLAUDE_CODE_STOP_HOOK_BLOCK_CAP\": \"44\"}}");
+    assert!(on(&f).contains("CLAUDE_CODE_STOP_HOOK_BLOCK_CAP"), "44 is below 45");
+    f.write(".claude/settings.json", "{\"env\": {\"CLAUDE_CODE_STOP_HOOK_BLOCK_CAP\": \"45\"}}");
+    assert!(!on(&f).contains("CLAUDE_CODE_STOP_HOOK_BLOCK_CAP"));
+}

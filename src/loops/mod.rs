@@ -20,6 +20,16 @@ use std::path::{Path, PathBuf};
 pub struct Rest {
     pub at: f64,
     pub why: String,
+    /// Written by the hook when the passes did nothing; a background task's end also ends it.
+    #[serde(default)]
+    pub spinning: bool,
+}
+
+/// One thing a stopped session waits for, and since when the loop has seen it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Wait {
+    pub what: String,
+    pub since: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -29,6 +39,14 @@ pub struct SessionLoop {
     pub last_block: Option<f64>,
     /// Passes in a row that took under 60 s.
     pub quick: u32,
+    /// What the session waited for when it last stopped: jobs, background tasks, crons.
+    #[serde(default)]
+    pub waits: Vec<Wait>,
+    /// Ids of background tasks seen running, and of those seen ended.
+    #[serde(default)]
+    pub running: BTreeSet<String>,
+    #[serde(default)]
+    pub ended: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +95,14 @@ pub fn load(cfg: &Config) -> Result<Loops, String> {
     }
 }
 
+/// Move a damaged loops.json out of the way; the new name.
+pub fn set_aside(cfg: &Config) -> Result<PathBuf, String> {
+    let _lock = FileLock::acquire(&cfg.state_dir.join("loops.lock")).map_err(|e| e.to_string())?;
+    let to = cfg.state_dir.join(format!("loops.json.damaged-{:.0}", crate::core::when::now()));
+    crate::core::state::rename(&file(cfg), &to).map_err(|e| e.to_string())?;
+    Ok(to)
+}
+
 /// Read, change and write under the lock.
 pub fn change<T>(cfg: &Config, f: impl FnOnce(&mut Loops) -> Result<T, String>) -> Result<T, String> {
     create_dir_all(&cfg.state_dir).map_err(|e| e.to_string())?;
@@ -105,8 +131,24 @@ pub fn objective(dir: &Path) -> Result<String, String> {
     Ok(body.join("\n").trim().to_string())
 }
 
+/// The session ids this looped folder's correspondence.md names. A file that cannot be read is warned about and names none.
+/// `only` names the one session asked about: a file without its text is not parsed (compiling the patterns is the slow part).
+fn named_in(dir: &Path, only: Option<&str>) -> Vec<String> {
+    let md = dir.join("correspondence.md");
+    match std::fs::read_to_string(&md) {
+        Ok(t) if only.is_some_and(|s| !t.contains(s)) => vec![],
+        Ok(t) => doc_session_ids(&t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        Err(e) => {
+            // fallback: named on stderr; the session is then placed by its folder
+            eprintln!("job loop: cannot read {}: {e}; its sessions are placed by their folder", md.display());
+            vec![]
+        }
+    }
+}
+
 /// Which projects' correspondence.md names which session, by folder name: the looped folders (`dirs`) and every project.
-pub fn claims(cfg: &Config, home: &Path, dirs: &[(&str, &Path)], now: f64) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+pub fn claims(cfg: &Config, home: &Path, dirs: &[(&str, &Path)], now: f64) -> BTreeMap<String, BTreeSet<String>> {
     let (homes, skipped) = Projects::new(cfg.project_roots.clone(), cfg.opt_root.clone(), None, home).session_homes(now);
     for (path, cause) in skipped {
         eprintln!("job loop: {path} is skipped: {cause}");
@@ -114,18 +156,11 @@ pub fn claims(cfg: &Config, home: &Path, dirs: &[(&str, &Path)], now: f64) -> Re
     let last = |p: &String| p.rsplit('/').next().expect("a split has a last piece").to_string();
     let mut out: BTreeMap<String, BTreeSet<String>> = homes.iter().map(|(s, p)| (s.clone(), p.iter().map(last).collect())).collect();
     for (name, dir) in dirs {
-        let md = dir.join("correspondence.md");
-        match std::fs::read_to_string(&md) {
-            Ok(t) => {
-                for sid in doc_session_ids(&t) {
-                    out.entry(sid).or_default().insert(name.to_string());
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("cannot read {}: {e}", md.display())),
+        for sid in named_in(dir, None) {
+            out.entry(sid).or_default().insert(name.to_string());
         }
     }
-    Ok(out)
+    out
 }
 
 /// True when `cwd` lies in `dir`, itself or as a Git worktree of it.
@@ -135,21 +170,33 @@ pub fn inside(cwd: &Path, dir: &Path) -> Result<bool, String> {
 
 /// The project of the loop this session belongs to, if that loop is on. The one project whose correspondence.md names the
 /// session wins; else the project holding `cwd`. A session that several projects name belongs to none (`loop status` says so).
+/// Only the looped projects are read unless one of them may be the session's, so a session with no loop pays nothing.
 pub fn project_of(cfg: &Config, home: &Path, loops: &Loops, session: &str, cwd: &Path, now: f64) -> Result<Option<String>, String> {
     let active: Vec<(&str, &Path)> = loops.projects.iter().filter(|(_, l)| l.active(now)).map(|(n, l)| (n.as_str(), l.dir.as_path())).collect();
-    if active.is_empty() {
-        return Ok(None);
-    }
-    if let Some(named) = claims(cfg, home, &active, now)?.get(session) {
-        let only = named.iter().next().filter(|_| named.len() == 1);
-        return Ok(only.filter(|n| active.iter().any(|(a, _)| a == n)).cloned());
-    }
+    let mut hit = None;
     for (name, dir) in &active {
-        if inside(cwd, dir)? {
-            return Ok(Some(name.to_string()));
+        if named_in(dir, Some(session)).iter().any(|s| s == session) {
+            hit = Some(*name);
+            break;
         }
     }
-    Ok(None)
+    if hit.is_none() {
+        for (name, dir) in &active {
+            if inside(cwd, dir)? {
+                hit = Some(*name);
+                break;
+            }
+        }
+    }
+    let Some(hit) = hit else { return Ok(None) };
+    // another project may claim the session: the one that names it wins, and several are a clash
+    match claims(cfg, home, &active, now).get(session) {
+        None => Ok(Some(hit.to_string())),
+        Some(named) => {
+            let only = named.iter().next().filter(|_| named.len() == 1);
+            Ok(only.filter(|n| active.iter().any(|(a, _)| a == n)).cloned())
+        }
+    }
 }
 
 /// A folder inside a Git worktree -> the main checkout; any other folder unchanged.

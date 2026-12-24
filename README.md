@@ -189,7 +189,8 @@ Chosen projects keep working while you are away; a stand-in model answers their 
 ```
 job loop on PROJECT... [--for 8h] [--passes 40]     # off PROJECT|--all, status, log PROJECT
 ```
-Config: `[loop] concerns = "~/concerns.md"` (needed to answer), `models = ["fable", "opus"]`, `challenger = "opus"`. Claude Code hooks: `Stop` runs `job loop hook stop`; `PreToolUse` with matcher `AskUserQuestion` runs `job loop hook ask` with `timeout` 600. A session may run `job loop rest --why TEXT` (nothing left) and `job loop approve STEP_ID` (the stand-in approves a planned step). Acts that are hard to undo or reach other people are never answered (a word list, and each model says so of its choice). The model calls may not read the `[loop] deny_read` globs (default: sealed, held-out, unblind, `.env*`, keys, credentials). A Claude session cannot switch on or extend the loop of its own project.
+Install the binary first, then register the hooks: an older `job` exits 2 on them, which Claude Code reads as "block".
+Config: `[loop] concerns = "~/concerns.md"` (needed to answer), `models = ["fable", "opus"]`, `challenger = "opus"`. Claude Code hooks: `Stop` runs `job loop hook stop || exit 1`; `PreToolUse` with matcher `AskUserQuestion` runs `job loop hook ask || exit 1` with `timeout` 600. In the same `settings.json`, `env` needs `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` of at least `--passes` + 5. A session may run `job loop rest --why TEXT` (nothing left) and `job loop approve STEP_ID` (the stand-in approves a planned step). Acts that are hard to undo or reach other people are never answered (a word list, and each model says so of its choice). The model calls may not read the `[loop] deny_read` globs (default: sealed, held-out, unblind, `.env*`, keys, credentials). A Claude session cannot switch on or extend the loop of its own project.
 
 </details>
 
