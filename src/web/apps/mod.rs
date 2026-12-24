@@ -83,6 +83,9 @@ pub fn scan(apps_dir: &Path, roots: &[PathBuf]) -> Vec<FolderApp> {
         let mut projects = subdirs(root, &mut out);
         projects.sort();
         for p in projects {
+            if p.join(".git").is_file() {
+                continue; // a git worktree (its .git is a file) is a build copy of a project, not a project: its apps are its checkout's
+            }
             let label = p.file_name().expect("a folder has a name").to_string_lossy().into_owned();
             for d in subdirs(&p.join("apps"), &mut out) {
                 add(Some(label.clone()), d, &mut out);

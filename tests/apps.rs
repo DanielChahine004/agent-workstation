@@ -152,7 +152,13 @@ fn a_folder_app_is_a_tile_under_workstation_and_a_project_app_under_its_project(
         std::fs::create_dir_all(code.join("proj/apps/notes")).unwrap();
         std::fs::write(code.join("proj/apps/notes/index.html"), "<p>notes</p>").unwrap();
         std::fs::write(code.join("proj/apps/notes/app.toml"), "page = \"index.html\"\nnote = \"a note\"\n").unwrap();
+        // a git worktree of a project (its .git is a file) is a build copy: its apps show no tile
+        std::fs::create_dir_all(code.join("proj-wt/apps/wtonly")).unwrap();
+        std::fs::write(code.join("proj-wt/.git"), "gitdir: elsewhere\n").unwrap();
+        std::fs::write(code.join("proj-wt/apps/wtonly/index.html"), "<p>x</p>").unwrap();
+        std::fs::write(code.join("proj-wt/apps/wtonly/app.toml"), "page = \"index.html\"\n").unwrap();
     });
+    assert!(fx.json("/api/apps").as_array().unwrap().iter().all(|t| t["slug"] != "wtonly"), "a worktree's app has no tile");
     let s = fx.tile("sample");
     assert_eq!((s["name"].as_str(), s["group"].as_str(), s["url"].as_str(), s["embed"].as_bool(), s["folder"].as_bool()), (Some("Sample add-on"), Some("Samples"), Some("/apps/sample/"), Some(true), Some(true)));
     assert_eq!(s["addon"]["parts"], serde_json::json!(["page", "command", "api", "inject", "service_worker"]));
