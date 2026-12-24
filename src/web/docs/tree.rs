@@ -116,7 +116,7 @@ pub fn post(docs: &Docs, req: &Req, seg: &str, id: &str, answer: bool) -> Out {
 
 /// The most plans one batch tap approves, and its body's size.
 const BATCH_MAX: usize = 100;
-const BATCH_BODY_MAX: usize = BATCH_MAX * 700;
+pub const BATCH_BODY_MAX: usize = BATCH_MAX * 700;
 
 /// `POST /api/tree/approve-batch` `{"steps": [{"project", "id", "rev"}]}`: each step is judged again as it is written now; the
 /// eligible ones are approved, the others come back with why.

@@ -147,6 +147,12 @@ pub fn body_limit(path: &str) -> Option<usize> {
     if rx!(r"^/api/tree/[^/]+/step/[^/]+/answer$").is_match(path) {
         return Some(super::tree::ANSWER_BODY_MAX);
     }
+    if path == "/api/tree/approve-batch" {
+        return Some(super::tree::BATCH_BODY_MAX);
+    }
+    if rx!(r"^/api/tree/[^/]+/step/[^/]+/approve$").is_match(path) {
+        return Some(super::tree::ANSWER_BODY_MAX); // the list's row sends the step it drew
+    }
     rx!(r"^/api/plan-doc/[^/]+/seen$").is_match(path).then_some(SEEN_BODY_MAX)
 }
 

@@ -154,6 +154,12 @@ fn the_batch_and_done_routes_want_the_page() {
     assert_eq!(fx.post("/api/wait-item/alpha/x/done", "", false).0, 403);
     assert!(fx.step("alpha", "a").get("ok").is_none());
     assert_eq!(fx.post("/api/tree/approve-batch", "{}", true).0, 400);
+    // the server reads a body only where a route takes one: both approvals send one
+    for path in ["/api/tree/approve-batch", "/api/tree/alpha/step/a/approve"] {
+        let headers = vec![("Host".into(), "127.0.0.1:1".into()), ("X-Requested-By".into(), "jobs-dashboard".into())];
+        let req = Req { method: "POST".into(), target: path.into(), headers, content_length: Some(body.len()), body: vec![], peer: None };
+        assert!(job::web::routes::wants_body(&req), "{path}: the body would be left unread");
+    }
 }
 
 fn job(dir: &Path, args: &[&str]) -> (bool, String) {
