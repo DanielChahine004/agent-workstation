@@ -11,6 +11,7 @@ pub mod install;
 pub mod out;
 pub mod register;
 pub mod status;
+pub mod step;
 pub mod text;
 pub mod versions;
 
@@ -126,6 +127,10 @@ fn run(args: &[String]) -> Res<i32> {
         let ctx = Ctx::load()?;
         ctx.state.ensure_dirs()?;
         return crate::gocard::cli::cmd_session(&ctx, &args[1..]);
+    }
+    // needs no config: it reads and writes only the project's own plan folder
+    if cmd == "step" {
+        return step::cmd_step(&args[1..]);
     }
     if cmd == "app" {
         return app::cmd_app(&Ctx::load()?, &args[1..]);

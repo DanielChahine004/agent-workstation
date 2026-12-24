@@ -41,6 +41,92 @@ pub struct Spec {
 
 const HELP: Opt = o(&["-h", "--help"], "help", Kind::Flag);
 
+pub static STEP_ADD: Spec = Spec {
+    cmd: "step add",
+    opts: &[
+        HELP,
+        o(&["--id"], "id", Kind::Value),
+        o(&["--parent"], "parent", Kind::Value),
+        o(&["--state"], "state", Kind::Value),
+        o(&["--short"], "short", Kind::Value),
+        o(&["--title"], "title", Kind::Value),
+        o(&["--question"], "question", Kind::Value),
+        o(&["--result"], "result", Kind::Value),
+        o(&["--tried"], "tried", Kind::Value),
+        o(&["--found"], "found", Kind::Value),
+        o(&["--plan"], "plan", Kind::Value),
+        o(&["--decides"], "decides", Kind::Value),
+        o(&["--wait"], "wait", Kind::Value),
+        o(&["--option"], "option", Kind::Append),
+        o(&["--fig"], "fig", Kind::Append),
+        o(&["--caption"], "caption", Kind::Append),
+        o(&["--run"], "run", Kind::Append),
+        o(&["--note"], "note", Kind::Value),
+        o(&["--date"], "date", Kind::Value),
+        o(&["--project"], "project", Kind::Value),
+    ],
+    pos: &[],
+    optional_pos: 0,
+    remainder: false,
+};
+
+pub static STEP_SET: Spec = Spec {
+    cmd: "step set",
+    opts: &[
+        HELP,
+        o(&["--parent"], "parent", Kind::Value),
+        o(&["--state"], "state", Kind::Value),
+        o(&["--short"], "short", Kind::Value),
+        o(&["--title"], "title", Kind::Value),
+        o(&["--question"], "question", Kind::Value),
+        o(&["--result"], "result", Kind::Value),
+        o(&["--tried"], "tried", Kind::Value),
+        o(&["--found"], "found", Kind::Value),
+        o(&["--plan"], "plan", Kind::Value),
+        o(&["--decides"], "decides", Kind::Value),
+        o(&["--wait"], "wait", Kind::Value),
+        o(&["--option"], "option", Kind::Append),
+        o(&["--fig"], "fig", Kind::Append),
+        o(&["--caption"], "caption", Kind::Append),
+        o(&["--run"], "run", Kind::Append),
+        o(&["--note"], "note", Kind::Value),
+        o(&["--date"], "date", Kind::Value),
+        o(&["--project"], "project", Kind::Value),
+        o(&["--clear-wait"], "clear_wait", Kind::Flag),
+        o(&["--clear-reply"], "clear_reply", Kind::Flag),
+    ],
+    pos: &["id"],
+    optional_pos: 0,
+    remainder: false,
+};
+
+pub static STEP_LIST: Spec = Spec {
+    cmd: "step list",
+    opts: &[
+        HELP,
+        o(&["--planned"], "planned", Kind::Flag),
+        o(&["--waiting"], "waiting", Kind::Flag),
+        o(&["--answered"], "answered", Kind::Flag),
+        o(&["--json"], "json", Kind::Flag),
+        o(&["--project"], "project", Kind::Value),
+    ],
+    pos: &[],
+    optional_pos: 0,
+    remainder: false,
+};
+
+pub static STEP_SHOW: Spec = Spec {
+    cmd: "step show",
+    opts: &[
+        HELP,
+        o(&["--json"], "json", Kind::Flag),
+        o(&["--project"], "project", Kind::Value),
+    ],
+    pos: &["id"],
+    optional_pos: 0,
+    remainder: false,
+};
+
 pub static RUN: Spec = Spec {
     cmd: "run",
     opts: &[

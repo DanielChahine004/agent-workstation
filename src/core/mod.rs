@@ -8,6 +8,7 @@ pub mod pyjson;
 pub mod random;
 pub mod record;
 pub mod state;
+pub mod tree;
 pub mod units;
 pub mod versions;
 pub mod when;
