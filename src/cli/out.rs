@@ -227,8 +227,9 @@ pub fn ls_row(ctx: &Ctx, j: &JobRecord) -> Value {
         // fallback: an absent key or reading shows as JSON null, as Python dict.get returns None
         m.insert(k.to_string(), j.get(k).cloned().unwrap_or(Value::Null));
     }
-    // an --on job also shows where it ran, which commit and which files came back, a --score job its flag; other rows keep their keys
-    for k in ["on", "code", "fetched", "score"] {
+    // an --on job also shows where it ran, which commit and which files came back, a --score job its flag, a job registered with
+    // --step its step and that step's label; other rows keep their keys
+    for k in ["on", "code", "fetched", "score", "step", "step_short"] {
         if let Some(v) = j.get(k) {
             m.insert(k.to_string(), v.clone());
         }

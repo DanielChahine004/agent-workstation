@@ -27,7 +27,7 @@ Setup page, **Your phone**: scan the code, then **Add to Home Screen**.
 | Linux, macOS | `curl -fsSL https://github.com/DanielChahine004/agent-workstation/releases/latest/download/install.sh \| sh` |
 | Windows (needs WSL) | `irm https://github.com/DanielChahine004/agent-workstation/releases/latest/download/install.ps1 \| iex` |
 
-Then: sign in to Claude Code once (open a terminal, type `claude`), and run a job with `job run --why "what it makes" -- COMMAND`. Agents: Claude Code today; other providers, including local models, are planned.
+Then: sign in to Claude Code once (open a terminal, type `claude`), and run a job with `job run --why "what it makes" --step none --eta 5m -- COMMAND`. Agents: Claude Code today; other providers, including local models, are planned.
 
 </details>
 
@@ -46,7 +46,7 @@ The installer asks nothing. It downloads one binary, checks its checksum, writes
 <details><summary>Everyday use</summary>
 
 ```
-job run --why "what it produces" --by "who" [--eta 40m] [--gpu] -- COMMAND
+job run --why "what it produces" --step ID --eta 40m --by "who" [--gpu] -- COMMAND
 job ls            # jobs, live first
 job wait ID       # until it ends
 job wait ID ID --fail-fast   # in the background: returns at the first that fails, with its cause
@@ -54,6 +54,8 @@ job logs ID -f
 job --help        # every command
 curl localhost:8765/api/routes   # every route the dashboard serves, as JSON
 ```
+
+`--step` is required: the id of the step in the project's research tree (`plan/tree.jsonl`, written with `job step`) that the run serves, or `none`. `--eta` is required too.
 
 A job shows live on its dashboard card by printing lines to its log: `PROGRESS 60/300 loss 0.31 acc 0.87` draws a progress bar and one curve per name-number pair (a new pass starts where the step count goes back), and `VIEW plan/preds.png` shows that picture or `.html` page, reloaded each time the job rewrites it (the file must be inside a project folder the dashboard shows).
 
@@ -117,7 +119,7 @@ Settings: `~/.config/job/config.toml`; each key also has a `JOB_*` environment v
 <details><summary>Runs on another machine: `job run --on MACHINE`</summary>
 
 ```
-job run --on node1 [--code COMMIT] [--fetch 'GLOB' --fetch-to DIR] [--share] --why "..." -- COMMAND
+job run --on node1 [--code COMMIT] [--fetch 'GLOB' --fetch-to DIR] [--share] --why "..." --step ID --eta 40m -- COMMAND
 ```
 - The machine list is `~/.config/jobs/machines.toml` (config key `machines_file`), one table per machine:
   ```

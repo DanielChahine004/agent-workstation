@@ -295,13 +295,14 @@ pub fn post_install(app: &App, req: &super::http::Req) -> Out {
     }
 }
 
-fn start_install(app: &App) -> Result<String, Fail> {
-    let ctx = &app.ctx;
-    let argv: Vec<String> = [
+/// The `job run` request that installs Claude Code.
+fn install_argv(home: &Path) -> Vec<String> {
+    [
         "--why", "Installing Claude Code from the Setup page",
+        "--step", "none",
         "--by", BY,
         "--name", "install Claude Code",
-        "--cwd", &ctx.home.display().to_string(),
+        "--cwd", &home.display().to_string(),
         "--eta", "3m",
         "--mem", "1G",
         "--retry",
@@ -310,7 +311,12 @@ fn start_install(app: &App) -> Result<String, Fail> {
     ]
     .iter()
     .map(|s| s.to_string())
-    .collect();
+    .collect()
+}
+
+fn start_install(app: &App) -> Result<String, Fail> {
+    let ctx = &app.ctx;
+    let argv = install_argv(&ctx.home);
     let threads = crate::run::platform::default_threads(ctx.cfg.reserve_threads)?;
     let p = parse(&RUN, &argv, threads).map_err(|_| Fail::Msg("setup: the fixed install command was not accepted by `job run`".into()))?;
     let (rec, _): (JobRecord, _) = register(ctx, &p)?;
@@ -420,6 +426,13 @@ mod tests {
         std::fs::write(&f, "one\ncurl: (6) Could not resolve host\n\n  \n### 2026-12-18 13:32:52 failed (exit 6) after 0s\n").unwrap();
         assert_eq!(last_line(&f.display().to_string()).unwrap(), "curl: (6) Could not resolve host");
         assert!(last_line(&d.join("nope").display().to_string()).unwrap_err().contains("cannot open"));
+    }
+
+    #[test]
+    fn the_install_request_names_a_step_and_an_eta() {
+        // `job run` refuses a request without them, and nothing else runs this request in a test (it would install)
+        let p = parse(&RUN, &install_argv(Path::new("/h")), 1).ok().expect("accepted by the parser");
+        assert_eq!((p.val("step"), p.val("eta")), (Some("none"), Some("3m")));
     }
 
     #[test]

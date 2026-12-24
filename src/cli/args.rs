@@ -132,6 +132,7 @@ pub static RUN: Spec = Spec {
     opts: &[
         HELP,
         o(&["--why"], "why", Kind::Value),
+        o(&["--step"], "step", Kind::Value),
         o(&["--by"], "by", Kind::Value),
         o(&["--name"], "name", Kind::Value),
         o(&["--project"], "project", Kind::Value),

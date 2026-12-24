@@ -62,7 +62,7 @@ impl Fx {
 
     /// `job run ...` with the usual flags; returns (output, id printed first).
     fn run(&mut self, extra: &[&str], cmd: &[&str]) -> (Output, String) {
-        let mut a = vec!["run", "--why", "cli test", "--eta", "1m", "--mem", "1G"];
+        let mut a = vec!["run", "--why", "cli test", "--step", "none", "--eta", "1m", "--mem", "1G"];
         a.extend_from_slice(extra);
         a.push("--");
         a.extend_from_slice(cmd);
@@ -133,7 +133,7 @@ fn pause_resume_stop_and_the_other_session_rule() {
     }
     let mut fx = Fx::new("pause");
     let o = fx
-        .cmd(&["run", "--why", "cli test", "--eta", "1m", "--mem", "1G", "--", "sleep", "60"])
+        .cmd(&["run", "--why", "cli test", "--step", "none", "--eta", "1m", "--mem", "1G", "--", "sleep", "60"])
         .env("CLAUDE_CODE_SESSION_ID", "owner-session")
         .output()
         .unwrap();
@@ -246,7 +246,7 @@ fn run_refuses_bad_threads_and_an_unreadable_eta() {
         return;
     }
     let fx = Fx::new("bad_args");
-    let held = ["run", "--hold", "--why", "cli test", "--mem", "1G", "--out", "o.txt", "--disk", "1G"];
+    let held = ["run", "--hold", "--why", "cli test", "--step", "none", "--mem", "1G", "--out", "o.txt", "--disk", "1G"];
     let try_run = |extra: &[&str]| {
         let mut a = held.to_vec();
         a.extend_from_slice(extra);
@@ -266,7 +266,7 @@ fn run_refuses_bad_threads_and_an_unreadable_eta() {
 #[test]
 fn run_in_a_deleted_folder_fails_naming_the_cause() {
     let fx = Fx::new("gone_cwd");
-    let c = fx.cmd(&["run", "--hold", "--why", "cli test", "--eta", "1m", "--mem", "1G", "--", "true"]);
+    let c = fx.cmd(&["run", "--hold", "--why", "cli test", "--step", "none", "--eta", "1m", "--mem", "1G", "--", "true"]);
     let mut sh = Command::new("sh");
     sh.arg("-c").arg(r#"mkdir gone && cd gone && rmdir ../gone && exec "$@""#).arg("sh").arg(c.get_program()).args(c.get_args()).current_dir(&fx.work);
     for (k, v) in c.get_envs() {
@@ -288,7 +288,7 @@ fn a_relative_state_folder_is_recorded_as_an_absolute_path() {
     }
     let fx = Fx::new("rel_state");
     let o = fx
-        .cmd(&["run", "--hold", "--why", "cli test", "--eta", "1m", "--mem", "1G", "--", "true"])
+        .cmd(&["run", "--hold", "--why", "cli test", "--step", "none", "--eta", "1m", "--mem", "1G", "--", "true"])
         .env("JOBS_STATE", "relstate")
         .output()
         .unwrap();
@@ -467,4 +467,154 @@ fn a_scoring_run_is_recorded_listed_and_kept_by_again() {
     assert_eq!(show.get("score"), Some(&serde_json::Value::Bool(true)), "{again}");
     let help = text(&fx.job(&["run", "--help"]).stdout);
     assert!(help.contains("  --score            this run scores against held-out truth (only it may read sealed/ folders)\n"), "{help}");
+}
+
+// ---------------------------------------------------------------- the tree step a run serves, and its --eta
+
+/// A tree with a live root, a live step and a dead step, written by hand (the rules of `plan/tree.jsonl`).
+const TREE: &str = concat!(
+    r#"{"id":"root","parent":null,"state":"open","short":"Does it work?","title":"Root","result":"Not yet"}"#,
+    "\n",
+    r#"{"id":"edge-fix","parent":"root","state":"open","short":"Can we fix the edge error?","title":"Edge","result":"Not yet"}"#,
+    "\n",
+    r#"{"id":"old-way","parent":"root","state":"dead","short":"Does the old way work?","title":"Old","result":"No"}"#,
+    "\n",
+);
+
+/// A held `job run` with everything but `--step` and `--eta`, which `extra` gives.
+fn hold_with(fx: &mut Fx, extra: &[&str]) -> (Output, String) {
+    let mut a = vec!["run", "--hold", "--why", "cli test", "--mem", "1G", "--out", "o.txt", "--disk", "1G"];
+    a.extend_from_slice(extra);
+    a.extend_from_slice(&["--", "true"]);
+    let o = fx.job(&a);
+    let id = text(&o.stdout).split_whitespace().next().unwrap_or("").to_string();
+    if id.len() == 16 {
+        fx.ids.push(id.clone());
+    }
+    (o, id)
+}
+
+fn write_tree(dir: &std::path::Path, body: &str) {
+    std::fs::create_dir_all(dir.join("plan")).unwrap();
+    std::fs::write(dir.join("plan/tree.jsonl"), body).unwrap();
+}
+
+fn no_record(fx: &Fx) -> bool {
+    !fx.state.join("jobs").exists() || std::fs::read_dir(fx.state.join("jobs")).unwrap().count() == 0
+}
+
+fn refused(o: &Output) -> String {
+    assert_eq!(o.status.code(), Some(1), "accepted: {}{}", text(&o.stdout), text(&o.stderr));
+    text(&o.stderr)
+}
+
+#[test]
+fn run_without_step_or_eta_is_refused_naming_the_fix() {
+    let mut fx = Fx::new("noflags");
+    let (o, _) = hold_with(&mut fx, &["--eta", "1m"]);
+    assert_eq!(refused(&o), "job run: --step ID is required: the id of the step in this project's plan/tree.jsonl this run serves (job step list), or --step none\n");
+    let (o, _) = hold_with(&mut fx, &["--step", "none"]);
+    assert_eq!(refused(&o), "job run: --eta is required, like 40m or 1h30m\n");
+    assert!(no_record(&fx), "a refused request writes no record");
+}
+
+#[test]
+fn run_stores_the_step_and_its_short_label_found_from_the_cwd_upwards() {
+    if common::skip_without_systemd("run_stores_the_step_and_its_short_label_found_from_the_cwd_upwards") {
+        return;
+    }
+    let mut fx = Fx::new("step_ok");
+    write_tree(&fx.work, TREE);
+    let sub = fx.work.join("a/b");
+    std::fs::create_dir_all(&sub).unwrap();
+    let (o, id) = hold_with(&mut fx, &["--eta", "1m", "--step", "edge-fix", "--cwd", sub.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap();
+    assert_eq!((show["step"].as_str(), show["step_short"].as_str()), (Some("edge-fix"), Some("Can we fix the edge error?")), "{show}");
+    let ls: serde_json::Value = serde_json::from_slice(&fx.job(&["ls", "--json"]).stdout).unwrap();
+    assert_eq!((ls[0]["step"].as_str(), ls[0]["step_short"].as_str()), (Some("edge-fix"), Some("Can we fix the edge error?")), "{ls}");
+    let all: serde_json::Value = serde_json::from_slice(&fx.job(&["json"]).stdout).unwrap();
+    assert_eq!(all["jobs"][0]["step_short"].as_str(), Some("Can we fix the edge error?"), "{all}");
+    // the label is copied: a later edit of the tree does not change the record, and `job again` keeps both
+    write_tree(&fx.work, &TREE.replace("Can we fix the edge error?", "Renamed?"));
+    assert!(fx.job(&["stop", &id]).status.success());
+    let again = fx.job(&["again", &id]);
+    let new = text(&again.stdout).split_whitespace().next().unwrap().to_string();
+    fx.ids.push(new.clone());
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &new]).stdout).unwrap();
+    assert_eq!((show["step"].as_str(), show["step_short"].as_str()), (Some("edge-fix"), Some("Can we fix the edge error?")), "{show}");
+}
+
+#[test]
+fn an_unknown_or_dead_step_is_refused_and_none_is_stored() {
+    if common::skip_without_systemd("an_unknown_or_dead_step_is_refused_and_none_is_stored") {
+        return;
+    }
+    let mut fx = Fx::new("step_bad");
+    write_tree(&fx.work, TREE);
+    let (o, _) = hold_with(&mut fx, &["--eta", "1m", "--step", "edge-fx"]);
+    let err = refused(&o);
+    // the nearest id comes first
+    assert!(err.starts_with("job run: no step \"edge-fx\" in ") && err.contains("closest: edge-fix, ") && err.ends_with("(job step list shows all), or --step none\n"), "{err}");
+    let (o, _) = hold_with(&mut fx, &["--eta", "1m", "--step", "old-way"]);
+    assert_eq!(refused(&o), "job run: step old-way is dead; name a live step or none\n");
+    assert!(no_record(&fx), "a refused request writes no record");
+    let (o, id) = hold_with(&mut fx, &["--eta", "1m", "--step", "none"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap();
+    assert_eq!((show["step"].as_str(), show.get("step_short")), (Some("none"), None), "{show}");
+}
+
+#[test]
+fn unknown_step_suggestions_are_at_most_five() {
+    let mut fx = Fx::new("step_five");
+    let mut tree = TREE.to_string();
+    for i in 0..8 {
+        tree += &format!("{{\"id\":\"s{i}\",\"parent\":\"root\",\"state\":\"open\",\"short\":\"Q{i}?\",\"title\":\"T\",\"result\":\"R\"}}\n");
+    }
+    write_tree(&fx.work, &tree);
+    let (o, _) = hold_with(&mut fx, &["--eta", "1m", "--step", "s9"]);
+    let err = refused(&o);
+    let list = err.split("closest: ").nth(1).unwrap().split(" (job step list").next().unwrap();
+    assert_eq!(list.split(", ").count(), 5, "{err}");
+}
+
+#[test]
+fn where_no_folder_above_has_a_tree_only_none_works() {
+    if common::skip_without_systemd("where_no_folder_above_has_a_tree_only_none_works") {
+        return;
+    }
+    // outside the checkout: the folders above the fixtures may hold this project's own tree
+    let bare = std::env::temp_dir().join(format!("jobrs-notree-{}", std::process::id()));
+    std::fs::create_dir_all(&bare).unwrap();
+    assert!(bare.ancestors().all(|d| !d.join("plan/tree.jsonl").exists()), "{} lies below a tree", bare.display());
+    let mut fx = Fx::new("no_tree");
+    let cwd = bare.to_str().unwrap();
+    let (o, _) = hold_with(&mut fx, &["--eta", "1m", "--step", "edge-fix", "--cwd", cwd]);
+    let err = refused(&o);
+    assert!(err.starts_with("job run: no plan/tree.jsonl in ") && err.ends_with(" or any folder above it, so only --step none works here\n"), "{err}");
+    let (o, _) = hold_with(&mut fx, &["--eta", "1m", "--step", "none", "--cwd", cwd]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    std::fs::remove_dir_all(&bare).unwrap();
+}
+
+#[test]
+fn a_record_from_before_steps_still_shows_lists_and_runs_again() {
+    if common::skip_without_systemd("a_record_from_before_steps_still_shows_lists_and_runs_again") {
+        return;
+    }
+    let mut fx = Fx::new("old_record");
+    let id = "0101-000000-aaaa";
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    put_record(&fx, id, &format!(" \"state\": \"done\",\n \"cmd\": \"true\",\n \"why\": \"old\",\n \"cwd\": \"{}\",\n \"submitted\": {now},\n \"ended\": {now}", fx.work.display()));
+    let show = fx.job(&["show", id]);
+    assert!(show.status.success(), "{}", text(&show.stderr));
+    let ls: serde_json::Value = serde_json::from_slice(&fx.job(&["ls", "--json"]).stdout).unwrap();
+    assert_eq!((ls[0]["id"].as_str(), ls[0].get("step")), (Some(id), None), "{ls}");
+    let again = fx.job(&["again", id]);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    let new = text(&again.stdout).split_whitespace().next().unwrap().to_string();
+    fx.ids.push(new.clone());
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &new]).stdout).unwrap();
+    assert_eq!((show["why"].as_str(), show.get("step")), (Some("old"), None), "{show}");
 }

@@ -4,6 +4,7 @@ use super::args::Parsed;
 use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res};
 use super::text::{job_name, plain_problems, shlex_join, shlex_split};
 use crate::core::record::JobRecord;
+use crate::core::tree::{self, TreeError};
 use crate::core::units::parse_size;
 use crate::core::when::{self, eta_seconds};
 use crate::run::backend::stamp;
@@ -25,6 +26,17 @@ const SCRIPT_EXT: [&str; 6] = [".sh", ".py", ".jl", ".R", ".m", ".js"];
 const RETRY_FAILS: usize = 3;
 const RETRY_FAST_S: f64 = 60.0;
 const RETRY_WINDOW_S: f64 = 3600.0;
+/// `--step` for a run that serves no step of a tree.
+const NO_STEP: &str = "none";
+/// The most step ids an unknown `--step` is answered with.
+const CLOSEST_STEPS: usize = 5;
+
+/// The tree step a run serves, as stored in its record.
+struct ServedStep {
+    id: String,
+    /// The step's `short` label at registration; None for `--step none`.
+    short: Option<String>,
+}
 
 fn die<T>(msg: impl Into<String>) -> Res<T> {
     Err(Fail::Msg(msg.into()))
@@ -150,6 +162,47 @@ pub fn failure_of(ctx: &Ctx, rec: &JobRecord) -> Res<(String, Option<String>)> {
     }
 }
 
+/// Edit (Levenshtein) distance between two ids.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut diag = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let best = (diag + usize::from(x != *y)).min(row[j] + 1).min(row[j + 1] + 1);
+            diag = row[j + 1];
+            row[j + 1] = best;
+        }
+    }
+    row[b.len()]
+}
+
+/// Check `--step id` against the tree of the first folder, from `cwd` upwards, that holds `plan/tree.jsonl`.
+fn served_step(id: &str, cwd: &Path) -> Res<ServedStep> {
+    if id == NO_STEP {
+        return Ok(ServedStep { id: id.into(), short: None });
+    }
+    for dir in cwd.ancestors() {
+        let found = match tree::load(dir) {
+            Ok(t) => t,
+            Err(TreeError::NoFile) => continue,
+            Err(e) => return die(format!("job run: {}: {e}", dir.display())),
+        };
+        let Some(step) = found.step(id) else {
+            let mut ids: Vec<&str> = found.steps.iter().map(|s| s.id()).collect();
+            ids.sort_by_key(|s| (edit_distance(id, s), *s));
+            ids.truncate(CLOSEST_STEPS);
+            return die(format!("job run: no step {id:?} in {}; closest: {} (job step list shows all), or --step {NO_STEP}", dir.join(tree::FILE).display(), ids.join(", ")));
+        };
+        if step.text("state") == Some("dead") {
+            return die(format!("job run: step {id} is dead; name a live step or {NO_STEP}"));
+        }
+        return Ok(ServedStep { id: id.into(), short: Some(step.text("short").expect("a parsed step has a short label").into()) });
+    }
+    die(format!("job run: no {} in {} or any folder above it, so only --step {NO_STEP} works here", tree::FILE, cwd.display()))
+}
+
 /// `(n, last reason)` when this same command in this folder ended `failed` within a minute of starting at least 3 times in the
 /// last hour; only records written in the window are read.
 fn retry_guard(ctx: &Ctx, cmd: &str, cwd: &Path, on: Option<&str>) -> Res<Option<(usize, String)>> {
@@ -258,6 +311,9 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     if !bad.is_empty() {
         eprintln!("job: --why should say in plain words what the run is for (it shows on the dashboard); found: {}", bad.join(", "));
     }
+    let Some(step) = p.val("step").filter(|s| !s.is_empty()) else {
+        return die("job run: --step ID is required: the id of the step in this project's plan/tree.jsonl this run serves (job step list), or --step none");
+    };
     let mem = p.val("mem").map(String::from);
     if let Some(m) = mem.as_deref().filter(|m| !m.is_empty()) {
         if !Regex::new(r"^\d+(\.\d+)?[KMGT]?$").expect("fixed").is_match(m) {
@@ -278,13 +334,10 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             Some(if ex.starts_with('/') { normpath(&ex) } else { normpath(&format!("{}/{ex}", current_dir()?.display())) })
         }
     };
-    let eta = p.val("eta").map(String::from);
-    let eta_s = eta.as_deref().and_then(eta_seconds);
-    if let (Some(e), None) = (eta.as_deref().filter(|e| !e.is_empty()), eta_s) {
-        // an eta the tool cannot read would switch off the 2-hour review gate and the late and stuck checks
-        return die(format!("job run: --eta like 40m, 1h45m or 1.5h, not {}", py_repr(e)));
-    }
-    if eta_s.is_some_and(|s| s > LONG_ETA_S) && !review.as_deref().is_some_and(|r| Path::new(r).is_file()) {
+    let Some(eta) = p.val("eta").filter(|e| !e.is_empty()) else { return die("job run: --eta is required, like 40m or 1h30m") };
+    // an eta the tool cannot read would switch off the 2-hour review gate and the late and stuck checks
+    let Some(eta_s) = eta_seconds(eta) else { return die(format!("job run: --eta like 40m, 1h45m or 1.5h, not {}", py_repr(eta))) };
+    if eta_s > LONG_ETA_S && !review.as_deref().is_some_and(|r| Path::new(r).is_file()) {
         return die("job run: Runs over 2 hours need an independent review first (the `delegation` skill, independent review of big decisions). Save the review's findings to a file and pass --review FILE.");
     }
     // fallback: --nice is optional; 10 is its documented default
@@ -304,8 +357,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         return die("job run: --auto-ok and --needs-ok only go with --hold");
     }
     if p.flag("auto_ok") {
-        let Some(s) = eta_s else { return die("job run: --auto-ok needs an --eta (a run that may start by itself must say how long it takes)") };
-        if s > AUTO_OK_MAX_ETA_S {
+        if eta_s > AUTO_OK_MAX_ETA_S {
             return die("job run: --auto-ok is only for runs of 1 hour or less; this --eta is longer");
         }
         if gpu {
@@ -317,9 +369,6 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         let missing: Vec<&str> = [("--out PATH", out_given), ("--disk 20G", disk_given)].iter().filter(|(_, v)| v.is_none()).map(|(f, _)| *f).collect();
         eprintln!("job: a held job should say where its output goes and how much disk it needs: add {}. Registered anyway.", missing.join(" and "));
     }
-    if eta.as_deref().is_none_or(str::is_empty) {
-        eprintln!("job: no --eta given; add one (like --eta 40m) so the dashboard can tell when the run is late.");
-    }
     let cmd = if words.len() == 1 { words[0].clone() } else { shlex_join(&words) };
     let cwd_arg = match p.val("cwd").filter(|c| !c.is_empty()) {
         Some(c) => c.to_string(),
@@ -329,6 +378,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     if !cwd.is_dir() {
         return die(format!("job run: no such directory {}", cwd.display()));
     }
+    let step = served_step(step, &cwd)?;
     if !p.flag("retry") {
         if let Some((n, last)) = retry_guard(ctx, &cmd, &cwd, on_name.as_deref())? {
             eprintln!("job: this command failed within a minute {n} times in the last hour (last: {last}). Fix the cause first, or add --retry to run it anyway.");
@@ -438,6 +488,10 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         "submitted": when::now(), "log": ctx.state.log_path(&id).display().to_string(), "slice": ctx.slice_for(&project),
     }))?;
     stamp(&mut rec, be); // which implementation's units run this job; only that one may mark or stop it
+    rec.set("step", step.id);
+    if let Some(short) = step.short {
+        rec.set("step_short", short);
+    }
     if let Some(o) = out {
         rec.set("out", o);
     }

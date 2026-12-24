@@ -1,6 +1,6 @@
-usage: job run [-h] [--why WHY] [--by BY] [--name NAME] [--project PROJECT] [--cwd CWD] [--gpu]
-               [--on MACHINE] [--code COMMIT] [--fetch GLOB] [--fetch-to DIR] [--share]
-               [--eta ETA] [--review FILE] [--threads THREADS] [--after ID] [--hold] [--auto-ok]
+usage: job run [-h] [--why WHY] [--step ID] [--by BY] [--name NAME] [--project PROJECT]
+               [--cwd CWD] [--gpu] [--on MACHINE] [--code COMMIT] [--fetch GLOB] [--fetch-to DIR]
+               [--share] [--eta ETA] [--review FILE] [--threads THREADS] [--after ID] [--hold] [--auto-ok]
                [--out PATH] [--disk SIZE] [--mem MEM] [--force-mem] [--check] [--score]
                [--nice NICE] [--retry] [--follow | --wait]
                ...
@@ -11,6 +11,9 @@ positional arguments:
 options:
   -h, --help         show this help message and exit
   --why WHY          what this run is for (required, shown to everyone)
+  --step ID          the step in the project's plan/tree.jsonl this run serves (required; `job
+                     step list` shows the ids), or none; the tree is the first one found from
+                     --cwd upwards
   --by BY            who is running it: your session title (default $JOB_BY)
   --name NAME        short label (default: the command's first word)
   --project PROJECT  default: the ~/Code/<project> of a script named in the command, else of --cwd
@@ -26,7 +29,7 @@ options:
   --fetch-to DIR     with --on: where --fetch puts files (default: results/ in the job's cwd)
   --share            with --on: run beside other jobs on the machine instead of waiting for it to
                      be free (e.g. GPU jobs that fit together)
-  --eta ETA          expected duration, e.g. 40m or 3h
+  --eta ETA          expected duration, e.g. 40m or 1h30m (required)
   --review FILE      file of the independent review of this run's purpose; required for --eta over
                      2h
   --threads THREADS  thread pool size (default {THREADS}; the kernel shares the cores)

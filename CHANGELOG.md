@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `job run` requires `--step ID` (a step of the project's `plan/tree.jsonl`, or `none`) and `--eta`; the record keeps the step and its short label. Records made before this still load and run again.
+
 ## 0.1.0
 
 First release.

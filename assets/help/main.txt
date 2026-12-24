@@ -10,7 +10,7 @@ Every long CPU/GPU run from any project or agent goes through here, so that:
   * --gpu jobs queue for the single GPU and run one at a time;
   * everyone sees who runs what, why, and what it costs: `job ls`, `job top`, http://localhost:8765.
 
-  job run --why "..." [--by NAME] [--name N] [--gpu] [--eta 2h] [--threads N] [--mem 8G]
+  job run --why "..." --step ID|none --eta 40m [--by NAME] [--name N] [--gpu] [--threads N] [--mem 8G]
           [--project P] [--cwd DIR] [--nice N] [--follow | --wait] -- CMD...
           [--after ID ...] [--retry]
           [--hold [--auto-ok]] [--out PATH] [--disk 20G]

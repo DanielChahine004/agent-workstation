@@ -72,7 +72,7 @@ impl Fx {
     }
 
     fn run(&mut self, extra: &[&str], cmd: &[&str]) -> (Output, String) {
-        let mut a = vec!["run", "--why", "posix cli test", "--eta", "1m", "--mem", "1G"];
+        let mut a = vec!["run", "--why", "posix cli test", "--step", "none", "--eta", "1m", "--mem", "1G"];
         a.extend_from_slice(extra);
         a.push("--");
         a.extend_from_slice(cmd);

@@ -169,6 +169,28 @@ def run_job(argv, env, cwd, timeout=120, extra=None):
     return p.returncode, p.stdout, p.stderr
 
 
+def takes_step(env, cwd):
+    """True for a CLI whose `job run` requires --step (the Rust tool); Python's has no such option."""
+    rc, out, err = run_job(["run", "--help"], env, cwd)
+    if rc:
+        raise RuntimeError("job run --help: exit %s: %s" % (rc, err))
+    return "--step ID" in out
+
+
+def with_step(argv):
+    """`run ...` with `--step none` (the scratch folder has no tree); the golden's argv stays without it."""
+    return ["run", "--step", "none", *argv[1:]] if argv[0] == "run" else argv
+
+
+def drop_step(out):
+    """A JSON listing without the `step` of each row, which Python's rows do not have. Every row of a run must say none."""
+    rows = json.loads(out)
+    for row in rows:
+        if row.pop("step", None) != "none":
+            raise ValueError("a row of a `job run --step none` has no step \"none\": %s" % row.get("id"))
+    return json.dumps(rows)
+
+
 def wait_running(jid, env, cwd):
     for _ in range(60):
         _, out, _ = run_job(["ls"], env, cwd)
@@ -257,6 +279,7 @@ def main():
     projects = {cwd.name}
     state_bad = False
     try:
+        step = takes_step(env, cwd)
         for entry in PLAN:
             try:
                 name, argv, ok = entry[:3]
@@ -285,7 +308,11 @@ def main():
                     so, se = proc.communicate(timeout=120)
                     rc = proc.returncode
                 else:
-                    rc, so, se = run_job(real, env, cwd, extra=extra)
+                    # run-no-why stays bare: its point is the refusal
+                    sent = with_step(real) if step and name != "run-no-why" else real
+                    rc, so, se = run_job(sent, env, cwd, extra=extra)
+                    if step and name in JSON_STEPS:
+                        so = drop_step(so)
                 if ok is not None and rc not in ok:
                     msg = "step %s: exit %s not in %s\nstdout: %s\nstderr: %s" % (name, rc, ok, so, se)
                     if not args.compare:

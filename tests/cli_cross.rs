@@ -67,6 +67,9 @@ const HOLD: [&str; 11] = ["run", "--hold", "--why", "cross read", "--eta", "1m",
 fn hold(fx: &Fx, who: &str, extra: &[&str], cmd: &[&str]) -> String {
     let mut a: Vec<&str> = HOLD.to_vec();
     a.push("1G");
+    if who == "rust" {
+        a.extend_from_slice(&["--step", "none"]); // Python's `job run` has no --step
+    }
     a.extend_from_slice(extra);
     a.push("--");
     a.extend_from_slice(cmd);
@@ -77,6 +80,14 @@ fn hold(fx: &Fx, who: &str, extra: &[&str], cmd: &[&str]) -> String {
 
 fn rows(s: &str) -> serde_json::Value {
     serde_json::from_str(s).unwrap_or_else(|e| panic!("not JSON ({e}): {s}"))
+}
+
+/// Rows of the Rust `ls --json` without `step`, which Python's rows do not have.
+fn without_step(mut v: serde_json::Value) -> serde_json::Value {
+    for row in v.as_array_mut().expect("rows") {
+        row.as_object_mut().expect("a row").remove("step");
+    }
+    v
 }
 
 #[test]
@@ -93,7 +104,7 @@ fn both_list_the_same_rows_of_records_each_wrote() {
     let d = again.split_whitespace().next().unwrap().to_string();
     assert_eq!(fx.rust(&["stop", &d]).1, format!("{d} cancelled\n"));
     let (rj, pj) = (fx.rust(&["ls", "--json"]).1, fx.python(&["ls", "--json"]).1);
-    let (r, p) = (rows(&rj), rows(&pj));
+    let (r, p) = (without_step(rows(&rj)), rows(&pj));
     assert_eq!(r.as_array().unwrap().len(), 4, "{rj}");
     assert_eq!(r, p, "ls --json differs\nrust: {rj}\npython: {pj}");
     // the text rows of the filtered listing too
@@ -110,11 +121,11 @@ fn both_list_the_same_rows_of_records_each_wrote() {
 #[ignore = "needs JOB_PY"]
 fn a_job_run_by_rust_in_a_real_unit_is_listed_by_python() {
     let fx = Fx::new("unit");
-    let (code, so, se) = fx.rust(&["run", "--wait", "--why", "cross read", "--eta", "1m", "--mem", "1G", "--", "echo", "hi"]);
+    let (code, so, se) = fx.rust(&["run", "--wait", "--why", "cross read", "--step", "none", "--eta", "1m", "--mem", "1G", "--", "echo", "hi"]);
     assert_eq!(code, 0, "{so}{se}");
     let id = so.split_whitespace().next().unwrap().to_string();
     let (rj, pj) = (fx.rust(&["ls", "--json"]).1, fx.python(&["ls", "--json"]).1);
-    assert_eq!(rows(&rj), rows(&pj), "rust: {rj}\npython: {pj}");
+    assert_eq!(without_step(rows(&rj)), rows(&pj), "rust: {rj}\npython: {pj}");
     assert_eq!(rows(&pj)[0]["state"], "done");
     assert_eq!(fx.python(&["show", &id]).1, fx.rust(&["show", &id]).1);
     // Python's `wait` on the Rust-written record answers as Rust's does

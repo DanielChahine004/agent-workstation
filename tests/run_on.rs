@@ -116,7 +116,7 @@ impl Fx {
 
     /// `job run --why .. --eta 1m <extra> -- <cmd>`; the job id on success.
     fn run(&mut self, extra: &[&str], cmd: &[&str]) -> (Output, String) {
-        let mut a = vec!["run", "--why", "run on test", "--eta", "1m"];
+        let mut a = vec!["run", "--why", "run on test", "--step", "none", "--eta", "1m"];
         a.extend_from_slice(extra);
         a.push("--");
         a.extend_from_slice(cmd);

@@ -263,7 +263,7 @@ fn subscribe_test_push_and_an_event_push_reach_a_stand_in_endpoint() {
 
     // 3. a job fails in the core: the tablet (chose `job`) gets the push; the phone (chose finished, needs_you) does not
     std::thread::sleep(Duration::from_secs(7u64.saturating_sub(started.elapsed().as_secs()))); // one poll of the status has primed the add-on
-    let (ok, out, err) = fx.job(&["run", "--why", "push test", "--by", "push test", "--", "sh", "-c", "echo boom: the fit broke; exit 3"]);
+    let (ok, out, err) = fx.job(&["run", "--why", "push test", "--by", "push test", "--step", "none", "--eta", "1m", "--", "sh", "-c", "echo boom: the fit broke; exit 3"]);
     assert!(ok, "job run: {out} {err}");
     let hit = stand.take("/tablet", 60);
     let p = tablet.read(&hit);

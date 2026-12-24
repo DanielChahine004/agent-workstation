@@ -135,7 +135,7 @@ fn a_held_job_started_by_post_runs_in_a_test_unit_and_shows_in_the_status() {
         return;
     }
     let mut fx = Fx::new("start");
-    let out = fx.job(&["run", "--hold", "--why", "web end-to-end test of the Start button", "--by", "Rust web test", "--cwd", env!("CARGO_MANIFEST_DIR"), "--", "sleep", "120"]);
+    let out = fx.job(&["run", "--hold", "--why", "web end-to-end test of the Start button", "--step", "none", "--eta", "3m", "--by", "Rust web test", "--cwd", env!("CARGO_MANIFEST_DIR"), "--", "sleep", "120"]);
     let id = out.split_whitespace().next().unwrap().to_string();
     fx.jobs.push(id.clone());
     fx.wait_state(&id, "held"); // the sampler looks again as soon as the page asks
@@ -181,11 +181,11 @@ fn the_idle_runner_starts_a_held_job_marked_auto_ok_when_start_now_is_pressed() 
         return;
     }
     let mut fx = Fx::new("idle");
-    let own = fx.job(&["run", "--hold", "--auto-ok", "--eta", "3m", "--why", "web end-to-end test of the idle runner", "--by", "Rust web test", "--cwd", env!("CARGO_MANIFEST_DIR"), "--", "sleep", "120"]);
+    let own = fx.job(&["run", "--hold", "--auto-ok", "--eta", "3m", "--why", "web end-to-end test of the idle runner", "--step", "none", "--by", "Rust web test", "--cwd", env!("CARGO_MANIFEST_DIR"), "--", "sleep", "120"]);
     let own = own.split_whitespace().next().unwrap().to_string();
     fx.jobs.push(own.clone());
     // a job that needs the user's OK is never started by the runner
-    let ok = fx.job(&["run", "--hold", "--why", "web end-to-end test: needs the OK", "--by", "Rust web test", "--cwd", env!("CARGO_MANIFEST_DIR"), "--", "sleep", "120"]);
+    let ok = fx.job(&["run", "--hold", "--why", "web end-to-end test: needs the OK", "--step", "none", "--eta", "3m", "--by", "Rust web test", "--cwd", env!("CARGO_MANIFEST_DIR"), "--", "sleep", "120"]);
     let needs = ok.split_whitespace().next().unwrap().to_string();
     fx.jobs.push(needs.clone());
     fx.wait_state(&own, "held");
