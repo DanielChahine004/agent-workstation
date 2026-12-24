@@ -487,8 +487,9 @@ fn finding_3_stop_and_reconcile_end_the_job_when_its_runner_is_gone() {
     let id = fx.start("sleep 301", json!({}));
     let r = fx.wait(&id, "running", |r| r.state() == "running");
     let runner = runner_of_job(&r);
+    // under load the runner can be "running" before its command has forked: wait for the command
+    wait_for("the command to start", 10, || !ptable::descendants(&ptable::snapshot().unwrap(), runner).is_empty());
     let below = ptable::descendants(&ptable::snapshot().unwrap(), runner);
-    assert!(!below.is_empty());
     kill9(runner);
     wait_for("the runner to end", 10, || !runs(runner));
     assert!(below.iter().any(|p| runs(*p)), "the command outlived its runner (the fault)");
@@ -500,6 +501,7 @@ fn finding_3_stop_and_reconcile_end_the_job_when_its_runner_is_gone() {
     let id = fx.start("sleep 302", json!({}));
     let r = fx.wait(&id, "running", |r| r.state() == "running");
     let runner = runner_of_job(&r);
+    wait_for("the command to start", 10, || !ptable::descendants(&ptable::snapshot().unwrap(), runner).is_empty());
     let below = ptable::descendants(&ptable::snapshot().unwrap(), runner);
     kill9(runner);
     wait_for("the runner to end", 10, || !runs(runner));
