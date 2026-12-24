@@ -161,3 +161,50 @@ fn every_user_manager_command_is_built_by_userbus() {
     }
     assert!(bad.is_empty(), "use core::userbus::command for systemctl and systemd-run: {bad:?}");
 }
+
+/// Why `text`, one file of tests/, could run the binary on the owner's `~/.config/job/config.toml` (empty: it cannot, as far
+/// as this scan reads). The ways in are `tests/common`'s `job`, `job_in_home` and `isolated`, which give each run its own config.
+fn reaches_the_owners_config(text: &str) -> Vec<&'static str> {
+    let has = |s: &str| text.contains(s);
+    [
+        (has(concat!("CARGO_BIN_", "EXE_job")), "names the binary itself: use common::job(dir), common::job_in_home(home) or common::job_path()"),
+        (has(r#"env_remove("JOB_CONFIG")"#) || has(r#"starts_with("JOB_")"#), "removes JOB_CONFIG, which undoes the config tests/common set"),
+        (has("Command::new(common::job_path") || has("Command::new(job_path"), "spawns job_path() bare: use common::job or common::isolated"),
+        (has("env_clear") && has(r#"var("HOME")"#), "clears the environment (JOB_CONFIG too) and hands on the owner's HOME"),
+    ]
+    .into_iter()
+    .filter_map(|(hit, why)| hit.then_some(why))
+    .collect()
+}
+
+/// A test result must not depend on the owner's config: on one PC its `sealed_rule` and `mem_cap` failed nine tests.
+#[test]
+fn every_test_runs_the_binary_on_a_config_of_its_own() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut bad = vec![];
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("lint.rs") {
+            bad.extend(reaches_the_owners_config(&std::fs::read_to_string(&p).unwrap()).into_iter().map(|why| format!("{}: {why}", p.file_name().unwrap().to_string_lossy())));
+        }
+    }
+    bad.sort();
+    assert!(bad.is_empty(), "tests that can read the owner's config.toml:\n{}", bad.join("\n"));
+}
+
+#[test]
+fn the_config_scan_catches_each_way_in() {
+    let exe = concat!("env!(\"CARGO_BIN_", "EXE_job\")");
+    // the form tests/posix_cli.rs had when it failed under the owner's config
+    let old = format!("let mut c = Command::new({exe});\nc.env(\"HOME\", std::env::var(\"HOME\").unwrap());\n");
+    for text in [
+        old.as_str(),
+        "common::job(&d).env_remove(\"JOB_CONFIG\");",
+        "if k.starts_with(\"JOB_\") { c.env_remove(k); }",
+        "Command::new(common::job_path()).arg(\"ls\")",
+        "common::job(&d).env_clear().env(\"HOME\", std::env::var(\"HOME\").unwrap())",
+    ] {
+        assert!(!reaches_the_owners_config(text).is_empty(), "accepted: {text}");
+    }
+    assert!(reaches_the_owners_config("common::job(&d).arg(\"ls\"); common::job_in_home(&h).env_clear(); Posix::new(common::job_path())").is_empty());
+}
