@@ -6,7 +6,8 @@
 //! 2. `POST /api/voice-question/<id>/answer` checks the answers against the question's options and releases the held request.
 //!    An answer given by voice writes the Map's voice line first.
 //! 3. The same route answers a local agent's open question (`job agent`, no hook holds it): the answer goes into its inbox as an
-//!    answer to that question's id, the only thing that answers it. The page only: voice may not. A process of the same user could
+//!    answer to that question's id, the only thing that answers it. The page sends the session with it, since two local sessions may
+//!    use the same id. The page only: voice may not. A process of the same user could
 //!    forge the request or the inbox line; that is out of scope. Such a question is marked `local` in `questions.open` (the page draws
 //!    answer buttons for it) and also takes a typed answer that is no option (AskUserQuestion's `Other`).
 
@@ -252,11 +253,23 @@ fn give_local(app: &Arc<App>, req: &Req, id: &str, body: &Map<String, Value>, no
     };
     let home = provider::local_home(app.ctx.state.dir());
     let open = open_questions(&agents);
-    let Some(q) = open.iter().find(|q| q["id"].as_str() == Some(id)) else { return no(404, NO_QUESTION) };
-    if !q["session"].as_str().is_some_and(|s| provider::is_local(&home, s)) {
+    let same_id: Vec<&Value> = open.iter().filter(|q| q["id"].as_str() == Some(id)).collect();
+    if same_id.is_empty() {
+        return no(404, NO_QUESTION);
+    }
+    let is_local = |q: &&Value| q["session"].as_str().is_some_and(|s| provider::is_local(&home, s));
+    let Some(&first_local) = same_id.iter().find(|q| is_local(q)) else {
         // a Claude question listed by its tool use id: no hook holds it (its voice_until passed, or it was never held)
         return no(409, LAPSED);
-    }
+    };
+    // a model may reuse its tool call ids, so the page names the session too; voice may answer none of these and is refused below
+    let q = if actor(req) == PAGE_ACTOR {
+        let Some(session) = body.get("session").and_then(Value::as_str) else { return no(422, "send the question's session with the answer") };
+        let Some(&q) = same_id.iter().find(|q| is_local(q) && q["session"].as_str() == Some(session)) else { return no(404, "that session has no such question waiting") };
+        q
+    } else {
+        first_local
+    };
     let Some(answers) = body.get("answers").and_then(Value::as_object) else { return no(422, "send {\"answers\": {question: label}}") };
     let Some(questions) = q["questions"].as_array() else { return no(500, "the open question has no list of questions") };
     if let Err(why) = check(questions, answers, Takes::FreeText) {

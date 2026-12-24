@@ -4712,7 +4712,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const open = /^https:\/\//.test(x.open_url || "") ? `<a class="aopen" href="${esc(x.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(x.agent || "this agent")} in Claude" title="Open in Claude"><span class="aoi">${SPARK}<span class="aol">Open in Claude</span></span></a>` : "";
     const { age, old, qage } = qAge(x, T);
     if (x.local) {   // its age is written by drawQs, so the card is not redrawn each minute
-      return `<article class="q" data-qk="${esc(qKey(x))}" id="q-${esc(x.id)}"><div class="q1"><span class="qa">${agDot(x.agent)}${esc(x.agent || "An agent")}</span><span class="qt"></span></div>${qLocalBody(x)}<div class="qh">This agent runs on a local model, so it has no app: answer here.</div></article>`;
+      return `<article class="q" data-qk="${esc(qKey(x))}" id="q-${esc(x.session)}-${esc(x.id)}"><div class="q1"><span class="qa">${agDot(x.agent)}${esc(x.agent || "An agent")}</span><span class="qt"></span></div>${qLocalBody(x)}<div class="qh">This agent runs on a local model, so it has no app: answer here.</div></article>`;
     }
     const head = `<div class="q1"><span class="qa">${agDot(x.agent)}${esc(x.agent || "An agent")}</span><span class="qt${old ? " old" : ""}">${esc(ago(age))}</span>${open}</div>`;
     const body = (x.questions || []).map((q) => `${q.header ? `<div class="qh">${esc(q.header)}</div>` : ""}<div class="qx">${esc(q.question)}</div>` +
@@ -5252,7 +5252,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const answers = Object.fromEntries(x.questions.map((q, i) => [q.question, qAnswer(q, i, s)]));
     s.busy = true; drawQs(qOpen, qT);
     try {
-      const r = await fetch(`/api/voice-question/${encodeURIComponent(x.id)}/answer`, { method: "POST", headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body: JSON.stringify({ answers }) });
+      const r = await fetch(`/api/voice-question/${encodeURIComponent(x.id)}/answer`, { method: "POST", headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body: JSON.stringify({ session: x.session, answers }) });
       if (!r.ok) { const t = await r.text(); let why = t; try { why = JSON.parse(t).why || t; } catch (e) {} throw new Error(why.slice(0, 200) || String(r.status)); }
       s.sent = Object.values(answers).join("; ");
     } catch (e) { toast("Not sent: " + (e instanceof TypeError ? "couldn't reach the PC" : e.message)); }

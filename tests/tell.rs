@@ -393,7 +393,7 @@ fn the_answer_route_writes_the_answer_to_a_local_question_into_its_inbox() {
     a["asks"] = json!([{"id": "q1", "t": T0, "questions": [{"question": "Which colour?", "header": "", "multiSelect": false, "options": [{"label": "red"}, {"label": "blue"}]}]}]);
     f.sessions(&[a]);
     let post = |id: &str, label: &str, extra: &[(&str, &str)]| {
-        let body = json!({"answers": {"Which colour?": label}}).to_string().into_bytes();
+        let body = json!({"session": "l1", "answers": {"Which colour?": label}}).to_string().into_bytes();
         let mut headers: Vec<(String, String)> = vec![("Host".into(), "127.0.0.1:1".into()), ("X-Requested-By".into(), "jobs-dashboard".into()), ("Content-Length".into(), body.len().to_string())];
         headers.extend(extra.iter().map(|(a, b)| (a.to_string(), b.to_string())));
         let req = Req { method: "POST".into(), target: format!("/api/voice-question/{id}/answer"), headers, content_length: Some(body.len()), body, peer: None };
@@ -416,7 +416,7 @@ fn a_typed_answer_to_a_local_question_lands_in_its_inbox_as_an_answer() {
     a["asks"] = json!([{"id": "q1", "t": T0, "questions": [{"question": "Which colour?", "header": "", "multiSelect": false, "options": [{"label": "red"}]}]}]);
     f.sessions(&[a]);
     let post = |text: &str| {
-        let body = json!({"answers": {"Which colour?": text}}).to_string().into_bytes();
+        let body = json!({"session": "l1", "answers": {"Which colour?": text}}).to_string().into_bytes();
         let headers: Vec<(String, String)> = vec![("Host".into(), "127.0.0.1:1".into()), ("X-Requested-By".into(), "jobs-dashboard".into()), ("Content-Length".into(), body.len().to_string())];
         let out = job::web::routes::handle(&f.app, &Req { method: "POST".into(), target: "/api/voice-question/q1/answer".into(), headers, content_length: Some(body.len()), body, peer: None });
         (out.code, String::from_utf8_lossy(&out.body).into_owned())
@@ -459,4 +459,45 @@ fn only_a_local_sessions_open_question_is_marked_local() {
     let of = |id: &str| open.iter().find(|q| q["id"] == id).unwrap();
     assert_eq!(of("q1")["local"], json!(true));
     assert_eq!(of("q2").get("local"), None);
+}
+
+/// A model may reuse its tool call ids (some endpoints repeat `call_0`): the answer goes to the session the page names, and an
+/// answer that names none, or one with no such question, is refused.
+#[test]
+fn two_local_sessions_with_the_same_question_id_each_get_their_own_answer() {
+    use job::web::http::Req;
+    let f = fx("same_id");
+    std::fs::write(f.dir.join("state/agents/local/inbox/l2.jsonl"), "").unwrap();
+    let ask = |t: f64| json!([{"id": "call_0", "t": t, "questions": [{"question": "Which?", "header": "", "multiSelect": false, "options": [{"label": "red"}, {"label": "blue"}]}]}]);
+    let (mut a, mut b) = (agent("l1", "Local"), agent("l2", "Local two"));
+    a["asks"] = ask(T0);
+    b["asks"] = ask(T0 + 1.0);
+    f.sessions(&[a, b]);
+    let post = |session: Option<&str>, label: &str| {
+        let mut body = json!({"answers": {"Which?": label}});
+        if let Some(s) = session {
+            body["session"] = json!(s);
+        }
+        let body = body.to_string().into_bytes();
+        let headers: Vec<(String, String)> = vec![("Host".into(), "127.0.0.1:1".into()), ("X-Requested-By".into(), "jobs-dashboard".into()), ("Content-Length".into(), body.len().to_string())];
+        let out = job::web::routes::handle(&f.app, &Req { method: "POST".into(), target: "/api/voice-question/call_0/answer".into(), headers, content_length: Some(body.len()), body, peer: None });
+        (out.code, String::from_utf8_lossy(&out.body).into_owned())
+    };
+    let inbox = |sid: &str| -> Vec<String> {
+        let t = std::fs::read_to_string(f.dir.join(format!("state/agents/local/inbox/{sid}.jsonl"))).unwrap();
+        t.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["text"].as_str().unwrap().to_string()).collect()
+    };
+    let (code, why) = post(None, "red");
+    assert_eq!(code, 422, "{why}");
+    assert!(why.contains("send the question's session"), "{why}");
+    let (code, why) = post(Some("b1"), "red");
+    assert_eq!(code, 404, "{why}");
+    assert!(why.contains("that session has no such question"), "{why}");
+    assert!(inbox("l1").is_empty() && inbox("l2").is_empty());
+    let (code, why) = post(Some("l2"), "blue");
+    assert_eq!(code, 200, "{why}");
+    assert_eq!((inbox("l1"), inbox("l2")), (vec![], vec!["blue".to_string()]));
+    let (code, why) = post(Some("l1"), "red");
+    assert_eq!(code, 200, "{why}");
+    assert_eq!((inbox("l1"), inbox("l2")), (vec!["red".to_string()], vec!["blue".to_string()]));
 }
