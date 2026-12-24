@@ -113,6 +113,29 @@ fn a_session_whose_process_ended_stays_listed_as_idle() {
 }
 
 #[test]
+fn a_session_open_in_two_processes_keeps_its_claude_link() {
+    // 24 Dec 2026: the app opened a session a second time; the process without a link won by its file name, and the card lost its button
+    let (f, _p, agents) = fixture("twice");
+    let reg = f.home.join(".claude/sessions");
+    let files: Vec<_> = pids(&f).iter().map(|p| reg.join(format!("{p}.json"))).collect();
+    let read = |p: &Path| serde_json::from_str::<Value>(&std::fs::read_to_string(p).unwrap()).unwrap();
+    let id = read(&files[0])["sessionId"].clone();
+    for (round, linked) in [0usize, 1].into_iter().enumerate() {
+        for (i, p) in files.iter().enumerate() {
+            let mut d = read(p);
+            d["sessionId"] = id.clone();
+            d["bridgeSessionId"] = if i == linked { json!("session_linked") } else { Value::Null };
+            std::fs::write(p, d.to_string()).unwrap();
+        }
+        let (rows, _) = agents.scan(&[], NOW + 10.0 * (round + 1) as f64);
+        let row: Vec<&Value> = rows.iter().filter(|r| r["id"] == id).collect();
+        assert_eq!(row.len(), 1, "one card for the session");
+        assert_eq!(row[0]["open_url"], "https://claude.ai/code/session_linked", "the link is in file {linked}");
+        assert_eq!(row[0]["pid"], pids(&f)[linked]);
+    }
+}
+
+#[test]
 fn a_registry_file_that_cannot_be_parsed_is_an_agent_row_with_its_error_and_the_other_agents_stay() {
     // stage 5 merge review 2: a damaged session file left its agent out of the list with no word anywhere
     let (f, _p, agents) = fixture("badreg");
