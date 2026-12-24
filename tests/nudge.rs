@@ -818,3 +818,10 @@ fn headless_takes_its_windows_folder_from_nudge_win_cwd_not_claude_win_cwd() {
     let ctx = Ctx::with_config(cfg, dir.clone());
     assert_eq!(Headless::from_ctx(&ctx).win_cwd.as_deref(), Some("/mnt/c/nudges"));
 }
+
+#[test]
+fn a_retired_session_is_not_a_standing_session() {
+    let f = fx("retired", ROSTER);
+    let ags = [agent("s1", "Alpha", "idle", "wsl"), agent("s9", "Beta (retired 25 Dec)", "idle", "wsl")];
+    assert_eq!(nudge_targets(&f.app, &ags, T0).unwrap(), vec![("Alpha".to_string(), Side::Wsl)]);
+}

@@ -15,6 +15,7 @@
 use super::http::{Out, Req};
 use super::routes::read_body;
 use super::App;
+use crate::agents::title::is_retired;
 use crate::agents::who::{parse_roster, title_match};
 use crate::cli::ctx::Ctx;
 use crate::core::state::{append, create_dir_all, write_atomic, FileLock, Mode};
@@ -552,7 +553,7 @@ impl Nudge {
     }
 }
 
-/// `[(title, side)]` of the idle standing sessions, the coordinator session (config `coordinator_session`) excluded. A session is standing when a roster row's title
+/// `[(title, side)]` of the idle standing sessions, the coordinator session (config `coordinator_session`) and retired sessions excluded. A session is standing when a roster row's title
 /// fits a correspondence heading that carries the session's id, or fits the session's name. Error: the roster cannot be read.
 pub fn nudge_targets(app: &App, agents: &[Value], now: f64) -> Result<Vec<(String, Side)>, String> {
     let idle: Vec<&Value> = agents.iter().filter(|a| a.is_object() && agent_str(a, "name").is_some_and(|n| !n.is_empty()) && agent_str(a, "status") == Some("idle")).collect();
@@ -565,7 +566,7 @@ pub fn nudge_targets(app: &App, agents: &[Value], now: f64) -> Result<Vec<(Strin
     let mut out: Vec<(String, Side)> = vec![];
     for a in idle {
         let n = agent_str(a, "name").expect("filtered on a name");
-        if title_match(n, &app.ctx.cfg.coordinator_session) || out.iter().any(|(t, _)| t == n) {
+        if is_retired(n) || title_match(n, &app.ctx.cfg.coordinator_session) || out.iter().any(|(t, _)| t == n) {
             continue;
         }
         if agent_str(a, "id").is_some_and(|i| hsid.contains(&i)) || rows.iter().any(|r| title_match(n, r)) {

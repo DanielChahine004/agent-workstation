@@ -11,6 +11,7 @@ pub mod provider;
 pub mod scan;
 pub mod status;
 pub mod text;
+pub mod title;
 pub mod transcript;
 pub mod waits;
 pub mod who;

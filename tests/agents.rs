@@ -340,3 +340,76 @@ fn who_reads_the_headings_and_builds_the_rows_as_python_does() {
     assert_eq!(serde_json::to_value(lines).unwrap(), golden["who"]["lines"]);
     assert!(diffs.is_empty(), "{} differences from Python:\n{}", diffs.len(), diffs.join("\n"));
 }
+
+/// Append the two records Claude Code writes on a rename to a transcript.
+fn rename(transcript: &Path, sid: &str, title: &str) {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(transcript).unwrap();
+    writeln!(f, r#"{{"type":"custom-title","customTitle":"{title}","sessionId":"{sid}"}}"#).unwrap();
+    writeln!(f, r#"{{"type":"agent-name","agentName":"{title}","sessionId":"{sid}"}}"#).unwrap();
+}
+
+fn name_in(rows: &[Value], sid: &str) -> String {
+    rows.iter().find(|r| r["id"] == sid).unwrap_or_else(|| panic!("no row {sid}: {rows:?}"))["name"].as_str().unwrap().to_string()
+}
+
+const A: &str = "11111111-1111-4111-8111-111111111111";
+
+fn transcript_of(f: &Fixture, sid: &str) -> std::path::PathBuf {
+    let mut all = vec![];
+    find_files(&f.home.join(".claude/projects"), "jsonl", &mut all);
+    all.into_iter().find(|p| p.file_stem().is_some_and(|s| s == sid)).expect("the fixture has the transcript")
+}
+
+/// The desktop app's session file for `sid`, holding `title`.
+fn desk_file(root: &Path, sid: &str, title: &str) {
+    let d = root.join("u/w");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join(format!("local_{sid}.json")), json!({"cliSessionId": sid, "title": title, "titleSource": "auto", "cwd": "/x/alpha", "createdAt": 1797400000000u64, "lastActivityAt": 1797401000000u64}).to_string()).unwrap();
+}
+
+/// `fixture` with a desktop-app sessions folder.
+fn fixture_with_desk(name: &str) -> (Fixture, Agents, std::path::PathBuf) {
+    let (f, places, first) = fixture(name);
+    drop(first); // it holds the places too
+    let mut places = Arc::into_inner(places).expect("the fixture's own scan is dropped");
+    let root = f.dir.join("desk");
+    places.desktop_sessions = Some(root.clone());
+    let agents = Agents::new(Arc::new(places), State::new(f.dir.join("state")));
+    (f, agents, root)
+}
+
+#[test]
+fn a_rename_shows_in_the_agents_list_at_the_next_poll() {
+    let (f, _p, agents) = fixture("rename");
+    let t = transcript_of(&f, A);
+    rename(&t, A, "Harbour keeper");
+    assert_eq!(name_in(&agents.scan(&[], NOW).0, A), "Harbour keeper");
+    rename(&t, A, "Harbour keeper (retired 25 Dec)");
+    assert_eq!(name_in(&agents.scan(&[], NOW + 10.0).0, A), "Harbour keeper (retired 25 Dec)");
+}
+
+#[test]
+fn the_transcripts_title_wins_over_the_desktop_apps_stale_one() {
+    // 25 Dec 2026: renamed from a second process, the desktop app's file kept the old title, and the list showed it
+    let (mut f, agents, desk) = fixture_with_desk("renamedesk");
+    desk_file(&desk, A, "Harbour keeper");
+    rename(&transcript_of(&f, A), A, "Harbour keeper (retired 25 Dec)");
+    assert_eq!(name_in(&agents.scan(&[], NOW).0, A), "Harbour keeper (retired 25 Dec)", "live");
+    let mut s = f.sleepers.remove(0);
+    s.kill().unwrap();
+    s.wait().unwrap();
+    assert_eq!(name_in(&agents.scan(&[], NOW + 10.0).0, A), "Harbour keeper (retired 25 Dec)", "its process ended");
+    rename(&transcript_of(&f, A), A, "Harbour keeper (retired 26 Dec)");
+    assert_eq!(name_in(&agents.scan(&[], NOW + 20.0).0, A), "Harbour keeper (retired 26 Dec)", "renamed after it ended");
+}
+
+#[test]
+fn a_session_only_the_desktop_app_lists_takes_its_transcripts_title() {
+    let (f, agents, desk) = fixture_with_desk("renameonlydesk");
+    let sid = "44444444-4444-4444-8444-444444444444";
+    desk_file(&desk, sid, "Net mender");
+    let t = transcript_of(&f, A).with_file_name(format!("{sid}.jsonl"));
+    rename(&t, sid, "Net mender (retired 25 Dec)");
+    assert_eq!(name_in(&agents.scan(&[], NOW).0, sid), "Net mender (retired 25 Dec)");
+}

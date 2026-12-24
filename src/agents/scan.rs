@@ -4,6 +4,7 @@
 
 use super::project::{compact_flag, Places};
 use super::text::{doing_phrase, is_live, plain_needs, plain_summary, truthy};
+use super::title::Titles;
 use super::transcript::{ts, Ord, Sess, SubMeta, TxFile, Which, SUB_TAIL, TX_TAIL};
 use super::waits::{first_live_wait, resolve_wait, wait_owners, wait_procs_now, wait_unnamed};
 use crate::cli::text::fail_kind;
@@ -115,6 +116,7 @@ pub struct Agents {
     inner: Mutex<Inner>,
     meta: Mutex<Meta>,
     win: Arc<Mutex<WinPids>>,
+    titles: Mutex<Titles>,
 }
 
 fn s_of<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -191,6 +193,7 @@ impl Agents {
             }),
             meta: Mutex::new(Meta::default()),
             win: Arc::new(Mutex::new(WinPids::default())),
+            titles: Mutex::default(),
         };
         a.load_files();
         a
@@ -531,7 +534,12 @@ impl Agents {
         Self::window(g, model).filter(|w| w.as_f64().is_some_and(|x| x > 0.0) && !w.is_boolean())
     }
 
+    /// The one rule for a session's name: the title its transcript holds, else the desktop app's, else the registry's name, else the
+    /// folder, else the id.
     fn name_of(&self, g: &Inner, sid: &str, r: &Value) -> String {
+        if let Some(t) = self.titles.lock().expect("titles lock").of(&self.places, sid) {
+            return t;
+        }
         let host = r.get("hostSessionId").and_then(Value::as_str).filter(|h| !h.is_empty());
         for (f, (_, info)) in &g.desk {
             if let Some(i) = info.as_ref().filter(|i| !i.archived && i.title.is_some()) {
@@ -1000,7 +1008,7 @@ impl Agents {
                 continue;
             }
             let top = top_from_cwd(&i.cwd);
-            let mut r = json!({"id": i.id, "name": i.name, "host": "win", "entrypoint": "claude-desktop", "pid": null, "cwd": i.cwd, "status": "idle", "waiting_for": null,
+            let mut r = json!({"id": i.id, "name": self.name_of(g, &i.id, &json!({"name": i.name, "cwd": i.cwd})), "host": "win", "entrypoint": "claude-desktop", "pid": null, "cwd": i.cwd, "status": "idle", "waiting_for": null,
                 "status_since": ((now - i.t).round_ties_even() as i64).max(0), "status_t": i.t, "started": i.started.round_ties_even() as i64, "open_url": null, "model": i.model,
                 "ctx": null, "ctx_limit": null, "ctx_hist": [], "compactions": [], "replace": "", "cache_expires": null, "activity": null, "recent": [], "last_text": null});
             let rest = json!({"projects": [], "rel": [], "home": [], "edits": {}, "models": {}, "subagents": {"n": 0, "active": 0, "models": {}}, "helpers": [], "jobs": [], "waiting_job": null,

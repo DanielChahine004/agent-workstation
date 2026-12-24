@@ -498,3 +498,21 @@ fn two_local_sessions_with_the_same_question_id_each_get_their_own_answer() {
     assert_eq!(code, 200, "{why}");
     assert_eq!((inbox("l1"), inbox("l2")), (vec!["red".to_string()], vec!["blue".to_string()]));
 }
+
+#[test]
+fn a_tell_reaches_the_exact_title_not_its_retired_namesake() {
+    let f = fx("retired");
+    f.sessions(&[agent("old1", "Net mender (retired 25 Dec)"), agent("new1", "Net mender")]);
+    *f.rec.answer.lock().unwrap() = Box::new(|_| Run::Done(1, String::new()));
+    let id = f.queue("Alpha", "Net mender", "one tears");
+    f.pass(T0);
+    let r = f.request(&id);
+    assert_eq!((r["sid"].as_str(), r["title"].as_str()), (Some("new1"), Some("Net mender")), "{r}");
+    assert!(f.calls()[0].1.contains("Titles: Net mender. <msg>"), "{}", f.calls()[0].1);
+    // only the retired one is left: the plain name is refused, not delivered to it
+    f.sessions(&[agent("old1", "Net mender (retired 25 Dec)")]);
+    let id = f.queue("Alpha", "Net mender", "another tears");
+    f.pass(T0 + 1.0);
+    assert!(f.request(&id)["why"].as_str().unwrap().contains("did you mean: Net mender (retired 25 Dec)"), "{}", f.request(&id));
+    assert_eq!(f.calls().len(), 1);
+}

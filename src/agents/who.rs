@@ -3,6 +3,7 @@
 
 use super::docs::{headings, plain_md, Heading};
 use super::project::compact_flag;
+use super::title::is_retired;
 use crate::cli::ctx::{Ctx, Res};
 use crate::cli::out::py_json;
 use crate::core::when;
@@ -90,13 +91,13 @@ pub fn age(secs: f64) -> String {
 /// A live session as the dashboard lists it: `(title, session id, compactions)`.
 pub type Live = (String, String, usize);
 
-/// One row per roster entry. A heading carrying the id of a dashboard session with the roster title wins; else a heading whose title
+/// One row per roster entry. A retired session is never a row's session. A heading carrying the id of a dashboard session with the roster title wins; else a heading whose title
 /// matches the roster title. Among several, the file changed last.
 pub fn rows(roster: &[RosterRow], heads: &[Heading], agents: &[Live], now: f64) -> Vec<Value> {
     let mut out = vec![];
     for r in roster {
         let hsid: Vec<&String> = heads.iter().filter(|h| title_match(&h.title, &r.title)).filter_map(|h| h.sid.as_ref()).collect();
-        let live: Vec<&Live> = agents.iter().filter(|ag| title_match(&ag.0, &r.title) || hsid.contains(&&ag.1)).collect();
+        let live: Vec<&Live> = agents.iter().filter(|ag| !is_retired(&ag.0) && (title_match(&ag.0, &r.title) || hsid.contains(&&ag.1))).collect();
         let sids: Vec<&String> = live.iter().map(|ag| &ag.1).collect();
         let mut hs: Vec<&Heading> = heads.iter().filter(|h| h.sid.as_ref().is_some_and(|s| sids.contains(&s))).collect();
         if hs.is_empty() {
@@ -269,6 +270,21 @@ mod tests {
         let out = rows(&r, &heads, &live, 1000.0 + 2.0 * 86400.0);
         assert_eq!(line(&out[0], 1000.0 + 2.0 * 86400.0), "- PR manager [11 compactions: replace soon; live, Now line 48 h old]: Pull requests on upstream. Now (2 d ago): watching two PRs");
         assert_eq!(line(&out[1], 1000.0), "- Workstation manager [no live session]: the app. Now: none written");
+    }
+
+    #[test]
+    fn a_retired_session_is_no_roster_rows_session() {
+        let r = parse_roster("| Session title | Responsible for | Message when |\n|---|---|---|\n| Net mender | the nets | one tears |\n");
+        let head = vec![Heading { title: "Net mender".into(), sid: Some("old".into()), now: Some("handed over".into()), t: 1000.0, file: "/p/correspondence.md".into(), mtime: 1000.0 }];
+        let old = ("Net mender (retired 25 Dec)".to_string(), "old".to_string(), 18usize);
+        // alone: the row has no live session, though the heading carries the retired one's id
+        let out = rows(&r, &head, std::slice::from_ref(&old), 1000.0);
+        assert_eq!(out[0]["title"], "Net mender");
+        assert_eq!(out[0]["flags"], json!(["no live session"]));
+        // beside its successor: the successor's title, and none of the retired one's compactions
+        let out = rows(&r, &head, &[old, ("Net mender".to_string(), "new".to_string(), 1)], 1000.0);
+        assert_eq!(out[0]["title"], "Net mender");
+        assert_eq!(out[0]["flags"], json!([]));
     }
 
     #[test]
