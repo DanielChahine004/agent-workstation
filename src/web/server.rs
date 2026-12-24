@@ -490,6 +490,7 @@ pub fn serve(mut ctx: Ctx, host: &str, port: u16) -> Res<i32> {
     if crate::core::state::is_shadow() {
         eprintln!("job serve: shadow mode (read only): no idle runner, no timers, no unit actions, no add-on commands");
     } else {
+        super::tell::start(&app).map_err(|e| Fail::Msg(format!("job serve: {e}")))?;
         super::apps::start_loops(&app, addr).map_err(Fail::Msg)?;
         super::health::set_addr(addr);
         let mut table = timer_table(&app);

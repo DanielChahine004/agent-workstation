@@ -32,6 +32,7 @@ pub fn help(cmd: &str) -> Option<&'static str> {
         "version" => include_str!("../../assets/help/version.txt"),
         "_restart" => include_str!("../../assets/help/_restart.txt"),
         "step" | "step add" | "step set" | "step list" | "step show" => include_str!("../../assets/help/step.txt"),
+        "tell" => include_str!("../../assets/help/tell.txt"),
         "who" => include_str!("../../assets/help/who.txt"),
         "agent" => include_str!("../../assets/help/agent.txt"),
         "mcp" => include_str!("../../assets/help/mcp.txt"),

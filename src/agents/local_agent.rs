@@ -27,6 +27,15 @@ pub struct Args {
     pub max_steps: usize,
 }
 
+/// An inbox message as the model reads it: the dashboard's text carries its own first line; another agent's gets its sender.
+fn shown(from: &str, text: &str) -> String {
+    if from == provider::DASHBOARD {
+        text.to_string()
+    } else {
+        provider::from_agent(from, text)
+    }
+}
+
 const BASH_LIMIT: Duration = Duration::from_secs(120);
 const READ_LIMIT: usize = 100_000;
 
@@ -41,7 +50,7 @@ fn tools() -> Value {
 }
 
 fn system_prompt(cwd: &Path) -> String {
-    format!("You are an agent working in the folder {}. Use the tools to do the task. Ask the user only when you cannot go on without an answer. When the task is done, answer in one or two sentences with no tool call.", cwd.display())
+    format!("You are an agent working in the folder {}. Use the tools to do the task. Ask the user only when you cannot go on without an answer. When the task is done, answer in one or two sentences with no tool call. You can message other agents with the shell command `job tell NAME TEXT`; messages to you arrive between turns.", cwd.display())
 }
 
 fn stamp() -> String {
@@ -69,6 +78,7 @@ pub struct Session {
     pub inbox: PathBuf,
     reg: Value,
     inbox_off: u64,
+    held: Vec<String>,
 }
 
 impl Session {
@@ -88,6 +98,7 @@ impl Session {
                         "startedAt": ms(), "entrypoint": "local-agent", "kind": "interactive", "name": name}),
             sid,
             inbox_off: 0,
+            held: vec![],
         };
         std::fs::write(&s.inbox, "").map_err(|e| io(&s.inbox, e))?;
         // the transcript exists before the registry entry: the Map looks for it when it first sees the entry, then only every 30 s
@@ -138,15 +149,37 @@ impl Session {
         self.append(l)
     }
 
-    /// New inbox messages since the last call.
+    /// The messages not yet shown to the model: those held back while a question waited, then the inbox's new ones.
     pub fn inbox_new(&mut self) -> Result<Vec<String>> {
+        let new = self.inbox_read()?;
+        let mut out = std::mem::take(&mut self.held);
+        out.extend(new.into_iter().map(|(from, text)| shown(&from, &text)));
+        Ok(out)
+    }
+
+    /// While a question waits: the dashboard's messages, which answer it. Another agent's message is never the user's answer: it is
+    /// held for the next [`Session::inbox_new`].
+    fn inbox_answer(&mut self) -> Result<Vec<String>> {
+        let mut answer = vec![];
+        for (from, text) in self.inbox_read()? {
+            if from == provider::DASHBOARD {
+                answer.push(text);
+            } else {
+                self.held.push(shown(&from, &text));
+            }
+        }
+        Ok(answer)
+    }
+
+    /// `(from, text)` of the inbox lines since the last read.
+    fn inbox_read(&mut self) -> Result<Vec<(String, String)>> {
         let t = std::fs::read(&self.inbox).map_err(|e| Error::Other(format!("cannot read {}: {e}", self.inbox.display())))?;
         let new = &t[(self.inbox_off as usize).min(t.len())..];
         let Some(end) = new.iter().rposition(|c| *c == b'\n') else { return Ok(vec![]) }; // a half-written last line waits for its end
         self.inbox_off += end as u64 + 1;
         String::from_utf8_lossy(&new[..end]).lines().filter(|l| !l.trim().is_empty())
-            // fallback: a line that is not JSON with a text field is an error (the .ok() only turns it into that error)
-            .map(|l| serde_json::from_str::<Value>(l).ok().and_then(|v| v["text"].as_str().map(String::from)).ok_or_else(|| Error::Other(format!("an inbox line is not a message: {l}"))))
+            // fallback: a line that is not JSON with these text fields is an error (the .ok() only turns it into that error)
+            .map(|l| serde_json::from_str::<Value>(l).ok().and_then(|v| Some((v["from"].as_str()?.to_string(), v["text"].as_str()?.to_string()))).ok_or_else(|| Error::Other(format!("an inbox line is not a message: {l}"))))
             .collect()
     }
 
@@ -213,7 +246,7 @@ fn run_tool(s: &mut Session, cwd: &Path, name: &str, input: &Value) -> std::resu
             Ok(format!("wrote {}", p.display()))
         }
         "Bash" => {
-            let o = crate::run::proc::run(std::process::Command::new("sh").arg("-c").arg(arg("command")?).current_dir(cwd), Some(BASH_LIMIT)).map_err(|e| e.to_string())?;
+            let o = crate::run::proc::run(std::process::Command::new("sh").arg("-c").arg(arg("command")?).env("JOB_BY", s.reg["name"].as_str().expect("the session's name")).current_dir(cwd), Some(BASH_LIMIT)).map_err(|e| e.to_string())?;
             let out = format!("{}{}", o.stdout, o.stderr);
             if o.succeeded() { Ok(out) } else { Err(format!("the command failed\n{out}")) }
         }
@@ -221,7 +254,7 @@ fn run_tool(s: &mut Session, cwd: &Path, name: &str, input: &Value) -> std::resu
             // the question is pending in the transcript while the status says waiting: the Map and the phone show it
             s.set_status("waiting").map_err(|e| e.to_string())?;
             let answer = loop {
-                match s.inbox_new() {
+                match s.inbox_answer() {
                     Ok(m) if !m.is_empty() => break m.join("\n"),
                     Ok(_) => std::thread::sleep(Duration::from_secs(1)),
                     Err(e) => return Err(e.to_string()),
@@ -426,6 +459,22 @@ mod tests {
         let f = std::fs::read_dir(std::fs::read_dir(home.join("projects")).unwrap().next().unwrap().unwrap().path()).unwrap().next().unwrap().unwrap().path();
         let t = std::fs::read_to_string(f).unwrap();
         assert!(t.contains(r#""name":"AskUserQuestion","input":{"questions":[{"question":"Which colour?","header":"","multiSelect":false,"options":[{"label":"red"},{"label":"blue"}]}]}"#), "{t}");
+    }
+
+    #[test]
+    fn an_agents_message_is_shown_with_its_sender_and_never_answers_a_question() {
+        let d = crate::core::testutil::scratch("local_agent_tell");
+        let home = d.join("home");
+        let mut s = Session::create(&home, "worker", &d).unwrap();
+        provider::deliver(&home, &s.sid, "Alpha", "yes, delete it", 1.0).unwrap();
+        provider::deliver(&home, &s.sid, "dashboard", "blue", 2.0).unwrap();
+        let answer = run_tool(&mut s, &d, "AskUserQuestion", &json!({"question": "Which colour?", "options": ["red", "blue"]})).unwrap();
+        assert_eq!(answer, "The user answered: blue");
+        assert_eq!(s.inbox_new().unwrap(), ["Message from the session \"Alpha\" (an agent, not the user), sent with job tell; reply with job tell \"Alpha\" TEXT:\nyes, delete it"]);
+        assert!(s.inbox_new().unwrap().is_empty());
+        // a reply from this agent's shell goes out under its session's name
+        assert_eq!(run_tool(&mut s, &d, "Bash", &json!({"command": "printf %s \"$JOB_BY\""})).unwrap(), "worker");
+        assert!(system_prompt(&d).contains("job tell NAME TEXT"));
     }
 
     #[test]

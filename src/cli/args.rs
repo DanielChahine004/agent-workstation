@@ -232,6 +232,13 @@ pub static AGENT: Spec = Spec {
     optional_pos: 0,
     remainder: true,
 };
+pub static TELL: Spec = Spec {
+    cmd: "tell",
+    opts: &[HELP, o(&["--from"], "from", Kind::Value), o(&["--no-wait"], "no_wait", Kind::Flag)],
+    pos: &["name", "text"],
+    optional_pos: 0,
+    remainder: false,
+};
 pub static MCP: Spec = Spec { cmd: "mcp", opts: &[HELP], pos: &[], optional_pos: 0, remainder: false };
 /// `job session propose`: the required options are checked by the command (the parser has no "required" mark); the two prompt options
 /// exclude each other.
@@ -297,6 +304,7 @@ pub fn spec_of(cmd: &str) -> Option<&'static Spec> {
         "uninstall" => &UNINSTALL,
         "who" => &WHO,
         "agent" => &AGENT,
+        "tell" => &TELL,
         "mcp" => &MCP,
         "du" => &DU,
         "use" => &USE,
@@ -314,7 +322,7 @@ pub const NOT_BUILT: &[&str] = &["connector", "upstream", "approval", "workflows
 /// The names the top-level usage lists.
 pub const CHOICES: &[&str] = &[
     "run", "_exec", "ls", "list", "top", "start", "hold-ok", "needs-ok", "auto-held", "repoint", "again", "reattach", "show", "stop", "pause", "resume", "wait", "logs", "json", "du", "serve",
-    "use", "update", "version", "mcp", "connector", "who", "upstream", "approval", "workflows", "plan", "page", "nudge", "memguard", "watchdog", "backup", "prune", "loop", "agent",
+    "use", "update", "version", "mcp", "connector", "who", "upstream", "approval", "workflows", "plan", "page", "nudge", "memguard", "watchdog", "backup", "prune", "loop", "agent", "tell",
 ];
 
 /// Whether the commands in [`NOT_BUILT`] are listed: only where `python_cli` is configured, since elsewhere they cannot run.
@@ -512,8 +520,8 @@ fn finish(spec: &'static Spec, mut p: Parsed, mut unrecognized: Vec<String>) -> 
         let missing: Vec<&str> = spec.pos[p.pos.len()..need].to_vec();
         return Err(sub_error(spec, &format!("the following arguments are required: {}", missing.join(", "))));
     }
-    // `job wait ID [ID ...]`: the one command whose last positional takes several words
-    if !spec.remainder && spec.cmd != "wait" && p.pos.len() > spec.pos.len() {
+    // `job wait ID [ID ...]` and `job tell NAME TEXT...`: the last positional takes several words
+    if !spec.remainder && !matches!(spec.cmd, "wait" | "tell") && p.pos.len() > spec.pos.len() {
         unrecognized.extend(p.pos.split_off(spec.pos.len()));
     }
     if spec.cmd == "auto-held" {

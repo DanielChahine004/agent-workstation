@@ -13,6 +13,7 @@ pub mod out;
 pub mod register;
 pub mod status;
 pub mod step;
+pub mod tell;
 pub mod text;
 pub mod versions;
 
@@ -206,6 +207,7 @@ fn run(args: &[String]) -> Res<i32> {
         "install" => install::cmd_install(&ctx, &p),
         "uninstall" => install::cmd_uninstall(&ctx, &p),
         "agent" => commands::cmd_agent(&ctx, &p),
+        "tell" => tell::cmd_tell(&ctx, &p),
         "who" => crate::agents::who::cmd_who(&ctx, &crate::agents::who::WhoArgs { roster: p.val("roster"), json: p.flag("json"), objectives: p.flag("objectives") }),
         "use" => versions::cmd_use(&ctx, &p),
         "update" => versions::cmd_update(&ctx, &p),

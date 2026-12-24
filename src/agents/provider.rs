@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 /// The provider name a local agent writes in its registry entry and the model prefix it writes in its transcript.
 pub const LOCAL: &str = "local";
 
+/// The sender of the dashboard's own messages in an inbox (the user's side); `job tell` may not use it.
+pub const DASHBOARD: &str = "dashboard";
+
 /// The folder of the local agents' sessions, inside the state folder.
 pub fn local_home(state_dir: &Path) -> PathBuf {
     state_dir.join("agents").join(LOCAL)
@@ -34,6 +37,11 @@ pub fn deliver(home: &Path, sid: &str, from: &str, text: &str, now: f64) -> Resu
     let mut f = std::fs::OpenOptions::new().append(true).open(&p).map_err(|e| Error::Other(format!("cannot open {}: {e}", p.display())))?;
     let line = json!({"t": now, "from": from, "text": text}).to_string();
     writeln!(f, "{line}").map_err(|e| Error::Other(format!("cannot write {}: {e}", p.display())))
+}
+
+/// What a session reads when another agent sends it `text` with `job tell`.
+pub fn from_agent(from: &str, text: &str) -> String {
+    format!("Message from the session \"{from}\" (an agent, not the user), sent with job tell; reply with job tell \"{from}\" TEXT:\n{text}")
 }
 
 #[cfg(test)]

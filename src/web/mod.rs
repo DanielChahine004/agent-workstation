@@ -33,6 +33,7 @@ pub mod routes;
 pub mod sample;
 pub mod server;
 pub mod setup;
+pub mod tell;
 pub mod timers;
 pub mod upstream;
 pub mod versions;

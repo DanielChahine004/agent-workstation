@@ -728,7 +728,7 @@ fn refusal(code: u16, why: &str) -> (u16, Value) {
     (code, json!({"ok": false, "why": why}))
 }
 
-fn bad_text(message: &str) -> Option<(u16, Value)> {
+pub(crate) fn bad_text(message: &str) -> Option<(u16, Value)> {
     // Python `str.strip()` also strips U+001C to U+001F
     if message.trim_matches(away::py_space).is_empty() {
         return Some(refusal(400, "The message is empty."));
@@ -762,7 +762,7 @@ struct Outgoing {
     on_done: Mutex<Option<OnDone>>,
 }
 
-type OnDone = Box<dyn FnOnce(&[String], &[Value]) + Send>;
+pub(super) type OnDone = Box<dyn FnOnce(&[String], &[Value]) + Send>;
 
 fn hex_id() -> Result<String, String> {
     let mut b = [0u8; 6];
@@ -930,7 +930,7 @@ fn nudge_send(app: &Arc<App>, req: &Outgoing) {
     }
 }
 
-/// A guarded delivery (voice, and a message to every session): a PreToolUse guard lets the run send only the approved text, once to each
+/// A guarded delivery (voice, a message to every session, and `job tell`): a PreToolUse guard lets the run send only the approved text, once to each
 /// title, and a title counts as sent only if the guard saw that send (Python's `one` for `edited == "voice"`).
 fn voice_run(app: &Arc<App>, deliver: &dyn Deliver, side: Side, titles: &[String], prompt: &str, message: &str, req: &Outgoing) -> HashMap<String, Option<String>> {
     let fail = |why: String| titles.iter().map(|t| (t.clone(), Some(why.clone()))).collect::<HashMap<_, _>>();
@@ -973,7 +973,7 @@ fn nudge_send_inner(app: &Arc<App>, req: &Outgoing) -> Result<(Vec<String>, Vec<
     for (t, side) in &req.targets {
         if let Some(sid) = local_sid(t) {
             let message = req.message.clone().unwrap_or_else(|| nudge_message(req.away_mode, req.houses.contains(t))); // fallback: no custom text: the standard text
-            let why = crate::agents::provider::deliver(&local_home, &sid, "dashboard", &message, when::now()).err().map(|e| e.to_string());
+            let why = crate::agents::provider::deliver(&local_home, &sid, crate::agents::provider::DASHBOARD, &message, when::now()).err().map(|e| e.to_string());
             results.lock().expect("results lock").insert(t.clone(), why);
             continue;
         }
@@ -990,7 +990,7 @@ fn nudge_send_inner(app: &Arc<App>, req: &Outgoing) -> Result<(Vec<String>, Vec<
             s.spawn(move || {
                 let message = req.message.clone().unwrap_or_else(|| nudge_message(req.away_mode, *house)); // fallback: no custom text: the standard text
                 let prompt = nudge_prompt(titles, &message);
-                let res = if req.edited == Some("voice") || req.kind == ALL_KIND {
+                let res = if req.edited == Some("voice") || req.kind == ALL_KIND || req.kind == TELL_KIND {
                     voice_run(app, deliver.as_ref(), *side, titles, &prompt, &message, req)
                 } else {
                     nudge_parse(titles, &deliver.run(*side, &prompt, None))
@@ -1123,6 +1123,33 @@ pub fn say_request_with(app: &Arc<App>, agents: &[Value], session: Option<&Value
     (200, json!({"ok": true, "id": rid, "to": name}))
 }
 
+// ---------------------------------------------------------------- a message from an agent
+
+const TELL_KIND: &str = "message from an agent";
+
+/// One `job tell` to a Claude session (`web::tell`): one guarded delivery run, so only this text reaches only this title.
+pub(super) fn send_tell(app: &Arc<App>, title: &str, side: Side, message: String, on_done: OnDone) {
+    let id = match hex_id() {
+        Ok(i) => i,
+        Err(e) => return on_done(&[], &[json!({"title": title, "why": e})]),
+    };
+    spawn_send(app, Outgoing {
+        id,
+        kind: TELL_KIND,
+        targets: vec![(title.to_string(), side)],
+        ids: HashMap::new(),
+        houses: vec![],
+        message: Some(message),
+        away_mode: false,
+        edited: None,
+        auto: false,
+        parked: vec![],
+        say_sid: None,
+        say_t: 0.0,
+        on_done: Mutex::new(Some(on_done)),
+    });
+}
+
 // ---------------------------------------------------------------- a message to every session
 
 const ALL_KIND: &str = "message to all";
@@ -1135,14 +1162,17 @@ fn all_file(ctx: &Ctx) -> PathBuf {
     ctx.state.dir().join("message_all.json")
 }
 
+/// Who a message to all reaches (`(title, side)`), the session id of each title, and who it cannot reach with the reason.
+type AllTargets = (Vec<(String, Side)>, HashMap<String, Option<String>>, Vec<Value>);
+
 /// The open sessions a message to all reaches, and those it cannot with the reason. Working, idle and waiting sessions alike.
-fn all_targets(agents: &[Value]) -> (Vec<(String, Side)>, HashMap<String, Option<String>>, Vec<Value>) {
+fn all_targets(agents: &[Value]) -> AllTargets {
     let open: Vec<(&str, Side, &str)> = agents
         .iter()
         .filter(|a| agent_str(a, "id").is_some_and(|i| !i.is_empty()) && !a.get("closed").is_some_and(|c| !matches!(c, Value::Null | Value::Bool(false))))
         .filter_map(|a| Some((agent_str(a, "name").filter(|n| !n.is_empty())?, Side::of(agent_str(a, "host")), agent_str(a, "id")?)))
         .collect();
-    let (mut to, mut ids, mut out): (Vec<(String, Side)>, HashMap<String, Option<String>>, Vec<Value>) = (vec![], HashMap::new(), vec![]);
+    let (mut to, mut ids, mut out): AllTargets = (vec![], HashMap::new(), vec![]);
     for (n, side, id) in &open {
         if n.contains('|') {
             out.push(json!({"title": n, "why": "its title has a | sign"})); // the prompt separates titles with |

@@ -1,5 +1,5 @@
 usage: job [-h]
-           {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune,loop} ...
+           {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune,loop,tell} ...
 
 job -- shared workload manager for this WSL machine (24 threads, one GPU).
 
@@ -26,7 +26,7 @@ agent session and Claude restarts; a running or queued job does not survive `wsl
 See README.md next to this file.
 
 positional arguments:
-  {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune,loop}
+  {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune,loop,tell}
     run                 start a managed job
     ls (list)           running, queued and last-24h jobs
     top                 machine + per-project summary
@@ -46,6 +46,7 @@ positional arguments:
                         messages to sessions while the dashboard's Voice may act switch is on (see
                         connector.py); voice may answer selector questions while the switch
                         Answer by voice is on
+    tell                send a message to another agent session, whatever model it runs on
     who                 every standing agent session: what it is responsible for and its Now: line
     command             file a command you may not run (a deletion, a force-push) for the user
                         to run by a tap (propose, ls, dismiss)
