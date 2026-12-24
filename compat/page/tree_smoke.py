@@ -35,13 +35,21 @@ STEPS = [
     ("f4", "f", "dead", "Textbook beams", "Textbook beam numbers", "count worse"),
     ("f5", "f", "open", "Count bias?", "Count bias per tissue?", "3 runs on the cluster"),
     ("f6", "f5", "open", "Cluster run", "Cluster run", "queued"),
+    ("f7", "f", "planned", "Static image?", "One static image", None),
+    ("f8", "f", "kept", "Blind app?", "Blind validation app", "built"),
 ]
 
 
 def lines(steps):
     out = []
     for i, (id, parent, state, short, title, result) in enumerate(steps):
-        o = {"id": id, "parent": parent, "state": state, "short": short, "title": title, "result": result}
+        o = {"id": id, "parent": parent, "state": state, "short": short, "title": title}
+        if result is not None:
+            o["result"] = result
+        if id == "f7":
+            o.update(question="Does one static image do as well as the time frames?", plan="Rerun the made-up fields with one summed image.", decides="Whether the method needs time frames.")
+        if id == "f8":
+            o.update(wait="Say whether to send the made-up app to the made-up collaborator.", options=["Yes, send it", "Not now"])
         if id == "f2":
             o.update(question="Does the fit find a 2 mm shift of the made-up beam better than the plan alone?", note="notes/delivery.md#Result", tried="Shift the made-up beam by 2 mm and refit.", found="The fit finds the shift to 0.3 mm against 2.3 mm for the plan alone; kept.",
                      figs=[{"path": "plan/widget.png", "caption": "First made-up picture."}, {"path": "plan/widget.png", "caption": "Second made-up picture."}], runs=["2026-01-01-000000-abcd"], date="2026-12-01")
@@ -116,11 +124,24 @@ def main():
             rep["viz_passes"] = pg.eval_on_selector_all("#job-0101-100500-aaa6 .jvs .jvl", "els => els.length")
             pg.wait_for_timeout(4000)   # a poll redraws the job list: the same picture element stays
             rep["viz_kept"] = pg.evaluate("(() => { const i = document.querySelector('#job-0101-100500-aaa6 .jvin img'); return !!i && i.complete && i.naturalWidth > 0 && document.querySelectorAll('#job-0101-100500-aaa6 .jvs').length === 2; })()")
-            open_page("alpha")
-            pg.wait_for_selector('#pp-body [data-pp="tree"]', timeout=10000)
-            rep["button"] = pg.text_content('#pp-body [data-pp="tree"]')
-            pg.click('#pp-body [data-pp="tree"]')
+            # a project with a tree opens on its map, not on its page sheet
+            pg.goto(base + "/#activity", wait_until="load")
+            pg.wait_for_selector('article[data-doc="alpha"] .plhead', timeout=10000)
+            pg.click('article[data-doc="alpha"] .plhead')
+            pg.wait_for_selector('article[data-doc="alpha"] .ppgo:not([hidden])', timeout=10000)
+            pg.click('article[data-doc="alpha"] .ppgo:not(.pptr)')
             pg.wait_for_selector("#tr-svg .trn", timeout=5000)
+            rep["opens_on_map"] = pg.eval_on_selector("#tree", "e => !e.hidden") and not pg.evaluate("!!document.querySelector('#pp-body') && document.querySelector('#pp-body').getClientRects().length > 0")
+            rep["head"] = pg.inner_text("#tree .trhead").replace("\n", " | ")
+            # the objective link opens the objective in the sheet, a second tap closes it
+            pg.click("#tr-obj")
+            pg.wait_for_selector("#tr-node:not([hidden])", timeout=3000)
+            pg.wait_for_function("!document.getElementById('tr-node').innerText.includes('Loading')", timeout=5000)
+            rep["objective"] = " | ".join(x for x in pg.inner_text("#tr-node").split("\n") if x.strip())[:40]
+            pg.click("#tr-obj")
+            # the waiting step is amber with a halo; the planned step is purple
+            rep["halo"] = pg.eval_on_selector_all("#tr-svg [data-n=f8] .trhalo", "els => els.length")
+            rep["f7_class"] = pg.eval_on_selector("#tr-svg [data-n=f7]", "e => e.getAttribute('class')")
             vp = pg.evaluate("({w: innerWidth, sw: document.documentElement.scrollWidth})")
             rep["fits_width"] = vp["sw"] <= vp["w"] + 1
             rep["nodes"] = pg.eval_on_selector_all("#tr-svg .trn", "els => els.length")
@@ -203,7 +224,37 @@ def main():
             rep["sheet_closed"] = pg.eval_on_selector("#tr-node", "e => e.hidden")
             pg.click("#tr-back")
             pg.wait_for_function("document.getElementById('tree').hidden", timeout=3000)
-            rep["back_to_page"] = pg.eval_on_selector("#pp-body", "e => e.getClientRects().length > 0")
+            rep["back_closed"] = pg.eval_on_selector("#tree", "e => e.hidden")
+            # planned step: Approve writes "ok" to the file (Back left the Activity tab with alpha's card open)
+            pg.wait_for_selector('article[data-doc="alpha"] .plhead', timeout=10000)
+            if pg.eval_on_selector('article[data-doc="alpha"] .ppgo:not(.pptr)', "e => e.hidden"):
+                pg.click('article[data-doc="alpha"] .plhead')
+            pg.wait_for_selector('article[data-doc="alpha"] .ppgo:not([hidden])', timeout=10000)
+            pg.click('article[data-doc="alpha"] .ppgo:not(.pptr)')
+            pg.wait_for_selector("#tr-svg .trn", timeout=5000)
+            def tap(nid):
+                c = pg.evaluate(f"() => {{ const r = document.querySelector('[data-n={nid}] .trcard, [data-n={nid}] .trhit').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }}")
+                pg.mouse.click(c[0], c[1])
+                pg.wait_for_selector("#tr-node:not([hidden])", timeout=3000)
+                return " | ".join(x for x in pg.inner_text("#tr-node").split("\n") if x.strip())
+            rep["planned_sheet"] = tap("f7")
+            pg.click('#tr-node [data-tr="ok"]')
+            pg.wait_for_function("document.getElementById('tr-node').innerText.includes('Approved') || document.getElementById('tr-node').innerText.includes('Not saved')", timeout=8000)
+            rep["approved"] = "Approved" in pg.inner_text("#tr-node")
+            step = lambda i: next(json.loads(l) for l in (alpha / "plan/tree.jsonl").read_text().splitlines() if l.strip() and json.loads(l)["id"] == i)
+            rep["file_ok"] = isinstance(step("f7").get("ok"), dict)
+            pg.click("#tr-node .trx")
+            rep["wait_sheet"] = tap("f8")
+            pg.click('#tr-node [data-tr="ans"][data-v="Yes, send it"]')
+            pg.wait_for_function("document.getElementById('tr-node').innerText.includes('You answered') || document.getElementById('tr-node').innerText.includes('Not saved')", timeout=8000)
+            rep["answered"] = "You answered: Yes, send it" in pg.inner_text("#tr-node")
+            rep["file_reply"] = (step("f8").get("reply") or {}).get("text")
+            rep["halo_after"] = pg.eval_on_selector_all("#tr-svg [data-n=f8] .trhalo", "els => els.length")
+            # Notes opens the project's page sheet
+            pg.click("#tr-notes")
+            pg.wait_for_function("document.getElementById('tree').hidden", timeout=3000)
+            pg.wait_for_selector("#pp-body .ppfoot", timeout=10000)
+            rep["notes_page"] = True
             # the bad file: the error names the file and its line, and nothing is drawn
             # gamma has no project page: its card's own "Decision tree" button opens the tree
             pg.goto(base + "/#activity", wait_until="load")
@@ -216,7 +267,10 @@ def main():
             rep["error"] = pg.inner_text("#tr-err").replace("\n", " ")
             rep["error_hides_canvas"] = pg.eval_on_selector("#tr-svg", "e => e.hidden")
             br.close()
-        ok = (rep["button"] == "Decision tree" and rep["fits_width"] and rep["nodes"] == len(STEPS) and rep["states"] == ["trd", "trk", "tro"] and rep["edges"] == len(STEPS) - 1
+        ok = (rep["opens_on_map"] and rep["head"].endswith("Objective | Notes") and rep["objective"].startswith("Close | OBJECTIVE") and rep["halo"] == 1 and rep["f7_class"].startswith("trn trp")
+              and rep["planned_sheet"].startswith("Close | QUESTION | Does one static image do as well as the time frames? | planned · ") and "PLAN | Rerun" in rep["planned_sheet"] and "Approve this step" in rep["planned_sheet"]
+              and rep["approved"] and rep["file_ok"] and rep["wait_sheet"].startswith("Close | Blind validation app | needs you · ") and rep["answered"] and rep["file_reply"] == "Yes, send it" and not rep["halo_after"]
+              and rep["fits_width"] and rep["nodes"] == len(STEPS) and rep["states"] == ["trd", "trk", "tro", "trp", "trw"] and rep["edges"] == len(STEPS) - 1
               and rep["label_px"] == 12 and rep["label_overlaps"] == 0 and rep["zoomed_out_mode"] == len(STEPS) and rep["zoomed_out_cards"] == 0 and rep["fitted"]
               and rep["zoomed_in_cards"] == len(STEPS) and rep["zoomed_in_dots"] == 0 and rep["card_text_px"] >= 11
               and rep["pan_changed_view"] and rep["pan_did_not_open_node"] and rep["f2_card_in_view"]
@@ -224,7 +278,7 @@ def main():
               and "METHOD | Shift the made-up beam" in rep["sheet"] and "RESULT | The fit finds" in rep["sheet"] and "ANSWER | 0.3 against 2.3 mm" in rep["sheet"]
               and rep["second_caption"] == "Second made-up picture." and rep["evidence_marks"] == 1 and rep["sheet_has_fig"] == 1 and rep["sheet_note_link"] == "notes/delivery.md"
               and rep["sheet_run_link"] == "2026-01-01-000000-abcd" and rep["selected"] == 1 and rep["survives_redraw"]
-              and rep["note_opened"] and rep["tree_still_open"] and rep["sheet_closed"] and rep["back_to_page"]
+              and rep["note_opened"] and rep["tree_still_open"] and rep["sheet_closed"] and rep["back_closed"] and rep.get("notes_page")
               and rep["error"] == "The tree file is not valid. plan/tree.jsonl line 3: parent \"nowhere\" is not an id in the file" and rep["error_hides_canvas"]
               and rep["wait_first"] and rep["viz_curves"] == ["nll, change from each pass's start", "rO", "Live picture"] and rep["viz_passes"] == 4 and rep["viz_kept"] and rep["card_button"] == "Decision tree ›" and rep["card_no_page_button"])
         rep["js_errors"] = errors
