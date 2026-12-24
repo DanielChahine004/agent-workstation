@@ -1,0 +1,239 @@
+//! What the dashboard reads and changes of the loops, and the user's overrules. The core's records are never rewritten: an
+//! overrule (or the answer to a parked question) is kept beside them in `<state_dir>/loop_overrules.json`.
+
+use super::{change, load, objective, records, Loop};
+use crate::core::config::Config;
+use crate::core::state::{create_dir_all, write_atomic, FileLock, Mode};
+use crate::core::tree;
+use crate::core::when;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// The page's end times are within this; `job loop on` has the same limit.
+const MAX_FOR_S: f64 = 24.0 * 3600.0;
+/// The default of `job loop on --passes`.
+const PASSES: u32 = 40;
+pub const TEXT_MAX: usize = 500;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Overrule {
+    pub time: f64,
+    pub text: String,
+    /// The question it concerns and the choice overruled (empty for a parked question the user answered).
+    question: String,
+    choice: String,
+    /// The sessions whose hook has been told.
+    told: Vec<String>,
+}
+
+/// project -> record id -> overrule
+type Overrules = BTreeMap<String, BTreeMap<String, Overrule>>;
+
+fn file(cfg: &Config) -> std::path::PathBuf {
+    cfg.state_dir.join("loop_overrules.json")
+}
+
+fn overrules(cfg: &Config) -> Result<Overrules, String> {
+    let path = file(cfg);
+    match std::fs::read_to_string(&path) {
+        Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{} is damaged: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Overrules::new()),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
+fn change_overrules<T>(cfg: &Config, f: impl FnOnce(&mut Overrules) -> Result<T, String>) -> Result<T, String> {
+    create_dir_all(&cfg.state_dir).map_err(|e| e.to_string())?;
+    let _lock = FileLock::acquire(&cfg.state_dir.join("loop_overrules.lock")).map_err(|e| e.to_string())?;
+    let mut all = overrules(cfg)?;
+    let out = f(&mut all)?;
+    let text = serde_json::to_string_pretty(&all).map_err(|e| format!("cannot write the overrules: {e}"))?;
+    write_atomic(&file(cfg), text.as_bytes(), Mode::Default).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// A value of a record as text: a list is joined; a field the record does not have is empty.
+fn text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().map(text).collect::<Vec<_>>().join(", "),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// The times of the user's replies on the steps of the project's tree.
+fn reply_times(dir: &Path) -> Result<Vec<f64>, String> {
+    if !dir.join(tree::FILE).is_file() {
+        return Ok(vec![]);
+    }
+    let t = tree::load(dir).map_err(|e| e.to_string())?;
+    t.steps
+        .iter()
+        .filter_map(|s| s.obj.get("reply"))
+        .map(|r| {
+            let at = r["at"].as_str().ok_or("a reply in the tree has no time")?;
+            let t: jiff::Timestamp = at.parse().map_err(|e| format!("bad reply time {at:?} in the tree: {e}"))?;
+            Ok(t.as_millisecond() as f64 / 1000.0)
+        })
+        .collect()
+}
+
+/// The records the page lists: every question's latest one. The parked ones the user has not answered come first, then what the
+/// stand-in decided, newest first. A parked question counts as answered once the user answered it here, or replied on a step of
+/// the tree after it was parked (no record names its step).
+pub fn decisions(cfg: &Config, project: &str, dir: &Path) -> Result<Vec<Value>, String> {
+    let all = overrules(cfg)?.remove(project).unwrap_or_default(); // fallback: a project with no overrules has none
+    let replies = reply_times(dir)?;
+    let mut seen = std::collections::HashSet::new();
+    let (mut parked, mut decided) = (vec![], vec![]);
+    for (i, r) in records(cfg, project)?.iter().enumerate().rev() {
+        let time = r["time"].as_f64().ok_or("a loop record has no time")?;
+        let step = text(&r["step"]);
+        let question = if step.is_empty() { text(&r["question"]) } else { format!("Run the planned step {step}?") };
+        if !seen.insert(question.clone()) {
+            continue;
+        }
+        let is_parked = !matches!(r["outcome"].as_str(), Some("answered" | "approved" | "declined"));
+        let id = format!("d{i}");
+        let over = all.get(&id);
+        if is_parked && over.is_none() && replies.iter().any(|t| *t > time) {
+            continue;
+        }
+        let objected = r["challenger"].as_array().and_then(|v| v.iter().find(|c| c["holds"] == false));
+        let objection = text(&r["objection"]);
+        let against = match objected {
+            Some(c) => format!("The challenger objected first: {} {objection}", text(&c["fault"])),
+            None => objection,
+        };
+        let why = if is_parked { text(&r["reason"]) } else { text(&r["why"]) };
+        let out = json!({"id": id, "time": time, "session": r["session"], "parked": is_parked, "question": question,
+            "choice": if is_parked { String::new() } else { text(&r["choice"]) }, "why": why, "serves": text(&r["serves"]),
+            "evidence": text(&r["evidence"]), "against": against.trim(), "reply": text(&r["reply"]), "changes_if": text(&r["would_change"]),
+            "undo": text(&r["undo"]), "overruled": over.map(|o| json!({"time": o.time, "text": o.text}))});
+        if is_parked { parked.push(out) } else { decided.push(out) }
+    }
+    parked.extend(decided);
+    Ok(parked)
+}
+
+/// A project's folder as the loops name and hold it: `(folder name, canonical path)`.
+pub fn project_dir(dir: &Path) -> Result<(String, std::path::PathBuf), String> {
+    let dir = std::fs::canonicalize(dir).map_err(|e| format!("cannot resolve {}: {e}", dir.display()))?;
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| format!("{} has no folder name", dir.display()))?;
+    Ok((name, dir))
+}
+
+/// The `loop` of a project's card; None when the project never had one.
+pub fn card(cfg: &Config, project: &str, dir: &Path) -> Result<Option<Value>, String> {
+    let mut loops = load(cfg)?;
+    let Some(l) = loops.projects.remove(project) else { return Ok(None) };
+    let now = when::now();
+    let since: Vec<Value> = decisions(cfg, project, dir)?.into_iter().filter(|r| r["time"].as_f64().is_some_and(|t| t >= l.since)).collect();
+    let parked: Vec<&Value> = since.iter().filter(|r| r["parked"] == true && r["overruled"].is_null()).collect();
+    let decided = since.iter().filter(|r| r["parked"] == false).count();
+    let rests: Vec<&super::Rest> = l.sessions.keys().filter_map(|s| loops.rests.get(s)).collect();
+    let why = if !l.active(now) {
+        None
+    } else if l.used >= l.passes {
+        Some(format!("Stopped: all {} passes used", l.passes))
+    } else if !l.sessions.is_empty() && rests.len() == l.sessions.len() {
+        rests.iter().max_by(|a, b| a.at.total_cmp(&b.at)).map(|r| format!("Resting: {}", r.why))
+    } else {
+        None
+    };
+    let mut out = json!({"on": l.active(now), "until": l.until, "since": l.since, "used": l.used, "passes": l.passes, "decided": decided, "parked": parked.len()});
+    if let Some(why) = why {
+        out["why"] = json!(why);
+    }
+    if let Some(p) = parked.first() {
+        out["item"] = json!({"text": p["question"]});
+    }
+    Ok(Some(out))
+}
+
+/// The page's switch: on (or a new end time for a loop that is on, which keeps its counts) or off.
+pub fn set(cfg: &Config, project: &str, dir: &Path, on: bool, until: Option<f64>) -> Result<(), String> {
+    let now = when::now();
+    if !on {
+        return change(cfg, |l| {
+            l.projects.get_mut(project).ok_or_else(|| format!("no loop for {project}"))?.on = false;
+            Ok(())
+        });
+    }
+    let until = until.ok_or("no end time")?;
+    if !(until > now && until <= now + MAX_FOR_S + 60.0) {
+        return Err("a loop ends after more than 0 and at most 24h".into());
+    }
+    objective(dir)?;
+    change(cfg, |l| {
+        match l.projects.get_mut(project) {
+            Some(x) if x.active(now) && x.dir != dir => return Err(format!("a loop named {project} is on for {}", x.dir.display())),
+            Some(x) if x.active(now) => x.until = until,
+            _ => {
+                l.projects.insert(project.to_string(), Loop { dir: dir.to_path_buf(), on: true, since: now, until, passes: PASSES, used: 0, sessions: Default::default() });
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Mark a record overruled (a parked one: answered). Returns what to tell a session and the sessions of the project.
+pub fn overrule(cfg: &Config, project: &str, dir: &Path, id: &str, said: &str) -> Result<(String, Vec<String>), String> {
+    let said = said.trim();
+    if said.chars().count() > TEXT_MAX {
+        return Err(format!("at most {TEXT_MAX} characters"));
+    }
+    let r = decisions(cfg, project, dir)?.into_iter().find(|r| r["id"] == id).ok_or_else(|| format!("no decision {id} for {project}"))?;
+    let o = Overrule { time: when::now(), text: said.to_string(), question: text(&r["question"]), choice: text(&r["choice"]), told: vec![] };
+    let message = sentence(&o);
+    change_overrules(cfg, |all| {
+        if all.entry(project.to_string()).or_default().insert(id.to_string(), o).is_some() {
+            return Err("already overruled".into());
+        }
+        Ok(())
+    })?;
+    let mut sessions: Vec<String> = load(cfg)?.projects.get(project).map(|l| l.sessions.keys().cloned().collect()).unwrap_or_default(); // fallback: a project with no loop has no looped sessions
+    if let Some(s) = r["session"].as_str().filter(|s| !sessions.iter().any(|x| x == s)) {
+        sessions.push(s.to_string());
+    }
+    Ok((message, sessions))
+}
+
+fn sentence(o: &Overrule) -> String {
+    let said = if o.text.is_empty() { String::new() } else { format!(" The user says: {}", o.text) };
+    if o.choice.is_empty() {
+        format!("The user answered the parked question \"{}\".{said}", o.question)
+    } else {
+        format!("The user OVERRULED the stand-in's decision \"{}\" -> \"{}\". Redo or undo what rests on it.{said}", o.question, o.choice)
+    }
+}
+
+/// The overrules this session has not been told yet, marked told; None when there is none.
+pub fn take_overrules(cfg: &Config, project: &str, session: &str) -> Result<Option<String>, String> {
+    let untold = |o: &Overrule| !o.told.iter().any(|s| s == session);
+    if !overrules(cfg)?.get(project).is_some_and(|p| p.values().any(untold)) {
+        return Ok(None);
+    }
+    change_overrules(cfg, |all| {
+        let mut out = vec![];
+        for o in all.get_mut(project).into_iter().flat_map(|p| p.values_mut()).filter(|o| untold(o)) {
+            out.push(sentence(o));
+            o.told.push(session.to_string());
+        }
+        Ok((!out.is_empty()).then(|| out.join("\n")))
+    })
+}
+
+/// A project's records with their overrules laid over them, for `job loop log`.
+pub fn with_overrules(cfg: &Config, project: &str, mut recs: Vec<Value>) -> Result<Vec<Value>, String> {
+    let all = overrules(cfg)?.remove(project).unwrap_or_default(); // fallback: a project with no overrules has none
+    for (i, r) in recs.iter_mut().enumerate() {
+        if let Some(o) = all.get(&format!("d{i}")) {
+            r["overruled"] = json!(format!("by the user: {}", o.text));
+        }
+    }
+    Ok(recs)
+}

@@ -47,7 +47,7 @@ pub fn ask(cfg: &Config, home: &Path, input: &Value) -> Result<Option<Value>, St
     let dir = loops.projects[&project].dir.clone();
     let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(cfg, &project, &dir, session, input)));
     let why = match out {
-        Ok(Ok(out)) => return Ok(out),
+        Ok(Ok(out)) => return with_overrules(cfg, &project, session, out),
         Ok(Err(why)) => why,
         Err(_) => "the hook crashed (see its error output)".into(),
     };
@@ -57,7 +57,19 @@ pub fn ask(cfg: &Config, home: &Path, input: &Value) -> Result<Option<Value>, St
     if let Err(e) = record(cfg, &project, &rec) {
         eprintln!("job loop: the failure could not be recorded: {e}");
     }
-    Ok(Some(deny(format!("The loop's stand-in failed ({why}): {PARK_IT}."))))
+    with_overrules(cfg, &project, session, Some(deny(format!("The loop's stand-in failed ({why}): {PARK_IT}."))))
+}
+
+/// The user's overrules the session has not heard yet ride along with the hook's answer; with no answer they wait.
+fn with_overrules(cfg: &Config, project: &str, session: &str, out: Option<Value>) -> Result<Option<Value>, String> {
+    let Some(mut out) = out else { return Ok(None) };
+    if let Some(told) = super::web::take_overrules(cfg, project, session)? {
+        let h = &mut out["hookSpecificOutput"];
+        let key = if h["permissionDecision"] == "deny" { "permissionDecisionReason" } else { "additionalContext" };
+        let had = h[key].as_str().ok_or("the hook's answer has no text to add to")?;
+        h[key] = json!(format!("{had}\n{told}"));
+    }
+    Ok(Some(out))
 }
 
 fn answer(cfg: &Config, project: &str, dir: &Path, session: &str, input: &Value) -> Result<Option<Value>, String> {

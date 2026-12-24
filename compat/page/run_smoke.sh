@@ -33,6 +33,7 @@ step "== the voice-act card at 390 px: a waiting act shows under the pills, surv
 step "== the scoring tag at 390 px: beside the title of a --score job on its live, held and finished cards, no JavaScript error" "$py" "$d/score_tag_smoke.py" --job "$job" ${SCORE_SHOT:+--shot "$SCORE_SHOT"}
 step "== the last-changed times on the Activity tab: an edit of the tree or of a Now line makes its card and heading recent" "$py" "$d/ages_smoke.py" --job "$job"
 step "== the switch Answer by voice on the Map at 390 px: beside Voice may act, off at first, a tap turns it on and off, no JavaScript error" "$py" "$d/voice_switch_smoke.py" --job "$job" ${VOICE_SWITCH_SHOT:+--shot "$VOICE_SWITCH_SHOT"}
+step "== the loop switch on the Activity cards at 390 px and desktop: on, end time, counts, a decision opened and overruled, off, redraws, no JavaScript error" "$py" "$d/loop_smoke.py" --job "$job" ${LOOP_SHOTS:+--shots "$LOOP_SHOTS"}
 step "== the decision tree at 390 px: button, tree drawn, zoom changes the detail, a tap opens the node, view kept across redraws, a bad file names its line" "$py" "$d/tree_smoke.py" --job "$job" ${TREE_OUT_SHOT:+--shot-out "$TREE_OUT_SHOT"} ${TREE_IN_SHOT:+--shot-in "$TREE_IN_SHOT"}
 wait
 bad=0

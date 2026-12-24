@@ -40,6 +40,10 @@ pub fn stop(cfg: &Config, home: &Path, input: &Value) -> Result<Option<Value>, S
     let Some(cwd) = input["cwd"].as_str() else { return Err("the hook input has no cwd".into()) };
     let loops = load(cfg)?;
     let Some(project) = project_of(cfg, home, &loops, session, Path::new(cwd), now)? else { return Ok(None) };
+    // an overrule reaches the session before anything can let it stop; telling it counts no pass
+    if let Some(told) = super::web::take_overrules(cfg, &project, session)? {
+        return Ok(Some(json!({"decision": "block", "reason": told})));
+    }
     let jobs = all_jobs(&cfg.state()).map_err(|e| e.to_string())?.jobs;
     let mine: Vec<_> = jobs.iter().filter(|j| j.str("session") == Some(session)).collect();
     // a rest still holds unless one of the session's jobs ended, or the user wrote, since it began

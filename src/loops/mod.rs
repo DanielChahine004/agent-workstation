@@ -5,6 +5,7 @@ pub mod approve;
 pub mod ask;
 pub mod judge;
 pub mod stop;
+pub mod web;
 
 use crate::core::config::Config;
 use crate::core::state::{create_dir_all, write_atomic, FileLock, Mode};

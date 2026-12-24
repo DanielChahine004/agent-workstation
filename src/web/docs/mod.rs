@@ -63,6 +63,8 @@ struct Loaded {
 pub struct Docs {
     pub roots: Roots,
     state: PathBuf,
+    /// For the loops, which the project rows show.
+    cfg: crate::core::config::Config,
     /// The folder of the shared `correspondence_check.py` (the report-only picture check); none means the check is off.
     check_dir: Option<String>,
     loaded: OnceLock<Loaded>,
@@ -83,7 +85,7 @@ print(json.dumps(out))
 
 impl Docs {
     pub fn new(ctx: &Ctx) -> Docs {
-        Docs { roots: Roots::new(&ctx.cfg), state: ctx.state.dir().to_path_buf(), check_dir: ctx.cfg.correspondence_check_cmd.clone(), loaded: OnceLock::new() }
+        Docs { roots: Roots::new(&ctx.cfg), state: ctx.state.dir().to_path_buf(), cfg: ctx.cfg.clone(), check_dir: ctx.cfg.correspondence_check_cmd.clone(), loaded: OnceLock::new() }
     }
 
     /// Read the tracking, chat and checklist files. A damaged file is an error that stops the start. Call once, before serving.
@@ -175,8 +177,13 @@ impl Docs {
     pub fn snapshot(&self) -> Result<(String, Vec<Value>), Error> {
         let l = self.l();
         let mut st = l.view.lock().expect("view lock");
-        let env = ViewEnv { roots: &self.roots, track: &l.track, done: &l.done, visual: &|t| self.visual(t), visual_off: (is_shadow() && self.check_dir.is_some()).then_some("preview: not run"), now: crate::core::when::now() };
+        let env = ViewEnv { cfg: &self.cfg, roots: &self.roots, track: &l.track, done: &l.done, visual: &|t| self.visual(t), visual_off: (is_shadow() && self.check_dir.is_some()).then_some("preview: not run"), now: crate::core::when::now() };
         view::snapshot(&mut st, &env)
+    }
+
+    /// The configuration the loops are read with.
+    pub fn config(&self) -> &crate::core::config::Config {
+        &self.cfg
     }
 
     /// Everything that waits on the user in the correspondence files (the rows), oldest first, each with the `open_url` of the live

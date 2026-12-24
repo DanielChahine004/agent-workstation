@@ -26,7 +26,7 @@ fn not_found() -> Out {
 }
 
 pub fn owns_get(path: &str) -> bool {
-    path.starts_with("/api/plan-doc/") || path.starts_with("/api/tree/") || path == "/api/project-page" || path == "/api/chat"
+    path.starts_with("/api/plan-doc/") || path.starts_with("/api/tree/") || path.starts_with("/api/loop/") || path == "/api/project-page" || path == "/api/chat"
 }
 
 /// The agents list of the latest sample, and its `replaced` map.
@@ -41,6 +41,19 @@ fn agents_of(app: &App) -> (Vec<Value>, Option<Value>) {
 pub fn get(app: &Arc<App>, req: &Req) -> Out {
     let path = req.path();
     let docs = &app.docs;
+    if let Some(m) = rx!(r"^/api/loop/([^/]+)/decisions$").captures(&path) {
+        let (name, dir) = match loop_project(app, &m[1]) {
+            Ok(p) => p,
+            Err(o) => return o,
+        };
+        return match crate::loops::web::decisions(&app.ctx.cfg, &name, &dir) {
+            Ok(r) => Out::json(200, &json!({"records": r})).header("Cache-Control", "no-cache"),
+            Err(e) => fail("loop decisions", e),
+        };
+    }
+    if path.starts_with("/api/loop/") {
+        return not_found();
+    }
     if path.starts_with("/api/plan-doc/") {
         if rx!(r"^/api/plan-doc/[^/]+/file$").is_match(&path) {
             // `u.path.split("/")[3]`
@@ -127,6 +140,9 @@ pub fn get(app: &Arc<App>, req: &Req) -> Out {
 
 /// The body limit of a docs POST route (the body is read only when the route takes one).
 pub fn body_limit(path: &str) -> Option<usize> {
+    if rx!(r"^/api/loop/[^/]+(/overrule)?$").is_match(path) {
+        return Some(LOOP_BODY_MAX);
+    }
     if rx!(r"^/api/tree/[^/]+/step/[^/]+/answer$").is_match(path) {
         return Some(super::tree::ANSWER_BODY_MAX);
     }
@@ -137,10 +153,82 @@ fn shadow_refusal() -> Out {
     Out::json(409, &json!({"error": "shadow mode: use the live dashboard"}))
 }
 
+/// The most a loop POST takes: an overrule's one line.
+const LOOP_BODY_MAX: usize = 8192;
+
+/// `(loop name, folder)` of a card's project, or the refusal.
+fn loop_project(app: &Arc<App>, part: &str) -> Result<(String, std::path::PathBuf), Out> {
+    let name = unquote_strict(part);
+    let d = match name.as_deref().map(|n| app.docs.roots.doc_dir(n)).transpose() {
+        Ok(d) => d.and_then(|x| x),
+        Err(e) => return Err(fail("loop", e)),
+    };
+    let Some(d) = d else { return Err(Out::json(404, &json!({"ok": false, "why": "no such project"}))) };
+    crate::loops::web::project_dir(&d).map_err(|e| fail("loop", e))
+}
+
+fn loop_post(app: &Arc<App>, req: &Req, part: &str, overrule: bool) -> Out {
+    let refuse = |code: u16, why: &str| Out::json(code, &json!({"ok": false, "why": why}));
+    let body = match read_body(req, LOOP_BODY_MAX) {
+        Ok(b) => b,
+        Err((code, text)) => return refuse(code, text),
+    };
+    let (name, dir) = match loop_project(app, part) {
+        Ok(p) => p,
+        Err(o) => return o,
+    };
+    let cfg = &app.ctx.cfg;
+    if !overrule {
+        let Some(on) = body.get("on").and_then(Value::as_bool) else { return refuse(400, "`on` must be true or false") };
+        return match crate::loops::web::set(cfg, &name, &dir, on, body.get("until").and_then(Value::as_f64)) {
+            Ok(()) => {
+                app.wake();
+                Out::json(200, &json!({"ok": true}))
+            }
+            Err(e) => refuse(400, &e),
+        };
+    }
+    let Some(id) = body.get("id").and_then(Value::as_str) else { return refuse(400, "`id` must be text") };
+    let said = match body.get("text") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(s)) => s,
+        _ => return refuse(400, "`text` must be text"),
+    };
+    match crate::loops::web::overrule(cfg, &name, &dir, id, said) {
+        Ok((message, sessions)) => {
+            app.wake();
+            Out::json(200, &json!({"ok": true, "told_now": tell_idle(app, req, &sessions, &message)}))
+        }
+        Err(e) => refuse(400, &e),
+    }
+}
+
+/// Hand an overrule to the project's idle sessions the way a chat reply goes; the others hear it from their next hook. Returns
+/// each idle session's answer.
+fn tell_idle(app: &Arc<App>, req: &Req, sessions: &[String], message: &str) -> Vec<Value> {
+    let agents = match crate::web::nudge::agents_of(app) {
+        Ok(a) => a,
+        Err(e) => return vec![json!({"ok": false, "why": e})],
+    };
+    let prefix = if crate::web::routes::actor(req) == crate::web::routes::PAGE_ACTOR { "Tapped Overrule in the dashboard:" } else { crate::web::connector::VOICE_PREFIX };
+    let idle = |id: &String| agents.iter().any(|a| a["id"] == id.as_str() && a["state"] != "working" && matches!(a["closed"], Value::Null | Value::Bool(false)));
+    sessions
+        .iter()
+        .filter(|s| idle(s))
+        .map(|s| crate::web::nudge::say_request_with(app, &agents, Some(&json!(s)), Some(&json!(message)), crate::core::when::now(), prefix, "chat", None).1)
+        .collect()
+}
+
 /// The answer to a docs POST, or None when the path is not one of these routes.
 pub fn post(app: &Arc<App>, req: &Req) -> Option<Out> {
     let path = req.path();
     let docs = &app.docs;
+    if let Some(m) = rx!(r"^/api/loop/([^/]+?)(/overrule)?$").captures(&path) {
+        if is_shadow() {
+            return Some(shadow_refusal());
+        }
+        return Some(loop_post(app, req, &m[1], m.get(2).is_some()));
+    }
     if let Some(m) = rx!(r"^/api/plan-doc/([^/]+)/seen$").captures(&path) {
         if is_shadow() {
             return Some(shadow_refusal());

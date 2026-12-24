@@ -196,7 +196,7 @@ fn log(cfg: &Config, args: &[String]) -> Res<i32> {
     let [project] = o.words.as_slice() else { return usage() };
     let n = o.values.get("-n").map(|t| t.parse::<usize>().map_err(|_| fail(format!("-n {t:?}: a whole number")))).transpose()?;
     let name = name_of(project)?;
-    let mut recs = loops::records(cfg, &name).map_err(fail)?;
+    let mut recs = loops::records(cfg, &name).and_then(|r| loops::web::with_overrules(cfg, &name, r)).map_err(fail)?;
     recs.reverse();
     if let Some(n) = n {
         recs.truncate(n);
@@ -211,7 +211,7 @@ fn log(cfg: &Config, args: &[String]) -> Res<i32> {
     for r in &recs {
         let t = when::format_in(r["time"].as_f64().ok_or_else(|| fail("a record has no time"))?, &when::local_zone(), "%d %b %H:%M")?;
         println!("{t}  {}  {}\n  Q: {}", text(&r["outcome"]), text(&r["choice"]), text(&r["question"]));
-        for k in ["why", "reason", "serves", "constraints", "evidence", "objection", "reply", "would_change", "undo"] {
+        for k in ["why", "reason", "serves", "constraints", "evidence", "objection", "reply", "would_change", "undo", "overruled"] {
             if !text(&r[k]).is_empty() {
                 println!("  {k}: {}", text(&r[k]));
             }

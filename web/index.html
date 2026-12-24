@@ -1124,7 +1124,7 @@ button.lpuntil { min-height: 44px; padding: 0 2px; border: 0; background: transp
 .lptimes button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
 button.lpdec { display: flex; justify-content: space-between; width: 100%; min-height: 44px; padding: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; text-align: left; font-weight: 600; }
 button.lpneed { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 52px; padding: 6px 12px; text-align: left; border-color: var(--queue); background: color-mix(in srgb, var(--queue) 14%, transparent); }
-.lpneed span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.lpneed span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .lpneed b { display: block; color: var(--queue); }
 .lperr { margin: 0; color: var(--bad); font-size: 0.85rem; overflow-wrap: anywhere; }
 #lpv { overflow-y: auto; display: block; }
@@ -1135,7 +1135,7 @@ button.lpback { justify-self: start; min-height: 44px; padding: 0; border: 0; ba
 .lpd { border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); min-width: 0; }
 .lpd.open { border-color: var(--accent); }
 button.lpq { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 56px; padding: 10px 14px; border: 0; border-radius: var(--r); background: transparent; text-align: left; }
-.lpq > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.lpq > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .lpq small { display: block; color: var(--muted); font-size: 0.85rem; }
 .lpq b { font-weight: 600; }
 .lpq em { display: block; font-style: normal; font-size: 0.8rem; color: var(--bad); }
@@ -6199,7 +6199,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     return s.sent ? Object.assign({ used: 0, passes: 0, decided: 0, parked: 0 }, l, { on: s.sent.on, until: s.sent.until }) : l;
   }
   function lpDraw(box, name, doc, nwt) {
-    const l = lpView(name, doc), s = lpOf(name), show = !!(doc && (doc.objective || (l && l.on)));
+    const l = lpView(name, doc), s = lpOf(name), show = !!(doc && (doc.objective || (l && (l.on || l.error))));
     setHide(box, !show);
     if (!show) return;
     const on = !!(l && l.on);
@@ -6210,7 +6210,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (on && l.why) h += `<div class="lpsub">${esc(l.why)}</div>`;
     if (on && s.times) h += `<div class="lpsub">Stop looping</div><div class="lptimes">` + [["4h", "in 4 h"], ["8h", "in 8 h"], ["8am", "at 8 am"]]
       .map(([k, t]) => `<button type="button" data-lp="time" data-k="${k}" aria-pressed="${s.pick === k}">${t}${s.pick === k ? " ✓" : ""}</button>`).join("") + `</div>`;
-    if (s.err) h += `<p class="lperr">${esc(s.err)}</p>`;
+    if (s.err || (l && l.error)) h += `<p class="lperr">${esc(s.err || l.error)}</p>`;
     if (l && l.decided > 0) h += `<button type="button" class="lpdec" data-lp="list"><span>${+l.decided} decided</span><span aria-hidden="true">›</span></button>`;
     // one amber count per card: with the "N waiting" badge showing, the badge covers the parked item
     if (l && l.parked > 0 && l.item && !nwt) h += `<button type="button" class="lpneed" data-lp="need"><span><b>${+l.parked} ${l.parked > 1 ? "need" : "needs"} you</b>${esc(l.item.text)}</span><span aria-hidden="true">›</span></button>`;

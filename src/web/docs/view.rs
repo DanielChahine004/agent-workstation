@@ -257,6 +257,7 @@ impl Default for ViewState {
 
 /// What a snapshot needs from the rest of the docs part.
 pub struct ViewEnv<'a> {
+    pub cfg: &'a crate::core::config::Config,
     pub roots: &'a Roots,
     pub track: &'a DocTrack,
     pub done: &'a WaitingDone,
@@ -406,6 +407,7 @@ pub fn snapshot(st: &mut ViewState, env: &ViewEnv) -> Result<(String, Vec<Value>
                 m.remove("tree_t");
             }
         }
+        loop_fields(env.cfg, &d, m);
         out.push(row.clone());
         new.insert(name.clone(), Cached { key, tv, row });
     }
@@ -427,6 +429,25 @@ pub fn snapshot(st: &mut ViewState, env: &ViewEnv) -> Result<(String, Vec<Value>
     }
     st.cache = new;
     Ok((st.ver.clone(), out))
+}
+
+/// The loop switch of a card: `objective` when the project's CLAUDE.md allows one, `loop` once it had one.
+fn loop_fields(cfg: &crate::core::config::Config, d: &std::path::Path, m: &mut Map<String, Value>) {
+    m.remove("objective");
+    m.remove("loop");
+    // fallback: a project without a usable objective has no switch; `job loop on` names the cause
+    if crate::loops::objective(d).is_ok() {
+        m.insert("objective".into(), json!(true));
+    }
+    match crate::loops::web::project_dir(d).and_then(|(name, dir)| crate::loops::web::card(cfg, &name, &dir)) {
+        Ok(Some(l)) => {
+            m.insert("loop".into(), l);
+        }
+        Ok(None) => {}
+        Err(e) => {
+            m.insert("loop".into(), json!({"on": false, "error": e}));
+        }
+    }
 }
 
 /// `{session id: [project key]}` of the projects whose correspondence.md has a heading owned by that session.

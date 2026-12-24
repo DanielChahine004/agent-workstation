@@ -1,0 +1,144 @@
+//! The dashboard's loop routes (plan of the loop page): switch a loop on and off, list what was decided, overrule, and the
+//! overrule reaching the session through its hook. Expected values are the spec's; the records are written by hand.
+
+use job::cli::ctx::Ctx;
+use job::core::config::Config;
+use job::web::http::Req;
+use job::web::routes::handle;
+use job::web::App;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+const SID: &str = "11111111-2222-4333-8444-555555555555";
+
+struct Fx {
+    dir: PathBuf,
+    app: Arc<App>,
+}
+
+fn now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()
+}
+
+impl Fx {
+    fn new(name: &str) -> Fx {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("loop_web").join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["state/jobs", "Code/alpha", "Code/bare"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let dir = std::fs::canonicalize(dir).unwrap();
+        std::fs::write(dir.join("Code/alpha/correspondence.md"), "# Alpha\n").unwrap();
+        std::fs::write(dir.join("Code/alpha/CLAUDE.md"), "## Objective\nObjective: a.\nConstraints: b.\nMeasures: c.\n").unwrap();
+        std::fs::write(dir.join("Code/bare/correspondence.md"), "# Bare\n").unwrap();
+        let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\n", dir.display());
+        let home = dir.display().to_string();
+        let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
+        let app = Arc::new(App::new(Ctx::with_config(cfg, dir.clone())));
+        app.docs.load().unwrap();
+        Fx { dir, app }
+    }
+
+    fn ask(&self, method: &str, target: &str, body: &str) -> (u16, Value) {
+        let mut headers: Vec<(String, String)> = vec![("Host".into(), "127.0.0.1:1".into()), ("X-Requested-By".into(), "jobs-dashboard".into())];
+        let content_length = (method == "POST").then_some(body.len());
+        if let Some(n) = content_length {
+            headers.push(("Content-Length".into(), n.to_string()));
+        }
+        let req = Req { method: method.into(), target: target.into(), headers, content_length, body: body.as_bytes().to_vec(), peer: None };
+        let out = handle(&self.app, &req);
+        (out.code, serde_json::from_slice(&out.body).unwrap_or(Value::Null))
+    }
+
+    fn row(&self, name: &str) -> Value {
+        let (_, rows) = self.app.docs.snapshot().unwrap();
+        rows.into_iter().find(|r| r["name"] == name).unwrap()
+    }
+
+    fn record(&self, rec: Value) {
+        job::loops::record(self.app.docs.config(), "alpha", &rec).unwrap();
+    }
+
+    fn switch_on(&self) {
+        let (code, a) = self.ask("POST", "/api/loop/alpha", &json!({"on": true, "until": now() + 3600.0}).to_string());
+        assert_eq!((code, &a["ok"]), (200, &json!(true)), "{a}");
+    }
+}
+
+fn answered(question: &str, choice: &str, holds: bool) -> Value {
+    json!({"time": now(), "project": "alpha", "session": SID, "kind": "question", "outcome": "answered", "question": question, "choice": [choice],
+           "why": "because", "serves": "c", "evidence": "f:1", "objection": "bigger", "reply": "small", "would_change": "size", "undo": "revert",
+           "challenger": if holds { json!([{"holds": true, "fault": ""}]) } else { json!([{"holds": false, "fault": "no number"}, {"holds": true, "fault": ""}]) }})
+}
+
+fn parked(question: &str) -> Value {
+    json!({"time": now(), "project": "alpha", "session": SID, "kind": "question", "outcome": "parked", "reason": "a taste", "question": question, "challenger": []})
+}
+
+#[test]
+fn switching_on_needs_an_objective_and_at_most_a_day() {
+    let f = Fx::new("switch");
+    assert_eq!(f.row("alpha")["objective"], json!(true));
+    assert!(f.row("alpha").get("loop").is_none(), "never looped");
+    assert!(f.row("bare").get("objective").is_none());
+    let (code, a) = f.ask("POST", "/api/loop/bare", &json!({"on": true, "until": now() + 60.0}).to_string());
+    assert_eq!(code, 400);
+    assert!(a["why"].as_str().unwrap().contains("CLAUDE.md"), "{a}");
+    let (code, a) = f.ask("POST", "/api/loop/alpha", &json!({"on": true, "until": now() + 25.0 * 3600.0}).to_string());
+    assert_eq!(code, 400, "{a}");
+    let (code, _) = f.ask("POST", "/api/loop/none", "{\"on\": false}");
+    assert_eq!(code, 404);
+    f.switch_on();
+    let l = f.row("alpha")["loop"].clone();
+    assert_eq!((&l["on"], &l["used"], &l["passes"], &l["decided"], &l["parked"]), (&json!(true), &json!(0), &json!(40), &json!(0), &json!(0)));
+    // a new end time keeps the start of the loop, so its counts stay
+    let until = now() + 7200.0;
+    let (code, _) = f.ask("POST", "/api/loop/alpha", &json!({"on": true, "until": until}).to_string());
+    assert_eq!(code, 200);
+    let l2 = f.row("alpha")["loop"].clone();
+    assert_eq!((&l2["since"], l2["until"].as_f64()), (&l["since"], Some(until)));
+    assert_eq!(f.ask("POST", "/api/loop/alpha", "{\"on\": false}").0, 200);
+    assert_eq!(f.row("alpha")["loop"]["on"], json!(false));
+}
+
+#[test]
+fn counts_list_and_overrule() {
+    let f = Fx::new("overrule");
+    f.switch_on();
+    f.record(answered("Fonts from a web service?", "No", true));
+    f.record(answered("Retry a download?", "3 times", false));
+    f.record(parked("Ship before the check?"));
+    let l = f.row("alpha")["loop"].clone();
+    assert_eq!((&l["decided"], &l["parked"], &l["item"]["text"]), (&json!(2), &json!(1), &json!("Ship before the check?")));
+
+    let (code, a) = f.ask("GET", "/api/loop/alpha/decisions", "");
+    assert_eq!(code, 200);
+    let r = a["records"].as_array().unwrap();
+    let qs: Vec<&str> = r.iter().map(|x| x["question"].as_str().unwrap()).collect();
+    assert_eq!(qs, ["Ship before the check?", "Retry a download?", "Fonts from a web service?"], "parked first, then newest first");
+    assert!(r[1]["against"].as_str().unwrap().contains("no number"), "the challenger's objection shows");
+    assert_eq!(r[2]["against"], json!("bigger"));
+    assert_eq!(r[2]["choice"], json!("No"));
+
+    let id = r[2]["id"].as_str().unwrap().to_string();
+    let body = json!({"id": id, "text": "use the service"}).to_string();
+    assert_eq!(f.ask("POST", "/api/loop/alpha/overrule", &body).0, 200);
+    assert_eq!(f.ask("POST", "/api/loop/alpha/overrule", &body).0, 400, "once");
+    let (_, a) = f.ask("GET", "/api/loop/alpha/decisions", "");
+    assert_eq!(a["records"][2]["overruled"]["text"], json!("use the service"));
+
+    // the session's next stop hook says it, once; no pass is counted for it
+    let cfg = f.app.docs.config();
+    let input = json!({"session_id": SID, "cwd": f.dir.join("Code/alpha"), "transcript_path": "/none"});
+    let first = job::loops::stop::stop(cfg, &f.dir, &input).unwrap().unwrap()["reason"].as_str().unwrap().to_string();
+    assert!(first.contains("OVERRULED") && first.contains("Fonts from a web service?") && first.contains("use the service"), "{first}");
+    let second = job::loops::stop::stop(cfg, &f.dir, &input).unwrap().unwrap()["reason"].as_str().unwrap().to_string();
+    assert!(!second.contains("OVERRULED") && second.contains("pass 1 of 40"), "{second}");
+
+    // the parked question answered from the page no longer needs the user
+    let (_, a) = f.ask("GET", "/api/loop/alpha/decisions", "");
+    let body = json!({"id": a["records"][0]["id"], "text": "no"}).to_string();
+    assert_eq!(f.ask("POST", "/api/loop/alpha/overrule", &body).0, 200);
+    assert_eq!(f.row("alpha")["loop"]["parked"], json!(0));
+}
