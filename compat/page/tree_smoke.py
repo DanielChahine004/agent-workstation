@@ -131,6 +131,19 @@ def main():
             pg.wait_for_selector('article[data-doc="alpha"] .ppgo:not([hidden])', timeout=10000)
             pg.click('article[data-doc="alpha"] .ppgo:not(.pptr)')
             pg.wait_for_selector("#tr-svg .trn", timeout=5000)
+            # a #tree-<project> link opens the map straight away
+            pg.goto("about:blank"); pg.goto(base + "/#tree-alpha", wait_until="load")
+            pg.wait_for_selector("#tr-svg .trn", timeout=10000)
+            pg.wait_for_function("document.getElementById('tr-title').textContent === 'Alpha'", timeout=8000)
+            rep["deep_link"] = pg.eval_on_selector("#tree", "e => !e.hidden")
+            pg.click("#tr-back")
+            pg.goto(base + "/#activity", wait_until="load")
+            pg.wait_for_selector('article[data-doc="alpha"] .plhead', timeout=10000)
+            if pg.eval_on_selector('article[data-doc="alpha"] .ppgo:not(.pptr)', "e => e.hidden"):
+                pg.click('article[data-doc="alpha"] .plhead')
+                pg.wait_for_selector('article[data-doc="alpha"] .ppgo:not([hidden])', timeout=10000)
+            pg.click('article[data-doc="alpha"] .ppgo:not(.pptr)')
+            pg.wait_for_selector("#tr-svg .trn", timeout=5000)
             rep["opens_on_map"] = pg.eval_on_selector("#tree", "e => !e.hidden") and not pg.evaluate("!!document.querySelector('#pp-body') && document.querySelector('#pp-body').getClientRects().length > 0")
             rep["head"] = pg.inner_text("#tree .trhead").replace("\n", " | ")
             # the objective link opens the objective in the sheet, a second tap closes it
@@ -267,7 +280,7 @@ def main():
             rep["error"] = pg.inner_text("#tr-err").replace("\n", " ")
             rep["error_hides_canvas"] = pg.eval_on_selector("#tr-svg", "e => e.hidden")
             br.close()
-        ok = (rep["opens_on_map"] and rep["head"].endswith("Objective | Notes") and rep["objective"].startswith("Close | OBJECTIVE") and rep["halo"] == 1 and rep["f7_class"].startswith("trn trp")
+        ok = (rep["deep_link"] and rep["opens_on_map"] and rep["head"].endswith("Objective | Notes") and rep["objective"].startswith("Close | OBJECTIVE") and rep["halo"] == 1 and rep["f7_class"].startswith("trn trp")
               and rep["planned_sheet"].startswith("Close | QUESTION | Does one static image do as well as the time frames? | planned · ") and "PLAN | Rerun" in rep["planned_sheet"] and "Approve this step" in rep["planned_sheet"]
               and rep["approved"] and rep["file_ok"] and rep["wait_sheet"].startswith("Close | Blind validation app | needs you · ") and rep["answered"] and rep["file_reply"] == "Yes, send it" and not rep["halo_after"]
               and rep["fits_width"] and rep["nodes"] == len(STEPS) and rep["states"] == ["trd", "trk", "tro", "trp", "trw"] and rep["edges"] == len(STEPS) - 1

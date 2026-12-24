@@ -3214,7 +3214,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   };
   // Deep links (from notifications): #agent-<session id> expands that agent's card, #job-<id> scrolls to the job,
   // #job-<id>&log=1 also opens its log. The card may not be rendered yet: retry on each render for 15 s.
-  const DEEP = /^(agent|job|q|chat)-([0-9A-Za-z_.%-]+)(?:&(.*))?$/;
+  const DEEP = /^(agent|job|q|chat|tree)-([0-9A-Za-z_.%-]+)(?:&(.*))?$/;   // #tree-<project> opens that project's map
   let deep = null;
   const route = () => {
     const h = location.hash.slice(1), m = DEEP.exec(h);
@@ -3229,6 +3229,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const d = deep; deep = null;
     const k = d.id.slice(0, d.id.indexOf("-")), id = d.id.slice(k.length + 1);
     let th = id; try { th = decodeURIComponent(id); } catch (e) {}
+    if (k === "tree") { setTimeout(() => { tr.label = (pdDoc(th) || {}).label || th; trProbe(th).then(trOpen); }, 0); return; }   // later: tr is set up further down this script; the map needs no status
     setTimeout(() => openSheet(k === "q" ? { t: "q" } : k === "chat" ? { t: "chat", thread: th } : { t: k, id }, d.log ? id : null), 0);
   };
   document.addEventListener("click", (ev) => { const b = ev.target.closest(".tab[data-go]"); if (b) { if (shOpen) closeSheet(() => setTab(b.dataset.go, "push")); else setTab(b.dataset.go, "push"); } });
@@ -6572,6 +6573,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     } catch (e) { tr.has = true; tr.nodes = null; tr.err = `${TR_FILE} could not be read: ${e.message}`; tr.text = null; }
     tr.busy = false;
     if (shOpen && shSel && shSel.k === "page") ppDraw();
+    const dl = tr.open && tr.label === tr.pj && pdDoc(tr.pj);   // opened by a link before the status came: take the project's label once it has
+    if (dl && dl.label) { tr.label = dl.label; $("tr-title").textContent = dl.label; }
     if (tr.open && before !== `${tr.has}|${tr.err}|${tr.text}`) trDraw();   // the tree is redrawn only when the file changed
   }
   const trSvg = () => $("tr-svg"), trBox = () => trSvg().getBoundingClientRect();
