@@ -547,7 +547,7 @@ button.bpvm[hidden] { display: none; }
 #plan-docs > article { scroll-margin-top: 80px; }   /* below the sticky header */
 .corrgo { width: 100%; min-height: 44px; }
 .plhead { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; width: 100%; min-width: 0; min-height: 40px; padding: 6px 12px; text-align: left; border: 0; border-radius: 0; background: transparent; }
-.plname { flex: 1 1 0; min-width: 7em; overflow-wrap: anywhere; font-weight: 700; font-size: 1.05rem; }
+.plname { flex: 1 1 0; min-width: 7em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 700; font-size: 1.05rem; }   /* one row: fitName shrinks a long title, then "…" */
 .plcount { font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .plline { flex: 1 0 100%; min-width: 0; overflow-wrap: anywhere; font-size: 0.82rem; color: var(--muted); }
 /* Shared project files (correspondence.md): one card per project, shown formatted; the editor is plain text */
@@ -6299,6 +6299,16 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     btn.textContent = f ? "Open viewer" : "Close viewer";
     btn.setAttribute("aria-expanded", String(!f));
   }
+  // A correspondence title stays on one row: shrink it to fit, down to 75% of its size, and past that the CSS cuts it with "…".
+  // The full title is the tooltip. Runs on each redraw and, through nameFit, when the title is laid out or resized.
+  function fitName(el) {
+    el.title = el.textContent;
+    el.style.fontSize = "";
+    const w = el.clientWidth, need = el.scrollWidth;
+    if (w > 0 && need > w) el.style.fontSize = `${Math.max(0.75, (w / need) * 0.97) * 1.05}rem`;   // 3% spare: widths are whole pixels
+  }
+  // refit when a title is first laid out or its row changes width (its width comes from the row, not the text, so no feedback loop)
+  const nameFit = new ResizeObserver((es) => es.forEach((e) => fitName(e.target)));
   function pdNew(name) {
     const c = document.createElement("article");
     c.className = "agrp"; c.dataset.pk = "doc:" + name; c.dataset.doc = name;
@@ -6320,6 +6330,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const bc = ses.length === 1 && wsColors.resolve(ses[0]) ? wsColors.agent(ses[0]) : "";   // checked on every draw: an agent's colour can change
     if (c.style.getPropertyValue("--bc") !== bc) c.style.setProperty("--bc", bc);
     setText(p.name, (doc && doc.label) || name);
+    fitName(p.name);
+    if (!p.name._fit) { p.name._fit = true; nameFit.observe(p.name); }
     setText(p.count, v && v.n ? `${v.done}/${v.n}` : "");
     const secs = doc && Array.isArray(doc.secs) ? doc.secs : [], pend = doc ? pdPendNow(doc) : new Set(), nnew = secs.filter((x) => x.new && !pend.has(x.key)).length, treeT = (doc && +doc.tree_t) || 0,
       newest = Math.max(0, treeT, ...secs.map((x) => Math.max(+x.t || 0, +x.tt || 0)));   // every edit counts: sections, Now lines (tt) and the decision tree
