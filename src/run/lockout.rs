@@ -163,8 +163,9 @@ fn walk(rule: &Rule, root: &Path, max_folders: usize) -> Result<Walked> {
             Ok(l) => l,
             // fallback: a folder removed while the search runs holds nothing to hide
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir != root => continue,
-            // fallback: a folder this user can neither list nor enter (no search permission: `dir/.` cannot be read) holds
-            // nothing the job could reach; one it can enter but not list stays an error, for a job could open names below it
+            // A folder this user can neither list nor enter (`dir/.` cannot be read) holds nothing the job could reach; one it can
+            // enter but not list stays an error, for a job could open names below it.
+            // fallback: a folder no one here can enter is skipped, logged and counted
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && dir != root && std::fs::metadata(dir.join(".")).is_err() => {
                 crate::core::fallback::used_once("sealed search", "a folder that cannot be entered", &e, "skipped: the job cannot enter it either");
                 continue;
