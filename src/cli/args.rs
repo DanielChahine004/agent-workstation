@@ -154,6 +154,7 @@ pub static RUN: Spec = Spec {
         o(&["--disk"], "disk", Kind::Value),
         o(&["--mem"], "mem", Kind::Value),
         o(&["--force-mem"], "force_mem", Kind::Flag),
+        o(&["--queue"], "queue", Kind::Flag),
         o(&["--check"], "check", Kind::Flag),
         o(&["--score"], "score", Kind::Flag),
         o(&["--nice"], "nice", Kind::Int),

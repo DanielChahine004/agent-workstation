@@ -659,3 +659,82 @@ fn a_git_worktree_with_no_tree_uses_the_tree_of_its_main_checkout() {
     assert_eq!(show["cwd"].as_str(), std::fs::canonicalize(&sub).unwrap().to_str(), "{show}");
     std::fs::remove_dir_all(&top).unwrap();
 }
+
+// ---------------------------------------------------------------- `job run` from inside a job
+
+/// The record of a parent job in `state`, with `extra` keys (each `"key": value,`).
+fn put_parent(fx: &Fx, id: &str, state: &str, extra: &str) {
+    put_record(fx, id, &format!(" \"state\": \"{state}\",\n {extra}\n \"cmd\": \"sh\",\n \"submitted\": 1.0"));
+}
+
+/// A held `job run` with neither `--step` nor `--eta`, as a script of a job with id `job_id` makes it.
+fn nested(fx: &mut Fx, job_id: &str, extra: &[&str]) -> (Output, String) {
+    let mut a = vec!["run", "--hold", "--why", "nested", "--mem", "1G", "--out", "o.txt", "--disk", "1G"];
+    a.extend_from_slice(extra);
+    a.extend_from_slice(&["--", "true"]);
+    let o = fx.cmd(&a).env("JOB_ID", job_id).output().unwrap();
+    let id = text(&o.stdout).split_whitespace().next().unwrap_or("").to_string();
+    if id.len() == 16 {
+        fx.ids.push(id.clone());
+    }
+    (o, id)
+}
+
+fn record(fx: &Fx, id: &str) -> serde_json::Value {
+    serde_json::from_slice(&fx.job(&["show", id]).stdout).unwrap()
+}
+
+#[test]
+fn a_run_started_by_a_real_job_takes_its_step_and_needs_no_eta() {
+    if common::skip_without_systemd("a_run_started_by_a_real_job_takes_its_step_and_needs_no_eta") {
+        return;
+    }
+    let mut fx = Fx::new("nested_real");
+    write_tree(&fx.work, TREE);
+    let script = format!("{} run --hold --why nested --mem 1G --out o.txt --disk 1G -- true", env!("CARGO_BIN_EXE_job"));
+    let (o, parent) = fx.run(&["--wait", "--step", "edge-fix"], &["sh", "-c", &script]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let log = text(&fx.job(&["logs", &parent]).stdout);
+    assert!(log.contains(&format!("job run: --step and --eta taken from job {parent}\n")), "{log}");
+    let child = log.lines().find(|l| l.contains("] held")).and_then(|l| l.split_whitespace().next()).expect(&log).to_string();
+    fx.ids.push(child.clone());
+    let r = record(&fx, &child);
+    assert_eq!((r["step"].as_str(), r["step_short"].as_str()), (Some("edge-fix"), Some("Can we fix the edge error?")), "{r}");
+    assert_eq!(r["step_from"].as_str(), Some(format!("parent {parent}").as_str()), "{r}");
+    assert!(r["eta"].is_null(), "{r}");
+}
+
+#[test]
+fn only_a_live_parent_job_lets_step_and_eta_be_left_out() {
+    if common::skip_without_systemd("only_a_live_parent_job_lets_step_and_eta_be_left_out") {
+        return;
+    }
+    let mut fx = Fx::new("nested_rules");
+    write_tree(&fx.work, TREE);
+    let (live, ended, old) = ("0101-000000-aaaa", "0101-000000-bbbb", "0101-000000-cccc");
+    put_parent(&fx, live, "running", "\"step\": \"edge-fix\", \"step_short\": \"Can we fix the edge error?\",");
+    put_parent(&fx, ended, "done", "\"step\": \"edge-fix\",");
+    put_parent(&fx, old, "running", "");
+    // refused: the parent ended, the record is missing, or JOB_ID is some other scheduler's
+    let (o, _) = nested(&mut fx, ended, &[]);
+    assert!(refused(&o).starts_with("job run: --step ID is required") && text(&o.stderr).contains(&format!("job {ended} has ended")), "{}", text(&o.stderr));
+    let (o, _) = nested(&mut fx, "0101-000000-dddd", &[]);
+    assert!(refused(&o).contains("0101-000000-dddd, which has no record"), "{}", text(&o.stderr));
+    let (o, _) = nested(&mut fx, "4711", &[]);
+    assert_eq!(refused(&o), "job run: --step ID is required: the id of the step in this project's plan/tree.jsonl this run serves (job step list), or --step none\n");
+    // an explicit --step is still checked, and is not the parent's
+    let (o, _) = nested(&mut fx, live, &["--step", "old-way"]);
+    assert_eq!(refused(&o), "job run: step old-way is dead; name a live step or none\n");
+    let (o, id) = nested(&mut fx, live, &["--step", "root"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let r = record(&fx, &id);
+    assert_eq!((r["step"].as_str(), r.get("step_from")), (Some("root"), None), "{r}");
+    // a parent registered before steps: the run serves none
+    let (o, id) = nested(&mut fx, old, &[]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let r = record(&fx, &id);
+    assert_eq!((r["step"].as_str(), r["step_from"].as_str()), (Some("none"), Some("parent 0101-000000-cccc")), "{r}");
+    // a run that may start by itself still says how long it takes
+    let (o, _) = nested(&mut fx, live, &["--auto-ok"]);
+    assert!(refused(&o).contains("--auto-ok needs an --eta"), "{}", text(&o.stderr));
+}

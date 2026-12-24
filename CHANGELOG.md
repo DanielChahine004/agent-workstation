@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- `job run` requires `--step ID` (a step of the project's `plan/tree.jsonl`, or `none`) and `--eta`; the record keeps the step and its short label. Records made before this still load and run again.
+- `job run` requires `--step ID` (a step of the project's `plan/tree.jsonl`, or `none`) and `--eta`; the record keeps the step and its short label. Records made before this still load and run again. A `job run` made by a running job may leave out both and takes that job's step.
+- `job run --queue`: when too little memory is free, the job waits for it instead of being refused.
 
 ## 0.1.0
 

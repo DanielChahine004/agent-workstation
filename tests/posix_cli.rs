@@ -230,3 +230,40 @@ fn a_memory_refusal_of_run_and_of_start_leaves_a_line_in_refusals_jsonl() {
     assert_eq!((got[1]["how"].as_str(), got[1]["project"].as_str(), got[1]["id"].as_str()), (Some("start"), Some("demo"), Some("1218-000001-aaaa")), "{}", got[1]);
     assert!(got[1]["why"].as_str().unwrap().starts_with("too little memory"), "{}", got[1]);
 }
+
+#[test]
+fn a_queued_run_short_of_memory_waits_in_its_runner_instead_of_being_refused() {
+    let mut fx = Fx::new("queue", &[("JOB_BACKEND", "posix"), ("JOBS_MEM_CAP", "12G")]);
+    // 11 GB of the 12 GB cap are kept for a job that has just started
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    fx.write_record(
+        "1218-000000-bbbb",
+        &format!(r#"{{"id":"1218-000000-bbbb","name":"just started","project":"demo","state":"running","cmd":"sleep 1","cwd":"/tmp","started":{now},"submitted":{now},"mem_need":{},"cgroup":"posix:none","after":[],"slice":"jobs-demo.slice"}}"#, 11u64 << 30),
+    );
+    let (o, _) = fx.run(&["--mem", "2G"], &["echo", "x"]);
+    assert_eq!(o.status.code(), Some(1), "{}{}", text(&o.stdout), text(&o.stderr));
+    assert!(text(&o.stderr).contains("refused: too little memory") && text(&o.stderr).contains("--queue"), "{}", text(&o.stderr));
+    let (o, id) = fx.run(&["--mem", "2G", "--queue"], &["echo", "after the wait"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let show = |fx: &Fx| -> serde_json::Value { serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap() };
+    let until = |fx: &Fx, state: &str| {
+        for _ in 0..200 {
+            let r = show(fx);
+            if r["state"] == state {
+                return r;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("{id} never reached {state}: {}", show(fx));
+    };
+    let r = until(&fx, "waiting");
+    assert!(r["mem_wait"].as_str().unwrap().starts_with("too little memory"), "{r}");
+    std::fs::remove_file(fx.state.join("jobs/1218-000000-bbbb.json")).unwrap();
+    until(&fx, "done");
+    // a job that can never fit is refused all the same
+    let (o, _) = fx.run(&["--mem", "900000G", "--queue"], &["echo", "x"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o.stdout));
+    assert!(text(&o.stderr).contains("can never fit"), "{}", text(&o.stderr));
+    let (o, _) = fx.run(&["--queue", "--force-mem"], &["echo", "x"]);
+    assert!(text(&o.stderr).contains("--queue and --force-mem"), "{}{}", text(&o.stdout), text(&o.stderr));
+}

@@ -3,7 +3,7 @@
 use super::args::Parsed;
 use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res};
 use super::text::{job_name, plain_problems, shlex_join, shlex_split};
-use crate::core::record::JobRecord;
+use crate::core::record::{is_job_id, JobRecord};
 use crate::core::tree::{self, TreeError};
 use crate::core::units::parse_size;
 use crate::core::when::{self, eta_seconds};
@@ -36,6 +36,25 @@ struct ServedStep {
     id: String,
     /// The step's `short` label at registration; None for `--step none`.
     short: Option<String>,
+}
+
+/// The job a `job run` is called from.
+enum Caller {
+    /// A live job: its command may leave out `--step` and `--eta`.
+    Job(Box<JobRecord>),
+    /// No job, so both flags are required. The text is what the refusal adds when `JOB_ID` names a job that does not count.
+    Outside(String),
+}
+
+/// The job this process runs in: the runner sets `JOB_ID` for every job's command. A `JOB_ID` that is not one of our ids
+/// (another scheduler's) is no job of ours.
+fn caller(ctx: &Ctx) -> Res<Caller> {
+    let Some(id) = crate::core::config::real_env("JOB_ID").filter(|i| is_job_id(i)) else { return Ok(Caller::Outside(String::new())) };
+    Ok(match ctx.state.read_job_opt(&id)? {
+        Some(r) if r.is_live() => Caller::Job(Box::new(r)),
+        Some(_) => Caller::Outside(format!(" (job {id} has ended, so its step does not carry over)")),
+        None => Caller::Outside(format!(" (JOB_ID names job {id}, which has no record in {})", ctx.state.jobs_dir().display())),
+    })
 }
 
 fn die<T>(msg: impl Into<String>) -> Res<T> {
@@ -345,8 +364,21 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     if !bad.is_empty() {
         eprintln!("job: --why should say in plain words what the run is for (it shows on the dashboard); found: {}", bad.join(", "));
     }
-    let Some(step) = p.val("step").filter(|s| !s.is_empty()) else {
-        return die("job run: --step ID is required: the id of the step in this project's plan/tree.jsonl this run serves (job step list), or --step none");
+    let (step_flag, eta) = (p.val("step").filter(|s| !s.is_empty()), p.val("eta").filter(|e| !e.is_empty()));
+    // a script of a running job was registered with that job's step and time: its own `job run` calls need not repeat them
+    let parent = match (step_flag, eta) {
+        (Some(_), Some(_)) => None,
+        _ => match caller(ctx)? {
+            Caller::Job(r) => Some(r),
+            Caller::Outside(note) => {
+                let missing = if step_flag.is_none() {
+                    "--step ID is required: the id of the step in this project's plan/tree.jsonl this run serves (job step list), or --step none"
+                } else {
+                    "--eta is required, like 40m or 1h30m"
+                };
+                return die(format!("job run: {missing}{note}"));
+            }
+        },
     };
     let mem = p.val("mem").map(String::from);
     if let Some(m) = mem.as_deref().filter(|m| !m.is_empty()) {
@@ -368,10 +400,12 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             Some(if ex.starts_with('/') { normpath(&ex) } else { normpath(&format!("{}/{ex}", current_dir()?.display())) })
         }
     };
-    let Some(eta) = p.val("eta").filter(|e| !e.is_empty()) else { return die("job run: --eta is required, like 40m or 1h30m") };
-    // an eta the tool cannot read would switch off the 2-hour review gate and the late and stuck checks
-    let Some(eta_s) = eta_seconds(eta) else { return die(format!("job run: --eta like 40m, 1h45m or 1.5h, not {}", py_repr(eta))) };
-    if eta_s > LONG_ETA_S && !review.as_deref().is_some_and(|r| Path::new(r).is_file()) {
+    let eta_s = eta.and_then(eta_seconds);
+    if let (Some(e), None) = (eta, eta_s) {
+        // an eta the tool cannot read would switch off the 2-hour review gate and the late and stuck checks
+        return die(format!("job run: --eta like 40m, 1h45m or 1.5h, not {}", py_repr(e)));
+    }
+    if eta_s.is_some_and(|s| s > LONG_ETA_S) && !review.as_deref().is_some_and(|r| Path::new(r).is_file()) {
         return die("job run: Runs over 2 hours need an independent review first (the `delegation` skill, independent review of big decisions). Save the review's findings to a file and pass --review FILE.");
     }
     // fallback: --nice is optional; 10 is its documented default
@@ -391,12 +425,17 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         return die("job run: --auto-ok and --needs-ok only go with --hold");
     }
     if p.flag("auto_ok") {
-        if eta_s > AUTO_OK_MAX_ETA_S {
+        let Some(s) = eta_s else { return die("job run: --auto-ok needs an --eta (a run that may start by itself must say how long it takes)") };
+        if s > AUTO_OK_MAX_ETA_S {
             return die("job run: --auto-ok is only for runs of 1 hour or less; this --eta is longer");
         }
         if gpu {
             return die("job run: --auto-ok does not go with --gpu (a GPU run starts only with your OK)");
         }
+    }
+    let queue = p.flag("queue");
+    if queue && p.flag("force_mem") {
+        return die("job run: --queue and --force-mem contradict: one waits for memory, the other starts without it");
     }
     let (out_given, disk_given) = (p.val("out").filter(|o| !o.is_empty()), p.val("disk").filter(|d| !d.is_empty()));
     if hold && !(out_given.is_some() && disk_given.is_some()) {
@@ -412,7 +451,16 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     if !cwd.is_dir() {
         return die(format!("job run: no such directory {}", cwd.display()));
     }
-    let step = served_step(step, &cwd)?;
+    // `step_from` is set when the step is the calling job's, which its record holds already checked
+    let (step, step_from) = match (step_flag, &parent) {
+        (Some(id), _) => (served_step(id, &cwd)?, None),
+        (None, Some(job)) => {
+            // fallback: a job registered before steps has none, and its scripts' runs must not break: they serve none
+            let id = job.str("step").unwrap_or(NO_STEP).to_string();
+            (ServedStep { id, short: job.str("step_short").map(String::from) }, Some(format!("parent {}", job.id())))
+        }
+        (None, None) => unreachable!("a run with no --step and no parent job was refused above"),
+    };
     if !p.flag("retry") {
         if let Some((n, last)) = retry_guard(ctx, &cmd, &cwd, on_name.as_deref())? {
             eprintln!("job: this command failed within a minute {n} times in the last hour (last: {last}). Fix the cause first, or add --retry to run it anyway.");
@@ -492,12 +540,12 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         ctx.state.log_refusal("run", Some(project.as_str()), None, &never);
         return die(format!("job run: refused: {never}."));
     }
-    if !hold && after.is_empty() && !gpu && !force_mem {
-        // a queued job (--after, --gpu) waits for memory instead
+    if !hold && after.is_empty() && !gpu && !force_mem && !queue {
+        // a queued job (--after, --gpu, --queue) waits for memory instead
         let kept = memcheck::promised(&jobs, "", when::now(), &|cg| crate::run::cgroup::held_or_gone(cg, be.cgroup_held(cg)));
         if let Some(why) = memcheck::problem(&probe, &reading, &need, kept) {
             ctx.state.log_refusal("run", Some(project.as_str()), None, &why);
-            return die(format!("job run: refused: {why}. Retry later, or add --hold or --after ID to register it, or --force-mem to start anyway."));
+            return die(format!("job run: refused: {why}. Retry later, or add --queue to start it when there is room, --hold or --after ID to register it, or --force-mem to start anyway."));
         }
     }
     ctx.state.ensure_dirs()?;
@@ -525,6 +573,9 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     rec.set("step", step.id);
     if let Some(short) = step.short {
         rec.set("step_short", short);
+    }
+    if let Some(from) = step_from {
+        rec.set("step_from", from);
     }
     if let Some(o) = out {
         rec.set("out", o);
@@ -554,6 +605,14 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     ctx.state.write_job(&g, &mut rec)?;
     drop(g);
+    if let Some(job) = &parent {
+        let taken = match (step_flag, eta) {
+            (None, None) => "--step and --eta taken from",
+            (None, Some(_)) => "--step taken from",
+            _ => "no --eta needed inside",
+        };
+        eprintln!("job run: {taken} job {}", job.id());
+    }
     Ok((rec, how))
 }
 

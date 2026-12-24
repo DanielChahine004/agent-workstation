@@ -13,8 +13,8 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 /// What `job again` copies from an ended job: the request, never the outcome.
-const AGAIN_KEYS: [&str; 28] = [
-    "cmd", "cwd", "project", "name", "name_set", "why", "step", "step_short", "by", "session", "eta", "gpu", "threads", "out", "disk", "mem_limit", "nice", "needs_ok", "review", "check", "score", "on", "code", "code_dir", "share", "fetch", "fetch_to", "run_cmd",
+const AGAIN_KEYS: [&str; 29] = [
+    "cmd", "cwd", "project", "name", "name_set", "why", "step", "step_short", "step_from", "by", "session", "eta", "gpu", "threads", "out", "disk", "mem_limit", "nice", "needs_ok", "review", "check", "score", "on", "code", "code_dir", "share", "fetch", "fetch_to", "run_cmd",
 ];
 
 pub fn purpose(rec: &JobRecord) -> String {
