@@ -1,0 +1,6 @@
+usage: job command ls [-h]
+
+The command cards and their results; an ended card is kept for a day.
+
+options:
+  -h, --help  show this help message and exit

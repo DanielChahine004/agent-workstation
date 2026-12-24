@@ -1255,6 +1255,13 @@ button.qbadge { flex: none; min-height: 0; padding: 1px 9px; border-radius: 999p
 .sgs.ok { color: var(--ok); } .sgs.bad { color: var(--bad); } .sgs.warn { color: var(--queue); }
 .sgs a { color: var(--accent); font-weight: 500; text-decoration: none; }
 .sgs .sgn { font-weight: 400; color: var(--muted); }
+/* command cards (reuse the Go card's look): the size of a deletion by folder, bars on one scale */
+#cc-list { margin-bottom: 0; }
+.ccb { display: grid; grid-template-columns: minmax(0, 9.5rem) minmax(0, 1fr) auto; gap: 5px 8px; align-items: center; font-size: 0.82rem; }
+.ccb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ccb i { display: block; height: 9px; } .ccb b { display: block; height: 100%; min-width: 1px; border-radius: 2px; background: var(--accent); }
+.ccb em { font-style: normal; text-align: right; color: var(--muted); }
+.ccf { max-height: 40vh; overflow-y: auto; overscroll-behavior: contain; }
 .sgnew { border: 1px dashed var(--faint); background: none; color: var(--muted); min-height: 44px; font-size: 0.95rem; }
 .sgnew:disabled { opacity: 0.55; }
 .sgfoot { margin: 0 2px; color: var(--muted); font-size: 0.82rem; }
@@ -1942,6 +1949,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   </section>
 
   <section class="sg" id="sg" data-tab="map" aria-label="Sessions ready to start">
+    <div id="cc-list" class="sg" hidden></div>
     <div id="sg-list"></div>
     <button type="button" class="sgnew" id="sg-new">+ New blank session</button>
   </section>
@@ -4781,6 +4789,87 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     await sgLoad();
   });
   sgLoad(); setInterval(() => { if (!document.hidden && !$("sg").hidden) sgLoad(); }, 2000);
+  // ---------- Command cards: a command an agent may not run itself; only the user's Run tap here runs it (POST /api/command/run with a one-use token)
+  const cc = { cards: [], open: new Map(), out: new Set(), busy: new Set(), err: "", sig: null };   // open: id -> the full file list once read
+  const ccSize = (b) => { const mb = b / 1048576; return mb >= 1024 ? (mb / 1024).toFixed(1) + " GB" : mb >= 1 ? Math.round(mb) + " MB" : Math.round(b / 1024) + " kB"; };
+  const ccN = (n) => n.toLocaleString("en") + (n === 1 ? " file" : " files");
+  const ccShown = async (r) => {   // sha256 of the fields drawn on the card: the server runs nothing else
+    if (!(window.crypto && crypto.subtle)) throw new Error("this page needs a secure connection (https or localhost) to run a command");
+    const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode([r.title, r.why, r.back, r.by, r.dir, r.text, r.program, r.effect ? r.effect.hash : ""].join("\0")));
+    return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  };
+  function ccCard(r) {
+    const e = r.effect, id = esc(r.id), plain = /^\/(usr\/)?bin\/[^/]+$/.test(r.program);
+    let h = `<div class="sgc" data-cc="${id}"><div class="sgt">${esc(r.title)}</div><div class="sgw">${esc(r.why)} &middot; asked by ${esc(r.by)}, ${sgHM(r.created)}</div>`
+      + `<div class="sgch"><span class="pl">${esc(r.dir)}</span>${plain ? "" : `<span>runs ${esc(r.program)}</span>`}</div><pre class="sgp open">${esc(r.text)}</pre>`;
+    if (r.status === "ready") {
+      const busy = cc.busy.has(r.id), files = cc.open.get(r.id);
+      if (e) {
+        const top = Math.max(1, ...e.groups.map((g) => g[1]));
+        h += `<div class="ccb">${e.groups.map(([n, b]) => `<span>${esc(n)}</span><i><b style="width:${(100 * b / top).toFixed(1)}%"></b></i><em>${ccSize(b)}</em>`).join("")}</div>`
+          + `<button type="button" class="sgr" data-cc-files="${id}">${files ? "Hide the files" : e.files === 1 ? "See the file" : `See all ${ccN(e.files)}`}</button>`
+          + (files ? `<pre class="sgp open ccf">${esc(files)}</pre>` : "");
+      } else h += `<div class="sgw">The workstation can't list what this changes: read the command.</div>`;
+      h += `<div class="sgw"><b>To get ${e && e.files !== 1 ? "them" : "it"} back:</b> ${esc(r.back)}</div>`
+        + `<div class="sgact"><button type="button" class="sgo" data-cc-run="${id}"${busy ? " disabled" : ""}>${busy ? "Checking\u2026" : "Run\u2026"}</button>`
+        + `<button type="button" class="sgd" data-cc-dismiss="${id}"${busy ? " disabled" : ""}>Dismiss</button></div>`;
+    } else if (r.status === "running") h += `<div class="sgs"><span>&#9679; Running since ${sgHM(r.claimed_t)}</span></div>`;
+    else {
+      const o = cc.out.has(r.id);
+      h += `<div class="sgs ${r.status === "done" ? "ok" : "bad"}"><span>&#9679; ${r.status === "done" ? "Done" : "Failed"} ${sgHM(r.done_t)}</span></div><div class="sgw">${esc(r.result)}${r.told ? ` ${esc(r.by)} was told.` : ""}</div>`
+        + (r.out ? `<button type="button" class="sgr" data-cc-out="${id}">${o ? "Hide the output" : "See the output"}</button>${o ? `<pre class="sgp open ccf">${esc(r.out)}</pre>` : ""}` : "")
+        + `<div class="sgact"><button type="button" class="sgd" data-cc-dismiss="${id}">Dismiss</button></div>`;
+    }
+    return h + "</div>";
+  }
+  function ccDraw() {
+    const shown = cc.cards.filter((r) => r.status !== "dismissed"), n = shown.filter((r) => r.status === "ready").length;
+    const sig = JSON.stringify([shown, [...cc.open.keys()], [...cc.out], [...cc.busy], cc.err]);
+    if (sig === cc.sig) return;   // nothing changed: a scroll or a tap in progress stays
+    cc.sig = sig;
+    const el = $("cc-list"), tops = new Map([...el.querySelectorAll(".sgc")].map((c) => [c.dataset.cc, (c.querySelector(".ccf") || {}).scrollTop || 0]));
+    el.hidden = !shown.length && !cc.err;
+    el.innerHTML = (shown.length ? `<h2 class="sg-h">${n ? `Commands ready to run &middot; ${n}` : "Commands"}</h2>` + shown.map(ccCard).join("") : "")
+      + (n ? `<p class="sgfoot">Run does exactly the command shown, on the PC. Only your tap can start it.</p>` : "")
+      + (cc.err ? `<p class="sgfoot" role="alert" style="color:var(--bad)">${esc(cc.err)}</p>` : "");
+    for (const c of el.querySelectorAll(".sgc")) { const f = c.querySelector(".ccf"); if (f) f.scrollTop = tops.get(c.dataset.cc) || 0; }
+  }
+  async function ccLoad() {
+    try {
+      const r = await fetch("/api/commands", { cache: "no-store" });
+      if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+      const was = new Map(cc.cards.map((x) => [x.id, x.effect && x.effect.hash]));
+      cc.cards = (await r.json()).cards; cc.err = "";
+      for (const x of cc.cards) if (was.has(x.id) && was.get(x.id) !== (x.effect && x.effect.hash)) cc.open.delete(x.id);   // a new list: the opened one is out of date
+    } catch (e) { cc.err = "The command cards could not be read: " + e.message; }
+    ccDraw();
+  }
+  document.addEventListener("click", async (ev) => {
+    const t = ev.target.closest("[data-cc-run], [data-cc-dismiss], [data-cc-files], [data-cc-out]");
+    if (!t) return;
+    const d = t.dataset, id = d.ccRun || d.ccDismiss || d.ccFiles || d.ccOut, r = cc.cards.find((x) => x.id === id);
+    if (!r || cc.busy.has(id)) return;
+    if (d.ccOut) { if (cc.out.has(id)) cc.out.delete(id); else cc.out.add(id); ccDraw(); return; }
+    if (d.ccFiles && cc.open.has(id)) { cc.open.delete(id); ccDraw(); return; }
+    try {
+      if (d.ccFiles) {
+        const a = await fetch(`/api/command-files/${encodeURIComponent(id)}`, { cache: "no-store" });
+        if (!a.ok) throw new Error(await a.text());
+        const f = await a.json();
+        cc.open.set(id, (f.same ? "" : "These files changed since the card was made.\n") + f.files.map(([p, b]) => `${ccSize(b)}  ${p}`).join("\n") + (f.more ? `\n${f.more.toLocaleString("en")} more, not listed here` : ""));
+        ccDraw(); return;
+      }
+      if (d.ccRun) {
+        const e = r.effect, shown = await ccShown(r);   // what the card shows now, before the question: a change while it is open is refused
+        if (!(await ask(e ? `Delete ${ccN(e.files)}?` : "Run this command?", e ? `${ccSize(e.bytes)} in ${e.base}. This can't be undone.` : r.text, e ? "Delete files" : "Run", true))) return;
+        cc.busy.add(id); ccDraw();
+        await sgPost("/api/command/run", { id, shown }, true);
+      } else { cc.busy.add(id); ccDraw(); await sgPost("/api/command/dismiss", { id }); }
+    } catch (e) { toast("Not done: " + e.message); }
+    cc.busy.delete(id);
+    await ccLoad();
+  });
+  ccLoad(); setInterval(() => { if (!document.hidden && !$("sg").hidden) ccLoad(); }, 2000);
   // ---------- Voice asks: acts the voice tool wants to run wait here for a tap (GET /api/voice-acts; the buttons POST /api/voice-acts/<id>/approve|refuse
   // with a one-use token from GET /api/nudge-template). The card is its own element, so the status redraw does not touch it; the list is
   // redrawn only when the set of acts changes, and the time left is a text update once a second from the server's clock.

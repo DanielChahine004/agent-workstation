@@ -245,6 +245,15 @@ pub static SESSION_PROPOSE: Spec = Spec {
     optional_pos: 0,
     remainder: false,
 };
+pub static COMMAND_PROPOSE: Spec = Spec {
+    cmd: "command propose",
+    opts: &[HELP, o(&["--title"], "title", Kind::Value), o(&["--why"], "why", Kind::Value), o(&["--back"], "back", Kind::Value), o(&["--dir"], "dir", Kind::Value), o(&["--by"], "by", Kind::Value)],
+    pos: &["command"],
+    optional_pos: 0,
+    remainder: true,
+};
+pub static COMMAND_LS: Spec = Spec { cmd: "command ls", opts: &[HELP], pos: &[], optional_pos: 0, remainder: false };
+pub static COMMAND_DISMISS: Spec = Spec { cmd: "command dismiss", opts: &[HELP], pos: &["id"], optional_pos: 0, remainder: false };
 pub static SESSION_LS: Spec = Spec { cmd: "session ls", opts: &[HELP], pos: &[], optional_pos: 0, remainder: false };
 pub static SESSION_DISMISS: Spec = Spec { cmd: "session dismiss", opts: &[HELP], pos: &["id"], optional_pos: 0, remainder: false };
 pub static USE: Spec = Spec { cmd: "use", opts: &[HELP, o(&["--fork"], "fork", Kind::Value), o(&["--no-restart"], "no_restart", Kind::Flag)], pos: &["tag"], optional_pos: 0, remainder: false };

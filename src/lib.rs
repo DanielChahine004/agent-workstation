@@ -3,6 +3,7 @@
 pub mod cli;
 pub mod agents;
 pub mod core;
+pub mod cmdcard;
 pub mod gocard;
 pub mod loops;
 pub mod push;

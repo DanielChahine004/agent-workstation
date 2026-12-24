@@ -13,6 +13,7 @@ pub mod add_machine;
 pub mod backup;
 pub mod claude_files;
 pub mod cluster;
+pub mod commands;
 pub mod connector;
 pub mod docs;
 pub mod gpu_users;

@@ -80,6 +80,8 @@ def main():
                                    "pid": 123, "started": now - 3600, "status_t": now, "model": "claude-opus-4", "ctx": 50000, "ctx_limit": 200000, "state": "working",
                                    "activity": {}, "jobs": [], "summary": "made-up work", "closed": False, "project": "alpha", "last_t": now - 5}]
                 return self.send(200, json.dumps(body).encode(), "application/json")
+            if path == "/api/commands":   # the command cards (Rust only): none waiting
+                return self.send(200, b'{"cards": []}', "application/json")
             if path == "/api/session-go":   # the Go card's list (a route of Python's main, not in the 36e2476 goldens): none proposed
                 return self.send(200, json.dumps({"records": [], "wsl_cli": {"version": "2.1.345"}, "new_dir": "/made/up/folder"}).encode(), "application/json")
             if path == "/api/apps":   # the Apps tab's tiles: Python's recorded answer (golden/dropped holds it since the route was once dropped)

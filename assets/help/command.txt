@@ -1,0 +1,10 @@
+usage: job command [-h] {propose,ls,dismiss} ...
+
+A command you may not run yourself, run by the user's tap on the dashboard.
+
+  propose     file a card: job command propose --title T --why W --back B [--dir D] -- CMD ...
+  ls          the cards and their results
+  dismiss     drop a card
+
+options:
+  -h, --help  show this help message and exit

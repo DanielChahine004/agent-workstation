@@ -64,6 +64,8 @@ pub struct Config {
     pub project_aliases: Vec<(String, String)>,
     /// Machines `job run --on` never uses, whatever the machine list says (`never_on`): hosts that banned this PC.
     pub never_on: Vec<String>,
+    /// Text no command card may hold, nor the address of a remote it pushes to (`command_never`), matched without case.
+    pub command_never: Vec<String>,
     /// SSH aliases of the cluster machines drawn on the Map (`cluster_nodes`); none means no cluster view.
     pub cluster_nodes: Vec<String>,
     /// The name the Map prints over the cluster view (`cluster_label`).
@@ -162,6 +164,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("cluster_label", "JOB_CLUSTER_LABEL", Kind::Str),
     ("coordinator_session", "JOB_COORDINATOR_SESSION", Kind::Str),
     ("never_on", "JOB_NEVER_ON", Kind::StrList),
+    ("command_never", "JOB_COMMAND_NEVER", Kind::StrList),
 ];
 
 /// A value from the file or the environment, before it is typed.
@@ -381,6 +384,7 @@ impl Config {
             project_aliases: text_table(&table, "project_aliases", file_name)?,
             // fallback: optional config key: absent means no machine is banned
             never_on: t.strs("never_on")?.unwrap_or_default(),
+            command_never: t.strs("command_never")?.unwrap_or_default(), // fallback: unset, only the built-in refusals hold
             // fallback: optional config key: absent means no cluster
             cluster_nodes: t.strs("cluster_nodes")?.unwrap_or_default(),
             // fallback: optional config key: absent means its documented default
@@ -703,8 +707,9 @@ mod tests {
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
                     backups_dir=\"/bd\"\nbackups_keep=3\nmachines_file=\"/m.toml\"\n\
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
-                    apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\n";
-        assert_eq!(KEYS.len(), 41);
+                    apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\n";
+        assert_eq!(KEYS.len(), 42);
+        assert_eq!(cfg(Some(file), &[HOME]).unwrap().command_never, ["x/"]);
         let c = cfg(Some(file), &[HOME]).unwrap();
         assert_eq!(c.backups_keep, 3);
         assert_eq!(c.machines_file, Path::new("/m.toml"));

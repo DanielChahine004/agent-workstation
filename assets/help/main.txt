@@ -47,6 +47,8 @@ positional arguments:
                         connector.py); voice may answer selector questions while the switch
                         Answer by voice is on
     who                 every standing agent session: what it is responsible for and its Now: line
+    command             file a command you may not run (a deletion, a force-push) for the user
+                        to run by a tap (propose, ls, dismiss)
     loop                let chosen projects keep working while you are away (on, off, status,
                         log)
     upstream            watch the upstream PRs, issues and Bugzilla reports in the bug ledger

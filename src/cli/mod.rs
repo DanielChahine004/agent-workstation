@@ -124,6 +124,11 @@ fn python_cli(cmd: &str, args: &[String]) -> Res<i32> {
 
 fn run(args: &[String]) -> Res<i32> {
     let cmd = args[0].as_str();
+    if cmd == "command" {
+        let ctx = Ctx::load()?;
+        ctx.state.ensure_dirs()?;
+        return crate::cmdcard::cli::cmd_command(&ctx, &args[1..]);
+    }
     if cmd == "session" {
         let ctx = Ctx::load()?;
         ctx.state.ensure_dirs()?;

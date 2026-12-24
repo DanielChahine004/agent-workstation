@@ -1,0 +1,16 @@
+usage: job command propose [-h] --title TITLE --why WHY --back BACK [--dir DIR]
+                           [--by BY] -- COMMAND ...
+
+Files a card and runs nothing. The user sees the exact command, your reason and, for rm and
+git clean, every file it would delete; Run on the card runs it, and you get the result as a message.
+One plain command by a compiled program: no shell, script, sudo, pipe or wrapper (register a script
+with job run --hold). Refused: sealed or frozen folders, .git, Claude's own settings, hooks and
+rules, the workstation's own records, and whatever the config key command_never names.
+
+options:
+  -h, --help     show this help message and exit
+  --title TITLE  what it does, in the user's words (80 characters)
+  --why WHY      what it is for (300 characters)
+  --back BACK    how to get back what it removes or changes (300 characters)
+  --dir DIR      the folder it runs in (default: this one)
+  --by BY        your session's title

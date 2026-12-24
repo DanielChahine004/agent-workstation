@@ -106,6 +106,7 @@ fn route_body_limit(path: &str) -> Option<usize> {
         "/api/setup/phone" => Some(super::setup::BODY_MAX),
         "/api/setup/machine" => Some(super::add_machine::BODY_MAX),
         "/api/versions/use" | "/api/versions/mode" | "/api/versions/fork" => Some(super::versions::BODY_MAX),
+        "/api/command/run" | "/api/command/dismiss" => Some(super::commands::BODY_MAX),
         "/api/session/go" | "/api/session/new" | "/api/session/dismiss" => Some(super::agents_api::SESSION_BODY_MAX),
         p => super::nudge::body_limit(p).or_else(|| super::docs::routes::body_limit(p)).or_else(|| super::connector::body_limit(p)).or_else(|| super::voice_act::body_limit(p)).or_else(|| super::voice_question::body_limit(p)),
     }
@@ -148,6 +149,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         "/api/routes" => Out::json(200, &super::route_list::to_json()).header("Cache-Control", "no-cache"),
         "/api/setup" => super::setup::get(app),
         "/api/versions" => super::versions::get(app),
+        "/api/commands" => super::commands::list(app),
         "/api/session-go" => super::agents_api::session_go_get(app), // the Go card's records
         "/api/nudge-template" => super::nudge::template_route(app, when::now()),
         "/api/job-news" => job_news(app, req),
@@ -168,6 +170,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         },
         "/api/repos" => Out::json(200, &app.repos.info(app)).header("Cache-Control", "no-cache"),
         "/api/disk-tree" => disk_tree(app, req),
+        p if p.starts_with("/api/command-files/") => super::commands::files(app, &p["/api/command-files/".len()..]),
         p if p.starts_with("/api/log/") => log(app, req),
         p if p.starts_with("/fonts/") && font_name(p) => match a.fonts.get(&p[1..]) {
             Some(f) => asset_reply(req, &f.body, &f.etag, "font/woff2", "public, max-age=31536000, immutable", false, &[]),
@@ -467,6 +470,9 @@ fn post(app: &Arc<App>, req: &Req) -> Out {
     let path = req.path();
     if let Some(id) = path.strip_prefix("/api/open-session/").filter(|i| !i.is_empty() && !i.contains('/')) {
         return super::agents_api::open_session(app, req, id);
+    }
+    if matches!(path.as_str(), "/api/command/run" | "/api/command/dismiss") {
+        return super::commands::post(app, req, &path);
     }
     if matches!(path.as_str(), "/api/session/go" | "/api/session/new" | "/api/session/dismiss") {
         return super::agents_api::session_post(app, req, &path);
