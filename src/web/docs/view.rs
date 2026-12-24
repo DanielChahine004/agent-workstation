@@ -396,6 +396,16 @@ pub fn snapshot(st: &mut ViewState, env: &ViewEnv) -> Result<(String, Vec<Value>
         } else {
             m.remove("tree_wait");
         }
+        // when the tree was last edited: the card's "last changed" time counts it with the file's sections
+        // fallback: a tree file that just went, or cannot be read, has no time; the map shows a read error
+        match std::fs::metadata(d.join("plan").join("tree.jsonl")).ok().filter(|_| has_tree) {
+            Some(t) => {
+                m.insert("tree_t".into(), json!(t.mtime() as f64 + t.mtime_nsec() as f64 / 1e9));
+            }
+            None => {
+                m.remove("tree_t");
+            }
+        }
         out.push(row.clone());
         new.insert(name.clone(), Cached { key, tv, row });
     }

@@ -2050,7 +2050,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
               if (j === skip || !L[j].trim()) continue;
               r.has = true; if (!fence && /^\s*([-*]|\d+[.)])\s+\[[ xX]\]/.test(L[j])) r.task = true; }
             return r; };
-          const dot = (on) => `<i class="pddot" aria-label="Changed since you last looked"${on ? "" : " hidden"}></i>`, age = `<span class="pdage" data-t="${+(sec.ts || sec.t) || 0}"></span>`;   // ts: newest change under the heading too
+          const dot = (on) => `<i class="pddot" aria-label="Changed since you last looked"${on ? "" : " hidden"}></i>`, age = `<span class="pdage" data-t="${Math.max(+(sec.ts || sec.t) || 0, +sec.tt || 0)}"></span>`;   // ts: newest change under the heading too; tt: the same with the Now line
           let sum, nowLine = -1, body = null;
           if (tab) {
             // An agent's tab (it has a session line): dot, title, age, unread dot, Claude button; then its Now: line and the stale note as full-width lines.
@@ -6116,7 +6116,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (c.style.getPropertyValue("--bc") !== bc) c.style.setProperty("--bc", bc);
     setText(p.name, (doc && doc.label) || name);
     setText(p.count, v && v.n ? `${v.done}/${v.n}` : "");
-    const secs = doc && Array.isArray(doc.secs) ? doc.secs : [], pend = doc ? pdPendNow(doc) : new Set(), nnew = secs.filter((x) => x.new && !pend.has(x.key)).length, newest = Math.max(0, ...secs.map((x) => +x.t || 0));
+    const secs = doc && Array.isArray(doc.secs) ? doc.secs : [], pend = doc ? pdPendNow(doc) : new Set(), nnew = secs.filter((x) => x.new && !pend.has(x.key)).length, treeT = (doc && +doc.tree_t) || 0,
+      newest = Math.max(0, treeT, ...secs.map((x) => Math.max(+x.t || 0, +x.tt || 0)));   // every edit counts: sections, Now lines (tt) and the decision tree
     setText(p.nnew, nnew ? `${nnew} new` : ""); setHide(p.nnew, !nnew);
     const nwt = (doc && Array.isArray(doc.waiting) ? doc.waiting.length : 0) + (doc && doc.tree_wait > 0 ? doc.tree_wait : 0);   // items under "Waiting on you" in this project's file, and the tree's steps that wait on you
     setText(p.wait, nwt ? `${nwt} waiting` : ""); setHide(p.wait, !nwt);
@@ -6128,6 +6129,10 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (p.head.getAttribute("aria-expanded") !== String(open)) p.head.setAttribute("aria-expanded", String(open));
     setHide(p.view, !open);
     if (open) pdPatch(p.view, !doc ? "" : v ? v.html : `<p class="hint warn">${esc(doc.error || "correspondence.md can't be shown")}</p>`, name);
+    if (open && treeT && ses.length === 1) {   // one session in the file: the tree is its work, so its heading counts tree edits (with several, a step does not say whose it is)
+      const h = p.view.querySelector("[data-ses]"), e = h && h.closest("summary") && h.closest("summary").querySelector(".pdage");
+      if (e && treeT > +e.dataset.t) e.dataset.t = treeT;
+    }
     if (open) { pdSes(p.view); pdAges(p.view); pdInView(c, doc); }
   }
   function renderCorr(st) {   // the section: shown when there are documents (not for an MCP feed or an older server)
