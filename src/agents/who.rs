@@ -287,6 +287,16 @@ mod tests {
         assert!(line(&out[0], 1000.0).contains("18 compactions: replace"), "{}", line(&out[0], 1000.0));
     }
 
+    // Expected values: the counts typed in below; `COMPACT_SOON` (10) is below 11 and above 3.
+    #[test]
+    fn a_loosely_matching_idle_session_does_not_flag_the_headings_own() {
+        let r = parse_roster("| Session title | Responsible for | Message when |\n|---|---|---|\n| Harbour Keeper X | the boats | one leaks |\n");
+        let heads = vec![Heading { title: "Harbour Keeper X".into(), sid: Some("a".into()), now: Some("working".into()), t: 1000.0, file: "/p/correspondence.md".into(), mtime: 1000.0 }];
+        let live = vec![("Harbour Keeper X".to_string(), "a".to_string(), 3usize), ("HARBOUR KEEPER".to_string(), "b".to_string(), 11usize)];
+        let out = rows(&r, &heads, &live, 1000.0);
+        assert!(!line(&out[0], 1000.0).contains("compactions"), "{}", line(&out[0], 1000.0));
+    }
+
     #[test]
     fn a_retired_session_is_no_roster_rows_session() {
         let r = parse_roster("| Session title | Responsible for | Message when |\n|---|---|---|\n| Net mender | the nets | one tears |\n");
