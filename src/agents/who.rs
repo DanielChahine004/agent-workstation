@@ -110,7 +110,10 @@ pub fn rows(roster: &[RosterRow], heads: &[Heading], agents: &[Live], now: f64) 
             }
         }
         let has = best.is_some_and(|h| h.now.is_some());
-        let n = live.iter().map(|ag| ag.2).max().unwrap_or(0); // fallback: no live session has no compactions
+        // The heading's own session, when it is live, is the row's session: a retired namesake's count must not flag its successor.
+        let own: Vec<&&Live> = live.iter().filter(|ag| best.and_then(|h| h.sid.as_ref()) == Some(&ag.1)).collect();
+        let counted: Vec<&&Live> = if own.is_empty() { live.iter().collect() } else { own };
+        let n = counted.iter().map(|ag| ag.2).max().unwrap_or(0); // fallback: no live session has no compactions
         let mut flags: Vec<String> = vec![];
         if n >= COMPACT_SOON {
             flags.push(format!("{n} compactions: replace {}", compact_flag(n)));
@@ -270,6 +273,18 @@ mod tests {
         let out = rows(&r, &heads, &live, 1000.0 + 2.0 * 86400.0);
         assert_eq!(line(&out[0], 1000.0 + 2.0 * 86400.0), "- PR manager [11 compactions: replace soon; live, Now line 48 h old]: Pull requests on upstream. Now (2 d ago): watching two PRs");
         assert_eq!(line(&out[1], 1000.0), "- Workstation manager [no live session]: the app. Now: none written");
+    }
+
+    // Expected values: the counts typed in below; `COMPACT_SOON` (10) is below 18 and above 1.
+    #[test]
+    fn a_retired_namesake_does_not_flag_its_successor() {
+        let r = parse_roster("| Session title | Responsible for | Message when |\n|---|---|---|\n| Workstation manager | the app | it breaks |\n");
+        let head = |sid: Option<&str>| vec![Heading { title: "Workstation manager".into(), sid: sid.map(str::to_string), now: Some("working".into()), t: 1000.0, file: "/p/correspondence.md".into(), mtime: 1000.0 }];
+        let live = vec![("Workstation manager".to_string(), "old".to_string(), 18usize), ("Workstation manager".to_string(), "new".to_string(), 1usize)];
+        let out = rows(&r, &head(Some("new")), &live, 1000.0);
+        assert!(!line(&out[0], 1000.0).contains("compactions"), "{}", line(&out[0], 1000.0));
+        let out = rows(&r, &head(None), &live, 1000.0);
+        assert!(line(&out[0], 1000.0).contains("18 compactions: replace"), "{}", line(&out[0], 1000.0));
     }
 
     #[test]
