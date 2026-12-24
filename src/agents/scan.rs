@@ -389,8 +389,9 @@ impl Agents {
                 };
                 let sid = s_of(&d, "sessionId");
                 if d.is_object() && !sid.is_empty() && !is_classifier_session(&d) && self.alive(host, pid, &d) {
-                    // one session open in two processes: the one with a claude.ai link is shown, then the one started last
-                    let rank = |d: &Value| (truthy(d.get("bridgeSessionId")), d.get("startedAt").and_then(Value::as_f64).unwrap_or(0.0)); // fallback: an entry with no start time counts as the oldest
+                    // one session open in two processes: the one that waits for the user is shown (a link to the other would open a chat
+                    // without the question), then the one with a claude.ai link, then the one started last
+                    let rank = |d: &Value| (s_of(d, "status") == "waiting", truthy(d.get("bridgeSessionId")), d.get("startedAt").and_then(Value::as_f64).unwrap_or(0.0)); // fallback: an entry with no start time counts as the oldest
                     if live.get(sid).is_none_or(|(_, kept)| rank(&d) >= rank(kept)) {
                         live.insert(sid.to_string(), (host.clone(), d.clone()));
                     }

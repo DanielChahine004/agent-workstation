@@ -136,6 +136,30 @@ fn a_session_open_in_two_processes_keeps_its_claude_link() {
 }
 
 #[test]
+fn of_two_copies_of_a_session_the_one_that_waits_for_the_user_is_shown() {
+    // 24 Dec 2026: the selector was up in the desktop app's copy, and the card opened the linked copy, where no question was
+    let (f, _p, agents) = fixture("twicewait");
+    let reg = f.home.join(".claude/sessions");
+    let files: Vec<_> = pids(&f).iter().map(|p| reg.join(format!("{p}.json"))).collect();
+    let read = |p: &Path| serde_json::from_str::<Value>(&std::fs::read_to_string(p).unwrap()).unwrap();
+    let id = read(&files[0])["sessionId"].clone();
+    for (round, (waits, answered)) in [(0usize, false), (1, false), (1, true)].into_iter().enumerate() {
+        for (i, p) in files.iter().enumerate() {
+            let mut d = read(p);
+            d["sessionId"] = id.clone();
+            d["status"] = json!(if i == waits && !answered { "waiting" } else { "idle" });
+            d["bridgeSessionId"] = if i == waits { Value::Null } else { json!("session_linked") };
+            std::fs::write(p, d.to_string()).unwrap();
+        }
+        let (rows, _) = agents.scan(&[], NOW + 10.0 * (round + 1) as f64);
+        let row = rows.iter().find(|r| r["id"] == id).unwrap();
+        let shown = if answered { 1 - waits } else { waits };
+        assert_eq!(row["pid"], pids(&f)[shown], "waits {waits}, answered {answered}");
+        assert_eq!(row["open_url"].is_null(), !answered, "no link that opens the wrong copy");
+    }
+}
+
+#[test]
 fn a_registry_file_that_cannot_be_parsed_is_an_agent_row_with_its_error_and_the_other_agents_stay() {
     // stage 5 merge review 2: a damaged session file left its agent out of the list with no word anywhere
     let (f, _p, agents) = fixture("badreg");
