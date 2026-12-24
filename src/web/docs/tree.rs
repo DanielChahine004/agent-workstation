@@ -1,13 +1,15 @@
 //! `GET /api/tree/<p>`, `GET /api/tree/<p>/step/<id>`, `POST /api/tree/<p>/step/<id>/approve|answer`: the decision tree of a
 //! project (`core/tree.rs`). The caller has already checked Host and, for a POST, CSRF (the page's own header): `ok` and
-//! `reply` are written only here. These POSTs are weight `never` in the route list, so voice cannot tap for the user.
+//! `reply` are written only here. `approve` is weight `never` in the route list, so voice cannot tap for the user; `answer` is
+//! open to voice except where `core/tap_only.rs` asks for a tap.
 
 use super::files::doc_file;
 use super::util::{quote_all, unquote_strict};
 use super::Docs;
+use crate::core::tap_only::By;
 use crate::core::tree::{self, Step, TreeError};
 use crate::web::http::{Out, Req};
-use crate::web::routes::read_body;
+use crate::web::routes::{actor, read_body, PAGE_ACTOR};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -87,7 +89,8 @@ pub fn post(docs: &Docs, req: &Req, seg: &str, id: &str, answer: bool) -> Out {
         };
         let text = body.get("text").and_then(Value::as_str).filter(|t| !t.trim().is_empty() && t.chars().count() <= tree::REPLY_MAX);
         let Some(text) = text else { return Out::text(400, &format!("send {{\"text\": ...}} of 1 to {} characters", tree::REPLY_MAX)) };
-        tree::answer(&dir, &id, text)
+        let by = if actor(req) == PAGE_ACTOR { By::Tap } else { By::Voice };
+        tree::answer(&dir, &id, text, by)
     } else {
         tree::approve(&dir, &id)
     };
