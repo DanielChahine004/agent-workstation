@@ -70,6 +70,12 @@ pub struct Config {
     pub cluster_label: String,
     /// Title of the session that is never nudged (`coordinator_session`).
     pub coordinator_session: String,
+    /// The stand-in of `job loop` (`[loop] models`): the models asked in turn; the first that answers decides.
+    pub loop_models: Vec<String>,
+    /// The model that tries to break the stand-in's decision (`[loop] challenger`).
+    pub loop_challenger: String,
+    /// The user's concerns the stand-in reads (`[loop] concerns`); none means the stand-in refuses to answer.
+    pub loop_concerns: Option<PathBuf>,
     /// GitHub `OWNER/REPO` whose releases are the main line of the Versions page (`update_repo`).
     pub update_repo: String,
     /// Forks added with `job version fork add OWNER/REPO` (`forks`): their releases hang below the main tag they are based on.
@@ -278,7 +284,7 @@ impl Config {
             None => toml::Table::new(),
         };
         for k in table.keys() {
-            if !KEYS.iter().any(|(name, ..)| name == k) && k != "project_labels" && k != "project_aliases" {
+            if !KEYS.iter().any(|(name, ..)| name == k) && k != "project_labels" && k != "project_aliases" && k != "loop" {
                 return Err(Error::Config(format!("unknown key `{k}` in {file_name}")));
             }
         }
@@ -291,6 +297,7 @@ impl Config {
             }
         }
         let t = Typed { raw, home: &home };
+        let (loop_models, loop_challenger, loop_concerns) = loop_table(&table, &home, file_name)?;
 
         // fallback: optional config key: absent means its documented default
         let xdg_state = env_nonempty(env, "XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/state"));
@@ -298,6 +305,9 @@ impl Config {
         // fallback: optional config key: absent means its documented default
         let port = t.u32("port", 1, 65535)?.unwrap_or(8765);
         Ok(Config {
+            loop_models,
+            loop_challenger,
+            loop_concerns,
             // fallback: optional config key: absent means its documented default
             state_dir: absolute(t.path("state_dir")?.unwrap_or_else(|| xdg_state.join("job")), "state_dir")?,
             // fallback: optional config key: absent means its documented default
@@ -389,6 +399,27 @@ impl Config {
             None => Ok(mem_total_bytes()? / 4 * 3),
         }
     }
+}
+
+/// `[loop]`: `models`, `challenger`, `concerns`; any other key, or a value of the wrong kind, is an error naming it.
+fn loop_table(table: &toml::Table, home: &Path, file_name: &str) -> Result<(Vec<String>, String, Option<PathBuf>)> {
+    let bad = |m: &str| Error::Config(format!("[loop] in {file_name}: {m}"));
+    let (mut models, mut challenger, mut concerns) = (vec!["fable".to_string(), "opus".to_string()], "opus".to_string(), None);
+    let Some(v) = table.get("loop") else { return Ok((models, challenger, concerns)) };
+    for (k, v) in v.as_table().ok_or_else(|| bad("must be a table"))? {
+        match k.as_str() {
+            "models" => {
+                // fallback: a value that is not a list of names is reported as an error below
+                let list: Option<Vec<String>> = v.as_array().and_then(|a| a.iter().map(|x| x.as_str().map(String::from)).collect());
+                // fallback: an empty or ill-typed list is refused with its key
+                models = list.filter(|l| !l.is_empty()).ok_or_else(|| bad("`models` must be a non-empty list of model names"))?;
+            }
+            "challenger" => challenger = v.as_str().ok_or_else(|| bad("`challenger` must be a model name"))?.to_string(),
+            "concerns" => concerns = Some(absolute(expand(v.as_str().ok_or_else(|| bad("`concerns` must be a path"))?, home, "loop.concerns")?, "loop.concerns")?),
+            other => return Err(bad(&format!("unknown key `{other}`"))),
+        }
+    }
+    Ok((models, challenger, concerns))
 }
 
 /// A table of text values (`[project_labels]`, `[project_aliases]`) in file order; absent means empty, anything else is an error naming the key.

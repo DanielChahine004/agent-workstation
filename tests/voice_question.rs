@@ -88,8 +88,11 @@ impl Fx {
     }
     /// An ask held on its own thread.
     fn hold(&self, tool_use_id: &str) -> std::thread::JoinHandle<(u16, Value)> {
+        self.hold_with(tool_use_id, questions())
+    }
+    fn hold_with(&self, tool_use_id: &str, questions: Value) -> std::thread::JoinHandle<(u16, Value)> {
         let app = Arc::clone(&self.app);
-        let req = Fx::ask_req(&json!({"session_id": SID, "tool_use_id": tool_use_id, "questions": questions()}), &[]);
+        let req = Fx::ask_req(&json!({"session_id": SID, "tool_use_id": tool_use_id, "questions": questions}), &[]);
         std::thread::spawn(move || {
             let out = handle(&app, &req);
             (out.code, serde_json::from_slice(&out.body).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&out.body).into_owned())))
@@ -275,4 +278,88 @@ fn voice_may_answer_a_waiting_step_but_not_approve_one() {
     let written: Value = serde_json::from_str(std::fs::read_to_string(&tree).unwrap().lines().nth(1).unwrap()).unwrap();
     assert_eq!(written["reply"]["text"], json!("left"));
     assert_eq!(ROUTES.iter().find(|r| r.path == "/api/tree/<project>/step/<id>/approve").unwrap().weight, "never");
+}
+
+/// A root and one waiting step `c`: a harmless one, with `change` laid over it (the words are from the hook's list).
+fn waiting_step(f: &Fx, change: &Value) -> PathBuf {
+    let tree = f.dir.join("Code/demo/plan/tree.jsonl");
+    let root = json!({"id": "r", "parent": null, "state": "kept", "short": "root", "title": "Root", "result": "works"});
+    let mut step = json!({"id": "c", "parent": "r", "state": "open", "short": "child", "title": "A child", "result": "running", "wait": "Which?", "options": ["left", "right"]});
+    for (k, v) in change.as_object().unwrap() {
+        step[k.as_str()] = v.clone();
+    }
+    std::fs::write(&tree, format!("{root}\n{step}\n")).unwrap();
+    tree
+}
+
+/// Each place a step can name an action that is hard to undo, and the answer sent to it.
+fn tap_only_steps() -> Vec<(Value, &'static str)> {
+    vec![
+        (json!({"title": "Merge the branch"}), "left"),
+        (json!({"short": "Delete the old runs?"}), "left"),
+        (json!({"question": "Do we force-push the branch?"}), "left"),
+        (json!({"wait": "Post the report upstream?"}), "left"),
+        (json!({"options": ["merge it", "right"]}), "right"),
+        (json!({}), "yes, wipe the disk"),
+    ]
+}
+
+#[test]
+fn voice_may_not_answer_a_step_that_names_something_hard_to_undo() {
+    let f = fx("step_tap_only", Duration::from_secs(60));
+    for (change, text) in tap_only_steps() {
+        let tree = waiting_step(&f, &change);
+        let before = std::fs::read_to_string(&tree).unwrap();
+        let v = f.voice("/api/tree/demo/step/c/answer", json!({"text": text}));
+        assert_eq!(v["status"], json!(409), "{change} {text}: {v}");
+        assert!(v["result"].as_str().unwrap().contains("needs a tap in the app"), "{v}");
+        assert_eq!(std::fs::read_to_string(&tree).unwrap(), before, "{change} {text}: nothing is written");
+    }
+}
+
+#[test]
+fn the_pages_own_tap_answers_every_such_step() {
+    let f = fx("step_tapped", Duration::from_secs(60));
+    for (change, text) in tap_only_steps() {
+        let tree = waiting_step(&f, &change);
+        assert_eq!(f.page("/api/tree/demo/step/c/answer", &json!({"text": text})), (200, json!({"ok": true})), "{change} {text}");
+        let written: Value = serde_json::from_str(std::fs::read_to_string(&tree).unwrap().lines().nth(1).unwrap()).unwrap();
+        assert_eq!(written["reply"]["text"], json!(text));
+    }
+}
+
+#[test]
+fn voice_cannot_approve_a_step_and_the_tap_can() {
+    let f = fx("step_approve", Duration::from_secs(60));
+    let tree = waiting_step(&f, &json!({"state": "planned", "title": "Merge the branch", "plan": "p", "decides": "d"}));
+    let h = vec![("Host", "127.0.0.1:8765"), ("X-Requested-By", "jobs-dashboard"), ("X-Connector-Secret", SECRET)];
+    let (_, v) = f.send(request("POST", "/api/connector/run", Some(&json!({"method": "POST", "path": "/api/tree/demo/step/c/approve", "body": {}})), h, peer()));
+    assert_eq!(v["state"], json!("refused"), "{v}");
+    assert!(!std::fs::read_to_string(&tree).unwrap().contains("\"ok\""));
+    assert_eq!(f.page("/api/tree/demo/step/c/approve", &json!({})), (200, json!({"ok": true})));
+}
+
+#[test]
+fn voice_may_not_answer_a_selector_question_that_names_something_hard_to_undo() {
+    for (n, (field, word)) in [("question", "Merge it now?"), ("header", "Delete"), ("label", "force-push"), ("description", "posts the report upstream")].into_iter().enumerate() {
+        let f = fx(&format!("question_tap_only_{n}"), Duration::from_secs(60));
+        f.switch(true);
+        let mut q = json!({"question": "Which scope?", "header": "Scope", "options": [{"label": "Keep", "description": "as is"}, {"label": "Cut"}]});
+        match field {
+            "label" => q["options"][1]["label"] = json!(word),
+            "description" => q["options"][1]["description"] = json!(word),
+            k => q[k] = json!(word),
+        }
+        let text = q["question"].as_str().unwrap().to_string();
+        let t = f.hold_with("toolu_1", json!([q]));
+        let id = f.listed()["id"].as_str().unwrap().to_string();
+        let path = format!("/api/voice-question/{id}/answer");
+        let answers = json!({ text: "Keep" });
+        let v = f.voice(&path, json!({"answers": answers}));
+        assert_eq!(v["status"], json!(409), "{field}: {v}");
+        assert!(v["result"]["why"].as_str().unwrap().contains("needs a tap in the app"), "{v}");
+        assert!(f.recent().is_empty(), "no voice line for a refused answer");
+        assert_eq!(f.page(&path, &json!({"answers": answers})), (200, json!({"ok": true})), "the tap still answers");
+        assert_eq!(t.join().unwrap().1["state"], json!("answered"));
+    }
 }

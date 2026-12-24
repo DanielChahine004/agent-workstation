@@ -1,0 +1,306 @@
+//! `job loop on|off|status|log|rest|hook`: the user's switch for loops, and the two Claude Code hooks (`src/loops`).
+
+use super::ctx::{Fail, Res};
+use crate::core::config::{real_env, Config};
+use crate::core::when;
+use crate::loops::{self, Loop, Rest};
+use serde_json::{json, Value};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+const USAGE: &str = "usage: job loop on PROJECT... [--for 8h] [--passes 40]
+       job loop off PROJECT... | --all
+       job loop status [--json]
+       job loop log PROJECT [-n N] [--json]
+       job loop rest --why TEXT      (run by a session: nothing useful is left)
+       job loop approve STEP_ID [--project DIR]   (run by a looped session: the stand-in approves a planned step)
+       job loop hook stop|ask        (Claude Code hooks, JSON on stdin)
+";
+const DEFAULT_FOR_S: f64 = 8.0 * 3600.0;
+const MAX_FOR_S: f64 = 24.0 * 3600.0;
+const DEFAULT_PASSES: u32 = 40;
+/// Set for the stand-in's own `claude` run: both hooks then do nothing.
+pub const STANDIN_ENV: &str = "JOB_LOOP_STANDIN";
+
+fn fail(m: impl std::fmt::Display) -> Fail {
+    Fail::Msg(format!("job loop: {m}"))
+}
+
+fn usage() -> Res<i32> {
+    eprint!("{USAGE}");
+    Err(Fail::Code(2))
+}
+
+/// The options of one command: flags, `--name value` pairs and the other words.
+#[derive(Default)]
+struct Opts {
+    words: Vec<String>,
+    values: std::collections::HashMap<&'static str, String>,
+    flags: Vec<&'static str>,
+}
+
+fn opts(args: &[String], valued: &[&'static str], flags: &[&'static str]) -> Res<Opts> {
+    let mut o = Opts::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if let Some(f) = flags.iter().find(|f| **f == a) {
+            o.flags.push(f);
+        } else if let Some(v) = valued.iter().find(|v| **v == a) {
+            o.values.insert(v, it.next().ok_or_else(|| fail(format!("{a} needs a value")))?.clone());
+        } else if a.starts_with('-') {
+            return Err(fail(format!("unknown option {a}")));
+        } else {
+            o.words.push(a.clone());
+        }
+    }
+    Ok(o)
+}
+
+/// A folder, or a name under the configured roots, as `(name, folder)`.
+fn resolve(cfg: &Config, p: &str) -> Res<(String, PathBuf)> {
+    let found = std::iter::once(PathBuf::from(p)).chain(cfg.project_roots.iter().map(|r| r.join(p))).find(|d| d.is_dir());
+    let roots: Vec<String> = cfg.project_roots.iter().map(|r| r.display().to_string()).collect();
+    let dir = found.ok_or_else(|| fail(format!("no project folder {p:?} (looked here and under {})", roots.join(", "))))?;
+    let dir = std::fs::canonicalize(&dir).map_err(|e| fail(format!("cannot resolve {}: {e}", dir.display())))?;
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| fail(format!("{} has no folder name", dir.display())))?;
+    Ok((name, dir))
+}
+
+/// The last part of a project word: the name a loop is stored under.
+fn name_of(word: &str) -> Res<String> {
+    Path::new(word).file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| fail(format!("bad project {word:?}")))
+}
+
+/// `90m`, `8h` in seconds, above 0 and at most 24h.
+fn span(text: &str) -> Res<f64> {
+    let bad = || fail(format!("--for {text:?}: write minutes or hours, like 90m or 8h"));
+    let (num, mult) = match (text.strip_suffix('h'), text.strip_suffix('m')) {
+        (Some(n), _) => (n, 3600.0),
+        (_, Some(n)) => (n, 60.0),
+        _ => return Err(bad()),
+    };
+    let s = num.parse::<f64>().map_err(|_| bad())? * mult;
+    if !(s > 0.0 && s <= MAX_FOR_S) {
+        return Err(fail(format!("--for {text:?}: a loop ends after more than 0 and at most 24h")));
+    }
+    Ok(s)
+}
+
+fn on(cfg: &Config, args: &[String]) -> Res<i32> {
+    let o = opts(args, &["--for", "--passes"], &[])?;
+    if o.words.is_empty() {
+        return usage();
+    }
+    // fallback: no --for means the default 8h of the spec
+    let secs = o.values.get("--for").map(|t| span(t)).transpose()?.unwrap_or(DEFAULT_FOR_S);
+    let passes = match o.values.get("--passes") {
+        Some(t) => match t.parse::<u32>() {
+            Ok(n) if n > 0 => n,
+            _ => return Err(fail(format!("--passes {t:?}: a whole number above 0"))),
+        },
+        None => DEFAULT_PASSES,
+    };
+    // every project is checked before any is switched on
+    let mut chosen = vec![];
+    for p in &o.words {
+        let (name, dir) = resolve(cfg, p)?;
+        loops::objective(&dir).map_err(|e| fail(format!("{name} refused: {e}")))?;
+        chosen.push((name, dir));
+    }
+    let now = when::now();
+    loops::change(cfg, |l| {
+        for (name, dir) in &chosen {
+            if let Some(other) = l.projects.get(name).filter(|x| x.active(now) && x.dir != *dir) {
+                return Err(format!("a loop named {name} is on for {}", other.dir.display()));
+            }
+            l.projects.insert(name.clone(), Loop { dir: dir.clone(), on: true, since: now, until: now + secs, passes, used: 0, sessions: Default::default() });
+        }
+        Ok(())
+    })
+    .map_err(fail)?;
+    let until = when::format_in(now + secs, &when::local_zone(), "%a %H:%M")?;
+    for (name, _) in &chosen {
+        println!("loop on: {name} until {until}, {passes} passes");
+    }
+    match &cfg.loop_concerns {
+        Some(c) if c.is_file() => {}
+        Some(c) => eprintln!("job loop: warning: the concerns file {} is missing: the stand-in will answer nothing", c.display()),
+        None => eprintln!("job loop: warning: `loop.concerns` is not set in the config: the stand-in will answer nothing"),
+    }
+    Ok(0)
+}
+
+fn off(cfg: &Config, args: &[String]) -> Res<i32> {
+    let o = opts(args, &[], &["--all"])?;
+    let all = o.flags.contains(&"--all");
+    if all != o.words.is_empty() {
+        return usage();
+    }
+    let named = o.words.iter().map(|w| name_of(w)).collect::<Res<Vec<_>>>()?;
+    let names = loops::change(cfg, |l| {
+        let names = if all { l.projects.keys().cloned().collect() } else { named };
+        for n in &names {
+            l.projects.get_mut(n).ok_or_else(|| format!("no loop for {n}"))?.on = false;
+        }
+        Ok(names)
+    })
+    .map_err(fail)?;
+    println!("loop off: {}", if names.is_empty() { "nothing was on".to_string() } else { names.join(", ") });
+    Ok(0)
+}
+
+fn status(cfg: &Config, args: &[String]) -> Res<i32> {
+    let o = opts(args, &[], &["--json"])?;
+    let loops = loops::load(cfg).map_err(fail)?;
+    let now = when::now();
+    let mut out = vec![];
+    for (name, l) in &loops.projects {
+        let recs = loops::records(cfg, name).map_err(fail)?;
+        let since: Vec<&Value> = recs.iter().filter(|r| r["time"].as_f64().is_some_and(|t| t >= l.since)).collect();
+        let decisions = since.iter().filter(|r| r["outcome"] == "answered" || r["outcome"] == "approved").count();
+        let sessions: Vec<Value> = l.sessions.iter().map(|(id, s)| json!({"id": id, "passes": s.passes, "resting": loops.rests.get(id).map(|r| r.why.clone())})).collect();
+        out.push(json!({"project": name, "dir": l.dir, "on": l.active(now), "until": l.until, "passes": l.passes, "used": l.used,
+                        "sessions": sessions, "decisions": decisions, "parked": since.len() - decisions}));
+    }
+    if o.flags.contains(&"--json") {
+        println!("{}", json!({"projects": out}));
+        return Ok(0);
+    }
+    if out.is_empty() {
+        println!("no loop was ever switched on");
+    }
+    for p in &out {
+        let until = when::format_in(p["until"].as_f64().ok_or_else(|| fail("a loop has no end time"))?, &when::local_zone(), "%a %H:%M")?;
+        let state = if p["on"] == true { format!("on until {until}") } else { "off".to_string() };
+        println!("{}: {state}; passes {} of {}; decisions {}; parked {}", text(&p["project"]), p["used"], p["passes"], p["decisions"], p["parked"]);
+        for s in p["sessions"].as_array().expect("built above as a list") {
+            let resting = if s["resting"].is_null() { String::new() } else { format!("; resting: {}", text(&s["resting"])) };
+            println!("  session {}: {} passes{resting}", text(&s["id"]), s["passes"]);
+        }
+    }
+    Ok(0)
+}
+
+/// A field of a record as one line; a field the record does not have prints as nothing.
+fn text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().map(text).collect::<Vec<_>>().join(", "),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn log(cfg: &Config, args: &[String]) -> Res<i32> {
+    let o = opts(args, &["-n"], &["--json"])?;
+    let [project] = o.words.as_slice() else { return usage() };
+    let n = o.values.get("-n").map(|t| t.parse::<usize>().map_err(|_| fail(format!("-n {t:?}: a whole number")))).transpose()?;
+    let name = name_of(project)?;
+    let mut recs = loops::records(cfg, &name).map_err(fail)?;
+    recs.reverse();
+    if let Some(n) = n {
+        recs.truncate(n);
+    }
+    if o.flags.contains(&"--json") {
+        println!("{}", Value::Array(recs));
+        return Ok(0);
+    }
+    if recs.is_empty() {
+        println!("no decisions for {name}");
+    }
+    for r in &recs {
+        let t = when::format_in(r["time"].as_f64().ok_or_else(|| fail("a record has no time"))?, &when::local_zone(), "%d %b %H:%M")?;
+        println!("{t}  {}  {}\n  Q: {}", text(&r["outcome"]), text(&r["choice"]), text(&r["question"]));
+        for k in ["why", "reason", "serves", "constraints", "evidence", "objection", "reply", "would_change", "undo"] {
+            if !text(&r[k]).is_empty() {
+                println!("  {k}: {}", text(&r[k]));
+            }
+        }
+    }
+    Ok(0)
+}
+
+/// The id of the session this command runs in.
+pub fn session_id(what: &str) -> Res<String> {
+    match real_env("CLAUDE_CODE_SESSION_ID") {
+        Some(s) if !s.is_empty() => Ok(s),
+        _ => Err(fail(format!("{what} is run by a session: CLAUDE_CODE_SESSION_ID is not set"))),
+    }
+}
+
+fn rest(cfg: &Config, args: &[String]) -> Res<i32> {
+    let o = opts(args, &["--why"], &[])?;
+    let why = match o.values.get("--why") {
+        Some(w) if !w.trim().is_empty() => w.clone(),
+        _ => return Err(fail("rest needs --why TEXT")),
+    };
+    let session = session_id("rest")?;
+    let now = when::now();
+    loops::change(cfg, |l| {
+        if !l.projects.values().any(|p| p.active(now)) {
+            return Err("no loop is on".into());
+        }
+        l.rests.insert(session, Rest { at: now, why });
+        Ok(())
+    })
+    .map_err(fail)?;
+    println!("resting: this session may stop; the next message from the user, or the end of a job it started, ends the rest");
+    Ok(0)
+}
+
+fn approve(cfg: &Config, args: &[String]) -> Res<i32> {
+    let o = opts(args, &["--project"], &[])?;
+    let [id] = o.words.as_slice() else { return usage() };
+    let here = std::env::current_dir().map_err(|e| fail(format!("cannot read the current folder: {e}")))?;
+    let told = loops::approve::approve(cfg, &home()?, &session_id("approve")?, &here, o.values.get("--project").map(Path::new), id).map_err(fail)?;
+    println!("{told}");
+    Ok(0)
+}
+
+fn home() -> Res<PathBuf> {
+    real_env("HOME").map(PathBuf::from).ok_or_else(|| fail("HOME is not set"))
+}
+
+fn hook(args: &[String]) -> Res<i32> {
+    let [which] = args else { return usage() };
+    if real_env(STANDIN_ENV).is_some_and(|v| !v.is_empty()) {
+        return Ok(0);
+    }
+    let mut raw = String::new();
+    std::io::stdin().read_to_string(&mut raw).map_err(|e| fail(format!("cannot read the hook input: {e}")))?;
+    let input: Value = serde_json::from_str(&raw).map_err(|e| fail(format!("the hook input is not JSON: {e}")))?;
+    // a subagent is never looped or answered
+    if !input["agent_id"].is_null() {
+        return Ok(0);
+    }
+    let cfg = Config::load()?;
+    let home = home()?;
+    let out = match which.as_str() {
+        "stop" => loops::stop::stop(&cfg, &home, &input),
+        "ask" => loops::ask::ask(&cfg, &home, &input),
+        _ => return usage(),
+    }
+    .map_err(fail)?;
+    if let Some(out) = out {
+        println!("{out}");
+    }
+    Ok(0)
+}
+
+pub fn cmd_loop(args: &[String]) -> Res<i32> {
+    let Some((sub, more)) = args.split_first() else { return usage() };
+    match sub.as_str() {
+        "hook" => hook(more),
+        "approve" => approve(&Config::load()?, more),
+        "on" => on(&Config::load()?, more),
+        "off" => off(&Config::load()?, more),
+        "status" => status(&Config::load()?, more),
+        "log" => log(&Config::load()?, more),
+        "rest" => rest(&Config::load()?, more),
+        "-h" | "--help" => {
+            print!("{USAGE}");
+            Ok(0)
+        }
+        _ => usage(),
+    }
+}

@@ -1,0 +1,71 @@
+//! `job loop approve STEP_ID`: the stand-in approves a planned step of a looped project.
+
+use super::judge::{self, irreversible, Case, Outcome};
+use super::{load, project_of, record};
+use crate::core::config::Config;
+use crate::core::tree;
+use crate::core::when;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+const YES: &str = "Approve";
+const NO: &str = "Do not approve";
+/// The fields of a step that say what running it does.
+const TEXTS: [&str; 10] = ["short", "title", "question", "plan", "decides", "result", "tried", "found", "wait", "note"];
+
+/// `Ok`: approved, with what to tell the session. `Err`: not approved, and why.
+pub fn approve(cfg: &Config, home: &Path, session: &str, at: &Path, project_dir: Option<&Path>, id: &str) -> Result<String, String> {
+    let now = when::now();
+    let loops = load(cfg)?;
+    let at: PathBuf = std::fs::canonicalize(project_dir.unwrap_or(at)).map_err(|e| format!("cannot resolve the project folder: {e}"))?; // fallback: without --project the current folder says where the session is
+    let project = project_of(cfg, home, &loops, session, &at, now)?.ok_or("no loop is on for this session's project: only the user approves")?;
+    let dir = loops.projects[&project].dir.clone();
+    if project_dir.is_some() && !at.starts_with(&dir) {
+        return Err(format!("--project {} is not the looped project of this session ({})", at.display(), dir.display()));
+    }
+    let t = tree::load(&dir).map_err(|e| e.to_string())?;
+    let step = t.step(id).ok_or_else(|| format!("no step \"{id}\" in {}", tree::FILE))?;
+    if step.text("state") != Some("planned") {
+        return Err(format!("step \"{id}\" is not planned: there is nothing to approve"));
+    }
+    if step.obj.contains_key("ok") {
+        return Err(format!("step \"{id}\" is approved already"));
+    }
+    let park = format!("park it (`job step set {id} --wait \"...\"`) and take the next work");
+    let question = json!({"question": format!("Run the planned step {id} now? Approve only if running it serves a stated measure and breaks no constraint."),
+                          "header": "Approve step", "options": [{"label": YES}, {"label": NO}]});
+    let ruling = if step.waiting() || TEXTS.iter().filter_map(|k| step.text(k)).any(irreversible) {
+        None
+    } else {
+        let case = Case { project: &project, dir: &dir, questions: std::slice::from_ref(&question), data: vec![("the planned step", Value::Object(step.obj.clone()).to_string())] };
+        Some(judge::judge(cfg, &case))
+    };
+    let (mut rec, mut outcome) = match &ruling {
+        Some(r) => (r.record(0, &cfg.loop_challenger), r.outcome.word()),
+        None => (json!({"reason": "it waits for the user, or names an act that needs the user's own tap"}), "refused"),
+    };
+    let yes = ruling.as_ref().is_some_and(|r| r.outcome == Outcome::Answered && r.answers[0]["choice"] == json!([YES]));
+    // the step is written first: a record never says "approved" of a step that could not be written
+    let written = if yes { tree::approve_by_standin(&dir, id).map_err(|e| e.to_string()) } else { Ok(()) };
+    if yes {
+        outcome = if written.is_ok() { "approved" } else { "failed" };
+    } else if outcome == "answered" {
+        outcome = "declined";
+    }
+    if let Err(e) = &written {
+        rec["reason"] = json!(e);
+    }
+    let head = [("time", json!(when::now())), ("project", json!(project)), ("session", json!(session)), ("kind", json!("step")), ("step", json!(id)),
+                ("outcome", json!(outcome)), ("question", question["question"].clone()), ("header", question["header"].clone()), ("options", question["options"].clone())];
+    for (k, v) in head {
+        rec[k] = v;
+    }
+    record(cfg, &project, &rec)?;
+    written?;
+    let why = rec["why"].as_str().or_else(|| rec["reason"].as_str()).unwrap_or("no reason given"); // fallback: a refusal has a reason, a decision has a why
+    match outcome {
+        "approved" => Ok(format!("approved by the stand-in, not the user: run step {id}. Why: {why} This is no yes for any hard-to-undo or outward act.")),
+        "declined" => Err(format!("the stand-in does not approve step {id}: {why} Take other work, or {park}.")),
+        _ => Err(format!("step {id} is not approved ({}): {park}.", rec["reason"].as_str().unwrap_or(why))), // fallback: a parked decision without a reason shows its why
+    }
+}

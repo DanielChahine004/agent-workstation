@@ -3,6 +3,7 @@
 //! page's. Every write holds a lock on the `plan/` folder itself (no lock file is left), checks the whole file as it would be, and replaces it by rename.
 
 use super::state::{create_dir_all, write_atomic, FileLock, Mode};
+use super::tap_only::{self, By};
 use super::when;
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -282,20 +283,40 @@ fn now_iso() -> Result<String, TreeError> {
 
 /// The user's Approve tap: `ok` on a planned step. Only the page's route calls this.
 pub fn approve(dir: &Path, id: &str) -> Result<(), TreeError> {
+    set_ok(dir, id, None)
+}
+
+/// The loop's stand-in approves (`job loop approve`): the same `ok`, marked `by`, which the user's tap never carries.
+pub fn approve_by_standin(dir: &Path, id: &str) -> Result<(), TreeError> {
+    set_ok(dir, id, Some("stand-in"))
+}
+
+fn set_ok(dir: &Path, id: &str, by: Option<&str>) -> Result<(), TreeError> {
     update(dir, id, |o| {
         if o.get("state").and_then(Value::as_str) != Some("planned") {
             return Err(TreeError::Refused(format!("step \"{id}\" is not planned: there is nothing to approve")));
         }
-        o.insert("ok".into(), json!({"at": now_iso()?}));
+        let mut ok = json!({"at": now_iso()?});
+        if let Some(by) = by {
+            ok["by"] = json!(by);
+        }
+        o.insert("ok".into(), ok);
         Ok(())
     })
 }
 
-/// The user's answer: `reply` on a step with a `wait`. Only the page's route calls this.
-pub fn answer(dir: &Path, id: &str, text: &str) -> Result<(), TreeError> {
+/// The user's answer: `reply` on a step with a `wait`. Only the answer route calls this. An answer by voice is refused when the
+/// step or the answer names something only a tap may do (`tap_only`); it is judged on the step as it is written, under the lock.
+pub fn answer(dir: &Path, id: &str, text: &str, by: By) -> Result<(), TreeError> {
     update(dir, id, |o| {
         if !o.contains_key("wait") {
             return Err(TreeError::Refused(format!("step \"{id}\" asks nothing: it has no \"wait\"")));
+        }
+        let mut shown: Vec<&str> = ["title", "short", "question", "wait"].iter().filter_map(|k| o.get(*k).and_then(Value::as_str)).collect();
+        shown.extend(o.get("options").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str)); // fallback: a step with no options has no labels to check
+        shown.push(text);
+        if by == By::Voice && tap_only::needs_tap(&shown) {
+            return Err(TreeError::Refused(format!("step \"{id}\" needs a tap in the app: it names something hard to undo, so voice may not answer it")));
         }
         o.insert("reply".into(), json!({"text": text, "at": now_iso()?}));
         Ok(())

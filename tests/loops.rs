@@ -1,0 +1,537 @@
+//! `job loop` (the spec of the loop core): on/off/status, the Stop hook and the stand-in for `AskUserQuestion`.
+//! Expected behaviour is the spec's; the models are a stub `claude` on PATH that replays a script and records each call.
+
+use serde_json::{json, Value};
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+const SID: &str = "11111111-2222-4333-8444-555555555555";
+
+const STUB: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+d = os.environ["STUB_DIR"]
+a = sys.argv[1:]
+model = a[a.index("--model") + 1]
+role = "challenger" if '"holds"' in a[a.index("--json-schema") + 1] else "decider"
+prompt = sys.stdin.read()
+with open(d + "/calls.jsonl", "a") as f:
+    f.write(json.dumps({"role": role, "model": model, "args": a, "prompt": prompt, "cwd": os.getcwd(), "standin": os.environ.get("JOB_LOOP_STANDIN"), "env": dict(os.environ)}) + "\n")
+s = json.load(open(d + "/script.json"))
+if model in s.get("broken", []):
+    print("model unavailable", file=sys.stderr)
+    sys.exit(1)
+q = s[role]
+n = sum(1 for l in open(d + "/calls.jsonl") if json.loads(l)["role"] == role and json.loads(l)["model"] not in s.get("broken", []))
+print(json.dumps({"type": "result", "is_error": False, "total_cost_usd": 0.25, "structured_output": q[n - 1]}))
+"#;
+
+struct Fx {
+    dir: PathBuf,
+}
+
+impl Fx {
+    fn new(name: &str) -> Fx {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("loops").join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["bin", "state", "Code/alpha/plan", "Code/beta"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let f = Fx { dir };
+        f.write("bin/claude", STUB);
+        std::fs::set_permissions(f.dir.join("bin/claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        f.write("concerns.md", "CONCERN-TOKEN: be rigorous.\n");
+        f.config(true);
+        f.write("Code/alpha/CLAUDE.md", "# Alpha\n\n## Objective\nObjective: OBJ-TOKEN.\nConstraints: none.\nMeasures: speed.\nDone: x.\n\n## Other\nNOT-THIS\n");
+        f.write("Code/alpha/plan/tree.jsonl", "{\"id\":\"r\",\"parent\":null,\"state\":\"kept\",\"short\":\"Does TREE-TOKEN work?\",\"title\":\"Root\",\"result\":\"works\"}\n");
+        f.script(json!({"decider": [], "challenger": []}));
+        f
+    }
+
+    fn config(&self, concerns: bool) {
+        let d = self.dir.display();
+        let c = if concerns { format!("concerns = \"{d}/concerns.md\"\n") } else { String::new() };
+        self.write("config.toml", &format!("state_dir = \"{d}/state\"\nproject_roots = [\"{d}/Code\"]\nopt_root = \"{d}/opt\"\n[loop]\n{c}"));
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        std::fs::write(self.dir.join(rel), text).unwrap();
+    }
+
+    fn script(&self, s: Value) {
+        self.write("script.json", &s.to_string());
+    }
+
+    fn cmd(&self, args: &[&str], env: &[(&str, &str)], stdin: &str) -> Output {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
+        c.args(args).env_clear().current_dir(&self.dir);
+        c.env("PATH", format!("{}:/usr/bin:/bin", self.dir.join("bin").display())).env("HOME", &self.dir).env("JOB_CONFIG", self.dir.join("config.toml")).env("STUB_DIR", &self.dir);
+        c.envs(env.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut ch = c.spawn().unwrap();
+        // a command that does not read stdin may have closed it first
+        let _ = ch.stdin.take().unwrap().write_all(stdin.as_bytes());
+        ch.wait_with_output().unwrap()
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let o = self.cmd(args, &[], "");
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap()
+    }
+
+    fn input(&self, extra: Value) -> Value {
+        let mut v = json!({"session_id": SID, "cwd": self.dir.join("Code/alpha"), "transcript_path": self.dir.join("t.jsonl")});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        if !self.dir.join("t.jsonl").exists() {
+            self.write("t.jsonl", &format!("{}\n", json!({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": {"content": [{"type": "text", "text": "SAID-TOKEN before asking"}]}})));
+        }
+        v
+    }
+
+    fn hook(&self, which: &str, input: &Value, env: &[(&str, &str)]) -> Option<Value> {
+        let o = self.cmd(&["loop", "hook", which], env, &input.to_string());
+        assert!(o.status.success(), "hook {which}: {}", String::from_utf8_lossy(&o.stderr));
+        let out = String::from_utf8(o.stdout).unwrap();
+        (!out.trim().is_empty()).then(|| serde_json::from_str(&out).unwrap())
+    }
+
+    fn stop(&self) -> Option<Value> {
+        self.hook("stop", &self.input(json!({"stop_hook_active": false})), &[])
+    }
+
+    fn ask(&self, questions: Value) -> Option<Value> {
+        self.hook("ask", &self.input(json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": questions}})), &[])
+    }
+
+    fn lines(&self, rel: &str) -> Vec<Value> {
+        match std::fs::read_to_string(self.dir.join(rel)) {
+            Ok(t) => t.lines().map(|l| serde_json::from_str(l).unwrap()).collect(),
+            Err(_) => vec![],
+        }
+    }
+
+    fn calls(&self) -> Vec<Value> {
+        self.lines("calls.jsonl")
+    }
+
+    fn records(&self) -> Vec<Value> {
+        self.lines("state/loop_decisions/alpha.jsonl")
+    }
+
+    fn loops(&self) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(self.dir.join("state/loops.json")).unwrap()).unwrap()
+    }
+
+    fn set_loops(&self, f: impl FnOnce(&mut Value)) {
+        let mut v = self.loops();
+        f(&mut v);
+        self.write("state/loops.json", &v.to_string());
+    }
+
+    /// Ages every session's last block, so the next pass does not count as a quick one.
+    fn slow(&self) {
+        self.set_loops(|v| {
+            for s in v["projects"]["alpha"]["sessions"].as_object_mut().unwrap().values_mut() {
+                s["last_block"] = json!(1000.0);
+            }
+        });
+    }
+}
+
+fn blocked(o: &Option<Value>) -> bool {
+    o.as_ref().is_some_and(|v| v["decision"] == "block")
+}
+
+fn now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()
+}
+
+// ---- on / off / status ----
+
+#[test]
+fn on_refuses_a_project_without_an_objective() {
+    let f = Fx::new("noobj");
+    let o = f.cmd(&["loop", "on", "beta"], &[], "");
+    assert!(!o.status.success());
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(e.contains("beta") && e.contains("CLAUDE.md"), "{e}");
+    f.write("Code/beta/CLAUDE.md", "## Objective\nObjective: a\nConstraints: b\n");
+    let e = String::from_utf8_lossy(&f.cmd(&["loop", "on", "beta"], &[], "").stderr).into_owned();
+    assert!(e.contains("Measures"), "{e}");
+}
+
+#[test]
+fn on_status_off() {
+    let f = Fx::new("onoff");
+    let o = f.cmd(&["loop", "on", "alpha", "--for", "25h"], &[], "");
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("24h"));
+    f.ok(&["loop", "on", "alpha"]);
+    let s: Value = serde_json::from_str(&f.ok(&["loop", "status", "--json"])).unwrap();
+    let p = &s["projects"][0];
+    assert_eq!((p["project"].as_str(), p["on"].as_bool(), p["passes"].as_u64(), p["used"].as_u64()), (Some("alpha"), Some(true), Some(40), Some(0)));
+    let left = p["until"].as_f64().unwrap() - now();
+    assert!((left - 8.0 * 3600.0).abs() < 60.0, "{left}");
+    f.ok(&["loop", "off", "--all"]);
+    let s: Value = serde_json::from_str(&f.ok(&["loop", "status", "--json"])).unwrap();
+    assert_eq!(s["projects"][0]["on"], false);
+    assert_eq!(f.stop(), None);
+}
+
+// ---- hook stop ----
+
+#[test]
+fn no_loop_and_subagent_and_standin_say_nothing() {
+    let f = Fx::new("silent");
+    assert_eq!(f.stop(), None);
+    assert_eq!(f.ask(question()), None);
+    f.ok(&["loop", "on", "alpha"]);
+    assert_eq!(f.hook("stop", &f.input(json!({"agent_id": "a1"})), &[]), None);
+    assert_eq!(f.hook("ask", &f.input(json!({"agent_id": "a1", "tool_name": "AskUserQuestion", "tool_input": {"questions": question()}})), &[]), None);
+    assert_eq!(f.hook("stop", &f.input(json!({})), &[("JOB_LOOP_STANDIN", "1")]), None);
+    assert_eq!(f.hook("ask", &f.input(json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": question()}})), &[("JOB_LOOP_STANDIN", "1")]), None);
+    // a session in a project with no loop
+    assert_eq!(f.hook("stop", &f.input(json!({"cwd": f.dir.join("Code/beta")})), &[]), None);
+    assert!(f.calls().is_empty());
+}
+
+#[test]
+fn the_correspondence_heading_beats_the_folder() {
+    let f = Fx::new("heading");
+    f.ok(&["loop", "on", "alpha"]);
+    // the session's cwd is above the projects; alpha's correspondence.md names it
+    f.write("Code/alpha/correspondence.md", &format!("## S\n<!-- session: {SID} -->\nNow: x\n"));
+    assert!(blocked(&f.hook("stop", &f.input(json!({"cwd": f.dir.join("Code")})), &[])));
+    // named by beta, sitting in alpha: it is beta's, which has no loop
+    f.write("Code/alpha/correspondence.md", "nothing\n");
+    f.write("Code/beta/correspondence.md", &format!("## S\n<!-- session: {SID} -->\nNow: x\n"));
+    assert_eq!(f.stop(), None);
+}
+
+#[test]
+fn pass_limit() {
+    let f = Fx::new("passes");
+    f.ok(&["loop", "on", "alpha", "--passes", "2"]);
+    let r = f.stop();
+    assert!(blocked(&r));
+    let t = r.unwrap()["reason"].as_str().unwrap().to_string();
+    assert!(t.contains("alpha") && t.contains("pass 1 of 2") && t.contains("job loop rest") && t.contains("job step list") && t.contains("job loop approve"), "{t}");
+    f.slow();
+    assert!(blocked(&f.stop()));
+    f.slow();
+    assert_eq!(f.stop(), None);
+    assert_eq!(f.loops()["projects"]["alpha"]["used"], 2);
+}
+
+#[test]
+fn end_time() {
+    let f = Fx::new("end");
+    f.ok(&["loop", "on", "alpha"]);
+    f.set_loops(|v| v["projects"]["alpha"]["until"] = json!(now() - 1.0));
+    assert_eq!(f.stop(), None);
+    assert_eq!(f.ask(question()), None);
+}
+
+#[test]
+fn spinning() {
+    let f = Fx::new("spin");
+    f.ok(&["loop", "on", "alpha"]);
+    assert!(blocked(&f.stop()));
+    assert!(blocked(&f.stop()));
+    assert!(blocked(&f.stop()));
+    assert_eq!(f.stop(), None, "three passes under 60 s");
+    assert!(f.ok(&["loop", "status"]).contains("spinning"));
+    assert_eq!(f.stop(), None, "stays resting");
+}
+
+#[test]
+fn rest_ends_at_a_user_message_or_a_job_end() {
+    let f = Fx::new("rest");
+    f.ok(&["loop", "on", "alpha"]);
+    let o = f.cmd(&["loop", "rest", "--why", "NOTHING-LEFT"], &[("CLAUDE_CODE_SESSION_ID", SID)], "");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(f.stop(), None);
+    assert!(f.ok(&["loop", "status"]).contains("NOTHING-LEFT"));
+    // a hook's own feedback and a task notification are not the user
+    let meta = json!({"type": "user", "isMeta": true, "timestamp": "2100-01-01T00:00:00Z", "message": {"content": "Stop hook feedback"}});
+    let task = json!({"type": "user", "origin": {"kind": "task-notification"}, "timestamp": "2100-01-01T00:00:00Z", "message": {"content": "<task-notification>"}});
+    f.write("t.jsonl", &format!("{meta}\n{task}\n"));
+    assert_eq!(f.stop(), None);
+    let user = json!({"type": "user", "origin": {"kind": "human"}, "timestamp": "2100-01-01T00:00:00Z", "message": {"content": "go on"}});
+    f.write("t.jsonl", &format!("{user}\n"));
+    assert!(blocked(&f.stop()));
+    // and a job of the session that ended after the rest
+    f.write("t.jsonl", "");
+    f.cmd(&["loop", "rest", "--why", "again"], &[("CLAUDE_CODE_SESSION_ID", SID)], "");
+    assert_eq!(f.stop(), None);
+    std::fs::create_dir_all(f.dir.join("state/jobs")).unwrap();
+    f.write("state/jobs/1224-000000-aaaa.json", &json!({"id": "1224-000000-aaaa", "state": "done", "session": SID, "ended": now() + 5.0}).to_string());
+    assert!(blocked(&f.stop()));
+}
+
+#[test]
+fn a_running_job_lets_the_session_stop() {
+    let f = Fx::new("job");
+    f.ok(&["loop", "on", "alpha"]);
+    std::fs::create_dir_all(f.dir.join("state/jobs")).unwrap();
+    for state in ["running", "queued", "waiting"] {
+        f.write("state/jobs/1224-000000-aaaa.json", &json!({"id": "1224-000000-aaaa", "state": state, "session": SID}).to_string());
+        assert_eq!(f.stop(), None, "{state}");
+    }
+    f.write("state/jobs/1224-000000-aaaa.json", &json!({"id": "1224-000000-aaaa", "state": "running", "session": "another"}).to_string());
+    assert!(blocked(&f.stop()));
+}
+
+// ---- hook ask ----
+
+fn question() -> Value {
+    json!([{"question": "Which plot style?", "header": "Style", "options": [{"label": "Lines", "description": "a line plot"}, {"label": "Bars", "description": "a bar chart"}]}])
+}
+
+fn decision(choice: &str) -> Value {
+    json!({"answers": [{"n": 1, "choice": [choice], "why": "WHY", "serves": "speed", "constraints": "none broken", "evidence": "CLAUDE.md:4", "objection": "OBJ", "reply": "REPLY", "would_change": "CHANGE", "undo": "edit, cheap"}]})
+}
+
+fn holds() -> Value {
+    json!({"holds": true, "fault": ""})
+}
+
+fn fault(t: &str) -> Value {
+    json!({"holds": false, "fault": t})
+}
+
+fn denied(o: &Option<Value>) -> String {
+    let h = &o.as_ref().expect("a deny, never an open selector")["hookSpecificOutput"];
+    assert_eq!(h["permissionDecision"], "deny", "{h}");
+    h["permissionDecisionReason"].as_str().unwrap().to_string()
+}
+
+fn on(name: &str, decider: Value, challenger: Value) -> Fx {
+    let f = Fx::new(name);
+    f.ok(&["loop", "on", "alpha"]);
+    f.script(json!({"decider": decider, "challenger": challenger}));
+    f
+}
+
+#[test]
+fn answered() {
+    let f = on("answered", json!([decision("Lines")]), json!([holds()]));
+    let desktop = [("CLAUDECODE", "1"), ("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")];
+    let h = f.hook("ask", &f.input(json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": question()}})), &desktop).unwrap()["hookSpecificOutput"].clone();
+    assert_eq!((h["hookEventName"].as_str(), h["permissionDecision"].as_str()), (Some("PreToolUse"), Some("allow")));
+    assert_eq!(h["updatedInput"]["answers"], json!({"Which plot style?": "Lines"}));
+    assert_eq!(h["updatedInput"]["questions"], question());
+    let c = h["additionalContext"].as_str().unwrap();
+    assert!(c.contains("stand-in") && c.contains("not the user") && c.contains("WHY") && c.contains("no yes"), "{c}");
+    let calls = f.calls();
+    assert_eq!(calls.len(), 2);
+    for c in &calls {
+        assert!(c["env"]["CLAUDECODE"].is_null() && c["env"]["CLAUDE_CODE_ENTRYPOINT"].is_null(), "{}", c["env"]);
+    }
+    let p = calls[0]["prompt"].as_str().unwrap();
+    for t in ["CONCERN-TOKEN", "OBJ-TOKEN", "TREE-TOKEN", "SAID-TOKEN", "Which plot style?", "a bar chart"] {
+        assert!(p.contains(t), "{t} missing from {p}");
+    }
+    assert!(!p.contains("NOT-THIS"));
+    let args: Vec<&str> = calls[0]["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+    for a in ["-p", "--effort", "high", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--tools", "Read,Grep,Glob", "--output-format", "json", "--max-budget-usd", "2"] {
+        assert!(args.contains(&a), "{a} missing from {args:?}");
+    }
+    assert_eq!((calls[0]["model"].as_str(), calls[1]["model"].as_str(), calls[0]["standin"].as_str()), (Some("fable"), Some("opus"), Some("1")));
+    assert_eq!(calls[0]["cwd"].as_str().unwrap(), f.dir.join("Code/alpha").to_str().unwrap());
+    let r = f.records();
+    assert_eq!(r.len(), 1);
+    assert_eq!((r[0]["outcome"].as_str(), r[0]["choice"][0].as_str(), r[0]["decider"].as_str(), r[0]["cost_usd"].as_f64()), (Some("answered"), Some("Lines"), Some("fable"), Some(0.5)));
+    for k in ["time", "project", "session", "question", "options", "why", "serves", "constraints", "evidence", "objection", "reply", "would_change", "undo", "challenger", "seconds"] {
+        assert!(!r[0][k].is_null(), "{k}");
+    }
+    assert!(f.ok(&["loop", "log", "alpha"]).contains("Which plot style?"));
+    let s: Value = serde_json::from_str(&f.ok(&["loop", "status", "--json"])).unwrap();
+    assert_eq!((s["projects"][0]["decisions"].as_u64(), s["projects"][0]["parked"].as_u64()), (Some(1), Some(0)));
+    assert!(!f.dir.join("Code/alpha/loop_decisions").exists());
+}
+
+#[test]
+fn multi_select_joins_labels() {
+    let mut d = decision("Lines");
+    d["answers"][0]["choice"] = json!(["Lines", "Bars"]);
+    let f = on("multi", json!([d]), json!([holds()]));
+    let mut q = question();
+    q[0]["multiSelect"] = json!(true);
+    let h = f.ask(q).unwrap()["hookSpecificOutput"].clone();
+    assert_eq!(h["updatedInput"]["answers"]["Which plot style?"], "Lines, Bars");
+}
+
+#[test]
+fn parked() {
+    let f = on("parked", json!([decision("park")]), json!([]));
+    let why = denied(&f.ask(question()));
+    assert!(why.contains("--wait") && why.contains("next work"), "{why}");
+    assert_eq!(f.records()[0]["outcome"], "parked");
+    assert_eq!(f.calls().len(), 1, "nothing to challenge");
+}
+
+#[test]
+fn irreversible_is_never_answered() {
+    let f = on("irreversible", json!([]), json!([]));
+    for text in [
+        "Merge the branch now?", "Delete the old results?", "Force-push the branch?", "Rewrite history?", "Post it upstream?", "Publish the page?", "Send the email?",
+        "Migrate the data?", "Stop the other session's jobs?", "Run wsl --shutdown?", "Use --force-mem?", "Spend money on a GPU?", "Open the held-out truth?",
+        "Open the sealed folder?", "Paste the password here?", "Use this API key?", "Change the objective?",
+    ] {
+        let why = denied(&f.ask(json!([{"question": text, "header": "h", "options": [{"label": "Yes"}, {"label": "No"}]}])));
+        assert!(why.contains("needs the user's own tap"), "{text}: {why}");
+    }
+    // in an option only
+    denied(&f.ask(json!([{"question": "Next?", "header": "h", "options": [{"label": "Go", "description": "then delete it"}]}])));
+    assert!(f.calls().is_empty(), "no model is asked");
+    assert_eq!(f.records()[0]["outcome"], "refused");
+}
+
+#[test]
+fn a_science_word_is_not_an_outward_act() {
+    let f = on("posterior", json!([decision("Lines")]), json!([holds()]));
+    let q = json!([{"question": "Plot the posterior, the key result?", "header": "h", "options": [{"label": "Lines"}, {"label": "Bars"}]}]);
+    assert_eq!(f.ask(q).unwrap()["hookSpecificOutput"]["permissionDecision"], "allow");
+}
+
+#[test]
+fn bad_label_is_a_failure() {
+    let f = on("badlabel", json!([decision("Pie")]), json!([]));
+    assert!(denied(&f.ask(question())).contains("Pie"));
+    assert_eq!(f.records()[0]["outcome"], "failed");
+}
+
+#[test]
+fn a_choice_without_evidence_is_parked() {
+    let mut d = decision("Lines");
+    d["answers"][0]["evidence"] = json!("");
+    let f = on("noevidence", json!([d]), json!([]));
+    denied(&f.ask(question()));
+    assert_eq!(f.records()[0]["outcome"], "parked");
+}
+
+#[test]
+fn a_fault_goes_back_once() {
+    let f = on("fault1", json!([decision("Lines"), decision("Bars")]), json!([fault("FAULT-TOKEN"), holds()]));
+    let h = f.ask(question()).unwrap()["hookSpecificOutput"].clone();
+    assert_eq!(h["updatedInput"]["answers"]["Which plot style?"], "Bars");
+    let calls = f.calls();
+    assert_eq!(calls.len(), 4);
+    assert!(calls[2]["role"] == "decider" && calls[2]["prompt"].as_str().unwrap().contains("FAULT-TOKEN"));
+    assert_eq!(f.records()[0]["challenger"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_second_fault_parks() {
+    let f = on("fault2", json!([decision("Lines"), decision("Bars")]), json!([fault("one"), fault("SECOND-FAULT")]));
+    assert!(denied(&f.ask(question())).contains("SECOND-FAULT"));
+    assert_eq!(f.records()[0]["outcome"], "parked");
+}
+
+#[test]
+fn model_fallback_is_logged() {
+    let f = on("fallback", json!([]), json!([]));
+    f.script(json!({"decider": [decision("Lines")], "challenger": [holds()], "broken": ["fable"]}));
+    assert_eq!(f.ask(question()).unwrap()["hookSpecificOutput"]["permissionDecision"], "allow");
+    let r = &f.records()[0];
+    assert_eq!(r["decider"], "opus");
+    assert_eq!(r["fallbacks"][0]["model"], "fable");
+    assert!(r["fallbacks"][0]["cause"].as_str().unwrap().contains("model unavailable"), "{r}");
+}
+
+#[test]
+fn every_model_failing_denies() {
+    let f = on("allfail", json!([]), json!([]));
+    f.script(json!({"decider": [], "challenger": [], "broken": ["fable", "opus"]}));
+    assert!(denied(&f.ask(question())).contains("--wait"));
+    assert_eq!(f.records()[0]["outcome"], "failed");
+}
+
+#[test]
+fn missing_concerns_file() {
+    let f = on("noconcerns", json!([]), json!([]));
+    std::fs::remove_file(f.dir.join("concerns.md")).unwrap();
+    assert!(denied(&f.ask(question())).contains("concerns.md"));
+    f.config(false);
+    assert!(denied(&f.ask(question())).contains("loop.concerns"));
+    assert!(f.calls().is_empty());
+}
+
+#[test]
+fn voice_on_leaves_the_question_to_the_user() {
+    let f = on("voice", json!([]), json!([]));
+    std::fs::create_dir_all(f.dir.join("state/connector")).unwrap();
+    f.write("state/connector/voiceq.json", "{\"on\": true}");
+    assert_eq!(f.ask(question()), None);
+    assert!(f.calls().is_empty() && f.records().is_empty());
+}
+
+#[test]
+fn hooks_are_quick_with_no_loop() {
+    let f = Fx::new("quick");
+    let t = std::time::Instant::now();
+    assert_eq!(f.stop(), None);
+    assert!(t.elapsed().as_millis() < 100, "{:?}", t.elapsed());
+}
+
+
+// ---- approve ----
+
+fn with_step(name: &str, plan: &str, decider: Value, challenger: Value) -> Fx {
+    let f = on(name, decider, challenger);
+    let root = std::fs::read_to_string(f.dir.join("Code/alpha/plan/tree.jsonl")).unwrap();
+    let step = json!({"id": "p", "parent": "r", "state": "planned", "short": "Is it faster?", "title": "Time it", "plan": plan, "decides": "which kernel we use"});
+    f.write("Code/alpha/plan/tree.jsonl", &format!("{root}{step}\n"));
+    f
+}
+
+fn approve(f: &Fx) -> Output {
+    let dir = f.dir.join("Code/alpha");
+    f.cmd(&["loop", "approve", "p", "--project", dir.to_str().unwrap()], &[("CLAUDE_CODE_SESSION_ID", SID)], "")
+}
+
+fn step_p(f: &Fx) -> Value {
+    f.lines("Code/alpha/plan/tree.jsonl").into_iter().find(|s| s["id"] == "p").unwrap()
+}
+
+#[test]
+fn a_planned_step_is_approved_by_the_stand_in() {
+    let f = with_step("approve", "PLAN-TOKEN: time both", json!([decision("Approve")]), json!([holds()]));
+    let o = approve(&f);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let ok = step_p(&f)["ok"].clone();
+    assert_eq!(ok["by"], "stand-in");
+    assert!(ok["at"].as_str().unwrap().starts_with("20"), "{ok}");
+    assert!(f.calls()[0]["prompt"].as_str().unwrap().contains("PLAN-TOKEN"));
+    let r = f.records();
+    assert_eq!((r[0]["outcome"].as_str(), r[0]["step"].as_str()), (Some("approved"), Some("p")));
+    assert!(f.ok(&["step", "list", "--json", "--project", "Code/alpha"]).contains("stand-in"), "the validator takes the key");
+}
+
+#[test]
+fn a_step_is_not_approved_when_declined_or_parked_or_irreversible() {
+    for (name, plan, decider, outcome, calls) in [
+        ("decline", "time both", json!([decision("Do not approve")]), "declined", 2),
+        ("parkstep", "time both", json!([decision("park")]), "parked", 1),
+        ("irrstep", "time both, then delete the old kernel", json!([]), "refused", 0),
+    ] {
+        let f = with_step(name, plan, decider, json!([holds()]));
+        let o = approve(&f);
+        assert!(!o.status.success(), "{name}");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("--wait"), "{name}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(step_p(&f)["ok"].is_null(), "{name}");
+        assert_eq!((f.records()[0]["outcome"].as_str(), f.calls().len()), (Some(outcome), calls), "{name}");
+    }
+}
+
+#[test]
+fn approve_needs_a_loop() {
+    let f = with_step("approveoff", "time both", json!([]), json!([]));
+    f.ok(&["loop", "off", "alpha"]);
+    let o = approve(&f);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("no loop is on"));
+    assert!(step_p(&f)["ok"].is_null() && f.calls().is_empty());
+}
