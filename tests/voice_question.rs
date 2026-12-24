@@ -363,3 +363,13 @@ fn voice_may_not_answer_a_selector_question_that_names_something_hard_to_undo() 
         assert_eq!(t.join().unwrap().1["state"], json!("answered"));
     }
 }
+
+#[test]
+fn a_scanned_question_no_hook_holds_says_its_voice_window_passed() {
+    // the 25 Dec slip: voice answered an open question by the tool use id the status listed, and got a bare 404
+    let f = fx("lapsed", Duration::from_secs(60));
+    f.agents(&[json!({"id": SID, "name": "Alpha", "open_url": null, "asks": [{"id": "toolu_1", "t": 5.0, "questions": questions()}]})]);
+    let (code, body) = f.page("/api/voice-question/toolu_1/answer", &json!({"answers": good()}));
+    assert_eq!(code, 409, "{body}");
+    assert!(body.to_string().contains("voice window has passed"), "{body}");
+}

@@ -224,6 +224,8 @@ fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
 }
 
 const NO_QUESTION: &str = "no such question waits (unknown, answered or expired)";
+/// A Claude question that is still open but no longer held: only a tap in the app answers it.
+pub const LAPSED: &str = "this question is still open, but its voice window has passed (no voice_until, or voice_until is past): the user answers it with a tap in the app";
 
 /// The answer to a local agent's open question.
 fn give_local(app: &Arc<App>, req: &Req, id: &str, body: &Map<String, Value>, now: f64) -> Out {
@@ -233,7 +235,11 @@ fn give_local(app: &Arc<App>, req: &Req, id: &str, body: &Map<String, Value>, no
     };
     let home = provider::local_home(app.ctx.state.dir());
     let open = open_questions(&agents);
-    let Some(q) = open.iter().find(|q| q["id"].as_str() == Some(id) && q["session"].as_str().is_some_and(|s| provider::is_local(&home, s))) else { return no(404, NO_QUESTION) };
+    let Some(q) = open.iter().find(|q| q["id"].as_str() == Some(id)) else { return no(404, NO_QUESTION) };
+    if !q["session"].as_str().is_some_and(|s| provider::is_local(&home, s)) {
+        // a Claude question listed by its tool use id: no hook holds it (its voice_until passed, or it was never held)
+        return no(409, LAPSED);
+    }
     let Some(answers) = body.get("answers").and_then(Value::as_object) else { return no(422, "send {\"answers\": {question: label}}") };
     let Some(questions) = q["questions"].as_array() else { return no(500, "the open question has no list of questions") };
     if let Err(why) = check(questions, answers) {
