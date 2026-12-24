@@ -143,7 +143,7 @@ fn no_voice_json_means_no_call_button_and_an_idle_connector_has_nothing_to_show(
     let fx = Fx::new("empty", |_| {});
     assert_eq!(fx.state()["voice"], Value::Null);
     // the server makes the connector's folder at its start: no request, no connection, the switch off, no file fetched
-    assert_eq!(fx.state()["connector"], json!({"pending": null, "connected": null, "act": {"on": false, "by": null, "t": null}, "base": null, "last_file": null}));
+    assert_eq!(fx.state()["connector"], json!({"pending": null, "connected": null, "act": {"on": false, "by": null, "t": null}, "answer_by_voice": {"on": false, "by": null, "t": null}, "base": null, "last_file": null}));
     // with no connector folder at all there is no card data
     std::fs::remove_dir_all(fx.dir.join("state/connector")).unwrap();
     assert_eq!(fx.state()["connector"], Value::Null);
@@ -177,6 +177,7 @@ fn the_connector_block_shows_the_pending_request_and_the_connection_without_secr
         put(s, "connector/pending.json", &json!({"req_id": "r1", "client_name": "Claude", "redirect_host": "claude.ai", "t_created": t - 5.0, "t_expires": t + 300.0, "match_code": "ABCD", "code_challenge": "secret"}));
         put(s, "connector/tokens.json", &json!({"client_name": "Claude", "approved_t": 1000.0, "last_call_t": 2000.0, "refresh_exp": t + 1000.0, "refresh_hash": "secret"}));
         put(s, "connector/act.json", &json!({"on": true, "by": "dashboard", "t": 3000.0}));
+        put(s, "connector/voiceq.json", &json!({"on": true, "by": "page", "t": 3500.0}));
         put(s, "connector/public.json", &json!({"base": "https://pc.ts.net:8446"}));
         put(s, "connector/lastfile.json", &json!({"path": "inbox/a.png", "size": 5, "t": 4000.0, "extra": 1}));
     });
@@ -185,7 +186,7 @@ fn the_connector_block_shows_the_pending_request_and_the_connection_without_secr
         c,
         json!({"pending": {"req_id": "r1", "client_name": "Claude", "redirect_host": "claude.ai", "t_created": t - 5.0, "t_expires": t + 300.0},
                "connected": {"client_name": "Claude", "approved_t": 1000.0, "last_call_t": 2000.0},
-               "act": {"on": true, "by": "dashboard", "t": 3000.0}, "base": "https://pc.ts.net:8446",
+               "act": {"on": true, "by": "dashboard", "t": 3000.0}, "answer_by_voice": {"on": true, "by": "page", "t": 3500.0}, "base": "https://pc.ts.net:8446",
                "last_file": {"path": "inbox/a.png", "size": 5, "t": 4000.0}})
     );
     assert!(!fx.get("/apps/voice/api/state").2.contains("secret"));
@@ -217,7 +218,7 @@ fn the_script_the_audio_and_the_models_are_served_and_listed() {
     let (c, h, b) = fx.get(url);
     assert_eq!(c, 200);
     assert!(h.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.contains("javascript")), "{h:?}");
-    for want in ["id=\"callbtn\"", "id=\"callbar\"", "id=\"conn\"", "/voice_audio.js", "Voice may act", "Hold to talk"] {
+    for want in ["id=\"callbtn\"", "id=\"callbar\"", "id=\"conn\"", "/voice_audio.js", "Voice may act", "Answer by voice", "Hold to talk"] {
         assert!(b.contains(want), "inject.js lacks {want}");
     }
     let (c, h, b) = fx.get("/apps/voice/voice_audio.js");

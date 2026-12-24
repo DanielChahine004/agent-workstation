@@ -85,6 +85,8 @@ The state folder carries a format number (`format` in it). A version that reads 
 
 Voice actions: when "Voice may act" is on, the phone connector may ask the dashboard (`POST /api/connector/run`) to press a button; a light button runs at once, a weighty one waits for your tap on the Map card for 5 minutes, and anything `never` in `/api/routes` is refused.
 
+Answer by voice: with that switch on (beside "Voice may act"), a session's selector question is held up to 2 minutes (`POST /api/voice-question/ask`, from a `PreToolUse` hook of `AskUserQuestion` on this PC), listed in `questions.open` with `id` and `voice_until`, and answered by `POST /api/voice-question/<id>/answer`.
+
 </details>
 
 <details><summary>Add-on apps</summary>
@@ -168,7 +170,7 @@ service_worker = "worker.js"         # served at /apps/<name>/sw.js (register it
 - The sample is `tests/data/apps/sample/` (page, command, api, inject, service worker); `tests/apps.rs` tests each part.
 
 ### Voice call add-on (`apps/voice/`)
-The header's call button (with the answering-model button), the call bar with its transcript, and the voice connector card on the Map (approve, refuse, disconnect, "Voice may act") are an add-on, not core code: look and behaviour are Python's (its CSS, markup and call code, copied). It adds nothing to a dashboard that does not install it.
+The header's call button (with the answering-model button), the call bar with its transcript, and the voice connector card on the Map (approve, refuse, disconnect, "Voice may act", "Answer by voice") are an add-on, not core code: look and behaviour are Python's (its CSS, markup and call code, copied). It adds nothing to a dashboard that does not install it.
 ```
 job app install apps/voice        # copies the folder to <apps_dir>/voice and writes .job.json {"state_dir": ...}; refused if "voice" exists
 rm -r <apps_dir>/voice            # removes it: within about 20 s the open page reloads without the button and the card

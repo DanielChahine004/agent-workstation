@@ -1,0 +1,278 @@
+//! Answering a selector question by voice (`src/web/voice_question.rs`): `POST /api/voice-question/ask` (the PreToolUse hook),
+//! `POST /api/voice-question/<id>/answer`, the switch `POST /api/connector/answer-by-voice`, the entry in the status'
+//! `questions.open`, the Map line, and the step answer route now open to voice. Expected values come from the spec
+//! (`plan/specs/voice_question_routes.md`).
+
+use job::cli::ctx::Ctx;
+use job::core::config::Config;
+use job::web::http::{Peer, Req};
+use job::web::idle::Decision;
+use job::web::route_list::ROUTES;
+use job::web::routes::{handle, wants_body};
+use job::web::sample::Sample;
+use job::web::App;
+use serde_json::{json, Map, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const SECRET: &str = "s3cret-value";
+const PORT: u16 = 8765;
+const SID: &str = "aaaabbbb-1111-2222-3333-444455556666";
+
+struct Fx {
+    app: Arc<App>,
+    dir: PathBuf,
+}
+
+/// `wait` is how long an ask is held (the server's is 120 s).
+fn fx(name: &str, wait: Duration) -> Fx {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("voice_question").join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("state/connector")).unwrap();
+    std::fs::create_dir_all(dir.join("Code/demo/plan")).unwrap();
+    std::fs::write(dir.join("Code/demo/correspondence.md"), "# Demo\n").unwrap();
+    let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\n", dir.display());
+    let home = dir.display().to_string();
+    let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
+    let mut app = App::new(Ctx::with_config(cfg, dir.clone()));
+    app.voice_q.wait = wait;
+    let app = Arc::new(app);
+    app.docs.load().unwrap();
+    std::fs::write(dir.join("state/connector/deliver.json"), json!({"secret": SECRET}).to_string()).unwrap();
+    std::fs::write(dir.join("state/connector/act.json"), json!({"on": true}).to_string()).unwrap();
+    let f = Fx { app, dir };
+    f.agents(&[json!({"id": SID, "name": "Alpha", "open_url": null, "asks": []})]);
+    f
+}
+
+fn questions() -> Value {
+    json!([
+        {"question": "Which scope?", "header": "Scope", "multiSelect": false, "options": [{"label": "Keep", "description": "as is"}, {"label": "Cut"}]},
+        {"question": "Which parts?", "header": "Parts", "multiSelect": true, "options": [{"label": "A"}, {"label": "B, and C"}, {"label": "D"}]}
+    ])
+}
+
+fn peer() -> Option<Peer> {
+    Some(Peer { addr: "127.0.0.1".parse().unwrap(), server_port: PORT })
+}
+
+fn request(method: &str, path: &str, body: Option<&Value>, mut h: Vec<(&str, &str)>, peer: Option<Peer>) -> Req {
+    let bytes = body.map(|b| b.to_string().into_bytes());
+    let len = bytes.as_ref().map(|b| ("Content-Length".to_string(), b.len().to_string()));
+    let headers = h.drain(..).map(|(a, b)| (a.to_string(), b.to_string())).chain(len).collect();
+    Req { method: method.into(), target: path.into(), headers, content_length: bytes.as_ref().map(Vec::len), body: bytes.unwrap_or_default(), peer }
+}
+
+impl Fx {
+    fn send(&self, req: Req) -> (u16, Value) {
+        let out = handle(&self.app, &req);
+        (out.code, serde_json::from_slice(&out.body).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&out.body).into_owned())))
+    }
+    fn agents(&self, agents: &[Value]) {
+        let mut v = Map::new();
+        v.insert("agents".into(), json!(agents));
+        v.insert("jobs".into(), json!([]));
+        v.insert("machine".into(), json!({}));
+        v.insert("history".into(), json!([]));
+        self.app.set_latest(Ok(Arc::new(Sample { v, t: now(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
+    }
+    /// The request the hook sends: this PC, plain JSON, no token, no special header.
+    fn ask_req(body: &Value, extra: &[(&str, &str)]) -> Req {
+        let mut h = vec![("Host", "127.0.0.1:8765"), ("Content-Type", "application/json")];
+        for (a, b) in extra {
+            h.retain(|(k, _)| k != a);
+            h.push((a, b));
+        }
+        request("POST", "/api/voice-question/ask", Some(body), h, peer())
+    }
+    /// An ask held on its own thread.
+    fn hold(&self, tool_use_id: &str) -> std::thread::JoinHandle<(u16, Value)> {
+        let app = Arc::clone(&self.app);
+        let req = Fx::ask_req(&json!({"session_id": SID, "tool_use_id": tool_use_id, "questions": questions()}), &[]);
+        std::thread::spawn(move || {
+            let out = handle(&app, &req);
+            (out.code, serde_json::from_slice(&out.body).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&out.body).into_owned())))
+        })
+    }
+    fn open(&self) -> Vec<Value> {
+        let (c, v) = self.send(request("GET", "/api/status", None, vec![("Host", "127.0.0.1:8765")], None));
+        assert_eq!(c, 200, "{v}");
+        v["questions"]["open"].as_array().unwrap().clone()
+    }
+    /// The entry with `voice_until`, once the held ask is listed.
+    fn listed(&self) -> Value {
+        let t0 = Instant::now();
+        loop {
+            if let Some(e) = self.open().into_iter().find(|e| e.get("voice_until").is_some()) {
+                return e;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "the question is never listed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    fn token(&self) -> String {
+        self.send(request("GET", "/api/nudge-template", None, vec![("Host", "127.0.0.1:8765")], None)).1["token"].as_str().unwrap().to_string()
+    }
+    fn page(&self, path: &str, body: &Value) -> (u16, Value) {
+        self.send(request("POST", path, Some(body), vec![("Host", "127.0.0.1:8765"), ("X-Requested-By", "jobs-dashboard"), ("Sec-Fetch-Site", "same-origin")], peer()))
+    }
+    fn switch(&self, on: bool) {
+        let body = if on { json!({"on": true, "token": self.token()}) } else { json!({"on": false}) };
+        let (c, v) = self.page("/api/connector/answer-by-voice", &body);
+        assert_eq!((c, v["on"].clone()), (200, json!(on)), "{v}");
+    }
+    /// What the voice connector sends to run a route.
+    fn voice(&self, path: &str, body: Value) -> Value {
+        let h = vec![("Host", "127.0.0.1:8765"), ("X-Requested-By", "jobs-dashboard"), ("X-Connector-Secret", SECRET)];
+        let (c, v) = self.send(request("POST", "/api/connector/run", Some(&json!({"method": "POST", "path": path, "body": body})), h, peer()));
+        assert_eq!((c, v["state"].as_str()), (200, Some("done")), "{v}");
+        v
+    }
+    fn recent(&self) -> Vec<Value> {
+        self.send(request("GET", "/api/voice-acts", None, vec![("Host", "127.0.0.1:8765")], None)).1["recent"].as_array().unwrap().clone()
+    }
+}
+
+fn now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()
+}
+
+fn good() -> Value {
+    json!({"Which scope?": "Keep", "Which parts?": "B, and C, D"})
+}
+
+#[test]
+fn with_the_switch_off_the_headerless_post_of_the_hook_is_answered_off_at_once() {
+    let f = fx("off", Duration::from_secs(60));
+    let req = Fx::ask_req(&json!({"session_id": SID, "tool_use_id": "t1", "questions": questions()}), &[]);
+    assert!(wants_body(&req), "the server must read the body");
+    let t0 = Instant::now();
+    assert_eq!(f.send(req), (200, json!({"state": "off"})));
+    assert!(t0.elapsed() < Duration::from_secs(5));
+    assert!(f.open().is_empty());
+}
+
+#[test]
+fn ask_is_for_this_pc_only_and_refuses_a_bad_body() {
+    let f = fx("local", Duration::from_secs(60));
+    let body = json!({"session_id": SID, "tool_use_id": "t1", "questions": questions()});
+    for extra in [("Host", "pc.tailnet.ts.net"), ("Origin", "https://evil.example"), ("Origin", "null"), ("X-Forwarded-For", "10.0.0.1"), ("Tailscale-User-Login", "x@y")] {
+        let req = Fx::ask_req(&body, &[extra]);
+        assert!(!wants_body(&req), "{extra:?}");
+        assert_eq!(f.send(req).0, 403, "{extra:?}");
+    }
+    let mut far = Fx::ask_req(&body, &[]);
+    far.peer = Some(Peer { addr: "192.168.1.9".parse().unwrap(), server_port: PORT });
+    assert_eq!(f.send(far).0, 403, "a peer that is not this PC");
+    f.switch(true);
+    for bad in [json!({}), json!({"session_id": SID, "tool_use_id": "t", "questions": []}), json!({"session_id": SID, "tool_use_id": "t", "questions": [{"question": "q"}]})] {
+        assert_eq!(f.send(Fx::ask_req(&bad, &[])).0, 400, "{bad}");
+    }
+}
+
+#[test]
+fn a_held_ask_is_listed_with_its_session_and_returns_the_voice_answer() {
+    let f = fx("answered", Duration::from_secs(60));
+    f.switch(true);
+    let before = now();
+    let t = f.hold("toolu_1");
+    let e = f.listed();
+    let id = e["id"].as_str().unwrap().to_string();
+    assert!(id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()), "{e}");
+    let until = e["voice_until"].as_f64().unwrap();
+    assert!(until >= before + 60.0 && until <= now() + 60.0, "{e}");
+    assert_eq!((e["session"].clone(), e["agent"].clone()), (json!(SID), json!("Alpha")), "the session's id and name");
+    assert_eq!(e["questions"][0]["question"], json!("Which scope?"));
+    assert_eq!(e["questions"][1]["multi"], json!(true));
+    assert_eq!(e["questions"][1]["options"][1]["label"], json!("B, and C"));
+    let v = f.voice(&format!("/api/voice-question/{id}/answer"), json!({"answers": good()}));
+    assert_eq!((v["status"].clone(), v["result"].clone()), (json!(200), json!({"ok": true})), "{v}");
+    assert_eq!(t.join().unwrap(), (200, json!({"state": "answered", "answers": good()})));
+    assert!(f.open().is_empty(), "answered: gone from the list");
+    let r = f.recent();
+    assert_eq!(r.len(), 1, "one Map line per voice answer: {r:?}");
+    assert_eq!(r[0]["title"], json!("answer to Alpha, Scope: Keep; Parts: B, and C, D"));
+}
+
+#[test]
+fn the_held_entry_replaces_the_scanned_one_of_the_same_tool_use() {
+    let f = fx("merge", Duration::from_secs(60));
+    f.agents(&[json!({"id": SID, "name": "Alpha", "open_url": null, "asks": [{"id": "toolu_1", "t": 5.0, "questions": []}]})]);
+    f.switch(true);
+    let t = f.hold("toolu_1");
+    let id = f.listed()["id"].as_str().unwrap().to_string();
+    assert_eq!(f.open().len(), 1);
+    assert_eq!(f.page(&format!("/api/voice-question/{id}/answer"), &json!({"answers": good()})).0, 200);
+    t.join().unwrap();
+    assert!(f.recent().is_empty(), "an answer that is not by voice writes no voice line");
+}
+
+#[test]
+fn an_unanswered_ask_times_out_and_then_cannot_be_answered() {
+    let f = fx("timeout", Duration::from_millis(400));
+    f.switch(true);
+    let t = f.hold("toolu_1");
+    let id = f.listed()["id"].as_str().unwrap().to_string();
+    assert_eq!(t.join().unwrap(), (200, json!({"state": "timeout"})));
+    assert!(f.open().is_empty());
+    assert_eq!(f.page(&format!("/api/voice-question/{id}/answer"), &json!({"answers": good()})).0, 404);
+    assert_eq!(f.page("/api/voice-question/0123456789abcdef/answer", &json!({"answers": good()})).0, 404);
+}
+
+#[test]
+fn a_wrong_answer_is_422_naming_the_question_or_label_and_the_ask_stays_held() {
+    let f = fx("bad", Duration::from_secs(60));
+    f.switch(true);
+    let t = f.hold("toolu_1");
+    let id = f.listed()["id"].as_str().unwrap().to_string();
+    let path = format!("/api/voice-question/{id}/answer");
+    for (answers, names) in [
+        (json!({"Which scope?": "Keep"}), "Which parts?"),
+        (json!({"Which scope?": "Keep", "Which parts?": "A", "Who?": "A"}), "Who?"),
+        (json!({"Which scope?": "Drop", "Which parts?": "A"}), "Drop"),
+        (json!({"Which scope?": "Keep, Cut", "Which parts?": "A"}), "Keep, Cut"),
+        (json!({"Which scope?": "Keep", "Which parts?": "A, E"}), "A, E"),
+        (json!({"Which scope?": "Keep", "Which parts?": "A, A"}), "A, A"),
+        (json!({"Which scope?": "Keep", "Which parts?": ["A"]}), "Which parts?"),
+    ] {
+        let (c, v) = f.page(&path, &json!({"answers": answers}));
+        assert_eq!(c, 422, "{answers}: {v}");
+        assert!(v["why"].as_str().unwrap().contains(names), "{answers}: {v}");
+    }
+    assert_eq!(f.page(&path, &json!({})).0, 422);
+    assert_eq!(f.page(&path, &json!({"answers": {"Which scope?": "Cut", "Which parts?": "A, D"}})), (200, json!({"ok": true})));
+    assert_eq!(t.join().unwrap().1["state"], json!("answered"));
+}
+
+#[test]
+fn the_switch_is_off_at_first_is_turned_on_only_by_the_page_and_never_by_voice() {
+    let f = fx("switch", Duration::from_secs(60));
+    assert_eq!(f.page("/api/connector/answer-by-voice", &json!({"on": true})).0, 403, "no page token");
+    let h = vec![("Host", "127.0.0.1:8765"), ("X-Requested-By", "jobs-dashboard"), ("X-Connector-Secret", SECRET)];
+    let (_, v) = f.send(request("POST", "/api/connector/run", Some(&json!({"method": "POST", "path": "/api/connector/answer-by-voice", "body": {"on": true}})), h, peer()));
+    assert_eq!(v["state"], json!("refused"), "{v}");
+    assert!(!f.dir.join("state/connector/voiceq.json").exists());
+    let weight = |p: &str| ROUTES.iter().find(|r| r.path == p).unwrap().weight;
+    assert_eq!(weight("/api/connector/answer-by-voice"), "never");
+    assert_eq!(weight("/api/voice-question/ask"), "never");
+    assert_eq!(weight("/api/voice-question/<id>/answer"), "light");
+    f.switch(true);
+    f.switch(false);
+}
+
+#[test]
+fn voice_may_answer_a_waiting_step_but_not_approve_one() {
+    let f = fx("step", Duration::from_secs(60));
+    let tree = f.dir.join("Code/demo/plan/tree.jsonl");
+    let lines = [
+        json!({"id": "r", "parent": null, "state": "kept", "short": "root", "title": "Root", "result": "works"}),
+        json!({"id": "c", "parent": "r", "state": "open", "short": "child", "title": "A child", "result": "running", "wait": "Which?", "options": ["left", "right"]}),
+    ];
+    std::fs::write(&tree, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    let v = f.voice("/api/tree/demo/step/c/answer", json!({"text": "left"}));
+    assert_eq!(v["status"], json!(200), "{v}");
+    let written: Value = serde_json::from_str(std::fs::read_to_string(&tree).unwrap().lines().nth(1).unwrap()).unwrap();
+    assert_eq!(written["reply"]["text"], json!("left"));
+    assert_eq!(ROUTES.iter().find(|r| r.path == "/api/tree/<project>/step/<id>/approve").unwrap().weight, "never");
+}

@@ -4608,7 +4608,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const body = (x.questions || []).map((q) => `${q.header ? `<div class="qh">${esc(q.header)}</div>` : ""}<div class="qx">${esc(q.question)}</div>` +
       ((q.options || []).length ? `<ul class="qo">${q.options.map((o) => `<li><b>${esc(o.label)}</b>${o.description ? ` <span>${esc(o.description)}</span>` : ""}</li>`).join("")}</ul>` : "") +
       (q.multi ? `<div class="qh">Pick any</div>` : "")).join("");
-    return `<article class="q${old ? " qold" : ""}"${old ? ` style="--qage:${qage}"` : ""} id="q-${esc(x.id)}">${head}${body}<div class="qh">The question selector is up in its session.</div></article>`;
+    return `<article class="q${old ? " qold" : ""}"${old ? ` style="--qage:${qage}"` : ""} id="q-${esc(x.id)}">${head}${body}<div class="qh">${x.voice_until ? "Waiting for a voice answer; the selector then shows in its session." : "The question selector is up in its session."}</div></article>`;
   };
   // Sign-in card: the plan-usage gauges run `claude` on the PC; when that is signed out, sign it in from here.
   function renderQAuth(st) {

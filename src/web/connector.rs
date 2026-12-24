@@ -5,7 +5,7 @@
 //! Two kinds of route:
 //! 1. Loopback routes (`deliver`, `reply`, `file`): Host `127.0.0.1:PORT` or `localhost:PORT`, no forwarding or Tailscale headers,
 //!    a loopback peer, and the secret in the header `X-Connector-Secret`. A refusal answers `{"delivered": false, "refused": true, "why"}`.
-//! 2. Page routes (`approve`, `refuse`, `check`, `disconnect`, `act`): the page's Host and CSRF rules only (the caller checked them).
+//! 2. Page routes (`approve`, `refuse`, `check`, `disconnect`, `act`, `answer-by-voice`): the page's Host and CSRF rules only (the caller checked them).
 //!
 //! Both kinds read and write the connector's JSON files in `<state>/connector/` under the connector's lock file (`flock`, shared
 //! with the Python connector). A file that cannot be read as a JSON object is an error naming it (Python reads it as empty).
@@ -40,12 +40,14 @@ const REPLY_TAIL: u64 = 8 << 20;
 const IMAGE_MIME: [(&str, &str); 5] = [(".png", "image/png"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".gif", "image/gif"), (".webp", "image/webp")];
 const DELIVER_SECRET: &str = "deliver.json";
 pub(super) const ACT_FILE: &str = "act.json";
+/// The switch "Answer by voice" (`voice_question`); a missing file is off.
+pub(super) const SWITCH_ANSWER_FILE: &str = "voiceq.json";
 
 /// The body size the connector routes take (job.py: 8192 for the guarded three, 4096 for the page's five).
 pub fn body_limit(path: &str) -> Option<usize> {
     match path.strip_prefix("/api/connector/")? {
         "deliver" | "reply" | "file" | "run" => Some(8192),
-        "approve" | "refuse" | "check" | "disconnect" | "act" => Some(4096),
+        "approve" | "refuse" | "check" | "disconnect" | "act" | "answer-by-voice" => Some(4096),
         _ => None,
     }
 }
@@ -246,19 +248,19 @@ fn dash_disconnect(s: &Store) -> Result<Out, String> {
     Ok(answer(200, json!({"ok": true})))
 }
 
-fn dash_act_set(s: &Store, on: bool, by: &str, now: f64) -> Result<Out, String> {
+fn dash_switch_set(s: &Store, file: &str, on: bool, by: &str, now: f64) -> Result<Out, String> {
     let _lock = s.lock()?;
     let mut r = Rec::new();
     r.insert("on".into(), json!(on));
     r.insert("by".into(), json!(by));
     r.insert("t".into(), json!(now));
-    s.write(ACT_FILE, &r)?;
+    s.write(file, &r)?;
     r.insert("ok".into(), json!(true));
     Ok(answer(200, Value::Object(r)))
 }
 
 fn page_route(app: &Arc<App>, req: &Req, action: &str, now: f64) -> Out {
-    if !["approve", "refuse", "check", "disconnect", "act"].contains(&action) {
+    if !["approve", "refuse", "check", "disconnect", "act", "answer-by-voice"].contains(&action) {
         return refusal_out(404, "not found");
     }
     let s = Store::new(app.ctx.state.dir());
@@ -274,7 +276,7 @@ fn page_route(app: &Arc<App>, req: &Req, action: &str, now: f64) -> Out {
     };
     let done = match action {
         "disconnect" => dash_disconnect(&s),
-        "act" => {
+        "act" | "answer-by-voice" => {
             let Some(on) = p.get("on").and_then(Value::as_bool) else { return refusal_out(400, "send {\"on\": true} or {\"on\": false}") };
             let same_origin = req.header("Sec-Fetch-Site").is_some_and(|v| v.trim_matches(crate::core::away::py_space).eq_ignore_ascii_case("same-origin"));
             if on && (!same_origin || app.tokens.take(p.get("token").and_then(Value::as_str), now).is_none()) {
@@ -286,7 +288,8 @@ fn page_route(app: &Arc<App>, req: &Req, action: &str, now: f64) -> Out {
                 _ if local => "a page on this PC".to_string(),
                 _ => "a page over Tailscale".to_string(),
             };
-            dash_act_set(&s, on, &by, now) // a label, not proof
+            let file = if action == "act" { ACT_FILE } else { SWITCH_ANSWER_FILE };
+            dash_switch_set(&s, file, on, &by, now) // a label, not proof
         }
         "check" => {
             let cookie = req.header("Cookie").and_then(|c| signin_cookie(Some(c)));
@@ -304,6 +307,14 @@ fn no(code: u16, why: &str) -> Out {
     answer(code, json!({"delivered": false, "refused": true, "why": why}))
 }
 
+/// Did a proxy or Tailscale pass the request on?
+pub(super) fn forwarded(req: &Req) -> bool {
+    req.headers.iter().any(|(k, _)| {
+        let k = k.to_lowercase();
+        ["x-forwarded-for", "x-forwarded-host", "forwarded", "x-real-ip", "via"].contains(&k.as_str()) || k.starts_with("tailscale-")
+    })
+}
+
 /// The checks every loopback route makes, else `(http code, why)`: a peer, Host, no forwarding headers, a loopback peer, the secret.
 pub(super) fn guard_checks(app: &App, req: &Req) -> Result<(), (u16, String)> {
     let forbidden = || (403, "forbidden".to_string());
@@ -313,10 +324,7 @@ pub(super) fn guard_checks(app: &App, req: &Req) -> Result<(), (u16, String)> {
     if host != format!("127.0.0.1:{}", peer.server_port) && host != format!("localhost:{}", peer.server_port) {
         return Err(forbidden());
     }
-    if req.headers.iter().any(|(k, _)| {
-        let k = k.to_lowercase();
-        ["x-forwarded-for", "x-forwarded-host", "forwarded", "x-real-ip", "via"].contains(&k.as_str()) || k.starts_with("tailscale-")
-    }) {
+    if forwarded(req) {
         return Err(forbidden());
     }
     let loopback = match peer.addr {

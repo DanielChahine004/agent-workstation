@@ -170,7 +170,7 @@ const RUNS_KEEP: usize = 50;
 
 /// Records one act run by voice (light, or tapped), for the Map line: its card title and the time. Written before the route runs, so a
 /// failed write stops the act.
-fn log_run(app: &Arc<App>, title: &str, now: f64) -> Result<(), String> {
+pub(super) fn log_run(app: &Arc<App>, title: &str, now: f64) -> Result<(), String> {
     let s = Store::new(app.ctx.state.dir());
     let _lock = s.lock()?;
     let mut f = s.read(RUNS_FILE)?;
@@ -244,6 +244,7 @@ fn type_ok(t: &str, v: &Value) -> bool {
         "number" => v.is_number(),
         "integer" => v.is_i64() || v.is_u64(),
         "object" => v.is_object(),
+        "array" => v.is_array(),
         other => panic!("the route list names a key type {other:?} that voice_act does not check"),
     }
 }
@@ -366,11 +367,11 @@ fn mark_expired(rec: &mut Map<String, Value>, now: f64, boot: f64) -> bool {
     false
 }
 
-fn id_ok(id: &str) -> bool {
+pub(super) fn id_ok(id: &str) -> bool {
     id.len() == ID_LEN && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn new_id() -> Result<String, String> {
+pub(super) fn new_id() -> Result<String, String> {
     let mut b = [0u8; ID_LEN / 2];
     crate::core::random::fill(&mut b).map_err(|e| format!("cannot read random bytes: {e}"))?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
@@ -418,7 +419,10 @@ fn decide(app: &Arc<App>, p: &Map<String, Value>, port: u16, now: f64) -> Result
         return Ok(refused(200, &format!("what the act carries is {} characters; the card shows at most {SHOWN_MAX}, so voice cannot ask for it", text.chars().count())));
     }
     if route.weight == "light" {
-        log_run(app, &card_title(app, target, route.purpose, &body), now)?;
+        // a voice answer's line names the session, question and label, which only its route knows: it writes the line itself
+        if route.path != super::voice_question::ANSWER_ROUTE {
+            log_run(app, &card_title(app, target, route.purpose, &body), now)?;
+        }
         let (status, result) = execute(app, route, target, body, "voice", port);
         app.wake();
         return Ok(answer(200, json!({"state": "done", "status": status, "result": result})));

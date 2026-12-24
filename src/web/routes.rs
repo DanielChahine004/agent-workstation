@@ -69,6 +69,9 @@ pub fn wants_body(req: &Req) -> bool {
     if path == "/api/agent-event" {
         return super::agents_api::wants_event_body(req);
     }
+    if path == super::voice_question::ASK_PATH {
+        return local_hook(req) && req.content_length.is_some_and(|n| n <= super::agents_api::EVENT_BODY_MAX);
+    }
     // an add-on's API has its own origin rule: an app page's origin is the opaque `null`
     if path.starts_with("/apps/") {
         return super::apps::serve::wants_body(req);
@@ -77,6 +80,16 @@ pub fn wants_body(req: &Req) -> bool {
     host_ok(req.header("Host").unwrap_or(""))
         && csrf_ok(req.header("Host"), req.header("Origin"), req.header("X-Requested-By"))
         && route_body_limit(&path).is_some_and(|l| req.content_length.is_some_and(|n| n <= l))
+}
+
+/// A hook's POST from this PC: a local Host, a loopback peer, no forwarding header, and no Origin (a browser sends one with every
+/// POST from another site, so no web page can pass).
+fn local_hook(req: &Req) -> bool {
+    // fallback: a request with no Host header has an empty one, which is not this PC
+    matches!(super::http::host_name(req.header("Host").unwrap_or("")).as_str(), "localhost" | "127.0.0.1" | "::1")
+        && req.peer.is_some_and(|p| p.addr.is_loopback())
+        && req.header("Origin").is_none()
+        && !super::connector::forwarded(req)
 }
 
 /// The most `POST /api/auto-held` takes (job.py `read_body(..., 4096)`).
@@ -94,7 +107,7 @@ fn route_body_limit(path: &str) -> Option<usize> {
         "/api/setup/machine" => Some(super::add_machine::BODY_MAX),
         "/api/versions/use" | "/api/versions/mode" | "/api/versions/fork" => Some(super::versions::BODY_MAX),
         "/api/session/go" | "/api/session/new" | "/api/session/dismiss" => Some(super::agents_api::SESSION_BODY_MAX),
-        p => super::nudge::body_limit(p).or_else(|| super::docs::routes::body_limit(p)).or_else(|| super::connector::body_limit(p)).or_else(|| super::voice_act::body_limit(p)),
+        p => super::nudge::body_limit(p).or_else(|| super::docs::routes::body_limit(p)).or_else(|| super::connector::body_limit(p)).or_else(|| super::voice_act::body_limit(p)).or_else(|| super::voice_question::body_limit(p)),
     }
 }
 
@@ -229,7 +242,9 @@ fn status(app: &Arc<App>, req: &Req) -> Out {
     }
     // the agents: the open selector questions are made per request; the list is left out when the page holds this version (?ahave=)
     let agents: Vec<Value> = v.get("agents").and_then(Value::as_array).cloned().unwrap_or_default(); // fallback: a sample with no agent list has none
-    v.insert("questions".into(), json!({"open": open_questions(&agents)}));
+    let mut open = open_questions(&agents);
+    super::voice_question::add_open(app, &mut open, &agents);
+    v.insert("questions".into(), json!({"open": open}));
     if v.get("agents").is_some_and(Value::is_array) {
         let av = agents_ver(&agents);
         v.insert("agents_ver".into(), json!(av));
@@ -427,6 +442,13 @@ fn post(app: &Arc<App>, req: &Req) -> Out {
     if req.path() == "/api/agent-event" {
         return super::agents_api::agent_event(app, req);
     }
+    // the question hook sends plain JSON with no header of its own, so it too comes before the page's rules
+    if req.path() == super::voice_question::ASK_PATH {
+        if !local_hook(req) {
+            return Out::text(403, "forbidden");
+        }
+        return super::voice_question::ask(app, req);
+    }
     if req.path().starts_with("/apps/") {
         return super::apps::serve::post(app, req);
     }
@@ -448,6 +470,10 @@ fn post(app: &Arc<App>, req: &Req) -> Out {
     }
     if matches!(path.as_str(), "/api/session/go" | "/api/session/new" | "/api/session/dismiss") {
         return super::agents_api::session_post(app, req, &path);
+    }
+    if let Some(o) = super::voice_question::answer_route(app, req, &path) {
+        app.wake();
+        return o;
     }
     if let Some(o) = super::voice_act::decide_route(app, req, &path) {
         app.wake();

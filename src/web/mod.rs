@@ -36,6 +36,7 @@ pub mod timers;
 pub mod upstream;
 pub mod versions;
 pub mod voice_act;
+pub mod voice_question;
 pub mod voice_guard;
 pub mod winscan;
 pub mod workspaces;
@@ -84,6 +85,8 @@ pub struct App {
     wake: (Mutex<bool>, Condvar),
     /// The upstream watch: GitHub poll, bug ledger, experimental build, CI triage (stage 5, part E).
     pub upstream: upstream::Upstream,
+    /// The selector questions now held for a voice answer.
+    pub voice_q: voice_question::Held,
 }
 
 impl App {
@@ -104,7 +107,7 @@ impl App {
             let places = places.clone();
             labels::set_main_project(Arc::new(move |n| places.main_project(n)));
         }
-        App { nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), apps: apps::Apps::new(&ctx.cfg), nodes: std::sync::RwLock::new(ctx.cfg.cluster_nodes.clone()), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), wake: (Mutex::new(false), Condvar::new()) }
+        App { nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), apps: apps::Apps::new(&ctx.cfg), voice_q: Default::default(), nodes: std::sync::RwLock::new(ctx.cfg.cluster_nodes.clone()), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), wake: (Mutex::new(false), Condvar::new()) }
     }
 
     /// Plugs the parts that need the whole app into each other: the upstream part sends its messages (CI triage, the wake-up, the Tell
