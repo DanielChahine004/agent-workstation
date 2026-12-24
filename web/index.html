@@ -6113,7 +6113,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     setText(p.count, v && v.n ? `${v.done}/${v.n}` : "");
     const secs = doc && Array.isArray(doc.secs) ? doc.secs : [], pend = doc ? pdPendNow(doc) : new Set(), nnew = secs.filter((x) => x.new && !pend.has(x.key)).length, newest = Math.max(0, ...secs.map((x) => +x.t || 0));
     setText(p.nnew, nnew ? `${nnew} new` : ""); setHide(p.nnew, !nnew);
-    const nwt = doc && Array.isArray(doc.waiting) ? doc.waiting.length : 0;   // items under "Waiting on you" in this project's file
+    const nwt = (doc && Array.isArray(doc.waiting) ? doc.waiting.length : 0) + (doc && doc.tree_wait > 0 ? doc.tree_wait : 0);   // items under "Waiting on you" in this project's file, and the tree's steps that wait on you
     setText(p.wait, nwt ? `${nwt} waiting` : ""); setHide(p.wait, !nwt);
     setText(p.chgd, newest > 0 ? pdAgo(pdNow() - newest) : ""); setHide(p.chgd, !(newest > 0)); pdMark(p.chgd, newest > 0 ? pdNow() - newest : null);
     const line = (doc && doc.error) || "";
