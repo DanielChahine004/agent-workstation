@@ -37,19 +37,12 @@ impl Fx {
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
-        for (k, _) in std::env::vars() {
-            if k.starts_with("JOB_") || k.starts_with("JOBS_") || k == "CLAUDE_CODE_SESSION_ID" {
-                c.env_remove(k);
-            }
-        }
+        let mut c = common::job(self.state.parent().unwrap());
         c.args(args)
             .current_dir(&self.work)
             .env("HOME", std::env::var("HOME").unwrap())
             .env("JOBS_STATE", &self.state)
             .env("JOB_PROJECT_ROOTS", self.work.parent().unwrap())
-            // no config file: the live workstation's ~/.config/job/config.toml (python_cli, ports) must not change what a test sees
-            .env("XDG_CONFIG_HOME", self.work.join("no-xdg"))
             .env("JOBRS_TEST_UNITS", "1")
             .env("JOB_BY", "cli-test")
             .env("TZ", "UTC");
@@ -691,7 +684,7 @@ fn a_run_started_by_a_real_job_takes_its_step_and_needs_no_eta() {
     }
     let mut fx = Fx::new("nested_real");
     write_tree(&fx.work, TREE);
-    let script = format!("{} run --hold --why nested --mem 1G --out o.txt --disk 1G -- true", env!("CARGO_BIN_EXE_job"));
+    let script = format!("{} run --hold --why nested --mem 1G --out o.txt --disk 1G -- true", common::job_path());
     let (o, parent) = fx.run(&["--wait", "--step", "edge-fix"], &["sh", "-c", &script]);
     assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
     let log = text(&fx.job(&["logs", &parent]).stdout);

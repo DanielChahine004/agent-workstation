@@ -51,7 +51,7 @@ impl Fx {
         let cfg = Config::parse(None, "test", &env).unwrap();
         let state = cfg.state();
         state.ensure_dirs().unwrap();
-        let be = Systemd::new(cfg, cfg_file, PathBuf::from(env!("CARGO_BIN_EXE_job")), PREFIX, "jobrs-test.slice");
+        let be = Systemd::new(cfg, cfg_file, PathBuf::from(common::job_path()), PREFIX, "jobrs-test.slice");
         Fx { state, be, ids: vec![], guard: None, dir }
     }
 
@@ -122,7 +122,7 @@ fn a_growing_test_job_is_frozen_near_the_lowered_cap_and_thawed_when_memory_free
     let b = fx.start(2, GROWING);
     fx.wait(&a, "running", |r| r.state() == "running");
     fx.wait(&b, "running", |r| r.state() == "running");
-    let child = std::process::Command::new(env!("CARGO_BIN_EXE_job"))
+    let child = common::job(&fx.dir)
         .arg("memguard")
         .env("JOBRS_TEST_UNITS", "1")
         .env("JOBS_STATE", fx.dir.join("state"))

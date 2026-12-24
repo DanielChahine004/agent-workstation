@@ -5,7 +5,7 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 mod common;
@@ -38,7 +38,7 @@ impl Fx {
             ("JOB_GO_CLI_DIR".into(), d.join("cli").display().to_string()),
         ];
         std::fs::create_dir_all(d.join("state")).unwrap();
-        let mut server = Command::new(env!("CARGO_BIN_EXE_job")).args(["serve", "--port", "0"]).envs(env.clone()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
+        let mut server = common::job(&d).args(["serve", "--port", "0"]).envs(env.clone()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
         let mut first = String::new();
         BufReader::new(server.stdout.take().unwrap()).read_line(&mut first).expect("the server prints its address");
         let port: u16 = first.trim().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("no port in {first:?}"));
@@ -100,7 +100,7 @@ impl Fx {
     }
 
     fn job(&self, args: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_job")).args(args).envs(self.env.clone()).output().expect("run job")
+        common::job(&self.fixture.dir).args(args).envs(self.env.clone()).output().expect("run job")
     }
 }
 
@@ -271,14 +271,14 @@ fn who_reads_the_roster_the_headings_and_the_running_dashboard() {
     fx.status_until("agents", |s| s["agents"].as_array().is_some_and(|a| a.len() == 2));
     let mut env = fx.env.clone();
     env.push(("JOB_PORT".into(), fx.port.to_string()));
-    let o = Command::new(env!("CARGO_BIN_EXE_job")).arg("who").envs(env.clone()).output().unwrap();
+    let o = common::job(&fx.fixture.dir).arg("who").envs(env.clone()).output().unwrap();
     let t = text(&o);
     assert_eq!(o.status.code(), Some(0), "{t}");
     assert!(t.starts_with("Agents on this PC (roster: "), "{t}");
     assert!(t.contains("- Alpha session: the made-up widget fit. Now ("), "{t}");
     assert!(t.contains("): fitting the widget."), "{t}");
     assert!(t.contains("- Missing session [no live session]: nothing. Now: none written"), "{t}");
-    let j = Command::new(env!("CARGO_BIN_EXE_job")).args(["who", "--json"]).envs(env).output().unwrap();
+    let j = common::job(&fx.fixture.dir).args(["who", "--json"]).envs(env).output().unwrap();
     let rows: Value = serde_json::from_str(&text(&j)).unwrap();
     assert_eq!(rows[0]["title"], "Alpha session");
     assert_eq!(rows[0]["now"], "fitting the widget.");
@@ -291,7 +291,7 @@ fn mcp_answers_the_read_tools_over_stdio() {
         return;
     }
     let fx = Fx::new("mcp");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_job")).arg("mcp").envs(fx.env.clone()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+    let mut child = common::job(&fx.fixture.dir).arg("mcp").envs(fx.env.clone()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let calls = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),

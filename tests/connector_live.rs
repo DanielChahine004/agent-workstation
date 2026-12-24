@@ -61,7 +61,7 @@ print("SENT " + title)
         ("JOB_AWAY_FILE", d.join("away-mode.md").display().to_string()),
         ("JOB_AWAY_LOG", d.join("away-log.md").display().to_string()),
     ];
-    let mut child = Command::new(env!("CARGO_BIN_EXE_job")).args(["serve", "--port", "0"]).envs(env).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
+    let mut child = common::job(&d).args(["serve", "--port", "0"]).envs(env).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
     let mut first = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut first).unwrap();
     let _server = Server(child);

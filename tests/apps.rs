@@ -61,7 +61,7 @@ impl Fx {
         .map(|(k, v)| (k.to_string(), v.display().to_string()))
         .chain([("JOB_BACKEND".to_string(), backend.to_string()), ("JOBRS_TEST_UNITS".to_string(), "1".to_string())])
         .collect();
-        let mut server = Command::new(env!("CARGO_BIN_EXE_job")).args(["serve", "--port", "0"]).envs(env.clone()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
+        let mut server = common::job(&dir).args(["serve", "--port", "0"]).envs(env.clone()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
         let mut first = String::new();
         BufReader::new(server.stdout.take().unwrap()).read_line(&mut first).expect("the server prints its address");
         let port: u16 = first.trim().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("no port in {first:?}"));
@@ -70,7 +70,7 @@ impl Fx {
     }
 
     fn job(&self, args: &[&str]) -> (bool, String, String) {
-        let o = Command::new(env!("CARGO_BIN_EXE_job")).args(args).envs(self.env.clone()).output().expect("run job");
+        let o = common::job(&self.dir).args(args).envs(self.env.clone()).output().expect("run job");
         (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
     }
 

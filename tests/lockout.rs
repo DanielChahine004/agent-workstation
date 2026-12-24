@@ -55,18 +55,12 @@ impl Fx {
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
-        for (k, _) in std::env::vars() {
-            if k.starts_with("JOB_") || k.starts_with("JOBS_") || k == "CLAUDE_CODE_SESSION_ID" {
-                c.env_remove(k);
-            }
-        }
+        let mut c = common::job(&self.dir);
         c.args(args)
             .current_dir(&self.work)
             .env("HOME", std::env::var("HOME").unwrap())
             .env("JOBS_STATE", self.dir.join("state"))
             .env("JOB_PROJECT_ROOTS", self.dir.join("code"))
-            .env("XDG_CONFIG_HOME", self.dir.join("xdg"))
             .env("JOBRS_TEST_UNITS", "1")
             .env("JOB_BY", "lockout-test")
             .env("TZ", "UTC");
@@ -165,8 +159,7 @@ fn a_missing_or_broken_rule_file_stops_job_run_naming_it() {
 fn the_rule_path_is_read_from_the_config_file() {
     let mut fx = Fx::new("config", "posix");
     fx.with_rule = false;
-    std::fs::create_dir_all(fx.dir.join("xdg/job")).unwrap();
-    std::fs::write(fx.dir.join("xdg/job/config.toml"), format!("sealed_rule = \"{}\"\n", fx.rule.display())).unwrap();
+    std::fs::write(fx.dir.join("config.toml"), format!("sealed_rule = \"{}\"\n", fx.rule.display())).unwrap();
     let data = fx.truth(&named("data"));
     let (o, _) = fx.run(&[], &["echo", "x"]);
     assert_eq!(o.status.code(), Some(1));
@@ -255,7 +248,7 @@ fn a_real_unit_cannot_read_the_folder_unless_it_scores() {
     assert!(log.contains("Permission denied") && !log.contains("the-held-out-truth"), "{log}");
     assert_eq!(fx.show(&id)["sealed_hidden"], paths(&[&data]));
     // a job's own `job run` still works from inside the locked unit, and its job is locked too
-    let inner = format!("'{}' run --why 'inner lockout test' --mem 1G --wait -- cat '{file}'", env!("CARGO_BIN_EXE_job"));
+    let inner = format!("'{}' run --why 'inner lockout test' --mem 1G --wait -- cat '{file}'", common::job_path());
     let (_, id) = fx.run(&["--wait"], &["sh", "-c", &inner]);
     let log = text(&fx.job(&["logs", &id]).stdout);
     println!("a job inside a locked job:\n{log}");
@@ -424,7 +417,7 @@ fn a_real_job_cannot_reach_a_score_run_by_dropping_job_id() {
     let mut fx = Fx::new("scrubbed", "");
     let data = fx.truth(&named("data"));
     let file = data.join("truth.txt").display().to_string();
-    let job = env!("CARGO_BIN_EXE_job");
+    let job = common::job_path();
     let (o, held) = fx.run(&["--hold", "--score"], &["cat", &file]);
     assert!(o.status.success(), "{}", text(&o.stderr));
     let inner = format!(

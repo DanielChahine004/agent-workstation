@@ -5,6 +5,8 @@
 //! of systemd is created, stopped or read.
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))] // helpers only the Linux-gated tests use
+mod common;
+
 use job::core::config::Config;
 use job::core::record::JobRecord;
 use job::core::state::{all_jobs, State};
@@ -53,7 +55,7 @@ impl Fx {
         let cfg = Config::parse(None, "test", &env).unwrap();
         let state = cfg.state();
         state.ensure_dirs().unwrap();
-        let be = Posix::new(cfg, cfg_file, PathBuf::from(env!("CARGO_BIN_EXE_job")), PREFIX);
+        let be = Posix::new(cfg, cfg_file, PathBuf::from(common::job_path()), PREFIX);
         Fx { state, be, ids: vec![] }
     }
 

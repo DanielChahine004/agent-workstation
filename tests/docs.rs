@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 const SID: &str = "00000000-0000-4000-8000-0000000000a1";
@@ -78,7 +78,7 @@ impl Fx {
             env.retain(|(n, _)| *n != k);
             env.push((k, v));
         }
-        let mut server = Command::new(env!("CARGO_BIN_EXE_job")).args(["serve", "--port", "0"]).envs(env).env_remove("JOBS_WIN_CODE").stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
+        let mut server = common::job(&dir).args(["serve", "--port", "0"]).envs(env).env_remove("JOBS_WIN_CODE").stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
         let mut first = String::new();
         BufReader::new(server.stdout.take().unwrap()).read_line(&mut first).expect("the server prints its address");
         let port: u16 = first.trim().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("no port in {first:?}"));

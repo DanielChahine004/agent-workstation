@@ -1,11 +1,13 @@
 //! `job loop` (the spec of the loop core): on/off/status, the Stop hook and the stand-in for `AskUserQuestion`.
 //! Expected behaviour is the spec's; the models are a stub `claude` on PATH that replays a script and records each call.
 
+mod common;
+
 use serde_json::{json, Value};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 const SID: &str = "11111111-2222-4333-8444-555555555555";
 
@@ -70,7 +72,7 @@ impl Fx {
     }
 
     fn cmd_in(&self, cwd: &str, args: &[&str], env: &[(&str, &str)], stdin: &str) -> Output {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
+        let mut c = common::job(&self.dir);
         c.args(args).env_clear().current_dir(self.dir.join(cwd));
         c.env("PATH", format!("{}:/usr/bin:/bin", self.dir.join("bin").display())).env("HOME", &self.dir).env("JOB_CONFIG", self.dir.join("config.toml")).env("STUB_DIR", &self.dir);
         c.envs(env.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -568,7 +570,7 @@ fn allowed(o: &Option<Value>) -> bool {
 
 /// The stub runs this shell command while it is the decider.
 fn during(f: &Fx, decider: Value, args: &str) {
-    f.script(json!({"decider": [decider], "challenger": [holds()], "sh": format!("{} {args}", env!("CARGO_BIN_EXE_job"))}));
+    f.script(json!({"decider": [decider], "challenger": [holds()], "sh": format!("{} {args}", common::job_path())}));
 }
 
 #[test]
@@ -896,7 +898,7 @@ fn a_grandchild_holding_the_output_does_not_hold_the_hook() {
 fn a_model_run_dies_with_the_hook() {
     let f = on("orphan", json!([decision("Lines")]), json!([holds()]));
     slow_stub(&f, "open(d + '/pid', 'w').write(str(os.getpid()))\nimport time\ntime.sleep(30)");
-    let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
+    let mut c = common::job(&f.dir);
     c.args(["loop", "hook", "ask"]).env_clear().env("PATH", format!("{}:/usr/bin:/bin", f.dir.join("bin").display())).env("HOME", &f.dir).env("JOB_CONFIG", f.dir.join("config.toml")).env("STUB_DIR", &f.dir);
     let mut hook = c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     hook.stdin.take().unwrap().write_all(f.input(json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": question()}})).to_string().as_bytes()).unwrap();

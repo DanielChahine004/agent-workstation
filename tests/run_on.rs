@@ -4,6 +4,8 @@
 
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))] // the fixture parts only the Linux-gated tests use
 
+mod common;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -90,12 +92,7 @@ impl Fx {
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
-        for (k, _) in std::env::vars() {
-            if k.starts_with("JOB_") || k.starts_with("JOBS_") || k == "CLAUDE_CODE_SESSION_ID" {
-                c.env_remove(k);
-            }
-        }
+        let mut c = common::job(self.state.parent().unwrap());
         c.args(args)
             .current_dir(&self.repo)
             .env("PATH", format!("{}:{}", self.bin.display(), std::env::var("PATH").unwrap()))

@@ -1,6 +1,8 @@
 //! The shadow write ban reaches the `Posix` back-end: no start, stop, freeze or thaw, and no file written. One test in its own
 //! process: the flag is process-wide and cannot be cleared.
 
+mod common;
+
 use job::core::config::Config;
 use job::core::record::JobRecord;
 use job::core::state;
@@ -22,7 +24,7 @@ fn posix_in_shadow_mode_starts_nothing_and_writes_nothing() {
         _ => None,
     })
     .unwrap();
-    let be = Posix::new(cfg, dir.join("config.toml"), PathBuf::from(env!("CARGO_BIN_EXE_job")), "jobrs-test-");
+    let be = Posix::new(cfg, dir.join("config.toml"), PathBuf::from(common::job_path()), "jobrs-test-");
     let rec = JobRecord::parse(&format!(r#"{{"id":"0101-000000-0001","state":"starting","name":"x","project":"p","cwd":"{state_dir}","nice":10}}"#)).unwrap();
 
     state::set_shadow();

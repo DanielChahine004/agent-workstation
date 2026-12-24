@@ -2,9 +2,10 @@
 //! was given and fails, so each test reads both what was passed and what the error says.
 #![cfg(target_os = "linux")] // the user bus is systemd's
 
+mod common;
+
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
-use std::process::Command;
 
 struct Fx {
     dir: PathBuf,
@@ -36,7 +37,7 @@ impl Fx {
 
     /// Run `job ls`; returns (stderr, the lines the fake systemctl wrote).
     fn ls(&self, set: &[(&str, &str)]) -> (String, String) {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
+        let mut c = common::job(&self.dir);
         c.arg("ls")
             .env_clear()
             .env("PATH", self.dir.join("bin"))

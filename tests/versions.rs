@@ -112,7 +112,7 @@ fn lean_build() -> &'static Path {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("versions-lean");
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join(format!("job-{}", std::process::id()));
-        let o = Command::new("strip").arg("-o").arg(&p).arg(env!("CARGO_BIN_EXE_job")).output().expect("strip (binutils) is needed to make the small copy of the build");
+        let o = Command::new("strip").arg("-o").arg(&p).arg(common::job_path()).output().expect("strip (binutils) is needed to make the small copy of the build");
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         p
     })
@@ -121,7 +121,7 @@ fn lean_build() -> &'static Path {
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
 /// A scratch HOME with a copy of this build installed as `~/.local/bin/job` (as install.sh leaves it) and `job install --dry-run
-/// --kind posix` run from that copy, so `install.json` names the copy. Commands run with the build under test (`CARGO_BIN_EXE_job`).
+/// --kind posix` run from that copy, so `install.json` names the copy. Commands run with the build under test (`common::job_path`).
 struct Machine {
     dir: PathBuf,
     home: PathBuf,
@@ -168,7 +168,7 @@ impl Machine {
     }
 
     fn job(&self, args: &[&str]) -> std::process::Output {
-        output(&mut self.cmd(Path::new(env!("CARGO_BIN_EXE_job")), args))
+        output(&mut self.cmd(Path::new(common::job_path()), args))
     }
 
     fn dry_install(&self) {
@@ -408,7 +408,7 @@ struct Server {
 impl Server {
     /// `job serve` on a scratch machine, from the build under test (a build from source).
     fn start(m: &Machine, extra: &[(&str, &str)]) -> Server {
-        let mut c = m.cmd(Path::new(env!("CARGO_BIN_EXE_job")), &["serve", "--port", "0"]);
+        let mut c = m.cmd(Path::new(common::job_path()), &["serve", "--port", "0"]);
         c.env("JOB_BACKUPS", m.dir.join("backups")).stdout(Stdio::piped()).stderr(Stdio::inherit());
         for (k, v) in extra {
             c.env(k, v);
@@ -564,7 +564,7 @@ fn an_installed_dashboard_switches_to_another_version_and_back_and_answers_with_
     let o = output(m.cmd(&copy, &["install", "--kind", "posix", "--no-claude", "--no-open"]).env("JOB_PORT", port.to_string()));
     let out = text(&o.stdout);
     let cleanup = || {
-        let o = output(&mut m.cmd(Path::new(env!("CARGO_BIN_EXE_job")), &["uninstall", "--purge"]));
+        let o = output(&mut m.cmd(Path::new(common::job_path()), &["uninstall", "--purge"]));
         assert!(o.status.success() && text(&o.stdout).contains("stopped `job memguard`"), "uninstall: {}{}", text(&o.stdout), text(&o.stderr));
     };
     assert!(o.status.success(), "{out}{}", text(&o.stderr));
@@ -661,7 +661,7 @@ fn install_posix<'a>(m: &'a Machine, extra: &[(&str, &str)]) -> (u16, Guard<impl
     let o = output(&mut c);
     assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
     let guard = scopeguard(move || {
-        let o = output(&mut m.cmd(Path::new(env!("CARGO_BIN_EXE_job")), &["uninstall", "--purge"]));
+        let o = output(&mut m.cmd(Path::new(common::job_path()), &["uninstall", "--purge"]));
         assert!(o.status.success(), "uninstall: {}{}", text(&o.stdout), text(&o.stderr));
     });
     (port, guard)
@@ -713,7 +713,7 @@ fn two_switches_never_run_together() {
     m.dry_install();
     std::fs::create_dir_all(m.versions()).unwrap();
     let held = job::core::state::FileLock::acquire(&m.versions().join(".switch.lock")).unwrap();
-    let mut c = m.cmd(Path::new(env!("CARGO_BIN_EXE_job")), &["use", "v0.2.0", "--no-restart"]);
+    let mut c = m.cmd(Path::new(common::job_path()), &["use", "v0.2.0", "--no-restart"]);
     let mut child = c.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     std::thread::sleep(Duration::from_millis(2500));
     assert!(child.try_wait().unwrap().is_none(), "the switch went ahead while another one held the lock");
@@ -778,7 +778,7 @@ fn install_systemd<'a>(m: &'a Machine, extra: &[(&str, &str)]) -> (SystemdMachin
     let dash = format!("{prefix}dashboard.service");
     let guard = scopeguard(move || {
         // the units to stop and the links to remove are in install.json
-        let o = output(&mut m.cmd(Path::new(env!("CARGO_BIN_EXE_job")), &["uninstall", "--purge"]));
+        let o = output(&mut m.cmd(Path::new(common::job_path()), &["uninstall", "--purge"]));
         assert!(o.status.success(), "uninstall: {}{}", text(&o.stdout), text(&o.stderr));
     });
     (SystemdMachine { port, dash }, guard)
@@ -803,7 +803,7 @@ fn the_systemd_install_switches_rolls_back_and_kills_a_hung_dashboard() {
     assert!(sctl(&["is-active", &sd.dash]).status.success(), "the scratch dashboard unit is active");
     assert!(answers(port, |d| d["current"]["source"] == json!(true)));
     // a good switch: the blocking restart brings the unit back as v0.2.0
-    let o = output(m.cmd(Path::new(env!("CARGO_BIN_EXE_job")), &["use", "v0.2.0"]).env("JOB_VERIFY_S", "90"));
+    let o = output(m.cmd(Path::new(common::job_path()), &["use", "v0.2.0"]).env("JOB_VERIFY_S", "90"));
     assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
     assert!(answers(port, |d| d["current"]["tag"] == json!("v0.2.0")));
     // the unit has a stop timeout (so a hung process is killed), and the page can ask to switch through a transient unit
@@ -861,7 +861,7 @@ fn a_switch_whose_process_died_is_rolled_back_by_the_next_switch_and_not_called_
     std::fs::remove_file(m.installed()).unwrap();
     std::os::unix::fs::symlink(&to, m.installed()).unwrap();
     std::fs::write(vd.join("pending.json"), json!({"from": from.display().to_string(), "to": to.display().to_string(), "previous_before": null, "at": 1.0}).to_string()).unwrap();
-    let o = output(&mut m.cmd(Path::new(env!("CARGO_BIN_EXE_job")), &["use", "v0.2.0", "--no-restart"]));
+    let o = output(&mut m.cmd(Path::new(common::job_path()), &["use", "v0.2.0", "--no-restart"]));
     let (out, err) = (text(&o.stdout), text(&o.stderr));
     assert!(o.status.success() && !err.contains("still being started") && err.contains("rolled back to"), "{out}{err}");
     assert!(!vd.join("pending.json").exists());

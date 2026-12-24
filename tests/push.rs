@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -151,7 +151,7 @@ impl Fx {
             .map(|(k, v)| (k.to_string(), v.display().to_string()))
             .chain([("JOB_BACKEND", "posix"), ("JOBRS_TEST_UNITS", "1"), ("JOB_PUSH_ALLOW_LOCAL", "1")].map(|(k, v)| (k.to_string(), v.to_string())))
             .collect();
-        let mut server = Command::new(env!("CARGO_BIN_EXE_job")).args(["serve", "--port", "0"]).envs(env.clone()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
+        let mut server = common::job(&dir).args(["serve", "--port", "0"]).envs(env.clone()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
         let mut first = String::new();
         BufReader::new(server.stdout.take().unwrap()).read_line(&mut first).expect("the server prints its address");
         let port: u16 = first.trim().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("no port in {first:?}"));
@@ -160,7 +160,7 @@ impl Fx {
     }
 
     fn job(&self, args: &[&str]) -> (bool, String, String) {
-        let o = Command::new(env!("CARGO_BIN_EXE_job")).args(args).envs(self.env.clone()).current_dir(&self.dir).output().expect("run job");
+        let o = common::job(&self.dir).args(args).envs(self.env.clone()).current_dir(&self.dir).output().expect("run job");
         (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
     }
 
@@ -218,7 +218,7 @@ fn subscribe_test_push_and_an_event_push_reach_a_stand_in_endpoint() {
     let before: Vec<Vec<u8>> = ["vapid.json", "subs.json"].iter().map(|f| std::fs::read(py.join(f)).unwrap()).collect();
 
     let fx = Fx::new("e2e", |_, dir| {
-        let o = Command::new(env!("CARGO_BIN_EXE_job")).args(["_push", "init", "--state"]).arg(dir.join("state/apps-data/push")).args(["--sub", "https://dash.example.ts.net", "--from"]).arg(&py).output().unwrap();
+        let o = common::job(dir).args(["_push", "init", "--state"]).arg(dir.join("state/apps-data/push")).args(["--sub", "https://dash.example.ts.net", "--from"]).arg(&py).output().unwrap();
         assert!(o.status.success(), "init: {}", String::from_utf8_lossy(&o.stderr));
         assert!(String::from_utf8_lossy(&o.stdout).contains("1 subscription"));
     });
@@ -285,7 +285,7 @@ fn subscribe_test_push_and_an_event_push_reach_a_stand_in_endpoint() {
 #[test]
 fn the_app_is_listed_as_an_add_on_with_its_parts_and_its_files_are_served() {
     let fx = Fx::new("listed", |_, dir| {
-        let o = Command::new(env!("CARGO_BIN_EXE_job")).args(["_push", "init", "--state"]).arg(dir.join("state/apps-data/push")).args(["--sub", "https://dash.example.ts.net"]).output().unwrap();
+        let o = common::job(dir).args(["_push", "init", "--state"]).arg(dir.join("state/apps-data/push")).args(["--sub", "https://dash.example.ts.net"]).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     });
     let (c, b) = fx.req("GET", "/api/addons", &[], "");
@@ -313,7 +313,7 @@ fn install_sh_copies_the_app_and_python_state_and_refuses_a_second_install() {
     std::fs::write(py.join("vapid.json"), vapid_fixture().to_string()).unwrap();
     std::fs::write(py.join("subs.json"), "[]").unwrap();
     let run = |extra: &[&str]| {
-        Command::new("sh").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("apps/push/install.sh")).args(["--apps-dir"]).arg(base.join("apps")).args(["--state-dir"]).arg(base.join("state")).args(["--job", env!("CARGO_BIN_EXE_job"), "--sub", "https://dash.example.ts.net"]).args(extra).output().unwrap()
+        common::isolated("sh", &base).arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("apps/push/install.sh")).args(["--apps-dir"]).arg(base.join("apps")).args(["--state-dir"]).arg(base.join("state")).args(["--job", common::job_path(), "--sub", "https://dash.example.ts.net"]).args(extra).output().unwrap()
     };
     let o = run(&["--from", py.to_str().unwrap()]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -337,10 +337,10 @@ fn the_add_on_refuses_calls_without_the_core_secret_and_posts_that_are_not_json(
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("push/secret");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let o = Command::new(env!("CARGO_BIN_EXE_job")).args(["_push", "init", "--state"]).arg(dir.join(".state")).args(["--sub", "https://dash.example.ts.net"]).output().unwrap();
+    let o = common::job(&dir).args(["_push", "init", "--state"]).arg(dir.join(".state")).args(["--sub", "https://dash.example.ts.net"]).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let port = free_port();
-    let mut kid = Command::new(env!("CARGO_BIN_EXE_job")).args(["_push", "serve"]).env("PORT", port.to_string()).env("JOB_APP_SECRET", "the-secret").env("JOB_APP_STATE", dir.join(".state")).env("JOB_APP_DIR", &dir).env("JOB_CORE_URL", "http://127.0.0.1:9").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let mut kid = common::job(&dir).args(["_push", "serve"]).env("PORT", port.to_string()).env("JOB_APP_SECRET", "the-secret").env("JOB_APP_STATE", dir.join(".state")).env("JOB_APP_DIR", &dir).env("JOB_CORE_URL", "http://127.0.0.1:9").stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     let ask = |method: &str, path: &str, headers: &str, body: &str| -> u16 {
         for _ in 0..50 {
             if let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) {

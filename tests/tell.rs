@@ -2,6 +2,8 @@
 //! session or a state folder other than a scratch one under `target/`. Expected values come from the spec (plan step `msgany`):
 //! its message text, its reasons, its limit of 20 per 10 minutes.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::web::idle::Decision;
@@ -70,13 +72,8 @@ impl Fx {
         self.app.set_latest(Ok(Arc::new(Sample { v, t: T0, decision: Decision { block: json!({}), start: None, end_rush: false } })));
     }
     fn job(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
-        for (k, _) in std::env::vars() {
-            if k.starts_with("JOB_") || k.starts_with("JOBS_") || k == "CLAUDE_CODE_SESSION_ID" {
-                c.env_remove(k);
-            }
-        }
-        c.args(args).current_dir(&self.dir).env("JOBS_STATE", self.dir.join("state")).env("XDG_CONFIG_HOME", self.dir.join("no-xdg")).env("JOBRS_TEST_UNITS", "1");
+        let mut c = common::job(&self.dir);
+        c.args(args).current_dir(&self.dir).env("JOBS_STATE", self.dir.join("state")).env("JOBRS_TEST_UNITS", "1");
         for (k, v) in env {
             c.env(k, v);
         }

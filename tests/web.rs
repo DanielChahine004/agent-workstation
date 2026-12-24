@@ -43,7 +43,7 @@ impl Fx {
         ];
         let mut env = env;
         env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-        let mut server = Command::new(env!("CARGO_BIN_EXE_job"))
+        let mut server = common::job(&dir)
             .args(["serve", "--port", "0"])
             .envs(env.clone())
             .stdout(Stdio::piped())
@@ -58,7 +58,7 @@ impl Fx {
     }
 
     fn job(&self, args: &[&str]) -> String {
-        let o = Command::new(env!("CARGO_BIN_EXE_job")).args(args).envs(self.env.clone()).output().expect("run job");
+        let o = common::job(std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))).args(args).envs(self.env.clone()).output().expect("run job");
         assert!(o.status.success(), "job {args:?}: {}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8_lossy(&o.stdout).into_owned()
     }
@@ -120,7 +120,7 @@ impl Fx {
 impl Drop for Fx {
     fn drop(&mut self) {
         for id in &self.jobs {
-            let _ = Command::new(env!("CARGO_BIN_EXE_job")).args(["stop", id]).envs(self.env.clone()).output();
+            let _ = common::job(std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))).args(["stop", id]).envs(self.env.clone()).output();
         }
         let _ = self.server.kill();
         let _ = self.server.wait();

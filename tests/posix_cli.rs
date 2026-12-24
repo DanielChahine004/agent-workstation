@@ -1,6 +1,8 @@
 //! The command line on the `Posix` back-end, chosen by `JOB_BACKEND=posix` and (with no `systemctl` on PATH) on its own:
 //! scratch state under the crate's target folder, `JOBRS_TEST_UNITS=1` (prefix `jobrs-test-`, 256M cap), no systemd unit made.
 
+mod common;
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -29,6 +31,8 @@ impl Fx {
         for d in [&state, &work, &bin] {
             std::fs::create_dir_all(d).unwrap();
         }
+        // the test's own config (common::job names it): the memory-refusal test counts on a 12 GB jobs cap, whatever the RAM
+        std::fs::write(dir.join("config.toml"), "mem_cap = \"12G\"\n").unwrap();
         for tool in ["sh", "bash", "nice", "sleep", "echo", "cat"] {
             let real = ["/usr/bin", "/bin"].iter().map(|d| PathBuf::from(d).join(tool)).find(|p| p.exists()).unwrap_or_else(|| panic!("{tool} not found"));
             std::os::unix::fs::symlink(real, bin.join(tool)).unwrap();
@@ -37,12 +41,7 @@ impl Fx {
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
-        for (k, _) in std::env::vars() {
-            if k.starts_with("JOB_") || k.starts_with("JOBS_") || k == "CLAUDE_CODE_SESSION_ID" {
-                c.env_remove(k);
-            }
-        }
+        let mut c = common::job(self.state.parent().unwrap());
         c.args(args)
             .current_dir(&self.work)
             .env("HOME", std::env::var("HOME").unwrap())

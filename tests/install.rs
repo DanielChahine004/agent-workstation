@@ -1,6 +1,8 @@
 //! `job install` / `job uninstall` / `install.sh` on a scratch HOME. Nothing here touches the real systemd user units, the real
 //! `~/.local/bin/job`, `loginctl`, `sudo` or `launchctl`: every service call runs with `--dry-run` (printed, not made).
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -47,13 +49,13 @@ impl Fx {
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
+        let mut c = common::job_in_home(&self.home);
         for (k, _) in std::env::vars() {
-            if k.starts_with("JOB_") || k.starts_with("JOBS_") || k.starts_with("XDG_") {
+            if k.starts_with("XDG_") {
                 c.env_remove(k);
             }
         }
-        c.args(args).current_dir(&self.dir).env("HOME", &self.home).env("USER", "scratchuser").env("PATH", "/scratch/bin:/usr/bin").env("TZ", "UTC");
+        c.args(args).current_dir(&self.dir).env("USER", "scratchuser").env("PATH", "/scratch/bin:/usr/bin").env("TZ", "UTC");
         c
     }
 
@@ -103,7 +105,7 @@ fn systemd_round_trip_writes_the_files_and_leaves_home_as_before() {
     assert!(slice.contains(&format!("\nCPUQuota={}%\n", (nproc() - 3) * 100)), "{slice}");
     let dropin = std::fs::read_to_string(units.join("jobs-.slice.d/50-project-memory.conf")).unwrap();
     assert!(dropin.contains("MemoryLow=3G"), "{dropin}");
-    let exe = env!("CARGO_BIN_EXE_job");
+    let exe = common::job_path();
     let dash = std::fs::read_to_string(units.join("jobs-dashboard.service")).unwrap();
     assert!(dash.contains(&format!("ExecStart=\"{exe}\" serve\n")), "{dash}");
     assert!(dash.contains("Environment=\"PATH=/scratch/bin:/usr/bin\"\n"), "{dash}");
@@ -149,7 +151,7 @@ fn launchd_round_trip() {
     let dash = std::fs::read_to_string(fx.home.join("Library/LaunchAgents/local.job.dashboard.plist")).unwrap();
     assert!(dash.contains("<key>PATH</key><string>/scratch/bin:/usr/bin</string>"), "{dash}");
     assert!(dash.contains(&format!("<key>JOB_CONFIG</key><string>{}</string>", fx.config().display())), "{dash}");
-    assert!(dash.contains(&format!("<string>{}</string><string>serve</string>", env!("CARGO_BIN_EXE_job"))), "{dash}");
+    assert!(dash.contains(&format!("<string>{}</string><string>serve</string>", common::job_path())), "{dash}");
     let o = fx.job(&["uninstall", "--dry-run"]);
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert!(text(&o.stdout).contains("launchctl bootout gui/"));
@@ -243,7 +245,7 @@ fn without_a_terminal_the_defaults_are_used() {
     let fx = Fx::new("notty");
     // `setsid -w` drops the controlling terminal, so /dev/tty cannot be opened
     let o = Command::new("setsid")
-        .args(["-w", env!("CARGO_BIN_EXE_job"), "install", "--dry-run", "--kind", "launchd"])
+        .args(["-w", common::job_path(), "install", "--dry-run", "--kind", "launchd"])
         .env_clear()
         .env("HOME", &fx.home)
         .env("PATH", "/usr/bin")
@@ -286,7 +288,7 @@ sys.stdout.write(buf.decode())
 sys.exit(os.waitstatus_to_exitcode(st))
 "#;
     let o = Command::new("python3")
-        .args(["-I", "-c", script, env!("CARGO_BIN_EXE_job"), "install", "--ask", "--dry-run", "--kind", "launchd"])
+        .args(["-I", "-c", script, common::job_path(), "install", "--ask", "--dry-run", "--kind", "launchd"])
         .env_clear()
         .env("HOME", &fx.home)
         .env("PATH", "/usr/bin")
@@ -525,7 +527,7 @@ sys.stdout.write(buf.decode())
 sys.exit(os.waitstatus_to_exitcode(st))
 "#;
     let o = Command::new("python3")
-        .args(["-I", "-c", script, env!("CARGO_BIN_EXE_job"), "install", "--yes", "--dry-run", "--kind", "systemd"])
+        .args(["-I", "-c", script, common::job_path(), "install", "--yes", "--dry-run", "--kind", "systemd"])
         .env_clear()
         .env("HOME", &fx.home)
         .env("USER", "scratchuser")
@@ -540,7 +542,7 @@ sys.exit(os.waitstatus_to_exitcode(st))
 
 #[test]
 fn version_flag_prints_the_version() {
-    let o = Command::new(env!("CARGO_BIN_EXE_job")).arg("--version").output().unwrap();
+    let o = common::job_in_home(Path::new(env!("CARGO_TARGET_TMPDIR"))).arg("--version").output().unwrap();
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert_eq!(text(&o.stdout).trim(), format!("job {}", env!("CARGO_PKG_VERSION")));
 }
@@ -612,7 +614,7 @@ fn ask_without_a_terminal_is_an_error() {
         return;
     }
     let fx = Fx::new("asknotty");
-    let o = Command::new("setsid").args(["-w", env!("CARGO_BIN_EXE_job"), "install", "--ask", "--dry-run", "--kind", "launchd"]).env_clear().env("HOME", &fx.home).env("PATH", "/usr/bin").output().unwrap();
+    let o = Command::new("setsid").args(["-w", common::job_path(), "install", "--ask", "--dry-run", "--kind", "launchd"]).env_clear().env("HOME", &fx.home).env("PATH", "/usr/bin").output().unwrap();
     assert!(!o.status.success());
     assert!(text(&o.stderr).contains("--ask needs a terminal"), "{}", text(&o.stderr));
 }

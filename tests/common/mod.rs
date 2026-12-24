@@ -126,3 +126,42 @@ pub fn pid_alive(pid: i32) -> bool {
         !state.trim().is_empty() && !state.trim().starts_with('Z')
     }
 }
+
+// Running the built `job`. A test's result must not depend on the owner's ~/.config/job/config.toml, so these are the only
+// ways in (tests/lint.rs checks it). Each drops the caller's `JOB_*`, `JOBS_*`, `XDG_CONFIG_HOME` and session id, then names
+// a config of the test's own; what a test sets afterwards wins.
+
+/// The built binary as a path (an argument of another program, `Posix::new`); spawn it with `job` or `job_in_home`.
+pub fn job_path() -> &'static str {
+    env!("CARGO_BIN_EXE_job")
+}
+
+fn without_the_callers_settings(program: &str) -> Command {
+    let mut c = Command::new(program);
+    for (k, _) in std::env::vars_os() {
+        let k = k.to_string_lossy().into_owned();
+        if k.starts_with("JOB_") || k.starts_with("JOBS_") || k == "XDG_CONFIG_HOME" || k == "CLAUDE_CODE_SESSION_ID" {
+            c.env_remove(k);
+        }
+    }
+    c
+}
+
+/// `program` (which runs `job` itself) with `JOB_CONFIG` = `dir/config.toml`: missing unless the test writes it.
+pub fn isolated(program: &str, dir: &Path) -> Command {
+    let mut c = without_the_callers_settings(program);
+    c.env("JOB_CONFIG", dir.join("config.toml"));
+    c
+}
+
+/// `job` with `JOB_CONFIG` = `dir/config.toml`.
+pub fn job(dir: &Path) -> Command {
+    isolated(job_path(), dir)
+}
+
+/// `job` with a scratch HOME and no `JOB_CONFIG`: it reads (and `install` writes) `home/.config/job/config.toml`.
+pub fn job_in_home(home: &Path) -> Command {
+    let mut c = without_the_callers_settings(job_path());
+    c.env("HOME", home);
+    c
+}

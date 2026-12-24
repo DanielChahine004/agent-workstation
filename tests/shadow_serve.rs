@@ -89,7 +89,7 @@ struct Server {
 impl Server {
     fn start(dir: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> Server {
         let stderr_path = dir.join("server.err");
-        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
+        let mut c = common::job(dir);
         c.args(["serve", "--port", "0"]).args(args);
         c.env("JOBS_STATE", dir.join("state")).env("JOB_CONFIG", dir.join("config.toml")).env("JOBRS_TEST_UNITS", "1").env("JOB_BACKUPS", dir.join("backups"));
         c.envs(extra_env.iter().copied());
@@ -225,7 +225,7 @@ fn the_memory_guard_refuses_to_run_in_shadow_mode() {
     let dir = scratch("memguard");
     fixture(&dir.join("state"));
     let before = snapshot(&dir.join("state"));
-    let o = Command::new(env!("CARGO_BIN_EXE_job"))
+    let o = common::job(&dir)
         .arg("memguard")
         .env("JOB_SHADOW", "1")
         .env("JOBS_STATE", dir.join("state"))

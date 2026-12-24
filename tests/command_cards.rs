@@ -1,6 +1,8 @@
 //! Command cards (`job command`): what a card refuses, that only the page's own tap runs one, and that a tap deletes what the card listed and
 //! nothing else. Every deletion here is of files the test itself made under the target folder.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::cmdcard::{shown_hash, Ask, CardError, Store};
 use job::core::config::Config;
@@ -155,7 +157,7 @@ fn nothing_but_the_pages_own_tap_runs_a_card() {
     // no command line runs, starts or reruns it: it is no job, and `job command` has no such word
     let id = r["id"].as_str().unwrap();
     for a in [vec!["start", id], vec!["again", id], vec!["command", "run", id], vec!["command", "go", id]] {
-        let o = Command::new(env!("CARGO_BIN_EXE_job")).args(&a).env("JOBS_STATE", f.dir.join("state")).env("HOME", f.dir.join("home")).env_remove("XDG_CONFIG_HOME").env_remove("JOB_CONFIG").output().unwrap();
+        let o = common::job_in_home(&f.dir.join("home")).args(&a).env("JOBS_STATE", f.dir.join("state")).output().unwrap();
         assert!(!o.status.success(), "{a:?}");
     }
     assert!(f.repo.join("out/three.o").exists());

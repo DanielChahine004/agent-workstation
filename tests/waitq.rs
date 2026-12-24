@@ -1,6 +1,8 @@
 //! The one "Waiting on you" list: which plans a batch tap may approve, the batch route, `job wait-item` and the outside items'
 //! Done. Expected values are the spec's (the word list it names), not the code's.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::web::http::Req;
@@ -8,7 +10,6 @@ use job::web::routes::handle;
 use job::web::App;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 struct Fx {
@@ -185,7 +186,7 @@ fn the_batch_and_done_routes_want_the_page() {
 }
 
 fn job(dir: &Path, args: &[&str]) -> (bool, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_job")).args(["wait-item"]).args(args).arg("--project").arg(dir).env_clear().env("HOME", dir).output().unwrap();
+    let o = common::job_in_home(dir).args(["wait-item"]).args(args).arg("--project").arg(dir).env_clear().env("HOME", dir).output().unwrap();
     (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
 }
 
@@ -294,7 +295,7 @@ fn job_step_marks_in_repo_forgets_it_on_a_new_plan_and_cannot_approve() {
     let fx = Fx::new("step-cli");
     let d = fx.project("alpha");
     let step = |args: &[&str]| {
-        let o = Command::new(env!("CARGO_BIN_EXE_job")).arg("step").args(args).arg("--project").arg(&d).env_clear().env("HOME", &d).output().unwrap();
+        let o = common::job_in_home(&d).arg("step").args(args).arg("--project").arg(&d).env_clear().env("HOME", &d).output().unwrap();
         (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
     };
     let ran = |args: &[&str]| {

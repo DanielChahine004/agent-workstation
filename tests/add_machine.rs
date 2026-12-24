@@ -1,12 +1,14 @@
 //! `POST /api/setup/machine` end to end: `job serve` on an ephemeral port with stand-in `ssh`, `ssh-copy-id` and `ssh-keygen` first on PATH
 //! (no real machine is contacted), a scratch HOME, config and machines file. The password must appear in no file, log or program argument.
 
+mod common;
+
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 const PW: &str = "s3cret-Pw-7431";
@@ -57,7 +59,7 @@ impl Fx {
             std::fs::write(&mf, m).unwrap();
         }
         let stderr = dir.join("server.stderr");
-        let mut server = Command::new(env!("CARGO_BIN_EXE_job"))
+        let mut server = common::job(&dir)
             .args(["serve", "--port", "0"])
             .env_clear()
             .envs([

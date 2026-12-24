@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 struct Server {
@@ -29,7 +29,7 @@ impl Server {
             std::fs::write(&exe, format!("#!/bin/sh\necho \"{p} $*\" >> '{}'\nexit 1\n", log.display())).unwrap();
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
+        let mut c = common::job(&dir);
         c.args(["serve", "--port", "0"])
             .env("HOME", dir.join("home"))
             .env("PATH", format!("{}:/usr/bin:/bin", dir.join("bin").display()))

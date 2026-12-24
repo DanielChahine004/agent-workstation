@@ -2,6 +2,8 @@
 //! codes and denial lines were produced by running Python's own `voice_guard.py` (~/opt/jobs, 18 Dec 2026) on the same calls; the three
 //! end-to-end cases use a stand-in `claude` that runs the hook it is given in `--settings`, as Claude Code does.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::web::nudge::{Headless, voice_deliver};
@@ -9,7 +11,7 @@ use job::web::App;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 
 const MSG: &str = "hello there from the phone, a fairly long approved text for the preview case";
@@ -31,7 +33,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn hook(d: &Path, stdin: &str) -> i32 {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_job")).arg("_voice-guard").arg(d).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let mut c = common::job(d).arg("_voice-guard").arg(d).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
     c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
     c.wait().unwrap().code().unwrap()
 }
@@ -122,7 +124,7 @@ fn run_voice(mode: &str) -> (Value, Value) {
     let app = Arc::new(App::new(Ctx::with_config(cfg, dir.clone())));
     app.docs.load().unwrap();
     let mut h = Headless::from_ctx(&app.ctx);
-    h.guard_exe = PathBuf::from(env!("CARGO_BIN_EXE_job"));
+    h.guard_exe = PathBuf::from(common::job_path());
     app.nudge.set_deliver(Arc::new(h));
     let agents = [json!({"id": "s1", "name": "Alpha", "status": "idle", "host": "wsl", "status_t": 1.0, "jobs": [], "user_t": 0, "git_t": 0})];
     let out = voice_deliver(&app, &agents, "s1", MSG);

@@ -1,6 +1,8 @@
 //! The decision tree (`plan/tree.jsonl`): the validator, `job step` and the `/api/tree` routes. Expected values are the field
 //! table of the tree-first spec and the error wording of the page's `trParse`.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::core::state::FileLock;
@@ -119,7 +121,7 @@ fn each_rule_names_the_line_and_the_field() {
 // ---------- CLI
 
 fn job(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_job")).current_dir(dir).env("HOME", dir).env("XDG_CONFIG_HOME", dir.join("no-xdg")).env("JOBS_STATE", dir.join("state")).env_remove("JOB_PROJECT_ROOTS").env_remove("JOB_CONFIG").args(args).output().expect("run job")
+    common::job_in_home(dir).current_dir(dir).env("JOBS_STATE", dir.join("state")).args(args).output().expect("run job")
 }
 
 fn said(o: &Output) -> String {

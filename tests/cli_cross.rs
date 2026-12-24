@@ -4,6 +4,8 @@
 //! `JOB_PY=<path to job.py> cargo test --test cli_cross -- --ignored`.
 //! Only held jobs are made through Python's `run --hold` (no unit is started by Python), so no live unit is touched.
 
+mod common;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -27,11 +29,6 @@ impl Fx {
     }
 
     fn env(&self, c: &mut Command) {
-        for (k, _) in std::env::vars() {
-            if k.starts_with("JOB_") || k.starts_with("JOBS_") || k == "CLAUDE_CODE_SESSION_ID" {
-                c.env_remove(k);
-            }
-        }
         c.current_dir(&self.work)
             .env("HOME", std::env::var("HOME").unwrap())
             .env("JOBS_STATE", &self.state)
@@ -43,14 +40,14 @@ impl Fx {
     }
 
     fn rust(&self, args: &[&str]) -> (i32, String, String) {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
+        let mut c = common::job(self.state.parent().unwrap());
         c.args(args);
         self.env(&mut c);
         out(c)
     }
 
     fn python(&self, args: &[&str]) -> (i32, String, String) {
-        let mut c = Command::new("python3");
+        let mut c = common::isolated("python3", self.state.parent().unwrap());
         c.arg(job_py()).args(args);
         self.env(&mut c);
         out(c)

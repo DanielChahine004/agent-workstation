@@ -22,7 +22,7 @@ fn voice_src() -> PathBuf {
 }
 
 fn run_job(env: &[(String, String)], args: &[&str]) -> (bool, String, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_job")).args(args).envs(env.to_vec()).output().expect("run job");
+    let o = common::job(std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))).args(args).envs(env.to_vec()).output().expect("run job");
     (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
 }
 
@@ -55,7 +55,7 @@ impl Fx {
             std::fs::write(&t, std::fs::read_to_string(&t).unwrap().replace("api = true", &format!("port = {port}"))).unwrap();
         }
         setup(&dir.join("state"));
-        let mut server = Command::new(env!("CARGO_BIN_EXE_job")).args(["serve", "--port", "0"]).envs(env.clone()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
+        let mut server = common::job(&dir).args(["serve", "--port", "0"]).envs(env.clone()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
         let mut first = String::new();
         BufReader::new(server.stdout.take().unwrap()).read_line(&mut first).expect("the server prints its address");
         let sport: u16 = first.trim().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("no port in {first:?}"));

@@ -52,7 +52,7 @@ impl Fx {
         let cfg = Config::parse(None, "test", &env).unwrap();
         let state = cfg.state();
         state.ensure_dirs().unwrap();
-        let be = Systemd::new(cfg, cfg_file, PathBuf::from(env!("CARGO_BIN_EXE_job")), PREFIX, "jobrs.slice");
+        let be = Systemd::new(cfg, cfg_file, PathBuf::from(common::job_path()), PREFIX, "jobrs.slice");
         Fx { state, be, ids: vec![] }
     }
 
