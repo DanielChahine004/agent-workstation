@@ -309,11 +309,12 @@ fn set_ok(dir: &Path, id: &str, by: Option<(&str, &Map<String, Value>)>) -> Resu
     })
 }
 
-/// The user's answer: `reply` on a step with a `wait`. Only the answer route calls this. An answer by voice is refused when the
+/// The user's answer: `reply` on a step with a `wait`, or their comment on a plan they have not approved (it approves nothing). Only the answer route calls this. An answer by voice is refused when the
 /// step or the answer names something only a tap may do (`tap_only`); it is judged on the step as it is written, under the lock.
 pub fn answer(dir: &Path, id: &str, text: &str, by: By) -> Result<(), TreeError> {
     update(dir, id, |o| {
-        if !o.contains_key("wait") {
+        let open_plan = o.get("state").and_then(Value::as_str) == Some("planned") && !o.contains_key("ok");
+        if !o.contains_key("wait") && !open_plan {
             return Err(TreeError::Refused(format!("step \"{id}\" asks nothing: it has no \"wait\"")));
         }
         let mut shown: Vec<&str> = ["title", "short", "question", "wait"].iter().filter_map(|k| o.get(*k).and_then(Value::as_str)).collect();

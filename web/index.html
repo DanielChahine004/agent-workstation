@@ -2943,9 +2943,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       const n = qb && Array.isArray(qb.open) ? qb.open.reduce((k, x) => k + (x.questions || []).length, 0) : 0;
       b.push(`<button type="button" class="mpill warn" data-sh="q">${n ? `${n} question${n > 1 ? "s" : ""} waiting for you` : "Open questions"}</button>`);
     }
-    const nw = waitCount(st);   // what waits on the user: the correspondence files' "Waiting on you" items (the open questions have their own pill)
-    // The "N waiting on you" pill is off for the time being (the user, 9 Dec 2026): the server says so with `wait_pill` (job.py WAITING_ALERTS).
-    if (st.wait_pill === true && nw) b.push(`<button type="button" class="mpill warn" data-sh="wait">${nw} waiting on you</button>`);
+    const nw = waitCount(st);   // what waits on the user: the decision trees' steps and the correspondence files' "Waiting on you" items (the open questions have their own pill)
+    // Back on the Map with the trees' steps in it (the user, 25 Dec 2026). `wait_pill` still keeps its phone alerts and the app icon's number off.
+    if (nw) b.push(`<button type="button" class="mpill warn" data-sh="wait">${nw} waiting on you</button>`);
     const cb = $("chatbtn");   // the Activity tab's button: the same words as the Map's pill
     if (cb) { cb.hidden = !st.chat; if (st.chat) setText(cb, chatLabel(st)); }
     const bm = bpModel(st);   // the user's pull requests and the upstream-bug ledger, one pill
@@ -4980,7 +4980,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       (se.name ? `<div class="wses"><span class="wsn">${esc(se.name)}</span>${ok(se.open_url) ? `<a class="aopen" href="${esc(se.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(se.name)} in Claude" title="Open in Claude"><span class="aoi">${SPARK}<span class="aol">Open in Claude</span></span></a>` : ""}</div>` : "") +
       se.rows.map((r) => `<div class="wrow"><span class="wt">${fileInline(r.md || r.text, { proj: r.pj })}</span><span class="wa">${esc(wAge(T - r.t))}</span><button type="button" class="wdone" data-wdone="${esc(r.id)}">Done</button></div>`).join("")).join("")}</article>`).join("");
     const trees = waitTrees(st).map((p) => `<article class="wproj"><h3 class="wph">${esc(p.label)}<span>${p.steps.length}</span></h3>` + p.steps.map((x) =>
-      `<button type="button" class="wrow wstep" data-wtree="${esc(p.project)}" data-step="${esc(x.id)}"><span class="wt">${esc(x.q)}</span><span class="wact">${x.ask ? "Answer" : "Approve"} \u203a</span></button>`).join("") + "</article>").join("");
+      `<button type="button" class="wrow wstep" data-wtree="${esc(p.project)}" data-step="${esc(x.id)}"><span class="wt">${esc(x.q)}</span><span class="wact">${x.ask ? "Answer" : "See plan"} \u203a</span></button>`).join("") + "</article>").join("");
     setHTML("wait-body", trees + html || `<div class="empty">Nothing is waiting on you.</div>`);
   }
   document.addEventListener("click", async (ev) => {   // Done: hide the item at once, then tell the server (every device then drops it)
@@ -6816,6 +6816,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (pp.asp.get(b.dataset.src) !== a) { pp.asp.set(b.dataset.src, a); ppDraw(); }
   }, true);
   document.addEventListener("click", (ev) => {
+    const ws = ev.target.closest && ev.target.closest("[data-wtree]");   // a row of "Waiting on you": its step, over the list, so Back returns to it
+    if (ws) { const { wtree, step } = ws.dataset, doc = pdDoc(wtree); tr.label = (doc && doc.label) || wtree; trProbe(wtree).then(() => { trOpen(); if (tr.nodes && tr.nodes.some((x) => x.id === step)) { tr.sel = step; trDraw(); } }); return; }
     const tg = ev.target.closest && ev.target.closest(".pptr");
     if (tg) { const c = tg.closest("article[data-doc]"), doc = c && pdDoc(c.dataset.doc); if (doc) { tr.label = doc.label || doc.name; trProbe(doc.name).then(trOpen); } return; }
     const go = ev.target.closest && ev.target.closest(".ppgo");
@@ -6844,7 +6846,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   // tr holds everything the user changed (view, open node), so the 1 s redraw of the page and the refetch below never reset it.
   const TR_FILE = "plan/tree.jsonl", TR_STATES = ["kept", "dead", "open", "planned"], TR_CLS = { kept: "trk", dead: "trd", open: "tro", planned: "trp" };
   const TR_WORD = { kept: "kept", dead: "dead end", open: "open now", planned: "planned" };
-  const trWaits = (n) => (!!n.wait && !n.reply) || (n.state === "planned" && !n.ok);   // a step that needs the user, an answer or the Approve tap: amber until then (the same rule as `tree_waits` on the server)
+  const trWaits = (n) => !n.reply && (!!n.wait || (n.state === "planned" && !n.ok));   // a step that needs the user, an answer or a word on its plan (Approve or a comment): amber until then (the same rule as `tree_waits` on the server)
   const trCls = (n) => (trWaits(n) ? "trw" : TR_CLS[n.state]);
   const TR_COLW = 430, TR_ROW = 100, TR_NW = 380, TR_NH = 84, TR_LOD = 11 / 14;   // cards once the smallest card text (14 px) is at least 11 px on screen
   const tr = { label: "", pj: "", has: false, text: null, err: "", nodes: null, pos: null, root: null, open: false, view: null, sel: "", mode: "", after: null, timer: 0, ptr: new Map(), busy: false };
@@ -6878,8 +6880,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       if (o.wait !== undefined && (typeof o.wait !== "string" || !o.wait || [...o.wait].length > 200)) bad(n, `"wait" must be what the step needs from the user in at most 200 characters`);
       if (o.options !== undefined && (o.wait === undefined || !Array.isArray(o.options) || !o.options.length || o.options.length > 3 || o.options.some((x) => typeof x !== "string" || !x || [...x].length > 24)))
         bad(n, `"options" goes with "wait": 1 to 3 answers of at most 24 characters`);
-      if (o.reply !== undefined && (o.wait === undefined || !o.reply || typeof o.reply.text !== "string" || !o.reply.text || [...o.reply.text].length > 500 || typeof o.reply.at !== "string"))
-        bad(n, `"reply" is {"text": ..., "at": time}, on a step with "wait", set by the Answer tap`);
+      if (o.reply !== undefined && ((o.wait === undefined && o.state !== "planned" && !o.ok) || !o.reply || typeof o.reply.text !== "string" || !o.reply.text || [...o.reply.text].length > 500 || typeof o.reply.at !== "string"))
+        bad(n, `"reply" is {"text": ..., "at": time}, on a step with "wait" or a plan, set by the Answer or comment tap`);
       if (byId.has(o.id)) bad(n, `id "${o.id}" is already used on line ${byId.get(o.id).line}`);
       const nd = { ...o, line: n, kids: [] };
       byId.set(o.id, nd); nodes.push(nd);
@@ -7044,7 +7046,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
             + `<textarea class="trtxt" id="tr-ans" maxlength="500" placeholder="${n.options ? "Or write an answer" : "Your answer"}"></textarea><div class="trbt"><button type="button" data-tr="ans">Send</button></div>`) : "")
       + (n.state === "planned" ? `<p class="trl">Plan</p><p class="trtx">${esc(n.plan)}</p><p class="trl">Decides</p><p class="trtx">${esc(n.decides)}</p>`
         + (n.ok ? `<p class="trok">Approved${n.ok.by === "stand-in" ? " by stand-in" : ""}${ppDate((n.ok.at || "").slice(0, 10)) ? " " + ppDate(n.ok.at.slice(0, 10)) : ""}: an agent may run it</p>`
-          : `<div class="trbt"><button type="button" class="pri" data-tr="ok">Approve this step</button></div><p class="trcap">Agents run only approved steps.</p>`) : "")
+          : `<div class="trbt"><button type="button" class="pri" data-tr="ok">Approve this step</button></div><p class="trcap">Agents run only approved steps.</p>`
+            + (n.wait ? "" : n.reply ? `<p class="trtx"><span class="trok">Your comment:</span> ${esc(n.reply.text)}</p><p class="trcap">The session reads it at its next turn.</p>`
+              : `<p class="trl">Or write a comment</p><textarea class="trtxt" id="tr-ans" maxlength="500" aria-label="Your comment on this plan" placeholder="What to change, a question, or why not"></textarea><div class="trbt"><button type="button" data-tr="ans">Send comment</button></div>`)) : "")
       + (tr.msg && tr.msg.id === n.id ? `<p class="trer">${esc(tr.msg.text)}</p>` : "")
       + (n.result ? `<p class="trl">Answer</p><p class="trtx trans">${esc(n.result)}</p>` : "")
       + (f ? `<img src="${esc(fileUrl(tr.pj, f.path))}" alt="${esc(f.caption)}" data-tr="fig" decoding="async"><p class="trcap">${esc(f.caption)}</p>`

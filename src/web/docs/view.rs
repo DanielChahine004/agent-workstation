@@ -391,11 +391,13 @@ pub fn snapshot(st: &mut ViewState, env: &ViewEnv) -> Result<(String, Vec<Value>
             }
         }
         // the tree's steps that wait on the user (an unanswered `wait`, a plan not yet approved): the card's "waiting" pill counts them with the file's items
-        let tree_wait = if has_tree { tree_waits(&d.join("plan").join("tree.jsonl")) } else { 0 };
-        if tree_wait > 0 {
-            m.insert("tree_wait".into(), json!(tree_wait));
-        } else {
+        let steps = if has_tree { tree_waits(&d.join("plan").join("tree.jsonl")) } else { vec![] };
+        if steps.is_empty() {
             m.remove("tree_wait");
+            m.remove("tree_steps");
+        } else {
+            m.insert("tree_wait".into(), json!(steps.len()));
+            m.insert("tree_steps".into(), json!(steps)); // the Map's "waiting on you" list
         }
         // when the tree was last edited: the card's "last changed" time counts it with the file's sections
         // fallback: a tree file that just went, or cannot be read, has no time; the map shows a read error
@@ -504,20 +506,22 @@ impl Homes {
     }
 }
 
-/// How many steps of a tree file wait on the user: a `wait` and no `reply`, or a planned step with no `ok` (its Approve tap). The same
-/// rule as the page's `trWaits`. Read on each status, as the tree flag is; a line that is
-/// not JSON counts nothing here (the map names the bad line).
-fn tree_waits(path: &std::path::Path) -> usize {
+/// The steps of a tree file that wait on the user: a `wait`, or a planned step with no `ok` (its Approve tap), until a `reply`. The same
+/// rule as the page's `trWaits`. Read on each status, as the tree flag is; a line that is not JSON counts nothing here (the map names
+/// the bad line). Each is `{id, q, ask}`: its question, and whether it asks for an answer rather than a word on its plan.
+fn tree_waits(path: &std::path::Path) -> Vec<Value> {
     // fallback: an unreadable file counts no waiting step; the map shows the read error
     let text = std::fs::read_to_string(path).unwrap_or_default();
     text.lines()
         // fallback: a line that is not JSON counts nothing; the map names it
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|o| {
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|o| {
             let has = |k: &str| o.get(k).is_some_and(|v| !v.is_null());
-            (has("wait") && !has("reply")) || (o["state"] == "planned" && !has("ok"))
+            let waits = !has("reply") && (has("wait") || (o["state"] == "planned" && !has("ok")));
+            let q = ["question", "short", "title", "id"].iter().find_map(|k| o[*k].as_str());
+            waits.then(|| json!({"id": o["id"], "q": q, "ask": has("wait")}))
         })
-        .count()
+        .collect()
 }
 
 #[cfg(test)]
