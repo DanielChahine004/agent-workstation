@@ -252,6 +252,18 @@ impl Fx {
         String::from_utf8_lossy(&out).into_owned()
     }
 
+    /// `raw` with the sending side closed after the request, for a test that reads the status only: a server that keeps the
+    /// connection open then closes it at once instead of holding it until the read above times out.
+    fn raw_then_eof(&self, request: &str) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        s.write_all(request.as_bytes()).unwrap();
+        s.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
     fn state_dir(&self) -> PathBuf {
         PathBuf::from(&self.env.iter().find(|(k, _)| k == "JOBS_STATE").unwrap().1)
     }
@@ -610,7 +622,7 @@ fn a_header_line_is_read_as_pythons_email_parser_reads_it() {
     // `X-Requested-By: jobs-dashboard ` keeps its trailing space, `X-Requested-By : jobs-dashboard` is no header (and ends the headers),
     // a tab after the colon is stripped.
     let fx = Fx::new("headervalues");
-    let post = |h: &str| fx.raw(&format!("POST /api/auto-held HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{h}Connection: close\r\nContent-Length: 0\r\n\r\n", fx.port));
+    let post = |h: &str| fx.raw_then_eof(&format!("POST /api/auto-held HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{h}Connection: close\r\nContent-Length: 0\r\n\r\n", fx.port));
     assert!(status_line(&post("X-Requested-By: jobs-dashboard\r\n")).starts_with("HTTP/1.1 400 "), "the right header reaches the route, which wants a body");
     assert!(status_line(&post("X-Requested-By:\tjobs-dashboard\r\n")).starts_with("HTTP/1.1 400 "), "a tab after the colon is stripped");
     assert!(status_line(&post("X-Requested-By: jobs-dashboard \r\n")).starts_with("HTTP/1.1 403 "), "a trailing space is part of the value");
