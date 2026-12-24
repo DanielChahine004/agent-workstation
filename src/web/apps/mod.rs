@@ -86,6 +86,9 @@ pub fn scan(apps_dir: &Path, roots: &[PathBuf]) -> Vec<FolderApp> {
             if p.join(".git").is_file() {
                 continue; // a git worktree (its .git is a file) is a build copy of a project, not a project: its apps are its checkout's
             }
+            if p.join("apps").join(".install-source").is_file() {
+                continue; // the workstation's own source: `job app install` copies its apps in, so they are the installed apps, not tiles
+            }
             let label = p.file_name().expect("a folder has a name").to_string_lossy().into_owned();
             for d in subdirs(&p.join("apps"), &mut out) {
                 add(Some(label.clone()), d, &mut out);

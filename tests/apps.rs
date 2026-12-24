@@ -157,8 +157,14 @@ fn a_folder_app_is_a_tile_under_workstation_and_a_project_app_under_its_project(
         std::fs::write(code.join("proj-wt/.git"), "gitdir: elsewhere\n").unwrap();
         std::fs::write(code.join("proj-wt/apps/wtonly/index.html"), "<p>x</p>").unwrap();
         std::fs::write(code.join("proj-wt/apps/wtonly/app.toml"), "page = \"index.html\"\n").unwrap();
+        // the workstation's own source (its apps/ holds .install-source) is where `job app install` copies from: no tile, even when edited
+        std::fs::create_dir_all(code.join("src-repo/apps/srconly")).unwrap();
+        std::fs::write(code.join("src-repo/apps/.install-source"), "").unwrap();
+        std::fs::write(code.join("src-repo/apps/srconly/index.html"), "<p>x</p>").unwrap();
+        std::fs::write(code.join("src-repo/apps/srconly/app.toml"), "page = \"index.html\"\n").unwrap();
     });
     assert!(fx.json("/api/apps").as_array().unwrap().iter().all(|t| t["slug"] != "wtonly"), "a worktree's app has no tile");
+    assert!(fx.json("/api/apps").as_array().unwrap().iter().all(|t| t["slug"] != "srconly"), "the install source's app has no tile");
     let s = fx.tile("sample");
     assert_eq!((s["name"].as_str(), s["group"].as_str(), s["url"].as_str(), s["embed"].as_bool(), s["folder"].as_bool()), (Some("Sample add-on"), Some("Samples"), Some("/apps/sample/"), Some(true), Some(true)));
     assert_eq!(s["addon"]["parts"], serde_json::json!(["page", "command", "api", "inject", "service_worker"]));
