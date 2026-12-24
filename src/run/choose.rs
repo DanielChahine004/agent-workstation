@@ -3,8 +3,8 @@
 
 use super::proc;
 use super::systemd::Systemd;
-use crate::core::{Error, Result};
-use std::process::Command;
+use crate::core::config::real_env;
+use crate::core::{userbus, Error, Result};
 use std::time::Duration;
 
 /// Environment variable that forces the back-end (`posix` or `systemd`; unset or empty means choose).
@@ -38,6 +38,8 @@ pub enum SystemdState {
     NotBooted,
     /// The machine runs systemd but `systemd --user` does not answer; the text is the cause.
     Unreachable(String),
+    /// As `Unreachable`, and the cause is that there is no runtime folder to fill XDG_RUNTIME_DIR with; the text holds the fix.
+    NoRuntimeDir(String),
 }
 
 /// Whether `systemd --user` answers. A machine that did not boot with systemd (no `/run/systemd/system`, the test `sd_booted()` makes) has none to reach.
@@ -45,9 +47,15 @@ pub fn systemd_state() -> Result<SystemdState> {
     if !cfg!(target_os = "linux") || !std::path::Path::new("/run/systemd/system").is_dir() {
         return Ok(SystemdState::NotBooted);
     }
-    Ok(match proc::run(Command::new("systemctl").args(["--user", "show", "-p", "Version", "--value"]), Some(Duration::from_secs(10))) {
+    Ok(match proc::run(userbus::command("systemctl").args(["--user", "show", "-p", "Version", "--value"]), Some(Duration::from_secs(10))) {
         Ok(o) if o.succeeded() => SystemdState::Reachable,
-        Ok(o) => SystemdState::Unreachable(format!("systemctl --user failed: {}", o.stderr.trim())),
+        Ok(o) => {
+            let said = format!("systemctl --user failed: {}", o.stderr.trim());
+            match userbus::missing_vars(&real_env, userbus::uid()) {
+                Err(cause) => SystemdState::NoRuntimeDir(format!("{cause} ({said})")),
+                Ok(_) => SystemdState::Unreachable(said),
+            }
+        }
         Err(e) => SystemdState::Unreachable(e.to_string()),
     })
 }
@@ -64,7 +72,7 @@ pub fn decide(forced: Option<&str>, macos: bool, systemd: SystemdState) -> Resul
         Some("systemd") => match systemd {
             SystemdState::Reachable => pick(Kind::Systemd, &format!("forced by {ENV}=systemd")),
             SystemdState::NotBooted => Err(down("this machine did not boot with systemd")),
-            SystemdState::Unreachable(why) => Err(down(&why)),
+            SystemdState::Unreachable(why) | SystemdState::NoRuntimeDir(why) => Err(down(&why)),
         },
         Some(other) => Err(Error::Config(format!("{ENV}={other:?}: use `posix` or `systemd`"))),
         None if macos => pick(Kind::Posix, "macOS"),
@@ -72,6 +80,7 @@ pub fn decide(forced: Option<&str>, macos: bool, systemd: SystemdState) -> Resul
             SystemdState::Reachable => pick(Kind::Systemd, "systemd --user answers"),
             SystemdState::NotBooted => pick(Kind::Posix, "this machine did not boot with systemd"),
             SystemdState::Unreachable(why) => Err(Error::Config(format!("systemd --user is not reachable: {why}; fix it, or set {ENV}=posix to run jobs without systemd"))),
+            SystemdState::NoRuntimeDir(why) => Err(Error::Config(format!("systemd --user is not reachable: {why}"))),
         },
     }
 }

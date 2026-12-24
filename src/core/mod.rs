@@ -10,6 +10,7 @@ pub mod record;
 pub mod state;
 pub mod tree;
 pub mod units;
+pub mod userbus;
 pub mod versions;
 pub mod when;
 

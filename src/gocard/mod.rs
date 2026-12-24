@@ -748,8 +748,16 @@ fn launch_wsl_needs_a_runtime_dir_and_reports_a_tmux_failure_with_its_message() 
     let rc = Arc::new(Recorder { code: 1, stderr: "duplicate session: go-x".into(), ..Default::default() });
     let e = launch(&rec, &f.paths, &rc, &env_of(&ENV3)).unwrap_err();
     assert!(e.msg.contains("duplicate session"), "{e}");
-    let e = launch(&rec, &f.paths, &Arc::new(Recorder::default()), &env_of(&[("HOME", "/h"), ("PATH", "/p"), ("USER", "u")])).unwrap_err();
-    assert!(e.msg.contains("XDG_RUNTIME_DIR"), "{e}");
+    // unset: filled from the runtime folder when there is one, else an error that names it
+    let base = scratch("launchbus");
+    let env = [("HOME", "/h"), ("PATH", "/p"), ("USER", "u"), ("JOBRS_TEST_UNITS", "1"), ("JOBRS_TEST_RUNTIME_BASE", base.to_str().unwrap())];
+    let e = launch(&rec, &f.paths, &Arc::new(Recorder::default()), &env_of(&env)).unwrap_err();
+    assert!(e.msg.contains("XDG_RUNTIME_DIR") && e.msg.contains("does not exist"), "{e}");
+    let dir = base.join(crate::core::userbus::uid().to_string());
+    std::fs::create_dir(&dir).unwrap();
+    let rc = Arc::new(Recorder::default());
+    launch(&rec, &f.paths, &rc, &env_of(&env)).unwrap();
+    assert!(rc.runs.lock().unwrap()[0].1.contains(&("XDG_RUNTIME_DIR".to_string(), dir.display().to_string())));
 }
 
 #[test]
