@@ -672,12 +672,12 @@ fn a_model_that_sees_a_hard_act_parks_it() {
     for k in ["hard_to_undo", "outward", "spends", "sealed", "changes_objective"] {
         let mut d = decision("Lines");
         d["answers"][0][k] = json!(true);
-        let f = on(&format!("flag-d-{k}"), json!([d]), json!([holds()]));
+        let f = on(&format!("flag-{k}-d"), json!([d]), json!([holds()]));
         assert!(denied(&f.ask(question())).contains(k), "{k}");
         assert_eq!(f.records()[0]["outcome"], "parked");
         let mut c = holds();
         c[k] = json!(true);
-        let f = on(&format!("flag-c-{k}"), json!([decision("Lines")]), json!([c]));
+        let f = on(&format!("flag-{k}-c"), json!([decision("Lines")]), json!([c]));
         assert!(denied(&f.ask(question())).contains(k), "{k}");
         assert_eq!(f.records()[0]["outcome"], "parked");
     }
@@ -713,7 +713,8 @@ fn settings_of(f: &Fx) -> Value {
 
 #[test]
 fn sealed_data_is_denied_to_the_model_calls() {
-    let f = on("sealed", json!([decision("Lines")]), json!([holds()]));
+    // no fixture folder here ends in "sealed": a held-out lockout hides such a folder from the next `cargo test` run as a job
+    let f = on("sealed-globs", json!([decision("Lines")]), json!([holds()]));
     f.ask(question());
     let deny: Vec<String> = serde_json::from_value(settings_of(&f)["permissions"]["deny"].clone()).unwrap();
     let want: Vec<String> = ["*sealed*", "*heldout*", "*held_out*", "*held-out*", "*unblind*", ".env*", "*.pem", "*.key", "*credentials*"]
