@@ -284,13 +284,13 @@ def main():
             rep["error_hides_canvas"] = pg.eval_on_selector("#tr-svg", "e => e.hidden")
             br.close()
         ok = (rep["copied"] == "alpha step f7: Does one static image do as well as the time frames?" and rep["deep_link"] and rep["opens_on_map"] and rep["head"].endswith("Objective | Notes") and rep["objective"].startswith("Close | OBJECTIVE") and rep["halo"] == 1 and rep["f7_class"].startswith("trn trp")
-              and rep["planned_sheet"].startswith("Close | QUESTION | Does one static image do as well as the time frames? | planned · ") and "PLAN | Rerun" in rep["planned_sheet"] and "Approve this step" in rep["planned_sheet"]
-              and rep["approved"] and rep["file_ok"] and rep["wait_sheet"].startswith("Close | Blind validation app | needs you · ") and rep["answered"] and rep["file_reply"] == "Yes, send it" and not rep["halo_after"]
+              and rep["planned_sheet"].startswith("Close | QUESTION | Does one static image do as well as the time frames? | Copy | planned · ") and "PLAN | Rerun" in rep["planned_sheet"] and "Approve this step" in rep["planned_sheet"]
+              and rep["approved"] and rep["file_ok"] and rep["wait_sheet"].startswith("Close | Blind validation app | Copy | needs you · ") and rep["answered"] and rep["file_reply"] == "Yes, send it" and not rep["halo_after"]
               and rep["fits_width"] and rep["nodes"] == len(STEPS) and rep["states"] == ["trd", "trk", "tro", "trp", "trw"] and rep["edges"] == len(STEPS) - 1
               and rep["label_px"] == 12 and rep["label_overlaps"] == 0 and rep["zoomed_out_mode"] == len(STEPS) and rep["zoomed_out_cards"] == 0 and rep["fitted"]
               and rep["zoomed_in_cards"] == len(STEPS) and rep["zoomed_in_dots"] == 0 and rep["card_text_px"] >= 11
               and rep["pan_changed_view"] and rep["pan_did_not_open_node"] and rep["f2_card_in_view"]
-              and rep["sheet"].startswith("Close | QUESTION | Does the fit find a 2 mm shift of the made-up beam better than the plan alone? | kept · ")
+              and rep["sheet"].startswith("Close | QUESTION | Does the fit find a 2 mm shift of the made-up beam better than the plan alone? | Copy | kept · ")
               and "METHOD | Shift the made-up beam" in rep["sheet"] and "RESULT | The fit finds" in rep["sheet"] and "ANSWER | 0.3 against 2.3 mm" in rep["sheet"]
               and rep["second_caption"] == "Second made-up picture." and rep["evidence_marks"] == 1 and rep["sheet_has_fig"] == 1 and rep["sheet_note_link"] == "notes/delivery.md"
               and rep["sheet_run_link"] == "2026-01-01-000000-abcd" and rep["selected"] == 1 and rep["survives_redraw"]

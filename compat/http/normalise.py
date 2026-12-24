@@ -85,7 +85,7 @@ LIST_DEDUP = {   # route -> key paths whose list keeps one element per distinct 
 DATE_WINDOW_D = 60
 JOBID = re.compile(r"\b\d{4}-\d{6}-[0-9a-f]{4}\b")
 STAMP = re.compile(r"\b\d{8}-\d{6}-")
-MTIME = re.compile(r"\?v=\d{9,}")
+MTIME = re.compile(r"\?v=\d{9,}\b")   # the whole value: a hex hash may start with 9+ digits (R5 masks it)
 DATE = re.compile(r"\b(?!2099)(\d{4}-\d\d-\d\d)\b")
 WINMNT = "/mnt" + "/c"   # built in two parts: this repo carries no such path as text
 DATETIME = re.compile(r"\b(?!2099)\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?")
