@@ -62,25 +62,25 @@ fn the_hook_decides_as_pythons_voice_guard() {
         ("not a call", "not a call".into(), 2, Some((Value::Null, "only the approved SendMessage call may run".into(), "altered"))),
     ];
     for (name, text, code, den) in cases {
-        let d = job::web::voice_guard::guard_dir(&scratch(name), TO, MSG).unwrap();
+        let d = job::web::voice_guard::guard_dir(&scratch(name), &[TO.to_string()], MSG).unwrap();
         assert_eq!(hook(&d, &text), code, "{name}");
         let line = std::fs::read_to_string(d.join("denied.jsonl")).ok().map(|t| serde_json::from_str::<Value>(t.trim()).unwrap());
         assert_eq!(line, den.map(|(t, w, k)| json!({"tool": t, "why": w, "kind": k})), "{name}");
         assert_eq!(d.join("allowed").exists(), code == 0 && name != "toolsearch", "{name}: only an approved send leaves the marker");
     }
     // a second approved send is denied; no expected values or a broken folder denies
-    let d = job::web::voice_guard::guard_dir(&scratch("twice"), TO, MSG).unwrap();
+    let d = job::web::voice_guard::guard_dir(&scratch("twice"), &[TO.to_string()], MSG).unwrap();
     assert_eq!((hook(&d, &call(json!({})).to_string()), hook(&d, &call(json!({})).to_string())), (0, 2));
     assert_eq!(hook(&scratch("missing").join("nope"), &call(json!({})).to_string()), 2, "an error denies");
 }
 
 #[test]
 fn the_folder_is_private_and_the_settings_name_the_hook() {
-    let d = job::web::voice_guard::guard_dir(&scratch("modes"), TO, MSG).unwrap();
+    let d = job::web::voice_guard::guard_dir(&scratch("modes"), &[TO.to_string()], MSG).unwrap();
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(std::fs::metadata(d.join("expected.json")).unwrap().permissions().mode() & 0o777, 0o600);
-    assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(d.join("expected.json")).unwrap()).unwrap(), json!({"to": TO, "message": MSG}));
+    assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(d.join("expected.json")).unwrap()).unwrap(), json!({"to": [TO], "message": MSG}));
     let exe = Path::new("/opt/x/job");
     let s: Value = serde_json::from_str(&job::web::voice_guard::settings(job::web::nudge::Side::Wsl, exe, Path::new("/s/vg/t1"), None).unwrap()).unwrap();
     let h = &s["hooks"]["PreToolUse"][0];
@@ -142,4 +142,17 @@ fn a_voice_run_is_delivered_only_when_the_guard_saw_the_approved_send() {
     assert!(!a[a.iter().position(|x| x == "-p").unwrap() + 1].as_str().unwrap().contains("voice_guard"), "the folder never reaches the model");
     assert_eq!(run_voice("approved").0, json!({"delivered": true, "why": ""}));
     assert_eq!(run_voice("other").0, json!({"delivered": false, "why": "voice message altered in delivery (blocked)"}));
+}
+
+#[test]
+fn a_list_of_titles_gets_the_text_once_each_and_nobody_else() {
+    let to = ["A".to_string(), "B".to_string(), "C".to_string()];
+    let d = job::web::voice_guard::guard_dir(&scratch("many"), &to, MSG).unwrap();
+    let send = |t: &str, m: &str| job::web::voice_guard::decide(&d, &serde_json::json!({"tool_name": "SendMessage", "tool_input": {"to": t, "message": m, "recipient": t}})).unwrap().0;
+    assert!(send("B", MSG) && send("A", MSG));
+    assert!(!send("B", MSG), "once each");
+    let said = || to.iter().map(|t| (t.clone(), None)).collect();
+    let (res, altered) = job::web::voice_guard::check(&d, &to, said()).unwrap();
+    assert!(!altered && res["A"].is_none() && res["B"].is_none() && res["C"].is_some(), "a title the guard did not see is not sent: {res:?}");
+    assert!(!send("D", MSG) && !send("C", "other text"));
 }

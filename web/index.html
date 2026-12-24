@@ -1263,6 +1263,17 @@ button.qbadge { flex: none; min-height: 0; padding: 1px 9px; border-radius: 999p
 .ccb em { font-style: normal; text-align: right; color: var(--muted); }
 .ccf { max-height: 40vh; overflow-y: auto; overscroll-behavior: contain; }
 .sgnew { border: 1px dashed var(--faint); background: none; color: var(--muted); min-height: 44px; font-size: 0.95rem; }
+.sgtwo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.sgtwo .sgnew { width: 100%; padding: 4px 6px; }
+.ma { display: grid; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+.ma[hidden] { display: none; }
+.ma button { min-height: 44px; }
+.ma #ma-text { height: calc(4 * 1.35em + 18px); }
+.ma-who { font-size: 0.85rem; color: var(--muted); }
+.ma-who summary { min-height: 32px; line-height: 32px; cursor: pointer; }
+.ma-who p { margin: 0; overflow-wrap: anywhere; }
+.ma-last { font-size: 0.85rem; color: var(--muted); margin: 0; overflow-wrap: anywhere; }
+.ma-last.warn { color: var(--bad); }
 .sgnew:disabled { opacity: 0.55; }
 .sgfoot { margin: 0 2px; color: var(--muted); font-size: 0.82rem; }
 
@@ -1362,7 +1373,7 @@ button.aw-go { background: var(--accent); color: #fff; border-color: var(--accen
 #nd-edit { display: grid; gap: 8px; }
 #nd-edit[hidden] { display: none; }
 .aw:has(#nd-edit:not([hidden])) > :not(.aw-nd) { display: none; }   /* the open box takes the sheet: more room above the phone keyboard */
-#nd-text { box-sizing: border-box; width: 100%; min-width: 0; height: calc(7 * 1.35em + 18px); padding: 8px 10px; font: inherit; font-size: 16px; line-height: 1.35; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; resize: none; overflow: auto; }
+#nd-text, #ma-text { box-sizing: border-box; width: 100%; min-width: 0; height: calc(7 * 1.35em + 18px); padding: 8px 10px; font: inherit; font-size: 16px; line-height: 1.35; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; resize: none; overflow: auto; }
 .aw-ndst { font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .aw-ndst.warn { color: var(--bad); }
 #nd-parked { margin: 0; }
@@ -1951,7 +1962,11 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   <section class="sg" id="sg" data-tab="map" aria-label="Sessions ready to start">
     <div id="cc-list" class="sg" hidden></div>
     <div id="sg-list"></div>
-    <button type="button" class="sgnew" id="sg-new">+ New blank session</button>
+    <div class="sgtwo"><button type="button" class="sgnew" id="sg-new">+ New blank session</button><button type="button" class="sgnew" id="ma-go">Message all sessions</button></div>
+    <div class="ma" id="ma-edit" hidden><textarea id="ma-text" maxlength="4000" spellcheck="true" aria-label="Message to every open session"></textarea>
+      <details class="ma-who"><summary id="ma-lbl"></summary><p id="ma-to"></p></details>
+      <div class="nd-btns"><button type="button" class="aw-go" id="ma-send">Send</button><button type="button" id="ma-cancel">Cancel</button></div></div>
+    <p class="ma-last" id="ma-last" hidden></p>
   </section>
   <div class="mappills" id="mappills" data-tab="map" hidden></div>
   <section class="vacts" id="vacts" data-tab="map" hidden aria-label="Voice actions waiting for your tap"></section>
@@ -5028,6 +5043,52 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     setText("nd-send", mins > 0 ? `Nudge again in ${mins} min` : !idle.length ? "No session is idle" : `Send to ${idle.length} idle session${idle.length === 1 ? "" : "s"}`);
     $("nd-send").disabled = ndBusy || mins > 0 || !idle.length;
   }
+  // "Message all sessions": one text to every open session, busy or idle, with nothing added (POST /api/say-all with a page token). The box is
+  // static markup, so the poll never rebuilds it; its text stays until it is sent.
+  var ma = { d: null, open: false, busy: false, t: 0 };
+  function maDraw() {
+    const d = ma.d, n = d ? d.to.length : 0, l = d && d.last;
+    $("ma-edit").hidden = !ma.open;
+    $("ma-go").disabled = ma.open || ma.busy;
+    setText("ma-lbl", `Goes to all ${n} open session${n === 1 ? "" : "s"}, busy or idle` + (d && d.not.length ? `; can't reach ${d.not.length}` : ""));
+    setText("ma-to", d ? d.to.join(", ") + (d.not.length ? `. Can't reach: ${d.not.map((x) => `${x.title} (${x.why})`).join(", ")}` : "") : "");
+    setText("ma-send", ma.busy ? "Sending\u2026" : `Send to ${n}`);
+    $("ma-send").disabled = ma.busy || !n;
+    const el = $("ma-last"), T = Date.now() / 1000, show = l && T - l.t < 3600 && !ma.open;
+    el.hidden = !show; if (!show) return;
+    const bad = l.state === "unknown" || l.failed.length;
+    el.classList.toggle("warn", !!bad);
+    setText(el, l.state === "sending" ? `Sending your message to ${l.to.length} sessions\u2026` : l.state === "unknown" ? `The message of ${ndHM(l.t)} was not confirmed.`
+      : `Message of ${ndHM(l.t)} reached ${l.sent.length} of ${l.to.length} sessions` + (l.failed.length ? `. Not reached: ${l.failed.map((x) => `${x.title} (${x.why})`).join(", ")}` : ""));
+  }
+  async function maLoad() {
+    ma.t = Date.now();
+    const r = await fetch("/api/say-all", { cache: "no-store" });
+    if (!r.ok) throw new Error(await ndWhy(r));
+    ma.d = await r.json(); maDraw();
+  }
+  const maTick = () => { const s = ma.d && ma.d.last && ma.d.last.state === "sending"; if (Date.now() - ma.t > (s ? 3000 : 60000)) maLoad().catch(() => {}); };   // a failed check is tried again at the next turn
+  maTick(); setInterval(() => { if (!document.hidden) maTick(); }, 3000);
+  document.addEventListener("click", async (ev) => {
+    const b = ev.target.closest("#ma-go, #ma-send, #ma-cancel");
+    if (!b || ma.busy) return;
+    if (b.id === "ma-cancel") { ma.open = false; maDraw(); return; }
+    ma.busy = true; maDraw();
+    try {
+      if (b.id === "ma-go") { await maLoad(); ma.open = true; }
+      else {
+        const txt = $("ma-text").value;
+        if (!txt.trim()) throw new Error("type a message first");
+        const k = await fetch("/api/nudge-template", { cache: "no-store" });
+        if (!k.ok) throw new Error(await ndWhy(k));
+        const r = await fetch("/api/say-all", { method: "POST", headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body: JSON.stringify({ message: txt, token: (await k.json()).token }) });
+        if (!r.ok) throw new Error(await ndWhy(r));
+        $("ma-text").value = ""; ma.open = false; await maLoad();
+      }
+    } catch (e) { toast(e instanceof TypeError ? "Couldn't reach the PC" : `Not sent: ${e.message}`); }   // the box keeps its text
+    ma.busy = false; maDraw();
+    if (ma.open) $("ma-text").focus({ preventScroll: true });
+  });
   const ndShow = (v) => { const t = $("nd-text"); t.value = v; t.focus(); t.setSelectionRange(0, 0); t.scrollTop = 0; };   // the text from its start, caret at the start
   const ndRedraw = () => { const st = window.__lastStatus; if (st) renderNudge(st); };
   async function ndWhy(r) { let m = ""; try { m = (await r.json()).why; } catch (e) { m = ""; } return m || r.status; }

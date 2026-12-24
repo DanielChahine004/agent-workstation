@@ -568,6 +568,42 @@ fn the_say_route_needs_a_page_token() {
     assert_eq!(f.http("POST", "/api/say", Some(&body(Some(&tok))), &same).0, 403, "a used token is gone");
 }
 
+// ---------------------------------------------------------------- a message to every session
+
+#[test]
+fn a_message_to_all_reaches_every_open_session_once_and_says_who_it_cannot_reach() {
+    let f = fx("say_all", ROSTER);
+    let ag = |id: &str, name: &str, status: &str, host: &str| json!({"id": id, "name": name, "status": status, "host": host, "closed": null});
+    let mut ags: Vec<Value> = (0..7).map(|i| ag(&format!("w{i}"), &format!("Work {i}"), ["busy", "idle", "waiting"][i % 3], "wsl")).collect();
+    ags.extend([ag("p1", "On Windows", "idle", "windows"), ag("t1", "Twin", "idle", "wsl"), ag("t2", "Twin", "busy", "wsl"), ag("b", "Pipe | name", "idle", "wsl")]);
+    let mut old = ag("o", "Old", "idle", "wsl");
+    old["closed"] = json!(T0 - 5.0);
+    ags.push(old);
+    f.set_sample(&ags);
+    let same = [("Sec-Fetch-Site", "same-origin")];
+    assert_eq!(f.http("POST", "/api/say-all", Some(&json!({"message": "hi"})), &same).0, 403, "only the page may send");
+    let (c, b) = f.http("GET", "/api/say-all", None, &[]);
+    let v: Value = serde_json::from_str(&b).unwrap();
+    assert_eq!((c, v["to"].as_array().unwrap().len(), v["last"].clone()), (200, 8, Value::Null), "{v}");
+    assert_eq!(v["not"], json!([{"title": "Twin", "why": "two open sessions share this title"}, {"title": "Pipe | name", "why": "its title has a | sign"}]));
+    let tok = f.token();
+    let (c, b) = f.http("POST", "/api/say-all", Some(&json!({"message": "The PC restarts at 9.", "token": tok})), &same);
+    assert_eq!(c, 200, "{b}");
+    assert!(f.app.nudge.wait_sent(20.0));
+    let calls = f.calls();
+    let mut got: Vec<String> = calls.iter().flat_map(|(_, p)| p.split_once("Titles: ").unwrap().1.split_once(". <msg>").unwrap().0.split(" | ").map(String::from).collect::<Vec<_>>()).collect();
+    got.sort();
+    assert_eq!(got, ["On Windows", "Work 0", "Work 1", "Work 2", "Work 3", "Work 4", "Work 5", "Work 6"]);
+    assert_eq!(calls.len(), 3, "at most five titles a run");
+    for (_, p) in &calls {
+        assert!(p.contains("every session (normally by the user; the dashboard cannot prove who typed it):\nThe PC restarts at 9.</msg>"), "{p}");
+        assert!(!p.contains("housekeeping") && !p.contains("away mode"), "nothing is added: {p}");
+    }
+    let tok = f.token();
+    let (c, b) = f.http("POST", "/api/say-all", Some(&json!({"message": "again", "token": tok})), &same);
+    assert_eq!(c, 429, "a double tap sends one: {b}");
+}
+
 // ---------------------------------------------------------------- the status blocks
 
 #[test]

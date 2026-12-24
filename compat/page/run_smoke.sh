@@ -35,6 +35,7 @@ step "== the last-changed times on the Activity tab: an edit of the tree or of a
 step "== the switch Answer by voice on the Map at 390 px: beside Voice may act, off at first, a tap turns it on and off, no JavaScript error" "$py" "$d/voice_switch_smoke.py" --job "$job" ${VOICE_SWITCH_SHOT:+--shot "$VOICE_SWITCH_SHOT"}
 step "== the loop switch on the Activity cards at 390 px and desktop: on, end time, counts, a decision opened and overruled, off, redraws, no JavaScript error" "$py" "$d/loop_smoke.py" --job "$job" ${LOOP_SHOTS:+--shots "$LOOP_SHOTS"}
 step "== the command card at 390 px: a deletion drawn with its sizes and files, Cancel runs nothing, the tap deletes only what is listed, no JavaScript error" "$py" "$d/command_smoke.py" --job "$job" ${COMMAND_SHOTS:+--shots "$COMMAND_SHOTS"}
+step "== the message to every session at 390 px: who it reaches, Cancel and an empty box send nothing, a refusal keeps the text, the outcome is shown, no JavaScript error" "$py" "$d/message_all_smoke.py" --job "$job" ${COMMAND_SHOTS:+--shots "$COMMAND_SHOTS"}
 step "== the decision tree at 390 px: button, tree drawn, zoom changes the detail, a tap opens the node, view kept across redraws, a bad file names its line" "$py" "$d/tree_smoke.py" --job "$job" ${TREE_OUT_SHOT:+--shot-out "$TREE_OUT_SHOT"} ${TREE_IN_SHOT:+--shot-in "$TREE_IN_SHOT"}
 wait
 bad=0

@@ -39,6 +39,7 @@ const NUDGE_MSG_AWAY: &str = " Away mode is on: follow the `away-mode` skill (no
 pub const NUDGE_TEXT_MAX: usize = 4000;
 const PREFIX_USER: &str = "Typed in the dashboard's Nudge box (normally by the user; the dashboard cannot prove who typed it):";
 const PREFIX_CLI: &str = "Sent with the job nudge command, by the user or an agent; not typed in the dashboard's Nudge box:";
+const ALL_PREFIX: &str = "Typed in the dashboard's box for every session (normally by the user; the dashboard cannot prove who typed it):";
 const SAY_PREFIX: &str = "Typed in the dashboard's Chat box (normally by the user; the dashboard cannot prove who typed it):";
 /// The shortest time between two automatic nudges (50 min).
 pub const AUTO_GAP_S: f64 = 3000.0;
@@ -929,12 +930,11 @@ fn nudge_send(app: &Arc<App>, req: &Outgoing) {
     }
 }
 
-/// A voice delivery: a PreToolUse guard lets the run send only the approved text to the one title, and a title counts as sent only if
-/// the guard saw that send (Python's `one` for `edited == "voice"`).
+/// A guarded delivery (voice, and a message to every session): a PreToolUse guard lets the run send only the approved text, once to each
+/// title, and a title counts as sent only if the guard saw that send (Python's `one` for `edited == "voice"`).
 fn voice_run(app: &Arc<App>, deliver: &dyn Deliver, side: Side, titles: &[String], prompt: &str, message: &str, req: &Outgoing) -> HashMap<String, Option<String>> {
     let fail = |why: String| titles.iter().map(|t| (t.clone(), Some(why.clone()))).collect::<HashMap<_, _>>();
-    let [title] = titles else { return fail("a voice message goes to one session".into()) };
-    let d = match super::voice_guard::guard_dir(&app.ctx.state.dir().join("voice_guard"), title, message) {
+    let d = match super::voice_guard::guard_dir(&app.ctx.state.dir().join("voice_guard"), titles, message) {
         Ok(d) => d,
         Err(e) => return fail(format!("could not start the delivery guard: {e}")),
     };
@@ -963,10 +963,10 @@ fn nudge_send_inner(app: &Arc<App>, req: &Outgoing) -> Result<(Vec<String>, Vec<
     let _one: MutexGuard<'_, ()> = app.nudge.send.lock().expect("send lock");
     create_dir_all(ctx.state.dir()).map_err(|e| e.to_string())?;
     let _flock = FileLock::acquire(&ctx.state.dir().join("nudge-send.lock")).map_err(|e| e.to_string())?;
-    let mut groups: Vec<((Side, bool), Vec<String>)> = vec![]; // at most two runs per side
+    let mut groups: Vec<((Side, bool), Vec<String>)> = vec![]; // at most two runs per side; a message to all goes in runs of ALL_RUN
     for (t, side) in &req.targets {
         let key = (*side, req.houses.contains(t));
-        match groups.iter_mut().find(|g| g.0 == key) {
+        match groups.iter_mut().find(|g| g.0 == key && (req.kind != ALL_KIND || g.1.len() < ALL_RUN)) {
             Some(g) => g.1.push(t.clone()),
             None => groups.push((key, vec![t.clone()])),
         }
@@ -979,7 +979,7 @@ fn nudge_send_inner(app: &Arc<App>, req: &Outgoing) -> Result<(Vec<String>, Vec<
             s.spawn(move || {
                 let message = req.message.clone().unwrap_or_else(|| nudge_message(req.away_mode, *house)); // fallback: no custom text: the standard text
                 let prompt = nudge_prompt(titles, &message);
-                let res = if req.edited == Some("voice") {
+                let res = if req.edited == Some("voice") || req.kind == ALL_KIND {
                     voice_run(app, deliver.as_ref(), *side, titles, &prompt, &message, req)
                 } else {
                     nudge_parse(titles, &deliver.run(*side, &prompt, None))
@@ -1112,6 +1112,129 @@ pub fn say_request_with(app: &Arc<App>, agents: &[Value], session: Option<&Value
     (200, json!({"ok": true, "id": rid, "to": name}))
 }
 
+// ---------------------------------------------------------------- a message to every session
+
+const ALL_KIND: &str = "message to all";
+/// Titles one delivery run carries: the runs go at the same time, so a long list does not make the last session wait.
+const ALL_RUN: usize = 5;
+/// A second message to all is refused for this long, so a double tap sends one.
+const ALL_GAP_S: f64 = 30.0;
+
+fn all_file(ctx: &Ctx) -> PathBuf {
+    ctx.state.dir().join("message_all.json")
+}
+
+/// The open sessions a message to all reaches, and those it cannot with the reason. Working, idle and waiting sessions alike.
+fn all_targets(agents: &[Value]) -> (Vec<(String, Side)>, Vec<Value>) {
+    let open: Vec<(&str, Side)> = agents
+        .iter()
+        .filter(|a| agent_str(a, "id").is_some_and(|i| !i.is_empty()) && !a.get("closed").is_some_and(|c| !matches!(c, Value::Null | Value::Bool(false))))
+        .filter_map(|a| Some((agent_str(a, "name").filter(|n| !n.is_empty())?, Side::of(agent_str(a, "host")))))
+        .collect();
+    let (mut to, mut out): (Vec<(String, Side)>, Vec<Value>) = (vec![], vec![]);
+    for (n, side) in &open {
+        if n.contains('|') {
+            out.push(json!({"title": n, "why": "its title has a | sign"})); // the prompt separates titles with |
+        } else if open.iter().filter(|(m, _)| m == n).count() > 1 {
+            if !out.iter().any(|x| x["title"] == *n) {
+                out.push(json!({"title": n, "why": "two open sessions share this title"})); // delivery goes by title
+            }
+        } else {
+            to.push((n.to_string(), *side));
+        }
+    }
+    (to, out)
+}
+
+/// The last message to all as it was stored, None when there was none.
+fn all_last(ctx: &Ctx) -> Result<Option<Value>, String> {
+    let p = all_file(ctx);
+    match std::fs::read_to_string(&p) {
+        Ok(t) => serde_json::from_str(&t).map(Some).map_err(|e| format!("{}: {e}", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
+}
+
+/// `GET /api/say-all`: who a message to all would reach now, who not and why, and how the last one went.
+pub fn say_all_status(app: &App, now: f64) -> Out {
+    let got = agents_of(app).and_then(|a| Ok((all_targets(&a), all_last(&app.ctx)?)));
+    let ((to, out), mut last) = match got {
+        Ok(v) => v,
+        Err(e) => return jerr(500, &e),
+    };
+    if let Some(l) = last.as_mut().filter(|l| l["state"] == "sending" && l["t"].as_f64().is_none_or(|t| now - t > 2.0 * NUDGE_KILL_S + 60.0)) {
+        l["state"] = json!("unknown"); // the dashboard stopped while it sent
+    }
+    Out::json(200, &json!({"to": to.iter().map(|t| &t.0).collect::<Vec<_>>(), "not": out, "last": last})).header("Cache-Control", "no-cache")
+}
+
+/// `POST /api/say-all`: `(code, answer)`. One text to every open session, busy or idle, with `prefix` as its first line and nothing added.
+/// The send runs in the background; its outcome is in `GET /api/say-all`.
+pub fn say_all_request(app: &Arc<App>, agents: &[Value], message: Option<&Value>, now: f64, prefix: &str, by: &str) -> (u16, Value) {
+    let Some(message) = message.and_then(Value::as_str) else { return refusal(400, "The message must be text.") };
+    if let Some(r) = bad_text(message) {
+        return r;
+    }
+    let (targets, not) = all_targets(agents);
+    if targets.is_empty() {
+        return refusal(409, "No session is open.");
+    }
+    let rid = match hex_id() {
+        Ok(i) => i,
+        Err(e) => return refusal(500, &e),
+    };
+    let names: Vec<&String> = targets.iter().map(|t| &t.0).collect();
+    let rec = json!({"id": rid, "t": now, "by": by, "text": message, "to": names, "not": not, "state": "sending", "sent": [], "failed": []});
+    {
+        let _g = app.nudge.files.lock().expect("files lock");
+        match all_last(&app.ctx) {
+            Ok(Some(l)) if l["t"].as_f64().is_some_and(|t| (0.0..ALL_GAP_S).contains(&(now - t))) => return refusal(429, "A message to every session went out a moment ago."),
+            Ok(_) => {}
+            Err(e) => return refusal(500, &e),
+        }
+        if let Err(e) = write_atomic(&all_file(&app.ctx), rec.to_string().as_bytes(), Mode::Default) {
+            return refusal(500, &e.to_string());
+        }
+    }
+    let ans = json!({"ok": true, "id": rid, "to": names, "not": not});
+    let (done_app, mut done) = (Arc::downgrade(app), rec);
+    let on_done: OnDone = Box::new(move |sent, failed| {
+        let Some(app) = done_app.upgrade() else { return }; // fallback: the dashboard is closing; the record then reads as not confirmed
+        done["state"] = json!("done");
+        done["sent"] = json!(sent);
+        done["failed"] = json!(failed);
+        let _g = app.nudge.files.lock().expect("files lock");
+        if let Err(e) = write_atomic(&all_file(&app.ctx), done.to_string().as_bytes(), Mode::Default) {
+            eprintln!("job serve: message to all: its outcome could not be stored: {e}");
+        }
+        app.wake();
+    });
+    spawn_send(app, Outgoing {
+        id: rid,
+        kind: ALL_KIND,
+        targets,
+        ids: HashMap::new(),
+        houses: vec![],
+        message: Some(format!("{prefix}\n{message}")),
+        away_mode: false,
+        edited: Some(if by == "voice" { "voice" } else { "user" }),
+        auto: false,
+        parked: vec![],
+        say_sid: None,
+        say_t: now,
+        on_done: Mutex::new(Some(on_done)),
+    });
+    (200, ans)
+}
+
+fn say_all_route(app: &Arc<App>, req: &Req, now: f64) -> Out {
+    page_message(app, req, now, |agents, p, voice| {
+        let (prefix, by) = if voice { (super::connector::VOICE_PREFIX, "voice") } else { (ALL_PREFIX, "page") };
+        say_all_request(app, agents, p.get("message"), now, prefix, by)
+    })
+}
+
 /// How long a voice message waits for the delivery's outcome before the answer is "not confirmed yet" (job.py `VOICE_WAIT_S`).
 const VOICE_WAIT_S: f64 = 50.0;
 
@@ -1204,7 +1327,7 @@ pub fn status_blocks(app: &App, agents: &[Value], now: f64) -> (Value, Value) {
 pub fn body_limit(path: &str) -> Option<usize> {
     match path {
         "/api/away" => Some(4096),
-        "/api/nudge" | "/api/say" => Some(32768),
+        "/api/nudge" | "/api/say" | "/api/say-all" => Some(32768),
         _ => None,
     }
 }
@@ -1240,6 +1363,7 @@ pub fn post(app: &Arc<App>, req: &Req, path: &str) -> Option<Out> {
         "/api/away" => Some(away_route(app, req, now)),
         "/api/nudge" => Some(nudge_route(app, req, now)),
         "/api/say" => Some(say_route(app, req, now)),
+        "/api/say-all" => Some(say_all_route(app, req, now)),
         _ => None,
     }
 }
@@ -1313,6 +1437,18 @@ fn nudge_route(app: &Arc<App>, req: &Req, now: f64) -> Out {
 }
 
 fn say_route(app: &Arc<App>, req: &Req, now: f64) -> Out {
+    page_message(app, req, now, |agents, p, voice| {
+        // a reply sent by voice says so in its first line: the page's mark claims the user typed it
+        if voice {
+            say_request_with(app, agents, p.get("session"), p.get("message"), now, super::connector::VOICE_PREFIX, "voice", None)
+        } else {
+            say_request(app, agents, p.get("session"), p.get("message"), now)
+        }
+    })
+}
+
+/// A message only the page may send: reads the body, spends its token and hands `(sessions, body, sent by voice)` to `send`.
+fn page_message(app: &Arc<App>, req: &Req, now: f64, send: impl Fn(&[Value], &Map<String, Value>, bool) -> (u16, Value)) -> Out {
     let agents = match agents_of(app) {
         Ok(a) => a,
         Err(e) => return jerr(500, &e),
@@ -1324,16 +1460,11 @@ fn say_route(app: &Arc<App>, req: &Req, now: f64) -> Out {
         Ok(p) => p,
         Err((c, t)) => return jerr(c, t),
     };
-    // from GET /api/nudge-template: only the page can send a reply, never the command line
+    // from GET /api/nudge-template: only the page can send a message, never the command line
     let tok = p.get("token");
     let tok_t = if same_origin(req) { app.tokens.take(tok.and_then(Value::as_str), now) } else { None };
     let Some(tok_t) = tok_t else { return jerr(403, "Only the dashboard page can send a reply. Open the reply box again.") };
-    // a reply sent by voice says so in its first line: the page's mark claims the user typed it
-    let (code, ans) = if super::routes::actor(req) == super::routes::PAGE_ACTOR {
-        say_request(app, &agents, p.get("session"), p.get("message"), now)
-    } else {
-        say_request_with(app, &agents, p.get("session"), p.get("message"), now, super::connector::VOICE_PREFIX, "voice", None)
-    };
+    let (code, ans) = send(&agents, &p, super::routes::actor(req) != super::routes::PAGE_ACTOR);
     if (400..500).contains(&code) {
         if let Some(k) = tok.and_then(Value::as_str) {
             app.tokens.put(k, tok_t);

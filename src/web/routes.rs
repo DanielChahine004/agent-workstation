@@ -151,6 +151,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         "/api/versions" => super::versions::get(app),
         "/api/commands" => super::commands::list(app),
         "/api/session-go" => super::agents_api::session_go_get(app), // the Go card's records
+        "/api/say-all" => super::nudge::say_all_status(app, when::now()),
         "/api/nudge-template" => super::nudge::template_route(app, when::now()),
         "/api/job-news" => job_news(app, req),
         p if p.starts_with("/api/shot/") => super::agents_api::shot(app, p),

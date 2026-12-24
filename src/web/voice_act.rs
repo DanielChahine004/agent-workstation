@@ -26,7 +26,7 @@ use std::sync::Arc;
 /// The routes that read a page token from the header `X-Page-Token`.
 const TOKEN_HEADER_ROUTES: [&str; 2] = ["/api/session/go", "/api/session/new"];
 /// The routes that read a page token from the body: the server mints one for a run it builds itself.
-const TOKEN_ROUTES: [&str; 3] = ["/api/say", "/api/upstream/tell", "/api/connector/act"];
+const TOKEN_ROUTES: [&str; 4] = ["/api/say", "/api/say-all", "/api/upstream/tell", "/api/connector/act"];
 /// How long a weighty act waits for the tap.
 pub const TTL_S: f64 = 300.0;
 /// Finished or expired acts are kept this long, then removed.
@@ -217,7 +217,7 @@ fn clean_body(r: &Route, raw: &Value) -> Result<Map<String, Value>, String> {
         }
     }
     // a text that goes to a session follows the delivery's text rules, and is sent as `deliver` would send it (NFKC, trimmed)
-    if ["/api/say", "/api/nudge"].contains(&r.path) {
+    if ["/api/say", "/api/say-all", "/api/nudge"].contains(&r.path) {
         if let Some(Value::String(m)) = b.get("message") {
             let t = voice_text(m)?;
             b.insert("message".into(), json!(t));

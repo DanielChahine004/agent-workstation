@@ -21,8 +21,8 @@ fn safe_path(x: &str) -> bool {
     !x.is_empty() && x.bytes().all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(&b))
 }
 
-/// The folder (mode 700) under `base` for one delivery to title `to`, holding `expected.json` (mode 600).
-pub fn guard_dir(base: &Path, to: &str, message: &str) -> Result<PathBuf, String> {
+/// The folder (mode 700) under `base` for one delivery to the titles `to`, holding `expected.json` (mode 600).
+pub fn guard_dir(base: &Path, to: &[String], message: &str) -> Result<PathBuf, String> {
     DirBuilder::new().recursive(true).create(base).map_err(|e| format!("cannot create {}: {e}", base.display()))?;
     let mut b = [0u8; 8];
     crate::core::random::fill(&mut b).map_err(|e| format!("cannot read random bytes: {e}"))?;
@@ -69,6 +69,11 @@ fn shape(inp: Option<&Value>) -> String {
     format!("{SHAPE}{}", cut(&keys.join(", "), 120))
 }
 
+/// The file an allowed send to the title at `i` of the approved list leaves.
+fn marker(d: &Path, i: usize) -> PathBuf {
+    d.join(if i == 0 { "allowed".to_string() } else { format!("allowed{i}") })
+}
+
 /// `(allow, reason)` for one tool call (the hook's stdin, parsed) against folder `d`. Creates `d/allowed` when it allows.
 pub fn decide(d: &Path, call: &Value) -> Result<(bool, String), String> {
     let p = d.join("expected.json");
@@ -87,13 +92,12 @@ pub fn decide(d: &Path, call: &Value) -> Result<(bool, String), String> {
         return Ok((false, shape(inp)));
     };
     let differs = "the recipient or the text differs from the approved message";
-    if o["to"] != exp["to"] || o["message"] != exp["message"] {
-        return Ok((false, differs.into()));
-    }
+    let titles = exp["to"].as_array().ok_or_else(|| format!("{}: no list of titles", p.display()))?;
+    let Some(at) = titles.iter().position(|t| *t == o["to"]).filter(|_| o["message"] == exp["message"]) else { return Ok((false, differs.into())) };
     for (k, want) in MIRROR {
         let Some(v) = o.get(*k) else { continue };
         let w: Value = match want.strip_prefix('=') {
-            Some(f) => exp[f].clone(),
+            Some(f) => o[f].clone(), // both were checked above
             None => json!(want),
         };
         let preview = *k == "content"
@@ -109,7 +113,7 @@ pub fn decide(d: &Path, call: &Value) -> Result<(bool, String), String> {
         }
     }
     // create_new: of two calls, even at once, only one creates the marker
-    match OpenOptions::new().write(true).create_new(true).mode(0o600).open(d.join("allowed")) {
+    match OpenOptions::new().write(true).create_new(true).mode(0o600).open(marker(d, at)) {
         Ok(_) => Ok((true, "the approved message".into())),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok((false, "the approved message was already sent".into())),
         Err(e) => Err(format!("cannot create the marker: {e}")),
@@ -143,7 +147,7 @@ pub fn hook_main(d: &Path, stdin: &mut dyn Read) -> i32 {
     })
 }
 
-/// After a guarded run: a title counts as sent only if the guard allowed the one call (`d/allowed`). A denied call of another tool,
+/// After a guarded run: a title counts as sent only if the guard allowed its one call ([`marker`]). A denied call of another tool,
 /// or of SendMessage with another recipient or text, marks the delivery failed ("voice message altered in delivery"); a SendMessage
 /// call with the wrong fields (kind "shape": the run guessed the schema) does not, because nothing was sent and the run may try
 /// again. Each denial is printed to stderr (tool and reason, never the text). Returns `(results, altered)`.
@@ -168,9 +172,9 @@ pub fn check(d: &Path, titles: &[String], res: HashMap<String, Option<String>>) 
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {} // no denied call: no file
         Err(e) => return Err(format!("cannot read {}: {e}", d.join("denied.jsonl").display())),
     }
-    let allowed = d.join("allowed").exists();
     let mut out = HashMap::new();
-    for t in titles {
+    for (i, t) in titles.iter().enumerate() {
+        let allowed = marker(d, i).exists();
         let r: Option<String> = res.get(t).and_then(|v| v.clone());
         let v = if altered {
             Some("voice message altered in delivery (blocked)".to_string())
