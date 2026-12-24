@@ -1,6 +1,8 @@
 usage: job step add  --id ID --parent P --state S --short SHORT --title TITLE [field ...]
        job step set  ID [field ...] [--clear-wait] [--clear-reply]
        job step list [--planned] [--waiting] [--answered] [--json]
+       job step list --ready [--all] [--json]
+       job step list --all [--json]
        job step show ID [--json]
 
 The project's decision tree, plan/tree.jsonl: one step a line. The project is the git top level of
@@ -23,10 +25,41 @@ fields:
   --fig PATH          a picture, path from the project folder; each takes its own --caption
   --caption TEXT      at most 140 characters
   --run JOBID         a run of this step; repeatable
+  --after ID          a step of this tree that must be kept before this one starts; repeatable
   --note PATH         a longer note
   --date YYYY-MM-DD
   --project DIR       the project folder
 
-In set, --option, --fig and --run replace the whole list. A step that leaves planned loses plan and
+In set, --option, --fig, --run and --after replace the whole list; --clear-after removes after. A step that leaves planned loses plan and
 decides; to become kept or dead it needs --result. A changed plan or decides removes ok. --wait on a
 step with a reply needs --clear-reply. Write a value that starts with - as --result=-3%.
+
+list:
+  --ready   the approved planned steps whose every after step is kept; each other approved step
+            with what it waits on
+  --all     every project folder under project_roots that has a tree (a git worktree of a listed
+            project is left out): its open, planned and waiting steps, the number kept and dead;
+            last, the projects with no tree or no "## Objective" in CLAUDE.md. No --project.
+
+schema: the fields of a step (one JSON object a line). "session" writes through job step.
+  id       string          session  unique in the file
+  parent   id or null      session  the step it branches from; null for the one root
+  state    string          session  kept, dead, open or planned (there is no "status")
+  short    string <=28     session  label on the map, a question
+  title    string <=32     session  the step's name
+  question string <=80     session  the question in full
+  result   string <=32     session  the answer; a planned step may lack it
+  tried    string <=160    session  what was done
+  found    string <=200    session  what came out
+  plan     string <=160    session  planned only: what it would run
+  decides  string <=120    session  planned only: the decision its result settles
+  after    list of ids     session  steps that must be kept before this one starts
+  wait     string <=200    session  what it needs from the user; unanswered = waiting
+  options  1-3 strings     session  answer buttons of wait, each <=24
+  ok       {"at", "by"}    user     the Approve tap and its ISO time; "by": "stand-in" when the
+                                    loop's stand-in approved (job loop approve)
+  reply    {"text", "at"}  user     the answer to wait, or a comment on a plan not yet approved
+  figs     [{"path","caption"}]  session  pictures, paths from the project folder
+  runs     list of strings session  job ids
+  note     string          session  path of a longer note
+  date     YYYY-MM-DD      session  as the session gives it

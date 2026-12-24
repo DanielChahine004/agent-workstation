@@ -1,6 +1,6 @@
 //! The decision tree of a project, `plan/tree.jsonl`: one step (a JSON object) a line. The rules are those of the page's
-//! `trParse` (web/index.html) plus the fields `plan`, `decides`, `ok`, `wait`, `options` and `reply`; the error wording is the
-//! page's. Every write holds a lock on the `plan/` folder itself (no lock file is left), checks the whole file as it would be, and replaces it by rename.
+//! `trParse` (web/index.html) plus the fields `plan`, `decides`, `ok`, `wait`, `options`, `reply` and `after` (which the page
+//! ignores); the error wording is the page's. Every write holds a lock on the `plan/` folder itself (no lock file is left), checks the whole file as it would be, and replaces it by rename.
 
 use super::state::{create_dir_all, write_atomic, FileLock, Mode};
 use super::tap_only::{self, By};
@@ -41,6 +41,16 @@ impl Step {
     pub fn waiting(&self) -> bool {
         self.obj.contains_key("wait") && !self.obj.contains_key("reply")
     }
+
+    /// The ids of the steps this one comes after; empty when it names none.
+    pub fn after(&self) -> impl Iterator<Item = &str> {
+        self.obj.get("after").and_then(Value::as_array).into_iter().flatten().map(|v| v.as_str().expect("a parsed step's after holds ids"))   // fallback: a step with no after names none
+    }
+
+    /// The user (or the loop's stand-in) approved this plan, and it has not run yet.
+    pub fn approved(&self) -> bool {
+        self.text("state") == Some("planned") && self.obj.contains_key("ok")
+    }
 }
 
 #[derive(Debug)]
@@ -52,6 +62,11 @@ pub struct Tree {
 impl Tree {
     pub fn step(&self, id: &str) -> Option<&Step> {
         self.steps.iter().find(|s| s.id() == id)
+    }
+
+    /// The steps `step` comes after that are not kept, in the order it names them; empty when it may start.
+    pub fn held_by<'a>(&'a self, step: &'a Step) -> Vec<&'a Step> {
+        step.after().map(|id| self.step(id).expect("a parsed tree has every after id")).filter(|s| s.text("state") != Some("kept")).collect()
     }
 }
 
@@ -109,6 +124,9 @@ fn check(o: &Map<String, Value>) -> Result<(), String> {
     }
     if o.get("runs").is_some_and(|v| !v.as_array().is_some_and(|a| a.iter().all(|x| short_text(x, usize::MAX)))) {
         return Err("\"runs\" must be a list of job ids".into());
+    }
+    if o.get("after").is_some_and(|v| !v.as_array().is_some_and(|a| a.iter().all(|x| short_text(x, usize::MAX)))) {
+        return Err("\"after\" must be a list of step ids".into());
     }
     if o.get("date").is_some_and(|v| !v.as_str().is_some_and(|d| Regex::new(r"^\d{4}-\d\d-\d\d$").expect("fixed pattern").is_match(d))) {
         return Err("\"date\" must be YYYY-MM-DD".into());
@@ -186,7 +204,37 @@ pub fn parse(text: &str) -> Result<Tree, String> {
     if let Some(lost) = steps.iter().find(|s| !seen.contains(s.id())) {
         return Err(bad(lost.line, format!("\"{}\" is in a cycle and never reaches the root", lost.id())));
     }
+    for s in &steps {
+        if let Some(a) = s.after().find(|a| !at.contains_key(*a)) {
+            return Err(bad(s.line, format!("after \"{a}\" is not an id in the file")));
+        }
+    }
+    let mut done = HashSet::new();
+    for i in 0..steps.len() {
+        if let Some(cycle) = after_cycle(&steps, &at, i, &mut vec![], &mut done) {
+            return Err(bad(steps[at[cycle[0]]].line, format!("after: cycle {}", cycle.join(" -> "))));
+        }
+    }
     Ok(Tree { steps })
+}
+
+/// A cycle of `after` reachable from step `i`, as ids that begin and end with the same one. `path` holds the steps being walked,
+/// `done` those that reach no cycle.
+fn after_cycle<'a>(steps: &'a [Step], at: &HashMap<String, usize>, i: usize, path: &mut Vec<&'a str>, done: &mut HashSet<usize>) -> Option<Vec<&'a str>> {
+    let id = steps[i].id();
+    if let Some(from) = path.iter().position(|p| *p == id) {
+        let mut cycle = path[from..].to_vec();
+        cycle.push(id);
+        return Some(cycle);
+    }
+    if done.contains(&i) {
+        return None;
+    }
+    path.push(id);
+    let found = steps[i].after().find_map(|a| after_cycle(steps, at, at[a], path, done));
+    path.pop();
+    done.insert(i);
+    found
 }
 
 #[derive(Debug)]

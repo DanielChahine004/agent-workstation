@@ -119,7 +119,7 @@ fn each_rule_names_the_line_and_the_field() {
 // ---------- CLI
 
 fn job(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_job")).current_dir(dir).env("HOME", dir).env("XDG_CONFIG_HOME", dir.join("no-xdg")).env("JOBS_STATE", dir.join("state")).args(args).output().expect("run job")
+    Command::new(env!("CARGO_BIN_EXE_job")).current_dir(dir).env("HOME", dir).env("XDG_CONFIG_HOME", dir.join("no-xdg")).env("JOBS_STATE", dir.join("state")).env_remove("JOB_PROJECT_ROOTS").env_remove("JOB_CONFIG").args(args).output().expect("run job")
 }
 
 fn said(o: &Output) -> String {
@@ -224,6 +224,168 @@ fn cli_refusals() {
     assert!(lines(&d)[1].get("ok").is_none());
 }
 
+// ---------- after, --ready, --all
+
+/// A planned step `id`, approved when `ok`, waiting on the steps `after`.
+fn step_after(id: &str, ok: bool, after: &[&str]) -> Value {
+    let mut s = planned(json!({"id": id}));
+    if ok {
+        s["ok"] = json!({"at": "2026-12-25T10:00:00+11:00"});
+    }
+    if !after.is_empty() {
+        s["after"] = json!(after);
+    }
+    s
+}
+
+fn put_tree(dir: &Path, steps: &[Value]) {
+    std::fs::create_dir_all(dir.join("plan")).unwrap();
+    std::fs::write(dir.join("plan/tree.jsonl"), file(steps)).unwrap();
+}
+
+#[test]
+fn after_rules_in_the_file() {
+    let cases: Vec<(Vec<Value>, &str)> = vec![
+        (vec![root(), child(json!({"after": "r"}))], r#"line 2: "after" must be a list of step ids"#),
+        (vec![root(), child(json!({"after": [""]}))], r#"line 2: "after" must be a list of step ids"#),
+        (vec![root(), child(json!({"after": ["zz"]}))], r#"line 2: after "zz" is not an id in the file"#),
+        (vec![root(), child(json!({"after": ["c"]}))], "line 2: after: cycle c -> c"),
+        (vec![root(), step_after("a", false, &["b"]), step_after("b", false, &["d"]), step_after("d", false, &["a"])], "after: cycle a -> b -> d -> a"),
+    ];
+    for (steps, want) in cases {
+        let got = tree::parse(&file(&steps)).unwrap_err();
+        assert!(got.contains(want), "{got:?} does not say {want:?}");
+    }
+    // two ways to the same step are no cycle
+    tree::parse(&file(&[root(), step_after("a", false, &[]), step_after("b", false, &["a"]), step_after("d", false, &["a", "b"])])).unwrap();
+}
+
+#[test]
+fn cli_after_add_set_clear() {
+    let d = repo("cli-after");
+    good(&d, &ROOT);
+    let add = |id: &'static str| ["step", "add", "--id", id, "--parent", "r", "--state", "planned", "--short", "next?", "--title", "Next", "--plan", "run it", "--decides", "keep or drop"];
+    good(&d, &add("a"));
+    good(&d, &[&add("b")[..], &["--after", "a", "--after", "r"]].concat());
+    assert_eq!(lines(&d)[2]["after"], json!(["a", "r"]));
+    assert!(good(&d, &["step", "show", "b"]).contains(r#"after: ["a","r"]"#));
+    refused(&d, &[&add("c")[..], &["--after", "zz"]].concat(), r#"after "zz" is not an id"#);
+    refused(&d, &["step", "set", "a", "--after", "a"], "after: cycle a -> a");
+    refused(&d, &["step", "set", "a", "--after", "b"], "after: cycle a -> b -> a");
+    refused(&d, &["step", "set", "b", "--after", "a", "--clear-after"], "--clear-after");
+    good(&d, &["step", "set", "b", "--after", "r"]);
+    assert_eq!(lines(&d)[2]["after"], json!(["r"]));
+    assert!(good(&d, &["step", "set", "b", "--clear-after"]).contains("removed after"));
+    assert!(lines(&d)[2].get("after").is_none());
+}
+
+/// r, k kept; o open; x dead; p1, p2 ready; p3, p4 approved and held; p5 not approved.
+fn ready_tree() -> Vec<Value> {
+    let at = |id: &str, state: &str| child(json!({"id": id, "state": state}));
+    vec![root(), at("k", "kept"), at("o", "open"), at("x", "dead"), step_after("p1", true, &["k"]), step_after("p2", true, &[]),
+         step_after("p3", true, &["k", "o"]), step_after("p4", true, &["x", "p1"]), step_after("p5", false, &["k"])]
+}
+
+#[test]
+fn cli_list_ready() {
+    let d = repo("cli-ready");
+    put_tree(&d, &ready_tree());
+    let out = good(&d, &["step", "list", "--ready"]);
+    let line = |id: &str| out.lines().find(|l| l.split_whitespace().next() == Some(id)).unwrap_or_else(|| panic!("no {id} in {out}"));
+    assert!(!line("p1").contains("waits on") && !line("p2").contains("waits on"), "{out}");
+    assert!(line("p3").ends_with("waits on o (open)"), "{out}");
+    assert!(line("p4").ends_with("waits on x (dead), p1 (planned)"), "{out}");
+    assert_eq!(out.lines().count(), 4, "{out}");
+    let j: Value = serde_json::from_str(&good(&d, &["step", "list", "--ready", "--json"])).unwrap();
+    let ids = |k: &str| j[k].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(ids("ready"), ["p1", "p2"]);
+    assert_eq!(ids("not_ready"), ["p3", "p4"]);
+    assert_eq!(j["not_ready"][0]["waits_on"], json!([{"id": "o", "state": "open"}]));
+    refused(&d, &["step", "list", "--ready", "--planned"], "--ready");
+}
+
+#[test]
+fn an_old_tree_without_after_is_unchanged() {
+    let d = repo("cli-old");
+    let old = [root(), child(json!({})), planned(json!({}))];
+    put_tree(&d, &old);
+    let j: Value = serde_json::from_str(&good(&d, &["step", "list", "--json"])).unwrap();
+    assert_eq!(j, Value::Array(old.to_vec()));
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let o = Command::new("git").current_dir(dir).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"]).args(args).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", said(&o));
+}
+
+/// `<home>/Code` with: a (repo: tree, Objective), a-wt (worktree of a), b (tree, no Objective), c (no tree, Objective), a hidden
+/// folder and a plain file.
+fn projects(name: &str) -> PathBuf {
+    let home = scratch(name);
+    let code = home.join("Code");
+    for p in ["a", "b", "c", ".hidden"] {
+        std::fs::create_dir_all(code.join(p)).unwrap();
+    }
+    std::fs::write(code.join("notes.txt"), "x").unwrap();
+    for p in ["a", "c"] {
+        std::fs::write(code.join(p).join("CLAUDE.md"), "## Objective\nObjective: fit it.\n").unwrap();
+    }
+    std::fs::write(code.join("b/CLAUDE.md"), "# B\n").unwrap();
+    put_tree(&code.join("a"), &[root(), child(json!({"id": "o", "question": "Is it open?"})), child(json!({"id": "x", "state": "dead"})),
+        child(json!({"id": "w", "state": "kept", "wait": "Which way?"})), child(json!({"id": "n", "state": "kept", "wait": "Which?", "reply": {"text": "left", "at": "2026-12-25T10:00:00Z"}})),
+        step_after("p1", true, &[]), step_after("p3", true, &["o"])]);
+    git(&code.join("a"), &["init", "-q"]);
+    git(&code.join("a"), &["add", "."]);
+    git(&code.join("a"), &["commit", "-qm", "a"]);
+    git(&code.join("a"), &["worktree", "add", "-q", "-b", "wt", "../a-wt"]);
+    assert!(code.join("a-wt/plan/tree.jsonl").is_file());
+    put_tree(&code.join("b"), &[root()]);
+    home
+}
+
+#[test]
+fn cli_list_all() {
+    let home = projects("all");
+    let j: Value = serde_json::from_str(&good(&home, &["step", "list", "--all", "--json"])).unwrap();
+    let names: Vec<&str> = j["projects"].as_array().unwrap().iter().map(|p| p["project"].as_str().unwrap()).collect();
+    assert_eq!(names, ["a", "b"]);
+    let a = &j["projects"][0];
+    let ids: Vec<&str> = a["steps"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["o", "w", "p1", "p3"]);
+    assert_eq!((a["kept"].as_u64(), a["dead"].as_u64()), (Some(3), Some(1)));
+    assert_eq!(j["no_tree"], json!(["c"]));
+    assert_eq!(j["no_objective"], json!(["b"]));
+
+    let out = good(&home, &["step", "list", "--all"]);
+    assert!(out.contains("a  (kept 3, dead 1)") && out.contains("b  (kept 1, dead 0)") && out.contains("Is it open?"), "{out}");
+    assert!(out.lines().any(|l| l.trim_start().starts_with("p1") && l.ends_with("[ok]")), "{out}");
+    assert!(!out.contains("a-wt"), "{out}");
+    assert_eq!(out.lines().last().unwrap(), "no tree: c; no Objective: b");
+
+    let ready = good(&home, &["step", "list", "--ready", "--all"]);
+    assert!(ready.lines().any(|l| l.trim_start().starts_with("p1")) && ready.contains("waits on o (open)"), "{ready}");
+    assert!(!ready.lines().any(|l| l.starts_with("b  ")), "a project with nothing approved has no block: {ready}");
+    assert_eq!(ready.lines().last().unwrap(), "no tree: c; no Objective: b");
+    let j: Value = serde_json::from_str(&good(&home, &["step", "list", "--ready", "--all", "--json"])).unwrap();
+    assert_eq!(j["projects"][0]["ready"][0]["id"], "p1");
+    assert_eq!(j["projects"][0]["not_ready"][0]["id"], "p3");
+
+    for extra in [["--project", "x"], ["--planned", "--json"]] {
+        let o = job(&home, &[&["step", "list", "--all"][..], &extra].concat());
+        assert!(!o.status.success() && said(&o).contains("--all"), "{extra:?}: {}", said(&o));
+    }
+}
+
+#[test]
+fn cli_list_all_names_a_broken_tree_and_shows_the_rest() {
+    let home = projects("all-broken");
+    std::fs::write(home.join("Code/b/plan/tree.jsonl"), "not json\n").unwrap();
+    let o = job(&home, &["step", "list", "--all"]);
+    let out = said(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("plan/tree.jsonl line 1: not valid JSON") && out.contains("Is it open?"), "{out}");
+}
+
 // ---------- routes
 
 fn app(name: &str) -> (Arc<App>, PathBuf) {
@@ -231,7 +393,7 @@ fn app(name: &str) -> (Arc<App>, PathBuf) {
     let demo = dir.join("demo");
     std::fs::create_dir_all(demo.join("plan")).unwrap();
     std::fs::write(demo.join("correspondence.md"), "# Demo\n").unwrap();
-    std::fs::write(demo.join("plan/tree.jsonl"), file(&[root(), child(json!({"wait": "Which?", "figs": [{"path": "plan/a b.png", "caption": "c"}]})), planned(json!({}))])).unwrap();
+    std::fs::write(demo.join("plan/tree.jsonl"), file(&[root(), child(json!({"wait": "Which?", "figs": [{"path": "plan/a b.png", "caption": "c"}]})), planned(json!({"after": ["c"]}))])).unwrap();
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}\"]\n", dir.display());
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();

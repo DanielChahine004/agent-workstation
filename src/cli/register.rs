@@ -199,19 +199,19 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 /// The main checkout of the git repository `cwd` is in: the parent of its common `.git` folder. None when `cwd` is in no
 /// repository, or the common folder is not a `.git` (a bare repository, a submodule), which has no main checkout beside it.
-fn main_checkout(cwd: &Path) -> Res<Option<PathBuf>> {
+pub(super) fn main_checkout(who: &str, cwd: &Path) -> Res<Option<PathBuf>> {
     let mut git = std::process::Command::new("git");
     // `git -C` must answer for `cwd`, not for a repository a caller's hook points at; LC_ALL=C keeps the message readable below
     git.arg("-C").arg(cwd).args(["rev-parse", "--git-common-dir"]).env_remove("GIT_DIR").env_remove("GIT_COMMON_DIR").env("LC_ALL", "C");
-    let o = git.output().map_err(|e| Fail::Msg(format!("job run: cannot run git to find the main checkout of {}: {e}", cwd.display())))?;
+    let o = git.output().map_err(|e| Fail::Msg(format!("{who}: cannot run git to find the main checkout of {}: {e}", cwd.display())))?;
     if !o.status.success() {
         let err = String::from_utf8_lossy(&o.stderr);
         if err.contains("not a git repository") {
             return Ok(None);
         }
-        return die(format!("job run: git cannot tell the main checkout of {}: {}", cwd.display(), err.trim()));
+        return die(format!("{who}: git cannot tell the main checkout of {}: {}", cwd.display(), err.trim()));
     }
-    let out = String::from_utf8(o.stdout).map_err(|e| Fail::Msg(format!("job run: the git folder of {} is not UTF-8: {e}", cwd.display())))?;
+    let out = String::from_utf8(o.stdout).map_err(|e| Fail::Msg(format!("{who}: the git folder of {} is not UTF-8: {e}", cwd.display())))?;
     // git answers relative to `cwd` or with an absolute path; `join` takes either
     let common = resolve(&cwd.join(out.trim_end_matches('\n')))?;
     Ok(if common.file_name().is_some_and(|n| n == ".git") { common.parent().map(Path::to_path_buf) } else { None })
@@ -230,7 +230,7 @@ fn find_tree(cwd: &Path) -> Res<Option<(PathBuf, tree::Tree)>> {
             return Ok(Some(found));
         }
     }
-    match main_checkout(cwd)? {
+    match main_checkout("job run", cwd)? {
         Some(main) => load(&main),
         None => Ok(None),
     }
