@@ -1,10 +1,11 @@
 //! `job tell` on the server side: one request file per message in `state/tell/<id>.json`, `{"id","t","from","to","text","state"}`
 //! with `state` queued -> sending -> sent | failed (`why`). The CLI (`cli::tell`) writes it queued; a thread of the dashboard
 //! claims it, finds the open session `to` names, and delivers: a local-model session through its inbox (`agents::provider`), a
-//! Claude session through one guarded delivery run (`nudge::send_tell`). Finished requests are removed after 7 days.
+//! Claude session through one guarded delivery run (`nudge::send_tell`). Finished requests are removed after 7 days, queued ones
+//! expire after 30 minutes. The folder is a file of this account: a process of the same user can forge a request (out of scope).
 
 use super::nudge::{self, Side};
-use super::App;
+use super::{connector, App};
 use crate::agents::provider;
 use crate::core::state::{is_shadow, remove_file, write_atomic, Mode};
 use crate::core::when;
@@ -15,9 +16,13 @@ use std::time::Duration;
 
 const PASS_S: f64 = 2.0;
 const KEEP_S: f64 = 7.0 * 86400.0;
-/// At most this many tells per sender in [`RATE_WINDOW_S`]: two agents cannot answer each other without end.
-const RATE_MAX: usize = 20;
+/// The limits in [`RATE_WINDOW_S`], per sender, per receiving session and for all tells: agents cannot answer each other without end.
+const SENDER_MAX: usize = 20;
+const RECEIVER_MAX: usize = 20;
+const ALL_MAX: usize = 60;
+/// Also how long the same message to the same name is not sent again.
 const RATE_WINDOW_S: f64 = 600.0;
+const EXPIRE_S: f64 = 1800.0;
 const FROM_MAX: usize = 200;
 
 /// The folder of the requests.
@@ -32,6 +37,12 @@ pub fn refusal(from: &str, text: &str) -> Option<String> {
     }
     if from == provider::DASHBOARD {
         return Some(format!("`{from}` is the dashboard's own sender name"));
+    }
+    if from.contains(['"', '<', '>']) || from.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("user")) {
+        return Some("the sender name may not hold \", < or > signs, or the word \"user\"".into());
+    }
+    if connector::has_mark(from) || connector::has_mark(text) {
+        return Some("neither the text nor the sender name may repeat the dashboard's own relay or chat mark".into());
     }
     // the same limits as every other message of the dashboard; the sender goes into the same delivery prompt
     nudge::bad_text(text).or_else(|| nudge::bad_text(from)).map(|(_, v)| v["why"].as_str().expect("a refusal has a reason").to_string())
@@ -99,7 +110,7 @@ struct Session<'a> {
 }
 
 /// The one open session `to` names: its exact title, else its session id (also in the `session-1a2b3c4d` form a Claude session
-/// sends under by default), else the only title that begins with it (any case).
+/// sends under by default). A title that only begins with it or holds it is offered in the refusal, never delivered to.
 fn resolve<'a>(agents: &'a [Value], to: &str) -> Result<Session<'a>, String> {
     let closed = |a: &Value| a.get("closed").is_some_and(|c| !matches!(c, Value::Null | Value::Bool(false)));
     let open: Vec<Session> = agents
@@ -118,9 +129,6 @@ fn resolve<'a>(agents: &'a [Value], to: &str) -> Result<Session<'a>, String> {
     if hit.is_empty() {
         hit = pick(&|s| s.id == to || short.is_some_and(|p| s.id.starts_with(p)));
     }
-    if hit.is_empty() && !want.is_empty() {
-        hit = pick(&|s| s.name.to_lowercase().starts_with(&want));
-    }
     let names = |i: &mut dyn Iterator<Item = &Session>| i.take(10).map(|s| s.name).collect::<Vec<_>>().join(", ");
     match hit[..] {
         [i] => {
@@ -132,32 +140,54 @@ fn resolve<'a>(agents: &'a [Value], to: &str) -> Result<Session<'a>, String> {
         }
         [] => {
             let near: Vec<&Session> = open.iter().filter(|s| !want.is_empty() && s.name.to_lowercase().contains(&want)).collect();
-            let list = if near.is_empty() { names(&mut open.iter()) } else { names(&mut near.into_iter()) };
-            Err(format!("no open session is named {to}; open: {list}"))
+            Err(if near.is_empty() { format!("no open session named {to}; open: {}", names(&mut open.iter())) } else { format!("no open session named {to}; did you mean: {}", names(&mut near.into_iter())) })
         }
         _ => Err(format!("several open sessions match {to}: {}", names(&mut hit.iter().map(|i| &open[*i])))),
     }
 }
 
-/// One look at the folder: old requests removed, every queued one claimed and delivered (a Claude session's in the background).
+/// An accepted tell inside the rate window.
+struct Seen {
+    from: String,
+    to: String,
+    text: String,
+    /// The receiving session, once found.
+    sid: Option<String>,
+    at: f64,
+    /// Still being sent, or sent: the same message is then not sent again.
+    live: bool,
+}
+
+/// A refusal by a limit: it does not count against any limit.
+fn limit(path: &Path, rec: &mut Value, why: String, now: f64) -> Result<(), String> {
+    rec["limited"] = json!(true);
+    finish(path, rec, Some(why), now)
+}
+
+/// One look at the folder: old requests removed or expired, every queued one claimed and delivered (a Claude session's in the
+/// background).
 pub fn pass(app: &Arc<App>, now: f64) -> Result<(), String> {
     if is_shadow() {
         return Ok(()); // sends nothing: requests stay queued
     }
     let state = app.ctx.state.dir();
-    let all = requests(state)?;
-    let mut recent: Vec<String> = vec![]; // the senders of the accepted tells inside the rate window
+    let mut seen: Vec<Seen> = vec![];
     let mut queued = vec![];
-    for (p, rec) in all {
+    for (p, mut rec) in requests(state)? {
         if rec["done_t"].as_f64().is_some_and(|t| now - t > KEEP_S) {
             remove_file(&p).map_err(|e| e.to_string())?;
             continue;
         }
-        if rec["limited"] != true && rec["claimed_t"].as_f64().is_some_and(|t| now - t < RATE_WINDOW_S) {
-            recent.push(rec["from"].as_str().expect("checked by requests").to_string());
+        let field = |k: &str| rec[k].as_str().expect("checked by requests").to_string();
+        if let Some(at) = rec["claimed_t"].as_f64().filter(|t| now - t < RATE_WINDOW_S && rec["limited"] != true) {
+            seen.push(Seen { from: field("from"), to: field("to"), text: field("text"), sid: rec["sid"].as_str().map(String::from), at, live: rec["state"] != "failed" });
         }
         if rec["state"] == "queued" {
-            queued.push((p, rec));
+            if now - rec["t"].as_f64().expect("checked by requests") > EXPIRE_S {
+                finish(&p, &mut rec, Some("expired: no dashboard sent it within 30 minutes".into()), now)?;
+            } else {
+                queued.push((p, rec));
+            }
         }
     }
     if queued.is_empty() {
@@ -174,27 +204,44 @@ pub fn pass(app: &Arc<App>, now: f64) -> Result<(), String> {
         let (from, to, text) = (field("from"), field("to"), field("text"));
         rec["state"] = json!("sending");
         rec["claimed_t"] = json!(now);
-        if recent.iter().filter(|f| **f == from).count() >= RATE_MAX {
-            rec["limited"] = json!(true);
-            finish(&path, &mut rec, Some(format!("too many messages from {from} in 10 minutes")), now)?;
+        if seen.iter().filter(|s| s.from == from).count() >= SENDER_MAX {
+            limit(&path, &mut rec, format!("too many messages from {from} in 10 minutes"), now)?;
             continue;
         }
-        recent.push(from.clone());
+        if seen.len() >= ALL_MAX {
+            limit(&path, &mut rec, "too many messages in 10 minutes".into(), now)?;
+            continue;
+        }
+        if let Some(s) = seen.iter().find(|s| s.live && s.from == from && s.to == to && s.text == text) {
+            let at = when::format_in(s.at, &when::local_zone(), "%H:%M").map_err(|e| e.to_string())?;
+            limit(&path, &mut rec, format!("the same message went to {to} at {at}"), now)?;
+            continue;
+        }
         save(&path, &rec)?;
-        if let Some(why) = refusal(&from, &text) {
-            finish(&path, &mut rec, Some(why), now)?;
-            continue;
-        }
-        let s = match resolve(&agents, &to) {
+        let found = match refusal(&from, &text) {
+            Some(why) => Err(why),
+            None => resolve(&agents, &to),
+        };
+        let mut this = Seen { from: from.clone(), to: to.clone(), text: text.clone(), sid: None, at: now, live: false };
+        let s = match found {
             Ok(s) => s,
             Err(why) => {
+                seen.push(this);
                 finish(&path, &mut rec, Some(why), now)?;
                 continue;
             }
         };
+        if seen.iter().filter(|x| x.sid.as_deref() == Some(s.id)).count() >= RECEIVER_MAX {
+            limit(&path, &mut rec, format!("too many messages to {} in 10 minutes", s.name), now)?;
+            continue;
+        }
+        this.sid = Some(s.id.to_string());
+        this.live = true;
+        seen.push(this);
         rec["title"] = json!(s.name);
+        rec["sid"] = json!(s.id);
         if provider::is_local(&home, s.id) {
-            let failure = provider::deliver(&home, s.id, &from, &text, now).err().map(|e| e.to_string());
+            let failure = provider::deliver(&home, s.id, &from, provider::Inbox::Tell, &text, now).err().map(|e| e.to_string());
             finish(&path, &mut rec, failure, now)?;
         } else if s.name.contains('|') {
             finish(&path, &mut rec, Some("its title has a | sign, which the delivery cannot carry".into()), now)?;

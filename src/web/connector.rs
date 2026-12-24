@@ -353,6 +353,12 @@ fn guard(app: &App, req: &Req) -> Result<Rec, Out> {
     read_body(req, 8192).map_err(|(c, t)| no(c, t))
 }
 
+/// Does the text repeat one of the dashboard's own relay or chat marks (any case)?
+pub(crate) fn has_mark(text: &str) -> bool {
+    let low = text.to_lowercase();
+    MARKS.iter().chain([&VOICE_PREFIX]).any(|m| low.contains(&m.to_lowercase()))
+}
+
 /// The answer to a voice text that may not go into the delivery agent's prompt: why not, else None (connector.py `voice_text_problem`).
 fn voice_text_problem(text: &str) -> Option<String> {
     use icu_properties::props::GeneralCategory as G;
@@ -363,8 +369,7 @@ fn voice_text_problem(text: &str) -> Option<String> {
     if text.chars().any(|c| matches!(cat.get(c), G::Control | G::Format | G::Surrogate | G::PrivateUse | G::Unassigned | G::LineSeparator | G::ParagraphSeparator)) {
         return Some("The text holds control, invisible or unknown characters (such as line breaks); send it as one plain line.".into());
     }
-    let low = text.to_lowercase();
-    if MARKS.iter().chain([&VOICE_PREFIX]).any(|m| low.contains(&m.to_lowercase())) {
+    if has_mark(text) {
         return Some("The text may not repeat the dashboard's own relay or chat mark.".into());
     }
     None

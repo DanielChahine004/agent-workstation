@@ -973,7 +973,7 @@ fn nudge_send_inner(app: &Arc<App>, req: &Outgoing) -> Result<(Vec<String>, Vec<
     for (t, side) in &req.targets {
         if let Some(sid) = local_sid(t) {
             let message = req.message.clone().unwrap_or_else(|| nudge_message(req.away_mode, req.houses.contains(t))); // fallback: no custom text: the standard text
-            let why = crate::agents::provider::deliver(&local_home, &sid, crate::agents::provider::DASHBOARD, &message, when::now()).err().map(|e| e.to_string());
+            let why = crate::agents::provider::deliver(&local_home, &sid, crate::agents::provider::DASHBOARD, crate::agents::provider::Inbox::Message, &message, when::now()).err().map(|e| e.to_string());
             results.lock().expect("results lock").insert(t.clone(), why);
             continue;
         }

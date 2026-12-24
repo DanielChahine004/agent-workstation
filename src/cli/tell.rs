@@ -1,4 +1,5 @@
-//! `job tell NAME TEXT`: queues a message for the dashboard (`web::tell`) and waits for its outcome.
+//! `job tell NAME TEXT`: queues a message for the dashboard (`web::tell`) and waits for its outcome. The sender is `JOB_BY` if set,
+//! else the name `job run --by` would default to; no option names another.
 
 use super::args::Parsed;
 use super::ctx::{who_am_i, Ctx, Fail, Res};
@@ -14,7 +15,7 @@ const WAIT_S: u64 = 180;
 pub fn cmd_tell(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let fail = |m: String| Fail::Msg(format!("job tell: {m}"));
     let (to, text) = (p.pos[0].clone(), p.pos[1..].join(" "));
-    let from = p.val("from").map_or_else(|| who_am_i(None), String::from); // fallback: no --from: the name `job run --by` would take
+    let from = who_am_i(None);
     if let Some(why) = refusal(&from, &text) {
         return Err(fail(why));
     }

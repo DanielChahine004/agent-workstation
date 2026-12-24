@@ -234,7 +234,7 @@ pub static AGENT: Spec = Spec {
 };
 pub static TELL: Spec = Spec {
     cmd: "tell",
-    opts: &[HELP, o(&["--from"], "from", Kind::Value), o(&["--no-wait"], "no_wait", Kind::Flag)],
+    opts: &[HELP, o(&["--no-wait"], "no_wait", Kind::Flag)],
     pos: &["name", "text"],
     optional_pos: 0,
     remainder: false,

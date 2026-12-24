@@ -1,13 +1,16 @@
-usage: job tell [-h] [--from WHO] [--no-wait] NAME TEXT...
+usage: job tell [-h] [--no-wait] NAME TEXT...
 
 Sends a message from one agent session to another, whatever model either runs on. The running
 dashboard (`job serve`) delivers it: a local-model session reads it between turns, a Claude Code
 session gets it through a guarded delivery run. The receiver sees that it comes from an agent, not
 the user, and how to reply.
 
-NAME is the session's title, its session id, or the only title beginning with it (any case).
+NAME is the session's exact title or its session id; a near miss is answered with suggestions.
+The sender is JOB_BY if set, else `session-` and the first 8 characters of the Claude session id.
 By default the command waits 180 s for the outcome (JOB_TELL_WAIT_S changes the seconds) and
-exits 0 when sent, 1 when not. One sender may send 20 messages in 10 minutes.
+exits 0 when sent, 1 when not. In 10 minutes: 20 messages from one sender, 20 to one receiver, 60
+in all, and the same message to the same name once. Unsent after 30 minutes, a message expires.
+The sender name is not proof: a process of the same user can forge it.
 
 positional arguments:
   NAME        the receiving session
@@ -15,5 +18,4 @@ positional arguments:
 
 options:
   -h, --help  show this help message and exit
-  --from WHO  the sender's name (default: as `job run --by`; give your session's title)
   --no-wait   queue the message, print its id and file, and exit

@@ -4,6 +4,8 @@ Runs an agent on a model behind an OpenAI-style chat endpoint (LM Studio, Ollama
 OpenAI, DeepSeek). It has four tools: Read, Write, Bash (2 minute limit) and AskUserQuestion.
 The session shows on the Map like a Claude Code session; its questions reach the phone; the
 dashboard's messages reach it between turns; its tokens count on the usage gauge at no plan share.
+Only POST /api/voice-question/ID/answer answers its question (the page has no button for it
+yet); messages sent while it waits are read after the answer.
 Without --once it waits for messages after each answer until it is stopped.
 
 options:

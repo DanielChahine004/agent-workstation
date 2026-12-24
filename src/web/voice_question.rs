@@ -5,13 +5,17 @@
 //!    request is held up to [`Held::wait`] while the question is listed in the status' `questions.open` with `id` and `voice_until`.
 //! 2. `POST /api/voice-question/<id>/answer` checks the answers against the question's options and releases the held request.
 //!    An answer given by voice writes the Map's voice line first.
+//! 3. The same route answers a local agent's open question (`job agent`, no hook holds it): the answer goes into its inbox as an
+//!    answer to that question's id, the only thing that answers it. The page only: voice may not. A process of the same user could
+//!    forge the request or the inbox line; that is out of scope.
 
 use super::connector::{answer, Store, SWITCH_ANSWER_FILE};
 use super::http::{Out, Req};
 use super::routes::{actor, read_body, PAGE_ACTOR};
 use super::voice_act::{id_ok, log_run, new_id};
-use super::App;
-use crate::agents::status::agent_title;
+use super::{nudge, App};
+use crate::agents::provider;
+use crate::agents::status::{agent_title, open_questions};
 use crate::core::tap_only::needs_tap;
 use crate::core::when;
 use serde_json::{json, Map, Value};
@@ -196,7 +200,10 @@ fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
     let held = &app.voice_q;
     let mut asks = held.asks.lock().expect("voice question lock");
     let now = when::now();
-    let Some(ask) = asks.get_mut(id).filter(|a| id_ok(id) && a.answers.is_none() && a.until > now) else { return no(404, "no such question waits (unknown, answered or expired)") };
+    let Some(ask) = asks.get_mut(id).filter(|a| id_ok(id) && a.answers.is_none() && a.until > now) else {
+        drop(asks);
+        return give_local(app, req, id, &body, now);
+    };
     let Some(answers) = body.get("answers").and_then(Value::as_object) else { return no(422, "send {\"answers\": {question: label}}") };
     if let Err(why) = check(&ask.questions, answers) {
         return no(422, &why);
@@ -213,6 +220,35 @@ fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
     }
     ask.answers = Some(answers.clone());
     held.answered.notify_all();
+    answer(200, json!({"ok": true}))
+}
+
+const NO_QUESTION: &str = "no such question waits (unknown, answered or expired)";
+
+/// The answer to a local agent's open question.
+fn give_local(app: &Arc<App>, req: &Req, id: &str, body: &Map<String, Value>, now: f64) -> Out {
+    let agents = match nudge::agents_of(app) {
+        Ok(a) => a,
+        Err(e) => return no(500, &e),
+    };
+    let home = provider::local_home(app.ctx.state.dir());
+    let open = open_questions(&agents);
+    let Some(q) = open.iter().find(|q| q["id"].as_str() == Some(id) && q["session"].as_str().is_some_and(|s| provider::is_local(&home, s))) else { return no(404, NO_QUESTION) };
+    let Some(answers) = body.get("answers").and_then(Value::as_object) else { return no(422, "send {\"answers\": {question: label}}") };
+    let Some(questions) = q["questions"].as_array() else { return no(500, "the open question has no list of questions") };
+    if let Err(why) = check(questions, answers) {
+        return no(422, &why);
+    }
+    if actor(req) != PAGE_ACTOR {
+        return no(409, "a local agent's question is answered in the app only");
+    }
+    let text = questions.iter().filter_map(|x| answers.get(text_of(x, "question")?)?.as_str()).collect::<Vec<_>>().join("\n");
+    let session = q["session"].as_str().expect("found by it");
+    let kind = provider::Inbox::Answer { question: id };
+    if let Err(e) = provider::deliver(&home, session, provider::DASHBOARD, kind, &text, now) {
+        return no(500, &e.to_string());
+    }
+    app.wake();
     answer(200, json!({"ok": true}))
 }
 

@@ -28,14 +28,34 @@ pub fn is_local(home: &Path, sid: &str) -> bool {
     !sid.is_empty() && !sid.contains('/') && inbox(home, sid).is_file()
 }
 
-/// Appends one message to a local session's inbox: `{"t": epoch seconds, "from": ..., "text": ...}`.
-pub fn deliver(home: &Path, sid: &str, from: &str, text: &str, now: f64) -> Result<()> {
+/// What an inbox line is. Only an [`Inbox::Answer`] to the question now waiting answers it. The inbox is a file of this account:
+/// a process of the same user can forge any line, which is out of scope here.
+#[derive(Debug, Clone, Copy)]
+pub enum Inbox<'a> {
+    /// A message of the dashboard (nudge, message to all, chat, voice relay); its text carries its own first line.
+    Message,
+    /// Another agent's `job tell`.
+    Tell,
+    /// The user's answer, given on the dashboard's question route, to the question with this id (the tool call's).
+    Answer { question: &'a str },
+}
+
+/// Appends one message to a local session's inbox: `{"t": epoch seconds, "from", "kind", "text"}`, an answer also `"question"`.
+pub fn deliver(home: &Path, sid: &str, from: &str, kind: Inbox, text: &str, now: f64) -> Result<()> {
     if !is_local(home, sid) {
         return Err(Error::Other(format!("no local agent session {sid}")));
     }
     let p = inbox(home, sid);
     let mut f = std::fs::OpenOptions::new().append(true).open(&p).map_err(|e| Error::Other(format!("cannot open {}: {e}", p.display())))?;
-    let line = json!({"t": now, "from": from, "text": text}).to_string();
+    let mut line = json!({"t": now, "from": from, "text": text});
+    match kind {
+        Inbox::Message => line["kind"] = json!("message"),
+        Inbox::Tell => line["kind"] = json!("tell"),
+        Inbox::Answer { question } => {
+            line["kind"] = json!("answer");
+            line["question"] = json!(question);
+        }
+    }
     writeln!(f, "{line}").map_err(|e| Error::Other(format!("cannot write {}: {e}", p.display())))
 }
 
@@ -54,10 +74,10 @@ mod tests {
         let home = local_home(&d);
         std::fs::create_dir_all(home.join("inbox")).unwrap();
         std::fs::write(inbox(&home, "s1"), "").unwrap();
-        deliver(&home, "s1", "dashboard", "hello", 5.0).unwrap();
+        deliver(&home, "s1", "dashboard", Inbox::Message, "hello", 5.0).unwrap();
         let v: serde_json::Value = serde_json::from_str(std::fs::read_to_string(inbox(&home, "s1")).unwrap().trim()).unwrap();
         assert_eq!((v["from"].as_str(), v["text"].as_str()), (Some("dashboard"), Some("hello")));
-        assert!(deliver(&home, "s2", "dashboard", "hello", 5.0).unwrap_err().to_string().contains("no local agent session s2"));
+        assert!(deliver(&home, "s2", "dashboard", Inbox::Message, "hello", 5.0).unwrap_err().to_string().contains("no local agent session s2"));
         assert!(!is_local(&home, "../s1"));
     }
 }

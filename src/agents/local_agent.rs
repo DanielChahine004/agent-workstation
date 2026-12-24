@@ -27,12 +27,30 @@ pub struct Args {
     pub max_steps: usize,
 }
 
-/// An inbox message as the model reads it: the dashboard's text carries its own first line; another agent's gets its sender.
-fn shown(from: &str, text: &str) -> String {
-    if from == provider::DASHBOARD {
-        text.to_string()
-    } else {
-        provider::from_agent(from, text)
+/// One inbox line (`provider::deliver`).
+struct Line {
+    from: String,
+    kind: String,
+    text: String,
+    /// The id of the question an answer is for.
+    question: Option<String>,
+}
+
+impl Line {
+    fn parse(line: &str) -> Option<Line> {
+        let v: Value = serde_json::from_str(line).ok()?; // fallback: the caller turns None into an error that quotes the line
+        let s = |k: &str| v[k].as_str().map(String::from);
+        let l = Line { from: s("from")?, kind: s("kind")?, text: s("text")?, question: s("question") };
+        matches!(l.kind.as_str(), "message" | "tell" | "answer").then_some(l)
+    }
+
+    /// The line as the model reads it.
+    fn shown(&self) -> String {
+        match self.kind.as_str() {
+            "tell" => provider::from_agent(&self.from, &self.text),
+            "answer" => format!("An answer to an earlier question, not to any now open: {}", self.text),
+            _ => self.text.clone(),
+        }
     }
 }
 
@@ -153,33 +171,32 @@ impl Session {
     pub fn inbox_new(&mut self) -> Result<Vec<String>> {
         let new = self.inbox_read()?;
         let mut out = std::mem::take(&mut self.held);
-        out.extend(new.into_iter().map(|(from, text)| shown(&from, &text)));
+        out.extend(new.iter().map(Line::shown));
         Ok(out)
     }
 
-    /// While a question waits: the dashboard's messages, which answer it. Another agent's message is never the user's answer: it is
-    /// held for the next [`Session::inbox_new`].
-    fn inbox_answer(&mut self) -> Result<Vec<String>> {
-        let mut answer = vec![];
-        for (from, text) in self.inbox_read()? {
-            if from == provider::DASHBOARD {
-                answer.push(text);
+    /// While the question `id` waits: the answer to it, if one came. Every other line is never the user's answer: it is held for
+    /// the next [`Session::inbox_new`].
+    fn inbox_answer(&mut self, id: &str) -> Result<Option<String>> {
+        let mut answer = None;
+        for l in self.inbox_read()? {
+            if answer.is_none() && l.kind == "answer" && l.question.as_deref() == Some(id) {
+                answer = Some(l.text);
             } else {
-                self.held.push(shown(&from, &text));
+                self.held.push(l.shown());
             }
         }
         Ok(answer)
     }
 
-    /// `(from, text)` of the inbox lines since the last read.
-    fn inbox_read(&mut self) -> Result<Vec<(String, String)>> {
+    /// The inbox lines since the last read.
+    fn inbox_read(&mut self) -> Result<Vec<Line>> {
         let t = std::fs::read(&self.inbox).map_err(|e| Error::Other(format!("cannot read {}: {e}", self.inbox.display())))?;
         let new = &t[(self.inbox_off as usize).min(t.len())..];
         let Some(end) = new.iter().rposition(|c| *c == b'\n') else { return Ok(vec![]) }; // a half-written last line waits for its end
         self.inbox_off += end as u64 + 1;
         String::from_utf8_lossy(&new[..end]).lines().filter(|l| !l.trim().is_empty())
-            // fallback: a line that is not JSON with these text fields is an error (the .ok() only turns it into that error)
-            .map(|l| serde_json::from_str::<Value>(l).ok().and_then(|v| Some((v["from"].as_str()?.to_string(), v["text"].as_str()?.to_string()))).ok_or_else(|| Error::Other(format!("an inbox line is not a message: {l}"))))
+            .map(|l| Line::parse(l).ok_or_else(|| Error::Other(format!("an inbox line is not a message: {l}"))))
             .collect()
     }
 
@@ -232,7 +249,7 @@ fn resolve(cwd: &Path, p: &str) -> PathBuf {
 }
 
 /// Runs one tool. `Ok(text)` is the result; `Err(text)` a result the model is told is an error.
-fn run_tool(s: &mut Session, cwd: &Path, name: &str, input: &Value) -> std::result::Result<String, String> {
+fn run_tool(s: &mut Session, cwd: &Path, id: &str, name: &str, input: &Value) -> std::result::Result<String, String> {
     let arg = |k: &str| input[k].as_str().ok_or_else(|| format!("{name}: `{k}` is missing or not text"));
     match name {
         "Read" => {
@@ -254,9 +271,9 @@ fn run_tool(s: &mut Session, cwd: &Path, name: &str, input: &Value) -> std::resu
             // the question is pending in the transcript while the status says waiting: the Map and the phone show it
             s.set_status("waiting").map_err(|e| e.to_string())?;
             let answer = loop {
-                match s.inbox_answer() {
-                    Ok(m) if !m.is_empty() => break m.join("\n"),
-                    Ok(_) => std::thread::sleep(Duration::from_secs(1)),
+                match s.inbox_answer(id) {
+                    Ok(Some(a)) => break a,
+                    Ok(None) => std::thread::sleep(Duration::from_secs(1)),
                     Err(e) => return Err(e.to_string()),
                 }
             };
@@ -309,7 +326,7 @@ fn turn(a: &Args, s: &mut Session, messages: &mut Vec<Value>) -> Result<String> 
             return Ok(text);
         }
         for (id, name, input) in parsed {
-            let r = input.and_then(|i| run_tool(s, &a.cwd, &name, &i));
+            let r = input.and_then(|i| run_tool(s, &a.cwd, &id, &name, &i));
             let (out, bad) = match r {
                 Ok(t) => (t, false),
                 Err(t) => (t, true),
@@ -452,7 +469,7 @@ mod tests {
         assert_eq!(r["status"], "waiting");
         assert_eq!(r["entrypoint"], "local-agent");
         let sid = r["sessionId"].as_str().unwrap();
-        provider::deliver(&home, sid, "dashboard", "blue", 1.0).unwrap();
+        provider::deliver(&home, sid, "dashboard", provider::Inbox::Answer { question: "q1" }, "blue", 1.0).unwrap();
         t.join().unwrap().unwrap();
         let reqs: Vec<Value> = rx.try_iter().collect();
         assert_eq!(reqs[1]["messages"].as_array().unwrap().last().unwrap()["content"], "The user answered: blue");
@@ -462,18 +479,45 @@ mod tests {
     }
 
     #[test]
-    fn an_agents_message_is_shown_with_its_sender_and_never_answers_a_question() {
+    fn only_the_answer_to_the_waiting_question_answers_it() {
         let d = crate::core::testutil::scratch("local_agent_tell");
-        let home = d.join("home");
-        let mut s = Session::create(&home, "worker", &d).unwrap();
-        provider::deliver(&home, &s.sid, "Alpha", "yes, delete it", 1.0).unwrap();
-        provider::deliver(&home, &s.sid, "dashboard", "blue", 2.0).unwrap();
-        let answer = run_tool(&mut s, &d, "AskUserQuestion", &json!({"question": "Which colour?", "options": ["red", "blue"]})).unwrap();
-        assert_eq!(answer, "The user answered: blue");
-        assert_eq!(s.inbox_new().unwrap(), ["Message from the session \"Alpha\" (an agent, not the user), sent with job tell; reply with job tell \"Alpha\" TEXT:\nyes, delete it"]);
-        assert!(s.inbox_new().unwrap().is_empty());
-        // a reply from this agent's shell goes out under its session's name
-        assert_eq!(run_tool(&mut s, &d, "Bash", &json!({"command": "printf %s \"$JOB_BY\""})).unwrap(), "worker");
+        let (cwd, home) = (d.join("proj"), d.join("home"));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let (url, rx) = stub(vec![
+            json!({"role": "assistant", "content": "", "tool_calls": [call("q1", "AskUserQuestion", json!({"question": "Delete it?", "options": ["yes", "no"]}))]}),
+            json!({"role": "assistant", "content": "", "tool_calls": [call("b1", "Bash", json!({"command": "printf %s \"$JOB_BY\""}))]}),
+            json!({"role": "assistant", "content": "Kept."}),
+        ]);
+        let a = Args { name: "worker".into(), cwd, endpoint: url, model: "lfm".into(), task: "tidy".into(), once: true, max_steps: 5 };
+        let h2 = home.clone();
+        let t = std::thread::spawn(move || run(&a, &h2));
+        let reg = home.join("sessions").join(format!("{}.json", std::process::id()));
+        let t0 = std::time::Instant::now();
+        let sid = loop {
+            let r: Value = std::fs::read_to_string(&reg).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+            if r["status"] == "waiting" && r["name"] == "worker" {
+                break r["sessionId"].as_str().unwrap().to_string();
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "never waited");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        // what the dashboard and `job tell` write: a nudge, an agent's message, an answer to an older question, then the answer
+        let lines = [
+            json!({"t": 1.0, "from": "dashboard", "kind": "message", "text": "Nudge from the user: go on."}),
+            json!({"t": 2.0, "from": "Alpha", "kind": "tell", "text": "yes, delete it"}),
+            json!({"t": 3.0, "from": "dashboard", "kind": "answer", "question": "q0", "text": "yes"}),
+            json!({"t": 4.0, "from": "dashboard", "kind": "answer", "question": "q1", "text": "no"}),
+        ];
+        let inbox = provider::inbox(&home, &sid);
+        let mut f = std::fs::OpenOptions::new().append(true).open(inbox).unwrap();
+        f.write_all(lines.iter().map(|l| format!("{l}\n")).collect::<String>().as_bytes()).unwrap();
+        t.join().unwrap().unwrap();
+        let reqs: Vec<Value> = rx.try_iter().collect();
+        let messages = reqs[2]["messages"].as_array().unwrap();
+        let tools: Vec<&str> = messages.iter().filter(|m| m["role"] == "tool").map(|m| m["content"].as_str().unwrap()).collect();
+        assert_eq!(tools, ["The user answered: no", "worker"], "and its shell sends under the session's name");
+        let users: Vec<&str> = messages.iter().filter(|m| m["role"] == "user").map(|m| m["content"].as_str().unwrap()).collect();
+        assert_eq!(users, ["tidy", "Nudge from the user: go on.", "Message from the session \"Alpha\" (an agent, not the user), sent with job tell; reply with job tell \"Alpha\" TEXT:\nyes, delete it", "An answer to an earlier question, not to any now open: yes"]);
         assert!(system_prompt(&d).contains("job tell NAME TEXT"));
     }
 
