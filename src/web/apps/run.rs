@@ -10,6 +10,7 @@
 //! id of this server's state folder, so another server (a test, a second copy) never stops them.
 
 use crate::run::choose::{self, Kind};
+use crate::core::userbus;
 use crate::run::proc;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -87,7 +88,7 @@ fn supervised(u: &Unit) -> Vec<String> {
 
 impl Runner for SystemdRunner {
     fn start(&self, u: &Unit) -> Result<(), String> {
-        let o = proc::run(std::process::Command::new("systemd-run").args(self.start_args(u)), Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
+        let o = proc::run(userbus::command("systemd-run").args(self.start_args(u)), Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
         if o.succeeded() {
             Ok(())
         } else {
@@ -96,7 +97,7 @@ impl Runner for SystemdRunner {
     }
 
     fn stop(&self, name: &str) -> Result<(), String> {
-        let o = proc::run(std::process::Command::new("systemctl").args(["--user", "stop", &format!("{}.service", self.unit(name))]), Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
+        let o = proc::run(userbus::command("systemctl").args(["--user", "stop", &format!("{}.service", self.unit(name))]), Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
         if o.succeeded() {
             Ok(())
         } else {
@@ -106,7 +107,7 @@ impl Runner for SystemdRunner {
 
     fn running(&self) -> Result<HashSet<String>, String> {
         let pat = format!("{}*.service", self.prefix);
-        let o = proc::run(std::process::Command::new("systemctl").args(["--user", "list-units", "--plain", "--no-legend", "--no-pager", "--state=active,activating,deactivating,reloading", "--type=service", &pat]), Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
+        let o = proc::run(userbus::command("systemctl").args(["--user", "list-units", "--plain", "--no-legend", "--no-pager", "--state=active,activating,deactivating,reloading", "--type=service", &pat]), Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
         if !o.succeeded() {
             return Err(format!("systemctl list-units failed: {}", o.stderr.trim()));
         }

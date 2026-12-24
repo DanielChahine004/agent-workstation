@@ -10,6 +10,7 @@ use super::ctx::{Ctx, Fail, Res};
 use crate::core::config::{config_path, real_env, Config};
 use crate::core::state::{self, Mode};
 use crate::core::Error;
+use crate::core::userbus;
 use crate::run::proc;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -61,7 +62,7 @@ fn test_units() -> bool {
 
 /// Where `systemctl --user link --runtime` puts a link: the runtime folder of this login, not the user's unit folder.
 fn runtime_unit_dir() -> Res<PathBuf> {
-    real_env("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(|d| PathBuf::from(d).join("systemd/user")).ok_or_else(|| Fail::Msg("XDG_RUNTIME_DIR is not set, so scratch units cannot be linked".into()))
+    userbus::runtime_dir().map(|d| PathBuf::from(d).join("systemd/user")).ok_or_else(|| Fail::Msg("XDG_RUNTIME_DIR is not set, so scratch units cannot be linked".into()))
 }
 const DASHBOARD_LABEL: &str = "local.job.dashboard";
 const MEMGUARD_LABEL: &str = "local.job.memguard";
@@ -250,7 +251,8 @@ fn call(dry: bool, prog: &str, args: &[&str]) -> Res<()> {
         println!("dry-run: would run: {line}");
         return Ok(());
     }
-    let o = proc::run(std::process::Command::new(prog).args(args), Some(Duration::from_secs(30)))?;
+    let mut c = if prog == "systemctl" { userbus::command(prog) } else { std::process::Command::new(prog) };
+    let o = proc::run(c.args(args), Some(Duration::from_secs(30)))?;
     if !o.succeeded() {
         return Err(Fail::Msg(format!("`{line}` failed: {}", o.stderr.trim())));
     }
@@ -559,7 +561,7 @@ fn choose_kind(p: &Parsed) -> Res<Kind> {
         None => {}
     }
     // a reachable user manager: its socket exists (read only; no service manager call is made)
-    let sock = real_env("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map(|r| Path::new(&r).join("systemd/private"));
+    let sock = userbus::runtime_dir().map(|r| Path::new(&r).join("systemd/private"));
     Ok(if Path::new("/run/systemd/system").is_dir() && sock.is_some_and(|s| s.exists()) { Kind::Systemd } else { Kind::Posix })
 }
 
@@ -775,7 +777,7 @@ pub fn services_up(m: &Manifest) -> Res<()> {
         }
         Kind::Systemd => {
             for u in &m.units {
-                let o = proc::run(std::process::Command::new("systemctl").args(["--user", "is-active", u]), Some(Duration::from_secs(10)))?;
+                let o = proc::run(userbus::command("systemctl").args(["--user", "is-active", u]), Some(Duration::from_secs(10)))?;
                 if o.stdout.trim() != "active" {
                     return Err(Fail::Msg(format!("the unit {u} is {}", o.stdout.trim())));
                 }

@@ -140,3 +140,24 @@ fn no_test_data_file_is_ignored_by_git() {
     let ignored = String::from_utf8_lossy(&o.stdout);
     assert!(ignored.trim().is_empty(), "files under tests/data that .gitignore hides (add `!path` to .gitignore):\n{ignored}");
 }
+
+/// A user-manager call built directly would miss the XDG_RUNTIME_DIR that `core::userbus::command` fills in.
+#[test]
+fn every_user_manager_command_is_built_by_userbus() {
+    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut bad = vec![];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+                continue;
+            }
+            let text = std::fs::read_to_string(&p).unwrap();
+            if [r#"Command::new("systemctl")"#, r#"Command::new("systemd-run")"#].iter().any(|c| text.contains(c)) {
+                bad.push(p);
+            }
+        }
+    }
+    assert!(bad.is_empty(), "use core::userbus::command for systemctl and systemd-run: {bad:?}");
+}
