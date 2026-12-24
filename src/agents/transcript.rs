@@ -8,7 +8,7 @@ use crate::core::when;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -301,12 +301,11 @@ impl Sess {
             carry = last;
         }
         // the line that straddles `b`
-        let mut rest = vec![];
-        let mut one = [0u8; 1];
-        while fh.read(&mut one)? == 1 && one[0] != b'\n' {
-            rest.push(one[0]);
+        // buffered: a line can hold megabytes, and one read per byte takes minutes on a Windows drive under WSL
+        std::io::BufReader::with_capacity(1 << 20, fh).read_until(b'\n', &mut carry)?;
+        if carry.last() == Some(&b'\n') {
+            carry.pop();
         }
-        carry.extend(rest);
         self.head_line(&carry);
         Ok(())
     }
@@ -740,5 +739,21 @@ mod tests {
         m.insert("c".into(), 4);
         m.cap(2);
         assert!(!m.contains("a") && m.contains("c"));
+    }
+
+    /// 25 Dec 2026: the line at the cut held megabytes, was read a byte at a time, and kept the dashboard from answering for ten minutes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_huge_line_at_the_cut_is_read_in_few_reads_and_whole() {
+        let p = std::env::temp_dir().join(format!("job_cut_{}.jsonl", std::process::id()));
+        let mark = |fill: usize, at: &str| format!("{{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"x\":\"{}\",\"timestamp\":\"{at}\"}}\n", "y".repeat(fill));
+        std::fs::write(&p, mark(1, "2026-12-17T10:00:00Z") + &mark(3 << 20, "2026-12-17T11:00:00Z") + &mark(1, "2026-12-17T12:00:00Z")).unwrap();
+        let reads = || -> u64 { std::fs::read_to_string("/proc/thread-self/io").unwrap().lines().find_map(|l| l.strip_prefix("syscr: ")).unwrap().parse().unwrap() };
+        let (mut s, n) = (Sess::new("x"), reads());
+        s.head_compactions(&p, 0, 1000).unwrap();
+        let n = reads() - n;
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(s.compactions, [1797501600.0, 1797505200.0], "the line at the cut counts, the one after it does not");
+        assert!(n < 50, "{n} reads");
     }
 }
