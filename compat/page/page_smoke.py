@@ -319,7 +319,7 @@ def main():
         if a.job:
             vr = voice_report
             voice_bad = not (vr["button"]["visible"] and vr["button"]["w"] == 44 and vr["button"]["h"] == 44 and vr["button"]["label"] == "Start a voice call" and vr["button"]["model_btn"]
-                             and vr["card"]["shown"] and vr["card"]["pend"] and "New Claude connection waiting" in vr["card"]["text"] and vr["card"]["buttons"] == ["Approve", "Refuse", ""] and vr["card"]["code_input"]
+                             and vr["card"]["shown"] and vr["card"]["pend"] and "New Claude connection waiting" in vr["card"]["text"] and vr["card"]["buttons"] == ["Approve", "Refuse", "", ""] and vr["card"]["code_input"]
                              and vr["call"]["shown"] and vr["call"]["audio_loaded"] and "icrophone" in vr["call"]["msg"] and vr["call"]["close"] == "Close" and vr["call_bar_closed"] and vr["gone_with_folder"])
         report = {"voice": voice_report if a.job else None, "header_390": header_report, "apps": apps_report if a.job else None, "go_card": go_card, "tabs": tabs, "pills": pills, "map_drawn": map_drawn, "service_workers_registered": sw_registered, "js_errors": errors, "asked_dropped_routes": dropped,
                   "answered_200_gauge_routes": gauges, "answered_404_not_built": notbuilt}

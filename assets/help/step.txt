@@ -10,7 +10,7 @@ nothing. ok and reply are the user's: only a tap on the project's map sets them.
 fields:
   --parent P          the step this one branches from; none for the first step
   --state S           kept, dead, open or planned
-  --short TEXT        label on the map, at most 18 characters
+  --short TEXT        label on the map: a short question ending in "?", at most 28 characters
   --title TEXT        at most 32 characters
   --result TEXT       at most 32 characters; required except on planned
   --question TEXT     at most 80 characters

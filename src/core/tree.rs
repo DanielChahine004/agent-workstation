@@ -83,7 +83,7 @@ fn check(o: &Map<String, Value>) -> Result<(), String> {
         let got = o.get("state").map(|v| format!(" (got {v})")).unwrap_or_default(); // fallback: a missing state has no value to show
         return Err(format!("\"state\" must be kept, dead, open or planned{got}"));
     }
-    for (k, max) in [("short", 18), ("title", 32), ("result", 32)] {
+    for (k, max) in [("short", 28), ("title", 32), ("result", 32)] {
         if let Some(n) = o.get(k).and_then(Value::as_str).map(|s| s.chars().count()).filter(|n| *n > max) {
             return Err(format!("\"{k}\" is {n} characters; at most {max}"));
         }

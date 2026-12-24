@@ -127,6 +127,15 @@ pub fn state_word(j: &JobRecord) -> String {
     }
 }
 
+/// The mark `job ls` puts beside a `job run --score` job.
+pub fn score_note(j: &JobRecord) -> &'static str {
+    if j.bool("score") == Some(true) {
+        "[scoring] "
+    } else {
+        ""
+    }
+}
+
 fn fmt_progress(pr: Option<&Value>) -> String {
     let Some(p) = pr.and_then(Value::as_object) else { return String::new() }; // fallback: a job with no progress record shows no progress text
     // fallback: a progress record with no fraction shows 0 %
@@ -168,7 +177,7 @@ pub fn print_jobs(ctx: &Ctx, jobs: &[JobRecord]) -> Res<()> {
             // fallback: a non-integer value is shown as its JSON text, as Python str()
             Some(v) => v.as_i64().map(|n| n.to_string()).unwrap_or_else(|| v.to_string()),
         };
-        let mut notes = String::new();
+        let mut notes = score_note(j).to_string();
         if j.bool("oversub") == Some(true) {
             // fallback: an unknown runnable count shows None, as Python
             notes += &format!("[OVERSUBSCRIBED {} threads] ", j.i64("runnable").map(|n| n.to_string()).unwrap_or_else(|| "None".into()));
@@ -218,8 +227,8 @@ pub fn ls_row(ctx: &Ctx, j: &JobRecord) -> Value {
         // fallback: an absent key or reading shows as JSON null, as Python dict.get returns None
         m.insert(k.to_string(), j.get(k).cloned().unwrap_or(Value::Null));
     }
-    // an --on job also shows where it ran, which commit and which files came back; other rows keep their keys
-    for k in ["on", "code", "fetched"] {
+    // an --on job also shows where it ran, which commit and which files came back, a --score job its flag; other rows keep their keys
+    for k in ["on", "code", "fetched", "score"] {
         if let Some(v) = j.get(k) {
             m.insert(k.to_string(), v.clone());
         }

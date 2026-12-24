@@ -75,6 +75,9 @@ fn fields(p: &Parsed) -> Res<Map<String, Value>> {
     if let Some(parent) = p.val("parent") {
         o.insert("parent".into(), if parent == "none" { Value::Null } else { json!(parent) });
     }
+    if p.val("short").is_some_and(|v| !v.trim_end().ends_with('?')) {   // the map's labels read as questions (the user, 24 Dec 2026)
+        return Err(fail("--short is the map's label: write it as a short question ending in \"?\", e.g. \"Can we fix the edge error?\""));
+    }
     for k in TEXTS {
         if let Some(v) = p.val(k) {
             o.insert(k.into(), json!(v));

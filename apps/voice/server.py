@@ -76,13 +76,14 @@ def connector_block(state):
         return None
     t = time.time()
     try:
-        p, tok, a, lf, base = (read_rec(d, n) for n in ("pending.json", "tokens.json", "act.json", "lastfile.json", "public.json"))
+        p, tok, a, vq, lf, base = (read_rec(d, n) for n in ("pending.json", "tokens.json", "act.json", "voiceq.json", "lastfile.json", "public.json"))
     except ValueError as e:
         return {"error": str(e)}
     pend = {k: p.get(k) for k in ("req_id", "client_name", "redirect_host", "t_created", "t_expires")} if p.get("req_id") and (p.get("t_expires") or 0) > t else None
     conn = {k: tok.get(k) for k in ("client_name", "approved_t", "last_call_t")} if (tok.get("refresh_exp") or 0) > t else None
     last = {k: lf.get(k) for k in ("path", "size", "t")} if isinstance(lf.get("path"), str) and isinstance(lf.get("t"), (int, float)) else None
-    return {"pending": pend, "connected": conn, "act": {"on": a.get("on") is True, "by": a.get("by"), "t": a.get("t")}, "base": base.get("base"), "last_file": last}
+    return {"pending": pend, "connected": conn, "act": {"on": a.get("on") is True, "by": a.get("by"), "t": a.get("t")},
+            "answer_by_voice": {"on": vq.get("on") is True, "by": vq.get("by"), "t": vq.get("t")}, "base": base.get("base"), "last_file": last}
 
 
 def answer():

@@ -44,7 +44,8 @@ positional arguments:
     mcp                 read-only MCP server on stdio
     connector           MCP connector for a claude.ai voice chat, on 127.0.0.1: read tools, and
                         messages to sessions while the dashboard's Voice may act switch is on (see
-                        connector.py)
+                        connector.py); voice may answer selector questions while the switch
+                        Answer by voice is on
     who                 every standing agent session: what it is responsible for and its Now: line
     upstream            watch the upstream PRs, issues and Bugzilla reports in the bug ledger
                         (read-only)

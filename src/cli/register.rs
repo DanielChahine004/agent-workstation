@@ -450,6 +450,9 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     if p.flag("check") {
         rec.set("check", true);
     }
+    if p.flag("score") {
+        rec.set("score", true);
+    }
     if let Some(r) = review {
         rec.set("review", r);
     }

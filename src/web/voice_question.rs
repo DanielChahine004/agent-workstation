@@ -1,0 +1,222 @@
+//! Answering a session's selector question by voice (spec `plan/specs/voice_question_routes.md`).
+//!
+//! 1. The PreToolUse hook of `AskUserQuestion` posts `{session_id, tool_use_id, questions}` to `POST /api/voice-question/ask` (this PC
+//!    only). With the switch "Answer by voice" off (`connector/voiceq.json`) the answer is `{"state":"off"}` at once. With it on, the
+//!    request is held up to [`Held::wait`] while the question is listed in the status' `questions.open` with `id` and `voice_until`.
+//! 2. `POST /api/voice-question/<id>/answer` checks the answers against the question's options and releases the held request.
+//!    An answer given by voice writes the Map's voice line first.
+
+use super::connector::{answer, Store, SWITCH_ANSWER_FILE};
+use super::http::{Out, Req};
+use super::routes::{actor, read_body, PAGE_ACTOR};
+use super::voice_act::{id_ok, log_run, new_id};
+use super::App;
+use crate::agents::status::agent_title;
+use crate::core::when;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+pub const ASK_PATH: &str = "/api/voice-question/ask";
+pub const ANSWER_ROUTE: &str = "/api/voice-question/<id>/answer";
+/// How long an ask is held for the voice answer.
+const WAIT_S: u64 = 120;
+const ANSWER_BODY_MAX: usize = 8192;
+
+struct Ask {
+    session: String,
+    tool_use_id: String,
+    questions: Vec<Value>,
+    asked: f64,
+    until: f64,
+    answers: Option<Map<String, Value>>,
+}
+
+/// The asks now held, by id.
+pub struct Held {
+    /// How long an ask is held (shortened in tests).
+    pub wait: Duration,
+    asks: Mutex<HashMap<String, Ask>>,
+    answered: Condvar,
+}
+
+impl Default for Held {
+    fn default() -> Held {
+        Held { wait: Duration::from_secs(WAIT_S), asks: Mutex::default(), answered: Condvar::new() }
+    }
+}
+
+/// The body size of the answer route.
+pub fn body_limit(path: &str) -> Option<usize> {
+    path.strip_prefix("/api/voice-question/")?.strip_suffix("/answer").map(|_| ANSWER_BODY_MAX)
+}
+
+fn no(code: u16, why: &str) -> Out {
+    answer(code, json!({"ok": false, "why": why}))
+}
+
+fn label_of(option: &Value) -> Option<&str> {
+    option.as_str().or_else(|| option.get("label").and_then(Value::as_str))
+}
+
+fn text_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+/// A question the answer route can check: its text, and at least one option, each with a label.
+fn question_ok(q: &Value) -> bool {
+    text_of(q, "question").is_some() && q.get("options").and_then(Value::as_array).is_some_and(|o| !o.is_empty() && o.iter().all(|o| label_of(o).is_some()))
+}
+
+/// The answer to the hook. The request has passed the local checks (`routes::post`).
+pub fn ask(app: &Arc<App>, req: &Req) -> Out {
+    let p: Value = match serde_json::from_slice(&req.body) {
+        Ok(p) => p,
+        Err(_) => return no(400, "bad json"), // fallback: a body that is not JSON is refused with 400, never read as something else
+    };
+    let store = Store::new(app.ctx.state.dir());
+    let on = match store.lock().and_then(|_lock| store.read(SWITCH_ANSWER_FILE)) {
+        Ok(r) => r.get("on").and_then(Value::as_bool) == Some(true),
+        Err(e) => return no(500, &e),
+    };
+    if !on {
+        return answer(200, json!({"state": "off"}));
+    }
+    let (Some(session), Some(tool_use_id), Some(questions)) = (text_of(&p, "session_id"), text_of(&p, "tool_use_id"), p.get("questions").and_then(Value::as_array)) else {
+        return no(400, "send session_id, tool_use_id and questions");
+    };
+    if questions.is_empty() || !questions.iter().all(question_ok) {
+        return no(400, "each question needs its text and options with labels");
+    }
+    let id = match new_id() {
+        Ok(i) => i,
+        Err(e) => return no(500, &e),
+    };
+    let held = &app.voice_q;
+    let asked = when::now();
+    let ask = Ask { session: session.into(), tool_use_id: tool_use_id.into(), questions: questions.clone(), asked, until: asked + held.wait.as_secs_f64(), answers: None };
+    let mut asks = held.asks.lock().expect("voice question lock");
+    asks.insert(id.clone(), ask);
+    app.wake();
+    let (mut asks, _) = held.answered.wait_timeout_while(asks, held.wait, |a| a[&id].answers.is_none()).expect("voice question lock");
+    let done = asks.remove(&id).expect("only this request removes its ask");
+    drop(asks);
+    app.wake();
+    match done.answers {
+        Some(a) => answer(200, json!({"state": "answered", "answers": a})),
+        None => answer(200, json!({"state": "timeout"})),
+    }
+}
+
+/// Is `value` one or more of the labels, each at most once, joined by ", "? (A label may itself hold ", ".)
+fn joined_from(value: &str, labels: &[&str]) -> bool {
+    labels.iter().enumerate().any(|(i, l)| {
+        value == *l
+            || value.strip_prefix(l).and_then(|rest| rest.strip_prefix(", ")).is_some_and(|rest| {
+                let mut others = labels.to_vec();
+                others.remove(i);
+                joined_from(rest, &others)
+            })
+    })
+}
+
+/// Every question has exactly one answer and each answer is made of its question's options; else why not.
+fn check(questions: &[Value], answers: &Map<String, Value>) -> Result<(), String> {
+    let texts: Vec<&str> = questions.iter().filter_map(|q| text_of(q, "question")).collect();
+    if let Some(k) = answers.keys().find(|k| !texts.contains(&k.as_str())) {
+        return Err(format!("no question {k:?} was asked"));
+    }
+    for (q, text) in questions.iter().zip(&texts) {
+        let Some(v) = answers.get(*text) else { return Err(format!("the question {text:?} has no answer")) };
+        let Some(v) = v.as_str() else { return Err(format!("the answer to {text:?} must be a text")) };
+        let labels: Vec<&str> = q["options"].as_array().into_iter().flatten().filter_map(label_of).collect(); // fallback: `question_ok` let in only questions with a list of options
+        let multi = q.get("multiSelect").and_then(Value::as_bool) == Some(true);
+        if !(labels.contains(&v) || multi && joined_from(v, &labels)) {
+            return Err(format!("{v:?} is not an option of {text:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// The session's name as the status shows it; a session the last sample does not list is named by its id.
+fn name_of(agents: &[Value], session: &str) -> String {
+    match agents.iter().find(|a| a["id"].as_str() == Some(session)) {
+        Some(a) => agent_title(a),
+        None => format!("session {}", session.chars().take(8).collect::<String>()),
+    }
+}
+
+fn sampled_agents(app: &App) -> Vec<Value> {
+    match app.latest() {
+        Some(Ok(s)) => s.v.get("agents").and_then(Value::as_array).cloned().unwrap_or_default(), // fallback: no agents block means no sessions, so names come from the ids
+        _ => vec![], // fallback: before the first sample, or after a failed one, sessions are named by their ids
+    }
+}
+
+/// The Map line of a voice answer: the session, then each question's header (else its text) and the chosen label.
+fn title(app: &App, ask: &Ask, answers: &Map<String, Value>) -> String {
+    let parts: Vec<String> = ask
+        .questions
+        .iter()
+        .filter_map(|q| {
+            let text = text_of(q, "question")?;
+            let head = text_of(q, "header").unwrap_or(text); // fallback: a question with no header is named by its text
+            Some(format!("{head}: {}", answers.get(text)?.as_str()?))
+        })
+        .collect();
+    format!("answer to {}, {}", name_of(&sampled_agents(app), &ask.session), parts.join("; "))
+}
+
+/// `POST /api/voice-question/<id>/answer`, or None for another path.
+pub fn answer_route(app: &Arc<App>, req: &Req, path: &str) -> Option<Out> {
+    let id = path.strip_prefix("/api/voice-question/")?.strip_suffix("/answer")?;
+    Some(give(app, req, id))
+}
+
+fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
+    let body = match read_body(req, ANSWER_BODY_MAX) {
+        Ok(b) => b,
+        Err((c, why)) => return no(c, why),
+    };
+    let held = &app.voice_q;
+    let mut asks = held.asks.lock().expect("voice question lock");
+    let now = when::now();
+    let Some(ask) = asks.get_mut(id).filter(|a| id_ok(id) && a.answers.is_none() && a.until > now) else { return no(404, "no such question waits (unknown, answered or expired)") };
+    let Some(answers) = body.get("answers").and_then(Value::as_object) else { return no(422, "send {\"answers\": {question: label}}") };
+    if let Err(why) = check(&ask.questions, answers) {
+        return no(422, &why);
+    }
+    // written before the held request is released, so a failed write gives the session no answer
+    if actor(req) != PAGE_ACTOR {
+        if let Err(e) = log_run(app, &title(app, ask, answers), now) {
+            return no(500, &e);
+        }
+    }
+    ask.answers = Some(answers.clone());
+    held.answered.notify_all();
+    answer(200, json!({"ok": true}))
+}
+
+/// The question as the page draws it (`agents::text::ask_brief`'s shape), with nothing clipped: voice answers with these texts.
+fn shaped(q: &Value) -> Value {
+    let options: Vec<Value> = q["options"]
+        .as_array()
+        .into_iter()
+        .flatten() // fallback: `question_ok` let in only questions with a list of options
+        .filter_map(|o| Some(json!({"label": label_of(o)?, "description": text_of(o, "description").unwrap_or("")}))) // fallback: an option with no description has none
+        .collect();
+    json!({"question": q["question"], "header": text_of(q, "header").unwrap_or(""), "multi": q.get("multiSelect").and_then(Value::as_bool) == Some(true), "options": options}) // fallback: a question with no header has none
+}
+
+/// Adds the held asks to the status' open questions, each in place of the scanned entry of the same tool use.
+pub fn add_open(app: &App, open: &mut Vec<Value>, agents: &[Value]) {
+    let asks = app.voice_q.asks.lock().expect("voice question lock");
+    for (id, a) in asks.iter().filter(|(_, a)| a.answers.is_none()) {
+        open.retain(|e| !(e["session"].as_str() == Some(a.session.as_str()) && e["id"].as_str() == Some(a.tool_use_id.as_str())));
+        let url = agents.iter().find(|x| x["id"].as_str() == Some(a.session.as_str())).and_then(|x| x.get("open_url")).cloned().unwrap_or(Value::Null); // fallback: a session with no link shows null, as the other entries
+        open.push(json!({"id": id, "session": a.session, "agent": name_of(agents, &a.session), "open_url": url, "t": a.asked,
+                         "questions": a.questions.iter().map(shaped).collect::<Vec<_>>(), "voice_until": a.until}));
+    }
+    open.sort_by(|a, b| a["t"].as_f64().unwrap_or(0.0).total_cmp(&b["t"].as_f64().unwrap_or(0.0))); // fallback: a question always has a time
+}

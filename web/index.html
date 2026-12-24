@@ -874,6 +874,7 @@ dialog.shotdlg button { background: rgba(255, 255, 255, 0.12); color: #fff; bord
 .mixlg b { font-weight: 600; }
 a.jchip, span.jchip { font-family: var(--f-mono); font-size: 0.72rem; border: 1px solid currentColor; border-radius: 999px; padding: 0 7px; text-decoration: none; }
 a.jchip:hover { background: var(--soft); }
+.scoretag { flex: none; align-self: center; margin-left: 6px; }
 .aopen { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; margin: -9px -6px -9px 0; text-decoration: none; color: var(--ink); -webkit-tap-highlight-color: transparent; }
 .aopen .aoi { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px 0 7px; border-radius: 999px; font-size: 0.74rem; font-weight: 500; white-space: nowrap;
   border: 1px solid color-mix(in srgb, #D97757 45%, var(--line)); background: color-mix(in srgb, #D97757 10%, var(--panel)); }
@@ -2278,6 +2279,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   const GB = 2 ** 30;
   const jobExp = new Set();  // job cards opened on a phone
   // What a phone shows of a live job: name, project, a bar, and the time left. Ids and numbers stay in the opened card.
+  // the small tag beside the title of a `job run --score` job
+  const scoreTag = (j) => j.score ? `<span class="jchip scoretag">scoring</span>` : "";
   const jobSummary = (j, qpos) => {
     const p = j.progress, run = j.state === "running";
     let bar = "", stat = "";
@@ -2289,7 +2292,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     else if (j.state === "queued") stat = j.gpu ? (qpos > 1 ? `Waiting for the GPU (${qpos - 1} ahead)` : "Waiting for the GPU") : "Queued";
     else stat = "Starting…";
     if (run && j.stall_note && !jobExp.has(j.id)) stat = j.stall_note;   // collapsed phone card; the opened one shows it in the details
-    return `<div class="jp" role="button" tabindex="0" aria-expanded="${jobExp.has(j.id)}" aria-label="${esc(nice(j.name))}, ${esc(stat)}. Show details"><div class="jp1"><span class="jpn">${esc(nice(j.name))}</span><span class="jproj">${esc(j.project_label || plabel(j.project))}</span></div>${bar}<div class="jp2">${esc(stat)}</div>${j.why ? `<div class="jp3">${esc(j.why)}</div>` : ""}</div>`;
+    return `<div class="jp" role="button" tabindex="0" aria-expanded="${jobExp.has(j.id)}" aria-label="${esc(nice(j.name))}, ${esc(stat)}. Show details"><div class="jp1"><span class="jpn">${esc(nice(j.name))}</span>${scoreTag(j)}<span class="jproj">${esc(j.project_label || plabel(j.project))}</span></div>${bar}<div class="jp2">${esc(stat)}</div>${j.why ? `<div class="jp3">${esc(j.why)}</div>` : ""}</div>`;
   };
   const bytes = (b) => {
     if (b == null) return "–";
@@ -4609,7 +4612,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const body = (x.questions || []).map((q) => `${q.header ? `<div class="qh">${esc(q.header)}</div>` : ""}<div class="qx">${esc(q.question)}</div>` +
       ((q.options || []).length ? `<ul class="qo">${q.options.map((o) => `<li><b>${esc(o.label)}</b>${o.description ? ` <span>${esc(o.description)}</span>` : ""}</li>`).join("")}</ul>` : "") +
       (q.multi ? `<div class="qh">Pick any</div>` : "")).join("");
-    return `<article class="q${old ? " qold" : ""}"${old ? ` style="--qage:${qage}"` : ""} id="q-${esc(x.id)}">${head}${body}<div class="qh">The question selector is up in its session.</div></article>`;
+    return `<article class="q${old ? " qold" : ""}"${old ? ` style="--qage:${qage}"` : ""} id="q-${esc(x.id)}">${head}${body}<div class="qh">${x.voice_until ? "Waiting for a voice answer; the selector then shows in its session." : "The question selector is up in its session."}</div></article>`;
   };
   // Sign-in card: the plan-usage gauges run `claude` on the PC; when that is signed out, sign it in from here.
   function renderQAuth(st) {
@@ -5602,7 +5605,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       const overTxt = j.oversub ? `<div class="hint warn">Oversubscribed: about ${j.runnable} threads ready to run on ${thr} allowed. Usually a process pool whose workers each start a full BLAS/OpenMP pool; give each worker 1 thread.</div>` : "";
       const stallTxt = j.stall_note && j.state === "running" ? `<div class="hint warn">${esc(j.stall_note)}. The job is still running; check the job's log.</div>` : "";
       return `<article class="job${j.state === "paused" ? " is-paused" : ""}${jobExp.has(j.id) ? " exp" : ""}" id="job-${esc(j.id)}" style="--jc:${jobColor(j)}">
-        ${jobSummary(j, qpos)}<div class="jd"><div class="jhead"><span class="sw jsw"></span><span class="jname">${esc(j.name)}</span><span class="sp"></span><span class="pill s-${esc(j.state)}">${esc(j.state)}${qpos ? " #" + qpos : ""}</span></div>
+        ${jobSummary(j, qpos)}<div class="jd"><div class="jhead"><span class="sw jsw"></span><span class="jname">${esc(j.name)}</span>${scoreTag(j)}<span class="sp"></span><span class="pill s-${esc(j.state)}">${esc(j.state)}${qpos ? " #" + qpos : ""}</span></div>
         <div class="why">${esc(j.why)}</div>${waitTxt}${overTxt}${stallTxt}
         <div class="chips">${chip(j.project)}<span>${jobDot(j)}by ${esc(j.by_now || j.by)}</span>${jobClaude(j)}${j.gpu ? "<span>GPU</span>" : ""}</div>
         <div class="stats">
@@ -5702,7 +5705,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     }
     setText("held-aside", held.length ? `${held.length} waiting for you to start ${held.length > 1 ? "them" : "it"}` : "");
     setHTML("held", [...by].map(([k, a]) => `<article class="agrp"><header class="ahead"><span class="apname">${esc(k)}</span><span class="sp"></span><span class="acnt">${a.length}</span></header>${a.map((j) => `<div class="arow held" data-hid="${esc(j.id)}">
-      <div class="atop"><span class="aname">${esc(nice(j.name))}</span><span class="sp"></span><span class="pill s-held">${j.dead_dep ? "blocked" : "held"}</span></div>
+      <div class="atop"><span class="aname">${esc(nice(j.name))}</span>${scoreTag(j)}<span class="sp"></span><span class="pill s-held">${j.dead_dep ? "blocked" : "held"}</span></div>
       ${j.why ? `<div class="awhy">${esc(j.why)}</div>` : ""}
       ${j.dead_dep ? `<div class="hdead">${esc(j.dead_dep)}</div><div class="hfix">its owner can repoint it: job repoint ${esc(j.id)} --after RUN, or --none</div>` : ""}
       <div class="hchips">${j.needs_ok ? `<span class="hok">needs your OK</span>` : j.dead_dep ? "" : `<span class="hq">queued to auto-start</span>`}${j.eta ? `<span class="hchip">about ${esc(j.eta)}</span>` : ""}${heldChips(j).map((c) => `<span class="hchip${/^after /.test(c) ? " hdep" : ""}">${esc(c)}</span>`).join("")}</div>
@@ -6503,7 +6506,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       if (o.state !== "planned" || o.result !== undefined) if (typeof o.result !== "string" || !o.result) bad(n, `"result" must be a non-empty string`);
       if (o.parent !== null && (typeof o.parent !== "string" || !o.parent)) bad(n, `"parent" must be an id, or null for the root`);
       if (!TR_STATES.includes(o.state)) bad(n, `"state" must be kept, dead, open or planned (got ${JSON.stringify(o.state)})`);
-      for (const [k, lim] of [["short", 18], ["title", 32], ["result", 32]]) if (o[k] !== undefined && [...o[k]].length > lim) bad(n, `"${k}" is ${[...o[k]].length} characters; at most ${lim}`);
+      for (const [k, lim] of [["short", 28], ["title", 32], ["result", 32]]) if (o[k] !== undefined && [...o[k]].length > lim) bad(n, `"${k}" is ${[...o[k]].length} characters; at most ${lim}`);
       if (o.fig !== undefined) bad(n, `"fig" is replaced by "figs": a list of {"path": ..., "caption": ...}`);
       if (o.note !== undefined && (typeof o.note !== "string" || !o.note)) bad(n, `"note" must be a path`);
       if (o.question !== undefined && (typeof o.question !== "string" || !o.question || [...o.question].length > 80)) bad(n, `"question" must be the step's question in at most 80 characters`);
@@ -6582,7 +6585,18 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   function trFit() {
     const b = trBox(), bx = -40, by = -80, bw = tr.w + 280;
     // the rows stretch (up to 3 times) so a tree narrower than tall screens fills the screen's height, not its middle third
-    const kw = (b.width - 24) / bw, leaves = tr.h / (tr.row || TR_ROW);
+    // the scale is the largest at which every label ends inside the screen: labels keep a 12 px screen size, so a label's width
+    // does not scale with the tree; a leaf's label starts 9 px right of its dot, a parent's 4 px left of it
+    const cx = (trFit.c = trFit.c || document.createElement("canvas").getContext("2d"));
+    cx.font = `700 12px ${getComputedStyle(document.body).fontFamily}`;
+    const l0 = trLayout(tr.root, TR_ROW);
+    let kw = (b.width - 24) / (tr.w - bx);
+    for (const n of tr.nodes || []) {
+      const p = l0.pos.get(n.id);
+      if (p) kw = Math.min(kw, (b.width - 24 - cx.measureText(n.short).width - (n.kids && n.kids.length ? -4 : 9)) / Math.max(p[0] - bx, 1));
+    }
+    kw = Math.max(kw, (b.width - 24) / bw / 4);   // a label wider than the screen must not shrink the tree to nothing
+    const leaves = tr.h / (tr.row || TR_ROW);
     tr.row = Math.max(TR_ROW, Math.min(3 * TR_ROW, (b.height - 24 - 140 * kw) / kw / Math.max(leaves, 1)));
     const l = trLayout(tr.root, tr.row); tr.pos = l.pos; tr.h = l.h;
     const bh = tr.h + 140, k = Math.min(kw, (b.height - 24) / bh);
@@ -6811,7 +6825,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const state = j.state === "done" ? `<span class="astate ok">${TICK}Done</span>` : `<span class="pill s-${chk ? "check" : esc(j.state)}">${esc(chk ? "check said no" : j.state === "lost" && j.reboot ? "stopped by a restart" : j.state)}</span>`;
     const again = source && source.kind === "local" && (j.reboot || ["failed", "stopped"].includes(j.state)) ? `<button type="button" class="linkbtn" data-act="again" data-id="${esc(j.id)}">Run again</button>` : "";
     return `<div class="arow${bad ? " bad" : ""}${chk ? " chk" : ""}${j.state === "stopped" ? " stopped" : ""}">
-      <div class="atop"><span class="aname">${esc(nm)}</span><span class="sp"></span>${state}</div>
+      <div class="atop"><span class="aname">${esc(nm)}</span>${scoreTag(j)}<span class="sp"></span>${state}</div>
       ${j.why ? `<div class="awhy">${esc(j.why)}</div>` : ""}
       ${withLog ? `<div class="afail"><b>${esc(exitWords(j))}</b>${j.reason || j.fail_line ? `<span class="aline mono" title="${esc(j.hint || "")}">${esc(j.reason || j.fail_line)}</span>` : ""}</div>` : ""}
       <div class="ameta">${showAg ? `<span>${actDot(j)}${esc(j.by_now || j.by || "")}</span>` : ""}<span>${dur(j.elapsed)}</span><span>${esc(dayClock(j.ended, now))}</span>${withLog ? `<button type="button" class="linkbtn" data-openlog="${esc(j.id)}" data-title="${esc(nm + (bad ? " failed" : chk ? " check said no" : ""))}">Log</button>` : ""}${again}</div></div>`;
