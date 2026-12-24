@@ -1397,7 +1397,7 @@ button.aw-go { background: var(--accent); color: #fff; border-color: var(--accen
 .trfd button::after { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--muted); } .trfd button[aria-pressed="true"]::after { background: var(--accent); border-color: var(--accent); }
 .trev rect { fill: var(--accent); }
 .trnode img { max-width: 100%; max-height: 34vh; background: #fff; object-fit: contain; border-radius: 6px; cursor: zoom-in; justify-self: start; }
-.trnode a { color: var(--accent); } .trnode .trx { justify-self: end; min-height: 32px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--ink); padding: 0 12px; font: inherit; font-size: 0.85rem; }
+.trnode a { color: var(--accent); } .trnode .trqh { display: flex; align-items: flex-start; gap: 8px; } .trnode .trqh h3 { flex: 1; } .trnode .trcp { flex: none; min-height: 32px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--ink); padding: 0 12px; font: inherit; font-size: 0.85rem; } .trnode .trx { justify-self: end; min-height: 32px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--ink); padding: 0 12px; font: inherit; font-size: 0.85rem; }
 .trhint { flex: none; padding: 8px 14px; padding-bottom: max(8px, env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--line); color: var(--muted); font-size: 0.8rem; }
 .trhint i { display: inline-block; width: 16px; border-top: 3px solid; vertical-align: middle; margin: 0 4px 0 8px; }
 .trk { --c: #4c8dff; } .trd { --c: #5d6672; } .tro { --c: #14a38b; } .trp { --c: #8a5cd6; } .trw { --c: #e3a008; }
@@ -6664,7 +6664,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (!n) { box.hidden = true; box.dataset.sig = ""; return; }
     const runs = (n.runs || []).map((id) => { const j = jobById(id); return `<a href="#" data-tr-run="${esc(id)}">${esc(j ? jlabel(j) : id)}</a>`; }).join(" · ");
     const par = n.parent !== null && tr.nodes.find((x) => x.id === n.parent), figs = n.figs || [], fi = Math.min(tr.figI || 0, Math.max(figs.length - 1, 0)), f = figs[fi];
-    const h = `<button type="button" class="trx" data-tr="x">Close</button>${n.question ? `<p class="trl">Question</p>` : ""}<h3>${esc(trQ(n))}</h3>`
+    const h = `<button type="button" class="trx" data-tr="x">Close</button>${n.question ? `<p class="trl">Question</p>` : ""}<div class="trqh"><h3>${esc(trQ(n))}</h3><button type="button" class="trcp" data-tr="cp" aria-label="Copy this step to paste into a chat">Copy</button></div>`
       + `<p class="trst"><b class="trsb ${trCls(n)}">${trWaits(n) ? "needs you" : TR_WORD[n.state]}</b>${par ? " · " + esc(par.short) : ""}${n.date ? " · " + esc(ppDate(n.date) || n.date) : ""}</p>`
       + (n.tried ? `<p class="trl">Method</p><p class="trtx">${esc(n.tried)}</p>` : "")
       + (n.found ? `<p class="trl">Result</p><p class="trtx">${esc(n.found)}</p>` : "")
@@ -6770,6 +6770,10 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     else if (t.dataset.tr === "fi") { tr.figI = +t.dataset.i; trNodeDraw(); }
     else if (t.dataset.tr === "fig") { $("sd-img").src = t.src; $("sd-cap").textContent = t.alt; $("sd-prev").disabled = true; $("sd-next").disabled = true; $("shotdlg").showModal(); }
     else if (t.dataset.tr === "ok") trPost(tr.sel, "approve");
+    else if (t.dataset.tr === "cp") {   // the project, the step's id and its question: an agent finds it with `job step show ID` in that project
+      const n = (tr.nodes || []).find((x) => x.id === tr.sel), txt = n ? `${tr.pj} step ${n.id}: ${trQ(n)}` : "";
+      if (txt) navigator.clipboard.writeText(txt).then(() => { t.textContent = "Copied"; }, () => { t.textContent = "Not copied"; });
+    }
     else if (t.dataset.tr === "ans") { const v = t.dataset.v || ($("tr-ans") && $("tr-ans").value.trim()); if (v) trPost(tr.sel, "answer", { text: v }); }
     else if (t.dataset.trRun) { const id = t.dataset.trRun; tr.after = () => openSheet({ t: "job", id }); history.back(); }
   });

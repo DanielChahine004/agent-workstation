@@ -93,7 +93,7 @@ def main():
         base = f"http://127.0.0.1:{port}"
         with sync_playwright() as p:
             br = p.chromium.launch()
-            ctx = br.new_context(viewport={"width": 390, "height": 844}, has_touch=True, color_scheme="dark")
+            ctx = br.new_context(viewport={"width": 390, "height": 844}, has_touch=True, color_scheme="dark", permissions=["clipboard-read", "clipboard-write"])
             pg = ctx.new_page()
             pg.on("pageerror", lambda e: errors.append(f"page error: {e}"))
             pg.on("console", lambda m: errors.append(f"console {m.type}: {m.text}") if m.type == "error" and "Failed to load resource" not in m.text else None)
@@ -251,6 +251,9 @@ def main():
                 pg.wait_for_selector("#tr-node:not([hidden])", timeout=3000)
                 return " | ".join(x for x in pg.inner_text("#tr-node").split("\n") if x.strip())
             rep["planned_sheet"] = tap("f7")
+            pg.click('#tr-node [data-tr="cp"]')
+            pg.wait_for_function("document.querySelector('#tr-node [data-tr=cp]').textContent !== 'Copy'", timeout=3000)
+            rep["copied"] = pg.evaluate("navigator.clipboard.readText()")
             pg.click('#tr-node [data-tr="ok"]')
             pg.wait_for_function("document.getElementById('tr-node').innerText.includes('Approved') || document.getElementById('tr-node').innerText.includes('Not saved')", timeout=8000)
             rep["approved"] = "Approved" in pg.inner_text("#tr-node")
@@ -280,7 +283,7 @@ def main():
             rep["error"] = pg.inner_text("#tr-err").replace("\n", " ")
             rep["error_hides_canvas"] = pg.eval_on_selector("#tr-svg", "e => e.hidden")
             br.close()
-        ok = (rep["deep_link"] and rep["opens_on_map"] and rep["head"].endswith("Objective | Notes") and rep["objective"].startswith("Close | OBJECTIVE") and rep["halo"] == 1 and rep["f7_class"].startswith("trn trp")
+        ok = (rep["copied"] == "alpha step f7: Does one static image do as well as the time frames?" and rep["deep_link"] and rep["opens_on_map"] and rep["head"].endswith("Objective | Notes") and rep["objective"].startswith("Close | OBJECTIVE") and rep["halo"] == 1 and rep["f7_class"].startswith("trn trp")
               and rep["planned_sheet"].startswith("Close | QUESTION | Does one static image do as well as the time frames? | planned · ") and "PLAN | Rerun" in rep["planned_sheet"] and "Approve this step" in rep["planned_sheet"]
               and rep["approved"] and rep["file_ok"] and rep["wait_sheet"].startswith("Close | Blind validation app | needs you · ") and rep["answered"] and rep["file_reply"] == "Yes, send it" and not rep["halo_after"]
               and rep["fits_width"] and rep["nodes"] == len(STEPS) and rep["states"] == ["trd", "trk", "tro", "trp", "trw"] and rep["edges"] == len(STEPS) - 1

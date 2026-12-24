@@ -33,7 +33,7 @@ pub const NUDGE_GAP_S: f64 = 600.0;
 /// Each headless run is killed after this.
 pub const NUDGE_KILL_S: f64 = 240.0;
 const NUDGE_MSG: &str = "Nudge from the user: check your project's objective and open tasks; take the next step that serves a measure, or answer in one line that nothing is left.";
-const NUDGE_HOUSE: &str = " If no step serves a measure, do housekeeping once: bring your correspondence heading up to date and move replaced results to the archive; commit and push unpushed work; list what in your workspace looks unused (old worktrees, build trees, scratch outputs, stale Markdown) with sizes. Delete or move nothing without the user's yes: ask by selector, or in away mode put the list under `### Waiting on you`.";
+const NUDGE_HOUSE: &str = " If no step serves a measure, do housekeeping once: make sure your project's decision tree is up to date and accurate all round (each step's state, result, pictures and runs, with `job step set`; no tree yet: your correspondence heading), rewrite your `Now:` line; commit and push unpushed work; list what in your workspace looks unused (old worktrees, build trees, scratch outputs, stale Markdown) with sizes. Delete or move nothing without the user's yes: ask by selector, or in away mode put it on a `--wait` step (no tree yet: under `### Waiting on you`).";
 const NUDGE_MSG_AWAY: &str = " Away mode is on: follow the `away-mode` skill (no question selector).";
 /// The longest custom nudge text, in characters.
 pub const NUDGE_TEXT_MAX: usize = 4000;
