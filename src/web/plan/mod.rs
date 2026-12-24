@@ -12,6 +12,7 @@ pub mod util;
 #[cfg(test)]
 pub mod testutil;
 
+use crate::core::testrun::{self, Outside};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -196,6 +197,9 @@ impl Plan {
 
 /// The two poll threads of the gauges: the plan-usage poll (`claude -p /usage`, only while a page is open) and the sign-in check.
 pub fn start_threads(app: &Arc<App>) -> Result<(), String> {
+    if !testrun::allowed(Outside::Claude) {
+        return Ok(()); // a test server asks `claude` nothing by itself
+    }
     let a = Arc::clone(app);
     std::thread::Builder::new().name("plan-usage".into()).spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_secs(5));

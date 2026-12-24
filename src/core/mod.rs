@@ -9,6 +9,7 @@ pub mod random;
 pub mod record;
 pub mod state;
 pub mod tap_only;
+pub mod testrun;
 pub mod tree;
 pub mod units;
 pub mod userbus;

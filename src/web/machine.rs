@@ -7,6 +7,7 @@
 //! so tests never run `du`, a Windows Python, or a scan of a real drive. With `--shadow` no loop starts and nothing is written:
 //! the files Python wrote are read as they are.
 
+use crate::core::testrun::{self, Outside};
 use super::winscan;
 use super::workspaces::{self, RootFacts, RootSpec};
 use crate::cli::ctx::Ctx;
@@ -250,7 +251,7 @@ pub struct Storage {
     state: State,
     home: PathBuf,
     scanner: Box<dyn Scanner>,
-    /// A test run (`JOBRS_TEST_UNITS`): no loop starts, so a test server never scans the real disks.
+    /// A test run that did not ask for `disks` (`core::testrun`): no loop starts, so a test server never scans the real disks.
     scans_off: bool,
     /// The time of scans and failures; tests set their own.
     clock: Box<dyn Fn() -> f64 + Send + Sync>,
@@ -341,7 +342,7 @@ impl Storage {
     /// The real one for this machine's config.
     pub fn system(ctx: &Ctx) -> Storage {
         let mut s = Storage::new(ctx.cfg.clone(), ctx.state.clone(), ctx.home.clone(), Box::new(SystemScanner::new(&ctx.cfg)));
-        s.scans_off = ctx.test_units;
+        s.scans_off = !testrun::allowed(Outside::Disks);
         s
     }
 

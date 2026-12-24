@@ -2,6 +2,7 @@
 //! Python's `ThreadingHTTPServer` does) and the sampler thread. The HTTP/1.1 reading and writing is here, with a read timeout per
 //! connection. Nothing here decides an answer; the routes do (`routes::handle`).
 
+use crate::core::testrun::{self, Outside};
 use super::http::{finish, Out, Req, Resp};
 use super::pyurl::{normalise_target, py_int, py_repr, reason};
 use super::routes::{handle, wants_body};
@@ -394,12 +395,7 @@ fn timer_table(app: &Arc<App>) -> Vec<Timer> {
     let ctx = &app.ctx;
     let (src, dest, keep) = (ctx.state.dir().to_path_buf(), ctx.cfg.backups_dir.clone(), ctx.cfg.backups_keep as usize);
     let (nudge_app, health_app, update_app) = (Arc::clone(app), Arc::clone(app), Arc::clone(app));
-    vec![Timer {
-        name: "away-nudge",
-        schedule: Schedule::Hourly { minute: 24 },
-        persistent: false,
-        action: Box::new(move || super::nudge::auto_nudge(&nudge_app)),
-    }, Timer {
+    let mut table = vec![Timer {
         name: "health",
         schedule: Schedule::Every { minutes: 5 },
         persistent: false,
@@ -418,7 +414,16 @@ fn timer_table(app: &Arc<App>) -> Vec<Timer> {
             // fallback: size in the log line only
             Ok(format!("{} ({} kB{})", d.path.display(), std::fs::metadata(&d.path).map(|m| m.len() / 1024).unwrap_or(0), if d.vanished > 0 { format!(", {} files vanished while archiving", d.vanished) } else { String::new() }))
         }),
-    }]
+    }];
+    if testrun::allowed(Outside::Claude) {
+        table.push(Timer {
+            name: "away-nudge",
+            schedule: Schedule::Hourly { minute: 24 },
+            persistent: false,
+            action: Box::new(move || super::nudge::auto_nudge(&nudge_app)),
+        });
+    }
+    table
 }
 
 fn timers_loop(timers: Timers) {
@@ -431,7 +436,12 @@ fn timers_loop(timers: Timers) {
 }
 
 /// `job serve`: bind, take the first sample (a failure stops the start), then answer until killed.
-pub fn serve(ctx: Ctx, host: &str, port: u16) -> Res<i32> {
+pub fn serve(mut ctx: Ctx, host: &str, port: u16) -> Res<i32> {
+    // a test server run with the account's own home would read the real projects, sessions and add-on apps in the background
+    if ctx.test_units && testrun::account_home().map_err(|e| Fail::Msg(format!("job serve: {e}")))? == ctx.home {
+        let scratch = ctx.state.dir().join("test-home");
+        testrun::hide_home(&mut ctx.cfg, &ctx.home, &scratch);
+    }
     match crate::run::choose::choose(true) {
         Ok(c) => eprintln!("job serve: {}", c.line()),
         Err(e) => {

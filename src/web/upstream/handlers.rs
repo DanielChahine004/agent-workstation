@@ -1,6 +1,7 @@
 //! The routes, status blocks, poller thread and timer of the upstream watch. `routes.rs` and `server.rs` call these in one small
 //! block each. Every acting route answers 409 in shadow mode (design section 4).
 
+use crate::core::testrun::{self, Outside};
 use super::github::{FRESH_S, POLL_S};
 use crate::core::fallback;
 use crate::core::state::is_shadow;
@@ -190,7 +191,7 @@ pub fn post(app: &Arc<App>, req: &Req, path: &str) -> Option<Out> {
 /// The GitHub poller thread: a first poll at once, then every 3 minutes, and once more when a page opens and the data is over a minute
 /// old (Python waits one second before the first poll; polling at once lets the first page load show GitHub's answer). Not in shadow mode.
 pub fn start_threads(app: &Arc<App>) -> std::io::Result<()> {
-    if is_shadow() {
+    if is_shadow() || !testrun::allowed(Outside::GitHub) {
         return Ok(());
     }
     let app = Arc::clone(app);
@@ -215,7 +216,7 @@ pub fn start_threads(app: &Arc<App>) -> std::io::Result<()> {
 /// The upstream poll timer: every 15 minutes at :00, :15, :30, :45, also late after downtime (Persistent). Not in shadow mode, and
 /// not without a ledger command (the watch list comes from it).
 pub fn timers(app: &Arc<App>) -> Vec<Timer> {
-    if is_shadow() {
+    if is_shadow() || !testrun::allowed(Outside::GitHub) {
         return vec![];
     }
     if !app.upstream.ledger_set {
