@@ -1104,6 +1104,49 @@ dialog.sheet:not([open]) { display: none; }
 .wrow .wa { flex: none; font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .wrow .wdone { flex: none; min-width: 44px; min-height: 44px; margin: 0 -6px 0 0; padding: 0 8px; background: none; border: 0; font: inherit; font-size: 0.82rem; font-weight: 600; color: var(--accent); cursor: pointer; }
 .plwait { font-size: 0.72rem; font-weight: 600; padding: 1px 8px; border-radius: 999px; color: var(--queue); border: 1px solid var(--queue); background: color-mix(in srgb, var(--queue) 14%, transparent); white-space: nowrap; }
+/* Loop (spec loop_page.md): the switch row on a project card, and the list of what the stand-in decided */
+.lp { display: grid; gap: 8px; padding: 2px 12px 10px; min-width: 0; font-size: 0.92rem; }
+.lp[hidden] { display: none; }
+.lprow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+button.lpsw { flex: none; position: relative; width: 48px; height: 44px; min-height: 44px; padding: 0; border: 0; background: transparent; }
+.lpsw::before { content: ""; position: absolute; left: 0; top: 8px; width: 48px; height: 28px; border-radius: 999px; background: var(--faint); }
+.lpsw::after { content: ""; position: absolute; left: 3px; top: 11px; width: 22px; height: 22px; border-radius: 50%; background: #fff; }
+.lpsw[aria-checked="true"]::before { background: var(--ok); }
+.lpsw[aria-checked="true"]::after { left: 23px; }
+.lp b { font-weight: 600; }
+button.lpuntil { min-height: 44px; padding: 0 2px; border: 0; background: transparent; color: var(--muted); }
+.lppass { margin-left: auto; font-variant-numeric: tabular-nums; }
+.lpbar { height: 6px; border-radius: 999px; background: var(--idle); overflow: hidden; }
+.lpbar i { display: block; height: 100%; background: var(--run); border-radius: 999px; }
+.lpsub { color: var(--muted); font-size: 0.85rem; overflow-wrap: anywhere; }
+.lptimes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.lptimes button { min-height: 48px; padding: 4px; font-weight: 600; }
+.lptimes button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+button.lpdec { display: flex; justify-content: space-between; width: 100%; min-height: 44px; padding: 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; text-align: left; font-weight: 600; }
+button.lpneed { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 52px; padding: 6px 12px; text-align: left; border-color: var(--queue); background: color-mix(in srgb, var(--queue) 14%, transparent); }
+.lpneed span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.lpneed b { display: block; color: var(--queue); }
+.lperr { margin: 0; color: var(--bad); font-size: 0.85rem; overflow-wrap: anywhere; }
+#lpv { overflow-y: auto; display: block; }
+#lpv[hidden] { display: none; }
+.lpvin { max-width: 720px; margin: 0 auto; padding: 8px 16px calc(24px + env(safe-area-inset-bottom, 0px)); display: grid; gap: 10px; min-width: 0; }
+button.lpback { justify-self: start; min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--accent); }
+.lpvin h2 { font-size: 1.4rem; overflow-wrap: anywhere; }
+.lpd { border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); min-width: 0; }
+.lpd.open { border-color: var(--accent); }
+button.lpq { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 56px; padding: 10px 14px; border: 0; border-radius: var(--r); background: transparent; text-align: left; }
+.lpq > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.lpq small { display: block; color: var(--muted); font-size: 0.85rem; }
+.lpq b { font-weight: 600; }
+.lpq em { display: block; font-style: normal; font-size: 0.8rem; color: var(--bad); }
+.lpd dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); margin: 0 14px; }
+.lpd dt, .lpd dd { margin: 0; padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.lpd dt { color: var(--faint); font-size: 0.8rem; }
+.lpd dd { font-size: 0.9rem; }
+.lpo { display: grid; gap: 8px; padding: 8px 14px 14px; }
+.lpo button { min-height: 44px; color: var(--bad); font-weight: 600; }
+.lpo input { font: inherit; font-size: 16px; width: 100%; min-width: 0; min-height: 44px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+
 .qlist { display: grid; gap: 8px; }
 .qlist:empty { display: none; }
 .qauth { display: grid; gap: 8px; padding: 10px 12px; margin-bottom: 8px; border-radius: 12px; border: 1px dashed var(--line); background: var(--panel); }
@@ -1926,6 +1969,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     <div class="row2"><button type="button" id="cf-no" autofocus>Cancel</button><button type="button" id="cf-yes"></button></div>
   </dialog>
 </main>
+<div class="trv" id="lpv" hidden role="dialog" aria-label="Decisions"></div>
 <div class="trv" id="tree" hidden role="dialog" aria-label="Decision tree">
   <div class="trhead"><button type="button" id="tr-back">&#8249; Back</button><div class="trht"><b id="tr-title"></b><span id="tr-head-sub"></span></div><a href="#" class="trhl" id="tr-obj">Objective</a><a href="#" class="trhl" id="tr-notes">Notes</a></div>
   <div class="trwrap"><svg id="tr-svg" aria-label="Decision tree"></svg><div class="trerr" id="tr-err" hidden></div>
@@ -6099,11 +6143,12 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const c = document.createElement("article");
     c.className = "agrp"; c.dataset.pk = "doc:" + name; c.dataset.doc = name;
     c.innerHTML = `<button type="button" class="plhead" data-pd="head" aria-expanded="false"><span class="plname"></span><span class="plnew" hidden></span><span class="plwait" hidden></span><span class="plchgd" hidden></span><span class="plcount"></span><span class="plline" hidden></span></button>
+      <div class="lp" hidden></div>
       <button type="button" class="ppgo" hidden>Project page ›</button>
       <button type="button" class="ppgo pptr" hidden>Decision tree ›</button>
       <div class="pdview atext md" hidden></div>`;
     const q = (x) => c.querySelector(x);
-    c._pd = { head: q(".plhead"), name: q(".plname"), count: q(".plcount"), nnew: q(".plnew"), wait: q(".plwait"), chgd: q(".plchgd"), line: q(".plline"), view: q(".pdview"), pgo: q(".ppgo:not(.pptr)"), tgo: q(".pptr") };
+    c._pd = { head: q(".plhead"), name: q(".plname"), count: q(".plcount"), nnew: q(".plnew"), wait: q(".plwait"), chgd: q(".plchgd"), line: q(".plline"), view: q(".pdview"), pgo: q(".ppgo:not(.pptr)"), tgo: q(".pptr"), loop: q(".lp") };
     c._pd.view.addEventListener("toggle", (ev) => pdToggle(c, ev), true);
     pdCards.set(name, c);
     return c;
@@ -6121,6 +6166,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     setText(p.nnew, nnew ? `${nnew} new` : ""); setHide(p.nnew, !nnew);
     const nwt = (doc && Array.isArray(doc.waiting) ? doc.waiting.length : 0) + (doc && doc.tree_wait > 0 ? doc.tree_wait : 0);   // items under "Waiting on you" in this project's file, and the tree's steps that wait on you
     setText(p.wait, nwt ? `${nwt} waiting` : ""); setHide(p.wait, !nwt);
+    lpDraw(p.loop, name, doc, nwt);
     setText(p.chgd, newest > 0 ? pdAgo(pdNow() - newest) : ""); setHide(p.chgd, !(newest > 0)); pdMark(p.chgd, newest > 0 ? pdNow() - newest : null);
     const line = (doc && doc.error) || "";
     setText(p.line, line); setHide(p.line, !line);
@@ -6135,6 +6181,142 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     }
     if (open) { pdSes(p.view); pdAges(p.view); pdInView(c, doc); }
   }
+  // ---------- Loop (spec loop_page.md): the switch row on each card with an objective, and the decisions list (a full screen over the page).
+  // What the user tapped lives in lpState and lpv, so the 1 s redraw only rewrites HTML that changed.
+  const lpState = new Map();   // project -> {times, pick, err, busy, sent: {on, until, at}}
+  const lpOf = (name) => { let s = lpState.get(name); if (!s) lpState.set(name, s = { times: false, pick: "8am", err: "", busy: false, sent: null }); return s; };
+  const lpHm = (t) => { const d = new Date(t * 1000); return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`; };
+  const lpEnd = (pick) => {
+    const now = Date.now() / 1000;
+    if (pick !== "8am") return now + (pick === "4h" ? 4 : 8) * 3600;
+    const d = new Date(); d.setHours(8, 0, 0, 0);
+    if (d.getTime() / 1000 <= now + 60) d.setDate(d.getDate() + 1);
+    return d.getTime() / 1000;
+  };
+  function lpView(name, doc) {   // the server's loop, with a change just sent laid over it until the status shows it
+    const l = doc && doc.loop ? doc.loop : null, s = lpOf(name), p = s.sent;
+    if (p && (Date.now() - p.at > 5000 || (l && l.on === p.on && (!p.on || Math.abs(l.until - p.until) < 1)))) s.sent = null;
+    return s.sent ? Object.assign({ used: 0, passes: 0, decided: 0, parked: 0 }, l, { on: s.sent.on, until: s.sent.until }) : l;
+  }
+  function lpDraw(box, name, doc, nwt) {
+    const l = lpView(name, doc), s = lpOf(name), show = !!(doc && (doc.objective || (l && l.on)));
+    setHide(box, !show);
+    if (!show) return;
+    const on = !!(l && l.on);
+    let h = `<div class="lprow"><button type="button" class="lpsw" role="switch" aria-checked="${on}" aria-label="Loop" data-lp="sw"></button><b>Loop</b>`;
+    if (on) h += `<button type="button" class="lpuntil" data-lp="until">until ${esc(lpHm(l.until))}</button>` + (l.used > 0 ? `<span class="lppass">pass ${+l.used} of ${+l.passes}</span>` : "");
+    h += `</div>`;
+    if (on && l.used > 0) h += `<div class="lpbar"><i style="width:${Math.min(100, 100 * l.used / l.passes)}%"></i></div>`;
+    if (on && l.why) h += `<div class="lpsub">${esc(l.why)}</div>`;
+    if (on && s.times) h += `<div class="lpsub">Stop looping</div><div class="lptimes">` + [["4h", "in 4 h"], ["8h", "in 8 h"], ["8am", "at 8 am"]]
+      .map(([k, t]) => `<button type="button" data-lp="time" data-k="${k}" aria-pressed="${s.pick === k}">${t}${s.pick === k ? " ✓" : ""}</button>`).join("") + `</div>`;
+    if (s.err) h += `<p class="lperr">${esc(s.err)}</p>`;
+    if (l && l.decided > 0) h += `<button type="button" class="lpdec" data-lp="list"><span>${+l.decided} decided</span><span aria-hidden="true">›</span></button>`;
+    // one amber count per card: with the "N waiting" badge showing, the badge covers the parked item
+    if (l && l.parked > 0 && l.item && !nwt) h += `<button type="button" class="lpneed" data-lp="need"><span><b>${+l.parked} ${l.parked > 1 ? "need" : "needs"} you</b>${esc(l.item.text)}</span><span aria-hidden="true">›</span></button>`;
+    if (box._h !== h) { box._h = h; box.innerHTML = h; }
+  }
+  async function lpPost(url, body) {   // throws with the server's own words
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-By": "jobs-dashboard" }, body: JSON.stringify(body) });
+    const t = await r.text();
+    let j = null;
+    try { j = JSON.parse(t); } catch (e) { /* a plain-text refusal */ }
+    if (!r.ok || !j || !j.ok) throw new Error((j && j.why) || t.slice(0, 200) || String(r.status));
+  }
+  async function lpSet(name, on, pick) {
+    const s = lpOf(name);
+    if (s.busy) return;
+    const until = on ? Math.round(lpEnd(pick)) : 0;
+    s.busy = true; s.err = "";
+    try {
+      await lpPost(`/api/loop/${encodeURIComponent(name)}`, on ? { on, until } : { on });
+      s.sent = { on, until, at: Date.now() };
+      if (on) s.pick = pick; else s.times = false;
+    } catch (e) { s.err = e.message; s.times = false; }
+    s.busy = false; pdRedraw();
+  }
+  document.addEventListener("click", (ev) => {
+    const b = ev.target.closest && ev.target.closest("#plan-docs [data-lp]");
+    if (!b) return;
+    const name = b.closest("article[data-doc]").dataset.doc, s = lpOf(name), doc = pdDoc(name), l = lpView(name, doc);
+    if (b.dataset.lp === "sw") {
+      if (l && l.on) lpSet(name, false);
+      else { s.times = true; lpSet(name, true, "8am"); }
+    } else if (b.dataset.lp === "until") { s.times = !s.times; pdRedraw(); }
+    else if (b.dataset.lp === "time") { s.times = false; lpSet(name, true, b.dataset.k); pdRedraw(); }
+    else if (b.dataset.lp === "list") lpOpen(name);
+    else if (b.dataset.lp === "need") lpOpen(name, true);   // the waiting item is listed first on the decisions screen, opened
+  });
+  const lpv = { open: false, name: "", data: null, err: "", row: "", asking: "", draft: "", busy: false, timer: 0, h: "", need: false };
+  async function lpLoad() {
+    const name = lpv.name;
+    try {
+      const r = await fetch(`/api/loop/${encodeURIComponent(name)}/decisions`, { cache: "no-store" });
+      if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+      const d = await r.json();
+      if (lpv.name === name) {
+        lpv.data = d; if (!lpv.busy) lpv.err = "";
+        if (lpv.need) { const p = d.records.find((x) => x.parked && !x.overruled); if (p) lpv.row = p.id; lpv.need = false; }
+      }
+    } catch (e) { if (lpv.name === name) lpv.err = `The decisions could not be read: ${e.message}`; }
+    lpvDraw();
+  }
+  function lpvDraw() {
+    if (!lpv.open) return;
+    const root = $("lpv"), d = lpv.data, recs = (d && d.records) || [], doc = pdDoc(lpv.name), l = doc && doc.loop;
+    const row = (k, v, extra) => (v ? `<dt>${k}</dt><dd>${esc(v)}${extra || ""}</dd>` : "");
+    let h = `<div class="lpvin"><button type="button" class="lpback" data-lpv="back">‹ Activity</button><div><h2>${esc((doc && doc.label) || lpv.name)}</h2>`;
+    if (d) h += `<div class="lpsub">${recs.filter((r) => !r.parked).length} decided by the stand-in${l && l.since ? ` since ${esc(lpHm(l.since))}` : ""}</div>`;
+    h += `</div>`;
+    if (lpv.err) h += `<p class="lperr">${esc(lpv.err)}</p>`;
+    if (!d && !lpv.err) h += `<p class="lpsub">Reading…</p>`;
+    for (const r of recs) {
+      const open = lpv.row === r.id;
+      h += `<div class="lpd${open ? " open" : ""}" data-id="${esc(r.id)}"><button type="button" class="lpq" data-lpv="row" aria-expanded="${open}"><span><small>${esc(r.question)}</small><b>${esc(r.choice || "Needs you")}</b>` +
+        (r.overruled ? `<em>${r.parked ? "Answered" : "Overruled"}${r.overruled.text ? ": " + esc(r.overruled.text) : ""}</em>` : "") + `</span><span aria-hidden="true">${open ? "⌄" : "›"}</span></button>`;
+      if (open) {
+        h += `<dl>${row("Why", r.why)}${row("Serves", r.serves)}${row("Evidence", r.evidence)}${row("Against", r.against)}${row("Reply", r.reply)}${row("Changes if", r.changes_if)}${row("Undo", r.undo)}</dl>`;
+        const say = r.parked ? "Your answer" : "What instead? (optional)";
+        if (!r.overruled) h += `<div class="lpo">` + (lpv.asking === r.id
+          ? `<input type="text" data-lpv="text" maxlength="500" placeholder="${say}" aria-label="${say}"><button type="button" data-lpv="send">${r.parked ? "Send answer" : "Send overrule"}</button>`
+          : `<button type="button" data-lpv="ask">${r.parked ? "Answer" : "Overrule"}</button>`) + `</div>`;
+      }
+      h += `</div>`;
+    }
+    h += `</div>`;
+    if (h === lpv.h) return;
+    const y = root.scrollTop, a = document.activeElement, typing = a && a.dataset.lpv === "text", sel = typing ? [a.selectionStart, a.selectionEnd] : null;
+    lpv.h = h; root.innerHTML = h; root.scrollTop = y;
+    const i = root.querySelector('input[data-lpv="text"]');
+    if (i) { i.value = lpv.draft; if (typing) { i.focus({ preventScroll: true }); i.setSelectionRange(sel[0], sel[1]); } }
+  }
+  function lpOpen(name, need) {
+    Object.assign(lpv, { open: true, name, data: null, err: "", row: "", asking: "", draft: "", h: "", need: !!need });
+    try { history.pushState(Object.assign({}, history.state, { loop: 1 }), "", location.href); } catch (e) {}
+    $("lpv").hidden = false; $("lpv").scrollTop = 0;
+    lpvDraw(); lpLoad();
+    clearInterval(lpv.timer); lpv.timer = setInterval(lpLoad, 5000);
+  }
+  function lpHide() {
+    if (!lpv.open) return;
+    lpv.open = false; clearInterval(lpv.timer); $("lpv").hidden = true; $("lpv").innerHTML = "";
+  }
+  window.addEventListener("popstate", () => { if (lpv.open && !(history.state && history.state.loop)) lpHide(); });
+  $("lpv").addEventListener("input", (ev) => { if (ev.target.dataset.lpv === "text") lpv.draft = ev.target.value; });
+  $("lpv").addEventListener("click", async (ev) => {
+    const b = ev.target.closest("[data-lpv]");
+    if (!b) return;
+    const k = b.dataset.lpv, id = b.closest(".lpd") && b.closest(".lpd").dataset.id;
+    if (k === "back") return history.back();
+    if (k === "row") { lpv.row = lpv.row === id ? "" : id; lpv.asking = ""; lpv.draft = ""; }
+    else if (k === "ask") { lpv.asking = id; lpv.draft = ""; }
+    else if (k === "send" && !lpv.busy) {
+      lpv.busy = true; lpv.err = "";
+      try { await lpPost(`/api/loop/${encodeURIComponent(lpv.name)}/overrule`, { id, text: lpv.draft }); lpv.asking = ""; lpv.draft = ""; lpv.busy = false; return lpLoad(); }
+      catch (e) { lpv.err = `Not overruled: ${e.message}`; lpv.busy = false; }
+    }
+    lpvDraw();
+  });
   function renderCorr(st) {   // the section: shown when there are documents (not for an MCP feed or an older server)
     const b = st.plan_docs;
     setFlag($("sec-plans"), "nopl", !Array.isArray(b) || !b.length);
