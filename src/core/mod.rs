@@ -11,6 +11,7 @@ pub mod state;
 pub mod tap_only;
 pub mod tree;
 pub mod units;
+pub mod userbus;
 pub mod versions;
 pub mod when;
 

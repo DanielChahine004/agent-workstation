@@ -591,7 +591,7 @@ pub fn restart_later(cfg: &Config, home: &Path) -> R<()> {
             std::thread::sleep(Duration::from_secs(1));
             let r = if m.kind == super::install::Kind::Systemd {
                 let unit = format!("{}-switch-{}", m.units.first().map(|u| u.trim_end_matches(".service")).unwrap_or("jobs"), std::process::id());  // fallback: a manifest with no unit names uses a generic transient unit name
-                let mut c = std::process::Command::new("systemd-run");
+                let mut c = crate::core::userbus::command("systemd-run");
                 c.args(["--user", "--collect", "--quiet", "--wait", &format!("--unit={unit}")]);
                 for (k, val) in std::env::vars().filter(|(k, _)| k.starts_with("JOB_") || k.starts_with("JOBS_") || k.starts_with("JOBRS_") || matches!(k.as_str(), "PATH" | "HOME" | "TZ" | "XDG_CONFIG_HOME" | "XDG_STATE_HOME" | "XDG_DATA_HOME")) {
                     c.arg(format!("--setenv={k}={val}"));

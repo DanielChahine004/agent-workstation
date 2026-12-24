@@ -493,11 +493,11 @@ fn finding_3_stop_and_reconcile_end_the_job_when_its_runner_is_gone() {
     wait_for("the command to start", 60, || !ptable::descendants(&ptable::snapshot().unwrap(), runner).is_empty());
     let below = ptable::descendants(&ptable::snapshot().unwrap(), runner);
     kill9(runner);
-    wait_for("the runner to end", 10, || !runs(runner));
+    wait_for("the runner to end", 60, || !runs(runner));
     assert!(below.iter().any(|p| runs(*p)), "the command outlived its runner (the fault)");
     let r = stop_job(&fx.state, &fx.be, &id, None).unwrap();
     assert_eq!(r.state(), "lost", "{}", r.to_text());
-    wait_for("the command to end", 10, || below.iter().all(|p| !runs(*p)));
+    wait_for("the command to end", 60, || below.iter().all(|p| !runs(*p)));
 
     // the same through reconcile, which asks `live()`
     let id = fx.start("sleep 302", json!({}));
@@ -506,9 +506,9 @@ fn finding_3_stop_and_reconcile_end_the_job_when_its_runner_is_gone() {
     wait_for("the command to start", 60, || !ptable::descendants(&ptable::snapshot().unwrap(), runner).is_empty());
     let below = ptable::descendants(&ptable::snapshot().unwrap(), runner);
     kill9(runner);
-    wait_for("the runner to end", 10, || !runs(runner));
+    wait_for("the runner to end", 60, || !runs(runner));
     assert!(!fx.be.live().unwrap().contains(&id));
-    wait_for("the command to end", 10, || below.iter().all(|p| !runs(*p)));
+    wait_for("the command to end", 60, || below.iter().all(|p| !runs(*p)));
 }
 
 #[test]

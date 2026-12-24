@@ -3,6 +3,7 @@
 //! control group) does not end it; a Windows session is a cmd.exe window running PowerShell.
 
 use super::{err, validate, GoPaths, Hooks, SgError, Store};
+use crate::core::userbus;
 use regex::Regex;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -168,12 +169,11 @@ pub fn launch(rec: &Value, paths: &GoPaths, run: &dyn Runner, get_env: &dyn Fn(&
     let g = |k: &str| rec.get(k).and_then(Value::as_str).unwrap_or("").to_string(); // fallback: a missing or non-text field reads as empty, as Python's `.get(k) or ''`
     if g("place") == "wsl" {
         let binary = newest_binary(&paths.cli_dir)?;
-        let Some(xdg) = get_env("XDG_RUNTIME_DIR").filter(|x| !x.is_empty()) else {
-            // systemd-run --user finds the user's systemd through it
-            return err(500, "cannot start a scope: XDG_RUNTIME_DIR is not set in the dashboard's environment");
-        };
+        // systemd-run --user finds the user's systemd through XDG_RUNTIME_DIR
+        let filled = userbus::filled_vars(get_env, userbus::uid()).or_else(|e| err(500, format!("cannot start a scope: {e}")))?;
         let mut env = clean_env(get_env)?;
-        env.push(("XDG_RUNTIME_DIR".into(), xdg));
+        env.extend(get_env("XDG_RUNTIME_DIR").filter(|x| !x.is_empty()).map(|x| ("XDG_RUNTIME_DIR".to_string(), x)));
+        env.extend(filled.into_iter().map(|(k, v)| (k.to_string(), v)));
         let argv = wsl_argv(rec, &binary.to_string_lossy(), &clean_env(get_env)?);
         match run.run(&argv, &env, 30) {
             Ok((0, ..)) => {}

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Re-records the three goldens of the page (001, 003, 004) after a change in web/, in one step: builds the pinned source from THIS checkout's
+# Re-records the goldens of the page files (index 001 003 004, sw.js 007, map.js 009) after a change in web/, in one step: builds the pinned source from THIS checkout's
 # web/, captures from it, copies the answers and updates _source.json. Run it for every change of web/index.html, web/map.js or web/sw.js.
 #   COMPAT_PY_ROOT=<Python workstation repo> rerecord_index.sh DEST "what changed"
 # DEST (new folder) gets src/ (pass it on as --src) and cap/.
@@ -12,7 +12,7 @@ base=$(sed -n 's/^# *base commit: *//p' "$here/BASE_COMMIT")
 mkdir -p "$dest"
 head=$(sh "$here/make_pinned_src.sh" "$base" "$dest/src" | tail -1)
 python3 "$here/capture_http.py" --src "$dest/src" --out "$dest/cap"
-for f in 001_root 003_index_html 004_index_gzip; do cp "$dest/cap/$f.json" "$here/golden/$f.json"; done
+for f in 001_root 003_index_html 004_index_gzip 007_sw_js 009_map_js; do cp "$dest/cap/$f.json" "$here/golden/$f.json"; done
 python3 - "$here/golden/_source.json" "$head" "$why" <<'PY'
 import json, sys, time
 p, head, why = sys.argv[1:]

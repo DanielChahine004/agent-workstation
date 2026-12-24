@@ -6,10 +6,9 @@ use super::{cgroup, oom};
 use crate::core::config::Config;
 use crate::core::record::JobRecord;
 use crate::core::state::{guard_unit, State};
-use crate::core::{Error, Result};
+use crate::core::{userbus, Error, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 /// Name of the jobs slice a project slice belongs to: `jobs-proj.slice` -> `jobs.slice`, `jobrs-test.slice` -> `jobrs.slice`
@@ -68,7 +67,7 @@ impl Systemd {
     }
 
     fn systemctl(&self, args: &[&str], limit: Option<Duration>) -> Result<proc::Out> {
-        proc::run(Command::new("systemctl").arg("--user").args(args), limit)
+        proc::run(userbus::command("systemctl").arg("--user").args(args), limit)
     }
 
     /// The `systemd-run` arguments for a job (job.py:13362-13392, plus `JOB_CONFIG` and the resolved state folder).
@@ -120,7 +119,7 @@ impl Systemd {
     /// Stop the program with the missing item named unless this machine can run the `Systemd` back-end: systemd 246 or
     /// newer, cgroup v2, and `cpu` and `memory` delegated to the user manager.
     pub fn check_support() -> Result<()> {
-        let v = proc::run(Command::new("systemd-run").arg("--version"), Some(Duration::from_secs(10)))?;
+        let v = proc::run(userbus::command("systemd-run").arg("--version"), Some(Duration::from_secs(10)))?;
         let bad = || Error::Other(format!("cannot read the systemd version from {:?}", v.stdout.lines().next()));
         let n: u32 = v.stdout.split_whitespace().nth(1).ok_or_else(bad)?.parse().map_err(|_| bad())?;
         if n < 246 {
@@ -130,7 +129,7 @@ impl Systemd {
         if !ctl.exists() {
             return Err(Error::Other(format!("{} is missing: cgroup v2 is required", ctl.display())));
         }
-        let m = proc::run(Command::new("systemctl").args(["--user", "show", "-p", "ControlGroup", "--value", "--", "-.slice"]), Some(Duration::from_secs(10)))?;
+        let m = proc::run(userbus::command("systemctl").args(["--user", "show", "-p", "ControlGroup", "--value", "--", "-.slice"]), Some(Duration::from_secs(10)))?;
         let cg = m.stdout.trim();
         if !m.succeeded() || cg.is_empty() {
             return Err(Error::Other(format!("cannot reach the user systemd manager: {}", m.stderr.trim())));
@@ -224,7 +223,7 @@ impl Backend for Systemd {
     fn launch(&self, rec: &JobRecord) -> std::result::Result<(), LaunchError> {
         guard_unit("start", &self.unit(rec.id()))?;
         let args = self.launch_args(rec)?;
-        let o = proc::run(Command::new("systemd-run").args(&args), Some(Duration::from_secs(30)))?;
+        let o = proc::run(userbus::command("systemd-run").args(&args), Some(Duration::from_secs(30)))?;
         if o.succeeded() {
             Ok(())
         } else {
@@ -537,7 +536,7 @@ mod tests {
 
     #[test]
     fn this_machine_supports_the_backend() {
-        if std::process::Command::new("systemctl").args(["--user", "show-environment"]).output().is_ok_and(|o| o.status.success()) {
+        if userbus::command("systemctl").args(["--user", "show-environment"]).output().is_ok_and(|o| o.status.success()) {
             Systemd::check_support().unwrap();
         } else {
             eprintln!("skipped this_machine_supports_the_backend: needs a systemd user manager (systemctl --user), and none answers here");
