@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 const PATTERN: &str = concat!(
     r"\b(merg\w*|delet\w*|remov\w*|wipe\w*|drop\w*|force[- ]?push\w*|--force|force\b|rewrit\w* history|",
     r"reset --hard|migrat\w*|upstream|post\w*|publish\w*|shut ?down|wsl --shutdown|stop\w* .{0,20}jobs?|",
-    r"--force-mem|objective)\b",
+    r"--force-mem|objectives?)\b",
 );
 
 /// Who sent an answer.
@@ -34,7 +34,7 @@ mod tests {
 
     #[test]
     fn any_one_text_is_enough_and_word_starts_count() {
-        for t in ["Merge it?", "deleted", "Force-push?", "force push", "run with --force-mem", "wsl --shutdown", "stop the other jobs", "change the OBJECTIVE"] {
+        for t in ["Merge it?", "deleted", "Force-push?", "force push", "run with --force-mem", "wsl --shutdown", "stop the other jobs", "change the OBJECTIVE", "Update the objectives."] {
             assert!(needs_tap(&["harmless", t]), "{t}");
         }
         assert!(!needs_tap(&["Which way?", "left", "emerge", "enforced", "compost"]));
