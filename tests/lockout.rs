@@ -268,3 +268,175 @@ fn a_real_unit_cannot_read_the_folder_unless_it_scores() {
     assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
     assert!(log.contains("\nthe-held-out-truth\n"), "{log}");
 }
+
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_job_outside_any_project_searches_nothing() {
+    let mut fx = Fx::new("noproject", "posix");
+    // outside this checkout: under it, its .git would make the folder part of a project
+    let home = std::env::temp_dir().join(format!("jobrs-test-noproject-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    // removed even when the test fails: 300 000 files are not left behind
+    let _gone = RemoveOnDrop(home.clone());
+    let cwd = home.join("scratch");
+    for i in 0..300 {
+        let d = cwd.join(format!("d{i}"));
+        std::fs::create_dir_all(&d).unwrap();
+        for j in 0..1000 {
+            std::fs::File::create(d.join(format!("f{j}"))).unwrap();
+        }
+    }
+    std::fs::create_dir_all(cwd.join(named("data"))).unwrap();
+    assert!(!cwd.ancestors().any(|d| d.join("plan").is_dir() || d.join(".git").exists()), "the fixture must be outside every project: {}", cwd.display());
+    let started = std::time::Instant::now();
+    let o = fx.cmd(&Fx::run_args(&["--wait"], &["echo", "ran"])).current_dir(&cwd).env("HOME", &home).output().unwrap();
+    let took = started.elapsed();
+    let id = fx.keep(&o);
+    let err = text(&o.stderr);
+    println!("job run in a folder of 300 000 entries outside any project: {took:?}\n{err}");
+    assert!(o.status.success(), "{}{err}", text(&o.stdout));
+    let r = fx.show(&id);
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    let lines: Vec<&str> = err.lines().filter(|l| l.contains("not inside a project")).collect();
+    assert_eq!(lines, ["job run: not inside a project: no folders searched"], "{err}");
+    assert_eq!((&r["sealed_hidden"], &r["sealed_note"]), (&paths(&[]), &Value::from("not inside a project: no folders searched")));
+}
+
+// ---------------------------------------------------------------- the ways round that an independent review found
+
+fn git(dir: &Path, args: &[&str]) {
+    let o = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@example.org"]).args(args).env_remove("GIT_DIR").output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", text(&o.stderr));
+}
+
+/// `job run` from `cwd` must be refused (posix) naming every one of `want`.
+fn refused_naming(fx: &mut Fx, cwd: &Path, want: &[&Path]) {
+    let o = fx.cmd(&Fx::run_args(&["--wait"], &["echo", "x"])).current_dir(cwd).output().unwrap();
+    fx.keep(&o);
+    let err = text(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "in {}: {}{err}", cwd.display(), text(&o.stdout));
+    for w in want {
+        assert!(err.contains(&w.display().to_string()), "in {}: no {} in {err}", cwd.display(), w.display());
+    }
+}
+
+#[test]
+fn a_nested_plan_or_clone_does_not_narrow_the_search() {
+    let mut fx = Fx::new("narrow", "posix");
+    let data = fx.truth(&named("data"));
+    let sub = fx.work.join("sub");
+    std::fs::create_dir_all(sub.join("plan")).unwrap();
+    refused_naming(&mut fx, &sub, &[&data]);
+    let clone = fx.work.join("tools/lib");
+    std::fs::create_dir_all(&clone).unwrap();
+    git(&clone, &["init", "-q"]);
+    refused_naming(&mut fx, &clone, &[&data]);
+}
+
+#[test]
+fn a_link_with_a_matching_name_hides_its_target() {
+    let mut fx = Fx::new("link", "posix");
+    let outside = fx.dir.join("outside/store");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, fx.work.join(named("ext"))).unwrap();
+    let work = fx.work.clone();
+    refused_naming(&mut fx, &work, &[&outside]);
+}
+
+#[test]
+fn no_depth_limit_and_no_skipped_name_hides_a_folder_from_the_search() {
+    let mut fx = Fx::new("deep", "posix");
+    let deep = fx.truth(&format!("a/b/c/d/e/f/g/h/i/j/{}", named("deep")));
+    let skipped: Vec<PathBuf> = ["target", "node_modules", ".pixi"].iter().map(|s| fx.truth(&format!("{s}/x/{}", named("run")))).collect();
+    let inside_git = fx.truth(&format!(".git-is-not-searched/.git/{}", named("obj")));
+    let work = fx.work.clone();
+    refused_naming(&mut fx, &work, &[&deep, &skipped[0], &skipped[1], &skipped[2]]);
+    let o = fx.job(&Fx::run_args(&[], &["echo", "x"]));
+    assert!(!text(&o.stderr).contains(&inside_git.display().to_string()), "{}", text(&o.stderr));
+}
+
+#[test]
+fn a_file_git_tracks_in_a_matching_folder_stops_the_run() {
+    let mut fx = Fx::new("tracked", "posix");
+    let data = fx.truth(&named("data"));
+    let work = fx.work.clone();
+    git(&work, &["init", "-q"]);
+    git(&work, &["add", "-f", data.join("truth.txt").to_str().unwrap()]);
+    let (o, _) = fx.run(&["--allow-sealed-readable"], &["echo", "x"]);
+    let err = text(&o.stderr);
+    assert_eq!(o.status.code(), Some(1), "{}{err}", text(&o.stdout));
+    assert!(err.contains("job run: refused: git tracks") && err.contains(&data.join("truth.txt").display().to_string()), "{err}");
+    let (o, _) = fx.run(&["--wait", "--score"], &["echo", "x"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+}
+
+#[test]
+fn a_folder_made_while_an_after_job_waits_stops_it_where_it_cannot_be_hidden() {
+    let mut fx = Fx::new("after-posix", "posix");
+    let later = fx.work.join(named("later"));
+    let file = later.join("truth.txt").display().to_string();
+    let (o, a) = fx.run(&[], &["sh", "-c", &format!("sleep 3; mkdir -p '{}'; echo the-held-out-truth > '{file}'", later.display())]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let (o, b) = fx.run(&["--wait", "--after", &a], &["cat", &file]);
+    let log = text(&fx.job(&["logs", &b]).stdout);
+    assert!(!o.status.success() && !log.contains("\nthe-held-out-truth"), "{log}");
+    assert!(fx.show(&b)["note"].as_str().unwrap().contains(&later.display().to_string()), "{}", fx.show(&b));
+}
+
+#[test]
+fn a_real_after_job_cannot_read_a_folder_made_while_it_waited() {
+    if common::skip_without_systemd("a_real_after_job_cannot_read_a_folder_made_while_it_waited") {
+        return;
+    }
+    let mut fx = Fx::new("after-unit", "");
+    // one folder is there at registration and is removed and made again by the first job: its mount goes with the removal
+    let again = fx.truth(&named("again"));
+    let later = fx.work.join(format!("a b/{}", named("later")));
+    let (later_file, again_file) = (later.join("truth.txt").display().to_string(), again.join("truth.txt").display().to_string());
+    let make = format!("sleep 3; rm -r '{}'; for d in '{}' '{}'; do mkdir -p \"$d\"; echo the-held-out-truth > \"$d/truth.txt\"; done", again.display(), again.display(), later.display());
+    let (o, a) = fx.run(&["--score"], &["sh", "-c", &make]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    // the plain read, then the ways a job might take the cover off again
+    let read = format!(
+        "cat '{later_file}' '{again_file}'; umount '{0}'; chmod 700 '{0}'; unshare -Urm umount '{0}'; cat /proc/$PPID/root'{later_file}'; cat '{later_file}'; id -u",
+        later.display()
+    );
+    let (_, b) = fx.run(&["--wait", "--after", &a], &["sh", "-c", &read]);
+    let log = text(&fx.job(&["logs", &b]).stdout);
+    println!("after job:\n{log}");
+    assert!(log.contains("Permission denied") && !log.contains("\nthe-held-out-truth"), "{log}");
+    assert!(log.contains(&format!("\n{}\n", rustix::process::getuid().as_raw())), "the job keeps its user: {log}");
+    let hidden = fx.show(&b)["sealed_hidden"].clone();
+    assert_eq!(hidden, paths(&[&later, &again]), "{log}");
+}
+
+#[test]
+fn a_real_job_cannot_reach_a_score_run_by_dropping_job_id() {
+    if common::skip_without_systemd("a_real_job_cannot_reach_a_score_run_by_dropping_job_id") {
+        return;
+    }
+    let mut fx = Fx::new("scrubbed", "");
+    let data = fx.truth(&named("data"));
+    let file = data.join("truth.txt").display().to_string();
+    let job = env!("CARGO_BIN_EXE_job");
+    let (o, held) = fx.run(&["--hold", "--score"], &["cat", &file]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let inner = format!(
+        "j='env -u JOB_ID {job}'; $j run --why inner --step none --eta 1m --mem 1G --score --wait -- cat '{file}'; echo run=$?; $j start {held}; echo start=$?; $j hold-ok {held}; echo ok=$?; $j again {held}; echo again=$?"
+    );
+    let (_, id) = fx.run(&["--wait"], &["sh", "-c", &inner]);
+    let log = text(&fx.job(&["logs", &id]).stdout);
+    println!("inside a job, JOB_ID dropped:\n{log}");
+    for line in ["run=1", "start=1", "ok=1", "again=1"] {
+        assert!(log.contains(&format!("\n{line}\n")), "{line}: {log}");
+    }
+    assert!(!log.contains("\nthe-held-out-truth") && log.contains("a scoring run may not start inside another job"), "{log}");
+    assert_eq!((fx.show(&held)["state"].as_str(), fx.records()), (Some("held"), 2));
+}

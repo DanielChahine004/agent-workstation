@@ -1,6 +1,7 @@
 //! The runner (`job _exec ID`): runs inside the job's unit. It waits for `--after` jobs, memory and the GPU, runs the command
 //! with its output in the log, and writes the end state (job.py:13429 `cmd_exec`).
 
+use super::lockout;
 use super::backend::{Backend, OomSnapshot};
 use super::gpu::{wait_for_gpu, GpuProbe, NvidiaSmi, Turn};
 use super::on;
@@ -255,6 +256,20 @@ fn round1(x: f64) -> f64 {
     format!("{x:.1}").parse().expect("a formatted float parses")
 }
 
+/// The folders to hide from the command of job `id` as it starts, searched now and written to its record. None without a
+/// rule or for a `--score` job. A back-end that cannot hide them fails the job unless it was let through.
+fn hidden_at_start(ctx: &Ctx, id: &str) -> Result<Vec<String>> {
+    let rec = ctx.state.read_job(id)?;
+    let (Some(file), false) = (&ctx.cfg.sealed_rule, rec.bool("score") == Some(true)) else { return Ok(vec![]) };
+    let found = lockout::search(&lockout::Rule::load(file)?, &ctx.cfg.project_roots, ctx.home, Path::new(need_str(&rec, "cwd")?))?.map_err(Error::Other)?;
+    let posix = ctx.be.kind() == "posix";
+    if posix && !found.folders.is_empty() && rec.bool(lockout::ALLOWED) != Some(true) {
+        return Err(Error::Other(format!("sealed folders, which this machine cannot hide, are there now: {}", found.folders.join(", "))));
+    }
+    ctx.state.update_job(id, |r| r.set(lockout::HIDDEN, serde_json::json!(found.folders)))?;
+    Ok(if posix { vec![] } else { found.folders })
+}
+
 /// Run one job to its end state. `Ok` means the end (or a stop, a skip, back to held) is recorded.
 pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     let state = ctx.state;
@@ -445,10 +460,17 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         log.write_all(header.as_bytes()).map_err(|e| Error::io("write", &state.log_path(id), e))?;
     }
     let log_err = log.try_clone().map_err(|e| Error::io("duplicate", &state.log_path(id), e))?;
-    let mut cmd = Command::new("/bin/bash");
-    cmd.arg("-c")
-        .arg(need_str(&rec, "cmd")?)
-        .current_dir(need_str(&rec, "cwd")?)
+    // searched again now, after every wait: what was made while the job waited is hidden too
+    let folders = hidden_at_start(ctx, id)?;
+    let shell = ["/bin/bash", "-c", need_str(&rec, "cmd")?];
+    let mut cmd = if folders.is_empty() {
+        let mut c = Command::new(shell[0]);
+        c.args(&shell[1..]);
+        c
+    } else {
+        lockout::hidden_command(&folders, &shell)
+    };
+    cmd.current_dir(need_str(&rec, "cwd")?)
         .env_clear()
         .envs(&envmap)
         .stdin(Stdio::null())

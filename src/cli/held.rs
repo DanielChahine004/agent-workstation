@@ -177,14 +177,14 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
         ));
     }
     if chain.iter().any(|r| r.bool("score") == Some(true)) {
-        if let Some(why) = scoring_inside_job() {
+        if let Some(why) = scoring_inside_job(ctx)? {
             return Ok((false, why));
         }
     }
     let be = ctx.be()?;
     let disks = if chain.iter().any(|r| r.f64("disk").is_some_and(|d| d != 0.0)) { Some(preflight::read_disks(&ctx.cfg)?) } else { None };
     // searched again now: folders made since the job was registered are hidden too
-    let mut hidden: HashMap<String, Option<Vec<String>>> = HashMap::new();
+    let mut hidden: HashMap<String, Option<lockout::Found>> = HashMap::new();
     for r in &chain {
         let why = if ctx.state.env_path(r.id()).exists() {
             None
@@ -200,8 +200,8 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
             None => {
                 let cwd = r.str("cwd").ok_or_else(|| Error::Record(format!("{}: record has no `cwd`", r.id())))?;
                 match lockout_of(ctx, Path::new(cwd), r.bool("score") == Some(true), r.bool(lockout::ALLOWED) == Some(true))? {
-                    Ok(folders) => {
-                        hidden.insert(r.id().to_string(), folders);
+                    Ok(found) => {
+                        hidden.insert(r.id().to_string(), found);
                         None
                     }
                     Err(refused) => Some(refused),
@@ -285,11 +285,14 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
                     c.set("force_mem", true);
                 }
                 c.remove("blocked");
-                // fallback: a scoring job, or no rule configured, hides nothing, and a list from registration is dropped
-                match hidden.remove(c.id()).flatten() {
-                    Some(folders) => c.set(lockout::HIDDEN, json!(folders)),
-                    None => {
-                        c.remove(lockout::HIDDEN);
+                // what registration found is replaced; a scoring job, or no rule configured, records nothing
+                c.remove(lockout::HIDDEN);
+                c.remove(lockout::NOTE_KEY);
+                // fallback: nothing was found to record for a scoring job or with no rule
+                if let Some(found) = hidden.remove(c.id()).flatten() {
+                    c.set(lockout::HIDDEN, json!(found.folders));
+                    if let Some(note) = found.note {
+                        c.set(lockout::NOTE_KEY, note);
                     }
                 }
                 ctx.state.write_job(&g, &mut c)?;
@@ -408,6 +411,11 @@ pub fn again_job(ctx: &Ctx, id: &str, notes: &mut Vec<String>) -> Res<(bool, Str
     if src.is_live() {
         return Ok((false, format!("{id} is still {}", src.state())));
     }
+    if src.bool("score") == Some(true) {
+        if let Some(why) = scoring_inside_job(ctx)? {
+            return Ok((false, why));
+        }
+    }
     let new = when::new_job_id()?;
     let mut rec = JobRecord::from_value(json!({"id": "x", "state": "held"}))?;
     rec.remove("id");
@@ -483,6 +491,12 @@ pub fn again_job(ctx: &Ctx, id: &str, notes: &mut Vec<String>) -> Res<(bool, Str
 
 /// Set a held job's `needs_ok` flag. `(ok, message)`.
 pub fn set_needs_ok(ctx: &Ctx, id: &str, value: bool) -> Res<(bool, String)> {
+    // `hold-ok` lets the idle runner start the job by itself
+    if !value && ctx.state.read_job_opt(id)?.is_some_and(|r| r.bool("score") == Some(true)) {
+        if let Some(why) = scoring_inside_job(ctx)? {
+            return Ok((false, why));
+        }
+    }
     let g = ctx.state.lock_db()?;
     let Some(mut rec) = ctx.state.read_job_opt(id)? else { return Ok((false, format!("no such job {id}"))) };
     if rec.state() != "held" {

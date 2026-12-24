@@ -1,20 +1,24 @@
 //! The lockout of sealed (held-out truth) folders: which folder names are sealed (a rule read from a JSON file), and where such
-//! folders are in a job's project. The `Systemd` back-end hides them from a job without `--score`; `Posix` cannot.
+//! folders are in a job's project. The `Systemd` back-end hides them from a job without `--score`: the unit with
+//! `InaccessiblePaths=`, and, searched again when the command starts, a mount over each ([`hidden_command`]). `Posix` cannot.
 
 use crate::core::record::JobRecord;
 use crate::core::{Error, Result};
 use regex::Regex;
 use serde_json::Value;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-/// Folder levels below the project that are searched.
-const MAX_DEPTH: usize = 8;
 /// A project with more entries than this stops the search with an error.
 const MAX_ENTRIES: usize = 200_000;
-/// Folders never searched: version control, build output, installed packages.
-const SKIP: [&str; 4] = [".git", "target", "node_modules", ".pixi"];
+/// The most tracked files a refusal names.
+const NAMED_TRACKED: usize = 20;
 /// Record key: the folders hidden from the job.
 pub const HIDDEN: &str = "sealed_hidden";
+/// Record key: why no folder was searched.
+pub const NOTE_KEY: &str = "sealed_note";
+/// The note of a job whose folder is in no project.
+pub const NO_PROJECT: &str = "not inside a project: no folders searched";
 /// Record key: a `Posix` job the user let run although it can read the folders.
 pub const ALLOWED: &str = "allow_sealed_readable";
 
@@ -38,31 +42,127 @@ impl Rule {
     }
 }
 
-/// The sealed folders of the projects rooted at `roots`, sorted, as the record holds them. A root inside a matching folder
-/// gives that folder.
-pub fn find_folders(rule: &Rule, roots: &[PathBuf]) -> Result<Vec<String>> {
-    let mut found = Vec::new();
-    for root in roots {
-        match root.ancestors().find(|a| rule.matches(a)) {
-            Some(a) => found.push(a.to_path_buf()),
-            None => found.extend(walk(rule, root, MAX_ENTRIES)?),
-        }
-    }
-    found.sort();
-    found.dedup();
-    found.into_iter().map(|p| p.into_os_string().into_string().map_err(|p| Error::Other(format!("cannot hide a folder whose path is not UTF-8: {p:?}")))).collect()
+/// What a search of a job's project found.
+#[derive(Debug, Default)]
+pub struct Found {
+    /// The folders to hide, sorted.
+    pub folders: Vec<String>,
+    /// Why nothing was searched, when nothing was.
+    pub note: Option<&'static str>,
 }
 
-/// Every sealed folder of the project rooted at `root`, sorted. Symlinks are not followed, and a matching folder is not
-/// searched further. A folder that cannot be listed is an error: the job might still read what is below it.
-fn walk(rule: &Rule, root: &Path, max_entries: usize) -> Result<Vec<PathBuf>> {
-    let (mut found, mut entries) = (Vec::new(), 0usize);
-    let mut todo = vec![(root.to_path_buf(), 0)];
-    while let Some((dir, depth)) = todo.pop() {
+/// The folders searched for a job in `cwd`: the outermost folder from `cwd` upwards that holds `plan/` or `.git`, not going
+/// as high as a configured project root or `home`; and the main checkout of every git worktree on the way, where untracked
+/// data lives. Empty when `cwd` is in no project.
+fn project_roots_of(cwd: &Path, project_roots: &[PathBuf], home: &Path) -> Result<Vec<PathBuf>> {
+    let mut stops = vec![PathBuf::from("/")];
+    for p in project_roots.iter().map(PathBuf::as_path).chain([home]) {
+        match std::fs::canonicalize(p) {
+            Ok(c) => stops.push(c),
+            // fallback: a project root that does not exist holds no job's folder
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::io("resolve", p, e)),
+        }
+    }
+    let marked: Vec<&Path> = cwd.ancestors().take_while(|a| !stops.iter().any(|s| s == a)).filter(|d| d.join("plan").is_dir() || d.join(".git").exists()).collect();
+    let Some(outermost) = marked.last() else { return Ok(vec![]) };
+    let mut roots = vec![outermost.to_path_buf()];
+    for d in &marked {
+        if d.join(".git").is_file() {
+            roots.extend(crate::cli::register::main_checkout("job run", d).map_err(|f| Error::Other(crate::cli::ctx::describe(&f)))?);
+        }
+    }
+    roots.sort();
+    roots.dedup();
+    Ok(roots)
+}
+
+/// Search the project of `cwd`. `Ok(Err(text))`: git tracks files in a matching folder, which no mount keeps from the job.
+pub fn search(rule: &Rule, project_roots: &[PathBuf], home: &Path, cwd: &Path) -> Result<std::result::Result<Found, String>> {
+    let roots = project_roots_of(cwd, project_roots, home)?;
+    if roots.is_empty() {
+        return Ok(Ok(Found { folders: vec![], note: Some(NO_PROJECT) }));
+    }
+    let (mut folders, mut repos) = (Vec::new(), Vec::new());
+    for root in &roots {
+        match root.ancestors().find(|a| rule.matches(a)) {
+            Some(a) => folders.push(a.to_path_buf()),
+            None => {
+                let w = walk(rule, root, MAX_ENTRIES)?;
+                folders.extend(w.folders);
+                repos.extend(w.repos);
+                // a project that is a folder of a larger repository: git lists the files below it
+                if root.ancestors().skip(1).any(|a| a.join(".git").exists()) {
+                    repos.push(root.clone());
+                }
+            }
+        }
+    }
+    repos.sort();
+    repos.dedup();
+    let mut tracked = Vec::new();
+    for repo in &repos {
+        tracked.extend(tracked_in_matching(rule, repo)?);
+    }
+    if !tracked.is_empty() {
+        tracked.sort();
+        tracked.dedup();
+        let more = tracked.len().saturating_sub(NAMED_TRACKED);
+        let named: Vec<String> = tracked.iter().take(NAMED_TRACKED).map(|p| p.display().to_string()).collect();
+        let more = if more > 0 { format!(" (and {more} more)") } else { String::new() };
+        return Ok(Err(format!(
+            "git tracks files in sealed folders, which `git show` would give the job: {}{more}. Take them out of git (`git rm --cached`; history keeps them until rewritten), or pass --score for a scoring run.",
+            named.join(", ")
+        )));
+    }
+    folders.sort();
+    folders.dedup();
+    let folders = folders.into_iter().map(|p| p.into_os_string().into_string().map_err(|p| Error::Other(format!("cannot hide a folder whose path is not UTF-8: {p:?}")))).collect::<Result<_>>()?;
+    Ok(Ok(Found { folders, note: None }))
+}
+
+/// The files git tracks below `dir` that lie in a matching folder.
+fn tracked_in_matching(rule: &Rule, dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut git = std::process::Command::new("git");
+    git.arg("-C").arg(dir).args(["ls-files", "-z"]).env("LC_ALL", "C");
+    for var in ["GIT_DIR", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"] {
+        git.env_remove(var);
+    }
+    let o = git.output().map_err(|e| Error::Other(format!("cannot run git to list the tracked files of {}: {e}", dir.display())))?;
+    if !o.status.success() {
+        let err = String::from_utf8_lossy(&o.stderr);
+        // fallback: a `.git` that leads to no repository (a removed worktree) tracks nothing git could give out
+        if err.contains("not a git repository") {
+            return Ok(vec![]);
+        }
+        return Err(Error::Other(format!("git cannot list the tracked files of {}: {}", dir.display(), err.trim())));
+    }
+    Ok(o.stdout
+        .split(|b| *b == 0)
+        .filter(|f| !f.is_empty())
+        .map(|f| PathBuf::from(std::ffi::OsStr::from_bytes(f)))
+        .filter(|f| f.parent().is_some_and(|p| p.iter().any(|part| rule.matches(Path::new(part)))))
+        .map(|f| dir.join(f))
+        .collect())
+}
+
+/// What [`walk`] found: the folders to hide and the folders that hold a `.git`.
+struct Walked {
+    folders: Vec<PathBuf>,
+    repos: Vec<PathBuf>,
+}
+
+/// Search all of the project rooted at `root`, but not inside `.git`. A matching folder is not searched further; a matching
+/// link gives the folder it points at; other links are not followed. A folder that cannot be listed is an error: the job
+/// might still read what is below it.
+fn walk(rule: &Rule, root: &Path, max_entries: usize) -> Result<Walked> {
+    let (mut found, mut repos, mut entries) = (Vec::new(), Vec::new(), 0usize);
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(dir) = todo.pop() {
         let list = match std::fs::read_dir(&dir) {
             Ok(l) => l,
             // fallback: a folder removed while the search runs holds nothing to hide
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && depth > 0 => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && dir != root => continue,
             Err(e) => return Err(Error::io("list", &dir, e)),
         };
         for entry in list {
@@ -71,6 +171,10 @@ fn walk(rule: &Rule, root: &Path, max_entries: usize) -> Result<Vec<PathBuf>> {
             if entries > max_entries {
                 return Err(Error::Other(format!("cannot search {} for sealed folders: it has more than {max_entries} entries (stopped at {entries})", root.display())));
             }
+            if entry.file_name() == ".git" {
+                repos.push(dir.clone());
+                continue;
+            }
             let path = entry.path();
             let kind = match entry.file_type() {
                 Ok(k) => k,
@@ -78,18 +182,53 @@ fn walk(rule: &Rule, root: &Path, max_entries: usize) -> Result<Vec<PathBuf>> {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(Error::io("read the type of", &path, e)),
             };
-            if !kind.is_dir() || SKIP.iter().any(|s| entry.file_name() == *s) {
-                continue;
-            }
-            if rule.matches(&path) {
-                found.push(path);
-            } else if depth + 1 < MAX_DEPTH {
-                todo.push((path, depth + 1));
+            if kind.is_symlink() && rule.matches(&path) {
+                match std::fs::canonicalize(&path) {
+                    Ok(target) if target.is_dir() => found.push(target),
+                    // the rule is about folders: a link to a file hides nothing
+                    Ok(_) => {}
+                    // fallback: a link that leads nowhere has nothing to hide now; the search runs again when the command starts
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(Error::io("resolve", &path, e)),
+                }
+            } else if kind.is_dir() {
+                if rule.matches(&path) {
+                    found.push(path);
+                } else {
+                    todo.push(path);
+                }
             }
         }
     }
     found.sort();
-    Ok(found)
+    Ok(Walked { folders: found, repos })
+}
+
+/// The script of [`hidden_command`]. It mounts an empty, unreadable, read-only folder over each one as the root of a user
+/// namespace, then moves to a second namespace with the job's own user, where those mounts are locked: the command cannot
+/// unmount or change them. `cd` makes a working folder that is now covered fail.
+const HIDE_SCRIPT: &str = r#"set -e
+u=$1; g=$2; shift 2
+while [ "$1" != -- ]; do /usr/bin/mount -t tmpfs -o ro,mode=000,size=4k none "$1"; shift; done
+shift
+cd "$PWD"
+exec /usr/bin/unshare -U -m --map-user="$u" --map-group="$g" -- "$@"
+"#;
+
+/// `argv` run with `folders` hidden from it and from all it starts. Used by the runner when the command starts, after any
+/// wait: the unit's own `InaccessiblePaths=` were fixed at registration.
+#[cfg(target_os = "linux")]
+pub fn hidden_command(folders: &[String], argv: &[&str]) -> std::process::Command {
+    let mut c = std::process::Command::new("/usr/bin/unshare");
+    c.args(["-U", "-r", "-m", "--", "/bin/sh", "-c", HIDE_SCRIPT, "sh"]);
+    c.args([rustix::process::getuid().as_raw().to_string(), rustix::process::getgid().as_raw().to_string()]);
+    c.args(folders).arg("--").args(argv);
+    c
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn hidden_command(folders: &[String], argv: &[&str]) -> std::process::Command {
+    unreachable!("only the Systemd back-end hides folders, and it runs on Linux: {folders:?} {argv:?}")
 }
 
 /// The folders a job's record says to hide from it: none for a `--score` job. A list that is not one of texts is an error.
@@ -134,24 +273,31 @@ mod tests {
         mk(&root, &format!("{word}ish"));
         mk(&root, &format!("un{word}"));
         std::fs::write(root.join(format!("file_{word}")), "a file, not a folder").unwrap();
-        for skipped in SKIP {
-            mk(&root, &format!("{skipped}/in_{word}"));
+        for searched in ["target", "node_modules", ".pixi"] {
+            want.push(mk(&root, &format!("{searched}/in_{word}")));
         }
+        want.sort();
+        mk(&root, &format!(".git/in_{word}"));
         let outside = mk(&d, &format!("elsewhere/out_{word}"));
         std::os::unix::fs::symlink(outside.parent().unwrap(), root.join("link")).unwrap();
-        std::os::unix::fs::symlink(&outside, root.join(format!("link_{word}"))).unwrap();
-        assert_eq!(walk(&rule(&d), &root, MAX_ENTRIES).unwrap(), want);
+        // a matching link gives its target; the plain link above is not followed
+        let target = mk(&d, "elsewhere/store");
+        std::os::unix::fs::symlink(&target, root.join(format!("link_{word}"))).unwrap();
+        std::os::unix::fs::symlink(d.join("nowhere"), root.join(format!("dangling_{word}"))).unwrap();
+        want.push(target);
+        want.sort();
+        let got = walk(&rule(&d), &root, MAX_ENTRIES).unwrap();
+        assert_eq!((got.folders, got.repos), (want, vec![root.clone()]));
     }
 
     #[test]
-    fn walk_stops_at_depth_8_and_counts_entries() {
+    fn walk_has_no_depth_limit_and_counts_entries() {
         let d = dir("lockout_bounds");
         let root = mk(&d, "proj");
-        let eighth = mk(&root, "1/2/3/4/5/6/7/at_sealed");
-        mk(&root, "a/b/c/d/e/f/g/h/below_sealed");
-        assert_eq!(walk(&rule(&d), &root, MAX_ENTRIES).unwrap(), vec![eighth]);
-        // 16 folders are listed above; a limit of 10 is passed
-        let e = walk(&rule(&d), &root, 10).unwrap_err().to_string();
+        let deep = mk(&root, &format!("1/2/3/4/5/6/7/8/9/10/11/at_{}", "sealed"));
+        assert_eq!(walk(&rule(&d), &root, MAX_ENTRIES).unwrap().folders, vec![deep]);
+        // 12 folders are made above; a limit of 10 is passed
+        let e = walk(&rule(&d), &root, 10).err().expect("over the limit").to_string();
         assert!(e.contains("more than 10 entries"), "{e}");
     }
 

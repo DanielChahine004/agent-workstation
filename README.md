@@ -161,10 +161,20 @@ Set `sealed_rule` (`JOB_SEALED_RULE`) in the config to a JSON file that says whi
 ```
 The pattern is searched for in each folder's own name (Rust `regex` syntax); other keys are ignored. A file that is missing or does not parse stops `job run`. Without the key nothing is hidden and `job run` says so.
 
-- `job run` searches the job's project (the folder above `--cwd` that holds `plan/` or `.git`, else `--cwd`; for a git worktree also the main checkout), 8 levels deep, skipping `.git`, `target`, `node_modules`, `.pixi` and symlinks. More than 200 000 entries is an error. `job show` lists what was found as `sealed_hidden`. A held job is searched again when it starts.
-- With systemd, the job's unit cannot open those folders. `--score` jobs can, and may not be started from inside a job.
+- `job run` searches the job's project: the outermost folder from `--cwd` upwards that holds `plan/` or `.git`, stopping below the project roots and `$HOME`, and the main checkout of a git worktree. All of it is searched except the inside of `.git`; a link whose name matches gives the folder it points at. More than 200 000 entries is an error. `job show` lists what was found as `sealed_hidden`. A job in no project (`$HOME`, a scratch folder) has nothing searched: `job run` says so and records it as `sealed_note`.
+- With systemd, the command cannot open those folders. They are searched again when it starts, after any wait (`--after`, `--queue`, the GPU, `--hold`).
+- A job without `--score` is refused when git tracks a file in such a folder.
+- `--score` jobs can read them. They may not be started, rerun or let start by themselves from inside a job, even with `JOB_ID` unset.
 - Without systemd (macOS, plain Linux) folders cannot be hidden: a job without `--score` in a project that has them is refused, unless `--allow-sealed-readable`.
-- What it does not stop: a folder made after the unit starts; a folder outside the job's project, or one reached by a command run from another `--cwd`; a job that sets another config, unsets `JOB_ID`, or starts its own `systemd-run` unit; an `--on` job's machine. It guards against a script reading the truth, not against one written to get round it.
+
+What it does not stop (it guards against a script reading the truth, not against one written to get round it):
+1. A folder made or moved in after the command starts.
+2. A folder outside the job's project: run `job run` with another `--cwd` and read by path.
+3. A link inside the project, without a matching name, to a matching folder outside it; a copy or hard link under another name.
+4. Earlier commits, other branches and stashes: `git show` reads them though `git ls-files` lists nothing.
+5. A job that sets another config or rule, starts its own `systemd-run` unit, or asks the dashboard to start a held `--score` job.
+6. Without systemd, unsetting `JOB_ID` gets a `--score` run.
+7. An `--on` job's machine.
 
 </details>
 

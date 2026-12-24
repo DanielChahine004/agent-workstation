@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `job run --on` limits for shared machines, new optional keys per machine: `gpu_only`, `max_threads`, `gpu_pick` with `gpu_mem_gb` (and `job run --gpu-mem`), `local_scratch`, `min_free_gb`.
-- Sealed folders: with the config key `sealed_rule` set, a job without `--score` cannot read the sealed folders of its project (systemd); without systemd such a job is refused unless `--allow-sealed-readable`. `job run --score` is refused inside another job. Without the key, `job run` warns that nothing is hidden.
+- Sealed folders: with the config key `sealed_rule` set, a job without `--score` cannot read the sealed folders of its project (systemd); without systemd such a job is refused unless `--allow-sealed-readable`. It is refused when git tracks a file in such a folder. `job run --score` is refused inside another job. Without the key, `job run` warns that nothing is hidden.
 - `job run` requires `--step ID` (a step of the project's `plan/tree.jsonl`, or `none`) and `--eta`; the record keeps the step and its short label. Records made before this still load and run again. A `job run` made by a running job may leave out both and takes that job's step.
 - `job run --queue`: when too little memory is free, the job waits for it instead of being refused.
 - `job step list --all` surveys every project's tree; steps take `--after ID`; `job step list --ready` lists the approved plans that may start.

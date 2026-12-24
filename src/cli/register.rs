@@ -1,7 +1,7 @@
 //! `job run`: check the request and write the job's record and environment file (job.py:13249 `register`).
 
 use super::args::Parsed;
-use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res};
+use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res, TEST_PREFIX};
 use super::text::{job_name, plain_problems, shlex_join, shlex_split};
 use crate::core::record::{is_job_id, JobRecord};
 use crate::core::tree::{self, TreeError};
@@ -200,7 +200,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 /// The main checkout of the git repository `cwd` is in: the parent of its common `.git` folder. None when `cwd` is in no
 /// repository, or the common folder is not a `.git` (a bare repository, a submodule), which has no main checkout beside it.
-pub(super) fn main_checkout(who: &str, cwd: &Path) -> Res<Option<PathBuf>> {
+pub(crate) fn main_checkout(who: &str, cwd: &Path) -> Res<Option<PathBuf>> {
     let mut git = std::process::Command::new("git");
     // `git -C` must answer for `cwd`, not for a repository a caller's hook points at; LC_ALL=C keeps the message readable below
     git.arg("-C").arg(cwd).args(["rev-parse", "--git-common-dir"]).env_remove("GIT_DIR").env_remove("GIT_COMMON_DIR").env("LC_ALL", "C");
@@ -237,45 +237,66 @@ fn find_tree(cwd: &Path) -> Res<Option<(PathBuf, tree::Tree)>> {
     }
 }
 
-/// Why a scoring run may not start here, or None: inside a job (`JOB_ID` is one of our ids) the fit that runs could start one
-/// and read what the lockout hides from it.
-pub fn scoring_inside_job() -> Option<String> {
-    let id = crate::core::config::real_env("JOB_ID").filter(|i| is_job_id(i))?;
-    Some(format!("a scoring run may not start inside another job (JOB_ID {id}): start it at top level"))
-}
-
-/// The folders searched for sealed folders for a job in `cwd`: the first folder from `cwd` upwards that holds `plan/` or
-/// `.git`, else `cwd`; for a git worktree also its main checkout, where untracked data lives.
-fn lockout_roots(cwd: &Path) -> Res<Vec<PathBuf>> {
-    // fallback: a job outside any project is searched from its working folder
-    let root = cwd.ancestors().find(|d| d.join("plan").is_dir() || d.join(".git").exists()).unwrap_or(cwd);
-    let mut roots = vec![root.to_path_buf()];
-    if root.join(".git").is_file() {
-        roots.extend(main_checkout(root)?);
+/// The unit prefixes that make a process part of a job. A debug build under `JOBRS_TEST_UNITS` counts test units only, so the
+/// test suite can itself run as a job; a release build ignores the variable.
+fn job_unit_prefixes(ctx: &Ctx) -> &'static [&'static str] {
+    if cfg!(debug_assertions) && ctx.test_units {
+        &[TEST_PREFIX]
+    } else {
+        &["job-", TEST_PREFIX]
     }
-    Ok(roots)
 }
 
-/// The sealed folders to record for a job in `cwd`. `Ok(None)`: no lockout (no rule configured, or a `--score` job).
-/// `Err(text)`: this back-end cannot hide them and the job may not read them. A rule that is set but cannot be read is an
-/// error for every job.
-pub fn lockout_of(ctx: &Ctx, cwd: &Path, score: bool, allowed: bool) -> Res<Result<Option<Vec<String>>, String>> {
+/// The job unit named in the text of `/proc/<pid>/cgroup`, if any.
+fn job_unit_in<'a>(cgroup: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+    cgroup.lines().flat_map(|l| l.split('/')).find(|part| {
+        part.strip_suffix(".service").is_some_and(|unit| prefixes.iter().any(|p| unit.strip_prefix(p).is_some_and(is_job_id)))
+    })
+}
+
+/// Why a scoring run may not start here, or None: inside a job, the fit that runs could start one and read what the lockout
+/// hides from it. A job is known by `JOB_ID` and, on Linux, by the unit its processes are in, which unsetting `JOB_ID` does not change.
+pub fn scoring_inside_job(ctx: &Ctx) -> Res<Option<String>> {
+    let refusal = |how: String| Ok(Some(format!("a scoring run may not start inside another job ({how}): start it at top level")));
+    if let Some(id) = crate::core::config::real_env("JOB_ID").filter(|i| is_job_id(i)) {
+        return refusal(format!("JOB_ID {id}"));
+    }
+    if cfg!(target_os = "linux") {
+        let path = Path::new("/proc/self/cgroup");
+        let text = std::fs::read_to_string(path).map_err(|e| crate::core::Error::io("read", path, e))?;
+        if let Some(unit) = job_unit_in(&text, job_unit_prefixes(ctx)) {
+            return refusal(format!("in the unit {unit}"));
+        }
+    }
+    Ok(None)
+}
+
+/// The lockout of a job in `cwd`. `Ok(None)`: none (no rule configured, or a `--score` job). `Err(text)`: the job may not run,
+/// because this back-end cannot hide the folders or git would give out what they hold. A rule that is set but cannot be read
+/// is an error for every job.
+pub fn lockout_of(ctx: &Ctx, cwd: &Path, score: bool, allowed: bool) -> Res<Result<Option<lockout::Found>, String>> {
     let Some(file) = &ctx.cfg.sealed_rule else { return Ok(Ok(None)) };
     let rule = lockout::Rule::load(file)?;
     if score {
         return Ok(Ok(None));
     }
-    let folders = lockout::find_folders(&rule, &lockout_roots(cwd)?)?;
-    if !folders.is_empty() && ctx.be()?.kind() == "posix" {
-        let list = folders.join(", ");
+    let found = match lockout::search(&rule, &ctx.cfg.project_roots, &ctx.home, cwd)? {
+        Ok(found) => found,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    if found.note.is_some() {
+        eprintln!("job run: {}", lockout::NO_PROJECT);
+    }
+    if !found.folders.is_empty() && ctx.be()?.kind() == "posix" {
+        let list = found.folders.join(", ");
         if !allowed {
             return Ok(Err(format!("this machine runs jobs without systemd, so it cannot hide sealed folders from a job: {list}. Pass --score for a scoring run, or --allow-sealed-readable to let the job read them.")));
         }
         eprintln!("job run: warning: --allow-sealed-readable: this job can read the sealed folders {list}");
-    } else if allowed && !folders.is_empty() {
+    } else if allowed && !found.folders.is_empty() {
         eprintln!("job run: --allow-sealed-readable has no effect here: the sealed folders are hidden from the job");
     }
-    Ok(Ok(Some(folders)))
+    Ok(Ok(Some(found)))
 }
 
 /// Check `--step id` against the tree [`find_tree`] gives for `cwd`.
@@ -401,7 +422,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         return die("job run: no command (put it after --)");
     }
     if p.flag("score") {
-        if let Some(why) = scoring_inside_job() {
+        if let Some(why) = scoring_inside_job(ctx)? {
             return die(format!("job run: {why}"));
         }
     }
@@ -607,7 +628,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         eprintln!("job run: warning: no `sealed_rule` in the config, so no sealed folder is hidden from this job");
     }
     let sealed = match lockout_of(ctx, &cwd, p.flag("score"), allow_readable)? {
-        Ok(folders) => folders,
+        Ok(found) => found,
         Err(refused) => {
             ctx.state.log_refusal("run", Some(project.as_str()), None, &refused);
             return die(format!("job run: refused: {refused}"));
@@ -657,8 +678,11 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     if p.flag("score") {
         rec.set("score", true);
     }
-    if let Some(folders) = sealed {
-        rec.set(lockout::HIDDEN, json!(folders));
+    if let Some(found) = sealed {
+        rec.set(lockout::HIDDEN, json!(found.folders));
+        if let Some(note) = found.note {
+            rec.set(lockout::NOTE_KEY, note);
+        }
     }
     if allow_readable {
         rec.set(lockout::ALLOWED, true);
@@ -720,6 +744,18 @@ mod tests {
         // an error other than "not there" is an error: a link loop
         std::os::unix::fs::symlink(d.join("loop"), d.join("loop")).unwrap();
         assert!(matches!(resolve(&d.join("loop/x")), Err(Fail::Msg(m)) if m.contains("cannot resolve")));
+    }
+
+    #[test]
+    fn a_job_unit_is_told_from_the_cgroup() {
+        // cgroup v2 lines as the kernel writes them (cgroups(7)): `0::<path>`
+        let at = |unit: &str| format!("0::/user.slice/user-1000.slice/user@1000.service/jobs.slice/{unit}\n");
+        let real = at("job-1217-120000-aa01.service");
+        assert_eq!(job_unit_in(&real, &["job-", "jobrs-test-"]), Some("job-1217-120000-aa01.service"));
+        assert_eq!(job_unit_in(&real, &["jobrs-test-"]), None);
+        for other in ["job-serve.service", "jobapp-ab12-voice.service", "claude-go-1217.scope", "app.service"] {
+            assert_eq!(job_unit_in(&at(other), &["job-", "jobrs-test-"]), None, "{other}");
+        }
     }
 
     #[test]
