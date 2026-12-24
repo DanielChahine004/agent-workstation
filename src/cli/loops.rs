@@ -115,7 +115,7 @@ fn on(cfg: &Config, args: &[String]) -> Res<i32> {
     if by.is_some() {
         let here = std::env::current_dir().map_err(|e| fail(format!("cannot read the current folder: {e}")))?;
         let dirs: Vec<(&str, &Path)> = chosen.iter().map(|(n, d)| (n.as_str(), d.as_path())).collect();
-        let named = loops::claims(cfg, &home()?, &dirs, now).map_err(fail)?;
+        let named = loops::claims(cfg, &home()?, &dirs, now);
         for (name, dir) in &chosen {
             let claimed = session.as_ref().and_then(|s| named.get(s)).is_some_and(|p| p.contains(name));
             if claimed || loops::inside(&here, dir).map_err(fail)? {
@@ -145,7 +145,29 @@ fn on(cfg: &Config, args: &[String]) -> Res<i32> {
         Some(c) => eprintln!("job loop: warning: the concerns file {} is missing: the stand-in will answer nothing", c.display()),
         None => eprintln!("job loop: warning: `loop.concerns` is not set in the config: the stand-in will answer nothing"),
     }
+    if let Err(why) = block_cap(passes) {
+        eprintln!("job loop: warning: {why}: Claude Code may end a looped turn before the loop does");
+    }
     Ok(0)
+}
+
+/// Claude Code ends a turn after this many Stop blocks in a row unless `env` of its settings.json raises it.
+fn block_cap(passes: u32) -> Result<(), String> {
+    const KEY: &str = "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP";
+    let dir = match real_env("CLAUDE_CONFIG_DIR") {
+        Some(d) => PathBuf::from(d),
+        None => PathBuf::from(real_env("HOME").ok_or("HOME is not set")?).join(".claude"),
+    };
+    let path = dir.join("settings.json");
+    let need = passes + 5;
+    let want = format!("set \"env\": {{\"{KEY}\": \"{need}\"}} or more in {}", path.display());
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {} ({e}); {want}", path.display()))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not JSON ({e}); {want}", path.display()))?;
+    match v["env"][KEY].as_str().map(str::parse::<u32>) {
+        Some(Ok(cap)) if cap >= need => Ok(()),
+        Some(Ok(cap)) => Err(format!("{KEY} is {cap}, below {need}; {want}")),
+        _ => Err(format!("{KEY} is not set; {want}")),
+    }
 }
 
 fn off(cfg: &Config, args: &[String]) -> Res<i32> {
@@ -153,6 +175,15 @@ fn off(cfg: &Config, args: &[String]) -> Res<i32> {
     let all = o.flags.contains(&"--all");
     if all != o.words.is_empty() {
         return usage();
+    }
+    // a damaged loops.json stops every other command: `--all` moves it away, which switches every loop off
+    if let Err(why) = loops::load(cfg) {
+        if !all {
+            return Err(fail(format!("{why}; `job loop off --all` sets it aside")));
+        }
+        let aside = loops::set_aside(cfg).map_err(fail)?;
+        println!("loop off: {why}; it is set aside as {}; no loop is on", aside.display());
+        return Ok(0);
     }
     let names = loops::change(cfg, |l| {
         let mut names: Vec<String> = if all { l.projects.keys().cloned().collect() } else { vec![] };
@@ -185,14 +216,14 @@ fn status(cfg: &Config, args: &[String]) -> Res<i32> {
         let recs = loops::records(cfg, name).map_err(fail)?;
         let since: Vec<&Value> = recs.iter().filter(|r| r["time"].as_f64().is_some_and(|t| t >= l.since)).collect();
         let decisions = since.iter().filter(|r| r["outcome"] == "answered" || r["outcome"] == "approved").count();
-        let sessions: Vec<Value> = l.sessions.iter().map(|(id, s)| json!({"id": id, "passes": s.passes, "resting": loops.rests.get(id).map(|r| r.why.clone())})).collect();
+        let rest = |id: &str| loops.rests.get(id).filter(|r| r.at >= l.since).map(|r| r.why.clone());
+        let sessions: Vec<Value> = l.sessions.iter().map(|(id, s)| json!({"id": id, "passes": s.passes, "resting": rest(id), "waits": s.waits})).collect();
         out.push(json!({"project": name, "dir": l.dir, "on": l.active(now), "until": l.until, "passes": l.passes, "used": l.used,
                         "sessions": sessions, "decisions": decisions, "parked": since.len() - decisions}));
     }
     // sessions that several projects name, one of them with a loop on: the loop neither answers nor keeps them
     let active: Vec<(&str, &Path)> = loops.projects.iter().filter(|(_, l)| l.active(now)).map(|(n, l)| (n.as_str(), l.dir.as_path())).collect();
     let clashes: Vec<Value> = loops::claims(cfg, &home()?, &active, now)
-        .map_err(fail)?
         .into_iter()
         .filter(|(_, p)| p.len() > 1 && p.iter().any(|n| active.iter().any(|(a, _)| a == n)))
         .map(|(s, p)| json!({"session": s, "projects": p}))
@@ -214,6 +245,10 @@ fn status(cfg: &Config, args: &[String]) -> Res<i32> {
         for s in p["sessions"].as_array().expect("built above as a list") {
             let resting = if s["resting"].is_null() { String::new() } else { format!("; resting: {}", text(&s["resting"])) };
             println!("  session {}: {} passes{resting}", text(&s["id"]), s["passes"]);
+            for w in s["waits"].as_array().expect("built above as a list") {
+                let since = w["since"].as_f64().ok_or_else(|| fail("a wait has no start time"))?;
+                println!("    waits for {} since {}", text(&w["what"]), when::format_in(since, &when::local_zone(), "%a %H:%M")?);
+            }
         }
     }
     Ok(0)
@@ -278,7 +313,7 @@ fn rest(cfg: &Config, args: &[String]) -> Res<i32> {
         if !l.projects.values().any(|p| p.active(now)) {
             return Err("no loop is on".into());
         }
-        l.rests.insert(session, Rest { at: now, why });
+        l.rests.insert(session, Rest { at: now, why, spinning: false });
         Ok(())
     })
     .map_err(fail)?;

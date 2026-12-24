@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// All model calls of one question end within this: the hook's own timeout is 600 s.
@@ -239,6 +239,67 @@ fn challenger_schema() -> Value {
     json!({"type": "object", "properties": props, "required": required})
 }
 
+/// How long the output of an ended run is still waited for.
+const GRACE: Duration = Duration::from_secs(2);
+
+/// What a pipe has given so far, read on its own thread so that no reader of it can block past its limit.
+struct Pipe {
+    got: Arc<Mutex<Vec<u8>>>,
+    thread: std::thread::JoinHandle<std::io::Result<()>>,
+}
+
+impl Pipe {
+    fn new(mut from: impl Read + Send + 'static) -> Pipe {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let into = got.clone();
+        let thread = std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                match from.read(&mut buf)? {
+                    0 => return Ok(()),
+                    n => into.lock().expect("pipe lock").extend_from_slice(&buf[..n]),
+                }
+            }
+        });
+        Pipe { got, thread }
+    }
+
+    /// The text read by the pipe's end, or by `end` if something still holds it open.
+    fn take(self, end: Instant) -> Result<String, String> {
+        while !self.thread.is_finished() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if self.thread.is_finished() {
+            self.thread.join().expect("a reader thread does not panic").map_err(|e| format!("cannot read the model's output: {e}"))?;
+        }
+        let got = self.got.lock().expect("pipe lock");
+        Ok(String::from_utf8_lossy(&got).into_owned())
+    }
+}
+
+/// Have the kernel kill the run when the hook dies (a hook timeout, a stopped session). Linux only: macOS has no parent-death
+/// signal, so there a run whose hook is killed goes on until it ends by itself or meets its budget.
+fn die_with_parent(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        let parent = std::process::id();
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // the hook may have died before the signal was set
+                if libc::getppid() as u32 != parent {
+                    return Err(std::io::Error::other("the hook has ended"));
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd; // fallback: no parent-death signal on this system, as the doc comment says
+}
+
 /// One `claude -p` run: `(structured output, cost)`, or `(cause, cost)`.
 fn call(cfg: &Config, dir: &Path, model: &str, schema: &Value, prompt: &str, deadline: Instant) -> Result<(Value, f64), (String, f64)> {
     let limit = deadline.saturating_duration_since(Instant::now()).min(PER_CALL);
@@ -248,7 +309,8 @@ fn call(cfg: &Config, dir: &Path, model: &str, schema: &Value, prompt: &str, dea
     let schema = schema.to_string();
     let deny: Vec<String> = cfg.loop_deny_read.iter().flat_map(|g| [format!("Read(**/{g}/**)"), format!("Read(**/{g})")]).collect();
     let settings = json!({"permissions": {"deny": deny}}).to_string();
-    let mut child = Command::new(&cfg.claude_cmd)
+    let mut command = Command::new(&cfg.claude_cmd);
+    command
         .args(["-p", "--model", model, "--effort", "high", "--setting-sources", "", "--settings", &settings, "--strict-mcp-config", "--no-session-persistence"])
         .args(["--tools", "Read,Grep,Glob", "--output-format", "json", "--json-schema", &schema, "--max-budget-usd", "2"])
         .env(crate::cli::loops::STANDIN_ENV, "1")
@@ -259,28 +321,25 @@ fn call(cfg: &Config, dir: &Path, model: &str, schema: &Value, prompt: &str, dea
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    die_with_parent(&mut command);
+    let mut child = command
         .spawn()
         .map_err(|e| (format!("cannot run {}: {e}", cfg.claude_cmd), 0.0))?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let text = prompt.to_string();
     let writer = std::thread::spawn(move || stdin.write_all(text.as_bytes()));
-    let reader = |mut r: Box<dyn Read + Send>| {
-        std::thread::spawn(move || {
-            let mut s = Vec::new();
-            r.read_to_end(&mut s).map(|_| String::from_utf8_lossy(&s).into_owned())
-        })
-    };
-    let out = reader(Box::new(child.stdout.take().expect("stdout is piped")));
-    let err = reader(Box::new(child.stderr.take().expect("stderr is piped")));
+    let out = Pipe::new(child.stdout.take().expect("stdout is piped"));
+    let err = Pipe::new(child.stderr.take().expect("stderr is piped"));
     let started = Instant::now();
+    // the whole process group, so no child of the run lives on or holds the pipes open
+    let kill_group = |pid: u32| unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
             Ok(None) => {
-                // the whole process group, so no child of the run holds the pipes open
-                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                kill_group(child.id());
                 let cause = match child.wait() {
                     Ok(_) => format!("no answer within {} s", limit.as_secs()),
                     Err(e) => format!("no answer within {} s, and it cannot be reaped: {e}", limit.as_secs()),
@@ -290,9 +349,12 @@ fn call(cfg: &Config, dir: &Path, model: &str, schema: &Value, prompt: &str, dea
             Err(e) => return Err((format!("cannot wait for {}: {e}", cfg.claude_cmd), 0.0)),
         }
     };
-    let joined = |t: std::thread::JoinHandle<std::io::Result<String>>| t.join().expect("a reader thread does not panic").map_err(|e| (format!("cannot read the model's output: {e}"), 0.0));
-    let (out, err) = (joined(out)?, joined(err)?);
-    let wrote = writer.join().expect("the writer thread does not panic");
+    kill_group(child.id());
+    // a process that left the group may still hold the pipes: what was written by now is the output
+    let end = Instant::now() + GRACE.min(limit.saturating_sub(started.elapsed()).max(Duration::from_millis(200)));
+    let (out, err) = (out.take(end).map_err(|e| (e, 0.0))?, err.take(end).map_err(|e| (e, 0.0))?);
+    // fallback: a writer still blocked on a pipe nobody reads is left behind; the run's own output says whether it failed
+    let wrote = if writer.is_finished() { writer.join().expect("the writer thread does not panic") } else { Ok(()) };
     let tail = |s: &str| s.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect::<String>();
     let v: Value = serde_json::from_str(&out).map_err(|e| (format!("exit {status}, the output is not JSON ({e}): {} {}", tail(&err), tail(&out)), 0.0))?;
     let cost = v["total_cost_usd"].as_f64().unwrap_or(0.0); // fallback: a run that reports no cost adds none to the sum
