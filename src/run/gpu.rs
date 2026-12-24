@@ -37,6 +37,18 @@ pub fn parse_util(text: &str) -> Result<f64> {
     l.parse::<f64>().map_err(|_| Error::Other(format!("nvidia-smi gave `{l}` where a utilisation was expected")))
 }
 
+/// The `nvidia-smi` to run: the one on PATH, else the WSL one, which a service's PATH does not include.
+pub fn smi() -> std::path::PathBuf {
+    let on_path = std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join("nvidia-smi")).find(|f| f.is_file()));
+    let wsl = Path::new("/usr/lib/wsl/lib/nvidia-smi");
+    match on_path {
+        Some(p) => p,
+        None if wsl.exists() => wsl.into(),
+        // not installed: running it says so
+        None => "nvidia-smi".into(),
+    }
+}
+
 /// Reads the compute processes from `nvidia-smi`. A machine where it cannot run is an error, not "free".
 pub struct NvidiaSmi {
     /// Which processes count as managed: those in the jobs slice (`Systemd`), or those below a runner (`Posix`).
@@ -67,9 +79,7 @@ pub fn parse_pids(text: &str) -> Result<Vec<u32>> {
 
 impl GpuProbe for NvidiaSmi {
     fn others(&self) -> Result<Vec<String>> {
-        // The WSL build of nvidia-smi lives outside PATH.
-        let smi = if Path::new("/usr/lib/wsl/lib/nvidia-smi").exists() { "/usr/lib/wsl/lib/nvidia-smi" } else { "nvidia-smi" };
-        let o = super::proc::run(Command::new(smi).args(["--query-compute-apps=pid", "--format=csv,noheader"]), Some(Duration::from_secs(4)))?;
+        let o = super::proc::run(Command::new(smi()).args(["--query-compute-apps=pid", "--format=csv,noheader"]), Some(Duration::from_secs(4)))?;
         if !o.succeeded() {
             return Err(Error::Other(format!("nvidia-smi failed: {}", o.stderr.trim())));
         }
@@ -77,7 +87,7 @@ impl GpuProbe for NvidiaSmi {
     }
 
     fn util(&self) -> Result<Option<f64>> {
-        let o = match super::proc::run(Command::new(Self::smi()).args(["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]), Some(Duration::from_secs(4))) {
+        let o = match super::proc::run(Command::new(smi()).args(["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]), Some(Duration::from_secs(4))) {
             Ok(o) => o,
             // no nvidia-smi on the machine: no GPU to read
             Err(Error::Other(m)) if m.contains("No such file") => return Ok(None),
@@ -91,10 +101,6 @@ impl GpuProbe for NvidiaSmi {
 }
 
 impl NvidiaSmi {
-    fn smi() -> &'static str {
-        if Path::new("/usr/lib/wsl/lib/nvidia-smi").exists() { "/usr/lib/wsl/lib/nvidia-smi" } else { "nvidia-smi" }
-    }
-
     fn describe(&self, pid: u32) -> Result<String> {
         let managed = match &self.jobs_slice {
             Some(slice) => {

@@ -799,3 +799,48 @@ fn a_failed_setup_install_shows_the_last_line_of_its_log() {
     assert_eq!(s["install"]["last_line"], "could not reach the server");
     assert_eq!(item(&s, "claude")["found"], false);
 }
+
+/// A fake `nvidia-smi` first on the server's PATH. It answers from the file `mode`: `good` prints one GPU, anything else
+/// sleeps 6 s, longer than the 4 s a reading may take.
+fn fake_smi(name: &str, mode: &str) -> (PathBuf, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("web-smi").join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("mode"), mode).unwrap();
+    let smi = dir.join("nvidia-smi");
+    let script = format!(
+        "#!/bin/sh\n[ \"$(cat '{}')\" = good ] || exec sleep 6\ncase \"$1\" in --query-gpu=name*) echo 'Fake GPU, 12, 1024, 11264, 41, 30, 20.5, 250.0, 0x0';; esac\n",
+        dir.join("mode").display()
+    );
+    std::fs::write(&smi, script).unwrap();
+    std::fs::set_permissions(&smi, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", dir.display());
+    (dir, path)
+}
+
+#[test]
+fn a_slow_nvidia_smi_leaves_the_status_up_and_names_the_cause() {
+    let (_, path) = fake_smi("slow", "slow");
+    let fx = Fx::with_env("smi_slow", |_| {}, &[("PATH", path.as_str())]);
+    let st = fx.status(); // asserts 200
+    assert_eq!(st["machine"]["gpu"], Value::Null, "{}", st["machine"]);
+    let why = st["machine"]["gpu_error"].as_str().unwrap_or_else(|| panic!("no gpu_error in {}", st["machine"]));
+    assert!(why.contains("nvidia-smi"), "{why}");
+    let top = fx.job(&["top"]);
+    assert!(top.lines().any(|l| l.starts_with("GPU not read: ") && l.contains("nvidia-smi")), "{top}");
+}
+
+#[test]
+fn a_good_gpu_reading_is_reused_while_nvidia_smi_is_slow() {
+    let (dir, path) = fake_smi("stale", "good");
+    let fx = Fx::with_env("smi_stale", |_| {}, &[("PATH", path.as_str())]);
+    let st = fx.status_until("the fake GPU", |st| st["machine"]["gpu"]["name"] == "Fake GPU");
+    assert!(st["machine"].get("gpu_stale_s").is_none(), "{}", st["machine"]);
+    std::fs::write(dir.join("mode"), "slow").unwrap();
+    let st = fx.status_until("a reused reading", |st| st["machine"]["gpu_stale_s"].is_number());
+    assert_eq!(st["machine"]["gpu"]["name"], "Fake GPU", "{}", st["machine"]);
+    assert_eq!(st["machine"]["gpu"]["util"], 12);
+    assert!(st["machine"]["gpu_stale_s"].as_f64().unwrap() <= 30.0);
+    assert!(st["machine"].get("gpu_error").is_none(), "{}", st["machine"]);
+}

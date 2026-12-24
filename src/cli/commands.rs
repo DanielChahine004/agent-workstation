@@ -238,6 +238,9 @@ pub fn cmd_top(ctx: &Ctx) -> Res<i32> {
         fmt_bytes(Some(m.mem_total as f64)),
         fmt_bytes(Some(m.swap_used as f64))
     );
+    if let Some(e) = &m.gpu_error {
+        println!("GPU not read: {e}");
+    }
     println!("\n{:<24} {:>7} {:>6} {:>6} {:>6} {:>7} {:>9}", "PROJECT", "RUNNING", "QUEUED", "PAUSED", "CORES", "MEM", "UNMANAGED");
     for p in &st.projects {
         println!(

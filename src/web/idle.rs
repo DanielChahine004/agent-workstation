@@ -45,6 +45,8 @@ pub struct Decision {
 pub struct Load {
     pub cpu_busy: f64,
     pub gpu_util: Option<f64>,
+    /// The machine has a GPU whose use is unknown: no held job starts on a guess.
+    pub gpu_unreadable: bool,
 }
 
 fn min_words(s: f64) -> String {
@@ -130,6 +132,8 @@ impl IdleRunner {
                 Some("the CPU is busy")
             } else if load.gpu_util.is_some_and(|u| u > BUSY_PCT) {
                 Some("the GPU is busy")
+            } else if load.gpu_unreadable {
+                Some("the GPU cannot be read")
             } else {
                 None
             }
@@ -233,7 +237,7 @@ mod tests {
 
     fn run(r: &mut IdleRunner, now: f64, a: &AutoHeld, jobs: &[JobRecord], cpu: f64) -> Decision {
         let by: HashMap<String, JobRecord> = jobs.iter().map(|j| (j.id().to_string(), j.clone())).collect();
-        r.step(now, a, jobs, &Load { cpu_busy: cpu, gpu_util: None }, &|id| by.get(id).cloned())
+        r.step(now, a, jobs, &Load { cpu_busy: cpu, gpu_util: None, gpu_unreadable: false }, &|id| by.get(id).cloned())
     }
 
     #[test]
@@ -245,6 +249,19 @@ mod tests {
         assert!(d.start.is_none());
         let d = run(&mut r, 20.0, &ah(true, None), &[], 0.0);
         assert_eq!(d.block["reason"], "No held jobs.");
+    }
+
+    // Expected: an unknown GPU load must not count as idle, however long it lasts (the wait is an hour, 3600 s).
+    #[test]
+    fn no_held_job_starts_while_the_gpu_cannot_be_read() {
+        let jobs = [rec(r#"{"id":"a","state":"held","submitted":1,"needs_ok":false,"name":"fit_a.py"}"#)];
+        let by: HashMap<String, JobRecord> = jobs.iter().map(|j| (j.id().to_string(), j.clone())).collect();
+        let mut r = IdleRunner::new(0.0);
+        for k in 1..=200 {
+            let d = r.step(50.0 * f64::from(k), &ah(true, None), &jobs, &Load { cpu_busy: 0.0, gpu_util: None, gpu_unreadable: true }, &|id| by.get(id).cloned());
+            assert!(d.start.is_none(), "started at {}", 50 * k);
+            assert!(d.block["idle_since"].is_null(), "{}", d.block);
+        }
     }
 
     #[test]

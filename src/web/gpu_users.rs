@@ -46,9 +46,7 @@ impl GpuPids {
     /// kept for [`PIDS_RETRY_S`], so a stalled `nvidia-smi` is not started again at every sample.
     pub fn read(&mut self, now: f64) -> Result<Vec<u32>> {
         self.read_with(now, || {
-            // The WSL build of nvidia-smi lives outside PATH.
-            let smi = if Path::new("/usr/lib/wsl/lib/nvidia-smi").exists() { "/usr/lib/wsl/lib/nvidia-smi" } else { "nvidia-smi" };
-            let o = proc::run(Command::new(smi).args(["--query-compute-apps=pid", "--format=csv,noheader"]), Some(Duration::from_secs(4)))?;
+            let o = proc::run(Command::new(crate::run::gpu::smi()).args(["--query-compute-apps=pid", "--format=csv,noheader"]), Some(Duration::from_secs(4)))?;
             if !o.succeeded() {
                 return Err(Error::Other(format!("nvidia-smi failed: {}", o.stderr.trim())));
             }

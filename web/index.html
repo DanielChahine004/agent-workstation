@@ -5558,7 +5558,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
         setTitle(tEl, `Peak in the last 2 min: ${peak >= 0 ? Math.round(peak) + " °C" : "–"}` + (g.throttle && g.throttle.length ? ` · clocks held back by: ${g.throttle.join(", ")}` : ""));
         setCls(tEl, "msub temp" + (hot.length || g.temp >= 87 ? " t-bad" : g.temp >= 80 ? " t-warn" : ""));
       } else setText(tEl, "");
-    } else { setInner("v-gpu", "–"); setText("s-gpu", "no reading"); }
+    } else { setInner("v-gpu", "–"); setText("s-gpu", m.gpu_error || "no reading"); }
     for (const k of Object.keys(metricDefs)) drawChart(k, hist, m);
     const mb = (k, f) => { const i = document.querySelector(`.metric[data-key="${k}"] .mbar i`); if (i) setStyle(i, "width", Math.max(0, Math.min(100, f * 100)).toFixed(1) + "%"); };
     mb("cpu", m.cpu_busy / 100); mb("load", load / m.ncpu); mb("mem", used / m.mem_total); mb("gpu", m.gpu ? m.gpu.util / 100 : 0);

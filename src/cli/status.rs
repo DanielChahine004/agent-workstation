@@ -231,11 +231,64 @@ pub struct Gpu {
     pub throttle: Vec<&'static str>,
 }
 
+/// How long after the last good reading it still stands in while `nvidia-smi` fails.
+const GPU_STALE_S: f64 = 30.0;
+/// After a failed `nvidia-smi` (it can stall for seconds under WSL) the next try waits this long.
+const GPU_RETRY_S: f64 = 10.0;
+
+/// The GPU as a status shows it.
+#[derive(Debug, Clone)]
+pub struct GpuReading {
+    /// None: no `nvidia-smi`, or `error` says why there is no reading.
+    pub gpu: Option<Gpu>,
+    /// Age in seconds of `gpu` when it is the last good reading, reused.
+    pub stale_s: Option<f64>,
+    pub error: Option<String>,
+}
+
+/// The GPU readings kept between two statuses.
+#[derive(Default)]
+pub struct GpuCache {
+    good: Option<(f64, Gpu)>,
+    /// When the last read failed and why.
+    failed: Option<(f64, String)>,
+}
+
+impl GpuCache {
+    /// Never an error: a slow or failing `nvidia-smi` must not take the whole status down.
+    pub fn read(&mut self, now: f64) -> GpuReading {
+        self.read_with(now, gpu_info)
+    }
+
+    fn read_with(&mut self, now: f64, run: impl FnOnce() -> Res<Option<Gpu>>) -> GpuReading {
+        let why = match &self.failed {
+            Some((t, why)) if now - t < GPU_RETRY_S => why.clone(),
+            _ => match run() {
+                Ok(gpu) => {
+                    self.failed = None;
+                    self.good = gpu.clone().map(|g| (now, g));
+                    return GpuReading { gpu, stale_s: None, error: None };
+                }
+                Err(e) => {
+                    let why = crate::cli::ctx::describe(&e);
+                    // fallback: the last good reading for 30 s, then none with the cause shown
+                    crate::core::fallback::used("gpu reading", &why, "the last good reading for up to 30 s, then none");
+                    self.failed = Some((now, why.clone()));
+                    why
+                }
+            },
+        };
+        match &self.good {
+            Some((t, g)) if now - t <= GPU_STALE_S => GpuReading { gpu: Some(g.clone()), stale_s: Some(round_to(now - t, 1)), error: None },
+            _ => GpuReading { gpu: None, stale_s: None, error: Some(why) },
+        }
+    }
+}
+
 /// One reading of the GPU from `nvidia-smi`. No `nvidia-smi` on the machine means no GPU (None); one that fails is an error.
 pub fn gpu_info() -> Res<Option<Gpu>> {
-    let smi = if std::path::Path::new("/usr/lib/wsl/lib/nvidia-smi").exists() { "/usr/lib/wsl/lib/nvidia-smi" } else { "nvidia-smi" };
     let o = match proc::run(
-        Command::new(smi).args([
+        Command::new(crate::run::gpu::smi()).args([
             "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,fan.speed,power.draw,power.limit,clocks_throttle_reasons.active",
             "--format=csv,noheader,nounits",
         ]),
@@ -291,6 +344,8 @@ pub struct Machine {
     pub swap_free: u64,
     pub swap_total: u64,
     pub gpu: Option<Gpu>,
+    pub gpu_stale_s: Option<f64>,
+    pub gpu_error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -466,12 +521,12 @@ fn round_to(x: f64, places: i32) -> f64 {
 
 /// Take two samples 0.6 s apart and work out what every job and the machine are doing right now.
 pub fn status(ctx: &Ctx) -> Res<Status> {
-    status_with(ctx, &mut JobCache::new())
+    status_with(ctx, &mut JobCache::new(), &mut GpuCache::default())
 }
 
 /// [`status`] with a job cache that outlives the call: the server keeps one, so a record caught half-written between two samples
-/// is shown from its last good copy.
-pub fn status_with(ctx: &Ctx, cache: &mut JobCache) -> Res<Status> {
+/// is shown from its last good copy, and the GPU's last good reading outlasts a slow `nvidia-smi`.
+pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: &mut GpuCache) -> Res<Status> {
     let be = ctx.be()?;
     // the preview server marks no job lost: it writes nothing
     let first = take(ctx, be, !crate::core::state::is_shadow(), cache)?;
@@ -631,6 +686,7 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache) -> Res<Status> {
     let (t2, i2) = cur.cpu;
     let busy = 100.0 * (1.0 - (i2.saturating_sub(i1)) as f64 / (t2.saturating_sub(t1)).max(1) as f64);
     let (mem_total, mem_avail, swap_total, swap_free, lv) = mem_and_load()?;
+    let GpuReading { gpu, stale_s: gpu_stale_s, error: gpu_error } = gpu.read(now);
     let machine = Machine {
         ncpu,
         load: [round_to(lv[0], 2), round_to(lv[1], 2), round_to(lv[2], 2)],
@@ -640,7 +696,9 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache) -> Res<Status> {
         swap_used: swap_total.saturating_sub(swap_free),
         swap_free,
         swap_total,
-        gpu: gpu_info()?,
+        gpu,
+        gpu_stale_s,
+        gpu_error,
     };
     // projects: per-project sums of the live jobs, plus the unmanaged load
     let mut projects: Vec<ProjectRow> = Vec::new();
@@ -737,6 +795,13 @@ pub fn to_json(s: &Status) -> Value {
         "unmanaged": s.unmanaged.iter().map(|u| json!({"pid": u.pid, "cpu_now": u.cpu_now, "rss": u.rss, "project": u.project, "cmd": u.cmd})).collect::<Vec<_>>(),
         "bad_records": s.bad_records,
     });
+    // present only while `nvidia-smi` fails
+    if let Some(s) = m.gpu_stale_s {
+        v["machine"]["gpu_stale_s"] = json!(s);
+    }
+    if let Some(e) = &m.gpu_error {
+        v["machine"]["gpu_error"] = json!(e);
+    }
     // each unreadable record file by name and cause (only when there is one: Python's status has no such key)
     if !s.bad_files.is_empty() {
         v["bad_files"] = json!(s.bad_files.iter().map(|(f, e)| json!({"file": f, "error": e})).collect::<Vec<_>>());
@@ -809,6 +874,35 @@ mod tests {
         // steps: 3 steps ten seconds apart, 0.1 each, now at 0.3: 10 s per 0.1, 0.7 left -> 70 s
         let steps = [(0.0, 0.1, None), (10.0, 0.2, None), (20.0, 0.3, None)];
         assert_eq!(time_left(20.0, &pr(0.3, None), &steps), Some(70.0));
+    }
+
+    // Expected values: the 30 s reuse and 10 s retry of the spec, applied to the times typed in here.
+    #[test]
+    fn a_failing_gpu_reading_is_reused_30_s_and_retried_every_10_s() {
+        let good = || parse_gpu("X, 12, 1, 2, 41, 30, 20.5, 250.0, 0x0\n");
+        let fail = || -> Res<Option<Gpu>> { Err(Error::Other("nvidia-smi timed out".into()).into()) };
+        let calls = std::cell::Cell::new(0);
+        let failing = || {
+            calls.set(calls.get() + 1);
+            fail()
+        };
+        let mut c = GpuCache::default();
+        let r = c.read_with(100.0, || good().map(Some));
+        assert_eq!((r.gpu.map(|g| g.util), r.stale_s, r.error), (Some(12), None, None));
+        let before = crate::core::fallback::count();
+        for (now, stale, tried) in [(105.0, 5.0, 1), (114.0, 14.0, 1), (116.0, 16.0, 2), (130.0, 30.0, 3)] {
+            let r = c.read_with(now, failing);
+            assert_eq!((r.gpu.map(|g| g.util), r.stale_s, r.error, calls.get()), (Some(12), Some(stale), None, tried), "at {now}");
+        }
+        assert!(crate::core::fallback::count() >= before + 3);
+        let r = c.read_with(131.0, failing);
+        assert!(r.gpu.is_none() && r.stale_s.is_none() && r.error.as_deref().is_some_and(|e| e.contains("timed out")), "{r:?}");
+        assert_eq!(calls.get(), 3, "131 is within 10 s of the try at 130");
+        let r = c.read_with(141.0, || good().map(Some));
+        assert_eq!((r.gpu.map(|g| g.util), r.stale_s, r.error), (Some(12), None, None));
+        // no nvidia-smi is no GPU, not an error
+        let r = GpuCache::default().read_with(0.0, || Ok(None));
+        assert!(r.gpu.is_none() && r.error.is_none(), "{r:?}");
     }
 
     #[test]

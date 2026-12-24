@@ -7,7 +7,7 @@ use crate::agents::scan::Agents;
 use crate::agents::status::job_owner_now;
 use crate::cli::ctx::{Ctx, Res};
 use crate::cli::held::{auto_held_get, disk_getter};
-use crate::cli::status::{stall_note, status_with, to_json, Status};
+use crate::cli::status::{stall_note, status_with, to_json, GpuCache, Status};
 use crate::core::state::JobCache;
 use crate::core::fallback;
 use crate::core::record::JobRecord;
@@ -37,6 +37,7 @@ pub struct Sampler {
     /// Disks and scans (stage 5, part G).
     storage: Arc<Storage>,
     gpu_pids: GpuPids,
+    gpu: GpuCache,
 }
 
 pub struct Sample {
@@ -111,12 +112,12 @@ fn psi_full() -> Res<Value> {
 
 impl Sampler {
     pub fn new(now: f64, storage: Arc<Storage>) -> Self {
-        Sampler { hist: VecDeque::new(), mem: None, fail_lines: HashMap::new(), idle: IdleRunner::new(now), jobs: JobCache::new(), storage, gpu_pids: GpuPids::default() }
+        Sampler { hist: VecDeque::new(), mem: None, fail_lines: HashMap::new(), idle: IdleRunner::new(now), jobs: JobCache::new(), storage, gpu_pids: GpuPids::default(), gpu: GpuCache::default() }
     }
 
     /// Read the machine and jobs once.
     pub fn sample(&mut self, ctx: &Ctx, agents: &Agents) -> Res<Sample> {
-        let mut st = status_with(ctx, &mut self.jobs)?;
+        let mut st = status_with(ctx, &mut self.jobs, &mut self.gpu)?;
         let now = st.t;
         let disks = self.storage.disks()?;
         // who has the GPU open: managed jobs by cgroup, other processes by project (no GPU, no users)
@@ -227,7 +228,7 @@ impl Sampler {
         let disk = disk_getter(ctx);
         let by_id: std::collections::HashMap<&str, &JobRecord> = st.jobs.iter().map(|j| (j.id(), j)).collect();
         let get = |id: &str| by_id.get(id).map(|j| (*j).clone()).or_else(|| disk(id));
-        let load = Load { cpu_busy: st.machine.cpu_busy, gpu_util: g.as_ref().map(|g| g.util as f64) };
+        let load = Load { cpu_busy: st.machine.cpu_busy, gpu_util: g.as_ref().map(|g| g.util as f64), gpu_unreadable: st.machine.gpu_error.is_some() };
         let decision = self.idle.step(now, &auto_held_get(ctx)?, &st.jobs, &load, &get);
         v.insert("auto_held".into(), decision.block.clone());
         // the jobs, now with by_now and the stall note
@@ -252,7 +253,7 @@ mod tests {
     fn st(cpu_busy: f64, projects: Vec<ProjectRow>, gpu: Option<Gpu>) -> Status {
         Status {
             t: 1000.0,
-            machine: Machine { ncpu: 10, load: [0.0; 3], cpu_busy, mem_total: 100 << 20, mem_avail: 40 << 20, swap_used: 0, swap_free: 0, swap_total: 0, gpu },
+            machine: Machine { ncpu: 10, load: [0.0; 3], cpu_busy, mem_total: 100 << 20, mem_avail: 40 << 20, swap_used: 0, swap_free: 0, swap_total: 0, gpu, gpu_stale_s: None, gpu_error: None },
             jobs: vec![],
             gpu_queue: vec![],
             projects,
