@@ -151,7 +151,8 @@ fn an_overrule_rides_along_with_the_next_question() {
     let (_, a) = f.ask("GET", "/api/loop/alpha/decisions", "");
     assert_eq!(f.ask("POST", "/api/loop/alpha/overrule", &json!({"id": a["records"][0]["id"]}).to_string()).0, 200);
     // a question that names a deletion is refused without any model; the overrule comes with the refusal, once
-    let input = json!({"session_id": SID, "cwd": f.dir.join("Code/alpha"), "tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Delete the data?", "options": []}]}});
+    std::fs::write(f.dir.join("transcript.jsonl"), "").unwrap();
+    let input = json!({"session_id": SID, "transcript_path": f.dir.join("transcript.jsonl"), "cwd": f.dir.join("Code/alpha"), "tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Delete the data?", "options": []}]}});
     let reason = || job::loops::ask::ask(f.app.docs.config(), &f.dir, &input).unwrap().unwrap()["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string();
     let first = reason();
     assert!(first.contains("tap") && first.contains("OVERRULED") && first.contains("Fonts from a web service?"), "{first}");

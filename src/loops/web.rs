@@ -173,7 +173,7 @@ pub fn set(cfg: &Config, project: &str, dir: &Path, on: bool, until: Option<f64>
             Some(x) if x.active(now) && x.dir != dir => return Err(format!("a loop named {project} is on for {}", x.dir.display())),
             Some(x) if x.active(now) => x.until = until,
             _ => {
-                l.projects.insert(project.to_string(), Loop { dir: dir.to_path_buf(), on: true, since: now, until, passes: PASSES, used: 0, sessions: Default::default() });
+                l.projects.insert(project.to_string(), Loop { dir: dir.to_path_buf(), on: true, since: now, until, passes: PASSES, used: 0, by: None, sessions: Default::default() });
             }
         }
         Ok(())

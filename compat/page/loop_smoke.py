@@ -53,8 +53,6 @@ def run(br, a, tmp, width, height):
         pg.on("pageerror", lambda e: errors.append(f"page error: {e}"))
         pg.on("console", lambda m: errors.append(f"console {m.type}: {m.text}") if m.type == "error" and "Failed to load resource" not in m.text else None)
         pg.goto(f"http://127.0.0.1:{port}/#activity", wait_until="load")
-        if not pg.locator("#plan-docs").is_visible():
-            pg.click('.tab[data-tab="activity"]')
         card = CARD.format("alpha")
         sw = card + ' [data-lp="sw"]'
         until = card + ' [data-lp="until"]'
