@@ -245,7 +245,16 @@ impl Store {
         if self.load()?.iter().all(|r| r["id"] != id) {
             return refuse(404, format!("no command card {id}"));
         }
-        let Some(lock) = FileLock::try_acquire(&self.run_lock(id)).map_err(|e| CardError::new(500, e.to_string()))? else { return refuse(409, "this card is running") };
+        // a program the dashboard is just starting holds a copy of the last tap's lock for an instant
+        let mut lock = None;
+        for _ in 0..50 {
+            lock = FileLock::try_acquire(&self.run_lock(id)).map_err(|e| CardError::new(500, e.to_string()))?;
+            if lock.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let Some(lock) = lock else { return refuse(409, "this card is running") };
         let (rec, c, dir) = self.claimed(id, shown, now)?;
         Ok((rec, run::Job { args: c.git.map(|g| g.args).unwrap_or_default(), lock, dir, deletion: c.deletion, log: self.state.dir().join(format!("command_card_{id}.log")) })) // fallback: a deletion of files asks nothing of git
     }

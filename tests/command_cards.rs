@@ -31,7 +31,8 @@ fn git(dir: &Path, args: &[&str]) {
 
 fn fx(name: &str) -> Fx {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("command_cards").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
+    // not remove_dir_all: it holds a file open per level, and the deep test's folder has more levels than a process may open
+    assert!(Command::new("/bin/rm").arg("-rf").arg(&dir).status().unwrap().success());
     std::fs::create_dir_all(dir.join("state")).unwrap();
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away.md\"\naway_log = \"{0}/log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/projects\"]\ncommand_never = [\"github.com/blocked/\"]\n", dir.display());
     let home = dir.join("home").display().to_string();
