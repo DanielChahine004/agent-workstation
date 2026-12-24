@@ -12,6 +12,7 @@ use super::routes::{actor, read_body, PAGE_ACTOR};
 use super::voice_act::{id_ok, log_run, new_id};
 use super::App;
 use crate::agents::status::agent_title;
+use crate::core::tap_only::needs_tap;
 use crate::core::when;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -139,6 +140,19 @@ fn check(questions: &[Value], answers: &Map<String, Value>) -> Result<(), String
     Ok(())
 }
 
+/// Every text a question shows: itself, its header, and each option's label and description. (An answer is made of the labels.)
+fn texts_of(questions: &[Value]) -> Vec<&str> {
+    let mut out = vec![];
+    for q in questions {
+        out.extend(["question", "header"].iter().filter_map(|k| text_of(q, k)));
+        for o in q["options"].as_array().into_iter().flatten() { // fallback: `question_ok` let in only questions with a list of options
+            out.extend(label_of(o));
+            out.extend(text_of(o, "description"));
+        }
+    }
+    out
+}
+
 /// The session's name as the status shows it; a session the last sample does not list is named by its id.
 fn name_of(agents: &[Value], session: &str) -> String {
     match agents.iter().find(|a| a["id"].as_str() == Some(session)) {
@@ -186,6 +200,10 @@ fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
     let Some(answers) = body.get("answers").and_then(Value::as_object) else { return no(422, "send {\"answers\": {question: label}}") };
     if let Err(why) = check(&ask.questions, answers) {
         return no(422, &why);
+    }
+    // the hook asks no such question, but the server does not rely on it; the ask stays held for the tap
+    if actor(req) != PAGE_ACTOR && needs_tap(&texts_of(&ask.questions)) {
+        return no(409, "this question needs a tap in the app: it names something hard to undo, so voice may not answer it");
     }
     // written before the held request is released, so a failed write gives the session no answer
     if actor(req) != PAGE_ACTOR {
