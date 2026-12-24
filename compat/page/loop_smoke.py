@@ -56,6 +56,11 @@ def run(br, a, tmp, width, height):
         card = CARD.format("alpha")
         sw = card + ' [data-lp="sw"]'
         until = card + ' [data-lp="until"]'
+        head, light = card + " .plhead", card + " .pllp"
+        pg.wait_for_selector(head, state="visible", timeout=15000)
+        rep["folded_at_first"] = [pg.locator(sw).is_visible(), pg.locator(light).is_visible()]
+        pg.click(head)
+        pg.click(CARD.format("bare") + " .plhead")
         pg.wait_for_selector(sw, state="visible", timeout=15000)
         rep["at_first"] = [pg.get_attribute(sw, "aria-checked"), pg.locator(CARD.format("bare") + ' [data-lp="sw"]').count()]
 
@@ -86,6 +91,15 @@ def run(br, a, tmp, width, height):
         if a.shots:
             pg.screenshot(path=f"{a.shots}/loop_card_{width}.png")
 
+        rep["light_when_open"] = pg.locator(light).is_visible()
+        pg.click(head)   # collapsed: the row goes, a light and what needs you stay
+        pg.wait_for_selector(light, state="visible", timeout=5000)
+        rep["folded"] = [pg.locator(card + " .lp").is_visible(), pg.get_attribute(light, "aria-label").startswith("Looping until "), pg.inner_text(card + " .plwait"),
+                         pg.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")]
+        if a.shots:
+            pg.screenshot(path=f"{a.shots}/loop_folded_{width}.png")
+        pg.click(head)
+        pg.wait_for_selector(sw, state="visible", timeout=5000)
         pg.click(card + ' [data-lp="need"]')
         pg.wait_for_selector('#lpv .lpd.open [data-lpv="ask"]', timeout=10000)
         rep["need_opens_parked"] = "Ship small fixes" in pg.inner_text("#lpv .lpd.open")
@@ -124,8 +138,12 @@ def run(br, a, tmp, width, height):
         pg.wait_for_function(f"""document.querySelector('{sw}').getAttribute('aria-checked') === 'false'""", timeout=10000)
         time.sleep(2)
         rep["off"] = [loops()["on"], pg.get_attribute(sw, "aria-checked")]
+        pg.click(head)
+        pg.wait_for_selector(sw, state="hidden", timeout=5000)
+        rep["off_light"] = pg.locator(light).is_visible()
         ctx.close()
-        ok = (rep["at_first"] == ["false", 0] and rep["on_until_8am"] == [True, 8, 0, True] and rep["until_4h"] and rep["until_text"]
+        ok = (rep["folded_at_first"] == [False, False] and not rep["light_when_open"] and rep["folded"] == [False, True, "1 needs you", 0] and not rep["off_light"]
+              and rep["at_first"] == ["false", 0] and rep["on_until_8am"] == [True, 8, 0, True] and rep["until_4h"] and rep["until_text"]
               and rep["counts"] == [True, True, True] and rep["bar"] == "15%" and min(rep["smallest_px"]) >= 11 and rep["need_opens_parked"] and rep["detail"]
               and rep["open_rows"] == 1 and rep["after_redraw"] == ["use the web service", "INPUT", 1]
               and rep["overruled"] == ["Overruled: use the web service", ["use the web service"]] and not any(rep["sideways"]) and rep["off"] == [False, "false"])

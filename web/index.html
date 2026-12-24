@@ -1107,6 +1107,9 @@ dialog.sheet:not([open]) { display: none; }
 /* Loop (spec loop_page.md): the switch row on a project card, and the list of what the stand-in decided */
 .lp { display: grid; gap: 8px; padding: 2px 12px 10px; min-width: 0; font-size: 0.92rem; }
 .lp[hidden] { display: none; }
+.pllp { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 28%, transparent); margin: 0 3px; }   /* a collapsed project that is looping */
+.pllp.bad { background: var(--bad); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 28%, transparent); }
+.pllp[hidden] { display: none; }
 .lprow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
 button.lpsw { flex: none; position: relative; width: 48px; height: 44px; min-height: 44px; padding: 0; border: 0; background: transparent; }
 .lpsw::before { content: ""; position: absolute; left: 0; top: 8px; width: 48px; height: 28px; border-radius: 999px; background: var(--faint); }
@@ -6293,13 +6296,13 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   function pdNew(name) {
     const c = document.createElement("article");
     c.className = "agrp"; c.dataset.pk = "doc:" + name; c.dataset.doc = name;
-    c.innerHTML = `<button type="button" class="plhead" data-pd="head" aria-expanded="false"><span class="plname"></span><span class="plnew" hidden></span><span class="plwait" hidden></span><span class="plchgd" hidden></span><span class="plcount"></span><span class="plline" hidden></span></button>
+    c.innerHTML = `<button type="button" class="plhead" data-pd="head" aria-expanded="false"><span class="plname"></span><span class="pllp" role="img" hidden></span><span class="plnew" hidden></span><span class="plwait" hidden></span><span class="plchgd" hidden></span><span class="plcount"></span><span class="plline" hidden></span></button>
       <div class="lp" hidden></div>
       <button type="button" class="ppgo" hidden>Project page ›</button>
       <button type="button" class="ppgo pptr" hidden>Decision tree ›</button>
       <div class="pdview atext md" hidden></div>`;
     const q = (x) => c.querySelector(x);
-    c._pd = { head: q(".plhead"), name: q(".plname"), count: q(".plcount"), nnew: q(".plnew"), wait: q(".plwait"), chgd: q(".plchgd"), line: q(".plline"), view: q(".pdview"), pgo: q(".ppgo:not(.pptr)"), tgo: q(".pptr"), loop: q(".lp") };
+    c._pd = { head: q(".plhead"), name: q(".plname"), count: q(".plcount"), nnew: q(".plnew"), wait: q(".plwait"), chgd: q(".plchgd"), line: q(".plline"), view: q(".pdview"), pgo: q(".ppgo:not(.pptr)"), tgo: q(".pptr"), loop: q(".lp"), light: q(".pllp") };
     c._pd.view.addEventListener("toggle", (ev) => pdToggle(c, ev), true);
     pdCards.set(name, c);
     return c;
@@ -6316,8 +6319,10 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       newest = Math.max(0, treeT, ...secs.map((x) => Math.max(+x.t || 0, +x.tt || 0)));   // every edit counts: sections, Now lines (tt) and the decision tree
     setText(p.nnew, nnew ? `${nnew} new` : ""); setHide(p.nnew, !nnew);
     const nwt = (doc && Array.isArray(doc.waiting) ? doc.waiting.length : 0) + (doc && doc.tree_wait > 0 ? doc.tree_wait : 0);   // items under "Waiting on you" in this project's file, and the tree's steps that wait on you
-    setText(p.wait, nwt ? `${nwt} waiting` : ""); setHide(p.wait, !nwt);
-    lpDraw(p.loop, name, doc, nwt);
+    const lp = lpView(name, doc), parked = !open && !nwt && lp && lp.parked > 0 ? lp.parked : 0;   // the loop's row is folded with the card: what it needs from you stays on the head
+    setText(p.wait, nwt ? `${nwt} waiting` : parked ? `${parked} ${parked > 1 ? "need" : "needs"} you` : ""); setHide(p.wait, !nwt && !parked);
+    lpDraw(p.loop, name, doc, nwt, open);
+    lpLight(p.light, name, lp, open);
     setText(p.chgd, newest > 0 ? pdAgo(pdNow() - newest) : ""); setHide(p.chgd, !(newest > 0)); pdMark(p.chgd, newest > 0 ? pdNow() - newest : null);
     const line = (doc && doc.error) || "";
     setText(p.line, line); setHide(p.line, !line);
@@ -6349,8 +6354,13 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (p && (Date.now() - p.at > 5000 || (l && l.on === p.on && (!p.on || Math.abs(l.until - p.until) < 1)))) s.sent = null;
     return s.sent ? Object.assign({ used: 0, passes: 0, decided: 0, parked: 0 }, l, { on: s.sent.on, until: s.sent.until }) : l;
   }
-  function lpDraw(box, name, doc, nwt) {
-    const l = lpView(name, doc), s = lpOf(name), show = !!(doc && (doc.objective || (l && (l.on || l.error))));
+  function lpLight(el, name, l, open) {   // a collapsed card shows a light in place of the loop's row: green while it loops, red on its error
+    const err = lpOf(name).err || (l && l.error) || "", show = !open && !!(err || (l && l.on)), t = err ? `Loop problem: ${err}` : show ? `Looping until ${lpHm(l.until)}` : "";
+    setHide(el, !show); el.classList.toggle("bad", !!err); setTitle(el, t);
+    if (el.getAttribute("aria-label") !== t) el.setAttribute("aria-label", t);
+  }
+  function lpDraw(box, name, doc, nwt, open) {
+    const l = lpView(name, doc), s = lpOf(name), show = open && !!(doc && (doc.objective || (l && (l.on || l.error))));
     setHide(box, !show);
     if (!show) return;
     const on = !!(l && l.on);
