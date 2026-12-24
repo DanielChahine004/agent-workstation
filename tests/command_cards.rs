@@ -113,7 +113,7 @@ fn a_tap_deletes_what_the_card_lists_and_nothing_else() {
     let (c, b) = f.tap(&r);
     assert_eq!(c, 200, "{b}");
     let e = f.ended(&r);
-    assert_eq!((e["status"].as_str(), e["result"].as_str().unwrap().starts_with("2 files deleted, ")), (Some("done"), true), "{e}");
+    assert_eq!((e["status"].as_str(), e["result"].as_str().unwrap().starts_with("2 files and 1 folder deleted, ")), (Some("done"), true), "{e}");
     assert!(!f.repo.join("runs/a/one.o").exists() && !f.repo.join("runs/b/two.o").exists());
     for kept in ["runs/keep.txt", "runs/b/new.txt", "out/three.o", ".gitignore"] {
         assert!(f.repo.join(kept).exists(), "{kept} must stay");
@@ -188,6 +188,10 @@ fn a_card_takes_only_its_short_list_and_nothing_protected() {
     git(&f.repo, &["remote", "add", "up", "git@github.com:Blocked/thing.git"]);
     git(&f.repo, &["remote", "add", "port", "ssh://git@github.com:22/blocked/thing.git"]);
     git(&f.repo, &["remote", "add", "run", "ext::sh -c id"]);
+    git(&f.repo, &["remote", "add", "up2", "git@github.com:/Blocked/thing.git"]);
+    git(&f.repo, &["remote", "add", "up3", "https://github.com//blocked/thing"]);
+    git(&f.repo, &["remote", "add", "up4", "https://github.com/%42locked/thing"]);
+    git(&f.repo, &["remote", "add", "o", f.dir.join("bare").to_str().unwrap()]);
     let d = f.dir.display().to_string();
     let list = "a card takes:";
     let mut cases: Vec<(String, &str)> = [
@@ -200,6 +204,18 @@ fn a_card_takes_only_its_short_list_and_nothing_protected() {
     let more: Vec<(String, &str)> = vec![
         ("git push up main".into(), "command_never"),
         ("git push port main".into(), "command_never"),
+        ("git push up2 main".into(), "command_never"),
+        ("git push up3 main".into(), "command_never"),
+        ("git push up4 main".into(), "command_never"),
+        ("git push o '@{-1}'".into(), "plain branch"),
+        ("git push o HEAD".into(), "HEAD:BRANCH"),
+        ("git push o nosuch".into(), "no branch or tag"),
+        ("git push o 'refs/heads/*:refs/heads/*'".into(), "plain branch"),
+        ("git branch -D '@{-1}'".into(), "plain branch"),
+        ("git branch -D nosuch".into(), "no branch nosuch"),
+        (format!("rm -r {d}/store.git/objects/a"), "git repository"),
+        ("rm 'a\u{34f}b'".into(), "hidden character"),
+        ("rm 'a\u{fe0f}b'".into(), "hidden character"),
         ("git push run main".into(), "not one a card can show"),
         ("git push".into(), "name the remote"),
         ("git push up".into(), "name the branch"),
@@ -293,7 +309,7 @@ fn what_changes_between_the_check_and_the_deletion_stays() {
     std::fs::write(f.repo.join("out/three.o"), "changed").unwrap();
     put(&f.repo.join("runs/a/late.txt"), "new");
     let e = job::cmdcard::run::run(&j, 5.0).unwrap();
-    assert!(!e.ok && e.result.contains("1 file deleted") && e.result.contains("1 file not deleted") && e.out.contains("it changed"), "{} {}", e.result, e.out);
+    assert!(!e.ok && e.result.contains("1 file deleted") && e.result.contains("1 file and 2 folders not deleted") && e.out.contains("it changed"), "{} {}", e.result, e.out);
     assert!(f.repo.join("out/three.o").exists() && f.repo.join("runs/a/late.txt").exists() && !f.repo.join("runs/a/one.o").exists());
 }
 
@@ -307,7 +323,7 @@ fn space_of_a_file_with_another_name_is_not_counted_as_freed() {
     let r = f.file("rm -r tmp").unwrap();
     assert_eq!((r["effect"]["files"].as_u64(), r["effect"]["bytes"].as_u64()), (Some(3), Some(8192)));
     assert_eq!(f.tap(&r).0, 200);
-    assert_eq!(f.ended(&r)["result"], "3 files deleted, 8 kB freed.");
+    assert_eq!(f.ended(&r)["result"], "3 files and 1 folder deleted, 8 kB freed.");
 }
 
 #[test]
@@ -322,14 +338,17 @@ fn a_push_shows_where_it_goes_and_does_not_run_when_that_changes() {
     assert_eq!(r["to"].as_str().unwrap(), f.dir.join("one").to_str().unwrap());
     git(&f.repo, &["remote", "set-url", "o", f.dir.join("two").to_str().unwrap()]);
     let (c, t) = f.tap(&r);
-    assert!(c == 409 && t.contains("where it pushes"), "{c} {t}");
+    assert!(c == 409 && t.contains("the address changed"), "{c} {t}");
     git(&f.repo, &["remote", "set-url", "o", f.dir.join("one").to_str().unwrap()]);
-    assert_eq!(f.tap(&r).0, 200);
+    let now = f.card(&r);
+    assert_eq!(now["to"].as_str().unwrap(), f.dir.join("two").to_str().unwrap(), "the card shows the address it would have gone to");
+    assert_eq!(f.tap(&now).0, 409);
+    assert_eq!(f.tap(&f.card(&r)).0, 200);
     assert_eq!(f.ended(&r)["status"], "done");
     let refs = |d: &str| String::from_utf8(Command::new("git").arg("-C").arg(f.dir.join(d)).arg("for-each-ref").output().unwrap().stdout).unwrap();
     assert!(refs("one").contains("refs/heads/main") && refs("two").is_empty());
     git(&f.repo, &["remote", "add", "s", "https://user:hunter2@example.com/a/b.git"]);
-    assert_eq!(f.file("git push s main").unwrap()["to"], "https://example.com/a/b.git", "a password in an address is never kept");
+    assert_eq!(f.file("git push s HEAD:main").unwrap()["to"], "https://example.com/a/b.git", "a password in an address is never kept");
 }
 
 #[test]
@@ -355,13 +374,15 @@ fn a_link_is_removed_never_followed() {
 #[test]
 fn a_command_that_is_no_deletion_says_so_and_a_failure_is_shown_with_its_output() {
     let f = fx("plain");
-    let r = f.file("git branch -D nosuch").unwrap();
-    assert!(r["effect"].is_null());
-    assert_eq!(f.file("git branch -D nosuch").unwrap_err().code, 409, "one card per command");
+    git(&f.repo, &["branch", "here"]);
+    git(&f.repo, &["symbolic-ref", "HEAD", "refs/heads/here"]);
+    let r = f.file("git branch -D here").unwrap();
+    assert!(r["effect"].is_null() && r["does"][0].as_str().unwrap().starts_with("deletes branch here ("), "{r}");
+    assert_eq!(f.file("git branch -D here").unwrap_err().code, 409, "one card per command");
     assert_eq!(f.tap(&r).0, 200);
     let e = f.ended(&r);
     assert_eq!(e["status"], "failed");
-    assert!(e["out"].as_str().unwrap().contains("nosuch") && e["result"].as_str().unwrap().contains("exit code 1"), "{e}");
+    assert!(e["out"].as_str().unwrap().contains("here") && e["result"].as_str().unwrap().contains("exit code 1"), "{e}");
     assert!(!f.dir.join("state").join(format!("command_card_{}.log", r["id"].as_str().unwrap())).exists());
 }
 
@@ -377,6 +398,109 @@ fn a_command_over_its_time_is_stopped_and_a_lost_run_is_failed() {
     let (_, j) = f.store().claim(r["id"].as_str().unwrap(), &shown_hash(&r).unwrap(), 1000.0).unwrap();
     let e = job::cmdcard::run::run(&j, 0.2).unwrap();
     assert!(!e.ok && e.result.starts_with("Stopped after"), "{}", e.result);
-    let lost = f.store().records(1000.0 + job::cmdcard::run::LIMIT_S + 61.0).unwrap();
+    let long = f.store().records(1000.0 + 5000.0).unwrap();
+    assert_eq!(long[0]["status"], "running", "a long run whose dashboard lives is not lost");
+    drop(j); // as when the dashboard's process ends
+    let mut lost = f.store().records(1000.0 + 1.0).unwrap();
+    for _ in 0..100 {
+        if lost[0]["status"] != "running" {
+            break;
+        }
+        // a program another test is starting holds a copy of the lock until it has started
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        lost = f.store().records(1000.0 + 1.0).unwrap();
+    }
     assert!(lost[0]["status"] == "failed" && lost[0]["result"].as_str().unwrap().contains("dashboard stopped"), "{lost:?}");
+}
+
+fn out(dir: &Path, args: &[&str]) -> String {
+    String::from_utf8(Command::new("git").arg("-C").arg(dir).args(args).output().unwrap().stdout).unwrap()
+}
+
+#[test]
+fn a_push_does_only_what_its_card_says_whatever_git_is_set_to() {
+    let f = fx("settings");
+    let bare = f.dir.join("bare");
+    git(&f.repo, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+    git(&f.repo, &["remote", "add", "o", bare.to_str().unwrap()]);
+    git(&f.repo, &["branch", "-M", "main"]);
+    git(&f.repo, &["push", "-q", "o", "main"]);
+    git(&f.repo, &["checkout", "-qb", "feature"]);
+    git(&f.repo, &["commit", "-q", "--allow-empty", "-m", "y"]);
+    git(&f.repo, &["tag", "-a", "-m", "t", "extra"]);
+    // ordinary settings that would send feature to main, map it elsewhere, and add the tag
+    for (k, v) in [("push.default", "upstream"), ("branch.feature.remote", "o"), ("branch.feature.merge", "refs/heads/main"), ("remote.o.push", "refs/heads/feature:refs/heads/other"), ("push.followTags", "true"), ("submodule.recurse", "true"), ("push.recurseSubmodules", "on-demand")] {
+        git(&f.repo, &["config", k, v]);
+    }
+    let main = out(&bare, &["rev-parse", "main"]);
+    let r = f.file("git push o feature").unwrap();
+    let at = out(&f.repo, &["rev-parse", "--short=10", "feature"]);
+    assert_eq!(r["does"], json!([format!("branch feature ({}) goes to branch feature there", at.trim())]));
+    assert_eq!(f.tap(&r).0, 200);
+    let e = f.ended(&r);
+    assert_eq!(e["status"], "done", "{e}");
+    assert_eq!(out(&bare, &["for-each-ref", "--format=%(refname)"]), "refs/heads/feature\nrefs/heads/main\n");
+    assert_eq!(out(&bare, &["rev-parse", "main"]), main);
+    // a branch that moved after the card was made
+    let r = f.file("git push --force o feature:main").unwrap();
+    assert!(r["does"][0].as_str().unwrap().ends_with("goes to branch main there, replacing what is there"), "{r}");
+    git(&f.repo, &["commit", "-q", "--allow-empty", "-m", "z"]);
+    let (c, t) = f.tap(&r);
+    assert!(c == 409 && t.contains("changed"), "{c} {t}");
+    assert_ne!(f.card(&r)["does"], r["does"], "the card shows the new commit");
+    assert_eq!(out(&bare, &["rev-parse", "main"]), main);
+    // a branch deleted there
+    let r = f.file("git push o --delete feature");
+    assert!(r.unwrap_err().msg.contains("before the names"));
+    let r = f.file("git push --delete o feature").unwrap();
+    assert_eq!(r["does"], json!(["deletes branch feature there"]));
+    assert_eq!(f.tap(&r).0, 200);
+    assert_eq!(f.ended(&r)["status"], "done");
+    assert_eq!(out(&bare, &["for-each-ref", "--format=%(refname)"]), "refs/heads/main\n");
+}
+
+#[test]
+fn a_worktree_whose_repository_is_protected_deletes_no_branch() {
+    let f = fx("elsewhere");
+    let main = f.dir.join("main_sealed");
+    put(&main.join("a"), "x");
+    git(&main, &["init", "-q"]);
+    git(&main, &["add", "."]);
+    git(&main, &["commit", "-qm", "x"]);
+    git(&main, &["tag", "v1"]);
+    let tree = f.dir.join("tree");
+    git(&main, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+    let e = f.file_in(&tree, "git tag -d v1").unwrap_err();
+    assert!(e.msg.contains("sealed folder"), "{e}");
+}
+
+#[test]
+fn empty_folders_are_listed_and_counted() {
+    let f = fx("empty");
+    std::fs::create_dir_all(f.repo.join("e1/e2")).unwrap();
+    let r = f.file("rm -r e1 out").unwrap();
+    assert_eq!((r["effect"]["files"].as_u64(), r["effect"]["empty"].as_u64()), (Some(1), Some(1)));
+    let l = f.store().files(r["id"].as_str().unwrap()).unwrap();
+    assert_eq!((l["files"][0][0].as_str(), l["files"][1][0].as_str()), (Some("e1/"), Some("out/three.o")));
+    assert_eq!(f.tap(&r).0, 200);
+    assert!(f.ended(&r)["result"].as_str().unwrap().starts_with("1 file and 3 folders deleted"), "{}", f.ended(&r));
+}
+
+#[test]
+fn a_very_deep_folder_and_a_very_full_one_are_listed_on_a_servers_small_stack() {
+    let f = fx("deep");
+    let mut deep = f.repo.join("tmp");
+    for _ in 0..1500 {
+        deep.push("d");
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    for i in 0..20_000 {
+        std::fs::write(f.repo.join(format!("tmp/f{i}")), "").unwrap();
+    }
+    let t = std::time::Instant::now();
+    let (dir, repo, app) = (f.dir.clone(), f.repo.clone(), f.app.clone());
+    let r = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || Fx { app, dir, repo }.file("rm -r tmp").unwrap()).unwrap().join().unwrap();
+    assert_eq!(r["effect"]["files"], 20_000);
+    assert!(t.elapsed().as_secs() < 15, "{:?}", t.elapsed());
+    f.store().dismiss(r["id"].as_str().unwrap(), job::core::when::now()).unwrap();
 }

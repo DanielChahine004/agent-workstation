@@ -17,6 +17,8 @@ pub struct Job {
     pub deletion: Option<Deletion>,
     /// Where its output goes while it runs.
     pub log: PathBuf,
+    /// Held while it runs: a free lock on a running card means that its dashboard stopped.
+    pub lock: crate::core::state::FileLock,
 }
 
 pub struct Ended {
@@ -33,8 +35,12 @@ pub fn size(b: u64) -> String {
     if mb >= 1024.0 { format!("{:.1} GB", mb / 1024.0) } else if mb >= 1.0 { format!("{mb:.0} MB") } else { format!("{:.0} kB", b as f64 / 1024.0) }
 }
 
-fn count(n: usize) -> String {
-    format!("{n} file{}", if n == 1 { "" } else { "s" })
+/// "3 files", "1 empty folder", "2 files and 1 folder"; what there is none of is left out.
+fn count(files: usize, folders: usize) -> String {
+    let some = |n: usize, w: &str| (n > 0).then(|| format!("{n} {w}{}", if n == 1 { "" } else { "s" }));
+    // fallback: what there is none of is left out of the sentence
+    let parts: Vec<String> = [some(files, "file"), some(folders, "folder")].into_iter().flatten().collect();
+    if parts.is_empty() { "nothing".into() } else { parts.join(" and ") }
 }
 
 fn tail(b: &[u8]) -> String {
@@ -55,13 +61,14 @@ fn read_end(p: &std::path::Path) -> std::io::Result<Vec<u8>> {
 /// Run it and wait. `limit_s` is [`LIMIT_S`] outside tests.
 pub fn run(j: &Job, limit_s: f64) -> Result<Ended, CardError> {
     if let Some(d) = &j.deletion {
-        let (all, r) = (d.files().count(), d.remove());
-        let freed = format!("{} deleted, {} freed", count(r.files), size(r.bytes));
+        let (files, r) = (d.files().count(), d.remove());
+        let folders = d.entries.len() - files;
+        let freed = format!("{} deleted, {} freed", count(r.files, r.folders), size(r.bytes));
         if r.problems.is_empty() {
             return Ok(Ended { ok: true, result: format!("{freed}."), out: String::new() });
         }
         let out: Vec<char> = r.problems.join("\n").chars().take(OUT_MAX).collect();
-        return Ok(Ended { ok: false, result: format!("{freed}, {} not deleted.", count(all - r.files)), out: out.into_iter().collect() });
+        return Ok(Ended { ok: false, result: format!("{freed}, {} not deleted.", count(files - r.files, folders - r.folders)), out: out.into_iter().collect() });
     }
     let bad = |what: &str, e: std::io::Error| CardError::new(500, format!("{what}: {e}"));
     // a file, not a pipe: a program it leaves in the background would hold a pipe open for ever

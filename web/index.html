@@ -4793,9 +4793,10 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   const cc = { cards: [], open: new Map(), out: new Set(), busy: new Set(), err: "", sig: null };   // open: id -> the full file list once read
   const ccSize = (b) => { const mb = b / 1048576; return mb >= 1024 ? (mb / 1024).toFixed(1) + " GB" : mb >= 1 ? Math.round(mb) + " MB" : Math.round(b / 1024) + " kB"; };
   const ccN = (n) => n.toLocaleString("en") + (n === 1 ? " file" : " files");
+  const ccWhat = (e) => [e.files ? ccN(e.files) : "", e.empty ? `${e.empty.toLocaleString("en")} empty folder${e.empty === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
   const ccShown = async (r) => {   // sha256 of the fields drawn on the card: the server runs nothing else
     if (!(window.crypto && crypto.subtle)) throw new Error("this page needs a secure connection (https or localhost) to run a command");
-    const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode([r.title, r.why, r.back, r.by, r.dir, r.text, r.to, r.effect ? r.effect.hash : ""].join("\0")));
+    const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode([r.title, r.why, r.back, r.by, r.dir, r.text, r.to, r.does.join("\n"), r.effect ? r.effect.hash : ""].join("\0")));
     return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
   };
   function ccCard(r) {
@@ -4807,9 +4808,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       if (e) {
         const top = Math.max(1, ...e.groups.map((g) => g[1]));
         h += `<div class="ccb">${e.groups.map(([n, b]) => `<span>${esc(n)}</span><i><b style="width:${(100 * b / top).toFixed(1)}%"></b></i><em>${ccSize(b)}</em>`).join("")}</div>`
-          + `<button type="button" class="sgr" data-cc-files="${id}">${files ? "Hide the files" : !e.files ? "" : e.files === 1 ? "See the file" : `See all ${ccN(e.files)}`}</button>`
+          + `<button type="button" class="sgr" data-cc-files="${id}">${files ? "Hide the list" : `See all: ${ccWhat(e)}`}</button>`
           + (files ? `<pre class="sgp open ccf">${esc(files)}</pre>` : "");
-      } else if (r.to) h += `<div class="sgw"><b>Pushes to:</b> ${esc(r.to)}</div>`;
+      } else h += (r.to ? `<div class="sgw"><b>Pushes to:</b> ${esc(r.to)}</div>` : "") + r.does.map((d) => `<div class="sgw">${esc(d)}</div>`).join("");
       h += `<div class="sgw"><b>To get ${e && e.files !== 1 ? "them" : "it"} back:</b> ${esc(r.back)}</div>`
         + `<div class="sgact"><button type="button" class="sgo" data-cc-run="${id}"${busy ? " disabled" : ""}>${busy ? "Checking\u2026" : "Run\u2026"}</button>`
         + `<button type="button" class="sgd" data-cc-dismiss="${id}"${busy ? " disabled" : ""}>Dismiss</button></div>`;
@@ -4830,7 +4831,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const el = $("cc-list"), tops = new Map([...el.querySelectorAll(".sgc")].map((c) => [c.dataset.cc, (c.querySelector(".ccf") || {}).scrollTop || 0]));
     el.hidden = !shown.length && !cc.err;
     el.innerHTML = (shown.length ? `<h2 class="sg-h">${n ? `Commands ready to run &middot; ${n}` : "Commands"}</h2>` + shown.map(ccCard).join("") : "")
-      + (n ? `<p class="sgfoot">A deletion removes exactly the files listed; any other command runs exactly as shown. Only your tap starts it.</p>` : "")
+      + (n ? `<p class="sgfoot">A deletion removes exactly the files listed; any other command does only what its lines say. Only your tap starts it.</p>` : "")
       + (cc.err ? `<p class="sgfoot" role="alert" style="color:var(--bad)">${esc(cc.err)}</p>` : "");
     for (const c of el.querySelectorAll(".sgc")) { const f = c.querySelector(".ccf"); if (f) f.scrollTop = tops.get(c.dataset.cc) || 0; }
   }
@@ -4856,12 +4857,12 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
         const a = await fetch(`/api/command-files/${encodeURIComponent(id)}`, { cache: "no-store" });
         if (!a.ok) throw new Error(await a.text());
         const f = await a.json();
-        cc.open.set(id, (f.same ? "" : "These files changed since the card was made.\n") + f.files.map(([p, b]) => `${ccSize(b)}  ${p}`).join("\n") + (f.more ? `\n${f.more.toLocaleString("en")} more, not listed here` : ""));
+        cc.open.set(id, (f.same ? "" : "These files changed since the card was made.\n") + f.files.map(([p, b]) => `${b == null ? "empty folder" : ccSize(b)}  ${p}`).join("\n") + (f.more ? `\n${f.more.toLocaleString("en")} more, not listed here` : ""));
         ccDraw(); return;
       }
       if (d.ccRun) {
         const e = r.effect, shown = await ccShown(r);   // what the card shows now, before the question: a change while it is open is refused
-        if (!(await ask(e ? `Delete ${e.files ? ccN(e.files) : "empty folders"}?` : "Run this command?", e ? `${ccSize(e.bytes)} in ${e.base}. This can't be undone.` : `${r.text}\nin ${r.dir}${r.to ? `\nto ${r.to}` : ""}`, e ? "Delete files" : "Run", true))) return;
+        if (!(await ask(e ? `Delete ${ccWhat(e)}?` : "Run this command?", e ? `${ccSize(e.bytes)} in ${e.base}. This can't be undone.` : `${r.text}\nin ${r.dir}${r.to ? `\nto ${r.to}` : ""}\n${r.does.join("\n")}`, e ? "Delete files" : "Run", true))) return;
         cc.busy.add(id); ccDraw();
         await sgPost("/api/command/run", { id, shown }, true);
       } else { cc.busy.add(id); ccDraw(); await sgPost("/api/command/dismiss", { id }); }

@@ -384,7 +384,7 @@ impl Config {
             project_aliases: text_table(&table, "project_aliases", file_name)?,
             // fallback: optional config key: absent means no machine is banned
             never_on: t.strs("never_on")?.unwrap_or_default(),
-            command_never: t.strs("command_never")?.unwrap_or_default(), // fallback: unset, only the built-in refusals hold
+            command_never: t.strs("command_never")?.unwrap_or_default(), // fallback: unset, no address is refused
             // fallback: optional config key: absent means no cluster
             cluster_nodes: t.strs("cluster_nodes")?.unwrap_or_default(),
             // fallback: optional config key: absent means its documented default

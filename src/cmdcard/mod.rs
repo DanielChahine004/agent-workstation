@@ -68,9 +68,19 @@ pub struct Store {
 
 /// What a command may do, worked out fresh from the disk.
 struct Checked {
-    /// Where a push goes, else empty.
-    to: String,
+    /// What git is asked; None for a deletion of files.
+    git: Option<rules::GitRun>,
     deletion: Option<Deletion>,
+}
+
+impl Checked {
+    fn to(&self) -> &str {
+        self.git.as_ref().map_or("", |g| &g.to) // fallback: only a push has an address
+    }
+
+    fn does(&self) -> &[String] {
+        self.git.as_ref().map_or(&[], |g| &g.does) // fallback: a deletion of files shows its list instead
+    }
 }
 
 fn text<'a>(r: &'a Value, k: &str) -> Result<&'a str, CardError> {
@@ -84,7 +94,8 @@ fn argv(r: &Value) -> Result<Vec<String>, CardError> {
 /// sha256 of what the card shows; the page sends the hash of what it drew, so the server runs only what the user saw.
 pub fn shown_hash(r: &Value) -> Result<String, CardError> {
     let effect = r["effect"]["hash"].as_str().unwrap_or(""); // fallback: a command that is no deletion has no list
-    let parts = [text(r, "title")?, text(r, "why")?, text(r, "back")?, text(r, "by")?, text(r, "dir")?, text(r, "text")?, text(r, "to")?, effect];
+    let does = r["does"].as_array().and_then(|a| a.iter().map(Value::as_str).collect::<Option<Vec<_>>>()).ok_or_else(|| CardError::new(500, "the stored card does not say what it does"))?.join("\n");
+    let parts = [text(r, "title")?, text(r, "why")?, text(r, "back")?, text(r, "by")?, text(r, "dir")?, text(r, "text")?, text(r, "to")?, &does, effect];
     Ok(sha256::hex(parts.join("\0").as_bytes()))
 }
 
@@ -130,7 +141,7 @@ impl Store {
         }
         let form = rules::check(cmd, dir, &self.never, &self.own)?;
         let deletion = effect::of(&form, dir, &self.keep, &self.own)?;
-        Ok(Checked { to: if let rules::Form::Push { to } = form { to } else { String::new() }, deletion })
+        Ok(Checked { git: if let rules::Form::Git(g) = form { Some(g) } else { None }, deletion })
     }
 
     /// Store one ready card. It runs nothing.
@@ -150,7 +161,7 @@ impl Store {
         crate::core::random::fill(&mut b).map_err(|e| CardError::new(500, format!("no random bytes: {e}")))?;
         let id: String = b.iter().map(|x| format!("{x:02x}")).collect();
         let rec = json!({"id": id, "title": a.title.trim(), "why": a.why.trim(), "back": a.back.trim(), "by": a.by.trim(), "session": a.session, "dir": dir.display().to_string(),
-                         "cmd": a.cmd, "text": crate::cli::text::shlex_join(a.cmd), "to": c.to,
+                         "cmd": a.cmd, "text": crate::cli::text::shlex_join(a.cmd), "to": c.to(), "does": c.does(),
                          "effect": c.deletion.as_ref().map(Deletion::summary), "created": now, "status": "ready"});
         let _l = self.lock()?;
         let mut recs = self.load()?;
@@ -168,7 +179,7 @@ impl Store {
         let mut recs = self.load()?;
         let before = recs.clone();
         for r in recs.iter_mut() {
-            if r["status"] == "running" && r["claimed_t"].as_f64().is_none_or(|t| now - t > run::LIMIT_S + 60.0) {
+            if _l.is_some() && r["status"] == "running" && self.stopped(r)? {
                 r["status"] = json!("failed");
                 r["done_t"] = json!(now);
                 r["result"] = json!("The dashboard stopped while it ran, so part of it may be done.");
@@ -179,6 +190,21 @@ impl Store {
             self.save(&recs)?;
         }
         Ok(recs)
+    }
+
+    fn run_lock(&self, id: &str) -> PathBuf {
+        self.state.dir().join(format!("command_card_{id}.lock"))
+    }
+
+    /// Whether the dashboard that ran this card is gone: it holds the card's lock for as long as the command runs, however long that is.
+    fn stopped(&self, r: &Value) -> Result<bool, CardError> {
+        let p = self.run_lock(text(r, "id")?);
+        // held until the file is gone, so that nobody locks a file that is about to go
+        let free = FileLock::try_acquire(&p).map_err(|e| CardError::new(500, e.to_string()))?;
+        if free.is_some() {
+            std::fs::remove_file(&p).map_err(|e| CardError::new(500, format!("cannot remove {}: {e}", p.display())))?;
+        }
+        Ok(free.is_some())
     }
 
     /// Change the card `id` under the lock.
@@ -207,13 +233,30 @@ impl Store {
         let r = self.load()?.into_iter().find(|r| r["id"] == id && r["status"] == "ready").ok_or_else(|| CardError::new(404, format!("no command card {id} is waiting")))?;
         let dir = PathBuf::from(text(&r, "dir")?);
         let Some(d) = self.check(&argv(&r)?, &dir)?.deletion else { return refuse(404, "this command has no list of files") };
-        let all: Vec<Value> = d.files().map(|e| json!([e.path.strip_prefix(&dir).unwrap_or(&e.path).display().to_string(), e.bytes])).collect(); // fallback: a file outside the card's folder shows its full path
+        let name = |e: &effect::Entry| e.path.strip_prefix(&dir).unwrap_or(&e.path).display().to_string(); // fallback: a file outside the card's folder shows its full path
+        // the empty folders first: nothing else on the card names them
+        let all: Vec<Value> = d.empties().into_iter().map(|e| json!([format!("{}/", name(e)), null])).chain(d.files().map(|e| json!([name(e), e.bytes]))).collect();
         Ok(json!({"files": &all[..all.len().min(LIST_MAX)], "more": all.len().saturating_sub(LIST_MAX), "same": r["effect"]["hash"] == d.hash()}))
     }
 
     /// The user's tap: claim the card if it is the one the user saw (`shown`), check it all again, and hand back what to run. When the files
     /// changed since the card was drawn, the card gets the new list and nothing runs.
     pub fn claim(&self, id: &str, shown: &str, now: f64) -> Result<(Value, run::Job), CardError> {
+        if self.load()?.iter().all(|r| r["id"] != id) {
+            return refuse(404, format!("no command card {id}"));
+        }
+        let Some(lock) = FileLock::try_acquire(&self.run_lock(id)).map_err(|e| CardError::new(500, e.to_string()))? else { return refuse(409, "this card is running") };
+        match self.claimed(id, shown, now) {
+            Ok((rec, c, dir)) => Ok((rec, run::Job { args: c.git.map(|g| g.args).unwrap_or_default(), lock, dir, deletion: c.deletion, log: self.state.dir().join(format!("command_card_{id}.log")) })), // fallback: a deletion of files asks nothing of git
+            Err(e) => {
+                let p = self.run_lock(id);
+                std::fs::remove_file(&p).map_err(|x| CardError::new(500, format!("{e}; and cannot remove {}: {x}", p.display())))?;
+                Err(e)
+            }
+        }
+    }
+
+    fn claimed(&self, id: &str, shown: &str, now: f64) -> Result<(Value, Checked, PathBuf), CardError> {
         let rec = self.change(id, |r| {
             if r["status"] != "ready" {
                 return refuse(409, format!("this card is {}, not waiting", r["status"].as_str().unwrap_or("?"))); // fallback: a card with no status is named `?`
@@ -243,27 +286,30 @@ impl Store {
                 return refuse(409, format!("nothing ran: {e}"));
             }
         };
-        if rec["text"] != crate::cli::text::shlex_join(&cmd).as_str() || rec["to"] != c.to.as_str() {
-            ready(vec![])?;
-            return refuse(409, "nothing ran: the command, or where it pushes to, is not what the card shows");
+        if rec["text"] != crate::cli::text::shlex_join(&cmd).as_str() || rec["to"] != c.to() || rec["does"] != json!(c.does()) {
+            ready(vec![("to", json!(c.to())), ("does", json!(c.does()))])?;
+            return refuse(409, "Nothing ran: a branch, a tag or the address changed since the card was made. It now shows what would happen.");
         }
         let hash = c.deletion.as_ref().map(Deletion::hash);
         if rec["effect"]["hash"].as_str() != hash.as_deref() {
             ready(vec![("effect", json!(c.deletion.as_ref().map(Deletion::summary)))])?;
             return refuse(409, "Nothing was deleted: the files changed since the card was made. It now shows the new list.");
         }
-        Ok((rec, run::Job { args: cmd[1..].to_vec(), dir, deletion: c.deletion, log: self.state.dir().join(format!("command_card_{id}.log")) }))
+        Ok((rec, c, dir))
     }
 
     /// Store how the command ended.
     pub fn finish(&self, id: &str, e: &run::Ended, now: f64) -> Result<Value, CardError> {
-        self.change(id, |r| {
+        let p = self.run_lock(id);
+        let out = self.change(id, |r| {
             r["status"] = json!(if e.ok { "done" } else { "failed" });
             r["done_t"] = json!(now);
             r["result"] = json!(e.result);
             r["out"] = json!(e.out);
             Ok(r.clone())
-        })
+        })?;
+        std::fs::remove_file(&p).map_err(|e| CardError::new(500, format!("cannot remove {}: {e}", p.display())))?;
+        Ok(out)
     }
 
     /// Note whether the session that asked got the result.

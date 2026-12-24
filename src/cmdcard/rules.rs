@@ -4,12 +4,14 @@
 use super::{refuse, CardError};
 use regex::Regex;
 use std::path::{Component, Path, PathBuf};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 /// The longest command text a card shows.
 pub const TEXT_MAX: usize = 2000;
-const FORMS: &str = "a card takes: rm [-r] PATH..., git clean -f[dxX] [PATH...], git push [--force | --force-with-lease | --delete] REMOTE REF..., git branch -d|-D NAME..., git tag -d NAME...; for anything else register a script with `job run --hold`";
+const FORMS: &str = "a card takes: rm [-r] PATH..., git clean -f[dxX] [PATH...], git push [--force | --force-with-lease | --delete] REMOTE BRANCH|TAG|FROM:TO..., git branch -d|-D NAME..., git tag -d NAME...; for anything else register a script with `job run --hold`";
 const SYSTEM_BIN: [&str; 4] = ["/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"];
 
 /// What a card's command is.
@@ -19,10 +21,19 @@ pub enum Form {
     Rm { paths: Vec<String>, deep: bool },
     /// `git clean`: the letters among d, x, X, and the paths. The workstation deletes what git lists.
     Clean { letters: String, paths: Vec<String> },
-    /// `git push`, to `to`: every address the remote pushes to.
-    Push { to: String },
-    /// `git branch -d` or `git tag -d`.
-    GitDelete,
+    /// A `git push` or a deletion of branches or tags.
+    Git(GitRun),
+}
+
+/// What git is asked, spelled out so that no git setting changes where it goes or what it touches.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GitRun {
+    /// Every address a push goes to; empty for a deletion here.
+    pub to: String,
+    /// One line for each branch or tag, with its commit: what the card shows, and what must still hold at the tap.
+    pub does: Vec<String>,
+    /// The arguments git gets.
+    pub args: Vec<String>,
 }
 
 /// A program of the system, never one an agent's PATH puts first.
@@ -44,7 +55,7 @@ pub fn clean(c: &mut Command) -> &mut Command {
 /// Text that would read differently from what it is: control, format and zero-width characters, blanks other than one plain space, fillers.
 pub fn hidden_text(s: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\x{115f}\x{1160}\x{2800}\x{3164}\x{ffa0}]|[\p{Zs}--\x20]|\x20{2}").expect("fixed pattern")).is_match(s)
+    R.get_or_init(|| Regex::new(r"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\x{2800}]|[\p{Zs}--\x20]|\x20{2}").expect("fixed pattern")).is_match(s)
 }
 
 /// Why no card may touch this path, if so: sealed or frozen folders, git's own data, the Claude configuration (hooks, rules, settings), and
@@ -76,20 +87,160 @@ pub fn protected(p: &Path, own: &[PathBuf]) -> Option<String> {
     None
 }
 
+/// How long a question to git or ssh may take.
+const ASK_S: u64 = 60;
+
+/// A short program's output; it is stopped after [`ASK_S`].
+fn ask(c: &mut Command) -> Result<std::process::Output, CardError> {
+    let name = c.get_program().to_string_lossy().into_owned();
+    let child = clean(c).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn().map_err(|e| CardError::new(500, format!("cannot run {name}: {e}")))?;
+    let pid = child.id() as i32;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // fallback: nobody waits any more when the time ran out
+        let _ = tx.send(child.wait_with_output());
+    });
+    match rx.recv_timeout(Duration::from_secs(ASK_S)) {
+        Ok(o) => o.map_err(|e| CardError::new(500, format!("cannot read {name}: {e}"))),
+        // fallback: no answer in time stops the program and refuses the card
+        Err(_) => {
+            // SAFETY: killpg only sends a signal to the process group made for this command
+            unsafe { libc::killpg(pid, libc::SIGKILL) };
+            refuse(500, format!("{name} gave no answer in {ASK_S} s"))
+        }
+    }
+}
+
 /// The output of the system's git, or its error text.
 pub fn git(dir: &Path, args: &[&str]) -> Result<String, CardError> {
-    let o = clean(Command::new(system("git")?).arg("-C").arg(dir).args(args)).output().map_err(|e| CardError::new(500, format!("cannot run git: {e}")))?;
+    let o = ask(Command::new(system("git")?).arg("-C").arg(dir).args(args))?;
     if !o.status.success() {
         return refuse(400, format!("git: {}", String::from_utf8_lossy(&o.stderr).trim()));
     }
     String::from_utf8(o.stdout).map_err(|_| CardError::new(400, "git printed a name that is not text"))
 }
 
-/// The entry of the config key `command_never` that an address holds: case ignored, `git@host:owner` and a port read as `host/owner`.
-fn never_hit<'a>(never: &'a [String], url: &str) -> Option<&'a String> {
-    static PORT: OnceLock<Regex> = OnceLock::new();
-    let t = PORT.get_or_init(|| Regex::new(r":(\d+/)?").expect("fixed pattern")).replace_all(&url.to_lowercase(), "/").into_owned();
-    never.iter().find(|n| !n.is_empty() && t.contains(&n.to_lowercase()))
+/// An address as `host/owner/repo`: lower case, percent codes read, no user, port or doubled slash, and an ssh alias as the host it stands for.
+fn plain_address(url: &str) -> Result<String, CardError> {
+    let (scheme, rest) = url.split_once("://").map_or(("", url), |(s, r)| (s, r)); // fallback: with no scheme it is git's short ssh form, or a folder
+    if scheme.is_empty() && (url.starts_with(['/', '.']) || !url.contains(':')) {
+        return Ok(url.to_lowercase());
+    }
+    let rest = String::from_utf8(crate::web::docs::util::unquote_bytes(rest)).map_err(|_| CardError::new(400, format!("{url} is not an address a card can show")))?;
+    let cut = rest.find(if scheme.is_empty() { ':' } else { '/' }).unwrap_or(rest.len()); // fallback: an address with no path is all host
+    let (host, path) = rest.split_at(cut);
+    let host = host.rsplit('@').next().expect("rsplit yields a piece");
+    let host = host.split(':').next().expect("split yields a piece");
+    let ssh = scheme.is_empty() || scheme.contains("ssh");
+    let host = if ssh && !host.is_empty() && !host.starts_with('-') {
+        let o = ask(Command::new(system("ssh")?).args(["-G", "--", host]))?;
+        String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.strip_prefix("hostname ").map(String::from)).ok_or_else(|| CardError::new(400, format!("ssh does not know the host of {url}")))?
+    } else {
+        host.to_string()
+    };
+    let path: Vec<&str> = path.split(['/', ':']).filter(|p| !p.is_empty()).collect();
+    Ok(format!("{}/{}", host.trim_end_matches('.'), path.join("/")).to_lowercase())
+}
+
+/// A branch or tag name written plainly: nothing git reads as "the one before", a range, a pattern or a commit.
+fn plain_name(n: &str) -> Result<(), CardError> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let ok = R.get_or_init(|| Regex::new(r"^[\p{L}\p{N}_][\p{L}\p{N}._/+#-]*$").expect("fixed pattern")).is_match(n);
+    if ok && !n.contains("..") && !n.ends_with('.') && !n.contains("//") { Ok(()) } else { refuse(400, format!("{n:?} is not a plain branch or tag name")) }
+}
+
+/// The short commit a full ref (or HEAD) holds here, or None when there is no such ref.
+fn commit(dir: &Path, r: &str) -> Result<Option<String>, CardError> {
+    if r == "HEAD" {
+        return Ok(Some(git(dir, &["rev-parse", "--short=10", "--verify", "HEAD^{commit}"])?.trim().to_string()));
+    }
+    let l = git(dir, &["for-each-ref", "--format=%(refname) %(objectname:short=10)", r])?;
+    Ok(l.lines().find_map(|l| l.strip_prefix(r).and_then(|x| x.strip_prefix(' ')).map(String::from)))
+}
+
+/// The full name of a branch or tag of this repository, and its commit.
+fn full_ref(dir: &Path, n: &str) -> Result<(String, String), CardError> {
+    plain_name(n)?;
+    let tries = if n == "HEAD" || n.starts_with("refs/") { vec![n.to_string()] } else { vec![format!("refs/heads/{n}"), format!("refs/tags/{n}")] };
+    let mut found = vec![];
+    for t in tries {
+        if let Some(c) = commit(dir, &t)? {
+            found.push((t, c));
+        }
+    }
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => refuse(400, format!("this repository has no branch or tag {n}")),
+        _ => refuse(400, format!("{n} is both a branch and a tag: give refs/heads/{n} or refs/tags/{n}")),
+    }
+}
+
+/// `refs/heads/x` as "branch x", `refs/tags/x` as "tag x".
+fn spoken(r: &str) -> String {
+    r.strip_prefix("refs/heads/").map(|b| format!("branch {b}")).or_else(|| r.strip_prefix("refs/tags/").map(|t| format!("tag {t}"))).unwrap_or_else(|| r.to_string()) // fallback: any other ref goes by its full name
+}
+
+fn push(opts: &[&str], names: &[&str], dir: &Path, never: &[String]) -> Result<GitRun, CardError> {
+    let [remote, refs @ ..] = names else { return refuse(400, "name the remote and the branch, so the card shows where the push goes") };
+    if !git(dir, &["remote"])?.lines().any(|r| r == *remote) {
+        return refuse(400, format!("{remote} is not a remote of this repository"));
+    }
+    if refs.is_empty() {
+        return refuse(400, "name the branch or tag to push");
+    }
+    let urls = git(dir, &["remote", "get-url", "--push", "--all", remote])?;
+    for u in urls.lines() {
+        if hidden_text(u) || u.contains("::") || u.starts_with('-') {
+            return refuse(400, format!("the address of {remote} is not one a card can show: {u:?}"));
+        }
+        if !never.is_empty() {
+            let plain = plain_address(u)?;
+            if let Some(n) = never.iter().find(|n| !n.is_empty() && plain.contains(&n.to_lowercase())) {
+                return refuse(400, format!("{remote} pushes to {plain}, which the config key command_never refuses (`{n}`)"));
+            }
+        }
+    }
+    // an address may carry a password: never shown, stored or sent on
+    static SECRET: OnceLock<Regex> = OnceLock::new();
+    let to = SECRET.get_or_init(|| Regex::new(r"://[^/@, ]*@").expect("fixed pattern")).replace_all(&urls.lines().collect::<Vec<_>>().join(", "), "://").into_owned();
+    let delete = opts.iter().any(|o| ["-d", "--delete"].contains(o));
+    let force = if opts.iter().any(|o| o.contains("force") || *o == "-f") { ", replacing what is there" } else { "" };
+    let (mut does, mut specs) = (vec![], vec![]);
+    for r in refs {
+        if delete {
+            plain_name(r)?;
+            let full = if r.starts_with("refs/") { r.to_string() } else { format!("refs/heads/{r}") };
+            does.push(format!("deletes {} there", spoken(&full)));
+            specs.push(format!(":{full}"));
+            continue;
+        }
+        let (from, to) = r.split_once(':').map_or((*r, None), |(f, t)| (f, Some(t))); // fallback: one name means the same name there
+        let (from, at) = full_ref(dir, from)?;
+        let to = match to {
+            Some(t) => {
+                plain_name(t)?;
+                if t.starts_with("refs/") {
+                    t.to_string()
+                } else if from.starts_with("refs/tags/") {
+                    format!("refs/tags/{t}")
+                } else {
+                    format!("refs/heads/{t}")
+                }
+            }
+            None if from == "HEAD" => return refuse(400, "name the branch: HEAD:BRANCH"),
+            None => from.clone(),
+        };
+        does.push(format!("{} ({at}) goes to {} there{force}", spoken(&from), spoken(&to)));
+        specs.push(format!("{from}:{to}"));
+    }
+    // git's settings may not add a tag, a submodule or a mirror to what the card shows
+    let mirror = format!("remote.{remote}.mirror=false");
+    let mut args: Vec<String> = ["-c", "push.followTags=false", "-c", "submodule.recurse=false", "-c", &mirror, "push", "--no-follow-tags", "--recurse-submodules=no"].iter().map(|s| s.to_string()).collect();
+    args.extend(opts.iter().filter(|o| !["-d", "--delete"].contains(o)).map(|o| o.to_string()));
+    args.push("--".into());
+    args.push(remote.to_string());
+    args.extend(specs);
+    Ok(GitRun { to, does, args })
 }
 
 /// Read a command as one of the forms, or refuse it.
@@ -167,40 +318,42 @@ pub fn check(cmd: &[String], dir: &Path, never: &[String], own: &[PathBuf]) -> R
         }
         "push" => {
             for o in &opts {
-                let lease = o.strip_prefix("--force-with-lease=").is_some_and(|l| !l.is_empty());
-                if !lease && !["-f", "--force", "--force-with-lease", "--force-if-includes", "-d", "--delete", "-u", "--set-upstream", "--tags", "--atomic"].contains(o) {
+                if !["-f", "--force", "--force-with-lease", "--force-if-includes", "-d", "--delete", "-u", "--set-upstream", "--atomic"].contains(o) {
                     return unknown(o);
                 }
             }
-            let [remote, refs @ ..] = names else { return refuse(400, "name the remote and the branch, so the card shows where the push goes") };
-            if !git(dir, &["remote"])?.lines().any(|r| r == *remote) {
-                return refuse(400, format!("{remote} is not a remote of this repository"));
-            }
-            if refs.is_empty() && !opts.contains(&"--tags") {
-                return refuse(400, "name the branch or tag to push");
-            }
-            let to = git(dir, &["remote", "get-url", "--push", "--all", remote])?.lines().collect::<Vec<_>>().join(", ");
-            if to.is_empty() || hidden_text(&to) || to.contains("::") {
-                return refuse(400, format!("the address of {remote} is not one a card can show: {to:?}"));
-            }
-            if let Some(n) = never_hit(never, &to) {
-                return refuse(400, format!("{remote} pushes to {to}, which the config key command_never refuses (`{n}`)"));
-            }
-            // an address may carry a password: never shown, stored or sent on
-            static SECRET: OnceLock<Regex> = OnceLock::new();
-            let to = SECRET.get_or_init(|| Regex::new(r"://[^/@, ]*@").expect("fixed pattern")).replace_all(&to, "://").into_owned();
-            Ok(Form::Push { to })
+            outside_protected(dir, own)?;
+            Ok(Form::Git(push(&opts, names, dir, never)?))
         }
-        _ => {
+        kind => {
             if !opts.iter().any(|o| ["-d", "--delete", "-D"].contains(o)) || names.is_empty() {
-                return refuse(400, format!("git {form} on a card deletes: give -d and the names"));
+                return refuse(400, format!("git {kind} on a card deletes: give -d and the names"));
             }
-            if let Some(o) = opts.iter().find(|o| !(["-d", "--delete"].contains(*o) || (form == "branch" && ["-D", "-r", "--force", "-f"].contains(*o)))) {
+            if let Some(o) = opts.iter().find(|o| !(["-d", "--delete"].contains(*o) || (kind == "branch" && ["-D", "--force", "-f"].contains(*o)))) {
                 return unknown(o);
             }
-            Ok(Form::GitDelete)
+            outside_protected(dir, own)?;
+            let mut does = vec![];
+            for n in names {
+                plain_name(n)?;
+                let full = format!("refs/{}/{n}", if kind == "branch" { "heads" } else { "tags" });
+                let at = commit(dir, &full)?.ok_or_else(|| CardError::new(400, format!("this repository has no {kind} {n}")))?;
+                does.push(format!("deletes {kind} {n} ({at})"));
+            }
+            let args = std::iter::once(kind).chain(opts.iter().copied()).chain(["--"]).chain(names.iter().copied()).map(String::from).collect();
+            Ok(Form::Git(GitRun { to: String::new(), does, args }))
         }
     }
+}
+
+/// The repository whose branches the card would change may lie elsewhere (a worktree's does): it keeps the same limits.
+fn outside_protected(dir: &Path, own: &[PathBuf]) -> Result<(), CardError> {
+    let common = PathBuf::from(git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?.trim_end_matches('\n'));
+    let real = common.canonicalize().map_err(|e| CardError::new(400, format!("cannot read {}: {e}", common.display())))?;
+    let place: PathBuf = real.components().take_while(|c| c.as_os_str() != ".git").collect();
+    let inside: Vec<PathBuf> = own.iter().filter(|o| place.starts_with(o)).cloned().collect();
+    // fallback: no reason against it means it is allowed
+    protected(&place, &inside).map_or(Ok(()), |w| refuse(400, format!("the repository {w}")))
 }
 
 fn letters(o: &str, known: &str) -> bool {

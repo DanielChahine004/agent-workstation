@@ -49,6 +49,7 @@ pub struct Deletion {
 /// How a deletion went.
 pub struct Removed {
     pub files: usize,
+    pub folders: usize,
     pub bytes: u64,
     pub problems: Vec<String>,
 }
@@ -56,6 +57,24 @@ pub struct Removed {
 impl Deletion {
     pub fn files(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|e| !e.dir)
+    }
+
+    /// Folders that hold no listed file, the outermost only: a file's path does not tell that they go.
+    pub fn empties(&self) -> Vec<&Entry> {
+        let mut holds: std::collections::HashSet<&Path> = Default::default();
+        for f in self.files() {
+            let mut up = f.path.parent();
+            while let Some(p) = up.filter(|p| holds.insert(p)) {
+                up = p.parent();
+            }
+        }
+        let mut out: Vec<&Entry> = vec![];
+        for e in self.entries.iter().filter(|e| e.dir && !holds.contains(e.path.as_path())) {
+            if !out.last().is_some_and(|o| e.path.starts_with(&o.path)) {
+                out.push(e);
+            }
+        }
+        out
     }
 
     pub fn bytes(&self) -> u64 {
@@ -75,7 +94,7 @@ impl Deletion {
 
     /// Delete the listed entries, the deepest first, each only if it is still the file that was listed. A folder goes only when it is empty.
     pub fn remove(&self) -> Removed {
-        let mut out = Removed { files: 0, bytes: 0, problems: vec![] };
+        let mut out = Removed { files: 0, folders: 0, bytes: 0, problems: vec![] };
         for e in self.entries.iter().rev() {
             let up = e.path.parent().expect("a listed entry has a folder");
             let done = match (up.canonicalize(), Entry::of(&e.path)) {
@@ -85,7 +104,7 @@ impl Deletion {
                 (Err(x), _) | (_, Err(x)) => Err(x.to_string()),
             };
             match done {
-                Ok(()) if e.dir => {}
+                Ok(()) if e.dir => out.folders += 1,
                 Ok(()) => {
                     out.files += 1;
                     out.bytes += e.bytes;
@@ -106,48 +125,56 @@ impl Deletion {
             base.truncate(same);
         }
         let base: PathBuf = base.iter().collect();
-        let mut groups: Vec<(String, u64)> = vec![];
+        let mut by: HashMap<String, u64> = HashMap::new();
         for e in &files {
             let rest = e.path.strip_prefix(&base).expect("base is shared");
             let name = rest.components().next().expect("a file lies below the shared folder").as_os_str().to_string_lossy().into_owned();
-            match groups.iter_mut().find(|g| g.0 == name) {
-                Some(g) => g.1 += e.bytes,
-                None => groups.push((name, e.bytes)),
-            }
+            *by.entry(name).or_default() += e.bytes;
         }
+        let mut groups: Vec<(String, u64)> = by.into_iter().collect();
         groups.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         if groups.len() > GROUPS + 1 {
             let rest = groups.split_off(GROUPS);
             groups.push((format!("{} others", rest.len()), rest.iter().map(|g| g.1).sum()));
         }
-        json!({"kind": "delete", "files": files.len(), "folders": self.entries.len() - files.len(), "bytes": self.bytes(), "base": base.display().to_string(), "groups": groups, "hash": self.hash()})
+        json!({"kind": "delete", "files": files.len(), "empty": self.empties().len(), "bytes": self.bytes(), "base": base.display().to_string(), "groups": groups, "hash": self.hash()})
     }
 }
 
-fn walk(p: &Path, dev: Option<u64>, own: &[PathBuf], out: &mut Vec<Entry>) -> Result<(), CardError> {
-    let bad = |e: std::io::Error| CardError::new(400, format!("cannot read {}: {e}", p.display()));
-    if let Some(w) = protected(p, own) {
-        return refuse(400, format!("nothing may be deleted there: {w}"));
-    }
-    if p.to_str().is_none_or(hidden_text) {
-        return refuse(400, format!("the name {p:?} holds hidden characters, so the card could not show it truly"));
-    }
-    let e = Entry::of(p).map_err(bad)?;
-    if dev.is_some_and(|d| d != e.ino.0) {
-        return refuse(400, format!("{} is another drive mounted inside the folder", p.display()));
-    }
-    if out.len() >= FILES_MAX {
-        return refuse(400, format!("more than {FILES_MAX} files: split the deletion"));
-    }
-    let (dir, dev) = (e.dir, e.ino.0);
-    out.push(e);
-    if dir {
-        if ["HEAD", "objects", "refs"].iter().all(|n| p.join(n).exists()) {
-            return refuse(400, format!("nothing may be deleted there: {} is a git repository", p.display()));
+/// A folder that is a git repository's own data, whatever its name.
+fn is_repository(p: &Path) -> bool {
+    // fallback: a name that is not there means it is no repository
+    ["HEAD", "objects", "refs"].iter().all(|n| p.join(n).symlink_metadata().is_ok())
+}
+
+/// List `root` and all below it; no link is followed. A list of its own, not a call per level: a deep folder must not end the server's thread.
+fn walk(root: &Path, own: &[PathBuf], out: &mut Vec<Entry>) -> Result<(), CardError> {
+    let mut todo = vec![root.to_path_buf()];
+    let mut dev = None;
+    while let Some(p) = todo.pop() {
+        let bad = |e: std::io::Error| CardError::new(400, format!("cannot read {}: {e}", p.display()));
+        if let Some(w) = protected(&p, own) {
+            return refuse(400, format!("nothing may be deleted there: {w}"));
         }
-        for n in std::fs::read_dir(p).map_err(bad)? {
-            walk(&n.map_err(bad)?.path(), Some(dev), own, out)?;
+        if p.to_str().is_none_or(hidden_text) {
+            return refuse(400, format!("the name {p:?} holds hidden characters, so the card could not show it truly"));
         }
+        let e = Entry::of(&p).map_err(bad)?;
+        if *dev.get_or_insert(e.ino.0) != e.ino.0 {
+            return refuse(400, format!("{} is another drive mounted inside the folder", p.display()));
+        }
+        if out.len() >= FILES_MAX {
+            return refuse(400, format!("more than {FILES_MAX} files: split the deletion"));
+        }
+        if e.dir {
+            if is_repository(&p) {
+                return refuse(400, format!("nothing may be deleted there: {} is a git repository", p.display()));
+            }
+            for n in std::fs::read_dir(&p).map_err(bad)? {
+                todo.push(n.map_err(bad)?.path());
+            }
+        }
+        out.push(e);
     }
     Ok(())
 }
@@ -182,7 +209,7 @@ pub fn of(form: &Form, dir: &Path, keep: &[PathBuf], own: &[PathBuf]) -> Result<
     let roots = match form {
         Form::Rm { paths, deep } => rm_roots(paths, *deep, dir)?,
         Form::Clean { letters, paths } => clean_roots(letters, paths, dir)?,
-        Form::Push { .. } | Form::GitDelete => return Ok(None),
+        Form::Git(_) => return Ok(None),
     };
     let mounts = mounts()?;
     let mut entries = vec![];
@@ -196,7 +223,10 @@ pub fn of(form: &Form, dir: &Path, keep: &[PathBuf], own: &[PathBuf]) -> Result<
         if let Some(m) = mounts.iter().find(|m| m.starts_with(&real)) {
             return refuse(400, format!("another folder or drive is mounted at {}", m.display()));
         }
-        walk(&real, None, own, &mut entries)?;
+        if let Some(g) = real.ancestors().skip(1).find(|a| is_repository(a)) {
+            return refuse(400, format!("nothing may be deleted there: {} is a git repository", g.display()));
+        }
+        walk(&real, own, &mut entries)?;
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     entries.dedup_by(|a, b| a.path == b.path);

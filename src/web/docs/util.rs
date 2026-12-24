@@ -199,7 +199,7 @@ pub fn quote_all(s: &str) -> String {
 }
 
 /// `urllib.parse.unquote` of a path segment as bytes: `%XX` decoded, no `+` rule.
-fn unquote_bytes(seg: &str) -> Vec<u8> {
+pub fn unquote_bytes(seg: &str) -> Vec<u8> {
     let b = seg.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
