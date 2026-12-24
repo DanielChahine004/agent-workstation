@@ -5,7 +5,7 @@
 //! never sees `DIR`'s path or contents. An allowed call creates `DIR/allowed`; a denied call adds one line to `DIR/denied.jsonl`.
 
 use super::nudge::Side;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{Read, Write};
@@ -74,6 +74,19 @@ fn marker(d: &Path, i: usize) -> PathBuf {
     d.join(if i == 0 { "allowed".to_string() } else { format!("allowed{i}") })
 }
 
+/// Which part of a SendMessage call differs from the approved one, for the log: the recipient it tried, or where the text first
+/// differs with a few characters of each side (25 Dec 2026: two tells were blocked and the log could not say why).
+fn what_differs(titles: &[Value], o: &Map<String, Value>, want: &Value) -> String {
+    if !titles.contains(&o["to"]) {
+        return format!("recipient {} is not among {}", o["to"], Value::Array(titles.to_vec()));
+    }
+    let (got, want) = (o["message"].as_str().unwrap_or(""), want.as_str().unwrap_or("")); // fallback: a non-text message reads as empty here; the call is denied either way
+    let (g, w): (Vec<char>, Vec<char>) = (got.chars().collect(), want.chars().collect());
+    let i = g.iter().zip(&w).take_while(|(a, b)| a == b).count();
+    let near = |v: &[char]| v[i.saturating_sub(15)..(i + 25).min(v.len())].iter().collect::<String>();
+    format!("text differs at character {i} of {} (sent {} long): sent {:?}, approved {:?}", w.len(), g.len(), near(&g), near(&w))
+}
+
 /// `(allow, reason)` for one tool call (the hook's stdin, parsed) against folder `d`. Creates `d/allowed` when it allows.
 pub fn decide(d: &Path, call: &Value) -> Result<(bool, String), String> {
     let p = d.join("expected.json");
@@ -93,7 +106,7 @@ pub fn decide(d: &Path, call: &Value) -> Result<(bool, String), String> {
     };
     let differs = "the recipient or the text differs from the approved message";
     let titles = exp["to"].as_array().ok_or_else(|| format!("{}: no list of titles", p.display()))?;
-    let Some(at) = titles.iter().position(|t| *t == o["to"]).filter(|_| o["message"] == exp["message"]) else { return Ok((false, differs.into())) };
+    let Some(at) = titles.iter().position(|t| *t == o["to"]).filter(|_| o["message"] == exp["message"]) else { return Ok((false, format!("{differs} ({})", what_differs(titles, o, &exp["message"])))) };
     for (k, want) in MIRROR {
         let Some(v) = o.get(*k) else { continue };
         let w: Value = match want.strip_prefix('=') {
@@ -163,7 +176,7 @@ pub fn check(d: &Path, titles: &[String], res: HashMap<String, Option<String>>) 
                     Some(v) => v.to_string(),
                     None => "None".to_string(),
                 };
-                eprintln!("voice guard denied: {}: {}", cut(&s("tool"), 40), cut(&s("why"), 200));
+                eprintln!("voice guard denied: {}: {}", cut(&s("tool"), 40), cut(&s("why"), 400));
                 if rec.get("kind").and_then(Value::as_str) != Some("shape") {
                     altered = true;
                 }
