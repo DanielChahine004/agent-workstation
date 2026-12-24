@@ -83,8 +83,15 @@ fn what_differs(titles: &[Value], o: &Map<String, Value>, want: &Value) -> Strin
     let (got, want) = (o["message"].as_str().unwrap_or(""), want.as_str().unwrap_or("")); // fallback: a non-text message reads as empty here; the call is denied either way
     let (g, w): (Vec<char>, Vec<char>) = (got.chars().collect(), want.chars().collect());
     let i = g.iter().zip(&w).take_while(|(a, b)| a == b).count();
-    let near = |v: &[char]| v[i.saturating_sub(15)..(i + 25).min(v.len())].iter().collect::<String>();
-    format!("text differs at character {i} of {} (sent {} long): sent {:?}, approved {:?}", w.len(), g.len(), near(&g), near(&w))
+    // the kind of character on each side, never the text: a spoken message stays out of the log
+    let kind = |v: &[char]| match v.get(i) {
+        None => "end",
+        Some(c) if c.is_whitespace() => "space",
+        Some('"' | '\'' | '`' | '\\') => "quote or backslash",
+        Some(c) if c.is_alphanumeric() => "letter or digit",
+        Some(_) => "punctuation",
+    };
+    format!("text differs at character {i} of {} (sent {} long): sent {}, approved {}", w.len(), g.len(), kind(&g), kind(&w))
 }
 
 /// `(allow, reason)` for one tool call (the hook's stdin, parsed) against folder `d`. Creates `d/allowed` when it allows.
