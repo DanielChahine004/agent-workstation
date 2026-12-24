@@ -244,7 +244,8 @@ fn a_failed_command_is_not_fetched_and_a_failed_fetch_fails_the_job() {
 #[test]
 fn jobs_on_one_machine_run_one_at_a_time_in_order_and_share_runs_beside() {
     let mut fx = Fx::new("queue");
-    let (o, a) = fx.run(&["--on", "node1"], &["sleep 4"]);
+    let gate = fx.out.join("a_may_end");   // a runs until the test has seen the others wait, however slow the machine
+    let (o, a) = fx.run(&["--on", "node1"], &[&format!("while [ ! -e {} ]; do sleep 0.1; done", gate.display())]);
     assert!(o.status.success(), "{}", text(&o.stderr));
     fx.wait_state(&a, "running");
     let (_, b) = fx.run(&["--on", "node1"], &["echo second"]);
@@ -265,6 +266,8 @@ fn jobs_on_one_machine_run_one_at_a_time_in_order_and_share_runs_beside() {
     assert!(c_note.starts_with("waiting for node1: running"), "{c_note}");
     // the PC's own memory check is not used: nothing about memory in the notes
     assert!(fx.show(&b).get("mem_wait").is_none_or(|v| v.is_null()));
+    std::fs::create_dir_all(&fx.out).unwrap();
+    std::fs::write(&gate, "").unwrap();
     fx.wait_state(&a, "done");
     let (sb, sc) = (fx.wait_state(&b, "done"), fx.wait_state(&c, "done"));
     assert!(sb["started"].as_f64().unwrap() <= sc["started"].as_f64().unwrap(), "b joined first, so it starts first");

@@ -3,12 +3,15 @@
 `test_map_cluster_columns`), commits 8a4e653 and 72a736d. Each check mocks /api/status (and /api/cluster/nodes) on a new page of the
 given browser context and returns the list of failures (empty = pass). The expected values are Python's assertions, not read back from
 the page code."""
-import json
+import json, os
 import time
 
 GB = 2 ** 30
 POLL_WAIT_MS = 2600   # the page polls /api/status every 2 s; Python's `polls(page, n)` waits for n polls
 
+
+MIN_TEXT_PX, MAX_TEXT_PX = 10, 22   # the text sizes a drawing may show on a desktop page
+SHOT = os.environ.get("DESKTOP_MAP_SHOT")   # save the desktop Map here
 
 def _polls(v, n):
     v.wait_for_timeout(POLL_WAIT_MS * n)
@@ -175,4 +178,66 @@ def cluster_columns(ctx, base):
     chk(c["off"]["cols"] == 0, "columns drawn with no answer")
     chk(c["label"], "the configured cluster_label is not drawn")
     chk(c["none"] == 0, "the view shows something with no cluster_nodes configured")
+    return bad
+
+
+def desktop_map(ctx, base):
+    """At 1920 px, on every tab and the Map's session list: a click on any Claude session link, HTML or SVG, asks the server to open Chrome
+    and opens no window itself; every text in a drawing is MIN_TEXT_PX to MAX_TEXT_PX tall (a phone-size drawing stretched over the page, or shrunk)."""
+    url = "https://claude.ai/code/session_madeup1"
+
+    def patch(d):
+        d["agents"] = [{"id": "00000000-0000-4000-8000-0000000000d1", "name": "Desktop demo", "status": "busy", "status_since": 60, "host": "wsl", "entrypoint": "cli",
+                        "cwd": "/demo", "started": d["t"] - 600, "open_url": url, "model": "", "compactions": [], "projects": [], "rel": [], "home": [], "edits": {}, "models": {},
+                        "recent": [], "subagents": {"n": 0, "active": 0, "models": {}}, "helpers": [], "shots": [], "jobs": [], "waits_on": [], "asks": [],
+                        "open_questions": 0, "summary": "", "doing": "", "user_t": d["t"] - 60}]
+
+    node = {"ok": True, "load": 1.0, "threads": 64, "mem_total": 256 * GB, "mem_free": 200 * GB, "disks": [], "shared": [], "cpu_model": "Example CPU",
+            "users": [], "gpus": [], "cpu_users": [], "mem_users": [], "last_seen": time.time()}
+    dc = ctx.browser.new_context(viewport={"width": 1920, "height": 1000})
+    v = dc.new_page()
+    _status_patch(v, patch)
+    v.route("**/api/cluster/nodes", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(
+        {"t": time.time(), "nodes": {"node1": node}, "cluster_nodes": ["node1"], "cluster_label": "LAB CLUSTER"})))
+    posts, popups = [], []
+    v.route("**/api/open-session/*", lambda r: (posts.append(r.request.url.rsplit("/", 1)[1]), r.fulfill(status=200, body='{"ok": true}', content_type="application/json")))
+    dc.route("https://claude.ai/**", lambda r: r.abort())
+    dc.on("page", lambda pg: popups.append(pg.url))
+    bad = []
+    try:
+        v.goto(base.replace("127.0.0.1", "localhost") + "/", wait_until="load")
+        v.locator('button.tab[data-go="map"]').click()
+        v.wait_for_selector("#map-nodes a.mopen", state="attached", timeout=15000)
+        v.wait_for_selector("#cl-map svg", timeout=15000)
+        _polls(v, 1)
+        seen = 0
+        for view in ("map", "sessions", "activity", "storage"):
+            if view == "sessions":
+                v.evaluate("() => { document.querySelector('button.tab[data-go=\"map\"]').click(); window.mapSessions.toggle(); }")
+            else:
+                v.evaluate("(g) => { const b = document.querySelector(`button.tab[data-go=\"${g}\"]`); if (!b) throw new Error('no tab ' + g); b.click(); }", view)
+            _polls(v, 1)
+            big = v.evaluate("""([min, max]) => [...document.querySelectorAll('svg text')].filter((t) => t.getClientRects().length && t.textContent.trim()).map((t) => {
+              const m = t.getScreenCTM(); return [t.textContent.trim().slice(0, 30), Math.round(parseFloat(getComputedStyle(t).fontSize) * Math.hypot(m.a, m.b))]; }).filter((x) => x[1] < min || x[1] > max)""", [MIN_TEXT_PX, MAX_TEXT_PX])
+            if big:
+                bad.append(f"desktop {view}: {len(big)} texts of a drawing are outside {MIN_TEXT_PX} to {MAX_TEXT_PX} px: {big[:4]}")
+            if view == "map" and SHOT:
+                v.locator("#cl-map").scroll_into_view_if_needed()
+                v.screenshot(path=SHOT)
+            links = v.evaluate("""() => { const l = [...document.querySelectorAll('a')].filter((e) => (e.getAttribute('href') || '').startsWith('https://claude.ai/code/') && e.getClientRects().length);
+              return l.map((e) => { const p = !e.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })); return [e.getAttribute('class'), p]; }); }""")
+            v.wait_for_timeout(500)
+            if view == "sessions":
+                v.evaluate("() => window.mapSessions.toggle()")
+            seen += len(links)
+            missed = [c for c, sent in links if not sent]
+            if missed or len(posts) != seen - len(missed) and not bad:
+                bad.append(f"desktop {view}: Claude links that skip Chrome: {missed}; {len(posts)} requests for {seen} links")
+            if view == "map" and not any("mopen" in c for c, _ in links):
+                bad.append(f"desktop map: no Claude mark on the agent's card was tested: {links}")
+        if popups:
+            bad.append(f"desktop: the page opened {len(popups)} windows itself")
+    except Exception as e:   # reported as a failure, not a crash
+        bad.append(f"desktop map: {type(e).__name__}: {str(e)[:200]}")
+    dc.close()
     return bad

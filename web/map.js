@@ -2080,7 +2080,7 @@
 
   const css = document.createElement("style");
   css.textContent = `
-  #cl-map { margin-top: 4px; }
+  #cl-map { margin: 4px auto 0; width: 100%; max-width: 480px; }   /* drawn 390 wide for a phone: on a wide page it stays near that size, so its text matches the map's */
   #cl-map svg, #cl-detail svg { display: block; width: 100%; font-family: var(--f-body); overflow: visible; }
   #cl-map .cln, #cl-detail .cln { cursor: pointer; outline: none; }
   #cl-map .cln:focus-visible .hit { stroke: var(--accent); stroke-width: 2; }

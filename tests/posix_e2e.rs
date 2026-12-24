@@ -409,6 +409,8 @@ fn a_process_below_the_runner_finds_its_job_and_one_outside_finds_none() {
     let id = fx.start("sleep 300", json!({}));
     let r = fx.wait(&id, "running", |r| r.state() == "running");
     let runner: i32 = r.str("cgroup").unwrap().strip_prefix("posix:").unwrap().parse().unwrap();
+    // under load the runner can be "running" before its command has forked
+    wait_for("the command to start", 60, || !ptable::descendants(&ptable::snapshot().unwrap(), runner).is_empty());
     let all = ptable::snapshot().unwrap();
     let below = ptable::descendants(&all, runner);
     assert!(!below.is_empty());
@@ -488,7 +490,7 @@ fn finding_3_stop_and_reconcile_end_the_job_when_its_runner_is_gone() {
     let r = fx.wait(&id, "running", |r| r.state() == "running");
     let runner = runner_of_job(&r);
     // under load the runner can be "running" before its command has forked: wait for the command
-    wait_for("the command to start", 10, || !ptable::descendants(&ptable::snapshot().unwrap(), runner).is_empty());
+    wait_for("the command to start", 60, || !ptable::descendants(&ptable::snapshot().unwrap(), runner).is_empty());
     let below = ptable::descendants(&ptable::snapshot().unwrap(), runner);
     kill9(runner);
     wait_for("the runner to end", 10, || !runs(runner));
@@ -501,7 +503,7 @@ fn finding_3_stop_and_reconcile_end_the_job_when_its_runner_is_gone() {
     let id = fx.start("sleep 302", json!({}));
     let r = fx.wait(&id, "running", |r| r.state() == "running");
     let runner = runner_of_job(&r);
-    wait_for("the command to start", 10, || !ptable::descendants(&ptable::snapshot().unwrap(), runner).is_empty());
+    wait_for("the command to start", 60, || !ptable::descendants(&ptable::snapshot().unwrap(), runner).is_empty());
     let below = ptable::descendants(&ptable::snapshot().unwrap(), runner);
     kill9(runner);
     wait_for("the runner to end", 10, || !runs(runner));

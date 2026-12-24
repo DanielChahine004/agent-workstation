@@ -254,6 +254,9 @@ def main():
     try:
         if a.src:
             src = Path(a.src).resolve()
+            for f in ("index.html", "map.js", "sw.js"):   # a source built before the last page change: every page answer would differ
+                if (src / "web" / f).read_bytes() != (Path(__file__).resolve().parents[2] / "web" / f).read_bytes():
+                    sys.exit(f"rust_compare: {src}/web/{f} is not this checkout's web/{f}: run compat/http/rerecord_index.sh and pass its src")
         else:
             src = tmp / "src"
             subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(ch.py_root()), str(src)], check=True)

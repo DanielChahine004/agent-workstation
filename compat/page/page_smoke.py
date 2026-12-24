@@ -290,6 +290,8 @@ def main():
             pg.wait_for_timeout(500)
             errors.extend(map_checks.paused_memory(ctx, base))     # the Map's "Everything else" box with paused jobs (Python 8a4e653)
             errors.extend(map_checks.cluster_columns(ctx, base))   # the Map's cluster columns (Python 72a736d)
+            if a.job:
+                errors.extend(map_checks.desktop_map(ctx, base))   # the Claude mark opens Chrome; the cluster is not stretched
             sw_registered = pg.evaluate("Promise.race([navigator.serviceWorker.ready.then((r) => new URL(r.scope).pathname === '/' ? 1 : 0), new Promise((ok) => setTimeout(() => ok(0), 10000))])")    # the offline copy (item 9: the page registers /sw.js at scope /)
             map_drawn = pg.eval_on_selector("#sec-map", "e => e.children.length > 0")
             br.close()

@@ -5782,13 +5782,14 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     b.addEventListener("pointerleave", () => b.classList.remove("clicked"), { once: true });
     if (ev.detail) b.blur();
     // On the PC (page served from this PC, not a phone) the server opens the session in Chrome; if that fails the link opens as usual.
-    if (!/^https:\/\/claude\.ai\/code\/[A-Za-z0-9_-]+$/.test(b.getAttribute("href") || "") || !/^(localhost|127\.0\.0\.1)$/.test(location.hostname) || window.matchMedia("(max-width: 599px)").matches) return;
-    const a = ((last && last.agents) || []).find((x) => x.open_url === b.href);
+    const href = b.getAttribute("href") || "";   // not b.href: on the Map's SVG links that is an object, not the address
+    if (!/^https:\/\/claude\.ai\/code\/[A-Za-z0-9_-]+$/.test(href) || !/^(localhost|127\.0\.0\.1)$/.test(location.hostname) || window.matchMedia("(max-width: 599px)").matches) return;
+    const a = ((last && last.agents) || []).find((x) => x.open_url === href);
     if (!a || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button) return;
     ev.preventDefault();
     fetch("/api/open-session/" + encodeURIComponent(a.id), { method: "POST", headers: { "X-Requested-By": "jobs-dashboard" } })
       .then((r) => r.json().catch(() => ({})), () => ({}))
-      .then((j) => { if (!j.ok) window.open(b.href, "_blank", "noopener"); });
+      .then((j) => { if (!j.ok) window.open(href, "_blank", "noopener"); });
   }, true);
 
   // ---------- Shared project files (Activity tab): each project's correspondence.md, shown formatted with its photos (view only). The server
