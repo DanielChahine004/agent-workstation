@@ -282,11 +282,24 @@ fn now_iso() -> Result<String, TreeError> {
 
 /// The user's Approve tap: `ok` on a planned step. Only the page's route calls this.
 pub fn approve(dir: &Path, id: &str) -> Result<(), TreeError> {
+    set_ok(dir, id, None)
+}
+
+/// The loop's stand-in approves (`job loop approve`): the same `ok`, marked `by`, which the user's tap never carries.
+pub fn approve_by_standin(dir: &Path, id: &str) -> Result<(), TreeError> {
+    set_ok(dir, id, Some("stand-in"))
+}
+
+fn set_ok(dir: &Path, id: &str, by: Option<&str>) -> Result<(), TreeError> {
     update(dir, id, |o| {
         if o.get("state").and_then(Value::as_str) != Some("planned") {
             return Err(TreeError::Refused(format!("step \"{id}\" is not planned: there is nothing to approve")));
         }
-        o.insert("ok".into(), json!({"at": now_iso()?}));
+        let mut ok = json!({"at": now_iso()?});
+        if let Some(by) = by {
+            ok["by"] = json!(by);
+        }
+        o.insert("ok".into(), ok);
         Ok(())
     })
 }

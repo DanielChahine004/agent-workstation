@@ -41,7 +41,7 @@ const IMAGE_MIME: [(&str, &str); 5] = [(".png", "image/png"), (".jpg", "image/jp
 const DELIVER_SECRET: &str = "deliver.json";
 pub(super) const ACT_FILE: &str = "act.json";
 /// The switch "Answer by voice" (`voice_question`); a missing file is off.
-pub(super) const SWITCH_ANSWER_FILE: &str = "voiceq.json";
+pub(crate) const SWITCH_ANSWER_FILE: &str = "voiceq.json";
 
 /// The body size the connector routes take (job.py: 8192 for the guarded three, 4096 for the page's five).
 pub fn body_limit(path: &str) -> Option<usize> {
@@ -83,7 +83,7 @@ impl Store {
     }
 
     /// One file as an object; a file that is not there is empty. Anything else that is not a JSON object is an error naming the file.
-    pub(super) fn read(&self, name: &str) -> Result<Rec, String> {
+    pub(crate) fn read(&self, name: &str) -> Result<Rec, String> {
         let p = self.d.join(name);
         let text = match std::fs::read_to_string(&p) {
             Ok(t) => t,

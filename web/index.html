@@ -6694,7 +6694,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
           : `<div class="trbt">${(n.options || []).map((x, i) => `<button type="button" class="${i ? "" : "pri"}" data-tr="ans" data-v="${esc(x)}">${esc(x)}</button>`).join("")}</div>`
             + `<textarea class="trtxt" id="tr-ans" maxlength="500" placeholder="${n.options ? "Or write an answer" : "Your answer"}"></textarea><div class="trbt"><button type="button" data-tr="ans">Send</button></div>`) : "")
       + (n.state === "planned" ? `<p class="trl">Plan</p><p class="trtx">${esc(n.plan)}</p><p class="trl">Decides</p><p class="trtx">${esc(n.decides)}</p>`
-        + (n.ok ? `<p class="trok">Approved${ppDate((n.ok.at || "").slice(0, 10)) ? " " + ppDate(n.ok.at.slice(0, 10)) : ""}: an agent may run it</p>`
+        + (n.ok ? `<p class="trok">Approved${n.ok.by === "stand-in" ? " by stand-in" : ""}${ppDate((n.ok.at || "").slice(0, 10)) ? " " + ppDate(n.ok.at.slice(0, 10)) : ""}: an agent may run it</p>`
           : `<div class="trbt"><button type="button" class="pri" data-tr="ok">Approve this step</button></div><p class="trcap">Agents run only approved steps.</p>`) : "")
       + (tr.msg && tr.msg.id === n.id ? `<p class="trer">${esc(tr.msg.text)}</p>` : "")
       + (n.result ? `<p class="trl">Answer</p><p class="trtx trans">${esc(n.result)}</p>` : "")

@@ -8,6 +8,7 @@ pub mod ctx;
 pub mod held;
 pub mod help;
 pub mod install;
+pub mod loops;
 pub mod out;
 pub mod register;
 pub mod status;
@@ -131,6 +132,10 @@ fn run(args: &[String]) -> Res<i32> {
     // needs no config: it reads and writes only the project's own plan folder
     if cmd == "step" {
         return step::cmd_step(&args[1..]);
+    }
+    // before anything slow: the hooks of a loop run at every turn end and question
+    if cmd == "loop" {
+        return loops::cmd_loop(&args[1..]);
     }
     if cmd == "app" {
         return app::cmd_app(&Ctx::load()?, &args[1..]);
