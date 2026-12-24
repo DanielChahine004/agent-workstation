@@ -6502,7 +6502,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       if (o.state !== "planned" || o.result !== undefined) if (typeof o.result !== "string" || !o.result) bad(n, `"result" must be a non-empty string`);
       if (o.parent !== null && (typeof o.parent !== "string" || !o.parent)) bad(n, `"parent" must be an id, or null for the root`);
       if (!TR_STATES.includes(o.state)) bad(n, `"state" must be kept, dead, open or planned (got ${JSON.stringify(o.state)})`);
-      for (const [k, lim] of [["short", 18], ["title", 32], ["result", 32]]) if (o[k] !== undefined && [...o[k]].length > lim) bad(n, `"${k}" is ${[...o[k]].length} characters; at most ${lim}`);
+      for (const [k, lim] of [["short", 28], ["title", 32], ["result", 32]]) if (o[k] !== undefined && [...o[k]].length > lim) bad(n, `"${k}" is ${[...o[k]].length} characters; at most ${lim}`);
       if (o.fig !== undefined) bad(n, `"fig" is replaced by "figs": a list of {"path": ..., "caption": ...}`);
       if (o.note !== undefined && (typeof o.note !== "string" || !o.note)) bad(n, `"note" must be a path`);
       if (o.question !== undefined && (typeof o.question !== "string" || !o.question || [...o.question].length > 80)) bad(n, `"question" must be the step's question in at most 80 characters`);
@@ -6581,7 +6581,18 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   function trFit() {
     const b = trBox(), bx = -40, by = -80, bw = tr.w + 280;
     // the rows stretch (up to 3 times) so a tree narrower than tall screens fills the screen's height, not its middle third
-    const kw = (b.width - 24) / bw, leaves = tr.h / (tr.row || TR_ROW);
+    // the scale is the largest at which every label ends inside the screen: labels keep a 12 px screen size, so a label's width
+    // does not scale with the tree; a leaf's label starts 9 px right of its dot, a parent's 4 px left of it
+    const cx = (trFit.c = trFit.c || document.createElement("canvas").getContext("2d"));
+    cx.font = `700 12px ${getComputedStyle(document.body).fontFamily}`;
+    const l0 = trLayout(tr.root, TR_ROW);
+    let kw = (b.width - 24) / (tr.w - bx);
+    for (const n of tr.nodes || []) {
+      const p = l0.pos.get(n.id);
+      if (p) kw = Math.min(kw, (b.width - 24 - cx.measureText(n.short).width - (n.kids && n.kids.length ? -4 : 9)) / Math.max(p[0] - bx, 1));
+    }
+    kw = Math.max(kw, (b.width - 24) / bw / 4);   // a label wider than the screen must not shrink the tree to nothing
+    const leaves = tr.h / (tr.row || TR_ROW);
     tr.row = Math.max(TR_ROW, Math.min(3 * TR_ROW, (b.height - 24 - 140 * kw) / kw / Math.max(leaves, 1)));
     const l = trLayout(tr.root, tr.row); tr.pos = l.pos; tr.h = l.h;
     const bh = tr.h + 140, k = Math.min(kw, (b.height - 24) / bh);

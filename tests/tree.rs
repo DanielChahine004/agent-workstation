@@ -73,7 +73,7 @@ fn each_rule_names_the_line_and_the_field() {
         (child(json!({"state": "done"})), r#""state" must be kept, dead, open or planned (got "done")"#),
         (child(json!({"id": ""})), r#""id" must be a non-empty string"#),
         (child(json!({"parent": 3})), r#""parent" must be an id, or null for the root"#),
-        (child(json!({"short": long(19)})), r#""short" is 19 characters; at most 18"#),
+        (child(json!({"short": long(29)})), r#""short" is 29 characters; at most 28"#),
         (child(json!({"title": long(33)})), r#""title" is 33 characters; at most 32"#),
         (child(json!({"result": long(33)})), r#""result" is 33 characters; at most 32"#),
         (child(json!({"fig": "a.png"})), r#""fig" is replaced by "figs""#),
@@ -152,7 +152,7 @@ fn lines(dir: &Path) -> Vec<Value> {
     std::fs::read_to_string(dir.join("plan/tree.jsonl")).unwrap().lines().filter(|l| !l.is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect()
 }
 
-const ROOT: [&str; 14] = ["step", "add", "--id", "r", "--parent", "none", "--state", "kept", "--short", "root", "--title", "The root", "--result", "works"];
+const ROOT: [&str; 14] = ["step", "add", "--id", "r", "--parent", "none", "--state", "kept", "--short", "root?", "--title", "The root", "--result", "works"];
 
 #[test]
 fn cli_add_set_list_show() {
@@ -160,7 +160,7 @@ fn cli_add_set_list_show() {
     // from a subfolder: the tree is that of the git top level
     good(&d.join("sub"), &ROOT);
     assert_eq!(lines(&d)[0]["parent"], Value::Null);
-    good(&d, &["step", "add", "--id", "p", "--parent", "r", "--state", "planned", "--short", "next", "--title", "Next step", "--plan", "run it", "--decides", "keep or drop",
+    good(&d, &["step", "add", "--id", "p", "--parent", "r", "--state", "planned", "--short", "next?", "--title", "Next step", "--plan", "run it", "--decides", "keep or drop",
         "--fig", "a.png", "--caption", "first", "--fig", "b.png", "--caption", "second", "--run", "j1", "--run", "j2", "--date", "2026-12-24"]);
     assert_eq!(lines(&d)[1]["figs"], json!([{"path": "a.png", "caption": "first"}, {"path": "b.png", "caption": "second"}]));
     assert_eq!(lines(&d)[1]["runs"], json!(["j1", "j2"]));
@@ -197,7 +197,7 @@ fn cli_add_set_list_show() {
 fn cli_refusals() {
     let d = repo("cli-refusals");
     refused(&d, &["step", "list"], "plan/tree.jsonl");
-    refused(&d, &["step", "add", "--id", "c", "--parent", "r", "--state", "open", "--short", "c", "--title", "c", "--result", "r"], "has no root");
+    refused(&d, &["step", "add", "--id", "c", "--parent", "r", "--state", "open", "--short", "c?", "--title", "c", "--result", "r"], "has no root");
     assert!(!d.join("plan/tree.jsonl").exists());
     good(&d, &ROOT);
     let only = "only the user sets this, by tapping on the project's map";
@@ -205,11 +205,11 @@ fn cli_refusals() {
     refused(&d, &["step", "set", "r", "--reply", "yes"], only);
     refused(&d, &["step", "set", "r", "--reply=yes"], only);
     refused(&d, &["step", "add", "--ok"], only);
-    refused(&d, &["step", "set", "r", "--short", "a name far too long for it"], r#"line 1: "short""#);
+    refused(&d, &["step", "set", "r", "--short", "a name far too long for the map label?"], r#"line 1: "short""#);
     refused(&d, &["step", "set", "zz", "--result", "x"], "zz");
     refused(&d, &["step", "set", "r"], "nothing to change");
     refused(&d, &["step", "set", "r", "--fig", "a.png"], "--caption");
-    refused(&d, &["step", "add", "--id", "r", "--parent", "r", "--state", "open", "--short", "c", "--title", "c", "--result", "r"], "already used");
+    refused(&d, &["step", "add", "--id", "r", "--parent", "r", "--state", "open", "--short", "c?", "--title", "c", "--result", "r"], "already used");
     // a new question must not stay hidden behind the answer to the old one
     let mut l = lines(&d)[0].clone();
     l["wait"] = json!("Old?");
@@ -332,3 +332,10 @@ fn a_write_leaves_no_lock_file_in_plan() {
     let names: Vec<String> = std::fs::read_dir(demo.join("plan")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(names, vec!["tree.jsonl".to_string()], "only the tree file is in plan/");
 }
+
+#[test]
+fn a_label_that_is_not_a_question_is_refused() {
+    let d = repo("cli-q");
+    refused(&d, &["step", "add", "--id", "r", "--parent", "none", "--state", "kept", "--short", "Edge fix", "--title", "The root", "--result", "works"], "short question");
+}
+
