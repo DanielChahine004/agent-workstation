@@ -473,6 +473,18 @@ impl Homes {
     }
 }
 
+/// How many steps of a tree file wait on the user: a `wait` and no `reply`. Read on each status, as the tree flag is; a line that is
+/// not JSON counts nothing here (the map names the bad line).
+fn tree_waits(path: &std::path::Path) -> usize {
+    // fallback: an unreadable file counts no waiting step; the map shows the read error
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        // fallback: a line that is not JSON counts nothing; the map names it
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|o| o.get("wait").is_some_and(|w| !w.is_null()) && o.get("reply").is_none_or(|r| r.is_null()))
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,16 +515,3 @@ mod tests {
         assert_eq!(b["missing.png"], "");
     }
 }
-
-/// How many steps of a tree file wait on the user: a `wait` and no `reply`. Read on each status, as the tree flag is; a line that is
-/// not JSON counts nothing here (the map names the bad line).
-fn tree_waits(path: &std::path::Path) -> usize {
-    // fallback: an unreadable file counts no waiting step; the map shows the read error
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    text.lines()
-        // fallback: a line that is not JSON counts nothing; the map names it
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|o| o.get("wait").is_some_and(|w| !w.is_null()) && o.get("reply").is_none_or(|r| r.is_null()))
-        .count()
-}
-
