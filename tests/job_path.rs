@@ -3,7 +3,9 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Output;
+
+mod common;
 
 struct Fx {
     dir: PathBuf,
@@ -31,12 +33,7 @@ impl Fx {
 
     /// `job run --hold ... -- CMD`, with PATH = the fixture's bin folder, the system folders, then `extra`.
     fn run(&self, extra_path: &[&str], opts: &[&str], cmd: &[&str]) -> Output {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
-        for (k, _) in std::env::vars() {
-            if k.starts_with("JOB_") || k.starts_with("JOBS_") || k == "CLAUDE_CODE_SESSION_ID" {
-                c.env_remove(k);
-            }
-        }
+        let mut c = common::job(&self.dir);
         let mut path = vec![self.bin.display().to_string(), "/usr/bin".into(), "/bin".into()];
         path.extend(extra_path.iter().map(|s| s.to_string()));
         c.args(["run", "--hold", "--why", "path check test", "--step", "none", "--eta", "1m", "--mem", "1G", "--out", "o", "--disk", "1K"])
