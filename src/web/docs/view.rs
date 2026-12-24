@@ -390,7 +390,7 @@ pub fn snapshot(st: &mut ViewState, env: &ViewEnv) -> Result<(String, Vec<Value>
                 m.remove("tree");
             }
         }
-        // the tree's steps that wait on the user (a `wait` with no `reply`): the card's "waiting" pill counts them with the file's items
+        // the tree's steps that wait on the user (an unanswered `wait`, a plan not yet approved): the card's "waiting" pill counts them with the file's items
         let tree_wait = if has_tree { tree_waits(&d.join("plan").join("tree.jsonl")) } else { 0 };
         if tree_wait > 0 {
             m.insert("tree_wait".into(), json!(tree_wait));
@@ -504,7 +504,8 @@ impl Homes {
     }
 }
 
-/// How many steps of a tree file wait on the user: a `wait` and no `reply`. Read on each status, as the tree flag is; a line that is
+/// How many steps of a tree file wait on the user: a `wait` and no `reply`, or a planned step with no `ok` (its Approve tap). The same
+/// rule as the page's `trWaits`. Read on each status, as the tree flag is; a line that is
 /// not JSON counts nothing here (the map names the bad line).
 fn tree_waits(path: &std::path::Path) -> usize {
     // fallback: an unreadable file counts no waiting step; the map shows the read error
@@ -512,7 +513,10 @@ fn tree_waits(path: &std::path::Path) -> usize {
     text.lines()
         // fallback: a line that is not JSON counts nothing; the map names it
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|o| o.get("wait").is_some_and(|w| !w.is_null()) && o.get("reply").is_none_or(|r| r.is_null()))
+        .filter(|o| {
+            let has = |k: &str| o.get(k).is_some_and(|v| !v.is_null());
+            (has("wait") && !has("reply")) || (o["state"] == "planned" && !has("ok"))
+        })
         .count()
 }
 

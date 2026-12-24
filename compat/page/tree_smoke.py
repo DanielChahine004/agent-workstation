@@ -154,7 +154,7 @@ def main():
             pg.wait_for_function("!document.getElementById('tr-node').innerText.includes('Loading')", timeout=5000)
             rep["objective"] = " | ".join(x for x in pg.inner_text("#tr-node").split("\n") if x.strip())[:40]
             pg.click("#tr-obj")
-            # the waiting step is amber with a halo; the planned step is purple
+            # the waiting step is amber with a halo; a planned step not yet approved needs the user too, and is purple once approved
             rep["halo"] = pg.eval_on_selector_all("#tr-svg [data-n=f8] .trhalo", "els => els.length")
             rep["f7_class"] = pg.eval_on_selector("#tr-svg [data-n=f7]", "e => e.getAttribute('class')")
             vp = pg.evaluate("({w: innerWidth, sw: document.documentElement.scrollWidth})")
@@ -268,6 +268,7 @@ def main():
             rep["answered"] = "You answered: Yes, send it" in pg.inner_text("#tr-node")
             rep["file_reply"] = (step("f8").get("reply") or {}).get("text")
             rep["halo_after"] = pg.eval_on_selector_all("#tr-svg [data-n=f8] .trhalo", "els => els.length")
+            rep["f7_approved_class"] = pg.get_attribute("#tr-svg [data-n=f7]", "class")
             # Notes opens the project's page sheet
             pg.click("#tr-notes")
             pg.wait_for_function("document.getElementById('tree').hidden", timeout=3000)
@@ -285,10 +286,10 @@ def main():
             rep["error"] = pg.inner_text("#tr-err").replace("\n", " ")
             rep["error_hides_canvas"] = pg.eval_on_selector("#tr-svg", "e => e.hidden")
             br.close()
-        ok = (rep["copied"] == "alpha step f7: Does one static image do as well as the time frames?" and rep["deep_link"] and rep["opens_on_map"] and rep["head"].endswith("Objective | Notes") and rep["objective"].startswith("Close | OBJECTIVE") and rep["halo"] == 1 and rep["f7_class"].startswith("trn trp")
+        ok = (rep["copied"] == "alpha step f7: Does one static image do as well as the time frames?" and rep["deep_link"] and rep["opens_on_map"] and rep["head"].endswith("Objective | Notes") and rep["objective"].startswith("Close | OBJECTIVE") and rep["halo"] == 1 and rep["f7_class"].startswith("trn trw") and rep["f7_approved_class"].startswith("trn trp") and "2 need you" in rep["head"]
               and rep["planned_sheet"].startswith("Close | QUESTION | Does one static image do as well as the time frames? | Copy | planned · ") and "PLAN | Rerun" in rep["planned_sheet"] and "Approve this step" in rep["planned_sheet"]
               and rep["approved"] and rep["file_ok"] and rep["wait_sheet"].startswith("Close | Blind validation app | Copy | needs you · ") and rep["answered"] and rep["file_reply"] == "Yes, send it" and not rep["halo_after"]
-              and rep["fits_width"] and rep["nodes"] == len(STEPS) and rep["states"] == ["trd", "trk", "tro", "trp", "trw"] and rep["edges"] == len(STEPS) - 1
+              and rep["fits_width"] and rep["nodes"] == len(STEPS) and rep["states"] == ["trd", "trk", "tro", "trw"] and rep["edges"] == len(STEPS) - 1
               and rep["label_px"] == 12 and rep["label_overlaps"] == 0 and rep["zoomed_out_mode"] == len(STEPS) and rep["zoomed_out_cards"] == 0 and rep["fitted"]
               and rep["zoomed_in_cards"] == len(STEPS) and rep["zoomed_in_dots"] == 0 and rep["card_text_px"] >= 11
               and rep["pan_changed_view"] and rep["pan_did_not_open_node"] and rep["f2_card_in_view"]

@@ -6838,7 +6838,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   // tr holds everything the user changed (view, open node), so the 1 s redraw of the page and the refetch below never reset it.
   const TR_FILE = "plan/tree.jsonl", TR_STATES = ["kept", "dead", "open", "planned"], TR_CLS = { kept: "trk", dead: "trd", open: "tro", planned: "trp" };
   const TR_WORD = { kept: "kept", dead: "dead end", open: "open now", planned: "planned" };
-  const trWaits = (n) => !!n.wait && !n.reply;   // a step that needs the user: amber until they answer
+  const trWaits = (n) => (!!n.wait && !n.reply) || (n.state === "planned" && !n.ok);   // a step that needs the user, an answer or the Approve tap: amber until then (the same rule as `tree_waits` on the server)
   const trCls = (n) => (trWaits(n) ? "trw" : TR_CLS[n.state]);
   const TR_COLW = 430, TR_ROW = 100, TR_NW = 380, TR_NH = 84, TR_LOD = 11 / 14;   // cards once the smallest card text (14 px) is at least 11 px on screen
   const tr = { label: "", pj: "", has: false, text: null, err: "", nodes: null, pos: null, root: null, open: false, view: null, sel: "", mode: "", after: null, timer: 0, ptr: new Map(), busy: false };
@@ -6996,7 +6996,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     for (const n of tr.nodes) {
       const [x, y] = tr.pos.get(n.id), sel = n.id === tr.sel ? " trsel" : "";
       if (cards) o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}" transform="translate(${x} ${y - TR_NH / 2})"><rect class="trcard" width="${TR_NW}" height="${TR_NH}" rx="10"/>`
-        + `<text class="trti" x="12" y="25">${trLines(trQ(n)).map((l, i) => `<tspan x="12" dy="${i ? 19 : 0}">${esc(l)}</tspan>`).join("")}</text><text class="trre" x="12" y="${TR_NH - 15}">${esc(trWaits(n) ? "needs you" : n.result || (n.ok ? (n.ok.by === "stand-in" ? "approved by stand-in" : "planned · approved") : "planned · waits for Approve"))}</text>`
+        + `<text class="trti" x="12" y="25">${trLines(trQ(n)).map((l, i) => `<tspan x="12" dy="${i ? 19 : 0}">${esc(l)}</tspan>`).join("")}</text><text class="trre" x="12" y="${TR_NH - 15}">${esc(n.wait && !n.reply ? "needs you" : n.result || (n.ok ? (n.ok.by === "stand-in" ? "approved by stand-in" : "planned · approved") : "planned · waits for Approve"))}</text>`
         + (n.figs && n.figs.length ? `<g class="trev" transform="translate(${TR_NW - 30} 12)" aria-label="has a picture"><rect x="0" y="10" width="4" height="8"/><rect x="6" y="4" width="4" height="14"/><rect x="12" y="7" width="4" height="11"/></g>` : "") + `</g>`);
       else o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}">${trWaits(n) ? `<circle class="trhalo" cx="${x}" cy="${y}" r="${(10 * u).toFixed(2)}"/>` : ""}<circle class="trhit" cx="${x}" cy="${y}" r="${Math.min(16 * u, TR_ROW / 2).toFixed(2)}"/>`
         + `<circle class="trdot" cx="${x}" cy="${y}" r="${(5 * u).toFixed(2)}" style="stroke-width:${((sel ? 4 : 2) * u).toFixed(2)};stroke-dasharray:${n.state === "dead" ? `${(2.5 * u).toFixed(2)} ${(2 * u).toFixed(2)}` : "none"}"/>`

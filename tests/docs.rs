@@ -358,8 +358,10 @@ fn files_photos_and_the_project_page() {
     fx.until("the tree flag", |s| s["plan_docs"][0]["tree"] == true);
     assert!(fx.status("")["plan_docs"][0].get("tree_wait").is_none(), "no step waits");
     // steps that wait on the user, and not yet answered, are counted for the card's "waiting" pill
-    std::fs::write(fx.dir.join("code/alpha/plan/tree.jsonl"), concat!(r#"{"id":"a","wait":"Say yes?"}"#, "\n", r#"{"id":"b","wait":"Pick one","reply":{"text":"x","at":"t"}}"#, "\n", r#"{"id":"c","wait":"And this?"}"#, "\n")).unwrap();
-    let s = fx.until("two waiting steps", |s| s["plan_docs"][0]["tree_wait"] == 2);
+    std::fs::write(fx.dir.join("code/alpha/plan/tree.jsonl"), concat!(r#"{"id":"a","wait":"Say yes?"}"#, "\n", r#"{"id":"b","wait":"Pick one","reply":{"text":"x","at":"t"}}"#, "\n", r#"{"id":"c","wait":"And this?"}"#, "\n",
+        r#"{"id":"d","state":"planned"}"#, "\n", r#"{"id":"e","state":"planned","ok":{"at":"t"}}"#, "\n", r#"{"id":"f","state":"planned","wait":"Which?"}"#, "\n", r#"{"id":"g","state":"open"}"#, "\n")).unwrap();
+    // a and c wait for an answer, d for the Approve tap, f for both and counts once; the answered, approved and open steps do not count
+    let s = fx.until("four waiting steps", |s| s["plan_docs"][0]["tree_wait"] == 4);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
     assert!((now - s["plan_docs"][0]["tree_t"].as_f64().unwrap()).abs() < 120.0, "the tree's edit time: {}", s["plan_docs"][0]["tree_t"]);
     std::fs::remove_file(fx.dir.join("code/alpha/plan/tree.jsonl")).unwrap();
