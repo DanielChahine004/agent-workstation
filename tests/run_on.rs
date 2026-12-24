@@ -253,8 +253,15 @@ fn jobs_on_one_machine_run_one_at_a_time_in_order_and_share_runs_beside() {
     let (_, sh) = fx.run(&["--on", "node1", "--share"], &["echo shared"]);
     // the shared job starts at once; the two exclusive ones wait, b first
     fx.wait_state(&sh, "done");
-    let sb = fx.wait_state(&b, "waiting");
-    assert_eq!(sb["note"].as_str(), Some(format!("waiting for node1: running {a}").as_str()), "{sb}");
+    // b's note names the shared job too until b looks again after it ended
+    let want = format!("waiting for node1: running {a}");
+    let t = std::time::Instant::now();
+    let mut sb = fx.wait_state(&b, "waiting");
+    while sb["note"].as_str() != Some(want.as_str()) {
+        assert!(t.elapsed().as_secs() < 60, "b's note is not {want:?}: {sb}");
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        sb = fx.wait_state(&b, "waiting");
+    }
     let mut c_note = String::new();
     for _ in 0..40 {
         c_note = fx.show(&c)["note"].as_str().unwrap_or("").to_string();
