@@ -3040,7 +3040,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     return `${suTag(SU_ICON.servers, "Other machines")}${err}${rows}
       <div class="su-row wrap" data-su="Add a machine"><div class="su-mark">+</div><div class="su-txt"><div class="su-name">Add a machine</div><div class="su-why">First turn on Remote Login (Mac) or SSH (Linux) on it. The password is used once to set up a key, and is not kept.</div></div>
         <div class="su-form"><input data-suf="host" placeholder="Its name or address, e.g. macbook-air" autocomplete="off" autocapitalize="off" spellcheck="false"${off}>
-        <div class="su-two"><input data-suf="user" placeholder="User name" autocomplete="off" autocapitalize="off" spellcheck="false"${off}><input data-suf="pw" type="password" placeholder="Password" autocomplete="new-password"${off}></div>
+        <div class="su-two"><input data-suf="user" placeholder="Its login name" aria-label="That machine's login name" autocomplete="off" autocapitalize="off" spellcheck="false"${off}><input data-suf="pw" type="password" placeholder="Its login password" aria-label="That machine's login password" autocomplete="new-password"${off}></div>
+        <p class="su-why">The account you sign in with on that machine (its name is what <code>whoami</code> prints there). On a Mac, turn on Remote Login in System Settings \u2192 Sharing first.</p>
         <button type="button" class="su-btn pri" id="su-addm"${off}>${SU.busy === "machine" ? "Adding\u2026" : "Add"}</button></div></div>`;
   }
   // Your phone: the address Tailscale serves this page at (tailnet only), as a link and a QR code; one button adds it when port 443 is free.
