@@ -19,6 +19,7 @@ const USAGE: &str = "usage: job loop on PROJECT... [--for 8h] [--passes 40]
 const DEFAULT_FOR_S: f64 = 8.0 * 3600.0;
 const MAX_FOR_S: f64 = 24.0 * 3600.0;
 const DEFAULT_PASSES: u32 = 40;
+const MAX_PASSES: u32 = 200;
 /// Set for the stand-in's own `claude` run: both hooks then do nothing.
 pub const STANDIN_ENV: &str = "JOB_LOOP_STANDIN";
 
@@ -95,8 +96,8 @@ fn on(cfg: &Config, args: &[String]) -> Res<i32> {
     let secs = o.values.get("--for").map(|t| span(t)).transpose()?.unwrap_or(DEFAULT_FOR_S);
     let passes = match o.values.get("--passes") {
         Some(t) => match t.parse::<u32>() {
-            Ok(n) if n > 0 => n,
-            _ => return Err(fail(format!("--passes {t:?}: a whole number above 0"))),
+            Ok(n) if n > 0 && n <= MAX_PASSES => n,
+            _ => return Err(fail(format!("--passes {t:?}: a whole number from 1 to {MAX_PASSES}"))),
         },
         None => DEFAULT_PASSES,
     };
@@ -108,12 +109,29 @@ fn on(cfg: &Config, args: &[String]) -> Res<i32> {
         chosen.push((name, dir));
     }
     let now = when::now();
+    // a Claude session may switch a loop on only for a project that is not its own and has none on: it extends nothing
+    let session = real_env("CLAUDE_CODE_SESSION_ID").filter(|s| !s.is_empty());
+    let by = session.clone().or_else(|| real_env("CLAUDECODE").map(|_| "a session".to_string()));
+    if by.is_some() {
+        let here = std::env::current_dir().map_err(|e| fail(format!("cannot read the current folder: {e}")))?;
+        let dirs: Vec<(&str, &Path)> = chosen.iter().map(|(n, d)| (n.as_str(), d.as_path())).collect();
+        let named = loops::claims(cfg, &home()?, &dirs, now).map_err(fail)?;
+        for (name, dir) in &chosen {
+            let claimed = session.as_ref().and_then(|s| named.get(s)).is_some_and(|p| p.contains(name));
+            if claimed || loops::inside(&here, dir).map_err(fail)? {
+                return Err(fail(format!("{name} refused: a session cannot switch on the loop of its own project; only the user can")));
+            }
+        }
+    }
     loops::change(cfg, |l| {
         for (name, dir) in &chosen {
+            if by.is_some() && l.projects.get(name).is_some_and(|x| x.active(now)) {
+                return Err(format!("{name} refused: its loop is on, and a session cannot change or extend it"));
+            }
             if let Some(other) = l.projects.get(name).filter(|x| x.active(now) && x.dir != *dir) {
                 return Err(format!("a loop named {name} is on for {}", other.dir.display()));
             }
-            l.projects.insert(name.clone(), Loop { dir: dir.clone(), on: true, since: now, until: now + secs, passes, used: 0, sessions: Default::default() });
+            l.projects.insert(name.clone(), Loop { dir: dir.clone(), on: true, since: now, until: now + secs, passes, used: 0, by: by.clone(), sessions: Default::default() });
         }
         Ok(())
     })
@@ -136,11 +154,20 @@ fn off(cfg: &Config, args: &[String]) -> Res<i32> {
     if all != o.words.is_empty() {
         return usage();
     }
-    let named = o.words.iter().map(|w| name_of(w)).collect::<Res<Vec<_>>>()?;
     let names = loops::change(cfg, |l| {
-        let names = if all { l.projects.keys().cloned().collect() } else { named };
+        let mut names: Vec<String> = if all { l.projects.keys().cloned().collect() } else { vec![] };
+        for word in &o.words {
+            // a path means that folder; a bare word means the loop of that name
+            let found = if word.contains('/') || word == "." || word == ".." {
+                let dir = std::fs::canonicalize(word).map_err(|e| format!("cannot resolve {word}: {e}"))?;
+                l.projects.iter().find(|(_, x)| x.dir == dir).map(|(n, _)| n.clone())
+            } else {
+                l.projects.contains_key(word).then(|| word.clone())
+            };
+            names.push(found.ok_or_else(|| format!("no loop for {word}"))?);
+        }
         for n in &names {
-            l.projects.get_mut(n).ok_or_else(|| format!("no loop for {n}"))?.on = false;
+            l.projects.get_mut(n).expect("found above").on = false;
         }
         Ok(names)
     })
@@ -162,12 +189,23 @@ fn status(cfg: &Config, args: &[String]) -> Res<i32> {
         out.push(json!({"project": name, "dir": l.dir, "on": l.active(now), "until": l.until, "passes": l.passes, "used": l.used,
                         "sessions": sessions, "decisions": decisions, "parked": since.len() - decisions}));
     }
+    // sessions that several projects name, one of them with a loop on: the loop neither answers nor keeps them
+    let active: Vec<(&str, &Path)> = loops.projects.iter().filter(|(_, l)| l.active(now)).map(|(n, l)| (n.as_str(), l.dir.as_path())).collect();
+    let clashes: Vec<Value> = loops::claims(cfg, &home()?, &active, now)
+        .map_err(fail)?
+        .into_iter()
+        .filter(|(_, p)| p.len() > 1 && p.iter().any(|n| active.iter().any(|(a, _)| a == n)))
+        .map(|(s, p)| json!({"session": s, "projects": p}))
+        .collect();
     if o.flags.contains(&"--json") {
-        println!("{}", json!({"projects": out}));
+        println!("{}", json!({"projects": out, "clashes": clashes}));
         return Ok(0);
     }
     if out.is_empty() {
         println!("no loop was ever switched on");
+    }
+    for c in &clashes {
+        println!("session {} is claimed by the correspondence.md of {}: the loop neither answers nor keeps it", text(&c["session"]), text(&c["projects"]));
     }
     for p in &out {
         let until = when::format_in(p["until"].as_f64().ok_or_else(|| fail("a loop has no end time"))?, &when::local_zone(), "%a %H:%M")?;

@@ -12,7 +12,7 @@ use crate::core::state::{create_dir_all, write_atomic, FileLock, Mode};
 use crate::web::plan::projects::{doc_session_ids, Projects};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Why a session is allowed to stop until the user writes or one of its jobs ends.
@@ -39,6 +39,9 @@ pub struct Loop {
     pub until: f64,
     pub passes: u32,
     pub used: u32,
+    /// The session that switched it on; none when the user did.
+    #[serde(default)]
+    pub by: Option<String>,
     #[serde(default)]
     pub sessions: BTreeMap<String, SessionLoop>,
 }
@@ -102,36 +105,51 @@ pub fn objective(dir: &Path) -> Result<String, String> {
     Ok(body.join("\n").trim().to_string())
 }
 
-/// The project of the loop this session belongs to, if that loop is on. A project whose correspondence.md names the session
-/// wins; else the project holding `cwd`.
-pub fn project_of(cfg: &Config, home: &Path, loops: &Loops, session: &str, cwd: &Path, now: f64) -> Result<Option<String>, String> {
-    let active: Vec<(&String, &Loop)> = loops.projects.iter().filter(|(_, l)| l.active(now)).collect();
-    if active.is_empty() {
-        return Ok(None);
-    }
-    for (name, l) in &active {
-        let md = l.dir.join("correspondence.md");
-        match std::fs::read_to_string(&md) {
-            Ok(t) if doc_session_ids(&t).iter().any(|s| s == session) => return Ok(Some((*name).clone())),
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("cannot read {}: {e}", md.display())),
-        }
-    }
-    // a project with no loop may claim the session
+/// Which projects' correspondence.md names which session, by folder name: the looped folders (`dirs`) and every project.
+pub fn claims(cfg: &Config, home: &Path, dirs: &[(&str, &Path)], now: f64) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let (homes, skipped) = Projects::new(cfg.project_roots.clone(), cfg.opt_root.clone(), None, home).session_homes(now);
     for (path, cause) in skipped {
         eprintln!("job loop: {path} is skipped: {cause}");
     }
-    if homes.contains_key(session) {
+    let last = |p: &String| p.rsplit('/').next().expect("a split has a last piece").to_string();
+    let mut out: BTreeMap<String, BTreeSet<String>> = homes.iter().map(|(s, p)| (s.clone(), p.iter().map(last).collect())).collect();
+    for (name, dir) in dirs {
+        let md = dir.join("correspondence.md");
+        match std::fs::read_to_string(&md) {
+            Ok(t) => {
+                for sid in doc_session_ids(&t) {
+                    out.entry(sid).or_default().insert(name.to_string());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot read {}: {e}", md.display())),
+        }
+    }
+    Ok(out)
+}
+
+/// True when `cwd` lies in `dir`, itself or as a Git worktree of it.
+pub fn inside(cwd: &Path, dir: &Path) -> Result<bool, String> {
+    Ok(cwd.starts_with(dir) || main_checkout(cwd)?.starts_with(dir))
+}
+
+/// The project of the loop this session belongs to, if that loop is on. The one project whose correspondence.md names the
+/// session wins; else the project holding `cwd`. A session that several projects name belongs to none (`loop status` says so).
+pub fn project_of(cfg: &Config, home: &Path, loops: &Loops, session: &str, cwd: &Path, now: f64) -> Result<Option<String>, String> {
+    let active: Vec<(&str, &Path)> = loops.projects.iter().filter(|(_, l)| l.active(now)).map(|(n, l)| (n.as_str(), l.dir.as_path())).collect();
+    if active.is_empty() {
         return Ok(None);
     }
-    let holding = |d: &Path| active.iter().find(|(_, l)| d.starts_with(&l.dir)).map(|(n, _)| (*n).clone());
-    match holding(cwd) {
-        Some(n) => Ok(Some(n)),
-        // a Git worktree counts as its main checkout
-        None => Ok(holding(&main_checkout(cwd)?)),
+    if let Some(named) = claims(cfg, home, &active, now)?.get(session) {
+        let only = named.iter().next().filter(|_| named.len() == 1);
+        return Ok(only.filter(|n| active.iter().any(|(a, _)| a == n)).cloned());
     }
+    for (name, dir) in &active {
+        if inside(cwd, dir)? {
+            return Ok(Some(name.to_string()));
+        }
+    }
+    Ok(None)
 }
 
 /// A folder inside a Git worktree -> the main checkout; any other folder unchanged.

@@ -76,6 +76,8 @@ pub struct Config {
     pub loop_challenger: String,
     /// The user's concerns the stand-in reads (`[loop] concerns`); none means the stand-in refuses to answer.
     pub loop_concerns: Option<PathBuf>,
+    /// Globs the stand-in's model calls may not read (`[loop] deny_read`): sealed truth and secrets.
+    pub loop_deny_read: Vec<String>,
     /// GitHub `OWNER/REPO` whose releases are the main line of the Versions page (`update_repo`).
     pub update_repo: String,
     /// Forks added with `job version fork add OWNER/REPO` (`forks`): their releases hang below the main tag they are based on.
@@ -297,7 +299,7 @@ impl Config {
             }
         }
         let t = Typed { raw, home: &home };
-        let (loop_models, loop_challenger, loop_concerns) = loop_table(&table, &home, file_name)?;
+        let LoopTable { models: loop_models, challenger: loop_challenger, concerns: loop_concerns, deny_read: loop_deny_read } = loop_table(&table, &home, file_name)?;
 
         // fallback: optional config key: absent means its documented default
         let xdg_state = env_nonempty(env, "XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/state"));
@@ -308,6 +310,7 @@ impl Config {
             loop_models,
             loop_challenger,
             loop_concerns,
+            loop_deny_read,
             // fallback: optional config key: absent means its documented default
             state_dir: absolute(t.path("state_dir")?.unwrap_or_else(|| xdg_state.join("job")), "state_dir")?,
             // fallback: optional config key: absent means its documented default
@@ -401,25 +404,35 @@ impl Config {
     }
 }
 
-/// `[loop]`: `models`, `challenger`, `concerns`; any other key, or a value of the wrong kind, is an error naming it.
-fn loop_table(table: &toml::Table, home: &Path, file_name: &str) -> Result<(Vec<String>, String, Option<PathBuf>)> {
+const DENY_READ: [&str; 9] = ["*sealed*", "*heldout*", "*held_out*", "*held-out*", "*unblind*", ".env*", "*.pem", "*.key", "*credentials*"];
+
+struct LoopTable {
+    models: Vec<String>,
+    challenger: String,
+    concerns: Option<PathBuf>,
+    deny_read: Vec<String>,
+}
+
+/// `[loop]`: `models`, `challenger`, `concerns`, `deny_read`; any other key, or a value of the wrong kind, is an error naming it.
+fn loop_table(table: &toml::Table, home: &Path, file_name: &str) -> Result<LoopTable> {
     let bad = |m: &str| Error::Config(format!("[loop] in {file_name}: {m}"));
-    let (mut models, mut challenger, mut concerns) = (vec!["fable".to_string(), "opus".to_string()], "opus".to_string(), None);
-    let Some(v) = table.get("loop") else { return Ok((models, challenger, concerns)) };
+    let owned = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let mut t = LoopTable { models: owned(&["fable", "opus"]), challenger: "opus".into(), concerns: None, deny_read: owned(&DENY_READ) };
+    let Some(v) = table.get("loop") else { return Ok(t) };
     for (k, v) in v.as_table().ok_or_else(|| bad("must be a table"))? {
+        // fallback: a value that is not a list of texts is reported as an error below
+        let list: Option<Vec<String>> = v.as_array().and_then(|a| a.iter().map(|x| x.as_str().map(String::from)).collect());
+        // fallback: an empty or ill-typed list is refused with its key
+        let list = || list.clone().filter(|l| !l.is_empty()).ok_or_else(|| bad(&format!("`{k}` must be a non-empty list of texts")));
         match k.as_str() {
-            "models" => {
-                // fallback: a value that is not a list of names is reported as an error below
-                let list: Option<Vec<String>> = v.as_array().and_then(|a| a.iter().map(|x| x.as_str().map(String::from)).collect());
-                // fallback: an empty or ill-typed list is refused with its key
-                models = list.filter(|l| !l.is_empty()).ok_or_else(|| bad("`models` must be a non-empty list of model names"))?;
-            }
-            "challenger" => challenger = v.as_str().ok_or_else(|| bad("`challenger` must be a model name"))?.to_string(),
-            "concerns" => concerns = Some(absolute(expand(v.as_str().ok_or_else(|| bad("`concerns` must be a path"))?, home, "loop.concerns")?, "loop.concerns")?),
+            "models" => t.models = list()?,
+            "deny_read" => t.deny_read = list()?,
+            "challenger" => t.challenger = v.as_str().ok_or_else(|| bad("`challenger` must be a model name"))?.to_string(),
+            "concerns" => t.concerns = Some(absolute(expand(v.as_str().ok_or_else(|| bad("`concerns` must be a path"))?, home, "loop.concerns")?, "loop.concerns")?),
             other => return Err(bad(&format!("unknown key `{other}`"))),
         }
     }
-    Ok((models, challenger, concerns))
+    Ok(t)
 }
 
 /// A table of text values (`[project_labels]`, `[project_aliases]`) in file order; absent means empty, anything else is an error naming the key.
