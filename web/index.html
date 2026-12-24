@@ -1093,13 +1093,15 @@ dialog.sheet:not([open]) { display: none; }
 .noq { display: none !important; }
 /* Waiting on you (Map pill -> sheet): project cards, each a header with its count, then sessions with one-line items */
 .wproj { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; min-width: 0; }
-.wproj + .wproj { margin-top: 10px; }
 .wph { display: flex; align-items: baseline; gap: 8px; margin: 0 0 4px; font-size: 0.95rem; font-weight: 700; }
 .wph span { font-size: 0.78rem; font-weight: 600; color: var(--queue); }
 .wses { display: flex; align-items: center; gap: 8px; min-height: 28px; margin-top: 6px; font-size: 0.82rem; font-weight: 600; color: var(--muted); }
 .wses .wsn { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .wses .aopen { margin: -6px -6px -6px 0; }
 .wrow { display: flex; align-items: center; gap: 10px; padding: 0; border-top: 1px solid var(--line); font-size: 0.9rem; min-width: 0; color: var(--ink); text-decoration: none; }
+button.wstep { width: 100%; min-height: 48px; border-width: 1px 0 0; border-radius: 0; background: none; text-align: left; font: inherit; font-size: 0.9rem; cursor: pointer; }
+.wstep .wact { flex: none; font-size: 0.82rem; font-weight: 600; color: var(--accent); }
+.wproj + .wproj { margin-top: 10px; }
 .wrow .wt { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 6px 0; }
 .wrow .wa { flex: none; font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .wrow .wdone { flex: none; min-width: 44px; min-height: 44px; margin: 0 -6px 0 0; padding: 0 8px; background: none; border: 0; font: inherit; font-size: 0.82rem; font-weight: 600; color: var(--accent); cursor: pointer; }
@@ -4952,7 +4954,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     for (const i of wDone) if (!ids.has(i)) wDone.delete(i);
     return all.filter((w) => !wDone.has(w.id));
   };
-  const waitCount = (st) => waitList(st).length;
+  // the decision trees' steps that need an answer or the Approve tap: [{project, label, steps: [{id, q, ask}]}] (plan_docs[].tree_steps)
+  const waitTrees = (st) => (Array.isArray(st.plan_docs) ? st.plan_docs : []).filter((d) => Array.isArray(d.tree_steps) && d.tree_steps.length).map((d) => ({ project: d.name, label: d.label || d.name, steps: d.tree_steps }));
+  const waitCount = (st) => waitList(st).length + waitTrees(st).reduce((k, p) => k + p.steps.length, 0);
   const wAge = (s) => { s = Math.max(0, s); return s < 90 ? "now" : s < 3600 ? Math.round(s / 60) + " min" : s < 86400 ? Math.round(s / 3600) + " h" : Math.round(s / 86400) + " d"; };
   const waitModel = (st) => {   // [{label, n, ses: [{id, name, open_url, rows: [{id, text, t}]}]}], projects and sessions in order of their oldest row
     const projs = new Map();
@@ -4975,7 +4979,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const html = waitModel(st).map((p) => `<article class="wproj"><h3 class="wph">${esc(p.label)}<span>${p.n}</span></h3>${p.ses.map((se) =>
       (se.name ? `<div class="wses"><span class="wsn">${esc(se.name)}</span>${ok(se.open_url) ? `<a class="aopen" href="${esc(se.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(se.name)} in Claude" title="Open in Claude"><span class="aoi">${SPARK}<span class="aol">Open in Claude</span></span></a>` : ""}</div>` : "") +
       se.rows.map((r) => `<div class="wrow"><span class="wt">${fileInline(r.md || r.text, { proj: r.pj })}</span><span class="wa">${esc(wAge(T - r.t))}</span><button type="button" class="wdone" data-wdone="${esc(r.id)}">Done</button></div>`).join("")).join("")}</article>`).join("");
-    setHTML("wait-body", html || `<div class="empty">Nothing is waiting on you.</div>`);
+    const trees = waitTrees(st).map((p) => `<article class="wproj"><h3 class="wph">${esc(p.label)}<span>${p.steps.length}</span></h3>` + p.steps.map((x) =>
+      `<button type="button" class="wrow wstep" data-wtree="${esc(p.project)}" data-step="${esc(x.id)}"><span class="wt">${esc(x.q)}</span><span class="wact">${x.ask ? "Answer" : "Approve"} \u203a</span></button>`).join("") + "</article>").join("");
+    setHTML("wait-body", trees + html || `<div class="empty">Nothing is waiting on you.</div>`);
   }
   document.addEventListener("click", async (ev) => {   // Done: hide the item at once, then tell the server (every device then drops it)
     const b = ev.target.closest("[data-wdone]");
