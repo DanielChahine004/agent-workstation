@@ -312,7 +312,7 @@ fn routes_approve_and_answer() {
 #[test]
 fn an_approve_keeps_a_change_made_while_it_waited_for_the_lock() {
     let (a, demo) = app("routes-lock");
-    let lock = FileLock::acquire(&demo.join("plan/.tree.lock")).unwrap();
+    let lock = FileLock::acquire_dir(&demo.join("plan")).unwrap();
     let t = std::thread::spawn(move || ask(&a, "POST", "/api/tree/demo/step/p/approve", "").0);
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(lines(&demo)[2].get("ok").is_none(), "approve wrote without the lock");
@@ -323,4 +323,12 @@ fn an_approve_keeps_a_change_made_while_it_waited_for_the_lock() {
     assert_eq!(t.join().unwrap(), 200);
     assert_eq!(lines(&demo)[0]["result"], "changed");
     assert!(lines(&demo)[2]["ok"]["at"].is_string());
+}
+
+#[test]
+fn a_write_leaves_no_lock_file_in_plan() {
+    let (a, demo) = app("routes-nolock");
+    assert_eq!(ask(&a, "POST", "/api/tree/demo/step/p/approve", "").0, 200);
+    let names: Vec<String> = std::fs::read_dir(demo.join("plan")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, vec!["tree.jsonl".to_string()], "only the tree file is in plan/");
 }

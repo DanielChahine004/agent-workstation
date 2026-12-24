@@ -1,6 +1,6 @@
 //! The decision tree of a project, `plan/tree.jsonl`: one step (a JSON object) a line. The rules are those of the page's
 //! `trParse` (web/index.html) plus the fields `plan`, `decides`, `ok`, `wait`, `options` and `reply`; the error wording is the
-//! page's. Every write holds `plan/.tree.lock`, checks the whole file as it would be, and replaces it by rename.
+//! page's. Every write holds a lock on the `plan/` folder itself (no lock file is left), checks the whole file as it would be, and replaces it by rename.
 
 use super::state::{create_dir_all, write_atomic, FileLock, Mode};
 use super::when;
@@ -10,7 +10,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub const FILE: &str = "plan/tree.jsonl";
-const LOCK: &str = "plan/.tree.lock";
 pub const STATES: [&str; 4] = ["kept", "dead", "open", "planned"];
 /// The most characters of a user's answer.
 pub const REPLY_MAX: usize = 500;
@@ -238,7 +237,7 @@ fn write(dir: &Path, add: bool, change: impl FnOnce(Option<&Tree>) -> Result<(us
     } else if read_text(dir)?.is_none() {
         return Err(TreeError::NoFile); // no lock file is left in a project with no tree
     }
-    let _lock = FileLock::acquire(&dir.join(LOCK)).map_err(TreeError::Io)?;
+    let _lock = FileLock::acquire_dir(path.parent().expect("the file is in plan/")).map_err(TreeError::Io)?; // the plan/ folder itself: no lock file to commit
     let text = read_text(dir)?;
     let tree = match &text {
         Some(t) => Some(parse(t).map_err(TreeError::Invalid)?),

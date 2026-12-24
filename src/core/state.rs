@@ -294,6 +294,20 @@ fn open_lock(path: &Path) -> Result<File> {
 }
 
 impl FileLock {
+    /// Block until the lock on the folder `dir` itself is ours: an existing folder is locked, so no lock file is left behind
+    /// in it (the tree's `plan/`, which sessions commit).
+    pub fn acquire_dir(dir: &Path) -> Result<Self> {
+        guard("lock", dir)?;
+        let f = File::open(dir).map_err(|e| Error::io("open lock", dir, e))?;
+        loop {
+            match flock(&f, FlockOperation::LockExclusive) {
+                Ok(()) => return Ok(FileLock { _file: f }),
+                Err(Errno::INTR) => continue,
+                Err(e) => return Err(Error::io("lock", dir, e.into())),
+            }
+        }
+    }
+
     /// Block until the lock is ours.
     pub fn acquire(path: &Path) -> Result<Self> {
         let f = open_lock(path)?;
