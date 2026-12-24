@@ -1136,25 +1136,26 @@ fn all_file(ctx: &Ctx) -> PathBuf {
 }
 
 /// The open sessions a message to all reaches, and those it cannot with the reason. Working, idle and waiting sessions alike.
-fn all_targets(agents: &[Value]) -> (Vec<(String, Side)>, Vec<Value>) {
-    let open: Vec<(&str, Side)> = agents
+fn all_targets(agents: &[Value]) -> (Vec<(String, Side)>, HashMap<String, Option<String>>, Vec<Value>) {
+    let open: Vec<(&str, Side, &str)> = agents
         .iter()
         .filter(|a| agent_str(a, "id").is_some_and(|i| !i.is_empty()) && !a.get("closed").is_some_and(|c| !matches!(c, Value::Null | Value::Bool(false))))
-        .filter_map(|a| Some((agent_str(a, "name").filter(|n| !n.is_empty())?, Side::of(agent_str(a, "host")))))
+        .filter_map(|a| Some((agent_str(a, "name").filter(|n| !n.is_empty())?, Side::of(agent_str(a, "host")), agent_str(a, "id")?)))
         .collect();
-    let (mut to, mut out): (Vec<(String, Side)>, Vec<Value>) = (vec![], vec![]);
-    for (n, side) in &open {
+    let (mut to, mut ids, mut out): (Vec<(String, Side)>, HashMap<String, Option<String>>, Vec<Value>) = (vec![], HashMap::new(), vec![]);
+    for (n, side, id) in &open {
         if n.contains('|') {
             out.push(json!({"title": n, "why": "its title has a | sign"})); // the prompt separates titles with |
-        } else if open.iter().filter(|(m, _)| m == n).count() > 1 {
+        } else if open.iter().filter(|(m, _, _)| m == n).count() > 1 {
             if !out.iter().any(|x| x["title"] == *n) {
                 out.push(json!({"title": n, "why": "two open sessions share this title"})); // delivery goes by title
             }
         } else {
             to.push((n.to_string(), *side));
+            ids.insert(n.to_string(), Some(id.to_string())); // a local-model session is reached through its inbox by id
         }
     }
-    (to, out)
+    (to, ids, out)
 }
 
 /// The last message to all as it was stored, None when there was none.
@@ -1170,7 +1171,7 @@ fn all_last(ctx: &Ctx) -> Result<Option<Value>, String> {
 /// `GET /api/say-all`: who a message to all would reach now, who not and why, and how the last one went.
 pub fn say_all_status(app: &App, now: f64) -> Out {
     let got = agents_of(app).and_then(|a| Ok((all_targets(&a), all_last(&app.ctx)?)));
-    let ((to, out), mut last) = match got {
+    let ((to, _, out), mut last) = match got {
         Ok(v) => v,
         Err(e) => return jerr(500, &e),
     };
@@ -1187,7 +1188,7 @@ pub fn say_all_request(app: &Arc<App>, agents: &[Value], message: Option<&Value>
     if let Some(r) = bad_text(message) {
         return r;
     }
-    let (targets, not) = all_targets(agents);
+    let (targets, ids, not) = all_targets(agents);
     if targets.is_empty() {
         return refusal(409, "No session is open.");
     }
@@ -1225,7 +1226,7 @@ pub fn say_all_request(app: &Arc<App>, agents: &[Value], message: Option<&Value>
         id: rid,
         kind: ALL_KIND,
         targets,
-        ids: HashMap::new(),
+        ids,
         houses: vec![],
         message: Some(format!("{prefix}\n{message}")),
         away_mode: false,
