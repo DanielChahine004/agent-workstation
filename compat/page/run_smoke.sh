@@ -4,6 +4,8 @@
 # (PLAYWRIGHT_LIBS, default ~/.cache/ms-playwright-libs/root/usr/lib/x86_64-linux-gnu, put on LD_LIBRARY_PATH).
 # Exit 0 when all pass (also: no machine path in web, src, assets; the offline copy): no JavaScript error, no request for a dropped route, the Map drawn.
 set -e
+# The browser scripts each start their own server on a free port and their own scratch folder, so they run side by side
+# (SMOKE_SERIAL=1: one after another). Their output is printed in this order once all have ended.
 d=$(cd "$(dirname "$0")" && pwd)
 job=${1:?path to the job binary}
 py=${PAGE_TEST_PYTHON:-$HOME/opt/jobs/.pagetest-venv/bin/python}
@@ -11,19 +13,25 @@ export LD_LIBRARY_PATH=${PLAYWRIGHT_LIBS:-$HOME/.cache/ms-playwright-libs/root/u
 web=$(cd "$d/../.." && pwd)/web
 echo "== no machine path in the page (item 10)"
 ! grep -rnE '/home/[h]|Users.{0,4}[h]' "$d/../../web" "$d/../../src" "$d/../../assets"
-echo "== the Rust server on the fixture state, phone size"
-"$py" "$d/page_smoke.py" --job "$job" --viewport mobile
-echo "== the edited page against the reference answers of every block (stub server), phone size"
-"$py" "$d/page_smoke.py" --stub-page "$web" --viewport mobile
-echo "== the same, desktop size"
-"$py" "$d/page_smoke.py" --stub-page "$web" --viewport desktop
-echo "== the offline copy: server stopped after one visit, the page opens and lists the apps"
-"$py" "$d/offline_check.py" "$job"
-echo "== the Setup page at 390 px: rows drawn, no JavaScript error, the Install button runs a stub installer"
-"$py" "$d/setup_smoke.py" --job "$job" ${SETUP_SHOT:+--shot "$SETUP_SHOT"}
-echo "== the Versions page at 390 px: lineage, forks, mode switch, scroll kept across the refresh, no JavaScript error"
-"$py" "$d/versions_smoke.py" --job "$job" ${VERSIONS_SHOT:+--shot "$VERSIONS_SHOT"}
-echo "== the voice-act card at 390 px: a waiting act shows under the pills, survives redraws, Approve runs it, no JavaScript error"
-"$py" "$d/voice_act_smoke.py" --job "$job" ${VOICE_ACT_SHOT:+--shot "$VOICE_ACT_SHOT"} ${VOICE_MAP_SHOT:+--shot-line "$VOICE_MAP_SHOT"}
-echo "== the decision tree at 390 px: button, tree drawn, zoom changes the detail, a tap opens the node, view kept across redraws, a bad file names its line"
-"$py" "$d/tree_smoke.py" --job "$job" ${TREE_OUT_SHOT:+--shot-out "$TREE_OUT_SHOT"} ${TREE_IN_SHOT:+--shot-in "$TREE_IN_SHOT"}
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/run_smoke.XXXX")
+n=0
+step() {   # step TITLE COMMAND...: run one script, in the background unless SMOKE_SERIAL is set
+  n=$((n + 1)); f="$tmp/$(printf %02d $n)"; printf "%s\n" "$1" > "$f.title"; shift
+  if [ -n "${SMOKE_SERIAL:-}" ]; then one "$f" "$@"; else one "$f" "$@" & fi
+}
+one() {   # one FILE COMMAND...: the command's output to FILE.out, its exit code to FILE.rc (set -e must not end the shell first)
+  f=$1; shift
+  if "$@" > "$f.out" 2>&1; then echo 0 > "$f.rc"; else echo $? > "$f.rc"; fi
+}
+step "== the Rust server on the fixture state, phone size" "$py" "$d/page_smoke.py" --job "$job" --viewport mobile
+step "== the edited page against the reference answers of every block (stub server), phone size" "$py" "$d/page_smoke.py" --stub-page "$web" --viewport mobile
+step "== the same, desktop size" "$py" "$d/page_smoke.py" --stub-page "$web" --viewport desktop
+step "== the offline copy: server stopped after one visit, the page opens and lists the apps" "$py" "$d/offline_check.py" "$job"
+step "== the Setup page at 390 px: rows drawn, no JavaScript error, the Install button runs a stub installer" "$py" "$d/setup_smoke.py" --job "$job" ${SETUP_SHOT:+--shot "$SETUP_SHOT"}
+step "== the Versions page at 390 px: lineage, forks, mode switch, scroll kept across the refresh, no JavaScript error" "$py" "$d/versions_smoke.py" --job "$job" ${VERSIONS_SHOT:+--shot "$VERSIONS_SHOT"}
+step "== the voice-act card at 390 px: a waiting act shows under the pills, survives redraws, Approve runs it, no JavaScript error" "$py" "$d/voice_act_smoke.py" --job "$job" ${VOICE_ACT_SHOT:+--shot "$VOICE_ACT_SHOT"} ${VOICE_MAP_SHOT:+--shot-line "$VOICE_MAP_SHOT"}
+step "== the decision tree at 390 px: button, tree drawn, zoom changes the detail, a tap opens the node, view kept across redraws, a bad file names its line" "$py" "$d/tree_smoke.py" --job "$job" ${TREE_OUT_SHOT:+--shot-out "$TREE_OUT_SHOT"} ${TREE_IN_SHOT:+--shot-in "$TREE_IN_SHOT"}
+wait
+bad=0
+for f in "$tmp"/*.title; do b=${f%.title}; cat "$f"; cat "$b.out"; r=$(cat "$b.rc"); [ "$r" = 0 ] || { echo "FAILED (exit $r)"; bad=1; }; done
+exit $bad
