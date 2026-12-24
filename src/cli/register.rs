@@ -9,6 +9,7 @@ use crate::core::units::parse_size;
 use crate::core::when::{self, eta_seconds};
 use crate::run::backend::stamp;
 use crate::run::env::{ensure_pyhook, make_env, scrub_env};
+use crate::run::lockout;
 use crate::run::memcheck;
 use crate::run::oom::{gb, mem_suggest};
 use crate::run::on;
@@ -236,6 +237,47 @@ fn find_tree(cwd: &Path) -> Res<Option<(PathBuf, tree::Tree)>> {
     }
 }
 
+/// Why a scoring run may not start here, or None: inside a job (`JOB_ID` is one of our ids) the fit that runs could start one
+/// and read what the lockout hides from it.
+pub fn scoring_inside_job() -> Option<String> {
+    let id = crate::core::config::real_env("JOB_ID").filter(|i| is_job_id(i))?;
+    Some(format!("a scoring run may not start inside another job (JOB_ID {id}): start it at top level"))
+}
+
+/// The folders searched for sealed folders for a job in `cwd`: the first folder from `cwd` upwards that holds `plan/` or
+/// `.git`, else `cwd`; for a git worktree also its main checkout, where untracked data lives.
+fn lockout_roots(cwd: &Path) -> Res<Vec<PathBuf>> {
+    // fallback: a job outside any project is searched from its working folder
+    let root = cwd.ancestors().find(|d| d.join("plan").is_dir() || d.join(".git").exists()).unwrap_or(cwd);
+    let mut roots = vec![root.to_path_buf()];
+    if root.join(".git").is_file() {
+        roots.extend(main_checkout(root)?);
+    }
+    Ok(roots)
+}
+
+/// The sealed folders to record for a job in `cwd`. `Ok(None)`: no lockout (no rule configured, or a `--score` job).
+/// `Err(text)`: this back-end cannot hide them and the job may not read them. A rule that is set but cannot be read is an
+/// error for every job.
+pub fn lockout_of(ctx: &Ctx, cwd: &Path, score: bool, allowed: bool) -> Res<Result<Option<Vec<String>>, String>> {
+    let Some(file) = &ctx.cfg.sealed_rule else { return Ok(Ok(None)) };
+    let rule = lockout::Rule::load(file)?;
+    if score {
+        return Ok(Ok(None));
+    }
+    let folders = lockout::find_folders(&rule, &lockout_roots(cwd)?)?;
+    if !folders.is_empty() && ctx.be()?.kind() == "posix" {
+        let list = folders.join(", ");
+        if !allowed {
+            return Ok(Err(format!("this machine runs jobs without systemd, so it cannot hide sealed folders from a job: {list}. Pass --score for a scoring run, or --allow-sealed-readable to let the job read them.")));
+        }
+        eprintln!("job run: warning: --allow-sealed-readable: this job can read the sealed folders {list}");
+    } else if allowed && !folders.is_empty() {
+        eprintln!("job run: --allow-sealed-readable has no effect here: the sealed folders are hidden from the job");
+    }
+    Ok(Ok(Some(folders)))
+}
+
 /// Check `--step id` against the tree [`find_tree`] gives for `cwd`.
 fn served_step(id: &str, cwd: &Path) -> Res<ServedStep> {
     if id == NO_STEP {
@@ -357,6 +399,11 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     let words = p.pos.clone();
     if words.is_empty() {
         return die("job run: no command (put it after --)");
+    }
+    if p.flag("score") {
+        if let Some(why) = scoring_inside_job() {
+            return die(format!("job run: {why}"));
+        }
     }
     let why = p.val("why").map(str::trim).filter(|w| !w.is_empty()).map(String::from);
     let Some(why) = why else { return die("job run: --why \"what this run is for\" is required") };
@@ -555,6 +602,17 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             return die(format!("job run: refused: {why}. Retry later, or add --queue to start it when there is room, --hold or --after ID to register it, or --force-mem to start anyway."));
         }
     }
+    let allow_readable = p.flag("allow_sealed_readable");
+    if ctx.cfg.sealed_rule.is_none() {
+        eprintln!("job run: warning: no `sealed_rule` in the config, so no sealed folder is hidden from this job");
+    }
+    let sealed = match lockout_of(ctx, &cwd, p.flag("score"), allow_readable)? {
+        Ok(folders) => folders,
+        Err(refused) => {
+            ctx.state.log_refusal("run", Some(project.as_str()), None, &refused);
+            return die(format!("job run: refused: {refused}"));
+        }
+    };
     ctx.state.ensure_dirs()?;
     let hook = ensure_pyhook(&ctx.state)?;
     // Ids are minute-and-second plus 16 random bits, so they repeat over a year: take one no record or env file holds, under
@@ -598,6 +656,12 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     if p.flag("score") {
         rec.set("score", true);
+    }
+    if let Some(folders) = sealed {
+        rec.set(lockout::HIDDEN, json!(folders));
+    }
+    if allow_readable {
+        rec.set(lockout::ALLOWED, true);
     }
     if let Some(r) = review {
         rec.set("review", r);

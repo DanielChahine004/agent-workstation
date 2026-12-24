@@ -466,7 +466,7 @@ fn a_scoring_run_is_recorded_listed_and_kept_by_again() {
     let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &c]).stdout).unwrap();
     assert_eq!(show.get("score"), Some(&serde_json::Value::Bool(true)), "{again}");
     let help = text(&fx.job(&["run", "--help"]).stdout);
-    assert!(help.contains("  --score            this run scores against held-out truth (only it may read sealed/ folders)\n"), "{help}");
+    assert!(help.contains("  --score            this run scores against held-out truth: it alone may read the project's sealed\n"), "{help}");
 }
 
 // ---------------------------------------------------------------- the tree step a run serves, and its --eta

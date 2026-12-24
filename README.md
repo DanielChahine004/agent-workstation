@@ -153,6 +153,21 @@ job run --on node1 [--code COMMIT] [--fetch 'GLOB' --fetch-to DIR] [--share] --w
 
 </details>
 
+<details><summary>Sealed folders: held-out truth a fit cannot read</summary>
+
+Set `sealed_rule` (`JOB_SEALED_RULE`) in the config to a JSON file that says which folder names are sealed:
+```
+{"folder_regex": "(?i)(?:^|[_.-])sealed$"}
+```
+The pattern is searched for in each folder's own name (Rust `regex` syntax); other keys are ignored. A file that is missing or does not parse stops `job run`. Without the key nothing is hidden and `job run` says so.
+
+- `job run` searches the job's project (the folder above `--cwd` that holds `plan/` or `.git`, else `--cwd`; for a git worktree also the main checkout), 8 levels deep, skipping `.git`, `target`, `node_modules`, `.pixi` and symlinks. More than 200 000 entries is an error. `job show` lists what was found as `sealed_hidden`. A held job is searched again when it starts.
+- With systemd, the job's unit cannot open those folders. `--score` jobs can, and may not be started from inside a job.
+- Without systemd (macOS, plain Linux) folders cannot be hidden: a job without `--score` in a project that has them is refused, unless `--allow-sealed-readable`.
+- What it does not stop: a folder made after the unit starts; a folder outside the job's project, or one reached by a command run from another `--cwd`; a job that sets another config, unsets `JOB_ID`, or starts its own `systemd-run` unit; an `--on` job's machine. It guards against a script reading the truth, not against one written to get round it.
+
+</details>
+
 <details><summary>Apps: the Apps tab and add-ons</summary>
 
 The dashboard's Apps tab is part of the core. An app is a folder; an agent or `job app new` makes it, and the dashboard shows it at once (no rebuild, no restart). Everything a custom function needs (a page, a background command, a route to its server, a script that adds to the dashboard, a service worker) is declared by the app's `app.toml`.

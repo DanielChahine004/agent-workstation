@@ -2,7 +2,7 @@
 
 use super::backend::{Backend, JobStats, LaunchError, OomSnapshot};
 use super::proc;
-use super::{cgroup, oom};
+use super::{cgroup, lockout, oom};
 use crate::core::config::Config;
 use crate::core::record::JobRecord;
 use crate::core::state::{guard_unit, State};
@@ -111,6 +111,10 @@ impl Systemd {
         let mem = self.memory_max_override.as_deref().or_else(|| rec.str("mem_limit").filter(|m| !m.is_empty()));
         if let Some(m) = mem {
             a.extend(["-p".into(), format!("MemoryMax={m}"), "-p".into(), "MemorySwapMax=0".into()]);
+        }
+        for dir in lockout::hidden_from(rec)? {
+            // the property takes a space-separated list with quoting, so each path is quoted
+            a.extend(["-p".into(), format!("InaccessiblePaths=\"{}\"", dir.replace('\\', "\\\\").replace('"', "\\\""))]);
         }
         a.extend([self.exe.display().to_string(), "_exec".into(), id.to_string()]);
         Ok(a)
@@ -465,6 +469,21 @@ mod tests {
         assert_eq!(a[i + 3], "/bin/job");
         let none = sd().launch_args(&rec(r#","mem_limit":null"#)).unwrap();
         assert!(!none.iter().any(|x| x.starts_with("MemoryMax")));
+    }
+
+    #[test]
+    fn hidden_folders_are_one_property_each_and_none_when_scoring() {
+        // Expected from systemd.exec(5): InaccessiblePaths= takes a space-separated list with quoting, so each path is quoted.
+        let folders = r#","sealed_hidden":["/w/one","/w/a b/two"]"#;
+        let a = sd().launch_args(&rec(folders)).unwrap();
+        let got: Vec<&String> = a.iter().filter(|x| x.starts_with("InaccessiblePaths=")).collect();
+        assert_eq!(got, [r#"InaccessiblePaths="/w/one""#, r#"InaccessiblePaths="/w/a b/two""#]);
+        for p in got {
+            assert_eq!(a[a.iter().position(|x| x == p).unwrap() - 1], "-p");
+        }
+        let scoring = sd().launch_args(&rec(&format!(r#"{folders},"score":true"#))).unwrap();
+        assert!(!scoring.iter().any(|x| x.starts_with("InaccessiblePaths=")), "{scoring:?}");
+        assert!(sd().launch_args(&rec(r#","sealed_hidden":"/w/one""#)).is_err(), "a malformed list must not start a job unhidden");
     }
 
     #[test]

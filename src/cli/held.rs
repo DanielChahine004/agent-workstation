@@ -2,19 +2,21 @@
 //! (job.py:360-960).
 
 use super::ctx::{Ctx, Res};
+use super::register::{lockout_of, scoring_inside_job};
 use crate::core::record::JobRecord;
 use crate::core::state::{write_atomic, Mode};
 use crate::core::{when, Error};
 use crate::run::env::{ensure_pyhook, make_env, scrub_env};
 use crate::run::backend::stamp;
 use crate::run::launch::launch;
-use crate::run::{memcheck, platform, preflight};
+use crate::run::{lockout, memcheck, platform, preflight};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 /// What `job again` copies from an ended job: the request, never the outcome.
-const AGAIN_KEYS: [&str; 30] = [
-    "cmd", "cwd", "project", "name", "name_set", "why", "step", "step_short", "step_from", "by", "session", "eta", "gpu", "on_gpu", "threads", "out", "disk", "mem_limit", "nice", "needs_ok", "review", "check", "score", "on", "code", "code_dir", "share", "fetch", "fetch_to", "run_cmd",
+const AGAIN_KEYS: [&str; 31] = [
+    "cmd", "cwd", "project", "name", "name_set", "why", "step", "step_short", "step_from", "by", "session", "eta", "gpu", "on_gpu", "threads", "out", "disk", "mem_limit", "nice", "needs_ok", "review", "check", "score", "allow_sealed_readable", "on", "code", "code_dir", "share", "fetch", "fetch_to", "run_cmd",
 ];
 
 pub fn purpose(rec: &JobRecord) -> String {
@@ -174,8 +176,15 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
             },
         ));
     }
+    if chain.iter().any(|r| r.bool("score") == Some(true)) {
+        if let Some(why) = scoring_inside_job() {
+            return Ok((false, why));
+        }
+    }
     let be = ctx.be()?;
     let disks = if chain.iter().any(|r| r.f64("disk").is_some_and(|d| d != 0.0)) { Some(preflight::read_disks(&ctx.cfg)?) } else { None };
+    // searched again now: folders made since the job was registered are hidden too
+    let mut hidden: HashMap<String, Option<Vec<String>>> = HashMap::new();
     for r in &chain {
         let why = if ctx.state.env_path(r.id()).exists() {
             None
@@ -185,6 +194,19 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
         let why = match why {
             Some(w) => Some(w),
             None => preflight::preflight(&ctx.state, be, r, disks.as_ref(), &ctx.home)?,
+        };
+        let why = match why {
+            Some(w) => Some(w),
+            None => {
+                let cwd = r.str("cwd").ok_or_else(|| Error::Record(format!("{}: record has no `cwd`", r.id())))?;
+                match lockout_of(ctx, Path::new(cwd), r.bool("score") == Some(true), r.bool(lockout::ALLOWED) == Some(true))? {
+                    Ok(folders) => {
+                        hidden.insert(r.id().to_string(), folders);
+                        None
+                    }
+                    Err(refused) => Some(refused),
+                }
+            }
         };
         if let Some(why) = why {
             set_blocked(ctx, r.id(), &why)?;
@@ -263,6 +285,13 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
                     c.set("force_mem", true);
                 }
                 c.remove("blocked");
+                // fallback: a scoring job, or no rule configured, hides nothing, and a list from registration is dropped
+                match hidden.remove(c.id()).flatten() {
+                    Some(folders) => c.set(lockout::HIDDEN, json!(folders)),
+                    None => {
+                        c.remove(lockout::HIDDEN);
+                    }
+                }
                 ctx.state.write_job(&g, &mut c)?;
                 flipped.push(c);
             }

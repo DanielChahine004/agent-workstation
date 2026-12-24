@@ -163,6 +163,7 @@ pub static RUN: Spec = Spec {
         o(&["--queue"], "queue", Kind::Flag),
         o(&["--check"], "check", Kind::Flag),
         o(&["--score"], "score", Kind::Flag),
+        o(&["--allow-sealed-readable"], "allow_sealed_readable", Kind::Flag),
         o(&["--nice"], "nice", Kind::Int),
         o(&["--retry"], "retry", Kind::Flag),
         g(&["--follow", "-f"], "follow", Kind::Flag, 1),
