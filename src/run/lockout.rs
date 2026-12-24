@@ -9,8 +9,8 @@ use serde_json::Value;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-/// A project with more entries than this stops the search with an error.
-const MAX_ENTRIES: usize = 200_000;
+/// A project with more folders than this stops the search with an error. Files do not count: only folders can match.
+const MAX_FOLDERS: usize = 200_000;
 /// The most tracked files a refusal names.
 const NAMED_TRACKED: usize = 20;
 /// Record key: the folders hidden from the job.
@@ -88,7 +88,7 @@ pub fn search(rule: &Rule, project_roots: &[PathBuf], home: &Path, cwd: &Path) -
         match root.ancestors().find(|a| rule.matches(a)) {
             Some(a) => folders.push(a.to_path_buf()),
             None => {
-                let w = walk(rule, root, MAX_ENTRIES)?;
+                let w = walk(rule, root, MAX_FOLDERS)?;
                 folders.extend(w.folders);
                 repos.extend(w.repos);
                 // a project that is a folder of a larger repository: git lists the files below it
@@ -155,8 +155,8 @@ struct Walked {
 /// Search all of the project rooted at `root`, but not inside `.git`. A matching folder is not searched further; a matching
 /// link gives the folder it points at; other links are not followed. A folder that cannot be listed is an error: the job
 /// might still read what is below it.
-fn walk(rule: &Rule, root: &Path, max_entries: usize) -> Result<Walked> {
-    let (mut found, mut repos, mut entries) = (Vec::new(), Vec::new(), 0usize);
+fn walk(rule: &Rule, root: &Path, max_folders: usize) -> Result<Walked> {
+    let (mut found, mut repos, mut folders) = (Vec::new(), Vec::new(), 0usize);
     let mut todo = vec![root.to_path_buf()];
     while let Some(dir) = todo.pop() {
         let list = match std::fs::read_dir(&dir) {
@@ -167,10 +167,6 @@ fn walk(rule: &Rule, root: &Path, max_entries: usize) -> Result<Walked> {
         };
         for entry in list {
             let entry = entry.map_err(|e| Error::io("list", &dir, e))?;
-            entries += 1;
-            if entries > max_entries {
-                return Err(Error::Other(format!("cannot search {} for sealed folders: it has more than {max_entries} entries (stopped at {entries})", root.display())));
-            }
             if entry.file_name() == ".git" {
                 repos.push(dir.clone());
                 continue;
@@ -192,6 +188,10 @@ fn walk(rule: &Rule, root: &Path, max_entries: usize) -> Result<Walked> {
                     Err(e) => return Err(Error::io("resolve", &path, e)),
                 }
             } else if kind.is_dir() {
+                folders += 1;
+                if folders > max_folders {
+                    return Err(Error::Other(format!("cannot search {} for sealed folders: it has more than {max_folders} folders (stopped at {folders})", root.display())));
+                }
                 if rule.matches(&path) {
                     found.push(path);
                 } else {
@@ -286,19 +286,34 @@ mod tests {
         std::os::unix::fs::symlink(d.join("nowhere"), root.join(format!("dangling_{word}"))).unwrap();
         want.push(target);
         want.sort();
-        let got = walk(&rule(&d), &root, MAX_ENTRIES).unwrap();
+        let got = walk(&rule(&d), &root, MAX_FOLDERS).unwrap();
         assert_eq!((got.folders, got.repos), (want, vec![root.clone()]));
     }
 
     #[test]
-    fn walk_has_no_depth_limit_and_counts_entries() {
+    fn walk_has_no_depth_limit_and_counts_folders() {
         let d = dir("lockout_bounds");
         let root = mk(&d, "proj");
         let deep = mk(&root, &format!("1/2/3/4/5/6/7/8/9/10/11/at_{}", "sealed"));
-        assert_eq!(walk(&rule(&d), &root, MAX_ENTRIES).unwrap().folders, vec![deep]);
+        assert_eq!(walk(&rule(&d), &root, MAX_FOLDERS).unwrap().folders, vec![deep]);
         // 12 folders are made above; a limit of 10 is passed
         let e = walk(&rule(&d), &root, 10).err().expect("over the limit").to_string();
-        assert!(e.contains("more than 10 entries"), "{e}");
+        assert!(e.contains("more than 10 folders"), "{e}");
+    }
+
+    #[test]
+    fn files_do_not_count_against_the_cap() {
+        let d = dir("lockout_files");
+        let root = mk(&d, "proj");
+        for i in 0..10 {
+            let sub = mk(&root, &format!("d{i}"));
+            for j in 0..30_000 {
+                std::fs::File::create(sub.join(format!("f{j}"))).unwrap();
+            }
+        }
+        let got = walk(&rule(&d), &root, MAX_FOLDERS);
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(got.map(|w| w.folders).map_err(|e| e.to_string()), Ok(vec![]));
     }
 
     #[test]
