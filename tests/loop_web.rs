@@ -142,3 +142,18 @@ fn counts_list_and_overrule() {
     assert_eq!(f.ask("POST", "/api/loop/alpha/overrule", &body).0, 200);
     assert_eq!(f.row("alpha")["loop"]["parked"], json!(0));
 }
+
+#[test]
+fn an_overrule_rides_along_with_the_next_question() {
+    let f = Fx::new("ask");
+    f.switch_on();
+    f.record(answered("Fonts from a web service?", "No", true));
+    let (_, a) = f.ask("GET", "/api/loop/alpha/decisions", "");
+    assert_eq!(f.ask("POST", "/api/loop/alpha/overrule", &json!({"id": a["records"][0]["id"]}).to_string()).0, 200);
+    // a question that names a deletion is refused without any model; the overrule comes with the refusal, once
+    let input = json!({"session_id": SID, "cwd": f.dir.join("Code/alpha"), "tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Delete the data?", "options": []}]}});
+    let reason = || job::loops::ask::ask(f.app.docs.config(), &f.dir, &input).unwrap().unwrap()["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string();
+    let first = reason();
+    assert!(first.contains("tap") && first.contains("OVERRULED") && first.contains("Fonts from a web service?"), "{first}");
+    assert!(!reason().contains("OVERRULED"));
+}
