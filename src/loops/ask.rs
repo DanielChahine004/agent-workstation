@@ -49,6 +49,7 @@ pub fn ask(cfg: &Config, home: &Path, input: &Value) -> Result<Option<Value>, St
     let why = match out {
         Ok(Ok(out)) => return Ok(out),
         Ok(Err(why)) => why,
+        // fallback: a panic becomes a denial that says so; its message is already on stderr
         Err(_) => "the hook crashed (see its error output)".into(),
     };
     // a failure outside the models still denies; it is recorded if the record can be written

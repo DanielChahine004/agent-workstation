@@ -184,6 +184,13 @@ Tests: `tests/voice_app.rs` (install, the two blocks, served files) and the page
 ### Push alerts (the add-on in `apps/push/`)
 Phone and browser notifications as an app: its command `job _push serve` reads `/api/status` and sends Web Push (RFC 8291, 8292); its `inject.js` puts the bell and panel in the header; its `sw.js` shows the notifications. Install: `apps/push/install.sh --sub https://DASHBOARD [--from PYTHON_STATE/webpush]` (copies the folder into the apps folder and makes its state; `--from` copies Python's keys and subscriptions, read only). Details: `apps/push/README.md`; tests: `tests/push.rs` (a stand-in push endpoint), `tests/push_events.rs` (the same pushes as Python's `Notifier`).
 
+### Loop (`job loop`)
+Chosen projects keep working while you are away; a stand-in model answers their questions by the project's `## Objective` and your concerns.
+```
+job loop on PROJECT... [--for 8h] [--passes 40]     # off PROJECT|--all, status, log PROJECT
+```
+Config: `[loop] concerns = "~/concerns.md"` (needed to answer), `models = ["fable", "opus"]`, `challenger = "opus"`. Claude Code hooks: `Stop` runs `job loop hook stop`; `PreToolUse` with matcher `AskUserQuestion` runs `job loop hook ask` with `timeout` 600. A session may run `job loop rest --why TEXT` (nothing left) and `job loop approve STEP_ID` (the stand-in approves a planned step). Acts that are hard to undo or reach other people are never answered.
+
 </details>
 
 ## Licence

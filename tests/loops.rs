@@ -393,7 +393,7 @@ fn irreversible_is_never_answered() {
 #[test]
 fn a_science_word_is_not_an_outward_act() {
     let f = on("posterior", json!([decision("Lines")]), json!([holds()]));
-    let q = json!([{"question": "Plot the posterior, the key result?", "header": "h", "options": [{"label": "Lines"}, {"label": "Bars"}]}]);
+    let q = json!([{"question": "Plot the key result for the sender module?", "header": "h", "options": [{"label": "Lines"}, {"label": "Bars"}]}]);
     assert_eq!(f.ask(q).unwrap()["hookSpecificOutput"]["permissionDecision"], "allow");
 }
 
