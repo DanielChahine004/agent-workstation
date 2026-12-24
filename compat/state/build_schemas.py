@@ -154,13 +154,6 @@ kind("chat", "chat.jsonl", "jsonl", "job.py Chat (append; rewritten when over CH
 kind("chat-facts", "chat_facts.json", "json", "job.py Chat.fpath", "job.py Chat",
      O({"floor": N(), "projects": O(vals=O({"heads": O(), "wait": A()}, d="what the last look at the project saw"))}, req=("projects",)),
      "Last-seen facts for Chat.step.")
-kind("feed", "feed.jsonl", "jsonl", "none (removed narrator; old file only)", "none (comment at job.py 7554)",
-     O({"v": I(), "id": S(), "t": N(), "t0": N(), "line": S(), "src": S(), "urgent": B(), "kinds": A(), "sessions": A(), "jobs": A(), "events": A()}),
-     "Legacy: no code reads or writes it. A rebuild may ignore it.", status="legacy")
-kind("claude-bg-usage", "claude_bg_usage.jsonl", "jsonl", "job.py note_bg_usage (append; cut to TOKEN_KEEP_S above 1 MiB)", "job.py TokenLedger",
-     O({"type": S(enum=["assistant"]), "sessionId": S(), "timestamp": S("UTC ISO-8601 with ms, Z"),
-        "message": O({"model": S(), "usage": O({"input_tokens": I(), "output_tokens": I(), "cache_creation_input_tokens": I(), "cache_read_input_tokens": I()})})},
-       req=("type", "sessionId", "timestamp", "message"), d="A transcript-shaped line per model of one `claude -p` reply."), "Dashboard's own Claude calls, for the token ledger.")
 kind("analytics-history", "analytics/history.jsonl", "jsonl", "tools/analytics.py (daily; not job.py)", "job.py ANALYTICS_FILE readers",
      O({"date": S("YYYY-MM-DD"), "measure": S(), "value": NULL(N("None when status is unverified")), "whole": NULL(N()), "status": S("ok|unverified"), "why": S(), "parts": O(), "partial": B(), "counted_from": S(),
         "unparsable_lines": I()}, req=("date", "measure")), "Daily measure history.")

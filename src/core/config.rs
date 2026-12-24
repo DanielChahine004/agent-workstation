@@ -88,7 +88,7 @@ pub struct Config {
     pub update: UpdateMode,
     /// Where the downloaded releases are kept (`versions_dir`); none means `<XDG data home or ~/.local/share>/job/versions`.
     pub versions_dir: Option<PathBuf>,
-    /// The JSON file with the sealed-folder rule (`sealed_rule`); none means `job run` hides nothing and says so.
+    /// The JSON file with the sealed-folder rule (`sealed_rule`); none means `job run` hides nothing (the lockout is off).
     pub sealed_rule: Option<PathBuf>,
     /// The voice server's address that says whether a call is live (`voice_call_url`): GET answers `{"live": bool, ...}`.
     /// Unset means no call is ever known to be live.

@@ -231,28 +231,6 @@
   "mode": null
  },
  {
-  "kind": "feed",
-  "pattern": "feed.jsonl",
-  "format": "jsonl",
-  "status": "legacy",
-  "writer": "none (removed narrator; old file only)",
-  "reader": "none (comment at job.py 7554)",
-  "schema": "schemas/feed.schema.json",
-  "about": "Legacy: no code reads or writes it. A rebuild may ignore it.",
-  "mode": null
- },
- {
-  "kind": "claude-bg-usage",
-  "pattern": "claude_bg_usage.jsonl",
-  "format": "jsonl",
-  "status": "live",
-  "writer": "job.py note_bg_usage (append; cut to TOKEN_KEEP_S above 1 MiB)",
-  "reader": "job.py TokenLedger",
-  "schema": "schemas/claude-bg-usage.schema.json",
-  "about": "Dashboard's own Claude calls, for the token ledger.",
-  "mode": null
- },
- {
   "kind": "analytics-history",
   "pattern": "analytics/history.jsonl",
   "format": "jsonl",

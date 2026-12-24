@@ -22,6 +22,7 @@ use crate::core::state::{all_jobs, State};
 use crate::core::{when, Error, Result};
 use serde_json::Value;
 use std::io::{Read, Write};
+use crate::run::progcheck::Remote;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -633,6 +634,7 @@ pub fn resolve_code(cwd: &Path, commit: Option<&str>) -> Result<String> {
 const PROBE: &str = r#"set -e
 R=__ROOT__; E="$R/env___KEY__"; D="$E/code/h___SHORT__"
 echo "threads $(nproc)"; echo "code $D"; echo "env $E"
+__CHECK__
 if [ -d "$D" ]; then echo "exists 1"; __STATE__; exit 0; fi
 for b in $(ls -dt "$R"/h_*/ "$R"/env_*/code/h_*/ 2>/dev/null | head -40); do
     b=${b%/}
@@ -643,6 +645,41 @@ done
 
 /// The answer line on how the environment folder `$E` stands.
 const ENV_STATE: &str = r#"if [ -e "$E/.ready" ]; then echo "state ready"; else echo "state new"; fi"#;
+
+/// The probe's lines that look for the command's program; a refusal names the program and the machine. A full path is checked
+/// as it is. A bare name is checked only in an installed environment (`$E/.ready`), looked up as the run finds it: in that
+/// environment, beside the machine's pixi, then on the machine's PATH. A new environment cannot be checked: the run itself
+/// installs it from `pixi.lock`, so before that nothing on the machine says which programs it will hold, and a program that
+/// only the environment brings would be refused wrongly. A manifest with its own activation tells nothing either. A pixi task
+/// is no exception here: `check_words` refuses one before, and one word is shell text, which never runs a task.
+fn program_check(m: &Machine, program: Option<&Remote>) -> String {
+    match program {
+        None => String::new(),
+        Some(Remote::Path(p)) => format!(
+            "[ -f {q} ] && [ -x {q} ] || {{ echo {why} >&2; exit 4; }}",
+            q = sq(p),
+            why = sq(&format!("{p}: not found or not executable on machine {}", m.name))
+        ),
+        Some(Remote::Name { name, env }) => {
+            let vars: String = m.env.iter().map(|(k, v)| format!("export {}; ", machine_var(k, v))).collect();
+            // the name and the environment hold only letters, digits and `_.+-` (`remote_program`)
+            format!(
+                "B=\"$E/.pixi/envs/{env}/bin\"\n\
+                 if [ -e \"$E/.ready\" ] && ! grep -qs activation \"$E/pixi.toml\"; then\n\
+                 ( {vars}export PATH=\"$B:$(dirname {pixi}):$PATH\"; command -v -- {name} >/dev/null ) || {{ P=$( {vars}printf %s \"$B:$(dirname {pixi}):$PATH\" | cut -d: -f1-3 ); \
+                 echo \"{name} not found on the job's PATH on machine \"{machine}\" (PATH=$P, first 3 entries)\" >&2; exit 4; }}\n\
+                 fi",
+                pixi = remote_path(&m.pixi),
+                machine = sq(&m.name)
+            )
+        }
+    }
+}
+
+/// `NAME="value"` for the machine's shell: `$NAME` in the value expands there; `"`, `\\` and backquote are escaped.
+fn machine_var(k: &str, v: &str) -> String {
+    format!("{k}=\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"").replace('`', "\\`"))
+}
 
 /// Step 2 on the machine (the commit's archive on stdin): make the environment folder unless it is there (the commit's environment
 /// files and an empty `code/`), then the code folder in it: the base folder (the newest code folder of this repo, if any) without
@@ -865,11 +902,11 @@ pub struct Prepared {
 }
 
 /// Make the environment folder of `commit` and its code folder in it on the machine, each once (see the module's text). Refusals: see
-/// [`env_of`].
-pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str) -> Result<Prepared> {
+/// [`env_of`]; and `program` not found there (see `program_check`), before anything is made.
+pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, program: Option<&Remote>) -> Result<Prepared> {
     let short = &commit[..7];
     let EnvOf { key, files } = env_of(m, cwd, commit)?;
-    let probe = PROBE.replace("__STATE__", ENV_STATE).replace("__ROOT__", &remote_path(&m.root)).replace("__SHORT__", short).replace("__KEY__", &key);
+    let probe = PROBE.replace("__STATE__", ENV_STATE).replace("__ROOT__", &remote_path(&m.root)).replace("__SHORT__", short).replace("__KEY__", &key).replace("__CHECK__", &program_check(m, program));
     let reply = ssh_run(ssh, m, &probe, Vec::new(), SSH_TIMEOUT)?;
     let got = answer(&reply, m)?;
     let need = |got: &std::collections::HashMap<String, String>, k: &str| {
@@ -946,7 +983,6 @@ fn run_dir_lines(m: &Machine, project: &str) -> String {
 pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, words: &[String], nice: u32, asks: &Asks) -> String {
     let inner = if words.len() == 1 { format!("bash -c {}", sq(&words[0])) } else { words.iter().map(|w| word_q(w)).collect::<Vec<_>>().join(" ") };
     let mut vars: Vec<String> = THREAD_VARS.iter().map(|v| format!("{v}={threads}")).collect();
-    // a value in double quotes: `$NAME` expands on the machine; `"`, `\\` and backquote are escaped
     // an env entry for a variable a limit sets is dropped (the runner says so in the log)
     let mut overridden: Vec<(String, &str)> = Vec::new();
     for (k, v) in &m.env {
@@ -957,7 +993,7 @@ pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, 
         if m.limits.local_scratch && SCRATCH_VARS.contains(&k.as_str()) {
             overridden.push((k.clone(), "local_scratch"));
         }
-        vars.push(format!("{k}=\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"").replace('`', "\\`")));
+        vars.push(machine_var(k, v));
     }
     // the detached runner: `$1` is the run's folder; the exit code is written whole (renamed into place) once the command ends
     // the job's own pixi calls are the machine's pixi and read pixi's two variables, so none of them installs or solves either
@@ -1309,7 +1345,7 @@ mod tests {
         }
 
         fn prepared(&self, commit: &str) -> Result<Prepared> {
-            prepare_code(&self.ssh(), &self.machine(), &self.repo, commit)
+            prepare_code(&self.ssh(), &self.machine(), &self.repo, commit, None)
         }
 
         /// A hand-made `h_base` folder on the machine at the pushed commit.
@@ -1428,6 +1464,38 @@ mod tests {
         assert_eq!((again.code, again.env), (p.code, p.env), "a second run reuses both folders");
         let left: Vec<_> = std::fs::read_dir(f.home.join("w")).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n.to_str().unwrap().starts_with('.')).collect();
         assert!(left.is_empty(), "no temporary folder is left: {left:?}");
+    }
+
+    // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_the_machine_does_not_have_is_refused_before_the_code_is_copied() {
+        let f = fx("on_program");
+        let name = |n: &str| Remote::Name { name: n.into(), env: "default".into() };
+        let with = |c: &str, p: Remote| prepare_code(&f.ssh(), &f.machine(), &f.repo, c, Some(&p));
+        let path_refusal = "/no/such/prog: not found or not executable on machine node1";
+        // a new environment: a full path is checked, a bare name cannot be
+        let e = text(with(&f.pushed, Remote::Path("/no/such/prog".into())));
+        assert!(e.contains(path_refusal), "{e}");
+        assert_eq!(std::fs::read_dir(f.home.join("w")).unwrap().count(), 0, "a refused run makes nothing");
+        let p = with(&f.pushed, name("nosuchprog")).unwrap();
+        // stand in for the install the run would have made
+        let bin = Path::new(&p.env).join(".pixi/envs/default/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        sh(&bin, "sh", &["-c", "printf '#!/bin/sh\\n' > in-env && chmod +x in-env"]);
+        std::fs::create_dir(Path::new(&p.env).join(".ready")).unwrap();
+        let next = f.commit("run.py", "two");
+        sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
+        let e = text(with(&next, name("nosuchprog")));
+        assert!(e.contains(&format!("nosuchprog not found on the job's PATH on machine node1 (PATH={}:", bin.display())) && e.contains("first 3 entries)"), "{e}");
+        let e = text(with(&next, Remote::Path("/no/such/prog".into())));
+        assert!(e.contains(path_refusal), "{e}");
+        let code = Path::new(&p.env).join("code").join(format!("h_{}", &next[..7]));
+        assert!(!code.exists(), "a refused run copies nothing");
+        for ok in [name("in-env"), name("sh"), name("cd"), Remote::Path("/bin/sh".into())] {
+            with(&next, ok.clone()).unwrap_or_else(|e| panic!("{ok:?}: {e}"));
+        }
+        assert!(code.join("run.py").exists());
     }
 
     // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm

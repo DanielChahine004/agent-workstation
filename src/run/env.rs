@@ -40,19 +40,25 @@ pub fn ensure_pyhook(state: &State) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// The environment of a new job: `base` (the submitting process's), with the thread variables, PATH additions, `JOB_ID`,
-/// `JOB_PROJECT`, `HOME` and the pool hook on `PYTHONPATH`.
-pub fn make_env(base: impl IntoIterator<Item = (String, String)>, id: &str, project: &str, threads: u32, home: &Path, hook: &Path, wsl_interop: bool) -> Map<String, Value> {
-    let mut env: BTreeMap<String, String> = base.into_iter().collect();
+/// The PATH a job gets from the submitting process's `PATH`: that, after `~/.pixi/bin` and `~/.local/bin`.
+pub fn job_path(base: Option<&str>, home: &Path) -> String {
     // fallback: a missing PATH gets the system default, as Python os.environ.get
-    let mut path: Vec<String> = env.get("PATH").cloned().unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into()).split(':').map(String::from).collect();
+    let mut path: Vec<String> = base.unwrap_or("/usr/local/bin:/usr/bin:/bin").split(':').map(String::from).collect();
     for extra in [home.join(".local/bin"), home.join(".pixi/bin")] {
         let e = extra.display().to_string();
         if !path.contains(&e) {
             path.insert(0, e);
         }
     }
-    env.insert("PATH".into(), path.join(":"));
+    path.join(":")
+}
+
+/// The environment of a new job: `base` (the submitting process's), with the thread variables, PATH additions, `JOB_ID`,
+/// `JOB_PROJECT`, `HOME` and the pool hook on `PYTHONPATH`.
+pub fn make_env(base: impl IntoIterator<Item = (String, String)>, id: &str, project: &str, threads: u32, home: &Path, hook: &Path, wsl_interop: bool) -> Map<String, Value> {
+    let mut env: BTreeMap<String, String> = base.into_iter().collect();
+    let path = job_path(env.get("PATH").map(String::as_str), home);
+    env.insert("PATH".into(), path);
     for v in THREAD_VARS {
         env.insert(v.into(), threads.to_string());
     }

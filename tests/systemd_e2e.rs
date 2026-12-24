@@ -156,10 +156,10 @@ fn a_failing_command_records_exit_and_reason() {
         return;
     }
     let mut fx = Fx::new("failed");
-    let id = fx.start("echo boom-line >&2; exit 3", json!({}));
+    let id = fx.start("echo error: boom-line >&2; exit 3", json!({}));
     let r = fx.ended(&id);
     assert_eq!((r.state(), r.i64("exit")), ("failed", Some(3)), "{}", r.to_text());
-    assert_eq!(r.str("reason"), Some("boom-line"), "{}", r.to_text());
+    assert_eq!(r.str("reason"), Some("error: boom-line"), "{}", r.to_text());
     assert!(r.get("hint").unwrap().is_null());
     assert!(fx.log(&id).contains(" failed (exit 3) after "));
 }

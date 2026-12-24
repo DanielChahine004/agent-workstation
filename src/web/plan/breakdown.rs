@@ -539,7 +539,7 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         let d = crate::core::testutil::scratch("plan-breakdown-get");
         let t = crate::core::testutil::scratch("plan-breakdown-get-empty");
-        let ledger = Ledger::new(d.join("l.json"), vec![t.clone()], t.join("none.jsonl"), Arc::new(|| NOW), jiff::tz::TimeZone::UTC, Arc::new(kit()));
+        let ledger = Ledger::new(d.join("l.json"), vec![t.clone()], Arc::new(|| NOW), jiff::tz::TimeZone::UTC, Arc::new(kit()));
         let steady = Arc::new(Mutex::new(0.0f64));
         let s2 = Arc::clone(&steady);
         let b = Arc::new(Breakdown::new(ledger, Arc::new(kit()), "h", Arc::new(move || *s2.lock().unwrap()), Arc::new(|| NOW)));
@@ -588,7 +588,7 @@ mod tests {
         std::fs::write(&bad, "{}\n").unwrap();
         std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
         let readable_anyway = std::fs::File::open(&bad).is_ok(); // root may read any file
-        let ledger = Ledger::new(d.join("l.json"), vec![t.clone()], t.join("none.jsonl"), Arc::new(|| NOW), jiff::tz::TimeZone::UTC, Arc::new(kit()));
+        let ledger = Ledger::new(d.join("l.json"), vec![t.clone()], Arc::new(|| NOW), jiff::tz::TimeZone::UTC, Arc::new(kit()));
         let b = Arc::new(Breakdown::new(ledger, Arc::new(kit()), "h", Arc::new(|| 0.0), Arc::new(|| NOW)));
         let skipped = vec![("/c/baddir".to_string(), "cannot stat: denied".to_string())];
         let ctx: CtxFn = Arc::new(move || Ok(BreakdownCtx { plan: None, history: vec![], names: HashMap::new(), homes: HashMap::new(), homes_skipped: skipped.clone() }));
@@ -616,7 +616,7 @@ mod tests {
     fn a_failed_refresh_keeps_the_last_answer_and_says_why_before_the_first() {
         let d = crate::core::testutil::scratch("plan-breakdown-fail");
         let t = crate::core::testutil::scratch("plan-breakdown-fail-empty");
-        let ledger = Ledger::new(d.join("l.json"), vec![t.clone()], t.join("none.jsonl"), Arc::new(|| NOW), jiff::tz::TimeZone::UTC, Arc::new(kit()));
+        let ledger = Ledger::new(d.join("l.json"), vec![t.clone()], Arc::new(|| NOW), jiff::tz::TimeZone::UTC, Arc::new(kit()));
         let b = Arc::new(Breakdown::new(ledger, Arc::new(kit()), "h", Arc::new(|| 0.0), Arc::new(|| NOW)));
         let bad: CtxFn = Arc::new(|| Err("the plan history is damaged".into()));
         b.run(&bad);
@@ -629,7 +629,7 @@ mod tests {
         // the reviewer's run: the old body, ETag and `ready: true` were served with no sign of the failure
         let d = crate::core::testutil::scratch("plan-breakdown-stale");
         let t = crate::core::testutil::scratch("plan-breakdown-stale-empty");
-        let ledger = Ledger::new(d.join("l.json"), vec![t.clone()], t.join("none.jsonl"), Arc::new(|| NOW), jiff::tz::TimeZone::UTC, Arc::new(kit()));
+        let ledger = Ledger::new(d.join("l.json"), vec![t.clone()], Arc::new(|| NOW), jiff::tz::TimeZone::UTC, Arc::new(kit()));
         let b = Arc::new(Breakdown::new(ledger, Arc::new(kit()), "h", Arc::new(|| 0.0), Arc::new(|| NOW)));
         let good: CtxFn = Arc::new(|| Ok(BreakdownCtx { plan: None, history: vec![], names: HashMap::new(), homes: HashMap::new(), homes_skipped: vec![] }));
         b.run(&good);

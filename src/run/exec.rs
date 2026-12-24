@@ -593,7 +593,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             crate::core::fallback::used("jobs cap text", e, "`?`");
             "?".into()
         });
-        reason::failure_reason(&reason::tail_text(&state.log_path(id), 200), 160, &cap)
+        reason::failure_reason(&reason::tail_text(&state.log_path(id), 200), 160, &cap, &reason::record_commands(&rec))
     });
     let cpu_sec = s.as_ref().map(|s| round1(s.cpu_usec as f64 / 1e6));
     // CPU pressure: `cpu_wait_sec` = some thread waited for a CPU, `cpu_stall_sec` = all did (null without a reading)

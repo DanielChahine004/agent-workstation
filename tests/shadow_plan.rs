@@ -4,7 +4,7 @@
 use job::cli::ctx::Ctx;
 use job::core::state;
 use job::web::http::Req;
-use job::web::plan::{auth::SHADOW_REFUSAL, ledger};
+use job::web::plan::auth::SHADOW_REFUSAL;
 use job::web::{routes, App};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -69,7 +69,6 @@ fn the_gauges_write_nothing_and_run_no_command_that_changes_state_in_shadow_mode
         let e = e.unwrap();
         std::fs::copy(e.path(), st.join("tokenlog").join(e.file_name())).unwrap();
     }
-    std::fs::write(st.join("claude_bg_usage.jsonl"), "").unwrap();
     // one session with one message, so the ledger has something new to read and to save
     std::fs::create_dir_all(root.join("claude/projects/p")).unwrap();
     let msg = json!({"type": "assistant", "sessionId": "s1", "timestamp": jiff::Timestamp::now().to_string(), "message": {"id": "m1", "model": "claude-opus-5-5", "usage": {"input_tokens": 5}}});
@@ -129,11 +128,10 @@ fn the_gauges_write_nothing_and_run_no_command_that_changes_state_in_shadow_mode
     let code = routes::handle(&app, &req("POST", "/api/cli-auth/code", r#"{"code": "made-up-code-1234"}"#));
     assert_eq!((code.code, String::from_utf8_lossy(&code.body).into_owned()), (403, "preview: read only".to_string()));
 
-    // a sample is no new usage; a background call is no new line
+    // a sample is no new usage
     let sample = json!({"history": [{"cpu_by": {"alpha": 2.0}}], "jobs": []});
     app.plan.spend.add_sample(sample.as_object().unwrap());
     app.plan.spend.add_sample(sample.as_object().unwrap());
-    assert!(ledger::note_bg_usage(&json!({"modelUsage": {"m": {"inputTokens": 1}}}), &st.join("claude_bg_usage.jsonl"), now, || "x".into()).is_err());
 
     assert!(!st.join("token_ledger.json").exists(), "the ledger was saved");
     assert_eq!(job::core::fallback::count(), fallbacks, "a part of the gauges tried a write or a command in shadow mode and fell back");

@@ -1,9 +1,5 @@
 {
  "files": {
-  "bg.jsonl": [
-   276,
-   276
-  ],
   "projA/sidA.jsonl": [
    2357,
    2357
@@ -18,17 +14,6 @@
   ]
  },
  "msgs": {
-  "bg-1": [
-   1764999400.0,
-   "workstation-background",
-   "claude-haiku-5-5",
-   50,
-   60,
-   70,
-   0,
-   80,
-   0
-  ],
   "m1": [
    1764992800.0,
    "sidA",
@@ -103,9 +88,6 @@
     "gamma": 1
    },
    "t": 1764989200.0
-  },
-  "workstation-background": {
-   "t": 1764999400.0
   }
  }
 }

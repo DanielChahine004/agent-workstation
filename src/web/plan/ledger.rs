@@ -1,5 +1,5 @@
 //! The token ledger (job.py `TokenLedger`): every assistant message of the last eight days from Claude Code's session files (main
-//! transcripts and subagent transcripts), plus the dashboard's own background calls. Read once, then only the bytes added since (an
+//! transcripts and subagent transcripts). Read once, then only the bytes added since (an
 //! offset per file), deduplicated by message id (a message's content blocks are separate lines; a resumed or forked session repeats old
 //! messages: each counts once, for the session where it was first read). Kept in `token_ledger.json` in the format Python writes, so a
 //! restart reads only what came after the last save. Only `refresh` changes it.
@@ -8,7 +8,7 @@ use super::projects::Projects;
 use super::util::{parse_iso_ts, truthy};
 use super::Clock;
 use crate::core::fallback;
-use crate::core::state::{append, is_shadow, write_atomic, Mode};
+use crate::core::state::{is_shadow, write_atomic, Mode};
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -23,9 +23,7 @@ pub const TOKEN_KEEP_S: f64 = 8.0 * 86400.0;
 pub const TOKEN_REFRESH_S: f64 = 60.0;
 /// The ledger is saved at most this often (a restart then re-reads only what came after).
 pub const TOKEN_SAVE_S: f64 = 300.0;
-/// The background-call file is cut back to `TOKEN_KEEP_S` when it grows past this.
-pub const BG_USAGE_MAX: u64 = 1 << 20;
-/// The session id of the dashboard's own `claude -p` calls.
+/// The session id of the dashboard's former `claude -p` calls; a saved ledger may still hold their messages.
 pub const BG_SID: &str = "workstation-background";
 const CHUNK: u64 = 8 << 20;
 const SAVE_BYTES: u64 = 64 << 20;
@@ -120,7 +118,6 @@ type FileKey = [i64; 3]; // offset of the next unread line, size, mtime_ns when 
 pub struct Ledger {
     path: PathBuf,
     roots: Vec<PathBuf>,
-    bg_path: PathBuf,
     clock: Clock,
     zone: jiff::tz::TimeZone,
     projects: Arc<Projects>,
@@ -196,11 +193,10 @@ fn count(v: Option<&Value>) -> Result<i64, String> {
 }
 
 impl Ledger {
-    pub fn new(path: PathBuf, roots: Vec<PathBuf>, bg_path: PathBuf, clock: Clock, zone: jiff::tz::TimeZone, projects: Arc<Projects>) -> Ledger {
+    pub fn new(path: PathBuf, roots: Vec<PathBuf>, clock: Clock, zone: jiff::tz::TimeZone, projects: Arc<Projects>) -> Ledger {
         let mut l = Ledger {
             path,
             roots,
-            bg_path,
             clock,
             zone,
             projects,
@@ -281,7 +277,6 @@ impl Ledger {
                 }
             }
         }
-        add(&self.bg_path, BG_SID);
         (out, bad)
     }
 
@@ -509,41 +504,6 @@ impl Ledger {
     }
 }
 
-/// Append the tokens of one of the dashboard's own `claude -p` replies, one transcript-shaped line per model, so the plan breakdown
-/// counts them (the calls run with `--no-session-persistence`, so Claude Code keeps no session file for them). `d` is the reply's JSON;
-/// a reply with no `modelUsage` adds nothing. The file is cut back to `TOKEN_KEEP_S` when it grows past `BG_USAGE_MAX`. Writes, so it
-/// fails in shadow mode with the shadow error.
-pub fn note_bg_usage(d: &Value, path: &Path, now: f64, id: impl Fn() -> String) -> Result<(), String> {
-    let Some(mu) = d.get("modelUsage").and_then(Value::as_object).filter(|m| !m.is_empty()) else { return Ok(()) };
-    let ts = jiff::Timestamp::from_microsecond((now * 1e6).floor() as i64).map_err(|e| e.to_string())?.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
-    let mut lines = String::new();
-    for (model, u) in mu {
-        let Some(u) = u.as_object() else { continue };
-        let n = |k: &str| count(u.get(k));
-        let usage = json!({"input_tokens": n("inputTokens")?, "output_tokens": n("outputTokens")?, "cache_creation_input_tokens": n("cacheCreationInputTokens")?,
-                           "cache_read_input_tokens": n("cacheReadInputTokens")?});
-        lines.push_str(&json!({"type": "assistant", "sessionId": BG_SID, "timestamp": ts, "message": {"id": format!("bg-{}", id()), "model": model, "usage": usage}}).to_string());
-        lines.push('\n');
-    }
-    append(path, lines.as_bytes()).map_err(|e| e.to_string())?;
-    let size = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
-    if size > BG_USAGE_MAX {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let zone = jiff::tz::TimeZone::UTC;
-        let mut keep = String::new();
-        for ln in text.lines() {
-            let v: Value = serde_json::from_str(ln).map_err(|e| format!("{}: {e}", path.display()))?;
-            let t = v["timestamp"].as_str().and_then(|s| parse_iso_ts(s, &zone)).ok_or_else(|| format!("{}: a line with no time", path.display()))?;
-            if t >= now - TOKEN_KEEP_S {
-                keep.push_str(ln);
-                keep.push('\n');
-            }
-        }
-        write_atomic(path, keep.as_bytes(), Mode::Default).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::testutil::{load, reference_dir, reference_home, same};
@@ -560,7 +520,7 @@ mod tests {
     fn ledger(name: &str) -> (Ledger, PathBuf) {
         let d = crate::core::testutil::scratch(&format!("plan-ledger-{name}"));
         let t = reference_dir().join("transcripts");
-        let l = Ledger::new(d.join("ledger.json"), vec![t.clone()], t.join("bg.jsonl"), Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
+        let l = Ledger::new(d.join("ledger.json"), vec![t.clone()], Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
         (l, d)
     }
 
@@ -577,7 +537,7 @@ mod tests {
         let n = l.refresh();
         assert!(n > 0);
         same(&dump(&l), &load("ledger.json"), "ledger");
-        assert_eq!(l.stats.files, 4);
+        assert_eq!(l.stats.files, 3);
         assert_eq!(l.refresh(), 0, "nothing new: nothing read");
     }
 
@@ -597,7 +557,7 @@ mod tests {
         assert_eq!(got, want_keys);
         assert_eq!(saved["v"], want["v"]);
         let t = reference_dir().join("transcripts");
-        let mut again = Ledger::new(d.join("ledger.json"), vec![t.clone()], t.join("bg.jsonl"), Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
+        let mut again = Ledger::new(d.join("ledger.json"), vec![t.clone()], Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
         assert_eq!(again.msgs.len(), l.msgs.len());
         assert_eq!(again.refresh(), 0, "the offsets were saved");
         same(&dump(&again), &load("ledger.json"), "ledger after a restart");
@@ -612,7 +572,7 @@ mod tests {
         let msg = |id: &str, out: i64| format!(r#"{{"type":"assistant","sessionId":"sid1","timestamp":"2025-12-06T05:00:00.000Z","message":{{"id":"{id}","model":"claude-opus-5-5","usage":{{"input_tokens":1,"output_tokens":{out}}}}}}}"#);
         let (a, b) = (msg("a", 5), msg("b", 7));
         std::fs::write(&f, format!("{a}\n{}", &b[..30])).unwrap();
-        let mut l = Ledger::new(d.join("l.json"), vec![root.clone()], d.join("none.jsonl"), Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
+        let mut l = Ledger::new(d.join("l.json"), vec![root.clone()], Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
         l.refresh();
         assert_eq!(l.msgs.len(), 1, "the unfinished line is not read");
         std::fs::write(&f, format!("{a}\n{b}\n{}\n", msg("a", 9))).unwrap(); // b finished, then another block of a with more output
@@ -632,7 +592,7 @@ mod tests {
         let home = crate::agents::provider::local_home(&d);
         let s = crate::agents::local_agent::Session::create(&home, "notes", &d).unwrap();
         s.assistant("lfm", vec![], &serde_json::json!({"prompt_tokens": 100, "completion_tokens": 7})).unwrap();
-        let mut l = Ledger::new(d.join("l.json"), vec![home.join("projects")], d.join("none.jsonl"), Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
+        let mut l = Ledger::new(d.join("l.json"), vec![home.join("projects")], Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
         l.refresh();
         let m = l.msgs.values().next().expect("the local message is counted");
         assert_eq!((m.model.as_str(), m.v[0], m.v[1], m.sid.as_str()), ("local/lfm", 100, 7, s.sid.as_str()));
@@ -647,7 +607,7 @@ mod tests {
         let ok = r#"{"type":"assistant","sessionId":"s","timestamp":"2025-12-06T05:00:00Z","message":{"id":"a","model":"m","usage":{"input_tokens":1}}}"#;
         std::fs::write(root.join("p/s.jsonl"), format!("{{\"usage\": \"assistant\" broken\n{ok}\n")).unwrap();
         let before = fallback::count();
-        let mut l = Ledger::new(d.join("l.json"), vec![root], d.join("none.jsonl"), Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
+        let mut l = Ledger::new(d.join("l.json"), vec![root], Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
         l.refresh();
         assert_eq!(l.msgs.len(), 1);
         assert!(fallback::count() > before, "the broken line is reported");
@@ -658,37 +618,9 @@ mod tests {
         let d = crate::core::testutil::scratch("plan-ledger-damaged");
         std::fs::write(d.join("l.json"), "{\"v\": 2}").unwrap();
         let before = fallback::count();
-        let l = Ledger::new(d.join("l.json"), vec![], d.join("none.jsonl"), Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
+        let l = Ledger::new(d.join("l.json"), vec![], Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
         assert!(l.msgs.is_empty());
         assert!(fallback::count() > before);
-    }
-
-    #[test]
-    fn background_calls_are_written_as_transcript_lines_and_read_back() {
-        let d = crate::core::testutil::scratch("plan-ledger-bg");
-        let p = d.join("bg.jsonl");
-        let reply = json!({"modelUsage": {"claude-haiku-5-5": {"inputTokens": 11, "outputTokens": 12, "cacheCreationInputTokens": 13, "cacheReadInputTokens": 14}, "other": "skipped"}});
-        note_bg_usage(&reply, &p, NOW, || "abc".into()).unwrap();
-        note_bg_usage(&json!({"result": "x"}), &p, NOW, || "never".into()).unwrap();
-        // the shape of Python's own line (compat/plan/reference/transcripts/bg.jsonl, written by job.note_bg_usage's format)
-        let want: Value = serde_json::from_str(std::fs::read_to_string(reference_dir().join("transcripts/bg.jsonl")).unwrap().trim()).unwrap();
-        let got: Value = serde_json::from_str(std::fs::read_to_string(&p).unwrap().trim()).unwrap();
-        assert_eq!(got["type"], want["type"]);
-        assert_eq!(got["sessionId"], want["sessionId"]);
-        assert_eq!(got["timestamp"], "2025-12-06T05:46:40.000Z");
-        assert_eq!(got["message"]["id"], "bg-abc");
-        assert_eq!(got["message"]["usage"], json!({"input_tokens": 11, "output_tokens": 12, "cache_creation_input_tokens": 13, "cache_read_input_tokens": 14}));
-        let mut l = Ledger::new(d.join("l.json"), vec![], p.clone(), Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
-        l.refresh();
-        assert_eq!(l.msgs["bg-abc"].v, [11, 12, 13, 0, 14]);
-        // a file over the limit is cut back to the last eight days
-        let old = json!({"type": "assistant", "sessionId": BG_SID, "timestamp": "2025-11-01T00:00:00.000Z", "message": {"id": "bg-old", "model": "m", "usage": {}}}).to_string();
-        let big = format!("{old}\n").repeat(BG_USAGE_MAX as usize / old.len() + 2);
-        std::fs::write(&p, big).unwrap();
-        note_bg_usage(&reply, &p, NOW, || "new".into()).unwrap();
-        let left = std::fs::read_to_string(&p).unwrap();
-        assert_eq!(left.lines().count(), 1);
-        assert!(left.contains("bg-new"));
     }
 
     #[test]
@@ -705,7 +637,7 @@ mod tests {
         if std::fs::File::open(proj.join("s2.jsonl")).is_ok() {
             return; // this process may read any file (root): nothing to show
         }
-        let mut l = Ledger::new(d.join("ledger.json"), vec![d.join("claude")], d.join("bg.jsonl"), Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
+        let mut l = Ledger::new(d.join("ledger.json"), vec![d.join("claude")], Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
         l.refresh();
         std::fs::set_permissions(proj.join("s2.jsonl"), std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(l.msgs.len(), 1);
@@ -731,7 +663,7 @@ mod tests {
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
             return; // this process may list any folder (root): nothing to show
         }
-        let mut l = Ledger::new(d.join("ledger.json"), vec![d.join("claude")], d.join("bg.jsonl"), Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
+        let mut l = Ledger::new(d.join("ledger.json"), vec![d.join("claude")], Arc::new(|| NOW), jiff::tz::TimeZone::UTC, projects());
         l.refresh();
         assert_eq!(l.msgs.len(), 2, "the good lines count");
         let of = |p: &std::path::Path| l.skipped.iter().find(|s| s.0 == p.display().to_string()).map(|s| s.1.clone());

@@ -189,14 +189,11 @@ lines_b = [asst("m1", NOW - 3 * H, "sidB", "claude-haiku-5-5", U(1, 1)),        
            asst("m6", NOW - 3 * H, "sidB", "claude-opus-5-5", U(1000, 2000, 0, 50000), cwd="/home/user/Code/gamma", tools=[("Bash", {"command": "ls $HOME/Code/gamma/plan"})])]
 (tdir / "projB" / "sidB.jsonl").write_text("\n".join(lines_b) + "\n")
 (tdir / "projB" / "sidB" / "subagents" / "agent-1.jsonl").write_text(asst("m7", NOW - 3 * H, "sidB", "claude-opus-5-5", U(10, 20), tools=[("Bash", {"command": "cat /home/user/Code/gamma/x"})]) + "\n")
-bg = tdir / "bg.jsonl"
-bg.write_text(json.dumps({"type": "assistant", "sessionId": job.BG_SID, "timestamp": iso(NOW - 10 * 60),
-                          "message": {"id": "bg-1", "model": "claude-haiku-5-5", "usage": U(50, 60, 70, 80)}}) + "\n")
 for p in list(tdir.rglob("*.jsonl")):
     os.utime(p, (NOW - 100, NOW - 100))
 (tdir / "projB" / "sidB").touch()
 os.utime(tdir / "projB" / "sidB", (NOW - 100, NOW - 100))
-led = job.TokenLedger(path=scratch / "ledger.json", roots=[tdir], bg_path=bg, clock=lambda: NOW)
+led = job.TokenLedger(path=scratch / "ledger.json", roots=[tdir], clock=lambda: NOW)
 led.refresh()
 dump("ledger.json", {"msgs": led.msgs, "sess": led.sess, "files": {os.path.relpath(k, tdir): v[:2] for k, v in led.files.items()}})
 led.save(NOW)

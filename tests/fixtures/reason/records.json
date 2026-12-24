@@ -1,0 +1,169 @@
+{
+ "no_reason_ninja": {
+  "cmd": "pixi run --manifest-path /home/u/opt/libx/pixi.toml ninja -C build -j 8 geo_OrangeJson",
+  "log": [
+   "      |         ^~~~~~~~~~~~",
+   "      |         CELER_UNLIKELY",
+   "[8/11] Building CXX object src/geo/CMakeFiles/geo.dir/View.cc.o",
+   "FAILED: [code=1] src/geo/CMakeFiles/geo.dir/View.cc.o ",
+   "/home/u/opt/libx/.pixi/envs/default/bin/x86_64-conda-linux-gnu-c++ -Dgeo_EXPORTS -I/home/u/Code/proj_d/src -I/home/u/Code/proj_d/build/include -fvisibility-inlines-hidden -fmessage-length=0 -march=nocona -mtune=haswell -ftree-vectorize -fPIC -fstack-protector-strong -fno-plt -O2 -ffunction-sections -pipe -isystem /home/u/opt/libx/.pixi/envs/default/include  -I/home/u/opt/libx/.pixi/envs/default/targets/x86_64-linux/include -g -std=c++17 -fPIC -Wno-dangling-reference -Wno-maybe-uninitialized -MD -MT src/geo/CMakeFiles/geo.dir/View.cc",
+   "In file included from /home/u/Code/proj_d/src/geo/View.cc:32:",
+   "/home/u/Code/proj_d/src/geo/View.hh: In member function 'void libx::View::cross_boundary()':",
+   "/home/u/Code/proj_d/src/geo/View.hh:955:9: error: 'CELER_LIKELY' was not declared in this scope; did you mean 'CELER_UNLIKELY'?",
+   "  955 |     if (CELER_LIKELY(!this->failed()))",
+   "      |         ^~~~~~~~~~~~",
+   "      |         CELER_UNLIKELY",
+   "ninja: build stopped: subcommand failed.",
+   "",
+   "### 2026-11-24 16:43:43 failed (exit 1) after 6s"
+  ]
+ },
+ "no_reason_render": {
+  "cmd": "QUALITY=-ql bash tools/run_v.sh /home/u/Code/talks/talk_b",
+  "log": [
+   "talk_vo.py MieDir t=28.6s: warn[arrow-skew] a layout warning",
+   "talk_vo.py MieDir t=31.5s: warn[layout-crowded] a layout warning",
+   "talk_vo.py MieDir t=31.5s: warn[number-undrawn] a layout warning",
+   "talk_vo.py MieDir t=33.0s: warn[icon-idle] a layout warning",
+   "vlint: 1 error(s), 8 warning(s), 0 note(s)",
+   "EXIT 1 21:39:59",
+   "render FAILED (exit 1): no video copied back; see /home/u/talks/talk_b/run.log",
+   "",
+   "### 2026-12-02 21:39:59 failed (exit 1) after 11s"
+  ]
+ },
+ "no_reason_traceback": {
+  "cmd": "bash -l /tmp/scratch/projb_agent/mut.sh",
+  "log": [
+   "### job 0101-000000-0000 [proj] by tester -- a made-up reason for this run",
+   "### 2026-12-01 23:24:55  cwd=/home/u/Code/proj_b  threads=2",
+   "### $ bash -l /tmp/scratch/projb_agent/mut.sh",
+   "Traceback (most recent call last):",
+   "  File \"/tmp/scratch/projb_agent/mutate_tool.py\", line 71, in <module>",
+   "    build()",
+   "    ~~~~~^^",
+   "  File \"/tmp/scratch/projb_agent/mutate_tool.py\", line 60, in build",
+   "    os.symlink(p, os.path.join(SCR, f))",
+   "    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^",
+   "FileExistsError: [Errno 17] File exists: '/home/u/Code/proj_b/tools' -> '/tmp/projb_mut/tools'",
+   "",
+   "### 2026-12-01 23:24:57 failed (exit 1) after 2s"
+  ]
+ },
+ "no_reason_silent": {
+  "cmd": "bash -c 'cd ~/Code/proj_e && ./run_validate_all.sh > validate_run.log 2>&1'",
+  "log": [
+   "### job 0101-000000-0000 [proj] by tester -- a made-up reason for this run",
+   "### 2026-12-17 01:49:18  cwd=/home/u/Code/proj_e  threads=22",
+   "### $ bash -c 'cd ~/Code/proj_e && ./run_validate_all.sh > validate_run.log 2>&1'",
+   "",
+   "### 2026-12-17 01:51:12 failed (exit 1) after 1m54s"
+  ]
+ },
+ "ready_6s": {
+  "cmd": "ssh -o BatchMode=yes node1 'set -e; [ -n \"$J\" ] || { echo \"no job ID for the run folder\" >&2; exit 2; }; bash run.sh'",
+  "log": [
+   "PROGRESS 6/7 step a",
+   "PROGRESS 1/2 library columns",
+   "PROGRESS 2/2 library columns",
+   "voxel map data.vox classes [None, 'MAT_A']",
+   "library ready (6s)",
+   "PROGRESS 0/1 step b",
+   "",
+   "### 2026-12-20 20:47:34 failed (exit 255) after 2h01m"
+  ],
+  "run_cmd": "bash run.sh"
+ },
+ "ready_1s": {
+  "cmd": "ssh -o BatchMode=yes node2 'set -e; [ -n \"$J\" ] || { echo \"no job ID for the run folder\" >&2; exit 2; }; bash run.sh'",
+  "log": [
+   "### job 0101-000000-0000 [proj] by tester -- a made-up reason for this run",
+   "### 2026-12-21 09:53:42  cwd=/home/u/Code/proj_a  threads=48",
+   "### $ ssh -o BatchMode=yes node2 'set -e; [ -n \"$J\" ] || { echo \"no job ID for the run folder\" >&2; exit 2; }; bash run.sh'",
+   "PROGRESS 0/1 step a",
+   "voxel map data.vox classes [None, 'MAT_A']",
+   "library ready (1s)",
+   "PROGRESS 0/1 step b",
+   "",
+   "### 2026-12-21 10:32:34 failed (exit 255) after 38m52s"
+  ],
+  "run_cmd": "bash run.sh"
+ },
+ "dumped_source": {
+  "cmd": "bash /tmp/scratch/offline/commit2.sh",
+  "log": [
+   "### job 0101-000000-0000 [proj] by tester -- a made-up reason for this run",
+   "### 2026-12-10 18:22:09  cwd=/home/u/opt/jobs-offline  threads=22",
+   "### $ bash /tmp/scratch/offline/commit2.sh",
+   "",
+   "===== test_pagefp.Fingerprint FAILED: 1 failures, 0 errors, 0 unexpected successes",
+   "test_a_name_used_by_its_string_counts (test_pagefp.Fingerprint.test_a_name_used_by_its_string_counts) ... ok",
+   "test_change_inside_changes_the_fingerprint (test_pagefp.Fingerprint.test_change_inside_changes_the_fingerprint) ... ok",
+   "test_change_outside_what_the_page_test_uses_keeps_the_fingerprint (test_pagefp.Fingerprint.test_change_outside_what_the_page_test_uses_keeps_the_fingerprint) ... ok",
+   "test_dynamic_lookup_makes_the_whole_file_count (test_pagefp.Fingerprint.test_dynamic_lookup_makes_the_whole_file_count) ... ok",
+   "test_import_time_code_of_other_definitions_counts (test_pagefp.Fingerprint.test_import_time_code_of_other_definitions_counts) ... ok",
+   "test_real_job_py (test_pagefp.Fingerprint.test_real_job_py) ... FAIL",
+   "test_roots_from_the_test_files (test_pagefp.Fingerprint.test_roots_from_the_test_files) ... ok",
+   "",
+   "======================================================================",
+   "FAIL: test_real_job_py (test_pagefp.Fingerprint.test_real_job_py)",
+   "----------------------------------------------------------------------",
+   "Traceback (most recent call last):",
+   "  File \"/home/u/opt/jobs-offline/tests/test_pagefp.py\", line 88, in test_real_job_py",
+   "    self.assertNotEqual(inside, src)",
+   "AssertionError: '#!/usr/bin/python3\\n\"\"\"job -- shared workload manager for this WSL machine (24 threads, one GPU).\\n\\nEvery long CPU/GPU run from any project or agent goes through here, so that:\\n  * each project gets an equal, kernel-enforced CPU share (systemd slice jobs-<project>.slice);\\n    a project running alone can still use the whole machine, and nothing starves;\\n  * thread-count env vars are set for you (OMP/MKL/OPENBLAS/NUMEXPR/NUMBA/POLARS/RAYON, JOB_THREADS);\\n  * --gpu jobs queue for the single GPU and run one at a time;\\n  * everyone sees who runs what, why, and what it costs: ",
+   "",
+   "----------------------------------------------------------------------",
+   "Ran 7 tests in 1.692s",
+   "",
+   "FAILED (failures=1)",
+   "",
+   "",
+   "run_tests: the units or counts differ from tests/expected_units.json:",
+   "  test_offline.Offline: found with 6 tests but not stored",
+   "  test_offline.Repairs: found with 7 tests but not stored",
+   "run_tests: 1220 tests (1 skipped) in 166 units, 1207 expected; 303.4 s wall on 22 workers; FAILED: 1 units failed, counts differ from the stored ones.",
+   "",
+   "### 2026-12-10 18:27:21 failed (exit 1) after 5m11s"
+  ]
+ },
+ "shell_names_command": {
+  "cmd": "/tmp/scratch/checks/all.sh /home/u/Code/proj_f /tmp/claude-1000/live1/pinned_vact2",
+  "log": [
+   "### job 0101-000000-0000 [proj] by tester -- a made-up reason for this run",
+   "### 2026-12-18 18:05:42  cwd=/home/u/Code/proj_f  threads=22",
+   "### $ /tmp/scratch/checks/all.sh /home/u/Code/proj_f /tmp/claude-1000/live1/pinned_vact2",
+   "/bin/bash: line 1: /tmp/scratch/checks/all.sh: No such file or directory",
+   "",
+   "### 2026-12-18 18:05:42 failed (exit 127) after 0s"
+  ]
+ },
+ "zero_errors": {
+  "cmd": "sh /tmp/scratch/qpage.sh",
+  "log": [
+   "ok   390 px: nothing scrolls sideways",
+   "BAD  390 px: every control is at least 44 px tall",
+   "ok   after a refusal the buttons work again",
+   "ok   a tap sends: [{'t': 1798128597.8513072, 'from': 'dashboard', 'text': 'Move to scratch/', 'kind': 'answer', 'question': 'call_0'}]",
+   "ok   typed text sends: [{'t': 1798128599.154258, 'from': 'dashboard', 'text': 'Zip them first, then delete.', 'kind': 'answer', 'question': 'call_1'}]",
+   "ok   and the agent reads it as the user's answer",
+   "ok   several answers go together: [{'t': 1798128602.4252915, 'from': 'dashboard', 'text': 'runs/old, scratch\\na draft not yet sent', 'kind': 'answer', 'question': 'toolu_00000000-0000-0000-0000-000000000000'}]",
+   "ok   no JavaScript error: []",
+   "job agent: session 00000000-0000-0000-0000-000000000000 (Tidy), model stub at http://127.0.0.1:39091/v1",
+   "",
+   "",
+   "### 2026-12-25 03:10:03 failed (exit 1) after 1m04s"
+  ]
+ },
+ "env_split_path": {
+  "cmd": "env PATH=/home/u/.cargo/bin:/home/u/.claude/guard:/home/u/.pixi/bin:/home/u/.local/bin:/home/u/.pixi/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/usr/lib/wsl/lib:/mnt/c/Program Files/Quarto/bin:/mnt/c/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9/bin:/mnt/c/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9/libnvvp:/mnt/c/WINDOWS/system32:/mnt/c/WINDOWS:/mnt/c/WINDOWS/System32/Wbem:/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/:/mnt/c/WINDOWS/System32/OpenSSH/:/mnt/c/Program Files/NVIDIA Corporation/NVIDIA app/NvDLISR:/mnt/c/Program Files '(x86)/NVIDIA' Corporation/PhysX/Common:/mnt/c/ProgramData/chocolatey/bin:/mnt/c/Program Files",
+  "log": [
+   "### job 0101-000000-0000 [proj] by tester -- a made-up reason for this run",
+   "### 2026-12-24 18:11:59  cwd=/home/u/Code/proj_h  threads=22",
+   "### $ env PATH=/home/u/.cargo/bin:/home/u/.claude/guard:/home/u/.pixi/bin:/home/u/.local/bin:/home/u/.pixi/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/usr/lib/wsl/lib:/mnt/c/Program Files/Quarto/bin:/mnt/c/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9/bin:/mnt/c/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9/libnvvp:/mnt/c/WINDOWS/system32:/mnt/c/WINDOWS:/mnt/c/WINDOWS/System32/Wbem:/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/:/mnt/c/WINDOWS/System32/OpenSSH/:/mnt/c/Program Files/NVIDIA Corp",
+   "env: ‘Files/Quarto/bin:/mnt/c/Program’: No such file or directory",
+   "",
+   "### 2026-12-24 18:11:59 failed (exit 127) after 0s"
+  ]
+ }
+}

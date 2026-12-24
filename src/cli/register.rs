@@ -8,13 +8,14 @@ use crate::core::tree::{self, TreeError};
 use crate::core::units::parse_size;
 use crate::core::when::{self, eta_seconds};
 use crate::run::backend::stamp;
-use crate::run::env::{ensure_pyhook, make_env, scrub_env};
+use crate::run::env::{ensure_pyhook, job_path, make_env, scrub_env};
 use crate::run::lockout;
 use crate::run::memcheck;
 use crate::run::oom::{gb, mem_suggest};
 use crate::run::on;
 use crate::run::platform;
-use crate::run::reason::{failure_reason, tail_text};
+use crate::run::progcheck;
+use crate::run::reason::{failure_reason, record_commands, tail_text};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
@@ -177,7 +178,7 @@ pub fn failure_of(ctx: &Ctx, rec: &JobRecord) -> Res<(String, Option<String>)> {
         return Ok((r.to_string(), rec.str("hint").map(String::from)));
     }
     match rec.str("log").filter(|l| !l.is_empty()) {
-        Some(log) => Ok(failure_reason(&tail_text(Path::new(log), 200), 160, &ctx.be()?.jobs_cap_text()?)),
+        Some(log) => Ok(failure_reason(&tail_text(Path::new(log), 200), 160, &ctx.be()?.jobs_cap_text()?, &record_commands(rec))),
         None => Ok((String::new(), None)),
     }
 }
@@ -567,7 +568,8 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     if let (Some(name), Some((m, pick))) = (&on_name, machine) {
         let commit = on::resolve_code(&cwd, p.val("code").filter(|c| !c.is_empty()))?;
         on::check_words(&cwd, &commit, &words)?;
-        let on::Prepared { code: code_dir, env: env_dir, threads: m_threads, note } = on::prepare_code(&["ssh"], &m, &cwd, &commit)?;
+        let program = progcheck::remote_program(&words);
+        let on::Prepared { code: code_dir, env: env_dir, threads: m_threads, note } = on::prepare_code(&["ssh"], &m, &cwd, &commit, program.as_ref())?;
         eprintln!("job run --on: {note}");
         // the machine's threads, not the PC's: half of them unless --threads or the machine's max_threads says
         let asked = p.int("threads").filter(|t| *t != 0).map(u32::try_from).transpose().map_err(|e| Fail::from(crate::core::Error::Other(format!("job run: --threads: {e}"))))?;
@@ -604,6 +606,17 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             continue; // already satisfied; pruning it later must not break the chain
         }
         after.push(dep.id().to_string());
+    }
+    if on_name.is_none() {
+        // a program given by path may be what a job this one waits for builds
+        let mut built_later = false;
+        for dep in &after {
+            built_later |= ctx.find(dep)?.state() != "done";
+        }
+        let path = job_path(crate::core::config::real_env("PATH").as_deref(), &ctx.home);
+        if let Some(why) = progcheck::refusal(&cmd, &path, &cwd, &ctx.home, built_later)? {
+            return die(format!("job run: refused: {why}"));
+        }
     }
     let force_mem = p.flag("force_mem");
     let be = ctx.be()?;

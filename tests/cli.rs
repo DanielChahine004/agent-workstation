@@ -107,10 +107,10 @@ fn a_failing_check_exits_with_its_code_and_says_why() {
         return;
     }
     let mut fx = Fx::new("fail");
-    let (o, id) = fx.run(&["--wait", "--check"], &["sh", "-c", "echo bad >&2; exit 3"]);
+    let (o, id) = fx.run(&["--wait", "--check"], &["sh", "-c", "echo error: bad >&2; exit 3"]);
     assert_eq!(o.status.code(), Some(3));
     let out = text(&o.stdout);
-    assert!(out.contains(&format!("{id} failed exit=3\nfailed: bad\n")), "{out}");
+    assert!(out.contains(&format!("{id} failed exit=3\nfailed: error: bad\n")), "{out}");
     let ls = text(&fx.job(&["ls", "-a"]).stdout);
     assert!(ls.contains("check-no"), "a check that said no reads check-no: {ls}");
     // exit 97 of the job itself is not the stall code

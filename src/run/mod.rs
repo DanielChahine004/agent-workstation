@@ -20,6 +20,7 @@ pub mod platform;
 pub mod posix;
 pub mod preflight;
 pub mod proc;
+pub mod progcheck;
 pub mod ptable;
 pub mod reason;
 pub mod systemd;

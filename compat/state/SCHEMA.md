@@ -41,8 +41,6 @@ Each project's `correspondence.md` and `plan/`; `apps.json`; approval packets an
 | doc-track | `doc_track.json` | json | live | job.py DocTrack (atomic) | job.py DocTrack.__init__ (entries without dict secs and seen are dropped) | `schemas/doc-track.schema.json` |
 | chat | `chat.jsonl` | jsonl | live | job.py Chat (append; rewritten when over CHAT_KEEP: 7 days / 500) | job.py Chat | `schemas/chat.schema.json` |
 | chat-facts | `chat_facts.json` | json | live | job.py Chat.fpath | job.py Chat | `schemas/chat-facts.schema.json` |
-| feed | `feed.jsonl` | jsonl | legacy | none (removed narrator; old file only) | none (comment at job.py 7554) | `schemas/feed.schema.json` |
-| claude-bg-usage | `claude_bg_usage.jsonl` | jsonl | live | job.py note_bg_usage (append; cut to TOKEN_KEEP_S above 1 MiB) | job.py TokenLedger | `schemas/claude-bg-usage.schema.json` |
 | analytics-history | `analytics/history.jsonl` | jsonl | live | tools/analytics.py (daily; not job.py) | job.py ANALYTICS_FILE readers | `schemas/analytics-history.schema.json` |
 | analytics-handoff-scores | `analytics/handoff_scores.tsv` | tsv | outside-scope | tools (not job.py/connector.py) | tools | none |
 | usage | `usage.json` | json | live | job.py Usage (every SAVE_EVERY=60 s; buckets older than 40 days dropped) | job.py Usage | `schemas/usage.schema.json` |
@@ -120,8 +118,6 @@ Each project's `correspondence.md` and `plan/`; `apps.json`; approval packets an
 - **doc-track**: Per-project change tracking of correspondence.md sections.
 - **chat**: Per-project change messages (/api/chat).
 - **chat-facts**: Last-seen facts for Chat.step.
-- **feed**: Legacy: no code reads or writes it. A rebuild may ignore it.
-- **claude-bg-usage**: Dashboard's own Claude calls, for the token ledger.
 - **analytics-history**: Daily measure history.
 - **analytics-handoff-scores**: Tab-separated, header `date project right part total`.
 - **usage**: Machine use per hour per owner.

@@ -27,14 +27,14 @@
   }
  },
  "result": {
-  "msgs": 6,
+  "msgs": 5,
   "t": 1765000000.0,
   "unknown_models": [],
   "windows": {
    "five_hour": {
     "end": 1765000000.0,
     "exact": true,
-    "n": 6,
+    "n": 5,
     "other": null,
     "projects": [
      {
@@ -46,11 +46,11 @@
       "sessions": [
        {
         "id": "sidB",
-        "share": 0.8648,
+        "share": 0.8654,
         "title": "Untitled session sidB"
        }
       ],
-      "share": 0.8648
+      "share": 0.8654
      },
      {
       "key": "alpha",
@@ -61,26 +61,11 @@
       "sessions": [
        {
         "id": "sidA",
-        "share": 0.1345,
+        "share": 0.1346,
         "title": "Session A name"
        }
       ],
-      "share": 0.1345
-     },
-     {
-      "key": "workstation-background",
-      "label": "Workstation background calls",
-      "n": 1,
-      "n_rest": 0,
-      "rest": 0.0,
-      "sessions": [
-       {
-        "id": "workstation-background",
-        "share": 0.0007,
-        "title": "Plan usage checks"
-       }
-      ],
-      "share": 0.0007
+      "share": 0.1346
      }
     ],
     "series": {
@@ -110,7 +95,7 @@
         0.0,
         0.0,
         0.0,
-        0.8648,
+        0.8654,
         0.0,
         0.0,
         0.0
@@ -141,39 +126,9 @@
         0.0,
         0.0,
         0.0,
-        0.1223,
+        0.1224,
         0.0103,
         0.0019
-       ]
-      },
-      {
-       "key": "workstation-background",
-       "label": "Workstation background calls",
-       "vals": [
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0007
        ]
       }
      ],
@@ -181,12 +136,12 @@
      "t0": 1764914400.0
     },
     "start": 1764989200.0,
-    "total": 0.063
+    "total": 0.0629
    },
    "week": {
     "end": 1765000000.0,
     "exact": true,
-    "n": 6,
+    "n": 5,
     "other": null,
     "projects": [
      {
@@ -198,11 +153,11 @@
       "sessions": [
        {
         "id": "sidB",
-        "share": 0.8648,
+        "share": 0.8654,
         "title": "Untitled session sidB"
        }
       ],
-      "share": 0.8648
+      "share": 0.8654
      },
      {
       "key": "alpha",
@@ -213,26 +168,11 @@
       "sessions": [
        {
         "id": "sidA",
-        "share": 0.1345,
+        "share": 0.1346,
         "title": "Session A name"
        }
       ],
-      "share": 0.1345
-     },
-     {
-      "key": "workstation-background",
-      "label": "Workstation background calls",
-      "n": 1,
-      "n_rest": 0,
-      "rest": 0.0,
-      "sessions": [
-       {
-        "id": "workstation-background",
-        "share": 0.0007,
-        "title": "Plan usage checks"
-       }
-      ],
-      "share": 0.0007
+      "share": 0.1346
      }
     ],
     "series": {
@@ -335,7 +275,7 @@
         0.0,
         0.0,
         0.0,
-        0.8648,
+        0.8654,
         0.0,
         0.0,
         0.0
@@ -439,112 +379,9 @@
         0.0,
         0.0,
         0.0,
-        0.1223,
+        0.1224,
         0.0103,
         0.0019
-       ]
-      },
-      {
-       "key": "workstation-background",
-       "label": "Workstation background calls",
-       "vals": [
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0007
        ]
       }
      ],
@@ -552,7 +389,7 @@
      "t0": 1764651600.0
     },
     "start": 1764654400.0,
-    "total": 0.063
+    "total": 0.0629
    }
   }
  }

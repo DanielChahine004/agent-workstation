@@ -17,6 +17,9 @@
 - A renamed session shows its new name: the title in its transcript wins over the desktop app's and the registry's. A session titled "Old - NAME - YYYY-MM-DD", "OLD · NAME", "NAME (old)" or "NAME (retired DATE)" is never taken for a roster row's session.
 - `job run --queue`: when too little memory is free, the job waits for it instead of being refused.
 - `job step list --all` surveys every project's tree; steps take `--after ID`; `job step list --ready` lists the approved plans that may start.
+- A failed job's reason is the last error-like line of its log, never its own command or a progress line, else `no error line found`.
+- `job run` refuses a program that is not on the job's PATH (looking through `env`, `nice`, `time`, `pixi run`; on the machine with `--on`) and names a PATH entry whose space splits `env`.
+- The token ledger no longer reads `claude_bg_usage.jsonl`, which nothing writes.
 
 ## 0.1.0
 

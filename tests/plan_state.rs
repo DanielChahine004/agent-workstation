@@ -1,8 +1,8 @@
-//! The files the gauges write (`plan_usage.json`, its history, `token_ledger.json`, `usage.json`, `claude_bg_usage.jsonl`) are the
+//! The files the gauges write (`plan_usage.json`, its history, `token_ledger.json`, `usage.json`) are the
 //! files Python writes: compat/state/check_state.py validates each against the schema recorded from Python's own files.
 
 use job::web::plan::claude::{Claude, Login};
-use job::web::plan::ledger::{note_bg_usage, Ledger};
+use job::web::plan::ledger::Ledger;
 use job::web::plan::poll::PlanUsage;
 use job::web::plan::projects::Projects;
 use job::web::plan::spend::Spend;
@@ -39,18 +39,16 @@ fn every_file_the_gauges_write_validates_against_pythons_schemas() {
     // the plan reading and its history row (a poll writes both)
     let p = PlanUsage::new(Arc::new(Fake), st.join("plan_usage.json"), clock.clone());
     assert!(p.tick(true));
-    // a ledger with one transcript message, and the dashboard's own background call
+    // a ledger with one transcript message
     let t = root.join("claude/projects/p");
     std::fs::create_dir_all(&t).unwrap();
     let msg = json!({"type": "assistant", "sessionId": "s1", "timestamp": jiff::Timestamp::now().to_string(), "cwd": "/x/Code/alpha",
                      "message": {"id": "m1", "model": "claude-opus-5-5", "usage": {"input_tokens": 5, "output_tokens": 6}, "content": [{"type": "tool_use", "name": "Bash", "input": {"command": "ls /x/Code/alpha/src"}}]}});
     std::fs::write(t.join("s1.jsonl"), format!("{msg}\n")).unwrap();
     let projects = Arc::new(Projects::new(vec![root.join("Code")], root.join("opt"), None, std::path::Path::new("/x")));
-    let bg = st.join("claude_bg_usage.jsonl");
-    note_bg_usage(&json!({"modelUsage": {"claude-haiku-5-5": {"inputTokens": 1, "outputTokens": 2}}}), &bg, now, || "abc123".into()).unwrap();
-    let mut l = Ledger::new(st.join("token_ledger.json"), vec![root.join("claude/projects")], bg, clock.clone(), jiff::tz::TimeZone::UTC, projects);
+    let mut l = Ledger::new(st.join("token_ledger.json"), vec![root.join("claude/projects")], clock.clone(), jiff::tz::TimeZone::UTC, projects);
     l.refresh();
-    assert_eq!(l.msgs.len(), 2);
+    assert_eq!(l.msgs.len(), 1);
     l.save(now).unwrap();
     // the spend ledger after a few samples
     let s = Spend::new(st.join("usage.json"), Arc::new(move || now), jiff::tz::TimeZone::UTC, || Ok(vec![]));
@@ -59,7 +57,7 @@ fn every_file_the_gauges_write_validates_against_pythons_schemas() {
     let o = Command::new("python3").arg("-I").arg(checker).arg(&st).output().expect("python3 runs");
     let out = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success(), "check_state refused the files:\n{out}");
-    for f in ["plan_usage.json", "plan_usage_history.json", "token_ledger.json", "claude_bg_usage.jsonl"] {
+    for f in ["plan_usage.json", "plan_usage_history.json", "token_ledger.json"] {
         assert!(st.join(f).exists(), "{f} was not written");
     }
 }
