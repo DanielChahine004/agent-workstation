@@ -90,6 +90,9 @@ pub struct Config {
     pub versions_dir: Option<PathBuf>,
     /// The JSON file with the sealed-folder rule (`sealed_rule`); none means `job run` hides nothing and says so.
     pub sealed_rule: Option<PathBuf>,
+    /// The voice server's address that says whether a call is live (`voice_call_url`): GET answers `{"live": bool, ...}`.
+    /// Unset means no call is ever known to be live.
+    pub voice_call_url: Option<String>,
 }
 
 /// The `update` key.
@@ -168,6 +171,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("never_on", "JOB_NEVER_ON", Kind::StrList),
     ("command_never", "JOB_COMMAND_NEVER", Kind::StrList),
     ("sealed_rule", "JOB_SEALED_RULE", Kind::Path),
+    ("voice_call_url", "JOB_VOICE_CALL_URL", Kind::Str),
 ];
 
 /// A value from the file or the environment, before it is typed.
@@ -375,6 +379,7 @@ impl Config {
             },
             versions_dir: t.path("versions_dir")?,
             sealed_rule: t.path("sealed_rule")?,
+            voice_call_url: t.str("voice_call_url")?,
             // fallback: optional config key: absent means its documented default
             apps_dir: t.path("apps_dir")?.unwrap_or_else(|| home.join(".local/share/job-rs/apps")),
             apps_json: t.path("apps_json")?,
@@ -711,8 +716,9 @@ mod tests {
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
                     backups_dir=\"/bd\"\nbackups_keep=3\nmachines_file=\"/m.toml\"\n\
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
-                    apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\n";
-        assert_eq!(KEYS.len(), 43);
+                    apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\n";
+        assert_eq!(KEYS.len(), 44);
+        assert_eq!(cfg(Some(file), &[HOME]).unwrap().voice_call_url.as_deref(), Some("http://v"));
         assert_eq!(cfg(Some(file), &[HOME]).unwrap().command_never, ["x/"]);
         let c = cfg(Some(file), &[HOME]).unwrap();
         assert_eq!(c.backups_keep, 3);

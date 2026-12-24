@@ -373,3 +373,43 @@ fn a_scanned_question_no_hook_holds_says_its_voice_window_passed() {
     assert_eq!(code, 409, "{body}");
     assert!(body.to_string().contains("voice window has passed"), "{body}");
 }
+
+/// The switch file as it was left `set` seconds ago, with a voice answer `answered` seconds ago if any.
+fn switch_left(f: &Fx, set: f64, answered: Option<f64>) {
+    let mut r = json!({"on": true, "by": "a page on this PC", "t": now() - set});
+    if let Some(a) = answered {
+        r["last_answer_t"] = json!(now() - a);
+    }
+    std::fs::write(f.dir.join("state/connector/voiceq.json"), r.to_string()).unwrap();
+}
+
+fn switch_file(f: &Fx) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(f.dir.join("state/connector/voiceq.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn an_hour_old_switch_reads_off_unless_voice_answered_since() {
+    let f = fx("expired", Duration::from_millis(100));
+    let ask = || f.send(Fx::ask_req(&json!({"session_id": SID, "tool_use_id": "toolu_1", "questions": questions()}), &[]));
+    switch_left(&f, 3660.0, None);
+    assert_eq!(ask(), (200, json!({"state": "off"})));
+    assert_eq!(switch_file(&f)["on"], false);
+    assert!(switch_file(&f)["expired_t"].is_number());
+    // an answer 5 minutes ago keeps it on: the ask is held, and times out
+    switch_left(&f, 3660.0, Some(300.0));
+    assert_eq!(ask(), (200, json!({"state": "timeout"})));
+    assert_eq!(switch_file(&f)["on"], true);
+}
+
+#[test]
+fn a_voice_answer_is_kept_on_the_switch() {
+    let f = fx("lastanswer", Duration::from_secs(20));
+    f.switch(true);
+    assert!(switch_file(&f).get("last_answer_t").is_none());
+    let t = f.hold("toolu_1");
+    let id = f.listed()["id"].as_str().unwrap().to_string();
+    let before = now();
+    let v = f.voice(&format!("/api/voice-question/{id}/answer"), json!({"answers": good()}));
+    assert_eq!(t.join().unwrap().1["state"], "answered", "{v}");
+    assert!(switch_file(&f)["last_answer_t"].as_f64().unwrap() >= before);
+}

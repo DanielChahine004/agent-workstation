@@ -11,7 +11,7 @@
 //!    forge the request or the inbox line; that is out of scope. Such a question is marked `local` in `questions.open` (the page draws
 //!    answer buttons for it) and also takes a typed answer that is no option (AskUserQuestion's `Other`).
 
-use super::connector::{answer, Store, SWITCH_ANSWER_FILE};
+use super::connector::{answer, voice_answered, voice_switch};
 use super::http::{Out, Req};
 use super::routes::{actor, read_body, PAGE_ACTOR};
 use super::voice_act::{id_ok, log_run, new_id};
@@ -85,9 +85,8 @@ pub fn ask(app: &Arc<App>, req: &Req) -> Out {
         Ok(p) => p,
         Err(_) => return no(400, "bad json"), // fallback: a body that is not JSON is refused with 400, never read as something else
     };
-    let store = Store::new(app.ctx.state.dir());
-    let on = match store.lock().and_then(|_lock| store.read(SWITCH_ANSWER_FILE)) {
-        Ok(r) => r.get("on").and_then(Value::as_bool) == Some(true),
+    let on = match voice_switch(app.ctx.state.dir(), app.ctx.cfg.voice_call_url.as_deref(), when::now()) {
+        Ok(on) => on,
         Err(e) => return no(500, &e),
     };
     if !on {
@@ -232,7 +231,7 @@ fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
     }
     // written before the held request is released, so a failed write gives the session no answer
     if actor(req) != PAGE_ACTOR {
-        if let Err(e) = log_run(app, &title(app, ask, answers), now) {
+        if let Err(e) = log_run(app, &title(app, ask, answers), now).and_then(|()| voice_answered(app.ctx.state.dir(), now)) {
             return no(500, &e);
         }
     }

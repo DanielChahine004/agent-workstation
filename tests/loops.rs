@@ -106,6 +106,10 @@ impl Fx {
         (!out.trim().is_empty()).then(|| serde_json::from_str(&out).unwrap())
     }
 
+    fn read_switch(&self) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(self.dir.join("state/connector/voiceq.json")).unwrap()).unwrap()
+    }
+
     fn stop(&self) -> Option<Value> {
         self.hook("stop", &self.input(json!({"stop_hook_active": false})), &[])
     }
@@ -472,13 +476,96 @@ fn missing_concerns_file() {
     assert!(f.calls().is_empty());
 }
 
-#[test]
-fn voice_on_leaves_the_question_to_the_user() {
-    let f = on("voice", json!([]), json!([]));
+// ---- the voice switch and the live call (spec `voicelive`) ----
+
+fn unix_now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()
+}
+
+/// A voice server that answers every GET with `body`; the count is the requests it got.
+fn voice_server(body: &'static str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/call", l.local_addr().unwrap());
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = hits.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = std::io::Read::read(&mut s, &mut buf).unwrap();
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    (url, hits)
+}
+
+/// A loop with the switch in `rec`, one scripted answer, and the hook run with `env`: the hook's output and its stderr.
+fn voice_ask(name: &str, rec: Value, env: &[(&str, &str)]) -> (Fx, Option<Value>, String) {
+    let f = on(name, json!([decision("Lines")]), json!([holds()]));
     std::fs::create_dir_all(f.dir.join("state/connector")).unwrap();
-    f.write("state/connector/voiceq.json", "{\"on\": true}");
-    assert_eq!(f.ask(question()), None);
-    assert!(f.calls().is_empty() && f.records().is_empty());
+    f.write("state/connector/voiceq.json", &rec.to_string());
+    let input = f.input(json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": question()}}));
+    let o = f.cmd(&["loop", "hook", "ask"], env, &input.to_string());
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(o.status.success(), "{err}");
+    let out = String::from_utf8(o.stdout).unwrap();
+    let out = (!out.trim().is_empty()).then(|| serde_json::from_str(&out).unwrap());
+    (f, out, err)
+}
+
+#[test]
+fn voice_on_with_no_live_call_is_answered_by_the_stand_in() {
+    let (url, hits) = voice_server(r#"{"live": false, "questions_heard": false, "t": 1.0}"#);
+    let (_f, out, err) = voice_ask("voicedead", json!({"on": true, "t": unix_now()}), &[("JOB_VOICE_CALL_URL", &url)]);
+    assert!(allowed(&out), "{out:?} {err}");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(!err.contains("fallback"), "live:false is an answer, not a fallback: {err}");
+}
+
+#[test]
+fn voice_on_with_a_live_call_leaves_the_question_to_the_user() {
+    let (url, _) = voice_server(r#"{"live": true, "questions_heard": true, "t": 1.0}"#);
+    // over an hour old: a live call keeps it on
+    for (name, age) in [("voicelive", 0.0), ("voiceliveold", 7200.0)] {
+        let (f, out, err) = voice_ask(name, json!({"on": true, "t": unix_now() - age}), &[("JOB_VOICE_CALL_URL", &url)]);
+        assert_eq!(out, None, "{name}: {err}");
+        assert!(f.calls().is_empty() && f.records().is_empty(), "{name}");
+        assert_eq!(f.read_switch()["on"], true, "{name}");
+    }
+}
+
+#[test]
+fn voice_on_without_a_usable_call_url_is_answered_and_the_fallback_is_named() {
+    let (bad, _) = voice_server("not json");
+    let (nolive, _) = voice_server(r#"{"t": 1.0}"#);
+    let gone = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}/call", l.local_addr().unwrap())
+    };
+    for (name, url, cause) in [("voicenokey", None, "voice_call_url"), ("voicebad", Some(&bad), "not the expected JSON"), ("voicenolive", Some(&nolive), "not the expected JSON"), ("voicegone", Some(&gone), "did not answer")] {
+        let env: Vec<(&str, &str)> = url.map(|u| ("JOB_VOICE_CALL_URL", u.as_str())).into_iter().collect();
+        let (_f, out, err) = voice_ask(name, json!({"on": true, "t": unix_now()}), &env);
+        assert!(allowed(&out), "{name}: {out:?} {err}");
+        assert!(err.contains("job: fallback #1 (voice call)") && err.contains(cause), "{name}: {err}");
+    }
+}
+
+#[test]
+fn a_switch_that_is_off_never_calls_the_url() {
+    let (url, hits) = voice_server(r#"{"live": true}"#);
+    let (_f, out, _) = voice_ask("voiceoff", json!({"on": false, "t": unix_now()}), &[("JOB_VOICE_CALL_URL", &url)]);
+    assert!(allowed(&out), "{out:?}");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_hour_old_switch_with_no_call_is_written_off() {
+    let (f, out, _) = voice_ask("voiceexpired", json!({"on": true, "by": "x", "t": unix_now() - 3660.0}), &[]);
+    assert!(allowed(&out), "{out:?}");
+    let r = f.read_switch();
+    assert_eq!((r["on"].clone(), r["by"].clone()), (json!(false), json!("x")));
+    assert!(r["expired_t"].as_f64().unwrap() >= unix_now() - 60.0, "{r}");
 }
 
 #[test]

@@ -335,12 +335,20 @@ fn sampler_loop(app: Arc<App>, mut sampler: Sampler) {
         if let Some(s) = sample_once(&app, &mut sampler) {
             // the preview server shows what the idle runner would decide and acts on none of it, and parks nothing
             if !crate::core::state::is_shadow() {
+                expire_voice_switch(&app);
                 act_on(&app, &s, &done_tx);
                 // the agents list decides which nudged sessions are parked
                 let agents = s.v.get("agents").and_then(|a| a.as_array()).cloned().unwrap_or_default(); // fallback: a sample without an agents block has no sessions
                 super::nudge::park_run(&app, &agents, when::now());
             }
         }
+    }
+}
+
+/// The page and the voice tools read the switch "Answer by voice" from its file, so the server writes an expired one off.
+fn expire_voice_switch(app: &App) {
+    if let Err(e) = super::connector::voice_switch(app.ctx.state.dir(), app.ctx.cfg.voice_call_url.as_deref(), when::now()) {
+        eprintln!("job serve: the switch Answer by voice: {e}");
     }
 }
 
@@ -471,6 +479,9 @@ pub fn serve(mut ctx: Ctx, host: &str, port: u16) -> Res<i32> {
         }
     }
     app.docs.load()?;
+    if !crate::core::state::is_shadow() {
+        expire_voice_switch(&app);
+    }
     let mut sampler = Sampler::new(when::now(), Arc::clone(&app.storage));
     app.storage.start_loops().map_err(|e| Fail::Msg(format!("job serve: {e}")))?;
     // a failed first reading (a slow `nvidia-smi`, say) is reported like any later one, and the server still starts (20 Dec 2026)

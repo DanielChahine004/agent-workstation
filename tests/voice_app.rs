@@ -150,6 +150,22 @@ fn no_voice_json_means_no_call_button_and_an_idle_connector_has_nothing_to_show(
 }
 
 #[test]
+fn an_hour_old_switch_shows_off_on_the_page_and_a_recent_answer_keeps_it_on() {
+    for (name, answered, on) in [("expired", None, false), ("answered", Some(300.0), true)] {
+        let fx = Fx::new(name, |s| {
+            let mut r = json!({"on": true, "by": "a page on this PC", "t": now() - 3660.0});
+            if let Some(a) = answered {
+                r["last_answer_t"] = json!(now() - a);
+            }
+            put(s, "connector/voiceq.json", &r);
+        });
+        assert_eq!(fx.state()["connector"]["answer_by_voice"]["on"], json!(on), "{name}");
+        let r: Value = serde_json::from_str(&std::fs::read_to_string(fx.dir.join("state/connector/voiceq.json")).unwrap()).unwrap();
+        assert_eq!(r["expired_t"].is_number(), !on, "{name}: {r}");
+    }
+}
+
+#[test]
 fn the_voice_block_is_the_pythons() {
     let fx = Fx::new("block", |s| put(s, "voice.json", &json!({"url": "https://pc.tailnet.ts.net:8445"})));
     assert_eq!(fx.state()["voice"], json!({"url": "https://pc.tailnet.ts.net:8445"}));
@@ -177,7 +193,7 @@ fn the_connector_block_shows_the_pending_request_and_the_connection_without_secr
         put(s, "connector/pending.json", &json!({"req_id": "r1", "client_name": "Claude", "redirect_host": "claude.ai", "t_created": t - 5.0, "t_expires": t + 300.0, "match_code": "ABCD", "code_challenge": "secret"}));
         put(s, "connector/tokens.json", &json!({"client_name": "Claude", "approved_t": 1000.0, "last_call_t": 2000.0, "refresh_exp": t + 1000.0, "refresh_hash": "secret"}));
         put(s, "connector/act.json", &json!({"on": true, "by": "dashboard", "t": 3000.0}));
-        put(s, "connector/voiceq.json", &json!({"on": true, "by": "page", "t": 3500.0}));
+        put(s, "connector/voiceq.json", &json!({"on": true, "by": "page", "t": t - 100.0}));
         put(s, "connector/public.json", &json!({"base": "https://pc.ts.net:8446"}));
         put(s, "connector/lastfile.json", &json!({"path": "inbox/a.png", "size": 5, "t": 4000.0, "extra": 1}));
     });
@@ -186,7 +202,7 @@ fn the_connector_block_shows_the_pending_request_and_the_connection_without_secr
         c,
         json!({"pending": {"req_id": "r1", "client_name": "Claude", "redirect_host": "claude.ai", "t_created": t - 5.0, "t_expires": t + 300.0},
                "connected": {"client_name": "Claude", "approved_t": 1000.0, "last_call_t": 2000.0},
-               "act": {"on": true, "by": "dashboard", "t": 3000.0}, "answer_by_voice": {"on": true, "by": "page", "t": 3500.0}, "base": "https://pc.ts.net:8446",
+               "act": {"on": true, "by": "dashboard", "t": 3000.0}, "answer_by_voice": {"on": true, "by": "page", "t": t - 100.0}, "base": "https://pc.ts.net:8446",
                "last_file": {"path": "inbox/a.png", "size": 5, "t": 4000.0}})
     );
     assert!(!fx.get("/apps/voice/api/state").2.contains("secret"));

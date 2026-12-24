@@ -91,6 +91,8 @@ Voice actions: when "Voice may act" is on, the phone connector may ask the dashb
 
 Answer by voice: with that switch on (beside "Voice may act"), a session's selector question is held up to 2 minutes (`POST /api/voice-question/ask`, from a `PreToolUse` hook of `AskUserQuestion` on this PC), listed in `questions.open` with `id` and `voice_until`, and answered by `POST /api/voice-question/<id>/answer`.
 
+A loop's stand-in leaves a question to you only while that switch is on and a call is live. Config key `voice_call_url` (`JOB_VOICE_CALL_URL`): the voice server's address that answers GET with `{"live": bool, "questions_heard": bool, "t": unix seconds}`, within 2 s. Without the key, or without such an answer, no call counts as live (logged as a fallback). The switch goes off by itself 1 hour after it was set or last answered by voice, unless a call is live.
+
 </details>
 
 <details><summary>Add-on apps</summary>

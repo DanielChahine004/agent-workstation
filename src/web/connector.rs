@@ -12,6 +12,7 @@
 
 use super::docs::files::{file_refusal_n, holds_key, oserr, open_checked, parts_of, realpath, refused, FileErr};
 use super::http::{Out, Req};
+use super::setup::Search;
 use super::routes::read_body;
 use super::App;
 use crate::agents::b64;
@@ -21,6 +22,7 @@ use serde_json::{json, Map, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Wrong approval codes typed on the dashboard before the request is refused.
 const WRONG_MAX: u64 = 5;
@@ -50,6 +52,67 @@ pub fn body_limit(path: &str) -> Option<usize> {
         "approve" | "refuse" | "check" | "disconnect" | "act" | "answer-by-voice" => Some(4096),
         _ => None,
     }
+}
+
+/// The switch "Answer by voice" reads off when this long has passed since it was set or last answered by, with no live call.
+const SWITCH_TTL_S: f64 = 3600.0;
+/// How long the voice server has to say whether a call is live.
+const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Does the voice server (`voice_call_url`) say a call is live? No key, no answer or an answer that is not `{"live": bool}` is
+/// a named, counted fallback to "not live".
+pub(crate) fn call_live(url: Option<&str>) -> bool {
+    let ask = || -> Result<bool, String> {
+        let url = url.ok_or("voice_call_url is not set")?;
+        let resp = ureq::AgentBuilder::new().timeout(CALL_TIMEOUT).build().get(url).call().map_err(|e| format!("{url} did not answer: {e}"))?;
+        let text = resp.into_string().map_err(|e| format!("{url} did not answer: {e}"))?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| format!("{url}: not the expected JSON: {e}"))?;
+        v["live"].as_bool().ok_or_else(|| format!("{url}: not the expected JSON: no true or false `live`"))
+    };
+    match ask() {
+        Ok(live) => live,
+        Err(why) => {
+            crate::core::fallback::used("voice call", why, "no live call");
+            false
+        }
+    }
+}
+
+/// Is "Answer by voice" on at `now`? Every reader of the switch asks here. A switch that is on and has had no setting and no
+/// voice answer for [`SWITCH_TTL_S`], with no live call, is off: it is written so (`on` false, `expired_t`), so that the
+/// page and the voice tools show it too. A switch that is off calls nothing and writes nothing.
+pub(crate) fn voice_switch(state: &Path, url: Option<&str>, now: f64) -> Result<bool, String> {
+    let s = Store::new(state);
+    let on = |r: &Rec| r.get("on") == Some(&Value::Bool(true));
+    let used = |r: &Rec| num(r.get("t")).max(num(r.get("last_answer_t")));
+    let r = s.read(SWITCH_ANSWER_FILE)?;
+    if !on(&r) {
+        return Ok(false);
+    }
+    if now - used(&r) <= SWITCH_TTL_S || call_live(url) {
+        return Ok(true);
+    }
+    let _lock = s.lock()?;
+    let mut r = s.read(SWITCH_ANSWER_FILE)?; // again: it may have been set or answered by while the call was asked about
+    if !on(&r) {
+        return Ok(false);
+    }
+    if now - used(&r) <= SWITCH_TTL_S {
+        return Ok(true);
+    }
+    r.insert("on".into(), json!(false));
+    r.insert("expired_t".into(), json!(now));
+    s.write(SWITCH_ANSWER_FILE, &r)?;
+    Ok(false)
+}
+
+/// Notes a question answered by voice, which keeps the switch on for another [`SWITCH_TTL_S`].
+pub(super) fn voice_answered(state: &Path, now: f64) -> Result<(), String> {
+    let s = Store::new(state);
+    let _lock = s.lock()?;
+    let mut r = s.read(SWITCH_ANSWER_FILE)?;
+    r.insert("last_answer_t".into(), json!(now));
+    s.write(SWITCH_ANSWER_FILE, &r)
 }
 
 // ---------------------------------------------------------------- the connector's files
@@ -286,7 +349,7 @@ fn page_route(app: &Arc<App>, req: &Req, action: &str, now: f64) -> Out {
             let by = match super::routes::actor(req) {
                 v if v != super::routes::PAGE_ACTOR => v.to_string(), // a route run by voice says so
                 _ if local => "a page on this PC".to_string(),
-                _ => "a page over Tailscale".to_string(),
+                _ => over_tailscale(&Search::system(&app.ctx.home), req.header("X-Forwarded-For")),
             };
             let file = if action == "act" { ACT_FILE } else { SWITCH_ANSWER_FILE };
             dash_switch_set(&s, file, on, &by, now) // a label, not proof
@@ -299,6 +362,32 @@ fn page_route(app: &Arc<App>, req: &Req, action: &str, now: f64) -> Out {
     };
     // fallback: a failed read or write of the connector files answers 500 with the cause
     done.unwrap_or_else(|e| broken("the connector's files", &e))
+}
+
+/// Who set a switch from another device: `<device name> over Tailscale`, the name `tailscale whois` gives for the address
+/// `tailscale serve` passed the request on from; `a page over Tailscale` when no name can be had (a named fallback).
+fn over_tailscale(search: &Search, forwarded_for: Option<&str>) -> String {
+    let name = || -> Result<String, String> {
+        let list = forwarded_for.ok_or("the request has no X-Forwarded-For")?;
+        // the last address is the one the nearest proxy saw
+        let last = list.split(',').next_back().expect("a split has a last part").trim();
+        let ip: std::net::IpAddr = last.parse().map_err(|e| format!("{last:?} is not an address: {e}"))?;
+        let program = search.tailscale().ok_or("tailscale is not found")?;
+        let out = crate::run::proc::run(std::process::Command::new(program).args(["whois", "--json", &ip.to_string()]), Some(CALL_TIMEOUT)).map_err(|e| e.to_string())?;
+        if !out.succeeded() {
+            return Err(format!("tailscale whois {ip} failed: {}", out.stderr.trim()));
+        }
+        let v: Value = serde_json::from_str(&out.stdout).map_err(|e| format!("tailscale whois {ip} is not JSON: {e}"))?;
+        let name = v["Node"]["ComputedName"].as_str().filter(|n| !n.is_empty());
+        name.map(String::from).ok_or_else(|| format!("tailscale whois {ip} names no device"))
+    };
+    match name() {
+        Ok(n) => format!("{n} over Tailscale"),
+        Err(why) => {
+            crate::core::fallback::used("device name", why, "\"a page over Tailscale\"");
+            "a page over Tailscale".to_string()
+        }
+    }
 }
 
 // ---------------------------------------------------------------- the guarded three
@@ -747,6 +836,24 @@ pub fn post(app: &Arc<App>, req: &Req, path: &str) -> Option<Out> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_set_over_tailscale_is_named_after_the_device() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("job-whois-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let stub = d.join("tailscale");
+        // the shape `tailscale whois --json` prints; the stub answers one address only
+        std::fs::write(&stub, "#!/bin/sh\n[ \"$3\" = 100.64.0.7 ] || exit 1\necho '{\"Node\":{\"ComputedName\":\"my-phone\"}}'\n").unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let s = Search { dirs: vec![d.clone()], tailscale_apps: vec![] };
+        assert_eq!(over_tailscale(&s, Some("100.64.0.7")), "my-phone over Tailscale");
+        assert_eq!(over_tailscale(&s, Some("10.0.0.1, 100.64.0.7")), "my-phone over Tailscale");
+        for other in [None, Some("--help"), Some("100.64.0.8")] {
+            assert_eq!(over_tailscale(&s, other), "a page over Tailscale", "{other:?}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn voice_text_rules() {
