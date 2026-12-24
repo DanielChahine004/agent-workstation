@@ -129,7 +129,7 @@ fn error_like(line: &str) -> bool {
         return false;
     }
     let t = re(&ZERO, r#"(?i)\b0 (failed|errors?)\b|(errors?|failed)"?\s*[:=]\s*(0\b|\[\])|\bno (\w+ )?errors?\b"#).replace_all(line, "");
-    re(&WORDS, r"error|Error|ERROR|failed|FAILED|panicked|No such file|not found|exit status|Segmentation fault|core dumped").is_match(&t)
+    re(&WORDS, r"error|Error|ERROR|failed|FAILED|panicked|No such file|not found|exit status|Segmentation fault|core dumped|: refused: ").is_match(&t)
         || reason_pat().is_match(&t)
 }
 
@@ -210,6 +210,18 @@ mod tests {
     fn traceback_last_line_wins() {
         let log = "### job x\nstep 1\nTraceback (most recent call last):\n  File \"a.py\", line 3, in <module>\n    f()\nValueError: bad value\n\n### 2026 failed (exit 1) after 3s\n";
         assert_eq!(failure_reason(log, 160, CAP, &[]), ("ValueError: bad value".to_string(), None));
+    }
+
+    #[test]
+    fn a_machine_limit_refusal_is_the_reason() {
+        for why in [
+            "job run --on: gpu_pick: refused: no free GPU (need 8192 MiB free and no other user's process); GPU 0: only 100 MiB free",
+            "job run --on: node1: refused: 0.5 GB free on /home/u/work, under min_free_gb = 5 GB",
+            "job run --on: local_scratch: refused: cannot make /tmp/u-job-x",
+        ] {
+            let log = format!("### job x\n{why}\n### 2026 failed (exit 3) after 1s\n");
+            assert_eq!(failure_reason(&log, 160, CAP, &[]).0, why);
+        }
     }
 
     #[test]

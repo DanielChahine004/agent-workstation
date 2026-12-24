@@ -1895,9 +1895,12 @@ mod tests {
         let asks = || Asks { pick: Some(Mib(8192)), ..Asks::default() };
         let (code, out, _) = run_limited("pick_run", l.clone(), vec![], asks(), &[("nvidia-smi", &smi(9000))], "echo \"cuda=$CUDA_VISIBLE_DEVICES\"");
         assert!(code == Some(0) && out.contains("GPU picked: 0 (free 9000 MiB)\ncuda=0"), "{out}");
-        let (code, out, _) = run_limited("pick_full", l, vec![], asks(), &[("nvidia-smi", &smi(100))], "echo ran");
+        let (code, out, _) = run_limited("pick_full", l.clone(), vec![], asks(), &[("nvidia-smi", &smi(100))], "echo ran");
         assert_eq!(code, Some(3), "{out}");
-        let why = crate::run::reason::failure_reason(&out, 160, "12.0 GB").0;
+        // the record's own command texts (the remote script and the user's words) must not swallow the refusal line
+        let m = Machine { limits: l, ..fx("pick_record").machine() };
+        let sent = remote_command(&m, "~/w/h_abc", "proj", 2, &["echo ran".into()], 5, &asks());
+        let why = crate::run::reason::failure_reason(&out, 160, "12.0 GB", &[&sent, "echo ran"]).0;
         assert!(why.contains("no free GPU") && why.contains("GPU 0: only 100 MiB free"), "{why}");
     }
 
