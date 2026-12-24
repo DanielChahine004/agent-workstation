@@ -1,6 +1,8 @@
 //! Where the projects' correspondence.md files are, and the rows of the status key `plan_docs` (job.py `DOC_EXTRA`/`doc_extras`,
 //! `doc_dir`, `DocView`, `doc_img_stamps`, `session_homes`).
 
+use crate::core::batch;
+use crate::core::waititem;
 use super::files::{doc_read, DocError};
 use super::text::{doc_lines, head_of, session_marker};
 use super::track::{DocTrack, Visual, WaitingDone};
@@ -391,6 +393,20 @@ pub fn snapshot(st: &mut ViewState, env: &ViewEnv) -> Result<(String, Vec<Value>
             }
         }
         // the tree's steps that wait on the user (an unanswered `wait`, a plan not yet approved): the card's "waiting" pill counts them with the file's items
+        match waititem::load(&d) {
+            Ok(items) if items.is_empty() => {
+                m.remove("wait_items");
+                m.remove("wait_items_error");
+            }
+            Ok(items) => {
+                m.insert("wait_items".into(), json!(items));
+                m.remove("wait_items_error");
+            }
+            Err(why) => {
+                m.remove("wait_items");
+                m.insert("wait_items_error".into(), json!(why));
+            }
+        }
         let steps = if has_tree { tree_waits(&d.join("plan").join("tree.jsonl")) } else { vec![] };
         if steps.is_empty() {
             m.remove("tree_wait");
@@ -519,7 +535,17 @@ fn tree_waits(path: &std::path::Path) -> Vec<Value> {
             let has = |k: &str| o.get(k).is_some_and(|v| !v.is_null());
             let waits = !has("reply") && (has("wait") || (o["state"] == "planned" && !has("ok")));
             let q = ["question", "short", "title", "id"].iter().find_map(|k| o[*k].as_str());
-            waits.then(|| json!({"id": o["id"], "q": q, "ask": has("wait")}))
+            if !waits {
+                return None;
+            }
+            let mut row = json!({"id": o["id"], "q": q, "ask": has("wait")});
+            // a plan to approve carries what its row shows, what the tap sends back, and whether the batch tap may take it
+            if let Some(step) = o.as_object().filter(|_| !has("wait")) {
+                row["decides"] = o["decides"].clone();
+                row["rev"] = json!(batch::rev(step).0);
+                row["batch"] = json!(batch::why_not(step).is_none());
+            }
+            Some(row)
         })
         .collect()
 }

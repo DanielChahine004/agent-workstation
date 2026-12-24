@@ -1,0 +1,213 @@
+//! The one "Waiting on you" list: which plans a batch tap may approve, the batch route, `job wait-item` and the outside items'
+//! Done. Expected values are the spec's (the word list it names), not the code's.
+
+use job::cli::ctx::Ctx;
+use job::core::config::Config;
+use job::web::http::Req;
+use job::web::routes::handle;
+use job::web::App;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+struct Fx {
+    app: Arc<App>,
+    dir: PathBuf,
+}
+
+impl Fx {
+    fn new(name: &str) -> Fx {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("waitq").join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("state/jobs")).unwrap();
+        for p in ["alpha", "beta"] {
+            std::fs::create_dir_all(dir.join("code").join(p).join("plan")).unwrap();
+            std::fs::write(dir.join("code").join(p).join("correspondence.md"), format!("# {p}\n")).unwrap();
+        }
+        let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/code\"]\n", dir.display());
+        let home = dir.display().to_string();
+        let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
+        let app = Arc::new(App::new(Ctx::with_config(cfg, dir.clone())));
+        app.docs.load().unwrap();
+        Fx { app, dir }
+    }
+
+    fn project(&self, p: &str) -> PathBuf {
+        self.dir.join("code").join(p)
+    }
+
+    /// A tree with a root and these planned steps.
+    fn tree(&self, p: &str, steps: &[Value]) {
+        let mut all = vec![json!({"id": "r", "parent": null, "state": "kept", "title": "Start", "short": "Start", "result": "ok"})];
+        all.extend_from_slice(steps);
+        std::fs::write(self.project(p).join("plan/tree.jsonl"), all.iter().map(|s| format!("{s}\n")).collect::<String>()).unwrap();
+    }
+
+    fn step(&self, p: &str, id: &str) -> Value {
+        let text = std::fs::read_to_string(self.project(p).join("plan/tree.jsonl")).unwrap();
+        text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|s| s["id"] == id).unwrap()
+    }
+
+    fn row(&self, p: &str) -> Value {
+        self.app.docs.snapshot().unwrap().1.into_iter().find(|r| r["name"] == p).unwrap()
+    }
+
+    fn drawn(&self, p: &str, id: &str) -> Value {
+        self.row(p)["tree_steps"].as_array().unwrap().iter().find(|s| s["id"] == id).cloned().unwrap_or_else(|| panic!("{p}/{id} is not listed"))
+    }
+
+    fn post(&self, target: &str, body: &str, csrf: bool) -> (u16, String) {
+        let mut headers: Vec<(String, String)> = vec![("Host".into(), "127.0.0.1:1".into())];
+        if csrf {
+            headers.push(("X-Requested-By".into(), "jobs-dashboard".into()));
+        }
+        let content_length = (!body.is_empty()).then_some(body.len());
+        if let Some(n) = content_length {
+            headers.push(("Content-Length".into(), n.to_string()));
+        }
+        let req = Req { method: "POST".into(), target: target.into(), headers, content_length, body: body.as_bytes().to_vec(), peer: None };
+        let out = handle(&self.app, &req);
+        (out.code, String::from_utf8_lossy(&out.body).into_owned())
+    }
+
+    fn batch(&self, steps: &[(&str, &str, &Value)]) -> Value {
+        let list: Vec<Value> = steps.iter().map(|(p, id, rev)| json!({"project": p, "id": id, "rev": rev})).collect();
+        let (code, body) = self.post("/api/tree/approve-batch", &json!({"steps": list}).to_string(), true);
+        assert_eq!(code, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+}
+
+fn plan(id: &str, more: Value) -> Value {
+    let mut s = json!({"id": id, "parent": "r", "state": "planned", "title": "A made-up plan", "short": "Try it?", "plan": "Rerun the fit.", "decides": "The method."});
+    s.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    s
+}
+
+#[test]
+fn a_plain_plan_is_batched_and_every_word_of_the_list_is_not() {
+    let fx = Fx::new("words");
+    let words = [
+        "Merge the branch.", "Merging it in.", "Delete the old runs.", "A deletion of runs.", "Remove the cache.", "Wipe the folder.", "Force-push the branch.", "Force push it.",
+        "Post the report.", "Send the reply.", "It sends mail.", "Submit both papers.", "The submission.", "Reply to her.", "Email the author.", "Publish the page.",
+        "Push to upstream.", "Spend the credit.", "Spending on cloud.", "Pay the fee.", "Buy a disk.", "A purchase.", "Score on sealed data.", "Read runs/x_sealed/y.",
+        "Score the held-out set.", "Use the held out rows.", "The holdout score.", "Read data/held_out/.", "Change the objective.",
+    ];
+    let mut steps: Vec<Value> = words.iter().enumerate().map(|(i, w)| plan(&format!("w{i}"), json!({"plan": w}))).collect();
+    // each of the named text fields is read
+    for (id, k) in [("t", "title"), ("s", "short"), ("d", "decides")] {
+        steps.push(plan(id, json!({k: "Submit it?"})));
+    }
+    steps.push(plan("others", json!({"reaches_others": true})));
+    // words that only look like them
+    steps.push(plan("ok1", json!({"plan": "Rerun the fit with emergent noise.", "reaches_others": false})));
+    steps.push(plan("ok2", json!({})));
+    fx.tree("alpha", &steps);
+    let ids: Vec<String> = steps.iter().map(|s| s["id"].as_str().unwrap().to_string()).collect();
+    for id in &ids {
+        assert_eq!(fx.drawn("alpha", id)["batch"], json!(id.starts_with("ok")), "{id}: {}", fx.step("alpha", id));
+    }
+    let revs: Vec<Value> = ids.iter().map(|i| fx.drawn("alpha", i)["rev"].clone()).collect();
+    let asked: Vec<(&str, &str, &Value)> = ids.iter().zip(&revs).map(|(i, r)| ("alpha", i.as_str(), r)).collect();
+    let v = fx.batch(&asked);
+    assert_eq!(v["approved"], json!([{"project": "alpha", "id": "ok1"}, {"project": "alpha", "id": "ok2"}]));
+    assert_eq!(v["refused"].as_array().unwrap().len(), ids.len() - 2);
+    for id in &ids {
+        assert_eq!(fx.step("alpha", id).get("ok").is_some(), id.starts_with("ok"), "{id}");
+    }
+    let ok = &fx.step("alpha", "ok1")["ok"];
+    assert_eq!(ok["batch"], true);
+    assert!(ok["at"].as_str().is_some_and(|a| a.starts_with("20")), "{ok}");
+}
+
+#[test]
+fn a_step_that_changed_since_it_was_drawn_or_is_not_open_is_refused() {
+    let fx = Fx::new("changed");
+    fx.tree("alpha", &[plan("a", json!({})), plan("b", json!({})), plan("c", json!({"wait": "Which?"})), plan("done", json!({"ok": {"at": "2026-12-01T10:00:00+11:00"}}))]);
+    fx.tree("beta", &[plan("z", json!({}))]);
+    let (a, b, c, z) = (fx.drawn("alpha", "a")["rev"].clone(), fx.drawn("alpha", "b")["rev"].clone(), json!("not-drawn"), fx.drawn("beta", "z")["rev"].clone());
+    assert_eq!((&fx.drawn("alpha", "c")["ask"], fx.drawn("alpha", "c").get("batch")), (&json!(true), None), "a plan that asks something is answered, not batched");
+    // the plan of `a` is rewritten after it was drawn
+    fx.tree("alpha", &[plan("a", json!({"plan": "Rerun something else."})), plan("b", json!({})), plan("c", json!({"wait": "Which?"})), plan("done", json!({"ok": {"at": "2026-12-01T10:00:00+11:00"}}))]);
+    let v = fx.batch(&[("alpha", "a", &a), ("alpha", "b", &b), ("alpha", "c", &c), ("alpha", "done", &b), ("alpha", "nope", &b), ("gamma", "a", &a), ("beta", "z", &z)]);
+    assert_eq!(v["approved"], json!([{"project": "alpha", "id": "b"}, {"project": "beta", "id": "z"}]));
+    let why: Vec<(String, String)> = v["refused"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap().into(), r["why"].as_str().unwrap().into())).collect();
+    assert_eq!(why.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["a", "c", "done", "nope", "a"]);
+    assert!(why[0].1.contains("changed"), "{why:?}");
+    assert!(fx.step("alpha", "a").get("ok").is_none());
+    assert_eq!(fx.step("alpha", "done")["ok"], json!({"at": "2026-12-01T10:00:00+11:00"}));
+    // the single Approve of a row refuses a changed step the same way, and writes no `batch`
+    let (code, body) = fx.post("/api/tree/alpha/step/a/approve", &json!({"rev": a}).to_string(), true);
+    assert_eq!(code, 409, "{body}");
+    let rev = fx.drawn("alpha", "a")["rev"].clone();
+    assert_eq!(fx.post("/api/tree/alpha/step/a/approve", &json!({"rev": rev}).to_string(), true).0, 200);
+    assert!(fx.step("alpha", "a")["ok"].get("batch").is_none());
+}
+
+#[test]
+fn the_batch_and_done_routes_want_the_page() {
+    let fx = Fx::new("csrf");
+    fx.tree("alpha", &[plan("a", json!({}))]);
+    let body = json!({"steps": [{"project": "alpha", "id": "a", "rev": fx.drawn("alpha", "a")["rev"]}]}).to_string();
+    assert_eq!(fx.post("/api/tree/approve-batch", &body, false).0, 403);
+    assert_eq!(fx.post("/api/wait-item/alpha/x/done", "", false).0, 403);
+    assert!(fx.step("alpha", "a").get("ok").is_none());
+    assert_eq!(fx.post("/api/tree/approve-batch", "{}", true).0, 400);
+}
+
+fn job(dir: &Path, args: &[&str]) -> (bool, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_job")).args(["wait-item"]).args(args).arg("--project").arg(dir).env_clear().env("HOME", dir).output().unwrap();
+    (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+}
+
+#[test]
+fn wait_item_writes_checked_lines_and_done_removes_them() {
+    let fx = Fx::new("items");
+    let d = fx.project("alpha");
+    let file = d.join("plan/waiting.jsonl");
+    let long = "x".repeat(161);
+    for (bad, why) in [
+        (vec!["add", "--kind", "chore", "--title", "t"], "kind"),
+        (vec!["add", "--kind", "review", "--title", "t", "--url", "http://example.org"], "https"),
+        (vec!["add", "--kind", "review", "--title", long.as_str()], "160"),
+        (vec!["add", "--kind", "review", "--title", ""], "160"),
+        (vec!["add", "--kind", "review", "--title", "t", "--file", "../beta/x"], "relative"),
+        (vec!["add", "--kind", "review", "--title", "t", "--id", "a/b"], "id"),
+        (vec!["add", "--title", "t"], "--kind"),
+        (vec!["done", "nothing"], "nothing"),
+    ] {
+        let (ok, out) = job(&d, &bad);
+        assert!(!ok && out.contains(why), "{bad:?}: {out}");
+        assert!(!file.exists(), "{bad:?} wrote the file");
+    }
+    let (ok, out) = job(&d, &["add", "--id", "rev1", "--kind", "review", "--title", "Review the made-up draft", "--url", "https://example.org/d"]);
+    assert!(ok, "{out}");
+    let title = "y".repeat(160);
+    let (ok, out) = job(&d, &["add", "--kind", "reply", "--title", &title, "--file", "plan/draft.txt", "--reaches-others"]);
+    assert!(ok, "{out}");
+    let (ok, out) = job(&d, &["add", "--id", "rev1", "--kind", "fetch", "--title", "again"]);
+    assert!(!ok && out.contains("rev1"), "{out}");
+    let items = fx.row("alpha")["wait_items"].clone();
+    assert_eq!(items.as_array().unwrap().len(), 2, "{items}");
+    assert_eq!((&items[0]["id"], &items[0]["kind"], &items[0]["url"], &items[0]["reaches_others"]), (&json!("rev1"), &json!("review"), &json!("https://example.org/d"), &json!(false)));
+    assert_eq!((&items[1]["file"], &items[1]["reaches_others"]), (&json!("plan/draft.txt"), &json!(true)));
+    assert!(items[0]["t"].as_f64().unwrap() > 1.7e9);
+    // the page's Done
+    assert_eq!(fx.post("/api/wait-item/alpha/rev1/done", "", true).0, 200);
+    assert_eq!(fx.row("alpha")["wait_items"].as_array().unwrap().len(), 1);
+    assert_eq!(fx.post("/api/wait-item/alpha/rev1/done", "", true).0, 404);
+    // the CLI's
+    let second = items[1]["id"].as_str().unwrap();
+    assert!(job(&d, &["done", second]).0);
+    assert!(fx.row("alpha").get("wait_items").is_none());
+    // a broken line is named, never skipped
+    std::fs::write(&file, "{\"id\": \"q\"}\n").unwrap();
+    let row = fx.row("alpha");
+    assert!(row["wait_items_error"].as_str().unwrap().starts_with("plan/waiting.jsonl line 1:"), "{row}");
+    // a project the dashboard does not show refuses the item
+    let other = fx.dir.join("unseen");
+    std::fs::create_dir_all(&other).unwrap();
+    let (ok, out) = job(&other, &["add", "--kind", "review", "--title", "t"]);
+    assert!(!ok && out.contains("correspondence.md"), "{out}");
+}

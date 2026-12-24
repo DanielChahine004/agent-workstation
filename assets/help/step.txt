@@ -19,6 +19,7 @@ fields:
   --tried TEXT        at most 160 characters
   --found TEXT        at most 200 characters
   --plan TEXT         planned only, required: what the step would run, at most 160 characters
+  --reaches-others    planned only matters: running it reaches other people, so it is approved on its own
   --decides TEXT      planned only, required: the decision its result settles, at most 120
   --wait TEXT         what the step needs from the user, at most 200; turns the step amber
   --option TEXT       with --wait, up to 3 times: an answer button, at most 24 characters

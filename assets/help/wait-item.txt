@@ -1,0 +1,14 @@
+usage: job wait-item add  --kind KIND --title TITLE [--url URL] [--file PATH] [--reaches-others] [--id ID]
+       job wait-item done ID
+
+Put something on the user's "Waiting on you" list, or take it off. The items are in the project's
+plan/waiting.jsonl; the project is the git top level of the current folder, or --project DIR. The
+project needs a correspondence.md: the dashboard shows no other. The list's Done button also removes
+an item. A question with options, or a plan to approve, is a step of the tree (job step) instead.
+
+  --kind KIND         review, reply, fetch or answer
+  --title TITLE       what the user is asked to do, at most 160 characters
+  --url URL           an https:// address the item opens
+  --file PATH         a file of the project the item opens, relative to the project folder
+  --reaches-others    doing it reaches other people (the row says "one at a time")
+  --id ID             the item's id; made up when left out

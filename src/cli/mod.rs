@@ -16,6 +16,7 @@ pub mod step;
 pub mod tell;
 pub mod text;
 pub mod versions;
+pub mod waititem;
 
 use args::{parse, spec_of, Stop, NOT_BUILT};
 use ctx::{py_repr, Ctx, Fail, Res};
@@ -138,6 +139,9 @@ fn run(args: &[String]) -> Res<i32> {
     // needs no config: it reads and writes only the project's own plan folder
     if cmd == "step" {
         return step::cmd_step(&args[1..]);
+    }
+    if cmd == "wait-item" {
+        return waititem::cmd_wait_item(&args[1..]);
     }
     // before anything slow: the hooks of a loop run at every turn end and question
     if cmd == "loop" {

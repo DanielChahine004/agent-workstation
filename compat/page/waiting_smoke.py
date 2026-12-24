@@ -60,7 +60,7 @@ def main():
                 rows = pg.locator("[data-wtree]")
                 rows.first.wait_for(state="visible")
                 said = [r.replace("\n", " ") for r in rows.all_inner_texts()]
-                want(len(said) == 3 and any("Is one image enough?" in r and "See plan" in r for r in said) and any("Answer" in r for r in said), f"one row for each: {said}")
+                want(len(said) == 3 and any("Is one image enough?" in r and "decides: The method." in r for r in said) and any("Answer" in r for r in said), f"one row for each: {said}")
                 want(pg.evaluate("document.documentElement.scrollWidth") <= 390, "nothing scrolls sideways")
                 if a.shots:
                     pg.screenshot(path=str(Path(a.shots) / "waiting_list.png"))

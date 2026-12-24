@@ -66,7 +66,7 @@ pub fn cmd_step(args: &[String]) -> Res<i32> {
 }
 
 /// `--project DIR`, else the git top level of the current folder.
-fn project(p: &Parsed) -> Res<PathBuf> {
+pub(crate) fn project(p: &Parsed) -> Res<PathBuf> {
     if let Some(d) = p.val("project") {
         let d = PathBuf::from(d);
         return if d.is_dir() { Ok(d) } else { Err(fail(format!("--project {} is not a folder", d.display()))) };
@@ -92,6 +92,9 @@ fn fields(p: &Parsed) -> Res<Map<String, Value>> {
         if let Some(v) = p.val(k) {
             o.insert(k.into(), json!(v));
         }
+    }
+    if p.flag("reaches_others") {
+        o.insert("reaches_others".into(), json!(true));
     }
     if !p.all("option").is_empty() {
         o.insert("options".into(), json!(p.all("option")));
@@ -148,7 +151,7 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
             return Err(TreeError::Refused("a planned step that becomes kept or dead needs --result".into()));
         }
         // an approval is of the plan the user read
-        if ["title", "short", "question", "note", "plan", "decides"].iter().any(|k| new.get(*k).is_some_and(|v| o.get(*k) != Some(v))) {
+        if ["title", "short", "question", "note", "plan", "decides", "reaches_others"].iter().any(|k| new.get(*k).is_some_and(|v| o.get(*k) != Some(v))) {
             drop_key(o, "ok");
         }
         if was_planned && state.is_some_and(|s| s != "planned") {

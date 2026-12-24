@@ -362,7 +362,7 @@ fn files_photos_and_the_project_page() {
         r#"{"id":"d","state":"planned"}"#, "\n", r#"{"id":"e","state":"planned","ok":{"at":"t"}}"#, "\n", r#"{"id":"f","state":"planned","wait":"Which?"}"#, "\n", r#"{"id":"g","state":"open"}"#, "\n", r#"{"id":"h","state":"planned","reply":{"text":"x","at":"t"}}"#, "\n")).unwrap();
     // a and c wait for an answer, d for the Approve tap, f for both and counts once; the answered, commented, approved and open steps do not count
     let s = fx.until("four waiting steps", |s| s["plan_docs"][0]["tree_wait"] == 4);
-    assert_eq!(s["plan_docs"][0]["tree_steps"], json!([{"id": "a", "q": "a", "ask": true}, {"id": "c", "q": "c", "ask": true}, {"id": "d", "q": "d", "ask": false}, {"id": "f", "q": "f", "ask": true}]));
+    assert_eq!(s["plan_docs"][0]["tree_steps"], json!([{"id": "a", "q": "a", "ask": true}, {"id": "c", "q": "c", "ask": true}, {"id": "d", "q": "d", "ask": false, "decides": null, "rev": s["plan_docs"][0]["tree_steps"][2]["rev"], "batch": true}, {"id": "f", "q": "f", "ask": true}]));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
     assert!((now - s["plan_docs"][0]["tree_t"].as_f64().unwrap()).abs() < 120.0, "the tree's edit time: {}", s["plan_docs"][0]["tree_t"]);
     std::fs::remove_file(fx.dir.join("code/alpha/plan/tree.jsonl")).unwrap();

@@ -1,6 +1,7 @@
 //! Shared base: config, state files, job records, time.
 
 pub mod away;
+pub mod batch;
 pub mod config;
 pub mod error;
 pub mod fallback;
@@ -14,6 +15,7 @@ pub mod tree;
 pub mod units;
 pub mod userbus;
 pub mod versions;
+pub mod waititem;
 pub mod when;
 
 #[cfg(test)]

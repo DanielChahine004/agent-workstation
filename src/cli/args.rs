@@ -56,6 +56,7 @@ pub static STEP_ADD: Spec = Spec {
         o(&["--found"], "found", Kind::Value),
         o(&["--plan"], "plan", Kind::Value),
         o(&["--decides"], "decides", Kind::Value),
+        o(&["--reaches-others"], "reaches_others", Kind::Flag),
         o(&["--wait"], "wait", Kind::Value),
         o(&["--option"], "option", Kind::Append),
         o(&["--fig"], "fig", Kind::Append),
@@ -85,6 +86,7 @@ pub static STEP_SET: Spec = Spec {
         o(&["--found"], "found", Kind::Value),
         o(&["--plan"], "plan", Kind::Value),
         o(&["--decides"], "decides", Kind::Value),
+        o(&["--reaches-others"], "reaches_others", Kind::Flag),
         o(&["--wait"], "wait", Kind::Value),
         o(&["--option"], "option", Kind::Append),
         o(&["--fig"], "fig", Kind::Append),
@@ -131,6 +133,25 @@ pub static STEP_SHOW: Spec = Spec {
     optional_pos: 0,
     remainder: false,
 };
+
+pub static WAIT_ITEM_ADD: Spec = Spec {
+    cmd: "wait-item add",
+    opts: &[
+        HELP,
+        o(&["--kind"], "kind", Kind::Value),
+        o(&["--title"], "title", Kind::Value),
+        o(&["--url"], "url", Kind::Value),
+        o(&["--file"], "file", Kind::Value),
+        o(&["--reaches-others"], "reaches_others", Kind::Flag),
+        o(&["--id"], "id", Kind::Value),
+        o(&["--project"], "project", Kind::Value),
+    ],
+    pos: &[],
+    optional_pos: 0,
+    remainder: false,
+};
+
+pub static WAIT_ITEM_DONE: Spec = Spec { cmd: "wait-item done", opts: &[HELP, o(&["--project"], "project", Kind::Value)], pos: &["id"], optional_pos: 0, remainder: false };
 
 pub static RUN: Spec = Spec {
     cmd: "run",

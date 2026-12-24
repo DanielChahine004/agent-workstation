@@ -2,6 +2,7 @@
 //! `trParse` (web/index.html) plus the fields `plan`, `decides`, `ok`, `wait`, `options`, `reply` and `after` (which the page
 //! ignores); the error wording is the page's. Every write holds a lock on the `plan/` folder itself (no lock file is left), checks the whole file as it would be, and replaces it by rename.
 
+use super::batch::{self, Rev};
 use super::state::{create_dir_all, write_atomic, FileLock, Mode};
 use super::tap_only::{self, By};
 use super::when;
@@ -329,28 +330,65 @@ fn now_iso() -> Result<String, TreeError> {
     when::format_in(when::now(), &when::local_zone(), "%Y-%m-%dT%H:%M:%S%:z").map_err(TreeError::Io)
 }
 
+/// Who approves, and what they saw.
+enum Approve<'a> {
+    /// The user's tap on one step; `seen` when the tap came from a row that drew it.
+    Tap { seen: Option<&'a Rev> },
+    /// The user's one tap for several in-repo plans.
+    Batch { seen: &'a Rev },
+    /// `judged` is the step as the stand-in read it.
+    StandIn { judged: &'a Map<String, Value> },
+}
+
 /// The user's Approve tap: `ok` on a planned step. Only the page's route calls this.
 pub fn approve(dir: &Path, id: &str) -> Result<(), TreeError> {
-    set_ok(dir, id, None)
+    set_ok(dir, id, Approve::Tap { seen: None })
+}
+
+/// The Approve tap on a row of "Waiting on you": refused when the step differs from the one the row drew.
+pub fn approve_seen(dir: &Path, id: &str, seen: &Rev) -> Result<(), TreeError> {
+    set_ok(dir, id, Approve::Tap { seen: Some(seen) })
+}
+
+/// One step of the batch tap: the same `ok`, marked `batch`, only on a step that is still as drawn and may be batched.
+pub fn approve_batch(dir: &Path, id: &str, seen: &Rev) -> Result<(), TreeError> {
+    set_ok(dir, id, Approve::Batch { seen })
 }
 
 /// The loop's stand-in approves (`job loop approve`): the same `ok`, marked `by`, which the user's tap never carries.
 /// `judged` is the step as the stand-in read it: one that differs now is not approved.
 pub fn approve_by_standin(dir: &Path, id: &str, judged: &Map<String, Value>) -> Result<(), TreeError> {
-    set_ok(dir, id, Some(("stand-in", judged)))
+    set_ok(dir, id, Approve::StandIn { judged })
 }
 
-fn set_ok(dir: &Path, id: &str, by: Option<(&str, &Map<String, Value>)>) -> Result<(), TreeError> {
+fn set_ok(dir: &Path, id: &str, how: Approve) -> Result<(), TreeError> {
     update(dir, id, |o| {
         if o.get("state").and_then(Value::as_str) != Some("planned") {
             return Err(TreeError::Refused(format!("step \"{id}\" is not planned: there is nothing to approve")));
         }
+        let changed = || TreeError::Refused(format!("step \"{id}\" changed since it was shown: it is not approved"));
         let mut ok = json!({"at": now_iso()?});
-        if let Some((by, judged)) = by {
-            if o != judged {
-                return Err(TreeError::Refused(format!("step \"{id}\" changed while it was judged: it is not approved")));
+        match how {
+            Approve::Tap { seen } => {
+                if seen.is_some_and(|r| *r != batch::rev(o)) {
+                    return Err(changed());
+                }
             }
-            ok["by"] = json!(by);
+            Approve::Batch { seen } => {
+                if *seen != batch::rev(o) {
+                    return Err(changed());
+                }
+                if let Some(why) = batch::why_not(o) {
+                    return Err(TreeError::Refused(format!("step \"{id}\" {why}")));
+                }
+                ok["batch"] = json!(true);
+            }
+            Approve::StandIn { judged } => {
+                if o != judged {
+                    return Err(TreeError::Refused(format!("step \"{id}\" changed while it was judged: it is not approved")));
+                }
+                ok["by"] = json!("stand-in");
+            }
         }
         o.insert("ok".into(), ok);
         Ok(())

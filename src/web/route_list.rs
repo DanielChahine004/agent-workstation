@@ -75,6 +75,8 @@ pub static ROUTES: &[Route] = &[
     g("/api/tree/<project>/step/<id>", "view", "One step of a decision tree.", "/api/tree/demo/step/root"),
     p("/api/tree/<project>/step/<id>/approve", "never", "The user's Approve tap on a planned step.", &[], "/api/tree/demo/step/root/approve", ""),
     p("/api/tree/<project>/step/<id>/answer", "light", "The user's answer to a step that waits.", &[("text", "string", true)], "/api/tree/demo/step/root/answer", "{}"),
+    p("/api/tree/approve-batch", "never", "The user's one tap approving several in-repo plans.", &[("steps", "array", true)], "/api/tree/approve-batch", "{}"),
+    p("/api/wait-item/<project>/<id>/done", "never", "The page's Done on an item of plan/waiting.jsonl.", &[], "/api/wait-item/demo/x/done", ""),
     g("/api/loop/<project>/decisions", "view", "What the loop's stand-in decided and parked for a project.", "/api/loop/demo/decisions"),
     p("/api/loop/<project>", "weighty", "Switch a project's loop on until a time (at most 24 h ahead) or off.", &[("on", "boolean", true), ("until", "number", false)], "/api/loop/demo", "{}"),
     p("/api/loop/<project>/overrule", "light", "Overrule a loop decision, or answer a parked question.", &[("id", "string", true), ("text", "string", false)], "/api/loop/demo/overrule", "{}"),

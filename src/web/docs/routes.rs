@@ -270,6 +270,22 @@ pub fn post(app: &Arc<App>, req: &Req) -> Option<Out> {
         };
         return Some(Out::json(200, &json!({"ok": true, "marked": docs.track().mark_seen(&name, &text, Some(&want))})));
     }
+    if path == "/api/tree/approve-batch" {
+        if is_shadow() {
+            return Some(shadow_refusal());
+        }
+        let out = super::tree::batch(docs, req);
+        app.wake();
+        return Some(out);
+    }
+    if let Some(m) = rx!(r"^/api/wait-item/([^/]+)/([^/]+)/done$").captures(&path) {
+        if is_shadow() {
+            return Some(shadow_refusal());
+        }
+        let out = super::tree::item_done(docs, &m[1], &m[2]);
+        app.wake();
+        return Some(out);
+    }
     if let Some(m) = rx!(r"^/api/tree/([^/]+)/step/([^/]+)/(approve|answer)$").captures(&path) {
         if is_shadow() {
             return Some(shadow_refusal());

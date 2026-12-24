@@ -1092,6 +1092,22 @@ dialog.sheet:not([open]) { display: none; }
 /* Open questions: what the agents asked and nobody answered yet. Amber = still waiting on you. */
 .noq { display: none !important; }
 /* Waiting on you (Map pill -> sheet): project cards, each a header with its count, then sessions with one-line items */
+.wsum { margin: 0 0 8px; }
+.wg { border: 1px solid var(--line); border-radius: 12px; padding: 6px 12px; background: var(--panel); margin-bottom: 10px; min-width: 0; }
+.wgh { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 0 6px; }
+.wgt { margin: 0; font-size: 0.95rem; font-weight: 700; }
+.wn { color: var(--muted); font-size: 0.85rem; }
+.wbatch { margin-left: auto; min-height: 44px; padding: 0 12px; border: 1px solid var(--accent); border-radius: 10px; background: color-mix(in srgb, var(--accent) 12%, var(--panel)); color: var(--ink); font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
+.wr { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--line); padding: 8px 0; min-width: 0; }
+button.wr { width: 100%; border-width: 1px 0 0; border-radius: 0; background: none; color: var(--ink); text-align: left; font: inherit; cursor: pointer; }
+.wm { display: flex; flex-direction: column; flex: 1; min-width: 0; font-size: 0.9rem; }
+button.wm { min-height: 44px; border: 0; padding: 0; background: none; color: var(--ink); text-align: left; font: inherit; font-size: 0.9rem; cursor: pointer; }
+.wp, .ws { font-size: 0.78rem; color: var(--muted); }
+.ww, .ws, .wp { overflow-wrap: anywhere; }
+.w1 { flex: none; font-size: 0.72rem; color: var(--muted); border: 1px dashed var(--line); border-radius: 8px; padding: 2px 6px; }
+.wacts { flex: none; display: flex; flex-direction: column; align-items: flex-end; }
+.wb { flex: none; display: inline-flex; align-items: center; justify-content: flex-end; min-height: 44px; min-width: 44px; padding: 0 4px; background: none; border: 0; color: var(--accent); font: inherit; font-weight: 600; font-size: 0.85rem; text-decoration: none; cursor: pointer; }
+.wg + .wproj { margin-top: 10px; }
 .wproj { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; min-width: 0; }
 .wph { display: flex; align-items: baseline; gap: 8px; margin: 0 0 4px; font-size: 0.95rem; font-weight: 700; }
 .wph span { font-size: 0.78rem; font-weight: 600; color: var(--queue); }
@@ -1099,8 +1115,6 @@ dialog.sheet:not([open]) { display: none; }
 .wses .wsn { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .wses .aopen { margin: -6px -6px -6px 0; }
 .wrow { display: flex; align-items: center; gap: 10px; padding: 0; border-top: 1px solid var(--line); font-size: 0.9rem; min-width: 0; color: var(--ink); text-decoration: none; }
-button.wstep { width: 100%; min-height: 48px; border-width: 1px 0 0; border-radius: 0; background: none; text-align: left; font: inherit; font-size: 0.9rem; cursor: pointer; }
-.wstep .wact { flex: none; font-size: 0.82rem; font-weight: 600; color: var(--accent); }
 .wproj + .wproj { margin-top: 10px; }
 .wrow .wt { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 6px 0; }
 .wrow .wa { flex: none; font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -4988,9 +5002,30 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     for (const i of wDone) if (!ids.has(i)) wDone.delete(i);
     return all.filter((w) => !wDone.has(w.id));
   };
-  // the decision trees' steps that need an answer or the Approve tap: [{project, label, steps: [{id, q, ask}]}] (plan_docs[].tree_steps)
-  const waitTrees = (st) => (Array.isArray(st.plan_docs) ? st.plan_docs : []).filter((d) => Array.isArray(d.tree_steps) && d.tree_steps.length).map((d) => ({ project: d.name, label: d.label || d.name, steps: d.tree_steps }));
-  const waitCount = (st) => waitList(st).length + waitTrees(st).reduce((k, p) => k + p.steps.length, 0);
+  // The whole list, by what the user does: open selector questions and tree steps that ask (Answer), plans without an OK (Approve),
+  // the projects' plan/waiting.jsonl items (Review; Reply or fetch), then the correspondence files' items. The Map's pill counts
+  // exactly these rows. wHide: outside items just ticked off and plans just approved, hidden until the server no longer sends them.
+  const wHide = new Set();
+  const waitGroups = (st) => {
+    const docs = Array.isArray(st.plan_docs) ? st.plan_docs : [], seen = new Set(), g = { answer: [], approve: [], review: [], reply: [], bad: [] };
+    const shown = (k) => { seen.add(k); return !wHide.has(k); };
+    for (const x of (st.questions && Array.isArray(st.questions.open) ? st.questions.open : []))
+      for (const q of x.questions || []) g.answer.push({ t: "q", proj: x.agent || "An agent", what: q.question });
+    for (const d of docs) {
+      const label = d.label || d.name;
+      for (const x of d.tree_steps || []) {
+        if (x.ask) g.answer.push({ t: "step", pj: d.name, proj: label, id: x.id, what: x.q });
+        else if (shown(JSON.stringify(["p", d.name, x.id, x.rev]))) g.approve.push({ pj: d.name, proj: label, id: x.id, what: x.q, decides: x.decides, rev: x.rev, batch: x.batch === true });
+      }
+      for (const w of d.wait_items || []) if (shown(JSON.stringify(["i", d.name, w.id, w.t])))
+        g[w.kind === "answer" ? "answer" : w.kind === "review" ? "review" : "reply"].push({ t: "item", pj: d.name, proj: label, id: w.id, what: w.title, url: w.url, file: w.file, others: w.reaches_others, key: JSON.stringify(["i", d.name, w.id, w.t]), kind: w.kind });
+      if (d.wait_items_error) g.bad.push({ proj: label, what: d.wait_items_error });
+    }
+    if (docs.length) for (const k of wHide) if (!seen.has(k)) wHide.delete(k);
+    return g;
+  };
+  const waitCount = (st) => waitList(st).length + Object.values(waitGroups(st)).reduce((k, rows) => k + rows.length, 0);
+  const waitQs = (st) => (st.questions && Array.isArray(st.questions.open) ? st.questions.open : []).reduce((k, x) => k + (x.questions || []).length, 0);
   const wAge = (s) => { s = Math.max(0, s); return s < 90 ? "now" : s < 3600 ? Math.round(s / 60) + " min" : s < 86400 ? Math.round(s / 3600) + " h" : Math.round(s / 86400) + " d"; };
   const waitModel = (st) => {   // [{label, n, ses: [{id, name, open_url, rows: [{id, text, t}]}]}], projects and sessions in order of their oldest row
     const projs = new Map();
@@ -5008,15 +5043,66 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     return [...projs.values()].map((p) => ({ label: p.label, n: p.n, ses: [...p.ses.values()].map((se) => ({ ...se, rows: se.rows.sort((a, b) => a.t - b.t) })).sort((a, b) => oldest(a.rows) - oldest(b.rows)) }))
       .sort((a, b) => Math.min(...a.ses.map((x) => oldest(x.rows))) - Math.min(...b.ses.map((x) => oldest(x.rows))));
   };
+  const wMain = (r) => `<span class="wp">${esc(r.proj)}</span><span class="ww">${esc(r.what)}</span>${r.decides ? `<span class="ws">decides: ${esc(r.decides)}</span>` : ""}`;
+  const wOne = `<span class="w1">one at a time</span>`;
+  const wRow = (r) => {
+    const step = `data-wtree="${esc(r.pj)}" data-step="${esc(r.id)}"`;
+    if (r.t === "q" || r.t === "step") return `<button type="button" class="wr" ${r.t === "q" ? "data-wq" : step}><span class="wm">${wMain(r)}</span><span class="wb">Answer</span></button>`;
+    if (r.t === "item") {
+      const name = r.kind === "reply" ? "Read draft" : "Open";
+      const link = r.url && /^https:\/\//.test(r.url) ? `<a class="wb" href="${esc(r.url)}" target="_blank" rel="noopener">${name}</a>` : r.file ? fileA(r.pj, r.file, `<span class="wb">${name}</span>`) : "";
+      return `<div class="wr" data-item="${esc(r.id)}"><div class="wm">${wMain(r)}</div>${r.others ? wOne : ""}<div class="wacts">${link}<button type="button" class="wb" data-witem="${esc(r.id)}" data-pj="${esc(r.pj)}" data-key="${esc(r.key)}">Done</button></div></div>`;
+    }
+    if (!r.batch) return `<button type="button" class="wr" ${step}><span class="wm">${wMain(r)}</span>${wOne}<span class="wb">Open</span></button>`;
+    return `<div class="wr"><button type="button" class="wm" ${step}>${wMain(r)}</button><button type="button" class="wb" data-wok="${esc(r.pj)}" data-id="${esc(r.id)}" data-rev="${esc(r.rev)}">Approve</button></div>`;
+  };
+  const wGroup = (title, rows, extra) => rows.length ? `<section class="wg"><div class="wgh"><h3 class="wgt">${title}</h3><span class="wn">${rows.length}</span>${extra || ""}</div>${rows.map(wRow).join("")}</section>` : "";
   function renderWait(st) {
     const T = st.t, ok = (u) => /^https:\/\//.test(u || "");
     const html = waitModel(st).map((p) => `<article class="wproj"><h3 class="wph">${esc(p.label)}<span>${p.n}</span></h3>${p.ses.map((se) =>
       (se.name ? `<div class="wses"><span class="wsn">${esc(se.name)}</span>${ok(se.open_url) ? `<a class="aopen" href="${esc(se.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(se.name)} in Claude" title="Open in Claude"><span class="aoi">${SPARK}<span class="aol">Open in Claude</span></span></a>` : ""}</div>` : "") +
       se.rows.map((r) => `<div class="wrow"><span class="wt">${fileInline(r.md || r.text, { proj: r.pj })}</span><span class="wa">${esc(wAge(T - r.t))}</span><button type="button" class="wdone" data-wdone="${esc(r.id)}">Done</button></div>`).join("")).join("")}</article>`).join("");
-    const trees = waitTrees(st).map((p) => `<article class="wproj"><h3 class="wph">${esc(p.label)}<span>${p.steps.length}</span></h3>` + p.steps.map((x) =>
-      `<button type="button" class="wrow wstep" data-wtree="${esc(p.project)}" data-step="${esc(x.id)}"><span class="wt">${esc(x.q)}</span><span class="wact">${x.ask ? "Answer" : "See plan"} \u203a</span></button>`).join("") + "</article>").join("");
-    setHTML("wait-body", trees + html || `<div class="empty">Nothing is waiting on you.</div>`);
+    const g = waitGroups(st), n = waitCount(st), nb = g.approve.filter((r) => r.batch).length;
+    const groups = wGroup("Answer", g.answer) + wGroup("Approve a plan", g.approve, nb >= 2 ? `<button type="button" class="wbatch" data-wbatch>Approve the ${nb} in-repo plans</button>` : "")
+      + wGroup("Review", g.review) + wGroup("Reply or fetch", g.reply)
+      + g.bad.map((r) => `<section class="wg"><div class="wr"><div class="wm">${wMain(r)}</div></div></section>`).join("");
+    setHTML("wait-body", n ? `<p class="wn wsum">${n} item${n > 1 ? "s" : ""}</p>${groups}${html}` : `<div class="empty">Nothing is waiting on you.</div>`);
   }
+  const wRedraw = () => { const st = window.__lastStatus; if (st) { renderWait(st); renderPills(st); applyBadge(needsCount(st)); } };
+  const wPost = (url, body) => fetch(url, { method: "POST", headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+  const wApproved = (pj, id, rev) => wHide.add(JSON.stringify(["p", pj, id, rev]));
+  document.addEventListener("click", async (ev) => {
+    const b = ev.target.closest("[data-wq], [data-wok], [data-wbatch], [data-witem]");
+    if (!b || b.disabled) return;
+    if (b.hasAttribute("data-wq")) { openSheet({ t: "q" }); return; }
+    if (b.dataset.witem !== undefined) {
+      const { witem, pj, key } = b.dataset;
+      wHide.add(key); wRedraw();
+      try {
+        const r = await wPost(`/api/wait-item/${encodeURIComponent(pj)}/${encodeURIComponent(witem)}/done`);
+        if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 120)}`);
+      } catch (e) { wHide.delete(key); wRedraw(); toast("Not done: " + e.message); }
+      return;
+    }
+    b.disabled = true;
+    try {
+      if (b.dataset.wok !== undefined) {
+        const { wok, id, rev } = b.dataset;
+        const r = await wPost(`/api/tree/${encodeURIComponent(wok)}/step/${encodeURIComponent(id)}/approve`, { rev });
+        if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+        wApproved(wok, id, rev);
+      } else {
+        const steps = [...document.querySelectorAll("#wait-body [data-wok]")].map((x) => ({ project: x.dataset.wok, id: x.dataset.id, rev: x.dataset.rev }));   // what is drawn is what is sent
+        const r = await wPost("/api/tree/approve-batch", { steps });
+        if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+        const v = await r.json(), ok = new Set(v.approved.map((x) => JSON.stringify([x.project, x.id])));
+        for (const x of steps) if (ok.has(JSON.stringify([x.project, x.id]))) wApproved(x.project, x.id, x.rev);
+        toast(`Approved ${v.approved.length}` + (v.refused.length ? `. Not approved: ${v.refused.map((x) => `${x.project}: ${x.why}`).join("; ")}` : ""));
+      }
+    } catch (e) { toast("Not approved: " + e.message); }
+    b.disabled = false;
+    wRedraw();
+  });
   document.addEventListener("click", async (ev) => {   // Done: hide the item at once, then tell the server (every device then drops it)
     const b = ev.target.closest("[data-wdone]");
     if (!b) return;
@@ -5313,7 +5399,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   const needsCount = (st) => {
     const open = st.questions && Array.isArray(st.questions.open) ? st.questions.open : [], qs = new Set(open.map((x) => x.session));
     const ag = (st.agents || []).filter((a) => (a.needs_you || a.status === "waiting") && !qs.has(a.id)).length;
-    return (st.wait_pill === true ? waitCount(st) : 0) + open.reduce((k, x) => k + (x.questions || []).length, 0) + ag + bpNeed(st) + bpNewsList(st, bpModel(st)).length;
+    return (st.wait_pill === true ? waitCount(st) - waitQs(st) : 0) + open.reduce((k, x) => k + (x.questions || []).length, 0) + ag + bpNeed(st) + bpNewsList(st, bpModel(st)).length;
   };
   let badgeN = -1;
   function applyBadge(n) {   // only when the number changes
