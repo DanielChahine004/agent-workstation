@@ -1,5 +1,5 @@
 usage: job run [-h] [--why WHY] [--step ID] [--by BY] [--name NAME] [--project PROJECT]
-               [--cwd CWD] [--gpu] [--on MACHINE] [--code COMMIT] [--fetch GLOB] [--fetch-to DIR]
+               [--cwd CWD] [--gpu] [--gpu-mem GB] [--on MACHINE] [--code COMMIT] [--fetch GLOB] [--fetch-to DIR]
                [--share] [--eta ETA] [--review FILE] [--threads THREADS] [--after ID] [--hold] [--auto-ok]
                [--out PATH] [--disk SIZE] [--mem MEM] [--force-mem] [--queue] [--check] [--score]
                [--nice NICE] [--retry] [--follow | --wait]
@@ -19,10 +19,14 @@ options:
   --name NAME        short label (default: the command's first word)
   --project PROJECT  default: the ~/Code/<project> of a script named in the command, else of --cwd
   --cwd CWD          working directory (default: current; /mnt/c/.../Code/X maps to ~/Code/X)
-  --gpu              needs the GPU: waits for its turn, one GPU job at a time
+  --gpu              needs the GPU: waits for its turn, one GPU job at a time; with --on: only
+                     for a machine with gpu_only or gpu_pick, and takes that machine's GPU
+  --gpu-mem GB       with --gpu and --on a gpu_pick machine: the free memory the picked GPU needs
+                     (default: the machine's gpu_mem_gb, else 8); no free GPU fails the job, and
+                     it does not wait for one (--queue waits for this PC's memory only)
   --on MACHINE       run on a cluster machine from ~/.config/jobs/machines.toml (see --code,
                      --fetch); skips this PC's memory check and GPU queue; one --on job at a time
-                     per machine unless --share
+                     per machine unless --share; the machine's limits (README) can refuse the run
   --code COMMIT      with --on: the pushed commit to run (default: HEAD of the job's repo);
                      unpacked once into <root>/h_<short> on the machine
   --fetch GLOB       with --on: after success, copy <code>/results/GLOB back (repeatable); a

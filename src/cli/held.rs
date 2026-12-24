@@ -13,8 +13,8 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 /// What `job again` copies from an ended job: the request, never the outcome.
-const AGAIN_KEYS: [&str; 29] = [
-    "cmd", "cwd", "project", "name", "name_set", "why", "step", "step_short", "step_from", "by", "session", "eta", "gpu", "threads", "out", "disk", "mem_limit", "nice", "needs_ok", "review", "check", "score", "on", "code", "code_dir", "share", "fetch", "fetch_to", "run_cmd",
+const AGAIN_KEYS: [&str; 30] = [
+    "cmd", "cwd", "project", "name", "name_set", "why", "step", "step_short", "step_from", "by", "session", "eta", "gpu", "on_gpu", "threads", "out", "disk", "mem_limit", "nice", "needs_ok", "review", "check", "score", "on", "code", "code_dir", "share", "fetch", "fetch_to", "run_cmd",
 ];
 
 pub fn purpose(rec: &JobRecord) -> String {
@@ -23,9 +23,14 @@ pub fn purpose(rec: &JobRecord) -> String {
     crate::run::reason::clip(t, 80)
 }
 
+/// Whether the run takes a GPU: the PC's (`gpu`) or its `--on` machine's (`on_gpu`).
+fn uses_gpu(rec: &JobRecord) -> bool {
+    rec.bool("gpu") == Some(true) || rec.bool("on_gpu") == Some(true)
+}
+
 /// A held job needs the user's OK unless its flag says false; a GPU job always does.
 pub fn needs_ok(rec: &JobRecord) -> bool {
-    rec.bool("gpu") == Some(true) || rec.get("needs_ok").is_none_or(truthy)
+    uses_gpu(rec) || rec.get("needs_ok").is_none_or(truthy)
 }
 
 fn truthy(v: &Value) -> bool {
@@ -454,7 +459,7 @@ pub fn set_needs_ok(ctx: &Ctx, id: &str, value: bool) -> Res<(bool, String)> {
     if rec.state() != "held" {
         return Ok((false, format!("{id} is {}, not held", rec.state())));
     }
-    if !value && rec.bool("gpu") == Some(true) {
+    if !value && uses_gpu(&rec) {
         return Ok((false, format!("{id} uses the GPU: a GPU run starts only with your OK")));
     }
     rec.set("needs_ok", value);
@@ -527,6 +532,7 @@ mod tests {
         assert!(needs_ok(&rec(r#"{"id":"a","state":"held","needs_ok":true}"#)));
         assert!(!needs_ok(&rec(r#"{"id":"a","state":"held","needs_ok":false}"#)));
         assert!(needs_ok(&rec(r#"{"id":"a","state":"held","needs_ok":false,"gpu":true}"#)));
+        assert!(needs_ok(&rec(r#"{"id":"a","state":"held","needs_ok":false,"on_gpu":true}"#)), "a machine's GPU needs the OK too");
     }
 
     fn world(items: &[&str]) -> impl Fn(&str) -> Option<JobRecord> {

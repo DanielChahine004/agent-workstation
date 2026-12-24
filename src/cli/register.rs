@@ -415,12 +415,18 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     let (hold, gpu) = (p.flag("hold"), p.flag("gpu"));
     let on_name = p.val("on").filter(|o| !o.is_empty()).map(String::from);
-    if on_name.is_none() && (p.val("code").is_some() || !p.all("fetch").is_empty() || p.val("fetch_to").is_some() || p.flag("share")) {
-        return die("job run: --code, --fetch, --fetch-to and --share only go with --on MACHINE");
+    if on_name.is_none() && (p.val("code").is_some() || !p.all("fetch").is_empty() || p.val("fetch_to").is_some() || p.flag("share") || p.val("gpu_mem").is_some()) {
+        return die("job run: --code, --fetch, --fetch-to, --share and --gpu-mem only go with --on MACHINE");
     }
-    if on_name.is_some() && gpu {
-        return die("job run: --gpu is the PC's GPU queue; with --on the job uses the machine's own GPUs (add --share to run beside other jobs there)");
-    }
+    // the machine's limits refuse the job here, before the retry guard and any ssh call
+    let machine = match &on_name {
+        Some(name) => {
+            let m = on::machine_for(&ctx.cfg.machines_file, &ctx.cfg.never_on, name)?;
+            let pick = on::check_asks(&m, gpu, p.val("gpu_mem"), p.int("threads").filter(|t| *t != 0))?;
+            Some((m, pick))
+        }
+        None => None,
+    };
     if (p.flag("needs_ok") || p.flag("auto_ok")) && !hold {
         return die("job run: --auto-ok and --needs-ok only go with --hold");
     }
@@ -492,15 +498,12 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     let mut on_rec: Vec<(&str, Value)> = Vec::new();
     let mut cmd = cmd;
     let mut threads = threads;
-    if let Some(name) = &on_name {
-        let m = on::machine_for(&ctx.cfg.machines_file, &ctx.cfg.never_on, name)?;
+    if let (Some(name), Some((m, pick))) = (&on_name, machine) {
         let commit = on::resolve_code(&cwd, p.val("code").filter(|c| !c.is_empty()))?;
         let (code_dir, m_threads) = on::prepare_code(&["ssh"], &m, &cwd, &commit)?;
-        // the machine's threads, not the PC's: half of them unless --threads says
-        threads = match p.int("threads").filter(|t| *t != 0) {
-            Some(t) => t,
-            None => i64::from((m_threads / 2).max(1)),
-        };
+        // the machine's threads, not the PC's: half of them unless --threads or the machine's max_threads says
+        let asked = p.int("threads").filter(|t| *t != 0).map(u32::try_from).transpose().map_err(|e| Fail::from(crate::core::Error::Other(format!("job run: --threads: {e}"))))?;
+        threads = i64::from(on::threads_for(&m, m_threads, asked));
         let fetch_to = match p.val("fetch_to").filter(|d| !d.is_empty()) {
             Some(d) => {
                 let ex = if let Some(rest) = d.strip_prefix("~/") { ctx.home.join(rest).display().to_string() } else { d.to_string() };
@@ -517,7 +520,11 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             ("fetch_to", fetch_to),
             ("run_cmd", json!(cmd)),
         ];
-        cmd = on::remote_command(&m, &code_dir, &project, threads as u32, &words, 5);
+        if gpu {
+            // the machine's GPU, not the PC's: the record's `gpu` (the PC's GPU queue) stays false
+            on_rec.push(("on_gpu", json!(true)));
+        }
+        cmd = on::remote_command(&m, &code_dir, &project, threads as u32, &words, 5, &on::Asks { pick, disk });
     }
     let mut after: Vec<String> = Vec::new();
     for key in p.all("after") {
@@ -540,7 +547,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         ctx.state.log_refusal("run", Some(project.as_str()), None, &never);
         return die(format!("job run: refused: {never}."));
     }
-    if !hold && after.is_empty() && !gpu && !force_mem && !queue {
+    if !hold && after.is_empty() && !(gpu && on_name.is_none()) && !force_mem && !queue {
         // a queued job (--after, --gpu, --queue) waits for memory instead
         let kept = memcheck::promised(&jobs, "", when::now(), &|cg| crate::run::cgroup::held_or_gone(cg, be.cgroup_held(cg)));
         if let Some(why) = memcheck::problem(&probe, &reading, &need, kept) {
@@ -565,7 +572,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     let mut rec = JobRecord::from_value(json!({
         "id": id, "name": name, "name_set": p.val("name").is_some_and(|n| !n.is_empty()) || on_name.is_some(),
         "project": project, "by": by, "session": crate::core::config::real_env("CLAUDE_CODE_SESSION_ID"),
-        "why": why, "eta": eta, "cmd": cmd, "cwd": cwd.display().to_string(), "gpu": gpu, "threads": threads,
+        "why": why, "eta": eta, "cmd": cmd, "cwd": cwd.display().to_string(), "gpu": gpu && on_name.is_none(), "threads": threads,
         "mem_limit": mem, "nice": nice, "after": after, "state": if hold { "held" } else { "starting" },
         "submitted": when::now(), "log": ctx.state.log_path(&id).display().to_string(), "slice": ctx.slice_for(&project),
     }))?;

@@ -129,11 +129,26 @@ job run --on node1 [--code COMMIT] [--fetch 'GLOB' --fetch-to DIR] [--share] --w
   env_files = ["pixi.toml", "pixi.lock"]   # must match the newest code folder, else refused
   env = { PIXI_CACHE_DIR = "/tmp/pixi-cache-$USER" }   # optional; $NAME expands on the machine
   ```
+- All keys of a machine's table (`ssh` and `root` are required; GB means 1024^3 bytes):
+
+  | Key | Default | Effect |
+  |---|---|---|
+  | `ssh` | | The ssh alias. |
+  | `root` | | Working root on the machine. |
+  | `pixi` | `~/.pixi/bin/pixi` | The machine's pixi. |
+  | `env_files` | `["pixi.toml", "pixi.lock"]` | Files that must match the newest code folder, else refused. |
+  | `env` | none | Variables exported before the command. |
+  | `gpu_only` | `false` | A job without `--gpu` is refused. |
+  | `max_threads` | none | A job gets `min(machine's threads, max_threads)`; a larger `--threads` is refused. Overrides thread variables in `env`. |
+  | `gpu_pick` | `false` | Before a `--gpu` job starts, takes the lowest-numbered GPU with no other user's process and enough free memory (`CUDA_VISIBLE_DEVICES`); none free fails the job, naming why. It does not wait for one. |
+  | `gpu_mem_gb` | `8` | Free GPU memory `gpu_pick` needs, unless `--gpu-mem` says. |
+  | `local_scratch` | `false` | `TMPDIR`, `XDG_CACHE_HOME` and `PIXI_CACHE_DIR` are `/tmp/$USER-job-<job ID>` on the machine, removed at the end; overrides them in `env`. |
+  | `min_free_gb` | none | A run is refused when the disk of `root` has less free than this, or than the job's `--disk`. The check runs when the job starts, after the code copy. |
 - `--code` (default: HEAD of the job's repo; must be pushed) is unpacked once into `<root>/h_<short>`; the command runs in `<root>/<project>` under `pixi run --frozen` with `JOB_CODE` set to the code folder.
 - `$JOB_CODE` and `$HOME` in the command's words expand on the machine (`-- python '$JOB_CODE/run.py'`); for any other shell feature, wrap the command in `bash -c '...'`.
 - `--fetch GLOB` copies `<code>/results/GLOB` back after success; a failed copy fails the job.
 - Config keys for the cluster: `cluster_nodes` (`JOB_CLUSTER_NODES`, comma-separated ssh aliases; default none, so the Map shows no cluster view), `cluster_label` (`JOB_CLUSTER_LABEL`, default `CLUSTER`) and `never_on` (`JOB_NEVER_ON`: machines `--on` refuses, whatever the machine list says). `command_never` (`JOB_COMMAND_NEVER`, a list of text; default none) names addresses a command card may never push to, for example `github.com/OWNER/`. `coordinator_session` (`JOB_COORDINATOR_SESSION`, default `Coordinator`) is the title of the one session the nudge never messages. `[project_aliases]` maps an old project folder name to its current name for display.
-- One `--on` job at a time per machine, in queue order; `--share` runs beside the others. `--gpu` with `--on` is refused.
+- One `--on` job at a time per machine, in queue order; `--share` runs beside the others. `--gpu` with `--on` is refused unless the machine has `gpu_only` or `gpu_pick`.
 - The command runs detached on the machine (log and exit code in `<root>/<project>/.job/<job ID>/`), so a lost link ends the job here but not the run there. `job reattach ID` starts a job that follows that run to its end and fetches its results. `job stop` stops the run on the machine too.
 
 </details>

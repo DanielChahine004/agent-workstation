@@ -156,7 +156,7 @@ impl Drop for Fx {
 fn run_help_lists_the_on_options() {
     let fx = Fx::new("help");
     let h = text(&fx.job(&["run", "--help"]).stdout);
-    for o in ["--on MACHINE", "--code COMMIT", "--fetch GLOB", "--fetch-to DIR", "--share"] {
+    for o in ["--on MACHINE", "--gpu-mem GB", "--code COMMIT", "--fetch GLOB", "--fetch-to DIR", "--share"] {
         assert!(h.contains(o), "{o} missing from:\n{h}");
     }
 }
@@ -184,6 +184,40 @@ fn refusals_name_the_cause_and_register_nothing() {
     let (o, _) = fx.run(&["--on", "node1"], &["true"]);
     assert!(text(&o.stderr).contains("is not pushed"), "{}", text(&o.stderr));
     assert!(!fx.state.join("jobs").exists() || std::fs::read_dir(fx.state.join("jobs")).unwrap().count() == 0, "a refused run leaves no record");
+}
+
+#[test]
+fn a_shared_machines_limits_refuse_before_anything_is_sent_there() {
+    let mut fx = Fx::new("limits");
+    let base = std::fs::read_to_string(&fx.cfg).unwrap();
+    std::fs::write(&fx.cfg, format!("{base}gpu_only = true\nmax_threads = 2\n")).unwrap();
+    let cases: [(&[&str], &str); 4] = [
+        (&["--on", "node1"], "machine node1 takes only GPU jobs (gpu_only): add --gpu"),
+        (&["--on", "node1", "--gpu", "--threads", "3"], "max_threads = 2"),
+        (&["--on", "node1", "--gpu", "--gpu-mem", "4"], "gpu_pick"),
+        (&["--gpu-mem", "4"], "only go with --on MACHINE"),
+    ];
+    for (extra, want) in cases {
+        let (o, _) = fx.run(extra, &["true"]);
+        assert!(!o.status.success() && text(&o.stderr).contains(want), "{extra:?}: {}", text(&o.stderr));
+    }
+    assert!(!fx.state.join("jobs").exists() || std::fs::read_dir(fx.state.join("jobs")).unwrap().count() == 0, "a refused run leaves no record");
+    let made = std::fs::read_dir(fx.remote.join("w")).unwrap().count();
+    assert_eq!(made, 1, "no code was copied to the machine");
+}
+
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gpu_job_on_a_machine_takes_its_gpu_not_the_pcs_and_gets_the_capped_threads() {
+    let mut fx = Fx::new("ongpu");
+    let base = std::fs::read_to_string(&fx.cfg).unwrap();
+    std::fs::write(&fx.cfg, format!("{base}gpu_only = true\nmax_threads = 1\n")).unwrap();
+    let (o, id) = fx.run(&["--on", "node1", "--gpu", "--wait"], &["echo threads=$OMP_NUM_THREADS"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let s = fx.show(&id);
+    assert_eq!((s["gpu"].as_bool(), s["on_gpu"].as_bool(), s["threads"].as_i64()), (Some(false), Some(true), Some(1)), "{s}");
+    assert!(text(&fx.job(&["logs", &id]).stdout).contains("threads=1\n"));
 }
 
 // Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)

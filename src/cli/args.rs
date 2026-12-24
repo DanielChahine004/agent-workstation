@@ -143,6 +143,7 @@ pub static RUN: Spec = Spec {
         o(&["--project"], "project", Kind::Value),
         o(&["--cwd"], "cwd", Kind::Value),
         o(&["--gpu"], "gpu", Kind::Flag),
+        o(&["--gpu-mem"], "gpu_mem", Kind::Value),
         o(&["--on"], "on", Kind::Value),
         o(&["--code"], "code", Kind::Value),
         o(&["--fetch"], "fetch", Kind::Append),
