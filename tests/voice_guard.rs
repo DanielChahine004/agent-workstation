@@ -91,7 +91,9 @@ fn the_folder_is_private_and_the_settings_name_the_hook() {
     let exe = Path::new("/opt/x/job");
     let s: Value = serde_json::from_str(&job::web::voice_guard::settings(job::web::nudge::Side::Wsl, exe, Path::new("/s/vg/t1"), None).unwrap()).unwrap();
     let h = &s["hooks"]["PreToolUse"][0];
-    assert_eq!((h["matcher"].clone(), h["hooks"][0]["type"].clone(), h["hooks"][0]["command"].clone()), (json!("*"), json!("command"), json!(guarded("/usr/bin/timeout -k 5 30 /opt/x/job _voice-guard /s/vg/t1"))));
+    // macOS has no /usr/bin/timeout: the hook's own limit is the only one there
+    let own_limit = if cfg!(target_os = "linux") { "/usr/bin/timeout -k 5 30 " } else { "" };
+    assert_eq!((h["matcher"].clone(), h["hooks"][0]["type"].clone(), h["hooks"][0]["command"].clone()), (json!("*"), json!("command"), json!(guarded(&format!("{own_limit}/opt/x/job _voice-guard /s/vg/t1")))));
     let w: Value = serde_json::from_str(&job::web::voice_guard::settings(job::web::nudge::Side::Windows, exe, Path::new("/s/vg/t1"), Some("Ubuntu")).unwrap()).unwrap();
     assert_eq!(w["hooks"]["PreToolUse"][0]["hooks"][0]["command"], json!(guarded("/usr/bin/timeout -k 5 30 wsl.exe -d Ubuntu --exec //opt/x/job _voice-guard //s/vg/t1")));
     // Claude Code's own limit on a hook lets the call through unless the hook says `onFailure: block` (its hooks reference)
@@ -287,6 +289,10 @@ fn a_hook_command_that_cannot_run_the_guard_denies() {
     let mut wrong = vec![];
     for (name, stand_in, want) in cases {
         for side in [Side::Windows, Side::Wsl] {
+            // the Windows side is Git Bash's /usr/bin/timeout running wsl.exe; a Mac has neither that side nor that program
+            if cfg!(target_os = "macos") && matches!(side, Side::Windows) {
+                continue;
+            }
             let dir = scratch(&format!("cmd_{}_{}", name.replace(' ', "_"), matches!(side, Side::Windows)));
             // the program the command starts: wsl.exe from PATH on Windows, the guard binary by its path on the WSL side
             let exe = dir.join(if matches!(side, Side::Windows) { "wsl.exe" } else { "job" });
