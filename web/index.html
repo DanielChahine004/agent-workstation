@@ -389,6 +389,7 @@ details summary { cursor: pointer; list-style: none; font-size: 0.82rem; color: 
 details summary::-webkit-details-marker { display: none; }
 details summary::before { content: "▸"; font-size: 0.7rem; }
 details[open] summary::before { content: "▾"; }
+details.onscript:not([open]) > summary::before { content: "▸"; }   /* a closed fold inside the open Details */
 pre { margin: 6px 0 0; background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-family: var(--f-mono);
   font-size: 0.76rem; line-height: 1.45; max-height: 340px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
 .empty { background: var(--panel); border: 1px dashed var(--line); border-radius: var(--r); padding: 14px; color: var(--muted); font-size: 0.9rem; }
@@ -6133,6 +6134,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     live.sort((a, b) => order[a.state] - order[b.state] || a.submitted - b.submitted);
     setText("gpuq", st.gpu_queue.length ? `${st.gpu_queue.length} ${st.gpu_queue.length === 1 ? "job" : "jobs"} waiting for the GPU` : "");
     const open = new Set([...document.querySelectorAll("#jobs details[open]")].map((d) => d.dataset.id));
+    const openScripts = new Set([...document.querySelectorAll("#jobs details.onscript[open]")].map((d) => d.dataset.script));
     const logs = new Map([...document.querySelectorAll("#jobs pre.log")].map((p) => [p.dataset.id, p.textContent]));
     setHTML("jobs", live.length ? live.map((j) => {
       const thr = j.threads || 1, now = j.cpu_now;
@@ -6174,6 +6176,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         <details data-id="${esc(j.id)}"${open.has(j.id) ? " open" : ""}>
           <summary>Details</summary>
           <pre>${esc(j.cmd)}\n\ncwd ${esc(j.cwd)}</pre>
+          ${j.on_script ? `<details class="onscript" data-script="${esc(j.id)}"${openScripts.has(j.id) ? " open" : ""}><summary>What the tool ran on ${esc(j.on)}</summary><pre>${esc(j.on_script)}</pre></details>` : ""}
           <div style="margin-top:8px"><button type="button" data-log="${esc(j.id)}">${logs.has(j.id) ? "Reload log" : "Show last 200 log lines"}</button></div>
           ${logs.has(j.id) ? `<pre class="log" data-id="${esc(j.id)}">${esc(logs.get(j.id))}</pre>` : ""}
           ${ctl}

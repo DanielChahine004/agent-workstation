@@ -437,7 +437,10 @@ fn a_lost_link_fails_the_job_but_not_the_run_and_reattach_follows_it_and_fetches
     // run again, the follower is a fresh run of the original, in a run folder of its own
     let a = text(&fx.job(&["again", &new]).stdout);
     let again = a.split_whitespace().next().unwrap().to_string();
-    let cmd = fx.show(&again)["cmd"].as_str().unwrap().to_string();
+    // `job show` prints the words the user gave; the script the runner starts is the record's `cmd`
+    let rec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(fx.state.join("jobs").join(format!("{again}.json"))).unwrap()).unwrap();
+    assert_eq!(fx.show(&again)["cmd"], rec["run_cmd"]);
+    let cmd = rec["cmd"].as_str().unwrap().to_string();
     assert!(cmd.contains("\"J=$JOB_ID; \"") && !cmd.contains(&format!("J={id}")), "{cmd}");
     let _ = fx.job(&["stop", &again]);
     // a job that is not a cluster job is refused by name

@@ -5,6 +5,7 @@ use super::ctx::{Ctx, Res};
 use super::register::{lockout_of, scoring_inside_job};
 use crate::core::record::JobRecord;
 use crate::core::state::{write_atomic, Mode};
+use crate::core::units::JobMem;
 use crate::core::{when, Error};
 use crate::run::env::{ensure_pyhook, make_env, scrub_env};
 use crate::run::backend::stamp;
@@ -419,6 +420,12 @@ pub fn again_job(ctx: &Ctx, id: &str, notes: &mut Vec<String>) -> Res<(bool, Str
     if src.bool("score") == Some(true) {
         if let Some(why) = scoring_inside_job(ctx)? {
             return Ok((false, why));
+        }
+    }
+    // a record written before `job run` checked --mem may hold a limit no job can start under
+    if let Some(m) = src.str("mem_limit").filter(|m| !m.is_empty()) {
+        if let Err(e) = JobMem::parse(m) {
+            return Ok((false, format!("{id} cannot run again: {e} (submit it with job run)")));
         }
     }
     let new = when::new_job_id()?;

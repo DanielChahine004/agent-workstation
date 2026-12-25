@@ -5,7 +5,7 @@ use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res, TEST_PREFIX};
 use super::text::{job_name, plain_problems, shlex_join, shlex_split};
 use crate::core::record::{is_job_id, JobRecord};
 use crate::core::tree::{self, TreeError};
-use crate::core::units::parse_size;
+use crate::core::units::{parse_size, JobMem};
 use crate::core::when::{self, eta_seconds};
 use crate::run::backend::stamp;
 use crate::run::env::{ensure_pyhook, job_path, make_env, scrub_env};
@@ -16,7 +16,6 @@ use crate::run::on;
 use crate::run::platform;
 use crate::run::progcheck;
 use crate::run::reason::{failure_reason, record_commands, tail_text};
-use regex::Regex;
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 
@@ -465,8 +464,8 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     };
     let mem = p.val("mem").map(String::from);
     if let Some(m) = mem.as_deref().filter(|m| !m.is_empty()) {
-        if !Regex::new(r"^\d+(\.\d+)?[KMGT]?$").expect("fixed").is_match(m) {
-            return die("job run: --mem like 8G");
+        if let Err(e) = JobMem::parse(m) {
+            return die(format!("job run: {e}"));
         }
     }
     let disk = match p.val("disk").filter(|d| !d.is_empty()) {

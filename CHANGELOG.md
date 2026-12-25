@@ -5,6 +5,7 @@
 - `job` builds on macOS again.
 - A push from a command card no longer deletes or moves a branch here with git 2.56.
 
+- A `job run --on` job shows the command you gave (the job's Details, `job show`, `job ls --json`, the log header); the generated ssh script is in a closed fold and in the log. Its name is the program, past leading pixi options, `env` and `NAME=value` words.
 - A job started while an update replaces `job` still starts (it failed with `Failed to find executable .../job (deleted)`). A removed binary is named as removed.
 - `job step list --ready` leaves out a step that already has a live run, or a held one that may start by itself, and names the run.
 - A `job run --after` job that waits says for which job, about how many minutes that has left, and how many more.

@@ -3,7 +3,7 @@
 
 use super::ctx::{Ctx, Res};
 use super::held::{dead_dep, disk_getter};
-use super::text::{fail_kind, job_name};
+use super::text::{fail_kind, job_name, show_on};
 use crate::core::record::JobRecord;
 use crate::core::state::JobCache;
 use crate::core::{when, Error};
@@ -741,6 +741,12 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: &mut GpuCache) -> Res<S
     projects.sort_by_key(|p| std::cmp::Reverse(p.cpu_now + p.unmanaged_cpu));
     let gpu_queue: Vec<String> = jobs.iter().filter(|j| j.bool("gpu") == Some(true) && matches!(j.state(), "starting" | "queued")).map(|j| j.id().to_string()).collect();
     unmanaged.truncate(12);
+    // last, after all that reads the real command: the views show an --on job's own words, and its script under `on_script`
+    for j in shown.iter_mut() {
+        if let Some(script) = show_on(j) {
+            j.set("on_script", script);
+        }
+    }
     Ok(Status { t: now, machine, jobs: shown, gpu_queue, projects, unmanaged, bad_records: cur.bad, bad_files: cur.bad_files.clone() })
 }
 

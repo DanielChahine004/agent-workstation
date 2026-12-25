@@ -30,6 +30,43 @@ pub fn parse_size(s: &str) -> Result<u64> {
     Ok((n * mult) as u64)
 }
 
+/// The smallest memory limit a job can start under.
+pub const JOB_MEM_MIN: u64 = 16 << 20;
+
+/// A job's `--mem`, checked: a size of at least [`JOB_MEM_MIN`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobMem(u64);
+
+impl JobMem {
+    /// Upper-case K, M, G or T only, no spaces (the text goes to the unit's `MemoryMax` as written). A number with no unit
+    /// means bytes, so below the minimum it is refused as a forgotten unit.
+    pub fn parse(s: &str) -> Result<JobMem> {
+        let like = || Error::Parse("--mem like 8G".into());
+        if s != s.trim().to_ascii_uppercase() {
+            return Err(like());
+        }
+        let n = parse_size(s).map_err(|_| like())?;
+        if n >= JOB_MEM_MIN {
+            return Ok(JobMem(n));
+        }
+        if s.ends_with(['K', 'M', 'G', 'T']) {
+            let mb = JOB_MEM_MIN >> 20;
+            return Err(Error::Parse(format!("--mem {s} is below the {mb} MB a job needs to start; use at least --mem {mb}M")));
+        }
+        // the example keeps the number typed where it reads as GB or MB
+        let example = match n {
+            0 => "4G".to_string(),
+            1..128 => format!("{s}G"),
+            _ => format!("{s}M"),
+        };
+        Err(Error::Parse(format!("--mem {s} is {s} bytes; write a unit, for example --mem {example}")))
+    }
+
+    pub fn bytes(self) -> u64 {
+        self.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -41,6 +78,37 @@ mod tests {
         assert_eq!(parse_size("1.5K").unwrap(), 1536);
         assert_eq!(parse_size("100").unwrap(), 100);
         assert_eq!(parse_size("12G").unwrap(), 12_884_901_888);
+    }
+
+    #[test]
+    fn a_bare_job_memory_number_is_refused_with_the_unit_advice() {
+        for (s, hint) in [("4", "4G"), ("0", "4G"), ("512", "512M"), ("8000000", "8000000M")] {
+            let e = JobMem::parse(s).expect_err(s).to_string();
+            assert_eq!(e, format!("--mem {s} is {s} bytes; write a unit, for example --mem {hint}"));
+        }
+    }
+
+    #[test]
+    fn a_job_memory_under_16m_is_refused() {
+        for s in ["100K", "15M", "0G", "0.01G"] {
+            let e = JobMem::parse(s).expect_err(s).to_string();
+            assert_eq!(e, format!("--mem {s} is below the 16 MB a job needs to start; use at least --mem 16M"));
+        }
+    }
+
+    #[test]
+    fn a_job_memory_of_16m_or_more_is_accepted() {
+        // 1024-based, by hand: 16 * 2^20, 4 * 2^30
+        assert_eq!(JobMem::parse("16M").unwrap().bytes(), 16_777_216);
+        assert_eq!(JobMem::parse("4G").unwrap().bytes(), 4_294_967_296);
+        assert_eq!(JobMem::parse("16777216").unwrap().bytes(), 16_777_216);
+    }
+
+    #[test]
+    fn a_job_memory_that_is_not_a_size_is_refused() {
+        for s in ["8GB", "8g", " 8G", "lots"] {
+            assert_eq!(JobMem::parse(s).expect_err(s).to_string(), "--mem like 8G", "{s:?}");
+        }
     }
 
     #[test]

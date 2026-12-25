@@ -50,9 +50,9 @@ options:
   --out PATH         where the job writes its output (shown by `job ls --json`; sizes --disk)
   --disk SIZE        output size to expect, e.g. 20G: Start is refused if too little disk stays
                      free
-  --mem MEM          hard memory cap, e.g. 8G: the job is killed above it; also the need the start
-                     check uses (default: the largest peak of its last 3 runs, else 2G, 4G with
-                     --gpu)
+  --mem MEM          hard memory cap, e.g. 8G (a unit, at least 16M): the job is killed above it;
+                     also the need the start check uses (default: the largest peak of its last 3
+                     runs, else 2G, 4G with --gpu)
   --force-mem        start even if too little memory is free now (the start check would refuse or
                      keep it waiting)
   --queue            when too little memory is free now, register the job anyway: it waits and

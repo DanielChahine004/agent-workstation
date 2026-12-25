@@ -95,11 +95,67 @@ const SETUP: [&str; 14] = ["cd", "export", "source", ".", "set", "mkdir", "echo"
 const WRAPPERS: [&str; 11] = ["env", "nice", "ionice", "nohup", "time", "stdbuf", "exec", "command", "taskset", "chrt", "setsid"];
 const ARG_FLAGS: [&str; 15] = ["-n", "-c", "-u", "-e", "--environment", "--manifest-path", "-p", "--project", "--name", "-C", "-k", "--signal", "-i", "-o", "-n"];
 
+/// What a view shows of an `--on` job: the words given after `--`, the ssh script the tool made of them, and a name to put
+/// in place of a stored one that was made of pixi options.
+pub struct OnView {
+    pub command: String,
+    pub script: String,
+    pub name: Option<String>,
+}
+
+/// None for a job that did not run with `--on`.
+pub fn on_view(rec: &crate::core::record::JobRecord) -> Option<OnView> {
+    let on = rec.str("on").filter(|o| !o.is_empty())?;
+    let words = rec.str("run_cmd");
+    // a record written before the words were stored cannot show them: it says where the script is
+    // fallback: an old record has no `run_cmd`; the line says so and names where the script is
+    let command = words.map_or_else(|| format!("ran on {on} (generated script in the log)"), String::from);
+    // a name the tool made of leading pixi options (`-e engine`) is made again from the words
+    let name = words.filter(|_| rec.str("name").is_some_and(|n| n.starts_with('-'))).map(job_name);
+    // fallback: a record with no command has no script to show
+    Some(OnView { command, script: rec.str("cmd").unwrap_or("").to_string(), name })
+}
+
+/// Give an `--on` record, for a view only, the command and name of [`on_view`] in place of the script's; returns the script.
+pub fn show_on(j: &mut crate::core::record::JobRecord) -> Option<String> {
+    let v = on_view(j)?;
+    j.set("cmd", v.command);
+    if let Some(name) = v.name {
+        j.set("name", name);
+    }
+    Some(v.script)
+}
+
+/// How many words at the start of `t` are options of `pixi run`, which an `--on` command may begin with.
+fn pixi_options(t: &[String]) -> usize {
+    let mut i = 0;
+    while let Some(w) = t.get(i) {
+        i += match w.as_str() {
+            "-e" | "--environment" | "--manifest-path" => 2,
+            "--frozen" | "--no-install" | "--clean-env" => 1,
+            _ if w.starts_with("--environment=") || w.starts_with("--manifest-path=") => 1,
+            _ => break,
+        };
+    }
+    i.min(t.len())
+}
+
+/// `NAME=value`, whatever the value holds.
+fn assignment(w: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"^[A-Za-z_]\w*=").is_match(w)
+}
+
 /// Name of the first real step of a compound command (`cd x && python fit.py` -> `fit.py`), as Python's `job_name`.
 pub fn job_name(cmd: &str) -> String {
     // Python: an unbalanced quote leaves `t` empty and the name comes from the split on `;` / `&&` / `||`.
     // fallback: Python does the same: a command shlex cannot split is split another way
     let t = shlex_split(cmd).unwrap_or_default();
+    // leading pixi options are passed over only when a program follows them; else the name is made as before
+    let k = pixi_options(&t);
+    if k > 0 && t[k..].iter().any(|w| w != "env" && !assignment(w)) {
+        return job_name(&shlex_join(&t[k..]));
+    }
     if t.len() >= 3 && ["bash", "sh", "zsh"].contains(&path_name(&t[0])) && ["-c", "-lc", "-ec"].contains(&t[1].as_str()) {
         return job_name(&t[2]);
     }
@@ -143,7 +199,7 @@ fn step_name(cmd: &str) -> String {
             break;
         }
         let w = path_name(&t[i]);
-        if t[i].contains('=') && !t[i].starts_with('-') && w == t[i] {
+        if assignment(&t[i]) || (t[i].contains('=') && !t[i].starts_with('-') && w == t[i]) {
             i += 1;
         } else if WRAPPERS.contains(&w) {
             i = skip_opts(i + 1, &ARG_FLAGS);
@@ -460,6 +516,46 @@ mod tests {
     }
 
     // Expected values below come from running job.py's shlex.split / shlex.join / job_name / plain_problems / fail_kind.
+    #[test]
+    fn name_skips_pixi_options_env_and_assignments() {
+        // Expected names are the program each command runs, read off the command (spec plan/specs/oncmd.md).
+        assert_eq!(job_name("-e engine env 'PYTHONPATH=$JOB_CODE/code' python '$JOB_CODE/tools/cluster_check.py' --out '$JOB_CODE/results/a.json'"), "cluster_check.py");
+        assert_eq!(job_name("--environment=engine --manifest-path p/pixi.toml --frozen --no-install --clean-env python -m a.train"), "train");
+        assert_eq!(job_name("-e engine bash -c 'cd x && python fit.py'"), "fit.py");
+        assert_eq!(job_name("env PYTHONPATH=a/b prog"), "prog");
+        assert_eq!(job_name("env A=1 B=2 prog"), "prog");
+        assert_eq!(job_name("python fit.py"), "fit.py");
+    }
+
+    #[test]
+    fn name_of_only_skipped_words_is_unchanged() {
+        assert_eq!(job_name("-e engine"), "-e engine");
+        assert_eq!(job_name("-e engine env"), "-e engine");
+        assert_eq!(job_name("env A=1"), "env");
+    }
+
+    fn on_record(extra: serde_json::Value) -> crate::core::record::JobRecord {
+        let mut v = json!({"id": "a", "state": "running", "on": "node1", "name": "-e engine", "cmd": "ssh node1 'generated'"});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        crate::core::record::JobRecord::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn on_view_shows_the_given_words() {
+        let v = on_view(&on_record(json!({"run_cmd": "-e engine python tools/check.py"}))).expect("an --on record");
+        assert_eq!((v.command.as_str(), v.script.as_str(), v.name.as_deref()), ("-e engine python tools/check.py", "ssh node1 'generated'", Some("check.py")));
+        // a name the user chose stays
+        assert_eq!(on_view(&on_record(json!({"run_cmd": "python a.py", "name": "scan"}))).unwrap().name, None);
+    }
+
+    #[test]
+    fn on_view_of_a_record_without_the_words() {
+        let v = on_view(&on_record(json!({}))).expect("an --on record");
+        assert_eq!((v.command.as_str(), v.script.as_str(), v.name), ("ran on node1 (generated script in the log)", "ssh node1 'generated'", None));
+        let local = crate::core::record::JobRecord::from_value(json!({"id": "a", "state": "done", "cmd": "true"})).unwrap();
+        assert!(on_view(&local).is_none());
+    }
+
     #[test]
     fn shlex_as_python() {
         assert_eq!(shlex_split("a 'b c' \"d \\\" e\" f\\ g").unwrap(), v(&["a", "b c", "d \" e", "f g"]));
