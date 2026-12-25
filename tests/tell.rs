@@ -133,6 +133,19 @@ fn a_tell_to_a_claude_session_is_one_guarded_run_with_the_named_sender() {
 }
 
 #[test]
+fn a_tell_ending_in_a_newline_is_approved_without_it() {
+    let f = fx("newline");
+    let want = "Message from the session \"Builder one\" (an agent, not the user), sent with job tell; reply with job tell \"Builder one\" TEXT:\nthe build passed";
+    *f.rec.answer.lock().unwrap() = Box::new(move |g| {
+        assert!(send(g, "Alpha", want), "the guard allows the trimmed text");
+        Run::Done(0, "SENT Alpha\n".into())
+    });
+    let id = f.queue("Builder one", "Alpha", " the build passed \r\n");
+    f.pass(T0);
+    assert_eq!(f.request(&id)["state"], "sent", "{}", f.request(&id));
+}
+
+#[test]
 fn the_default_sender_name_of_a_claude_session_can_be_replied_to() {
     let f = fx("default_from");
     *f.rec.answer.lock().unwrap() = Box::new(|_| Run::Done(1, String::new()));

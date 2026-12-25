@@ -6,7 +6,7 @@ mod common;
 
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
-use job::web::nudge::{Headless, voice_deliver};
+use job::web::nudge::{say_all_request, voice_deliver, Deliver, Headless, Run, Side};
 use job::web::App;
 use serde_json::{json, Value};
 use std::io::Write;
@@ -155,4 +155,65 @@ fn a_list_of_titles_gets_the_text_once_each_and_nobody_else() {
     let (res, altered) = job::web::voice_guard::check(&d, &to, said()).unwrap();
     assert!(!altered && res["A"].is_none() && res["B"].is_none() && res["C"].is_some(), "a title the guard did not see is not sent: {res:?}");
     assert!(!send("D", MSG) && !send("C", "other text"));
+}
+
+/// A delivery run whose model tidies the text as it copies it: outer whitespace dropped, CRLF written as LF (25 Dec 2026: a
+/// phone-typed message ending in a space reached nobody). It asks the real guard about each call.
+struct Tidies;
+
+impl Deliver for Tidies {
+    fn run(&self, _: Side, prompt: &str, guard: Option<&Path>) -> Run {
+        let (titles, rest) = prompt.split_once("Titles: ").unwrap().1.split_once(". <msg>").unwrap();
+        let msg = rest.rsplit_once("</msg>").unwrap().0.replace("\r\n", "\n");
+        let lines = titles.split(" | ").map(|t| {
+            let call = json!({"tool_name": "SendMessage", "tool_input": {"to": t, "message": msg.trim()}});
+            let ok = job::web::voice_guard::decide(guard.expect("a guarded run"), &call).unwrap().0;
+            format!("{} {t}{}\n", if ok { "SENT" } else { "FAILED" }, if ok { "" } else { ": denied" })
+        });
+        Run::Done(0, lines.collect())
+    }
+}
+
+fn tidy_app(name: &str) -> (Arc<App>, PathBuf) {
+    let dir = scratch(name);
+    std::fs::create_dir_all(dir.join("state")).unwrap();
+    let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}\"]\n", dir.display());
+    let home = dir.display().to_string();
+    let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
+    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.clone())));
+    app.docs.load().unwrap();
+    app.nudge.set_deliver(Arc::new(Tidies));
+    (app, dir)
+}
+
+#[test]
+fn outer_whitespace_and_crlf_do_not_block_a_message() {
+    let agents = [json!({"id": "s1", "name": "Alpha", "status": "idle", "host": "wsl", "status_t": 1.0, "jobs": [], "user_t": 0, "git_t": 0})];
+    for (i, typed) in ["use the newest build ", "  use the newest build", "use the newest build\n", "\n use the\r\nnewest build \r\n"].iter().enumerate() {
+        let (app, dir) = tidy_app(&format!("tidy_all_{i}"));
+        let (code, ans) = say_all_request(&app, &agents, Some(&json!(typed)), 1_797_508_800.0, "Typed in the box:", "page");
+        assert_eq!(code, 200, "{ans}");
+        assert!(app.nudge.wait_sent(20.0));
+        let last: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state/message_all.json")).unwrap()).unwrap();
+        assert_eq!((last["sent"].clone(), last["failed"].clone()), (json!(["Alpha"]), json!([])), "{typed:?}");
+
+        let (app, _) = tidy_app(&format!("tidy_say_{i}"));
+        assert_eq!(voice_deliver(&app, &agents, "s1", typed), json!({"delivered": true, "why": ""}), "{typed:?}");
+    }
+}
+
+#[test]
+fn a_title_that_got_the_approved_text_after_a_denied_try_reads_sent() {
+    // 25 Dec 2026: runs were denied, resent the exact text, were allowed, and the result still said nobody was reached
+    let to = ["A".to_string(), "B".to_string()];
+    let d = job::web::voice_guard::guard_dir(&scratch("resend"), &to, MSG).unwrap();
+    let send = |t: &str, m: &str| {
+        let call = json!({"tool_name": "SendMessage", "tool_input": {"to": t, "message": m}}).to_string();
+        job::web::voice_guard::hook_main(&d, &mut call.as_bytes()) == 0
+    };
+    assert!(!send("A", "other text") && send("A", MSG) && !send("B", "other text"));
+    let said = [("A".to_string(), None), ("B".to_string(), Some("denied".to_string()))].into_iter().collect();
+    let (res, altered) = job::web::voice_guard::check(&d, &to, said).unwrap();
+    assert!(altered);
+    assert_eq!((res["A"].clone(), res["B"].as_deref()), (None, Some("voice message altered in delivery (blocked)")));
 }
