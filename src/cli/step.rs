@@ -561,8 +561,8 @@ fn list_all(p: &Parsed) -> Res<i32> {
     let (ready, json) = (p.flag("ready"), p.flag("json"));
     let jobs = if ready { going_jobs()? } else { vec![] };
     let ctx = Ctx::load()?;
-    let found = if ready { Records::default() } else { records(&ctx)? };
-    found.warnings().iter().for_each(|w| eprintln!("job step: {w}"));
+    let job_records = if ready { Records::default() } else { records(&ctx)? };
+    job_records.warnings().iter().for_each(|w| eprintln!("job step: {w}"));
     let mut data = vec![];
     let mut broken = false;
     for (name, dir, found) in &survey.trees {
@@ -590,9 +590,9 @@ fn list_all(p: &Parsed) -> Res<i32> {
             Ok(tree) => {
                 let count = |state| tree.steps.iter().filter(|s| s.text("state") == Some(state)).count();
                 let shown: Vec<&Step> = tree.steps.iter().filter(|s| matches!(s.text("state"), Some("open" | "planned")) || s.waiting()).collect();
-                let facts = step_facts(&ctx, dir, tree, &found.jobs)?;
+                let facts = step_facts(&ctx, dir, tree, &job_records.jobs)?;
                 let every: Vec<&Step> = tree.steps.iter().collect();
-                let bad = unproven(&ctx, dir, &every, &found)?;
+                let bad = unproven(&ctx, dir, &every, &job_records)?;
                 o.insert("kept".into(), json!(count("kept")));
                 o.insert("dead".into(), json!(count("dead")));
                 o.insert("steps".into(), shown.iter().map(|s| with_facts(s, &facts, &bad)).collect());
