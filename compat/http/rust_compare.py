@@ -49,8 +49,9 @@ OTHER_ROUTE = {
 # status keys under a built key that a later stage adds
 NESTED_NOT_YET = set()
 # keys the Rust server adds on purpose (a record it writes names the unit prefix of the tool that starts it; Python ignores the key)
+# `jobs[].project_label`: the page names a job's project by the same label as the session cards (Python sends none)
 # and `Vary: Accept-Encoding` on every text answer over 1 KiB, which the Rust server compresses (19 Dec 2026: answers to a phone go compressed)
-EXTRA_OK = {"jobs[].unit_prefix", "nudge.parking", "headers.vary"}  # plan/scope.md rows 17 and 15
+EXTRA_OK = {"jobs[].unit_prefix", "jobs[].project_label", "nudge.parking", "headers.vary"}  # plan/scope.md rows 17 and 15
 # the slow parts the Rust server builds so far: `slow_keys` lists these and no others (the golden lists the later stages' too)
 SLOW_BUILT = {"auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth"}
 DROPPED_STATUS = {"approvals", "approvals_skipped", "calendar", "scheduled", "workflows", "connector", "voice"}

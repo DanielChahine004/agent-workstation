@@ -162,6 +162,8 @@ impl Sampler {
         let seen = agents.by_seen();
         for (j, jv) in st.jobs.iter_mut().zip(&jvals) {
             j.set("by_now", job_owner_now(jv, &id_name, &seen)); // the session's name now, not the --by text typed when the job was submitted
+            let label = agents.places.project_label(j.str("project")); // the label the session cards carry: the page names a project by it
+            j.set("project_label", json!(label));
         }
         // fallback: a job with no name is shown by its ID, as Python
         let names: HashMap<String, String> = st.jobs.iter().map(|j| (j.id().to_string(), j.str("name").filter(|n| !n.is_empty()).unwrap_or(j.id()).to_string())).collect();

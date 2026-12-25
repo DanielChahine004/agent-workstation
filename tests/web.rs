@@ -478,6 +478,26 @@ fn job_news_writes_its_mark_only_for_a_same_origin_or_unmarked_request() {
 }
 
 #[test]
+fn each_job_in_the_status_carries_its_project_label() {
+    if common::skip_without_systemd("each_job_in_the_status_carries_its_project_label") {
+        return;
+    }
+    let fx = Fx::with_state("job_label", |state| {
+        std::fs::write(state.parent().unwrap().join("config.toml"), "[project_labels]\nalpha_fit = \"Alpha optics\"\n").unwrap();
+        std::fs::create_dir_all(state.join("jobs")).unwrap();
+        for (id, project) in [("0101-100000-aaa1", "alpha_fit"), ("0101-100000-aaa2", "beta_run")] {
+            let rec = serde_json::json!({"id": id, "state": "done", "submitted": 1.0, "name": "fixture", "cmd": "true", "project": project});
+            std::fs::write(state.join("jobs").join(format!("{id}.json")), rec.to_string()).unwrap();
+        }
+    });
+    let status = fx.status();
+    let label = |id: &str| status["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id).unwrap()["project_label"].clone();
+    // the configured label; with none, job.py's rule: separators become spaces, sentence case
+    assert_eq!(label("0101-100000-aaa1"), "Alpha optics");
+    assert_eq!(label("0101-100000-aaa2"), "Beta run");
+}
+
+#[test]
 fn a_record_caught_half_written_keeps_its_last_good_copy() {
     if common::skip_without_systemd("a_record_caught_half_written_keeps_its_last_good_copy") {
         return;

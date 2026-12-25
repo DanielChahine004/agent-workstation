@@ -2334,9 +2334,11 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       } catch (e) { /* ignore */ }
       return rep;
     }
-    let S = { agents: [], byId: new Map(), idAgent: new Map(), nameAgent: new Map(), proj: new Map(), shade: new Map(), rep: new Set(), st: null, solo: new Map(), quiet: new Set() };
-    const project = (label) => { const l = pl(label) || "Unknown", k = l.toLowerCase(); if (k === "(other)") return GREY; if (S.quiet.has(k)) return GREY; if (S.solo.has(k)) return S.solo.get(k); if (!hueMap[k]) assign([k]); return `var(--s${hueMap[k]})`; };
-    const projectHue = (label) => { const k = (pl(label) || "Unknown").toLowerCase(); if (!hueMap[k]) assign([k]); return `var(--s${hueMap[k]})`; };   // its own colour, never an agent's
+    let S = { agents: [], byId: new Map(), idAgent: new Map(), nameAgent: new Map(), proj: new Map(), shade: new Map(), rep: new Set(), st: null, solo: new Map(), quiet: new Set(), label: new Map(), labels: new Set() };
+    // A project's one name, from its folder: the server's label (jobs and session cards carry it); a label stays as it is.
+    const nameOf = (x) => S.label.get(x) || (S.labels.has(x) ? x : pl(x));
+    const project = (label) => { const l = nameOf(label) || "Unknown", k = l.toLowerCase(); if (k === "(other)") return GREY; if (S.quiet.has(k)) return GREY; if (S.solo.has(k)) return S.solo.get(k); if (!hueMap[k]) assign([k]); return `var(--s${hueMap[k]})`; };
+    const projectHue = (label) => { const k = (nameOf(label) || "Unknown").toLowerCase(); if (!hueMap[k]) assign([k]); return `var(--s${hueMap[k]})`; };   // its own colour, never an agent's
     const mixed = (base, i) => { const s = SH[i % SH.length]; return s ? `color-mix(in srgb, ${base} ${s[0]}%, var(--${s[1]}))` : base; };
     const agentOf = (j) => (j && (S.idAgent.get(j.id) || S.byId.get(j.session) || S.nameAgent.get(norm(j.by_now || j.by)))) || null;
     const projectOf = (a) => (a && S.proj.get(a.id)) || "Unknown";
@@ -2349,30 +2351,34 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
         .sort((x, y) => (x.submitted || 0) - (y.submitted || 0));
       const idAgent = new Map(), nameAgent = new Map();
       for (const a of fresh) { nameAgent.set(norm(a.name), a); for (const j of a.jobs || []) idAgent.set(j.id, a); }
-      S = { agents: all, byId: new Map(all.map((a) => [a.id, a])), idAgent, nameAgent, proj: new Map(), shade: new Map(), rep: assignAgents(all), st, solo: new Map(), quiet: new Set() };
+      const label = new Map();   // folder -> the server's label of its project
+      for (const j of st.jobs || []) if (j.project && j.project_label) label.set(j.project, j.project_label);
+      for (const a of all) { const p = (a.projects || [])[0]; if (p && a.project_label && !label.has(p.name)) label.set(p.name, a.project_label); }
+      const labels = new Set([...label.values(), ...all.map((a) => a.project_label).filter(Boolean)]);
+      S = { agents: all, byId: new Map(all.map((a) => [a.id, a])), idAgent, nameAgent, proj: new Map(), shade: new Map(), rep: assignAgents(all), st, solo: new Map(), quiet: new Set(), label, labels };
       const ajob = new Map();
       for (const j of jobs) { const a = agentOf(j); if (a && !ajob.has(a.id)) ajob.set(a.id, j); }
       for (const a of all) {
         const j = ajob.get(a.id), p0 = (a.projects || [])[0];
         let lab;
-        if (j) lab = pl(j.project);
+        if (j) lab = nameOf(j.project);
         else if (a.project_label) lab = a.project_label;
-        else if (p0 && pl(p0.name)) lab = pl(p0.name);
-        else { const f = pl(a.cwd); lab = !f || /^(code|h|home)$/i.test(f) ? "General" : f; }
+        else if (p0 && nameOf(p0.name)) lab = nameOf(p0.name);
+        else { const f = pl(a.cwd); lab = !f || /^(code|h|home)$/i.test(f) ? "General" : nameOf(a.cwd.split(/[\\/]/).pop()); }
         S.proj.set(a.id, lab);
       }
-      const orphan = jobs.filter((j) => !agentOf(j)).map((j) => pl(j.project) || "Unknown");
+      const orphan = jobs.filter((j) => !agentOf(j)).map((j) => nameOf(j.project) || "Unknown");
       const labs = [...new Set([...fresh.map((a) => S.proj.get(a.id)), ...orphan])].sort((x, y) => x.localeCompare(y));
       // a project with exactly one active agent wears that agent's colour (tag, lines, its jobs, its share of the gauges),
       // unless it repeats another agent's: a project has no pattern to tell them apart
       const per = new Map();
       for (const a of fresh.filter((a) => !isOld(a))) { const k = S.proj.get(a.id).toLowerCase(); per.set(k, per.has(k) ? null : a); }
       for (const [k, a] of per) if (a && agMap[a.id] != null && !S.rep.has(a.id)) S.solo.set(k, `var(--a${agMap[a.id]})`);
-      const busy = new Set(jobs.map((j) => (pl(j.project) || "Unknown").toLowerCase()));
+      const busy = new Set(jobs.map((j) => (nameOf(j.project) || "Unknown").toLowerCase()));
       for (const a of all) { const k = S.proj.get(a.id).toLowerCase(); if (isOld(a) && !per.has(k) && !busy.has(k)) S.quiet.add(k); }
       present = new Set();
       assign(labs.map((l) => l.toLowerCase()));
-      for (const p of st.projects || []) { const k = (pl(p.project) || "Unknown").toLowerCase(); if (k !== "(other)") assign([k]); }
+      for (const p of st.projects || []) { const k = (nameOf(p.project) || "Unknown").toLowerCase(); if (k !== "(other)") assign([k]); }
       // shade = order of start within the project (agents that are no longer shown come after the visible ones)
       const n = new Map();
       for (const a of [...fresh, ...all.filter((a) => !fresh.includes(a))]) {
@@ -2385,8 +2391,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     // true when this agent's colour repeats another agent's: add a pattern on top of it
     const alt = (x) => { const a = resolve(x); return !!a && S.rep.has(a.id); };
     const jobAlt = (j) => { const a = agentOf(j); return !!a && alt(a); };
-    const owner = (name) => name === "(outside)" ? GREY : S.quiet.has(pl(name).toLowerCase()) ? projectHue(name) : project(name);   // charts: grey there means outside
-    return { update, project, projectHue, agent, job, owner, alt, jobAlt, agentOf, projectOf, resolve, mixed, isOld, GREY };
+    const owner = (name) => name === "(outside)" ? GREY : S.quiet.has(nameOf(name).toLowerCase()) ? projectHue(name) : project(name);   // charts: grey there means outside
+    return { update, nameOf, project, projectHue, agent, job, owner, alt, jobAlt, agentOf, projectOf, resolve, mixed, isOld, GREY };
   })();
   const jobColor = (j) => wsColors.job(j);
   const GB = 2 ** 30;
@@ -2537,7 +2543,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   const adot = (c, alt) => `<i class="adot${alt ? " alt" : ""}" style="background-color:${c}"></i>`;
   const agDot = (x) => { const a = wsColors.resolve(x); return a ? adot(wsColors.agent(a), wsColors.alt(a)) : ""; };
   const jobDot = (j) => adot(wsColors.job(j), wsColors.jobAlt(j));
-  const chip = (proj) => `<span class="chip"><span class="sw" style="background:${wsColors.project(proj)}"></span>${esc(proj || "unknown")}</span>`;
+  const chip = (proj) => `<span class="chip"><span class="sw" style="background:${wsColors.project(proj)}"></span>${esc(wsColors.nameOf(proj) || "unknown")}</span>`;
 
   let source = null, last = null, ownHist = [], lastHist = [];
   // Tabs: Now (machine + running jobs), Activity (outside work + finished), Storage. Remembered per device.
@@ -2716,7 +2722,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       const t = by[o] || (by[o] = { cpu: 0, gpu: 0, gpu_held: 0 });
       t.cpu += v.cpu; t.gpu += v.gpu; t.gpu_held += v.gpu_held;
     }
-    const lab = (o) => (o === OUTSIDE ? "outside jobs" : plabel(o) || o);
+    const lab = (o) => (o === OUTSIDE ? "outside jobs" : wsColors.nameOf(o) || o);
     const col = (o) => (o === OUTSIDE ? "" : `background:${wsColors.owner(o)}`);
     const cls = (o) => (o === OUTSIDE ? " out" : "");
     const fmt = (x) => (x >= 100 ? Math.round(x) : x >= 10 ? x.toFixed(0) : x.toFixed(1));
@@ -3562,7 +3568,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (!lg) return;
     const ents = p && p.by ? Object.entries(p.by).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]) : [];
     lg.hidden = !ents.length;
-    lg.innerHTML = ents.slice(0, 6).map(([o, v]) => `<span><i${o === OUTSIDE ? ' class="out"' : ` style="background:${wsColors.owner(o)}"`}></i>${o === OUTSIDE ? "outside jobs" : esc(o)} <b>${esc(d.bfmt(v))}</b></span>`).join("") + (ents.length > 6 ? `<span>+${ents.length - 6} more</span>` : "");
+    lg.innerHTML = ents.slice(0, 6).map(([o, v]) => `<span><i${o === OUTSIDE ? ' class="out"' : ` style="background:${wsColors.owner(o)}"`}></i>${o === OUTSIDE ? "outside jobs" : esc(wsColors.nameOf(o))} <b>${esc(d.bfmt(v))}</b></span>`).join("") + (ents.length > 6 ? `<span>+${ents.length - 6} more</span>` : "");
   }
   function drawHover(c, d) {
     const hair = c.el.querySelector(".hair"), hp = c.el.querySelector(".hpt"), lg = c.lg;
@@ -3900,7 +3906,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (nBusy) asideBits.push(`${nBusy} working`);
     setText("agents-aside", asideBits.join(" · "));
     setHTML("agent-coll", (st.agent_collisions || []).map((c) => {
-      const lab = c.label || plabel(c.project), n = c.agents.length;
+      const lab = c.label || wsColors.nameOf(c.project), n = c.agents.length;
       const who = n > 2 ? `${c.agents.slice(0, -1).map(esc).join(", ")} and ${esc(c.agents[n - 1])} are all` : `${c.agents.map(esc).join(" and ")} are both`;
       const fl = (c.files || []).slice(0, 3).map((f) => esc(String(f).split("/").pop().replace(/\.[A-Za-z0-9]{1,5}$/, "").replace(/[_-]+/g, " "))).join(", ");
       return `<div class="notice coll"><strong>${who} editing ${esc(lab)}</strong><p>${fl ? `Both changed ${fl}.` : "The agents may overwrite each other's changes."}</p></div>`;
@@ -5594,8 +5600,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       const us = st.gpu_users || [];
       const groups = new Map();
       for (const u of us) { const k = u.job || `${u.project}|${u.name}`; if (!groups.has(k)) groups.set(k, u); }
-      setText("u-gpu", us.length ? "Used by " + [...groups.values()].map((u) => `${u.project}${u.job ? "" : " (outside)"}`).join(", ") : "Nobody has it open");
-      setTitle("u-gpu", [...groups.values()].map((u) => `${u.project} · ${u.name} · pid ${u.pid}`).join("\n"));
+      setText("u-gpu", us.length ? "Used by " + [...groups.values()].map((u) => `${wsColors.nameOf(u.project)}${u.job ? "" : " (outside)"}`).join(", ") : "Nobody has it open");
+      setTitle("u-gpu", [...groups.values()].map((u) => `${wsColors.nameOf(u.project)} · ${u.name} · pid ${u.pid}`).join("\n"));
       const g = m.gpu, tEl = $("t-gpu");
       if (g.temp != null) {
         const hot = (g.throttle || []).filter((t) => t.includes("thermal") || t === "hardware slowdown");
@@ -6015,8 +6021,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     const n = m.ncpu, segs = [];
     for (const p of st.projects) {
       for (const j of live) if (j.project === p.project && j.state === "running" && j.cpu_now > 0)
-        segs.push({ proj: p.project, label: `${p.project} · ${j.name}`, color: jobColor(j), alt: wsColors.jobAlt(j), unm: false, v: j.cpu_now / 100 });
-      if (p.unmanaged_cpu > 0) segs.push({ proj: p.project, label: `${p.project} (outside manager)`, color: wsColors.project(p.project), unm: true, v: p.unmanaged_cpu / 100 });
+        segs.push({ proj: p.project, label: `${wsColors.nameOf(p.project)} · ${j.name}`, color: jobColor(j), alt: wsColors.jobAlt(j), unm: false, v: j.cpu_now / 100 });
+      if (p.unmanaged_cpu > 0) segs.push({ proj: p.project, label: `${wsColors.nameOf(p.project)} (outside manager)`, color: wsColors.project(p.project), unm: true, v: p.unmanaged_cpu / 100 });
     }
     const total = segs.reduce((a, s) => a + s.v, 0), scale = total > n ? n / total : 1;
     segs.forEach((s) => { s.exact = s.v * scale; s.cells = Math.floor(s.exact); });
@@ -6036,7 +6042,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       if (p.squeezed) bits.push(`RAM capped at ${bytes(p.mem_high)}, ${bytes(p.swap)} moved to swap`);
       const mine = live.filter((j) => j.project === p.project);
       const subs = mine.length > 1 ? mine.map((j) => `<div class="lg sub"><span class="sw${wsColors.jobAlt(j) ? " alt" : ""}" style="background-color:${jobColor(j)}"></span><span class="name">${esc(j.name)}</span><span class="fig">${j.state === "running" ? cores(j.cpu_now) + " cores" : esc(j.state)}</span></div>`).join("") : "";
-      return `<div class="lg"><span class="sw" style="background:${wsColors.project(p.project)}"></span><span class="name">${esc(p.project)}</span><span class="fig${p.squeezed ? " squeezed" : ""}">${esc(bits.join(" · "))}</span></div>${subs}`;
+      return `<div class="lg"><span class="sw" style="background:${wsColors.project(p.project)}"></span><span class="name">${esc(wsColors.nameOf(p.project))}</span><span class="fig${p.squeezed ? " squeezed" : ""}">${esc(bits.join(" · "))}</span></div>${subs}`;
     }).join("") : `<span class="hint">Nothing is using the CPU right now.</span>`);
 
     // Live jobs
@@ -6210,7 +6216,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   });
   // Start, Cancel (a held job) and Run again (an ended or lost one): the server answers 200 or 409 with the reason in plain words.
   async function heldAction(act, j) {
-    const who = `${j.name} (${j.project}, started by ${j.by_now || j.by})`;
+    const who = `${j.name} (${wsColors.nameOf(j.project)}, started by ${j.by_now || j.by})`;
     if (act === "start" && !(await ask("Start this job?", `${who} will start now${(j.after || []).length ? ", together with the held jobs it waits for" : ""}.`, "Start job", false))) return;
     if (act === "cancel" && !(await ask("Cancel this held job?", `${who} will never run, and its saved settings are deleted.`, "Cancel job", true))) return;
     const words = { start: "start", cancel: "cancel", again: "run again" };
@@ -7413,7 +7419,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     if (e == null) return "Failed";
     return `exit ${e}: ${m[e] || (e > 128 ? "ended by signal " + (e - 128) : "the command reported an error")}`;
   };
-  const projLabel = (j) => { const a = wsColors.agentOf(j); if (a) return wsColors.projectOf(a); const f = String(j.project || "").split(/[\/]/).pop().replace(/[_-]+/g, " ").trim(); return f ? f[0].toUpperCase() + f.slice(1) : "Unknown"; };
+  const projLabel = (j) => { const a = wsColors.agentOf(j); if (a) return wsColors.projectOf(a); return wsColors.nameOf(j.project) || "Unknown"; };
   const clock24 = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
   const dayClock = (t, now) => {
     if (!t) return "–";
@@ -7579,7 +7585,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       } catch (e) { toast(`Could not change it: ${e.message || e}`); }
       return;
     }
-    const who = `${j.name} (${j.project}, started by ${j.by_now || j.by})`;
+    const who = `${j.name} (${wsColors.nameOf(j.project)}, started by ${j.by_now || j.by})`;
     if (act === "stop" && !(await ask("Stop this job?", `${who} will be ended for good and cannot be continued. The job's output so far stays in the log.`, "Stop job", true))) return;
     if (act === "pause" && !(await ask("Pause this job?", `${who} will be frozen: the job stops using CPU but keeps its memory${j.gpu_open ? " and the GPU" : ""} until you resume it.`, "Pause job", false))) return;
     pending.set(id, { act, from: j.state, until: Date.now() + (act === "stop" ? 40000 : 8000),

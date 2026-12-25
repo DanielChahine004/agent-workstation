@@ -703,7 +703,7 @@
     const aproj = new Map(agents.map((a) => [a.id, projOfAgent(a)]));
     // a job whose agent has no card (hidden with the idle ones) hangs from its project, like a job with no agent
     const orphan = jobs.filter((j) => { const a = agentOf(j); return !a || !aproj.has(a.id); });
-    const plabels = [...new Set([...aproj.values(), ...orphan.map((j) => plabel(j.project) || "Unknown")])].sort((x, y) => x.localeCompare(y));
+    const plabels = [...new Set([...aproj.values(), ...orphan.map((j) => W.nameOf(j.project) || "Unknown")])].sort((x, y) => x.localeCompare(y));
     const pidx = (lab) => plabels.indexOf(lab);
     const pnode = new Map();
     for (const lab of plabels) {
@@ -766,7 +766,7 @@
     const slots = opt.slots || 3;
     const jn = jobNamer(jobs, agentOf);
     const ends = [];   // when each job should finish, for the next-hour strip under the gauges: { id, label, color, t seconds from now }
-    const plOf = (j) => { const a = agentOf(j); return a && aproj.has(a.id) ? aproj.get(a.id) : (plabel(j.project) || "Unknown"); };
+    const plOf = (j) => { const a = agentOf(j); return a && aproj.has(a.id) ? aproj.get(a.id) : (W.nameOf(j.project) || "Unknown"); };
     const srcOf = (j) => { const a = agentOf(j); return (a && anode.get(a.id)) || pnode.get(plOf(j)); };   // an owner hidden with the idle ones has no card: the job hangs from its project
     const colorOf = (j) => srcOf(j).color;
     // phone: an agent's running jobs of the same name (GPU or not alike) share one column of the running row
@@ -2275,7 +2275,7 @@
     const cx = [], cy = y;
     shown.forEach((c, i) => {
       const r = Math.floor(i / 2), k = i % 2, x = 8 + k * 192, yy = y + r * 58;
-      if (c.ours) { const j = c.ours; s += jobG(j, jobCard(x, yy, 182, 52, colOf(j), nm(j), `${esc(String(j.project || "").split("/").pop().replace(/[_-]+/g, " "))} · ${runSub(j)}`.replace(/&amp;/g, "&"), fracOf(j))); }
+      if (c.ours) { const j = c.ours; s += jobG(j, jobCard(x, yy, 182, 52, colOf(j), nm(j), `${esc(W.nameOf(j.project))} · ${runSub(j)}`.replace(/&amp;/g, "&"), fracOf(j))); }
       else {
         const o = c.o, bits = o.gpu.map(([g, v]) => `${v.toFixed(0)} GB GPU`).concat(o.cpu >= 0.5 ? [`${Math.round(o.cpu)} thread${Math.round(o.cpu) === 1 ? "" : "s"}`] : [], o.mem >= 2 ? [`${o.mem.toFixed(0)} GB RAM`] : []);
         s += `<rect class="cl-card" x="${x}" y="${yy}" width="182" height="52" rx="9" style="stroke:color-mix(in srgb, var(--ink) 38%, var(--panel))"/><rect class="cl-oth" x="${x + 5}" y="${yy + 7}" width="4" height="38" rx="2"/>` +
