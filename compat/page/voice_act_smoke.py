@@ -80,6 +80,14 @@ def main():
             if a.shot_line:
                 pg.evaluate("window.scrollTo(0, document.getElementById('mappills').getBoundingClientRect().top + scrollY - 12)")
                 pg.screenshot(path=a.shot_line)
+            # a machine added by voice: the card says a password was given and never shows it
+            secret_ask = call(base, "POST", "/api/connector/run", secret, {"method": "POST", "path": "/api/setup/machine", "body": {"host": "-x", "user": "u", "password": "pw-s3cret"}})
+            rep["machine_answer"] = secret_ask["state"]
+            pg.wait_for_selector(".vact", timeout=10000)
+            rep["machine_card"] = pg.inner_text(".vact")
+            rep["password_on_page"] = "pw-s3cret" in pg.content()
+            pg.click('.vact [data-va="refuse"]')
+            pg.wait_for_selector(".vact", state="detached", timeout=10000)
             br.close()
         rec = json.loads((state / "jobs" / f"{JOB}.json").read_text())
         rep["job"] = {"state": rec["state"], "needs_ok": rec.get("needs_ok")}
@@ -88,7 +96,8 @@ def main():
               and rep["line"].startswith("Let") and "alpha dev fields" in rep["line"] and "alpha_main" in rep["detail"] and rep["under_pills"] and rep["fits_width"]
               and rep["kept_through_redraws"] and mm(rep["left_after_5s"]) <= mm(rep["left_at_start"]) - 3
               and rep["map_line"].startswith("Voice: let a held job start by itself \u00b7 ") and rep["line_under_pills"] and rep["line_kept_through_redraws"]
-              and rep["job"] == {"state": "held", "needs_ok": False})
+              and rep["job"] == {"state": "held", "needs_ok": False}
+              and rep["machine_answer"] == "pending" and "password: given" in rep["machine_card"] and not rep["password_on_page"])
         rep["js_errors"] = errors
         print(json.dumps(rep, indent=1))
         return 0 if ok and not errors else 1

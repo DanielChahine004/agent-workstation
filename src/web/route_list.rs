@@ -45,8 +45,8 @@ const fn gn(path: &'static str, purpose: &'static str, example: &'static str) ->
 }
 
 /// Voice may ask, but the act runs only on the user's tap: sign-in and new devices (voice cannot prove who spoke), another machine's
-/// key on this PC, and another release or fork (the binary that replaces this one need keep none of these rules).
-pub const TAP_ALWAYS: [&str; 6] = ["/api/cli-auth/start", "/api/cli-auth/code", "/api/setup/phone", "/api/setup/machine", "/api/versions/use", "/api/versions/fork"];
+/// key on this PC, another release or fork, and the update mode (the binary that replaces this one need keep none of these rules).
+pub const TAP_ALWAYS: [&str; 7] = ["/api/cli-auth/start", "/api/cli-auth/code", "/api/setup/phone", "/api/setup/machine", "/api/versions/use", "/api/versions/fork", "/api/versions/mode"];
 /// Open to voice unless `voice_acts_need_tap` is on, which makes them `never`.
 const NEVER_WITH_TAP: [&str; 4] = ["/api/tree/<project>/step/<id>/approve", "/api/tree/approve-batch", "/api/wait-item/<project>/<id>/done", "/api/connector/answer-by-voice"];
 
@@ -172,20 +172,18 @@ pub fn to_json() -> Value {
     to_json_for(false)
 }
 
-/// The table as the JSON `GET /api/routes` answers, with the config key `voice_acts_need_tap` as `need_tap`. A route whose voice
-/// ask waits for the user's tap carries `"tap": true`.
+/// The table as the JSON `GET /api/routes` answers, with the config key `voice_acts_need_tap` as `need_tap`. Each action
+/// (POST) route says in `tap` whether its voice ask waits for the user's tap, true or false.
 pub fn to_json_for(need_tap: bool) -> Value {
     let routes: Vec<Value> = ROUTES
         .iter()
         .map(|r| {
             let mut v = json!({"method": r.method, "path": r.path, "kind": r.kind, "weight": weight(r, need_tap), "purpose": r.purpose, "example": r.example});
-            if waits_for_tap(r, need_tap) {
-                v["tap"] = json!(true);
-            }
             if !r.query.is_empty() {
                 v["query"] = json!(r.query);
             }
             if r.method == "POST" {
+                v["tap"] = json!(waits_for_tap(r, need_tap));
                 v["body"] = r.body.iter().map(|(n, t, req)| json!({"name": n, "type": t, "required": req})).collect();
             }
             v

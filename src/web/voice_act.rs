@@ -185,6 +185,15 @@ fn drop_secrets(body: &mut Map<String, Value>) {
     }
 }
 
+/// The body as the card and its list show it: a secret reads "given". Only the waiting record on disk holds the value.
+fn mask_secrets(body: &mut Map<String, Value>) {
+    for k in SECRET_KEYS {
+        if let Some(v) = body.get_mut(k) {
+            *v = json!("given");
+        }
+    }
+}
+
 /// Records one act run by voice: its card title and the time (the Map line), the path it acted on, what it carried, and that voice
 /// did it. Written before the route runs, so a failed write stops the act.
 pub(super) fn log_run(app: &Arc<App>, title: &str, path: &str, body: &Map<String, Value>, now: f64) -> Result<(), String> {
@@ -605,11 +614,12 @@ pub fn list(app: &Arc<App>, req: &Req) -> Out {
             let (method, path) = (r.get("method").and_then(Value::as_str).unwrap_or(""), r.get("path").and_then(Value::as_str).unwrap_or("")); // fallback: a stored act always holds its method and path; the route is looked up again just below
             let route = classify(method, path, app.ctx.cfg.voice_acts_need_tap).ok(); // fallback: an act whose route is no longer listed shows no purpose
             let purpose = route.map(|r| r.purpose).unwrap_or(""); // fallback: an act whose route is no longer listed shows no purpose
-            let body = r.get("body").and_then(Value::as_object).cloned().unwrap_or_default(); // fallback: a stored act without a body shows none
+            let mut body = r.get("body").and_then(Value::as_object).cloned().unwrap_or_default(); // fallback: a stored act without a body shows none
+            mask_secrets(&mut body);
             let text = route.map(|rt| shown(rt, &body, path)).unwrap_or_default(); // fallback: an act whose route is no longer listed shows no text
             let t = touches(app, r, &text, now);
             let title = card_title(app, path, purpose, &body); // follows the body (on or off) and the job (a held job is cancelled, not stopped)
-            json!({"id": r["id"], "method": method, "path": path, "body": r.get("body").cloned().unwrap_or(Value::Null), "purpose": purpose, // fallback: a stored act without a body shows none
+            json!({"id": r["id"], "method": method, "path": path, "body": body, "purpose": purpose,
                    "title": title, "touches": t, "created": num(r, "created"), "expires": num(r, "expires"),
                    "left": (num(r, "expires") - now).max(0.0), "running": state_of(r) == "running"})
         })

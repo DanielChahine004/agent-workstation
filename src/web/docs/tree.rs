@@ -71,6 +71,8 @@ pub fn get(docs: &Docs, path: &str) -> Out {
     let id = unquote_strict(id);
     let Some(step) = id.as_deref().and_then(|i| t.step(i)) else { return Out::text(404, "no such step") };
     let mut v = step.obj.clone();
+    // what voice sends back to approve this plan: the version it read (`core::batch::rev` of the step as written)
+    v.insert("rev".into(), json!(crate::core::batch::rev(&step.obj).0));
     let parent_short = step.parent().and_then(|p| t.step(p)).and_then(|p| p.text("short"));
     v.insert("parent_short".into(), json!(parent_short));
     v.insert("kids".into(), t.steps.iter().filter(|s| s.parent() == Some(step.id())).map(Step::id).collect());

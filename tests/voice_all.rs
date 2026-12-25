@@ -145,7 +145,7 @@ fn a_weighty_act_runs_on_voice_without_a_tap_and_leaves_its_record() {
     let acts = f.get("/api/voice-acts");
     assert!(acts["acts"].as_array().unwrap().is_empty(), "no card to tap: {acts}");
     assert_eq!(acts["recent"].as_array().unwrap().len(), 1, "the Map's line: {acts}");
-    assert!(f.route("/api/hold-ok/<job>").get("tap").is_none());
+    assert_eq!(f.route("/api/hold-ok/<job>")["tap"], json!(false));
 }
 
 #[test]
@@ -412,4 +412,47 @@ fn a_light_act_records_what_it_acted_on_and_that_voice_did_it() {
     f.run("/api/pr-seen", json!({"repo": "o/n", "number": 7}));
     let line = f.get("/api/voice-acts")["recent"][0].clone();
     assert_eq!((line["path"].clone(), line["by"].clone(), line["body"].clone()), (json!("/api/pr-seen"), json!("voice"), json!({"repo": "o/n", "number": 7})), "{line}");
+}
+
+// ---------------------------------------------------------------- what the card, the route list and a step's GET carry
+
+#[test]
+fn the_waiting_card_never_shows_the_machine_password() {
+    let f = fx("card_password", "");
+    let v = f.run("/api/setup/machine", json!({"host": "-x", "user": "u", "password": "pw-s3cret"}));
+    let id = v["id"].as_str().unwrap().to_string();
+    for path in ["/api/voice-acts", "/api/status", "/api/routes", &format!("/api/connector/pending/{id}")] {
+        assert!(!f.get(path).to_string().contains("pw-s3cret"), "{path}");
+    }
+    let act = f.get("/api/voice-acts")["acts"][0].clone();
+    assert_eq!(act["body"]["password"], json!("given"), "{act}");
+    assert_eq!(act["touches"]["shown"], json!("host: -x, user: u, password: given"), "{act}");
+    assert!(f.record(&id).contains("pw-s3cret"), "the waiting record keeps it until the act runs or is refused");
+}
+
+#[test]
+fn changing_the_update_mode_waits_for_the_tap() {
+    stays_with_the_tap("mode", "/api/versions/mode", json!({"mode": "auto"}));
+}
+
+#[test]
+fn every_action_route_says_whether_it_waits_for_the_tap() {
+    let f = fx("tap_field", "");
+    let routes = f.get("/api/routes")["routes"].as_array().unwrap().clone();
+    let actions: Vec<&Value> = routes.iter().filter(|r| r["method"] == "POST").collect();
+    assert!(actions.len() > 20);
+    for r in actions {
+        assert!(r["tap"].is_boolean(), "{r}");
+    }
+}
+
+#[test]
+fn a_steps_get_carries_the_rev_voice_approves_it_by() {
+    let f = fx("step_rev", "");
+    let tree = f.tree(planned());
+    let step = f.get("/api/tree/demo/step/c");
+    assert_eq!((step["plan"].clone(), step["rev"].clone()), (json!("read the logs"), json!(rev_of(&planned()))), "{step}");
+    let v = f.run("/api/tree/demo/step/c/approve", json!({"rev": step["rev"]}));
+    assert_eq!(v["status"], json!(200), "{v}");
+    assert_eq!(step_c(&tree)["ok"]["via"], json!("voice"));
 }
