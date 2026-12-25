@@ -148,7 +148,6 @@ enum Kind {
     U16,
     U32,
     Size,
-    Bool,
 }
 
 /// (key, environment variable, kind). The env names are the table of design section 7; where that table gives one variable
