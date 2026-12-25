@@ -1144,7 +1144,7 @@ button.wm { min-height: 44px; border: 0; padding: 0; background: none; color: va
 /* Later: a waiting item put aside until a date or an event, its sheet, and the closed line of what is aside */
 .wp:has(.wl) { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
 .wl { margin-left: auto; position: relative; font-weight: 600; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
-.wl::after { content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+.wl::after { content: ""; position: absolute; left: 50%; bottom: 0; width: 64px; height: 34px; transform: translateX(-50%); }   /* above the words only: a larger one took the tap meant for the row */
 .bk { font-weight: 700; color: var(--ink); }
 .pa + .wg > .wr:first-child { border-top: 0; }
 .pa { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; margin: 0; padding: 0 12px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 0.9rem; font-weight: 600; text-align: left; cursor: pointer; }

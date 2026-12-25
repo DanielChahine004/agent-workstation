@@ -16,6 +16,11 @@ PAST = f"{datetime.date.today().year - 1}-02-01"   # a date that has come, said 
 HEIGHTS = """() => { const h = () => [...document.querySelectorAll('#wait-body .wr')].map((e) => Math.round(e.getBoundingClientRect().height));
   const withL = h(), off = document.createElement('style'); off.textContent = '.wl { display: none }'; document.head.append(off);
   const without = h(); off.remove(); return [withL, without]; }"""
+# the points of each row's own tap (its middle, and the corners of its words) that land on Later instead
+STOLEN = """() => [...document.querySelectorAll('#wait-body .wr')].flatMap((r) => { r.scrollIntoView({ block: 'center' });
+  const w = r.querySelector('.ww').getBoundingClientRect(), b = r.getBoundingClientRect();
+  return [[b.left + b.width / 2, b.top + b.height / 2], [w.left + 2, w.top + 2], [w.right - 2, w.top + 2], [w.left + w.width / 2, w.top + 2]]
+    .filter(([x, y]) => document.elementFromPoint(x, y)?.closest('[data-later]')).map(([x, y]) => r.innerText.split('\\n')[0] + ' at ' + Math.round(x - b.left) + ',' + Math.round(y - b.top)); })"""
 # sideways scroll, and text cut off in the list and the sheet (the link's 44 px hit area is not text)
 FITS = """() => { const off = document.createElement('style'); off.textContent = '.wl::after { display: none }'; document.head.append(off);
   const b = document.getElementById('sh-body'), out = {
@@ -108,6 +113,12 @@ def walk(pg: Page, base: str, t: Path, shots: str | None, want, record) -> None:
     with_l, without = pg.evaluate(HEIGHTS)
     want(with_l == without, f"Later costs no row: {with_l} {without}")
     pg.evaluate("document.fonts.ready")
+    for width in (320, 390, 430):
+        pg.set_viewport_size({"width": width, "height": 844})
+        taken = pg.evaluate(STOLEN)
+        want(not taken, f"{width} px: a tap on a row or its words does not open Later: {taken}")
+    pg.set_viewport_size({"width": 390, "height": 844})
+    pg.evaluate("document.getElementById('sh-body').scrollTop = 0")
     fits("the list")
     shot(1)
 
