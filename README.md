@@ -131,6 +131,7 @@ job run --on node1 [--code COMMIT] [--fetch 'GLOB' --fetch-to DIR] [--share] --w
   ssh = "node1"                 # ssh alias
   root = "~/work"               # working root on the machine
   env_files = ["pixi.toml", "pixi.lock"]   # what makes up the environment (see below)
+  # env_build = "make -C kernels"          # optional: run once in a new environment, to build from the other env_files
   env = { PIXI_CACHE_DIR = "/tmp/pixi-cache-$USER" }   # optional; $NAME expands on the machine
   ```
 - All keys of a machine's table (`ssh` and `root` are required; GB means 1024^3 bytes):
@@ -140,7 +141,8 @@ job run --on node1 [--code COMMIT] [--fetch 'GLOB' --fetch-to DIR] [--share] --w
   | `ssh` | | The ssh alias. |
   | `root` | | Working root on the machine. |
   | `pixi` | `~/.pixi/bin/pixi` | The machine's pixi. |
-  | `env_files` | `["pixi.toml", "pixi.lock"]` | What makes up the environment. Any file but `pixi.toml` and `pixi.lock` must match the newest code folder, else refused. |
+  | `env_files` | `["pixi.toml", "pixi.lock"]` | The commit's paths that make up the environment: a change in any gets an environment of its own. A path other than the two default ones is something `env_build` builds from. |
+  | `env_build` | none | Shell text run once in a new environment's folder, inside the environment, after pixi installed it (for example a compiled extension's build command). A commit that holds an extra `env_files` path is refused on a machine without it. |
   | `env` | none | Variables exported before the command. |
   | `gpu_only` | `false` | A job without `--gpu` is refused. |
   | `max_threads` | none | A job gets `min(machine's threads, max_threads)`; a larger `--threads` is refused. Overrides thread variables in `env`. |
@@ -148,9 +150,12 @@ job run --on node1 [--code COMMIT] [--fetch 'GLOB' --fetch-to DIR] [--share] --w
   | `gpu_mem_gb` | `8` | Free GPU memory `gpu_pick` needs, unless `--gpu-mem` says. |
   | `local_scratch` | `false` | `TMPDIR`, `XDG_CACHE_HOME` and `PIXI_CACHE_DIR` are `/tmp/$USER-job-<job ID>` on the machine, removed at the end; overrides them in `env`. |
   | `min_free_gb` | none | A run is refused when the disk of `root` has less free than this, or than the job's `--disk`. The check runs when the job starts, after the code copy. |
-- `--code` (default: HEAD of the job's repo; must be pushed) is unpacked once into `<root>/h_<short>-<env>`; the command runs in `<root>/<project>` under `pixi run --frozen --no-install` with `JOB_CODE` set to the code folder. The first folder, `<root>/h_<commit>`, is made by hand.
-- Environments: `<env>` is a hash of `pixi.lock` (and of the other `env_files` but `pixi.toml`); the commit must hold `pixi.lock`. Each has a folder `<root>/env_<env>`, which the code folder's `.pixi` links into, so a start with another lock never touches the environment a job runs from. It is installed once, by the first run that needs it (`pixi install --frozen`; nothing built by hand elsewhere is in it) Its `conda-meta/pixi_env_prefix` is renamed, because pixi otherwise refuses an environment reached through a link. Where the newest code folder has the same lock and its environment holds only conda packages the lock lists, that one is linked instead. The start message names the folder.
-- Old environments stay on the machine's disk. One is unused when no `<root>/h_*-<env>` folder of a run you still need names it: `ls -d <root>/env_* <root>/h_*`.
+- `--code` (default: HEAD of the job's repo; must be pushed) is unpacked once into `<root>/env_<env>/code/h_<short>`; the command runs in `<root>/<project>` under `pixi run --frozen --no-install` with `JOB_CODE` set to the code folder and `JOB_ENV` to the environment folder. Untracked files come from the newest code folder already on the machine (without `results/`); with none, the commit alone is unpacked.
+- Environments: `<env>` is a hash of the commit's `pixi.toml`, `pixi.lock`, the machine's other `env_files` and its `env_build`. Each environment is a folder `<root>/env_<env>` with its own copies of those files; the first run that needs it installs it there (`pixi install --frozen --all`, under `nice`, then `env_build`) and makes it read-only. No start writes to an environment another job runs from, and an existing folder of an older layout (`<root>/h_<commit>`) is only read. The start message names the folder.
+  - A job's own `pixi run` uses the same environment and cannot install: the code folder holds no `pixi.toml` (pixi finds the environment folder's above it), and the job gets `PIXI_FROZEN=true` and `PIXI_NO_INSTALL=true`. A script that names a manifest uses `--manifest-path "$JOB_ENV/pixi.toml"`.
+  - Refused, with the cause: a commit without `pixi.toml` or `pixi.lock`; a `pixi.lock` that installs a package from a path (an editable package would stay the first commit's code); a command whose first word is a pixi task (pixi would run it in the environment folder, not the code); an install or build that fails.
+  - Two starts with a new environment: one installs, the other waits. An install that was killed is taken over by the next start (at once on the same machine, after 2 minutes without a sign of life from another machine on a shared disk), which installs afresh.
+- Old environments stay on the machine's disk. One is unused when no run you still need has its code under it: `ls -d <root>/env_*/code/h_*`. To delete one, make it writable first: `chmod -R u+w <root>/env_<env>`.
 - `$JOB_CODE` and `$HOME` in the command's words expand on the machine (`-- python '$JOB_CODE/run.py'`); for any other shell feature, wrap the command in `bash -c '...'`.
 - `--fetch GLOB` copies `<code>/results/GLOB` back after success; a failed copy fails the job.
 - Config keys for the cluster: `cluster_nodes` (`JOB_CLUSTER_NODES`, comma-separated ssh aliases; default none, so the Map shows no cluster view), `cluster_label` (`JOB_CLUSTER_LABEL`, default `CLUSTER`) and `never_on` (`JOB_NEVER_ON`: machines `--on` refuses, whatever the machine list says). `command_never` (`JOB_COMMAND_NEVER`, a list of text; default none) names addresses a command card may never push to, for example `github.com/OWNER/`. `coordinator_session` (`JOB_COORDINATOR_SESSION`, default `Coordinator`) is the title of the one session the nudge never messages. `[project_aliases]` maps an old project folder name to its current name for display.

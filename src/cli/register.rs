@@ -566,6 +566,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     let mut threads = threads;
     if let (Some(name), Some((m, pick))) = (&on_name, machine) {
         let commit = on::resolve_code(&cwd, p.val("code").filter(|c| !c.is_empty()))?;
+        on::check_words(&cwd, &commit, &words)?;
         let on::Prepared { code: code_dir, env: env_dir, threads: m_threads, note } = on::prepare_code(&["ssh"], &m, &cwd, &commit)?;
         eprintln!("job run --on: {note}");
         // the machine's threads, not the PC's: half of them unless --threads or the machine's max_threads says
