@@ -1037,7 +1037,8 @@ mod tests {
         // the folder of the requests is a file: no request can be written
         f.submit(A, "sleep 2", json!({"session": "sess-1"}));
         std::fs::write(crate::web::tell::dir(f.state.dir()), "").unwrap();
-        f.submit(B, "sleep 1", json!({"session": "sess-1", "review": "unchecked: x"}));
+        let checked = json!({"agent": "rev", "began": 1.0, "ended": 2.0, "script": "/w/a.py", "name": "a.py", "files": ["/w/a.py"], "report": "go"});
+        f.submit(B, "sleep 1", json!({"session": "sess-1", "review": checked}));
         for id in [A, B] {
             let mut ctx = f.ctx();
             ctx.timing.long_run = Duration::from_millis(100);
@@ -1046,6 +1047,18 @@ mod tests {
         assert_eq!(f.rec(A).state(), "done");
         assert!(f.rec(A).str(review::UNTOLD).unwrap().contains("5 tries"), "{:?}", f.rec(A).str(review::UNTOLD));
         assert!(f.rec(A).contains(review::UNREVIEWED) && !f.rec(B).contains(review::UNREVIEWED));
+    }
+
+    #[test]
+    fn a_review_that_was_not_checked_does_not_switch_the_mark_off() {
+        // a run of a short eta keeps a review that failed the checks as `unchecked`; running long, it has none
+        let f = fx("exec_unchecked");
+        f.submit(A, "sleep 2", json!({"session": "sess-1", "review": "unchecked: x"}));
+        std::fs::write(crate::web::tell::dir(f.state.dir()), "").unwrap();
+        let mut ctx = f.ctx();
+        ctx.timing.long_run = Duration::from_millis(100);
+        run(&ctx, A, &Stop::default()).unwrap();
+        assert!(f.rec(A).contains(review::UNREVIEWED));
     }
 
     #[test]

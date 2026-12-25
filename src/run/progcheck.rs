@@ -526,8 +526,32 @@ mod tests {
         assert_eq!(s("./run.sh --config=run.mac").as_deref(), Some("./run.sh run.mac"));
         assert_eq!(s("python python_prep.py").as_deref(), Some("python_prep.py"));
         assert_eq!(tied("python3 a.py", &d, &d.join("elsewhere")), None, "a file outside the project is no script");
-        for c in ["bash -c 'python a.py'", "bash -lc x a.py", "python -c 'pass' a.py", "python -m pytest a.py", "python $X a.py", "cd /x && python a.py", "python gone.py", "env -C /x python a.py", "run.sh"] {
+        for c in ["bash -c 'python a.py'", "bash -lc x a.py", "python -c 'pass' a.py", "python $X a.py", "cd /x && python a.py", "python gone.py", "env -C /x python a.py", "run.sh", "python -m pytest", "python -c x && python a.py", "cd $X && python a.py"] {
             assert_eq!(s(c), None, "{c}");
+        }
+        for d2 in ["pkg/main", "sub"] {
+            std::fs::create_dir_all(d.join(d2)).unwrap();
+        }
+        for f in ["pkg/mod.py", "pkg/main/__main__.py", "sub/b.py", "cfg.json", "pixi.toml", "in.txt", "out.txt"] {
+            std::fs::write(d.join(f), "").unwrap();
+        }
+        // the first file is the script: what the interpreter runs
+        for (c, files) in [
+            ("CFG=cfg.json python3 a.py", "a.py cfg.json"),
+            ("pixi run --manifest-path pixi.toml python a.py", "a.py pixi.toml"),
+            ("python3 -W error -u a.py cfg.json", "a.py cfg.json"),
+            ("python -m pkg.mod cfg.json", "pkg/mod.py cfg.json"),
+            ("python -um pkg.main", "pkg/main/__main__.py"),
+            // no module file under the folder: the first file named
+            ("python -m pytest a.py", "a.py"),
+            // every command of a shell line, and a file read by `<`; a file written by `>` is not tied
+            ("python3 a.py && ./run.sh; cat < in.txt | python3 pkg/mod.py > out.txt 2>&1", "a.py run.sh in.txt pkg/mod.py"),
+            ("mkdir -p x && python3 a.py\npython3 -c 'pass' cfg.json", "a.py cfg.json"),
+            ("cd sub && python3 b.py", "b.py"),
+        ] {
+            let got = s(c);
+            let got = got.as_deref().map(|g| g.replace("./", ""));
+            assert_eq!(got.as_deref(), Some(files), "{c}");
         }
     }
 

@@ -414,6 +414,14 @@ fn a_lost_link_fails_the_job_but_not_the_run_and_reattach_follows_it_and_fetches
     std::fs::write(results.join("r1.txt"), "ok\n").unwrap();
     std::fs::write(run_dir.join("log"), "started\nfinished\n").unwrap();
     std::fs::write(run_dir.join("exit"), "0\n").unwrap();
+    // a long run is followed with no new review: the follower starts no new work
+    let set_eta = |job: &str, eta: &str| {
+        let p = fx.state.join("jobs").join(format!("{job}.json"));
+        let mut r: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        r["eta"] = serde_json::json!(eta);
+        std::fs::write(p, r.to_string()).unwrap();
+    };
+    set_eta(&id, "3h");
     let o = fx.job(&["reattach", &id]);
     let so = text(&o.stdout);
     assert!(o.status.success(), "{so}{}", text(&o.stderr));
@@ -433,6 +441,10 @@ fn a_lost_link_fails_the_job_but_not_the_run_and_reattach_follows_it_and_fetches
     let log = text(&fx.job(&["logs", &new]).stdout);
     assert!(log.contains("following the run already started") && log.contains("started\nfinished"), "{log}");
     assert_eq!(std::fs::read_to_string(fx.out.join("r1.txt")).unwrap(), "ok\n");
+    // run again, it is new work: a long one needs a review
+    let r = fx.job(&["again", &new]);
+    assert!(!r.status.success() && text(&r.stdout).contains("a run over 2 hours needs"), "{}{}", text(&r.stdout), text(&r.stderr));
+    set_eta(&new, "1m");
     // run again, the follower is a fresh run of the original, in a run folder of its own
     let a = text(&fx.job(&["again", &new]).stdout);
     let again = a.split_whitespace().next().unwrap().to_string();
