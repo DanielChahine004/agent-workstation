@@ -22,15 +22,21 @@ BAR = """() => { const top = document.querySelector('header.top'), edge = top.ge
   return { edge, kind: live.className, text: text.textContent, textShown: shown(text), textBox: box(text), liveBox: box(live),
     below: [...top.querySelectorAll('*')].filter((e) => shown(e) && e.getBoundingClientRect().bottom > edge + 0.5)
       .map((e) => (e.id || e.className) + ' to ' + Math.round(e.getBoundingClientRect().bottom) + ' of ' + Math.round(edge)),
-    row: [...document.querySelectorAll('header.top .tab'), live].filter(shown).map(box),
     doc: document.documentElement.scrollWidth, view: document.documentElement.clientWidth }; }"""
-# the dot's button and its popover
+# where the tabs and the pill sit. Tab counts and the Projects tab arrive with their own fetches, at any time and whatever the
+# live state is, so they are left out, within this one call, and nothing changes on screen
+ROW = """() => { const off = document.createElement('style');
+  off.textContent = '.tab .badge, .tab[data-go="projects"] { display: none !important; }'; document.head.append(off);
+  const row = [...document.querySelectorAll('header.top .tab'), document.getElementById('live')].map((e) => e.getBoundingClientRect())
+    .filter((b) => b.width > 1.5).map((b) => [b.left, b.top, b.width, b.height].map((v) => Math.round(v * 10) / 10));
+  off.remove(); return row; }"""
+# the dot's button, its popover and the live words, read together: the words change every second
 DOT = """() => { const b = document.getElementById('livebtn'), p = document.getElementById('livepop');
   if (!b || !p) return null;
   const r = b.getBoundingClientRect(), o = p.getBoundingClientRect(), pts = [[1, 1], [r.width - 1, 1], [1, r.height - 1], [r.width - 1, r.height - 1]];
   return { w: r.width, h: r.height, hit: pts.every(([x, y]) => document.elementFromPoint(r.left + x, r.top + y) === b),
     name: b.getAttribute('aria-label'), title: b.title, role: document.getElementById('live').getAttribute('role'),
-    open: !p.hidden && o.width > 1, words: p.textContent, pop: [o.left, o.right, o.top, o.bottom] }; }"""
+    open: !p.hidden && o.width > 1, words: p.textContent, text: document.getElementById('livetext').textContent, pop: [o.left, o.right, o.top, o.bottom] }; }"""
 KIND = {"fresh": "", "stale": "stale", "paused": "stale", "down": "down"}
 
 
@@ -47,25 +53,26 @@ def show(br: Browser, base: str, width: int, state: str, errors: list[str]) -> P
         pg.route(base + "/", lambda route: route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html))
     if state == "down":
         pg.route("**/api/status*", lambda route: route.abort())
-    elif state == "stale":
-        old = time.time() - 10   # over the local page's 8 s limit; the age then grows each second
+    else:
+        # the data's time is held, so a slow poll on a loaded machine cannot change the state: an hour ahead stays live, 10 s
+        # back is over the local page's 8 s limit and its age then grows each second
+        held = time.time() + (-10 if state == "stale" else 3600)
 
         def status(route: Route) -> None:
             r = route.fetch()
             body = r.json()
-            body["t"] = old
+            body["t"] = held
             body["history"] = []
             route.fulfill(response=r, body=json.dumps(body))
 
         pg.route("**/api/status*", status)
     pg.goto(base, wait_until="load")
     want_text = {"fresh": "/^Live/", "stale": "/ old$/", "paused": "/^Live/", "down": "/^Not answering$/"}[state]
-    pg.wait_for_function(f"{want_text}.test(document.getElementById('livetext').textContent)", timeout=15000)
+    pg.wait_for_function(f"{want_text}.test(document.getElementById('livetext').textContent)", timeout=60000)
     if state == "paused":
         pg.evaluate("Object.defineProperty(document, 'hidden', {get: () => true}); document.dispatchEvent(new Event('visibilitychange'))")
-        pg.wait_for_function("document.getElementById('livetext').textContent === 'Paused'", timeout=5000)
+        pg.wait_for_function("document.getElementById('livetext').textContent === 'Paused'", timeout=60000)
     pg.evaluate("document.fonts.ready")
-    pg.wait_for_timeout(300)
     return pg
 
 
@@ -83,7 +90,7 @@ def phone(br: Browser, base: str, width: int, shots: str | None, want: Callable[
         pg = show(br, base, width, state, errors)
         at = f"{width} px, {state}"
         m = pg.evaluate(BAR)
-        rows[state] = m["row"]
+        rows[state] = pg.evaluate(ROW)
         want(m["kind"] == ("live " + KIND[state]).strip() or (state == "fresh" and m["kind"] == "live fresh"), f"{at}: dot class ({m['kind']!r})")
         want(not m["below"], f"{at}: nothing below the top bar: {m['below']}")
         want(m["doc"] <= m["view"], f"{at}: no sideways scroll ({m['doc']}/{m['view']})")
@@ -96,25 +103,25 @@ def phone(br: Browser, base: str, width: int, shots: str | None, want: Callable[
         else:
             want(not d["open"], f"{at}: popover shut before a tap")
             want(d["w"] >= 43.9 and d["h"] >= 43.9 and d["hit"], f"{at}: hit area {d['w']:.0f} x {d['h']:.0f} px, on top at its corners: {d['hit']}")
-            text = pg.evaluate(BAR)["text"]
-            d = pg.evaluate(DOT)
-            want(d["name"] == text and d["title"] == text and d["role"] == "status", f"{at}: name and title {d['name']!r} / {d['title']!r} = {text!r}")
+            want(d["name"] == d["text"] and d["title"] == d["text"] and d["role"] == "status",
+                 f"{at}: name and title {d['name']!r} / {d['title']!r} = {d['text']!r}")
             if shots and width == 390 and state == "stale":
                 bar_shot(pg, Path(shots) / "agechip_390.png", width)
             l = m["liveBox"]
             pg.mouse.click(l[0] + l[2] / 2, l[1] + l[3] / 2)   # on the dot as drawn
             d = pg.evaluate(DOT)
-            text = pg.evaluate(BAR)["text"]
+            text = d["text"]
             left, right, top, bottom = d["pop"]
             want(d["open"] and d["words"] == text, f"{at}: a tap shows the words ({d['words']!r}, {text!r})")
             want(left >= 0 and right <= width and top >= 0 and bottom <= 800, f"{at}: popover inside the window {[round(v) for v in d['pop']]}")
-            want(pg.evaluate(BAR)["row"] == rows[state], f"{at}: the tap moves nothing in the row")
+            want(pg.evaluate(ROW) == rows[state], f"{at}: the tap moves nothing in the row")
             if shots and width == 390 and state == "stale":
                 bar_shot(pg, Path(shots) / "agechip_390_tap.png", width)
             if state == "stale":
                 pg.evaluate("""window.flips = 0; new MutationObserver((l) => { window.flips += l.length; })
                     .observe(document.getElementById('livepop'), {attributes: true, attributeFilter: ['hidden', 'style', 'class']})""")
-                pg.wait_for_timeout(2500)   # past a redraw: the age has grown
+                # a redraw with a later age
+                pg.wait_for_function("(was) => document.getElementById('livepop').textContent !== was", arg=text, timeout=60000)
                 d2 = pg.evaluate(DOT)
                 flips = pg.evaluate("window.flips")
                 want(d2["open"] and d2["words"] != text and d2["words"].endswith(" old") and d2["name"] == d2["words"] and flips == 0,
@@ -128,8 +135,7 @@ def phone(br: Browser, base: str, width: int, shots: str | None, want: Callable[
         want(not errors, f"{at}: no JavaScript error: {errors}")
         pg.unroute_all(behavior="ignoreErrors")
         pg.context.close()
-    # "down" never had data, so its tabs have no count badges: there only the pill (last in the row) is compared
-    want(rows["stale"] == rows["fresh"] == rows["paused"] and rows["down"][-1] == rows["fresh"][-1],
+    want(all(r == rows["fresh"] for r in rows.values()),
          f"{width} px: the row is in the same place in every state: {rows}")
 
 
