@@ -5003,7 +5003,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   const ccWhat = (e) => [e.files ? ccN(e.files) : "", e.empty ? `${e.empty.toLocaleString("en")} empty folder${e.empty === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
   const ccShown = async (r) => {   // sha256 of the fields drawn on the card: the server runs nothing else
     if (!(window.crypto && crypto.subtle)) throw new Error("this page needs a secure connection (https or localhost) to run a command");
-    const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode([r.title, r.why, r.back, r.by, r.dir, r.text, r.to, r.does.join("\n"), r.effect ? r.effect.hash : ""].join("\0")));
+    const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode([r.title, r.why, r.back, r.by, r.dir, r.text, r.to, r.does.join("\n"), r.effect ? r.effect.hash : "", r.risk || "", r.when || "", r.kind || "", r.place || ""].join("\0")));
     return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
   };
   function ccCard(r) {
