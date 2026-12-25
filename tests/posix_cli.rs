@@ -351,7 +351,9 @@ fn a_gate_that_says_no_and_a_gate_with_a_broken_setup_read_apart() {
     assert!(state_of(&fx, &no_id).1.contains("check-no") && state_of(&fx, &bad_id).1.contains("badsetup"));
     assert_eq!((no.status.code(), bad.status.code()), (Some(1), Some(78)), "job wait stays non-zero");
     assert!(text(&no.stdout).contains("check said no: "), "{}", text(&no.stdout));
-    assert!(text(&bad.stdout).contains("setup broken: "), "{}", text(&bad.stdout));
+    assert!(text(&bad.stdout).contains("\nsetup broken: stale page reference web/index.html\n"), "{}", text(&bad.stdout));
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &bad_id]).stdout).unwrap();
+    assert_eq!(show["reason"].as_str(), Some("setup broken: stale page reference web/index.html"), "{show}");
 }
 
 #[cfg(target_os = "linux")]

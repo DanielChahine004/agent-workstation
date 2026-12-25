@@ -17,7 +17,7 @@
 
 use super::backend::Backend;
 use super::control::reconcile;
-use crate::core::record::JobRecord;
+use crate::core::record::{JobRecord, JOB_FAULT_EXIT, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
 use crate::core::state::{all_jobs, State};
 use crate::core::{when, Error, Result};
 use serde_json::Value;
@@ -335,7 +335,7 @@ fn limit_lines(m: &Machine, asks: &Asks, overridden: &[(String, &str)], nice: u3
     if m.limits.local_scratch {
         // made new (a folder someone else put there is refused) and removed however the run ends, a stop included
         setup += &format!(
-            "S=\"/tmp/$(id -un)-job-${{1##*/}}\"\nif ! mkdir -m 700 \"$S\"; then echo \"job run --on: local_scratch: refused: cannot make $S\"; echo 3 > \"$1/exit\"; exit 3; fi\ntrap 'rm -rf \"$S\"' EXIT; trap 'exit 143' TERM INT\nexport {}\n",
+            "S=\"/tmp/$(id -un)-job-${{1##*/}}\"\nif ! mkdir -m 700 \"$S\"; then echo \"job run --on: local_scratch: refused: cannot make $S\"; echo 125 > \"$1/exit\"; exit 125; fi\ntrap 'rm -rf \"$S\"' EXIT; trap 'exit 143' TERM INT\nexport {}\n",
             SCRATCH_VARS.map(|v| format!("{v}=\"$S\"")).join(" ")
         );
     }
@@ -1081,6 +1081,8 @@ fn run_dir_lines(m: &Machine, project: &str) -> String {
 pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, words: &[String], nice: u32, asks: &Asks) -> String {
     let inner = if words.len() == 1 { format!("bash -c {}", sq(&words[0])) } else { words.iter().map(|w| word_q(w)).collect::<Vec<_>>().join(" ") };
     let mut vars: Vec<String> = THREAD_VARS.iter().map(|v| format!("{v}={threads}")).collect();
+    // the code by which a --check command there says its setup is broken, as a job on this PC gets it
+    vars.push(format!("{SETUP_BROKEN_ENV}={SETUP_BROKEN_EXIT}"));
     // an env entry for a variable a limit sets is dropped (the runner says so in the log)
     let mut overridden: Vec<(String, &str)> = Vec::new();
     for (k, v) in &m.env {
@@ -1103,15 +1105,15 @@ pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, 
         None => format!("nice -n {nice} {} run --frozen --no-install --manifest-path \"$JOB_CODE/pixi.toml\" {inner}; c=$?", remote_path(&m.pixi)),
     };
     let (setup, checks) = limit_lines(m, asks, &overridden, nice);
-    let run = if checks.is_empty() { run } else { format!("if {}; then {run}; else c=$?; fi", checks.join(" && ")) };
+    let run = if checks.is_empty() { run } else { format!("if {}; then {run}; else c={JOB_FAULT_EXIT}; fi", checks.join(" && ")) };
     let runner = format!("{setup}{run}; echo $c > \"$1/exit.part\" && mv \"$1/exit.part\" \"$1/exit\"");
     let script = format!(
-        "set -e; [ -n \"$J\" ] || {{ echo 'job run --on: no job ID for the run folder' >&2; exit 2; }}; {}; mkdir -p \"$W\"; cd \"$W\"; export JOB_CODE={}; export {}; \
+        "set -e; [ -n \"$J\" ] || {{ echo 'job run --on: no job ID for the run folder' >&2; exit {JOB_FAULT_EXIT}; }}; {}; mkdir -p \"$W\" && cd \"$W\" || exit {JOB_FAULT_EXIT}; export JOB_CODE={}; export {}; \
          if [ ! -f \"$D/pid\" ]; then mkdir -p \"$D\"; setsid nohup bash -c {} job-run \"$D\" > \"$D/log\" 2>&1 < /dev/null & echo $! > \"$D/pid\"; \
          else echo \"### following the run already started in $D\"; fi; \
          tail -n +1 -F --pid=\"$(cat \"$D/pid\")\" \"$D/log\" 2>/dev/null || true; \
          if [ -f \"$D/exit\" ]; then exit \"$(cat \"$D/exit\")\"; fi; \
-         echo \"### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted\" >&2; exit 1",
+         echo \"### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted\" >&2; exit {JOB_FAULT_EXIT}",
         run_dir_lines(m, project),
         remote_path(code_dir),
         vars.join(" "),
@@ -1351,7 +1353,7 @@ mod tests {
         }
         assert!(!alive(pid), "the stop ends the run on the machine");
         let r = run(&reattach_command(&cmd, id).unwrap(), "1220-110000-dddd");
-        assert_eq!(r.status.code(), Some(1));
+        assert_eq!(r.status.code(), Some(125), "a lost run is the job tool's fault, not a check's no");
         assert!(String::from_utf8_lossy(&r.stderr).contains("ended without writing its exit code"));
         assert_eq!(stop_remote(&ssh, &m, "proj", "1220-000000-none").unwrap(), format!("no running run found in {}/w/proj/.job/1220-000000-none", remote.display()));
     }
@@ -1976,7 +1978,7 @@ mod tests {
     fn a_machine_without_limit_keys_gives_the_same_command_as_before() {
         let m = Machine { name: "node1".into(), ssh: "node1".into(), root: "~/w".into(), pixi: "~/.pixi/bin/pixi".into(), env_files: vec![], env_build: None, env: vec![("Q".into(), "a$HOME".into())], limits: Limits::default() };
         let got = remote_command(&m, "~/w/h_abc", "proj", 4, &["python".into(), "run.py".into()], 5, &Asks { disk: Some(1 << 40), ..Asks::default() });
-        assert_eq!(got, r####"ssh -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none node1 "J=$JOB_ID; " 'set -e; [ -n "$J" ] || { echo '"'"'job run --on: no job ID for the run folder'"'"' >&2; exit 2; }; R="$HOME/w"; W="$R/proj"; D="$W/.job/$J"; mkdir -p "$W"; cd "$W"; export JOB_CODE="$HOME/w/h_abc"; export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=4 NUMBA_NUM_THREADS=4 POLARS_MAX_THREADS=4 JOB_THREADS=4 Q="a$HOME"; if [ ! -f "$D/pid" ]; then mkdir -p "$D"; setsid nohup bash -c '"'"'nice -n 5 "$HOME/.pixi/bin/pixi" run --frozen --no-install --manifest-path "$JOB_CODE/pixi.toml" python run.py; c=$?; echo $c > "$1/exit.part" && mv "$1/exit.part" "$1/exit"'"'"' job-run "$D" > "$D/log" 2>&1 < /dev/null & echo $! > "$D/pid"; else echo "### following the run already started in $D"; fi; tail -n +1 -F --pid="$(cat "$D/pid")" "$D/log" 2>/dev/null || true; if [ -f "$D/exit" ]; then exit "$(cat "$D/exit")"; fi; echo "### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted" >&2; exit 1'"####);
+        assert_eq!(got, r####"ssh -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none node1 "J=$JOB_ID; " 'set -e; [ -n "$J" ] || { echo '"'"'job run --on: no job ID for the run folder'"'"' >&2; exit 125; }; R="$HOME/w"; W="$R/proj"; D="$W/.job/$J"; mkdir -p "$W" && cd "$W" || exit 125; export JOB_CODE="$HOME/w/h_abc"; export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=4 NUMBA_NUM_THREADS=4 POLARS_MAX_THREADS=4 JOB_THREADS=4 JOB_SETUP_BROKEN_EXIT=78 Q="a$HOME"; if [ ! -f "$D/pid" ]; then mkdir -p "$D"; setsid nohup bash -c '"'"'nice -n 5 "$HOME/.pixi/bin/pixi" run --frozen --no-install --manifest-path "$JOB_CODE/pixi.toml" python run.py; c=$?; echo $c > "$1/exit.part" && mv "$1/exit.part" "$1/exit"'"'"' job-run "$D" > "$D/log" 2>&1 < /dev/null & echo $! > "$D/pid"; else echo "### following the run already started in $D"; fi; tail -n +1 -F --pid="$(cat "$D/pid")" "$D/log" 2>/dev/null || true; if [ -f "$D/exit" ]; then exit "$(cat "$D/exit")"; fi; echo "### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted" >&2; exit 125'"####);
     }
 
     fn all_limits() -> Limits {
@@ -2038,16 +2040,16 @@ mod tests {
         let df = [("df", "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo 'x 100 1 20971520 1% /'")];
         let l = Limits { min_free_gb: Some(50.0), ..Limits::default() };
         let (code, out, _) = run_limited("df_min", l.clone(), vec![], Asks::default(), &df, "echo ran");
-        assert_eq!(code, Some(3), "{out}");
+        assert_eq!(code, Some(125), "{out}");
         assert!(out.contains("20.0 GB free") && out.contains("min_free_gb = 50 GB") && !out.contains("ran\n"), "{out}");
         let l10 = Limits { min_free_gb: Some(10.0), ..Limits::default() };
         let (code, out, _) = run_limited("df_disk", l10.clone(), vec![], Asks { disk: Some(30 << 30), ..Asks::default() }, &df, "echo ran");
-        assert_eq!(code, Some(3), "{out}");
+        assert_eq!(code, Some(125), "{out}");
         assert!(out.contains("20.0 GB free") && out.contains("--disk 30.0 GB"), "{out}");
         let (code, out, _) = run_limited("df_ok", l10, vec![], Asks::default(), &df, "echo ran");
         assert!(code == Some(0) && out.contains("ran"), "{out}");
         let (code, out, _) = run_limited("df_bad", l, vec![], Asks::default(), &[("df", "exit 1")], "echo ran");
-        assert!(code == Some(3) && out.contains("cannot read the free space") && !out.contains("ran\n"), "{out}");
+        assert!(code == Some(125) && out.contains("cannot read the free space") && !out.contains("ran\n"), "{out}");
     }
 
     /// The fake `nvidia-smi` (two GPUs with the given free MiB, the given `uuid, pid` lines) and `ps`: pid 111 is this user's,
@@ -2102,12 +2104,20 @@ mod tests {
         let (code, out, _) = run_limited("pick_run", l.clone(), vec![], asks(), &[("nvidia-smi", &smi(9000))], "echo \"cuda=$CUDA_VISIBLE_DEVICES\"");
         assert!(code == Some(0) && out.contains("GPU picked: 0 (free 9000 MiB)\ncuda=0"), "{out}");
         let (code, out, _) = run_limited("pick_full", l.clone(), vec![], asks(), &[("nvidia-smi", &smi(100))], "echo ran");
-        assert_eq!(code, Some(3), "{out}");
+        assert_eq!(code, Some(125), "{out}");
         // the record's own command texts (the remote script and the user's words) must not swallow the refusal line
         let m = Machine { limits: l, ..fx("pick_record").machine() };
         let sent = remote_command(&m, "~/w/h_abc", "proj", 2, &["echo ran".into()], 5, &asks());
         let why = crate::run::reason::failure_reason(&out, 160, "12.0 GB", &[&sent, "echo ran"]).0;
         assert!(why.contains("no free GPU") && why.contains("GPU 0: only 100 MiB free"), "{why}");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_command_on_a_machine_gets_the_setup_broken_code() {
+        // 78 is sysexits' EX_CONFIG
+        let (code, out, _) = run_limited("setup_code", Limits::default(), vec![], Asks::default(), &[], "exit $JOB_SETUP_BROKEN_EXIT");
+        assert_eq!(code, Some(78), "{out}");
     }
 
     #[test]

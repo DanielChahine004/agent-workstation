@@ -69,6 +69,9 @@ impl JobState {
 pub const SETUP_BROKEN_EXIT: i64 = 78;
 /// The variable that gives a job that code.
 pub const SETUP_BROKEN_ENV: &str = "JOB_SETUP_BROKEN_EXIT";
+/// The exit code by which the job tool's own lines report its own fault (a refusal or a lost run on an `--on` machine):
+/// `failed`, never a check's answer. 125 is the wrapper's own code by the convention of `timeout` and `env`.
+pub const JOB_FAULT_EXIT: i64 = 125;
 
 /// States a job counts as live in (`job.py` LIVE).
 pub const LIVE: [&str; 5] = [

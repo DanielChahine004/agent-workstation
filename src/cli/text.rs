@@ -1,7 +1,7 @@
 //! Text helpers ported from Python: `shlex`, job names (job.py:13130), plain-words check of `--why` (job.py:13226) and the
 //! failure classifier (job.py:3562-3767).
 
-use crate::core::record::{JobState, SETUP_BROKEN_EXIT};
+use crate::core::record::{JobState, JOB_FAULT_EXIT, SETUP_BROKEN_EXIT};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -599,12 +599,20 @@ fn check_name(cmd: &str, depth: u32) -> Option<String> {
 pub const OOM_NOTE: &str = "killed: out of memory";
 
 /// The state of a command that ran to its own end: the one place that tells a check's no and a broken setup from a fault.
+/// A check is a `--check` job or a recognised one (`check_name`), by the same rule.
 pub fn exit_state(rc: i64, cmd: Option<&str>, check: bool) -> JobState {
     if rc == 0 {
-        JobState::Done
-    } else if check && (rc == 126 || rc == 127 || rc == SETUP_BROKEN_EXIT) {
-        JobState::BadSetup
-    } else if fail_kind(JobState::Failed.as_str(), None, Some(&rc.into()), cmd, check) == Some("check") {
+        return JobState::Done;
+    }
+    // fallback: no command means an empty name
+    let name = check_name(cmd.unwrap_or(""), 0);
+    let check = check || name.is_some();
+    if check && (rc == 126 || rc == 127 || rc == SETUP_BROKEN_EXIT) {
+        return JobState::BadSetup;
+    }
+    // a signal (128 and up, or below 0; git's `fatal` is 128), a time limit, the job tool's own fault, a missing program
+    let fault = !(0..128).contains(&rc) || [124, JOB_FAULT_EXIT, 126, 127].contains(&rc) || ([2, 3, 4].contains(&rc) && name.as_deref() == Some("pytest"));
+    if check && !fault {
         JobState::CheckNo
     } else {
         JobState::Failed
@@ -631,18 +639,8 @@ pub fn fail_kind(state: &str, note: Option<&str>, exit: Option<&serde_json::Valu
     let Some(ex) = exit.and_then(|v| v.as_i64()).filter(|_| exit.is_some_and(|v| v.is_i64() || v.is_u64())) else {
         return Some("broke");
     };
-    if ex < 0 || ex == 124 || ex == 137 || ex == 126 || ex == 127 || ex > 128 {
-        return Some("broke");
-    }
-    // fallback: no command means an empty name
-    let name = check_name(cmd.unwrap_or(""), 0);
-    if [2, 3, 4].contains(&ex) && name.as_deref() == Some("pytest") {
-        return Some("broke");
-    }
-    if ex > 0 && check {
-        return Some("check");
-    }
-    if ex > 0 && name.is_some() {
+    // an old record's 78, 126 or 127 was never told apart: only a check's no reads "check", all else "broke"
+    if ex != 0 && exit_state(ex, cmd, check) == JobState::CheckNo {
         return Some("check");
     }
     Some("broke")
@@ -806,6 +804,15 @@ mod tests {
             assert_eq!(exit_state(rc, Some("sh -c x"), check), want, "{rc} check={check}");
         }
         assert_eq!(exit_state(1, Some("pytest -x"), false), CheckNo);
+        // recognised checks without --check: the same rule as flagged ones; git's `fatal` is 128
+        for (rc, cmd, want) in [
+            (78, "pytest -x", BadSetup), (126, "pytest -x", BadSetup), (127, "pytest -x", BadSetup), (128, "git commit -m x", Failed),
+            (125, "pytest -x", Failed), (2, "pytest -x", Failed),
+        ] {
+            assert_eq!(exit_state(rc, Some(cmd), false), want, "{rc} {cmd}");
+        }
+        assert_eq!(exit_state(125, Some("sh -c x"), true), Failed);
+        assert_eq!(fail_kind("failed", None, Some(&json!(125)), None, true), Some("broke"));
         let k = |s| fail_kind(s, None, Some(&json!(1)), None, false);
         assert_eq!((k("check-no"), k("badsetup"), k("failed")), (Some("check"), Some("setup"), Some("broke")));
     }

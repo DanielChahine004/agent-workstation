@@ -433,7 +433,12 @@ fn report_end(ctx: &Ctx, j: &JobRecord) -> Res<i32> {
                 Some(JobState::BadSetup) => "setup broken",
                 _ => "failed",
             };
-            println!("{label}: {reason}");
+            // a reason that already starts with the words is not given them twice
+            if reason.starts_with(label) {
+                println!("{reason}");
+            } else {
+                println!("{label}: {reason}");
+            }
         }
         if let Some(h) = hint.filter(|h| !h.is_empty()) {
             println!("hint: {h}");

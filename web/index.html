@@ -5609,7 +5609,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     return { needs_you: ags.filter((a) => a.needs_you || a.status === "waiting").length, working: ags.filter((a) => a.status === "busy" && !a.needs_you).length,
       big_job: big ? { name: nice(big.name), pct: Math.round(big.progress.frac * 100), eta_s: big.progress.left } : null,
       jobs_running: jobs.filter((j) => j.state === "running").length,
-      failed_1h: jobs.filter((j) => failKind(j) === "broke" && T - (j.ended || 0) < 3600).length };
+      failed_1h: jobs.filter((j) => ["broke", "setup"].includes(failKind(j)) && T - (j.ended || 0) < 3600).length };
   }
   // What waits on the user, as one number for the tab title and the app badge: the Map's "waiting on you" count (correspondence
   // items), each open selector question once, agents that need you (not counted again when their session has an open question),
