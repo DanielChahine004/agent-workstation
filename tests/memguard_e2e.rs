@@ -107,8 +107,8 @@ impl Drop for Fx {
     }
 }
 
-/// Holds 60 MB and stays there.
-const STEADY: &str = "python3 -c \"import time; b = bytearray(b'x') * (60 << 20); time.sleep(300)\"";
+/// Holds 60 MB, stays there and keeps working (about a quarter of a core): the guard freezes a job only beside one that works.
+const STEADY: &str = "python3 -c \"import time; b = bytearray(b'x') * (60 << 20); t = time.time()\nwhile time.time() - t < 300:\n    sum(range(10**6)); time.sleep(0.05)\"";
 /// Grows 10 MB a second to 140 MB, then stays.
 const GROWING: &str = "python3 -c \"import time; l = []\nfor i in range(14):\n    l.append(bytearray(b'x') * (10 << 20)); time.sleep(1)\ntime.sleep(300)\"";
 
