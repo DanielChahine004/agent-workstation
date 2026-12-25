@@ -37,7 +37,7 @@ static SEQ: AtomicU32 = AtomicU32::new(0);
 
 impl Fx {
     fn new(name: &str) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e").join(name);
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e-posix").join(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let home = std::env::var("HOME").unwrap();
