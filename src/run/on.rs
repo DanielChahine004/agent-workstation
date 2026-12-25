@@ -1394,6 +1394,7 @@ mod tests {
         repo: PathBuf,
         cfg: PathBuf,
         ssh: PathBuf,
+        #[cfg(target_os = "linux")] // read by the Linux-only tests alone
         pushed: String,
     }
 
@@ -1417,9 +1418,18 @@ mod tests {
         sh(&repo, "git", &["commit", "-qm", "one"]);
         sh(&repo, "git", &["remote", "add", "origin", bare.to_str().unwrap()]);
         sh(&repo, "git", &["push", "-q", "origin", "main"]);
+        #[cfg(target_os = "linux")]
         let pushed = sh(&repo, "git", &["rev-parse", "HEAD"]);
         let ssh = fake_ssh(&dir, "node1", &home);
-        Fx { dir, home, repo, cfg, ssh, pushed }
+        Fx {
+            dir,
+            home,
+            repo,
+            cfg,
+            ssh,
+            #[cfg(target_os = "linux")]
+            pushed,
+        }
     }
 
     impl Fx {
