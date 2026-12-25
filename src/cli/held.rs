@@ -3,7 +3,7 @@
 
 use super::ctx::{Ctx, Res};
 use super::register::{lockout_of, scoring_inside_job};
-use crate::core::record::JobRecord;
+use crate::core::record::{JobRecord, JobState};
 use crate::core::state::{write_atomic, Mode};
 use crate::core::units::JobMem;
 use crate::core::{when, Error};
@@ -454,7 +454,7 @@ pub fn again_job(ctx: &Ctx, id: &str, notes: &mut Vec<String>) -> Res<(bool, Str
             continue;
         }
         let mut d = d;
-        if matches!(ds.as_str(), "failed" | "stopped" | "lost") {
+        if JobState::ended_nonzero(&ds) || matches!(ds.as_str(), "stopped" | "lost") {
             let mut reruns: Vec<&JobRecord> =
                 all.iter().filter(|r| r.str("again_of") == Some(d.as_str()) && (matches!(r.state(), "held" | "done") || r.is_live())).collect();
             reruns.sort_by(|a, b| a.submitted().total_cmp(&b.submitted()));

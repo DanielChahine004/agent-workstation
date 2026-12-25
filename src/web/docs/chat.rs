@@ -17,7 +17,7 @@ use std::sync::Mutex;
 const KEEP: (f64, usize) = (7.0 * 86400.0, 500);
 /// Now-line rewrites by one session within this many seconds of the first stay one message.
 const BURST_S: f64 = 300.0;
-const JOB_END: [(&str, &str); 4] = [("done", "done"), ("failed", "failed"), ("stopped", "stopped"), ("lost", "failed")];
+const JOB_END: [(&str, &str); 6] = [("done", "done"), ("failed", "failed"), ("check-no", "check"), ("badsetup", "setup"), ("stopped", "stopped"), ("lost", "failed")];
 
 pub type Msg = Map<String, Value>;
 
@@ -477,6 +477,7 @@ impl Chat {
                 ("who", json!(names.get(&sid).cloned().or_else(|| by.map(String::from)).unwrap_or_default())),
                 ("kind", json!("job")),
                 ("text", json!(why)),
+                // a record from before these states is `failed` and carries only the fail_kind
                 ("outcome", json!(if fk == Some("check") { "check" } else { outcome })),
                 ("fail", json!(fk == Some("broke"))),
             ])?;
@@ -605,14 +606,18 @@ mod tests {
             json!({"id": "0101-100000-aaa2", "state": "failed", "ended": now - 10.0, "session": SID, "name": "my_job.py", "fail_kind": "check"}),
             json!({"id": "0101-100000-aaa3", "state": "running", "ended": null, "session": SID}),
             json!({"id": "0101-100000-aaa4", "state": "done", "ended": now - 10.0, "name": "n"}),
+            json!({"id": "0101-100000-aaa5", "state": "check-no", "ended": now - 10.0, "session": SID, "name": "n", "why": "gate", "fail_kind": "check"}),
+            json!({"id": "0101-100000-aaa6", "state": "badsetup", "ended": now - 10.0, "session": SID, "name": "n", "why": "stale", "fail_kind": "setup"}),
         ];
         step(&c, &tr, &[], &jobs, now);
         step(&c, &tr, &[], &jobs, now + 1.0);
         let v = c.view("all", 0);
         let m = v["messages"].as_array().unwrap();
-        assert_eq!(m.len(), 2);
+        assert_eq!(m.len(), 4);
         assert_eq!((m[0]["outcome"].clone(), m[0]["fail"].clone(), m[0]["text"].clone()), (json!("failed"), json!(true), json!("a run")));
         assert_eq!((m[1]["outcome"].clone(), m[1]["fail"].clone(), m[1]["text"].clone()), (json!("check"), json!(false), json!("my job")));
+        assert_eq!((m[2]["outcome"].clone(), m[2]["fail"].clone()), (json!("check"), json!(false)));
+        assert_eq!((m[3]["outcome"].clone(), m[3]["fail"].clone()), (json!("setup"), json!(false)));
         assert_eq!(v["unmatched"], 1, "the job with no session is counted, not guessed");
     }
 

@@ -192,7 +192,7 @@ pub fn headline(jobs: &[JobRecord], agents: &[Value], now: f64) -> Value {
         "jobs_running": jobs.iter().filter(|j| j.state() == "running").count(),
         "big_job": big_job,
         // fallback: a job that never ended is not counted as failed in the hour
-        "failed_1h": jobs.iter().filter(|j| j.str("fail_kind") == Some("broke") && now - j.f64("ended").unwrap_or(0.0) < 3600.0).count(),
+        "failed_1h": jobs.iter().filter(|j| matches!(j.str("fail_kind"), Some("broke" | "setup")) && now - j.f64("ended").unwrap_or(0.0) < 3600.0).count(),
     })
 }
 
@@ -279,6 +279,7 @@ mod tests {
             j(r#"{"id":"b","state":"running","name":"fit_b.py","project":"alpha","elapsed":90,"progress":{"frac":0.5,"left":null}}"#),
             j(r#"{"id":"c","state":"failed","fail_kind":"broke","ended":1000}"#),
             j(r#"{"id":"d","state":"failed","fail_kind":"check","ended":1000}"#),
+            j(r#"{"id":"e","state":"badsetup","fail_kind":"setup","ended":1000}"#),
         ];
         let h = headline(&jobs, &[], 2000.0);
         assert_eq!((h["needs_you"].as_i64(), h["working"].as_i64()), (Some(0), Some(0)));
@@ -286,7 +287,7 @@ mod tests {
         let h2 = headline(&jobs, &ag, 2000.0);
         assert_eq!((h2["needs_you"].as_i64(), h2["working"].as_i64()), (Some(2), Some(1))); // a waiting agent and one that needs you; one working
         assert_eq!(h["jobs_running"], 2);
-        assert_eq!(h["failed_1h"], 1);
+        assert_eq!(h["failed_1h"], 2); // a fault and a broken setup; a check's no is not counted
         assert_eq!(h["big_job"], json!({"name": "fit b", "pct": 50, "eta_s": null, "project": "Alpha"}));
         assert_eq!(headline(&jobs, &[], 9000.0)["failed_1h"], 0);
     }

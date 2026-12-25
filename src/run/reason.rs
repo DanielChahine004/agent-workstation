@@ -19,7 +19,7 @@ fn reason_pat() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(
         &R,
-        r"(?i)RESOURCE_EXHAUSTED|Failed to allocate device memory|CUDA_ERROR\w*|out of memory|\bKilled\b|No such file or directory|command not found|ModuleNotFoundError|Permission denied|^\s*(?:error|fatal)\b\s*[:\]]",
+        r"(?i)RESOURCE_EXHAUSTED|Failed to allocate device memory|CUDA_ERROR\w*|out of memory|\bKilled\b|No such file or directory|command not found|ModuleNotFoundError|Permission denied|^\s*(?:error|fatal)\b\s*[:\]]|^\s*setup broken\b",
     )
 }
 

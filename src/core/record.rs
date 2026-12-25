@@ -7,10 +7,81 @@ use super::{Error, Result};
 use serde::Serialize;
 use serde_json::{ser::PrettyFormatter, Map, Value};
 
+/// Every state a job record can hold: the one list of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobState {
+    Held,
+    Starting,
+    Waiting,
+    Queued,
+    Running,
+    Paused,
+    Done,
+    /// The command ran as a check and said no.
+    CheckNo,
+    /// The check could not run: its setup is broken (`SETUP_BROKEN_EXIT`, or a program missing or not runnable).
+    BadSetup,
+    /// A fault: crash, out of memory, timeout, a plain command's error, or the job tool's own.
+    Failed,
+    Stopped,
+    Lost,
+    Skipped,
+    Cancelled,
+}
+
+impl JobState {
+    pub const ALL: [JobState; 14] = [
+        JobState::Held, JobState::Starting, JobState::Waiting, JobState::Queued, JobState::Running, JobState::Paused, JobState::Done,
+        JobState::CheckNo, JobState::BadSetup, JobState::Failed, JobState::Stopped, JobState::Lost, JobState::Skipped, JobState::Cancelled,
+    ];
+
+    /// The word a record holds.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            JobState::Held => "held",
+            JobState::Starting => "starting",
+            JobState::Waiting => "waiting",
+            JobState::Queued => "queued",
+            JobState::Running => "running",
+            JobState::Paused => "paused",
+            JobState::Done => "done",
+            JobState::CheckNo => "check-no",
+            JobState::BadSetup => "badsetup",
+            JobState::Failed => "failed",
+            JobState::Stopped => "stopped",
+            JobState::Lost => "lost",
+            JobState::Skipped => "skipped",
+            JobState::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<JobState> {
+        JobState::ALL.into_iter().find(|s| s.as_str() == word)
+    }
+
+    /// The command ran to an end that was not success: a fault, a check's no, or a broken setup. All three stop a chain.
+    pub fn ended_nonzero(word: &str) -> bool {
+        matches!(JobState::parse(word), Some(JobState::Failed | JobState::CheckNo | JobState::BadSetup))
+    }
+}
+
+/// The exit code by which a `--check` command says "my setup is broken" (`EX_CONFIG` of sysexits.h).
+pub const SETUP_BROKEN_EXIT: i64 = 78;
+/// The variable that gives a job that code.
+pub const SETUP_BROKEN_ENV: &str = "JOB_SETUP_BROKEN_EXIT";
+/// The exit code by which the job tool's own lines report its own fault (a refusal or a lost run on an `--on` machine):
+/// `failed`, never a check's answer. 125 is the wrapper's own code by the convention of `timeout` and `env`.
+pub const JOB_FAULT_EXIT: i64 = 125;
+
 /// States a job counts as live in (`job.py` LIVE).
-pub const LIVE: [&str; 5] = ["starting", "waiting", "queued", "running", "paused"];
+pub const LIVE: [&str; 5] = [
+    JobState::Starting.as_str(), JobState::Waiting.as_str(), JobState::Queued.as_str(), JobState::Running.as_str(), JobState::Paused.as_str(),
+];
 /// States of an ended job.
-pub const ENDED: [&str; 6] = ["done", "failed", "stopped", "lost", "skipped", "cancelled"];
+pub const ENDED: [&str; 8] = [
+    JobState::Done.as_str(), JobState::CheckNo.as_str(), JobState::BadSetup.as_str(), JobState::Failed.as_str(),
+    JobState::Stopped.as_str(), JobState::Lost.as_str(), JobState::Skipped.as_str(), JobState::Cancelled.as_str(),
+];
 
 /// True for `MMDD-HHMMSS-xxxx` (4 digits, 6 digits, 4 lower-case hex).
 pub fn is_job_id(s: &str) -> bool {
