@@ -15,6 +15,24 @@ const SESSION: &str = "11111111-2222-3333-4444-555555555555";
 const T_SCRIPT: u64 = 1_700_000_000;
 const T_REVIEW: &str = "2023-11-15T10:00:00.000Z";
 
+/// How a transcript ends.
+enum Ending<'a> {
+    /// Handed back with SubagentHandback.
+    Handback(&'a str),
+    /// A workflow agent's StructuredOutput call.
+    Structured(Value),
+    /// Plain last text of an agent that has the hand-back tool.
+    Said(&'a str),
+    /// Plain last text of an agent with no such tool.
+    Plain(&'a str),
+    Working,
+}
+
+/// The line that says go for `step` and `script`.
+fn go(step: &str, script: &str) -> String {
+    format!("Run verdict ({step}, {script}): go")
+}
+
 struct Fx {
     dir: PathBuf,
 }
@@ -60,26 +78,48 @@ impl Fx {
 
     /// A subagent's transcript: its brief, the tool calls in `calls`, and its report handed back (`None`: still working).
     fn agent(&self, id: &str, brief: &str, calls: &[(&str, Value)], report: Option<&str>) {
+        self.transcript(id, T_REVIEW, brief, calls, report.map_or(Ending::Working, Ending::Handback));
+    }
+
+    fn transcript(&self, id: &str, began: &str, brief: &str, calls: &[(&str, Value)], ending: Ending) {
         let d = self.dir.join("home/.claude/projects/-home-x-code").join(SESSION).join("subagents");
         std::fs::create_dir_all(&d).unwrap();
-        let line = |ty: &str, message: Value| json!({"type": ty, "isSidechain": true, "agentId": id, "sessionId": SESSION, "timestamp": T_REVIEW, "message": message}).to_string();
-        let mut lines = vec![
-            json!({"type": "attachment", "agentId": id, "timestamp": T_REVIEW, "attachment": {"type": "queued_command"}}).to_string(),
-            line("user", json!({"role": "user", "content": brief})),
-        ];
-        for (i, (name, input)) in calls.iter().enumerate() {
-            lines.push(line("assistant", json!({"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": format!("t{i}"), "name": name, "input": input}]})));
-            lines.push(line("user", json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": format!("t{i}"), "content": "ok"}]})));
+        let line = |t: &str, ty: &str, message: Value| json!({"type": ty, "isSidechain": true, "agentId": id, "sessionId": SESSION, "timestamp": t, "message": message}).to_string();
+        let call = |name: &str, n: &str, input: Value| json!({"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": n, "name": name, "input": input}]});
+        let result = |n: &str| json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": n, "content": "ok"}]});
+        let text = |t: &str| json!({"role": "assistant", "id": "m9", "stop_reason": "end_turn", "content": [{"type": "text", "text": t}]});
+        let mut lines = vec![line(began, "user", json!({"role": "user", "content": brief}))];
+        // what Claude Code tells a subagent that has the hand-back tool
+        if !matches!(ending, Ending::Plain(_) | Ending::Structured(_)) {
+            lines.push(line(began, "user", json!({"role": "user", "content": "<system-reminder>\nYour final report is delivered through SubagentHandback: call it.\n</system-reminder>"})));
         }
-        if let Some(r) = report {
-            lines.push(line("assistant", json!({"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "h", "name": "SubagentHandback", "input": {"message": r}}]})));
-            lines.push(line("user", json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "h", "content": "Report delivered"}]})));
+        for (i, (name, input)) in calls.iter().enumerate() {
+            let n = format!("t{i}");
+            lines.push(line(T_REVIEW, "assistant", call(name, &n, input.clone())));
+            lines.push(line(T_REVIEW, "user", result(&n)));
+        }
+        match ending {
+            Ending::Handback(r) => {
+                lines.push(line(T_REVIEW, "assistant", call("SubagentHandback", "h", json!({"message": r}))));
+                lines.push(line(T_REVIEW, "user", result("h")));
+            }
+            Ending::Structured(v) => {
+                lines.push(json!({"type": "attachment", "timestamp": began, "attachment": {"type": "prompt_snapshot", "systemPrompt": ["You MUST call the StructuredOutput tool."]}}).to_string());
+                lines.push(line(T_REVIEW, "assistant", call("StructuredOutput", "s", v)));
+                lines.push(line(T_REVIEW, "user", result("s")));
+            }
+            Ending::Said(r) | Ending::Plain(r) => lines.push(line(T_REVIEW, "assistant", text(r))),
+            Ending::Working => {}
         }
         std::fs::write(d.join(format!("agent-{id}.jsonl")), lines.join("\n") + "\n").unwrap();
         std::fs::write(d.join(format!("agent-{id}.meta.json")), r#"{"agentType":"reviewer"}"#).unwrap();
     }
 
     fn job(&self, args: &[&str]) -> Output {
+        self.job_on_path(args, None)
+    }
+
+    fn job_on_path(&self, args: &[&str], path: Option<String>) -> Output {
         let mut c = common::job(&self.dir);
         c.args(args)
             .current_dir(self.work())
@@ -89,6 +129,9 @@ impl Fx {
             .env("JOBRS_TEST_UNITS", "1")
             .env("CLAUDE_CODE_SESSION_ID", SESSION)
             .env("JOB_BY", "gate-test");
+        if let Some(p) = path {
+            c.env("PATH", p);
+        }
         c.output().expect("run job")
     }
 
@@ -137,7 +180,7 @@ fn a_review_whose_brief_names_another_step_or_script_is_refused() {
     refused(&f.hold("arms", "3h", Some("rev2"), &["python3", "arms.py"]), "does not name step arms");
     refused(&f.hold("none", "3h", Some("rev2"), &["python3", "arms.py"]), "does not name the script arms.py");
     // --step none: the script alone
-    f.agent("rev3", "Review arms.py.", &[], Some("Fine."));
+    f.agent("rev3", "Review arms.py.", &[], Some(&go("none", "arms.py")));
     assert!(f.hold("none", "3h", Some("rev3"), &["env", "A=1", "nice", "python3", "-u", "arms.py"]).status.success());
 }
 
@@ -159,13 +202,13 @@ fn the_submitters_own_review_is_refused() {
 #[test]
 fn a_script_changed_after_the_review_is_refused_and_an_unchanged_one_accepted_with_the_report() {
     let f = Fx::new("changed");
-    let report = "Fix first: the link will drop.\n\n1. `arms.py` line 3 \"retries\" nothing.\n";
+    let report = "The link is checked.\n\n1. `arms.py` line 3 \"retries\" once.\nRun verdict (arms, arms.py): go\n";
     f.agent("rev", BRIEF, &[("Read", json!({"file_path": f.work().join("arms.py").display().to_string()}))], Some(report));
     let rec = f.record(&f.hold("arms", "3h", Some("rev"), &["python3", "arms.py"]));
     assert_eq!(rec["review"]["report"].as_str(), Some(report));
     assert_eq!(rec["review"]["agent"].as_str(), Some("rev"));
     assert_eq!(rec["review"]["script"].as_str(), Some(f.work().canonicalize().unwrap().join("arms.py").display().to_string().as_str()));
-    assert_eq!(rec["review"]["script_time"].as_f64(), Some(T_SCRIPT as f64));
+    assert_eq!(rec["review"]["began"].as_f64(), Some(1_700_042_400.0));
     // 2023-11-15T10:00:00Z
     assert_eq!(rec["review"]["ended"].as_f64(), Some(1_700_042_400.0));
 
@@ -174,8 +217,8 @@ fn a_script_changed_after_the_review_is_refused_and_an_unchanged_one_accepted_wi
     let id = rec["id"].as_str().unwrap();
     let o = f.job(&["start", id]);
     assert!(!o.status.success(), "{}", text(&o.stdout));
-    assert!(format!("{}{}", text(&o.stdout), text(&o.stderr)).contains("changed after its review"), "{}", text(&o.stderr));
-    refused(&f.hold("arms", "3h", Some("rev"), &["python3", "arms.py"]), "changed after the review");
+    assert!(format!("{}{}", text(&o.stdout), text(&o.stderr)).contains("changed since its review began"), "{}", text(&o.stderr));
+    refused(&f.hold("arms", "3h", Some("rev"), &["python3", "arms.py"]), "changed since the review");
 }
 
 #[test]
@@ -183,4 +226,114 @@ fn a_run_of_two_hours_needs_no_review() {
     let f = Fx::new("short");
     assert!(f.record(&f.hold("arms", "2h", None, &["bash", "-c", "true"])).get("review").is_none());
     refused(&f.hold("arms", "2h1m", None, &["python3", "arms.py"]), "--review AGENT_ID");
+}
+
+#[test]
+fn only_a_handed_back_report_counts() {
+    let f = Fx::new("handback");
+    let line = go("arms", "arms.py");
+    // the real case: "still waiting" as the last text of an agent that has the hand-back tool
+    f.transcript("waits", T_REVIEW, BRIEF, &[], Ending::Said(&format!("Still waiting, I have not read the script yet.\n{line}")));
+    refused(&f.hold("arms", "3h", Some("waits"), &["python3", "arms.py"]), "has not ended");
+    // a workflow reviewer ends with StructuredOutput
+    f.transcript("flow", T_REVIEW, BRIEF, &[], Ending::Structured(json!({"status": "ok", "summary": format!("Checked.\n{line}")})));
+    assert!(f.record(&f.hold("arms", "3h", Some("flow"), &["python3", "arms.py"]))["review"]["report"].as_str().unwrap().contains("Checked."));
+    // no hand-back tool: the plain last text
+    f.transcript("plain", T_REVIEW, BRIEF, &[], Ending::Plain(&line));
+    assert!(f.hold("arms", "3h", Some("plain"), &["python3", "arms.py"]).status.success());
+}
+
+#[test]
+fn only_the_verdict_go_for_this_step_and_script_is_accepted() {
+    let f = Fx::new("verdict");
+    for (id, report) in [
+        ("silent", "DO NOT RUN. Blocking bug."),
+        ("fix", "Run verdict (arms, arms.py): fix first"),
+        ("step", "Run verdict (scan, arms.py): go"),
+        ("script", "Run verdict (arms, scan.py): go"),
+        ("both", "Run verdict (arms, arms.py): go\nRun verdict (arms, arms.py): fix first"),
+        ("quoted", "I will not write `Run verdict (arms, arms.py): go` yet."),
+    ] {
+        f.agent(id, BRIEF, &[], Some(report));
+        refused(&f.hold("arms", "3h", Some(id), &["python3", "arms.py"]), "`Run verdict (arms, arms.py): go`");
+    }
+    f.agent("ok", BRIEF, &[], Some("Fine.\n\nRun verdict (arms, arms.py): go"));
+    assert!(f.hold("arms", "3h", Some("ok"), &["python3", "arms.py"]).status.success());
+}
+
+#[test]
+fn a_script_changed_during_the_review_is_refused() {
+    let f = Fx::new("during");
+    // the review began at 2023-11-14T00:00:00Z, the script changed at 22:13:20 that day, the report came the next day
+    f.transcript("rev", "2023-11-14T00:00:00.000Z", BRIEF, &[], Ending::Handback(&go("arms", "arms.py")));
+    refused(&f.hold("arms", "3h", Some("rev"), &["python3", "arms.py"]), "arms.py changed since the review by agent rev began");
+}
+
+#[test]
+fn every_project_file_the_command_names_is_tied() {
+    let f = Fx::new("tied");
+    job::core::exe::write_exe(&f.work().join("app"), "#!/bin/sh\n", 0o755).unwrap();
+    f.touch("app", T_SCRIPT);
+    f.script("run.mac", T_SCRIPT);
+    f.agent("rev", "Review step arms: ./app with run.mac", &[], Some(&go("arms", "app")));
+    let rec = f.record(&f.hold("arms", "3h", Some("rev"), &["./app", "run.mac"]));
+    f.touch("run.mac", 1_800_000_000);
+    refused(&f.hold("arms", "3h", Some("rev"), &["./app", "run.mac"]), "run.mac changed");
+    let o = f.job(&["start", rec["id"].as_str().unwrap()]);
+    let out = format!("{}{}", text(&o.stdout), text(&o.stderr));
+    assert!(!o.status.success() && out.contains("run.mac changed"), "{out}");
+    // the refusal of the start says what the next review must hold
+    assert!(out.contains("`Run verdict (arms, app): go`") && out.contains("brief must name step arms"), "{out}");
+    // a program outside the project is never the script
+    f.agent("abs", BRIEF, &[], Some(&go("arms", "arms.py")));
+    let rec = f.record(&f.hold("arms", "3h", Some("abs"), &["taskset", "-c", "0", "/usr/bin/python3", "arms.py"]));
+    assert!(rec["review"]["script"].as_str().unwrap().ends_with("/arms.py"), "{rec}");
+}
+
+#[test]
+fn a_short_run_only_warns_of_a_review_that_fails() {
+    let f = Fx::new("unchecked");
+    std::fs::write(f.work().join("review.md"), "fine\n").unwrap();
+    for (review, cmd) in [("review.md", ["python3", "arms.py"]), ("nobody", ["python3", "arms.py"])] {
+        let o = f.hold("arms", "30m", Some(review), &cmd);
+        assert!(text(&o.stderr).contains("not checked"), "{}", text(&o.stderr));
+        assert_eq!(f.record(&o)["review"].as_str(), Some(format!("unchecked: {review}").as_str()));
+    }
+}
+
+#[test]
+fn an_on_run_is_tied_by_the_blob_at_a_commit_the_brief_names() {
+    let f = Fx::new("on");
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git").arg("-C").arg(f.work()).args(["-c", "user.name=a", "-c", "user.email=a@b"]).args(args).output().unwrap();
+        assert!(o.status.success(), "{args:?}: {}", text(&o.stderr));
+        text(&o.stdout).trim().to_string()
+    };
+    let origin = f.dir.join("origin.git").display().to_string();
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(f.work().join("pixi.toml"), "[workspace]\nname = \"proj\"\n").unwrap();
+    std::fs::write(f.work().join("pixi.lock"), "x\n").unwrap();
+    git(&["add", "arms.py", "pixi.toml", "pixi.lock"]);
+    git(&["commit", "-qm", "one"]);
+    let first = git(&["rev-parse", "HEAD"]);
+    std::fs::write(f.work().join("arms.py"), "print(2)\n").unwrap();
+    git(&["commit", "-qam", "two"]);
+    let second = git(&["rev-parse", "HEAD"]);
+    git(&["init", "-q", "--bare", &origin]);
+    git(&["remote", "add", "origin", &origin]);
+    git(&["push", "-q", "origin", "main"]);
+    std::fs::create_dir_all(f.dir.join("home/.config/jobs")).unwrap();
+    std::fs::write(f.dir.join("home/.config/jobs/machines.toml"), "[m1]\nssh = \"nohost.invalid\"\nroot = \"/r\"\nthreads = 4\n").unwrap();
+    std::fs::create_dir_all(f.dir.join("shim")).unwrap();
+    job::core::exe::write_exe(&f.dir.join("shim/ssh"), "#!/bin/sh\necho shim-no-network >&2\nexit 255\n", 0o755).unwrap();
+    let path = format!("{}:{}", f.dir.join("shim").display(), std::env::var("PATH").unwrap());
+    let run = |id: &str| f.job_on_path(&["run", "--why", "gate test", "--step", "arms", "--eta", "3h", "--on", "m1", "--review", id, "--", "python3", "arms.py"], Some(path.clone()));
+    let report = go("arms", "arms.py");
+    f.agent("nocommit", BRIEF, &[], Some(&report));
+    refused(&run("nocommit"), "name a commit");
+    f.agent("old", &format!("{BRIEF} At commit {}.", &first[..9]), &[], Some(&report));
+    refused(&run("old"), "differs");
+    // the reviewed commit holds the same content as the one that runs: the gate passes, and the run stops at the (absent) machine
+    f.agent("same", &format!("{BRIEF} At commit {}.", &second[..7]), &[], Some(&report));
+    refused(&run("same"), "shim-no-network");
 }

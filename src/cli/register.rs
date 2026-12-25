@@ -333,6 +333,20 @@ fn served_step(id: &str, cwd: &Path) -> Res<ServedStep> {
     Ok(ServedStep { id: id.into(), short: Some(step.text("short").expect("a parsed step has a short label").into()) })
 }
 
+/// The folder a run's files are its own in: the git checkout `cwd` is in, else the first folder below a project root, else `cwd`.
+fn project_folder(ctx: &Ctx, cwd: &Path) -> Res<PathBuf> {
+    let mut git = std::process::Command::new("git");
+    git.arg("-C").arg(cwd).args(["rev-parse", "--show-toplevel"]).env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
+    let o = git.output().map_err(|e| Fail::Msg(format!("job run: cannot run git: {e}")))?;
+    if o.status.success() {
+        return resolve(Path::new(String::from_utf8_lossy(&o.stdout).trim_end_matches('\n')));
+    }
+    // fallback: a folder under no project root has no folder below one
+    let below = ctx.cfg.project_roots.iter().find_map(|r| cwd.strip_prefix(r).ok().and_then(|x| x.components().next()).map(|c| r.join(c)));
+    // fallback: a folder outside every project root is a project of its own
+    resolve(&below.unwrap_or_else(|| cwd.to_path_buf()))
+}
+
 /// The review `--review given` names, checked against this run (`run::review`).
 fn checked_review(ctx: &Ctx, p: &Parsed, given: &str, cmd: &str, cwd: &Path, step: &str, on: bool) -> Res<review::Review> {
     let file = match given.strip_prefix("~/") {
@@ -343,11 +357,11 @@ fn checked_review(ctx: &Ctx, p: &Parsed, given: &str, cmd: &str, cwd: &Path, ste
         return die(format!("job run: --review takes the id of the reviewing agent, not a file ({given}): start a fresh reviewing agent whose first prompt names this step and the script, and pass --review AGENT_ID once it has reported."));
     }
     // of an --on run, `cmd` is still the command as given: the ssh call is made from it later
-    let Some(script) = progcheck::script_of(cmd, cwd) else {
-        return die("job run: this command runs no script file a review can be tied to: name the script as a file (not text given to -c or -m)");
+    let Some(files) = progcheck::tied(cmd, cwd, &project_folder(ctx, cwd)?) else {
+        return die("job run: this command runs no script file a review can be tied to: name the script as a file of the project (not text given to -c or -m)");
     };
     let commit = if on { Some(on::resolve_code(cwd, p.val("code").filter(|c| !c.is_empty()))?) } else { None };
-    let run = review::Run { step, script, commit: commit.as_deref().map(|c| (cwd, c)), session: crate::core::config::real_env("CLAUDE_CODE_SESSION_ID") };
+    let run = review::Run { step, files, commit: commit.as_deref().map(|c| (cwd, c)), session: crate::core::config::real_env("CLAUDE_CODE_SESSION_ID") };
     review::gate(&Places::from_config(&ctx.cfg, &ctx.home), given, &run).map_err(|e| Fail::Msg(format!("job run: {e}")))
 }
 
@@ -567,8 +581,16 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     let long = eta_s.is_some_and(|s| s > review::LONG.as_secs_f64());
     // before any ssh call, like every other refusal
     let reviewed = match given {
-        Some(given) => Some(checked_review(ctx, p, given, &cmd, &cwd, &step.id, on_name.is_some())?),
-        None if long => return die("job run: a run over 2 hours needs an independent review of it: start a fresh reviewing agent whose first prompt names this step and the script, and pass --review AGENT_ID once it has reported (the `delegation` skill)."),
+        Some(given) => match checked_review(ctx, p, given, &cmd, &cwd, &step.id, on_name.is_some()) {
+            Ok(r) => Some(serde_json::to_value(r).map_err(|e| Fail::Msg(format!("job run: cannot store the review: {e}")))?),
+            // a run of 2 hours or less needs no review: one that fails the checks is kept as unchecked
+            Err(Fail::Msg(why)) if !long => {
+                eprintln!("job run: warning: the review is not checked (this run needs none): {}", why.trim_start_matches("job run: "));
+                Some(Value::String(format!("unchecked: {given}")))
+            }
+            Err(e) => return Err(e),
+        },
+        None if long => return die(format!("job run: a run over 2 hours needs an independent review of it: start a fresh reviewing agent whose first prompt names step {} and the script, and whose report ends with the line `Run verdict ({0}, SCRIPT): go`; pass --review AGENT_ID once it has reported (the `delegation` skill).", step.id)),
         None => None,
     };
     let (project, how) = match p.val("project").filter(|x| !x.is_empty()) {
@@ -729,8 +751,9 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     if allow_readable {
         rec.set(lockout::ALLOWED, true);
     }
+    rec.set(review::GATED, true);
     if let Some(r) = reviewed {
-        rec.set("review", serde_json::to_value(r).map_err(|e| Fail::Msg(format!("job run: cannot store the review: {e}")))?);
+        rec.set("review", r);
     }
     if let Some(d) = disk {
         rec.set("disk", d);

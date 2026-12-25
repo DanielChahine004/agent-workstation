@@ -1,5 +1,5 @@
-//! A reviewing agent's transcript, for the 2-hour gate of `job run` (`run::review`): its brief, its final report and the
-//! files it wrote. Claude Code's layout, which the local agents write too (`agents::provider`): a subagent in
+//! A reviewing agent's transcript, for the 2-hour gate of `job run` (`run::review`): when it began, its brief, its final report
+//! and the files it wrote. Claude Code's layout, which the local agents write too (`agents::provider`): a subagent in
 //! `<home>/projects/<folder>/<session>/subagents[/workflows/<run>]/agent-<id>.jsonl`, a whole session in
 //! `<home>/projects/<folder>/<session>.jsonl`. A provider with another layout adds its reader here.
 
@@ -30,9 +30,11 @@ pub struct Transcript {
     pub path: PathBuf,
     /// `agentType` of a subagent's meta file; None for a session.
     pub agent_type: Option<String>,
+    /// The time of the first entry.
+    pub began: Option<f64>,
     /// The first prompt.
     pub brief: Option<String>,
-    /// The final report and when it was given; None while the agent works.
+    /// The final report and when it was given; None until it is handed back (see [`read`]).
     pub report: Option<(String, f64)>,
     /// The files its file-writing tools were called on, as written.
     pub wrote: Vec<String>,
@@ -86,6 +88,21 @@ pub fn find(places: &Places, id: &AgentId) -> Result<Option<Transcript>, String>
     Ok(None)
 }
 
+/// Every text in a value, for a report handed back as fields.
+fn texts(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(s) => out.push(s.clone()),
+        Value::Array(a) => a.iter().for_each(|x| texts(x, out)),
+        Value::Object(o) => o.values().for_each(|x| texts(x, out)),
+        _ => {}
+    }
+}
+
+/// The tools an agent hands its final report back with.
+const HAND_BACK: [&str; 2] = ["SubagentHandback", "StructuredOutput"];
+
+/// The report is what the agent handed back with one of [`HAND_BACK`]. Plain last text counts only for a transcript that was
+/// offered neither tool and whose last turn ended.
 fn read(path: &Path) -> Result<Transcript, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let mut t = Transcript { path: path.to_path_buf(), ..Transcript::default() };
@@ -98,33 +115,45 @@ fn read(path: &Path) -> Result<Transcript, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {} // a session has no meta file
         Err(e) => return Err(format!("cannot read {}: {e}", meta.display())),
     }
-    let mut handed = false;
+    // whether a hand-back tool was offered, and the last turn's plain text with its message id
+    let mut offered = false;
+    let mut plain: Option<(String, String, f64)> = None;
     for (n, line) in text.split_inclusive('\n').enumerate() {
         let d: Value = match serde_json::from_str(line) {
             Ok(d) => d,
-            // the last line of a transcript being written: what it holds is not said yet, so the review has not ended
             // fallback: a half-written last line is not read; the review counts as not ended, which the gate refuses
-            Err(_) if !line.ends_with('\n') => {
-                t.report = None;
-                break;
-            }
+            Err(_) if !line.ends_with('\n') => return Ok(Transcript { report: None, ..t }),
             Err(e) => return Err(format!("{} line {}: {e}", path.display(), n + 1)),
         };
+        t.began = t.began.or_else(|| ts(d["timestamp"].as_str()));
         let content = &d["message"]["content"];
         let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default(); // fallback: a plain text has no blocks
         let at = || ts(d["timestamp"].as_str()).ok_or_else(|| format!("{} line {}: no timestamp", path.display(), n + 1));
         match d["type"].as_str() {
-            Some("user") if d["isMeta"] != true && !blocks.iter().any(|b| b["type"] == "tool_result") => {
-                // a subagent's first prompt is its brief as written, whatever it starts with
-                if t.agent_type.is_some() && t.brief.is_none() {
-                    let texts: Vec<&str> = blocks.iter().filter_map(|b| b["text"].as_str()).collect();
-                    t.brief = Some(content.as_str().map_or_else(|| texts.join("\n"), String::from)); // fallback: not a plain text is a list of blocks
+            Some("attachment") if d["attachment"]["type"] == "prompt_snapshot" => {
+                let system = d["attachment"]["systemPrompt"].to_string();
+                offered |= HAND_BACK.iter().any(|h| system.contains(h));
+            }
+            Some("user") if !blocks.iter().any(|b| b["type"] == "tool_result") => {
+                let mut said = Vec::new();
+                if let Some(s) = content.as_str() {
+                    said.push(s.to_string());
                 }
-                // wrappers, notices and summaries are no prompts
-                let Some(said) = prompt_text(content) else { continue };
-                // a new prompt: what was reported before it is not the end of this work
-                (t.report, handed) = (None, false);
-                t.brief.get_or_insert(said);
+                said.extend(blocks.iter().filter_map(|b| b["text"].as_str()).map(String::from));
+                let said = said.join("\n");
+                if said.trim_start().starts_with("<system-reminder>") {
+                    offered |= HAND_BACK.iter().any(|h| said.contains(h));
+                    continue;
+                }
+                if d["isMeta"] == true {
+                    continue;
+                }
+                // a subagent's first prompt is its brief as written, whatever it starts with; a session's skips wrappers
+                if t.brief.is_none() {
+                    t.brief = if t.agent_type.is_some() { Some(said) } else { prompt_text(content) };
+                }
+                // anything said to the agent after its report starts new work
+                (t.report, plain) = (None, None);
             }
             Some("assistant") => {
                 for b in blocks.iter().filter(|b| b["type"] == "tool_use") {
@@ -132,22 +161,37 @@ fn read(path: &Path) -> Result<Transcript, String> {
                     if EDIT_TOOLS.contains(&name) {
                         t.wrote.extend(["file_path", "notebook_path"].iter().filter_map(|k| b["input"][k].as_str()).map(String::from));
                     }
-                    if name == "SubagentHandback" {
-                        let message = b["input"]["message"].as_str().ok_or_else(|| format!("{} line {}: a report with no text", path.display(), n + 1))?;
-                        (t.report, handed) = (Some((message.to_string(), at()?)), true);
+                    plain = None;
+                    if HAND_BACK.contains(&name) {
+                        offered = true;
+                        let mut said = Vec::new();
+                        if name == "SubagentHandback" {
+                            said.push(b["input"]["message"].as_str().ok_or_else(|| format!("{} line {}: a report with no text", path.display(), n + 1))?.to_string());
+                        } else {
+                            texts(&b["input"], &mut said);
+                        }
+                        t.report = Some((said.join("\n"), at()?));
                     } else {
-                        (t.report, handed) = (None, false);
+                        t.report = None;
                     }
                 }
-                if !handed && d["message"]["stop_reason"] == "end_turn" && d["isApiErrorMessage"] != true {
+                if d["message"]["stop_reason"] == "end_turn" && d["isApiErrorMessage"] != true {
                     let said: Vec<&str> = blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect();
                     if !said.is_empty() {
-                        t.report = Some((said.join("\n"), at()?));
+                        // one message may be written as several entries: all of it is the report
+                        let id = d["message"]["id"].as_str().unwrap_or(""); // fallback: entries with no id are one message
+                        plain = Some(match plain.take().filter(|(last, ..)| last == id) {
+                            Some((id, before, _)) => (id, format!("{before}\n{}", said.join("\n")), at()?),
+                            None => (id.to_string(), said.join("\n"), at()?),
+                        });
                     }
                 }
             }
             _ => {}
         }
+    }
+    if !offered {
+        t.report = plain.map(|(_, said, at)| (said, at));
     }
     Ok(t)
 }

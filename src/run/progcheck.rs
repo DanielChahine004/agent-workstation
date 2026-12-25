@@ -383,92 +383,71 @@ pub fn refusal(cmd: &str, path: &str, cwd: &Path, home: &Path, built_later: bool
     Ok(None)
 }
 
-/// The script a command runs: the word as given and the file it names in `cwd`.
+/// A file a command names: the word as given and the file in `cwd`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Script {
     pub given: String,
     pub path: std::path::PathBuf,
 }
 
-/// The first word of the command that names an existing file, once wrappers and interpreters are looked through. None: the
-/// program's text is in the command (`bash -c`, `python -m`), a word the shell would expand stands where the script would, or
-/// no word names a file.
-pub fn script_of(cmd: &str, cwd: &Path) -> Option<Script> {
+/// `python3.12` is `python`'s interpreter; `python_prep.py` is not.
+fn is_python(base: &str) -> bool {
+    base.strip_prefix("python").is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+fn is_shell(base: &str) -> bool {
+    matches!(base, "bash" | "sh" | "zsh" | "dash")
+}
+
+fn is_interpreter(base: &str) -> bool {
+    is_shell(base) || is_python(base) || matches!(base, "julia" | "Rscript" | "node" | "perl" | "ruby")
+}
+
+/// The files of the folder `inside` that the words of the command name, in order: the first is the run's script. Interpreters
+/// and wrappers are never one. None: no word names such a file, or the program's text is in the command (`bash -c`,
+/// `python -m`), or what stands where the script would cannot be told (`python $X`, `env -C`).
+pub fn tied(cmd: &str, cwd: &Path, inside: &Path) -> Option<Vec<Script>> {
     let words = first_words(cmd);
-    let file = |w: &Word| {
-        let path = cwd.join(&w.text);
-        (!w.dynamic && path.is_file()).then(|| Script { given: w.text.clone(), path })
-    };
-    let mut i = 0;
-    loop {
-        while words.get(i).is_some_and(|w| w.assigns.is_some()) {
-            i += 1;
-        }
-        let w = words.get(i).filter(|w| !w.dynamic)?;
-        let base = w.text.rsplit('/').next().expect("a split has a part");
-        i += 1;
-        let next = |i: usize| words.get(i).map(|w| w.text.as_str());
-        match base {
-            "env" | "nice" | "time" | "timeout" | "nohup" | "setsid" | "stdbuf" | "ionice" => {
-                while let Some(t) = next(i) {
-                    let takes_value = matches!((base, t), ("env", "-u" | "--unset") | ("nice", "-n" | "--adjustment") | ("timeout", "-k" | "-s" | "--kill-after" | "--signal") | ("stdbuf", "-i" | "-o" | "-e") | ("ionice", "-c" | "-n"));
-                    // an option that changes the folder or splits a string leaves the script unknown
-                    if base == "env" && (t.starts_with("-C") || t.starts_with("--chdir") || t.starts_with("-S") || t.starts_with("--split-string")) {
-                        return None;
-                    }
-                    if takes_value {
-                        i += 2;
-                    } else if t.starts_with('-') || words[i].assigns.is_some() {
-                        i += 1;
-                    } else {
-                        break;
-                    }
-                }
-                if base == "timeout" {
-                    i += 1; // the duration
-                }
+    let base = |w: &Word| w.text.rsplit('/').next().expect("a split has a part").to_string();
+    for (i, w) in words.iter().enumerate() {
+        let name = base(w);
+        let options = words[i + 1..].iter().take_while(|w| w.text.starts_with('-') || (name == "env" && w.assigns.is_some()));
+        if name == "env" {
+            if options.clone().any(|o| ["-C", "--chdir", "-S", "--split-string"].iter().any(|x| o.text.starts_with(x))) {
+                return None;
             }
-            "pixi" if next(i) == Some("run") => {
-                let rest = &words[i + 1..];
-                let (_, _, first) = pixi_args(rest)?;
-                i += 1 + rest.iter().position(|w| std::ptr::eq(w, first))?;
-            }
-            _ => {
-                let shell = matches!(base, "bash" | "sh" | "zsh" | "dash");
-                let python = base.starts_with("python");
-                if shell || python || matches!(base, "julia" | "Rscript" | "node" | "perl" | "ruby") {
-                    let inline = |t: &str| match t.strip_prefix('-').filter(|f| !f.starts_with('-')) {
-                        Some(flags) if shell => flags.contains('c'),
-                        Some(flags) if python => flags.starts_with(['c', 'm']),
-                        Some(flags) => flags.starts_with(['e', 'E']),
-                        None => t == "--eval" || t == "--print",
-                    };
-                    while let Some(t) = next(i) {
-                        if inline(t) {
-                            return None;
-                        }
-                        if !t.starts_with('-') {
-                            if let Some(s) = file(&words[i]) {
-                                return Some(s);
-                            }
-                            if words[i].dynamic {
-                                return None;
-                            }
-                        }
-                        i += 1;
-                    }
-                    return None;
-                }
-                // any other program: itself when given by path, else the first file among its arguments
-                if w.text.contains('/') {
-                    if let Some(s) = file(w) {
-                        return Some(s);
-                    }
-                }
-                return words[i..].iter().filter(|w| !w.text.starts_with('-')).find_map(file);
+        } else if is_interpreter(&name) {
+            let inline = |t: &str| match t.strip_prefix('-').filter(|f| !f.starts_with('-')) {
+                Some(flags) if is_shell(&name) => flags.contains('c'),
+                Some(flags) if is_python(&name) => flags.starts_with(['c', 'm']),
+                Some(flags) => flags.starts_with(['e', 'E']),
+                None => t == "--eval" || t == "--print",
+            };
+            let n = options.clone().count();
+            if options.clone().any(|o| inline(&o.text)) || words.get(i + 1 + n).is_some_and(|w| w.dynamic) {
+                return None;
             }
         }
     }
+    let program = words.iter().position(|w| w.assigns.is_none());
+    let mut out: Vec<Script> = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        let name = base(w);
+        let wrapper = matches!(name.as_str(), "env" | "nice" | "time" | "timeout" | "nohup" | "setsid" | "stdbuf" | "ionice" | "taskset" | "pixi");
+        // a bare first word runs from PATH, not from the folder
+        if w.dynamic || wrapper || is_interpreter(&name) || (Some(i) == program && !w.text.contains('/')) {
+            continue;
+        }
+        // `run.mac`, `--config=run.mac`, `CFG=run.mac`
+        for given in std::iter::once(w.text.as_str()).chain(w.text.split_once('=').map(|(_, v)| v)) {
+            let path = cwd.join(given);
+            // fallback: a word that resolves to nothing names no file
+            if path.is_file() && path.canonicalize().is_ok_and(|p| p.starts_with(inside)) && !out.iter().any(|s| s.path == path) {
+                out.push(Script { given: given.to_string(), path });
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// What can be checked of an `--on` command on the machine.
@@ -534,16 +513,19 @@ mod tests {
     }
 
     #[test]
-    fn the_script_is_found_behind_wrappers_and_interpreters() {
-        let d = crate::core::testutil::scratch("script_of");
-        std::fs::write(d.join("a.py"), "").unwrap();
-        std::fs::write(d.join("run.sh"), "").unwrap();
-        let s = |c: &str| script_of(c, &d).map(|s| s.given);
-        for c in ["python3 a.py", "python -u a.py --x 1", "env -u X A=1 nice -n 5 python a.py", "timeout -k 5 1500 pixi run -e gpu python a.py", "/usr/bin/env python a.py", "mpirun -n 4 a.py", "A=1 stdbuf -oL python a.py > out"] {
+    fn the_files_of_a_command_are_found_behind_wrappers_and_interpreters() {
+        let d = crate::core::testutil::scratch("tied").canonicalize().unwrap();
+        for f in ["a.py", "run.sh", "run.mac", "python_prep.py"] {
+            std::fs::write(d.join(f), "").unwrap();
+        }
+        let s = |c: &str| tied(c, &d, &d).map(|s| s.into_iter().map(|s| s.given).collect::<Vec<_>>().join(" "));
+        for c in ["python3 a.py", "python -u a.py --x 1", "env -u X A=1 nice -n 5 python a.py", "timeout -k 5 1500 pixi run -e gpu python a.py", "/usr/bin/env python a.py", "taskset -c 0 /usr/bin/python3 a.py", "mpirun -n 4 a.py", "A=1 stdbuf -oL python3.12 a.py > run.mac"] {
             assert_eq!(s(c).as_deref(), Some("a.py"), "{c}");
         }
-        assert_eq!(s("bash run.sh a.py").as_deref(), Some("run.sh"));
-        assert_eq!(s("./run.sh a.py").as_deref(), Some("./run.sh"));
+        assert_eq!(s("bash run.sh a.py").as_deref(), Some("run.sh a.py"));
+        assert_eq!(s("./run.sh --config=run.mac").as_deref(), Some("./run.sh run.mac"));
+        assert_eq!(s("python python_prep.py").as_deref(), Some("python_prep.py"));
+        assert_eq!(tied("python3 a.py", &d, &d.join("elsewhere")), None, "a file outside the project is no script");
         for c in ["bash -c 'python a.py'", "bash -lc x a.py", "python -c 'pass' a.py", "python -m pytest a.py", "python $X a.py", "cd /x && python a.py", "python gone.py", "env -C /x python a.py", "run.sh"] {
             assert_eq!(s(c), None, "{c}");
         }
