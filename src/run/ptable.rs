@@ -69,6 +69,11 @@ pub fn cmdline(pid: i32) -> Result<Option<Vec<String>>> {
     cmdline_os(pid)
 }
 
+/// The process's short name. None when the process is gone.
+pub fn name(pid: i32) -> Result<Option<String>> {
+    name_os(pid)
+}
+
 /// The runner above `pid` (or `pid` itself): the nearest process whose command line ends in `_exec <job id>`.
 pub fn runner_of(all: &[Proc], pid: i32) -> Result<Option<(i32, String)>> {
     let mut p = pid;
@@ -144,6 +149,12 @@ pub fn parse_smaps_held(text: &str) -> Result<u64> {
         n += kb * 1024;
     }
     Ok(n)
+}
+
+#[cfg(target_os = "linux")]
+fn name_os(pid: i32) -> Result<Option<String>> {
+    let f = PathBuf::from(format!("/proc/{pid}/comm"));
+    Ok(fallback::gone(std::fs::read_to_string(&f), "process name", &f).map(|t| t.trim_end().to_string()))
 }
 
 #[cfg(target_os = "linux")]
@@ -291,6 +302,11 @@ fn runnable_os(p: &Proc) -> Result<u64> {
 #[cfg(target_os = "macos")]
 fn io_os(_: &Proc) -> Result<Option<(u64, u64)>> {
     Ok(None)
+}
+
+#[cfg(target_os = "macos")]
+fn name_os(pid: i32) -> Result<Option<String>> {
+    Ok(cmdline_os(pid)?.and_then(|a| a.into_iter().next()))
 }
 
 #[cfg(target_os = "macos")]

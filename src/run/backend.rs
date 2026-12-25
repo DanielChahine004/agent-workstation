@@ -1,5 +1,6 @@
 //! The `Backend` trait: how a job's unit is started, found, stopped, frozen and read.
 
+use super::survivors::Survivor;
 use crate::core::record::JobRecord;
 use crate::core::Result;
 use std::collections::{HashMap, HashSet};
@@ -135,10 +136,9 @@ pub trait Backend {
     fn watch(&self, _rec: &JobRecord, _cg: &str) -> Option<String> {
         None
     }
-    /// Called by the runner after the command has ended: end every process the command left behind.
-    fn cleanup(&self, _cg: &str) -> Result<()> {
-        Ok(())
-    }
+    /// Called by the runner after the command has ended: SIGKILL every process the job left behind and wait, at most
+    /// [`super::survivors::KILL_WAIT`], until they are gone. Returns those still alive then.
+    fn cleanup(&self, cg: &str) -> Result<Vec<Survivor>>;
     /// Called by the runner about once a poll while the command runs: collect the exit status of processes the command orphaned
     /// (for a back-end whose runner adopts them), leaving the command `keep` (its pid) to the caller.
     fn reap_orphans(&self, _keep: u32) -> Result<()> {

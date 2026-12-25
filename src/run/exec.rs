@@ -9,7 +9,7 @@ use super::backend::UNIT_PREFIX_KEY;
 use super::choose::{runner_kind, Kind};
 use super::posix::{Posix, MEMORY_MAX_ENV};
 use super::systemd::{jobs_slice_of, Systemd};
-use super::{cgroup, env, memcheck, preflight, reason};
+use super::{cgroup, env, memcheck, preflight, reason, survivors};
 use crate::core::config::{config_path, Config};
 use crate::core::record::{JobRecord, LIVE};
 use crate::core::state::{open_append, remove_file, FileLock, State};
@@ -250,6 +250,43 @@ fn gpu_sample(probe: &dyn GpuProbe, busy: &mut Option<(f64, Instant)>) {
         }
     }
     *t = now;
+}
+
+/// Ends what is left of the job and names in its record what SIGKILL did not end, before anything of the job is released.
+/// Returns that as a note.
+fn end_processes(ctx: &Ctx, id: &str, cg: &str, gpu: bool) -> Result<Option<String>> {
+    let left = ctx.be.cleanup(cg)?;
+    if left.is_empty() {
+        return Ok(None);
+    }
+    let list = serde_json::to_value(&left).map_err(|e| Error::Other(format!("cannot write the survivor list: {e}")))?;
+    ctx.state.update_job(id, |r| r.set(survivors::KEY, list.clone()))?;
+    let named = left.iter().map(|s| format!("{} (pid {})", s.name, s.pid)).collect::<Vec<_>>().join(", ");
+    let it = if left.len() == 1 { "it is" } else { "they are" };
+    let effect = if gpu { format!("no --gpu job starts until {it} gone") } else { format!("its memory stays counted until {it} gone") };
+    Ok(Some(format!("still alive after SIGKILL: {named}; {effect}")))
+}
+
+/// Ends the job's processes when the runner leaves by an error while the command runs; dropped before the GPU lock.
+struct EndOnError<'a, 'b> {
+    ctx: &'a Ctx<'b>,
+    id: &'a str,
+    cg: &'a str,
+    gpu: bool,
+    armed: bool,
+}
+
+impl Drop for EndOnError<'_, '_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        match end_processes(self.ctx, self.id, self.cg, self.gpu) {
+            Ok(None) => {}
+            Ok(Some(n)) => eprintln!("job _exec {}: {n}", self.id),
+            Err(e) => eprintln!("job _exec {}: the job's processes could not be ended: {e}", self.id),
+        }
+    }
 }
 
 fn round1(x: f64) -> f64 {
@@ -495,6 +532,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     // fallback: the directory name in this error message only; a record without one shows a question mark
     let mut child = cmd.spawn().map_err(|e| Error::Other(format!("cannot start the command (bash -c in {}): {e}", rec.str("cwd").unwrap_or("?"))))?;
     stop.child_pgid.store(child.id() as i32, Ordering::SeqCst); // setsid: the group id is the pid
+    let mut on_error = EndOnError { ctx, id, cg: &cg, gpu: rec.bool("gpu") == Some(true), armed: true };
     ctx.be.note_command(id, child.id())?;
     if stop.is_set() {
         stop.request();
@@ -525,6 +563,9 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         std::thread::sleep(ctx.timing.child_poll);
     };
     let rc = rc_of(status);
+    // the shell has ended; what it started (also outside its process group) ends now, before anything of the job is released
+    on_error.armed = false;
+    let left_note = end_processes(ctx, id, &cg, on_error.gpu)?;
     // a stopped --on job also stops its run on the machine, which a lost link would have left going (it runs detached)
     let remote_stop_failed: Option<String> = match (&on_name, stop.is_set()) {
         (Some(name), true) => {
@@ -544,7 +585,6 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         _ => None,
     };
     gpu_sample(ctx.probe, &mut gpu_busy);
-    ctx.be.cleanup(&cg)?;
     let final_peak = ctx.be.final_peak();
 
     let cur = state.read_job(id)?;
@@ -573,6 +613,10 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         (e.state, e.note, e.fetched)
     } else {
         (end_state.to_string(), note, None)
+    };
+    let note = match (note, left_note) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
     };
     {
         use std::io::Write;
@@ -1064,6 +1108,49 @@ mod tests {
         t.join().unwrap();
         let r = f.rec(A);
         assert_eq!((r.state(), r.str("note")), ("stopped", Some("stopped while queued for the GPU")));
+    }
+
+    /// A real process of this test, standing for one that SIGKILL did not end.
+    #[cfg(target_os = "linux")]
+    fn stuck() -> (std::process::Child, crate::run::survivors::Survivor) {
+        let c = Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = c.id() as i32;
+        let start = crate::run::ptable::snapshot().unwrap().into_iter().find(|p| p.pid == pid).unwrap().start;
+        (c, crate::run::survivors::Survivor { pid, start, name: "stuck".into() })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_that_outlives_sigkill_is_named_and_holds_the_gpu_until_it_is_gone() {
+        let f = std::sync::Arc::new(fx("exec_survivor"));
+        let (mut child, s) = stuck();
+        let pid = s.pid;
+        *f.fake.survivors.lock().unwrap() = vec![s];
+        f.submit(A, "echo A", json!({"gpu": true}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        let r = f.rec(A);
+        let said = format!("still alive after SIGKILL: stuck (pid {pid}); no --gpu job starts until it is gone");
+        assert_eq!((r.state(), r.str("note")), ("done", Some(said.as_str())), "{}", r.to_text());
+        assert!(f.log(A).contains(&said), "{}", f.log(A));
+        f.fake.survivors.lock().unwrap().clear();
+        f.submit(B, "echo B", json!({"gpu": true}));
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), B, &Stop::default()).unwrap());
+        wait_until("B held back", || f.rec(B).str("gpu_wait").is_some() || !f.rec(B).is_live());
+        assert_eq!((f.rec(B).state(), f.rec(B).str("gpu_wait")), ("queued", Some(format!("GPU in use by stuck, pid {pid} (left by job {A})").as_str())));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        t.join().unwrap();
+        assert_eq!(f.rec(B).state(), "done");
+    }
+
+    #[test]
+    fn a_runner_error_while_the_command_runs_still_ends_its_processes() {
+        let f = fx("exec_runner_error");
+        f.fake.note_fails.store(true, SeqCst);
+        f.submit(A, "sleep 0.2", json!({"gpu": true}));
+        run(&f.ctx(), A, &Stop::default()).unwrap_err();
+        assert_eq!(*f.fake.acts.lock().unwrap(), ["cleanup"]);
     }
 
     #[test]

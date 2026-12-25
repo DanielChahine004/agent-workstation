@@ -14,10 +14,11 @@
 
 use super::backend::{Backend, JobStats, LaunchError, OomSnapshot};
 use super::ptable::{self, Proc};
+use super::survivors::{self, Survivor};
 use super::{oom, proc};
 use crate::core::config::Config;
 use crate::core::record::{is_job_id, JobRecord};
-use crate::core::state::{create_dir_all, guard_unit, remove_file, write_atomic, Mode, State};
+use crate::core::state::{all_jobs, create_dir_all, guard_unit, remove_file, write_atomic, Mode, State};
 use crate::core::{fallback, units, Error, Result};
 use rustix::process::{kill_process, Pid, Signal};
 use std::collections::{HashMap, HashSet};
@@ -486,9 +487,16 @@ impl Backend for Posix {
 
     fn jobs_held(&self) -> Result<u64> {
         let all = ptable::snapshot()?;
-        let mut n = 0;
+        let mut counted: HashMap<i32, &Proc> = HashMap::new();
         for (_, r) in self.runners(&all)?.0 {
-            n += Self::tree_held(&all, r.pid)?;
+            counted.extend(Self::tree(&all, r.pid).into_iter().map(|p| (p.pid, p)));
+        }
+        // what outlived SIGKILL after its runner ended is in no tree: the record names it
+        let left = survivors::alive(&all_jobs(&self.state)?.jobs)?;
+        counted.extend(left.iter().map(|(_, _, p)| (p.pid, p)));
+        let mut n = 0;
+        for p in counted.values() {
+            n += Self::held_now(p)?;
         }
         Ok(n)
     }
@@ -563,23 +571,9 @@ impl Backend for Posix {
         Some(if cfg!(target_os = "macos") { max } else { max * 1024 })
     }
 
-    fn cleanup(&self, cg: &str) -> Result<()> {
+    fn cleanup(&self, cg: &str) -> Result<Vec<Survivor>> {
         let pid = pid_of(cg)?;
-        for _ in 0..50 {
-            let all = ptable::snapshot()?;
-            let left = ptable::descendants(&all, pid);
-            if left.is_empty() {
-                return Ok(());
-            }
-            for p in &left {
-                signal(*p, Signal::KILL)?;
-            }
-            reap_children()?;
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let all = ptable::snapshot()?;
-        let left: Vec<String> = ptable::descendants(&all, pid).iter().filter_map(|q| all.iter().find(|p| p.pid == *q)).map(|p| format!("{} (parent {}, state {})", p.pid, p.ppid, p.state)).collect();
-        Err(Error::Other(format!("processes of the job (runner {pid}) are still alive after SIGKILL: {}", left.join(", "))))
+        survivors::kill_all(&|| Ok(ptable::descendants(&ptable::snapshot()?, pid)), &reap_children)
     }
 }
 
@@ -656,6 +650,32 @@ mod tests {
         assert_eq!(pid_of("posix:123").unwrap(), 123);
         assert!(pid_of("/user.slice/x.service").is_err());
         assert!(pid_of("posix:none").is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_memory_a_survivor_holds_stays_counted_until_it_is_gone() {
+        let dir = crate::core::testutil::scratch("posix_survivor_mem").display().to_string();
+        let cfg = Config::parse(None, "t", &|n| match n {
+            "HOME" => Some(dir.clone()),
+            "JOBS_STATE" => Some(dir.clone()),
+            _ => None,
+        })
+        .unwrap();
+        let state = cfg.state();
+        state.ensure_dirs().unwrap();
+        let be = Posix::new(cfg, "c".into(), "e".into(), "jobrs-test-");
+        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id() as i32;
+        let start = ptable::snapshot().unwrap().into_iter().find(|p| p.pid == pid).unwrap().start;
+        let mut r = JobRecord::from_value(serde_json::json!({"id": "1217-120000-aa01", "state": "done", "survivors": [{"pid": pid, "start": start, "name": "sleep"}]})).unwrap();
+        let g = state.lock_db().unwrap();
+        state.write_job(&g, &mut r).unwrap();
+        drop(g);
+        assert!(be.jobs_held().unwrap() > 0, "a survivor's memory is counted");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(be.jobs_held().unwrap(), 0);
     }
 
     #[test]

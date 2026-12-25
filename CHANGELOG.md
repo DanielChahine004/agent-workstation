@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The Map and the other project names use one label per project, also when the config renames it: each job in `/api/status` carries `project_label`.
+- A job's every process is ended before its GPU lock and memory count are released, also one that left the shell's process group (`timeout`, `setsid`). One that SIGKILL does not end within 5 s is named in the job's note; while it lives no `--gpu` job starts and its memory stays counted.
 - A job that needs the whole memory cap starts when nothing runs: what waiting jobs' own processes hold no longer counts. A job waiting for memory names the running jobs.
 - The Machine tab ends with a Skills panel: each skill's description and full size in tokens (characters / 4), its `Skill` calls in the last 7 days, and the agent types that preload it (`GET /api/skills`, counted in the background).
 - A loop's stand-in waits for you only while "Answer by voice" is on and a call is live (new config key `voice_call_url`); the switch goes off after 1 hour without a voice answer or a live call, and names the Tailscale device that set it.

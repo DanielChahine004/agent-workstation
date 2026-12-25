@@ -2,6 +2,7 @@
 
 use super::backend::{Backend, JobStats, LaunchError, OomSnapshot};
 use super::gpu::GpuProbe;
+use super::survivors::Survivor;
 use crate::core::record::JobRecord;
 use crate::core::{Error, Result};
 use std::collections::HashSet;
@@ -30,11 +31,15 @@ pub struct Fake {
     pub no_slice: std::sync::atomic::AtomicBool,
     /// The end-of-run cgroup readings `stats` gives (None: no reading).
     pub stats: Mutex<Option<JobStats>>,
+    /// What `cleanup` says SIGKILL did not end.
+    pub survivors: Mutex<Vec<Survivor>>,
+    /// Set: `note_command` fails, a runner error while the command runs.
+    pub note_fails: std::sync::atomic::AtomicBool,
 }
 
 impl Fake {
     pub fn new() -> Fake {
-        Fake { cap: 12 << 30, held: AtomicU64::new(0), live: Mutex::new(Some(HashSet::new())), cgroup: "/fake.slice/job-test.service".into(), prefix: "job-".into(), launch_other: Default::default(), cg_held: Default::default(), unreadable: Default::default(), active: Default::default(), oom: Default::default(), acts: Default::default(), no_slice: Default::default(), stats: Default::default() }
+        Fake { cap: 12 << 30, held: AtomicU64::new(0), live: Mutex::new(Some(HashSet::new())), cgroup: "/fake.slice/job-test.service".into(), prefix: "job-".into(), launch_other: Default::default(), cg_held: Default::default(), unreadable: Default::default(), active: Default::default(), oom: Default::default(), acts: Default::default(), no_slice: Default::default(), stats: Default::default(), survivors: Default::default(), note_fails: Default::default() }
     }
 }
 
@@ -110,6 +115,16 @@ impl Backend for Fake {
     }
     fn own_cgroup(&self) -> Result<String> {
         Ok(self.cgroup.clone())
+    }
+    fn cleanup(&self, _: &str) -> Result<Vec<Survivor>> {
+        self.acts.lock().unwrap().push("cleanup".into());
+        Ok(self.survivors.lock().unwrap().clone())
+    }
+    fn note_command(&self, _: &str, _: u32) -> Result<()> {
+        if self.note_fails.load(Ordering::SeqCst) {
+            return Err(Error::Other("cannot note the command".into()));
+        }
+        Ok(())
     }
 }
 

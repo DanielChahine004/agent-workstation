@@ -11,6 +11,7 @@ use crate::core::record::JobRecord;
 use crate::core::state::remove_file;
 use crate::core::units::fmt_bytes;
 use crate::core::when::{self, local_zone, parse_since};
+use crate::run::survivors;
 use crate::run::control::{pause_job, reconcile, resume_job, stop_job};
 use crate::run::launch::launch;
 use crate::run::platform;
@@ -750,8 +751,8 @@ pub fn cmd_prune(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let needed: std::collections::HashSet<String> = jobs.iter().filter(|j| j.is_live() || j.state() == "held").flat_map(after_of).collect();
     let mut n = 0;
     for j in &jobs {
-        // fallback: a job with no end time sorts as ended at 0, as Python
-        if !j.is_live() && j.state() != "held" && !needed.contains(j.id()) && j.f64("ended").unwrap_or(0.0) < cutoff {
+        // fallback: a job with no end time sorts as ended at 0, as Python; a record naming a live survivor stays, as it holds the GPU back
+        if !j.is_live() && j.state() != "held" && !needed.contains(j.id()) && j.f64("ended").unwrap_or(0.0) < cutoff && survivors::alive(std::slice::from_ref(j))?.is_empty() {
             remove_file(&ctx.state.job_path(j.id()))?;
             let (log, outside) = prunable_log(&ctx.state, j);
             if let Some(m) = outside {

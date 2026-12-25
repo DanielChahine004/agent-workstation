@@ -160,6 +160,31 @@ pub fn held(d: &Path) -> Result<u64> {
     Ok(st.get("anon").copied().unwrap_or(0) + st.get("shmem").copied().unwrap_or(0))
 }
 
+/// The processes of the cgroup at `d` and of every cgroup below it, without `skip`. A cgroup below that has gone holds none;
+/// any other failure to read is an error.
+pub fn members(d: &Path, skip: i32) -> Result<Vec<i32>> {
+    let procs = d.join("cgroup.procs");
+    let text = std::fs::read_to_string(&procs).map_err(|e| Error::io("read", &procs, e))?;
+    let mut out = vec![];
+    for l in text.split_whitespace() {
+        let pid: i32 = l.parse().map_err(|_| Error::Other(format!("{}: bad process id {l:?}", procs.display())))?;
+        if pid != skip {
+            out.push(pid);
+        }
+    }
+    for e in std::fs::read_dir(d).map_err(|e| Error::io("read", d, e))? {
+        let e = e.map_err(|e| Error::io("read", d, e))?;
+        if e.file_type().map_err(|x| Error::io("read", &e.path(), x))?.is_dir() {
+            match members(&e.path(), skip) {
+                Ok(v) => out.extend(v),
+                Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {}
+                Err(x) => return Err(x),
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Threads of the cgroup that are running or ready to run right now (state `R`). None if the process list is unreadable.
 pub fn runnable(rel: &str) -> Option<u64> {
     let procs = dir(rel).join("cgroup.procs");

@@ -2,6 +2,7 @@
 //! has the GPU open.
 
 use super::backend::Backend;
+use super::survivors;
 use crate::core::config::Config;
 use crate::core::record::JobRecord;
 use crate::core::state::{all_jobs, FileLock, State};
@@ -159,8 +160,16 @@ pub fn wait_for_gpu(
         super::control::reconcile(state, be, &mut jobs)?;
         if head_of_queue(&jobs, id) == id {
             if let Some(lock) = FileLock::try_acquire(&lock_path)? {
+                // read again under the lock: a runner names what outlived SIGKILL before it gives the lock back
+                let mut left: Vec<String> = survivors::alive(&all_jobs(state)?.jobs)?
+                    .into_iter()
+                    .map(|(job, s, _)| format!("{}, pid {} (left by job {job})", s.name, s.pid))
+                    .collect();
                 let others = match probe.others() {
-                    Ok(o) => o,
+                    Ok(o) => {
+                        left.extend(o);
+                        left
+                    }
                     Err(e) => {
                         // The GPU's state is unknown: stay queued and look again, never start on a guess and never fail the job.
                         drop(lock);

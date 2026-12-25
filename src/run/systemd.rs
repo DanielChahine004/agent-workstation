@@ -2,6 +2,7 @@
 
 use super::backend::{Backend, JobStats, LaunchError, OomSnapshot};
 use super::proc;
+use super::survivors::{self, Survivor};
 use super::{cgroup, lockout, oom};
 use crate::core::config::Config;
 use crate::core::record::JobRecord;
@@ -362,6 +363,15 @@ impl Backend for Systemd {
 
     fn own_cgroup(&self) -> Result<String> {
         cgroup::own()
+    }
+
+    /// Every process in the runner's own cgroup but the runner: a process stays in it whatever group or session it makes.
+    fn cleanup(&self, cg: &str) -> Result<Vec<Survivor>> {
+        let mine = cgroup::own()?;
+        if mine != cg {
+            return Err(Error::Other(format!("cleanup of {cg} refused: this process is in {mine}, and only a runner ends its own job's processes")));
+        }
+        survivors::kill_all(&|| cgroup::members(&cgroup::dir(cg), std::process::id() as i32), &|| Ok(()))
     }
 }
 
