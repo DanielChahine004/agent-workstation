@@ -56,23 +56,36 @@ pub fn body_limit(path: &str) -> Option<usize> {
 
 /// How long the voice server has to say whether a call is live.
 const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+/// A voice chat that reads the phone connector has no call on the voice server, and answers only while a question is held: a
+/// chat that asked anything in the last 5 min gets the hold; a silent one does not, and the question then waits for a tap.
+const CHAT_RECENT_S: f64 = 300.0;
 
-/// Does the voice server (`voice_call_url`) say a call is live? No key, no answer or an answer that is not `{"live": bool}` is
-/// a named, counted fallback to "not live".
-pub(crate) fn call_live(url: Option<&str>) -> bool {
+/// Is the voice server's (`voice_call_url`) `key` true? `live`: a call is open; `questions_heard`: that call hears questions.
+/// No URL, no answer or an answer without that true or false is a named, counted fallback to no.
+fn call_says(url: Option<&str>, key: &str) -> bool {
     let ask = || -> Result<bool, String> {
         let url = url.ok_or("voice_call_url is not set")?;
         let resp = ureq::AgentBuilder::new().timeout(CALL_TIMEOUT).build().get(url).call().map_err(|e| format!("{url} did not answer: {e}"))?;
         let text = resp.into_string().map_err(|e| format!("{url} did not answer: {e}"))?;
         let v: Value = serde_json::from_str(&text).map_err(|e| format!("{url}: not the expected JSON: {e}"))?;
-        v["live"].as_bool().ok_or_else(|| format!("{url}: not the expected JSON: no true or false `live`"))
+        v[key].as_bool().ok_or_else(|| format!("{url}: not the expected JSON: no true or false `{key}`"))
     };
     match ask() {
-        Ok(live) => live,
+        Ok(yes) => yes,
         Err(why) => {
             crate::core::fallback::used("voice call", why, "no live call");
             false
         }
+    }
+}
+
+/// When the phone connector last had an authenticated request: `last_call_t` of its `tokens.json`, which the connector's server
+/// writes and the Map's card shows as `connected.last_call_t`. None: never, or disconnected. No other field is read.
+fn connector_last_call(state: &Path) -> Result<Option<f64>, String> {
+    let s = Store::new(state);
+    match s.read("tokens.json")?.get("last_call_t") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_f64().map(Some).ok_or_else(|| format!("{}: `last_call_t` is not a number", s.d.join("tokens.json").display())),
     }
 }
 
@@ -84,9 +97,15 @@ fn voice_switch(state: &Path) -> Result<bool, String> {
     r.get("on").and_then(Value::as_bool).ok_or_else(|| format!("{} has no true or false `on`", s.d.join(SWITCH_ANSWER_FILE).display()))
 }
 
-/// Is a question held for voice? Only with the switch on and a call live. A switch that is off calls nothing.
+/// Does a loop's stand-in give way to voice? Only with the switch on and a call live. A switch that is off calls nothing.
 pub(crate) fn voice_holds(state: &Path, url: Option<&str>) -> Result<bool, String> {
-    Ok(voice_switch(state)? && call_live(url))
+    Ok(voice_switch(state)? && call_says(url, "live"))
+}
+
+/// Is a session's selector question held for a voice answer? With the switch on, and a call that hears questions or a phone
+/// connector used in the last [`CHAT_RECENT_S`].
+pub(crate) fn ask_holds(state: &Path, url: Option<&str>, now: f64) -> Result<bool, String> {
+    Ok(voice_switch(state)? && (call_says(url, "questions_heard") || connector_last_call(state)?.is_some_and(|t| now - t <= CHAT_RECENT_S)))
 }
 
 // ---------------------------------------------------------------- the connector's files

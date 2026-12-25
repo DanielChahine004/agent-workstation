@@ -378,9 +378,9 @@ body.pcdown #callbtn, body.pcdown #localsw { display: none !important; }
     const actRow = (k || a.on || pend) ? `<div class="cb crow"><span class="cx" id="connActLbl">Voice may act` +
       `<span class="hint">${a.on ? `On since ${esc(clock(a.t))}, by ${esc(a.by || "?")} (a label, not proof). Messages to sessions after a spoken yes.` : "Off: voice chat can only read. Anything that can open this dashboard (this PC, the tailnet) can turn it on; the public address cannot."}</span></span>` +
       `<button type="button" class="swbtn" role="switch" aria-checked="${a.on ? "true" : "false"}" aria-labelledby="connActLbl" data-conn="act"></button></div>` : "";
-    const q = c.answer_by_voice || {};   // "Answer by voice": while on and a call is live, a session's question waits up to 2 minutes for voice before its selector shows
+    const q = c.answer_by_voice || {};   // "Answer by voice": while on and a call or voice chat is there, a session's question waits up to 2 minutes for voice before its selector shows
     const voiceRow = (k || a.on || q.on || pend) ? `<div class="cb crow"><span class="cx" id="connVqLbl">Answer by voice` +
-      `<span class="hint">${q.on ? `${q.t ? `On since ${esc(clock(q.t))}, by ${esc(q.by || "?")} (a label, not proof).` : "On by default."} In a live call, a question waits 2 minutes for a spoken answer, then shows in the app.` : "Off: questions show in the app at once."}</span></span>` +
+      `<span class="hint">${q.on ? `${q.t ? `On since ${esc(clock(q.t))}, by ${esc(q.by || "?")} (a label, not proof).` : "On by default."} In a call, or within 5 minutes of a voice chat using the connector, a question waits 2 minutes for a spoken answer, then shows in the app.` : "Off: questions show in the app at once."}</span></span>` +
       `<button type="button" class="swbtn" role="switch" aria-checked="${q.on ? "true" : "false"}" aria-labelledby="connVqLbl" data-conn="answer-by-voice"></button></div>` : "";
     if (pend) {
       box.classList.add("pend");

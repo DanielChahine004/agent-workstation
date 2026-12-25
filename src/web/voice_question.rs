@@ -1,8 +1,8 @@
 //! Answering a session's selector question by voice (spec `plan/specs/voice_question_routes.md`).
 //!
 //! 1. The PreToolUse hook of `AskUserQuestion` posts `{session_id, tool_use_id, questions}` to `POST /api/voice-question/ask` (this PC
-//!    only). With the switch "Answer by voice" off (`connector/voiceq.json`; on until the user turns it off), or with no
-//!    live call (`voice_call_url`), the answer is `{"state":"off"}` at once. Otherwise the
+//!    only). With the switch "Answer by voice" off (`connector/voiceq.json`; on until the user turns it off), or with neither
+//!    a call that hears questions (`voice_call_url`) nor a recently used phone connector, the answer is `{"state":"off"}` at once. Otherwise the
 //!    request is held up to [`Held::wait`] while the question is listed in the status' `questions.open` with `id` and `voice_until`.
 //! 2. `POST /api/voice-question/<id>/answer` checks the answers against the question's options and releases the held request.
 //!    An answer given by voice writes the Map's voice line first.
@@ -12,7 +12,7 @@
 //!    forge the request or the inbox line; that is out of scope. Such a question is marked `local` in `questions.open` (the page draws
 //!    answer buttons for it) and also takes a typed answer that is no option (AskUserQuestion's `Other`).
 
-use super::connector::{answer, voice_holds};
+use super::connector::{answer, ask_holds};
 use super::http::{Out, Req};
 use super::routes::{actor, read_body, PAGE_ACTOR};
 use super::voice_act::{id_ok, log_run, new_id};
@@ -86,7 +86,7 @@ pub fn ask(app: &Arc<App>, req: &Req) -> Out {
         Ok(p) => p,
         Err(_) => return no(400, "bad json"), // fallback: a body that is not JSON is refused with 400, never read as something else
     };
-    let held_for_voice = match voice_holds(app.ctx.state.dir(), app.ctx.cfg.voice_call_url.as_deref()) {
+    let held_for_voice = match ask_holds(app.ctx.state.dir(), app.ctx.cfg.voice_call_url.as_deref(), when::now()) {
         Ok(h) => h,
         Err(e) => return no(500, &e),
     };

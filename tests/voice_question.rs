@@ -42,7 +42,7 @@ fn voice_server(body: &'static str) -> String {
 
 /// `wait` is how long an ask is held (the server's is 120 s). A call is live.
 fn fx(name: &str, wait: Duration) -> Fx {
-    fx_url(name, wait, Some(voice_server(r#"{"live": true}"#)))
+    fx_url(name, wait, Some(voice_server(r#"{"live": true, "questions_heard": true}"#)))
 }
 
 /// `url` is the config key `voice_call_url`.
@@ -461,5 +461,55 @@ fn a_switch_file_that_cannot_be_parsed_is_an_error_naming_it() {
         let (code, v) = ask_once(&f);
         assert_eq!(code, 500, "{text}: {v}");
         assert!(v.to_string().contains("voiceq.json"), "{text}: {v}");
+    }
+}
+
+/// The connector's record as its server keeps it, last used `ago` seconds ago (None: signed in, no request yet).
+fn connector_used(f: &Fx, ago: Option<f64>) {
+    let r = json!({"client_name": "Claude", "last_call_t": ago.map(|a| now() - a)});
+    std::fs::write(f.dir.join("state/connector/tokens.json"), r.to_string()).unwrap();
+}
+
+/// No call, and a call that is live but hears no question (paused).
+fn no_hearing_call() -> [(&'static str, Option<String>); 3] {
+    [("nokey", None), ("nocall", Some(voice_server(r#"{"live": false, "questions_heard": false}"#))), ("paused", Some(voice_server(r#"{"live": true, "questions_heard": false}"#)))]
+}
+
+#[test]
+fn a_connector_used_ten_seconds_ago_holds_the_question_with_no_call() {
+    for (name, url) in no_hearing_call() {
+        let f = fx_url(&format!("chat_recent_{name}"), Duration::from_millis(100), url);
+        connector_used(&f, Some(10.0));
+        assert_eq!(ask_once(&f), (200, json!({"state": "timeout"})), "{name}");
+    }
+}
+
+#[test]
+fn a_connector_silent_for_over_five_minutes_or_never_used_holds_nothing() {
+    for (name, url) in no_hearing_call() {
+        for (age, ago) in [("old", Some(301.0)), ("never", None)] {
+            let f = fx_url(&format!("chat_silent_{name}_{age}"), Duration::from_secs(20), url.clone());
+            connector_used(&f, ago);
+            assert_eq!(ask_once(&f), (200, json!({"state": "off"})), "{name} {age}");
+        }
+    }
+}
+
+#[test]
+fn a_recent_connector_holds_nothing_with_the_switch_off() {
+    let f = fx_url("chat_switchoff", Duration::from_secs(20), None);
+    connector_used(&f, Some(10.0));
+    f.switch(false);
+    assert_eq!(ask_once(&f), (200, json!({"state": "off"})));
+}
+
+#[test]
+fn a_connector_record_that_cannot_be_read_is_an_error_naming_it() {
+    let f = fx_url("chat_damaged", Duration::from_secs(20), None);
+    for text in ["{broken", r#"{"last_call_t": "x"}"#] {
+        std::fs::write(f.dir.join("state/connector/tokens.json"), text).unwrap();
+        let (code, v) = ask_once(&f);
+        assert_eq!(code, 500, "{text}: {v}");
+        assert!(v.to_string().contains("tokens.json"), "{text}: {v}");
     }
 }

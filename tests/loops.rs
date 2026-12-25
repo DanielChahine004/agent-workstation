@@ -565,6 +565,15 @@ fn a_two_hour_old_switch_stays_on_and_with_no_call_the_stand_in_answers() {
     assert_eq!(f.read_switch(), rec, "only the user writes the switch");
 }
 
+#[test]
+fn a_recent_connector_request_does_not_make_a_loop_give_way() {
+    let f = on("voicechat", json!([decision("Lines")]), json!([holds()]));
+    std::fs::create_dir_all(f.dir.join("state/connector")).unwrap();
+    f.write("state/connector/tokens.json", &json!({"last_call_t": unix_now() - 10.0}).to_string());
+    let input = f.input(json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": question()}}));
+    assert!(allowed(&f.hook("ask", &input, &[])), "no live call: the stand-in answers");
+}
+
 /// No switch file: it reads on, so a live call leaves the question to the user and no live call does not.
 #[test]
 fn a_missing_switch_file_reads_on_for_a_loop() {
