@@ -438,8 +438,7 @@ pub fn load_machines(file: &Path, never_on: &[String]) -> Result<Vec<Machine>> {
             Some(_) => return err(format!("job run --on: {}: machine {name:?}: `env_build` must be shell text (a string that is not empty)", file.display())),
         };
         for f in &env_files {
-            let plain = !f.is_empty() && !f.starts_with('/') && !f.starts_with('-') && f.split('/').all(|p| !p.is_empty() && p != "." && p != "..") && f.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c));
-            if !plain {
+            if !plain_path(f) {
                 return err(format!("job run --on: {}: machine {name:?}: `env_files` entry {f:?} must be a plain path inside the repo (letters, digits, . _ - /)", file.display()));
             }
         }
@@ -698,6 +697,7 @@ if [ ! -d "$E" ]; then
     mkdir -p "$U/code"
     tar -x -C "$U" -f "$A" __FILES__
     chmod a-w "$U/pixi.toml" "$U/pixi.lock"
+    for f in __SCRIPTS__; do chmod a-w "$U/$f"; done
     mv -T "$U" "$E" 2>/dev/null || [ -d "$E" ] || { echo "cannot make the environment folder $E" >&2; exit 3; }
 fi
 if [ ! -d "$D" ]; then
@@ -847,19 +847,84 @@ fn words_to_set(vars: &[(&str, &str)], words: &[String]) -> String {
     }
 }
 
+/// A path inside a repo that the machine's shell lines can hold as written.
+fn plain_path(f: &str) -> bool {
+    !f.is_empty() && !f.starts_with('/') && !f.starts_with('-') && f.split('/').all(|p| !p.is_empty() && p != "." && p != "..") && f.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
+}
+
+/// A regular file of a commit: its git object and text.
+type Blob = (String, String);
+/// The commit's regular file at a path; None: it holds none there.
+type CommitFile<'a> = dyn Fn(&str) -> Result<Option<Blob>> + 'a;
+
+/// What a manifest's `[activation]` tables need on the machine.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Activation {
+    /// The variables the command sets from the code folder in place of the manifest's value.
+    from_code: Vec<String>,
+    /// The activation scripts the environment's folder needs beside the manifest: path and git object. Scripts under `env_files`
+    /// are copied there already.
+    scripts: Vec<(String, String)>,
+}
+
+/// Why the activation script `text` cannot run from the environment's folder, without the rest of the project beside it: it reads
+/// another file, or sets a variable from the project's folder. Not found: a path that goes there through another program's output.
+fn needs_the_project(text: &str) -> Option<String> {
+    for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+        for part in line.split([';', '&', '|', '(', ')', '{', '}']) {
+            let mut words = part.split_whitespace().skip_while(|w| matches!(*w, "then" | "do" | "else" | "!"));
+            if matches!(words.next(), Some("source" | ".")) {
+                return Some(format!("reads another file ({line:?})"));
+            }
+        }
+        for (at, _) in line.match_indices('=') {
+            let head = &line[..at];
+            let head = head.trim_end_matches('+');
+            let name = head.rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().filter(|n| !n.is_empty());
+            let Some(name) = name else { continue };
+            let starts_a_word = head[..head.len() - name.len()].chars().next_back().is_none_or(|c| c.is_whitespace() || ";&|(".contains(c));
+            let value = &line[at + 1..];
+            if starts_a_word && ["PIXI_PROJECT_", "PIXI_WORKSPACE_", "BASH_SOURCE"].iter().any(|m| value.contains(m)) {
+                return Some(format!("sets {name} from the project's folder, which on the machine is the environment's folder"));
+            }
+        }
+    }
+    None
+}
+
+/// The git object of the activation script `path` that goes to the environment's folder; the reason why it cannot go there.
+/// `file` gives a commit's regular file at a path as (git object, text).
+fn script_to_bring(path: &str, file: &CommitFile<'_>) -> std::result::Result<String, String> {
+    if path.starts_with('/') || path.starts_with('~') || path.starts_with('$') || path.split('/').any(|c| c == "..") {
+        return Err("it lies outside the project".into());
+    }
+    if !plain_path(path) {
+        return Err("its path has other characters than letters, digits, . _ - /".into());
+    }
+    let Some((object, text)) = file(path).map_err(|e| e.to_string())? else {
+        return Err("the commit holds no such file (commit it, or name it in the machine's `env_files`)".into());
+    };
+    match needs_the_project(&text) {
+        Some(why) => Err(format!("it {why} (to copy what it needs, name that in the machine's `env_files`)")),
+        None => Ok(object),
+    }
+}
+
 /// What in a manifest's `[activation]` tables cannot work on the machine, where the manifest lies in the environment's folder and
-/// not in the code: a script that is not under one of `env_files` (so not copied there), a variable set from the manifest's folder
-/// that the command `words` does not set from the code folder itself. Ok: the variables the command does set.
-fn activation_fault(manifest: &toml::Table, env_files: &[String], words: &[String]) -> std::result::Result<Vec<String>, String> {
+/// not in the code: a script that cannot go to that folder ([`script_to_bring`]), a variable set from the manifest's folder that the
+/// command `words` does not set from the code folder itself.
+fn activation_fault(manifest: &toml::Table, env_files: &[String], words: &[String], file: &CommitFile<'_>) -> std::result::Result<Activation, String> {
     let mut found = Vec::new();
     tables(manifest, "activation", &mut found);
+    let mut scripts: Vec<(String, String)> = Vec::new();
     let (mut set, mut unset): (Vec<String>, Vec<(&str, &str)>) = (Vec::new(), Vec::new());
     for t in found {
         // fallback: an activation table without a list of scripts has none to check
         for s in t.get("scripts").and_then(toml::Value::as_array).into_iter().flatten().filter_map(toml::Value::as_str) {
             let s = s.trim_start_matches("./");
-            if !env_files.iter().any(|f| s == f || s.starts_with(&format!("{f}/"))) {
-                return Err(format!("its activation script {s:?} would be missing there: name it in the machine's `env_files`"));
+            if !env_files.iter().any(|f| s == f || s.starts_with(&format!("{f}/"))) && !scripts.iter().any(|(p, _)| p == s) {
+                let object = script_to_bring(s, file).map_err(|why| format!("its activation script {s:?} would be missing there: {why}"))?;
+                scripts.push((s.to_string(), object));
             }
         }
         // fallback: an activation table without variables has none to check
@@ -875,7 +940,7 @@ fn activation_fault(manifest: &toml::Table, env_files: &[String], words: &[Strin
         }
     }
     if unset.is_empty() {
-        return Ok(set);
+        return Ok(Activation { from_code: set, scripts });
     }
     let named: Vec<String> = unset.iter().map(|(k, v)| format!("its activation variable {k} = {v:?}")).collect();
     Err(format!(
@@ -890,6 +955,8 @@ fn activation_fault(manifest: &toml::Table, env_files: &[String], words: &[Strin
 struct EnvOf {
     key: String,
     files: Vec<String>,
+    /// The activation scripts that go there too.
+    scripts: Vec<String>,
     /// The variables the command sets from the code folder in place of the manifest's value.
     from_code: Vec<String>,
 }
@@ -912,7 +979,15 @@ fn env_of(m: &Machine, cwd: &Path, commit: &str, words: &[String]) -> Result<Env
         // fallback: a path of `env_files` the commit does not hold is part of the name as "absent"
         all += &format!("{f} {}\n", id.unwrap_or_else(|| "absent".to_string()));
     }
-    let from_code = activation_fault(&manifest(&file_text(cwd, commit, "pixi.toml")?)?, &m.env_files, words)
+    let regular = |path: &str| -> Result<Option<Blob>> {
+        let listed = git_out(cwd, &["ls-tree", commit, "--", path])?;
+        // a link or a folder is not a file of the commit that can be copied alone
+        match listed.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["100644" | "100755", "blob", object, ..] => Ok(Some((object.to_string(), file_text(cwd, commit, path)?))),
+            _ => Ok(None),
+        }
+    };
+    let Activation { from_code, scripts } = activation_fault(&manifest(&file_text(cwd, commit, "pixi.toml")?)?, &m.env_files, words, &regular)
         .map_err(|why| Error::Other(format!("job run --on: commit {short}: pixi.toml lies in the environment's folder on the machine, not in the code, and {why}")))?;
     // a second manifest in the commit: a pixi call from its folder would find it, and with installs off run without its environment
     for f in git_out(cwd, &["ls-tree", "-r", "--name-only", commit])?.lines() {
@@ -942,6 +1017,10 @@ fn env_of(m: &Machine, cwd: &Path, commit: &str, words: &[String]) -> Result<Env
         }
         None => {}
     }
+    // after the check above: a script is copied, not built from
+    for (path, object) in &scripts {
+        all += &format!("activation {path} {object}\n");
+    }
     let mut child = Command::new("git")
         .args(["hash-object", "--stdin"])
         .current_dir(cwd)
@@ -954,7 +1033,8 @@ fn env_of(m: &Machine, cwd: &Path, commit: &str, words: &[String]) -> Result<Env
     if !out.status.success() || out.stdout.len() < 12 {
         return err("job run --on: git hash-object failed");
     }
-    Ok(EnvOf { key: String::from_utf8_lossy(&out.stdout[..12]).into_owned(), files, from_code })
+    let scripts = scripts.into_iter().map(|(path, _)| path).collect();
+    Ok(EnvOf { key: String::from_utf8_lossy(&out.stdout[..12]).into_owned(), files, scripts, from_code })
 }
 
 /// Refuse a command whose first word (after options to `pixi run`, such as `-e NAME`) is a pixi task of the commit: pixi runs a task
@@ -1004,7 +1084,7 @@ pub struct Prepared {
 /// [`env_of`]; and `program` not found there (see `program_check`), before anything is made.
 pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, words: &[String], program: Option<&Remote>) -> Result<Prepared> {
     let short = &commit[..7];
-    let EnvOf { key, files, from_code } = env_of(m, cwd, commit, words)?;
+    let EnvOf { key, files, scripts, from_code } = env_of(m, cwd, commit, words)?;
     let probe = PROBE.replace("__STATE__", ENV_STATE).replace("__ROOT__", &remote_path(&m.root)).replace("__SHORT__", short).replace("__KEY__", &key).replace("__CHECK__", &program_check(m, program));
     let reply = ssh_run(ssh, m, &probe, Vec::new(), SSH_TIMEOUT)?;
     let got = answer(&reply, m)?;
@@ -1057,7 +1137,8 @@ pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, words: 
         .replace("__CODE__", &sq(&code))
         .replace("__ENV__", &sq(&env))
         .replace("__BASE__", &sq(&base))
-        .replace("__FILES__", &files.join(" "))
+        .replace("__FILES__", &[files.clone(), scripts.clone()].concat().join(" "))
+        .replace("__SCRIPTS__", &scripts.join(" "))
         .replace("__EXCLUDES__", &excludes.join(" "))
         .replace("__COMMIT__", commit);
     let made = answer(&ssh_run(ssh, m, &copy, tar.stdout, SSH_TIMEOUT)?, m)?;
@@ -1813,15 +1894,16 @@ mod tests {
     // The review of the second build: activation scripts and variables set from the manifest's folder stopped working without an error.
     #[test]
     fn activation_that_needs_the_manifest_beside_the_code_is_refused_naming_it() {
+        let none = |_: &str| -> Result<Option<Blob>> { Ok(None) };
         let files = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let m = |t: &str| manifest(t).unwrap();
         let plain = files(&["pixi.toml", "pixi.lock"]);
-        assert_eq!(activation_fault(&m("[workspace]\nname = \"x\"\n[activation.env]\nA = \"1\"\n"), &plain, &[]), Ok(vec![]));
+        assert_eq!(activation_fault(&m("[workspace]\nname = \"x\"\n[activation.env]\nA = \"1\"\n"), &plain, &[], &none), Ok(Activation::default()));
         let scripts = m("[activation]\nscripts = [\"./tools/setup.sh\"]\n");
-        assert!(activation_fault(&scripts, &plain, &[]).unwrap_err().contains("activation script \"tools/setup.sh\""));
-        assert_eq!(activation_fault(&scripts, &files(&["pixi.toml", "pixi.lock", "tools"]), &[]), Ok(vec![]), "a script under env_files is copied to the environment's folder");
-        assert!(activation_fault(&m("[feature.g.activation]\nscripts = [\"s.sh\"]\n"), &plain, &[]).is_err());
-        assert!(activation_fault(&m("[target.linux-64.activation.env]\nPYTHONPATH = \"$PIXI_PROJECT_ROOT/src\"\n"), &plain, &[]).unwrap_err().contains("activation variable PYTHONPATH"));
+        assert!(activation_fault(&scripts, &plain, &[], &none).unwrap_err().contains("activation script \"tools/setup.sh\""));
+        assert_eq!(activation_fault(&scripts, &files(&["pixi.toml", "pixi.lock", "tools"]), &[], &none), Ok(Activation::default()), "a script under env_files is copied to the environment's folder");
+        assert!(activation_fault(&m("[feature.g.activation]\nscripts = [\"s.sh\"]\n"), &plain, &[], &none).is_err());
+        assert!(activation_fault(&m("[target.linux-64.activation.env]\nPYTHONPATH = \"$PIXI_PROJECT_ROOT/src\"\n"), &plain, &[], &none).unwrap_err().contains("activation variable PYTHONPATH"));
         let f = fx("on_activation");
         std::fs::write(f.repo.join("pixi.toml"), "[activation]\nscripts = [\"setup.sh\"]\n").unwrap();
         sh(&f.repo, "git", &["add", "-A"]);
@@ -1836,7 +1918,7 @@ mod tests {
     }
 
     fn folder_vars(text: &str, words: &[&str]) -> std::result::Result<Vec<String>, String> {
-        activation_fault(&manifest(text).unwrap(), &argv(&["pixi.toml", "pixi.lock"]), &argv(words))
+        activation_fault(&manifest(text).unwrap(), &argv(&["pixi.toml", "pixi.lock"]), &argv(words), &|_| Ok(None)).map(|a| a.from_code)
     }
 
     const ONE_VAR: &str = "[feature.engine.activation.env]\nPYTHONPATH = \"$PIXI_PROJECT_ROOT/code\"\n";

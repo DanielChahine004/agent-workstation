@@ -926,6 +926,48 @@ fn a_pixi_task_and_a_package_from_a_path_are_refused_before_anything_is_sent() {
     assert_eq!(std::fs::read_dir(fx.remote.join("w")).unwrap().count(), 1, "nothing was made on the machine");
 }
 
+// A project's activation script that only sets up a clone (a git hook) refused every run of it.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_activation_script_of_the_commit_goes_to_the_environment_folder_and_one_that_cannot_is_refused() {
+    let mut fx = Fx::new("activation");
+    let manifest = |script: &str| format!("[workspace]\nname = \"one\"\n[activation]\nscripts = [{script:?}]\n");
+    let hook = "[ -e \"$PIXI_PROJECT_ROOT/.git\" ] && git -C \"$PIXI_PROJECT_ROOT\" config core.hooksPath tools/hooks || true\n";
+    std::fs::create_dir_all(fx.repo.join("tools/hooks")).unwrap();
+    std::fs::write(fx.repo.join("tools/hooks/activate.sh"), hook).unwrap();
+    fx.push("pixi.toml", &manifest("tools/hooks/activate.sh"));
+    let (o, id) = fx.run(&["--on", "node1", "--project", "proj", "--wait"], &["true"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let env = fx.env_of(&id);
+    assert_eq!(std::fs::read_to_string(env.join("tools/hooks/activate.sh")).unwrap(), hook);
+    // a changed script is another environment: the first one is not rewritten under a running job
+    fx.push("tools/hooks/activate.sh", "true\n");
+    let (o, second) = fx.run(&["--on", "node1", "--project", "proj", "--wait"], &["true"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    assert_ne!(fx.env_of(&second), env);
+    let made = std::fs::read_dir(fx.remote.join("w")).unwrap().count();
+    // outside the project, and a script that takes a path or another file from the project's folder
+    let refused = [
+        ("../outside.sh", "outside the project"),
+        ("/etc/profile", "outside the project"),
+        ("missing.sh", "holds no such file"),
+    ];
+    for (script, cause) in refused {
+        fx.push("pixi.toml", &manifest(script));
+        let (o, _) = fx.run(&["--on", "node1"], &["true"]);
+        let e = text(&o.stderr);
+        assert!(!o.status.success() && e.contains(&format!("activation script {script:?}")) && e.contains(cause), "{script}: {e}");
+    }
+    for (body, cause) in [("export PYTHONPATH=\"$PIXI_PROJECT_ROOT/src\"\n", "sets PYTHONPATH from the project's folder"), ("cd x && . ./more.sh\n", "reads another file")] {
+        fx.push("tools/hooks/activate.sh", body);
+        fx.push("pixi.toml", &format!("{}# {cause}\n", manifest("tools/hooks/activate.sh")));
+        let (o, _) = fx.run(&["--on", "node1"], &["true"]);
+        let e = text(&o.stderr);
+        assert!(!o.status.success() && e.contains(cause), "{body}: {e}");
+    }
+    assert_eq!(std::fs::read_dir(fx.remote.join("w")).unwrap().count(), made, "nothing was made on the machine for a refused run");
+}
+
 // What is built by hand: the machine's `env_build` runs once in the new environment, inside it, and a failed build fails the run.
 #[cfg(target_os = "linux")]
 #[test]
