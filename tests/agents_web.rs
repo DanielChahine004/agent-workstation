@@ -23,10 +23,15 @@ struct Fx {
 
 impl Fx {
     fn new(name: &str) -> Fx {
+        Fx::with(name, &[])
+    }
+
+    /// `new`, with these environment settings for the server and every command.
+    fn with(name: &str, more: &[(&str, &str)]) -> Fx {
         let fixture = home_fixture(name);
         let d = fixture.dir.clone();
         std::fs::write(d.join("roster.md"), "| Session title | Responsible for | Message when |\n|---|---|---|\n| Alpha session | the made-up widget fit | a result is ready |\n| Missing session | nothing | never |\n").unwrap();
-        let env: Vec<(String, String)> = vec![
+        let mut env: Vec<(String, String)> = vec![
             ("JOBS_STATE".into(), d.join("state").display().to_string()),
             ("JOB_CONFIG".into(), d.join("config.toml").display().to_string()), // not written: defaults
             ("JOBRS_TEST_UNITS".into(), "1".into()),
@@ -37,6 +42,7 @@ impl Fx {
             ("JOB_ROSTER".into(), d.join("roster.md").display().to_string()),
             ("JOB_GO_CLI_DIR".into(), d.join("cli").display().to_string()),
         ];
+        env.extend(more.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         std::fs::create_dir_all(d.join("state")).unwrap();
         let mut server = common::job(&d).args(["serve", "--port", "0"]).envs(env.clone()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
         let mut first = String::new();
@@ -214,7 +220,8 @@ fn the_go_card_over_http_and_the_session_command() {
     if common::skip_without_systemd("the_go_card_over_http_and_the_session_command") {
         return;
     }
-    let fx = Fx::new("go");
+    // the Go card: by default a proposed session starts by itself (tests/session_auto.rs)
+    let fx = Fx::with("go", &[("JOB_SESSION_NEEDS_GO", "true")]);
     let propose = fx.job(&["session", "propose", "--title", "PR manager", "--place", "wsl", "--dir", "/tmp", "--model", "claude-opus-5-5", "--prompt", "Do the thing.", "--why", "replaces the old one", "--by", "test"]);
     assert!(propose.status.success(), "{}", String::from_utf8_lossy(&propose.stderr));
     let out = text(&propose);
