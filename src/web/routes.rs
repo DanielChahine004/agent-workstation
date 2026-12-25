@@ -171,6 +171,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         },
         "/api/repos" => Out::json(200, &app.repos.info(app)).header("Cache-Control", "no-cache"),
         "/api/disk-tree" => disk_tree(app, req),
+        "/api/skills" => super::skills::get(app),
         p if p.starts_with("/api/command-files/") => super::commands::files(app, &p["/api/command-files/".len()..]),
         p if p.starts_with("/api/log/") => log(app, req),
         p if p.starts_with("/fonts/") && font_name(p) => match a.fonts.get(&p[1..]) {

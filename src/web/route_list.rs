@@ -92,6 +92,7 @@ pub static ROUTES: &[Route] = &[
     g("/api/claude-files", "view", "The Claude configuration files, by side.", "/api/claude-files"),
     g("/api/repos", "view", "The GitHub repositories list.", "/api/repos"),
     g("/api/disk-tree", "view", "Disk use as a folder tree.", "/api/disk-tree"),
+    g("/api/skills", "view", "Each skill's size, loads in 7 days and preloading agent types.", "/api/skills"),
     g("/api/log/<job>", "view", "The log of one job.", "/api/log/0101-100000-aaa1"),
     g("/api/job-viz/<job>", "view", "One job's live curves (PROGRESS pairs) and picture (VIEW line).", "/api/job-viz/0101-100000-aaa1"),
     p("/api/agent-event", "never", "A Claude hook reports a session event (any JSON object; this PC only).", &[], "/api/agent-event", "{}"),

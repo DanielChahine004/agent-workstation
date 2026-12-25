@@ -33,6 +33,7 @@ pub mod routes;
 pub mod sample;
 pub mod server;
 pub mod setup;
+pub mod skills;
 pub mod tell;
 pub mod timers;
 pub mod upstream;
@@ -78,6 +79,8 @@ pub struct App {
     /// The CLAUDE.md map and the GitHub repositories list, for the phone connector (cached scans).
     pub claude_files: claude_files::ClaudeFiles,
     pub repos: repos::Repos,
+    /// The Skills panel's cached count.
+    pub skills: skills::Skills,
     /// The Apps tab: link tiles, folder apps and their add-on parts.
     pub apps: apps::Apps,
     /// The Map's cluster machines: `cluster_nodes` of the config at start, plus each machine added from the Setup page since.
@@ -109,7 +112,7 @@ impl App {
             let places = places.clone();
             labels::set_main_project(Arc::new(move |n| places.main_project(n)));
         }
-        App { nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), apps: apps::Apps::new(&ctx.cfg), voice_q: Default::default(), nodes: std::sync::RwLock::new(ctx.cfg.cluster_nodes.clone()), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), wake: (Mutex::new(false), Condvar::new()) }
+        App { nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), skills: Default::default(), apps: apps::Apps::new(&ctx.cfg), voice_q: Default::default(), nodes: std::sync::RwLock::new(ctx.cfg.cluster_nodes.clone()), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), wake: (Mutex::new(false), Condvar::new()) }
     }
 
     /// Plugs the parts that need the whole app into each other: the upstream part sends its messages (CI triage, the wake-up, the Tell

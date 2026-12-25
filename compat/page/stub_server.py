@@ -90,6 +90,8 @@ def main():
                 return self.send(200, json.dumps(json.loads((GOLD / "dropped" / "023_apps.json").read_text())["body_json"]).encode(), "application/json")
             if path == "/api/addons":   # the add-ons list (apps branch, not in the goldens): none installed
                 return self.send(200, b"[]", "application/json")
+            if path == "/api/skills":   # the Skills panel (Rust only): not counted yet
+                return self.send(200, b'{"ready": false}', "application/json")
             g = gold.get((path, q)) or gold.get((path, "{}"))
             if g:
                 body = unmask(g["body_json"], time.time())
