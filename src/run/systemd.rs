@@ -228,6 +228,7 @@ impl Backend for Systemd {
     fn launch(&self, rec: &JobRecord) -> std::result::Result<(), LaunchError> {
         guard_unit("start", &self.unit(rec.id()))?;
         let args = self.launch_args(rec)?;
+        crate::core::exe::present(&self.exe).map_err(|e| LaunchError::Start(e.to_string()))?;
         let o = proc::run(userbus::command("systemd-run").args(&args), Some(Duration::from_secs(30)))?;
         if o.succeeded() {
             Ok(())

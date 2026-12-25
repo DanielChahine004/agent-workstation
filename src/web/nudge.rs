@@ -181,7 +181,8 @@ impl Headless {
             wsl_cwd: ctx.cfg.project_roots.first().cloned().unwrap_or_else(|| ctx.home.clone()), // fallback: no project root configured: the home folder, the run needs some folder
             state_dir: ctx.state.dir().to_path_buf(),
             // fallback: a binary with no path is named in this text, which the guard settings refuse as an unsafe path: a voice run then fails naming it
-            guard_exe: std::env::current_exe().unwrap_or_else(|e| PathBuf::from(format!("(no path to this binary: {e})"))),
+            // an error stands where the path would: the check before a guarded run names it
+            guard_exe: crate::core::exe::installed().unwrap_or_else(|e| PathBuf::from(format!("({e})"))), // fallback: no path; the guarded run is refused, naming the error
             kill_s: NUDGE_KILL_S,
         }
     }
@@ -224,6 +225,9 @@ impl Deliver for Headless {
         cmd.args(["-p", prompt, "--model", DELIVERY_MODEL, "--allowedTools", "SendMessage"]);
         if let Some(d) = guard {
             let distro = std::env::var("WSL_DISTRO_NAME").ok(); // fallback: unset means Ubuntu (voice_guard::settings), as Python
+            if let Err(e) = crate::core::exe::present(&self.guard_exe) {
+                return Run::CouldNotStart(format!("the delivery guard: {e}")); // never an unguarded voice run
+            }
             match super::voice_guard::settings(side, &self.guard_exe, d, distro.as_deref()) {
                 Ok(s) => {
                     cmd.args(["--settings", &s]);

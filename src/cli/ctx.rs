@@ -105,7 +105,7 @@ impl Ctx {
             return Ok(b);
         }
         let choice = choose::choose(!self.skip_support_check)?;
-        let exe = std::env::current_exe().map_err(|e| Error::Other(format!("cannot find the running binary: {e}")))?;
+        let exe = crate::core::exe::installed()?;
         let cfg_path = config_path(&crate::core::config::real_env)?;
         let env = crate::core::config::process_env_overrides()?;
         let be: Box<dyn Backend + Send + Sync> = match (choice.kind, self.test_units) {

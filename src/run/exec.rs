@@ -160,7 +160,7 @@ fn from_env(id: &str) -> Result<()> {
 
 fn setup_and_run(cfg: &Config, state: &State, id: &str, stop: &Stop) -> Result<()> {
     let rec = state.read_job(id)?;
-    let exe = std::env::current_exe().map_err(|e| Error::Other(format!("cannot find the running binary: {e}")))?;
+    let exe = crate::core::exe::installed()?;
     let cfg_path = config_path(&crate::core::config::real_env)?;
     let (be, probe): (Box<dyn Backend>, Box<dyn GpuProbe>) = match runner_kind()? {
         Kind::Posix => {
@@ -177,7 +177,7 @@ fn setup_and_run(cfg: &Config, state: &State, id: &str, stop: &Stop) -> Result<(
             (Box::new(be), Box::new(NvidiaSmi::posix(cfg)))
         }
         Kind::Systemd => {
-            let slice = rec.str("slice").ok_or_else(|| Error::Record(format!("{id}: record has no `slice`")))?;
+            let slice = need_str(&rec, "slice")?;
             let jobs_slice = jobs_slice_of(slice)?;
             let cg = cgroup::own()?;
             // The unit is named `<prefix><id>.service`; the runner asks about units with the same prefix.
@@ -219,7 +219,8 @@ fn py_str(v: Option<&Value>) -> String {
 }
 
 fn need_str<'a>(rec: &'a JobRecord, k: &str) -> Result<&'a str> {
-    rec.str(k).ok_or_else(|| Error::Record(format!("{}: record has no `{k}`", rec.id())))
+    // the submitter may be an older binary than this runner (an update between the two)
+    rec.str(k).ok_or_else(|| Error::Record(format!("{}: record has no `{k}`: started by an older job; run it again", rec.id())))
 }
 
 fn stop_note(state: &State, id: &str, place: &str) -> Result<String> {
@@ -763,6 +764,25 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(20), "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn a_record_without_the_newer_fields_runs() {
+        // an older `job run` may have submitted it: only what every version has written
+        let f = fx("exec_old_record");
+        f.submit(A, "true", json!({}));
+        let old = json!({"id": A, "state": "starting", "cmd": "true", "cwd": env!("CARGO_MANIFEST_DIR"), "slice": "jobs-p.slice"});
+        std::fs::write(f.state.jobs_dir().join(format!("{A}.json")), old.to_string()).unwrap();
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        assert_eq!((f.rec(A).state(), f.rec(A).i64("exit")), ("done", Some(0)));
+    }
+
+    #[test]
+    fn a_record_lacking_a_needed_field_says_to_run_it_again() {
+        let f = fx("exec_lacking");
+        f.submit(A, "true", json!({"cmd": null}));
+        let e = run(&f.ctx(), A, &Stop::default()).unwrap_err().to_string();
+        assert!(e.contains(&format!("{A}: record has no `cmd`")) && e.contains("started by an older job; run it again"), "{e}");
     }
 
     // Linux only: reads the command's /proc/self/oom_score_adj

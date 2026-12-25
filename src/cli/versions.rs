@@ -419,7 +419,7 @@ fn keep_installed(cfg: &Config, home: &Path, install: &Path) -> R<PathBuf> {
     let vd = versions_dir(cfg, home);
     let bytes = std::fs::read(install).map_err(|e| io("read", install, e))?;
     let sum = v::sha256_hex(&bytes);
-    let own = std::fs::canonicalize(install).ok() == std::env::current_exe().ok().and_then(|e| std::fs::canonicalize(e).ok());  // fallback: a path that cannot be resolved is not the running binary
+    let own = crate::core::exe::is_running(install).map_err(|e| e.to_string())?;
     let run = if own { running(cfg, home)? } else { v::Running { repo: None, tag: None, commit: None } };
     let dir = match (&run.repo, &run.tag) {
         (Some(r), Some(t)) => vd.join(r).join(t),
@@ -568,8 +568,8 @@ pub fn settle_dead_pending(cfg: &Config, home: &Path) -> R<Option<String>> {
     if when::now() - p["at"].as_f64().unwrap_or(0.0) < START_GRACE_S {  // fallback: a record with no time counts as old
         return Ok(None);
     }
-    let me = std::env::current_exe().and_then(std::fs::canonicalize).map_err(|e| format!("cannot find the running binary: {e}"))?;
-    if p["to"].as_str().and_then(|t| std::fs::canonicalize(t).ok()) == Some(me) {  // fallback: a target that cannot be resolved is not this binary
+    let to = p["to"].as_str().ok_or("pending.json has no \"to\"")?;
+    if crate::core::exe::is_running(Path::new(to)).map_err(|e| e.to_string())? {
         clear_pending(&vd)?;
         return Ok(Some("a switch to this version was never checked; this version started, so it stands".into()));
     }

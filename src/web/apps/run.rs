@@ -56,7 +56,7 @@ impl SystemdRunner {
     }
 
     /// The `systemd-run` arguments of one command.
-    pub fn start_args(&self, u: &Unit) -> Vec<String> {
+    pub fn start_args(&self, u: &Unit) -> Result<Vec<String>, String> {
         let mut a: Vec<String> = ["--user", "--collect", "--quiet"].iter().map(|s| s.to_string()).collect();
         a.push(format!("--unit={}", self.unit(u.name)));
         a.push(format!("--working-directory={}", u.dir.display()));
@@ -71,24 +71,23 @@ impl SystemdRunner {
             a.push(format!("--setenv={k}={v}"));
         }
         a.push("--".into());
-        a.extend(supervised(u));
-        a
+        a.extend(supervised(u)?);
+        Ok(a)
     }
 }
 
 /// The command line that starts a command under `job _supervise`, which ends the command and everything it started when the command exits, when it
 /// is stopped, and when this server is gone (`--watch`: the server's pid, checked twice a second). The same line serves both back-ends.
-fn supervised(u: &Unit) -> Vec<String> {
-    // fallback: if this program's path cannot be read, `job` on the PATH starts the supervisor; a start that cannot find it fails with its own error
-    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "job".to_string());
+fn supervised(u: &Unit) -> Result<Vec<String>, String> {
+    let exe = crate::core::exe::to_run().map_err(|e| e.to_string())?.display().to_string();
     let mut v = vec![exe, "_supervise".to_string(), "--watch".to_string(), std::process::id().to_string(), "--".to_string()];
     v.extend(super::manifest::argv(u.dir, u.command, false));
-    v
+    Ok(v)
 }
 
 impl Runner for SystemdRunner {
     fn start(&self, u: &Unit) -> Result<(), String> {
-        let o = proc::run(userbus::command("systemd-run").args(self.start_args(u)), Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
+        let o = proc::run(userbus::command("systemd-run").args(self.start_args(u)?), Some(Duration::from_secs(30))).map_err(|e| e.to_string())?;
         if o.succeeded() {
             Ok(())
         } else {
@@ -149,7 +148,7 @@ impl Runner for PosixRunner {
         let out = std::fs::OpenOptions::new().create(true).append(true).open(&log).map_err(|e| format!("cannot open {}: {e}", log.display()))?;
         let err = out.try_clone().map_err(|e| format!("cannot open {}: {e}", log.display()))?;
         // the command runs under `job _supervise`, in a process group of its own: stop and a dead server end the whole group (see supervise.rs)
-        let av = supervised(u);
+        let av = supervised(u)?;
         let mut c = std::process::Command::new(&av[0]);
         c.args(&av[1..]);
         c.current_dir(u.dir).env("JOB_APP_NAME", u.name).env("JOB_APP_DIR", u.dir).env("JOB_APP_SECRET", u.secret).env("JOB_APP_STATE", u.data).stdin(std::process::Stdio::null()).stdout(out).stderr(err).process_group(0);
@@ -545,7 +544,7 @@ mod tests {
     #[test]
     fn systemd_arguments() {
         let r = SystemdRunner { prefix: "jobapp-".into() };
-        let a = r.start_args(&Unit { name: "demo", dir: Path::new("/d"), command: &["python3".to_string(), "server.py".to_string()], port: Some(8123), secret: "s3cret", data: Path::new("/st/apps-data/demo"), env: &[("JOB_CORE_URL".to_string(), "http://127.0.0.1:1".to_string())] });
+        let a = r.start_args(&Unit { name: "demo", dir: Path::new("/d"), command: &["python3".to_string(), "server.py".to_string()], port: Some(8123), secret: "s3cret", data: Path::new("/st/apps-data/demo"), env: &[("JOB_CORE_URL".to_string(), "http://127.0.0.1:1".to_string())] }).unwrap();
         assert!(a.contains(&"--unit=jobapp-demo".to_string()) && a.contains(&"--setenv=PORT=8123".to_string()) && a.contains(&"--working-directory=/d".to_string()));
         assert!(a.contains(&"--setenv=JOB_CORE_URL=http://127.0.0.1:1".to_string()), "the core's address reaches the command: {a:?}");
         assert!(a.contains(&"--setenv=JOB_APP_SECRET=s3cret".to_string()), "the secret reaches the command: {a:?}");

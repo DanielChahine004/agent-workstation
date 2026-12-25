@@ -318,7 +318,7 @@ fn refuse_shadow(cmd: &str) -> Res<()> {
 pub fn cmd_install(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     refuse_shadow("install")?;
     let dry = p.flag("dry_run");
-    let exe = std::env::current_exe().map_err(|e| Error::Other(format!("cannot find the running binary: {e}")))?;
+    let exe = crate::core::exe::to_run()?;
     let kind = choose_kind(p)?;
     println!("job install: back-end {}{}", kind.name(), if dry { " (dry run: service calls are printed, not made)" } else { "" });
     let manifest = manifest_path()?;

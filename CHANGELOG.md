@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A job started while an update replaces `job` still starts (it failed with `Failed to find executable .../job (deleted)`). A removed binary is named as removed.
 - A session sits on the Map under its own project: the one whose `correspondence.md` heading carries its id, else its roster row's, else the one it was started in, else the one whose files it edited. Reading another project's files no longer moves it.
 - A job started from a git worktree belongs to the main checkout's project, not to "Worktrees".
 - "Answer by voice" is on by default and stays as you set it (the 1-hour expiry is gone). A question is held for voice only while `voice_call_url` reports a live call.

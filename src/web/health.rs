@@ -219,7 +219,8 @@ pub fn pass(app: &Arc<App>) -> Result<String, String> {
         Some(Ok(s)) => Some((now - s.t).max(0.0)),
         _ => None, // fallback: no good sample means no sample age, which the check reports as a problem
     };
-    let exe = std::env::current_exe().map_err(|e| format!("health: cannot find the running program: {e}"))?;
+    // the installed file: newer than this server once an update has replaced it
+    let exe = crate::core::exe::to_run().map_err(|e| format!("health: {e}"))?;
     let mtime = std::fs::metadata(&exe).and_then(|m| m.modified()).map_err(|e| format!("health: cannot read the change time of {}: {e}", exe.display()))?;
     let mtime = mtime.duration_since(std::time::UNIX_EPOCH).map_err(|e| format!("health: {} changed before 1970: {e}", exe.display()))?.as_secs_f64();
     let cfg = &app.ctx.cfg;

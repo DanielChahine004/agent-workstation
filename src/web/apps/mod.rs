@@ -205,7 +205,7 @@ pub struct Apps {
 /// What an add-on command is told about the core: this program (`JOB_BIN`, so a command can run a subcommand of it) and the address the
 /// server really listens on (`JOB_CORE_URL`, so a command can read its `/api/status`; `--port 0` makes the port known only after the bind).
 fn core_env(addr: std::net::SocketAddr) -> Vec<(String, String)> {
-    let exe = std::env::current_exe().expect("the path of this program is known");
+    let exe = crate::core::exe::to_run().expect("the server is starting from this program");
     let ip = if addr.ip().is_unspecified() { std::net::IpAddr::from([127, 0, 0, 1]) } else { addr.ip() };
     vec![("JOB_BIN".to_string(), exe.display().to_string()), ("JOB_CORE_URL".to_string(), format!("http://{}", std::net::SocketAddr::new(ip, addr.port())))]
 }

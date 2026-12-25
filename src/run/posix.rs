@@ -336,6 +336,7 @@ impl Backend for Posix {
         if !(-20..=19).contains(&nice) {
             return Err(LaunchError::Start(format!("nice {nice} is out of range (-20 to 19)")));
         }
+        crate::core::exe::present(&self.exe).map_err(|e| LaunchError::Start(e.to_string()))?;
         create_dir_all(&self.pid_dir())?;
         let err_file = self.pid_dir().join(format!("{}.err", self.unit(id)));
         let mut cmd = Command::new("/bin/sh");

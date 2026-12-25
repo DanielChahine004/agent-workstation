@@ -338,7 +338,8 @@ pub fn identify(exe: &Path, versions_dir: &Path, marker: (Option<&str>, Option<&
 
 /// [`identify`] for the running binary.
 pub fn running(versions_dir: &Path) -> Result<Running> {
-    let exe = std::env::current_exe().map_err(|e| Error::Other(format!("cannot find the running binary: {e}")))?;
+    // identified by where it was started from; a replaced file keeps that name
+    let exe = super::exe::installed()?;
     Ok(identify(&exe, versions_dir, (option_env!("JOB_RELEASE_TAG"), option_env!("JOB_RELEASE_REPO")), option_env!("JOB_BUILD_COMMIT")))
 }
 
