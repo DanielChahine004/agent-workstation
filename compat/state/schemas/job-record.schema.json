@@ -291,19 +291,29 @@
    "description": "full hash of HEAD of cwd's repository as the command starts (at registration before that); an --on job's pinned `code`; null without one"
   },
   "dirty": {
-   "type": "boolean",
-   "description": "tracked files differed from HEAD, staged or not (untracked files do not count); absent without a commit"
+   "type": [
+    "boolean",
+    "null"
+   ],
+   "description": "tracked files differed from HEAD, staged or not (untracked files do not count); null when git could not say; absent without a commit"
   },
   "commit_why": {
    "type": "string",
-   "description": "why `commit` is null"
+   "description": "why `commit` or `dirty` is null, or why they were not read as the command started"
+  },
+  "commit_read": {
+   "type": "string",
+   "description": "`commit` and `dirty` are those read at registration: the start read failed",
+   "enum": [
+    "registration"
+   ]
   },
   "commit_submitted": {
    "type": [
     "string",
     "null"
    ],
-   "description": "`commit` at registration, when HEAD had moved by the start"
+   "description": "`commit` at registration, when it or `dirty` had changed by the start"
   },
   "dirty_submitted": {
    "type": [

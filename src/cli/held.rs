@@ -498,7 +498,7 @@ pub fn again_job(ctx: &Ctx, id: &str, notes: &mut Vec<String>) -> Res<(bool, Str
     stamp(&mut rec, ctx.be()?);
     // the code as it is now; the runner reads it again when the command starts
     let cwd = rec.str("cwd").ok_or_else(|| Error::Record(format!("{id}: record has no `cwd`")))?;
-    let code = CodeState::of_job(rec.str("code"), Path::new(cwd));
+    let code = CodeState::of_job(rec.str("code"), Path::new(cwd), env.get("PATH").and_then(Value::as_str));
     if let Some(warning) = code.warning() {
         eprintln!("{warning}");
     }

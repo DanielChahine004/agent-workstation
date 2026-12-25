@@ -666,7 +666,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             return die(format!("job run: refused: {refused}"));
         }
     };
-    let code = CodeState::of_job(on_rec.iter().find(|(k, _)| *k == "code").and_then(|(_, v)| v.as_str()), &cwd);
+    let code = CodeState::of_job(on_rec.iter().find(|(k, _)| *k == "code").and_then(|(_, v)| v.as_str()), &cwd, None);
     if let Some(warning) = code.warning() {
         eprintln!("{warning}");
     }

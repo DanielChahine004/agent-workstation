@@ -41,24 +41,24 @@ pub fn run(cmd: &mut Command, limit: Option<Duration>) -> Result<Out> {
         se.read_to_end(&mut b).map(|_| b)
     });
     let start = Instant::now();
+    let mut ended = None;
     let status = loop {
-        match child.try_wait().map_err(|e| Error::Other(format!("cannot wait for {what}: {e}")))? {
-            Some(s) => break s,
-            None => {
-                if limit.is_some_and(|l| start.elapsed() > l) {
-                    // fallback: the child may have exited already; the timeout error that follows is the result
-                    let _ = child.kill();
-                    // fallback: the child is being killed for a timeout; the timeout error that follows is the result
-                    let _ = child.wait();
-                    // fallback: the child is being killed for a timeout; the timeout error that follows is the result
-                    let _ = t_out.join();
-                    // fallback: the child is being killed for a timeout; the timeout error that follows is the result
-                    let _ = t_err.join();
-                    return Err(Error::Other(format!("{what} timed out after {} s", start.elapsed().as_secs())));
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
+        if ended.is_none() {
+            ended = child.try_wait().map_err(|e| Error::Other(format!("cannot wait for {what}: {e}")))?;
         }
+        // the pipes too: a grandchild that holds them open would otherwise keep the caller past the limit
+        if let Some(s) = ended.filter(|_| t_out.is_finished() && t_err.is_finished()) {
+            break s;
+        }
+        if limit.is_some_and(|l| start.elapsed() > l) {
+            // fallback: the child may have exited already; the timeout error that follows is the result
+            let _ = child.kill();
+            // fallback: the child is being killed for a timeout; the timeout error that follows is the result
+            let _ = child.wait();
+            // the readers are left to end when the last holder of the pipes does
+            return Err(Error::Other(format!("{what} timed out after {} s", start.elapsed().as_secs())));
+        }
+        std::thread::sleep(Duration::from_millis(10));
     };
     let so = t_out.join().map_err(|_| Error::Other(format!("the reader of {what}'s stdout panicked")))?.map_err(|e| Error::Other(format!("cannot read {what}'s stdout: {e}")))?;
     let se = t_err.join().map_err(|_| Error::Other(format!("the reader of {what}'s stderr panicked")))?.map_err(|e| Error::Other(format!("cannot read {what}'s stderr: {e}")))?;
