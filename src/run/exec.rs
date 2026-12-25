@@ -234,6 +234,43 @@ fn rc_of(s: std::process::ExitStatus) -> i64 {
     s.code().map(i64::from).unwrap_or_else(|| -(s.signal().unwrap_or(0) as i64))
 }
 
+/// A job that passed a blocked head and ran longer than its eta delayed it at most that much: said on both records and in
+/// both logs.
+fn record_overrun(state: &State, rec: &JobRecord, started: f64) -> Result<()> {
+    let (Some(head), Some(eta)) = (rec.str("backfill_past"), rec.str("eta").and_then(when::eta_seconds)) else { return Ok(()) };
+    // fallback: a job never paused has no paused seconds
+    let over = when::now() - started - rec.f64("paused_sec").unwrap_or(0.0) - eta;
+    if over <= 0.0 {
+        return Ok(());
+    }
+    let min = (over / 60.0).ceil() as u64;
+    // fallback: a job with no name is shown by its ID
+    let name_of = |r: &JobRecord| r.str("name").filter(|n| !n.is_empty()).unwrap_or(r.id()).to_string();
+    let head_rec = state.read_job_opt(head)?;
+    // fallback: a head whose record is gone (pruned) is shown by its ID
+    let head_name = head_rec.as_ref().map(name_of).unwrap_or_else(|| head.to_string());
+    let mine = format!("backfilled past {head_name}, overran its eta by {min} min");
+    state.update_job(rec.id(), |r| r.set("backfill_overran", mine.clone()))?;
+    append_log(state, rec.id(), &mine)?;
+    if head_rec.is_some() {
+        let theirs = format!("{} backfilled past this job, overran its eta by {min} min", name_of(rec));
+        state.update_job(head, |r| {
+            // fallback: the first overrun starts the list
+            let mut list = r.get("backfill_overruns").and_then(Value::as_array).cloned().unwrap_or_default();
+            list.push(Value::String(theirs.clone()));
+            r.set("backfill_overruns", Value::Array(list));
+        })?;
+        append_log(state, head, &theirs)?;
+    }
+    Ok(())
+}
+
+fn append_log(state: &State, id: &str, line: &str) -> Result<()> {
+    use std::io::Write;
+    let path = state.log_path(id);
+    open_append(&path)?.write_all(format!("### {line}\n").as_bytes()).map_err(|e| Error::io("write", &path, e))
+}
+
 /// `round(x, 1)` of Python (correctly rounded decimal, half to even on the exact binary value).
 /// Adds utilisation x time since the last reading to a GPU job's busy seconds. A reading that gives nothing (no `nvidia-smi`, or it
 /// failed) adds nothing, logged and counted once, as Python's `gpu_sample` does silently.
@@ -393,6 +430,9 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             for k in ["started", "queued_at", "cgroup", "unit_pid", "gpu_wait", "launched", "note"] {
                 r.set(k, Value::Null);
             }
+            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note"] {
+                r.remove(k);
+            }
         })?;
         Ok(())
     };
@@ -412,7 +452,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     // an --on job holds only its ssh client here: no PC memory check
     let on_name = rec.str("on").filter(|o| !o.is_empty()).map(String::from);
     let is_on = on_name.is_some();
-    let mem_wait = if is_on { Some(on::ON_MEM) } else { memcheck::wait_for_memory(state, ctx.be, id, &rec, &|| stop.is_set(), ctx.timing.mem_wait)? };
+    let mem_wait = if is_on { Some(on::ON_MEM) } else { memcheck::wait_for_memory(state, ctx.be, id, &rec, ctx.cfg.backfill, &|| stop.is_set(), ctx.timing.mem_wait)? };
     let need = match mem_wait {
         Some(n) => n,
         None => {
@@ -478,6 +518,8 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             r.set("cgroup", cg.clone());
             r.set("unit_pid", pid);
             r.set("mem_need", need);
+            r.remove("mem_admitted");
+            r.remove("mem_claim");
             state.write_job(&g, &mut r)?;
             break started;
         }
@@ -508,6 +550,9 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     {
         use std::io::Write;
         log.write_all(header.as_bytes()).map_err(|e| Error::io("write", &state.log_path(id), e))?;
+        if let Some(note) = state.read_job(id)?.str("backfill_note") {
+            log.write_all(format!("### {note}\n").as_bytes()).map_err(|e| Error::io("write", &state.log_path(id), e))?;
+        }
     }
     let log_err = log.try_clone().map_err(|e| Error::io("duplicate", &state.log_path(id), e))?;
     // searched again now, after every wait: what was made while the job waited is hidden too
@@ -600,6 +645,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     let final_peak = ctx.be.final_peak();
 
     let cur = state.read_job(id)?;
+    record_overrun(state, &cur, started)?;
     let s = ctx.be.stats(&cur);
     if s.is_none() {
         crate::core::fallback::used("end-of-run readings", format!("no cgroup readings for {id}"), "cpu_sec and mem_peak null");

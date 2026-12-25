@@ -2,6 +2,7 @@
 //! stop/pause/resume. Depends on `core` only.
 
 pub mod backend;
+pub mod backfill;
 pub mod choose;
 pub mod cgroup;
 pub mod control;

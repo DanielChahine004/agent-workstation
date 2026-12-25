@@ -118,6 +118,8 @@ target/release/job install          # same as the installer, with this binary
 ```
 Settings: `~/.config/job/config.toml`; each key also has a `JOB_*` environment variable.
 
+Jobs waiting for memory start first come, first served, with one exception (`backfill`, `JOB_BACKFILL`; default `true`): while the first of them cannot start, a later job that fits now and whose `--eta` ends before the first one's expected start (reckoned from the running jobs' etas) starts ahead of it. `backfill = false` keeps strict order.
+
 VPN uptime (WSL, optional): when your other machines need a VPN that runs as a Windows program, the dashboard can show how long it has been up (`Machine → Setup → Other machines`). Without this table nothing is read or shown.
 ```
 [vpn]

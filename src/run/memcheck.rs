@@ -1,6 +1,8 @@
 //! The memory start check (job.py:1170-1438): how much a job needs, whether it fits now, and the wait until it does.
+//! Who of several waiting jobs may start is `backfill`'s.
 
 use super::backend::Backend;
+use super::backfill::{self, Verdict};
 use super::oom::gb;
 use super::platform;
 use crate::core::record::{JobRecord, LIVE};
@@ -133,6 +135,10 @@ pub fn never(r: &Reading, need: &(u64, String)) -> Option<String> {
 pub fn promised(jobs: &[JobRecord], skip: &str, now: f64, held_of: &dyn Fn(&str) -> Option<u64>) -> u64 {
     let mut tot = 0u64;
     for j in jobs {
+        if let Some((_, n)) = claim(j, now).filter(|_| j.id() != skip) {
+            tot += n;
+            continue;
+        }
         // fallback: a job with no start time is treated as just started
         if j.id() == skip || !matches!(j.state(), "running" | "paused") || now - j.f64("started").unwrap_or(0.0) > RESERVE_S {
             continue;
@@ -149,6 +155,16 @@ pub fn promised(jobs: &[JobRecord], skip: &str, now: f64, held_of: &dyn Fn(&str)
         tot += need.saturating_sub(held);
     }
     tot
+}
+
+/// `(when, bytes)` of a job let past the memory wait whose command has not started: all of it is kept for the job, as what
+/// its runner holds is not counted. A job queued for the GPU reserves nothing.
+pub fn claim(j: &JobRecord, now: f64) -> Option<(f64, u64)> {
+    let at = j.f64("mem_admitted")?;
+    if !j.is_live() || started(j) || j.state() == "queued" || now - at > RESERVE_S {
+        return None;
+    }
+    Some((at, j.f64("mem_claim")? as u64))
 }
 
 /// Plain-words reason there is too little memory to start the job now, or None. Room is the smaller of free memory and what
@@ -175,22 +191,18 @@ pub fn problem(rec: &JobRecord, r: &Reading, need: &(u64, String), kept: u64) ->
     Some(format!("too little memory: {}; this job needs {} ({how}); {held_by}", bits.join(", "), gb(*n)))
 }
 
-/// The live job waiting for memory that came before this one (oldest first), or None: only the oldest may start.
-fn ahead<'a>(rec: &JobRecord, jobs: &'a [JobRecord]) -> Option<&'a JobRecord> {
+/// The live jobs waiting for memory that came before this one, oldest first. Without backfill only the oldest may start.
+pub fn waiters_ahead<'a>(rec: &JobRecord, jobs: &'a [JobRecord]) -> Vec<&'a JobRecord> {
     // fallback: a job with no launch time sorts by its submit time, as Python
     let key = |j: &JobRecord| (j.f64("launched").filter(|x| *x != 0.0).or(j.f64("submitted")).unwrap_or(0.0), j.id().to_string());
+    let order = |a: &(f64, String), b: &(f64, String)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
     let me = key(rec);
-    jobs.iter()
-        .filter(|j| {
-            j.get("mem_wait").is_some_and(|v| !v.is_null() && v.as_str() != Some("")) && j.is_live() && j.id() != rec.id() && {
-                let k = key(j);
-                k.0.total_cmp(&me.0).then(k.1.cmp(&me.1)).is_lt()
-            }
-        })
-        .min_by(|a, b| {
-            let (ka, kb) = (key(a), key(b));
-            ka.0.total_cmp(&kb.0).then(ka.1.cmp(&kb.1))
-        })
+    let mut v: Vec<&JobRecord> = jobs
+        .iter()
+        .filter(|j| j.get("mem_wait").is_some_and(|v| !v.is_null() && v.as_str() != Some("")) && j.is_live() && j.id() != rec.id() && order(&key(j), &me).is_lt())
+        .collect();
+    v.sort_by(|a, b| order(&key(a), &key(b)));
+    v
 }
 
 fn set_wait(state: &State, id: &str, why: Option<&str>) -> Result<()> {
@@ -209,9 +221,52 @@ fn set_wait(state: &State, id: &str, why: Option<&str>) -> Result<()> {
     state.write_job(&g, &mut rec)
 }
 
+/// One look at the machine and the other jobs: may the job `me` start now?
+fn look(be: &dyn Backend, me: &JobRecord, need_v: &(u64, String), jobs: &[JobRecord], use_backfill: bool) -> Result<Verdict> {
+    let r = reading(be, jobs)?;
+    let now = when::now();
+    let held_of = |cg: &str| super::cgroup::held_or_gone(cg, be.cgroup_held(cg));
+    if me.bool("force_mem") == Some(true) {
+        return Ok(Verdict::Start { passed: None });
+    }
+    if use_backfill {
+        return Ok(backfill::decide(me, need_v, jobs, &r, now, &held_of));
+    }
+    if let Some(why) = problem(me, &r, need_v, promised(jobs, me.id(), now, &held_of)) {
+        return Ok(Verdict::Wait(why));
+    }
+    Ok(match waiters_ahead(me, jobs).first() {
+        // fallback: a job with no name is shown by its ID
+        Some(a) => Verdict::Wait(format!("next in line after {}, which waits for memory too", a.str("name").filter(|n| !n.is_empty()).unwrap_or(a.id()))),
+        None => Verdict::Start { passed: None },
+    })
+}
+
+/// Let the job past the wait, if a fresh look under `db.lock` still says so, and record its claim: two waiters that look at
+/// once must not both take the same memory.
+fn admit(state: &State, be: &dyn Backend, id: &str, need_v: &(u64, String)) -> Result<Verdict> {
+    let g = state.lock_db()?;
+    let jobs = all_jobs(state)?.jobs;
+    let mut me = state.read_job(id)?;
+    let verdict = look(be, &me, need_v, &jobs, true)?;
+    if let Verdict::Start { passed } = &verdict {
+        me.remove("mem_wait");
+        me.set("mem_admitted", when::now());
+        me.set("mem_claim", need_v.0);
+        if let Some(p) = passed {
+            me.set("backfill_past", p.id.clone());
+            me.set("backfill_note", backfill::passed_note(&p.name));
+        }
+        state.write_job(&g, &mut me)?;
+    }
+    Ok(verdict)
+}
+
 /// In the job's runner, before the GPU queue and the command: wait (state `waiting`, the reason in `mem_wait`) while
-/// there is too little room or an older job waits for memory. Returns the need (bytes) to record, or None if a stop arrived.
-pub fn wait_for_memory(state: &State, be: &dyn Backend, id: &str, rec: &JobRecord, stopped: &dyn Fn() -> bool, pause: Duration) -> Result<Option<u64>> {
+/// there is too little room or an older job waits for memory (with `use_backfill`, a job that ends in time passes one that
+/// cannot start). Returns the need (bytes) to record, or None if a stop arrived.
+#[allow(clippy::too_many_arguments)]
+pub fn wait_for_memory(state: &State, be: &dyn Backend, id: &str, rec: &JobRecord, use_backfill: bool, stopped: &dyn Fn() -> bool, pause: Duration) -> Result<Option<u64>> {
     let mut jobs = all_jobs(state)?.jobs;
     let need_v = need(rec, &jobs);
     let mut waited = false;
@@ -219,17 +274,17 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, id: &str, rec: &JobRecor
         if stopped() {
             return Ok(None);
         }
-        let r = reading(be, &jobs)?;
-        let kept = promised(&jobs, rec.id(), when::now(), &|cg| super::cgroup::held_or_gone(cg, be.cgroup_held(cg)));
-        let mut why = problem(rec, &r, &need_v, kept);
-        if why.is_none() && rec.bool("force_mem") != Some(true) {
-            if let Some(a) = ahead(rec, &jobs) {
-                // fallback: a job with no name is shown by its ID
-                let who = a.str("name").filter(|n| !n.is_empty()).unwrap_or(a.id());
-                why = Some(format!("next in line after {who}, which waits for memory too"));
-            }
+        // the record as it is now (a pause shows there); `force_mem` is the caller's
+        // fallback: a record missing from the scan is judged as the runner read it at its start
+        let me = jobs.iter().find(|j| j.id() == id).unwrap_or(rec);
+        let mut verdict = look(be, me, &need_v, &jobs, use_backfill)?;
+        if use_backfill && rec.bool("force_mem") != Some(true) && matches!(verdict, Verdict::Start { .. }) {
+            verdict = admit(state, be, id, &need_v)?;
         }
-        let Some(why) = why else { break };
+        let why = match verdict {
+            Verdict::Start { .. } => break,
+            Verdict::Wait(why) => why,
+        };
         if !waited {
             state.update_job(id, |r| r.set("state", "waiting"))?;
             waited = true;
@@ -362,7 +417,7 @@ mod tests {
             j(r#"{"id":"late","state":"waiting","mem_wait":"x","submitted":90.0}"#),
             j(r#"{"id":"done","state":"done","mem_wait":"x","submitted":1.0}"#),
         ];
-        assert_eq!(ahead(&me, &jobs).unwrap().id(), "w1");
-        assert!(ahead(&me, &jobs[2..]).is_none());
+        assert_eq!(waiters_ahead(&me, &jobs).iter().map(|j| j.id()).collect::<Vec<_>>(), ["w1", "w2"]);
+        assert!(waiters_ahead(&me, &jobs[2..]).is_empty());
     }
 }

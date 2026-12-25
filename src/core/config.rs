@@ -95,6 +95,8 @@ pub struct Config {
     pub voice_call_url: Option<String>,
     /// The VPN whose uptime the dashboard shows (`[vpn]`); none means nothing is read and nothing is shown.
     pub vpn: Option<VpnConfig>,
+    /// A job that ends in time may pass a waiter that cannot start yet (`run::backfill`); false: strict first come first served.
+    pub backfill: bool,
 }
 
 /// `[vpn]`: how to tell that the VPN is up. At least one of `process` and `interface` is set.
@@ -136,6 +138,7 @@ enum Kind {
     U16,
     U32,
     Size,
+    Bool,
 }
 
 /// (key, environment variable, kind). The env names are the table of design section 7; where that table gives one variable
@@ -185,6 +188,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("command_never", "JOB_COMMAND_NEVER", Kind::StrList),
     ("sealed_rule", "JOB_SEALED_RULE", Kind::Path),
     ("voice_call_url", "JOB_VOICE_CALL_URL", Kind::Str),
+    ("backfill", "JOB_BACKFILL", Kind::Bool),
 ];
 
 /// A value from the file or the environment, before it is typed.
@@ -394,6 +398,8 @@ impl Config {
             sealed_rule: t.path("sealed_rule")?,
             voice_call_url: t.str("voice_call_url")?,
             vpn: vpn_table(&table, file_name)?,
+            // fallback: optional config key: absent means its documented default (on)
+            backfill: t.bool("backfill")?.unwrap_or(true),
             // fallback: optional config key: absent means its documented default
             apps_dir: t.path("apps_dir")?.unwrap_or_else(|| home.join(".local/share/job-rs/apps")),
             apps_json: t.path("apps_json")?,
@@ -539,6 +545,16 @@ impl Typed<'_> {
         match self.string(key)? {
             None => Ok(None),
             Some((s, src)) => expand(&s, self.home, &format!("key `{key}` ({src})")).map(Some),
+        }
+    }
+
+    /// `true` or `false`; from the environment, those words.
+    fn bool(&self, key: &str) -> Result<Option<bool>> {
+        match self.raw.get(key) {
+            None => Ok(None),
+            Some((Raw::Toml(toml::Value::Boolean(b)), _)) => Ok(Some(*b)),
+            Some((Raw::Toml(v), src)) => Err(Self::bad(key, src, "true or false", v)),
+            Some((Raw::Env(s), src)) => s.parse().map(Some).map_err(|_| Self::bad(key, src, "true or false", s)),
         }
     }
 
@@ -751,8 +767,11 @@ mod tests {
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
                     backups_dir=\"/bd\"\nbackups_keep=3\nmachines_file=\"/m.toml\"\n\
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
-                    apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\n";
-        assert_eq!(KEYS.len(), 44);
+                    apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\nbackfill=false\n";
+        assert_eq!(KEYS.len(), 45);
+        assert!(!cfg(Some(file), &[HOME]).unwrap().backfill);
+        assert!(cfg(None, &[HOME]).unwrap().backfill);
+        assert!(cfg(None, &[HOME, ("JOB_BACKFILL", "no")]).unwrap_err().to_string().contains("key `backfill`"));
         assert_eq!(cfg(Some(file), &[HOME]).unwrap().voice_call_url.as_deref(), Some("http://v"));
         assert_eq!(cfg(Some(file), &[HOME]).unwrap().command_never, ["x/"]);
         let c = cfg(Some(file), &[HOME]).unwrap();
