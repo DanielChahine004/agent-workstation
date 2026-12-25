@@ -45,6 +45,7 @@ step "== a local agent's question at 390 and 1280 px: answer buttons, a tap and 
 step "== the VPN line in Machine -> Setup at 375 and 390 px: up, limit, history, down, unknown, absent, kept across polls, no sideways scroll" "$py" "$d/vpn_smoke.py" --job "$job" ${VPN_SHOTS:+--shots "$VPN_SHOTS"}
 step "== a tap on a project on the Map: its sessions listed, also at 390 px, a project with none says so, no JavaScript error" "$py" "$d/project_sheet_smoke.py" --job "$job" ${PROJECT_SHOT:+--shot "$PROJECT_SHOT"}
 step "== the pills above the Map at 320 to 430 px: one row with every pill at once, Sessions off and on, no sideways scroll, a tap moves no other pill" "$py" "$d/pillrow_smoke.py" --job "$job" ${PILLROW_SHOTS:+--shots "$PILLROW_SHOTS"}
+step "== the live state at 375, 390 and 1280 px: stale, paused and down show the dot alone on a phone, a tap shows the words" "$py" "$d/live_dot_smoke.py" --job "$job" ${LIVE_DOT_SHOTS:+--shots "$LIVE_DOT_SHOTS"}
 wait
 bad=0
 for f in "$tmp"/*.title; do b=${f%.title}; cat "$f"; cat "$b.out"; r=$(cat "$b.rc"); [ "$r" = 0 ] || { echo "FAILED (exit $r)"; bad=1; }; done

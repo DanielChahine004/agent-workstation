@@ -99,16 +99,20 @@ button:focus-visible, summary:focus-visible, .chart:focus-visible { outline: 2px
 .hdr .tabs { flex: 1 1 auto; min-width: 0; padding-bottom: 0; }
 .hdr .tab { flex: 0 0 auto; }
 .topright { display: flex; align-items: center; gap: 8px; flex: none; }
-@media (max-width: 480px) {   /* phone: one row for tabs, bell and live state; the pill shrinks to its dot while all is well */
+.livebtn, .livepop { display: none; }
+@media (max-width: 480px) {   /* phone: one row for tabs, bell and live state; the pill is its dot alone */
   .hdr { gap: 6px; }
   .hdr .tab { padding: 6px 9px; }
-  .live:not(.stale):not(.down) #livetext { display: none; }
-  .live:not(.stale):not(.down) { padding: 4px 8px; }
-  /* stale or lost: the row keeps its layout (the user, 20 Dec 2026: a wrap "staggers the top row"); the dot changes colour in
-     place and its words float just under it, over the page, never in the row */
-  .topright .live { position: relative; }
-  .topright .live #livetext { position: absolute; top: calc(100% + 4px); right: 0; z-index: 30;
-    background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
+  .topright, .topright .live { position: relative; }
+  .topright .live { padding: 4px 8px; }
+  /* stale or lost: the dot changes colour in place and nothing hangs under the bar (the user, 20 and 25 Dec 2026: no
+     "staggered" top row); the words are kept for screen readers (role="status") and shown by a tap on the dot */
+  .live #livetext { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .livebtn { display: block; position: absolute; width: 44px; height: 44px; top: 50%; right: -15px; transform: translateY(-50%);
+    padding: 0; border: 0; border-radius: 0; background: none; }   /* 44 px to tap, the pill drawn as before; its focus ring goes round the pill */
+  .livebtn:focus-visible { outline: none; }
+  .live:has(.livebtn:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .topright .livepop:not([hidden]) { display: block; right: 0; top: calc(100% + 4px); z-index: 30; padding: 8px 12px; font-size: 0.8rem; white-space: nowrap; }
 }
 .summary { font-size: 0.8rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .titles { min-width: 0; }
@@ -1067,7 +1071,6 @@ dialog.sheet:not([open]) { display: none; }
   .hdr .tab .badge { padding: 1px 3px; font-size: 0.7rem; }
   .topright { gap: 4px; }
 
-  .topright .live { padding: 4px 8px; }   /* the same as the fresh dot, so a stale dot keeps the row in place */
   .hdr .titles { display: contents; }
   .hdr h1 { order: 1; flex: 1; }
   .hdr .topright { order: 2; }
@@ -1764,7 +1767,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       <button type="button" class="tab" role="tab" data-go="storage" aria-selected="false">Machine <span class="badge" id="b-storage"></span></button>
     </nav>
     <div class="topright">
-      <span class="live" id="live" role="status"><span class="dot"></span><span id="livetext">Connecting</span></span>
+      <span class="live" id="live" role="status"><span class="dot"></span><span id="livetext">Connecting</span><button type="button" class="livebtn" id="livebtn" aria-label="Connecting" title="Connecting" aria-controls="livepop" aria-expanded="false"></button></span>
+      <div class="avpop livepop" id="livepop" hidden></div>
     </div>
   </div>
 </header>
@@ -3499,7 +3503,17 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   const setFlag = (x, c, on) => el$(x).classList.toggle(c, !!on);   // toggle with a value leaves the attribute alone when nothing changes
   const setStyle = (x, p, v) => { const el = el$(x), k = "_s" + p; if (el[k] !== v) { el[k] = v; el.style[p] = v; } };
 
-  function setLive(kind, text) { setCls("live", ("live " + kind).trim()); setText("livetext", text); }
+  function setLive(kind, text) {
+    setCls("live", ("live " + kind).trim()); setText("livetext", text); setText("livepop", text); setTitle("livebtn", text);
+    if ($("livebtn").getAttribute("aria-label") !== text) $("livebtn").setAttribute("aria-label", text);
+  }
+  // Phone: the words of the live dot, shown by a tap or focus on it, shut by a tap elsewhere, Escape or leaving it.
+  function livePop(open) { setHide("livepop", !open); $("livebtn").setAttribute("aria-expanded", String(open)); }
+  $("livebtn").addEventListener("click", () => livePop(true));
+  $("livebtn").addEventListener("focus", () => livePop(true));
+  $("livebtn").addEventListener("blur", () => livePop(false));
+  $("livebtn").addEventListener("keydown", (ev) => { if (ev.key === "Escape") livePop(false); });
+  document.addEventListener("pointerdown", (ev) => { if (!ev.target.closest("#livebtn, #livepop")) livePop(false); });
   // Where "Open Tailscale" goes on a phone that reached this page through Tailscale (a *.ts.net address): Android opens the app
   // itself; an iPhone or iPad opens the app's App Store page, whose Open button starts it (iOS gives apps no public link to it). "" elsewhere.
   function tsOpen() {
