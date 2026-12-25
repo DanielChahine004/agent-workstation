@@ -4,7 +4,7 @@
 //! defaults; an unknown key or a bad value is an error that names the key. An empty environment variable counts as unset.
 
 use super::state::State;
-use super::units::parse_size;
+use super::units::{parse_size, typed_size, DiskFloor};
 use super::{Error, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,10 @@ pub struct Config {
     pub reserve_threads: u32,
     /// Bytes; None = 75 % of RAM, worked out by [`Config::mem_cap`].
     pub mem_cap_set: Option<u64>,
+    /// No job is accepted or started while a disk it would fill has less free than this (`disk_floor`; `run::diskfloor`).
+    pub disk_floor: DiskFloor,
+    /// Tests only (`JOBRS_TEST_FREE`, read where `JOBRS_TEST_UNITS` is set): a file that says what the disk floor finds free.
+    pub test_free: Option<PathBuf>,
     pub project_roots: Vec<PathBuf>,
     pub opt_root: PathBuf,
     pub win_code: Option<PathBuf>,
@@ -160,6 +164,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("port", "JOB_PORT", Kind::U16),
     ("reserve_threads", "JOB_RESERVE", Kind::U32),
     ("mem_cap", "JOBS_MEM_CAP", Kind::Size),
+    ("disk_floor", "JOB_DISK_FLOOR", Kind::Size),
     ("project_roots", "JOB_PROJECT_ROOTS", Kind::PathList),
     ("opt_root", "JOBS_OPT", Kind::Path),
     ("win_code", "JOBS_WIN_CODE", Kind::Path),
@@ -365,6 +370,9 @@ impl Config {
             // fallback: optional config key: absent means its documented default
             reserve_threads: t.u32("reserve_threads", 0, u32::MAX)?.unwrap_or(2),
             mem_cap_set: t.size("mem_cap")?,
+            // fallback: optional config key: absent means its documented default (15G)
+            disk_floor: t.floor("disk_floor")?.unwrap_or(DiskFloor::DEFAULT),
+            test_free: env_nonempty(env, "JOBRS_TEST_UNITS").and_then(|_| env_nonempty(env, "JOBRS_TEST_FREE")).map(PathBuf::from),
             // fallback: optional config key: absent means its documented default
             project_roots: t.paths("project_roots")?.unwrap_or_else(|| vec![home.join("Code")]),
             // fallback: optional config key: absent means its documented default
@@ -631,18 +639,35 @@ impl Typed<'_> {
         Ok(Some(n as u32))
     }
 
-    fn size(&self, key: &str) -> Result<Option<u64>> {
+    /// The text of a size as typed; a TOML integer reads as its digits.
+    fn size_text(&self, key: &str) -> Result<Option<(String, &str)>> {
         match self.raw.get(key) {
             None => Ok(None),
-            Some((Raw::Env(s), src)) => parse_size(s).map(Some).map_err(|_| Self::bad(key, src, "a size like 12G", format!("{s:?}"))),
-            Some((Raw::Toml(toml::Value::String(s)), src)) => {
-                parse_size(s).map(Some).map_err(|_| Self::bad(key, src, "a size like 12G", format!("{s:?}")))
-            }
-            Some((Raw::Toml(toml::Value::Integer(i)), src)) => {
-                u64::try_from(*i).map(Some).map_err(|_| Self::bad(key, src, "bytes, not negative", i))
-            }
+            Some((Raw::Env(s), src)) => Ok(Some((s.clone(), src))),
+            Some((Raw::Toml(toml::Value::String(s)), src)) => Ok(Some((s.clone(), src))),
+            Some((Raw::Toml(toml::Value::Integer(i)), src)) if *i >= 0 => Ok(Some((i.to_string(), src))),
+            Some((Raw::Toml(toml::Value::Integer(i)), src)) => Err(Self::bad(key, src, "bytes, not negative", i)),
             Some((Raw::Toml(v), src)) => Err(Self::bad(key, src, "a size like 12G", v)),
         }
+    }
+
+    /// The error of a size that was refused: a forgotten unit says so, other text is not a size.
+    fn bad_size(key: &str, src: &str, s: &str, e: Error) -> Error {
+        match parse_size(s) {
+            Ok(_) => Error::Config(format!("key `{key}` ({src}): {e}")),
+            // fallback: none taken: text that is no size is refused too
+            Err(_) => Self::bad(key, src, "a size like 12G", format!("{s:?}")),
+        }
+    }
+
+    fn size(&self, key: &str) -> Result<Option<u64>> {
+        let Some((s, src)) = self.size_text(key)? else { return Ok(None) };
+        typed_size(key, &s).map(Some).map_err(|e| Self::bad_size(key, src, &s, e))
+    }
+
+    fn floor(&self, key: &str) -> Result<Option<DiskFloor>> {
+        let Some((s, src)) = self.size_text(key)? else { return Ok(None) };
+        DiskFloor::parse(&s).map(Some).map_err(|e| Self::bad_size(key, src, &s, e))
     }
 }
 
@@ -769,6 +794,29 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_cap_without_a_unit_is_refused_with_the_cause() {
+        for file in ["mem_cap = \"12\"", "mem_cap = 12"] {
+            let e = cfg(Some(file), &[HOME]).expect_err(file).to_string();
+            assert!(e.contains("key `mem_cap` (test.toml)") && e.contains("mem_cap 12 is 12 bytes; write a unit, for example mem_cap 12G"), "{file}: {e}");
+        }
+        assert_eq!(cfg(Some("mem_cap = 16777216"), &[HOME]).unwrap().mem_cap_set, Some(16_777_216));
+    }
+
+    #[test]
+    fn the_disk_floor_is_15g_unless_set_and_a_bare_number_is_refused() {
+        assert_eq!(cfg(None, &[HOME]).unwrap().disk_floor.bytes(), 16_106_127_360);
+        for file in ["disk_floor = \"0\"", "disk_floor = 0"] {
+            assert_eq!(cfg(Some(file), &[HOME]).unwrap().disk_floor.bytes(), 0, "{file}");
+        }
+        assert_eq!(cfg(Some("disk_floor = \"2G\""), &[HOME]).unwrap().disk_floor.bytes(), 2_147_483_648);
+        for file in ["disk_floor = \"15\"", "disk_floor = 15"] {
+            let e = cfg(Some(file), &[HOME]).expect_err(file).to_string();
+            assert!(e.contains("key `disk_floor` (test.toml): disk_floor 15 is 15 bytes; write a unit, for example disk_floor 15G"), "{file}: {e}");
+        }
+        assert!(cfg(None, &[HOME, ("JOB_DISK_FLOOR", "lots")]).unwrap_err().to_string().contains("key `disk_floor` (env JOB_DISK_FLOOR)"));
+    }
+
+    #[test]
     fn broken_toml_and_missing_home_are_errors() {
         assert!(cfg(Some("port = "), &[HOME]).unwrap_err().to_string().contains("test.toml"));
         assert!(cfg(None, &[]).unwrap_err().to_string().contains("HOME"));
@@ -788,7 +836,7 @@ mod tests {
     #[test]
     fn every_key_is_in_the_table_and_the_struct_default_parses() {
         // Each key of the design table can be set from the file with a value of its kind.
-        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nmem_cap=\"1G\"\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
+        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
                     win_code=\"/w\"\nclaude_homes=[\"/c\"]\ndesktop_sessions=\"/d\"\nroster=\"/r\"\naway_file=\"/af\"\naway_log=\"/al\"\n\
                     claude_cmd=\"cc\"\nclaude_win_exe=\"e\"\nclaude_win_cwd=\"w\"\nnudge_win_cwd=\"nw\"\nbugs_ledger_cmd=\"b\"\npython_cli=\"p q\"\nupstream_owner=\"u\"\ngithub_owner=\"go\"\n\
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
@@ -796,7 +844,7 @@ mod tests {
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
                     apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\nbackfill=false\nreserve_from_history=false\n\
                     voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\n";
-        assert_eq!(KEYS.len(), 49);
+        assert_eq!(KEYS.len(), 50);
         assert!(!cfg(Some(file), &[HOME]).unwrap().reserve_from_history && cfg(None, &[HOME]).unwrap().reserve_from_history);
         assert!(!cfg(Some(file), &[HOME]).unwrap().backfill);
         assert!(cfg(None, &[HOME]).unwrap().backfill);

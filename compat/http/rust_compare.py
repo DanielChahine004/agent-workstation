@@ -56,7 +56,7 @@ NESTED_NOT_YET = set()
 # `jobs[].project_label`: the page names a job's project by the same label as the session cards (Python sends none)
 # `vpn`: the VPN's uptime, sent only with `[vpn]` in the config (Python has no such reading)
 # and `Vary: Accept-Encoding` on every text answer over 1 KiB, which the Rust server compresses (19 Dec 2026: answers to a phone go compressed)
-EXTRA_OK = {"jobs[].unit_prefix", "jobs[].project_label", "vpn", "nudge.parking", "headers.vary"}  # plan/scope.md rows 17 and 15
+EXTRA_OK = {"jobs[].unit_prefix", "jobs[].project_label", "vpn", "nudge.parking", "headers.vary", "machine.disks.floor"}  # plan/scope.md rows 17 and 15
 # the code a job ran (src/run/commit.rs): the Python build never recorded it
 EXTRA_OK |= {"jobs[].commit", "jobs[].dirty", "jobs[].commit_why", "jobs[].commit_read", "jobs[].commit_submitted", "jobs[].dirty_submitted"}
 # the slow parts the Rust server builds so far: `slow_keys` lists these and no others (the golden lists the later stages' too)

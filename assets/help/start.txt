@@ -1,8 +1,9 @@
-usage: job start [-h] [--force-mem] id
+usage: job start [-h] [--force-mem] [--force-disk] id
 
 positional arguments:
   id
 
 options:
-  -h, --help   show this help message and exit
-  --force-mem  start even if too little memory is free now
+  -h, --help    show this help message and exit
+  --force-mem   start even if too little memory is free now
+  --force-disk  start this job even while a disk is under the disk floor (not the jobs it waits for)

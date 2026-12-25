@@ -130,6 +130,8 @@ target/release/job install          # same as the installer, with this binary
 ```
 Settings: `~/.config/job/config.toml`; each key also has a `JOB_*` environment variable.
 
+A job is refused, and a waiting one is not started, while a disk it would fill has less than `disk_floor` free (`JOB_DISK_FLOOR`; default `15G`; `0` turns it off): the disk of the job's folder, of the state folder and, under WSL, the Windows drive holding the WSL disk file. `--force-disk` lets one job through and is noted on it.
+
 Jobs waiting for memory start first come, first served, with one exception (`backfill`, `JOB_BACKFILL`; default `true`): while the first of them cannot start, a later job that fits now and whose `--eta` ends before the first one's expected start (reckoned from the running jobs' etas, and never moved later once reckoned) starts ahead of it. Nothing passes while a job holding memory has no eta, is past it, is paused or cannot be read, and a `--gpu` job does not pass while the GPU is in use. `backfill = false` keeps strict order.
 
 A waiting or just-started job is counted at 1.25 x the most memory (anon + shmem) its last 5 finished runs held: at least 256 MB, never above `--mem`, which stays the kill limit (`reserve_from_history`, `JOB_RESERVE_FROM_HISTORY`; default `true`). Runs match by command and folder (a git worktree under `.worktrees/REPO/NAME` counts as `REPO`), else by project and job name. A job with no such runs is counted as before; the memory guard is what records the figure.

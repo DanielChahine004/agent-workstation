@@ -1,11 +1,12 @@
 //! Checks before a job starts: its directory, its pixi manifest, memory that can never fit, disk for `--disk`.
 
 use super::backend::Backend;
+use super::diskfloor;
 use super::memcheck;
 use crate::core::config::Config;
 use crate::core::record::JobRecord;
 use crate::core::state::State;
-use crate::core::units::fmt_bytes;
+use crate::core::units::{fmt_bytes, DiskFloor};
 use crate::core::{Error, Result};
 use regex::Regex;
 use std::path::{Path, PathBuf};
@@ -96,9 +97,9 @@ pub fn read_disks(cfg: &Config) -> Result<Disks> {
 /// The WSL disk image: `wsl_vhdx` of the config, else the first `ext4.vhdx` under `<mnt>/*/Users`. A folder or file that cannot be read
 /// is returned with its cause (never dropped, never a failure of the whole reading): the search goes on past it.
 /// The image (path, size) if found, and what could not be read on the way (path, cause).
-type ImageSearch = (Option<(PathBuf, u64)>, Vec<(String, String)>);
+pub(crate) type ImageSearch = (Option<(PathBuf, u64)>, Vec<(String, String)>);
 
-fn wsl_image(cfg: &Config, mnt: &Path) -> ImageSearch {
+pub(crate) fn wsl_image(cfg: &Config, mnt: &Path) -> ImageSearch {
     let mut problems: Vec<(String, String)> = Vec::new();
     if let Some(p) = &cfg.wsl_vhdx {
         return match std::fs::metadata(p) {
@@ -156,8 +157,9 @@ fn wsl_image(cfg: &Config, mnt: &Path) -> ImageSearch {
     (None, problems)
 }
 
-/// Plain-English warning if writing the job's `--disk` would leave too little space; None if it fits or there is no `--disk`.
-pub fn disk_problem(rec: &JobRecord, disks: &Disks) -> Option<String> {
+/// Plain-English warning if writing the job's `--disk` would leave too little space (the margin above, or `floor` if that is
+/// more, unless the job has `--force-disk`); None if it fits or there is no `--disk`.
+pub fn disk_problem(rec: &JobRecord, disks: &Disks, floor: DiskFloor) -> Option<String> {
     let need = rec.f64("disk").filter(|n| *n != 0.0)?;
     // fallback: a record with no cwd shows an empty cwd, as Python
     let path = rec.str("out").filter(|p| !p.is_empty()).or_else(|| rec.str("cwd")).unwrap_or("");
@@ -185,7 +187,8 @@ pub fn disk_problem(rec: &JobRecord, disks: &Disks) -> Option<String> {
         }
         (usable, w.total as f64, "the WSL disk".into())
     };
-    let margin = DISK_MARGIN_MIN.max(DISK_MARGIN_FRAC * total);
+    let floor = if rec.bool(diskfloor::FORCE_KEY) == Some(true) { 0 } else { floor.bytes() };
+    let margin = DISK_MARGIN_MIN.max(DISK_MARGIN_FRAC * total).max(floor as f64);
     if usable - need < margin {
         return Some(format!(
             "{} of output on {where_} would leave {} free, and at least {} must stay free ({} is usable now)",
@@ -243,7 +246,7 @@ pub fn expand(p: &str, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Str
 }
 
 /// Plain-English reason the job cannot start now, or None. Cheap, and only for things that are certainly wrong.
-pub fn preflight(state: &State, be: &dyn Backend, rec: &JobRecord, disks: Option<&Disks>, home: &Path, rule: memcheck::SizeRule) -> Result<Option<String>> {
+pub fn preflight(state: &State, be: &dyn Backend, rec: &JobRecord, disks: Option<&Disks>, floor: DiskFloor, home: &Path, rule: memcheck::SizeRule) -> Result<Option<String>> {
     // fallback: a record with no cwd shows an empty cwd, as Python
     let cwd = rec.str("cwd").unwrap_or("");
     if cwd.is_empty() || !Path::new(cwd).is_dir() {
@@ -266,7 +269,7 @@ pub fn preflight(state: &State, be: &dyn Backend, rec: &JobRecord, disks: Option
     if let Some(why) = memcheck::never(&r, rec, &memcheck::need(rec, &jobs, rule)) {
         return Ok(Some(why));
     }
-    Ok(disks.and_then(|d| disk_problem(rec, d)))
+    Ok(disks.and_then(|d| disk_problem(rec, d, floor)))
 }
 
 #[cfg(test)]
@@ -276,6 +279,8 @@ mod tests {
     fn j(s: &str) -> JobRecord {
         JobRecord::parse(s).unwrap()
     }
+
+    const DEF: DiskFloor = DiskFloor::DEFAULT;
 
     fn disks() -> Disks {
         let g = 1u64 << 30;
@@ -291,18 +296,18 @@ mod tests {
     fn disk_on_a_windows_drive() {
         let g = 1u64 << 30;
         let ok = j(&format!(r#"{{"id":"a","state":"held","disk":{},"cwd":"/mnt/e/x"}}"#, 10 * g));
-        assert_eq!(disk_problem(&ok, &disks()), None); // 100 - 10 = 90 GB >= margin max(15, 25)
+        assert_eq!(disk_problem(&ok, &disks(), DEF), None); // 100 - 10 = 90 GB >= margin max(15, 25)
         let bad = j(&format!(r#"{{"id":"a","state":"held","disk":{},"cwd":"/mnt/d/x"}}"#, 10 * g));
         // D: free 20 GB, need 10 -> 10 GB left; margin max(15 GB, 5 % of 1000 GB = 50 GB)
         assert_eq!(
-            disk_problem(&bad, &disks()).unwrap(),
+            disk_problem(&bad, &disks(), DEF).unwrap(),
             "10.0G of output on drive D: would leave 10.0G free, and at least 50.0G must stay free (20.0G is usable now)"
         );
         let unknown = j(&format!(r#"{{"id":"a","state":"held","disk":{},"cwd":"/mnt/z/x"}}"#, 10 * g));
-        assert_eq!(disk_problem(&unknown, &disks()).unwrap(), "drive Z: is not mounted, so --disk cannot be checked");
+        assert_eq!(disk_problem(&unknown, &disks(), DEF).unwrap(), "drive Z: is not mounted, so --disk cannot be checked");
         let unread = j(&format!(r#"{{"id":"a","state":"held","disk":{},"cwd":"/mnt/f/x"}}"#, 10 * g));
-        assert_eq!(disk_problem(&unread, &disks()).unwrap(), "the free space of drive F: cannot be read (statvfs failed: test), so --disk cannot be checked");
-        assert_eq!(disk_problem(&j(r#"{"id":"a","state":"held","cwd":"/mnt/d/x"}"#), &disks()), None); // no --disk
+        assert_eq!(disk_problem(&unread, &disks(), DEF).unwrap(), "the free space of drive F: cannot be read (statvfs failed: test), so --disk cannot be checked");
+        assert_eq!(disk_problem(&j(r#"{"id":"a","state":"held","cwd":"/mnt/d/x"}"#), &disks(), DEF), None); // no --disk
     }
 
     #[test]
@@ -310,9 +315,19 @@ mod tests {
         let g = 1u64 << 30;
         // image can grow by E: free (100) + image (250) - used (200) = 150 GB < ext4's own 700 GB free
         let need = |n: u64| j(&format!(r#"{{"id":"a","state":"held","disk":{},"cwd":"/data/u/p","out":"/data/u/p/o"}}"#, n * g));
-        assert_eq!(disk_problem(&need(100), &disks()), None); // 150 - 100 = 50 >= 50 (5 % of 1000)
-        let w = disk_problem(&need(120), &disks()).unwrap();
+        assert_eq!(disk_problem(&need(100), &disks(), DEF), None); // 150 - 100 = 50 >= 50 (5 % of 1000)
+        let w = disk_problem(&need(120), &disks(), DEF).unwrap();
         assert_eq!(w, "120.0G of output on the WSL disk would leave 30.0G free, and at least 50.0G must stay free (150.0G is usable now)");
+    }
+
+    #[test]
+    fn a_floor_above_the_margin_counts_and_force_disk_takes_it_away() {
+        // usable 150, need 100 -> 50 left: at the margin of 50 it passes, under a floor of 60 it does not
+        let r = j(&format!(r#"{{"id":"a","state":"held","disk":{},"cwd":"/data/u/p"}}"#, 100u64 << 30));
+        let floor = DiskFloor::parse("60G").unwrap();
+        assert_eq!(disk_problem(&r, &disks(), floor).unwrap(), "100.0G of output on the WSL disk would leave 50.0G free, and at least 60.0G must stay free (150.0G is usable now)");
+        let forced = j(&format!(r#"{{"id":"a","state":"held","disk":{},"cwd":"/data/u/p","force_disk":true}}"#, 100u64 << 30));
+        assert_eq!(disk_problem(&forced, &disks(), floor), None);
     }
 
     #[test]
@@ -320,7 +335,7 @@ mod tests {
         let mut d = disks();
         d.volumes.retain(|v| v.name != "E:");
         let r = j(r#"{"id":"a","state":"held","disk":1000,"cwd":"/data/u/p"}"#);
-        assert!(disk_problem(&r, &d).unwrap().contains("drive E:"), "the cap from the image drive was skipped");
+        assert!(disk_problem(&r, &d, DEF).unwrap().contains("drive E:"), "the cap from the image drive was skipped");
     }
 
     #[test]

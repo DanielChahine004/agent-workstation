@@ -2,8 +2,8 @@ usage: job run [-h] [--why WHY] [--step ID] [--by BY] [--name NAME] [--project P
                [--cwd CWD] [--gpu] [--gpu-mem GB] [--on MACHINE] [--code COMMIT] [--fetch GLOB] [--fetch-to DIR]
                [--share] [--eta ETA] [--review AGENT_ID] [--threads THREADS] [--after ID] [--hold]
                [--auto-ok]
-               [--out PATH] [--disk SIZE] [--mem MEM] [--force-mem] [--queue] [--check] [--score]
-               [--allow-sealed-readable]
+               [--out PATH] [--disk SIZE] [--mem MEM] [--force-mem] [--force-disk] [--queue]
+               [--check] [--score] [--allow-sealed-readable]
                [--nice NICE] [--retry] [--follow | --wait]
                ...
 
@@ -62,6 +62,8 @@ options:
                      runs, else 2G, 4G with --gpu)
   --force-mem        start even if too little memory is free now (the start check would refuse or
                      keep it waiting)
+  --force-disk       run this one job even while a disk it would fill has less free than
+                     `disk_floor` (default 15G)
   --queue            when too little memory is free now, register the job anyway: it waits and
                      starts when there is room (a job that can never fit is still refused)
   --check            this run is a check (tests, a lint, a review script): if it exits above 0 the

@@ -6,10 +6,11 @@ use super::text::{job_name, plain_problems, shlex_join, shlex_split};
 use crate::agents::project::Places;
 use crate::core::record::{JobRecord, JobState, is_job_id};
 use crate::core::tree::{self, TreeError};
-use crate::core::units::{parse_size, JobMem};
+use crate::core::units::{typed_size, JobMem};
 use crate::core::when::{self, eta_seconds};
 use crate::run::backend::stamp;
 use crate::run::commit::CodeState;
+use crate::run::diskfloor;
 use crate::run::env::{ensure_pyhook, job_path, make_env, scrub_env};
 use crate::run::lockout;
 use crate::run::memcheck;
@@ -523,8 +524,10 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         }
     }
     let disk = match p.val("disk").filter(|d| !d.is_empty()) {
-        Some(d) => match parse_size(d) {
+        Some(d) => match typed_size("--disk", d) {
             Ok(n) if n > 0 => Some(n),
+            // fallback: none taken: both arms stop the run, a forgotten unit with its own advice
+            Err(e) if crate::core::units::parse_size(d).is_ok() => return die(format!("job run: {e}")),
             _ => return die("job run: --disk like 20G (K, M, G or T)"),
         },
         None => None,
@@ -582,6 +585,13 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     let cwd = resolve_cwd(ctx, Path::new(&cwd_arg))?;
     if !cwd.is_dir() {
         return die(format!("job run: no such directory {}", cwd.display()));
+    }
+    let force_disk = p.flag("force_disk");
+    if !force_disk {
+        if let Some(low) = diskfloor::low(&ctx.cfg, &cwd)? {
+            ctx.state.log_refusal("run", None, None, &low.why());
+            return die(format!("job run: refused: {}.", low.why()));
+        }
     }
     // `step_from` is set when the step is the calling job's, which its record holds already checked
     let (step, step_from) = match (step_flag, &parent) {
@@ -762,6 +772,9 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     if force_mem {
         rec.set("force_mem", true);
+    }
+    if force_disk {
+        rec.set(diskfloor::FORCE_KEY, true);
     }
     if p.flag("check") {
         rec.set("check", true);

@@ -221,7 +221,7 @@ fn answers(ctx: &Ctx, tty: Option<&mut std::fs::File>) -> Res<Answers> {
             _ => return Err(bad("port", &port)),
         },
         reserve: reserve.parse().map_err(|_| bad("reserved threads", &reserve))?,
-        mem_cap: crate::core::units::parse_size(&cap)?,
+        mem_cap: crate::core::units::typed_size("memory cap", &cap)?,
         state_dir: ctx.cfg.state_dir.clone(),
         update_repo: real_env("JOB_UPDATE_REPO").filter(|r| !r.is_empty()),
     })

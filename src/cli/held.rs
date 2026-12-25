@@ -11,7 +11,7 @@ use crate::run::env::{ensure_pyhook, make_env, scrub_env};
 use crate::run::backend::stamp;
 use crate::run::commit::CodeState;
 use crate::run::launch::launch;
-use crate::run::{lockout, memcheck, platform, preflight, review};
+use crate::run::{diskfloor, lockout, memcheck, platform, preflight, review};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -129,24 +129,32 @@ fn set_blocked(ctx: &Ctx, id: &str, why: &str) -> Res<()> {
     Ok(())
 }
 
+/// The start checks a person can wave through: `--force-mem`, and `--force-disk` (for the named job only).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Force {
+    pub mem: bool,
+    pub disk: bool,
+}
+
 /// Start a held job and the held jobs it waits for. `(ok, message)`: all of them are checked first, and nothing starts if any
 /// check fails (that job then shows `blocked`).
-pub fn start_job(ctx: &Ctx, id: &str, by: &str, force_mem: bool) -> Res<(bool, String)> {
-    start_job_for(ctx, id, by, force_mem, false)
+pub fn start_job(ctx: &Ctx, id: &str, by: &str, force: Force) -> Res<(bool, String)> {
+    start_job_for(ctx, id, by, force, false)
 }
 
 /// [`start_job`]; `page` words a refusal for the dashboard (no command-line flag to name).
-pub fn start_job_for(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool) -> Res<(bool, String)> {
-    start_inner(ctx, id, by, force_mem, page, false)
+pub fn start_job_for(ctx: &Ctx, id: &str, by: &str, force: Force, page: bool) -> Res<(bool, String)> {
+    start_inner(ctx, id, by, force, page, false)
 }
 
 /// The idle runner's start: no memory check up front (each runner waits for memory itself) and every started record gets
 /// `auto_started`, so its own load does not count as the PC being busy.
 pub fn start_job_auto(ctx: &Ctx, id: &str, by: &str) -> Res<(bool, String)> {
-    start_inner(ctx, id, by, false, false, true)
+    start_inner(ctx, id, by, Force::default(), false, true)
 }
 
-fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto: bool) -> Res<(bool, String)> {
+fn start_inner(ctx: &Ctx, id: &str, by: &str, force: Force, page: bool, auto: bool) -> Res<(bool, String)> {
+    let force_mem = force.mem;
     let Some(rec) = ctx.state.read_job_opt(id)? else { return Ok((false, format!("no such job {id}"))) };
     if rec.state() != "held" {
         return Ok((false, if rec.is_live() { format!("{id} already started ({})", rec.state()) } else { format!("{id} is {}, not held", rec.state()) }));
@@ -194,6 +202,9 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
             Some("its saved environment file is missing (use Run again to make a fresh copy)".to_string())
         };
         // a cluster job registered before environments were per lock would reinstall the shared one under running jobs
+        // the disk floor first: nothing else matters while the disk is full
+        let floor = if force.disk && r.id() == id { None } else { diskfloor::low_for(&ctx.cfg, r)? };
+        let why = why.or_else(|| floor.as_ref().map(|low| if page { low.page() } else { low.why() }));
         let why = why.or_else(|| {
             let old = r.str("on").is_some() && r.str("reattach_of").is_none() && r.str("cmd").is_some_and(crate::run::on::reinstalls);
             old.then(|| "registered before environments were per pixi.lock: its command can reinstall an environment other jobs run from; submit it again with job run".to_string())
@@ -204,7 +215,14 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
         };
         let why = match why {
             Some(w) => Some(w),
-            None => preflight::preflight(&ctx.state, be, r, disks.as_ref(), &ctx.home, memcheck::SizeRule::of(&ctx.cfg))?,
+            None => {
+                // `--force-disk` given now counts for this job's own `--disk` check too
+                let mut r = r.clone();
+                if force.disk && r.id() == id {
+                    r.set(diskfloor::FORCE_KEY, true);
+                }
+                preflight::preflight(&ctx.state, be, &r, disks.as_ref(), ctx.cfg.disk_floor, &ctx.home, memcheck::SizeRule::of(&ctx.cfg))?
+            }
         };
         let why = match why {
             Some(w) => Some(w),
@@ -219,8 +237,11 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
                 }
             }
         };
-        if let Some(why) = why {
+        if let Some(mut why) = why {
             set_blocked(ctx, r.id(), &why)?;
+            if !page && floor.as_ref().is_some_and(|low| low.why() == why) {
+                why = format!("refused: {why}.");
+            }
             // fallback: a record with no name is shown by its ID, as Python
             let name = r.str("name").filter(|n| !n.is_empty()).unwrap_or_else(|| r.id());
             return Ok((false, if r.id() == id { why } else { format!("{name} (needed first): {why}") }));
@@ -294,6 +315,9 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
                 }
                 if force_mem {
                     c.set("force_mem", true);
+                }
+                if force.disk && c.id() == id {
+                    c.set(diskfloor::FORCE_KEY, true);
                 }
                 c.remove("blocked");
                 // what registration found is replaced; a scoring job, or no rule configured, records nothing

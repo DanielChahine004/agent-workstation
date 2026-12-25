@@ -7,6 +7,7 @@ pub mod choose;
 pub mod cgroup;
 pub mod commit;
 pub mod control;
+pub mod diskfloor;
 pub mod env;
 #[cfg(test)]
 pub(crate) mod fake;

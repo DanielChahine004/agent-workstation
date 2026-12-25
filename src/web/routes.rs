@@ -6,7 +6,7 @@ use super::http::{asset_reply, csrf_ok, host_ok, Out, Req};
 use super::pyurl::{py_float, py_int, py_repr, split_target};
 use super::{assets::sha1_hex, App};
 use crate::cli::ctx::{describe, Fail};
-use crate::cli::held::{again_job, auto_held_get, auto_held_set, auto_held_set_rush, cancel_job, Again, set_needs_ok, start_job_for};
+use crate::cli::held::{again_job, auto_held_get, auto_held_set, auto_held_set_rush, cancel_job, Again, Force, set_needs_ok, start_job_for};
 use crate::agents::status::{agents_ver, open_questions};
 use crate::cli::status::log_progress;
 use crate::core::record::{is_job_id, JobRecord, LIVE};
@@ -573,7 +573,7 @@ fn job_button(app: &Arc<App>, req: &Req, action: &str, id: &str) -> Result<Out, 
                 (true, format!("stopping {id}"))
             }
         }
-        "start" => start_job_for(ctx, id, actor(req), false, true)?,
+        "start" => start_job_for(ctx, id, actor(req), Force::default(), true)?,
         "again" => {
             let mut notes = vec![];
             let (ok, msg) = again_job(ctx, id, Again::Rerun, &mut notes)?;

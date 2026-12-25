@@ -202,6 +202,7 @@ pub static RUN: Spec = Spec {
         o(&["--disk"], "disk", Kind::Value),
         o(&["--mem"], "mem", Kind::Value),
         o(&["--force-mem"], "force_mem", Kind::Flag),
+        o(&["--force-disk"], "force_disk", Kind::Flag),
         o(&["--queue"], "queue", Kind::Flag),
         o(&["--check"], "check", Kind::Flag),
         o(&["--score"], "score", Kind::Flag),
@@ -244,7 +245,7 @@ pub static HOLD_OK: Spec = Spec { cmd: "hold-ok", opts: &[HELP], pos: &["id"], o
 pub static NEEDS_OK: Spec = Spec { cmd: "needs-ok", opts: &[HELP], pos: &["id"], optional_pos: 0, remainder: false };
 pub static AGAIN: Spec = Spec { cmd: "again", opts: &[HELP], pos: &["id"], optional_pos: 0, remainder: false };
 pub static REATTACH: Spec = Spec { cmd: "reattach", opts: &[HELP], pos: &["id"], optional_pos: 0, remainder: false };
-pub static START: Spec = Spec { cmd: "start", opts: &[HELP, o(&["--force-mem"], "force_mem", Kind::Flag)], pos: &["id"], optional_pos: 0, remainder: false };
+pub static START: Spec = Spec { cmd: "start", opts: &[HELP, o(&["--force-mem"], "force_mem", Kind::Flag), o(&["--force-disk"], "force_disk", Kind::Flag)], pos: &["id"], optional_pos: 0, remainder: false };
 pub static REPOINT: Spec = Spec {
     cmd: "repoint",
     opts: &[HELP, o(&["--after"], "after", Kind::Append), o(&["--none"], "none", Kind::Flag), o(&["--force"], "force", Kind::Flag)],
@@ -643,7 +644,7 @@ mod tests {
         assert_eq!(p.val("why"), Some("a b"));
         assert_eq!(p.int("threads"), Some(4));
         assert!(p.flag("hold"));
-        assert!(err(&RUN, &["--fo", "x"]).contains("ambiguous option: --fo could match --force-mem, --follow"));
+        assert!(err(&RUN, &["--fo", "x"]).contains("ambiguous option: --fo could match --force-mem, --force-disk, --follow"));
     }
 
     #[test]

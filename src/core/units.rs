@@ -33,6 +33,53 @@ pub fn parse_size(s: &str) -> Result<u64> {
 /// The smallest memory limit a job can start under.
 pub const JOB_MEM_MIN: u64 = 16 << 20;
 
+/// Refuse a size typed with no unit: the number means bytes, so it is a forgotten unit.
+fn no_unit(name: &str, s: &str, bytes: u64) -> Error {
+    // the example keeps the number typed where it reads as GB or MB
+    let example = match bytes {
+        0 => "4G".to_string(),
+        1..128 => format!("{s}G"),
+        _ if bytes < JOB_MEM_MIN => format!("{s}M"),
+        _ => "20G".to_string(),
+    };
+    Error::Parse(format!("{name} {s} is {s} bytes; write a unit, for example {name} {example}"))
+}
+
+fn has_unit(s: &str) -> bool {
+    s.trim().to_ascii_uppercase().ends_with(['K', 'M', 'G', 'T'])
+}
+
+/// [`parse_size`] for the size a person set as `name` (`--disk`, `mem_cap`): with no unit the number is bytes, and under
+/// [`JOB_MEM_MIN`] it is refused as a forgotten unit. Text that is no size gives [`parse_size`]'s error.
+pub fn typed_size(name: &str, s: &str) -> Result<u64> {
+    let n = parse_size(s)?;
+    if n < JOB_MEM_MIN && !has_unit(s) {
+        return Err(no_unit(name, s, n));
+    }
+    Ok(n)
+}
+
+/// The `disk_floor` setting in bytes; 0 turns the floor off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskFloor(u64);
+
+impl DiskFloor {
+    pub const DEFAULT: DiskFloor = DiskFloor(15 << 30);
+
+    /// A size with a unit, or `0`.
+    pub fn parse(s: &str) -> Result<DiskFloor> {
+        let n = parse_size(s)?;
+        if n != 0 && !has_unit(s) {
+            return Err(no_unit("disk_floor", s, n));
+        }
+        Ok(DiskFloor(n))
+    }
+
+    pub fn bytes(self) -> u64 {
+        self.0
+    }
+}
+
 /// A job's `--mem`, checked: a size of at least [`JOB_MEM_MIN`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobMem(u64);
@@ -53,13 +100,7 @@ impl JobMem {
             let mb = JOB_MEM_MIN >> 20;
             return Err(Error::Parse(format!("--mem {s} is below the {mb} MB a job needs to start; use at least --mem {mb}M")));
         }
-        // the example keeps the number typed where it reads as GB or MB
-        let example = match n {
-            0 => "4G".to_string(),
-            1..128 => format!("{s}G"),
-            _ => format!("{s}M"),
-        };
-        Err(Error::Parse(format!("--mem {s} is {s} bytes; write a unit, for example --mem {example}")))
+        Err(no_unit("--mem", s, n))
     }
 
     pub fn bytes(self) -> u64 {
@@ -109,6 +150,23 @@ mod tests {
         for s in ["8GB", "8g", " 8G", "lots"] {
             assert_eq!(JobMem::parse(s).expect_err(s).to_string(), "--mem like 8G", "{s:?}");
         }
+    }
+
+    #[test]
+    fn a_typed_size_without_a_unit_is_refused_under_16m() {
+        assert_eq!(typed_size("--disk", "4").unwrap_err().to_string(), "--disk 4 is 4 bytes; write a unit, for example --disk 4G");
+        assert_eq!(typed_size("--disk", "1K").unwrap(), 1024);
+        assert_eq!(typed_size("--disk", "16777216").unwrap(), 16_777_216);
+    }
+
+    #[test]
+    fn a_disk_floor_needs_a_unit_unless_it_is_0() {
+        assert_eq!(DiskFloor::parse("0").unwrap().bytes(), 0);
+        // 1024-based, by hand: 15 * 2^30
+        assert_eq!(DiskFloor::parse("15G").unwrap().bytes(), 16_106_127_360);
+        assert_eq!(DiskFloor::DEFAULT.bytes(), 16_106_127_360);
+        assert_eq!(DiskFloor::parse("15").unwrap_err().to_string(), "disk_floor 15 is 15 bytes; write a unit, for example disk_floor 15G");
+        assert!(DiskFloor::parse("16106127360").is_err() && DiskFloor::parse("lots").is_err());
     }
 
     #[test]

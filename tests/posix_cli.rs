@@ -389,3 +389,70 @@ fn a_job_after_a_said_no_or_broken_one_is_skipped() {
         assert!(!o.status.success(), "{code}");
     }
 }
+
+/// A fixture whose disk floor is `floor` and whose disks report what the returned file says is free.
+fn floor_fx(name: &str, floor: &str, free: &str) -> (Fx, PathBuf) {
+    let mut fx = Fx::new(name, &[("JOB_BACKEND", "posix")]);
+    let file = fx.state.parent().unwrap().join("free");
+    std::fs::write(&file, free).unwrap();
+    fx.env.push(("JOBRS_TEST_FREE", file.display().to_string()));
+    fx.env.push(("JOB_DISK_FLOOR", floor.to_string()));
+    (fx, file)
+}
+
+const LOW: &str = "the test disk has 9.0G free, under the disk floor of 15.0G";
+
+#[test]
+fn a_job_under_the_disk_floor_is_refused_and_no_job_is_made() {
+    let (mut fx, _) = floor_fx("floor-refuse", "15G", "9G");
+    for extra in [&[][..], &["--queue"], &["--hold", "--out", "o", "--disk", "1G"], &["--force-mem"]] {
+        let (o, _) = fx.run(extra, &["true"]);
+        let want = format!("job run: refused: {LOW}: free space, or add --force-disk for this one job.\n");
+        assert_eq!((o.status.code(), text(&o.stderr)), (Some(1), want), "{extra:?} {}", text(&o.stdout));
+    }
+    assert_eq!(text(&fx.job(&["ls", "--json"]).stdout).trim(), "[]");
+}
+
+#[test]
+fn force_disk_lets_one_job_through_and_is_on_its_record() {
+    let (mut fx, _) = floor_fx("floor-force", "15G", "9G");
+    let (o, id) = fx.run(&["--wait", "--force-disk"], &["true"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap();
+    assert_eq!((show["state"].as_str(), show["force_disk"].as_bool()), (Some("done"), Some(true)), "{show}");
+    let (o, _) = fx.run(&[], &["true"]);
+    assert_eq!(o.status.code(), Some(1), "the next job is refused again");
+}
+
+#[test]
+fn a_disk_floor_of_0_turns_it_off() {
+    let (mut fx, _) = floor_fx("floor-off", "0", "1K");
+    let (o, _) = fx.run(&["--wait"], &["true"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+}
+
+#[test]
+fn a_held_job_does_not_start_under_the_disk_floor() {
+    let (mut fx, free) = floor_fx("floor-held", "15G", "100G");
+    let (o, id) = fx.run(&["--hold", "--out", "o", "--disk", "1G"], &["true"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    std::fs::write(&free, "9G").unwrap();
+    let o = fx.job(&["start", &id]);
+    let want = format!("refused: {LOW}: free space, or add --force-disk for this one job.\n");
+    assert_eq!((o.status.code(), text(&o.stdout)), (Some(1), want), "{}", text(&o.stderr));
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap();
+    assert_eq!(show["state"].as_str(), Some("held"), "{show}");
+    let o = fx.job(&["start", "--force-disk", &id]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    assert!(fx.job(&["wait", &id]).status.success());
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap();
+    assert_eq!(show["force_disk"].as_bool(), Some(true), "{show}");
+}
+
+#[test]
+fn a_disk_size_without_a_unit_is_refused_and_no_job_is_made() {
+    let mut fx = Fx::new("diskbare", &[("JOB_BACKEND", "posix")]);
+    let (o, _) = fx.run(&["--disk", "4"], &["true"]);
+    assert_eq!((o.status.code(), text(&o.stderr)), (Some(1), "job run: --disk 4 is 4 bytes; write a unit, for example --disk 4G\n".to_string()), "{}", text(&o.stdout));
+    assert_eq!(text(&fx.job(&["ls", "--json"]).stdout).trim(), "[]");
+}

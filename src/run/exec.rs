@@ -10,7 +10,7 @@ use super::backend::UNIT_PREFIX_KEY;
 use super::choose::{runner_kind, Kind};
 use super::posix::{Posix, MEMORY_MAX_ENV};
 use super::systemd::{jobs_slice_of, Systemd};
-use super::{cgroup, commit::{self, CodeState}, env, memcheck, preflight, reason, review, survivors};
+use super::{cgroup, commit::{self, CodeState}, diskfloor, env, memcheck, preflight, reason, review, survivors};
 use crate::core::config::{config_path, Config};
 use crate::core::record::{JobRecord, JobState, LIVE, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
 use crate::core::state::{create_dir_all, open_append, remove_file, write_atomic, FileLock, Mode, State};
@@ -455,6 +455,39 @@ fn hidden_at_start(ctx: &Ctx, id: &str) -> Result<Vec<String>> {
     Ok(if posix { vec![] } else { found.folders })
 }
 
+/// Wait while a disk this job would fill is under the floor, saying which on the record (`disk_wait`). False: stopped meanwhile.
+fn wait_for_disk(ctx: &Ctx, id: &str, rec: &JobRecord, stop: &Stop) -> Result<bool> {
+    let mut waited = false;
+    let go = loop {
+        let Some(low) = diskfloor::low_for(ctx.cfg, rec)? else { break true };
+        if stop.is_set() {
+            break false;
+        }
+        mark_disk_wait(ctx, id, &low)?;
+        waited = true;
+        std::thread::sleep(ctx.timing.mem_wait);
+    };
+    if waited {
+        ctx.state.update_job(id, |r| {
+            r.remove("disk_wait");
+        })?;
+    }
+    Ok(go)
+}
+
+fn mark_disk_wait(ctx: &Ctx, id: &str, low: &diskfloor::Low) -> Result<()> {
+    let why = low.why();
+    if ctx.state.read_job(id)?.str("disk_wait") != Some(why.as_str()) {
+        ctx.state.update_job(id, |r| {
+            if r.state() != "paused" {
+                r.set("state", "waiting");
+            }
+            r.set("disk_wait", why.clone());
+        })?;
+    }
+    Ok(())
+}
+
 /// Run one job to its end state. `Ok` means the end (or a stop, a skip, back to held) is recorded.
 pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     let state = ctx.state;
@@ -554,36 +587,13 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         }
     };
 
-    // before waiting for memory: a job that can never fit goes back to held, not into the wait
-    if let Some(why) = preflight::preflight(state, ctx.be, &rec, disks(&rec)?.as_ref(), ctx.home, memcheck::SizeRule::of(ctx.cfg))? {
-        return back_to_held(why);
-    }
-    // before the GPU queue: never hold the GPU while waiting for memory
     // an --on job holds only its ssh client here: no PC memory check
     let on_name = rec.str("on").filter(|o| !o.is_empty()).map(String::from);
     let is_on = on_name.is_some();
-    let mem_wait = if is_on { Some((memcheck::StatedNeed(on::ON_MEM), memcheck::Reservation(on::ON_MEM))) } else { memcheck::wait_for_memory(state, ctx.be, ctx.probe, id, &rec, ctx.cfg.backfill, memcheck::SizeRule::of(ctx.cfg), &|| stop.is_set(), ctx.timing.mem_wait)? };
-    let (stated, reserved) = match mem_wait {
-        Some(n) => n,
-        None => {
-            let note = stop_note(state, id, "while waiting for memory")?;
-            let g = state.lock_db()?;
-            let mut r = state.read_job(id)?;
-            r.remove("mem_wait");
-            r.set("state", "stopped");
-            r.set("ended", when::now());
-            r.set("note", note);
-            state.write_job(&g, &mut r)?;
-            drop(g);
-            remove_file(&state.env_path(id))?;
-            return Ok(());
-        }
-    };
-    let mut gpu_lock: Option<FileLock> = None;
-    // the machine's own queue, not the PC's GPU one
-    if let Some(on_name) = &on_name {
-        if !on::queue_wait(state, ctx.be, id, &rec, &|| stop.is_set(), ctx.timing.gpu_poll)? {
-            let note = stop_note(state, id, &format!("while waiting for {on_name}"))?;
+    // the disk floor before the waits, and again after them: a job under it takes no memory claim and no GPU
+    let (stated, reserved, gpu_lock) = loop {
+        if !wait_for_disk(ctx, id, &rec, stop)? {
+            let note = stop_note(state, id, "while waiting for disk space")?;
             state.update_job(id, |r| {
                 r.set("state", "stopped");
                 r.set("ended", when::now());
@@ -592,16 +602,33 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             remove_file(&state.env_path(id))?;
             return Ok(());
         }
-    }
-    if rec.bool("gpu") == Some(true) {
-        let mark = |r: &mut JobRecord| {
-            r.set("cgroup", cg.clone());
-            r.set("unit_pid", pid);
+        // before waiting for memory: a job that can never fit goes back to held, not into the wait
+        if let Some(why) = preflight::preflight(state, ctx.be, &rec, disks(&rec)?.as_ref(), ctx.cfg.disk_floor, ctx.home, memcheck::SizeRule::of(ctx.cfg))? {
+            return back_to_held(why);
+        }
+        // before the GPU queue: never hold the GPU while waiting for memory
+        let mem_wait = if is_on { Some((memcheck::StatedNeed(on::ON_MEM), memcheck::Reservation(on::ON_MEM))) } else { memcheck::wait_for_memory(state, ctx.be, ctx.probe, id, &rec, ctx.cfg.backfill, memcheck::SizeRule::of(ctx.cfg), &|| stop.is_set(), ctx.timing.mem_wait)? };
+        let (stated, reserved) = match mem_wait {
+            Some(n) => n,
+            None => {
+                let note = stop_note(state, id, "while waiting for memory")?;
+                let g = state.lock_db()?;
+                let mut r = state.read_job(id)?;
+                r.remove("mem_wait");
+                r.set("state", "stopped");
+                r.set("ended", when::now());
+                r.set("note", note);
+                state.write_job(&g, &mut r)?;
+                drop(g);
+                remove_file(&state.env_path(id))?;
+                return Ok(());
+            }
         };
-        match wait_for_gpu(state, ctx.be, ctx.probe, id, &mark, &|| stop.is_set(), ctx.timing.gpu_poll)? {
-            Turn::Taken(l) => gpu_lock = Some(l),
-            Turn::Stopped => {
-                let note = stop_note(state, id, "while queued for the GPU")?;
+        let mut gpu_lock: Option<FileLock> = None;
+        // the machine's own queue, not the PC's GPU one
+        if let Some(on_name) = &on_name {
+            if !on::queue_wait(state, ctx.be, id, &rec, &|| stop.is_set(), ctx.timing.gpu_poll)? {
+                let note = stop_note(state, id, &format!("while waiting for {on_name}"))?;
                 state.update_job(id, |r| {
                     r.set("state", "stopped");
                     r.set("ended", when::now());
@@ -611,9 +638,37 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
                 return Ok(());
             }
         }
-    }
+        if rec.bool("gpu") == Some(true) {
+            let mark = |r: &mut JobRecord| {
+                r.set("cgroup", cg.clone());
+                r.set("unit_pid", pid);
+            };
+            match wait_for_gpu(state, ctx.be, ctx.probe, id, &mark, &|| stop.is_set(), ctx.timing.gpu_poll)? {
+                Turn::Taken(l) => gpu_lock = Some(l),
+                Turn::Stopped => {
+                    let note = stop_note(state, id, "while queued for the GPU")?;
+                    state.update_job(id, |r| {
+                        r.set("state", "stopped");
+                        r.set("ended", when::now());
+                        r.set("note", note.clone());
+                    })?;
+                    remove_file(&state.env_path(id))?;
+                    return Ok(());
+                }
+            }
+        }
+        if diskfloor::low_for(ctx.cfg, &rec)?.is_none() {
+            break (stated, reserved, gpu_lock);
+        }
+        drop(gpu_lock);
+        state.update_job(id, |r| {
+            for k in ["mem_admitted", "mem_claim", "backfill_start", "queued_at", "gpu_wait"] {
+                r.remove(k);
+            }
+        })?;
+    };
     // things may have changed while it waited
-    if let Some(why) = preflight::preflight(state, ctx.be, &rec, disks(&rec)?.as_ref(), ctx.home, memcheck::SizeRule::of(ctx.cfg))? {
+    if let Some(why) = preflight::preflight(state, ctx.be, &rec, disks(&rec)?.as_ref(), ctx.cfg.disk_floor, ctx.home, memcheck::SizeRule::of(ctx.cfg))? {
         return back_to_held(why);
     }
     if let Some(why) = review::blocks_start(&rec).map_err(Error::Record)? {
@@ -621,10 +676,18 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     }
 
     // A job paused while it waited (nothing of it runs yet to freeze) starts only once it is resumed.
+    let mut was_paused = false;
     let started = loop {
+        // a resumed job is at its start again: the floor is looked at once more
+        let low = if was_paused { diskfloor::low_for(ctx.cfg, &rec)? } else { None };
+        if let Some(low) = &low {
+            mark_disk_wait(ctx, id, low)?;
+        }
         let g = state.lock_db()?;
         let mut r = state.read_job(id)?;
-        if r.state() != "paused" {
+        was_paused |= r.state() == "paused";
+        if r.state() != "paused" && low.is_none() {
+            r.remove("disk_wait");
             let started = when::now();
             r.set("state", "running");
             r.set("started", started);
@@ -955,6 +1018,51 @@ mod tests {
         fx_env(name, &[])
     }
 
+    /// A runner whose disk floor is 15G and whose disks report what the returned file says is free.
+    fn fx_floor(name: &str, free: &str) -> (Fx, std::path::PathBuf) {
+        let file = scratch(&format!("{name}_free")).join("free");
+        std::fs::write(&file, free).unwrap();
+        let path = file.display().to_string();
+        (fx_env(name, &[("JOB_DISK_FLOOR", "15G"), ("JOBRS_TEST_UNITS", "1"), ("JOBRS_TEST_FREE", &path)]), file)
+    }
+
+    #[test]
+    fn a_job_under_the_disk_floor_waits_with_the_reason_and_starts_when_space_returns() {
+        let (f, free) = fx_floor("exec_floor_wait", "9G");
+        let f = std::sync::Arc::new(f);
+        f.submit(A, "echo go", json!({}));
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
+        wait_until("the disk wait", || f.rec(A).str("disk_wait").is_some() || f.rec(A).state() == "done");
+        assert_eq!(f.rec(A).state(), "waiting");
+        assert_eq!(f.rec(A).str("disk_wait"), Some("the test disk has 9.0G free, under the disk floor of 15.0G: free space, or add --force-disk for this one job"));
+        std::fs::write(&free, "100G").unwrap();
+        t.join().unwrap();
+        let r = f.rec(A);
+        assert_eq!(r.state(), "done");
+        assert!(!r.contains("disk_wait"), "the reason is cleared: {}", r.to_text());
+    }
+
+    #[test]
+    fn a_stop_while_waiting_for_disk_space_is_recorded_as_stopped() {
+        let (f, _) = fx_floor("exec_floor_stop", "9G");
+        f.submit(A, "echo never", json!({"stopped_by": "someone"}));
+        let stop = Stop::default();
+        stop.request();
+        run(&f.ctx(), A, &stop).unwrap();
+        let r = f.rec(A);
+        assert_eq!(r.state(), "stopped");
+        assert_eq!(r.str("note"), Some("stopped from someone while waiting for disk space"));
+    }
+
+    #[test]
+    fn force_disk_runs_a_job_under_the_floor() {
+        let (f, _) = fx_floor("exec_floor_force", "9G");
+        f.submit(A, "echo go", json!({"force_disk": true}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        assert_eq!(f.rec(A).state(), "done");
+    }
+
     fn fx_env(name: &str, extra: &[(&str, &str)]) -> Fx {
         let dir = scratch(name);
         let home = std::env::var("HOME").unwrap();
@@ -962,7 +1070,7 @@ mod tests {
         let cfg = Config::parse(None, "t", &|n| match n {
             "HOME" => Some(home.clone()),
             "JOBS_STATE" => Some(sd.clone()),
-            _ => extra.iter().find(|(k, _)| *k == n).map(|(_, v)| v.to_string()),
+            _ => extra.iter().find(|(k, _)| *k == n).map(|(_, v)| v.to_string()).or_else(|| (n == "JOB_DISK_FLOOR").then(|| "0".to_string())),
         })
         .unwrap();
         let state = cfg.state();

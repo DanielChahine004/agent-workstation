@@ -174,7 +174,7 @@ impl Sampler {
             let chips = held_chips(j, &|d| names.get(d).cloned());
             j.set("chips", chips);
             // a plain-English warning when the job's --disk would leave too little space
-            let warn = match disk_problem(j, &disks) {
+            let warn = match disk_problem(j, &disks, ctx.cfg.disk_floor) {
                 Some(w) => Value::from(w),
                 None => Value::Null,
             };

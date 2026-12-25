@@ -204,6 +204,9 @@ pub fn print_jobs(ctx: &Ctx, jobs: &[JobRecord]) -> Res<()> {
         if let Some(m) = j.str("mem_wait").filter(|m| !m.is_empty()) {
             notes += &format!("[Waiting for memory: {m}] ");
         }
+        if let Some(m) = j.str("disk_wait").filter(|m| !m.is_empty()) {
+            notes += &format!("[Waiting for disk space: {m}] ");
+        }
         if let Some(w) = after_note(j) {
             notes += &format!("[{w}] ");
         }
@@ -251,7 +254,7 @@ pub fn ls_row(ctx: &Ctx, j: &JobRecord) -> Value {
     }
     // an --on job also shows where it ran, which commit and which files came back, a --score job its flag, a job registered with
     // --step its step and that step's label, a --after job what it waits for; other rows keep their keys
-    for k in ["on", "code", "fetched", "score", "step", "step_short", "after_wait", crate::run::review::UNREVIEWED] {
+    for k in ["on", "code", "fetched", "score", "step", "step_short", "after_wait", "disk_wait", crate::run::diskfloor::FORCE_KEY, crate::run::review::UNREVIEWED] {
         if let Some(v) = j.get(k) {
             m.insert(k.to_string(), v.clone());
         }

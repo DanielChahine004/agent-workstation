@@ -2443,6 +2443,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     else if (run) { bar = `<div class="sweep" aria-hidden="true"><i></i></div>`; stat = `Running for ${span(j.elapsed)}`; }
     else if (j.state === "paused") { bar = `<div class="bar"><i style="width:${p ? (p.frac * 100).toFixed(1) : 0}%;background:var(--jc);opacity:.5"></i></div>`; stat = `${j.auto_paused ? "Paused by memory guard" : "Paused"}${p ? " at " + Math.round(p.frac * 100) + "%" : ""}${j.wait_note ? " · " + esc(j.wait_note) : ""}`; }
     else if (j.mem_wait) stat = `Waiting for memory: ${j.mem_wait}`;
+    else if (j.disk_wait) stat = `Waiting for disk space: ${j.disk_wait}`;
     else if (j.after_wait) stat = sentence(j.after_wait);
     else if (j.state === "waiting") stat = "Waiting for another job";
     else if (j.state === "queued") stat = j.gpu ? (qpos > 1 ? `Waiting for the GPU (${qpos - 1} ahead)` : "Waiting for the GPU") : "Queued";
@@ -6257,6 +6258,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
           <button type="button" class="danger" data-act="stop" data-id="${esc(j.id)}"${pend ? " disabled" : ""}>Stop…</button></div>` : "";
       const pendLine = pend ? `<div class="pendline">${esc(pend.text)}</div>` : "";
       const waitTxt = j.mem_wait ? `<div class="hint">Waiting for memory: ${esc(j.mem_wait)}.</div>`
+        : j.disk_wait ? `<div class="hint">Waiting for disk space: ${esc(j.disk_wait)}.</div>`
         : j.after_wait ? `<div class="hint">${esc(sentence(j.after_wait))}.</div>`
         : j.state === "waiting" && (j.after || []).length ? `<div class="hint">Waiting for ${(j.after || []).map((id) => esc(jobRefs(id))).join(", ")} to finish.</div>`
         : j.state === "queued" && j.gpu_wait ? `<div class="hint">Held: ${esc(j.gpu_wait)}.</div>` : "";

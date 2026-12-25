@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A job is refused, with the disk and its free space, while a disk it would fill has less than `disk_floor` free (default `15G`, `0` off); a waiting job waits and says why. `--force-disk` lets one job through.
+- `--disk` and the config's `mem_cap` refuse a number with no unit under 16 MB, as `--mem` does.
+
 ## 0.1.4 (26 Dec 2026)
 
 - `job` builds on macOS again.

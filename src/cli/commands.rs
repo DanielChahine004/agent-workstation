@@ -172,13 +172,15 @@ pub fn cmd_ls(ctx: &Ctx, p: &Parsed) -> Res<i32> {
                 // fallback: absent optional note reads as empty text
                 let mem_wait = r.str("mem_wait").filter(|m| !m.is_empty()).map(|m| format!("[Waiting for memory: {m}] ")).unwrap_or_default();
                 // fallback: absent optional note reads as empty text
+                let disk_wait = r.str("disk_wait").filter(|m| !m.is_empty()).map(|m| format!("[Waiting for disk space: {m}] ")).unwrap_or_default();
+                // fallback: absent optional note reads as empty text
                 let after = after_note(&r).map(|w| format!("[{w}] ")).unwrap_or_default();
                 // fallback: absent optional note reads as empty text
                 let paused = paused_note(&r).map(|n| format!("[{n}] ")).unwrap_or_default();
                 // fallback: absent optional note reads as empty text
                 let blk = blocked.map(|b| format!("[Blocked: {b}] ")).unwrap_or_default();
                 println!(
-                    "{}  {word:<9} [{}] {}  {}{mem_wait}{after}{paused}{blk}{}{}",
+                    "{}  {word:<9} [{}] {}  {}{mem_wait}{disk_wait}{after}{paused}{blk}{}{}",
                     r.id(),
                     // fallback: a job with no project shows nothing
                     r.str("project").unwrap_or(""),
@@ -540,7 +542,7 @@ pub fn cmd_wait_many(ctx: &Ctx, ids: &[String], through_stall: bool, fail_fast: 
 
 pub fn cmd_start(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let id = ctx.find(p.id())?.id().to_string();
-    let (ok, msg) = held::start_job(ctx, &id, &who_am_i(None), p.flag("force_mem"))?;
+    let (ok, msg) = held::start_job(ctx, &id, &who_am_i(None), held::Force { mem: p.flag("force_mem"), disk: p.flag("force_disk") })?;
     println!("{msg}");
     Ok(if ok { 0 } else { 1 })
 }
@@ -584,7 +586,7 @@ pub fn cmd_reattach(ctx: &Ctx, p: &Parsed) -> Res<i32> {
         r.set("reattach_of", run_id.clone());
         r.set("after", Value::Array(vec![]));
     })?;
-    let (ok, msg) = held::start_job(ctx, &new, &who_am_i(None), false)?;
+    let (ok, msg) = held::start_job(ctx, &new, &who_am_i(None), held::Force::default())?;
     if !ok {
         return Err(Fail::Msg(format!("job reattach: {new} was made but did not start: {msg}; start it with: job start {new}")));
     }
