@@ -39,6 +39,8 @@ struct ServedStep {
     id: String,
     /// The step's `short` label at registration; None for `--step none`.
     short: Option<String>,
+    /// The main checkout of the project whose tree holds the step; None for `--step none`.
+    tree: Option<String>,
 }
 
 /// The job a `job run` is called from.
@@ -318,7 +320,7 @@ pub fn lockout_of(ctx: &Ctx, cwd: &Path, score: bool, allowed: bool) -> Res<Resu
 /// Check `--step id` against the tree [`find_tree`] gives for `cwd`.
 fn served_step(id: &str, cwd: &Path) -> Res<ServedStep> {
     if id == NO_STEP {
-        return Ok(ServedStep { id: id.into(), short: None });
+        return Ok(ServedStep { id: id.into(), short: None, tree: None });
     }
     let Some((dir, found)) = find_tree(cwd)? else {
         return die(format!("job run: no {} in {} or any folder above it, so only --step {NO_STEP} works here", tree::FILE, cwd.display()));
@@ -332,7 +334,8 @@ fn served_step(id: &str, cwd: &Path) -> Res<ServedStep> {
     if step.text("state") == Some("dead") {
         return die(format!("job run: step {id} is dead; name a live step or {NO_STEP}"));
     }
-    Ok(ServedStep { id: id.into(), short: Some(step.text("short").expect("a parsed step has a short label").into()) })
+    let tree = super::facts::checkout(&dir)?.display().to_string();
+    Ok(ServedStep { id: id.into(), short: Some(step.text("short").expect("a parsed step has a short label").into()), tree: Some(tree) })
 }
 
 /// The folder a run's files are its own in: the git checkout `cwd` is in, else the first folder below a project root, else `cwd`.
@@ -599,7 +602,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         (None, Some(job)) => {
             // fallback: a job registered before steps has none, and its scripts' runs must not break: they serve none
             let id = job.str("step").unwrap_or(NO_STEP).to_string();
-            (ServedStep { id, short: job.str("step_short").map(String::from) }, Some(format!("parent {}", job.id())))
+            (ServedStep { id, short: job.str("step_short").map(String::from), tree: job.str("step_tree").map(String::from) }, Some(format!("parent {}", job.id())))
         }
         (None, None) => unreachable!("a run with no --step and no parent job was refused above"),
     };
@@ -758,6 +761,9 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     stamp(&mut rec, be); // which implementation's units run this job; only that one may mark or stop it
     rec.set("step", step.id);
     code.write(&mut rec);
+    if let Some(tree) = step.tree {
+        rec.set("step_tree", tree);
+    }
     if let Some(short) = step.short {
         rec.set("step_short", short);
     }

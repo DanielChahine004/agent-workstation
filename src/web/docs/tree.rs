@@ -7,6 +7,7 @@
 use super::files::doc_file;
 use crate::cli::ctx::Ctx;
 use crate::cli::facts;
+use crate::cli::step::unproven;
 use super::util::{quote_all, unquote_strict};
 use super::Docs;
 use crate::core::aside::{Aside, Change, Condition};
@@ -67,24 +68,41 @@ pub fn get(ctx: &Ctx, docs: &Docs, path: &str) -> Out {
         Ok(t) => t,
         Err(e) => return refuse(e),
     };
-    let facts = match facts::records(ctx).and_then(|jobs| facts::step_facts(ctx, &dir, &t, &jobs)) {
+    let failed = |e: crate::cli::ctx::Fail| refuse(TreeError::Io(crate::core::Error::Other(crate::cli::ctx::describe(&e))));
+    // a read: the records are not reconciled here (the status poll does that)
+    let found = match facts::read(ctx) {
         Ok(f) => f,
-        Err(e) => return refuse(TreeError::Io(crate::core::Error::Other(crate::cli::ctx::describe(&e)))),
+        Err(e) => return failed(e),
+    };
+    let steps: Vec<&Step> = t.steps.iter().collect();
+    let (facts, bad) = match facts::step_facts(ctx, &dir, &t, &found.jobs).and_then(|f| Ok((f, unproven(ctx, &dir, &steps, &found)?))) {
+        Ok(x) => x,
+        Err(e) => return failed(e),
     };
     let with_facts = |s: &Step| {
         let mut o = s.obj.clone();
         if let Some(f) = facts.get(s.id()) {
             o.insert("facts".into(), f.json());
         }
+        if let Some(why) = bad.get(s.id()) {
+            o.insert("unproven".into(), json!(why));
+        }
         o
     };
     let Some(id) = id else {
         let steps: Vec<Value> = t.steps.iter().map(|s| Value::Object(with_facts(s))).collect();
-        return reply(&json!({"steps": steps, "fig_base": fig_base(&name)}));
+        let mut all = json!({"steps": steps, "fig_base": fig_base(&name)});
+        if let Some(bad) = found.json() {
+            all["bad_records"] = bad;
+        }
+        return reply(&all);
     };
     let id = unquote_strict(id);
     let Some(step) = id.as_deref().and_then(|i| t.step(i)) else { return Out::text(404, "no such step") };
     let mut v = with_facts(step);
+    if let Some(bad) = found.json() {
+        v.insert("bad_records".into(), bad);
+    }
     // what voice sends back to approve this plan: the version it read (`core::batch::rev` of the step as written)
     v.insert("rev".into(), json!(crate::core::batch::rev(&step.obj).0));
     let parent_short = step.parent().and_then(|p| t.step(p)).and_then(|p| p.text("short"));

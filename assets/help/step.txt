@@ -29,7 +29,7 @@ fields:
   --fig PATH          a picture, path from the project folder; each takes its own --caption
   --caption TEXT      at most 140 characters
   --run JOBID         a run of this step; repeatable
-  --run-note ID=WHY   why the named run ID did not finish (any end but done), at most 200
+  --run-note ID=WHY   why the named run ID did not finish (any end but done), in words, at most 200; given after it ended
   --file PATH         a file of the project that shows the answer; repeatable
   --commit ID         a commit of the project that shows the answer, 7 to 40 hex digits; repeatable
   --after ID          a step of this tree that must be kept before this one starts; repeatable
@@ -38,9 +38,12 @@ fields:
   --project DIR       the project folder
 
 A step is answered when it is kept or dead. Writing an answered step needs evidence that exists:
-a --run in the job records, a --file or --fig in the project, a --commit, or the user's own reply on
-the step (an approval of its plan is none); every one it names must exist and every run must have ended. A named run that ended
+a --run in the job records (of this step and project), a --file or --fig in the project (not empty,
+not the tree file, nothing under .git, no link out), a --commit, or the user's own answer to the
+step's --wait question (a comment on a plan and an approval are none); every one it names must exist and every run must have ended. A named run that ended
 otherwise than done needs --run-note, on any step. list marks the answered steps that would not pass.
+An old answer with no evidence may still be edited, as long as the edit does not answer it again.
+A job no project can be told for is counted apart, as "not placed".
 list and show give each step's jobs by state and its last activity, read from the job records.
 
 In set, --option, --fig, --run, --file, --commit and --after replace the whole list; --clear-after removes after. A step that leaves planned loses plan and
@@ -81,7 +84,7 @@ schema: the fields of a step (one JSON object a line). "session" writes through 
   reply    {"text", "at"}  user     the answer to wait, or a comment on a plan not yet approved
   figs     [{"path","caption"}]  session  pictures, paths from the project folder
   runs     list of strings session  job ids
-  run_notes {id: why}      session  why a named run did not finish
+  run_notes {id: {why,at}} session  why a named run did not finish
   files    list of strings session  evidence files, paths from the project folder
   commits  list of strings session  evidence commits
   written  ISO time        code     the step's last write

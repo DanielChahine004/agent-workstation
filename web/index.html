@@ -7421,18 +7421,20 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     g.setAttribute("transform", `translate(${v.x.toFixed(2)} ${v.y.toFixed(2)}) scale(${v.k.toFixed(5)})`);
   }
   // each step's jobs by state and last activity, as the server reads them from the job records (the tree file holds none of it)
-  const trCounts = (f) => Object.entries(f.jobs).map(([s, n]) => `${n} ${s}`).join(" · ");
+  const trCounts = (f) => Object.entries(f.jobs).map(([s, n]) => `${n} ${s}`).concat(f.unplaced ? [`${f.unplaced} not placed`] : []).join(" · ");
   const trTotal = (f) => Object.values(f.jobs).reduce((a, b) => a + b, 0);
   const trSeen = (f) => (f.last_t === null ? "" : pdAgo(pdNow() - f.last_t));
-  const trFact = (id) => { const f = tr.facts.get(id); return f && trTotal(f) ? f : null; };   // a step with no jobs shows nothing extra
-  const trCardFact = (f) => `${trTotal(f)} job${trTotal(f) > 1 ? "s" : ""}${trSeen(f) ? " · " + trSeen(f) : ""}`;
+  const trFact = (id) => { const f = tr.facts.get(id); return f && (trTotal(f) || f.unplaced) ? f : null; };   // a step with no jobs shows nothing extra
+  const trCardFact = (f) => (trTotal(f) ? `${trTotal(f)} job${trTotal(f) > 1 ? "s" : ""}${trSeen(f) ? " · " + trSeen(f) : ""}` : `${f.unplaced} not placed`);
   async function trFacts() {
     const name = tr.pj, facts = new Map();
     let err = "";
     try {
       const r = await fetch(`/api/tree/${encodeURIComponent(name)}`, { cache: "no-store" });
       if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
-      for (const s of (await r.json()).steps) if (s.facts) facts.set(s.id, s.facts);
+      const tree = await r.json(), bad = tree.bad_records;
+      for (const s of tree.steps) if (s.facts) facts.set(s.id, s.facts);
+      if (bad) err = `Job counts are incomplete: ${bad.first}${bad.count > 1 ? ` (${bad.count} records)` : ""}`;
     } catch (e) { err = `Job counts could not be read: ${e.message}`; }
     if (tr.pj !== name) return;
     tr.facts = facts; tr.factsErr = err;
@@ -7442,7 +7444,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   function trDraw() {
     if (!tr.open) return;
     const nw = tr.nodes ? tr.nodes.filter(trWaits).length : 0;
-    $("tr-head-sub").textContent = tr.nodes ? `${tr.nodes.length} steps${nw ? ` · ${nw} need${nw > 1 ? "" : "s"} you` : ""}${tr.factsErr ? " · job counts not read" : ""}` : "";
+    $("tr-head-sub").textContent = tr.nodes ? `${tr.nodes.length} steps${nw ? ` · ${nw} need${nw > 1 ? "" : "s"} you` : ""}${tr.factsErr ? " · job counts incomplete" : ""}` : "";
     const svg = trSvg(), err = $("tr-err");
     err.hidden = !tr.err; err.innerHTML = tr.err ? `<b>The tree file is not valid.</b><br>${esc(tr.err)}` : "";
     svg.hidden = !!tr.err; $("tr-zoom").hidden = !!tr.err;

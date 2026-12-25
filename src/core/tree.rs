@@ -137,8 +137,9 @@ fn check(o: &Map<String, Value>) -> Result<(), String> {
             return Err(format!("\"{k}\" must be a list of strings"));
         }
     }
-    if o.get("run_notes").is_some_and(|v| !v.as_object().is_some_and(|m| m.values().all(|x| short_text(x, 200)))) {
-        return Err("\"run_notes\" must be {job id: why, at most 200 characters}".into());
+    let note_ok = |n: &Value| n.get("why").is_some_and(|w| short_text(w, 200)) && iso_time(n.get("at"));
+    if o.get("run_notes").is_some_and(|v| !v.as_object().is_some_and(|m| m.values().all(note_ok))) {
+        return Err("\"run_notes\" must be {job id: {\"why\": at most 200 characters, \"at\": an ISO time}}".into());
     }
     if o.get("written").is_some_and(|v| !iso_time(Some(v))) {
         return Err("\"written\" must be an ISO time".into());
@@ -388,7 +389,7 @@ pub fn update(dir: &Path, id: &str, change: impl FnOnce(&mut Map<String, Value>)
     })
 }
 
-fn now_iso() -> Result<String, TreeError> {
+pub(crate) fn now_iso() -> Result<String, TreeError> {
     when::format_in(when::now(), &when::local_zone(), "%Y-%m-%dT%H:%M:%S%:z").map_err(TreeError::Io)
 }
 
@@ -483,6 +484,9 @@ pub fn answer(dir: &Path, id: &str, text: &str, by: By, voice_needs_tap: bool) -
             return Err(TreeError::Refused(format!("step \"{id}\" needs a tap in the app: it names something hard to undo, so voice may not answer it")));
         }
         let mut reply = json!({"text": text, "at": now_iso()?});
+        if let Some(question) = o.get("wait") {
+            reply["to"] = question.clone(); // an answer, not a comment on a plan: it stays one if the question is cleared
+        }
         if by == By::Voice {
             reply["via"] = json!("voice");
         }

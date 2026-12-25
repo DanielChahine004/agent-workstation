@@ -2,7 +2,9 @@
 //! an answered step (kept or dead) names evidence that exists, and a named run that did not finish carries a stated reason.
 
 use super::ctx::{Fail, Res};
-use crate::core::record::{JobRecord, ENDED};
+use super::facts::{Placed, Project, Records};
+use crate::core::record::ENDED;
+use crate::core::tree;
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::path::{Component, Path};
@@ -16,25 +18,46 @@ pub struct RunId(pub String);
 pub enum Gap {
     NoEvidence,
     UnknownRun(RunId),
-    MissingFile(String),
+    UnreadableRun(RunId, String),
+    /// Submitted for another step (or for none).
+    OtherStep(RunId, String),
+    OtherProject(RunId),
+    UnplacedRun(RunId),
+    BadFile { path: String, why: &'static str },
     UnknownCommit { commit: String, why: String },
     /// Ended in another state than done, with no `--run-note`.
     UnstatedEnd(RunId, String),
     /// Not ended yet, on an answered step.
     StillGoing(RunId, String),
+    /// A reason for how a run ended, while it has not.
+    ReasonWhileGoing(RunId, String),
+    /// A reason stored before the run ended.
+    StaleReason(RunId),
 }
 
 impl std::fmt::Display for Gap {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Gap::NoEvidence => f.write_str("no evidence: give --run ID (a job record), --file or --fig PATH (a file of the project) or --commit ID; the step holds no reply of the user"),
+            Gap::NoEvidence => f.write_str("no evidence: give --run ID (a job record), --file or --fig PATH (a file of the project) or --commit ID; the step holds no answer of the user to a question of it"),
             Gap::UnknownRun(id) => write!(f, "run {}: no job record has this id", id.0),
-            Gap::MissingFile(p) => write!(f, "file {p}: no such file in the project"),
+            Gap::UnreadableRun(id, why) => write!(f, "run {}: its record cannot be read: {why}", id.0),
+            Gap::OtherStep(id, step) => write!(f, "run {} is of step {step}, not of this step", id.0),
+            Gap::OtherProject(id) => write!(f, "run {} is not a job of this project", id.0),
+            Gap::UnplacedRun(id) => write!(f, "run {} cannot be placed in a project (its folder or tree is gone): it cannot be named here", id.0),
+            Gap::BadFile { path, why } => write!(f, "file {path}: {why}"),
+            Gap::ReasonWhileGoing(id, state) => write!(f, "run {} is still {state}: wait for it or stop it before giving a reason", id.0),
+            Gap::StaleReason(id) => write!(f, "run {}: the reason was given before the run ended; give it again with --run-note {}=WHY", id.0, id.0),
             Gap::UnknownCommit { commit, why } => write!(f, "commit {commit}: git cat-file -e finds no such commit in the project ({why})"),
             Gap::UnstatedEnd(id, state) => write!(f, "run {} ended {state}, not done: say why with --run-note {}=WHY", id.0, id.0),
             Gap::StillGoing(id, state) => write!(f, "run {} is still {state}: an answered step cannot rest on it", id.0),
         }
     }
+}
+
+/// A reason says something: it holds a letter or a digit that shows.
+pub fn says_something(why: &str) -> bool {
+    const INVISIBLE_LETTERS: [char; 4] = ['\u{115F}', '\u{1160}', '\u{3164}', '\u{FFA0}'];
+    why.chars().any(|c| c.is_alphanumeric() && !INVISIBLE_LETTERS.contains(&c))
 }
 
 /// The step's result is given: kept or dead. An open step's result says where it stands.
@@ -47,9 +70,24 @@ fn strings<'a>(step: &'a Map<String, Value>, key: &str) -> impl Iterator<Item = 
     step.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) // fallback: an absent list names nothing; `tree::parse` refuses a list of the wrong shape
 }
 
-fn in_project(dir: &Path, path: &str) -> bool {
-    let inside = Path::new(path).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    inside && dir.join(path).is_file()
+/// Why `path` is no evidence file of the project in `dir`; None when it is one. Paths are compared resolved, so a link that
+/// leads out of the project is seen.
+fn bad_file(dir: &Path, path: &str) -> Res<Option<&'static str>> {
+    const NONE: &str = "no such file in the project";
+    let cannot = |e: std::io::Error| Fail::Msg(format!("job step: cannot look at {path} in {}: {e}", dir.display()));
+    if !Path::new(path).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) || !dir.join(path).is_file() {
+        return Ok(Some(NONE));
+    }
+    let real = dir.join(path).canonicalize().map_err(cannot)?;
+    let root = dir.canonicalize().map_err(cannot)?;
+    let Ok(inside) = real.strip_prefix(&root) else { return Ok(Some("resolves outside the project")) }; // fallback: none: the failed prefix is the refusal
+    if inside.components().any(|c| c.as_os_str() == ".git") {
+        return Ok(Some("is inside .git"));
+    }
+    if real == root.join(tree::FILE).canonicalize().map_err(cannot)? {
+        return Ok(Some("is the tree file itself"));
+    }
+    Ok((real.metadata().map_err(cannot)?.len() == 0).then_some("is empty"))
 }
 
 /// None when the commit exists, else why not.
@@ -62,26 +100,51 @@ fn commit_missing(dir: &Path, commit: &str) -> Res<Option<String>> {
     Ok((!o.status.success()).then(|| String::from_utf8_lossy(&o.stderr).trim().to_string()))
 }
 
+/// What is wrong with the run `id` as `step` names it.
+fn run_gap(step: &Map<String, Value>, id: &str, records: &Records, project: &mut Project) -> Option<Gap> {
+    let run = RunId(id.to_string());
+    let done = answered(step);
+    let Some(job) = records.jobs.iter().find(|j| j.id() == id) else {
+        if let Some((_, why)) = records.unreadable.iter().find(|(name, _)| name.strip_suffix(".json") == Some(id)) {
+            return Some(Gap::UnreadableRun(run, why.clone()));
+        }
+        return done.then_some(Gap::UnknownRun(run));
+    };
+    let theirs = job.str("step").unwrap_or("none"); // fallback: a record from before steps serves none
+    if Some(theirs) != step.get("id").and_then(Value::as_str) {
+        return Some(Gap::OtherStep(run, theirs.to_string()));
+    }
+    match project.place(job) {
+        Placed::Here => {}
+        Placed::Elsewhere => return Some(Gap::OtherProject(run)),
+        Placed::Unplaced => return Some(Gap::UnplacedRun(run)),
+    }
+    let note = step.get("run_notes").and_then(|n| n.get(id));
+    let state = job.state();
+    if state == "done" {
+        None
+    } else if !ENDED.contains(&state) {
+        match note {
+            Some(_) => Some(Gap::ReasonWhileGoing(run, state.to_string())),
+            None => done.then(|| Gap::StillGoing(run, state.to_string())),
+        }
+    } else {
+        let Some(note) = note else { return Some(Gap::UnstatedEnd(run, state.to_string())) };
+        let at = note.get("at").and_then(Value::as_str).and_then(|at| at.parse::<jiff::Timestamp>().ok()); // fallback: a reason with no readable time counts as given too early, and the refusal says so
+        // a record with no end time cannot date the reason
+        let early = job.f64("ended").is_some_and(|ended| at.is_none_or(|at| at.as_second() < ended.floor() as i64));
+        early.then_some(Gap::StaleReason(run))
+    }
+}
+
 /// Everything that keeps `step`, of the project in `dir`, from being written; empty when it may be.
-pub(crate) fn gaps(dir: &Path, step: &Map<String, Value>, jobs: &[JobRecord]) -> Res<Vec<Gap>> {
+pub(crate) fn gaps(dir: &Path, step: &Map<String, Value>, records: &Records, project: &mut Project) -> Res<Vec<Gap>> {
     let done = answered(step);
     let mut gaps = vec![];
     let mut named = 0;
     for id in strings(step, "runs") {
         named += 1;
-        let run = RunId(id.to_string());
-        let stated = step.get("run_notes").and_then(|n| n.get(id)).is_some();
-        match jobs.iter().find(|j| j.id() == id).map(JobRecord::state) {
-            None if done => gaps.push(Gap::UnknownRun(run)),
-            None | Some("done") => {}
-            Some(s) if !ENDED.contains(&s) => {
-                if done {
-                    gaps.push(Gap::StillGoing(run, s.to_string()));
-                }
-            }
-            Some(s) if !stated => gaps.push(Gap::UnstatedEnd(run, s.to_string())),
-            Some(_) => {}
-        }
+        gaps.extend(run_gap(step, id, records, project));
     }
     if !done {
         return Ok(gaps);
@@ -89,8 +152,8 @@ pub(crate) fn gaps(dir: &Path, step: &Map<String, Value>, jobs: &[JobRecord]) ->
     let figs = step.get("figs").and_then(Value::as_array).into_iter().flatten().filter_map(|f| f.get("path")?.as_str()); // fallback: a step with no figs names no picture
     for path in figs.chain(strings(step, "files")) {
         named += 1;
-        if !in_project(dir, path) {
-            gaps.push(Gap::MissingFile(path.to_string()));
+        if let Some(why) = bad_file(dir, path)? {
+            gaps.push(Gap::BadFile { path: path.to_string(), why });
         }
     }
     for commit in strings(step, "commits") {
@@ -99,8 +162,9 @@ pub(crate) fn gaps(dir: &Path, step: &Map<String, Value>, jobs: &[JobRecord]) ->
             gaps.push(Gap::UnknownCommit { commit: commit.to_string(), why });
         }
     }
-    // the user's recorded reply counts; their OK approves a plan and shows nothing about its answer
-    if named == 0 && !step.contains_key("reply") {
+    // the user's answer to the step's question counts; a comment on its plan and their OK show nothing about its answer
+    let answer = step.get("reply").is_some_and(|r| r.get("to").is_some() || step.contains_key("wait"));
+    if named == 0 && !answer {
         gaps.push(Gap::NoEvidence);
     }
     Ok(gaps)

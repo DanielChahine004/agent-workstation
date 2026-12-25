@@ -8,7 +8,7 @@ use super::ctx::Ctx;
 use super::held::needs_ok;
 use super::register::main_checkout;
 use super::evidence::{self, Gap};
-use super::facts::{records, step_facts, Project, StepFacts};
+use super::facts::{records, step_facts, Placed, Project, Records, StepFacts};
 use crate::core::record::JobRecord;
 use crate::core::when;
 use crate::run::control::reconcile;
@@ -127,10 +127,10 @@ fn fields(p: &Parsed) -> Res<Map<String, Value>> {
     }
     let mut notes = Map::new();
     for n in p.all("run_note") {
-        let Some((id, why)) = n.split_once('=').filter(|(id, why)| !id.is_empty() && !why.trim().is_empty()) else {
-            return Err(fail(format!("--run-note takes ID=WHY, got {n:?}")));
+        let Some((id, why)) = n.split_once('=').filter(|(id, why)| !id.is_empty() && evidence::says_something(why)) else {
+            return Err(fail(format!("--run-note takes ID=WHY with a reason in words, got {n:?}")));
         };
-        notes.insert(id.into(), json!(why));
+        notes.insert(id.into(), json!({"why": why, "at": tree::now_iso().map_err(fail)?}));
     }
     if !notes.is_empty() {
         o.insert("run_notes".into(), Value::Object(notes));
@@ -183,11 +183,17 @@ fn take_notes(o: &mut Map<String, Value>) -> Map<String, Value> {
     }
 }
 
+/// `cli::evidence::gaps` with the job records as they are now; they are read only for a step that names a run.
+fn gaps_now(dir: &Path, step: &Map<String, Value>) -> Res<Vec<Gap>> {
+    let ctx = Ctx::load()?;
+    let found = if step.contains_key("runs") { records(&ctx)? } else { Records::default() };
+    evidence::gaps(dir, step, &found, &mut Project::of(&ctx, dir)?)
+}
+
 /// The rules of `cli::evidence` on the step as it is about to be written; `Err` names every gap.
 fn may_write(dir: &Path, id: &str, step: &Map<String, Value>) -> Result<(), String> {
     let cause = |f: Fail| super::ctx::describe(&f);
-    let jobs = if step.contains_key("runs") { Ctx::load().and_then(|ctx| records(&ctx)).map_err(cause)? } else { vec![] };
-    let gaps = evidence::gaps(dir, step, &jobs).map_err(cause)?;
+    let gaps = gaps_now(dir, step).map_err(cause)?;
     if gaps.is_empty() {
         return Ok(());
     }
@@ -222,6 +228,9 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
                 removed.push(k);
             }
         };
+        let before = o.clone();
+        // a write that answers: it changes the state, the result or what shows it
+        let answers = !notes.is_empty() || ["state", "result", "runs", "files", "commits", "figs"].iter().any(|k| new.get(*k).is_some_and(|v| before.get(*k) != Some(v)));
         let was_planned = o.get("state").and_then(Value::as_str) == Some("planned");
         let state = new.get("state").and_then(Value::as_str);
         if was_planned && matches!(state, Some("kept" | "dead")) && !new.contains_key("result") {
@@ -246,6 +255,12 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
             drop_key(o, "after");
         }
         if clear_wait {
+            // an answer recorded before replies named their question keeps naming it
+            if let Some(question) = o.get("wait").cloned() {
+                if let Some(reply) = o.get_mut("reply").and_then(Value::as_object_mut) {
+                    reply.insert("to".into(), question);
+                }
+            }
             drop_key(o, "wait");
             drop_key(o, "options");
         }
@@ -257,6 +272,10 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
         }
         o.extend(new.clone());
         evidence::settle_notes(o, notes).map_err(TreeError::Refused)?;
+        // an old answer that shows nothing may still be edited, as long as the edit does not answer it anew
+        if !answers && evidence::answered(&before) && !gaps_now(dir, &before).map_err(|f| TreeError::Refused(super::ctx::describe(&f)))?.is_empty() {
+            return Ok(());
+        }
         may_write(dir, id, o).map_err(TreeError::Refused)
     })
     .map_err(fail)?;
@@ -342,7 +361,7 @@ fn runs_of(dir: &Path, tree: &Tree, jobs: &[JobRecord]) -> Res<HashMap<String, (
     let mut project = Project::of(&Ctx::load()?, dir)?;
     for (s, _) in approved(tree) {
         for j in jobs.iter().filter(|j| j.str("step") == Some(s.id())) {
-            if project.owns(j) && (j.state() == "running" || !runs.contains_key(s.id())) {
+            if project.place(j) == Placed::Here && (j.state() == "running" || !runs.contains_key(s.id())) {
                 runs.insert(s.id().to_string(), (j.id().to_string(), j.state().to_string()));
             }
         }
@@ -359,7 +378,7 @@ fn last_time(f: &StepFacts) -> Res<Option<String>> {
 fn facts_tail(facts: Option<&StepFacts>) -> Res<String> {
     let Some(f) = facts else { return Ok(String::new()) };
     let mut tail = String::new();
-    if !f.jobs.is_empty() {
+    if !f.counts().is_empty() {
         tail += &format!("  · {}", f.counts());
     }
     if let Some(t) = last_time(f)? {
@@ -368,27 +387,35 @@ fn facts_tail(facts: Option<&StepFacts>) -> Res<String> {
     Ok(tail)
 }
 
-/// The step's object with its `facts`, when it has any.
-fn with_facts(s: &Step, facts: &HashMap<String, StepFacts>) -> Value {
+/// The step's object with its `facts` and, for an answer that shows nothing, `unproven`: why.
+fn with_facts(s: &Step, facts: &HashMap<String, StepFacts>, unproven: &Unproven) -> Value {
     let mut o = s.obj.clone();
     if let Some(f) = facts.get(s.id()) {
         o.insert("facts".into(), f.json());
     }
+    if let Some(why) = unproven.get(s.id()) {
+        o.insert("unproven".into(), json!(why));
+    }
     Value::Object(o)
 }
 
-/// The answered steps among `steps` that `job step` would refuse to write now.
-fn unproven<'a>(dir: &Path, steps: &[&'a Step], jobs: &[JobRecord]) -> Res<Vec<&'a str>> {
-    let mut ids = vec![];
+/// Step id -> why `job step` would refuse to write its answer now.
+pub(crate) type Unproven = HashMap<String, Vec<String>>;
+
+pub(crate) fn unproven(ctx: &Ctx, dir: &Path, steps: &[&Step], found: &Records) -> Res<Unproven> {
+    let mut project = Project::of(ctx, dir)?;
+    let mut all = Unproven::new();
     for s in steps.iter().filter(|s| evidence::answered(&s.obj)) {
-        if !evidence::gaps(dir, &s.obj, jobs)?.is_empty() {
-            ids.push(s.id());
+        let gaps = evidence::gaps(dir, &s.obj, found, &mut project)?;
+        if !gaps.is_empty() {
+            all.insert(s.id().to_string(), gaps.iter().map(Gap::to_string).collect());
         }
     }
-    Ok(ids)
+    Ok(all)
 }
 
-fn unproven_line(ids: &[&str]) -> String {
+fn unproven_line(steps: &[&Step], bad: &Unproven) -> String {
+    let ids: Vec<&str> = steps.iter().map(|s| s.id()).filter(|id| bad.contains_key(*id)).collect();
     format!("answered with no evidence that holds: {}: {}", ids.len(), ids.join(", "))
 }
 
@@ -445,20 +472,22 @@ fn list(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
         .filter(|s| !p.flag("answered") || s.obj.contains_key("reply"))
         .collect();
     let ctx = Ctx::load()?;
-    let jobs = records(&ctx)?;
-    let facts = step_facts(&ctx, dir, &tree, &jobs)?;
+    let found = records(&ctx)?;
+    let facts = step_facts(&ctx, dir, &tree, &found.jobs)?;
+    let bad = unproven(&ctx, dir, &shown, &found)?;
     if p.flag("json") {
-        println!("{}", Value::Array(shown.iter().map(|s| with_facts(s, &facts)).collect()));
+        found.warnings().iter().for_each(|w| eprintln!("job step: {w}"));
+        println!("{}", Value::Array(shown.iter().map(|s| with_facts(s, &facts, &bad)).collect()));
         return Ok(0);
     }
-    let bad = unproven(dir, &shown, &jobs)?;
     for s in &shown {
-        let mark = if bad.contains(&s.id()) { " [no evidence]" } else { "" };
+        let mark = if bad.contains_key(s.id()) { " [no evidence]" } else { "" };
         println!("{}{mark}{}", line(s), facts_tail(facts.get(s.id()))?);
     }
     if !bad.is_empty() {
-        println!("{}", unproven_line(&bad));
+        println!("{}", unproven_line(&shown, &bad));
     }
+    found.warnings().iter().for_each(|w| println!("{w}"));
     Ok(0)
 }
 
@@ -520,7 +549,8 @@ fn list_all(p: &Parsed) -> Res<i32> {
     let (ready, json) = (p.flag("ready"), p.flag("json"));
     let jobs = if ready { going_jobs()? } else { vec![] };
     let ctx = Ctx::load()?;
-    let all_jobs = if ready { vec![] } else { records(&ctx)? };
+    let found = if ready { Records::default() } else { records(&ctx)? };
+    found.warnings().iter().for_each(|w| eprintln!("job step: {w}"));
     let mut data = vec![];
     let mut broken = false;
     for (name, dir, found) in &survey.trees {
@@ -548,18 +578,19 @@ fn list_all(p: &Parsed) -> Res<i32> {
             Ok(tree) => {
                 let count = |state| tree.steps.iter().filter(|s| s.text("state") == Some(state)).count();
                 let shown: Vec<&Step> = tree.steps.iter().filter(|s| matches!(s.text("state"), Some("open" | "planned")) || s.waiting()).collect();
-                let facts = step_facts(&ctx, dir, tree, &all_jobs)?;
-                let bad = unproven(dir, &tree.steps.iter().collect::<Vec<_>>(), &all_jobs)?;
+                let facts = step_facts(&ctx, dir, tree, &found.jobs)?;
+                let every: Vec<&Step> = tree.steps.iter().collect();
+                let bad = unproven(&ctx, dir, &every, &found)?;
                 o.insert("kept".into(), json!(count("kept")));
                 o.insert("dead".into(), json!(count("dead")));
-                o.insert("steps".into(), shown.iter().map(|s| with_facts(s, &facts)).collect());
+                o.insert("steps".into(), shown.iter().map(|s| with_facts(s, &facts, &bad)).collect());
                 if !json {
                     println!("{name}  (kept {}, dead {})", count("kept"), count("dead"));
                     for s in &shown {
                         println!("  {}{}", line(s), facts_tail(facts.get(s.id()))?);
                     }
                     if !bad.is_empty() {
-                        println!("  {}", unproven_line(&bad));
+                        println!("  {}", unproven_line(&every, &bad));
                     }
                 }
             }
@@ -579,9 +610,12 @@ fn show(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     let tree = tree::load(dir).map_err(fail)?;
     let s = tree.step(p.id()).ok_or_else(|| fail(TreeError::NoStep(p.id().to_string())))?;
     let ctx = Ctx::load()?;
-    let facts = step_facts(&ctx, dir, &tree, &records(&ctx)?)?;
+    let found = records(&ctx)?;
+    let facts = step_facts(&ctx, dir, &tree, &found.jobs)?;
+    let bad = unproven(&ctx, dir, &[s], &found)?;
     if p.flag("json") {
-        println!("{}", with_facts(s, &facts));
+        found.warnings().iter().for_each(|w| eprintln!("job step: {w}"));
+        println!("{}", with_facts(s, &facts, &bad));
         return Ok(0);
     }
     for (k, v) in &s.obj {
@@ -591,12 +625,16 @@ fn show(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
         }
     }
     if let Some(f) = facts.get(s.id()) {
-        if !f.jobs.is_empty() {
+        if !f.counts().is_empty() {
             println!("jobs: {}", f.counts());
         }
         if let Some(t) = last_time(f)? {
             println!("last_activity: {t}");
         }
     }
+    if let Some(why) = bad.get(s.id()) {
+        println!("unproven: {}", why.join("; "));
+    }
+    found.warnings().iter().for_each(|w| println!("{w}"));
     Ok(0)
 }
