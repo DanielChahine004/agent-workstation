@@ -39,10 +39,13 @@ options:
                      be free (e.g. GPU jobs that fit together)
   --eta ETA          expected duration, e.g. 40m or 1h30m (required, except in a run started by a job)
   --review AGENT_ID  the reviewing agent's id (required for --eta over 2h). Its first prompt must
-                     name this run's --step and script (with --on also a commit), and the report it
-                     hands back must hold the line `Run verdict (STEP, SCRIPT): go` (SCRIPT: the file
-                     name). Refused: your own id, an agent that wrote the script, a file the command
-                     names changed since the review began. A run of 2h or less is only warned.
+                     name this run's --step and script (with --on also a commit), and the last line
+                     of the report it hands back (StructuredOutput: of `summary`) must be
+                     `Run verdict (STEP, SCRIPT): go`. SCRIPT is the file the command runs, by its
+                     path from the project folder. Refused: your own id, an agent that wrote the
+                     script, a review sent more after its report, a file the command names changed
+                     since the review began (a file named by a glob is not watched). `job again`
+                     checks it again. A run of 2h or less is only warned.
   --threads THREADS  thread pool size (default {THREADS}; the kernel shares the cores)
   --after ID         start only after this job finishes successfully (repeatable); skipped if it
                      does not

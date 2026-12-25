@@ -7,6 +7,7 @@ use super::project::Places;
 use super::text::{prompt_text, EDIT_TOOLS};
 use super::transcript::ts;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The id of an agent (a subagent) or of a session, as its transcript file names it: letters, digits, `-` and `_`.
@@ -36,6 +37,8 @@ pub struct Transcript {
     pub brief: Option<String>,
     /// The final report and when it was given; None until it is handed back (see [`read`]).
     pub report: Option<(String, f64)>,
+    /// Something was said to the agent after its last report, and no report followed.
+    pub reopened: bool,
     /// The files its file-writing tools were called on, as written.
     pub wrote: Vec<String>,
 }
@@ -88,21 +91,12 @@ pub fn find(places: &Places, id: &AgentId) -> Result<Option<Transcript>, String>
     Ok(None)
 }
 
-/// Every text in a value, for a report handed back as fields.
-fn texts(v: &Value, out: &mut Vec<String>) {
-    match v {
-        Value::String(s) => out.push(s.clone()),
-        Value::Array(a) => a.iter().for_each(|x| texts(x, out)),
-        Value::Object(o) => o.values().for_each(|x| texts(x, out)),
-        _ => {}
-    }
-}
+/// The tools an agent hands its final report back with, each with the text field that holds the report.
+const HAND_BACK: [(&str, &str); 2] = [("SubagentHandback", "message"), ("StructuredOutput", "summary")];
 
-/// The tools an agent hands its final report back with.
-const HAND_BACK: [&str; 2] = ["SubagentHandback", "StructuredOutput"];
-
-/// The report is what the agent handed back with one of [`HAND_BACK`]. Plain last text counts only for a transcript that was
-/// offered neither tool and whose last turn ended.
+/// The report is the text of the agent's last hand-back with one of [`HAND_BACK`] that succeeded. Plain last text counts only
+/// for a transcript that was offered neither tool and whose last turn ended. Anything said to the agent after its report
+/// reopens the review until it reports again.
 fn read(path: &Path) -> Result<Transcript, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let mut t = Transcript { path: path.to_path_buf(), ..Transcript::default() };
@@ -118,6 +112,8 @@ fn read(path: &Path) -> Result<Transcript, String> {
     // whether a hand-back tool was offered, and the last turn's plain text with its message id
     let mut offered = false;
     let mut plain: Option<(String, String, f64)> = None;
+    // hand-backs with no result yet, by the call's id
+    let mut handing: HashMap<String, (String, f64)> = HashMap::new();
     for (n, line) in text.split_inclusive('\n').enumerate() {
         let d: Value = match serde_json::from_str(line) {
             Ok(d) => d,
@@ -132,7 +128,7 @@ fn read(path: &Path) -> Result<Transcript, String> {
         match d["type"].as_str() {
             Some("attachment") if d["attachment"]["type"] == "prompt_snapshot" => {
                 let system = d["attachment"]["systemPrompt"].to_string();
-                offered |= HAND_BACK.iter().any(|h| system.contains(h));
+                offered |= HAND_BACK.iter().any(|(h, _)| system.contains(h));
             }
             Some("user") if !blocks.iter().any(|b| b["type"] == "tool_result") => {
                 let mut said = Vec::new();
@@ -141,19 +137,27 @@ fn read(path: &Path) -> Result<Transcript, String> {
                 }
                 said.extend(blocks.iter().filter_map(|b| b["text"].as_str()).map(String::from));
                 let said = said.join("\n");
-                if said.trim_start().starts_with("<system-reminder>") {
-                    offered |= HAND_BACK.iter().any(|h| said.contains(h));
-                    continue;
-                }
-                if d["isMeta"] == true {
-                    continue;
+                let reminder = said.trim_start().starts_with("<system-reminder>");
+                if reminder {
+                    offered |= HAND_BACK.iter().any(|(h, _)| said.contains(h));
                 }
                 // a subagent's first prompt is its brief as written, whatever it starts with; a session's skips wrappers
-                if t.brief.is_none() {
+                if t.brief.is_none() && !reminder && d["isMeta"] != true {
                     t.brief = if t.agent_type.is_some() { Some(said) } else { prompt_text(content) };
                 }
-                // anything said to the agent after its report starts new work
+                // anything said to the agent after its report, by the harness too, starts new work
+                t.reopened |= t.report.is_some() || plain.is_some();
                 (t.report, plain) = (None, None);
+            }
+            Some("user") => {
+                for b in blocks.iter().filter(|b| b["type"] == "tool_result") {
+                    // fallback: a result that names no call answers no hand-back
+                    if let Some(report) = handing.remove(b["tool_use_id"].as_str().unwrap_or("")) {
+                        if b["is_error"] != true {
+                            (t.report, t.reopened) = (Some(report), false);
+                        }
+                    }
+                }
             }
             Some("assistant") => {
                 for b in blocks.iter().filter(|b| b["type"] == "tool_use") {
@@ -162,16 +166,14 @@ fn read(path: &Path) -> Result<Transcript, String> {
                         t.wrote.extend(["file_path", "notebook_path"].iter().filter_map(|k| b["input"][k].as_str()).map(String::from));
                     }
                     plain = None;
-                    if HAND_BACK.contains(&name) {
+                    if let Some((_, field)) = HAND_BACK.iter().find(|(tool, _)| *tool == name) {
                         offered = true;
-                        let mut said = Vec::new();
-                        if name == "SubagentHandback" {
-                            said.push(b["input"]["message"].as_str().ok_or_else(|| format!("{} line {}: a report with no text", path.display(), n + 1))?.to_string());
-                        } else {
-                            texts(&b["input"], &mut said);
-                        }
-                        t.report = Some((said.join("\n"), at()?));
+                        // fallback: a call without the field holds no verdict line, which the gate refuses, naming the field
+                        let said = b["input"][*field].as_str().unwrap_or("").to_string();
+                        let id = b["id"].as_str().ok_or_else(|| format!("{} line {}: a hand-back with no id", path.display(), n + 1))?;
+                        handing.insert(id.to_string(), (said, at()?));
                     } else {
+                        // it went on working: the report before is not its last word
                         t.report = None;
                     }
                 }
@@ -192,6 +194,7 @@ fn read(path: &Path) -> Result<Transcript, String> {
     }
     if !offered {
         t.report = plain.map(|(_, said, at)| (said, at));
+        t.reopened &= t.report.is_none();
     }
     Ok(t)
 }

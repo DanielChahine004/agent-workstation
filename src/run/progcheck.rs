@@ -34,12 +34,16 @@ fn ident(c: char) -> bool {
 /// The words of the first simple command of a shell text (up to the first operator). Empty for unbalanced quotes: the
 /// shell refuses such a text itself.
 fn first_words(cmd: &str) -> Vec<Word> {
+    words_from(&mut cmd.chars().peekable()).unwrap_or_default() // fallback: unbalanced quotes leave no word
+}
+
+/// The words of the shell text up to the next operator, which is left unread. None: unbalanced quotes.
+fn words_from(it: &mut std::iter::Peekable<std::str::Chars>) -> Option<Vec<Word>> {
     let mut out = Vec::new();
-    let mut it = cmd.chars().peekable();
     loop {
         while it.next_if(|c| *c == ' ' || *c == '\t').is_some() {}
         if it.peek().is_none_or(|c| matches!(c, '#' | ';' | '&' | '|' | '<' | '>' | '(' | ')' | '\n')) {
-            return out;
+            return Some(out);
         }
         let mut w = Word { tilde: it.peek() == Some(&'~'), ..Word::default() };
         let (mut quoted, mut pattern, mut stop) = (false, false, false);
@@ -55,7 +59,7 @@ fn first_words(cmd: &str) -> Vec<Word> {
                         match it.next() {
                             Some('\'') => break,
                             Some(x) => w.text.push(x),
-                            None => return Vec::new(),
+                            None => return None,
                         }
                     }
                 }
@@ -68,13 +72,13 @@ fn first_words(cmd: &str) -> Vec<Word> {
                                 Some(x @ ('$' | '`' | '"' | '\\')) => w.text.push(x),
                                 Some('\n') => {}
                                 Some(x) => w.text.extend(['\\', x]),
-                                None => return Vec::new(),
+                                None => return None,
                             },
                             Some(x) => {
                                 w.dynamic |= x == '$' || x == '`';
                                 w.text.push(x);
                             }
-                            None => return Vec::new(),
+                            None => return None,
                         }
                     }
                 }
@@ -83,7 +87,7 @@ fn first_words(cmd: &str) -> Vec<Word> {
                     match it.next() {
                         Some('\n') => {}
                         Some(x) => w.text.push(x),
-                        None => return Vec::new(),
+                        None => return None,
                     }
                 }
                 '$' | '`' => {
@@ -114,9 +118,42 @@ fn first_words(cmd: &str) -> Vec<Word> {
         w.dynamic |= pattern && !matches!(w.text.as_str(), "[" | "[[" | "{");
         out.push(w);
         if stop {
-            return out;
+            return Some(out);
         }
     }
+}
+
+/// The words of every simple command of a shell text, with the file read by `<` and without the one written by `>`. What
+/// follows unbalanced quotes is not read.
+fn commands(cmd: &str) -> Vec<Vec<Word>> {
+    let mut out = vec![Vec::new()];
+    let mut it = cmd.chars().peekable();
+    let mut written = false;
+    while let Some(mut words) = words_from(&mut it) {
+        if written && !words.is_empty() {
+            words.remove(0);
+        }
+        written = false;
+        out.last_mut().expect("never empty").extend(words);
+        match it.peek() {
+            None => break,
+            Some('#') => while it.next_if(|c| *c != '\n').is_some() {},
+            Some('<') => {
+                it.next();
+            }
+            Some('>') => {
+                while it.next_if(|c| matches!(c, '>' | '&' | '|')).is_some() {}
+                written = true;
+            }
+            Some(&c) => {
+                if matches!(c, ';' | '&' | '|' | '\n' | '(' | ')') {
+                    it.next();
+                }
+                out.push(Vec::new());
+            }
+        }
+    }
+    out
 }
 
 /// `value` of a `PATH=` with `$PATH`, `$HOME` and `~` filled in; None when it holds anything else the shell would expand.
@@ -403,49 +440,151 @@ fn is_interpreter(base: &str) -> bool {
     is_shell(base) || is_python(base) || matches!(base, "julia" | "Rscript" | "node" | "perl" | "ruby")
 }
 
-/// The files of the folder `inside` that the words of the command name, in order: the first is the run's script. Interpreters
-/// and wrappers are never one. None: no word names such a file, or the program's text is in the command (`bash -c`,
-/// `python -m`), or what stands where the script would cannot be told (`python $X`, `env -C`).
-pub fn tied(cmd: &str, cwd: &Path, inside: &Path) -> Option<Vec<Script>> {
-    let words = first_words(cmd);
-    let base = |w: &Word| w.text.rsplit('/').next().expect("a split has a part").to_string();
+fn base(w: &Word) -> &str {
+    w.text.rsplit('/').next().expect("a split has a part")
+}
+
+/// What a simple command runs.
+enum Runs {
+    /// This file of the project: an interpreter's script, its `-m` module, or a program given by path.
+    File(Script),
+    /// Its program's text is in the command (`-c`, `-e`), or what stands where the script would cannot be told (`python $X`,
+    /// `env -C`).
+    Opaque,
+    Nothing,
+}
+
+/// What the interpreter `name` runs, given the words after it. `file` finds a word among the project's files.
+fn interpreted(name: &str, rest: &[Word], file: &dyn Fn(&str) -> Option<Script>) -> Runs {
+    let mut k = 0;
+    while let Some(w) = rest.get(k) {
+        let t = w.text.as_str();
+        if w.dynamic {
+            return Runs::Opaque;
+        }
+        match t.strip_prefix('-').filter(|f| !f.starts_with('-')) {
+            Some(flags) if is_shell(name) => {
+                if flags.contains('c') {
+                    return Runs::Opaque;
+                }
+                k += usize::from(flags.ends_with(['o', 'O']));
+            }
+            Some(flags) if is_python(name) => {
+                if let Some(at) = flags.find(['c', 'm', 'W', 'X']) {
+                    let (flag, tail) = flags[at..].split_at(1);
+                    match flag {
+                        "c" => return Runs::Opaque,
+                        "m" => {
+                            let module = if tail.is_empty() { rest.get(k + 1) } else { None };
+                            if module.is_some_and(|m| m.dynamic) {
+                                return Runs::Opaque;
+                            }
+                            let module = module.map_or(tail, |m| m.text.as_str()).replace('.', "/"); // fallback: `-mNAME` holds the name itself
+                            let found = file(&format!("{module}.py")).or_else(|| file(&format!("{module}/__main__.py")));
+                            // fallback: a module with no file in the project leaves the first file named as the script
+                            return found.map_or(Runs::Nothing, Runs::File);
+                        }
+                        _ => k += usize::from(tail.is_empty()),
+                    }
+                }
+            }
+            Some(flags) if flags.starts_with(['e', 'E']) => return Runs::Opaque,
+            Some(_) => {}
+            None if t == "--eval" || t == "--print" => return Runs::Opaque,
+            None if !t.starts_with('-') => {
+                if let Some(s) = file(t) {
+                    return Runs::File(s);
+                }
+            }
+            None => {}
+        }
+        k += 1;
+    }
+    Runs::Nothing
+}
+
+/// What the simple command `words` runs: the first interpreter's script, or the program of the project given by path.
+fn run_by(words: &[Word], file: &dyn Fn(&str) -> Option<Script>) -> Runs {
+    use std::os::unix::fs::PermissionsExt;
+    let runnable = |s: &Script| s.path.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
     for (i, w) in words.iter().enumerate() {
         let name = base(w);
-        let options = words[i + 1..].iter().take_while(|w| w.text.starts_with('-') || (name == "env" && w.assigns.is_some()));
         if name == "env" {
-            if options.clone().any(|o| ["-C", "--chdir", "-S", "--split-string"].iter().any(|x| o.text.starts_with(x))) {
-                return None;
+            let mut options = words[i + 1..].iter().take_while(|w| w.text.starts_with('-') || w.assigns.is_some());
+            if options.any(|o| ["-C", "--chdir", "-S", "--split-string"].iter().any(|x| o.text.starts_with(x))) {
+                return Runs::Opaque;
             }
-        } else if is_interpreter(&name) {
-            let inline = |t: &str| match t.strip_prefix('-').filter(|f| !f.starts_with('-')) {
-                Some(flags) if is_shell(&name) => flags.contains('c'),
-                Some(flags) if is_python(&name) => flags.starts_with(['c', 'm']),
-                Some(flags) => flags.starts_with(['e', 'E']),
-                None => t == "--eval" || t == "--print",
-            };
-            let n = options.clone().count();
-            if options.clone().any(|o| inline(&o.text)) || words.get(i + 1 + n).is_some_and(|w| w.dynamic) {
-                return None;
+        } else if is_interpreter(name) {
+            return interpreted(name, &words[i + 1..], file);
+        } else if w.assigns.is_none() && !w.dynamic && !w.text.starts_with('-') && w.text.contains('/') {
+            if let Some(s) = file(&w.text).filter(|s| runnable(s)) {
+                return Runs::File(s);
             }
         }
     }
-    let program = words.iter().position(|w| w.assigns.is_none());
+    Runs::Nothing
+}
+
+/// The files of the folder `inside` that the commands of the shell text name, the run's script first: what the first
+/// interpreter or program of the project runs, else the first file named. Interpreters and wrappers are never one. A `cd`
+/// moves the folder the later words start from. None: no file is named, or the program's text is in the command
+/// (`bash -c`) before any script.
+pub fn tied(cmd: &str, cwd: &Path, inside: &Path) -> Option<Vec<Script>> {
+    let mut cwd = cwd.to_path_buf();
     let mut out: Vec<Script> = Vec::new();
-    for (i, w) in words.iter().enumerate() {
-        let name = base(w);
-        let wrapper = matches!(name.as_str(), "env" | "nice" | "time" | "timeout" | "nohup" | "setsid" | "stdbuf" | "ionice" | "taskset" | "pixi");
-        // a bare first word runs from PATH, not from the folder
-        if w.dynamic || wrapper || is_interpreter(&name) || (Some(i) == program && !w.text.contains('/')) {
+    let mut script: Option<Script> = None;
+    let mut opaque = false;
+    let add = |out: &mut Vec<Script>, s: Script| {
+        if !out.iter().any(|x| x.path == s.path) {
+            out.push(s);
+        }
+    };
+    for words in commands(cmd) {
+        if words.first().is_some_and(|w| w.text == "cd") {
+            match words.get(1).filter(|w| !w.dynamic) {
+                Some(to) => cwd = cwd.join(&to.text),
+                None => opaque = true,
+            }
             continue;
         }
-        // `run.mac`, `--config=run.mac`, `CFG=run.mac`
-        for given in std::iter::once(w.text.as_str()).chain(w.text.split_once('=').map(|(_, v)| v)) {
+        let file = |given: &str| {
             let path = cwd.join(given);
             // fallback: a word that resolves to nothing names no file
-            if path.is_file() && path.canonicalize().is_ok_and(|p| p.starts_with(inside)) && !out.iter().any(|s| s.path == path) {
-                out.push(Script { given: given.to_string(), path });
+            (path.is_file() && path.canonicalize().is_ok_and(|p| p.starts_with(inside))).then(|| Script { given: given.to_string(), path })
+        };
+        match run_by(&words, &file) {
+            Runs::File(s) => {
+                add(&mut out, s.clone());
+                if script.is_none() && !opaque {
+                    script = Some(s);
+                }
+            }
+            Runs::Opaque => opaque = true,
+            Runs::Nothing => {}
+        }
+        let program = words.iter().position(|w| w.assigns.is_none());
+        for (i, w) in words.iter().enumerate() {
+            let name = base(w);
+            let wrapper = matches!(name, "env" | "nice" | "time" | "timeout" | "nohup" | "setsid" | "stdbuf" | "ionice" | "taskset" | "pixi");
+            // a bare first word runs from PATH, not from the folder
+            if w.dynamic || wrapper || is_interpreter(name) || (Some(i) == program && !w.text.contains('/')) {
+                continue;
+            }
+            // `run.mac`, `--config=run.mac`, `CFG=run.mac`
+            for given in std::iter::once(w.text.as_str()).chain(w.text.split_once('=').map(|(_, v)| v)) {
+                if let Some(s) = file(given) {
+                    add(&mut out, s);
+                }
             }
         }
+    }
+    match script {
+        Some(s) => {
+            out.retain(|x| x.path != s.path);
+            out.insert(0, s);
+        }
+        None if opaque => return None,
+        None => {}
     }
     (!out.is_empty()).then_some(out)
 }

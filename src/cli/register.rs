@@ -357,12 +357,33 @@ fn checked_review(ctx: &Ctx, p: &Parsed, given: &str, cmd: &str, cwd: &Path, ste
         return die(format!("job run: --review takes the id of the reviewing agent, not a file ({given}): start a fresh reviewing agent whose first prompt names this step and the script, and pass --review AGENT_ID once it has reported."));
     }
     // of an --on run, `cmd` is still the command as given: the ssh call is made from it later
-    let Some(files) = progcheck::tied(cmd, cwd, &project_folder(ctx, cwd)?) else {
-        return die("job run: this command runs no script file a review can be tied to: name the script as a file of the project (not text given to -c or -m)");
-    };
     let commit = if on { Some(on::resolve_code(cwd, p.val("code").filter(|c| !c.is_empty()))?) } else { None };
-    let run = review::Run { step, files, commit: commit.as_deref().map(|c| (cwd, c)), session: crate::core::config::real_env("CLAUDE_CODE_SESSION_ID") };
-    review::gate(&Places::from_config(&ctx.cfg, &ctx.home), given, &run).map_err(|e| Fail::Msg(format!("job run: {e}")))
+    let session = crate::core::config::real_env("CLAUDE_CODE_SESSION_ID");
+    gated_review(ctx, given, &Submitted { cmd, cwd, step, commit: commit.as_deref(), session }).map_err(|e| Fail::Msg(format!("job run: {e}")))
+}
+
+/// The run a review is asked of, as it is registered.
+pub struct Submitted<'a> {
+    /// The command as given, not the ssh call of an `--on` run.
+    pub cmd: &'a str,
+    pub cwd: &'a Path,
+    pub step: &'a str,
+    /// `--on`: the commit the machine runs.
+    pub commit: Option<&'a str>,
+    pub session: Option<String>,
+}
+
+/// The review by agent `given` of the run `s`: the gate of `job run` and of `job again`.
+pub fn gated_review(ctx: &Ctx, given: &str, s: &Submitted) -> Result<review::Review, String> {
+    let folder = project_folder(ctx, s.cwd).map_err(|e| match e {
+        Fail::Msg(m) => m,
+        other => format!("{other:?}"),
+    })?;
+    let Some(files) = progcheck::tied(s.cmd, s.cwd, &folder) else {
+        return Err("this command runs no script file a review can be tied to: name the script as a file of the project (not text given to -c)".into());
+    };
+    let run = review::Run { step: s.step, files, folder: &folder, commit: s.commit.map(|c| (s.cwd, c)), session: s.session.clone() };
+    review::gate(&Places::from_config(&ctx.cfg, &ctx.home), given, &run)
 }
 
 /// `(n, last reason)` when this same command in this folder ended `failed` within a minute of starting at least 3 times in the
@@ -590,7 +611,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             }
             Err(e) => return Err(e),
         },
-        None if long => return die(format!("job run: a run over 2 hours needs an independent review of it: start a fresh reviewing agent whose first prompt names step {} and the script, and whose report ends with the line `Run verdict ({0}, SCRIPT): go`; pass --review AGENT_ID once it has reported (the `delegation` skill).", step.id)),
+        None if long => return die(format!("job run: a run over 2 hours needs an independent review of it: start a fresh reviewing agent whose first prompt names step {} and the script, and whose report has `Run verdict ({0}, SCRIPT): go` as its last line (SCRIPT: its path from the project folder); pass --review AGENT_ID once it has reported (the `delegation` skill).", step.id)),
         None => None,
     };
     let (project, how) = match p.val("project").filter(|x| !x.is_empty()) {

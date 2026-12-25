@@ -140,6 +140,10 @@
      "type": "string",
      "description": "the run's script"
     },
+    "name": {
+     "type": "string",
+     "description": "its path from the project folder"
+    },
     "files": {
      "type": "array",
      "description": "the project's files the command names",

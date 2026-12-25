@@ -535,7 +535,7 @@ pub fn cmd_start(ctx: &Ctx, p: &Parsed) -> Res<i32> {
 pub fn cmd_again(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let id = ctx.find(p.id())?.id().to_string();
     let mut notes = Vec::new();
-    let (ok, msg) = held::again_job(ctx, &id, &mut notes)?;
+    let (ok, msg) = held::again_job(ctx, &id, held::Again::Rerun, &mut notes)?;
     if ok {
         println!("{msg}  held; start it with: job start {msg}");
     } else {
@@ -562,7 +562,7 @@ pub fn cmd_reattach(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let run_id = src.str("reattach_of").unwrap_or(&id).to_string();
     let cmd = crate::run::on::reattach_command(src.str("cmd").ok_or_else(|| Fail::Msg(format!("job reattach: {id} has no command")))?, &run_id)?;
     let mut notes = Vec::new();
-    let (ok, new) = held::again_job(ctx, &id, &mut notes)?;
+    let (ok, new) = held::again_job(ctx, &id, held::Again::Follow, &mut notes)?;
     if !ok {
         return Err(Fail::Msg(format!("job reattach: {new}")));
     }

@@ -718,7 +718,8 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     // a --gpu job's GPU busy time: utilisation x time since the last reading (job.py `gpu_sample`)
     let mut gpu_busy: Option<(f64, Instant)> = (rec.bool("gpu") == Some(true)).then(|| (0.0, Instant::now()));
     // watches a job with no review for running too long; None once marked, or with a review
-    let mut long = (!rec.contains("review") && !rec.contains(review::UNREVIEWED)).then_some(LongWatch { next: started + ctx.timing.long_run.as_secs_f64(), tries: 0, sent: None });
+    // an `unchecked` review of a short eta is a string: only a checked one is an object
+    let mut long = (!rec.get("review").is_some_and(|v| v.is_object()) && !rec.contains(review::UNREVIEWED)).then_some(LongWatch { next: started + ctx.timing.long_run.as_secs_f64(), tries: 0, sent: None });
     let status = loop {
         if long.as_ref().is_some_and(|w| when::now() >= w.next) {
             watch_long(ctx, id, started, &mut long, false);

@@ -78,7 +78,7 @@ kind("job-record", "jobs/<id>.json", "json", "job.py _write (via update/cmd_run/
          "state": S("one of the enum", enum=JOB_STATES), "submitted": N("unix time"), "log": S("path of logs/<id>.log"),
          "slice": S("systemd slice name"), "out": S("--out path"), "force_mem": B(), "check": B("--check"),
          "review": {"type": ["object", "string"], "description": "what the 2-hour gate checked (--review AGENT_ID); older records hold the file's path",
-                    "properties": {"agent": S("reviewing agent or session id"), "began": N("unix time of its first entry"), "ended": N("unix time of its final report"), "script": S("the run's script"),
+                    "properties": {"agent": S("reviewing agent or session id"), "began": N("unix time of its first entry"), "ended": N("unix time of its final report"), "script": S("the run's script"), "name": S("its path from the project folder"),
                                    "files": A(S(), "the project's files the command names"), "report": S("the final report, at most 20000 characters"),
                                    "truncated": B("the report was cut")}},
          "long_unreviewed": N("unix time the job was found over 2 h with no review"), "long_unreviewed_untold": S("why its session was not told"),

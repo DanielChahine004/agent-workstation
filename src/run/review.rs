@@ -31,8 +31,10 @@ pub struct Review {
     pub began: f64,
     /// When the report was given (Unix seconds).
     pub ended: f64,
-    /// The first of `files`: what the brief and the verdict name.
+    /// The first of `files`.
     pub script: PathBuf,
+    /// The script's path from the project folder: what the brief and the verdict name.
+    pub name: String,
     /// Every file of the project that the command names.
     pub files: Vec<PathBuf>,
     pub report: String,
@@ -46,19 +48,39 @@ pub struct Run<'a> {
     pub step: &'a str,
     /// The files the command names, the script first.
     pub files: Vec<Script>,
+    /// The project's folder.
+    pub folder: &'a Path,
     /// `--on`: the repository and the commit the machine runs.
     pub commit: Option<(&'a Path, &'a str)>,
     /// The submitting session.
     pub session: Option<String>,
 }
 
-/// `needle` in `text` as a word of its own: not part of a longer name.
+fn part(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '-'
+}
+
+/// Whether a name that starts after `before` and is followed by `after` is all of itself, not part of a longer one.
+fn ends_whole(after: &str) -> bool {
+    let mut after = after.chars();
+    let next = after.next();
+    !next.is_some_and(part) && !(next == Some('.') && after.next().is_some_and(part))
+}
+
+/// `needle` in `text` as a word of its own.
 fn names(text: &str, needle: &str) -> bool {
-    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
-    text.match_indices(needle).any(|(i, _)| {
-        let mut after = text[i + needle.len()..].chars();
-        let next = after.next();
-        !text[..i].chars().next_back().is_some_and(part) && !next.is_some_and(part) && !(next == Some('.') && after.next().is_some_and(part))
+    text.match_indices(needle).any(|(i, _)| !text[..i].chars().next_back().is_some_and(part) && ends_whole(&text[i + needle.len()..]))
+}
+
+/// `text` names the file `rel` of the project folder `folder`: by that path, with `./`, or in full; a file of the same name in
+/// another folder is not it.
+fn names_file(text: &str, rel: &str, folder: &str) -> bool {
+    let starts = |before: &str| !before.chars().next_back().is_some_and(|c| part(c) || c == '/' || c == '.');
+    text.match_indices(rel).any(|(i, _)| {
+        let before = &text[..i];
+        let before = before.strip_suffix("./").unwrap_or(before); // fallback: most briefs write the name with no leading dot and slash
+        let full = before.strip_suffix('/').and_then(|b| b.strip_suffix(folder));
+        ends_whole(&text[i + rel.len()..]) && (starts(before) || full.is_some_and(starts))
     })
 }
 
@@ -71,10 +93,15 @@ fn verdict(step: &str, script: &str) -> String {
     format!("Run verdict ({step}, {script}): go")
 }
 
+/// The report's last line that is not empty.
+fn last_line(report: &str) -> Option<&str> {
+    report.lines().map(str::trim_end).rfind(|l| !l.is_empty())
+}
+
 /// What the next review must hold, for a refusal.
 fn wanted(step: &str, script: &str) -> String {
     let named = if step == "none" { String::new() } else { format!("step {step} and ") };
-    format!("the reviewer's brief must name {named}the script {script}, and its report must end with the line `{}`", verdict(step, script))
+    format!("the reviewer's brief must name {named}the script {script}, and its report must end with the line `{}` as its last line (a StructuredOutput call: the last line of its `summary`)", verdict(step, script))
 }
 
 fn modified(path: &Path) -> Result<f64, String> {
@@ -119,7 +146,8 @@ fn same_content(repo: &Path, pinned: &str, brief: &str, files: &[PathBuf]) -> Re
 pub fn gate(places: &Places, given: &str, run: &Run) -> Result<Review, String> {
     let files = run.files.iter().map(|f| f.path.canonicalize().map_err(|e| format!("cannot resolve {}: {e}", f.path.display()))).collect::<Result<Vec<_>, _>>()?;
     let script = files.first().expect("the caller found a script").clone();
-    let name = file_name(&script);
+    let folder = run.folder.canonicalize().map_err(|e| format!("cannot resolve {}: {e}", run.folder.display()))?;
+    let name = script.strip_prefix(&folder).map_err(|_| format!("{} is outside the project {}", script.display(), folder.display()))?.display().to_string();
     let new = format!("start a fresh reviewing agent ({}), and pass its id once it has reported", wanted(run.step, &name));
     let Some(id) = AgentId::parse(given) else { return Err(format!("--review takes the id of the reviewing agent, not `{given}`: {new}")) };
     if run.session.as_deref() == Some(id.as_str()) {
@@ -144,16 +172,18 @@ pub fn gate(places: &Places, given: &str, run: &Run) -> Result<Review, String> {
     if run.step != "none" && !names(&brief, run.step) {
         return Err(format!("the brief of agent {given} does not name step {}, so it is a review of something else: {new}", run.step));
     }
-    let as_given = &run.files[0].given;
-    if !names(&brief, as_given) && !names(&brief, &name) {
-        return Err(format!("the brief of agent {given} does not name the script {as_given}, so it is a review of something else: {new}"));
+    if !names_file(&brief, &name, &folder.display().to_string()) {
+        return Err(format!("the brief of agent {given} does not name the script {name}, so it is a review of something else: {new}"));
+    }
+    if t.reopened && t.report.is_none() {
+        return Err(format!("agent {given} was sent more after its report and has not reported since: the review was reopened and has not ended"));
     }
     let Some((mut report, ended)) = t.report else { return Err(format!("the review by agent {given} has not ended (no report handed back): pass its id once it has reported")) };
     let line = verdict(run.step, &name);
-    let said: Vec<&str> = report.lines().map(str::trim).filter(|l| l.starts_with("Run verdict (")).collect();
-    if said != [line.as_str()] {
-        let found = if said.is_empty() { "holds no verdict line".to_string() } else { format!("says `{}`", said.join("`, `")) };
-        return Err(format!("the report of agent {given} {found}: the run starts only on a report that holds exactly the line `{line}`"));
+    if last_line(&report) != Some(line.as_str()) {
+        // fallback: an empty report has no last line to show
+        let found = last_line(&report).map_or("is empty".to_string(), |l| format!("ends with `{}`", l.chars().take(120).collect::<String>()));
+        return Err(format!("the report of agent {given} {found}: the run starts only on a report that holds `{line}` as its last line (a StructuredOutput call: the last line of its `summary`)"));
     }
     let began = t.began.ok_or_else(|| format!("{} holds no time", t.path.display()))?;
     match run.commit {
@@ -173,7 +203,7 @@ pub fn gate(places: &Places, given: &str, run: &Run) -> Result<Review, String> {
         }
         None => false,
     };
-    Ok(Review { agent: id.as_str().to_string(), began, ended, script, files, report, truncated })
+    Ok(Review { agent: id.as_str().to_string(), began, ended, script, name, files, report, truncated })
 }
 
 /// Why a job may not be started now: a run over 2 hours registered with this gate must hold a checked review of files that
@@ -200,7 +230,7 @@ pub fn blocks_start(rec: &JobRecord) -> Result<Option<String>, String> {
             _ => modified(f)? > r.began,
         };
         if changed {
-            return Ok(Some(format!("{} changed since its review began: {again}; {}", file_name(f), wanted(step, &file_name(&r.script)))));
+            return Ok(Some(format!("{} changed since its review began: {again}; {}", file_name(f), wanted(step, &r.name))));
         }
     }
     Ok(None)
