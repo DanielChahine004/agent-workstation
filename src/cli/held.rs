@@ -1,7 +1,7 @@
 //! Held jobs: the chain of what a held job waits for, start, cancel, repoint, again, the OK flag, and the idle switch
 //! (job.py:360-960).
 
-use super::ctx::{Ctx, Res};
+use super::ctx::{Ctx, Fail, Res};
 use super::register::{gated_review, lockout_of, scoring_inside_job, Submitted};
 use crate::core::record::JobRecord;
 use crate::core::state::{write_atomic, Mode};
