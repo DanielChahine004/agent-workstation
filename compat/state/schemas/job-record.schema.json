@@ -87,6 +87,8 @@
     "running",
     "paused",
     "done",
+    "check-no",
+    "badsetup",
     "failed",
     "stopped",
     "lost",

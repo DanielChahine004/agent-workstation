@@ -8,7 +8,7 @@ use super::out::{after_note, ls_row, paused_note, print_jobs, py_json, score_not
 use super::register::{failure_of, mem_submit_hint, register};
 use super::status::{project_now, record_value, stall_note, status, to_json};
 use super::text::show_on;
-use crate::core::record::JobRecord;
+use crate::core::record::{JobRecord, JobState};
 use crate::core::state::remove_file;
 use crate::core::units::fmt_bytes;
 use crate::core::when::{self, local_zone, parse_since};
@@ -429,17 +429,27 @@ fn report_end(ctx: &Ctx, j: &JobRecord) -> Res<i32> {
     // fallback: absent optional note reads as empty text
     let note = j.str("note").filter(|n| !n.is_empty()).map(|n| format!("  ({n})")).unwrap_or_default();
     println!("{} {} exit={}{note}", j.id(), j.state(), pystr(j.get("exit")));
-    if j.state() == "failed" {
+    if JobState::ended_nonzero(j.state()) {
         let (reason, hint) = failure_of(ctx, j)?;
         if !reason.is_empty() {
-            println!("failed: {reason}");
+            let label = match JobState::parse(j.state()) {
+                Some(JobState::CheckNo) => "check said no",
+                Some(JobState::BadSetup) => "setup broken",
+                _ => "failed",
+            };
+            // a reason that already starts with the words is not given them twice
+            if reason.starts_with(label) {
+                println!("{reason}");
+            } else {
+                println!("{label}: {reason}");
+            }
         }
         if let Some(h) = hint.filter(|h| !h.is_empty()) {
             println!("hint: {h}");
         }
     }
     let rc = j.get("exit").and_then(Value::as_i64);
-    if j.state() == "failed" && rc == Some(i64::from(STALL_EXIT)) {
+    if JobState::ended_nonzero(j.state()) && rc == Some(i64::from(STALL_EXIT)) {
         // 97 from `job wait` means "still running": keep the two apart
         println!("the job itself failed with exit code {STALL_EXIT} (it has ended; `job wait` exits 1, not {STALL_EXIT})");
         return Ok(1);
@@ -455,7 +465,7 @@ fn report_end(ctx: &Ctx, j: &JobRecord) -> Res<i32> {
 }
 
 /// `job wait ID [ID ...] [--fail-fast]`: wait for several jobs. Each line is printed as its job ends, as for one job. With
-/// --fail-fast it returns at the first that ends other than done (failed, stopped, skipped, lost) or is held behind a chain that can
+/// --fail-fast it returns at the first that ends other than done (failed, check-no, badsetup, stopped, skipped, lost) or is held behind a chain that can
 /// never run (blocked), with that job's cause and log; else when all have ended: 0 if all are done, else the first other code.
 /// Meant to run in the background, so the harness wakes the session when it returns.
 pub fn cmd_wait_many(ctx: &Ctx, ids: &[String], through_stall: bool, fail_fast: bool) -> Res<i32> {

@@ -62,7 +62,7 @@ def kind(name, pattern, fmt, writer, reader, schema, doc, dir_="", status="live"
         s.update(schema)
         SCHEMAS[name] = s
 
-JOB_STATES = ["held", "starting", "waiting", "queued", "running", "paused", "done", "failed", "stopped", "lost", "skipped", "cancelled"]
+JOB_STATES = ["held", "starting", "waiting", "queued", "running", "paused", "done", "check-no", "badsetup", "failed", "stopped", "lost", "skipped", "cancelled"]
 
 # =====================================================================  jobs
 kind("job-record", "jobs/<id>.json", "json", "job.py _write (via update/cmd_run/launch/_exec); atomic replace of <id>.json.<pid>.tmp, under DB_LOCK",
