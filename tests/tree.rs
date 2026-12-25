@@ -496,12 +496,13 @@ fn an_answer_needs_evidence_that_exists() {
         assert_eq!(lines(&d)[1]["state"], "kept", "{kind:?}");
     }
     let at = "2026-12-25T10:00:00+11:00";
-    for held in [json!({"wait": "Which?", "reply": {"text": "left", "at": at}}), json!({"ok": {"at": at}})] {
-        put_tree(&d, &[root(), child(held.clone())]);
-        good(&d, &answered(&[]));
+    put_tree(&d, &[root(), child(json!({"wait": "Which?", "reply": {"text": "left", "at": at}}))]);
+    good(&d, &answered(&[]));
+    // an approval of the plan, the user's or the stand-in's, says nothing about the answer
+    for ok in [json!({"at": at}), json!({"at": at, "by": "stand-in"})] {
+        put_tree(&d, &[root(), child(json!({"ok": ok}))]);
+        refused(&d, &answered(&[]), "no evidence");
     }
-    put_tree(&d, &[root(), child(json!({"ok": {"at": at, "by": "stand-in"}}))]);
-    refused(&d, &answered(&[]), "no evidence");
 }
 
 #[test]

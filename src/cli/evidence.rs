@@ -27,7 +27,7 @@ pub enum Gap {
 impl std::fmt::Display for Gap {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Gap::NoEvidence => f.write_str("no evidence: give --run ID (a job record), --file or --fig PATH (a file of the project) or --commit ID; the step holds no reply or OK of the user"),
+            Gap::NoEvidence => f.write_str("no evidence: give --run ID (a job record), --file or --fig PATH (a file of the project) or --commit ID; the step holds no reply of the user"),
             Gap::UnknownRun(id) => write!(f, "run {}: no job record has this id", id.0),
             Gap::MissingFile(p) => write!(f, "file {p}: no such file in the project"),
             Gap::UnknownCommit { commit, why } => write!(f, "commit {commit}: git cat-file -e finds no such commit in the project ({why})"),
@@ -99,9 +99,8 @@ pub(crate) fn gaps(dir: &Path, step: &Map<String, Value>, jobs: &[JobRecord]) ->
             gaps.push(Gap::UnknownCommit { commit: commit.to_string(), why });
         }
     }
-    // the user's own reply, or their OK (the loop's stand-in marks its own `by`)
-    let users = step.contains_key("reply") || step.get("ok").is_some_and(|ok| ok.get("by").is_none());
-    if named == 0 && !users {
+    // the user's recorded reply counts; their OK approves a plan and shows nothing about its answer
+    if named == 0 && !step.contains_key("reply") {
         gaps.push(Gap::NoEvidence);
     }
     Ok(gaps)

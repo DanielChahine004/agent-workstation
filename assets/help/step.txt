@@ -38,8 +38,8 @@ fields:
   --project DIR       the project folder
 
 A step is answered when it is kept or dead. Writing an answered step needs evidence that exists:
-a --run in the job records, a --file or --fig in the project, a --commit, or the user's own reply or
-OK on the step; every one it names must exist and every run must have ended. A named run that ended
+a --run in the job records, a --file or --fig in the project, a --commit, or the user's own reply on
+the step (an approval of its plan is none); every one it names must exist and every run must have ended. A named run that ended
 otherwise than done needs --run-note, on any step. list marks the answered steps that would not pass.
 list and show give each step's jobs by state and its last activity, read from the job records.
 
