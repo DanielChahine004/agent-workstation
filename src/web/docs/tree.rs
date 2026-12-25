@@ -1,8 +1,8 @@
 //! `GET /api/tree/<p>`, `GET /api/tree/<p>/step/<id>`, `POST /api/tree/<p>/step/<id>/approve|answer`, `POST /api/tree/approve-batch`,
 //! `POST /api/wait-item/<p>/<id>/done`: the decision tree of a
 //! project (`core/tree.rs`). The caller has already checked Host and, for a POST, CSRF (the page's own header): `ok` and
-//! `reply` are written only here. `approve` is weight `never` in the route list, so voice cannot tap for the user; `answer` is
-//! open to voice except where `core/tap_only.rs` asks for a tap.
+//! `reply` are written only here. Voice may do both (the user, 25 Dec 2026), and the step says so (`via`); with the config key
+//! `voice_acts_need_tap`, `approve` is `never` and `core/tap_only.rs` says which answers need the tap.
 
 use super::files::doc_file;
 use super::util::{quote_all, unquote_strict};
@@ -92,6 +92,10 @@ fn written(done: Result<(), TreeError>) -> Out {
     }
 }
 
+fn by_of(req: &Req) -> By {
+    if actor(req) == PAGE_ACTOR { By::Tap } else { By::Voice }
+}
+
 /// The user's answer to a step (the route also serves voice, so it takes no page token).
 pub fn answer(docs: &Docs, req: &Req, seg: &str, id: &str) -> Out {
     let (dir, id) = match step_of(docs, seg, id) {
@@ -104,19 +108,19 @@ pub fn answer(docs: &Docs, req: &Req, seg: &str, id: &str) -> Out {
     };
     let text = body.get("text").and_then(Value::as_str).filter(|t| !t.trim().is_empty() && t.chars().count() <= tree::REPLY_MAX);
     let Some(text) = text else { return Out::text(400, &format!("send {{\"text\": ...}} of 1 to {} characters", tree::REPLY_MAX)) };
-    let by = if actor(req) == PAGE_ACTOR { By::Tap } else { By::Voice };
-    written(tree::answer(&dir, &id, text, by))
+    let by = by_of(req);
+    written(tree::answer(&dir, &id, text, by, docs.config().voice_acts_need_tap))
 }
 
 /// The Approve tap on one step. `body` passed the page-token check; the list's row also sends `rev`, the step it drew.
-pub fn approve(docs: &Docs, body: &Map<String, Value>, seg: &str, id: &str) -> Out {
+pub fn approve(docs: &Docs, req: &Req, body: &Map<String, Value>, seg: &str, id: &str) -> Out {
     let (dir, id) = match step_of(docs, seg, id) {
         Ok(x) => x,
         Err(o) => return o,
     };
     written(match body.get("rev") {
-        None => tree::approve(&dir, &id),
-        Some(Value::String(r)) => tree::approve_seen(&dir, &id, &Rev(r.clone())),
+        None => tree::approve(&dir, &id, by_of(req)),
+        Some(Value::String(r)) => tree::approve_seen(&dir, &id, &Rev(r.clone()), by_of(req)),
         Some(_) => return Out::text(400, "\"rev\" must be a string"),
     })
 }
@@ -127,7 +131,7 @@ pub const BATCH_BODY_MAX: usize = BATCH_MAX * 700;
 
 /// `POST /api/tree/approve-batch` `{"steps": [{"project", "id", "rev"}]}`: each step is judged again as it is written now; the
 /// eligible ones are approved, the others come back with why.
-pub fn batch(docs: &Docs, body: &Map<String, Value>) -> Out {
+pub fn batch(docs: &Docs, req: &Req, body: &Map<String, Value>) -> Out {
     let asked: Option<Vec<(&str, &str, &str)>> = body.get("steps").and_then(Value::as_array).filter(|a| (1..=BATCH_MAX).contains(&a.len()))
         .and_then(|a| a.iter().map(|s| Some((s.get("project")?.as_str()?, s.get("id")?.as_str()?, s.get("rev")?.as_str()?))).collect());
     let Some(asked) = asked else { return Out::text(400, &format!("send {{\"steps\": [{{\"project\", \"id\", \"rev\"}}]}} of 1 to {BATCH_MAX} steps")) };
@@ -135,7 +139,7 @@ pub fn batch(docs: &Docs, body: &Map<String, Value>) -> Out {
     for (project, id, rev) in asked {
         let done = folder(docs, &quote_all(project))
             .map_err(|o| String::from_utf8_lossy(&o.body).into_owned())
-            .and_then(|(_, dir)| tree::approve_batch(&dir, id, &Rev(rev.to_string())).map_err(|e| e.to_string()));
+            .and_then(|(_, dir)| tree::approve_batch(&dir, id, &Rev(rev.to_string()), by_of(req)).map_err(|e| e.to_string()));
         match done {
             Ok(()) => approved.push(json!({"project": project, "id": id})),
             Err(why) => refused.push(json!({"project": project, "id": id, "why": why})),

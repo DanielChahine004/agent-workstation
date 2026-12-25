@@ -97,6 +97,13 @@ pub struct Config {
     pub vpn: Option<VpnConfig>,
     /// A job that ends in time may pass a waiter that cannot start yet (`run::backfill`); false: strict first come first served.
     pub backfill: bool,
+    /// A weighty act asked by voice waits for the user's tap, a question naming a hard-to-undo act needs the tap, and step
+    /// approval, a waiting item's Done and the switch "Answer by voice" are closed to voice (`voice_acts_need_tap`; default
+    /// false: the spoken yes is enough).
+    pub voice_acts_need_tap: bool,
+    /// A session that `job session propose` asks for waits for the user's Go (`session_needs_go`; default false: the dashboard
+    /// starts it).
+    pub session_needs_go: bool,
 }
 
 /// `[vpn]`: how to tell that the VPN is up. At least one of `process` and `interface` is set.
@@ -135,6 +142,7 @@ enum Kind {
     PathList,
     Str,
     StrList,
+    Bool,
     U16,
     U32,
     Size,
@@ -189,6 +197,8 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("sealed_rule", "JOB_SEALED_RULE", Kind::Path),
     ("voice_call_url", "JOB_VOICE_CALL_URL", Kind::Str),
     ("backfill", "JOB_BACKFILL", Kind::Bool),
+    ("voice_acts_need_tap", "JOB_VOICE_ACTS_NEED_TAP", Kind::Bool),
+    ("session_needs_go", "JOB_SESSION_NEEDS_GO", Kind::Bool),
 ];
 
 /// A value from the file or the environment, before it is typed.
@@ -400,6 +410,10 @@ impl Config {
             vpn: vpn_table(&table, file_name)?,
             // fallback: optional config key: absent means its documented default (on)
             backfill: t.bool("backfill")?.unwrap_or(true),
+            // fallback: optional config key: absent means its documented default (the spoken yes is enough)
+            voice_acts_need_tap: t.bool("voice_acts_need_tap")?.unwrap_or(false),
+            // fallback: optional config key: absent means its documented default (a proposed session starts by itself)
+            session_needs_go: t.bool("session_needs_go")?.unwrap_or(false),
             // fallback: optional config key: absent means its documented default
             apps_dir: t.path("apps_dir")?.unwrap_or_else(|| home.join(".local/share/job-rs/apps")),
             apps_json: t.path("apps_json")?,
@@ -767,8 +781,9 @@ mod tests {
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
                     backups_dir=\"/bd\"\nbackups_keep=3\nmachines_file=\"/m.toml\"\n\
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
-                    apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\nbackfill=false\n";
-        assert_eq!(KEYS.len(), 45);
+                    apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\nbackfill=false\n\
+                    voice_acts_need_tap=true\nsession_needs_go=true\n";
+        assert_eq!(KEYS.len(), 47);
         assert!(!cfg(Some(file), &[HOME]).unwrap().backfill);
         assert!(cfg(None, &[HOME]).unwrap().backfill);
         assert!(cfg(None, &[HOME, ("JOB_BACKFILL", "no")]).unwrap_err().to_string().contains("key `backfill`"));
@@ -780,6 +795,9 @@ mod tests {
         assert_eq!(c.machines_file, Path::new("/m.toml"));
         assert_eq!((c.apps_dir.as_path(), c.apps_json.as_deref(), c.app_previews_dir.as_path(), c.app_previews_cmd.as_deref()), (Path::new("/ad"), Some(Path::new("/aj")), Path::new("/ap"), Some("pv")));
         let d = cfg(None, &[HOME]).unwrap();
+        assert_eq!((c.voice_acts_need_tap, c.session_needs_go, d.voice_acts_need_tap, d.session_needs_go), (true, true, false, false));
+        assert!(cfg(None, &[HOME, ("JOB_SESSION_NEEDS_GO", "true")]).unwrap().session_needs_go);
+        assert!(cfg(Some("voice_acts_need_tap = \"yes\""), &[HOME]).unwrap_err().to_string().contains("voice_acts_need_tap"));
         assert_eq!((d.apps_dir.as_path(), d.apps_json.as_deref(), d.app_previews_cmd.as_deref()), (Path::new("/h/.local/share/job-rs/apps"), None, None));
         assert_eq!(d.app_previews_dir, d.state_dir.join("app-previews"));
         assert_eq!(cfg(None, &[HOME]).unwrap().machines_file, Path::new("/h/.config/jobs/machines.toml"));

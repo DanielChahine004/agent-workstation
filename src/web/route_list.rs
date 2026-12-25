@@ -16,6 +16,8 @@ pub struct Route {
     /// `weighty`: a voice action that changes or stops work, starts an install or deletes; `light` otherwise; `never`: not a voice
     /// action at all (hook and connector plumbing, not buttons). Weights follow the user's choices of 18 Dec 2026 recorded in the voice
     /// plan (voice_acts_plan.md, Choices): buttons that change voice's own power are open to voice, as weighty acts; stop is light by the user's choice of 20 Dec 2026.
+    /// What the app does on a tap, voice does on a read-back and the user's spoken yes (the user, 25 Dec 2026): see [`weight`] and
+    /// [`waits_for_tap`] for what the config key `voice_acts_need_tap` and the sign-in routes change.
     pub weight: &'static str,
     pub purpose: &'static str,
     pub body: &'static [Key],
@@ -40,6 +42,21 @@ const fn pq(path: &'static str, weight: &'static str, purpose: &'static str, que
 /// A GET that voice must not reach through `run`: the connector's own read, or a page route that answers only the page.
 const fn gn(path: &'static str, purpose: &'static str, example: &'static str) -> Route {
     Route { method: "GET", path, kind: "view", weight: "never", purpose, body: &[], query: &[], example, probe: "" }
+}
+
+/// Sign-in and new devices: voice may ask, but the act runs only on the user's tap (voice cannot prove who spoke).
+const TAP_ALWAYS: [&str; 3] = ["/api/cli-auth/start", "/api/cli-auth/code", "/api/setup/phone"];
+/// Open to voice unless `voice_acts_need_tap` is on, which makes them `never`.
+const NEVER_WITH_TAP: [&str; 4] = ["/api/tree/<project>/step/<id>/approve", "/api/tree/approve-batch", "/api/wait-item/<project>/<id>/done", "/api/connector/answer-by-voice"];
+
+/// The route's weight with the config key `voice_acts_need_tap` as `need_tap`.
+pub fn weight(r: &Route, need_tap: bool) -> &'static str {
+    if need_tap && NEVER_WITH_TAP.contains(&r.path) { "never" } else { r.weight }
+}
+
+/// Does a voice ask for this route wait for the user's tap?
+pub fn waits_for_tap(r: &Route, need_tap: bool) -> bool {
+    weight(r, need_tap) == "weighty" && (need_tap || TAP_ALWAYS.contains(&r.path))
 }
 
 pub static ROUTES: &[Route] = &[
@@ -73,10 +90,10 @@ pub static ROUTES: &[Route] = &[
     g("/api/plan-doc/<project>/plan/<file>", "view", "One photo of a project's plan folder.", "/api/plan-doc/demo/plan/x.png"),
     g("/api/tree/<project>", "view", "A project's decision tree: its steps.", "/api/tree/demo"),
     g("/api/tree/<project>/step/<id>", "view", "One step of a decision tree.", "/api/tree/demo/step/root"),
-    p("/api/tree/<project>/step/<id>/approve", "never", "The user's Approve tap on a planned step.", &[], "/api/tree/demo/step/root/approve", ""),
+    p("/api/tree/<project>/step/<id>/approve", "weighty", "Approve a planned step, as the Approve tap does.", &[("rev", "string", false)], "/api/tree/demo/step/root/approve", ""),
     p("/api/tree/<project>/step/<id>/answer", "light", "The user's answer to a step that waits.", &[("text", "string", true)], "/api/tree/demo/step/root/answer", "{}"),
-    p("/api/tree/approve-batch", "never", "The user's one tap approving several in-repo plans.", &[("steps", "array", true)], "/api/tree/approve-batch", "{}"),
-    p("/api/wait-item/<project>/<id>/done", "never", "The page's Done on an item of plan/waiting.jsonl.", &[], "/api/wait-item/demo/x/done", ""),
+    p("/api/tree/approve-batch", "weighty", "Approve several in-repo plans at once.", &[("steps", "array", true)], "/api/tree/approve-batch", "{}"),
+    p("/api/wait-item/<project>/<id>/done", "light", "Mark an item of plan/waiting.jsonl done.", &[], "/api/wait-item/demo/x/done", ""),
     g("/api/loop/<project>/decisions", "view", "What the loop's stand-in decided and parked for a project.", "/api/loop/demo/decisions"),
     p("/api/loop/<project>", "weighty", "Switch a project's loop on until a time (at most 24 h ahead) or off.", &[("on", "boolean", true), ("until", "number", false)], "/api/loop/demo", "{}"),
     p("/api/loop/<project>/overrule", "light", "Overrule a loop decision, or answer a parked question.", &[("id", "string", true), ("text", "string", false)], "/api/loop/demo/overrule", "{}"),
@@ -115,7 +132,7 @@ pub static ROUTES: &[Route] = &[
     p("/api/connector/check", "never", "Check a sign-in code.", &[("req_id", "string", true), ("code", "string", true)], "/api/connector/check", "{}"),
     p("/api/connector/disconnect", "weighty", "Disconnect the phone connector.", &[], "/api/connector/disconnect", ""),
     p("/api/connector/act", "weighty", "Turn the voice `act` tool on or off.", &[("on", "boolean", true)], "/api/connector/act", "{}"),
-    p("/api/connector/answer-by-voice", "never", "Turn the switch Answer by voice on or off (the page only).", &[("on", "boolean", true)], "/api/connector/answer-by-voice", "{}"),
+    p("/api/connector/answer-by-voice", "weighty", "Turn the switch Answer by voice on or off.", &[("on", "boolean", true)], "/api/connector/answer-by-voice", "{}"),
     p("/api/voice-question/ask", "never", "A Claude hook holds a selector question for a voice answer (this PC only).", &[("session_id", "string", true), ("tool_use_id", "string", true), ("questions", "array", true)], "/api/voice-question/ask", "{}"),
     p("/api/voice-question/<id>/answer", "light", "Answer a held selector question: one option label for each question.", &[("answers", "object", true)], "/api/voice-question/0000000000000000/answer", "{}"),
     p("/api/away", "weighty", "Turn away mode on (with a return time) or off.", &[("on", "boolean", true), ("return", "string", false), ("note", "string", false)], "/api/away", "{}"),
@@ -149,12 +166,21 @@ pub static ROUTES: &[Route] = &[
     p("/api/needs-ok/<job>", "weighty", "Make a held job wait for a Start.", &[], "/api/needs-ok/0101-100000-aaa1", ""),
 ];
 
-/// The table as the JSON `GET /api/routes` answers.
+/// [`to_json_for`] with the default config.
 pub fn to_json() -> Value {
+    to_json_for(false)
+}
+
+/// The table as the JSON `GET /api/routes` answers, with the config key `voice_acts_need_tap` as `need_tap`. A route whose voice
+/// ask waits for the user's tap carries `"tap": true`.
+pub fn to_json_for(need_tap: bool) -> Value {
     let routes: Vec<Value> = ROUTES
         .iter()
         .map(|r| {
-            let mut v = json!({"method": r.method, "path": r.path, "kind": r.kind, "weight": r.weight, "purpose": r.purpose, "example": r.example});
+            let mut v = json!({"method": r.method, "path": r.path, "kind": r.kind, "weight": weight(r, need_tap), "purpose": r.purpose, "example": r.example});
+            if waits_for_tap(r, need_tap) {
+                v["tap"] = json!(true);
+            }
             if !r.query.is_empty() {
                 v["query"] = json!(r.query);
             }

@@ -36,7 +36,7 @@ fn fx(name: &str) -> Fx {
     std::fs::write(dir.join("roster.md"), "| Session title | Responsible | Message when |\n|---|---|---|\n| Alpha | a | b |\n").unwrap();
     let rec = json!({"id": HELD, "state": "held", "submitted": 1.0, "name": "alpha dev fields", "cmd": "true", "project": "alpha_main"});
     std::fs::write(dir.join(format!("state/jobs/{HELD}.json")), rec.to_string()).unwrap();
-    let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\n", dir.display());
+    let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\nvoice_acts_need_tap = true\n", dir.display());
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
     let mut app = App::new(Ctx::with_config(cfg, dir.clone()));

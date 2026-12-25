@@ -7,7 +7,7 @@ use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::web::http::{Peer, Req};
 use job::web::idle::Decision;
-use job::web::route_list::ROUTES;
+use job::web::route_list::{weight, ROUTES};
 use job::web::routes::{handle, wants_body};
 use job::web::sample::Sample;
 use job::web::App;
@@ -52,7 +52,7 @@ fn fx_url(name: &str, wait: Duration, url: Option<String>) -> Fx {
     std::fs::create_dir_all(dir.join("state/connector")).unwrap();
     std::fs::create_dir_all(dir.join("Code/demo/plan")).unwrap();
     std::fs::write(dir.join("Code/demo/correspondence.md"), "# Demo\n").unwrap();
-    let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\n", dir.display());
+    let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\nvoice_acts_need_tap = true\n", dir.display());
     let toml = match url {
         Some(u) => format!("{toml}voice_call_url = \"{u}\"\n"),
         None => toml,
@@ -281,7 +281,7 @@ fn only_the_page_turns_the_switch_on_and_voice_never_writes_it() {
     let (_, v) = f.send(request("POST", "/api/connector/run", Some(&json!({"method": "POST", "path": "/api/connector/answer-by-voice", "body": {"on": true}})), h, peer()));
     assert_eq!(v["state"], json!("refused"), "{v}");
     assert!(!f.dir.join("state/connector/voiceq.json").exists());
-    let weight = |p: &str| ROUTES.iter().find(|r| r.path == p).unwrap().weight;
+    let weight = |p: &str| weight(ROUTES.iter().find(|r| r.path == p).unwrap(), true);
     assert_eq!(weight("/api/connector/answer-by-voice"), "never");
     assert_eq!(weight("/api/voice-question/ask"), "never");
     assert_eq!(weight("/api/voice-question/<id>/answer"), "light");
@@ -302,7 +302,7 @@ fn voice_may_answer_a_waiting_step_but_not_approve_one() {
     assert_eq!(v["status"], json!(200), "{v}");
     let written: Value = serde_json::from_str(std::fs::read_to_string(&tree).unwrap().lines().nth(1).unwrap()).unwrap();
     assert_eq!(written["reply"]["text"], json!("left"));
-    assert_eq!(ROUTES.iter().find(|r| r.path == "/api/tree/<project>/step/<id>/approve").unwrap().weight, "never");
+    assert_eq!(weight(ROUTES.iter().find(|r| r.path == "/api/tree/<project>/step/<id>/approve").unwrap(), true), "never");
 }
 
 /// A root and one waiting step `c`: a harmless one, with `change` laid over it (the words are from the hook's list).

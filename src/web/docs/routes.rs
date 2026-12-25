@@ -225,7 +225,7 @@ fn loop_post(app: &Arc<App>, req: &Req, part: &str, overrule: bool) -> Out {
         _ => return refuse(400, "`text` must be text"),
     };
     let by = if crate::web::routes::actor(req) == crate::web::routes::PAGE_ACTOR { By::Tap } else { By::Voice };
-    match crate::loops::web::overrule(cfg, &name, &dir, id, said, by) {
+    match crate::loops::web::overrule(cfg, &name, &dir, id, said, by, cfg.voice_acts_need_tap) {
         Ok((message, session)) => {
             app.wake();
             Out::json(200, &json!({"ok": true, "told_now": tell_idle(app, req, &[session], "Overrule", &message)}))
@@ -300,7 +300,7 @@ pub fn post(app: &Arc<App>, req: &Req) -> Option<Out> {
             Ok(b) => b,
             Err(o) => return Some(o),
         };
-        let out = super::tree::batch(docs, &body);
+        let out = super::tree::batch(docs, req, &body);
         app.wake();
         return Some(out);
     }
@@ -320,7 +320,7 @@ pub fn post(app: &Arc<App>, req: &Req) -> Option<Out> {
             return Some(super::tree::answer(docs, req, &m[1], &m[2]));
         }
         return Some(match page_body(app, req, super::tree::ANSWER_BODY_MAX) {
-            Ok(body) => super::tree::approve(docs, &body, &m[1], &m[2]),
+            Ok(body) => super::tree::approve(docs, req, &body, &m[1], &m[2]),
             Err(o) => o,
         });
     }

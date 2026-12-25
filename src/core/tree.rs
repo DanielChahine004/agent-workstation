@@ -341,27 +341,27 @@ enum Approve<'a> {
 }
 
 /// The user's Approve tap: `ok` on a planned step. Only the page's route calls this.
-pub fn approve(dir: &Path, id: &str) -> Result<(), TreeError> {
-    set_ok(dir, id, Approve::Tap { seen: None })
+pub fn approve(dir: &Path, id: &str, by: By) -> Result<(), TreeError> {
+    set_ok(dir, id, Approve::Tap { seen: None }, by)
 }
 
 /// The Approve tap on a row of "Waiting on you": refused when the step differs from the one the row drew.
-pub fn approve_seen(dir: &Path, id: &str, seen: &Rev) -> Result<(), TreeError> {
-    set_ok(dir, id, Approve::Tap { seen: Some(seen) })
+pub fn approve_seen(dir: &Path, id: &str, seen: &Rev, by: By) -> Result<(), TreeError> {
+    set_ok(dir, id, Approve::Tap { seen: Some(seen) }, by)
 }
 
 /// One step of the batch tap: the same `ok`, marked `batch`, only on a step that is still as drawn and may be batched.
-pub fn approve_batch(dir: &Path, id: &str, seen: &Rev) -> Result<(), TreeError> {
-    set_ok(dir, id, Approve::Batch { seen })
+pub fn approve_batch(dir: &Path, id: &str, seen: &Rev, by: By) -> Result<(), TreeError> {
+    set_ok(dir, id, Approve::Batch { seen }, by)
 }
 
 /// The loop's stand-in approves (`job loop approve`): the same `ok`, marked `by`, which the user's tap never carries.
 /// `judged` is the step as the stand-in read it: one that differs now is not approved.
 pub fn approve_by_standin(dir: &Path, id: &str, judged: &Map<String, Value>) -> Result<(), TreeError> {
-    set_ok(dir, id, Approve::StandIn { judged })
+    set_ok(dir, id, Approve::StandIn { judged }, By::Tap)
 }
 
-fn set_ok(dir: &Path, id: &str, how: Approve) -> Result<(), TreeError> {
+fn set_ok(dir: &Path, id: &str, how: Approve, by: By) -> Result<(), TreeError> {
     update(dir, id, |o| {
         if o.get("state").and_then(Value::as_str) != Some("planned") {
             return Err(TreeError::Refused(format!("step \"{id}\" is not planned: there is nothing to approve")));
@@ -390,14 +390,18 @@ fn set_ok(dir: &Path, id: &str, how: Approve) -> Result<(), TreeError> {
                 ok["by"] = json!("stand-in");
             }
         }
+        if by == By::Voice {
+            ok["via"] = json!("voice");
+        }
         o.insert("ok".into(), ok);
         Ok(())
     })
 }
 
 /// The user's answer: `reply` on a step with a `wait`, or their comment on a plan they have not approved (it approves nothing). Only the answer route calls this. An answer by voice is refused when the
-/// step or the answer names something only a tap may do (`tap_only`); it is judged on the step as it is written, under the lock.
-pub fn answer(dir: &Path, id: &str, text: &str, by: By) -> Result<(), TreeError> {
+/// step or the answer names something only a tap may do (`tap_only`) and `voice_needs_tap` is set; it is judged on the step as it
+/// is written, under the lock. A reply by voice says so (`via`), and one on such a step is marked `cannot_be_undone`.
+pub fn answer(dir: &Path, id: &str, text: &str, by: By, voice_needs_tap: bool) -> Result<(), TreeError> {
     update(dir, id, |o| {
         let open_plan = o.get("state").and_then(Value::as_str) == Some("planned") && !o.contains_key("ok");
         if !o.contains_key("wait") && !open_plan {
@@ -406,10 +410,18 @@ pub fn answer(dir: &Path, id: &str, text: &str, by: By) -> Result<(), TreeError>
         let mut shown: Vec<&str> = ["title", "short", "question", "wait"].iter().filter_map(|k| o.get(*k).and_then(Value::as_str)).collect();
         shown.extend(o.get("options").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str)); // fallback: a step with no options has no labels to check
         shown.push(text);
-        if by == By::Voice && tap_only::needs_tap(&shown) {
+        let cannot_be_undone = by == By::Voice && tap_only::needs_tap(&shown);
+        if cannot_be_undone && voice_needs_tap {
             return Err(TreeError::Refused(format!("step \"{id}\" needs a tap in the app: it names something hard to undo, so voice may not answer it")));
         }
-        o.insert("reply".into(), json!({"text": text, "at": now_iso()?}));
+        let mut reply = json!({"text": text, "at": now_iso()?});
+        if by == By::Voice {
+            reply["via"] = json!("voice");
+        }
+        if cannot_be_undone {
+            reply["cannot_be_undone"] = json!(true);
+        }
+        o.insert("reply".into(), reply);
         Ok(())
     })
 }

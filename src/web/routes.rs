@@ -28,7 +28,7 @@ pub const VOICE_HEADER: &str = "X-Voice-Run";
 /// Who acted, for a record that has a "by" field, when the page's own button was pressed.
 pub const PAGE_ACTOR: &str = "the dashboard";
 
-/// Who acted: the page, or voice (`voice`, or `voice, approved on the dashboard page` for an act the user tapped).
+/// Who acted: the page, or voice (`voice` on the spoken yes, or `voice, approved on the dashboard page` for an act the user tapped).
 pub fn actor(req: &Req) -> &str {
     req.header(VOICE_HEADER).unwrap_or(PAGE_ACTOR) // fallback: a request without the voice mark is the page's own
 }
@@ -146,7 +146,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         "/api/status" => status(app, req),
         "/api/voice-acts" => super::voice_act::list(app, req), // the acts voice waits to run: the Map's card
         p if p.starts_with("/api/connector/pending/") => super::voice_act::pending_route(app, req, p), // the connector's guard, not the page's
-        "/api/routes" => Out::json(200, &super::route_list::to_json()).header("Cache-Control", "no-cache"),
+        "/api/routes" => Out::json(200, &super::route_list::to_json_for(app.ctx.cfg.voice_acts_need_tap)).header("Cache-Control", "no-cache"),
         "/api/setup" => super::setup::get(app),
         "/api/versions" => super::versions::get(app),
         "/api/commands" => super::commands::list(app),

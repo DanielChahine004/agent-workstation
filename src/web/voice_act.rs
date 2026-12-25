@@ -2,10 +2,12 @@
 //! to press a button of the app; this server alone decides, from its own route list (`route_list::ROUTES`), what happens:
 //! 1. the guard (loopback peer, Host, `X-Connector-Secret`) as for `deliver`; a failed check runs nothing;
 //! 2. the "Voice may act" switch (`act.json`, written by `dash_act_set`) must be on;
-//! 3. the route must be in the list with kind `action` and a weight other than `never`;
-//! 4. `light`: the route runs now; `weighty`: the act is stored under `<state>/connector/pending/` and waits up to 5 minutes for the
-//!    user's tap on the Map card (`GET /api/voice-acts`, `POST /api/voice-acts/<id>/approve|refuse`; page rules plus a page token,
-//!    and never the connector secret).
+//! 3. the route must be in the list with kind `action` and a weight other than `never` (`route_list::weight`);
+//! 4. `light`: the route runs now. `weighty`: the act is recorded under `<state>/connector/pending/` and runs now too, on the
+//!    read-back and spoken yes the voice server owns (the user, 25 Dec 2026), except where `route_list::waits_for_tap` says it
+//!    waits up to 5 minutes for the user's tap on the Map card (`GET /api/voice-acts`, `POST /api/voice-acts/<id>/approve|refuse`;
+//!    page rules plus a page token, and never the connector secret): sign-in and new devices, and every weighty act with the
+//!    config key `voice_acts_need_tap`.
 //!
 //! A route runs through the router's own handler with a request built here: the Host and CSRF header of the page, the same-origin mark,
 //! a page token minted here when the route lists a `token` key (a `token` or `typed` the connector sent is dropped), and the header
@@ -14,7 +16,7 @@
 
 use super::connector::{answer, guard_checks, odd_chars, voice_text, Store, ACT_FILE};
 use super::http::{Out, Req};
-use super::route_list::{Route, ROUTES};
+use super::route_list::{waits_for_tap, weight, Route, ROUTES};
 use super::routes::{read_body, VOICE_HEADER};
 use super::App;
 use crate::core::state::{remove_file, write_atomic, Mode};
@@ -26,7 +28,7 @@ use std::sync::Arc;
 /// The routes that read a page token from the header `X-Page-Token`.
 const TOKEN_HEADER_ROUTES: [&str; 2] = ["/api/session/go", "/api/session/new"];
 /// The routes that read a page token from the body: the server mints one for a run it builds itself.
-const TOKEN_ROUTES: [&str; 4] = ["/api/say", "/api/say-all", "/api/upstream/tell", "/api/connector/act"];
+const TOKEN_ROUTES: [&str; 7] = ["/api/say", "/api/say-all", "/api/upstream/tell", "/api/connector/act", "/api/connector/answer-by-voice", "/api/tree/<project>/step/<id>/approve", "/api/tree/approve-batch"];
 /// How long a weighty act waits for the tap.
 pub const TTL_S: f64 = 300.0;
 /// Finished or expired acts are kept this long, then removed.
@@ -62,7 +64,7 @@ fn pattern_matches(pattern: &str, path: &str) -> bool {
 
 /// The route a request names, else why not. Every list entry that matches must be an action that is not `never` (a path two entries
 /// share is judged by the stricter one).
-fn classify(method: &str, target: &str) -> Result<&'static Route, String> {
+fn classify(method: &str, target: &str, need_tap: bool) -> Result<&'static Route, String> {
     if !target.starts_with('/') || target.contains('#') || target.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(format!("no route {method} {target}"));
     }
@@ -72,7 +74,7 @@ fn classify(method: &str, target: &str) -> Result<&'static Route, String> {
     if let Some(r) = hits.iter().find(|r| r.kind != "action") {
         return Err(format!("{method} {} is not an action ({}), so voice cannot run it", r.path, r.kind));
     }
-    if let Some(r) = hits.iter().find(|r| r.weight == "never") {
+    if let Some(r) = hits.iter().find(|r| weight(r, need_tap) == "never") {
         return Err(format!("{method} {} is weight never: voice may not run it", r.path));
     }
     let route = hits.iter().find(|r| r.weight == "weighty").unwrap_or(first); // fallback: no weighty entry among the matches: the first entry (all are actions that are not never)
@@ -150,9 +152,15 @@ fn title_for(path: &str, purpose: &str, body: &Map<String, Value>) -> String {
     }
 }
 
-/// The card's title for an act now: `title_for`, and a held job named by a stop reads "cancel a held job".
+/// The card's title for an act now: `title_for`; a held job named by a stop reads "cancel a held job", and a step or waiting item
+/// is named.
 fn card_title(app: &Arc<App>, target: &str, purpose: &str, body: &Map<String, Value>) -> String {
     let path = target.split('?').next().expect("a split has a first piece");
+    match path.split('/').collect::<Vec<_>>().as_slice() {
+        ["", "api", "tree", project, "step", id, "approve"] => return format!("approve the plan {project}/{id}"),
+        ["", "api", "wait-item", project, id, "done"] => return format!("mark {project}/{id} done"),
+        _ => {}
+    }
     if path.starts_with("/api/stop/") {
         if let Some(id) = path.rsplit('/').next().filter(|i| crate::core::record::is_job_id(i)) {
             if matches!(app.ctx.state.read_job_opt(id), Ok(Some(j)) if j.state() == "held") {
@@ -406,7 +414,8 @@ fn decide(app: &Arc<App>, p: &Map<String, Value>, port: u16, now: f64) -> Result
     let (Some(method), Some(target)) = (p.get("method").and_then(Value::as_str), p.get("path").and_then(Value::as_str)) else {
         return Ok(refused(400, "send method and path as text"));
     };
-    let route = match classify(method, target) {
+    let need_tap = app.ctx.cfg.voice_acts_need_tap;
+    let route = match classify(method, target, need_tap) {
         Ok(r) => r,
         Err(why) => return Ok(refused(200, &why)),
     };
@@ -430,8 +439,24 @@ fn decide(app: &Arc<App>, p: &Map<String, Value>, port: u16, now: f64) -> Result
     let id = new_id()?;
     let expires = now + TTL_S;
     let rec = json!({"id": id, "method": method, "path": target, "body": body, "created": now, "expires": expires, "state": "waiting",
-                     "port": port, "status": null, "result": null, "why": null});
-    let Value::Object(rec) = rec else { unreachable!("a JSON object literal") };
+                     "by": "voice", "port": port, "status": null, "result": null, "why": null});
+    let Value::Object(mut rec) = rec else { unreachable!("a JSON object literal") };
+    if !waits_for_tap(route, need_tap) {
+        // the spoken yes is the approval: the same record, written as running before the route runs so a failed write stops it
+        rec.insert("state".into(), json!("running"));
+        rec.insert("run_started".into(), json!(now));
+        rec.insert("run_server".into(), json!(app.started));
+        let write = |rec: &Map<String, Value>| s.lock().and_then(|_lock| Acts { s: &s }.write(&id, rec));
+        write(&rec)?;
+        log_run(app, &card_title(app, target, route.purpose, &body), now)?;
+        let (status, result) = execute(app, route, target, body, "voice", port);
+        app.wake();
+        rec.insert("state".into(), json!("done"));
+        rec.insert("status".into(), json!(status));
+        rec.insert("result".into(), result.clone());
+        write(&rec)?;
+        return Ok(answer(200, json!({"state": "done", "id": id, "status": status, "result": result})));
+    }
     let _lock = s.lock()?;
     Acts { s: &s }.write(&id, &rec)?;
     eprintln!("job serve: voice act: {method} {} waits for a tap", target.split('?').next().expect("a first piece"));
@@ -526,7 +551,7 @@ pub fn list(app: &Arc<App>, req: &Req) -> Out {
         .filter(|r| matches!(state_of(r), "waiting" | "running"))
         .map(|r| {
             let (method, path) = (r.get("method").and_then(Value::as_str).unwrap_or(""), r.get("path").and_then(Value::as_str).unwrap_or("")); // fallback: a stored act always holds its method and path; the route is looked up again just below
-            let route = classify(method, path).ok(); // fallback: an act whose route is no longer listed shows no purpose
+            let route = classify(method, path, app.ctx.cfg.voice_acts_need_tap).ok(); // fallback: an act whose route is no longer listed shows no purpose
             let purpose = route.map(|r| r.purpose).unwrap_or(""); // fallback: an act whose route is no longer listed shows no purpose
             let body = r.get("body").and_then(Value::as_object).cloned().unwrap_or_default(); // fallback: a stored act without a body shows none
             let text = route.map(|rt| shown(rt, &body, path)).unwrap_or_default(); // fallback: an act whose route is no longer listed shows no text
@@ -620,7 +645,7 @@ fn answer_act(app: &Arc<App>, id: &str, approve: bool, now: f64) -> Out {
     }
     // 2. outside the lock (the route may write the connector's files itself): run it, then store the outcome
     let (method, target) = (rec["method"].as_str().unwrap_or(""), rec["path"].as_str().unwrap_or("")); // fallback: an act without method or path fails classify just below and is refused with the cause
-    let route = match classify(method, target) {
+    let route = match classify(method, target, app.ctx.cfg.voice_acts_need_tap) {
         Ok(r) => r,
         Err(why) => return store_outcome(&s, id, rec, "refused", None, None, Some(&why), 409),
     };

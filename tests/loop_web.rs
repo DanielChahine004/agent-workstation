@@ -22,7 +22,12 @@ fn now() -> f64 {
 }
 
 impl Fx {
+    /// With `voice_acts_need_tap`, the rule before 25 Dec 2026.
     fn new(name: &str) -> Fx {
+        Fx::with(name, "voice_acts_need_tap = true\n")
+    }
+
+    fn with(name: &str, extra: &str) -> Fx {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("loop_web").join(name);
         let _ = std::fs::remove_dir_all(&dir);
         for d in ["state/jobs", "Code/alpha", "Code/bare"] {
@@ -32,7 +37,7 @@ impl Fx {
         std::fs::write(dir.join("Code/alpha/correspondence.md"), "# Alpha\n").unwrap();
         std::fs::write(dir.join("Code/alpha/CLAUDE.md"), "## Objective\nObjective: a.\nConstraints: b.\nMeasures: c.\n").unwrap();
         std::fs::write(dir.join("Code/bare/correspondence.md"), "# Bare\n").unwrap();
-        let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\n", dir.display());
+        let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\n{extra}", dir.display());
         let home = dir.display().to_string();
         let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
         let app = Arc::new(App::new(Ctx::with_config(cfg, dir.clone())));
@@ -172,6 +177,16 @@ fn only_the_first_switch_on_starts_the_sessions() {
     assert!(on(2.0)["told_now"].is_null(), "a new end time tells nobody");
     let text = job::loops::web::start_message("alpha", &f.dir.join("Code/alpha"), now() + 60.0).unwrap();
     assert!(text.contains("The loop is on for alpha until") && text.contains("Code/alpha"), "{text}");
+}
+
+#[test]
+fn voice_answers_a_parked_question_that_names_a_merge() {
+    let f = Fx::with("voice_merge", "");
+    f.switch_on();
+    f.record(parked("Merge branch x?"));
+    let (_, a) = f.ask("GET", "/api/loop/alpha/decisions", "");
+    let (code, out) = f.ask_as(Some("voice"), "POST", "/api/loop/alpha/overrule", &json!({"id": a["records"][0]["id"], "text": "yes"}).to_string());
+    assert_eq!(code, 200, "{out}");
 }
 
 #[test]

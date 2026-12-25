@@ -501,6 +501,10 @@ pub fn serve(mut ctx: Ctx, host: &str, port: u16) -> Res<i32> {
         super::tell::start(&app).map_err(|e| Fail::Msg(format!("job serve: {e}")))?;
         super::apps::start_loops(&app, addr).map_err(Fail::Msg)?;
         super::health::set_addr(addr);
+        if testrun::allowed(Outside::Claude) {
+            let app = Arc::clone(&app);
+            std::thread::Builder::new().name("auto-sessions".into()).spawn(move || super::agents_api::auto_sessions_loop(app)).map_err(|e| Fail::Msg(format!("job serve: cannot start a thread: {e}")))?;
+        }
         let mut table = timer_table(&app);
         table.extend(super::upstream::handlers::timers(&app));
         let timers = Timers::new(app.ctx.state.dir(), table);

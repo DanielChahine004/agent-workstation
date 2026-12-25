@@ -200,6 +200,38 @@ pub fn session_go_get(app: &Arc<super::App>) -> Out {
     }
 }
 
+/// Starts the sessions `job session propose` marked to start by themselves; nothing with the config key `session_needs_go`.
+pub fn auto_sessions(app: &Arc<super::App>) -> Result<(), SgError> {
+    if app.ctx.cfg.session_needs_go {
+        return Ok(());
+    }
+    let store = Store { paths: &app.go_paths };
+    if store.start_auto(&app.go_hooks, &when::now)? {
+        app.wake();
+    }
+    Ok(())
+}
+
+/// How often the server looks for a session to start.
+const AUTO_SESSION_S: u64 = 2;
+
+/// The thread of `job serve` that runs [`auto_sessions`].
+pub fn auto_sessions_loop(app: Arc<super::App>) {
+    let mut said = String::new();
+    loop {
+        match auto_sessions(&app) {
+            Ok(()) => said.clear(),
+            // said once, not every round
+            Err(e) if e.msg != said => {
+                eprintln!("job serve: starting a proposed session: {e}");
+                said = e.msg;
+            }
+            Err(_) => {} // fallback: the same error as the last one logged is not logged again
+        }
+        std::thread::sleep(std::time::Duration::from_secs(AUTO_SESSION_S));
+    }
+}
+
 /// `POST /api/session/{go,new,dismiss}` (the Host and CSRF checks are the caller's).
 pub fn session_post(app: &Arc<super::App>, req: &Req, path: &str) -> Out {
     let Some(n) = req.content_length else { return Out::text(411, "length required") };

@@ -87,9 +87,15 @@ The state folder carries a format number (`format` in it). A version that reads 
 3. Others add your fork with `job version fork add you/repo` (or the box on the Versions page). Your release then hangs below the main release it is based on: the highest main tag that your tag starts with, else the tag your notes name (`Based on v0.3.0`), else it is listed at the bottom as "base unknown".
 4. A fresh install of your fork: `curl -fsSL https://github.com/you/repo/releases/latest/download/install.sh | sh`; any install takes `--version TAG` and `--repo OWNER/REPO` (`... | sh -s -- --version v0.3.0 --repo you/repo`).
 
-Voice actions: when "Voice may act" is on, the phone connector may ask the dashboard (`POST /api/connector/run`) to press a button; a light button runs at once, a weighty one waits for your tap on the Map card for 5 minutes, and anything `never` in `/api/routes` is refused.
+Voice actions: when "Voice may act" is on, the phone connector may ask the dashboard (`POST /api/connector/run`) to press a button; a light button runs at once, a weighty one runs at once too (the voice server reads it back and waits for your spoken yes), and anything `never` in `/api/routes` is refused. Sign-in and new devices stay with your tap: approving a phone sign-in is never voice's, and a Claude sign-in or adding the phone (`"tap": true` in `/api/routes`) waits 5 minutes for your tap on the Map card.
 
 Answer by voice: with that switch on (beside "Voice may act"; on until you turn it off), and a call that hears questions or a phone-connector request in the last 5 minutes, a session's selector question is held up to 2 minutes (`POST /api/voice-question/ask`, from a `PreToolUse` hook of `AskUserQuestion` on this PC), listed in `questions.open` with `id` and `voice_until`, and answered by `POST /api/voice-question/<id>/answer`.
+
+A helper session a session asks for (`job session propose`) is started by the dashboard by itself. The Go card stays for one that could not start (the card says why) and for one proposed before this rule. One proposed while the dashboard is down starts when it is next up.
+
+Two config keys (`~/.config/job/config.toml`, read at the dashboard's start) take those taps back:
+- `voice_acts_need_tap = true` (`JOB_VOICE_ACTS_NEED_TAP`; default false): restores the tap for every weighty voice act and for a question or step naming a merge, deletion, force-push or upstream post, and closes step approval, a waiting item's Done and the "Answer by voice" switch to voice.
+- `session_needs_go = true` (`JOB_SESSION_NEEDS_GO`; default false): restores the Go tap before a proposed session starts.
 
 A loop's stand-in leaves a question to you only while the switch is on and a call is live; a recent connector request does not count. Config key `voice_call_url` (`JOB_VOICE_CALL_URL`): the voice server's address that answers GET with `{"live": bool, "questions_heard": bool, "t": unix seconds}`, within 2 s. Without the key, or without such an answer, no call counts as live (logged as a fallback).
 

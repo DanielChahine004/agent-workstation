@@ -1,5 +1,6 @@
-//! The Go card: an agent proposes a Claude session (`job session propose`), the user taps Go on the Map, the session starts on the PC
-//! (job.py `sg_*`, `tests/test_session_go.py`, and `plan/specs/stage4_go_card_notes.md`). Only the dashboard's own POST starts a record:
+//! The Go card: an agent proposes a Claude session (`job session propose`) and the dashboard starts it on the PC (the user, 25 Dec
+//! 2026); with the config key `session_needs_go`, or when it could not start by itself, the user taps Go on the Map
+//! (job.py `sg_*`, `tests/test_session_go.py`, and `plan/specs/stage4_go_card_notes.md`). Only the dashboard server starts a record:
 //! no command-line command does. Every rule is checked when the record is proposed and again at launch (the state file is not trusted).
 //!
 //! Nothing here starts a process by itself in a test: the launcher, the watcher and the clock are passed in.
@@ -369,6 +370,45 @@ impl Store<'_> {
             self.save(&recs)?;
         }
         self.run_launch(&rec, run, now)
+    }
+
+    /// Starts every ready record marked `auto`, one at a time. One that does not start goes back to `ready` without the mark,
+    /// with the reason in `error` and on the card (`why`), so the user's Go can try it. True when any record was claimed.
+    pub fn start_auto(&self, run: &Hooks, now: &dyn Fn() -> f64) -> Result<bool, SgError> {
+        let mut any = false;
+        loop {
+            let rec = {
+                let _l = self.lock()?;
+                let mut recs = self.load()?;
+                let Some(r) = recs.iter_mut().find(|r| s_of(r, "status") == Some("ready") && r.get("auto") == Some(&Value::Bool(true))) else { return Ok(any) };
+                let o = r.as_object_mut().expect("a record is an object");
+                o.remove("auto");
+                o.insert("status".into(), json!("starting"));
+                o.insert("claimed_t".into(), json!(now()));
+                let rec = r.clone();
+                self.save(&recs)?;
+                rec
+            };
+            any = true;
+            let out = self.run_launch(&rec, run, now)?;
+            if s_of(&out, "status") == Some("failed") {
+                self.back_to_ready(&out)?;
+            }
+        }
+    }
+
+    fn back_to_ready(&self, failed: &Value) -> Result<(), SgError> {
+        let _l = self.lock()?;
+        let mut recs = self.load()?;
+        for r in recs.iter_mut().filter(|r| s_of(r, "id") == s_of(failed, "id")) {
+            let error = s_of(r, "error").unwrap_or("no reason recorded").to_string(); // fallback: a failed record always holds its error
+            let why = format!("did not start by itself: {} | {}", bad_text().replace_all(&error, " "), s_of(r, "why").unwrap_or("")); // fallback: a record with no reason adds none
+            let o = r.as_object_mut().expect("a record is an object");
+            o.insert("status".into(), json!("ready"));
+            o.insert("why".into(), json!(why));
+            o.remove("done_t");
+        }
+        self.save(&recs)
     }
 
     /// Launch the record claimed under the lock; the launcher re-checks it. Records the result.

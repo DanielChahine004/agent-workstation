@@ -1,4 +1,4 @@
-//! `job session propose|ls|dismiss` (job.py `cmd_session`). No command starts a record: only the dashboard's own POST does.
+//! `job session propose|ls|dismiss` (job.py `cmd_session`). No command starts a record: only the dashboard server does.
 
 use super::{Store, SgError};
 use crate::cli::args::{parse, Parsed, Stop, SESSION_DISMISS, SESSION_LS, SESSION_PROPOSE};
@@ -68,7 +68,14 @@ pub fn cmd_session(ctx: &Ctx, args: &[String]) -> Res<i32> {
             let g = |d: &str| p.val(d).expect("checked");
             let r = store.propose(g("title"), g("place"), g("dir"), g("model"), p.val("mode").unwrap_or("auto"), p.val("why").unwrap_or(""), p.val("by").unwrap_or(""), &prompt, when::now()).map_err(fail)?; // fallback: --mode is optional, "auto" by default, as Python
             let s = |k: &str| r[k].as_str().unwrap_or("").to_string(); // fallback: a record field that is not text shows as empty text
-            println!("{}  ready: {} ({} {}, {}, {}); the user starts it with Go on the dashboard", s("id"), s("title"), s("place"), s("dir"), s("model"), s("mode"));
+            let how = if ctx.cfg.session_needs_go {
+                "the user starts it with Go on the dashboard"
+            } else {
+                // only a record marked here starts by itself: one proposed before this rule still waits for its Go
+                store.update(&s("id"), &[("auto", serde_json::Value::Bool(true))]).map_err(fail)?;
+                "it starts by itself while the dashboard runs (`job session ls` shows it)"
+            };
+            println!("{}  ready: {} ({} {}, {}, {}); {how}", s("id"), s("title"), s("place"), s("dir"), s("model"), s("mode"));
             Ok(0)
         }
         "ls" => {

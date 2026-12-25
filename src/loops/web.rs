@@ -207,8 +207,9 @@ pub fn start_message(project: &str, dir: &Path, until: f64) -> Result<String, St
 }
 
 /// Mark a record overruled (a parked one: answered). Returns what to tell the session that asked, and
-/// that session. By voice, what names a hard-to-undo act (or hides what it is about) is refused with [`NEEDS_TAP`].
-pub fn overrule(cfg: &Config, project: &str, dir: &Path, id: &str, said: &str, by: By) -> Result<(String, String), String> {
+/// that session. With `voice_needs_tap`, what names a hard-to-undo act (or hides what it is about) is refused to voice with
+/// [`NEEDS_TAP`].
+pub fn overrule(cfg: &Config, project: &str, dir: &Path, id: &str, said: &str, by: By, voice_needs_tap: bool) -> Result<(String, String), String> {
     let said = said.trim();
     if said.chars().count() > TEXT_MAX {
         return Err(format!("at most {TEXT_MAX} characters"));
@@ -218,7 +219,7 @@ pub fn overrule(cfg: &Config, project: &str, dir: &Path, id: &str, said: &str, b
     if r["parked"] == true && said.is_empty() {
         return Err("write your answer: an empty one could be read as a yes".into());
     }
-    if by == By::Voice && [question.as_str(), choice.as_str(), said].iter().any(|t| irreversible(t) || points_elsewhere(t)) {
+    if voice_needs_tap && by == By::Voice && [question.as_str(), choice.as_str(), said].iter().any(|t| irreversible(t) || points_elsewhere(t)) {
         return Err(NEEDS_TAP.into());
     }
     let session = r["session"].as_str().ok_or("the decision names no session")?.to_string();

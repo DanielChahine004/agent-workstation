@@ -226,13 +226,15 @@ fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
     if let Err(why) = check(&ask.questions, answers, Takes::Options) {
         return no(422, &why);
     }
-    // the hook asks no such question, but the server does not rely on it; the ask stays held for the tap
-    if actor(req) != PAGE_ACTOR && needs_tap(&texts_of(&ask.questions)) {
+    // with `voice_acts_need_tap` the ask stays held for the tap; else the spoken yes answers it and the Map line marks it
+    let cannot_be_undone = actor(req) != PAGE_ACTOR && needs_tap(&texts_of(&ask.questions));
+    if cannot_be_undone && app.ctx.cfg.voice_acts_need_tap {
         return no(409, "this question needs a tap in the app: it names something hard to undo, so voice may not answer it");
     }
     // written before the held request is released, so a failed write gives the session no answer
     if actor(req) != PAGE_ACTOR {
-        if let Err(e) = log_run(app, &title(app, ask, answers), now) {
+        let mark = if cannot_be_undone { " (cannot be undone)" } else { "" };
+        if let Err(e) = log_run(app, &format!("{}{mark}", title(app, ask, answers)), now) {
             return no(500, &e);
         }
     }
