@@ -803,7 +803,6 @@ fn a_failed_setup_install_shows_the_last_line_of_its_log() {
 /// A fake `nvidia-smi` first on the server's PATH. It answers from the file `mode`: `good` prints one GPU, anything else
 /// sleeps 6 s, longer than the 4 s a reading may take.
 fn fake_smi(name: &str, mode: &str) -> (PathBuf, String) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("web-smi").join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -813,8 +812,7 @@ fn fake_smi(name: &str, mode: &str) -> (PathBuf, String) {
         "#!/bin/sh\n[ \"$(cat '{}')\" = good ] || exec sleep 6\ncase \"$1\" in --query-gpu=name*) echo 'Fake GPU, 12, 1024, 11264, 41, 30, 20.5, 250.0, 0x0';; esac\n",
         dir.join("mode").display()
     );
-    std::fs::write(&smi, script).unwrap();
-    std::fs::set_permissions(&smi, std::fs::Permissions::from_mode(0o755)).unwrap();
+    job::core::exe::write_exe(&smi, script, 0o755).unwrap();
     let path = format!("{}:/usr/bin:/bin", dir.display());
     (dir, path)
 }
