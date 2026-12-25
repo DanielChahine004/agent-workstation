@@ -924,14 +924,17 @@ mod tests {
     /// included), whose commands had not started.
     #[test]
     fn a_whole_cap_job_starts_when_only_waiting_jobs_hold_memory() {
-        let f = std::sync::Arc::new(fx("exec_mem_whole_cap"));
+        // A small cap: the wait also reads the machine's own free memory, which a test must not depend on.
+        let mut f = fx("exec_mem_whole_cap");
+        f.fake.cap = 600 << 20;
+        let f = std::sync::Arc::new(f);
         for (id, state) in [(B, "waiting"), ("1217-120000-aa03", "queued"), ("1217-120000-aa04", "paused"), ("1217-120000-aa05", "starting")] {
             f.submit(id, "echo w", json!({"state": state, "cgroup": format!("/cg/{id}"), "submitted": 4e9}));
             f.fake.cg_held.lock().unwrap().insert(format!("/cg/{id}"), 100 << 20);
         }
         f.fake.cg_held.lock().unwrap().insert(f.fake.cgroup.clone(), 100 << 20);
         f.fake.held.store(500 << 20, SeqCst); // the five runners above and nothing else
-        f.submit(A, "echo go", json!({"mem_limit": "12G", "submitted": 1.0}));
+        f.submit(A, "echo go", json!({"mem_limit": "600M", "submitted": 1.0}));
         let g = f.clone();
         let stop = std::sync::Arc::new(Stop::default());
         let s = stop.clone();
