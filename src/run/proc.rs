@@ -86,6 +86,16 @@ mod tests {
         assert!(e.to_string().contains("timed out"), "{e}");
     }
 
+    /// A grandchild that holds the pipes (git's slow hook) must not stretch the limit, whether the child ends or is killed.
+    #[test]
+    fn the_limit_holds_when_a_grandchild_keeps_the_pipes() {
+        for script in ["sleep 30; true", "sleep 30 & exit 0"] {
+            let t = Instant::now();
+            let e = run(Command::new("sh").args(["-c", script]), Some(Duration::from_millis(200))).unwrap_err();
+            assert!(e.to_string().contains("timed out") && t.elapsed() < Duration::from_secs(10), "{script}: {e} after {:?}", t.elapsed());
+        }
+    }
+
     #[test]
     fn missing_program_is_an_error() {
         let e = run(&mut Command::new("no-such-program-xyz"), None).unwrap_err();

@@ -63,12 +63,47 @@ impl Fx {
         self.cmd(args).output().expect("run job")
     }
 
+    /// A folder holding a `git` that runs `body` and then the real git; `$3` is the subcommand (`git -C DIR sub`).
+    fn shim(&self, body: &str) -> PathBuf {
+        let dir = self.state.parent().unwrap().join(format!("shim-{}", SEQ.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = Command::new("sh").args(["-c", "command -v git"]).output().unwrap();
+        let script = format!("#!/bin/sh\n{body}\nexec {} \"$@\"\n", text(&real.stdout).trim());
+        job::core::exe::write_exe(&dir.join("git"), &script, 0o755).unwrap();
+        dir
+    }
+
+    /// Put `dir` in front of a registered job's own PATH, which the submitting process and the runner do not have.
+    fn prefix_job_path(&self, id: &str, dir: &Path) {
+        let file = self.state.join("env").join(format!("{id}.json"));
+        let mut env: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        env["PATH"] = Value::String(format!("{}:{}", dir.display(), env["PATH"].as_str().unwrap()));
+        std::fs::write(&file, env.to_string()).unwrap();
+    }
+
+    fn start_and_wait(&self, id: &str) -> String {
+        let o = self.job(&["start", id]);
+        assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+        let w = self.job(&["wait", id]);
+        assert!(w.status.success(), "{}{}", text(&w.stdout), text(&w.stderr));
+        text(&self.job(&["logs", id]).stdout)
+    }
+
     fn submit(&mut self, extra: &[&str], script: &str) -> (Output, String) {
+        self.submit_with_git(None, extra, script)
+    }
+
+    /// As `submit`, with `shim` in front of the submitting process's PATH (and so of the job's).
+    fn submit_with_git(&mut self, shim: Option<&Path>, extra: &[&str], script: &str) -> (Output, String) {
         let mut a = vec!["run", "--why", "commit test", "--step", "none", "--eta", "1m"];
         a.extend_from_slice(extra);
         a.extend_from_slice(&["--", script]);
         // a stale value from a calling job must not reach the command
-        let o = self.cmd(&a).env("JOB_COMMIT", "stale").env("JOB_DIRTY", "stale").output().expect("run job");
+        let mut c = self.cmd(&a);
+        if let Some(dir) = shim {
+            c.env("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()));
+        }
+        let o = c.env("JOB_COMMIT", "stale").env("JOB_DIRTY", "stale").output().expect("run job");
         let id = text(&o.stdout).split_whitespace().next().unwrap_or("").to_string();
         assert_eq!(id.len(), 16, "{}{}", text(&o.stdout), text(&o.stderr));
         self.ids.push(id.clone());
@@ -157,4 +192,93 @@ fn a_git_that_fails_is_warned_about_with_its_cause() {
     let s = fx.show(&id);
     assert!(s["commit"].is_null() && s["commit_why"].as_str().is_some_and(|w| w.contains("rev-parse")), "{s}");
     assert!(text(&fx.job(&["logs", &id]).stdout).contains("### warning: job: no commit recorded"));
+}
+
+const SHOW_ENV: &str = "echo commit=${JOB_COMMIT-unset} dirty=${JOB_DIRTY-unset}";
+
+#[test]
+fn a_tree_edited_between_registration_and_start_keeps_both_dirty_values() {
+    let mut fx = Fx::new("redirty");
+    let head = fx.repo();
+    let (_, id) = fx.submit(&["--hold"], SHOW_ENV);
+    std::fs::write(fx.work.join("fit.py"), "2\n").unwrap();
+    fx.start_and_wait(&id);
+    let s = fx.show(&id);
+    assert_eq!((s["dirty"].as_bool(), s["dirty_submitted"].as_bool(), s["commit_submitted"].as_str()), (Some(true), Some(false), Some(head.as_str())), "{s}");
+}
+
+#[test]
+fn a_git_that_hangs_is_given_up_on_and_the_job_still_runs() {
+    let mut fx = Fx::new("slow");
+    let head = fx.repo();
+    // the sleep is a child that holds git's pipes, as a slow hook does
+    let shim = fx.shim("if [ \"$3\" = status ]; then sleep 120; fi");
+    let t = std::time::Instant::now();
+    let (o, id) = fx.submit_with_git(Some(&shim), &["--wait"], SHOW_ENV);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    assert!(t.elapsed().as_secs() < 90, "{:?}", t.elapsed());
+    let s = fx.show(&id);
+    assert!(s["commit"].as_str() == Some(head.as_str()) && s["dirty"].is_null(), "{s}");
+    assert!(s["commit_why"].as_str().is_some_and(|w| w.contains("timed out")), "{s}");
+}
+
+#[test]
+fn the_start_read_uses_the_jobs_path() {
+    let mut fx = Fx::new("jobpath");
+    fx.repo();
+    let (_, id) = fx.submit(&["--hold"], SHOW_ENV);
+    let other = "a".repeat(40);
+    let shim = fx.shim(&format!("if [ \"$3\" = rev-parse ]; then echo {other}; exit 0; fi"));
+    fx.prefix_job_path(&id, &shim);
+    let log = fx.start_and_wait(&id);
+    assert_eq!(fx.show(&id)["commit"].as_str(), Some(other.as_str()));
+    assert!(log.contains(&format!("commit={other} dirty=0\n")), "{log}");
+}
+
+#[test]
+fn a_failed_read_at_start_keeps_the_registered_commit_and_says_so() {
+    let mut fx = Fx::new("startfail");
+    let head = fx.repo();
+    let (_, id) = fx.submit(&["--hold"], SHOW_ENV);
+    let shim = fx.shim("echo 'fatal: boom' >&2; exit 128");
+    fx.prefix_job_path(&id, &shim);
+    let log = fx.start_and_wait(&id);
+    let s = fx.show(&id);
+    assert_eq!((s["commit"].as_str(), s["dirty"].as_bool(), s["commit_read"].as_str()), (Some(head.as_str()), Some(false), Some("registration")), "{s}");
+    assert!(s["commit_why"].as_str().is_some_and(|w| w.contains("boom")), "{s}");
+    assert_eq!(s["commit_short"].as_str(), Some(format!("{} (read at registration)", &head[..7]).as_str()), "{s}");
+    assert!(log.contains(&format!("commit={head} dirty=0\n")) && log.contains("### warning: job: "), "{log}");
+}
+
+#[test]
+fn a_dangling_git_file_is_a_failure_with_a_warning() {
+    let mut fx = Fx::new("dangling");
+    std::fs::write(fx.work.join(".git"), "gitdir: /nonexistent/worktree\n").unwrap();
+    let (o, id) = fx.submit(&["--wait"], SHOW_ENV);
+    let err = text(&o.stderr);
+    assert!(err.contains("warning: job: no commit recorded") && err.contains("/nonexistent/worktree"), "{err}");
+    let s = fx.show(&id);
+    assert!(s["commit"].is_null() && s["commit_why"].as_str().is_some_and(|w| w.contains("/nonexistent/worktree")), "{s}");
+}
+
+#[test]
+fn a_known_commit_is_kept_when_status_fails() {
+    let mut fx = Fx::new("bare");
+    let head = fx.repo();
+    git(&fx.work, &["config", "core.bare", "true"]); // HEAD reads, `status` has no work tree
+    let (s, log) = fx.run();
+    assert!(s["commit"].as_str() == Some(head.as_str()) && s["dirty"].is_null(), "{s}");
+    assert!(s["commit_why"].as_str().is_some_and(|w| w.contains("work tree")), "{s}");
+    assert!(log.contains(&format!("commit={head} dirty=unset\n")), "{log}");
+}
+
+#[test]
+fn a_status_that_complains_is_not_read_as_clean() {
+    let mut fx = Fx::new("complain");
+    fx.repo();
+    let shim = fx.shim("if [ \"$3\" = status ]; then echo \"warning: could not open 'x': Permission denied\" >&2; exit 0; fi");
+    let (o, id) = fx.submit_with_git(Some(&shim), &["--wait"], SHOW_ENV);
+    assert!(text(&o.stderr).contains("Permission denied"), "{}", text(&o.stderr));
+    let s = fx.show(&id);
+    assert!(s["dirty"].is_null() && s["commit_why"].as_str().is_some_and(|w| w.contains("Permission denied")), "{s}");
 }
