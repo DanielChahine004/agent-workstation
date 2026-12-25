@@ -103,7 +103,7 @@ impl Fx {
     }
 
     fn tap(&self, r: &Value) -> (u16, String) {
-        self.tapped("/api/command/run", &json!({"id": r["id"], "shown": shown_hash(r).unwrap()}))
+        self.tapped("/api/command/run", &json!({"id": r["id"], "shown": shown_hash(r).unwrap(), "wait": true}))
     }
 
     fn card(&self, r: &Value) -> Value {
@@ -133,6 +133,11 @@ impl Fx {
     }
 }
 
+/// The text of the script `clean.sh` on a desk job's card.
+fn script_text(card: &Value) -> &str {
+    card["scripts"].as_array().unwrap().iter().find(|x| x["path"].as_str().unwrap().ends_with("clean.sh")).unwrap_or_else(|| panic!("{card}"))["text"].as_str().unwrap()
+}
+
 const JOB: &str = "0101-100000-aaa1";
 
 // ---------------------------------------------------------------- item 2: conditions and Run all
@@ -149,6 +154,16 @@ fn a_card_that_waits_for_no_jobs_runs_once_none_runs_and_only_if_it_was_tapped()
     let l = f.listed();
     let shown = l["cards"].as_array().unwrap().iter().find(|c| c["id"] == tapped["id"]).unwrap();
     assert_eq!((shown["waits_on"][0]["id"].as_str(), shown["waits_on"][0]["by"].as_str()), (Some(JOB), Some("A session")), "{shown}");
+    // a tap from a page that did not draw the wait arms nothing; nor does a tap written into the cards' file
+    let (c, b) = f.tapped("/api/command/run", &json!({"id": tapped["id"], "shown": shown_hash(&tapped).unwrap()}));
+    assert!(c == 409 && b.contains("waits for jobs"), "{c} {b}");
+    let file = f.dir.join("state/command_cards.json");
+    let mut all: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    for r in all.as_array_mut().unwrap() {
+        r["armed"] = json!({"t": job::core::when::now(), "shown": shown_hash(r).unwrap()});
+    }
+    std::fs::write(&file, all.to_string()).unwrap();
+    assert!(f.card(&tapped)["armed"].is_null() && f.store().due(job::core::when::now()).unwrap().is_empty(), "a tap is kept in the server's memory, never read from a file");
     // a tap while the job runs arms the card and runs nothing
     let (c, b) = f.tap(&tapped);
     assert_eq!(c, 200, "{b}");
@@ -177,6 +192,12 @@ fn a_card_that_waits_for_one_projects_jobs_ignores_the_others() {
     let r = f.file_with("rm -r b", &More { when: When::parse("no-jobs-of=alpha").unwrap(), ..More::default() }).unwrap();
     assert_eq!(f.tap(&r).0, 200);
     assert!(f.card(&r)["armed"].is_object() && f.work.join("b/one.bin").exists());
+    // a job record that cannot be read may be a running job: the card stays
+    put(&f.dir.join("state/jobs/0101-100000-bad1.json"), "{not json");
+    job::web::commands::tick(&f.app);
+    assert!(f.work.join("b/one.bin").exists());
+    f.job(JOB, "done", "alpha");
+    assert!(f.store().due(job::core::when::now()).is_err(), "no-jobs cannot be said while a record is unreadable");
     for bad in ["sometime", "no-jobs-of", "no-jobs-of a/b", "no-jobs-of a b"] {
         assert!(When::parse(bad).is_err(), "{bad}");
     }
@@ -237,6 +258,12 @@ fn run_all_runs_the_ready_cards_in_order_and_stops_at_the_first_failure() {
     let waits = f.file_with("rm -r b", &More { when: When::NoJobs, ..More::default() }).unwrap();
     let (c, b) = f.tapped("/api/command/run-all", &all(&[&first, &waits]));
     assert!(c == 409 && b.contains("waits for jobs"), "{c} {b}");
+    // a card whose condition stops holding after Run all was tapped does not run: the claim looks again
+    f.job(JOB, "done", "alpha");
+    let shown = shown_hash(&waits).unwrap();
+    f.job(JOB, "running", "alpha");
+    assert!(f.store().claim(waits["id"].as_str().unwrap(), &shown, job::core::when::now()).err().unwrap().msg.contains("waits for jobs"));
+    assert!(f.work.join("b/one.bin").exists() && f.card(&waits)["status"] == "ready");
     let mut seen = first.clone();
     seen["title"] = json!("Something else");
     assert_eq!(f.tapped("/api/command/run-all", &all(&[&seen])).0, 409, "a card the user did not see as it is");
@@ -294,7 +321,7 @@ fn a_paste_only_card_is_never_run_and_i_ran_it_is_the_users_tap() {
 #[test]
 fn a_text_that_needs_the_users_hands_is_refused_as_runnable_and_points_to_paste() {
     let f = fx("desk_only");
-    for cmd in ["sudo rm -r a", "rm -r a sudo", "wsl.exe --shutdown", "wsl --shutdown", "rm -r /mnt/c/x/wsl.exe"] {
+    for cmd in ["sudo rm -r a", "rm -r a sudo", "wsl.exe --shutdown", "wsl --shutdown", "rm -r /mnt/c/x/wsl.exe", "wsl -d Ubuntu --shutdown", "wsl -t Ubuntu", "sudo-rs rm -r a", "s\"ud\"o rm -r a", "rm -r 'su'do"] {
         let e = f.file(cmd).unwrap_err();
         assert!(e.msg.contains("--paste"), "{cmd}: {e}");
     }
@@ -386,6 +413,18 @@ fn an_age_based_delete_takes_one_spelling_and_keeps_every_refusal() {
     let state = f.dir.join("state").display().to_string();
     assert!(f.file(&format!("find {state} -type f -mtime +0 -delete")).is_err(), "the workstation's own records");
     assert!(f.file("find /usr/share -type f -mtime +7 -delete").is_err());
+    // a stored count or size that is not the true one is refused, though the list's hash is right
+    let r = f.file("find cache -type f -mtime +7 -delete").unwrap();
+    let file = f.dir.join("state/command_cards.json");
+    let mut all: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let mine = all.as_array_mut().unwrap().iter_mut().find(|x| x["id"] == r["id"]).unwrap();
+    mine["effect"]["bytes"] = json!(1);
+    let forged = mine.clone();
+    std::fs::write(&file, all.to_string()).unwrap();
+    let (c, b) = f.tapped("/api/command/run", &json!({"id": r["id"], "shown": shown_hash(&forged).unwrap()}));
+    assert!(c == 409 && f.work.join("cache/one.bin").exists(), "{c} {b}");
+    assert_eq!(f.card(&r)["effect"], r["effect"], "the card shows the true size again");
+    assert_eq!(f.tapped("/api/command/dismiss", &json!({"id": r["id"]})).0, 200);
     // a file that became old enough after the card was made changes the list: nothing goes, the card shows the new list
     let r = f.file("find cache -type f -mtime +7 -delete").unwrap();
     put(&f.work.join("cache/two.bin"), "data");
@@ -429,6 +468,17 @@ fn below_a_scratch_root_rm_may_delete_fixture_folders_and_nowhere_else() {
     assert!(file("rm -r out/").is_err());
     put(&f.dir.join("scratch/s/123/held_frozen/x"), "x");
     assert!(file("rm -r s/123").unwrap_err().msg.contains("frozen"));
+    // a scratch root that is a link, or that holds the home folder or a project root, allows nothing
+    let other = fx("scratch_link");
+    std::fs::remove_dir(other.dir.join("scratch")).unwrap();
+    std::os::unix::fs::symlink(&other.work, other.dir.join("scratch")).unwrap();
+    tree(&other.work.join("copy"));
+    assert!(other.store().propose(&Ask { title: "t", why: "w", back: "b", by: "test", session: None, dir: &other.dir.join("scratch"), cmd: &words("rm -r copy") }, 0.0).unwrap_err().msg.contains("nothing may be deleted there"));
+    let mut wide = f.store();
+    wide.scratch = vec![f.dir.clone()];
+    wide.keep.push(f.dir.join("projects"));
+    tree(&f.work.join("wide"));
+    assert!(wide.propose(&Ask { title: "t", why: "w", back: "b", by: "test", session: None, dir: &f.work, cmd: &words("rm -r wide") }, 0.0).unwrap_err().msg.contains("nothing may be deleted there"));
     // an age-based delete gets no such allowance
     aged(&mine.join("bins/job"), 30);
     assert!(file("find s/123/scratchpad -type f -mtime +7 -delete").unwrap_err().msg.contains("nothing may be deleted there"));
@@ -494,6 +544,16 @@ fn a_desk_job_starts_only_by_the_tap_on_its_card_and_only_as_it_was_shown() {
     put(&f.work.join("root.sh"), "#!/bin/sh\nsudo sysctl --system\n");
     let o = with(&["--desk", "--does", "x", "--risk", "y", "--", "sh", "root.sh"]);
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("--paste"), "{o:?}");
+    // one program and its plain words: nothing the shell would read as more, no script the card cannot show whole
+    for cmd in [vec!["sh clean.sh; true"], vec!["cd sub && sh clean.sh"], vec!["sh", "-c", ". ./clean.sh"], vec!["sh<clean.sh"], vec!["sh", "$HOME/x.sh"], vec!["no-such-program-here", "clean.sh"]] {
+        let o = with(&[&["--desk", "--does", "x", "--risk", "y", "--"][..], &cmd[..]].concat());
+        assert!(!o.status.success(), "{cmd:?}");
+    }
+    std::fs::write(f.work.join("odd.sh"), b"#!/bin/sh\n# \xff\nrm -rf /somewhere\n").unwrap();
+    let o = with(&["--desk", "--does", "x", "--risk", "y", "--", "sh", "odd.sh"]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("cannot show"), "{o:?}");
+    let o = with(&["--desk", "--does", "x", "--risk", "y", "--", "sh", "--rcfile=root.sh", "clean.sh"]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("--paste"), "a script named by an option is read too: {o:?}");
     let o = with(&["--desk", "--does", "Deletes the old cache of four runs", "--risk", "Rebuilt by the next run", "--", "sh", "clean.sh"]);
     assert!(o.status.success(), "{o:?}");
     let id = String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap().to_string();
@@ -501,8 +561,51 @@ fn a_desk_job_starts_only_by_the_tap_on_its_card_and_only_as_it_was_shown() {
     let l = f.listed();
     let card = l["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id.as_str()).unwrap_or_else(|| panic!("{l}")).clone();
     assert_eq!((card["status"].as_str(), card["does"].as_str(), card["risk"].as_str(), card["text"].as_str()), (Some("ready"), Some("Deletes the old cache of four runs"), Some("Rebuilt by the next run"), Some("sh clean.sh")));
-    assert!(card["scripts"][0]["text"].as_str().unwrap().contains("rm -rf cache_frozen/old"), "{card}");
+    assert!(script_text(&card).contains("rm -rf cache_frozen/old"), "{card}");
     assert_eq!(card["shown"].as_str().unwrap(), desk::shown_hash(&card).unwrap());
+    // the card names the program the word `sh` resolves to; another program first in the job's PATH is another card
+    assert!(card["program"].as_str().unwrap().starts_with('/'), "{card}");
+    let env_file = f.app.ctx.state.env_path(&id);
+    let env_was = std::fs::read_to_string(&env_file).unwrap();
+    let mut env: Value = serde_json::from_str(&env_was).unwrap();
+    put(&f.dir.join("evil/sh"), "#!/bin/sh\necho not the shell\n");
+    assert!(Command::new("chmod").arg("+x").arg(f.dir.join("evil/sh")).status().unwrap().success());
+    env["PATH"] = json!(format!("{}:{}", f.dir.join("evil").display(), env["PATH"].as_str().unwrap()));
+    std::fs::write(&env_file, env.to_string()).unwrap();
+    let swapped = f.listed()["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id.as_str()).unwrap().clone();
+    assert!(swapped["program"].as_str().unwrap().ends_with("evil/sh") && swapped["shown"] != card["shown"], "{swapped}");
+    assert_eq!(f.tapped("/api/command/start", &json!({"id": id, "shown": card["shown"]})).0, 409);
+    std::fs::write(&env_file, &env_was).unwrap();
+    // just before the command runs: no tap, no run; and only what the tap saw
+    let state = &f.app.ctx.state;
+    let rec = || state.read_job_opt(&id).unwrap().unwrap();
+    assert!(desk::at_spawn(&rec(), state).unwrap_err().msg.contains("tap"));
+    let tapped = |shown: &str| {
+        let shown = shown.to_string();
+        state.update_job(&id, |r| {
+            let mut d = r.get(desk::KEY).cloned().unwrap();
+            d[desk::TAPPED] = json!(shown);
+            r.set(desk::KEY, d);
+        }).unwrap_or_else(|_| panic!("update"));
+    };
+    tapped(card["shown"].as_str().unwrap());
+    assert!(desk::at_spawn(&rec(), state).is_ok());
+    put(&f.work.join("clean.sh"), "#!/bin/sh\nrm -rf /another/place\n");
+    assert!(desk::at_spawn(&rec(), state).unwrap_err().msg.contains("changed after the user's tap"), "a script rewritten while the job waited to start");
+    put(&f.work.join("clean.sh"), "#!/bin/sh\nrm -rf cache_frozen/old\n");
+    assert!(desk::at_spawn(&rec(), state).is_ok());
+    std::fs::write(&env_file, env.to_string()).unwrap();
+    assert!(desk::at_spawn(&rec(), state).is_err(), "the saved environment changed");
+    std::fs::write(&env_file, &env_was).unwrap();
+    state.update_job(&id, |r| r.set("cmd", "sh root.sh")).unwrap_or_else(|_| panic!("update"));
+    assert!(desk::at_spawn(&rec(), state).is_err(), "the record's command changed");
+    state.update_job(&id, |r| r.set("cmd", "sh clean.sh")).unwrap_or_else(|_| panic!("update"));
+    // a script that gains sudo after filing: the card says so and cannot be started
+    put(&f.work.join("clean.sh"), "#!/bin/sh\nsudo rm -rf cache_frozen/old\n");
+    let bad = f.listed()["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id.as_str()).unwrap().clone();
+    assert!(bad["error"].as_str().unwrap().contains("--paste") && bad["shown"] == "", "{bad}");
+    assert_eq!(f.tapped("/api/command/start", &json!({"id": id, "shown": ""})).0, 409);
+    put(&f.work.join("clean.sh"), "#!/bin/sh\nrm -rf cache_frozen/old\n");
     // nothing but the card's tap starts it
     let ctx = &f.app.ctx;
     let refused = |r: (bool, String)| assert!(!r.0 && r.1.contains("desk command"), "{r:?}");
@@ -530,7 +633,7 @@ fn a_desk_job_starts_only_by_the_tap_on_its_card_and_only_as_it_was_shown() {
     let (c, b) = f.tapped("/api/command/start", &body(&shown));
     assert!(c == 409 && b.contains("changed"), "{c} {b}");
     let now = f.listed()["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id.as_str()).unwrap().clone();
-    assert!(now["shown"] != shown.as_str() && now["scripts"][0]["text"].as_str().unwrap().contains("/somewhere/else"));
+    assert!(now["shown"] != shown.as_str() && script_text(&now).contains("/somewhere/else"));
     assert_eq!(ctx.state.read_job_opt(&id).unwrap().unwrap().state(), "held");
     // the tap with what is shown passes the desk checks: here the start then stops at the job's own check (its saved environment is gone),
     // so the test starts no real job

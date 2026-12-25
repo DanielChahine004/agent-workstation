@@ -44,7 +44,7 @@ pub fn list(app: &Arc<App>) -> Out {
         let hidden = desk_hidden(&store)?;
         let mut jobs = vec![];
         for j in scan.jobs.iter().filter(|j| !hidden.contains(&j.id().to_string())) {
-            if let Some(mut v) = desk::view(j, &app.ctx.state.log_path(j.id()), when::now())? {
+            if let Some(mut v) = desk::view(j, &app.ctx.state, when::now())? {
                 v["session_name"] = json!(named(&v["session"]));
                 jobs.push(v);
             }
@@ -123,6 +123,10 @@ pub fn post(app: &Arc<App>, req: &Req, path: &str) -> Out {
             let (Some(id), Some(shown)) = (word("id"), word("shown")) else { return Err(CardError::new(400, "id and shown must be text")) };
             // a card that waits for a condition which does not hold takes the tap and runs later, if it is then still what was shown
             if !blocking(&store, id, now)?.is_empty() {
+                // only a page that drew the wait and its jobs sends `wait`: no tap arms a run the user was not told about
+                if body.get("wait") != Some(&Value::Bool(true)) {
+                    return Err(CardError::new(409, "Nothing ran: this card waits for jobs to end. Read it again."));
+                }
                 return store.arm(id, shown, now);
             }
             let (rec, job) = store.claim(id, shown, now)?;
@@ -150,13 +154,23 @@ fn start_desk(app: &Arc<App>, id: &str, shown: &str) -> Result<Value, CardError>
     let ctx = &app.ctx;
     let bad = |e: crate::core::Error| CardError::new(500, e.to_string());
     let rec = ctx.state.read_job_opt(id).map_err(bad)?.ok_or_else(|| CardError::new(404, format!("no job {id}")))?;
-    let v = desk::view(&rec, &ctx.state.log_path(id), when::now())?.ok_or_else(|| CardError::new(404, format!("{id} is no desk command")))?;
+    let v = desk::view(&rec, &ctx.state, when::now())?.ok_or_else(|| CardError::new(404, format!("{id} is no desk command")))?;
     if v["status"] != "ready" {
         return Err(CardError::new(409, format!("{id} is {}, not waiting", rec.state())));
     }
-    if v["shown"] != shown {
+    if let Some(e) = v["error"].as_str() {
+        return Err(CardError::new(409, format!("Nothing started: {e}")));
+    }
+    if v["shown"] != shown || shown.is_empty() {
         return Err(CardError::new(409, "Nothing started: the command or a script it names changed after the card was shown. Read it again."));
     }
+    // what the tap saw goes on the record: the runner compares it once more just before the command runs
+    ctx.state.update_job(id, |r| {
+        if let Some(mut d) = r.get(desk::KEY).cloned() {
+            d[desk::TAPPED] = json!(shown);
+            r.set(desk::KEY, d);
+        }
+    }).map_err(bad)?;
     match crate::cli::held::start_job_desk(ctx, id, super::routes::PAGE_ACTOR) {
         Ok((true, _)) => Ok(v),
         Ok((false, why)) => Err(CardError::new(409, format!("Nothing started: {why}"))),

@@ -54,7 +54,9 @@ options:
   --desk             with --hold, --does and --risk: a command only the user may run, shown on
                      the dashboard's At the desk view with its text and the text of each script
                      it names; only the tap on that card starts it (never `job start`, the idle
-                     start, voice or a loop). Refused with sudo, wsl.exe or wsl --shutdown in the
+                     start, voice or a loop). The command is one program and its plain words (no
+                     quotes, pipes, && or $); the card names the program file, and the job runs only
+                     while command, scripts and saved environment are what the tap saw. Refused with sudo, wsl.exe or wsl --shutdown in the
                      command or a script: file those with `job command propose --paste`
   --does TEXT        with --desk: what it does, in the user's words (300 characters)
   --risk TEXT        with --desk: what can go wrong (300 characters)

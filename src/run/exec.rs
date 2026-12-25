@@ -750,6 +750,8 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         append_log(state, id, &warning)?;
     }
     commit::set_env(&stamped, &mut envmap);
+    // a desk command runs only as the user's tap saw it: the record, its scripts and its saved environment are compared here, after every wait
+    crate::cmdcard::desk::at_spawn(&rec, state).map_err(|e| Error::Other(format!("desk command not run: {e}")))?;
     let shell = ["/bin/bash", "-c", need_str(&rec, "cmd")?];
     let mut cmd = if folders.is_empty() {
         let mut c = Command::new(shell[0]);

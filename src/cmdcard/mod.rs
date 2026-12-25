@@ -162,6 +162,9 @@ pub struct Store {
     pub scratch: Vec<PathBuf>,
 }
 
+/// The taps on waiting cards: `(state folder, card id)` to `(time of the tap, what it saw)`.
+type Taps = std::collections::HashMap<(PathBuf, String), (f64, String)>;
+
 /// What a command may do, worked out fresh from the disk.
 struct Checked {
     /// What git is asked; None for a deletion of files.
@@ -305,15 +308,36 @@ impl Store {
             }
         }
         // a tap on a waiting card is good for a day
-        for r in recs.iter_mut().filter(|r| _l.is_some() && r["armed"]["t"].as_f64().is_some_and(|t| now - t > ARM_S)) {
-            r.as_object_mut().expect("a card is an object").remove("armed");
-            r["note"] = json!("Your tap waited a day for the condition and no longer counts: tap again.");
+        let mut taps = self.taps();
+        for r in recs.iter_mut().filter(|_| _l.is_some()) {
+            let key = (self.state.dir().to_path_buf(), text(r, "id")?.to_string());
+            if taps.get(&key).is_some_and(|(t, _)| now - t > ARM_S) {
+                taps.remove(&key);
+                r["note"] = json!("Your tap waited a day for the condition and no longer counts: tap again.");
+            }
         }
         recs.retain(|r| !old(r));
         if _l.is_some() && recs != before {
             self.save(&recs)?;
         }
+        // what the file says of a tap counts for nothing: a tap is shown only from this server's memory
+        for r in recs.iter_mut() {
+            let key = (self.state.dir().to_path_buf(), text(r, "id")?.to_string());
+            let o = r.as_object_mut().ok_or_else(|| CardError::new(500, "a stored card is not an object"))?;
+            match taps.get(&key).filter(|_| o.get("status").is_some_and(|s| s == "ready")) {
+                Some((t, shown)) => o.insert("armed".into(), json!({"t": t, "shown": shown})),
+                None => o.remove("armed"),
+            };
+        }
         Ok(recs)
+    }
+
+    /// The user's taps on waiting cards, by state folder and card: `(when, what was shown)`. They live in this server's memory alone, so
+    /// no program can write one into a file, and a restart of the server asks for the tap again.
+    fn taps(&self) -> std::sync::MutexGuard<'static, Taps> {
+        static TAPS: std::sync::OnceLock<std::sync::Mutex<Taps>> = std::sync::OnceLock::new();
+        // a thread that panicked while it held the map leaves the map itself whole
+        TAPS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()) // fallback: the map is whole after a panic elsewhere
     }
 
     fn run_lock(&self, id: &str) -> PathBuf {
@@ -347,13 +371,18 @@ impl Store {
     /// The jobs running or about to run, for the cards that wait for none.
     pub fn live_jobs(&self) -> Result<Vec<JobRecord>, CardError> {
         let scan = crate::core::state::all_jobs(&self.state).map_err(|e| CardError::new(500, format!("cannot read the jobs: {e}")))?;
+        // a record that cannot be read may be a running job: nothing that waits for jobs runs until it reads again
+        if let Some((name, why)) = scan.bad_files.first() {
+            return refuse(409, format!("the job record {name} cannot be read ({why}), so it cannot be said that no job runs"));
+        }
         Ok(scan.jobs.into_iter().filter(JobRecord::is_live).collect())
     }
 
     /// The user's tap on a card whose condition does not hold yet: the card runs by itself once it holds, if it is then still what the user
     /// saw (`shown`). Runs nothing now.
     pub fn arm(&self, id: &str, shown: &str, now: f64) -> Result<Value, CardError> {
-        self.change(id, |r| {
+        let key = (self.state.dir().to_path_buf(), id.to_string());
+        let r = self.change(id, |r| {
             if r["status"] != "ready" || r["kind"] == "paste" {
                 return refuse(409, "this card is not one that waits to run");
             }
@@ -363,14 +392,18 @@ impl Store {
             if shown_hash(r)? != shown {
                 return refuse(409, "the card changed after it was shown: read it again");
             }
-            r["armed"] = json!({"t": now, "shown": shown});
-            r.as_object_mut().expect("a card is an object").remove("note");
+            let o = r.as_object_mut().expect("a card is an object");
+            o.remove("note");
+            o.remove("armed");
             Ok(r.clone())
-        })
+        })?;
+        self.taps().insert(key, (now, shown.to_string()));
+        Ok(r)
     }
 
     /// Take the user's tap back from a waiting card; `note` says why when the workstation does it.
     pub fn disarm(&self, id: &str, note: Option<&str>) -> Result<Value, CardError> {
+        self.taps().remove(&(self.state.dir().to_path_buf(), id.to_string()));
         self.change(id, |r| {
             let o = r.as_object_mut().expect("a card is an object");
             o.remove("armed");
@@ -471,6 +504,7 @@ impl Store {
     }
 
     fn claimed(&self, id: &str, shown: &str, now: f64) -> Result<(Value, Checked, PathBuf), CardError> {
+        self.taps().remove(&(self.state.dir().to_path_buf(), id.to_string())); // a tap is spent by the first try to run
         let rec = self.change(id, |r| {
             if r["status"] != "ready" {
                 return refuse(409, format!("this card is {}, not waiting", r["status"].as_str().unwrap_or("?"))); // fallback: a card with no status is named `?`
@@ -480,6 +514,13 @@ impl Store {
             }
             if shown_hash(r)? != shown {
                 return refuse(409, "the card changed after it was shown: read it again");
+            }
+            // the condition is looked at here, under the cards' lock, as the last thing before the card counts as running
+            let when = When::parse(r["when"].as_str().unwrap_or(""))?; // fallback: a card without the field waits for nothing
+            if when != When::Now {
+                if let Some(j) = when.blocking(&self.live_jobs()?).first() {
+                    return refuse(409, format!("it waits for jobs to end, and {} runs", j.id()));
+                }
             }
             r["status"] = json!("running");
             r["claimed_t"] = json!(now);
@@ -510,8 +551,9 @@ impl Store {
             ready(vec![("to", json!(c.to())), ("does", json!(c.does()))])?;
             return refuse(409, "Nothing ran: a branch, a tag or the address changed since the card was made. It now shows what would happen.");
         }
-        let hash = c.deletion.as_ref().map(Deletion::hash);
-        if rec["effect"]["hash"].as_str() != hash.as_deref() {
+        // the whole summary the card drew (count, size, folder, groups), not its hash alone: a stored number that is not true is refused
+        let fresh = json!(c.deletion.as_ref().map(Deletion::summary));
+        if rec.get("effect").unwrap_or(&Value::Null) != &fresh { // fallback: a card with no effect is one that deletes nothing
             ready(vec![("effect", json!(c.deletion.as_ref().map(Deletion::summary)))])?;
             return refuse(409, "Nothing was deleted: the files changed since the card was made. It now shows the new list.");
         }

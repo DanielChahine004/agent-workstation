@@ -256,7 +256,14 @@ pub fn of(form: &Form, dir: &Path, keep: &[PathBuf], own: &[PathBuf], scratch: &
         Form::Clean { letters, paths } => clean_roots(letters, paths, dir)?,
         Form::Git(_) => return Ok(None),
     };
-    let scratch: Vec<PathBuf> = scratch.iter().filter_map(|s| s.canonicalize().ok()).collect(); // fallback: a scratch folder that does not exist allows nothing
+    // a scratch root counts only as the real folder the config names: one that is a link, lies behind a link, does not exist, or holds the
+    // home folder or a project root allows nothing
+    let scratch: Vec<PathBuf> = scratch
+        .iter()
+        .filter(|s| s.canonicalize().is_ok_and(|real| real == **s)) // fallback: a scratch root that is not its own real path allows nothing
+        .filter(|s| !keep.iter().any(|k| k.starts_with(s) || k.canonicalize().is_ok_and(|k| k.starts_with(s)))) // fallback: a kept folder that cannot be read is compared as written
+        .cloned()
+        .collect();
     let rm = matches!(form, Form::Rm { .. });
     let mounts = mounts()?;
     let mut entries = vec![];

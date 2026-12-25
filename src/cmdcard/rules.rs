@@ -45,8 +45,11 @@ pub struct Age {
 /// with `--paste`, and the user runs it by hand.
 pub fn desk_only(text: &str) -> Option<String> {
     static R: OnceLock<Regex> = OnceLock::new();
-    let r = R.get_or_init(|| Regex::new(r"(?i)(?:^|[^\w.-])(sudo|wsl\.exe|wsl\s+--shutdown|wsl\s+--terminate)(?:$|[^\w.-])").expect("fixed pattern"));
-    r.captures(text).map(|m| format!("a card takes: no text that holds `{}`, which the dashboard cannot or must not run; file it with `job command propose --paste --where wsl-sudo|windows-admin`, and the user pastes it", m[1].split_whitespace().collect::<Vec<_>>().join(" ")))
+    // any word sudo (also sudo-rs, sudoedit) or wsl (with any option), with quotes and backslashes taken out first; a filter of text cannot
+    // know every spelling, which is why only the user's tap runs anything and the card shows the text
+    let r = R.get_or_init(|| Regex::new(r"(?i)(?:^|[^\w.-])(sudo(?:-rs|edit)?|wsl(?:\.exe)?)(?:$|[^\w-])").expect("fixed pattern"));
+    let bare: String = text.chars().filter(|c| !matches!(c, '"' | '\'' | '\\')).collect();
+    r.captures(&bare).map(|m| format!("a card takes: no text that holds `{}`, which the dashboard cannot or must not run; file it with `job command propose --paste --where wsl-sudo|windows-admin`, and the user pastes it", m[1].split_whitespace().collect::<Vec<_>>().join(" ")))
 }
 
 /// What git is asked, spelled out so that no git setting changes where it goes or what it touches.

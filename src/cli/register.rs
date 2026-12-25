@@ -814,8 +814,18 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     if desk {
         // fallback: a text left out is empty, which the check refuses
-        let d = crate::cmdcard::desk::check(p.val("does").unwrap_or(""), p.val("risk").unwrap_or(""), &cmd, &cwd).map_err(|e| Fail::Msg(format!("job run --desk: {e}")))?;
-        rec.set(crate::cmdcard::desk::KEY, d);
+        let made = crate::cmdcard::desk::texts(p.val("does").unwrap_or(""), p.val("risk").unwrap_or("")).and_then(|d| {
+            rec.set(crate::cmdcard::desk::KEY, d);
+            // the card this job would show: a command the card cannot show whole, or one for the user's own hands, is not filed
+            crate::cmdcard::desk::card(&rec, &ctx.state)
+        });
+        if let Err(e) = made {
+            // fallback: the refusal is what the filer reads; an environment file left behind is found by the job manager's own sweep
+            if let Err(e2) = std::fs::remove_file(ctx.state.env_path(&id)) {
+                eprintln!("job run --desk: the saved environment of the refused job could not be removed: {e2}");
+            }
+            return Err(Fail::Msg(format!("job run --desk: {e}")));
+        }
     }
     if hold {
         rec.set("needs_ok", Value::Bool(!p.flag("auto_ok"))); // fails safe: a held job needs your OK unless --auto-ok

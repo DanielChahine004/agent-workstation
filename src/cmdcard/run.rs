@@ -83,13 +83,18 @@ fn read_end(p: &std::path::Path) -> std::io::Result<Vec<u8>> {
 /// Run it and wait. `limit_s` is [`LIMIT_S`] outside tests.
 pub fn run(j: &Job, limit_s: f64) -> Result<Ended, CardError> {
     if let Some(d) = &j.deletion {
+        use std::io::Write;
+        // opened before anything goes: a deletion whose output cannot be kept does not start, so none is ever reported as not run
+        let mut kept_file = std::fs::OpenOptions::new().write(true).create_new(true).open(kept(&j.log)).map_err(|e| CardError::new(500, format!("cannot write its output file, so nothing was deleted: {e}")))?;
         let (files, r) = (d.files().count(), d.remove());
         let folders = d.entries.len() - files;
         let freed = format!("{} deleted, {} freed", count(r.files, r.folders), size(r.bytes));
         let result = if r.problems.is_empty() { format!("{freed}.") } else { format!("{freed}, {} not deleted.", count(files - r.files, folders - r.folders)) };
         // the full output of a deletion: its result, what stayed and why, then every path that went
         let log = format!("{result}\n{}{}\n", r.problems.iter().map(|p| format!("not deleted: {p}\n")).collect::<String>(), r.gone.iter().map(|p| format!("deleted {}", p.display())).collect::<Vec<_>>().join("\n"));
-        std::fs::write(kept(&j.log), log).map_err(|e| CardError::new(500, format!("cannot write its output file: {e}")))?;
+        // fallback: the deletion is done; a list that cannot be written is said on the card, and the result stands
+        let unlisted = kept_file.write_all(log.as_bytes()).err().map(|e| format!(" The list of what went could not be written: {e}.")).unwrap_or_default();
+        let result = format!("{result}{unlisted}");
         let out: Vec<char> = r.problems.join("\n").chars().take(OUT_MAX).collect();
         return Ok(Ended { ok: r.problems.is_empty(), first: result.clone(), result, out: out.into_iter().collect(), exit: Some(i32::from(!r.problems.is_empty())) });
     }
