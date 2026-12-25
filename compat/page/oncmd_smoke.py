@@ -81,8 +81,10 @@ def main():
                     pg.screenshot(path=str(Path(a.shots) / "oncmd_390.png"))
                 pg.click(f"{fold} > summary")
                 want(pg.inner_text(f"{fold} > pre").strip() == SCRIPT, f"{jid}: the fold holds the script")
-                # the poll redraws the cards (the waiting time grows): the opened fold must still be open
+                # a changed record makes the poll redraw the cards: the opened fold must still be open
                 pg.evaluate("s => { window.was = document.querySelector(s); }", fold)
+                rec = jobs / f"{jid}.json"
+                rec.write_text(json.dumps(dict(json.loads(rec.read_text()), why="Short demo run on the cluster, redrawn")))
                 pg.wait_for_function("() => !window.was.isConnected", timeout=30000)
                 want(pg.is_visible(f"{fold} > pre"), f"{jid}: fold still open after a redraw")
                 width = pg.evaluate("[document.documentElement.scrollWidth, document.getElementById('job-" + jid + "').scrollWidth, innerWidth]")

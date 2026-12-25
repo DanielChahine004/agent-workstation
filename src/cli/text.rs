@@ -108,6 +108,7 @@ pub fn on_view(rec: &crate::core::record::JobRecord) -> Option<OnView> {
     let on = rec.str("on").filter(|o| !o.is_empty())?;
     let words = rec.str("run_cmd");
     // a record written before the words were stored cannot show them: it says where the script is
+    // fallback: an old record has no `run_cmd`; the line says so and names where the script is
     let command = words.map_or_else(|| format!("ran on {on} (generated script in the log)"), String::from);
     // a name the tool made of leading pixi options (`-e engine`) is made again from the words
     let name = words.filter(|_| rec.str("name").is_some_and(|n| n.starts_with('-'))).map(job_name);
