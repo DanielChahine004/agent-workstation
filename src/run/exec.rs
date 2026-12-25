@@ -261,10 +261,10 @@ fn end_processes(ctx: &Ctx, id: &str, cg: &str, gpu: bool) -> Result<Option<Stri
     }
     let list = serde_json::to_value(&left).map_err(|e| Error::Other(format!("cannot write the survivor list: {e}")))?;
     ctx.state.update_job(id, |r| r.set(survivors::KEY, list.clone()))?;
-    let named = left.iter().map(|s| format!("{} (pid {})", s.name, s.pid)).collect::<Vec<_>>().join(", ");
-    let it = if left.len() == 1 { "it is" } else { "they are" };
-    let effect = if gpu { format!("no --gpu job starts until {it} gone") } else { format!("its memory stays counted until {it} gone") };
-    Ok(Some(format!("still alive after SIGKILL: {named}; {effect}")))
+    let (holds, it) = if left.len() == 1 { ("its", "it is") } else { ("their", "they are") };
+    let effect = if gpu { format!("it holds the GPU lock and {holds} memory stays counted") } else { format!("{holds} memory stays counted") };
+    let effect = if left.len() == 1 { effect } else { effect.replacen("it holds", "they hold", 1) };
+    Ok(Some(format!("still alive after SIGKILL: {}; {effect} until {it} gone: {}", survivors::named(&left), survivors::how_to_free(id, &left))))
 }
 
 /// Ends the job's processes when the runner leaves by an error while the command runs; dropped before the GPU lock.
@@ -583,8 +583,8 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     };
     gpu_sample(ctx.probe, &mut gpu_busy);
     // the shell has ended; what it started (also outside its process group) ends now, before anything of the job is released
-    on_error.armed = false;
     let left_note = end_processes(ctx, id, &cg, on_error.gpu)?;
+    on_error.armed = false; // only now: an error above leaves the guard to try again
     let final_peak = ctx.be.final_peak();
 
     let cur = state.read_job(id)?;
@@ -1129,19 +1129,44 @@ mod tests {
         f.submit(A, "echo A", json!({"gpu": true}));
         run(&f.ctx(), A, &Stop::default()).unwrap();
         let r = f.rec(A);
-        let said = format!("still alive after SIGKILL: stuck (pid {pid}); no --gpu job starts until it is gone");
-        assert_eq!((r.state(), r.str("note")), ("done", Some(said.as_str())), "{}", r.to_text());
+        let free = format!("`job stop {A}` kills again, else `sudo kill -9 {pid}`");
+        let said = format!("still alive after SIGKILL: stuck (pid {pid}); it holds the GPU lock and its memory stays counted until it is gone: {free}");
+        assert_eq!((r.state(), r.i64("exit"), r.str("note")), ("done", Some(0), Some(said.as_str())), "{}", r.to_text());
         assert!(f.log(A).contains(&said), "{}", f.log(A));
         f.fake.survivors.lock().unwrap().clear();
         f.submit(B, "echo B", json!({"gpu": true}));
         let g = f.clone();
         let t = std::thread::spawn(move || run(&g.ctx(), B, &Stop::default()).unwrap());
         wait_until("B held back", || f.rec(B).str("gpu_wait").is_some() || !f.rec(B).is_live());
-        assert_eq!((f.rec(B).state(), f.rec(B).str("gpu_wait")), ("queued", Some(format!("GPU in use by stuck, pid {pid} (left by job {A})").as_str())));
+        assert_eq!((f.rec(B).state(), f.rec(B).str("gpu_wait")), ("queued", Some(format!("GPU in use by stuck, pid {pid} (left by job {A}: {free})").as_str())));
         child.kill().unwrap();
         child.wait().unwrap();
         t.join().unwrap();
         assert_eq!(f.rec(B).state(), "done");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_survivor_of_a_job_without_the_gpu_does_not_hold_it() {
+        let f = std::sync::Arc::new(fx("exec_survivor_cpu"));
+        let (mut child, s) = stuck();
+        let pid = s.pid;
+        *f.fake.survivors.lock().unwrap() = vec![s];
+        f.submit(A, "exit 3", json!({}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        let r = f.rec(A);
+        let said = format!("still alive after SIGKILL: stuck (pid {pid}); its memory stays counted until it is gone: `job stop {A}` kills again, else `sudo kill -9 {pid}`");
+        assert_eq!((r.state(), r.i64("exit"), r.str("note")), ("failed", Some(3), Some(said.as_str())), "{}", r.to_text());
+        f.fake.survivors.lock().unwrap().clear();
+        f.submit(B, "echo B", json!({"gpu": true}));
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), B, &Stop::default()).unwrap());
+        wait_until("B ran or was held back", || f.rec(B).str("gpu_wait").is_some() || !f.rec(B).is_live());
+        let seen = (f.rec(B).state().to_string(), f.rec(B).str("gpu_wait").map(str::to_string));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        t.join().unwrap();
+        assert_eq!(seen, ("done".to_string(), None));
     }
 
     #[test]

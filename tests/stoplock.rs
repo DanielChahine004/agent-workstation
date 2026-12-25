@@ -248,3 +248,41 @@ fn prune_keeps_the_record_that_names_a_process_still_alive() {
     prune();
     assert!(!fx.state.job_path(id).exists(), "an old record with no live survivor is pruned");
 }
+
+/// An ended record that names `pid` as left behind, and `job stop` on it: exit code and what it printed.
+fn stop_left_behind(name: &str, pid: i32) -> (bool, String) {
+    let fx = Fx::new(name, true);
+    let start = job::run::ptable::snapshot().unwrap().into_iter().find(|p| p.pid == pid).unwrap().start;
+    let id = "1217-120000-aa01";
+    let mut r = JobRecord::from_value(json!({"id": id, "state": "done", "ended": 1.0, "gpu": true, "survivors": [{"pid": pid, "start": start, "name": "left"}]})).unwrap();
+    let g = fx.state.lock_db().unwrap();
+    fx.state.write_job(&g, &mut r).unwrap();
+    drop(g);
+    let o = common::job(&fx.dir).env("JOBS_STATE", fx.state.dir()).env("JOB_BACKEND", "posix").args(["stop", id]).output().unwrap();
+    (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+}
+
+#[test]
+fn job_stop_on_an_ended_job_kills_what_it_left_behind() {
+    let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let pid = child.id() as i32;
+    let (ok, said) = stop_left_behind("stop-left", pid);
+    let gone = child.try_wait().unwrap().is_some();
+    if !gone {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    assert!(gone, "the process is still alive: {said}");
+    assert_eq!((ok, said), (true, format!("1217-120000-aa01: killed left (pid {pid}), left by the job; nothing of it is held now\n")));
+}
+
+#[test]
+fn job_stop_says_how_to_end_a_process_it_may_not_signal() {
+    if rustix::process::getuid().is_root() {
+        eprintln!("skipped: root may signal every process, so none refuses");
+        return;
+    }
+    let (ok, said) = stop_left_behind("stop-refused", 1);
+    let want = "1217-120000-aa01: still alive after SIGKILL: left (pid 1); end it with `sudo kill -9 1`\n";
+    assert_eq!((ok, said.as_str()), (false, want));
+}

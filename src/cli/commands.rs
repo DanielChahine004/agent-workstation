@@ -694,6 +694,11 @@ pub fn cmd_stop(ctx: &Ctx, p: &Parsed) -> Res<i32> {
         return Ok(if ok { 0 } else { 1 });
     }
     if !j.is_live() {
+        // an ended job may still have processes SIGKILL did not end: stop tries them again
+        let left = survivors::alive(std::slice::from_ref(&j))?;
+        if !left.is_empty() {
+            return stop_left_behind(&j);
+        }
         println!("{} already {}", j.id(), j.state());
         return Ok(0);
     }
@@ -702,6 +707,21 @@ pub fn cmd_stop(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let j = stop_job(&ctx.state, ctx.be()?, j.id(), None)?;
     println!("{} {}", j.id(), j.state());
     Ok(0)
+}
+
+/// SIGKILL what the ended job `j` left behind. The hold ends by itself once a process is gone.
+fn stop_left_behind(j: &JobRecord) -> Res<i32> {
+    let living = || -> crate::core::Result<Vec<i32>> { Ok(survivors::alive(std::slice::from_ref(j))?.into_iter().map(|(_, s, _)| s.pid).collect()) };
+    let was: Vec<_> = survivors::alive(std::slice::from_ref(j))?.into_iter().map(|(_, s, _)| s).collect();
+    let left = survivors::kill_all(&living, &|| Ok(()))?;
+    if left.is_empty() {
+        println!("{}: killed {}, left by the job; nothing of it is held now", j.id(), survivors::named(&was));
+        return Ok(0);
+    }
+    // the names the record has: they say which job's work this was
+    let still: Vec<_> = was.into_iter().filter(|s| left.iter().any(|l| l.pid == s.pid)).collect();
+    println!("{}: still alive after SIGKILL: {}; end it with `{}`", j.id(), survivors::named(&still), survivors::by_hand(&still));
+    Ok(1)
 }
 
 pub fn cmd_pause(ctx: &Ctx, p: &Parsed) -> Res<i32> {

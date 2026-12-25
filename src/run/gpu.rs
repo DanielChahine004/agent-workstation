@@ -161,9 +161,11 @@ pub fn wait_for_gpu(
         if head_of_queue(&jobs, id) == id {
             if let Some(lock) = FileLock::try_acquire(&lock_path)? {
                 // read again under the lock: a runner names what outlived SIGKILL before it gives the lock back
-                let mut left: Vec<String> = survivors::alive(&all_jobs(state)?.jobs)?
+                // only what a --gpu job left may still hold the GPU
+                let of_gpu_jobs: Vec<JobRecord> = all_jobs(state)?.jobs.into_iter().filter(|j| j.bool("gpu") == Some(true)).collect();
+                let mut left: Vec<String> = survivors::alive(&of_gpu_jobs)?
                     .into_iter()
-                    .map(|(job, s, _)| format!("{}, pid {} (left by job {job})", s.name, s.pid))
+                    .map(|(job, s, _)| format!("{}, pid {} (left by job {job}: {})", s.name, s.pid, survivors::how_to_free(&job, std::slice::from_ref(&s))))
                     .collect();
                 let others = match probe.others() {
                     Ok(o) => {

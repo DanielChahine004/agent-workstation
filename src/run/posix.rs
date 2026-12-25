@@ -228,7 +228,7 @@ impl Posix {
     fn kill_session(r: &Runner, all: &[Proc]) -> Result<usize> {
         let members = Self::session_members(r, all);
         for pid in &members {
-            signal(*pid, Signal::KILL)?;
+            survivors::send(*pid, Signal::KILL)?;
         }
         Ok(members.len())
     }
@@ -240,7 +240,7 @@ impl Posix {
             return Ok(());
         }
         for pid in &members {
-            signal(*pid, Signal::TERM)?;
+            survivors::send(*pid, Signal::TERM)?;
         }
         let until = Instant::now() + grace;
         while Instant::now() < until {
@@ -271,6 +271,11 @@ impl Posix {
             // fallback: a process that has ended since the table was read holds no memory now (the kernel says "no such file" once
             // it is reaped and "no such process" before)
             Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound || source.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) => Ok(0),
+            // fallback: another user's process (a root child) shows only its resident size: count that, logged once per process
+            Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::PermissionDenied => {
+                fallback::used_once(&p.pid.to_string(), "memory of a process", format!("pid {}: {source}", p.pid), "its resident size");
+                Ok(p.rss)
+            }
             Err(e) => Err(e),
         }
     }
@@ -691,6 +696,18 @@ mod tests {
         }
         assert_eq!(Posix::held_now(&p).unwrap(), 0);
         child.wait().unwrap();
+    }
+
+    /// Process 1's memory map is for root only, as that of a root child a job left behind.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_whose_memory_may_not_be_read_counts_its_resident_size() {
+        if rustix::process::getuid().is_root() {
+            eprintln!("skipped: root may read every process");
+            return;
+        }
+        let p = ptable::snapshot().unwrap().into_iter().find(|p| p.pid == 1).unwrap();
+        assert_eq!(Posix::held_now(&p).unwrap(), p.rss);
     }
 
     #[test]
