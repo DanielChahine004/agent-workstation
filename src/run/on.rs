@@ -1162,23 +1162,36 @@ mod tests {
         (f, m, remote, run)
     }
 
+    /// `cmd` in a process group of its own, the group killed (the ssh link dropping) once the run's log in `run_dir` has the line
+    /// `up`: a condition, not a time, since under load the run may take longer than any fixed wait to start.
+    fn dropped_link(cmd: &str, run_dir: &Path) -> String {
+        format!(
+            "export -f ssh; setsid bash -c {} & p=$!; for _ in $(seq 600); do grep -qsx up {} && break; sleep 0.05; done; kill -KILL -- -$p; wait",
+            sq(cmd),
+            sq(&run_dir.join("log").display().to_string())
+        )
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn a_lost_link_leaves_the_run_going_and_reattaching_follows_it_to_its_exit_code() {
         let (_f, m, remote, run) = detached_fx("on_detach");
         let id = "1220-102800-aaaa";
-        let cmd = remote_command(&m, "~/w/h_abc", "proj", 2, &["echo first; sleep 2; echo second; exit 3".into()], 5, &Asks::default());
-        // the link drops after 0.5 s: the local ssh call and its follower are killed, the run on the machine is not
-        let lost = run(&format!("export -f ssh; setsid bash -c {} & p=$!; sleep 0.5; kill -KILL -- -$p; wait", sq(&cmd)), id);
-        assert_ne!(lost.status.code(), Some(3));
+        let go = remote.join("go");
+        let work = format!("echo up; until [ -e {} ]; do sleep 0.05; done; echo second; exit 3", sq(&go.display().to_string()));
+        let cmd = remote_command(&m, "~/w/h_abc", "proj", 2, &[work], 5, &Asks::default());
         let d = remote.join("w/proj/.job").join(id);
+        // the link drops: the local ssh call and its follower are killed, the run on the machine is not
+        let lost = run(&dropped_link(&cmd, &d), id);
+        assert_ne!(lost.status.code(), Some(3));
         assert!(d.join("pid").exists() && !d.join("exit").exists(), "the run is still going: {}{}", String::from_utf8_lossy(&lost.stdout), String::from_utf8_lossy(&lost.stderr));
         // a new job follows the same run: its whole log, then its exit code
         let again = reattach_command(&cmd, id).unwrap();
+        std::fs::write(&go, "").unwrap();
         let r = run(&again, "1220-110000-bbbb");
         let out = String::from_utf8_lossy(&r.stdout).to_string();
         assert_eq!(r.status.code(), Some(3), "{out}{}", String::from_utf8_lossy(&r.stderr));
-        assert!(out.contains("following the run already started") && out.contains("first\nsecond"), "{out}");
+        assert!(out.contains("following the run already started") && out.contains("up\nsecond"), "{out}");
         assert_eq!(std::fs::read_to_string(d.join("exit")).unwrap().trim(), "3");
         assert!(!remote.join("w/proj/.job/1220-110000-bbbb").exists(), "the follower starts no run of its own");
     }
@@ -1188,9 +1201,9 @@ mod tests {
     fn a_run_gone_without_its_exit_code_fails_with_that_cause_and_a_stop_ends_the_run_on_the_machine() {
         let (f, m, remote, run) = detached_fx("on_gone");
         let id = "1220-102800-cccc";
-        let cmd = remote_command(&m, "~/w/h_abc", "proj", 2, &["sleep 30".into()], 5, &Asks::default());
-        let _ = run(&format!("export -f ssh; setsid bash -c {} & p=$!; sleep 0.5; kill -KILL -- -$p; wait", sq(&cmd)), id);
+        let cmd = remote_command(&m, "~/w/h_abc", "proj", 2, &["echo up; sleep 30".into()], 5, &Asks::default());
         let d = remote.join("w/proj/.job").join(id);
+        let _ = run(&dropped_link(&cmd, &d), id);
         let pid: i32 = std::fs::read_to_string(d.join("pid")).unwrap().trim().parse().unwrap();
         let alive = |p: i32| std::path::Path::new(&format!("/proc/{p}")).exists();
         assert!(alive(pid));
@@ -1827,8 +1840,8 @@ mod tests {
         let m = Machine { limits: Limits { local_scratch: true, ..Limits::default() }, ..m };
         let id = format!("1225-{}-stop", std::process::id());
         let dir = PathBuf::from(format!("/tmp/{}-job-{id}", sh(Path::new("/"), "id", &["-un"])));
-        let cmd = remote_command(&m, "~/w/h_abc", "proj", 2, &["sleep 30".into()], 5, &Asks::default());
-        let _ = run(&format!("export -f ssh; setsid bash -c {} & p=$!; sleep 1; kill -KILL -- -$p; wait", sq(&cmd)), &id);
+        let cmd = remote_command(&m, "~/w/h_abc", "proj", 2, &["echo up; sleep 30".into()], 5, &Asks::default());
+        let _ = run(&dropped_link(&cmd, &remote.join("w/proj/.job").join(&id)), &id);
         assert!(dir.is_dir(), "{} while the run goes", dir.display());
         assert_eq!(stop_remote(&f.ssh(), &m, "proj", &id).unwrap(), "the run on the machine was stopped");
         for _ in 0..50 {

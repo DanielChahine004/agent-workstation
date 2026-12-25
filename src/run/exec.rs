@@ -859,14 +859,15 @@ mod tests {
     fn a_stop_signals_the_command_group_and_escalates_to_kill() {
         let f = fx("exec_stop_kill");
         // TERM is ignored by bash and inherited as ignored by sleep: only the escalation ends it
-        f.submit(A, "trap '' TERM; sleep 30", json!({"stopped_by": "me"}));
+        // the file says the trap is in place: "running" alone does not, and a stop before it ends bash with TERM (exit -15)
+        let trapped = f.state.dir().join("trapped");
+        f.submit(A, &format!("trap '' TERM; touch '{}'; sleep 30", trapped.display()), json!({"stopped_by": "me"}));
         let stop = std::sync::Arc::new(Stop::default());
         let s = stop.clone();
         let st = f.state.clone();
         let t0 = Instant::now();
         std::thread::spawn(move || {
-            wait_until("running", || st.read_job(A).unwrap().state() == "running");
-            std::thread::sleep(Duration::from_millis(200));
+            wait_until("trap set", || trapped.exists() && st.read_job(A).unwrap().state() == "running");
             s.request();
         });
         run(&f.ctx(), A, &stop).unwrap();
