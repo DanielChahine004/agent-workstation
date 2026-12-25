@@ -29,7 +29,8 @@ fn sh(cwd: &Path, prog: &str, args: &[&str]) -> String {
 /// `PIXI_NO_INSTALL`. `install [--all]` writes the environment (`--all`: the environment `extra` too). `run` without `--no-install`
 /// installs when the environment does not hold the folder's manifest and lock; with it, and with no environment, the command runs with
 /// the system's tools and no error. `$HOME/installs` gets a line per install with its nice level; `$HOME/install_fails` makes an install
-/// fail; while `$HOME/install_hangs` is there an install stops half-way, having written `$HOME/install_hanging`.
+/// fail; while `$HOME/install_hangs` is there an install stops half-way, having written `$HOME/install_hanging`. `lock --check` fails,
+/// and rewrites the lock, for a manifest that holds the words "not locked".
 const PIXI: &str = r#"#!/bin/bash
 sub=$1; shift
 keep=${PIXI_NO_INSTALL:+1}; all=; m=; name=default
@@ -38,6 +39,7 @@ while :; do
         --frozen) shift ;;
         --no-install) keep=1; shift ;;
         --all) all=1; shift ;;
+        --check) shift ;;
         -e) name=$2; shift 2 ;;
         --manifest-path) m=$2; shift 2 ;;
         *) break ;;
@@ -69,6 +71,11 @@ install() {
 }
 case $sub in
     install) install ;;
+    lock)
+        # `lock --check`: a manifest that says "not locked" stands for one its lock does not match; as the real one, the lock is rewritten
+        if grep -q "not locked" "$d/pixi.toml"; then
+            chmod u+w "$d/pixi.lock" 2>/dev/null; echo "solved anew" >> "$d/pixi.lock"; echo "pixi: lock file not up-to-date with the workspace" >&2; exit 1
+        fi ;;
     run)
         if [ -z "$keep" ]; then
             { cmp -s "$d/pixi.lock" "$e/installed_lock" && cmp -s "$d/pixi.toml" "$e/installed_manifest"; } || install
@@ -210,6 +217,8 @@ impl Fx {
 
 impl Drop for Fx {
     fn drop(&mut self) {
+        // an installed environment's folders are read-only: give them back, so the test folder can be removed
+        let _ = Command::new("chmod").args(["-R", "u+w"]).arg(&self.remote).output();
         for id in &self.ids {
             let _ = self.cmd(&["stop", "--force", id]).output();
         }
@@ -610,6 +619,7 @@ fn an_unchanged_lock_beside_an_old_layout_folder_gets_a_whole_environment_of_its
     // an environment folder marked ready that holds no environment: refused, not run with the system's tools
     let (o, held) = fx.run(&["--on", "node1", "--hold"], &["echo ran with $(command -v cat)"]);
     assert!(o.status.success(), "{}", text(&o.stderr));
+    std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::rename(env.join(".pixi"), env.join(".pixi.away")).unwrap();
     let _ = fx.job(&["start", &held]);
     fx.wait_state(&held, "failed");
@@ -641,7 +651,7 @@ fn equal_environment_files_share_one_environment_and_nothing_is_installed_again(
 #[test]
 fn the_install_is_niced_covers_every_environment_and_ends_read_only() {
     let mut fx = Fx::new("whole");
-    let script = "echo \"jobnice=$(nice)\"; pixi run -e extra bash -c 'echo \"extra=$PIXI_ENV $(cat \"$PIXI_ENV/installed_lock\")\"'; echo more >> \"$JOB_ENV/.pixi/envs/default/installed_lock\" || echo could-not-write; echo x >> \"$JOB_ENV/pixi.lock\" || echo could-not-write";
+    let script = "echo \"jobnice=$(nice)\"; pixi run -e extra bash -c 'echo \"extra=$PIXI_ENV $(cat \"$PIXI_ENV/installed_lock\")\"'; echo more > \"$JOB_ENV/.pixi/envs/default/new_file\" || echo could-not-write; rm -f \"$JOB_ENV/.pixi/envs/default/installed_lock\" || echo could-not-write; echo x >> \"$JOB_ENV/pixi.lock\" || echo could-not-write; echo x > \"$JOB_ENV/stray\" || echo could-not-write";
     let (o, a) = fx.run(&["--on", "node1", "--wait"], &[script]);
     assert!(o.status.success(), "{}{}\n{}", text(&o.stdout), text(&o.stderr), fx.log(&a));
     let env = fx.env_of(&a);
@@ -651,9 +661,13 @@ fn the_install_is_niced_covers_every_environment_and_ends_read_only() {
     assert_ne!(nice, "0");
     assert_eq!(fx.installs(), [format!("{} nice={nice}", env.display())], "the install ran once, at the job's nice level");
     assert!(log.contains(&format!("extra={}/.pixi/envs/extra lock one", env.display())), "a named environment is installed too:\n{log}");
-    assert_eq!(log.matches("could-not-write").count(), 2, "the environment and its files are read-only:\n{log}");
+    assert_eq!(log.lines().filter(|l| *l == "could-not-write").count(), 4, "nothing can be added to, taken from or changed in the environment folder:\n{log}");
     assert_eq!(std::fs::read_to_string(env.join(".pixi/envs/default/installed_lock")).unwrap(), "lock one\n");
     assert!(env.join(".ready").exists() && !env.join(".installing").exists());
+    // pixi may link one file into several environments: a file's own mode is left alone (`made_by` is one the stand-in writes),
+    // the folders are what is read-only
+    let mode = |p: &str| std::fs::metadata(env.join(p)).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(".pixi/envs/default/conda-meta") & 0o222, mode(".pixi/envs/default") & 0o222, mode(".") & 0o222), (0, 0, 0));
 }
 
 // Finding 5, first half: a failed install says why (pixi's own words), leaves no lock behind, and the next start installs.
@@ -738,6 +752,57 @@ fn a_dead_lock_of_another_machine_is_taken_over_and_an_unwritable_folder_is_refu
     assert!(log.contains("environment: refused: cannot write to") && log.contains("Permission denied") && !log.contains("another run is installing") && !log.contains("\nran\n"), "{log}");
 }
 
+// The review of the second build: a lock whose owner's process number is by now another live program of this machine (after a
+// restart) was waited on for ever; a lock that is not the lock of its manifest was installed without a word.
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_silent_lock_of_a_live_process_number_is_taken_over_and_a_lock_that_does_not_match_its_manifest_is_refused() {
+    let mut fx = Fx::new("pidreuse");
+    let (o, held) = fx.run(&["--on", "node1", "--hold"], &[ENV_LOCK]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let env = fx.env_of(&held);
+    let host = sh(&fx.repo, "hostname", &[]);
+    // a process group that lives through the test and is no install: this test's own
+    let group = sh(&fx.repo, "bash", &["-c", "ps -o pgid= -p $PPID"]).trim().to_string();
+    std::fs::create_dir(env.join(".installing")).unwrap();
+    std::fs::write(env.join(".installing/owner"), format!("{host} {group} 3\n")).unwrap();
+    let _ = fx.job(&["start", &held]);
+    fx.wait_state(&held, "done");
+    let log = fx.log(&held);
+    assert!(log.contains("### taking over the install lock") && log.contains("has shown no sign of life") && log.contains("lock=lock one"), "{log}");
+    // a manifest changed without its lock
+    fx.push("pixi.toml", "[workspace]\nname = \"one\"\n# not locked\n");
+    let (o, bad) = fx.run(&["--on", "node1", "--wait"], &["echo ran"]);
+    let log = fx.log(&bad);
+    assert!(!o.status.success() && log.contains("pixi.lock is not the lock of its pixi.toml") && !log.lines().any(|l| l == "ran"), "{log}");
+    let env = fx.env_of(&bad);
+    assert_eq!(std::fs::read_to_string(env.join("pixi.lock")).unwrap(), "lock one\n", "the check left the commit's lock in place");
+    assert!(!env.join(".ready").exists() && !env.join(".pixi").exists() && fx.installs().len() == 1, "nothing was installed for it");
+    // a manifest above the folder the run starts in: a plain pixi call of the job there would use it
+    fx.push("pixi.toml", "[workspace]\nname = \"one\"\n");
+    std::fs::write(fx.remote.join("w/pixi.toml"), "[workspace]\nname = \"stray\"\n").unwrap();
+    let (o, stray) = fx.run(&["--on", "node1", "--wait"], &["echo ran"]);
+    let log = fx.log(&stray);
+    assert!(!o.status.success() && log.contains("w holds a pixi manifest") && !log.lines().any(|l| l == "ran"), "{log}");
+}
+
+// The review of the second build: the newest code folder under the root was copied from, whichever repo it belonged to.
+#[cfg(target_os = "linux")]
+#[test]
+fn another_repos_code_folder_under_the_same_root_is_not_copied_from() {
+    let mut fx = Fx::new("otherrepo");
+    let other = fx.remote.join("w/env_0123456789ab/code/h_feedbee");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join(".job_commit"), "feedbeefeedbeefeedbeefeedbeefeedbeefeedbee\n").unwrap();
+    std::fs::write(other.join("only_theirs.py"), "x\n").unwrap();
+    let (o, a) = fx.run(&["--on", "node1", "--wait"], &["ls \"$JOB_CODE\""]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let log = fx.log(&a);
+    assert!(log.lines().any(|l| l == "data.bin") && !log.contains("only_theirs.py"), "the older folder of this repo is the one copied from:\n{log}");
+    assert!(text(&o.stderr).contains("w/h_base and commit"), "{}", text(&o.stderr));
+}
+
 // Refusals before anything is sent to the machine: a pixi task as the command, a package installed from a path (finding 4).
 #[cfg(target_os = "linux")]
 #[test]
@@ -745,9 +810,20 @@ fn a_pixi_task_and_a_package_from_a_path_are_refused_before_anything_is_sent() {
     let mut fx = Fx::new("refuse2");
     let (o, _) = fx.run(&["--on", "node1"], &["fit", "--fast"]);
     assert!(!o.status.success() && text(&o.stderr).contains("\"fit\" is a task of pixi.toml"), "{}", text(&o.stderr));
+    let (o, _) = fx.run(&["--on", "node1"], &["-e", "default", "fit"]);
+    assert!(!o.status.success() && text(&o.stderr).contains("\"fit\" is a task of pixi.toml"), "{}", text(&o.stderr));
     fx.push("pixi.lock", "packages:\n- pypi: ./\n  name: mine\n  editable: true\n");
     let (o, _) = fx.run(&["--on", "node1"], &["true"]);
     assert!(!o.status.success() && text(&o.stderr).contains("installs a package from the path \"./\""), "{}", text(&o.stderr));
+    fx.push("pixi.lock", "lock one\n");
+    std::fs::create_dir(fx.repo.join("sub")).unwrap();
+    fx.push("sub/pixi.toml", "[workspace]\nname = \"sub\"\n");
+    let (o, _) = fx.run(&["--on", "node1"], &["true"]);
+    assert!(!o.status.success() && text(&o.stderr).contains("holds a second pixi manifest, sub/pixi.toml"), "{}", text(&o.stderr));
+    sh(&fx.repo, "git", &["rm", "-q", "sub/pixi.toml"]);
+    fx.push("pixi.toml", "[workspace]\nname = \"one\"\n[activation]\nscripts = [\"setup.sh\"]\n");
+    let (o, _) = fx.run(&["--on", "node1"], &["true"]);
+    assert!(!o.status.success() && text(&o.stderr).contains("activation script \"setup.sh\" would be missing there"), "{}", text(&o.stderr));
     assert_eq!(std::fs::read_dir(fx.remote.join("w")).unwrap().count(), 1, "nothing was made on the machine");
 }
 
