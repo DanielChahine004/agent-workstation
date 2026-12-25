@@ -86,9 +86,15 @@ fn the_folder_is_private_and_the_settings_name_the_hook() {
     let exe = Path::new("/opt/x/job");
     let s: Value = serde_json::from_str(&job::web::voice_guard::settings(job::web::nudge::Side::Wsl, exe, Path::new("/s/vg/t1"), None).unwrap()).unwrap();
     let h = &s["hooks"]["PreToolUse"][0];
-    assert_eq!((h["matcher"].clone(), h["hooks"][0]["type"].clone(), h["hooks"][0]["command"].clone()), (json!("*"), json!("command"), json!("/opt/x/job _voice-guard /s/vg/t1")));
+    assert_eq!((h["matcher"].clone(), h["hooks"][0]["type"].clone(), h["hooks"][0]["command"].clone()), (json!("*"), json!("command"), json!("/usr/bin/timeout -k 5 30 /opt/x/job _voice-guard /s/vg/t1 || exit 2")));
     let w: Value = serde_json::from_str(&job::web::voice_guard::settings(job::web::nudge::Side::Windows, exe, Path::new("/s/vg/t1"), Some("Ubuntu")).unwrap()).unwrap();
-    assert_eq!(w["hooks"]["PreToolUse"][0]["hooks"][0]["command"], json!("wsl.exe -d Ubuntu --exec //opt/x/job _voice-guard //s/vg/t1"));
+    assert_eq!(w["hooks"]["PreToolUse"][0]["hooks"][0]["command"], json!("/usr/bin/timeout -k 5 30 wsl.exe -d Ubuntu --exec //opt/x/job _voice-guard //s/vg/t1 || exit 2"));
+    // Claude Code's own limit on a hook lets the call through unless the hook says `onFailure: block` (its hooks reference)
+    // a project's settings file may say `disableAllHooks: true`, which let a read past an exit-2 hook (2.1.358, 26 Dec 2026)
+    assert_eq!((s["disableAllHooks"].clone(), w["disableAllHooks"].clone()), (json!(false), json!(false)));
+    for h in [&h["hooks"][0], &w["hooks"]["PreToolUse"][0]["hooks"][0]] {
+        assert_eq!((h["shell"].clone(), h["timeout"].clone(), h["onFailure"].clone()), (json!("bash"), json!(60), json!("block")));
+    }
     assert!(job::web::voice_guard::settings(job::web::nudge::Side::Wsl, exe, Path::new("/s/a b"), None).is_err(), "an unsafe path is refused");
 }
 
@@ -216,4 +222,51 @@ fn a_title_that_got_the_approved_text_after_a_denied_try_reads_sent() {
     let (res, altered) = job::web::voice_guard::check(&d, &to, said).unwrap();
     assert!(altered);
     assert_eq!((res["A"].clone(), res["B"].as_deref()), (None, Some("voice message altered in delivery (blocked)")));
+}
+
+/// The hook command `settings` builds, run by `bash -c` as Claude Code runs it, with only `path` on PATH. A hang is cut after 1 s
+/// instead of the real 30. Returns the exit code (-1: a signal) and stdout.
+fn run_command(side: Side, exe: &Path, d: &Path, path: &Path) -> (i32, String) {
+    let s: Value = serde_json::from_str(&job::web::voice_guard::settings(side, exe, d, Some("Ubuntu")).unwrap()).unwrap();
+    let cmd = s["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().replace(" -k 5 30 ", " -k 1 1 ");
+    let mut c = std::process::Command::new("/bin/bash").args(["-c", &cmd]).env_clear().env("PATH", path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let _ = c.stdin.take().unwrap().write_all(b"the call"); // a stand-in that fails without reading has closed the pipe
+    let o = c.wait_with_output().unwrap();
+    (o.status.code().unwrap_or(-1), String::from_utf8(o.stdout).unwrap())
+}
+
+/// 25 Dec 2026, 11:02: the Windows command's wsl.exe failed, the hook exited 127 and the message went out unchecked (Claude Code
+/// blocks a call on exit 2 only). Every failure of the command itself must be exit 2.
+#[test]
+fn a_hook_command_that_cannot_run_the_guard_denies() {
+    const ALLOW: &str = r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#;
+    let allow = format!("read -r call; [ \"$call\" = 'the call' ] || exit 9; printf '%s\\n' '{ALLOW}'");
+    // A case's name, the stand-in program (script body, file mode; `None`: no file) and the wanted exit code.
+    type Case<'a> = (&'a str, Option<(&'a str, u32)>, i32);
+    let cases: [Case; 8] = [
+        ("exit 127", Some(("exit 127", 0o755)), 2),
+        ("exit 1", Some(("exit 1", 0o755)), 2),
+        ("exit 2", Some(("exit 2", 0o755)), 2),
+        ("killed", Some(("kill -KILL $$", 0o755)), 2),
+        ("hangs", Some(("exec /usr/bin/sleep 20", 0o755)), 2),
+        ("not runnable", Some(("exit 0", 0o644)), 2),
+        ("absent", None, 2),
+        ("allows", Some((&allow, 0o755)), 0),
+    ];
+    let mut wrong = vec![];
+    for (name, stand_in, want) in cases {
+        for side in [Side::Windows, Side::Wsl] {
+            let dir = scratch(&format!("cmd_{}_{}", name.replace(' ', "_"), matches!(side, Side::Windows)));
+            // the program the command starts: wsl.exe from PATH on Windows, the guard binary by its path on the WSL side
+            let exe = dir.join(if matches!(side, Side::Windows) { "wsl.exe" } else { "job" });
+            if let Some((body, mode)) = stand_in {
+                job::core::exe::write_exe(&exe, format!("#!/bin/sh\n{body}\n"), mode).unwrap();
+            }
+            let (code, out) = run_command(side, &dir.join("job"), Path::new("/s/vg/t1"), &dir);
+            if code != want || (want == 0 && out != format!("{ALLOW}\n")) {
+                wrong.push(format!("{name}, Windows {}: exit {code}, stdout {out:?}", matches!(side, Side::Windows)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

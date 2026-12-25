@@ -1,8 +1,9 @@
 //! The delivery guard of a voice message (Python `job.py` `voice_guard_dir`, `voice_guard_settings`, `voice_guard_check` and
 //! `voice_guard.py`). A voice delivery run gets one PreToolUse hook that allows exactly one SendMessage with the approved recipient
 //! and text; the dashboard reports "delivered" only when the hook allowed that call. The hook is this binary's `_voice-guard DIR`
-//! command, so no Python is needed. `DIR` (mode 700) holds `expected.json` (mode 600), written before the run starts; the model
-//! never sees `DIR`'s path or contents. An allowed call creates `DIR/allowed`; a denied call adds one line to `DIR/denied.jsonl`.
+//! command, so no Python is needed; [`settings`] makes a hook that cannot run deny too. `DIR` (mode 700) holds `expected.json`
+//! (mode 600), written before the run starts; the model never sees `DIR`'s path or contents. An allowed call creates
+//! `DIR/allowed`; a denied call adds one line to `DIR/denied.jsonl`.
 
 use super::nudge::Side;
 use serde_json::{json, Map, Value};
@@ -16,6 +17,11 @@ use std::path::{Path, PathBuf};
 /// approved value) and two constants.
 const MIRROR: &[(&str, &str)] = &[("recipient", "=to"), ("content", "=message"), ("type", "message"), ("recipient_kind", "name")];
 const SHAPE: &str = "wrong fields: call SendMessage with exactly the fields `to` and `message` (load its schema with ToolSearch first). Got: ";
+
+/// Seconds the hook command may run before it denies (`-k`: 5 more, then it is killed).
+const COMMAND_LIMIT_S: u32 = 30;
+/// Seconds Claude Code gives the hook; longer than the command's own limit, so that one speaks first.
+const HOOK_LIMIT_S: u32 = 60;
 
 fn safe_path(x: &str) -> bool {
     !x.is_empty() && x.bytes().all(|b| b.is_ascii_alphanumeric() || b"_./-".contains(&b))
@@ -36,6 +42,10 @@ pub fn guard_dir(base: &Path, to: &[String], message: &str) -> Result<PathBuf, S
 
 /// The `--settings` JSON of a voice delivery run: one PreToolUse hook on every tool, `exe _voice-guard d`. A Windows run reaches the
 /// WSL binary through wsl.exe. Err on an unsafe path or distro name.
+///
+/// The guard fails closed: Claude Code blocks a call on hook exit 2 only, so the command turns every failure into exit 2
+/// (`|| exit 2`: no wsl.exe or binary, a crash, a signal, `timeout`'s limit), and `onFailure: block` (Claude Code 2.1.295 and
+/// later) covers what the command cannot: a shell that does not start and the hook's own time limit.
 pub fn settings(side: Side, exe: &Path, d: &Path, distro: Option<&str>) -> Result<String, String> {
     let (exe, d) = (exe.display().to_string(), d.display().to_string());
     for x in [&exe, &d] {
@@ -43,8 +53,13 @@ pub fn settings(side: Side, exe: &Path, d: &Path, distro: Option<&str>) -> Resul
             return Err(format!("unsafe guard path {x:?}"));
         }
     }
+    let bound = format!("/usr/bin/timeout -k 5 {COMMAND_LIMIT_S} "); // absolute: Windows has another timeout.exe on PATH
     let cmd = match side {
-        Side::Wsl => format!("{exe} _voice-guard {d}"),
+        Side::Wsl => {
+            // fallback: macOS has no /usr/bin/timeout; a hang there is left to the hook's own limit, which blocks
+            let bound = if cfg!(target_os = "linux") { bound.as_str() } else { "" };
+            format!("{bound}{exe} _voice-guard {d} || exit 2")
+        }
         Side::Windows => {
             let distro = distro.filter(|s| !s.is_empty()).unwrap_or("Ubuntu"); // fallback: no distro name is Ubuntu, as Python
             if !safe_path(distro) || distro.contains('/') {
@@ -52,10 +67,12 @@ pub fn settings(side: Side, exe: &Path, d: &Path, distro: Option<&str>) -> Resul
             }
             // Git Bash (the hook shell on Windows) rewrites an argument that starts with one "/" into a Windows path; "//" is left alone
             // by Git Bash, cmd and PowerShell, and Linux reads it as "/"
-            format!("wsl.exe -d {distro} --exec /{exe} _voice-guard /{d}")
+            format!("{bound}wsl.exe -d {distro} --exec /{exe} _voice-guard /{d} || exit 2")
         }
     };
-    Ok(json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": cmd}]}]}}).to_string())
+    let hook = json!({"type": "command", "command": cmd, "shell": "bash", "timeout": HOOK_LIMIT_S, "onFailure": "block"});
+    // a settings file's `disableAllHooks: true` would switch the guard off; `--settings` overrides it
+    Ok(json!({"disableAllHooks": false, "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}}).to_string())
 }
 
 fn cut(s: &str, n: usize) -> String {
