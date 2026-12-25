@@ -6,6 +6,7 @@
 - `job ls` and `job top` no longer print a "process io counters: Permission denied" line for a process that has just exited.
 - A slow or failing `nvidia-smi` no longer fails the status: the last good GPU reading stands for up to 30 s (`gpu_stale_s`), then the GPU is empty and `gpu_error` says why.
 - The roster counts the compactions of the heading's own live session, so a retired session of the same title no longer flags its successor.
+- The decision tree has no Notes button: a "Working notes" link ends its Objective panel. The project page has no Progress or Results section.
 - `job run --on` limits for shared machines, new optional keys per machine: `gpu_only`, `max_threads`, `gpu_pick` with `gpu_mem_gb` (and `job run --gpu-mem`), `local_scratch`, `min_free_gb`.
 - Sealed folders: with the config key `sealed_rule` set, a job without `--score` cannot read the sealed folders of its project (systemd); without systemd such a job is refused unless `--allow-sealed-readable`. It is refused when git tracks a file in such a folder. `job run --score` is refused inside another job. Without the key nothing changes.
 - One "Waiting on you" list, grouped by what you do: answer, approve a plan, review, reply or fetch, then the items of `correspondence.md`. One tap approves the plans marked `job step --in-repo` that no deny word matches; every approval needs a one-use page token; the server judges each again and refuses a changed one.

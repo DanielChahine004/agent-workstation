@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Page smoke of the decision-tree view: the project page's "Decision tree" button, the tree drawn from plan/tree.jsonl, zoom changing
-the level of detail, a tap opening the node sheet, pan and zoom surviving the page's 1 s redraw, and a bad file showing its line.
+the level of detail, a tap opening the node sheet, pan and zoom surviving the page's 1 s redraw, and a bad file showing its line;
+the Objective panel's "Working notes" link, a project with no tree opening its notes, and the project page without Progress and Results.
 
     tree_smoke.py --job PATH_TO_JOB_BINARY [--shot-out FILE] [--shot-in FILE]
 
 Builds the fixture state of compat/http/make_fixture_state.py in a scratch folder and adds to it: alpha/plan/{page.json,tree.jsonl}
-(a made-up tree of 21 steps, all three states) and a project gamma with a tree file whose line 3 is bad. Starts `job serve --port 0`
+(a made-up tree of 21 steps, all three states), a project gamma with a tree file whose line 3 is bad, delta with notes and no tree,
+and epsilon with notes and a page file but no tree. Starts `job serve --port 0`
 (never port 8765). Phone size (390 px). Runs under a Python with playwright (PAGE_TEST_PYTHON, see run_smoke.sh).
 """
 import argparse, json, os, shutil, subprocess, sys, tempfile
@@ -72,6 +74,12 @@ def main():
     alpha, gamma = fx / "home/Code/alpha", fx / "home/Code/gamma"
     (alpha / "plan/page.json").write_text("{}\n")
     (alpha / "plan/tree.jsonl").write_text(lines(STEPS))
+    (alpha / "CLAUDE.md").write_text("# Alpha\n\n## Objective\nObjective: Build the made-up widget.\nConstraints: Made-up limits.\nMeasures: Made-up error below 5.\nDone: Made-up sign-off.\nNon-goals: Made-up extras.\n")
+    for name, page in (("delta", None), ("epsilon", {"roadmap": [{"id": "a", "title": "Made-up milestone", "status": "now"}], "results": []})):
+        (fx / "home/Code" / name / "plan").mkdir(parents=True)
+        (fx / "home/Code" / name / "correspondence.md").write_text(f"# {name.title()} project\n\n## {name.title()} session\nNow: the made-up {name} notes are here.\n")
+        if page:
+            (fx / "home/Code" / name / "plan/page.json").write_text(json.dumps(page))
     (alpha / "notes").mkdir()
     (alpha / "notes/delivery.md").write_text("# Setup\nmade-up setup text\n\n# Result\nmade-up delivery note\n\n## Detail\nmade-up detail\n\n# Later\nmade-up later text\n")
     for d in ("plan",):
@@ -269,11 +277,42 @@ def main():
             rep["file_reply"] = (step("f8").get("reply") or {}).get("text")
             rep["halo_after"] = pg.eval_on_selector_all("#tr-svg [data-n=f8] .trhalo", "els => els.length")
             rep["f7_approved_class"] = pg.get_attribute("#tr-svg [data-n=f7]", "class")
-            # Notes opens the project's page sheet
-            pg.click("#tr-notes")
+            # no Notes button: the notes are one link on the last line of the Objective panel
+            rep["no_notes_button"] = pg.eval_on_selector_all("#tr-notes", "els => els.length") == 0
+            pg.click("#tr-node .trx")
+            pg.click("#tr-obj")
+            pg.wait_for_selector('#tr-node [data-tr="notes"]', timeout=5000)
+            panel = pg.inner_text("#tr-node").lower()
+            rep["five_lines"] = all(x in panel for x in ("objective", "build the made-up widget", "constraints", "made-up limits", "measures", "made-up error below 5", "done when", "made-up sign-off", "out of scope", "made-up extras"))
+            rep["notes_last"] = pg.eval_on_selector("#tr-node", "e => e.lastElementChild.innerText.trim()")
+            rep["notes_line_px"] = pg.eval_on_selector("#tr-node", "e => e.lastElementChild.offsetHeight")
+            # the link survives the redraws: the same element, and the panel stays scrolled (a short screen makes it scroll)
+            pg.set_viewport_size({"width": 390, "height": 420})
+            scrolled = pg.eval_on_selector("#tr-node", "e => { e.scrollTop = e.scrollHeight; e.querySelector('[data-tr=notes]').dataset.same = '1'; return e.scrollTop; }")
+            pg.wait_for_timeout(6500)
+            rep["notes_link_kept"] = scrolled > 0 and pg.eval_on_selector("#tr-node", "e => e.scrollTop") == scrolled and pg.eval_on_selector_all('#tr-node [data-tr="notes"][data-same="1"]', "els => els.length") == 1
+            pg.set_viewport_size({"width": 390, "height": 844})
+            shown = lambda name, text: pg.wait_for_function("([n, t]) => { const v = document.querySelector(`article[data-doc=\"${n}\"] .pdview`); return !!v && !v.hidden && v.getClientRects().length > 0 && v.textContent.includes(t); }", arg=[name, text], timeout=8000)
+            pg.click('#tr-node [data-tr="notes"]')
             pg.wait_for_function("document.getElementById('tree').hidden", timeout=3000)
+            shown("alpha", "checking the made-up widget")
+            rep["notes_opened"] = True
+            # a project with no tree and no page file: its card opens on its notes
+            pg.goto(base + "/#activity", wait_until="load")
+            pg.wait_for_selector('article[data-doc="delta"] .plhead', timeout=10000)
+            pg.click('article[data-doc="delta"] .plhead')
+            shown("delta", "the made-up delta notes are here")
+            rep["no_tree_opens"] = pg.eval_on_selector_all('article[data-doc="delta"] .ppgo:not([hidden])', "els => els.length") == 0
+            # a project page has no Progress or Results section; its "Working notes" link opens the notes
+            pg.click('article[data-doc="epsilon"] .plhead')
+            pg.wait_for_selector('article[data-doc="epsilon"] .ppgo:not([hidden])', timeout=10000)
+            pg.click('article[data-doc="epsilon"] .ppgo:not(.pptr)')
             pg.wait_for_selector("#pp-body .ppfoot", timeout=10000)
-            rep["notes_page"] = True
+            body = pg.inner_text("#pp-body").lower()
+            rep["page_cut"] = "progress" not in body and "results" not in body and "made-up milestone" not in body and "now" in body and "the made-up epsilon notes" in body
+            pg.click('#pp-body [data-pp="corr"]')
+            pg.wait_for_function("!document.body.classList.contains('sh-open')", timeout=3000)
+            shown("epsilon", "the made-up epsilon notes are here")
             # the bad file: the error names the file and its line, and nothing is drawn
             # gamma has no project page: its card's own "Decision tree" button opens the tree
             pg.goto(base + "/#activity", wait_until="load")
@@ -286,7 +325,7 @@ def main():
             rep["error"] = pg.inner_text("#tr-err").replace("\n", " ")
             rep["error_hides_canvas"] = pg.eval_on_selector("#tr-svg", "e => e.hidden")
             br.close()
-        ok = (rep["copied"] == "alpha step f7: Does one static image do as well as the time frames?" and rep["deep_link"] and rep["opens_on_map"] and rep["head"].endswith("Objective | Notes") and rep["objective"].startswith("Close | OBJECTIVE") and rep["halo"] == 1 and rep["f7_class"].startswith("trn trw") and rep["f7_approved_class"].startswith("trn trp") and "2 need you" in rep["head"]
+        ok = (rep["copied"] == "alpha step f7: Does one static image do as well as the time frames?" and rep["deep_link"] and rep["opens_on_map"] and rep["head"].endswith("Objective") and rep["no_notes_button"] and rep["five_lines"] and rep["notes_last"] == "Working notes" and rep["notes_line_px"] <= 24 and rep["notes_link_kept"] and rep["objective"].startswith("Close | OBJECTIVE") and rep["halo"] == 1 and rep["f7_class"].startswith("trn trw") and rep["f7_approved_class"].startswith("trn trp") and "2 need you" in rep["head"]
               and rep["planned_sheet"].startswith("Close | QUESTION | Does one static image do as well as the time frames? | Copy | needs you · ") and "PLAN | Rerun" in rep["planned_sheet"] and "Approve this step" in rep["planned_sheet"]
               and rep["approved"] and rep["file_ok"] and rep["wait_sheet"].startswith("Close | Blind validation app | Copy | needs you · ") and rep["answered"] and rep["file_reply"] == "Yes, send it" and not rep["halo_after"]
               and rep["fits_width"] and rep["nodes"] == len(STEPS) and rep["states"] == ["trd", "trk", "tro", "trw"] and rep["edges"] == len(STEPS) - 1
@@ -297,7 +336,7 @@ def main():
               and "METHOD | Shift the made-up beam" in rep["sheet"] and "RESULT | The fit finds" in rep["sheet"] and "ANSWER | 0.3 against 2.3 mm" in rep["sheet"]
               and rep["second_caption"] == "Second made-up picture." and rep["evidence_marks"] == 1 and rep["sheet_has_fig"] == 1 and rep["sheet_note_link"] == "notes/delivery.md"
               and rep["sheet_run_link"] == "2026-01-01-000000-abcd" and rep["selected"] == 1 and rep["survives_redraw"]
-              and rep["note_opened"] and rep["tree_still_open"] and rep["sheet_closed"] and rep["back_closed"] and rep.get("notes_page")
+              and rep["note_opened"] and rep["tree_still_open"] and rep["sheet_closed"] and rep["back_closed"] and rep.get("notes_opened") and rep["no_tree_opens"] and rep["page_cut"]
               and rep["error"] == "The tree file is not valid. plan/tree.jsonl line 3: parent \"nowhere\" is not an id in the file" and rep["error_hides_canvas"]
               and rep["wait_first"] and rep["viz_curves"] == ["nll, change from each pass's start", "rO", "Live picture"] and rep["viz_passes"] == 4 and rep["viz_kept"] and rep["card_button"] == "Decision tree ›" and rep["card_no_page_button"])
         rep["js_errors"] = errors

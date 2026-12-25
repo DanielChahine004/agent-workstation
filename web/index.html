@@ -1433,16 +1433,6 @@ button.aw-go { background: var(--accent); color: #fff; border-color: var(--accen
 .ppdl { display: grid; gap: 6px; font-size: 0.75rem; line-height: 1.4; overflow-wrap: anywhere; }
 .ppdl b { display: block; font: 600 0.75rem/1.4 var(--f-body); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .ppul { margin: 0; padding-left: 1.1em; display: grid; gap: 2px; }
-.pptrack { position: relative; display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); }
-.pptrack::before { content: ""; position: absolute; left: calc(50% / var(--n)); right: calc(50% / var(--n)); top: 50%; height: 2px; margin-top: -1px; background: var(--line); }
-#pp-body button.ppd { position: relative; display: flex; align-items: center; justify-content: center; min-width: 0; }
-.ppd.on::after { content: ""; position: absolute; left: 50%; bottom: 3px; width: 16px; height: 3px; margin-left: -8px; border-radius: 2px; background: var(--ink); }
-.ppm { display: block; flex: none; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--accent); background: var(--bg); }
-.ppm.done { background: var(--accent); }
-.ppm.now { background: var(--accent); box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--accent); }
-.ppm.later { border-color: var(--faint); }
-.ppmsd { display: grid; align-content: start; gap: 2px; min-height: 40px; font-size: 0.88rem; line-height: 1.35; overflow-wrap: anywhere; }
-.ppsub { font-size: 0.75rem; color: var(--muted); }
 #pp-body button.ppwait { display: block; width: 100%; padding: 0 12px; font-size: 0.88rem; color: var(--queue); background: color-mix(in srgb, var(--queue) 12%, transparent); border: 1px solid var(--queue); border-radius: var(--r); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ppwl { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 0.88rem; }
 .ppwl li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
@@ -1452,18 +1442,11 @@ button.aw-go { background: var(--accent); color: #fff; border-color: var(--accen
 .ppage { font-size: 0.75rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ppage[data-rec]::before { content: ""; display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: middle; background: var(--accent); opacity: calc(0.18 + 0.82 * var(--rec, 0)); }
 .pprh { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 0.88rem; font-weight: 600; overflow-wrap: anywhere; }
-.pprh span { font-size: 0.75rem; font-weight: 400; color: var(--muted); white-space: nowrap; }
 #pp-body button.ppfig { position: relative; flex: 1 1 0; display: block; width: 100%; min-height: 90px; overflow: hidden; border: 1px solid var(--line); background: var(--soft); }
 .ppfig img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .ppfig.tall img { object-fit: cover; object-position: top center; }
-.ppnone { flex: 1 1 0; display: flex; flex-direction: column; justify-content: center; gap: 6px; min-height: 90px; padding: 12px 16px; border: 1px dashed var(--line); border-radius: 8px; font-size: 0.88rem; text-align: center; overflow-wrap: anywhere; }
 .ppcap { font-size: 0.75rem; line-height: 1.35; color: var(--muted); overflow-wrap: anywhere; }
 .ppside { flex: 1 1 0; display: flex; flex-direction: column; gap: 4px; min-height: 0; }
-.ppmks { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); }
-#pp-body button.ppmk { display: flex; align-items: center; justify-content: center; min-width: 0; }
-.ppmk i { display: block; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--faint); }
-.ppmk.has i { background: var(--accent); border-color: var(--accent); }
-.ppmk.on i { box-shadow: 0 0 0 3px var(--bg), 0 0 0 5px var(--ink); }
 /* Decision tree: full screen over the page. Edge colour and dash follow the child's state: kept blue solid, dead grey dashed, open amber. */
 .trv { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); overscroll-behavior: contain; }
 .trv[hidden] { display: none; }
@@ -2023,7 +2006,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
 </main>
 <div class="trv" id="lpv" hidden role="dialog" aria-label="Decisions"></div>
 <div class="trv" id="tree" hidden role="dialog" aria-label="Decision tree">
-  <div class="trhead"><button type="button" id="tr-back">&#8249; Back</button><div class="trht"><b id="tr-title"></b><span id="tr-head-sub"></span></div><a href="#" class="trhl" id="tr-obj">Objective</a><a href="#" class="trhl" id="tr-notes">Notes</a></div>
+  <div class="trhead"><button type="button" id="tr-back">&#8249; Back</button><div class="trht"><b id="tr-title"></b><span id="tr-head-sub"></span></div><a href="#" class="trhl" id="tr-obj">Objective</a></div>
   <div class="trwrap"><svg id="tr-svg" aria-label="Decision tree"></svg><div class="trerr" id="tr-err" hidden></div>
     <div class="trz" id="tr-zoom"><button type="button" id="tr-plus" aria-label="Zoom in">+</button><button type="button" id="tr-minus" aria-label="Zoom out">&#8722;</button><button type="button" id="tr-fit" aria-label="Fit the whole tree">&#10530;</button></div></div>
   <div class="trnode" id="tr-node" hidden></div>
@@ -2577,8 +2560,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     else if (nav.t === "prs" || nav.t === "bp") sel = { k: "bp" };   // (prs: the old pull-request sheet, now part of Bugs & PRs)
     else if (["jobs", "q", "held", "plan", "wait", "ws", "away", "tok"].includes(nav.t)) sel = { k: nav.t };
     else if (nav.t === "page") {
-      const doc = !nav.notes && pdDoc(nav.name);
-      if (doc && doc.tree) { tr.label = nav.label || doc.label || doc.name; trProbe(doc.name).then(trOpen); return; }   // a project with a tree opens on its map; Notes opens this sheet
+      const doc = pdDoc(nav.name);
+      if (doc && doc.tree) { tr.label = nav.label || doc.label || doc.name; trProbe(doc.name).then(trOpen); return; }   // a project with a tree opens on its map
       sel = { k: "page", name: nav.name || "", label: nav.label || "" };
     }
     else if (nav.t === "chat") sel = { k: "chat", thread: nav.thread || null };
@@ -6755,12 +6738,11 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   });
 
   // ---------- Project page (sheet): one phone screen drawn from /api/project-page, refetched every 60 s while open.
-  // Objective, progress track, what waits, Now lines, one large result figure with one marker per measure, then a quiet line.
+  // Objective, what waits, Now lines, then a quiet line: side results, working notes, the decision tree, page-file problems.
   // What the user tapped (pp.*) lives here, so the 1 s redraw only rewrites HTML that changed. pp.view swaps the middle of
   // the page for the objective's detail, the side results or the page-file problems, so each state still fits one screen.
-  const pp = { name: "", data: null, at: 0, busy: false, err: false, view: "", ms: "", m: 0, wait: false, now: new Set(), asp: new Map() };
+  const pp = { name: "", data: null, at: 0, busy: false, err: false, view: "", wait: false, now: new Set(), asp: new Map() };
   const PP_MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const PP_ST = { done: "done", now: "in progress", next: "next", later: "later" };
   const ppDate = (s) => { const m = /^\d{4}-(\d\d)-(\d\d)$/.exec(s || ""); return m && PP_MON[+m[1] - 1] ? `${+m[2]} ${PP_MON[+m[1] - 1]}` : ""; };
   const ppUrl = (u) => (typeof u === "string" && /^\/api\/[^\s"'<>]*$/.test(u) ? u : "");
   async function ppLoad() {
@@ -6961,7 +6943,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   });
   function ppOpen(sel) {
     if (pp.name !== sel.name) { pp.name = sel.name; pp.data = null; pp.at = 0; pp.err = false; }
-    pp.view = pp.ms = ""; pp.m = 0; pp.wait = false; pp.now.clear();
+    pp.view = ""; pp.wait = false; pp.now.clear();
     if (Date.now() - pp.at > 5000) ppLoad();
     ppDraw();
   }
@@ -6971,12 +6953,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (!d) { setHTML("pp-body", `<div class="empty">${pp.err ? "Couldn't reach the PC." : "Loading…"}</div>`); return; }
     const T = last ? last.t : Date.now() / 1000;
     const arr = (x) => (Array.isArray(x) ? x : []);
-    const ms = arr(d.measures), rm = arr(d.roadmap), rs = arr(d.results), side = arr(d.side), nw = arr(d.now), pr = arr(d.problems);
+    const ms = arr(d.measures), side = arr(d.side), nw = arr(d.now), pr = arr(d.problems);
     const cap = (s) => String(s || "").replace(/^(\W*)(\w)/, (_, a, b) => a + b.toUpperCase());
-    const mn = (i) => { const n = arr(d.measure_names)[i - 1]; return typeof n === "string" && n ? n : cap(ms[i - 1]); };
     const wt = arr(d.waiting).filter((w) => !wDone.has(w.id));
-    const byM = new Map();
-    for (const r of rs) if (Number.isInteger(r.measure) && r.measure >= 1 && r.measure <= ms.length && !byM.has(r.measure)) byM.set(r.measure, r);
     const age = (t) => { const s = T - t, r = pdRec(Math.max(0, s));
       return `<span class="ppage"${r > 0.02 ? ` data-rec style="--rec:${r.toFixed(2)}"` : ""}>${esc(pdAgo(s))}</span>`; };
     const fig = (r, cap) => { const u = ppUrl(r && r.figure_url); if (!u) return "";
@@ -6989,17 +6968,6 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const sObj = ob ? `<button type="button" class="ppobj" data-pp="obj" aria-expanded="${oOpen}"><span class="ppl">Objective<span>${parts.length ? (oOpen ? "less" : "more") : ""}</span></span>`
         + `<span class="ppot${oOpen ? " open" : ""}">${esc(ob.objective)}</span></button>`
       : `<div class="ppblk"><p class="ppl">Objective</p><p class="ppq">No objective written yet.</p></div>`;
-    // Progress: one dot per milestone (dropped ones counted, not drawn); the line under the track names what is in progress or the tapped milestone.
-    const live = rm.filter((x) => x.status !== "dropped"), nd = rm.length - live.length;
-    const stOf = (x) => (PP_ST[x.status] ? x.status : "later");
-    const sel = live.find((x) => x.id === pp.ms), nowM = live.filter((x) => stOf(x) === "now"), nextM = live.find((x) => stOf(x) === "next");
-    const dots = live.map((x) => `<button type="button" class="ppd${x === sel ? " on" : ""}" data-pp="ms" data-id="${esc(x.id)}" aria-pressed="${x === sel}" aria-label="${esc(x.title)}: ${PP_ST[stOf(x)]}"><i class="ppm ${stOf(x)}"></i></button>`).join("");
-    const msd = sel ? `<p><b>${esc(sel.title)}</b> · ${PP_ST[stOf(sel)]}</p><p class="ppsub">${esc([sel.note, ppDate(sel.date)].filter(Boolean).join(" · "))}</p>`
-      : nowM.length ? `<p>In progress: <b>${esc(nowM.map((x) => x.title).join(" · "))}</b></p>${nowM.length === 1 && nowM[0].note ? `<p class="ppsub">${esc(nowM[0].note)}</p>` : ""}`
-      : nextM ? `<p>Next: <b>${esc(nextM.title)}</b></p>` : "";
-    const ndone = live.filter((x) => stOf(x) === "done").length;
-    const sProg = `<div class="ppblk"><p class="ppl">Progress<span>${live.length ? `${ndone} of ${live.length} done${nd ? ` · ${nd} dropped` : ""}` : ""}</span></p>`
-      + (live.length ? `<div class="pptrack" style="--n:${live.length}">${dots}</div><div class="ppmsd">${msd}</div>` : `<p class="ppq">No milestones yet.</p>`) + `</div>`;
     // What waits on the user: one amber line (count and first item), the full list on tap.
     const sWait = !wt.length ? "" : `<div class="ppblk"><button type="button" class="ppwait" data-pp="wait" aria-expanded="${pp.wait}"><b>${wt.length} waiting on you</b>${pp.wait ? "" : " · " + esc(wt[0].text)}</button>`
       + (pp.wait ? `<ul class="ppwl">${wt.map((w) => `<li><span>${fileInline(w.md || w.text, { proj: pp.name })}</span>${age(w.t)}</li>`).join("")}</ul>` : "") + `</div>`;
@@ -7007,15 +6975,6 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const sNow = `<div class="ppblk"><p class="ppl">Now</p>` + (nw.length ? nw.map((n) => { const o = pp.now.has(n.session);
         return `<button type="button" class="ppn${o ? " open" : ""}" data-pp="now" data-s="${esc(n.session)}" aria-expanded="${o}"><span class="ppnt"><b>${esc(n.session)}</b> ${esc(n.text)}</span>${age(n.t)}</button>`; }).join("")
       : `<p class="ppq">No session has written a Now line.</p>`) + `</div>`;
-    // Results: one figure large (the newest result until a marker is tapped), then one marker per measure: filled = has a result.
-    const idx = ms.map((_, i) => i + 1);
-    const newest = [...byM.values()].reduce((a, r) => (!a || (r.date || "") >= (a.date || "") ? r : a), null);
-    const m = pp.m >= 1 && pp.m <= ms.length ? pp.m : newest ? newest.measure : ms.length ? 1 : 0, r = byM.get(m);
-    const big = r && fig(r, r.caption) || `<div class="ppnone">${cap(ms[m - 1]) !== mn(m) ? `<p>${esc(cap(ms[m - 1]))}</p>` : ""}<p class="ppq">${r ? "The figure file is missing" : "No result yet"}</p></div>`;
-    const marks = idx.map((i) => `<button type="button" class="ppmk${byM.has(i) ? " has" : ""}${i === m ? " on" : ""}" data-pp="m" data-m="${i}" aria-pressed="${i === m}" aria-label="${esc(mn(i))}${byM.has(i) ? "" : ": no result yet"}"><i></i></button>`).join("");
-    const sRes = `<div class="ppgrow"><p class="ppl">Results<span>${ms.length ? `${byM.size} of ${ms.length} measures have a result` : ""}</span></p>`
-      + (ms.length ? `<p class="pprh">${esc(mn(m))}${r && ppDate(r.date) ? `<span>${ppDate(r.date)}</span>` : ""}</p>${big}${r ? `<p class="ppcap">${esc(r.caption)}</p>` : ""}<div class="ppmks" style="--n:${ms.length}">${marks}</div>`
-        : `<p class="ppq">No measures listed.</p>`) + `</div>`;
     // The quiet line: side results, working notes, page-file problems.
     const foot = [side.length ? `<button type="button" class="ppf" data-pp="side" aria-expanded="${pp.view === "side"}">${side.length} side result${side.length === 1 ? "" : "s"}</button>` : "",
       `<button type="button" class="ppf" data-pp="corr">Working notes</button>`,
@@ -7025,7 +6984,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const mid = oOpen ? `<div class="ppdl">${parts.map((x) => `<div><b>${x[0]}</b>${x[1]}</div>`).join("")}</div>`
       : pp.view === "side" && side.length ? `<div class="ppgrow"><p class="ppl">Side results</p>${side.map((x) => `<div class="ppside"><p class="pprh">${esc(x.title)}</p>${fig(x, x.caption)}<p class="ppcap">${esc(x.caption)}</p></div>`).join("")}</div>`
       : pp.view === "prob" && pr.length ? `<div class="ppblk"><p class="ppl">Problems in the page file</p><ul class="ppul ppq">${pr.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>`
-      : sProg + sWait + sNow + sRes;
+      : sWait + sNow;
     setHTML("pp-body", sObj + mid + `<div class="ppfoot">${foot}</div>`);
   }
   // A figure's shape decides its fit: wide figures show whole, tall screenshots fill the width from the top (tap for full size).
@@ -7046,20 +7005,20 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (!b) return;
     const k = b.dataset.pp;
     if (k === "obj" || k === "side" || k === "prob") pp.view = pp.view === k ? "" : k;
-    else if (k === "ms") pp.ms = pp.ms === b.dataset.id ? "" : b.dataset.id;
-    else if (k === "m") pp.m = +b.dataset.m;
     else if (k === "wait") pp.wait = !pp.wait;
     else if (k === "now") { if (!pp.now.delete(b.dataset.s)) pp.now.add(b.dataset.s); }
     else if (k === "fig") { $("sd-img").src = b.dataset.src; $("sd-cap").textContent = b.dataset.cap; $("sd-prev").disabled = true; $("sd-next").disabled = true; $("shotdlg").showModal(); return; }
     else if (k === "tree") { trOpen(); return; }
-    else if (k === "corr") {   // the project's correspondence card, open, in Activity
-      const name = pp.name;
-      closeSheet(() => { if (!pd.open.has(name)) { pd.open.add(name); pdStore(PD_OPEN, JSON.stringify([...pd.open])); } setTab("activity", "push"); pdRedraw();
-        setTimeout(() => { const c = pdCards.get(name); if (c) { c.scrollIntoView(); c._pd.head.focus({ preventScroll: true }); } }, 100); });
-      return;
-    }
+    else if (k === "corr") { openNotes(pp.name); return; }
     ppDraw();
   });
+
+  // A project's working notes: its correspondence.md card, open, in Activity.
+  function openNotes(name) {
+    if (!pdDoc(name)) { toast(`No working notes: ${name} has no correspondence.md`); return; }
+    closeSheet(() => { if (!pd.open.has(name)) { pd.open.add(name); pdStore(PD_OPEN, JSON.stringify([...pd.open])); } setTab("activity", "push"); pdRedraw();
+      setTimeout(() => { const c = pdCards.get(name); if (c) { c.scrollIntoView(); c._pd.head.focus({ preventScroll: true }); } }, 100); });
+  }
 
   // ---------- Decision tree (plan/tree.jsonl of the open project): one SVG, tidy tree left to right, drag to pan, pinch and wheel to zoom.
   // The file is read through /api/plan-doc/<project>/file; a missing file (404) means no button, any other failure or a bad line is shown.
@@ -7251,7 +7210,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       const ob = tr.obj;
       return put(`<button type="button" class="trx" data-tr="x">Close</button><p class="trl">Objective</p>`
         + (ob ? `<h3>${esc(ob.objective)}</h3>` + [["Constraints", ob.constraints], ["Measures", ob.measures], ["Done when", ob.done], ["Out of scope", ob.non_goals]].filter((x) => x[1]).map(([l, t]) => `<p class="trl">${l}</p><p class="trtx">${esc(t)}</p>`).join("")
-          : `<p class="trtx">${tr.objErr ? esc(tr.objErr) : tr.obj === null ? "No objective written yet." : "Loading…"}</p>`));
+          : `<p class="trtx">${tr.objErr ? esc(tr.objErr) : tr.obj === null ? "No objective written yet." : "Loading…"}</p>`)
+        + `<p class="trlk"><a href="#" data-tr="notes">Working notes</a></p>`);
     }
     if (!n) { box.hidden = true; box.dataset.sig = ""; return; }
     const runs = (n.runs || []).map((id) => { const j = jobById(id); return `<a href="#" data-tr-run="${esc(id)}">${esc(j ? jlabel(j) : id)}</a>`; }).join(" · ");
@@ -7370,10 +7330,10 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       if (txt) navigator.clipboard.writeText(txt).then(() => { t.textContent = "Copied"; }, () => { t.textContent = "Not copied"; });
     }
     else if (t.dataset.tr === "ans") { const v = t.dataset.v || ($("tr-ans") && $("tr-ans").value.trim()); if (v) trPost(tr.sel, "answer", { text: v }); }
+    else if (t.dataset.tr === "notes") { const name = tr.pj; tr.after = () => openNotes(name); history.back(); }
     else if (t.dataset.trRun) { const id = t.dataset.trRun; tr.after = () => openSheet({ t: "job", id }); history.back(); }
   });
   $("tr-obj").addEventListener("click", (ev) => { ev.preventDefault(); tr.sel = tr.sel === "__obj" ? "" : "__obj"; trDraw(); });
-  $("tr-notes").addEventListener("click", (ev) => { ev.preventDefault(); const name = tr.pj, label = tr.label; tr.after = () => openSheet({ t: "page", name, label, notes: 1 }); history.back(); });
 
   // ---------- Activity tab: one card per project (newest activity first), rows folded after ACT_ROWS
   const ACT_ROWS = 5, actOpen = new Set();
