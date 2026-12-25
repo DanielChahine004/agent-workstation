@@ -291,6 +291,9 @@ pub fn cmd_show(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     if let Some(v) = peaks_view(&j) {
         j.set("memory_peaks", v);
     }
+    if let Some(short) = crate::run::commit::short(&j) {
+        j.set("commit_short", short);
+    }
     println!("{}", py_json(&record_value(&j), Some(1)));
     Ok(0)
 }

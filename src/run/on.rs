@@ -93,6 +93,8 @@ pub struct Limits {
 pub struct Asks<'a> {
     /// The environment folder of [`prepare_code`], installed by the run when it is not yet. None: none to install.
     pub env: Option<&'a str>,
+    /// The commit the code folder holds: the command's `JOB_COMMIT`.
+    pub commit: Option<&'a str>,
     /// Pick a GPU with at least this much free memory.
     pub pick: Option<Mib>,
     /// The job's `--disk`, in bytes.
@@ -1092,6 +1094,10 @@ pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, 
             overridden.push((k.clone(), "local_scratch"));
         }
         vars.push(machine_var(k, v));
+    }
+    // after the machine's own `env`, which cannot say what code this is
+    if let Some(commit) = asks.commit {
+        vars.push(format!("JOB_COMMIT={commit} JOB_DIRTY=0"));
     }
     // the detached runner: `$1` is the run's folder; the exit code is written whole (renamed into place) once the command ends
     // the job's own pixi calls are the machine's pixi and read pixi's two variables, so none of them installs or solves either

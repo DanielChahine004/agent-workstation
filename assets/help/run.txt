@@ -78,3 +78,9 @@ options:
   --follow, -f       stream the log until the job ends
   --wait             block until done; exit status mirrors the job (exit 97 = STILL RUNNING and
                      may be stuck, as for `job wait`; carry on with `job wait ID --through-stall`)
+
+The record holds the code the job ran: HEAD of the job's folder's repository as the command starts
+(commit) and whether tracked files differ from it (dirty; untracked files do not count). The command
+gets them as JOB_COMMIT and JOB_DIRTY (1 or 0), both unset outside git. With --on: the pinned commit,
+0. If HEAD or dirty changed since registration, both are kept (commit_submitted, dirty_submitted).
+A git that fails or takes over 10 s does not stop the job: commit_why says why.
