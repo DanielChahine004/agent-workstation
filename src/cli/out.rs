@@ -111,7 +111,8 @@ pub fn paused_note(j: &JobRecord) -> Option<String> {
     }
     // fallback: no reason shows nothing
     let reason = ap.get("reason").and_then(Value::as_str).unwrap_or("");
-    Some(format!("paused by memory guard: {reason}"))
+    let waiting = j.str("wait_note").map(|w| format!("; {w}")).unwrap_or_default(); // fallback: the guard adds this after 5 minutes
+    Some(format!("paused by memory guard: {reason}{waiting}"))
 }
 
 /// What a live `--after` job waits for, as the runner stored it.

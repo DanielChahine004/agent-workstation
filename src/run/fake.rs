@@ -18,6 +18,8 @@ pub struct Fake {
     pub prefix: String,
     /// Set: `launch` fails with an error that is not a refusal by systemd-run (it timed out, say).
     pub launch_other: std::sync::atomic::AtomicBool,
+    /// Run once, inside the next `is_active`: what another command does between the guard's job list and its action.
+    pub meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The machine's free memory (default: plenty).
     pub avail: AtomicU64,
     /// CPU time used per job id (usec); `stats` gives it as that job's reading.
@@ -43,7 +45,7 @@ pub struct Fake {
 
 impl Fake {
     pub fn new() -> Fake {
-        Fake { cap: 12 << 30, held: AtomicU64::new(0), avail: AtomicU64::new(64 << 30), cg_cpu: Default::default(), live: Mutex::new(Some(HashSet::new())), cgroup: "/fake.slice/job-test.service".into(), prefix: "job-".into(), launch_other: Default::default(), cg_held: Default::default(), unreadable: Default::default(), active: Default::default(), oom: Default::default(), acts: Default::default(), no_slice: Default::default(), stats: Default::default(), survivors: Default::default(), note_fails: Default::default() }
+        Fake { cap: 12 << 30, held: AtomicU64::new(0), avail: AtomicU64::new(64 << 30), cg_cpu: Default::default(), meanwhile: Default::default(), live: Mutex::new(Some(HashSet::new())), cgroup: "/fake.slice/job-test.service".into(), prefix: "job-".into(), launch_other: Default::default(), cg_held: Default::default(), unreadable: Default::default(), active: Default::default(), oom: Default::default(), acts: Default::default(), no_slice: Default::default(), stats: Default::default(), survivors: Default::default(), note_fails: Default::default() }
     }
 }
 
@@ -65,6 +67,10 @@ impl Backend for Fake {
         Err(LaunchError::Start("the fake back-end starts nothing".into()))
     }
     fn is_active(&self, id: &str) -> Result<bool> {
+        let meanwhile = self.meanwhile.lock().unwrap().take();
+        if let Some(f) = meanwhile {
+            f();
+        }
         Ok(self.active.lock().unwrap().contains(id))
     }
     fn live(&self) -> Result<HashSet<String>> {

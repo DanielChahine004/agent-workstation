@@ -2419,7 +2419,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     let bar = "", stat = "";
     if (run && p) { bar = `<div class="bar"><i style="width:${(p.frac * 100).toFixed(1)}%;background:var(--jc)"></i></div>`; stat = `${Math.round(p.frac * 100)}%${p.left ? " · " + left(p.left) + " left" : ""}`; }
     else if (run) { bar = `<div class="sweep" aria-hidden="true"><i></i></div>`; stat = `Running for ${span(j.elapsed)}`; }
-    else if (j.state === "paused") { bar = `<div class="bar"><i style="width:${p ? (p.frac * 100).toFixed(1) : 0}%;background:var(--jc);opacity:.5"></i></div>`; stat = `${j.auto_paused ? "Paused by memory guard" : "Paused"}${p ? " at " + Math.round(p.frac * 100) + "%" : ""}`; }
+    else if (j.state === "paused") { bar = `<div class="bar"><i style="width:${p ? (p.frac * 100).toFixed(1) : 0}%;background:var(--jc);opacity:.5"></i></div>`; stat = `${j.auto_paused ? "Paused by memory guard" : "Paused"}${p ? " at " + Math.round(p.frac * 100) + "%" : ""}${j.wait_note ? " · " + esc(j.wait_note) : ""}`; }
     else if (j.mem_wait) stat = `Waiting for memory: ${j.mem_wait}`;
     else if (j.after_wait) stat = sentence(j.after_wait);
     else if (j.state === "waiting") stat = "Waiting for another job";

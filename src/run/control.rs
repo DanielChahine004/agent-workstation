@@ -158,6 +158,15 @@ pub fn pause_job(state: &State, be: &dyn Backend, id: &str, auto: Option<&serde_
 
 /// Thaw the job; clears `auto_paused` (a hand resume ends the guard's claim on the job).
 pub fn resume_job(state: &State, be: &dyn Backend, id: &str) -> Result<(bool, String)> {
+    resume(state, be, id, false)
+}
+
+/// The memory guard's resume: only a job that is still paused by the guard when its record is read under the lock.
+pub fn resume_guard_paused(state: &State, be: &dyn Backend, id: &str) -> Result<(bool, String)> {
+    resume(state, be, id, true)
+}
+
+fn resume(state: &State, be: &dyn Backend, id: &str, guard_only: bool) -> Result<(bool, String)> {
     let g = state.lock_db()?;
     let mut rec = state.read_job(id)?;
     // a job that has ended has nothing to thaw, whoever started it: the answer is its state, as Python's
@@ -169,6 +178,9 @@ pub fn resume_job(state: &State, be: &dyn Backend, id: &str) -> Result<(bool, St
     }
     if rec.state() != "paused" {
         return Ok((false, format!("{id} is {}, not paused", rec.state())));
+    }
+    if guard_only && rec.get("auto_paused").is_none() {
+        return Ok((false, format!("{id} is now paused by hand; the guard leaves it")));
     }
     let before = rec.clone();
     rec.remove("auto_paused");

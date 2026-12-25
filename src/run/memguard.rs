@@ -2,16 +2,27 @@
 //! when memory frees, and never leaves the machine with only paused jobs. Memory is anon + shmem (what the start check
 //! counts), not page cache.
 //!
+//! The guard does not undo its own freeze without a reason that still holds after the thaw, and every freeze of one job is
+//! bounded.
+//!
 //! Flow of one poll ([`Guard::step`]): read cap, jobs memory and the machine's free memory -> read each running job's memory
-//! and CPU time into short histories -> at 90 % of the cap (or at the hard floor) with more than one job running here, freeze
-//! the newest growing job that has had its fair run (at the floor: any growing job) -> at the floor with one job running,
-//! leave it to the kernel's limit and say so -> record frozen jobs the kernel killed as failed -> if no job runs here, or none
-//! used CPU for a minute, thaw the frozen job closest to done at once; else if the jobs hold 80 % or less, thaw the oldest
-//! frozen job. A `job run --on` job holds only its ssh client here and does not count as running. Only jobs this back-end
-//! started are looked at, frozen or thawed, and only those the guard froze are thawed.
+//! and CPU time into short histories. A job is *working* unless it used no CPU to speak of for a minute ->
+//! freeze: at 90 % of the cap (or at the hard floor) with more than one job working here, the newest growing one that has had
+//! its fair run (at the floor: any) and that the guard has frozen fewer than [`MAX_FREEZES`] times; past that it says it
+//! cannot help and leaves the job running -> at the floor with one working job, leave it to the kernel's limit and say so,
+//! naming the largest holder -> record frozen jobs the kernel killed as failed ->
+//! thaw, never within [`GAP_S`] of a freeze: with no job running here, the one that fits closest to done, else the closest;
+//! otherwise only a job whose remaining need fits under the cap, and not while an earlier thaw's fair run could still take
+//! the jobs over 80 %: with no working job, the closest to done; else at 80 % or less, the oldest; else one paused for
+//! [`MAX_PAUSE_S`]. No thaw at the hard floor unless no job works here -> while jobs stay paused with no thaw, say each
+//! minute what they wait for.
+//!
+//! A `job run --on` job holds only its ssh client here and does not count as running. Only jobs this back-end started are
+//! looked at, frozen or thawed, and only those the guard froze are thawed.
 
 use super::backend::Backend;
-use super::control::{pause_job, py_round, resume_job};
+use super::control::{pause_job, py_round, resume_guard_paused};
+use super::memcheck::mem_limit;
 use super::oom::gb;
 use crate::cli::status::log_progress;
 use crate::core::record::JobRecord;
@@ -42,6 +53,16 @@ pub const FLOOR_AVAIL: u64 = 1 << 30;
 /// ... or the jobs have less than this left under their cap (a small cap: less than 1/20 of it). The cap is what the kernel
 /// kills at, also while the machine has memory free.
 pub const FLOOR_ROOM: u64 = 512 << 20;
+/// The guard freezes one job at most this many times.
+pub const MAX_FREEZES: i64 = 3;
+/// After this long with jobs paused and no thaw, the guard says what they wait for ...
+pub const WAIT_SAY_S: f64 = 300.0;
+/// ... once per this long; also how often it repeats that a job cannot be thawed while no job runs.
+pub const SAY_EVERY_S: f64 = 60.0;
+/// A job paused this long is thawed once its remaining need fits, also above the 80 % line.
+pub const MAX_PAUSE_S: f64 = 900.0;
+/// A running job whose memory cannot be read keeps its last reading for this many polls.
+pub const UNREAD_POLLS: u32 = 5;
 
 pub struct Guard {
     /// Job id -> `(t, bytes)` of the last [`GAP_S`] seconds and one sample before.
@@ -49,8 +70,11 @@ pub struct Guard {
     last_freeze: f64,
     last_thaw: f64,
     last_why: f64,
-    /// Job ids whose cgroup was unreadable at the last poll (said once).
-    bad: HashSet<String>,
+    /// Running job id -> polls in a row its cgroup could not be read.
+    unread: HashMap<String, u32>,
+    /// Paused job id -> when the guard last said it cannot thaw it.
+    bad: HashMap<String, f64>,
+    last_wait_said: f64,
     /// Job id -> `(t, usec of CPU used)` of the last [`IDLE_S`] seconds and one sample before.
     cpu: HashMap<String, Vec<(f64, u64)>>,
     /// Job ids paused at the last poll, and when each job was last seen resumed (by the guard or by hand).
@@ -68,7 +92,7 @@ impl Default for Guard {
 
 impl Guard {
     pub fn new() -> Guard {
-        Guard { hist: HashMap::new(), last_freeze: -1e9, last_thaw: -1e9, last_why: -1e9, bad: HashSet::new(), cpu: HashMap::new(), was_paused: HashSet::new(), resumed: HashMap::new(), floor: None }
+        Guard { hist: HashMap::new(), last_freeze: -1e9, last_thaw: -1e9, last_why: -1e9, unread: HashMap::new(), bad: HashMap::new(), last_wait_said: -1e9, cpu: HashMap::new(), was_paused: HashSet::new(), resumed: HashMap::new(), floor: None }
     }
 
     fn growing(&self, id: &str, now: f64) -> bool {
@@ -102,23 +126,38 @@ impl Guard {
         for j in jobs.iter().filter(|j| j.state() == "running" && j.str("cgroup").is_some_and(|c| !c.is_empty())) {
             let cg = j.str("cgroup").expect("filtered on a cgroup");
             let held = match be.cgroup_held(cg) {
-                Ok(h) => h,
+                Ok(h) => {
+                    self.unread.remove(j.id());
+                    Some(h)
+                }
                 Err(e) => {
-                    // its cgroup is gone (job ending): skip this job, keep the guard running; say so once
-                    if self.bad.insert(j.id().to_string()) {
-                        out.push(format!("memory guard: skipping {}: {e}", j.id()));
+                    let n = self.unread.entry(j.id().to_string()).or_default();
+                    *n += 1;
+                    if *n > UNREAD_POLLS {
+                        // its cgroup is gone or stays unreadable: keep the guard running without this job; say so once
+                        if *n == UNREAD_POLLS + 1 {
+                            out.push(format!("memory guard: cannot read {} for {UNREAD_POLLS} polls, so it is not counted as running: {e}", j.id()));
+                        }
+                        continue;
                     }
-                    continue;
+                    // fallback: one failed reading is not a job that stopped, so the last one stands
+                    fallback::used("memory reading of a running job", &e, "its last reading");
+                    self.hist.get(j.id()).and_then(|h| h.last()).map(|x| x.1)
                 }
             };
-            self.bad.remove(j.id());
-            let h = self.hist.entry(j.id().to_string()).or_default();
-            h.push((now, held));
-            while h.len() > 2 && h[1].0 <= now - GAP_S {
-                h.remove(0);
+            if let Some(held) = held {
+                let h = self.hist.entry(j.id().to_string()).or_default();
+                h.push((now, held));
+                while h.len() > 2 && h[1].0 <= now - GAP_S {
+                    h.remove(0);
+                }
             }
             if self.was_paused.contains(j.id()) {
                 self.resumed.insert(j.id().to_string(), now);
+            }
+            if self.unread.contains_key(j.id()) {
+                running.push(j);
+                continue;
             }
             match be.stats(j) {
                 Some(st) => {
@@ -141,16 +180,28 @@ impl Guard {
         let ids: HashSet<&str> = running.iter().map(|j| j.id()).collect();
         self.hist.retain(|k, _| ids.contains(k.as_str()));
         self.cpu.retain(|k, _| ids.contains(k.as_str()));
+        self.unread.retain(|k, _| jobs.iter().any(|j| j.state() == "running" && j.id() == k));
         // the jobs that work on this machine: a `job run --on` job holds only its ssh client here
         let local: Vec<&JobRecord> = running.iter().filter(|j| j.str("on").is_none_or(str::is_empty)).copied().collect();
         let holds = format!("jobs hold {} of {}", gb(used), gb(cap));
+        let working: Vec<&JobRecord> = local.iter().filter(|j| !self.idle(j.id(), now)).copied().collect();
 
-        if (used as f64 >= FREEZE_FRAC * cap as f64 || floor) && local.len() > 1 && now - self.last_freeze >= GAP_S {
-            let grew: Vec<&&JobRecord> = local.iter().filter(|j| self.growing(j.id(), now)).collect();
+        if (used as f64 >= FREEZE_FRAC * cap as f64 || floor) && working.len() > 1 && now - self.last_freeze >= GAP_S {
+            let mut grew: Vec<&&JobRecord> = working.iter().filter(|j| self.growing(j.id(), now)).collect();
+            let all = grew.len();
+            for j in grew.iter().filter(|j| freezes(j) >= MAX_FREEZES && j.get("stuck_note").is_none()) {
+                // fallback: a job with no name is shown by its ID
+                let name = j.str("name").filter(|n| !n.is_empty()).unwrap_or(j.id());
+                let note = format!("memory guard: the guard cannot help: {name} keeps growing ({}, frozen {MAX_FREEZES} times); left running; {holds}", j.id());
+                state.update_job(j.id(), |r| r.set("stuck_note", note.clone()))?;
+                log_line(&mut out, j, &note);
+                out.push(note);
+            }
+            grew.retain(|j| freezes(j) < MAX_FREEZES);
             let growing: Vec<&&JobRecord> = grew.iter().filter(|j| floor || !self.in_fair_run(j, now)).copied().collect();
             if growing.is_empty() {
                 // said at most once per gap
-                if now - self.last_why >= GAP_S {
+                if now - self.last_why >= GAP_S && !(grew.is_empty() && all > 0) {
                     self.last_why = now;
                     let what = if grew.is_empty() { "no job is growing".to_string() } else { format!("every growing job was resumed under {FAIR_RUN_S:.0} s ago") };
                     out.push(format!("memory guard: {holds}, {what}: nothing frozen"));
@@ -167,6 +218,7 @@ impl Guard {
                 let (ok, msg) = pause_job(state, be, j.id(), Some(&auto))?;
                 self.last_freeze = now;
                 if ok {
+                    state.update_job(j.id(), |r| r.set("guard_freezes", freezes(j) + 1))?;
                     log_line(&mut out, j, &format!("paused by the memory guard: {reason}"));
                     out.push(format!("froze {}: {reason}", j.id()));
                 } else {
@@ -175,13 +227,17 @@ impl Guard {
             }
         }
 
-        // at the floor the last job running here is not frozen: the kernel's limit on the jobs acts, and the guard says so
-        match local.as_slice() {
-            [j] if floor => {
+        // at the floor the last working job here is not frozen: the kernel's limit on the jobs acts, and the guard says so
+        let last = match (working.as_slice(), local.as_slice()) {
+            ([j], _) | (_, [j]) => Some(*j),
+            _ => None,
+        };
+        match last {
+            Some(j) if floor => {
                 if self.floor.as_ref().is_none_or(|(id, _)| id != j.id()) {
                     // fallback: a job with no name is shown by its ID
                     let name = j.str("name").filter(|n| !n.is_empty()).unwrap_or(j.id());
-                    let note = format!("memory guard: one job left running at the floor: {name} ({}); {holds}, {} free on the machine", j.id(), gb(avail));
+                    let note = format!("memory guard: one job left running at the floor: {name} ({}); {holds}, {} free on the machine{}", j.id(), gb(avail), largest(be, &jobs));
                     let rec = state.update_job(j.id(), |r| {
                         // fallback: a record with no count has had no floor event yet
                         let n = r.i64("floor_events").unwrap_or(0) + 1;
@@ -222,66 +278,165 @@ impl Guard {
             }
             frozen.push(j);
         }
-        // paused memory is not progress: with no job working here, one is thawed whatever the jobs hold
+        // thawing, and saying why not
         let gap = now - self.last_thaw >= GAP_S;
-        let stalled = if local.is_empty() {
+        let none_here = local.is_empty();
+        let stalled = if none_here {
             Some("no other job is running".to_string())
-        } else if gap && local.iter().all(|j| self.idle(j.id(), now)) {
+        } else if gap && working.is_empty() {
             Some(format!("no running job used CPU for {IDLE_S:.0} s"))
         } else {
             None
         };
+        // fallback: a paused job whose memory cannot be read counts as holding none, so its whole need must fit
+        let held_of = |j: &JobRecord| j.str("cgroup").and_then(|c| be.cgroup_held(c).ok()).unwrap_or(0);
+        let limit = cap - FLOOR_ROOM.min(cap / 20);
+        let fits = |j: &JobRecord| used + need(j).saturating_sub(held_of(j)) <= limit;
+        // what jobs just thawed may still take
+        let coming: u64 = local.iter().filter(|j| self.in_fair_run(j, now)).map(|j| need(j).saturating_sub(held_of(j))).sum();
+        let exempt = local.iter().any(|j| self.in_fair_run(j, now));
+        let crowded = exempt && (used + coming) as f64 > THAW_FRAC * cap as f64;
+        let mut order = frozen.clone();
         if stalled.is_some() {
-            // closest to done first, else the oldest (the list is in pause order, and the sort is stable)
-            frozen.sort_by(|a, b| {
+            // with no job running, one that fits first; then closest to done, else the oldest (the sort is stable)
+            order.sort_by(|a, b| {
                 // fallback: a job with no estimate sorts after every job with one; one with no start time counts as 0
-                let key = |j: &JobRecord| (seconds_left(j).unwrap_or(f64::INFINITY), j.f64("started").unwrap_or(0.0));
+                let key = |j: &JobRecord| (none_here && !fits(j), seconds_left(j).unwrap_or(f64::INFINITY), j.f64("started").unwrap_or(0.0));
                 let (ka, kb) = (key(a), key(b));
-                ka.0.total_cmp(&kb.0).then(ka.1.total_cmp(&kb.1))
+                ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1)).then(ka.2.total_cmp(&kb.2))
             });
-        } else if !(gap && now - self.last_freeze >= GAP_S) {
-            frozen.clear();
+        } else if !gap {
+            order.clear();
         }
-        for j in frozen {
+        if now - self.last_freeze < GAP_S {
+            order.clear();
+        }
+        let mut thawed = None;
+        for j in order {
+            let paused_for = now - auto_t(j).expect("filtered on auto_paused");
+            // `used` already includes the frozen job's memory
+            let why = if let Some(why) = &stalled {
+                if !none_here && (crowded || !fits(j)) {
+                    continue;
+                }
+                why.clone()
+            } else if floor || crowded || !fits(j) {
+                continue;
+            } else if used as f64 <= THAW_FRAC * cap as f64 {
+                "memory freed".to_string()
+            } else if paused_for >= MAX_PAUSE_S {
+                format!("paused {:.0} min, and it fits under the cap", paused_for / 60.0)
+            } else {
+                continue;
+            };
             let check = match j.str("cgroup").filter(|c| !c.is_empty()) {
                 Some(cg) => be.cgroup_held(cg).and_then(|_| be.is_active(j.id())),
                 None => Err(Error::Record(format!("{} has no cgroup", j.id()))),
             };
             let not_active = match check {
                 Ok(true) => None,
-                Ok(false) => Some("its unit is not active".to_string()),
-                Err(e) => Some(e.to_string()),
+                Ok(false) => Some(format!("memory guard: not thawing {}: its unit is not active", j.id())),
+                Err(e) => Some(format!("memory guard: not thawing {}: {e}", j.id())),
             };
-            if let Some(why) = not_active {
-                if self.bad.insert(j.id().to_string()) {
-                    out.push(format!("memory guard: not thawing {}: {why}", j.id()));
-                }
+            if let Some(line) = not_active {
+                self.cannot(&mut out, j.id(), line, none_here, now);
                 continue;
             }
-            // `used` already includes the frozen job's memory
-            if stalled.is_none() && used as f64 > THAW_FRAC * cap as f64 {
-                break;
-            }
-            let after = py_round(now - auto_t(j).expect("filtered on auto_paused"));
-            let (ok, msg) = resume_job(state, be, j.id())?;
+            let after = py_round(paused_for);
+            let (ok, msg) = resume_guard_paused(state, be, j.id())?;
             if !ok {
-                if self.bad.insert(j.id().to_string()) {
-                    out.push(format!("memory guard: could not thaw {}: {msg}", j.id()));
-                }
+                self.cannot(&mut out, j.id(), format!("memory guard: could not thaw {}: {msg}", j.id()), none_here, now);
                 continue;
             }
             self.last_thaw = now;
             self.bad.remove(j.id());
             self.resumed.insert(j.id().to_string(), now);
+            self.was_paused.remove(j.id()); // its fair run counts from now, not from the next poll
             state.update_job(j.id(), |r| r.set("auto_resumed", json!({"t": now, "after": after})))?;
-            let on_job = stalled.as_ref().map(|w| format!(": {w}")).unwrap_or_default(); // fallback: freed memory needs no words on the job
+            let on_job = if why == "memory freed" { String::new() } else { format!(": {why}") };
             log_line(&mut out, j, &format!("resumed by the memory guard after {after}s{on_job}"));
-            // fallback: not stalled means the jobs are under the thaw share
-            let why = stalled.as_deref().unwrap_or("memory freed");
             out.push(format!("thawed {} after {after}s: {why}; {holds}", j.id()));
+            thawed = Some(j.id().to_string());
             break;
         }
+
+        // jobs paused and none thawed for long: say each minute what they wait for, here and on each of them
+        let oldest = frozen.first().and_then(|j| auto_t(j));
+        if thawed.is_none() && oldest.is_some_and(|t| now - t.max(self.last_thaw) >= WAIT_SAY_S) && now - self.last_wait_said >= SAY_EVERY_S {
+            self.last_wait_said = now;
+            // the largest holder among the jobs running here, else among the paused ones
+            let holder = local.iter().chain(frozen.iter()).map(|j| (!local.iter().any(|l| l.id() == j.id()), held_of(j), *j)).min_by_key(|x| (x.0, u64::MAX - x.1));
+            if let Some((_, bytes, on)) = holder {
+                // fallback: a job with no name is shown by its ID
+                let name = on.str("name").filter(|n| !n.is_empty()).unwrap_or(on.id());
+                let waiting_on = format!("waiting on {name} (holds {})", gb(bytes));
+                for j in &frozen {
+                    let paused_for = now - auto_t(j).expect("filtered on auto_paused");
+                    let mut note = format!("paused {:.0} min, {waiting_on}", (paused_for / 60.0).floor());
+                    if paused_for >= MAX_PAUSE_S {
+                        let more = need(j).saturating_sub(held_of(j));
+                        let why = if floor {
+                            format!("the hard floor holds ({holds}, {} free on the machine)", gb(avail))
+                        } else if !fits(j) {
+                            format!("{holds} and it may still take {}", gb(more))
+                        } else {
+                            "another job's thaw or freeze comes first".to_string()
+                        };
+                        note.push_str(&format!("; cannot resume: {why}"));
+                    }
+                    let g = state.lock_db()?;
+                    let mut r = state.read_job(j.id())?;
+                    if r.get("auto_paused").is_some() {
+                        r.set("wait_note", note);
+                        state.write_job(&g, &mut r)?;
+                    }
+                }
+                out.push(format!("memory guard: {} paused, none thawed for {:.0} min; {waiting_on}; {holds}", frozen.len(), ((now - oldest.expect("checked above").max(self.last_thaw)) / 60.0).floor()));
+            }
+        }
+        for j in jobs.iter().filter(|j| j.get("wait_note").is_some() && (auto_t(j).is_none() || thawed.as_deref() == Some(j.id()))) {
+            state.update_job(j.id(), |r| {
+                r.remove("wait_note");
+            })?;
+        }
         Ok(out)
+    }
+
+    /// Say that a paused job cannot be thawed: once, and again each minute while no job runs here.
+    fn cannot(&mut self, out: &mut Vec<String>, id: &str, line: String, none_here: bool, now: f64) {
+        if self.bad.get(id).is_none_or(|t| none_here && now - t >= SAY_EVERY_S) {
+            self.bad.insert(id.to_string(), now);
+            out.push(line);
+        }
+    }
+}
+
+/// How often the guard has frozen this job.
+fn freezes(j: &JobRecord) -> i64 {
+    // fallback: a record with no count has not been frozen by the guard
+    j.i64("guard_freezes").unwrap_or(0)
+}
+
+/// What the job may come to hold: what its start recorded as its need, else its `--mem`.
+fn need(j: &JobRecord) -> u64 {
+    // fallback: a job with neither is not expected to take more than it holds
+    j.f64("mem_need").map(|n| n as u64).or_else(|| mem_limit(j)).unwrap_or(0)
+}
+
+/// The end of the floor note: the job the kernel would most likely kill, the largest holder, running or paused.
+fn largest(be: &dyn Backend, jobs: &[JobRecord]) -> String {
+    let held = jobs.iter().filter(|j| matches!(j.state(), "running" | "paused")).filter_map(|j| {
+        // fallback: a job whose memory cannot be read is not named
+        Some((be.cgroup_held(j.str("cgroup")?).ok()?, j))
+    });
+    match held.max_by_key(|x| x.0) {
+        Some((bytes, j)) => {
+            // fallback: a job with no name is shown by its ID
+            let name = j.str("name").filter(|n| !n.is_empty()).unwrap_or(j.id());
+            let paused = if j.state() == "paused" { ", paused" } else { "" };
+            format!("; the kernel would most likely kill {name} ({}), holding {}{paused}", j.id(), gb(bytes))
+        }
+        None => "; no job's memory can be read".to_string(),
     }
 }
 
@@ -540,13 +695,16 @@ mod tests {
         let mut f = fx("mg-bad");
         f.job(A, "running", 100.0);
         f.be.unreadable.lock().unwrap().insert(format!("/cg/{A}"));
-        let out = f.step(1000.0);
-        assert_eq!(out, vec![format!("memory guard: skipping {A}: /cg/{A}: memory.stat is unreadable")]);
-        assert!(f.step(1001.0).is_empty());
+        for t in 0..5 {
+            assert!(f.step(1000.0 + t as f64).is_empty());
+        }
+        let out = f.step(1005.0);
+        assert_eq!(out, vec![format!("memory guard: cannot read {A} for 5 polls, so it is not counted as running: /cg/{A}: memory.stat is unreadable")]);
+        assert!(f.step(1006.0).is_empty());
         f.be.unreadable.lock().unwrap().clear();
-        f.step(1002.0);
+        f.step(1007.0);
         f.be.unreadable.lock().unwrap().insert(format!("/cg/{A}"));
-        assert_eq!(f.step(1003.0).len(), 1, "said again after it read well once");
+        assert_eq!((8..14).map(|t| f.step(1000.0 + t as f64).len()).sum::<usize>(), 1, "said again after it read well once");
     }
 
     #[test]
@@ -851,4 +1009,234 @@ mod tests {
         assert_eq!(f.step(1000.0), vec![format!("thawed {A} after 100s: memory freed; jobs hold 5.0 GB of 10.0 GB")]);
     }
 
+    // ---- the guard never undoes its own freeze without a reason that still holds, and every freeze of a job is bounded
+
+    const A1: &str = "1217-100000-aa01";
+
+    impl Fx {
+        fn running(&self, id: &str) -> bool {
+            self.rec(id).state() == "running"
+        }
+        fn freezes(&self, id: &str) -> usize {
+            self.acts().iter().filter(|a| **a == format!("freeze:{id}")).count()
+        }
+    }
+
+    #[test]
+    fn the_only_working_job_beside_an_idle_one_is_not_frozen_and_thawed_in_a_loop() {
+        let mut f = fx("mg-flap-idle");
+        f.job(A1, "running", 200.0);
+        f.job(B, "running", 100.0);
+        f.cpu(B, 5.0); // never moves again: idle from 1060
+        let (mut a, mut said) = (6 * GB, vec![]);
+        for t in 0..180u64 {
+            if t >= 70 && f.running(A1) {
+                a += 20 * MB;
+            }
+            f.cpu(A1, t as f64);
+            f.held(A1, a);
+            f.held(B, 2 * GB);
+            f.be.set_used(a + 2 * GB);
+            said.extend(f.step(1000.0 + t as f64));
+        }
+        assert_eq!(f.freezes(A1), 0, "{said:?}");
+        let floor: Vec<&String> = said.iter().filter(|l| l.starts_with("memory guard: one job left running at the floor")).collect();
+        assert!(floor.len() == 1 && floor[0].contains(A1) && floor[0].contains("(event 1)"), "{said:?}");
+    }
+
+    #[test]
+    fn a_stall_thaw_waits_a_gap_after_the_freeze() {
+        let mut f = fx("mg-gap-stall");
+        f.job(A, "running", 200.0);
+        f.job(B, "running", 100.0);
+        f.held(B, GB);
+        f.held(A, 8 * GB);
+        f.be.set_used(9 * GB);
+        f.step(1000.0);
+        f.held(A, 85 * GB / 10);
+        f.be.set_used(95 * GB / 10);
+        assert!(f.step(1010.0).iter().any(|l| l.starts_with(&format!("froze {A}"))));
+        f.be.active.lock().unwrap().insert(A.into());
+        f.set(B, "state", json!("done"));
+        for t in [1011.0, 1015.0, 1019.0] {
+            assert!(thawed(&f.step(t)).is_empty(), "{t}");
+        }
+        assert_eq!(thawed(&f.step(1020.0)), [A]);
+    }
+
+    #[test]
+    fn one_job_is_frozen_three_times_at_most_and_then_the_guard_says_it_cannot_help() {
+        let mut f = fx("mg-bounded");
+        f.job(A, "running", 300.0);
+        f.job(B, "running", 200.0);
+        f.set(A, "name", json!("grower"));
+        f.be.active.lock().unwrap().insert(A.into());
+        let (mut a, mut said, mut running_since) = (49 * GB / 10, vec![], 0u64);
+        for t in 0..900u64 {
+            f.cpu(A, t as f64);
+            f.cpu(B, t as f64);
+            // B gives memory back while A is frozen and takes it again 70 s after A runs again
+            if f.running(A) {
+                a += 2 * MB;
+            } else {
+                running_since = t + 1;
+            }
+            let b = if f.running(A) && t >= running_since + 70 { 4 * GB } else { GB };
+            f.held(A, a);
+            f.held(B, b);
+            f.be.set_used(a + b);
+            said.extend(f.step(1000.0 + t as f64));
+        }
+        assert_eq!(f.freezes(A), 3, "{said:?}");
+        assert!(f.running(A));
+        let cannot = "the guard cannot help: grower keeps growing";
+        assert_eq!(said.iter().filter(|l| l.contains(cannot)).count(), 1, "{said:?}");
+        assert!(std::fs::read_to_string(f.st.log_path(A)).unwrap().contains(cannot));
+        assert!(crate::cli::status::warn_note(&f.rec(A), 2000.0).expect("on the job's warning line").contains(cannot));
+    }
+
+    #[test]
+    fn a_job_frozen_for_the_machine_floor_stays_frozen_while_the_floor_holds() {
+        let mut f = fx("mg-flap-floor");
+        f.be.cap = 100 * GB;
+        f.job(A, "running", 200.0);
+        f.job(B, "running", 100.0);
+        f.be.active.lock().unwrap().insert(A.into());
+        f.be.avail.store(GB / 2, std::sync::atomic::Ordering::SeqCst);
+        let mut a = 20 * GB;
+        for t in 0..120u64 {
+            f.cpu(A, t as f64);
+            f.cpu(B, t as f64);
+            if f.running(A) {
+                a += 100 * MB;
+            }
+            f.held(A, a);
+            f.held(B, 10 * GB);
+            f.be.set_used(a + 10 * GB);
+            f.step(1000.0 + t as f64);
+        }
+        assert_eq!(f.acts(), [format!("freeze:{A}")]);
+        f.be.avail.store(8 * GB, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(thawed(&f.step(1120.0)), [A]);
+    }
+
+    /// A is paused at 900 holding 2 GB, R runs at 2 % of a core holding 6.5 GB; polls every 10 s until 2000.
+    fn polling_job(name: &str, need: u64) -> (Fx, Vec<(f64, String)>) {
+        let mut f = fx(name);
+        f.paused(A, 100.0, 900.0);
+        f.set(A, "mem_need", json!(need));
+        f.held(A, 2 * GB);
+        f.job(R, "running", 200.0);
+        f.set(R, "name", json!("poller"));
+        f.held(R, 65 * GB / 10);
+        f.be.set_used(85 * GB / 10);
+        let mut said = vec![];
+        for t in (900..=2000).step_by(10) {
+            f.cpu(R, t as f64 * 0.02);
+            said.extend(f.step(t as f64).into_iter().map(|l| (t as f64, l)));
+        }
+        (f, said)
+    }
+
+    #[test]
+    fn a_long_pause_beside_a_polling_job_is_said_each_minute_and_ends_after_15_minutes() {
+        let (f, said) = polling_job("mg-poll-fits", 2 * GB);
+        let waits: Vec<f64> = said.iter().filter(|(_, l)| l.contains("none thawed")).map(|(t, _)| *t).collect();
+        assert_eq!(waits, (0..10).map(|i| 1200.0 + 60.0 * i as f64).collect::<Vec<_>>(), "{said:?}");
+        assert!(said.iter().any(|(t, l)| *t == 1200.0 && l.contains("waiting on poller (holds 6.5 GB)")), "{said:?}");
+        let thaws: Vec<f64> = said.iter().filter(|(_, l)| l.starts_with(&format!("thawed {A} "))).map(|(t, _)| *t).collect();
+        assert_eq!(thaws, [1800.0], "{said:?}");
+        assert!(f.rec(A).get("wait_note").is_none(), "the note goes with the pause");
+    }
+
+    #[test]
+    fn a_long_pause_that_does_not_fit_under_the_cap_says_why_and_stays() {
+        // 8.5 held + the 3 GB more that A may take is over the 10 GB cap
+        let (f, said) = polling_job("mg-poll-big", 5 * GB);
+        assert!(f.acts().is_empty(), "{said:?}");
+        let note = f.rec(A).str("wait_note").expect("a note on the paused job").to_string();
+        assert!(note.starts_with("paused 18 min, waiting on poller (holds 6.5 GB)") && note.contains("cannot resume") && note.contains("3.0 GB"), "{note}");
+        assert!(crate::cli::out::paused_note(&f.rec(A)).unwrap().contains(&note));
+    }
+
+    #[test]
+    fn a_second_thaw_waits_for_the_first_ones_fair_run_unless_the_total_stays_under_80_percent() {
+        let mut f = fx("mg-two-thaws");
+        f.paused(A, 100.0, 900.0);
+        f.paused(B, 200.0, 910.0);
+        f.set(A, "mem_need", json!(3 * GB));
+        f.set(B, "mem_need", json!(2 * GB));
+        for id in [A, B] {
+            f.held(id, GB);
+        }
+        f.job(R, "running", 50.0);
+        f.held(R, 5 * GB);
+        f.be.set_used(7 * GB);
+        assert_eq!(thawed(&f.step(1000.0)), [A]);
+        // 7 GB and the 2 GB more that A may take is over 8 GB
+        for t in [1010.0, 1030.0, 1059.0] {
+            assert!(thawed(&f.step(t)).is_empty(), "{t}");
+        }
+        assert_eq!(thawed(&f.step(1062.0)), [B]);
+    }
+
+    #[test]
+    fn the_floor_note_names_the_largest_holder_even_when_it_is_paused() {
+        let mut f = fx("mg-largest");
+        f.paused(A, 100.0, 990.0);
+        f.set(A, "name", json!("big-one"));
+        f.held(A, 7 * GB);
+        f.job(R, "running", 200.0);
+        f.held(R, 25 * GB / 10);
+        f.be.set_used(10 * GB);
+        let out = f.step(1000.0);
+        assert!(out.iter().any(|l| l.contains("one job left running at the floor") && l.contains("would most likely kill big-one") && l.contains("7.0 GB, paused")), "{out:?}");
+    }
+
+    #[test]
+    fn a_job_paused_by_hand_after_the_list_was_read_is_not_resumed() {
+        let mut f = fx("mg-race");
+        f.paused(A, 100.0, 900.0);
+        let dir = f.st.dir().to_path_buf();
+        *f.be.meanwhile.lock().unwrap() = Some(Box::new(move || {
+            State::new(dir).update_job(A, |r| {
+                r.remove("auto_paused");
+            })
+            .unwrap();
+        }));
+        f.be.set_used(GB);
+        assert!(thawed(&f.step(1000.0)).is_empty());
+        assert!(f.acts().is_empty());
+        assert_eq!(f.rec(A).state(), "paused");
+    }
+
+    #[test]
+    fn a_failed_reading_of_the_only_running_job_is_not_no_job_running() {
+        let mut f = fx("mg-one-bad-read");
+        f.paused(A, 100.0, 900.0);
+        f.job(R, "running", 200.0);
+        f.held(R, 9 * GB);
+        f.be.set_used(9 * GB);
+        f.step(1000.0);
+        f.be.unreadable.lock().unwrap().insert(format!("/cg/{R}"));
+        for t in 1001..=1005 {
+            assert!(f.step(t as f64).is_empty(), "{t}: the last good reading stands");
+        }
+        let out = f.step(1006.0);
+        assert!(out.iter().any(|l| l.contains("cannot read") && l.contains(R)), "{out:?}");
+        assert_eq!(thawed(&out), [A]);
+    }
+
+    #[test]
+    fn a_job_that_cannot_be_thawed_is_said_again_while_every_job_is_paused() {
+        let mut f = fx("mg-say-again");
+        f.paused(A, 100.0, 900.0);
+        f.be.active.lock().unwrap().clear();
+        f.be.set_used(GB);
+        let said = |o: Vec<String>| o.iter().filter(|l| l.starts_with(&format!("memory guard: not thawing {A}"))).count();
+        assert_eq!(said(f.step(1000.0)), 1);
+        assert_eq!(said(f.step(1030.0)), 0);
+        assert_eq!(said(f.step(1060.0)), 1);
+        assert_eq!(said(f.step(1120.0)), 1);
+    }
 }
