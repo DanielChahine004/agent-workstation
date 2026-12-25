@@ -1115,7 +1115,7 @@ pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, 
     let runner = format!("{setup}{run}; echo $c > \"$1/exit.part\" && mv \"$1/exit.part\" \"$1/exit\"");
     let script = format!(
         "set -e; [ -n \"$J\" ] || {{ echo 'job run --on: no job ID for the run folder' >&2; exit {JOB_FAULT_EXIT}; }}; {}; mkdir -p \"$W\" && cd \"$W\" || exit {JOB_FAULT_EXIT}; export JOB_CODE={}; export {}; \
-         if [ ! -f \"$D/pid\" ]; then mkdir -p \"$D\"; setsid nohup bash -c {} job-run \"$D\" > \"$D/log\" 2>&1 < /dev/null & echo $! > \"$D/pid\"; \
+         if [ ! -f \"$D/pid\" ]; then mkdir -p \"$D\"; {RUN_MARK}=\"$J\" setsid nohup bash -c {} job-run \"$D\" > \"$D/log\" 2>&1 < /dev/null & echo $! > \"$D/pid\"; \
          else echo \"### following the run already started in $D\"; fi; \
          tail -n +1 -F --pid=\"$(cat \"$D/pid\")\" \"$D/log\" 2>/dev/null || true; \
          if [ -f \"$D/exit\" ]; then exit \"$(cat \"$D/exit\")\"; fi; \
@@ -1152,18 +1152,117 @@ pub fn reattach_command(cmd: &str, run_id: &str) -> Result<String> {
     Ok(cmd.replacen(RUN_ID_PART, &format!("'J={run_id}; '"), 1))
 }
 
-/// Stop the detached run of job `run_id` on machine `m` (its whole process group); what the machine said, for the job's log.
-pub fn stop_remote(ssh: &[&str], m: &Machine, project: &str, run_id: &str) -> Result<String> {
-    let script = format!(
-        "J={}; {}; if [ -f \"$D/exit\" ]; then echo \"the run had already ended\"; elif [ -f \"$D/pid\" ] && kill -TERM -- -\"$(cat \"$D/pid\")\" 2>/dev/null; then echo \"the run on the machine was stopped\"; else echo \"no running run found in $D\"; fi",
-        sq(run_id),
-        run_dir_lines(m, project)
-    );
-    let r = ssh_run(ssh, m, &script, Vec::new(), Duration::from_secs(60))?;
-    if r.code != Some(0) {
-        return err(format!("stopping the run on {} failed (ssh exit {}): {}", m.name, code_text(r.code), String::from_utf8_lossy(&r.stderr).trim()));
+/// The environment variable that marks every process of a run on a machine with its job's ID: the runner is started with it, so
+/// whatever it starts carries it, in any process group or session.
+const RUN_MARK: &str = "JOB_RUN_ID";
+/// How long the processes of a stopped run get to end after TERM, and after KILL, in tenths of a second.
+const TERM_WAIT_TENTHS: u32 = 50;
+const KILL_WAIT_TENTHS: u32 = 30;
+
+/// What stopping a run on a machine came to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RemoteStop {
+    /// `count` processes of the run were there; none is left.
+    Ended { count: u32 },
+    /// No process of the run was on the machine.
+    AlreadyEnded,
+    /// `count` processes (`pids`) are still alive after KILL.
+    Left { count: u32, pids: Vec<u32> },
+    /// The machine could not be asked, or did not give an answer: the run may still be going.
+    Unreachable { why: String },
+}
+
+impl RemoteStop {
+    /// Whether no process of the run is known to be gone for certain.
+    pub fn failed(&self) -> bool {
+        matches!(self, RemoteStop::Left { .. } | RemoteStop::Unreachable { .. })
     }
-    Ok(String::from_utf8_lossy(&r.stdout).trim().to_string())
+
+    /// The sentence for the job's log and record: what happened on machine `m`, and for a failure the one command that ends the
+    /// run `run_id`'s processes.
+    pub fn say(&self, m: &str, ssh: &str, run_id: &str) -> String {
+        match self {
+            RemoteStop::Ended { count } => format!("ended {count} processes of the run (TERM, then KILL to what stayed); none is left"),
+            RemoteStop::AlreadyEnded => "no process of the run was left there".to_string(),
+            RemoteStop::Left { count, pids } => {
+                let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
+                format!("{count} processes of the run are still alive on {m}; end them with `ssh {ssh} kill -KILL {}`", pids.join(" "))
+            }
+            RemoteStop::Unreachable { why } => format!(
+                "the run may still be going on {m}, which could not be asked ({why}); end it with `ssh {ssh} 'kill -KILL $(grep -lzsxF {RUN_MARK}={run_id} /proc/[0-9]*/environ | cut -d/ -f3)'`"
+            ),
+        }
+    }
+}
+
+/// The machine's script that ends a run and says what is left. A process is the run's when it carries [`RUN_MARK`] with this ID, or
+/// is in the session of one that does, or in the session of the run's runner (known by its command line, which names the run's
+/// folder): the session catches a program that cleared its environment, the mark one that left the session. Not found: a process
+/// that did both, or one that made itself unreadable. TERM, then KILL, then the answer: `stop already`, `stop ended N`, or
+/// `stop left PID...`.
+const STOP_SCRIPT: &str = r####"probe=$(JOB_PROBE=1 bash -c 'grep -lzsxF JOB_PROBE=1 /proc/self/environ')
+[ -n "$probe" ] || { echo "cannot read the environment of its own processes, so cannot find the run's" >&2; exit 1; }
+me=$(ps -o sid= -p $$ | tr -d ' ')
+sids=
+p=$(cat "$D/pid" 2>/dev/null)
+if [ -n "$p" ] && grep -qzxF -- "$D" "/proc/$p/cmdline" 2>/dev/null; then sids=" $p"; fi
+scan() {
+    marked=" $(grep -lzsxF "__MARK__=$J" /proc/[0-9]*/environ | cut -d/ -f3 | tr '\n' ' ')"
+    table=$(ps -u "$(id -u)" -o pid=,sid=,stat=) || { echo "cannot list the processes" >&2; exit 1; }
+    while read -r pid sid stat; do
+        case "$marked" in *" $pid "*) [ "$sid" = "$me" ] || sids="$sids $sid" ;; esac
+    done <<< "$table"
+    found=
+    while read -r pid sid stat; do
+        case "$stat" in Z*) continue ;; esac
+        case "$marked" in *" $pid "*) found="$found $pid"; continue ;; esac
+        case "$sids " in *" $sid "*) found="$found $pid" ;; esac
+    done <<< "$table"
+}
+scan
+[ -n "$found" ] || { echo "stop already"; exit 0; }
+n=$(echo $found | wc -w)
+kill -TERM $found 2>/dev/null
+kill -CONT $found 2>/dev/null
+for ((i = 0; i < __TERM_WAIT__; i++)); do
+    sleep 0.1; scan; [ -n "$found" ] || break
+done
+for ((i = 0; i < __KILL_WAIT__; i++)); do
+    [ -n "$found" ] || break
+    kill -KILL $found 2>/dev/null
+    sleep 0.1; scan
+done
+if [ -n "$found" ]; then echo "stop left$found"; else echo "stop ended $n"; fi
+"####;
+
+/// The outcome in the machine's answer to [`STOP_SCRIPT`].
+fn stop_answer(said: &str) -> Option<RemoteStop> {
+    let words: Vec<&str> = said.lines().last()?.split_whitespace().collect();
+    match words.as_slice() {
+        ["stop", "already"] => Some(RemoteStop::AlreadyEnded),
+        ["stop", "ended", n] => Some(RemoteStop::Ended { count: n.parse().ok()? }), // fallback: an unreadable answer becomes Unreachable
+        ["stop", "left", pids @ ..] if !pids.is_empty() => {
+            let pids: Vec<u32> = pids.iter().map(|p| p.parse()).collect::<std::result::Result<_, _>>().ok()?; // fallback: an unreadable answer becomes Unreachable
+            Some(RemoteStop::Left { count: u32::try_from(pids.len()).ok()?, pids }) // fallback: an unreadable answer becomes Unreachable
+        }
+        _ => None,
+    }
+}
+
+/// End every process of the detached run of job `run_id` on machine `m`, and say what is left.
+pub fn stop_remote(ssh: &[&str], m: &Machine, project: &str, run_id: &str) -> RemoteStop {
+    let body = STOP_SCRIPT.replace("__MARK__", RUN_MARK).replace("__TERM_WAIT__", &TERM_WAIT_TENTHS.to_string()).replace("__KILL_WAIT__", &KILL_WAIT_TENTHS.to_string());
+    let script = format!("J={}; {}; export J D; exec bash -c {}", sq(run_id), run_dir_lines(m, project), sq(&body));
+    // inside the stopping job's own time limit (the back-end ends its runner 35 s after the stop)
+    let r = match ssh_run(ssh, m, &script, Vec::new(), Duration::from_secs(25)) {
+        Ok(r) => r,
+        Err(e) => return RemoteStop::Unreachable { why: e.to_string() },
+    };
+    let said = String::from_utf8_lossy(&r.stdout);
+    match stop_answer(&said) {
+        Some(s) if r.code == Some(0) => s,
+        _ => RemoteStop::Unreachable { why: format!("ssh exit {}: {} {}", code_text(r.code), String::from_utf8_lossy(&r.stderr).trim(), said.trim()) },
+    }
 }
 
 /// Whether the `--on` job `me` may start among all job records `jobs`: it waits while another job runs on its machine, and until it is
@@ -1350,7 +1449,7 @@ mod tests {
         let alive = |p: i32| std::path::Path::new(&format!("/proc/{p}")).exists();
         assert!(alive(pid));
         let ssh = f.ssh();
-        assert_eq!(stop_remote(&ssh, &m, "proj", id).unwrap(), "the run on the machine was stopped");
+        assert!(matches!(stop_remote(&ssh, &m, "proj", id), RemoteStop::Ended { .. }));
         for _ in 0..50 {
             if !alive(pid) {
                 break;
@@ -1361,7 +1460,7 @@ mod tests {
         let r = run(&reattach_command(&cmd, id).unwrap(), "1220-110000-dddd");
         assert_eq!(r.status.code(), Some(125), "a lost run is the job tool's fault, not a check's no");
         assert!(String::from_utf8_lossy(&r.stderr).contains("ended without writing its exit code"));
-        assert_eq!(stop_remote(&ssh, &m, "proj", "1220-000000-none").unwrap(), format!("no running run found in {}/w/proj/.job/1220-000000-none", remote.display()));
+        assert_eq!(stop_remote(&ssh, &m, "proj", "1220-000000-none"), RemoteStop::AlreadyEnded);
     }
 
     #[test]
@@ -1984,7 +2083,7 @@ mod tests {
     fn a_machine_without_limit_keys_gives_the_same_command_as_before() {
         let m = Machine { name: "node1".into(), ssh: "node1".into(), root: "~/w".into(), pixi: "~/.pixi/bin/pixi".into(), env_files: vec![], env_build: None, env: vec![("Q".into(), "a$HOME".into())], limits: Limits::default() };
         let got = remote_command(&m, "~/w/h_abc", "proj", 4, &["python".into(), "run.py".into()], 5, &Asks { disk: Some(1 << 40), ..Asks::default() });
-        assert_eq!(got, r####"ssh -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none node1 "J=$JOB_ID; " 'set -e; [ -n "$J" ] || { echo '"'"'job run --on: no job ID for the run folder'"'"' >&2; exit 125; }; R="$HOME/w"; W="$R/proj"; D="$W/.job/$J"; mkdir -p "$W" && cd "$W" || exit 125; export JOB_CODE="$HOME/w/h_abc"; export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=4 NUMBA_NUM_THREADS=4 POLARS_MAX_THREADS=4 JOB_THREADS=4 JOB_SETUP_BROKEN_EXIT=78 Q="a$HOME"; if [ ! -f "$D/pid" ]; then mkdir -p "$D"; setsid nohup bash -c '"'"'nice -n 5 "$HOME/.pixi/bin/pixi" run --frozen --no-install --manifest-path "$JOB_CODE/pixi.toml" python run.py; c=$?; echo $c > "$1/exit.part" && mv "$1/exit.part" "$1/exit"'"'"' job-run "$D" > "$D/log" 2>&1 < /dev/null & echo $! > "$D/pid"; else echo "### following the run already started in $D"; fi; tail -n +1 -F --pid="$(cat "$D/pid")" "$D/log" 2>/dev/null || true; if [ -f "$D/exit" ]; then exit "$(cat "$D/exit")"; fi; echo "### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted" >&2; exit 125'"####);
+        assert_eq!(got, r####"ssh -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none node1 "J=$JOB_ID; " 'set -e; [ -n "$J" ] || { echo '"'"'job run --on: no job ID for the run folder'"'"' >&2; exit 125; }; R="$HOME/w"; W="$R/proj"; D="$W/.job/$J"; mkdir -p "$W" && cd "$W" || exit 125; export JOB_CODE="$HOME/w/h_abc"; export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=4 NUMBA_NUM_THREADS=4 POLARS_MAX_THREADS=4 JOB_THREADS=4 JOB_SETUP_BROKEN_EXIT=78 Q="a$HOME"; if [ ! -f "$D/pid" ]; then mkdir -p "$D"; JOB_RUN_ID="$J" setsid nohup bash -c '"'"'nice -n 5 "$HOME/.pixi/bin/pixi" run --frozen --no-install --manifest-path "$JOB_CODE/pixi.toml" python run.py; c=$?; echo $c > "$1/exit.part" && mv "$1/exit.part" "$1/exit"'"'"' job-run "$D" > "$D/log" 2>&1 < /dev/null & echo $! > "$D/pid"; else echo "### following the run already started in $D"; fi; tail -n +1 -F --pid="$(cat "$D/pid")" "$D/log" 2>/dev/null || true; if [ -f "$D/exit" ]; then exit "$(cat "$D/exit")"; fi; echo "### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted" >&2; exit 125'"####);
     }
 
     fn all_limits() -> Limits {
@@ -2136,7 +2235,7 @@ mod tests {
         let cmd = remote_command(&m, "~/w/h_abc", "proj", 2, &["echo up; sleep 30".into()], 5, &Asks::default());
         let _ = run(&dropped_link(&cmd, &remote.join("w/proj/.job").join(&id)), &id);
         assert!(dir.is_dir(), "{} while the run goes", dir.display());
-        assert_eq!(stop_remote(&f.ssh(), &m, "proj", &id).unwrap(), "the run on the machine was stopped");
+        assert!(matches!(stop_remote(&f.ssh(), &m, "proj", &id), RemoteStop::Ended { .. }));
         for _ in 0..50 {
             if !dir.exists() {
                 break;

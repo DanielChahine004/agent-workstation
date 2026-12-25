@@ -87,7 +87,7 @@ fn shared_bin() -> PathBuf {
         let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("run_on").join(format!("bin-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let files = [
-            ("ssh", "#!/bin/bash\nwhile [ \"$1\" = -o ]; do shift 2; done\nexport HOME=\"$(cat \"$(dirname \"$0\")/homes/$1\")\"; shift\nexec bash -c \"$*\"\n"),
+            ("ssh", "#!/bin/bash\nwhile [ \"$1\" = -o ]; do shift 2; done\nexport HOME=\"$(cat \"$(dirname \"$0\")/homes/$1\")\"; shift\n[ ! -e \"$HOME/no_link\" ] || { echo 'ssh: connect to host: No route to host' >&2; exit 255; }\nif [ -e \"$HOME/unkillable\" ]; then kill() { :; }; export -f kill; fi\nexec bash -c \"$*\"\n"),
             ("pixi", PIXI),
         ];
         for (name, body) in files {
@@ -474,6 +474,93 @@ fn a_lost_link_fails_the_job_but_not_the_run_and_reattach_follows_it_and_fetches
     assert!(!r.status.success() && text(&r.stderr).contains("is not a cluster job"), "{}", text(&r.stderr));
 }
 
+/// The processes (not zombies) in the session of `leader`, as `ps` sees them.
+#[cfg(target_os = "linux")]
+fn session(leader: &str) -> Vec<u32> {
+    let o = Command::new("ps").args(["-s", leader, "-o", "pid=,stat="]).output().unwrap();
+    text(&o.stdout).lines().filter_map(|l| l.trim().split_once(' ')).filter(|(_, s)| !s.trim().starts_with('Z')).map(|(p, _)| p.parse().unwrap()).collect()
+}
+
+/// Running (not gone, not a zombie).
+#[cfg(target_os = "linux")]
+fn running(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.rsplit_once(')').unwrap().1.trim_start().starts_with('Z'))
+}
+
+/// An `--on` job whose run has written `$HOME/<file>` on the machine; its id and the pid that file holds.
+#[cfg(target_os = "linux")]
+fn started(fx: &mut Fx, script: &str, file: &str) -> (String, u32) {
+    let (o, id) = fx.run(&["--on", "node1", "--project", "proj"], &[script]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    for _ in 0..240 {
+        // fallback: the file is not there yet, or not yet whole
+        if let Some(pid) = std::fs::read_to_string(fx.remote.join(file)).ok().and_then(|t| t.trim().parse().ok()) {
+            return (id, pid);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("the run never wrote {file}: {}", text(&fx.job(&["logs", &id]).stdout));
+}
+
+/// 26 Dec 2026: a run whose processes left its process group (`timeout`, `setsid`) lived on after a stop that said it was stopped.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_ends_a_child_that_left_the_group_and_ignores_term() {
+    let mut fx = Fx::new("stubborn");
+    let (id, pid) = started(&mut fx, "setsid bash -c 'trap \"\" TERM; echo $$ > \"$HOME/stubborn\"; exec sleep 60' & wait", "stubborn");
+    let o = fx.job(&["stop", &id]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    fx.wait_state(&id, "stopped");
+    let log = text(&fx.job(&["logs", &id]).stdout);
+    assert!(!running(pid), "the child (pid {pid}) outlived the stop: {log}");
+    let mark = format!("JOB_RUN_ID={id}");
+    let marked: Vec<String> = std::fs::read_dir("/proc").unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|p| std::fs::read(format!("/proc/{p}/environ")).is_ok_and(|e| e.split(|b| *b == 0).any(|v| v == mark.as_bytes()))).collect();
+    assert!(marked.is_empty(), "processes of the run left: {marked:?}");
+    assert!(log.contains("### stopping the run on node1: ended") && log.contains("none is left"), "{log}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_that_leaves_processes_fails_with_their_number_and_the_command_that_ends_them() {
+    let mut fx = Fx::new("unkillable");
+    let (id, _) = started(&mut fx, "echo $$ > \"$HOME/up\"; sleep 60; true", "up");
+    let leader = std::fs::read_to_string(fx.remote.join("w/proj/.job").join(&id).join("pid")).unwrap().trim().to_string();
+    let run = session(&leader);
+    assert!(run.len() >= 2, "{run:?}");
+    // the machine's `kill` does nothing: the stand-in for a process that no signal ends
+    std::fs::write(fx.remote.join("unkillable"), "").unwrap();
+    let o = fx.job(&["stop", &id]);
+    let said = format!("{}{}", text(&o.stdout), text(&o.stderr));
+    assert!(!o.status.success(), "{said}");
+    let s = fx.wait_state(&id, "failed");
+    let note = s["note"].as_str().unwrap();
+    assert!(note.contains(&format!("{} processes of the run are still alive on node1", run.len())), "{note}");
+    assert!(said.contains("still alive on node1") && !said.contains("was stopped"), "{said}");
+    let by_hand = note.split('`').nth(1).unwrap();
+    assert!(by_hand.starts_with("ssh ") && by_hand.contains(" kill -KILL "), "{note}");
+    for p in &run {
+        assert!(by_hand.split(' ').any(|w| w == p.to_string()), "pid {p} not in {by_hand}");
+    }
+    std::fs::remove_file(fx.remote.join("unkillable")).unwrap();
+    // the local job's end also ends what is left of its stand-in machine, so some may be gone already
+    Command::new("bash").args(["-c", by_hand]).env("PATH", format!("{}:{}", fx.bin.display(), std::env::var("PATH").unwrap())).output().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(run.iter().all(|p| !running(*p)), "{run:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_that_cannot_ask_the_machine_fails_and_says_the_run_may_go_on() {
+    let mut fx = Fx::new("nolink");
+    let (id, pid) = started(&mut fx, "echo $$ > \"$HOME/up\"; exec sleep 60", "up");
+    std::fs::write(fx.remote.join("no_link"), "").unwrap();
+    let o = fx.job(&["stop", &id]);
+    assert!(!o.status.success(), "{}", text(&o.stdout));
+    let note = fx.wait_state(&id, "failed")["note"].as_str().unwrap().to_string();
+    assert!(note.contains("may still be going on node1") && note.contains("No route to host") && note.contains(&format!("JOB_RUN_ID={id}")), "{note}");
+    Command::new("kill").args(["-KILL", &pid.to_string()]).output().unwrap();
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn stopping_a_cluster_job_stops_its_run_on_the_machine() {
@@ -491,7 +578,7 @@ fn stopping_a_cluster_job_stops_its_run_on_the_machine() {
     assert!(o.status.success(), "{}", text(&o.stderr));
     fx.wait_state(&id, "stopped");
     let log = text(&fx.job(&["logs", &id]).stdout);
-    assert!(log.contains("### stopping the run on node1: the run on the machine was stopped"), "{log}");
+    assert!(log.contains("### stopping the run on node1: ended"), "{log}");
     for _ in 0..50 {
         if !Path::new(&format!("/proc/{pid}")).exists() {
             return;
