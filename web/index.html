@@ -2664,8 +2664,10 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       if (el) { el.classList.add("sh-pick"); if (!el.open) el.open = true; }
       else gone = last ? "This session has ended." : "Loading…";
     } else if (s.k === "project") {
-      const want = s.label.trim().toLowerCase();
-      const els = [...shBody.querySelectorAll("#agents > details.agent")].filter((d) => ((d.querySelector(".aproj") || {}).textContent || "").trim().toLowerCase() === want);
+      // The sessions the Map draws under this name, by session id: a card's own project text can differ from the Map's
+      // (the Map names a session after its job's project).
+      if (last) wsColors.update(last);
+      const els = [...shBody.querySelectorAll("#agents > details.agent")].filter((d) => { const a = wsColors.resolve(d.dataset.id); return !!a && wsColors.projectOf(a) === s.label; });
       els.forEach((d) => d.classList.add("sh-pick"));
       if (!els.length) gone = last ? "No sessions are active in this project." : "Loading…";
     } else if (s.k === "job") {
