@@ -563,9 +563,6 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         std::thread::sleep(ctx.timing.child_poll);
     };
     let rc = rc_of(status);
-    // the shell has ended; what it started (also outside its process group) ends now, before anything of the job is released
-    on_error.armed = false;
-    let left_note = end_processes(ctx, id, &cg, on_error.gpu)?;
     // a stopped --on job also stops its run on the machine, which a lost link would have left going (it runs detached)
     let remote_stop_failed: Option<String> = match (&on_name, stop.is_set()) {
         (Some(name), true) => {
@@ -585,6 +582,9 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         _ => None,
     };
     gpu_sample(ctx.probe, &mut gpu_busy);
+    // the shell has ended; what it started (also outside its process group) ends now, before anything of the job is released
+    on_error.armed = false;
+    let left_note = end_processes(ctx, id, &cg, on_error.gpu)?;
     let final_peak = ctx.be.final_peak();
 
     let cur = state.read_job(id)?;
