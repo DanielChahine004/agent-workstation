@@ -2446,6 +2446,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     else if (j.state === "waiting") stat = "Waiting for another job";
     else if (j.state === "queued") stat = j.gpu ? (qpos > 1 ? `Waiting for the GPU (${qpos - 1} ahead)` : "Waiting for the GPU") : "Queued";
     else stat = "Starting…";
+    if (run && j.long_unreviewed && !jobExp.has(j.id)) stat = "Over 2 h, no review";
     if (run && j.stall_note && !jobExp.has(j.id)) stat = j.stall_note;   // collapsed phone card; the opened one shows it in the details
     return `<div class="jp" role="button" tabindex="0" aria-expanded="${jobExp.has(j.id)}" aria-label="${esc(nice(j.name))}, ${esc(stat)}. Show details"><div class="jp1"><span class="jpn">${esc(nice(j.name))}</span>${scoreTag(j)}<span class="jproj">${esc(j.project_label || plabel(j.project))}</span></div>${bar}<div class="jp2">${esc(stat)}</div>${j.why ? `<div class="jp3">${esc(j.why)}</div>` : ""}</div>`;
   };
@@ -6258,10 +6259,11 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         : j.state === "waiting" && (j.after || []).length ? `<div class="hint">Waiting for ${(j.after || []).map((id) => esc(jobRefs(id))).join(", ")} to finish.</div>`
         : j.state === "queued" && j.gpu_wait ? `<div class="hint">Held: ${esc(j.gpu_wait)}.</div>` : "";
       const overTxt = j.oversub ? `<div class="hint warn">Oversubscribed: about ${j.runnable} threads ready to run on ${thr} allowed. Usually a process pool whose workers each start a full BLAS/OpenMP pool; give each worker 1 thread.</div>` : "";
+      const reviewTxt = j.long_unreviewed ? `<div class="hint warn">Over 2 h, no review.</div>` : "";
       const stallTxt = j.stall_note && j.state === "running" ? `<div class="hint warn">${esc(j.stall_note)}. The job is still running; check the job's log.</div>` : "";
       return `<article class="job${j.state === "paused" ? " is-paused" : ""}${jobExp.has(j.id) ? " exp" : ""}" id="job-${esc(j.id)}" style="--jc:${jobColor(j)}">
         ${jobSummary(j, qpos)}<div class="jd"><div class="jhead"><span class="sw jsw"></span><span class="jname">${esc(j.name)}</span>${scoreTag(j)}<span class="sp"></span><span class="pill s-${esc(j.state)}">${esc(j.state)}${qpos ? " #" + qpos : ""}</span></div>
-        <div class="why">${esc(j.why)}</div>${waitTxt}${overTxt}${stallTxt}
+        <div class="why">${esc(j.why)}</div>${waitTxt}${overTxt}${stallTxt}${reviewTxt}
         <div class="chips">${chip(j.project)}<span>${jobDot(j)}by ${esc(j.by_now || j.by)}</span>${jobClaude(j)}${j.gpu ? "<span>GPU</span>" : ""}</div>
         <div class="stats">
           <div class="stat"><span class="k">Cores</span><span class="v">${running ? `${cores(now)} <small>/ ${thr}</small>` : `– <small>/ ${thr}</small>`}</span>

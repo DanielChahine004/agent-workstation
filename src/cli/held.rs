@@ -199,6 +199,10 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
         });
         let why = match why {
             Some(w) => Some(w),
+            None => crate::run::review::blocks_start(r).map_err(Error::Record)?,
+        };
+        let why = match why {
+            Some(w) => Some(w),
             None => preflight::preflight(&ctx.state, be, r, disks.as_ref(), &ctx.home, memcheck::SizeRule::of(&ctx.cfg))?,
         };
         let why = match why {

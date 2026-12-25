@@ -118,8 +118,41 @@
    "description": "--check"
   },
   "review": {
-   "type": "string",
-   "description": "--review FILE"
+   "type": [
+    "object",
+    "string"
+   ],
+   "description": "what the 2-hour gate checked (--review AGENT_ID); older records hold the file's path",
+   "properties": {
+    "agent": {
+     "type": "string",
+     "description": "reviewing agent or session id"
+    },
+    "ended": {
+     "type": "number",
+     "description": "unix time of its final report"
+    },
+    "script": {
+     "type": "string",
+     "description": "the run's script"
+    },
+    "script_time": {
+     "type": "number",
+     "description": "unix time: the script's modification, or for --on its last commit"
+    },
+    "report": {
+     "type": "string",
+     "description": "the final report, at most 20000 characters"
+    },
+    "truncated": {
+     "type": "boolean",
+     "description": "the report was cut"
+    }
+   }
+  },
+  "long_unreviewed": {
+   "type": "number",
+   "description": "unix time the job was found over 2 h with no review"
   },
   "disk": {
    "type": "integer",

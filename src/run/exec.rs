@@ -10,10 +10,10 @@ use super::backend::UNIT_PREFIX_KEY;
 use super::choose::{runner_kind, Kind};
 use super::posix::{Posix, MEMORY_MAX_ENV};
 use super::systemd::{jobs_slice_of, Systemd};
-use super::{cgroup, env, memcheck, preflight, reason, survivors};
+use super::{cgroup, env, memcheck, preflight, reason, review, survivors};
 use crate::core::config::{config_path, Config};
 use crate::core::record::{JobRecord, LIVE};
-use crate::core::state::{open_append, remove_file, FileLock, State};
+use crate::core::state::{create_dir_all, open_append, remove_file, write_atomic, FileLock, Mode, State};
 use crate::core::units::fmt_dur;
 use crate::core::{when, Error, Result};
 use rustix::process::{kill_process_group, Pid, Signal};
@@ -45,6 +45,8 @@ pub struct Timing {
     pub watch_every: Duration,
     /// Between GPU utilisation readings while a `--gpu` job's command runs (`gpu_busy_sec`).
     pub gpu_sample: Duration,
+    /// A job with no review that runs this long is marked, and its session told (`review::LONG`).
+    pub long_run: Duration,
 }
 
 impl Default for Timing {
@@ -57,6 +59,7 @@ impl Default for Timing {
             kill_after: Duration::from_secs(20),
             watch_every: Duration::from_secs(1),
             gpu_sample: Duration::from_secs(5),
+            long_run: review::LONG,
         }
     }
 }
@@ -233,6 +236,29 @@ fn stop_note(state: &State, id: &str, place: &str) -> Result<String> {
 fn rc_of(s: std::process::ExitStatus) -> i64 {
     // fallback: a status with neither code nor signal cannot occur; 0 for the signal
     s.code().map(i64::from).unwrap_or_else(|| -(s.signal().unwrap_or(0) as i64))
+}
+
+/// Marks a job that has run [`Timing::long_run`] (pauses aside) with no review and tells the session that submitted it, once,
+/// as `job tell` does. Returns when to look again, None once done.
+fn mark_unreviewed(ctx: &Ctx, id: &str, started: f64) -> Result<Option<f64>> {
+    let rec = ctx.state.read_job(id)?;
+    let now = when::now();
+    let ran = now - started - memcheck::paused_in_run(&rec);
+    let limit = ctx.timing.long_run.as_secs_f64();
+    if rec.state() == "paused" || ran < limit {
+        return Ok(Some(now + (limit - ran).max(ctx.timing.child_poll.as_secs_f64())));
+    }
+    ctx.state.update_job(id, |r| r.set(review::UNREVIEWED, now))?;
+    append_log(ctx.state, id, review::UNREVIEWED_TEXT)?;
+    let Some(session) = rec.str("session").filter(|s| !s.is_empty()) else { return Ok(None) };
+    // fallback: a record with no step serves none
+    let step = rec.str("step").unwrap_or("none");
+    let text = format!("Job {id} (step {step}) has run over 2 h with no review. It keeps running: do not stop it for this. Have a fresh agent review it now, and pass --review AGENT_ID to any further run of over 2 h.");
+    let dir = crate::web::tell::dir(ctx.state.dir());
+    create_dir_all(&dir)?;
+    let request = serde_json::json!({"id": id, "t": now, "from": "job manager", "to": session, "text": text, "state": "queued"});
+    write_atomic(&dir.join(format!("long-{id}.json")), request.to_string().as_bytes(), Mode::Default)?;
+    Ok(None)
 }
 
 /// A job that passed a blocked head and ran longer than its eta delayed it at most that much: said on both records and in
@@ -506,6 +532,9 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     if let Some(why) = preflight::preflight(state, ctx.be, &rec, disks(&rec)?.as_ref(), ctx.home, memcheck::SizeRule::of(ctx.cfg))? {
         return back_to_held(why);
     }
+    if let Some(why) = review::stale(&rec).map_err(Error::Record)? {
+        return back_to_held(why);
+    }
 
     // A job paused while it waited (nothing of it runs yet to freeze) starts only once it is resumed.
     let started = loop {
@@ -607,7 +636,17 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     let mut watched: Option<Instant> = None;
     // a --gpu job's GPU busy time: utilisation x time since the last reading (job.py `gpu_sample`)
     let mut gpu_busy: Option<(f64, Instant)> = (rec.bool("gpu") == Some(true)).then(|| (0.0, Instant::now()));
+    // when to look again whether a job with no review has run too long; None once marked, or with a review
+    let mut long_at = (!rec.contains("review") && !rec.contains(review::UNREVIEWED)).then_some(started + ctx.timing.long_run.as_secs_f64());
     let status = loop {
+        if long_at.is_some_and(|t| when::now() >= t) {
+            // fallback: a mark or message that cannot be written is logged, and the job runs on
+            long_at = mark_unreviewed(ctx, id, started).unwrap_or_else(|e| {
+                // the job is not stopped or failed for a note about it
+                crate::core::fallback::used("over-2-h mark", format!("{id}: {e}"), "the job runs on, not marked and its session not told");
+                None
+            });
+        }
         if let Some(s) = child.try_wait().map_err(|e| Error::Other(format!("cannot wait for the command: {e}")))? {
             break s;
         }
@@ -800,6 +839,7 @@ mod tests {
 
     fn fast() -> Timing {
         Timing {
+            long_run: Duration::from_secs(2 * 3600),
             after_poll: Duration::from_millis(30),
             mem_wait: Duration::from_millis(30),
             gpu_poll: Duration::from_millis(30),
@@ -869,6 +909,31 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(20), "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn a_job_over_the_long_limit_with_no_review_is_marked_and_its_session_told_once() {
+        let f = fx("exec_unreviewed");
+        f.submit(A, "sleep 1; echo end", json!({"session": "sess-1", "step": "arms"}));
+        f.submit(B, "sleep 1", json!({"session": "sess-1", "review": {"agent": "r", "ended": 4e9, "script": "/dev/null", "script_time": 0.0, "report": "ok"}}));
+        for id in [A, B] {
+            let mut ctx = f.ctx();
+            ctx.timing.long_run = Duration::from_millis(100);
+            run(&ctx, id, &Stop::default()).unwrap();
+        }
+        // the job ran to its end: it is never stopped for this
+        assert_eq!((f.rec(A).state(), f.rec(A).i64("exit")), ("done", Some(0)));
+        assert!(f.rec(A).f64(review::UNREVIEWED).is_some() && f.log(A).contains("\nend\n"));
+        assert_eq!(f.log(A).matches("### over 2 h, no review").count(), 1);
+        assert!(!f.rec(B).contains(review::UNREVIEWED), "a reviewed run is not marked");
+        let dir = crate::web::tell::dir(f.state.dir());
+        let told: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        let v: serde_json::Value = serde_json::from_str(&told[0]).unwrap();
+        assert_eq!((v["to"].as_str(), v["state"].as_str()), (Some("sess-1"), Some("queued")));
+        assert!(v["text"].as_str().unwrap().contains(A));
+        // what `job tell` itself would refuse, the server would not deliver
+        assert_eq!(crate::web::tell::refusal(v["from"].as_str().unwrap(), v["text"].as_str().unwrap()), None);
     }
 
     #[test]

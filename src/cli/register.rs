@@ -3,6 +3,7 @@
 use super::args::Parsed;
 use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res, TEST_PREFIX};
 use super::text::{job_name, plain_problems, shlex_join, shlex_split};
+use crate::agents::project::Places;
 use crate::core::record::{is_job_id, JobRecord};
 use crate::core::tree::{self, TreeError};
 use crate::core::units::{parse_size, JobMem};
@@ -15,12 +16,11 @@ use crate::run::oom::{gb, mem_suggest};
 use crate::run::on;
 use crate::run::platform;
 use crate::run::progcheck;
+use crate::run::review;
 use crate::run::reason::{failure_reason, record_commands, tail_text};
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 
-/// A run expected over this long needs `--review FILE`.
-const LONG_ETA_S: f64 = 2.0 * 3600.0;
 /// `--auto-ok` runs may start unattended: at most this long.
 const AUTO_OK_MAX_ETA_S: f64 = 3600.0;
 const SCRIPT_EXT: [&str; 6] = [".sh", ".py", ".jl", ".R", ".m", ".js"];
@@ -333,6 +333,24 @@ fn served_step(id: &str, cwd: &Path) -> Res<ServedStep> {
     Ok(ServedStep { id: id.into(), short: Some(step.text("short").expect("a parsed step has a short label").into()) })
 }
 
+/// The review `--review given` names, checked against this run (`run::review`).
+fn checked_review(ctx: &Ctx, p: &Parsed, given: &str, cmd: &str, cwd: &Path, step: &str, on: bool) -> Res<review::Review> {
+    let file = match given.strip_prefix("~/") {
+        Some(rest) => ctx.home.join(rest),
+        None => current_dir()?.join(given),
+    };
+    if file.is_file() {
+        return die(format!("job run: --review takes the id of the reviewing agent, not a file ({given}): start a fresh reviewing agent whose first prompt names this step and the script, and pass --review AGENT_ID once it has reported."));
+    }
+    // of an --on run, `cmd` is still the command as given: the ssh call is made from it later
+    let Some(script) = progcheck::script_of(cmd, cwd) else {
+        return die("job run: this command runs no script file a review can be tied to: name the script as a file (not text given to -c or -m)");
+    };
+    let commit = if on { Some(on::resolve_code(cwd, p.val("code").filter(|c| !c.is_empty()))?) } else { None };
+    let run = review::Run { step, script, commit: commit.as_deref().map(|c| (cwd, c)), session: crate::core::config::real_env("CLAUDE_CODE_SESSION_ID") };
+    review::gate(&Places::from_config(&ctx.cfg, &ctx.home), given, &run).map_err(|e| Fail::Msg(format!("job run: {e}")))
+}
+
 /// `(n, last reason)` when this same command in this folder ended `failed` within a minute of starting at least 3 times in the
 /// last hour; only records written in the window are read.
 fn retry_guard(ctx: &Ctx, cmd: &str, cwd: &Path, on: Option<&str>) -> Res<Option<(usize, String)>> {
@@ -475,20 +493,10 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         },
         None => None,
     };
-    let review = match p.val("review").filter(|r| !r.is_empty()) {
-        None => None,
-        Some(r) => {
-            let ex = if let Some(rest) = r.strip_prefix("~/") { ctx.home.join(rest).display().to_string() } else { r.to_string() };
-            Some(if ex.starts_with('/') { normpath(&ex) } else { normpath(&format!("{}/{ex}", current_dir()?.display())) })
-        }
-    };
     let eta_s = eta.and_then(eta_seconds);
     if let (Some(e), None) = (eta, eta_s) {
         // an eta the tool cannot read would switch off the 2-hour review gate and the late and stuck checks
         return die(format!("job run: --eta like 40m, 1h45m or 1.5h, not {}", py_repr(e)));
-    }
-    if eta_s.is_some_and(|s| s > LONG_ETA_S) && !review.as_deref().is_some_and(|r| Path::new(r).is_file()) {
-        return die("job run: Runs over 2 hours need an independent review first (the `delegation` skill, independent review of big decisions). Save the review's findings to a file and pass --review FILE.");
     }
     // fallback: --nice is optional; 10 is its documented default
     let nice = p.int("nice").unwrap_or(10);
@@ -555,6 +563,14 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             return Err(Fail::Code(2));
         }
     }
+    let given = p.val("review").filter(|r| !r.is_empty());
+    let long = eta_s.is_some_and(|s| s > review::LONG.as_secs_f64());
+    // before any ssh call, like every other refusal
+    let reviewed = match given {
+        Some(given) => Some(checked_review(ctx, p, given, &cmd, &cwd, &step.id, on_name.is_some())?),
+        None if long => return die("job run: a run over 2 hours needs an independent review of it: start a fresh reviewing agent whose first prompt names this step and the script, and pass --review AGENT_ID once it has reported (the `delegation` skill)."),
+        None => None,
+    };
     let (project, how) = match p.val("project").filter(|x| !x.is_empty()) {
         Some(x) => (x.to_string(), None),
         None => infer_project(ctx, &cmd, &cwd)?,
@@ -713,8 +729,8 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     if allow_readable {
         rec.set(lockout::ALLOWED, true);
     }
-    if let Some(r) = review {
-        rec.set("review", r);
+    if let Some(r) = reviewed {
+        rec.set("review", serde_json::to_value(r).map_err(|e| Fail::Msg(format!("job run: cannot store the review: {e}")))?);
     }
     if let Some(d) = disk {
         rec.set("disk", d);

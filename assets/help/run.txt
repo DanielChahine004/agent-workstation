@@ -1,6 +1,7 @@
 usage: job run [-h] [--why WHY] [--step ID] [--by BY] [--name NAME] [--project PROJECT]
                [--cwd CWD] [--gpu] [--gpu-mem GB] [--on MACHINE] [--code COMMIT] [--fetch GLOB] [--fetch-to DIR]
-               [--share] [--eta ETA] [--review FILE] [--threads THREADS] [--after ID] [--hold] [--auto-ok]
+               [--share] [--eta ETA] [--review AGENT_ID] [--threads THREADS] [--after ID] [--hold]
+               [--auto-ok]
                [--out PATH] [--disk SIZE] [--mem MEM] [--force-mem] [--queue] [--check] [--score]
                [--allow-sealed-readable]
                [--nice NICE] [--retry] [--follow | --wait]
@@ -37,8 +38,9 @@ options:
   --share            with --on: run beside other jobs on the machine instead of waiting for it to
                      be free (e.g. GPU jobs that fit together)
   --eta ETA          expected duration, e.g. 40m or 1h30m (required, except in a run started by a job)
-  --review FILE      file of the independent review of this run's purpose; required for --eta over
-                     2h
+  --review AGENT_ID  the reviewing agent's id (required for --eta over 2h). Its first prompt must
+                     name this run's --step and script; its final report is copied into the record.
+                     Refused: your own id, an agent that wrote the script, a script changed since.
   --threads THREADS  thread pool size (default {THREADS}; the kernel shares the cores)
   --after ID         start only after this job finishes successfully (repeatable); skipped if it
                      does not

@@ -24,5 +24,6 @@ pub mod proc;
 pub mod progcheck;
 pub mod ptable;
 pub mod reason;
+pub mod review;
 pub mod survivors;
 pub mod systemd;
