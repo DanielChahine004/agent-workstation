@@ -2,6 +2,8 @@
 //! `job wait-item set`, `POST /api/aside[/back]`). Expected values come from the spec of the feature: the record's fields, the three
 //! ways an event item comes back, and that what is aside is in no count. Projects, sessions and texts are made up; no message is sent.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::web::http::Req;
@@ -12,7 +14,6 @@ use job::web::sample::Sample;
 use job::web::App;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 const PAST: &str = "2001-02-01";
@@ -70,13 +71,8 @@ impl Fx {
         self.dir.join("code/alpha")
     }
     fn job(&self, args: &[&str]) -> (i32, String) {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_job"));
-        for (k, _) in std::env::vars() {
-            if k.starts_with("JOB_") || k.starts_with("JOBS_") {
-                c.env_remove(k);
-            }
-        }
-        let o = c.args(args).arg("--project").arg(self.project()).env("JOB_CONFIG", self.dir.join("config.toml")).env("JOBS_STATE", self.dir.join("state")).env("HOME", &self.dir).output().unwrap();
+        let mut c = common::job(&self.dir);
+        let o = c.args(args).arg("--project").arg(self.project()).env("JOBS_STATE", self.dir.join("state")).env("HOME", &self.dir).output().unwrap();
         (o.status.code().unwrap(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
     }
     fn text(&self, file: &str) -> String {
