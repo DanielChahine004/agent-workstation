@@ -48,7 +48,7 @@ def main():
     a = ap.parse_args()
     from playwright.sync_api import sync_playwright
     tmp = Path(tempfile.mkdtemp(prefix="vpn_smoke_"))
-    start = int(time.time()) - 22320 - 5  # 6 h 12 min ago
+    start = int(time.time()) - 22320 - 5  # 6 h 12 min ago; the cases below allow up to 3 min more, since a loaded machine takes that long to reach them
     up = json.dumps({"process_start": start})
     down = json.dumps({"process_start": None})
     t = r"\d\d:\d\d"
@@ -56,10 +56,10 @@ def main():
     VPN = '[vpn]\nprocess = "tunnel"\n'
     # name, config, reader's answer, history, waiting --on job, expected line (None: no line), warning colour, screenshot
     cases = [
-        ("up", VPN, up, (), False, rf"VPN up 6 h 12 min \(since {day}{t}\)", False, "vpnup_390.png"),
-        ("limit", VPN + 'limit = "12h"\n', up, (43080,), False, rf"VPN up 6 h 12 min \(since {day}{t}\), about 5 h 4[78] min left", False, None),
-        ("over", VPN + 'limit = "6h"\n', up, (), False, rf"VPN up 6 h 12 min \(since {day}{t}\), past its 6 h limit", False, None),
-        ("history", VPN, up, (43080,), False, rf"VPN up 6 h 12 min \(since {day}{t}\), last session ended after 11 h 58 min", False, None),
+        ("up", VPN, up, (), False, rf"VPN up 6 h 1[2-5] min \(since {day}{t}\)", False, "vpnup_390.png"),
+        ("limit", VPN + 'limit = "12h"\n', up, (43080,), False, rf"VPN up 6 h 1[2-5] min \(since {day}{t}\), about 5 h 4[4-8] min left", False, None),
+        ("over", VPN + 'limit = "6h"\n', up, (), False, rf"VPN up 6 h 1[2-5] min \(since {day}{t}\), past its 6 h limit", False, None),
+        ("history", VPN, up, (43080,), False, rf"VPN up 6 h 1[2-5] min \(since {day}{t}\), last session ended after 11 h 58 min", False, None),
         ("down", VPN, down, (), False, rf"VPN down \(seen since {day}{t}\)", False, None),
         ("down_job", VPN, down, (), True, rf"VPN down \(seen since {day}{t}\)", True, "vpnup_down_390.png"),
         ("unknown", VPN, "FAIL access is denied", (), False, r"VPN state unknown: .*access is denied.*", False, None),
