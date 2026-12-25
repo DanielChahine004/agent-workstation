@@ -57,7 +57,8 @@ pub fn list(app: &Arc<App>) -> Out {
 /// One job a card waits for, as the card names it.
 fn waiting_job(j: &JobRecord, named: &dyn Fn(&Value) -> Option<Value>) -> Value {
     let s = |k: &str| j.str(k).unwrap_or(""); // fallback: a record without the field shows it empty
-    json!({"id": j.id(), "by": s("by"), "session_name": named(&json!(j.str("session"))), "project": s("project"), "what": [s("why"), s("name")].into_iter().find(|t| !t.is_empty()), "state": j.state()})
+    let what = [s("why"), s("name")].into_iter().find(|t| !t.is_empty());
+    json!({"id": j.id(), "by": s("by"), "session_name": named(&json!(j.str("session"))), "project": s("project"), "what": what, "state": j.state()})
 }
 
 /// The ended desk jobs the user dismissed from the view (the job records themselves stay).
