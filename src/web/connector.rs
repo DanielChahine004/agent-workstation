@@ -839,13 +839,11 @@ mod tests {
 
     #[test]
     fn a_switch_set_over_tailscale_is_named_after_the_device() {
-        use std::os::unix::fs::PermissionsExt;
         let d = std::env::temp_dir().join(format!("job-whois-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let stub = d.join("tailscale");
         // the shape `tailscale whois --json` prints; the stub answers one address only
-        std::fs::write(&stub, "#!/bin/sh\n[ \"$3\" = 100.64.0.7 ] || exit 1\necho '{\"Node\":{\"ComputedName\":\"my-phone\"}}'\n").unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::core::exe::write_exe(&stub, "#!/bin/sh\n[ \"$3\" = 100.64.0.7 ] || exit 1\necho '{\"Node\":{\"ComputedName\":\"my-phone\"}}'\n", 0o755).unwrap();
         let s = Search { dirs: vec![d.clone()], tailscale_apps: vec![] };
         assert_eq!(over_tailscale(&s, Some("100.64.0.7")), "my-phone over Tailscale");
         assert_eq!(over_tailscale(&s, Some("10.0.0.1, 100.64.0.7")), "my-phone over Tailscale");
