@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A loop's stand-in waits for you only while "Answer by voice" is on and a call is live (new config key `voice_call_url`); the switch goes off after 1 hour without a voice answer or a live call, and names the Tailscale device that set it.
+- `job ls` and `job top` no longer print a "process io counters: Permission denied" line for a process that has just exited.
 - `job run --on` limits for shared machines, new optional keys per machine: `gpu_only`, `max_threads`, `gpu_pick` with `gpu_mem_gb` (and `job run --gpu-mem`), `local_scratch`, `min_free_gb`.
 - Sealed folders: with the config key `sealed_rule` set, a job without `--score` cannot read the sealed folders of its project (systemd); without systemd such a job is refused unless `--allow-sealed-readable`. It is refused when git tracks a file in such a folder. `job run --score` is refused inside another job. Without the key nothing changes.
 - One "Waiting on you" list, grouped by what you do: answer, approve a plan, review, reply or fetch, then the items of `correspondence.md`. One tap approves the plans marked `job step --in-repo` that no deny word matches; every approval needs a one-use page token; the server judges each again and refuses a changed one.

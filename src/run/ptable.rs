@@ -170,10 +170,35 @@ fn runnable_os(p: &Proc) -> Result<u64> {
     Ok(n)
 }
 
+/// The kernel's `PF_EXITING` bit among the flags of `/proc/PID/stat`: set as a process starts to exit, and kept while it is a zombie.
+const PF_EXITING: u64 = 0x4;
+
+/// Whether the process has gone, or is exiting and has not been reaped yet.
+fn exited(pid: i32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // the flags are the seventh field after the last `)` of the name
+        // fallback: a line with no flags to read does not say the process exited, so the refusal is told
+        Ok(t) => t.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(6)?.parse::<u64>().ok()).is_some_and(|flags| flags & PF_EXITING != 0),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()),
+    }
+}
+
+/// The text of `/proc/PID/io`. None when the process has gone or exited, quietly: the kernel answers "permission denied" for
+/// an exited process nobody has reaped, so a refusal is told apart by `exited`. None also when a live process's counters
+/// cannot be read, told on stderr.
+pub(crate) fn io_text(pid: i32) -> Option<String> {
+    let f = PathBuf::from(format!("/proc/{pid}/io"));
+    match std::fs::read_to_string(&f) {
+        // fallback: an exited process has no counters left to read, the same as one that has gone
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && exited(pid) => None,
+        r => fallback::gone(r, "process io counters", &f),
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn io_os(p: &Proc) -> Result<Option<(u64, u64)>> {
     let f = PathBuf::from(format!("/proc/{}/io", p.pid));
-    let Some(t) = fallback::gone(std::fs::read_to_string(&f), "process io counters", &f) else { return Ok(None) };
+    let Some(t) = io_text(p.pid) else { return Ok(None) };
     let (mut r, mut w) = (0u64, 0u64);
     for line in t.lines() {
         if let Some((k, v)) = line.split_once(": ") {
@@ -282,6 +307,31 @@ fn cmdline_os(pid: i32) -> Result<Option<Vec<String>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_io_counters_of_an_exited_process_are_gone_and_of_a_live_one_reported() {
+        use crate::core::fallback::own;
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id() as i32;
+        // the kernel answers EACCES, not ENOENT, for the io counters of an exited process that nobody has reaped yet
+        let t = std::time::Instant::now();
+        while !std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap().contains(") Z ") {
+            assert!(t.elapsed().as_secs() < 30, "the child never ended");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(std::fs::read_to_string(format!("/proc/{pid}/io")).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        let before = own::count();
+        assert_eq!(io_text(pid), None);
+        assert_eq!(own::count(), before, "an exited process is gone, not a fallback");
+        child.wait().unwrap();
+        if rustix::process::getuid().is_root() {
+            return; // root may read every process's counters: nothing is denied
+        }
+        // process 1 lives and is another user's: its refusal is still told (once per process)
+        assert_eq!(io_text(1), None);
+        assert!(own::count() > before, "a live process's refusal is reported");
+    }
 
     #[test]
     fn stat_with_awkward_command_name() {

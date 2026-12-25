@@ -188,8 +188,8 @@ pub fn io(rel: &str) -> Option<(u64, u64)> {
     let pids = crate::core::fallback::gone(std::fs::read_to_string(&procs), "cgroup process list", &procs)?;
     let (mut r, mut w) = (0u64, 0u64);
     for pid in pids.split_whitespace() {
-        let io = PathBuf::from(format!("/proc/{pid}/io"));
-        let Some(t) = crate::core::fallback::gone(std::fs::read_to_string(&io), "process io counters", &io) else { continue };
+        let pid: i32 = pid.parse().expect("cgroup.procs holds one process id a line");
+        let Some(t) = super::ptable::io_text(pid) else { continue };
         for line in t.lines() {
             if let Some((k, v)) = line.split_once(": ") {
                 match (k, v.trim().parse::<u64>()) {
