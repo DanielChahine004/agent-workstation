@@ -247,6 +247,18 @@ def tail_lines(skipped, differ):
     return out
 
 
+def conditional(ask, tag, tries=3):
+    """`ask(tag)` -> (status, headers, body) of a conditional request. A 200 under another tag means the version moved between
+    the two requests (the usage breakdown is made again every minute, so a slow run meets that): ask again with the new tag, the
+    way the page does. A 200 under the tag that was sent, or a tag that moves every time, is left to differ."""
+    for _ in range(tries):
+        st, h, b = ask(tag)
+        if st != 200 or h.get("etag") in (None, tag):
+            break
+        tag = h["etag"]
+    return st, h, b
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--server-cmd", default=os.environ.get("COMPAT_SERVER_CMD"), required=not os.environ.get("COMPAT_SERVER_CMD"))
@@ -370,8 +382,9 @@ def main():
                 probes.setdefault(status, (r["method"], r["path"], {**hdrs, "Accept-Encoding": "gzip" if r["gz"] else "identity"}, body, r["raw"], r["host"]))
             pairs = [(name, r, status, hd, b, hdrs)]
             if r["cond"] and "etag" in hd and status == 200:
-                s2, h2, b2 = ch.do(port, r["method"], r["path"], {**hdrs, "If-None-Match": hd["etag"], "Accept-Encoding": "gzip" if r["gz"] else "identity"},
-                                   body, r["raw"], r["host"], r["v10"])
+                ask = lambda tag: ch.do(port, r["method"], r["path"], {**hdrs, "If-None-Match": tag, "Accept-Encoding": "gzip" if r["gz"] else "identity"},
+                                        body, r["raw"], r["host"], r["v10"])
+                s2, h2, b2 = conditional(ask, hd["etag"])
                 r2 = dict(r, name=name + "_conditional", headers={**hdrs, "If-None-Match": "<etag of the answer above>"})
                 pairs.append((name + "_conditional", r2, s2, h2, b2, hdrs))
             for nm, rq, st, h, bb, _ in pairs:
