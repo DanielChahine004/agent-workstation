@@ -1,5 +1,6 @@
 //! Acting on jobs: lost-job marking, `reconcile`, stop, pause, resume (job.py:269, 347, 984, and the pause/resume pair).
 
+use super::exec::STOP_FAULT_KEY;
 use super::backend::{Backend, DEFAULT_UNIT_PREFIX, UNIT_PREFIX_KEY};
 use crate::core::record::JobRecord;
 use crate::core::state::{remove_file, State};
@@ -107,6 +108,9 @@ pub fn stop_job(state: &State, be: &dyn Backend, id: &str, by: Option<&str>) -> 
         // fallback: no session name means no "from" text
         let note = format!("stopped{}; the runner did not record an exit", by.map(|b| format!(" from {b}")).unwrap_or_default());
         return mark_lost(state, id, Some(&note), None, false);
+    }
+    if let Some(fault) = rec.str(STOP_FAULT_KEY) {
+        return Err(Error::Other(format!("{id}: not stopped: {fault}")));
     }
     Ok(rec)
 }

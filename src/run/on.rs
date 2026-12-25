@@ -438,8 +438,7 @@ pub fn load_machines(file: &Path, never_on: &[String]) -> Result<Vec<Machine>> {
             Some(_) => return err(format!("job run --on: {}: machine {name:?}: `env_build` must be shell text (a string that is not empty)", file.display())),
         };
         for f in &env_files {
-            let plain = !f.is_empty() && !f.starts_with('/') && !f.starts_with('-') && f.split('/').all(|p| !p.is_empty() && p != "." && p != "..") && f.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c));
-            if !plain {
+            if !plain_path(f) {
                 return err(format!("job run --on: {}: machine {name:?}: `env_files` entry {f:?} must be a plain path inside the repo (letters, digits, . _ - /)", file.display()));
             }
         }
@@ -698,6 +697,7 @@ if [ ! -d "$E" ]; then
     mkdir -p "$U/code"
     tar -x -C "$U" -f "$A" __FILES__
     chmod a-w "$U/pixi.toml" "$U/pixi.lock"
+    for f in __SCRIPTS__; do chmod a-w "$U/$f"; done
     mv -T "$U" "$E" 2>/dev/null || [ -d "$E" ] || { echo "cannot make the environment folder $E" >&2; exit 3; }
 fi
 if [ ! -d "$D" ]; then
@@ -847,19 +847,84 @@ fn words_to_set(vars: &[(&str, &str)], words: &[String]) -> String {
     }
 }
 
+/// A path inside a repo that the machine's shell lines can hold as written.
+fn plain_path(f: &str) -> bool {
+    !f.is_empty() && !f.starts_with('/') && !f.starts_with('-') && f.split('/').all(|p| !p.is_empty() && p != "." && p != "..") && f.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
+}
+
+/// A regular file of a commit: its git object and text.
+type Blob = (String, String);
+/// The commit's regular file at a path; None: it holds none there.
+type CommitFile<'a> = dyn Fn(&str) -> Result<Option<Blob>> + 'a;
+
+/// What a manifest's `[activation]` tables need on the machine.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Activation {
+    /// The variables the command sets from the code folder in place of the manifest's value.
+    from_code: Vec<String>,
+    /// The activation scripts the environment's folder needs beside the manifest: path and git object. Scripts under `env_files`
+    /// are copied there already.
+    scripts: Vec<(String, String)>,
+}
+
+/// Why the activation script `text` cannot run from the environment's folder, without the rest of the project beside it: it reads
+/// another file, or sets a variable from the project's folder. Not found: a path that goes there through another program's output.
+fn needs_the_project(text: &str) -> Option<String> {
+    for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+        for part in line.split([';', '&', '|', '(', ')', '{', '}']) {
+            let mut words = part.split_whitespace().skip_while(|w| matches!(*w, "then" | "do" | "else" | "!"));
+            if matches!(words.next(), Some("source" | ".")) {
+                return Some(format!("reads another file ({line:?})"));
+            }
+        }
+        for (at, _) in line.match_indices('=') {
+            let head = &line[..at];
+            let head = head.trim_end_matches('+');
+            let name = head.rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().filter(|n| !n.is_empty());
+            let Some(name) = name else { continue };
+            let starts_a_word = head[..head.len() - name.len()].chars().next_back().is_none_or(|c| c.is_whitespace() || ";&|(".contains(c));
+            let value = &line[at + 1..];
+            if starts_a_word && ["PIXI_PROJECT_", "PIXI_WORKSPACE_", "BASH_SOURCE"].iter().any(|m| value.contains(m)) {
+                return Some(format!("sets {name} from the project's folder, which on the machine is the environment's folder"));
+            }
+        }
+    }
+    None
+}
+
+/// The git object of the activation script `path` that goes to the environment's folder; the reason why it cannot go there.
+/// `file` gives a commit's regular file at a path as (git object, text).
+fn script_to_bring(path: &str, file: &CommitFile<'_>) -> std::result::Result<String, String> {
+    if path.starts_with('/') || path.starts_with('~') || path.starts_with('$') || path.split('/').any(|c| c == "..") {
+        return Err("it lies outside the project".into());
+    }
+    if !plain_path(path) {
+        return Err("its path has other characters than letters, digits, . _ - /".into());
+    }
+    let Some((object, text)) = file(path).map_err(|e| e.to_string())? else {
+        return Err("the commit holds no such file (commit it, or name it in the machine's `env_files`)".into());
+    };
+    match needs_the_project(&text) {
+        Some(why) => Err(format!("it {why} (to copy what it needs, name that in the machine's `env_files`)")),
+        None => Ok(object),
+    }
+}
+
 /// What in a manifest's `[activation]` tables cannot work on the machine, where the manifest lies in the environment's folder and
-/// not in the code: a script that is not under one of `env_files` (so not copied there), a variable set from the manifest's folder
-/// that the command `words` does not set from the code folder itself. Ok: the variables the command does set.
-fn activation_fault(manifest: &toml::Table, env_files: &[String], words: &[String]) -> std::result::Result<Vec<String>, String> {
+/// not in the code: a script that cannot go to that folder ([`script_to_bring`]), a variable set from the manifest's folder that the
+/// command `words` does not set from the code folder itself.
+fn activation_fault(manifest: &toml::Table, env_files: &[String], words: &[String], file: &CommitFile<'_>) -> std::result::Result<Activation, String> {
     let mut found = Vec::new();
     tables(manifest, "activation", &mut found);
+    let mut scripts: Vec<(String, String)> = Vec::new();
     let (mut set, mut unset): (Vec<String>, Vec<(&str, &str)>) = (Vec::new(), Vec::new());
     for t in found {
         // fallback: an activation table without a list of scripts has none to check
         for s in t.get("scripts").and_then(toml::Value::as_array).into_iter().flatten().filter_map(toml::Value::as_str) {
             let s = s.trim_start_matches("./");
-            if !env_files.iter().any(|f| s == f || s.starts_with(&format!("{f}/"))) {
-                return Err(format!("its activation script {s:?} would be missing there: name it in the machine's `env_files`"));
+            if !env_files.iter().any(|f| s == f || s.starts_with(&format!("{f}/"))) && !scripts.iter().any(|(p, _)| p == s) {
+                let object = script_to_bring(s, file).map_err(|why| format!("its activation script {s:?} would be missing there: {why}"))?;
+                scripts.push((s.to_string(), object));
             }
         }
         // fallback: an activation table without variables has none to check
@@ -875,7 +940,7 @@ fn activation_fault(manifest: &toml::Table, env_files: &[String], words: &[Strin
         }
     }
     if unset.is_empty() {
-        return Ok(set);
+        return Ok(Activation { from_code: set, scripts });
     }
     let named: Vec<String> = unset.iter().map(|(k, v)| format!("its activation variable {k} = {v:?}")).collect();
     Err(format!(
@@ -890,6 +955,8 @@ fn activation_fault(manifest: &toml::Table, env_files: &[String], words: &[Strin
 struct EnvOf {
     key: String,
     files: Vec<String>,
+    /// The activation scripts that go there too.
+    scripts: Vec<String>,
     /// The variables the command sets from the code folder in place of the manifest's value.
     from_code: Vec<String>,
 }
@@ -912,7 +979,15 @@ fn env_of(m: &Machine, cwd: &Path, commit: &str, words: &[String]) -> Result<Env
         // fallback: a path of `env_files` the commit does not hold is part of the name as "absent"
         all += &format!("{f} {}\n", id.unwrap_or_else(|| "absent".to_string()));
     }
-    let from_code = activation_fault(&manifest(&file_text(cwd, commit, "pixi.toml")?)?, &m.env_files, words)
+    let regular = |path: &str| -> Result<Option<Blob>> {
+        let listed = git_out(cwd, &["ls-tree", commit, "--", path])?;
+        // a link or a folder is not a file of the commit that can be copied alone
+        match listed.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["100644" | "100755", "blob", object, ..] => Ok(Some((object.to_string(), file_text(cwd, commit, path)?))),
+            _ => Ok(None),
+        }
+    };
+    let Activation { from_code, scripts } = activation_fault(&manifest(&file_text(cwd, commit, "pixi.toml")?)?, &m.env_files, words, &regular)
         .map_err(|why| Error::Other(format!("job run --on: commit {short}: pixi.toml lies in the environment's folder on the machine, not in the code, and {why}")))?;
     // a second manifest in the commit: a pixi call from its folder would find it, and with installs off run without its environment
     for f in git_out(cwd, &["ls-tree", "-r", "--name-only", commit])?.lines() {
@@ -942,6 +1017,10 @@ fn env_of(m: &Machine, cwd: &Path, commit: &str, words: &[String]) -> Result<Env
         }
         None => {}
     }
+    // after the check above: a script is copied, not built from
+    for (path, object) in &scripts {
+        all += &format!("activation {path} {object}\n");
+    }
     let mut child = Command::new("git")
         .args(["hash-object", "--stdin"])
         .current_dir(cwd)
@@ -954,7 +1033,8 @@ fn env_of(m: &Machine, cwd: &Path, commit: &str, words: &[String]) -> Result<Env
     if !out.status.success() || out.stdout.len() < 12 {
         return err("job run --on: git hash-object failed");
     }
-    Ok(EnvOf { key: String::from_utf8_lossy(&out.stdout[..12]).into_owned(), files, from_code })
+    let scripts = scripts.into_iter().map(|(path, _)| path).collect();
+    Ok(EnvOf { key: String::from_utf8_lossy(&out.stdout[..12]).into_owned(), files, scripts, from_code })
 }
 
 /// Refuse a command whose first word (after options to `pixi run`, such as `-e NAME`) is a pixi task of the commit: pixi runs a task
@@ -1004,7 +1084,7 @@ pub struct Prepared {
 /// [`env_of`]; and `program` not found there (see `program_check`), before anything is made.
 pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, words: &[String], program: Option<&Remote>) -> Result<Prepared> {
     let short = &commit[..7];
-    let EnvOf { key, files, from_code } = env_of(m, cwd, commit, words)?;
+    let EnvOf { key, files, scripts, from_code } = env_of(m, cwd, commit, words)?;
     let probe = PROBE.replace("__STATE__", ENV_STATE).replace("__ROOT__", &remote_path(&m.root)).replace("__SHORT__", short).replace("__KEY__", &key).replace("__CHECK__", &program_check(m, program));
     let reply = ssh_run(ssh, m, &probe, Vec::new(), SSH_TIMEOUT)?;
     let got = answer(&reply, m)?;
@@ -1057,7 +1137,8 @@ pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, words: 
         .replace("__CODE__", &sq(&code))
         .replace("__ENV__", &sq(&env))
         .replace("__BASE__", &sq(&base))
-        .replace("__FILES__", &files.join(" "))
+        .replace("__FILES__", &[files.clone(), scripts.clone()].concat().join(" "))
+        .replace("__SCRIPTS__", &scripts.join(" "))
         .replace("__EXCLUDES__", &excludes.join(" "))
         .replace("__COMMIT__", commit);
     let made = answer(&ssh_run(ssh, m, &copy, tar.stdout, SSH_TIMEOUT)?, m)?;
@@ -1115,7 +1196,7 @@ pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, 
     let runner = format!("{setup}{run}; echo $c > \"$1/exit.part\" && mv \"$1/exit.part\" \"$1/exit\"");
     let script = format!(
         "set -e; [ -n \"$J\" ] || {{ echo 'job run --on: no job ID for the run folder' >&2; exit {JOB_FAULT_EXIT}; }}; {}; mkdir -p \"$W\" && cd \"$W\" || exit {JOB_FAULT_EXIT}; export JOB_CODE={}; export {}; \
-         if [ ! -f \"$D/pid\" ]; then mkdir -p \"$D\"; setsid nohup bash -c {} job-run \"$D\" > \"$D/log\" 2>&1 < /dev/null & echo $! > \"$D/pid\"; \
+         if [ ! -f \"$D/pid\" ]; then mkdir -p \"$D\"; {RUN_MARK}=\"$J\" setsid nohup bash -c {} job-run \"$D\" > \"$D/log\" 2>&1 < /dev/null & echo $! > \"$D/pid\"; \
          else echo \"### following the run already started in $D\"; fi; \
          tail -n +1 -F --pid=\"$(cat \"$D/pid\")\" \"$D/log\" 2>/dev/null || true; \
          if [ -f \"$D/exit\" ]; then exit \"$(cat \"$D/exit\")\"; fi; \
@@ -1152,18 +1233,117 @@ pub fn reattach_command(cmd: &str, run_id: &str) -> Result<String> {
     Ok(cmd.replacen(RUN_ID_PART, &format!("'J={run_id}; '"), 1))
 }
 
-/// Stop the detached run of job `run_id` on machine `m` (its whole process group); what the machine said, for the job's log.
-pub fn stop_remote(ssh: &[&str], m: &Machine, project: &str, run_id: &str) -> Result<String> {
-    let script = format!(
-        "J={}; {}; if [ -f \"$D/exit\" ]; then echo \"the run had already ended\"; elif [ -f \"$D/pid\" ] && kill -TERM -- -\"$(cat \"$D/pid\")\" 2>/dev/null; then echo \"the run on the machine was stopped\"; else echo \"no running run found in $D\"; fi",
-        sq(run_id),
-        run_dir_lines(m, project)
-    );
-    let r = ssh_run(ssh, m, &script, Vec::new(), Duration::from_secs(60))?;
-    if r.code != Some(0) {
-        return err(format!("stopping the run on {} failed (ssh exit {}): {}", m.name, code_text(r.code), String::from_utf8_lossy(&r.stderr).trim()));
+/// The environment variable that marks every process of a run on a machine with its job's ID: the runner is started with it, so
+/// whatever it starts carries it, in any process group or session.
+const RUN_MARK: &str = "JOB_RUN_ID";
+/// How long the processes of a stopped run get to end after TERM, and after KILL, in tenths of a second.
+const TERM_WAIT_TENTHS: u32 = 50;
+const KILL_WAIT_TENTHS: u32 = 30;
+
+/// What stopping a run on a machine came to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RemoteStop {
+    /// `count` processes of the run were there; none is left.
+    Ended { count: u32 },
+    /// No process of the run was on the machine.
+    AlreadyEnded,
+    /// `count` processes (`pids`) are still alive after KILL.
+    Left { count: u32, pids: Vec<u32> },
+    /// The machine could not be asked, or did not give an answer: the run may still be going.
+    Unreachable { why: String },
+}
+
+impl RemoteStop {
+    /// Whether no process of the run is known to be gone for certain.
+    pub fn failed(&self) -> bool {
+        matches!(self, RemoteStop::Left { .. } | RemoteStop::Unreachable { .. })
     }
-    Ok(String::from_utf8_lossy(&r.stdout).trim().to_string())
+
+    /// The sentence for the job's log and record: what happened on machine `m`, and for a failure the one command that ends the
+    /// run `run_id`'s processes.
+    pub fn say(&self, m: &str, ssh: &str, run_id: &str) -> String {
+        match self {
+            RemoteStop::Ended { count } => format!("ended {count} processes of the run (TERM, then KILL to what stayed); none is left"),
+            RemoteStop::AlreadyEnded => "no process of the run was left there".to_string(),
+            RemoteStop::Left { count, pids } => {
+                let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
+                format!("{count} processes of the run are still alive on {m}; end them with `ssh {ssh} kill -KILL {}`", pids.join(" "))
+            }
+            RemoteStop::Unreachable { why } => format!(
+                "the run may still be going on {m}, which could not be asked ({why}); end it with `ssh {ssh} 'kill -KILL $(grep -lzsxF {RUN_MARK}={run_id} /proc/[0-9]*/environ | cut -d/ -f3)'`"
+            ),
+        }
+    }
+}
+
+/// The machine's script that ends a run and says what is left. A process is the run's when it carries [`RUN_MARK`] with this ID, or
+/// is in the session of one that does, or in the session of the run's runner (known by its command line, which names the run's
+/// folder): the session catches a program that cleared its environment, the mark one that left the session. Not found: a process
+/// that did both, or one that made itself unreadable. TERM, then KILL, then the answer: `stop already`, `stop ended N`, or
+/// `stop left PID...`.
+const STOP_SCRIPT: &str = r####"probe=$(JOB_PROBE=1 bash -c 'grep -lzsxF JOB_PROBE=1 /proc/self/environ')
+[ -n "$probe" ] || { echo "cannot read the environment of its own processes, so cannot find the run's" >&2; exit 1; }
+me=$(ps -o sid= -p $$ | tr -d ' ')
+sids=
+p=$(cat "$D/pid" 2>/dev/null)
+if [ -n "$p" ] && grep -qzxF -- "$D" "/proc/$p/cmdline" 2>/dev/null; then sids=" $p"; fi
+scan() {
+    marked=" $(grep -lzsxF "__MARK__=$J" /proc/[0-9]*/environ | cut -d/ -f3 | tr '\n' ' ')"
+    table=$(ps -u "$(id -u)" -o pid=,sid=,stat=) || { echo "cannot list the processes" >&2; exit 1; }
+    while read -r pid sid stat; do
+        case "$marked" in *" $pid "*) [ "$sid" = "$me" ] || sids="$sids $sid" ;; esac
+    done <<< "$table"
+    found=
+    while read -r pid sid stat; do
+        case "$stat" in Z*) continue ;; esac
+        case "$marked" in *" $pid "*) found="$found $pid"; continue ;; esac
+        case "$sids " in *" $sid "*) found="$found $pid" ;; esac
+    done <<< "$table"
+}
+scan
+[ -n "$found" ] || { echo "stop already"; exit 0; }
+n=$(echo $found | wc -w)
+kill -TERM $found 2>/dev/null
+kill -CONT $found 2>/dev/null
+for ((i = 0; i < __TERM_WAIT__; i++)); do
+    sleep 0.1; scan; [ -n "$found" ] || break
+done
+for ((i = 0; i < __KILL_WAIT__; i++)); do
+    [ -n "$found" ] || break
+    kill -KILL $found 2>/dev/null
+    sleep 0.1; scan
+done
+if [ -n "$found" ]; then echo "stop left$found"; else echo "stop ended $n"; fi
+"####;
+
+/// The outcome in the machine's answer to [`STOP_SCRIPT`].
+fn stop_answer(said: &str) -> Option<RemoteStop> {
+    let words: Vec<&str> = said.lines().last()?.split_whitespace().collect();
+    match words.as_slice() {
+        ["stop", "already"] => Some(RemoteStop::AlreadyEnded),
+        ["stop", "ended", n] => Some(RemoteStop::Ended { count: n.parse().ok()? }), // fallback: an unreadable answer becomes Unreachable
+        ["stop", "left", pids @ ..] if !pids.is_empty() => {
+            let pids: Vec<u32> = pids.iter().map(|p| p.parse()).collect::<std::result::Result<_, _>>().ok()?; // fallback: an unreadable answer becomes Unreachable
+            Some(RemoteStop::Left { count: u32::try_from(pids.len()).ok()?, pids }) // fallback: an unreadable answer becomes Unreachable
+        }
+        _ => None,
+    }
+}
+
+/// End every process of the detached run of job `run_id` on machine `m`, and say what is left.
+pub fn stop_remote(ssh: &[&str], m: &Machine, project: &str, run_id: &str) -> RemoteStop {
+    let body = STOP_SCRIPT.replace("__MARK__", RUN_MARK).replace("__TERM_WAIT__", &TERM_WAIT_TENTHS.to_string()).replace("__KILL_WAIT__", &KILL_WAIT_TENTHS.to_string());
+    let script = format!("J={}; {}; export J D; exec bash -c {}", sq(run_id), run_dir_lines(m, project), sq(&body));
+    // inside the stopping job's own time limit (the back-end ends its runner 35 s after the stop)
+    let r = match ssh_run(ssh, m, &script, Vec::new(), Duration::from_secs(25)) {
+        Ok(r) => r,
+        Err(e) => return RemoteStop::Unreachable { why: e.to_string() },
+    };
+    let said = String::from_utf8_lossy(&r.stdout);
+    match stop_answer(&said) {
+        Some(s) if r.code == Some(0) => s,
+        _ => RemoteStop::Unreachable { why: format!("ssh exit {}: {} {}", code_text(r.code), String::from_utf8_lossy(&r.stderr).trim(), said.trim()) },
+    }
 }
 
 /// Whether the `--on` job `me` may start among all job records `jobs`: it waits while another job runs on its machine, and until it is
@@ -1352,7 +1532,7 @@ mod tests {
         let alive = |p: i32| std::path::Path::new(&format!("/proc/{p}")).exists();
         assert!(alive(pid));
         let ssh = f.ssh();
-        assert_eq!(stop_remote(&ssh, &m, "proj", id).unwrap(), "the run on the machine was stopped");
+        assert!(matches!(stop_remote(&ssh, &m, "proj", id), RemoteStop::Ended { .. }));
         for _ in 0..50 {
             if !alive(pid) {
                 break;
@@ -1363,7 +1543,7 @@ mod tests {
         let r = run(&reattach_command(&cmd, id).unwrap(), "1220-110000-dddd");
         assert_eq!(r.status.code(), Some(125), "a lost run is the job tool's fault, not a check's no");
         assert!(String::from_utf8_lossy(&r.stderr).contains("ended without writing its exit code"));
-        assert_eq!(stop_remote(&ssh, &m, "proj", "1220-000000-none").unwrap(), format!("no running run found in {}/w/proj/.job/1220-000000-none", remote.display()));
+        assert_eq!(stop_remote(&ssh, &m, "proj", "1220-000000-none"), RemoteStop::AlreadyEnded);
     }
 
     #[test]
@@ -1728,15 +1908,16 @@ mod tests {
     // The review of the second build: activation scripts and variables set from the manifest's folder stopped working without an error.
     #[test]
     fn activation_that_needs_the_manifest_beside_the_code_is_refused_naming_it() {
+        let none = |_: &str| -> Result<Option<Blob>> { Ok(None) };
         let files = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let m = |t: &str| manifest(t).unwrap();
         let plain = files(&["pixi.toml", "pixi.lock"]);
-        assert_eq!(activation_fault(&m("[workspace]\nname = \"x\"\n[activation.env]\nA = \"1\"\n"), &plain, &[]), Ok(vec![]));
+        assert_eq!(activation_fault(&m("[workspace]\nname = \"x\"\n[activation.env]\nA = \"1\"\n"), &plain, &[], &none), Ok(Activation::default()));
         let scripts = m("[activation]\nscripts = [\"./tools/setup.sh\"]\n");
-        assert!(activation_fault(&scripts, &plain, &[]).unwrap_err().contains("activation script \"tools/setup.sh\""));
-        assert_eq!(activation_fault(&scripts, &files(&["pixi.toml", "pixi.lock", "tools"]), &[]), Ok(vec![]), "a script under env_files is copied to the environment's folder");
-        assert!(activation_fault(&m("[feature.g.activation]\nscripts = [\"s.sh\"]\n"), &plain, &[]).is_err());
-        assert!(activation_fault(&m("[target.linux-64.activation.env]\nPYTHONPATH = \"$PIXI_PROJECT_ROOT/src\"\n"), &plain, &[]).unwrap_err().contains("activation variable PYTHONPATH"));
+        assert!(activation_fault(&scripts, &plain, &[], &none).unwrap_err().contains("activation script \"tools/setup.sh\""));
+        assert_eq!(activation_fault(&scripts, &files(&["pixi.toml", "pixi.lock", "tools"]), &[], &none), Ok(Activation::default()), "a script under env_files is copied to the environment's folder");
+        assert!(activation_fault(&m("[feature.g.activation]\nscripts = [\"s.sh\"]\n"), &plain, &[], &none).is_err());
+        assert!(activation_fault(&m("[target.linux-64.activation.env]\nPYTHONPATH = \"$PIXI_PROJECT_ROOT/src\"\n"), &plain, &[], &none).unwrap_err().contains("activation variable PYTHONPATH"));
         let f = fx("on_activation");
         std::fs::write(f.repo.join("pixi.toml"), "[activation]\nscripts = [\"setup.sh\"]\n").unwrap();
         sh(&f.repo, "git", &["add", "-A"]);
@@ -1751,7 +1932,7 @@ mod tests {
     }
 
     fn folder_vars(text: &str, words: &[&str]) -> std::result::Result<Vec<String>, String> {
-        activation_fault(&manifest(text).unwrap(), &argv(&["pixi.toml", "pixi.lock"]), &argv(words))
+        activation_fault(&manifest(text).unwrap(), &argv(&["pixi.toml", "pixi.lock"]), &argv(words), &|_| Ok(None)).map(|a| a.from_code)
     }
 
     const ONE_VAR: &str = "[feature.engine.activation.env]\nPYTHONPATH = \"$PIXI_PROJECT_ROOT/code\"\n";
@@ -2004,7 +2185,7 @@ mod tests {
     fn a_machine_without_limit_keys_gives_the_same_command_as_before() {
         let m = Machine { name: "node1".into(), ssh: "node1".into(), root: "~/w".into(), pixi: "~/.pixi/bin/pixi".into(), env_files: vec![], env_build: None, env: vec![("Q".into(), "a$HOME".into())], limits: Limits::default() };
         let got = remote_command(&m, "~/w/h_abc", "proj", 4, &["python".into(), "run.py".into()], 5, &Asks { disk: Some(1 << 40), ..Asks::default() });
-        assert_eq!(got, r####"ssh -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none node1 "J=$JOB_ID; " 'set -e; [ -n "$J" ] || { echo '"'"'job run --on: no job ID for the run folder'"'"' >&2; exit 125; }; R="$HOME/w"; W="$R/proj"; D="$W/.job/$J"; mkdir -p "$W" && cd "$W" || exit 125; export JOB_CODE="$HOME/w/h_abc"; export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=4 NUMBA_NUM_THREADS=4 POLARS_MAX_THREADS=4 JOB_THREADS=4 JOB_SETUP_BROKEN_EXIT=78 Q="a$HOME"; if [ ! -f "$D/pid" ]; then mkdir -p "$D"; setsid nohup bash -c '"'"'nice -n 5 "$HOME/.pixi/bin/pixi" run --frozen --no-install --manifest-path "$JOB_CODE/pixi.toml" python run.py; c=$?; echo $c > "$1/exit.part" && mv "$1/exit.part" "$1/exit"'"'"' job-run "$D" > "$D/log" 2>&1 < /dev/null & echo $! > "$D/pid"; else echo "### following the run already started in $D"; fi; tail -n +1 -F --pid="$(cat "$D/pid")" "$D/log" 2>/dev/null || true; if [ -f "$D/exit" ]; then exit "$(cat "$D/exit")"; fi; echo "### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted" >&2; exit 125'"####);
+        assert_eq!(got, r####"ssh -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none node1 "J=$JOB_ID; " 'set -e; [ -n "$J" ] || { echo '"'"'job run --on: no job ID for the run folder'"'"' >&2; exit 125; }; R="$HOME/w"; W="$R/proj"; D="$W/.job/$J"; mkdir -p "$W" && cd "$W" || exit 125; export JOB_CODE="$HOME/w/h_abc"; export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=4 NUMBA_NUM_THREADS=4 POLARS_MAX_THREADS=4 JOB_THREADS=4 JOB_SETUP_BROKEN_EXIT=78 Q="a$HOME"; if [ ! -f "$D/pid" ]; then mkdir -p "$D"; JOB_RUN_ID="$J" setsid nohup bash -c '"'"'nice -n 5 "$HOME/.pixi/bin/pixi" run --frozen --no-install --manifest-path "$JOB_CODE/pixi.toml" python run.py; c=$?; echo $c > "$1/exit.part" && mv "$1/exit.part" "$1/exit"'"'"' job-run "$D" > "$D/log" 2>&1 < /dev/null & echo $! > "$D/pid"; else echo "### following the run already started in $D"; fi; tail -n +1 -F --pid="$(cat "$D/pid")" "$D/log" 2>/dev/null || true; if [ -f "$D/exit" ]; then exit "$(cat "$D/exit")"; fi; echo "### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted" >&2; exit 125'"####);
     }
 
     fn all_limits() -> Limits {
@@ -2157,7 +2338,7 @@ mod tests {
         let cmd = remote_command(&m, "~/w/h_abc", "proj", 2, &["echo up; sleep 30".into()], 5, &Asks::default());
         let _ = run(&dropped_link(&cmd, &remote.join("w/proj/.job").join(&id)), &id);
         assert!(dir.is_dir(), "{} while the run goes", dir.display());
-        assert_eq!(stop_remote(&f.ssh(), &m, "proj", &id).unwrap(), "the run on the machine was stopped");
+        assert!(matches!(stop_remote(&f.ssh(), &m, "proj", &id), RemoteStop::Ended { .. }));
         for _ in 0..50 {
             if !dir.exists() {
                 break;

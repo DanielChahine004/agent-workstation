@@ -222,6 +222,9 @@ fn py_str(v: Option<&Value>) -> String {
     }
 }
 
+/// The record key of a stop that could not end the job's run on its machine: what is left there and how to end it.
+pub const STOP_FAULT_KEY: &str = "remote_stop_fault";
+
 fn need_str<'a>(rec: &'a JobRecord, k: &str) -> Result<&'a str> {
     // the submitter may be an older binary than this runner (an update between the two)
     rec.str(k).ok_or_else(|| Error::Record(format!("{}: record has no `{k}`: started by an older job; run it again", rec.id())))
@@ -769,15 +772,15 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         (Some(name), true) => {
             // fallback: a job that follows no other run stops its own; a follower stops the run it follows
             let run_id = rec.str("reattach_of").unwrap_or(id);
-            let said = on::machine_for(&ctx.cfg.machines_file, &ctx.cfg.never_on, name)
-                .and_then(|m| on::stop_remote(&["ssh"], &m, need_str(&rec, "project")?, run_id));
-            let line = match &said {
-                Ok(t) => format!("### stopping the run on {name}: {t}\n"),
-                Err(e) => format!("### stopping the run on {name} failed: {e}\n"),
+            let machine = on::machine_for(&ctx.cfg.machines_file, &ctx.cfg.never_on, name).and_then(|m| Ok((need_str(&rec, "project")?, m)));
+            let (ssh, outcome) = match machine {
+                Ok((project, m)) => (m.ssh.clone(), on::stop_remote(&["ssh"], &m, project, run_id)),
+                Err(e) => (name.clone(), on::RemoteStop::Unreachable { why: e.to_string() }),
             };
+            let said = outcome.say(name, &ssh, run_id);
             use std::io::Write;
-            open_append(&state.log_path(id))?.write_all(line.as_bytes()).map_err(|e| Error::io("write", &state.log_path(id), e))?;
-            said.err().map(|e| format!("the run on {name} may still be going: {e}"))
+            open_append(&state.log_path(id))?.write_all(format!("### stopping the run on {name}: {said}\n").as_bytes()).map_err(|e| Error::io("write", &state.log_path(id), e))?;
+            outcome.failed().then_some(said)
         }
         // fallback: a job that was not stopped, or not a cluster job, has no run on a machine to stop
         _ => None,
@@ -794,19 +797,23 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         crate::core::fallback::used("end-of-run readings", format!("no cgroup readings for {id}"), "cpu_sec and mem_peak null");
     }
     let oom_note = ctx.be.oom_note(&cur, &cg, &oom0);
-    let (end_state, note): (&str, Option<String>) = if let Some(n) = oom_note {
+    let (mut end_state, mut note): (&str, Option<String>) = if let Some(n) = oom_note {
         ("failed", Some(n))
     } else if stop.is_set() {
         let by = cur.str("stopped_by").filter(|b| !b.is_empty()).is_some();
-        let n = if by { Some(stop_note(state, id, "")?) } else { None };
-        let n = match (n, remote_stop_failed) {
-            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
-            (a, b) => a.or(b),
-        };
-        ("stopped", n)
+        ("stopped", if by { Some(stop_note(state, id, "")?) } else { None })
     } else {
         (crate::cli::text::exit_state(rc, rec.str("cmd"), rec.bool("check") == Some(true)).as_str(), None)
     };
+    // a run not known to have ended on its machine is not `stopped`: the job failed, and says what is left
+    if let Some(fault) = remote_stop_failed {
+        end_state = "failed";
+        note = Some(match note {
+            Some(n) => format!("{n}; {fault}"),
+            None => fault.clone(),
+        });
+        state.update_job(id, |r| r.set(STOP_FAULT_KEY, fault.clone()))?;
+    }
     // --fetch: only a run that ended `done` is fetched; a failed fetch fails the job, with the cause
     let (end_state, note, fetched) = if is_on {
         let mut lg = open_append(&state.log_path(id))?;
