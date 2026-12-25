@@ -59,7 +59,7 @@ impl CodeState {
     pub fn of_job(pinned: Option<&str>, cwd: &Path) -> CodeState {
         match pinned {
             Some(c) => CodeState::At { commit: CommitId(c.to_string()), dirty: false },
-            None => read_repository(cwd).unwrap_or_else(|why| CodeState::Failed(why)), // fallback: kept as `Failed`, recorded and warned about
+            None => read_repository(cwd).unwrap_or_else(CodeState::Failed), // fallback: kept as `Failed`, recorded and warned about
         }
     }
 
