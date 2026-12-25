@@ -2,7 +2,7 @@
 
 use super::ctx::{Ctx, Res};
 use super::held::{held_blocked, disk_getter};
-use super::status::{fmt_g, project_now, stall_note};
+use super::status::{fmt_g, project_now, warn_note};
 use super::text::fail_kind;
 use crate::core::record::JobRecord;
 use crate::core::units::{fmt_bytes, fmt_dur};
@@ -187,7 +187,7 @@ pub fn print_jobs(ctx: &Ctx, jobs: &[JobRecord]) -> Res<()> {
             // fallback: an unknown runnable count shows None, as Python
             notes += &format!("[OVERSUBSCRIBED {} threads] ", j.i64("runnable").map(|n| n.to_string()).unwrap_or_else(|| "None".into()));
         }
-        if let Some(n) = stall_note(j, now) {
+        if let Some(n) = warn_note(j, now) {
             notes += &format!("[{n}] ");
         }
         if let Some(m) = j.str("mem_wait").filter(|m| !m.is_empty()) {

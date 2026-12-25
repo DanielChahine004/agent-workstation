@@ -18,6 +18,10 @@ pub struct Fake {
     pub prefix: String,
     /// Set: `launch` fails with an error that is not a refusal by systemd-run (it timed out, say).
     pub launch_other: std::sync::atomic::AtomicBool,
+    /// The machine's free memory (default: plenty).
+    pub avail: AtomicU64,
+    /// CPU time used per job id (usec); `stats` gives it as that job's reading.
+    pub cg_cpu: Mutex<std::collections::HashMap<String, u64>>,
     /// Memory held per cgroup path (missing: 0); a path in `unreadable` makes the reading fail.
     pub cg_held: Mutex<std::collections::HashMap<String, u64>>,
     pub unreadable: Mutex<HashSet<String>>,
@@ -39,7 +43,7 @@ pub struct Fake {
 
 impl Fake {
     pub fn new() -> Fake {
-        Fake { cap: 12 << 30, held: AtomicU64::new(0), live: Mutex::new(Some(HashSet::new())), cgroup: "/fake.slice/job-test.service".into(), prefix: "job-".into(), launch_other: Default::default(), cg_held: Default::default(), unreadable: Default::default(), active: Default::default(), oom: Default::default(), acts: Default::default(), no_slice: Default::default(), stats: Default::default(), survivors: Default::default(), note_fails: Default::default() }
+        Fake { cap: 12 << 30, held: AtomicU64::new(0), avail: AtomicU64::new(64 << 30), cg_cpu: Default::default(), live: Mutex::new(Some(HashSet::new())), cgroup: "/fake.slice/job-test.service".into(), prefix: "job-".into(), launch_other: Default::default(), cg_held: Default::default(), unreadable: Default::default(), active: Default::default(), oom: Default::default(), acts: Default::default(), no_slice: Default::default(), stats: Default::default(), survivors: Default::default(), note_fails: Default::default() }
     }
 }
 
@@ -77,11 +81,17 @@ impl Backend for Fake {
         self.acts.lock().unwrap().push(format!("thaw:{id}"));
         Ok(())
     }
-    fn stats(&self, _: &JobRecord) -> Option<JobStats> {
+    fn stats(&self, rec: &JobRecord) -> Option<JobStats> {
+        if let Some(c) = self.cg_cpu.lock().unwrap().get(rec.id()) {
+            return Some(JobStats { cpu_usec: *c, mem: None, mem_peak: None, held: None, pids: None, runnable: None, io: None, cpu_some_usec: None, cpu_full_usec: None });
+        }
         self.stats.lock().unwrap().clone()
     }
     fn jobs_cap(&self) -> Result<u64> {
         Ok(self.cap)
+    }
+    fn mem_avail(&self) -> Result<u64> {
+        Ok(self.avail.load(Ordering::SeqCst))
     }
     fn jobs_held(&self) -> Result<u64> {
         Ok(self.held.load(Ordering::SeqCst))

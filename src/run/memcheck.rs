@@ -31,8 +31,10 @@ pub struct Reading {
     pub jobs_cap: u64,
     /// Memory held by the jobs slice, less what jobs whose command has not started hold.
     pub jobs_used: u64,
-    /// Ids of the jobs whose command has started and not ended, sorted.
+    /// Ids of the jobs whose command has started, has not ended and is not paused, sorted.
     pub running: Vec<String>,
+    /// Names (else ids) of the started jobs that are paused, in id order. Their memory is resident, so `jobs_used` counts it.
+    pub paused: Vec<String>,
 }
 
 /// The job's command has started: the runner sets `started` with the command, so a live job without it is still waiting
@@ -47,9 +49,12 @@ fn started(j: &JobRecord) -> bool {
 pub fn reading(be: &dyn Backend, jobs: &[JobRecord]) -> Result<Reading> {
     let (avail, total) = platform::mem_avail_total()?;
     let jobs_used = be.jobs_held()?.saturating_sub(waiting_held(be, jobs)?);
-    let mut running: Vec<String> = jobs.iter().filter(|j| j.is_live() && started(j)).map(|j| j.id().to_string()).collect();
-    running.sort();
-    Ok(Reading { avail, total, jobs_cap: be.jobs_cap()?, jobs_used, running })
+    let mut live: Vec<&JobRecord> = jobs.iter().filter(|j| j.is_live() && started(j)).collect();
+    live.sort_by(|a, b| a.id().cmp(b.id()));
+    let running = live.iter().filter(|j| j.state() != "paused").map(|j| j.id().to_string()).collect();
+    // fallback: a job with no name is shown by its ID
+    let paused = live.iter().filter(|j| j.state() == "paused").map(|j| j.str("name").filter(|n| !n.is_empty()).unwrap_or(j.id()).to_string()).collect();
+    Ok(Reading { avail, total, jobs_cap: be.jobs_cap()?, jobs_used, running, paused })
 }
 
 /// Memory held by the live jobs whose command has not started. A cgroup that is gone holds nothing.
@@ -194,7 +199,10 @@ pub fn problem(rec: &JobRecord, r: &Reading, need: &(u64, String), kept: u64) ->
     if kept > 0 {
         bits.push(format!("{} kept for jobs that just started", gb(kept)));
     }
-    let held_by = if r.running.is_empty() { "no job is running".to_string() } else { format!("held by running {}", r.running.join(", ")) };
+    let mut held_by = if r.running.is_empty() { "no job is running".to_string() } else { format!("held by running {}", r.running.join(", ")) };
+    if !r.paused.is_empty() {
+        held_by.push_str(&format!("; held by paused {}", r.paused.join(", ")));
+    }
     Some(format!("too little memory: {}; this job needs {} ({how}); {held_by}", bits.join(", "), gb(*n)))
 }
 
@@ -362,7 +370,7 @@ mod tests {
     }
 
     fn reading_of(avail: u64, used: u64, cap: u64) -> Reading {
-        Reading { avail, total: 64 << 30, jobs_cap: cap, jobs_used: used, running: vec![] }
+        Reading { avail, total: 64 << 30, jobs_cap: cap, jobs_used: used, running: vec![], paused: vec![] }
     }
 
     #[test]
@@ -406,7 +414,7 @@ mod tests {
             never(&r, &(13 << 30, "--mem".into())).unwrap(),
             "this job needs 13.0 GB (--mem), so it can never fit under the 12.0 GB cap"
         );
-        let r = Reading { avail: 1, total: 8 << 30, jobs_cap: 0, jobs_used: 0, running: vec![] };
+        let r = Reading { avail: 1, total: 8 << 30, jobs_cap: 0, jobs_used: 0, running: vec![], paused: vec![] };
         assert!(never(&r, &(9 << 30, "x".into())).unwrap().contains("in the machine's 8.0 GB"));
         assert!(never(&reading_of(1, 0, 12 << 30), &(12 << 30, "x".into())).is_none());
     }
@@ -457,7 +465,7 @@ mod tests {
         ];
         be.cg_held.lock().unwrap().extend([("/w".to_string(), 100), ("/r".to_string(), 600), ("/p".to_string(), 200), ("/d".to_string(), 50)]);
         let r = reading(&be, &jobs).unwrap();
-        assert_eq!((r.jobs_used, r.running), (900, vec!["p".to_string(), "r".to_string()]));
+        assert_eq!((r.jobs_used, r.running, r.paused), (900, vec!["r".to_string()], vec!["p".to_string()]));
         be.unreadable.lock().unwrap().insert("/w".into());
         assert!(reading(&be, &jobs).unwrap_err().to_string().contains("unreadable"));
     }
@@ -473,5 +481,25 @@ mod tests {
         ];
         assert_eq!(waiters_ahead(&me, &jobs).iter().map(|j| j.id()).collect::<Vec<_>>(), ["w1", "w2"]);
         assert!(waiters_ahead(&me, &jobs[2..]).is_empty());
+    }
+
+    #[test]
+    fn a_waiter_is_told_that_paused_jobs_hold_memory_as_paused() {
+        let be = crate::run::fake::Fake::new();
+        be.set_used(11 << 30);
+        let jobs = [
+            j(r#"{"id":"r","state":"running","started":5.0,"cgroup":"/r"}"#),
+            j(r#"{"id":"p1","name":"gate","state":"paused","started":5.0,"cgroup":"/p"}"#),
+            j(r#"{"id":"p2","state":"paused","started":5.0,"cgroup":"/q"}"#),
+        ];
+        let rec = j(r#"{"id":"b","state":"starting"}"#);
+        let need = (2u64 << 30, "--mem".to_string());
+        let r = reading(&be, &jobs).unwrap();
+        assert_eq!(r.jobs_used, 11 << 30, "paused memory is resident: it still counts against the cap");
+        let w = problem(&rec, &Reading { avail: 30 << 30, ..r }, &need, 0).unwrap();
+        assert!(w.ends_with("; held by running r; held by paused gate, p2"), "{w}");
+        let r = reading(&be, &jobs[1..]).unwrap();
+        let w = problem(&rec, &Reading { avail: 30 << 30, ..r }, &need, 0).unwrap();
+        assert!(w.ends_with("; no job is running; held by paused gate, p2"), "{w}");
     }
 }

@@ -220,6 +220,14 @@ pub fn stall_note(j: &JobRecord, now: f64) -> Option<String> {
     Some(format!("May be stuck: no output for {} min", (((now - st) / 60.0).round_ties_even() as i64).max(1)))
 }
 
+/// The warning line of a running job (its card and `job ls`): what the memory guard says while it is the one job left at the
+/// hard floor, else [`stall_note`]. `job wait` asks `stall_note` alone: a job at the floor is not a stuck one.
+pub fn warn_note(j: &JobRecord, now: f64) -> Option<String> {
+    let floor = j.str("floor_note").filter(|n| !n.is_empty() && j.state() == "running");
+    // fallback: with no floor state the stall mark is asked
+    floor.map(str::to_string).or_else(|| stall_note(j, now))
+}
+
 // ---------------------------------------------------------------- machine
 
 #[derive(Debug, Clone)]

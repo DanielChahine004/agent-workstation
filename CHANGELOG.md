@@ -6,6 +6,7 @@
 - `job step list --ready` leaves out a step that already has a live run, or a held one that may start by itself, and names the run.
 - A `job run --after` job that waits says for which job, about how many minutes that has left, and how many more.
 - A job waiting for memory no longer holds every later job back: one that fits and whose `--eta` ends before the blocked job's expected start passes it, and both records say so. The blocked job's line says when it is expected to start. Config key `backfill` (default `true`).
+- The memory guard never leaves every job paused: with no job working on this machine (a `--on` job does not count), or none using CPU for a minute, it resumes the paused job closest to done, else the oldest. A resumed job is not paused again for 60 s unless the hard floor is hit; the last running job is never paused, and at the floor the guard says so on the job and in its journal. A waiting job's reason lists paused jobs as `held by paused NAME`.
 - A session sits on the Map under its own project: the one whose `correspondence.md` heading carries its id, else its roster row's, else the one it was started in, else the one whose files it edited. Reading another project's files no longer moves it.
 - A job started from a git worktree belongs to the main checkout's project, not to "Worktrees".
 - "Answer by voice" is on by default and stays as you set it (the 1-hour expiry is gone). A question is held for voice only while `voice_call_url` reports a live call.

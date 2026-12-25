@@ -7,7 +7,7 @@ use crate::agents::scan::Agents;
 use crate::agents::status::job_owner_now;
 use crate::cli::ctx::{Ctx, Res};
 use crate::cli::held::{auto_held_get, disk_getter};
-use crate::cli::status::{stall_note, status_with, to_json, GpuCache, Status};
+use crate::cli::status::{warn_note, status_with, to_json, GpuCache, Status};
 use crate::core::state::JobCache;
 use crate::core::fallback;
 use crate::core::record::JobRecord;
@@ -139,7 +139,7 @@ impl Sampler {
         };
         gpu_users::mark_jobs(&mut st.jobs, &gpu_users);
         for j in st.jobs.iter_mut() {
-            match stall_note(j, now) {
+            match warn_note(j, now) {
                 Some(n) => j.set("stall_note", n),
                 None => {
                     j.remove("stalled"); // a stale or leftover mark is not shown

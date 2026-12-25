@@ -120,6 +120,10 @@ pub trait Backend {
     fn ensure_jobs_slice(&self) -> Result<()> {
         Ok(())
     }
+    /// Memory the machine can still give out (MemAvailable), for the guard's hard floor. Unreadable is an error.
+    fn mem_avail(&self) -> Result<u64> {
+        Ok(super::platform::mem_avail_total()?.0)
+    }
     /// Memory held (anon + shmem) by one job's cgroup, e.g. `/user.slice/.../job-X.service`.
     fn cgroup_held(&self, cgroup: &str) -> Result<u64>;
     /// Out-of-memory counts of the cgroup and every cgroup above it, now.
