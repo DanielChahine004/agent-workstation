@@ -84,8 +84,11 @@ fn bad_file(dir: &Path, path: &str) -> Res<Option<&'static str>> {
     if inside.components().any(|c| c.as_os_str() == ".git") {
         return Ok(Some("is inside .git"));
     }
-    if real == root.join(tree::FILE).canonicalize().map_err(cannot)? {
-        return Ok(Some("is the tree file itself"));
+    match root.join(tree::FILE).canonicalize() {
+        Ok(tree_file) if tree_file == real => return Ok(Some("is the tree file itself")),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {} // the first step of a tree: there is no file yet to name
+        Err(e) => return Err(cannot(e)),
     }
     Ok((real.metadata().map_err(cannot)?.len() == 0).then_some("is empty"))
 }
