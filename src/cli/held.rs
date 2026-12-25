@@ -1,23 +1,24 @@
 //! Held jobs: the chain of what a held job waits for, start, cancel, repoint, again, the OK flag, and the idle switch
 //! (job.py:360-960).
 
-use super::ctx::{Ctx, Res};
-use super::register::{lockout_of, scoring_inside_job};
+use super::ctx::{Ctx, Fail, Res};
+use super::register::{gated_review, lockout_of, scoring_inside_job, Submitted};
 use crate::core::record::{JobRecord, JobState};
 use crate::core::state::{write_atomic, Mode};
 use crate::core::units::JobMem;
 use crate::core::{when, Error};
 use crate::run::env::{ensure_pyhook, make_env, scrub_env};
 use crate::run::backend::stamp;
+use crate::run::commit::CodeState;
 use crate::run::launch::launch;
-use crate::run::{lockout, memcheck, platform, preflight};
+use crate::run::{lockout, memcheck, platform, preflight, review};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// What `job again` copies from an ended job: the request, never the outcome.
-const AGAIN_KEYS: [&str; 31] = [
-    "cmd", "cwd", "project", "name", "name_set", "why", "step", "step_short", "step_from", "by", "session", "eta", "gpu", "on_gpu", "threads", "out", "disk", "mem_limit", "nice", "needs_ok", "review", "check", "score", "allow_sealed_readable", "on", "code", "code_dir", "share", "fetch", "fetch_to", "run_cmd",
+const AGAIN_KEYS: [&str; 32] = [
+    "cmd", "cwd", "project", "name", "name_set", "why", "step", "step_short", "step_from", "by", "session", "eta", "gpu", "on_gpu", "threads", "out", "disk", "mem_limit", "nice", "needs_ok", "review", "review_gate", "check", "score", "allow_sealed_readable", "on", "code", "code_dir", "share", "fetch", "fetch_to", "run_cmd",
 ];
 
 pub fn purpose(rec: &JobRecord) -> String {
@@ -197,6 +198,10 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
             let old = r.str("on").is_some() && r.str("reattach_of").is_none() && r.str("cmd").is_some_and(crate::run::on::reinstalls);
             old.then(|| "registered before environments were per pixi.lock: its command can reinstall an environment other jobs run from; submit it again with job run".to_string())
         });
+        let why = match why {
+            Some(w) => Some(w),
+            None => review::blocks_start(r).map_err(Error::Record)?,
+        };
         let why = match why {
             Some(w) => Some(w),
             None => preflight::preflight(&ctx.state, be, r, disks.as_ref(), &ctx.home, memcheck::SizeRule::of(&ctx.cfg))?,
@@ -410,9 +415,18 @@ pub fn repoint_job(ctx: &Ctx, id: &str, after: &[String]) -> Res<(bool, String)>
     Ok((true, format!("{id} ({}) repointed: waited for {}; now waits for {}", purpose(&rec), say(old), say(now_items))))
 }
 
+/// What the new job of [`again_job`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Again {
+    /// The work again: registered like a `job run`, so a run over 2 hours goes through the review gate.
+    Rerun,
+    /// A follower of the run on the machine (`job reattach`): it starts no new work.
+    Follow,
+}
+
 /// A new held job (new id, `again_of`) with the same request as an ended, lost or held job. `(ok, id or reason)`. A failed,
 /// stopped or lost dependency is replaced by its newest re-run; with no re-run it is dropped, and `notes` gets a line.
-pub fn again_job(ctx: &Ctx, id: &str, notes: &mut Vec<String>) -> Res<(bool, String)> {
+pub fn again_job(ctx: &Ctx, id: &str, again: Again, notes: &mut Vec<String>) -> Res<(bool, String)> {
     let Some(src) = ctx.state.read_job_opt(id)? else { return Ok((false, format!("no such job {id}"))) };
     if src.is_live() {
         return Ok((false, format!("{id} is still {}", src.state())));
@@ -444,6 +458,24 @@ pub fn again_job(ctx: &Ctx, id: &str, notes: &mut Vec<String>) -> Res<(bool, Str
             return Ok((false, format!("{id} follows the run of {run}, but its command does not name that run once")));
         }
         rec.set("cmd", cmd.replacen(fixed.as_str(), crate::run::on::RUN_ID_PART, 1));
+    }
+    let long = src.str("eta").and_then(when::eta_seconds).is_some_and(|s| s > review::LONG.as_secs_f64());
+    if again == Again::Rerun && long {
+        // whatever the old record held, the review is checked again, as for `job run`
+        let want = "a run over 2 hours needs a checked review: submit it with job run --review AGENT_ID";
+        let Some(agent) = src.get("review").and_then(|v| v["agent"].as_str()) else { return Ok((false, format!("{id} cannot run again: {want}"))) };
+        let on = src.str("on").is_some_and(|o| !o.is_empty());
+        // an --on job's `cmd` is the ssh call; the command the user gave is `run_cmd`
+        let cmd = src.str(if on { "run_cmd" } else { "cmd" }).ok_or_else(|| Error::Record(format!("{id}: no command in its record")))?;
+        let cwd = src.str("cwd").ok_or_else(|| Error::Record(format!("{id}: no folder in its record")))?;
+        // fallback: a record with no step serves none
+        let step = src.str("step").unwrap_or("none");
+        let asked = Submitted { cmd, cwd: Path::new(cwd), step, commit: src.str("code").filter(|_| on), session: src.str("session").map(String::from) };
+        match gated_review(ctx, agent, &asked) {
+            Ok(r) => rec.set("review", serde_json::to_value(r).map_err(|e| Fail::Msg(format!("job again: cannot store the review: {e}")))?),
+            Err(why) => return Ok((false, format!("{id} cannot run again: {why} ({want})"))),
+        }
+        rec.set(review::GATED, true);
     }
     let all = ctx.jobs()?;
     let mut after: Vec<String> = Vec::new();
@@ -495,6 +527,13 @@ pub fn again_job(ctx: &Ctx, id: &str, notes: &mut Vec<String>) -> Res<(bool, Str
     let project = rec.str("project").unwrap_or("").to_string();
     rec.set("slice", ctx.slice_for(&project));
     stamp(&mut rec, ctx.be()?);
+    // the code as it is now; the runner reads it again when the command starts
+    let cwd = rec.str("cwd").ok_or_else(|| Error::Record(format!("{id}: record has no `cwd`")))?;
+    let code = CodeState::of_job(rec.str("code"), Path::new(cwd), env.get("PATH").and_then(Value::as_str));
+    if let Some(warning) = code.warning() {
+        eprintln!("{warning}");
+    }
+    code.write(&mut rec);
     ctx.state.write_env(&new, &env)?;
     let g = ctx.state.lock_db()?;
     ctx.state.write_job(&g, &mut rec)?;

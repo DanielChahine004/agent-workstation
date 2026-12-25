@@ -1,6 +1,7 @@
 usage: job run [-h] [--why WHY] [--step ID] [--by BY] [--name NAME] [--project PROJECT]
                [--cwd CWD] [--gpu] [--gpu-mem GB] [--on MACHINE] [--code COMMIT] [--fetch GLOB] [--fetch-to DIR]
-               [--share] [--eta ETA] [--review FILE] [--threads THREADS] [--after ID] [--hold] [--auto-ok]
+               [--share] [--eta ETA] [--review AGENT_ID] [--threads THREADS] [--after ID] [--hold]
+               [--auto-ok]
                [--out PATH] [--disk SIZE] [--mem MEM] [--force-mem] [--queue] [--check] [--score]
                [--allow-sealed-readable]
                [--nice NICE] [--retry] [--follow | --wait]
@@ -37,8 +38,14 @@ options:
   --share            with --on: run beside other jobs on the machine instead of waiting for it to
                      be free (e.g. GPU jobs that fit together)
   --eta ETA          expected duration, e.g. 40m or 1h30m (required, except in a run started by a job)
-  --review FILE      file of the independent review of this run's purpose; required for --eta over
-                     2h
+  --review AGENT_ID  the reviewing agent's id (required for --eta over 2h). Its first prompt must
+                     name this run's --step and script (with --on also a commit), and the last line
+                     of the report it hands back (StructuredOutput: of `summary`) must be
+                     `Run verdict (STEP, SCRIPT): go`. SCRIPT is the file the command runs, by its
+                     path from the project folder. Refused: your own id, an agent that wrote the
+                     script, a review sent more after its report, a file the command names changed
+                     since the review began (a file named by a glob is not watched). `job again`
+                     checks it again. A run of 2h or less is only warned.
   --threads THREADS  thread pool size (default {THREADS}; the kernel shares the cores)
   --after ID         start only after this job finishes successfully (repeatable); skipped if it
                      does not
@@ -72,3 +79,9 @@ options:
   --follow, -f       stream the log until the job ends
   --wait             block until done; exit status mirrors the job (exit 97 = STILL RUNNING and
                      may be stuck, as for `job wait`; carry on with `job wait ID --through-stall`)
+
+The record holds the code the job ran: HEAD of the job's folder's repository as the command starts
+(commit) and whether tracked files differ from it (dirty; untracked files do not count). The command
+gets them as JOB_COMMIT and JOB_DIRTY (1 or 0), both unset outside git. With --on: the pinned commit,
+0. If HEAD or dirty changed since registration, both are kept (commit_submitted, dirty_submitted).
+A git that fails or takes over 10 s does not stop the job: commit_why says why.

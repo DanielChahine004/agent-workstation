@@ -8,6 +8,7 @@ pub mod mcp;
 pub mod owners;
 pub mod project;
 pub mod provider;
+pub mod review;
 pub mod scan;
 pub mod status;
 pub mod text;

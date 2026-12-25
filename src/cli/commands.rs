@@ -4,7 +4,7 @@
 use super::args::Parsed;
 use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res};
 use super::held::{self, after_of};
-use super::out::{after_note, ls_row, paused_note, print_jobs, py_json, score_note, state_word};
+use super::out::{after_note, ls_row, paused_note, print_jobs, py_json, score_note, state_word, unreviewed_note};
 use super::register::{failure_of, mem_submit_hint, register};
 use super::status::{project_now, record_value, stall_note, status, to_json};
 use super::text::show_on;
@@ -178,12 +178,13 @@ pub fn cmd_ls(ctx: &Ctx, p: &Parsed) -> Res<i32> {
                 // fallback: absent optional note reads as empty text
                 let blk = blocked.map(|b| format!("[Blocked: {b}] ")).unwrap_or_default();
                 println!(
-                    "{}  {word:<9} [{}] {}  {}{mem_wait}{after}{paused}{blk}{}",
+                    "{}  {word:<9} [{}] {}  {}{mem_wait}{after}{paused}{blk}{}{}",
                     r.id(),
                     // fallback: a job with no project shows nothing
                     r.str("project").unwrap_or(""),
                     pystr(r.get("name")),
                     score_note(&r),
+                    unreviewed_note(&r),
                     // fallback: a job with no why shows nothing
                     r.str("why").unwrap_or("")
                 );
@@ -289,6 +290,9 @@ pub fn cmd_show(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     show_on(&mut j); // the command the user gave; the script made of it is in the log
     if let Some(v) = peaks_view(&j) {
         j.set("memory_peaks", v);
+    }
+    if let Some(short) = crate::run::commit::short(&j) {
+        j.set("commit_short", short);
     }
     println!("{}", py_json(&record_value(&j), Some(1)));
     Ok(0)
@@ -544,7 +548,7 @@ pub fn cmd_start(ctx: &Ctx, p: &Parsed) -> Res<i32> {
 pub fn cmd_again(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let id = ctx.find(p.id())?.id().to_string();
     let mut notes = Vec::new();
-    let (ok, msg) = held::again_job(ctx, &id, &mut notes)?;
+    let (ok, msg) = held::again_job(ctx, &id, held::Again::Rerun, &mut notes)?;
     if ok {
         println!("{msg}  held; start it with: job start {msg}");
     } else {
@@ -571,7 +575,7 @@ pub fn cmd_reattach(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let run_id = src.str("reattach_of").unwrap_or(&id).to_string();
     let cmd = crate::run::on::reattach_command(src.str("cmd").ok_or_else(|| Fail::Msg(format!("job reattach: {id} has no command")))?, &run_id)?;
     let mut notes = Vec::new();
-    let (ok, new) = held::again_job(ctx, &id, &mut notes)?;
+    let (ok, new) = held::again_job(ctx, &id, held::Again::Follow, &mut notes)?;
     if !ok {
         return Err(Fail::Msg(format!("job reattach: {new}")));
     }

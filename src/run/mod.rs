@@ -5,6 +5,7 @@ pub mod backend;
 pub mod backfill;
 pub mod choose;
 pub mod cgroup;
+pub mod commit;
 pub mod control;
 pub mod env;
 #[cfg(test)]
@@ -24,5 +25,6 @@ pub mod proc;
 pub mod progcheck;
 pub mod ptable;
 pub mod reason;
+pub mod review;
 pub mod survivors;
 pub mod systemd;

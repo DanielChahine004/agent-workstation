@@ -120,8 +120,60 @@
    "description": "--check"
   },
   "review": {
+   "type": [
+    "object",
+    "string"
+   ],
+   "description": "what the 2-hour gate checked (--review AGENT_ID); older records hold the file's path",
+   "properties": {
+    "agent": {
+     "type": "string",
+     "description": "reviewing agent or session id"
+    },
+    "began": {
+     "type": "number",
+     "description": "unix time of its first entry"
+    },
+    "ended": {
+     "type": "number",
+     "description": "unix time of its final report"
+    },
+    "script": {
+     "type": "string",
+     "description": "the run's script"
+    },
+    "name": {
+     "type": "string",
+     "description": "its path from the project folder"
+    },
+    "files": {
+     "type": "array",
+     "description": "the project's files the command names",
+     "items": {
+      "type": "string"
+     }
+    },
+    "report": {
+     "type": "string",
+     "description": "the final report, at most 20000 characters"
+    },
+    "truncated": {
+     "type": "boolean",
+     "description": "the report was cut"
+    }
+   }
+  },
+  "long_unreviewed": {
+   "type": "number",
+   "description": "unix time the job was found over 2 h with no review"
+  },
+  "long_unreviewed_untold": {
    "type": "string",
-   "description": "--review FILE"
+   "description": "why its session was not told"
+  },
+  "review_gate": {
+   "type": "boolean",
+   "description": "registered by a binary that checks reviews"
   },
   "disk": {
    "type": "integer",
@@ -284,6 +336,45 @@
   "after_wait": {
    "type": "string",
    "description": "what a live --after job waits for; dropped when the wait ends"
+  },
+  "commit": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "full hash of HEAD of cwd's repository as the command starts (at registration before that); an --on job's pinned `code`; null without one"
+  },
+  "dirty": {
+   "type": [
+    "boolean",
+    "null"
+   ],
+   "description": "tracked files differed from HEAD, staged or not (untracked files do not count); null when git could not say; absent without a commit"
+  },
+  "commit_why": {
+   "type": "string",
+   "description": "why `commit` or `dirty` is null, or why they were not read as the command started"
+  },
+  "commit_read": {
+   "type": "string",
+   "description": "`commit` and `dirty` are those read at registration: the start read failed",
+   "enum": [
+    "registration"
+   ]
+  },
+  "commit_submitted": {
+   "type": [
+    "string",
+    "null"
+   ],
+   "description": "`commit` at registration, when it or `dirty` had changed by the start"
+  },
+  "dirty_submitted": {
+   "type": [
+    "boolean",
+    "null"
+   ],
+   "description": "`dirty` at registration, beside commit_submitted"
   }
  },
  "required": [
