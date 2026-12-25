@@ -302,7 +302,8 @@ fn job_step_marks_in_repo_forgets_it_on_a_new_plan_and_cannot_approve() {
         let (ok, out) = step(args);
         assert!(ok, "{args:?}: {out}");
     };
-    ran(&["add", "--id", "r", "--parent", "none", "--state", "kept", "--short", "Start?", "--title", "Start", "--result", "ok"]);
+    std::fs::write(d.join("evidence.txt"), "x").unwrap(); // the answered root names what shows its answer
+    ran(&["add", "--id", "r", "--parent", "none", "--state", "kept", "--short", "Start?", "--title", "Start", "--result", "ok", "--file", "evidence.txt"]);
     ran(&["add", "--id", "p", "--parent", "r", "--state", "planned", "--short", "Try it?", "--title", "A made-up plan", "--plan", "Rerun the fit.", "--decides", "The method.", "--in-repo"]);
     assert_eq!(fx.step("alpha", "p")["in_repo"], true);
     ran(&["set", "p", "--plan", "Rerun another fit."]);
