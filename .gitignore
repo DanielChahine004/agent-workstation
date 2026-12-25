@@ -5,3 +5,6 @@ __pycache__/
 !/tests/data/**/correspondence.md
 /dist
 plan/
+*.o
+/scratch/
+/scratchpad/

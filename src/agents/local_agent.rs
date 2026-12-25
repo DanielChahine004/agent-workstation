@@ -81,7 +81,7 @@ fn ms() -> f64 {
 
 fn uuid() -> String {
     let mut b = [0u8; 16];
-    rustix::rand::getrandom(&mut b, rustix::rand::GetRandomFlags::empty()).expect("the kernel gives random bytes");
+    crate::core::random::fill(&mut b).expect("the system gives random bytes");
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02x}")).collect();

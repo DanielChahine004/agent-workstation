@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `job` builds on macOS again.
+- A push from a command card no longer deletes or moves a branch here with git 2.56.
+
 - A job started while an update replaces `job` still starts (it failed with `Failed to find executable .../job (deleted)`). A removed binary is named as removed.
 - `job step list --ready` leaves out a step that already has a live run, or a held one that may start by itself, and names the run.
 - A `job run --after` job that waits says for which job, about how many minutes that has left, and how many more.

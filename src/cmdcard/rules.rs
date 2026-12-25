@@ -296,6 +296,10 @@ fn push(opts: &[&str], names: &[&str], dir: &Path, never: &[String]) -> Result<G
     let mut args: Vec<String> = ["-c", "push.followTags=false", "-c", "submodule.recurse=false", "-c", "push.pushOption=", "push", "--no-follow-tags", "--recurse-submodules=no", "--receive-pack=git-receive-pack"].iter().map(|s| s.to_string()).collect();
     args.extend(opts.iter().filter(|o| ["-f", "--force", "--atomic"].contains(o)).map(|o| o.to_string()));
     args.extend(leases);
+    // git 2.56 writes the fetch rules of the one remote that has this address, so a push to it can delete or move branches here. Two
+    // stand-ins with the same address make the match ambiguous, and git then writes nothing here.
+    let stand_ins = ["a", "b"].into_iter().flat_map(|n| ["-c".to_string(), format!("remote.job-card-{n}.url={}", to.url)]);
+    args.splice(0..0, stand_ins);
     args.push("--".into());
     args.push(to.url);
     args.extend(specs);

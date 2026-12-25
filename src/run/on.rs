@@ -1284,6 +1284,7 @@ mod tests {
     use crate::core::testutil::scratch;
 
     /// A machine whose pixi runs the command as given, and a shell runner that calls the stand-in ssh; for the detached-run tests.
+    #[cfg(target_os = "linux")]
     fn detached_fx(name: &str) -> (Fx, Machine, PathBuf, impl Fn(&str, &str) -> std::process::Output) {
         let f = fx(name);
         let remote = f.dir.join("remote_home");
@@ -1298,6 +1299,7 @@ mod tests {
 
     /// `cmd` in a process group of its own, the group killed (the ssh link dropping) once the run's log in `run_dir` has the line
     /// `up`: a condition, not a time, since under load the run may take longer than any fixed wait to start.
+    #[cfg(target_os = "linux")]
     fn dropped_link(cmd: &str, run_dir: &Path) -> String {
         format!(
             "export -f ssh; setsid bash -c {} & p=$!; for _ in $(seq 600); do grep -qsx up {} && break; sleep 0.05; done; kill -KILL -- -$p; wait",
@@ -2007,6 +2009,7 @@ mod tests {
         (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr), id)
     }
 
+    #[cfg(target_os = "linux")]
     fn fake_bin(dir: &Path, fakes: &[(&str, &str)]) -> PathBuf {
         let bin = dir.join("fakebin");
         std::fs::create_dir_all(&bin).unwrap();

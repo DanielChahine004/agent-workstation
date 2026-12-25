@@ -214,6 +214,7 @@ fn walk(rule: &Rule, root: &Path, max_folders: usize) -> Result<Walked> {
 /// The script of [`hidden_command`]. It mounts an empty, unreadable, read-only folder over each one as the root of a user
 /// namespace, then moves to a second namespace with the job's own user, where those mounts are locked: the command cannot
 /// unmount or change them. `cd` makes a working folder that is now covered fail.
+#[cfg(target_os = "linux")]
 const HIDE_SCRIPT: &str = r#"set -e
 u=$1; g=$2; shift 2
 while [ "$1" != -- ]; do /usr/bin/mount -t tmpfs -o ro,mode=000,size=4k none "$1"; shift; done

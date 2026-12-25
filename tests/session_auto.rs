@@ -2,6 +2,8 @@
 //! `session_needs_go` (default false). The dashboard server starts it; the Go card stays for one that could not start.
 //! No test starts a real session: the launcher is a recorder.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::gocard::launch::wsl_argv;
@@ -50,7 +52,7 @@ impl Fx {
     }
     /// `env`: what the proposing session's environment adds.
     fn propose_with(&self, env: &[(String, String)]) -> String {
-        let o = std::process::Command::new(env!("CARGO_BIN_EXE_job"))
+        let o = common::job(&self.dir)
             .args(["session", "propose", "--title", "Helper", "--place", "wsl", "--model", "claude-opus-5-5", "--why", "a side task", "--prompt", "do it", "--dir"])
             .arg(&self.dir)
             .env_clear()

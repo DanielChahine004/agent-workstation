@@ -99,9 +99,10 @@ pub fn runner_of(all: &[Proc], pid: i32) -> Result<Option<(i32, String)>> {
 // ---- Linux ----
 
 #[cfg(target_os = "linux")]
-use std::path::{Path, PathBuf};
+use std::path::Path;
+// not Linux only: `io_text` is also built on macOS, where the cgroup code that calls it is compiled
+use std::path::PathBuf;
 
-#[cfg(target_os = "linux")]
 use crate::core::fallback;
 
 #[cfg(target_os = "linux")]
