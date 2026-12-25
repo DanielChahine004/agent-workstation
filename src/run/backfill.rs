@@ -300,7 +300,7 @@ mod tests {
 
     fn decision(me: &str, jobs: &[JobRecord], held: &[(&str, u64)]) -> Decision {
         let used = held.iter().map(|h| h.1).sum();
-        let r = Reading { avail: 64 * G, total: 64 * G, jobs_cap: 12 * G, jobs_used: used, running: vec![] };
+        let r = Reading { avail: 64 * G, total: 64 * G, jobs_cap: 12 * G, jobs_used: used, running: vec![], paused: vec![] };
         let me = jobs.iter().find(|j| j.id() == me).unwrap();
         // a cgroup the test did not list is gone: it holds nothing
         let held_of = |cg: &str| Ok(held.iter().find(|h| h.0 == cg).map_or(0, |h| h.1));
