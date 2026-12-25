@@ -7,6 +7,7 @@
 use super::files::doc_file;
 use super::util::{quote_all, unquote_strict};
 use super::Docs;
+use crate::core::aside::{Aside, Change, Condition};
 use crate::core::batch::Rev;
 use crate::core::tap_only::By;
 use crate::core::tree::{self, Step, TreeError};
@@ -178,4 +179,69 @@ pub fn item_done(docs: &Docs, seg: &str, id: &str) -> Out {
             Out::text(500, &cause.to_string())
         }
     }
+}
+
+pub const ASIDE_BODY_MAX: usize = 2048;
+/// What the page's two buttons say of an item they bring back; a session says its own through `job`.
+const BACK_REASONS: [&str; 2] = ["you said it happened", "brought back"];
+
+fn aside_refused(e: waititem::ItemError) -> Out {
+    match e {
+        waititem::ItemError::NoItem(_) => Out::text(404, &e.to_string()),
+        waititem::ItemError::Invalid(m) => Out::text(409, &m),
+        waititem::ItemError::Io(cause) => {
+            eprintln!("job serve: aside: {cause}");
+            Out::text(500, &cause.to_string())
+        }
+    }
+}
+
+/// An item put aside or brought back: where it is, and the words a message to its session needs.
+pub struct Asided {
+    pub name: String,
+    pub dir: PathBuf,
+    /// "step" (a tree step) or "item" (a line of plan/waiting.jsonl).
+    pub kind: &'static str,
+    pub id: String,
+    pub what: String,
+    pub record: Aside,
+}
+
+/// `POST /api/aside` `{"project", "kind", "id", "until" | "when"}` and `POST /api/aside/back` `{"project", "kind", "id", "reason"}`.
+pub fn aside(docs: &Docs, body: &Map<String, Value>, back: bool) -> Result<Asided, Out> {
+    let text = |k: &str| match body.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(Out::text(400, &format!("\"{k}\" must be text"))),
+    };
+    let bad = || Out::text(400, "send {\"project\", \"kind\": \"step\" or \"item\", \"id\"} and the condition or reason");
+    let (Some(project), Some(kind), Some(id)) = (text("project")?, text("kind")?, text("id")?) else { return Err(bad()) };
+    let kind = match kind {
+        "step" => "step",
+        "item" => "item",
+        _ => return Err(bad()),
+    };
+    let change = if back {
+        let why = text("reason")?.filter(|r| BACK_REASONS.contains(r)).ok_or_else(|| Out::text(400, &format!("\"reason\" must be one of {BACK_REASONS:?}")))?;
+        Change::Back(why.to_string())
+    } else {
+        Change::Put(Condition::from_parts(text("until")?, text("when")?).map_err(|e| Out::text(400, &e))?, None)
+    };
+    let none = || Out::text(404, "There is no such project.");
+    let dir = docs.roots.doc_dir(project).map_err(|e| refuse(TreeError::Io(e)))?.ok_or_else(none)?;
+    let file = if kind == "step" { tree::FILE } else { waititem::FILE };
+    doc_file(Some(&dir), Some(file)).map_err(|e| Out::text(e.code, &e.msg))?;
+    let now = crate::core::when::now();
+    let (record, what) = if kind == "step" {
+        let record = tree::set_aside(&dir, id, change, now).map_err(refuse)?;
+        let t = tree::load(&dir).map_err(refuse)?;
+        let what = t.step(id).and_then(|s| s.text("question").or_else(|| s.text("title"))).unwrap_or(id).to_string(); // fallback: a step that went since the write is named by its id
+        (record, what)
+    } else {
+        let record = waititem::set_aside(&dir, id, change, now).map_err(aside_refused)?;
+        let items = waititem::load(&dir).map_err(|e| Out::text(422, &e))?;
+        let what = items.into_iter().find(|i| i.id == id).map_or_else(|| id.to_string(), |i| i.title); // fallback: an item removed since the write is named by its id
+        (record, what)
+    };
+    Ok(Asided { name: project.to_string(), dir, kind, id: id.to_string(), what, record })
 }

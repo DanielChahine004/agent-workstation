@@ -1,5 +1,5 @@
 //! The routes of the docs part: `GET /api/plan-doc/<p>/file`, `GET /api/plan-doc/<p>/plan/<file>`, `GET /api/project-page`,
-//! `GET /api/chat`, `POST /api/plan-doc/<p>/seen`, `POST /api/waiting/<id>/done`, `POST /api/projects/<name>/run`, the `/api/tree` routes (`tree.rs`, (job.py `H.do_GET`
+//! `GET /api/chat`, `POST /api/plan-doc/<p>/seen`, `POST /api/waiting/<id>/done`, `POST /api/aside[/back]`, `POST /api/projects/<name>/run`, the `/api/tree` routes (`tree.rs`, (job.py `H.do_GET`
 //! and `H.post`). The caller has already checked Host and CSRF.
 
 use crate::core::tap_only::By;
@@ -259,6 +259,46 @@ fn tell_idle(app: &Arc<App>, req: &Req, sessions: &[String], button: &str, messa
         .collect()
 }
 
+/// Put aside or bring back; an item put aside until an event tells the project's open sessions what to look for.
+fn aside_post(app: &Arc<App>, req: &Req, back: bool) -> Out {
+    let body = match read_body(req, super::tree::ASIDE_BODY_MAX) {
+        Ok(b) => b,
+        Err((code, text)) => return Out::text(code, text),
+    };
+    let done = match super::tree::aside(&app.docs, &body, back) {
+        Ok(d) => d,
+        Err(o) => return o,
+    };
+    app.wake();
+    let Some(event) = done.record.when.as_deref() else { return Out::json(200, &json!({"ok": true})) };
+    let sessions = match crate::loops::web::project_dir(&done.dir) {
+        Ok((name, dir)) => {
+            let claims = crate::loops::claims(&app.ctx.cfg, &app.ctx.home, &[(&name, &dir)], crate::core::when::now());
+            claims.into_iter().filter(|(_, by)| by.contains(&name)).map(|(s, _)| s).collect::<Vec<_>>()
+        }
+        Err(e) => return Out::json(200, &json!({"ok": true, "told": [{"ok": false, "why": e}]})),
+    };
+    let job = if done.kind == "step" { "job step" } else { "job wait-item" };
+    let (id, dir) = (&done.id, done.dir.display());
+    let message = format!(
+        "The user put this aside until something happens. Item ({}): {}\nWaiting for: {event}\nWhen you see it happen, run: {job} set {id} --aside-back \"reported by the session\" --project {dir}\n\
+         If you can watch for it yourself, say so: {job} set {id} --watch session --project {dir}\nElse do nothing.",
+        done.name, done.what
+    );
+    let told = match crate::web::nudge::agents_of(app) {
+        Ok(agents) => {
+            let prefix = if crate::web::routes::actor(req) == crate::web::routes::PAGE_ACTOR { "Tapped Put aside in the dashboard:".to_string() } else { crate::web::connector::VOICE_PREFIX.to_string() };
+            sessions
+                .iter()
+                .filter(|s| agents.iter().any(|a| a["id"] == s.as_str() && a["closed"] != true))
+                .map(|s| crate::web::nudge::say_gapped(app, &agents, Some(&json!(s)), Some(&json!(message)), crate::core::when::now(), &prefix, "chat", 0.0, None).1)
+                .collect()
+        }
+        Err(e) => vec![json!({"ok": false, "why": e})],
+    };
+    Out::json(200, &json!({"ok": true, "told": told}))
+}
+
 /// The answer to a docs POST, or None when the path is not one of these routes.
 pub fn post(app: &Arc<App>, req: &Req) -> Option<Out> {
     let path = req.path();
@@ -303,6 +343,12 @@ pub fn post(app: &Arc<App>, req: &Req) -> Option<Out> {
         let out = super::tree::batch(docs, req, &body);
         app.wake();
         return Some(out);
+    }
+    if path == "/api/aside" || path == "/api/aside/back" {
+        if is_shadow() {
+            return Some(shadow_refusal());
+        }
+        return Some(aside_post(app, req, path == "/api/aside/back"));
     }
     if let Some(m) = rx!(r"^/api/wait-item/([^/]+)/([^/]+)/done$").captures(&path) {
         if is_shadow() {

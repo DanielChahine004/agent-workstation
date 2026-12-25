@@ -1,4 +1,5 @@
 usage: job wait-item add  --kind KIND --title TITLE [--url URL] [--file PATH] [--reaches-others] [--id ID]
+       job wait-item set  ID --aside-until DATE | --aside-when TEXT [--watch session] | --watch WHO | --aside-back REASON
        job wait-item done ID
 
 Put something on the user's "Waiting on you" list, or take it off. The items are in the project's
@@ -12,3 +13,5 @@ an item. A question with options, or a plan to approve, is a step of the tree (j
   --file PATH         a file of the project the item opens, relative to the project folder
   --reaches-others    doing it reaches other people (the row says "one at a time")
   --id ID             the item's id; made up when left out
+
+set puts an item aside, or brings it back, as job step set does for a step (job step --help).

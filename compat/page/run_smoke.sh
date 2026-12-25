@@ -47,6 +47,7 @@ step "== the VPN line in Machine -> Setup at 375 and 390 px: up, limit, history,
 step "== a tap on a project on the Map: its sessions listed, also at 390 px, a project with none says so, no JavaScript error" "$py" "$d/project_sheet_smoke.py" --job "$job" ${PROJECT_SHOT:+--shot "$PROJECT_SHOT"}
 step "== the pills above the Map at 320 to 430 px: one row with every pill at once, Sessions off and on, no sideways scroll, a tap moves no other pill" "$py" "$d/pillrow_smoke.py" --job "$job" ${PILLROW_SHOTS:+--shots "$PILLROW_SHOTS"}
 step "== the live state at 375, 390 and 1280 px: stale, paused and down show the dot alone on a phone, a tap shows the words" "$py" "$d/live_dot_smoke.py" --job "$job" ${LIVE_DOT_SHOTS:+--shots "$LIVE_DOT_SHOTS"}
+step "== Later on the Waiting on you list at 320 to 430 px: put aside until a date or an event and back, the sheet and the opened line kept across redraws, the four pictured states" "$py" "$d/aside_smoke.py" --job "$job" ${ASIDE_SHOTS:+--shots "$ASIDE_SHOTS"}
 wait
 bad=0
 for f in "$tmp"/*.title; do b=${f%.title}; cat "$f"; cat "$b.out"; r=$(cat "$b.rc"); [ "$r" = 0 ] || { echo "FAILED (exit $r)"; bad=1; }; done

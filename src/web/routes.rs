@@ -102,6 +102,7 @@ fn route_body_limit(path: &str) -> Option<usize> {
     match path {
         "/api/auto-held" | "/api/pr-seen" | "/api/upstream/tell" => Some(AUTO_HELD_BODY_MAX),
         "/api/cli-auth/code" => Some(CLI_AUTH_BODY_MAX),
+        "/api/aside" | "/api/aside/back" => Some(super::docs::tree::ASIDE_BODY_MAX),
         "/api/setup/install" => Some(super::setup::BODY_MAX),
         "/api/setup/phone" => Some(super::setup::BODY_MAX),
         "/api/setup/machine" => Some(super::add_machine::BODY_MAX),
