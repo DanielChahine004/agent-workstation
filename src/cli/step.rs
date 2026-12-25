@@ -6,8 +6,11 @@ use super::ctx::{Fail, Res};
 use super::help;
 use super::ctx::Ctx;
 use super::held::needs_ok;
-use super::register::{find_tree, main_checkout};
+use super::register::main_checkout;
+use super::evidence::{self, Gap};
+use super::facts::{records, step_facts, Project, StepFacts};
 use crate::core::record::JobRecord;
+use crate::core::when;
 use crate::run::control::reconcile;
 use crate::core::aside::{self, Change, Condition, Watch};
 use crate::core::config::Config;
@@ -117,8 +120,20 @@ fn fields(p: &Parsed) -> Res<Map<String, Value>> {
     if !p.all("after").is_empty() {
         o.insert("after".into(), json!(p.all("after")));
     }
-    if !p.all("run").is_empty() {
-        o.insert("runs".into(), json!(p.all("run")));
+    for (opt, key) in [("run", "runs"), ("file", "files"), ("commit", "commits")] {
+        if !p.all(opt).is_empty() {
+            o.insert(key.into(), json!(p.all(opt)));
+        }
+    }
+    let mut notes = Map::new();
+    for n in p.all("run_note") {
+        let Some((id, why)) = n.split_once('=').filter(|(id, why)| !id.is_empty() && !why.trim().is_empty()) else {
+            return Err(fail(format!("--run-note takes ID=WHY, got {n:?}")));
+        };
+        notes.insert(id.into(), json!(why));
+    }
+    if !notes.is_empty() {
+        o.insert("run_notes".into(), Value::Object(notes));
     }
     if let Some(d) = p.val("date") {
         o.insert("date".into(), json!(d));
@@ -131,6 +146,9 @@ fn add(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     let mut o = Map::new();
     o.insert("id".into(), json!(id));
     o.extend(fields(p)?);
+    let given = take_notes(&mut o);
+    evidence::settle_notes(&mut o, given).map_err(fail)?;
+    may_write(dir, id, &o).map_err(fail)?;
     tree::add(dir, o).map_err(fail)?;
     println!("added {id}");
     Ok(0)
@@ -158,9 +176,29 @@ pub(crate) fn aside_said(id: &str, a: &aside::Aside) -> String {
     }
 }
 
+fn take_notes(o: &mut Map<String, Value>) -> Map<String, Value> {
+    match o.shift_remove("run_notes") {
+        Some(Value::Object(notes)) => notes,
+        _ => Map::new(),
+    }
+}
+
+/// The rules of `cli::evidence` on the step as it is about to be written; `Err` names every gap.
+fn may_write(dir: &Path, id: &str, step: &Map<String, Value>) -> Result<(), String> {
+    let cause = |f: Fail| super::ctx::describe(&f);
+    let jobs = if step.contains_key("runs") { Ctx::load().and_then(|ctx| records(&ctx)).map_err(cause)? } else { vec![] };
+    let gaps = evidence::gaps(dir, step, &jobs).map_err(cause)?;
+    if gaps.is_empty() {
+        return Ok(());
+    }
+    let why: Vec<String> = gaps.iter().map(Gap::to_string).collect();
+    let what = if evidence::answered(step) { "answered" } else { "written" };
+    Err(format!("step \"{id}\" is not {what}: {}", why.join("; ")))
+}
+
 fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     let id = p.id();
-    let new = fields(p)?;
+    let mut new = fields(p)?;
     let (clear_wait, clear_reply, clear_after) = (p.flag("clear_wait"), p.flag("clear_reply"), p.flag("clear_after"));
     if clear_after && new.contains_key("after") {
         return Err(fail("--after replaces the list and --clear-after removes it: give one"));
@@ -176,6 +214,7 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     if new.is_empty() && !clear_wait && !clear_reply && !clear_after {
         return Err(fail("nothing to change"));
     }
+    let notes = take_notes(&mut new);
     let mut removed: Vec<&str> = vec![];
     tree::update(dir, id, |o| {
         let mut drop_key = |o: &mut Map<String, Value>, k: &'static str| {
@@ -217,7 +256,8 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
             return Err(TreeError::Refused("this step holds the user's reply, which would hide a new question: read it, then add --clear-reply".into()));
         }
         o.extend(new.clone());
-        Ok(())
+        evidence::settle_notes(o, notes).map_err(TreeError::Refused)?;
+        may_write(dir, id, o).map_err(TreeError::Refused)
     })
     .map_err(fail)?;
     if removed.is_empty() {
@@ -292,38 +332,64 @@ fn going_jobs() -> Res<Vec<JobRecord>> {
     Ok(jobs)
 }
 
-/// The folder that names a project: a git worktree stands for its main checkout.
-fn checkout(dir: &Path) -> Res<PathBuf> {
-    if dir.join(".git").is_file() {
-        if let Some(main) = main_checkout("job step", dir)? {
-            return Ok(main);
-        }
-    }
-    dir.canonicalize().map_err(|e| fail(format!("cannot resolve {}: {e}", dir.display())))
-}
-
 /// Step id -> `(job id, state)` for each approved step of the tree in `dir` that a job is at work for (a running one is named
-/// before others). A job belongs to the project whose tree its `--step` was checked against: the one of its folder.
+/// before others).
 fn runs_of(dir: &Path, tree: &Tree, jobs: &[JobRecord]) -> Res<HashMap<String, (String, String)>> {
-    let here = checkout(dir)?;
     let mut runs: HashMap<String, (String, String)> = HashMap::new();
+    if jobs.is_empty() {
+        return Ok(runs);
+    }
+    let mut project = Project::of(&Ctx::load()?, dir)?;
     for (s, _) in approved(tree) {
         for j in jobs.iter().filter(|j| j.str("step") == Some(s.id())) {
-            let found = j.str("cwd").map(Path::new).filter(|c| c.is_dir()).map(find_tree).transpose();
-            let theirs = match found {
-                Ok(Some(Some((d, _)))) => checkout(&d)?,
-                // fallback: a job whose project cannot be told is named on stderr and holds no step
-                _ => {
-                    eprintln!("job step: cannot tell the project of job {} (its folder or tree is gone or broken): not counted for step {}", j.id(), s.id());
-                    continue;
-                }
-            };
-            if theirs == here && (j.state() == "running" || !runs.contains_key(s.id())) {
+            if project.owns(j) && (j.state() == "running" || !runs.contains_key(s.id())) {
                 runs.insert(s.id().to_string(), (j.id().to_string(), j.state().to_string()));
             }
         }
     }
     Ok(runs)
+}
+
+/// `%Y-%m-%d %H:%M` local.
+fn last_time(f: &StepFacts) -> Res<Option<String>> {
+    f.last.map(|t| when::format_in(t.0, &when::local_zone(), "%Y-%m-%d %H:%M")).transpose().map_err(Into::into)
+}
+
+/// What follows a step's line: `  · 3 done, 1 failed · last 2026-01-01 10:00`; empty without facts.
+fn facts_tail(facts: Option<&StepFacts>) -> Res<String> {
+    let Some(f) = facts else { return Ok(String::new()) };
+    let mut tail = String::new();
+    if !f.jobs.is_empty() {
+        tail += &format!("  · {}", f.counts());
+    }
+    if let Some(t) = last_time(f)? {
+        tail += &format!("  · last {t}");
+    }
+    Ok(tail)
+}
+
+/// The step's object with its `facts`, when it has any.
+fn with_facts(s: &Step, facts: &HashMap<String, StepFacts>) -> Value {
+    let mut o = s.obj.clone();
+    if let Some(f) = facts.get(s.id()) {
+        o.insert("facts".into(), f.json());
+    }
+    Value::Object(o)
+}
+
+/// The answered steps among `steps` that `job step` would refuse to write now.
+fn unproven<'a>(dir: &Path, steps: &[&'a Step], jobs: &[JobRecord]) -> Res<Vec<&'a str>> {
+    let mut ids = vec![];
+    for s in steps.iter().filter(|s| evidence::answered(&s.obj)) {
+        if !evidence::gaps(dir, &s.obj, jobs)?.is_empty() {
+            ids.push(s.id());
+        }
+    }
+    Ok(ids)
+}
+
+fn unproven_line(ids: &[&str]) -> String {
+    format!("answered with no evidence that holds: {}: {}", ids.len(), ids.join(", "))
 }
 
 /// `--ready` as text: the ready steps first, then each other approved one with what it waits on.
@@ -378,11 +444,21 @@ fn list(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
         .filter(|s| !p.flag("waiting") || s.waiting())
         .filter(|s| !p.flag("answered") || s.obj.contains_key("reply"))
         .collect();
+    let ctx = Ctx::load()?;
+    let jobs = records(&ctx)?;
+    let facts = step_facts(&ctx, dir, &tree, &jobs)?;
     if p.flag("json") {
-        println!("{}", Value::Array(shown.iter().map(|s| Value::Object(s.obj.clone())).collect()));
+        println!("{}", Value::Array(shown.iter().map(|s| with_facts(s, &facts)).collect()));
         return Ok(0);
     }
-    shown.iter().for_each(|s| println!("{}", line(s)));
+    let bad = unproven(dir, &shown, &jobs)?;
+    for s in &shown {
+        let mark = if bad.contains(&s.id()) { " [no evidence]" } else { "" };
+        println!("{}{mark}{}", line(s), facts_tail(facts.get(s.id()))?);
+    }
+    if !bad.is_empty() {
+        println!("{}", unproven_line(&bad));
+    }
     Ok(0)
 }
 
@@ -443,6 +519,8 @@ fn list_all(p: &Parsed) -> Res<i32> {
     let survey = survey()?;
     let (ready, json) = (p.flag("ready"), p.flag("json"));
     let jobs = if ready { going_jobs()? } else { vec![] };
+    let ctx = Ctx::load()?;
+    let all_jobs = if ready { vec![] } else { records(&ctx)? };
     let mut data = vec![];
     let mut broken = false;
     for (name, dir, found) in &survey.trees {
@@ -470,12 +548,19 @@ fn list_all(p: &Parsed) -> Res<i32> {
             Ok(tree) => {
                 let count = |state| tree.steps.iter().filter(|s| s.text("state") == Some(state)).count();
                 let shown: Vec<&Step> = tree.steps.iter().filter(|s| matches!(s.text("state"), Some("open" | "planned")) || s.waiting()).collect();
+                let facts = step_facts(&ctx, dir, tree, &all_jobs)?;
+                let bad = unproven(dir, &tree.steps.iter().collect::<Vec<_>>(), &all_jobs)?;
                 o.insert("kept".into(), json!(count("kept")));
                 o.insert("dead".into(), json!(count("dead")));
-                o.insert("steps".into(), shown.iter().map(|s| Value::Object(s.obj.clone())).collect());
+                o.insert("steps".into(), shown.iter().map(|s| with_facts(s, &facts)).collect());
                 if !json {
                     println!("{name}  (kept {}, dead {})", count("kept"), count("dead"));
-                    shown.iter().for_each(|s| println!("  {}", line(s)));
+                    for s in &shown {
+                        println!("  {}{}", line(s), facts_tail(facts.get(s.id()))?);
+                    }
+                    if !bad.is_empty() {
+                        println!("  {}", unproven_line(&bad));
+                    }
                 }
             }
         }
@@ -493,14 +578,24 @@ fn list_all(p: &Parsed) -> Res<i32> {
 fn show(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     let tree = tree::load(dir).map_err(fail)?;
     let s = tree.step(p.id()).ok_or_else(|| fail(TreeError::NoStep(p.id().to_string())))?;
+    let ctx = Ctx::load()?;
+    let facts = step_facts(&ctx, dir, &tree, &records(&ctx)?)?;
     if p.flag("json") {
-        println!("{}", Value::Object(s.obj.clone()));
+        println!("{}", with_facts(s, &facts));
         return Ok(0);
     }
     for (k, v) in &s.obj {
         match v {
             Value::String(t) => println!("{k}: {t}"),
             other => println!("{k}: {other}"),
+        }
+    }
+    if let Some(f) = facts.get(s.id()) {
+        if !f.jobs.is_empty() {
+            println!("jobs: {}", f.counts());
+        }
+        if let Some(t) = last_time(f)? {
+            println!("last_activity: {t}");
         }
     }
     Ok(0)

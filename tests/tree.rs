@@ -147,6 +147,7 @@ fn repo(name: &str) -> PathBuf {
     let d = scratch(name);
     assert!(Command::new("git").args(["init", "-q"]).current_dir(&d).status().unwrap().success());
     std::fs::create_dir_all(d.join("sub")).unwrap();
+    std::fs::write(d.join("evidence.txt"), "x").unwrap();
     d
 }
 
@@ -154,7 +155,8 @@ fn lines(dir: &Path) -> Vec<Value> {
     std::fs::read_to_string(dir.join("plan/tree.jsonl")).unwrap().lines().filter(|l| !l.is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect()
 }
 
-const ROOT: [&str; 14] = ["step", "add", "--id", "r", "--parent", "none", "--state", "kept", "--short", "root?", "--title", "The root", "--result", "works"];
+/// `repo` writes `evidence.txt`, which this answered step names.
+const ROOT: [&str; 16] = ["step", "add", "--id", "r", "--parent", "none", "--state", "kept", "--short", "root?", "--title", "The root", "--result", "works", "--file", "evidence.txt"];
 
 #[test]
 fn cli_add_set_list_show() {
@@ -187,7 +189,10 @@ fn cli_add_set_list_show() {
 
     // planned -> kept needs --result; it drops plan and decides, and says so
     refused(&d, &["step", "set", "p", "--state", "kept"], "--result");
-    let out = good(&d, &["step", "set", "p", "--state", "kept", "--result", "kept it"]);
+    record(&d.join("state"), DONE, json!({"state": "done"}));
+    std::fs::write(d.join("a.png"), "x").unwrap();
+    std::fs::write(d.join("b.png"), "x").unwrap();
+    let out = good(&d, &["step", "set", "p", "--state", "kept", "--result", "kept it", "--run", DONE]);
     assert!(out.contains("removed") && out.contains("plan") && out.contains("decides"), "{out}");
     assert!(lines(&d)[1].get("plan").is_none() && lines(&d)[1]["result"] == "kept it");
 
@@ -386,6 +391,157 @@ fn cli_list_all_names_a_broken_tree_and_shows_the_rest() {
     let out = said(&o);
     assert_eq!(o.status.code(), Some(1), "{out}");
     assert!(out.contains("plan/tree.jsonl line 1: not valid JSON") && out.contains("Is it open?"), "{out}");
+}
+
+// ---------- facts from the job records, and evidence for an answer
+
+/// A job record of the state folder `state`, shaped as the job manager writes one.
+fn record(state: &Path, id: &str, extra: Value) {
+    let mut r = json!({"id": id, "name": "made-up", "submitted": 1_790_000_000.0});
+    for (k, v) in extra.as_object().unwrap() {
+        r[k] = v.clone();
+    }
+    std::fs::create_dir_all(state.join("jobs")).unwrap();
+    std::fs::write(state.join("jobs").join(format!("{id}.json")), r.to_string()).unwrap();
+}
+
+const DONE: &str = "0101-100000-d0d0";
+const FAILED: &str = "0101-100000-fa11";
+const HELD: &str = "0101-100000-4e1d";
+
+/// The past case: a step typed "planned", with no run named, whose id 6 jobs of its project carry (one from a worktree, one
+/// from a worktree since removed, one running). A job of another project with the same step id counts for neither.
+#[test]
+fn a_step_shows_the_jobs_that_carry_its_id_whatever_its_state_says() {
+    let home = projects("facts");
+    let code = home.join("Code");
+    let state = home.join("state");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let job_in = |id: &str, dir: &Path, project: &str, extra: Value| {
+        let mut r = json!({"step": "p1", "cwd": dir.display().to_string(), "project": project});
+        for (k, v) in extra.as_object().unwrap() {
+            r[k] = v.clone();
+        }
+        record(&state, id, r);
+    };
+    // 1_790_000_000 is 2026-09-21 14:13:20 UTC and 1_790_003_600 an hour later (`date -u -d @N`)
+    job_in("0101-100000-0001", &code.join("a"), "a", json!({"state": "done", "started": 1_790_000_100.0, "ended": 1_790_003_600.0}));
+    job_in("0101-100000-0002", &code.join("a-wt"), "a", json!({"state": "done"}));
+    job_in("0101-100000-0003", &code.join("a-gone"), "a", json!({"state": "done"}));
+    job_in("0101-100000-0004", &code.join("a"), "a", json!({"state": "failed"}));
+    job_in("0101-100000-0005", &code.join("a"), "a", json!({"state": "held"}));
+    job_in("0101-100000-0006", &code.join("b"), "b", json!({"state": "failed"}));
+    let run = |args: &[&str]| {
+        let o = common::job_in_home(&home).current_dir(code.join("a")).env("JOBS_STATE", &state).env("TZ", "UTC").args(args).output().expect("run job");
+        assert!(o.status.success(), "{args:?}: {}", said(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let out = run(&["step", "list"]);
+    let p1 = out.lines().find(|l| l.starts_with("p1 ")).unwrap();
+    assert!(p1.ends_with("  · 1 held, 3 done, 1 failed  · last 2026-09-21 15:13"), "{p1}");
+    assert!(out.lines().find(|l| l.starts_with("o ")).unwrap().ends_with("Is it open?"), "a step with no jobs shows nothing extra: {out}");
+    let shown = run(&["step", "show", "p1"]);
+    assert!(shown.contains("jobs: 1 held, 3 done, 1 failed") && shown.contains("last_activity: 2026-09-21 15:13"), "{shown}");
+    let j: Value = serde_json::from_str(&run(&["step", "show", "p1", "--json"])).unwrap();
+    assert_eq!(j["facts"], json!({"jobs": {"held": 1, "done": 3, "failed": 1}, "last_t": 1_790_003_600.0}));
+
+    // a running job is counted as running, and the step's own write is an activity: it is stamped
+    job_in("0101-100000-0007", &code.join("a"), "a", json!({"state": "running", "submitted": now, "started": now}));
+    let o = common::job_in_home(&home).current_dir(code.join("a")).env("JOBS_STATE", &state).env("JOB_BACKEND", "posix").env("JOBRS_TEST_UNITS", "1").args(["step", "set", "p1", "--tried", "six made-up runs"]).output().unwrap();
+    assert!(o.status.success(), "{}", said(&o));
+    let p1 = lines(&code.join("a")).into_iter().find(|s| s["id"] == "p1").unwrap();
+    let written: jiff::Timestamp = p1["written"].as_str().expect("a written step is stamped").parse().unwrap();
+    assert!((written.as_second() as f64 - now).abs() < 120.0, "{written}");
+    let o = common::job_in_home(&home).current_dir(code.join("a")).env("JOBS_STATE", &state).env("JOB_BACKEND", "posix").env("JOBRS_TEST_UNITS", "1").args(["step", "show", "p1"]).output().unwrap();
+    assert!(said(&o).contains("jobs: 1 running, 1 held, 3 done, 1 failed"), "{}", said(&o));
+}
+
+fn answered(extra: &[&'static str]) -> Vec<&'static str> {
+    [&["step", "set", "c", "--state", "kept", "--result", "yes"][..], extra].concat()
+}
+
+/// A repo with an open step `c`, one commit and the records of a done, a failed and a held job; gives the commit.
+fn evidence_repo(name: &str) -> (PathBuf, String) {
+    let d = repo(name);
+    put_tree(&d, &[root(), child(json!({}))]);
+    git(&d, &["init", "-q"]);
+    git(&d, &["add", "evidence.txt"]);
+    git(&d, &["commit", "-qm", "e"]);
+    let o = Command::new("git").current_dir(&d).args(["rev-parse", "HEAD"]).output().unwrap();
+    let commit = String::from_utf8(o.stdout).unwrap().trim().to_string();
+    for (id, state) in [(DONE, "done"), (FAILED, "failed"), (HELD, "held")] {
+        record(&d.join("state"), id, json!({"state": state}));
+    }
+    (d, commit)
+}
+
+#[test]
+fn an_answer_needs_evidence_that_exists() {
+    let (d, commit) = evidence_repo("evidence");
+    refused(&d, &answered(&[]), "no evidence");
+    refused(&d, &answered(&["--file", "missing.txt"]), "file missing.txt: no such file");
+    refused(&d, &answered(&["--file", "../evidence/evidence.txt"]), "no such file in the project");
+    refused(&d, &answered(&["--fig", "no.png", "--caption", "c"]), "file no.png: no such file");
+    refused(&d, &answered(&["--run", "0101-100000-ffff"]), "run 0101-100000-ffff: no job record");
+    refused(&d, &answered(&["--commit", "0123456789abcdef"]), "commit 0123456789abcdef: git cat-file -e finds no such commit");
+    refused(&d, &answered(&["--commit", "HEAD"]), "7 to 40 hex digits");
+    // one good item does not carry a bad one
+    refused(&d, &answered(&["--file", "evidence.txt", "--file", "missing.txt"]), "file missing.txt");
+    refused(&d, &["step", "add", "--id", "n", "--parent", "r", "--state", "dead", "--short", "n?", "--title", "N", "--result", "no"], "no evidence");
+
+    let commit: &'static str = Box::leak(commit.into_boxed_str());
+    for kind in [&["--file", "evidence.txt"][..], &["--fig", "evidence.txt", "--caption", "c"], &["--run", DONE], &["--commit", commit]] {
+        put_tree(&d, &[root(), child(json!({}))]);
+        good(&d, &answered(kind));
+        assert_eq!(lines(&d)[1]["state"], "kept", "{kind:?}");
+    }
+    let at = "2026-12-25T10:00:00+11:00";
+    for held in [json!({"wait": "Which?", "reply": {"text": "left", "at": at}}), json!({"ok": {"at": at}})] {
+        put_tree(&d, &[root(), child(held.clone())]);
+        good(&d, &answered(&[]));
+    }
+    put_tree(&d, &[root(), child(json!({"ok": {"at": at, "by": "stand-in"}}))]);
+    refused(&d, &answered(&[]), "no evidence");
+}
+
+#[test]
+fn a_named_run_that_did_not_finish_needs_a_reason() {
+    let (d, _) = evidence_repo("run-notes");
+    refused(&d, &["step", "set", "c", "--run", FAILED], "run 0101-100000-fa11 ended failed, not done");
+    refused(&d, &answered(&["--run", FAILED]), "--run-note 0101-100000-fa11=WHY");
+    refused(&d, &["step", "set", "c", "--run", DONE, "--run-note", "0101-100000-fa11=x"], "does not name this run");
+    refused(&d, &["step", "set", "c", "--run", FAILED, "--run-note", "0101-100000-fa11="], "ID=WHY");
+    // a run still going is allowed on an open step, not on an answered one
+    good(&d, &["step", "set", "c", "--run", HELD]);
+    refused(&d, &answered(&[]), "run 0101-100000-4e1d is still held");
+    good(&d, &["step", "set", "c", "--run", FAILED, "--run-note", "0101-100000-fa11=out of memory"]);
+    assert_eq!(lines(&d)[1]["run_notes"], json!({"0101-100000-fa11": "out of memory"}));
+    // the stored reason counts on the next write
+    good(&d, &answered(&[]));
+}
+
+#[test]
+fn an_old_tree_lists_and_names_the_answers_with_no_evidence() {
+    let d = repo("unproven");
+    put_tree(&d, &[root(), child(json!({"id": "bare", "state": "dead"})), child(json!({"id": "shown", "state": "kept", "files": ["evidence.txt"]})), child(json!({"id": "going"}))]);
+    let out = good(&d, &["step", "list"]);
+    let marked: Vec<&str> = out.lines().filter(|l| l.contains("[no evidence]")).map(|l| l.split_whitespace().next().unwrap()).collect();
+    assert_eq!(marked, ["r", "bare"], "{out}");
+    assert_eq!(out.lines().last().unwrap(), "answered with no evidence that holds: 2: r, bare");
+    assert_eq!(lines(&d).len(), 4);
+}
+
+#[test]
+fn the_tree_api_adds_each_steps_facts() {
+    let (a, demo) = app("routes-facts");
+    record(&demo.parent().unwrap().join("state"), DONE, json!({"state": "done", "step": "c", "project": "demo", "cwd": demo.display().to_string(), "ended": 1_790_003_600.0}));
+    let (code, b) = ask(&a, "GET", "/api/tree/demo", "");
+    assert_eq!(code, 200, "{b}");
+    let v: Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(v["steps"][1]["facts"], json!({"jobs": {"done": 1}, "last_t": 1_790_003_600.0}));
+    assert!(v["steps"][0].get("facts").is_none());
+    let (_, b) = ask(&a, "GET", "/api/tree/demo/step/c", "");
+    assert_eq!(serde_json::from_str::<Value>(&b).unwrap()["facts"]["jobs"], json!({"done": 1}));
 }
 
 // ---------- routes

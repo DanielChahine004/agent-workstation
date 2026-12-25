@@ -116,7 +116,7 @@ pub fn get(app: &Arc<App>, req: &Req) -> Out {
         };
     }
     if path.starts_with("/api/tree/") {
-        return super::tree::get(docs, &path);
+        return super::tree::get(&app.ctx, docs, &path);
     }
     if path == "/api/project-page" {
         let name = req.param("project").unwrap_or_default(); // fallback: no project parameter is the empty name, which no project has

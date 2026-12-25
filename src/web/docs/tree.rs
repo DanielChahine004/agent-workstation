@@ -5,6 +5,8 @@
 //! `voice_acts_need_tap`, `approve` is `never` and `core/tap_only.rs` says which answers need the tap.
 
 use super::files::doc_file;
+use crate::cli::ctx::Ctx;
+use crate::cli::facts;
 use super::util::{quote_all, unquote_strict};
 use super::Docs;
 use crate::core::aside::{Aside, Change, Condition};
@@ -50,7 +52,7 @@ fn reply(v: &Value) -> Out {
     Out::json(200, v).header("Cache-Control", "no-cache")
 }
 
-pub fn get(docs: &Docs, path: &str) -> Out {
+pub fn get(ctx: &Ctx, docs: &Docs, path: &str) -> Out {
     let parts: Vec<&str> = path.split('/').skip(3).collect();
     let (seg, id) = match parts.as_slice() {
         [p] => (p, None),
@@ -65,13 +67,24 @@ pub fn get(docs: &Docs, path: &str) -> Out {
         Ok(t) => t,
         Err(e) => return refuse(e),
     };
+    let facts = match facts::records(ctx).and_then(|jobs| facts::step_facts(ctx, &dir, &t, &jobs)) {
+        Ok(f) => f,
+        Err(e) => return refuse(TreeError::Io(crate::core::Error::Other(crate::cli::ctx::describe(&e)))),
+    };
+    let with_facts = |s: &Step| {
+        let mut o = s.obj.clone();
+        if let Some(f) = facts.get(s.id()) {
+            o.insert("facts".into(), f.json());
+        }
+        o
+    };
     let Some(id) = id else {
-        let steps: Vec<Value> = t.steps.iter().map(|s| Value::Object(s.obj.clone())).collect();
+        let steps: Vec<Value> = t.steps.iter().map(|s| Value::Object(with_facts(s))).collect();
         return reply(&json!({"steps": steps, "fig_base": fig_base(&name)}));
     };
     let id = unquote_strict(id);
     let Some(step) = id.as_deref().and_then(|i| t.step(i)) else { return Out::text(404, "no such step") };
-    let mut v = step.obj.clone();
+    let mut v = with_facts(step);
     // what voice sends back to approve this plan: the version it read (`core::batch::rev` of the step as written)
     v.insert("rev".into(), json!(crate::core::batch::rev(&step.obj).0));
     let parent_short = step.parent().and_then(|p| t.step(p)).and_then(|p| p.text("short"));

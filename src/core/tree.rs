@@ -132,6 +132,17 @@ fn check(o: &Map<String, Value>) -> Result<(), String> {
     if o.get("runs").is_some_and(|v| !v.as_array().is_some_and(|a| a.iter().all(|x| short_text(x, usize::MAX)))) {
         return Err("\"runs\" must be a list of job ids".into());
     }
+    for k in ["files", "commits"] {
+        if o.get(k).is_some_and(|v| !v.as_array().is_some_and(|a| a.iter().all(|x| short_text(x, usize::MAX)))) {
+            return Err(format!("\"{k}\" must be a list of strings"));
+        }
+    }
+    if o.get("run_notes").is_some_and(|v| !v.as_object().is_some_and(|m| m.values().all(|x| short_text(x, 200)))) {
+        return Err("\"run_notes\" must be {job id: why, at most 200 characters}".into());
+    }
+    if o.get("written").is_some_and(|v| !iso_time(Some(v))) {
+        return Err("\"written\" must be an ISO time".into());
+    }
     if o.get("after").is_some_and(|v| !v.as_array().is_some_and(|a| a.iter().all(|x| short_text(x, usize::MAX)))) {
         return Err("\"after\" must be a list of step ids".into());
     }
@@ -308,7 +319,8 @@ fn write(dir: &Path, add: bool, change: impl FnOnce(Option<&Tree>) -> Result<(us
         Some(t) => Some(parse(t).map_err(TreeError::Invalid)?),
         None => None,
     };
-    let (line, obj) = change(tree.as_ref())?;
+    let (line, mut obj) = change(tree.as_ref())?;
+    obj.insert("written".into(), json!(now_iso()?)); // the step's own last write, one of its facts
     let text = text.unwrap_or_default(); // fallback: a new file starts from empty text
     let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
     let new = Value::Object(obj).to_string();

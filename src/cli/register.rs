@@ -136,7 +136,7 @@ fn resolve_cwd(ctx: &Ctx, c: &Path) -> Res<PathBuf> {
     Ok(c)
 }
 
-fn project_of_path(ctx: &Ctx, p: &Path) -> Option<String> {
+pub(crate) fn project_of_path(ctx: &Ctx, p: &Path) -> Option<String> {
     // fallback: a path outside every project root belongs to no project
     ctx.cfg.project_roots.iter().find_map(|r| p.strip_prefix(r).ok().and_then(|x| x.components().next()).map(|c| c.as_os_str().to_string_lossy().into_owned()))
 }

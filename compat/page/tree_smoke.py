@@ -10,7 +10,7 @@ Builds the fixture state of compat/http/make_fixture_state.py in a scratch folde
 and epsilon with notes and a page file but no tree. Starts `job serve --port 0`
 (never port 8765). Phone size (390 px). Runs under a Python with playwright (PAGE_TEST_PYTHON, see run_smoke.sh).
 """
-import argparse, json, os, shutil, subprocess, sys, tempfile
+import argparse, json, os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -74,6 +74,10 @@ def main():
     alpha, gamma = fx / "home/Code/alpha", fx / "home/Code/gamma"
     (alpha / "plan/page.json").write_text("{}\n")
     (alpha / "plan/tree.jsonl").write_text(lines(STEPS))
+    # two ended jobs of step f2: its card and sheet count them from the records
+    for jid, state in (("0101-090000-bbb1", "done"), ("0101-090000-bbb2", "failed")):
+        rec = {"id": jid, "name": jid, "state": state, "step": "f2", "project": "alpha", "cwd": str(alpha), "submitted": time.time() - 7500, "ended": time.time() - 7400}
+        (fx / "state/jobs" / f"{jid}.json").write_text(json.dumps(rec))
     (alpha / "CLAUDE.md").write_text("# Alpha\n\n## Objective\nObjective: Build the made-up widget.\nConstraints: Made-up limits.\nMeasures: Made-up error below 5.\nDone: Made-up sign-off.\nNon-goals: Made-up extras.\n")
     for name, page in (("delta", None), ("epsilon", {"roadmap": [{"id": "a", "title": "Made-up milestone", "status": "now"}], "results": []})):
         (fx / "home/Code" / name / "plan").mkdir(parents=True)
@@ -220,6 +224,9 @@ def main():
                 rep["f2_card_in_view"] = box[1] < f2[1] < box[1] + box[3] and box[0] < f2[0] < box[0] + box[2]
             pg.mouse.click(f2[0], f2[1])
             pg.wait_for_selector("#tr-node:not([hidden])", timeout=3000)
+            pg.wait_for_selector("#tr-node .trago:not(:empty)", timeout=8000)
+            rep["sheet_facts"] = pg.inner_text("#tr-node .trfa")
+            rep["card_facts"] = pg.eval_on_selector_all("#tr-svg .trfx", "els => els.map(e => e.textContent)")
             rep["sheet"] = " | ".join(x for x in pg.inner_text("#tr-node").split("\n") if x.strip())
             rep["sheet_has_fig"] = pg.eval_on_selector_all("#tr-node img", "els => els.length")
             pg.click('#tr-node [data-tr="fi"][data-i="1"]')
@@ -338,7 +345,8 @@ def main():
               and rep["sheet_run_link"] == "2026-01-01-000000-abcd" and rep["selected"] == 1 and rep["survives_redraw"]
               and rep["note_opened"] and rep["tree_still_open"] and rep["sheet_closed"] and rep["back_closed"] and rep.get("notes_opened") and rep["no_tree_opens"] and rep["page_cut"]
               and rep["error"] == "The tree file is not valid. plan/tree.jsonl line 3: parent \"nowhere\" is not an id in the file" and rep["error_hides_canvas"]
-              and rep["wait_first"] and rep["viz_curves"] == ["nll, change from each pass's start", "rO", "Live picture"] and rep["viz_passes"] == 4 and rep["viz_kept"] and rep["card_button"] == "Decision tree ›" and rep["card_no_page_button"])
+              and rep["wait_first"] and rep["viz_curves"] == ["nll, change from each pass's start", "rO", "Live picture"] and rep["viz_passes"] == 4 and rep["viz_kept"] and rep["card_button"] == "Decision tree ›" and rep["card_no_page_button"]
+              and rep["sheet_facts"] == "1 done · 1 failed · last 2 h ago" and rep["card_facts"] == ["2 jobs · 2 h ago"])
         rep["js_errors"] = errors
         print(json.dumps(rep, indent=1))
         return 0 if ok and not errors else 1

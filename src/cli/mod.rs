@@ -5,6 +5,8 @@ pub mod args;
 pub mod cluster;
 pub mod commands;
 pub mod ctx;
+pub mod evidence;
+pub mod facts;
 pub mod held;
 pub mod help;
 pub mod install;

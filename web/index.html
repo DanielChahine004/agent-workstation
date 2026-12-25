@@ -1546,7 +1546,7 @@ button.aw-go { background: var(--accent); color: #fff; border-color: var(--accen
 .trn { cursor: pointer; }
 .trcard { fill: var(--soft); stroke: var(--c); stroke-width: 2; } .trd .trcard { fill: var(--panel); stroke-dasharray: 5 4; }
 .trti { font-size: 15px; font-weight: 700; fill: var(--ink); } .trd .trti { fill: var(--muted); }
-.trre { font-size: 14px; fill: var(--accent); } .trd .trre { fill: var(--faint); } .tro .trre { fill: #b07a00; }
+.trre { font-size: 14px; fill: var(--accent); } .trfx { font-size: 13px; fill: var(--muted); font-variant-numeric: tabular-nums; } .trd .trre { fill: var(--faint); } .tro .trre { fill: #b07a00; }
 .trdot { fill: var(--c); stroke: var(--c); stroke-width: 5; } .trd .trdot { fill: var(--bg); stroke-dasharray: 6 5; }
 .trsh { font-size: 30px; font-weight: 700; fill: var(--ink); paint-order: stroke; stroke: var(--bg); stroke-width: 8; } .trd .trsh { fill: var(--muted); }
 .trsel .trcard { stroke-width: 5; } .trsel .trdot { stroke-width: 9; }
@@ -7296,7 +7296,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   const trWaits = (n) => !n.reply && !trAside(n) && (!!n.wait || (n.state === "planned" && !n.ok));   // a step that needs the user, an answer or a word on its plan (Approve or a comment): amber until then (the same rule as `tree_waits` on the server)
   const trCls = (n) => (trWaits(n) ? "trw" : TR_CLS[n.state]);
   const TR_COLW = 430, TR_ROW = 100, TR_NW = 380, TR_NH = 84, TR_LOD = 11 / 14;   // cards once the smallest card text (14 px) is at least 11 px on screen
-  const tr = { label: "", pj: "", has: false, text: null, err: "", nodes: null, pos: null, root: null, open: false, view: null, sel: "", mode: "", after: null, timer: 0, ptr: new Map(), busy: false };
+  const tr = { label: "", pj: "", has: false, text: null, err: "", nodes: null, pos: null, root: null, open: false, view: null, sel: "", mode: "", facts: new Map(), factsErr: "", factsSig: "", after: null, timer: 0, ptr: new Map(), busy: false };
   function trParse(text) {   // -> { nodes: [..in file order], root } or throws Error("plan/tree.jsonl line N: what is wrong")
     const nodes = [], byId = new Map();
     const bad = (n, m) => { throw new Error(`${TR_FILE} line ${n}: ${m}`); };
@@ -7374,7 +7374,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     const before = `${tr.has}|${tr.err}|${tr.text}`;
     try {
       const r = await fetch(fileUrl(name, TR_FILE), { cache: "no-store" });
-      if (tr.pj !== name) { tr.pj = name; tr.text = null; tr.view = null; tr.sel = ""; }
+      if (tr.pj !== name) { tr.pj = name; tr.text = null; tr.view = null; tr.sel = ""; tr.facts = new Map(); tr.factsErr = ""; tr.factsSig = ""; }
       if (r.status === 404) { tr.has = false; tr.text = null; tr.err = ""; }
       else if (!r.ok) { tr.has = true; tr.nodes = null; tr.err = `${TR_FILE} could not be read: ${r.status} ${(await r.text()).slice(0, 200)}`; tr.text = null; }
       else { tr.has = true; const t = await r.text(); if (t !== tr.text) trSet(t); }
@@ -7384,6 +7384,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     const dl = tr.open && tr.label === tr.pj && pdDoc(tr.pj);   // opened by a link before the status came: take the project's label once it has
     if (dl && dl.label) { tr.label = dl.label; $("tr-title").textContent = dl.label; }
     if (tr.open && before !== `${tr.has}|${tr.err}|${tr.text}`) trDraw();   // the tree is redrawn only when the file changed
+    if (tr.open && tr.nodes) await trFacts();   // and when a step's counts or their age words change
   }
   const trSvg = () => $("tr-svg"), trBox = () => trSvg().getBoundingClientRect();
   function trFit() {
@@ -7419,10 +7420,29 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     if ((v.k >= TR_LOD ? "cards" : "dots") !== tr.mode || (tr.mode === "dots" && v.k !== tr.drawnK)) { trDraw(); return; }   // dots keep their screen size, so each zoom redraws them
     g.setAttribute("transform", `translate(${v.x.toFixed(2)} ${v.y.toFixed(2)}) scale(${v.k.toFixed(5)})`);
   }
+  // each step's jobs by state and last activity, as the server reads them from the job records (the tree file holds none of it)
+  const trCounts = (f) => Object.entries(f.jobs).map(([s, n]) => `${n} ${s}`).join(" · ");
+  const trTotal = (f) => Object.values(f.jobs).reduce((a, b) => a + b, 0);
+  const trSeen = (f) => (f.last_t === null ? "" : pdAgo(pdNow() - f.last_t));
+  const trFact = (id) => { const f = tr.facts.get(id); return f && trTotal(f) ? f : null; };   // a step with no jobs shows nothing extra
+  const trCardFact = (f) => `${trTotal(f)} job${trTotal(f) > 1 ? "s" : ""}${trSeen(f) ? " · " + trSeen(f) : ""}`;
+  async function trFacts() {
+    const name = tr.pj, facts = new Map();
+    let err = "";
+    try {
+      const r = await fetch(`/api/tree/${encodeURIComponent(name)}`, { cache: "no-store" });
+      if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+      for (const s of (await r.json()).steps) if (s.facts) facts.set(s.id, s.facts);
+    } catch (e) { err = `Job counts could not be read: ${e.message}`; }
+    if (tr.pj !== name) return;
+    tr.facts = facts; tr.factsErr = err;
+    const sig = JSON.stringify([err, [...facts].map(([id, f]) => [id, trCounts(f), trSeen(f)])]);
+    if (sig !== tr.factsSig) { tr.factsSig = sig; trDraw(); }
+  }
   function trDraw() {
     if (!tr.open) return;
     const nw = tr.nodes ? tr.nodes.filter(trWaits).length : 0;
-    $("tr-head-sub").textContent = tr.nodes ? `${tr.nodes.length} steps${nw ? ` · ${nw} need${nw > 1 ? "" : "s"} you` : ""}` : "";
+    $("tr-head-sub").textContent = tr.nodes ? `${tr.nodes.length} steps${nw ? ` · ${nw} need${nw > 1 ? "" : "s"} you` : ""}${tr.factsErr ? " · job counts not read" : ""}` : "";
     const svg = trSvg(), err = $("tr-err");
     err.hidden = !tr.err; err.innerHTML = tr.err ? `<b>The tree file is not valid.</b><br>${esc(tr.err)}` : "";
     svg.hidden = !!tr.err; $("tr-zoom").hidden = !!tr.err;
@@ -7452,6 +7472,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       const [x, y] = tr.pos.get(n.id), sel = n.id === tr.sel ? " trsel" : "";
       if (cards) o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}" transform="translate(${x} ${y - TR_NH / 2})"><rect class="trcard" width="${TR_NW}" height="${TR_NH}" rx="10"/>`
         + `<text class="trti" x="12" y="25">${trLines(trQ(n)).map((l, i) => `<tspan x="12" dy="${i ? 19 : 0}">${esc(l)}</tspan>`).join("")}</text><text class="trre" x="12" y="${TR_NH - 15}">${esc(n.wait && !n.reply ? "needs you" : n.result || (n.ok ? (n.ok.by === "stand-in" ? "approved by stand-in" : "planned · approved") : "planned · waits for Approve"))}</text>`
+        + (trFact(n.id) ? `<text class="trfx" x="${TR_NW - 12}" y="${TR_NH - 15}" text-anchor="end">${esc(trCardFact(trFact(n.id)))}</text>` : "")
         + (n.figs && n.figs.length ? `<g class="trev" transform="translate(${TR_NW - 30} 12)" aria-label="has a picture"><rect x="0" y="10" width="4" height="8"/><rect x="6" y="4" width="4" height="14"/><rect x="12" y="7" width="4" height="11"/></g>` : "") + `</g>`);
       else o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}">${trWaits(n) ? `<circle class="trhalo" cx="${x}" cy="${y}" r="${(10 * u).toFixed(2)}"/>` : ""}<circle class="trhit" cx="${x}" cy="${y}" r="${Math.min(16 * u, TR_ROW / 2).toFixed(2)}"/>`
         + `<circle class="trdot" cx="${x}" cy="${y}" r="${(5 * u).toFixed(2)}" style="stroke-width:${((sel ? 4 : 2) * u).toFixed(2)};stroke-dasharray:${n.state === "dead" ? `${(2.5 * u).toFixed(2)} ${(2 * u).toFixed(2)}` : "none"}"/>`
@@ -7473,7 +7494,15 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   }
   function trNodeDraw() {
     const box = $("tr-node"), n = tr.nodes && tr.nodes.find((x) => x.id === tr.sel);
-    const put = (h) => { if (box.dataset.sig !== h) { box.innerHTML = h; box.dataset.sig = h; } box.hidden = false; };   // an unchanged sheet is not rewritten: a picture would flicker
+    const put = (h) => {   // an unchanged sheet is not rewritten: a picture would flicker; a rewrite for the same step keeps what was typed
+      if (box.dataset.sig !== h) {
+        const old = $("tr-ans"), kept = old && box.dataset.step === tr.sel ? { v: old.value, on: document.activeElement === old, a: old.selectionStart, b: old.selectionEnd } : null;
+        box.innerHTML = h; box.dataset.sig = h; box.dataset.step = tr.sel;
+        const now = $("tr-ans");
+        if (kept && now) { now.value = kept.v; if (kept.on) { now.focus(); now.setSelectionRange(kept.a, kept.b); } }
+      }
+      box.hidden = false;
+    };
     if (tr.sel === "__obj") {   // the project's objective, its five lines
       const ob = tr.obj;
       return put(`<button type="button" class="trx" data-tr="x">Close</button><p class="trl">Objective</p>`
@@ -7486,6 +7515,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     const par = n.parent !== null && tr.nodes.find((x) => x.id === n.parent), figs = n.figs || [], fi = Math.min(tr.figI || 0, Math.max(figs.length - 1, 0)), f = figs[fi];
     const h = `<button type="button" class="trx" data-tr="x">Close</button>${n.question ? `<p class="trl">Question</p>` : ""}<div class="trqh"><h3>${esc(trQ(n))}</h3><button type="button" class="trcp" data-tr="cp" aria-label="Copy this step to paste into a chat">Copy</button></div>`
       + `<p class="trst"><b class="trsb ${trCls(n)}">${trWaits(n) ? "needs you" : TR_WORD[n.state]}</b>${par ? " · " + esc(par.short) : ""}${n.date ? " · " + esc(ppDate(n.date) || n.date) : ""}</p>`
+      + (trFact(n.id) ? `<p class="trst trfa">${esc(trCounts(trFact(n.id)))} · <span class="trago"></span></p>` : "")
+      + (tr.factsErr ? `<p class="trer">${esc(tr.factsErr)}</p>` : "")
       + (n.tried ? `<p class="trl">Method</p><p class="trtx">${esc(n.tried)}</p>` : "")
       + (n.found ? `<p class="trl">Result</p><p class="trtx">${esc(n.found)}</p>` : "")
       + (n.wait ? `<p class="trl">${n.reply ? "You were asked" : "Needs you"}</p><p class="trtx trwait">${esc(n.wait)}</p>`
@@ -7504,6 +7535,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         : `<p class="trnp">No picture for this step yet.</p>`)
       + ((n.note || runs) ? `<p class="trlk">${n.note ? fileA(tr.pj, n.note.replace(/#.*$/, ""), "Details" + (n.note.includes("#") ? ": " + esc(n.note.replace(/^[^#]*#/, "")) : "") + " ›", n.note.includes("#") ? n.note.replace(/^[^#]*#/, "") : "") : ""}${n.note && runs ? " · " : ""}${runs ? "Runs: " + runs : ""}</p>` : "");
     put(h);
+    const ago = box.querySelector(".trago"), f0 = trFact(n.id);
+    if (ago && f0) { const t = trSeen(f0) ? "last " + trSeen(f0) : ""; if (ago.textContent !== t) ago.textContent = t; }   // the age is filled in place: it moves every minute
   }
   async function trObjLoad(name) {   // the objective for the header link (from the project page's data)
     tr.obj = undefined; tr.objErr = "";
@@ -7531,6 +7564,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     $("tree").hidden = false;
     trObjLoad(tr.pj);
     trDraw();
+    if (tr.nodes) trFacts();
     clearInterval(tr.timer); tr.timer = setInterval(() => trProbe(tr.pj), 5000);
     $("tr-back").focus({ preventScroll: true });
   }
