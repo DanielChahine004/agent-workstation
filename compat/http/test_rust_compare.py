@@ -28,3 +28,19 @@ assert rust_compare.conditional(server(["b", "b"]), "a")[0] == 304        # the 
 assert rust_compare.conditional(server(["b", "c", "d", "e"]), "a")[0] == 200   # never the same twice: a difference
 assert rust_compare.conditional(lambda tag: (200, {"etag": tag}, b"body"), "a")[0] == 200   # same tag answered 200: a difference
 print("ok conditional")
+
+# no timer of the server under test may fire during a compare: the upstream poll rewrote the fixture when a run crossed a quarter hour
+import json
+import re
+import tempfile
+from pathlib import Path
+
+src = Path(__file__).resolve().parents[2] / "src" / "web"
+timers = set(re.findall(r'name: "([a-z-]+)",\s*(?:\n\s*)?schedule:', (src / "server.rs").read_text() + (src / "upstream" / "handlers.rs").read_text()))
+assert "upstream" in timers and "health" in timers, timers
+with tempfile.TemporaryDirectory() as d:
+    rust_compare.quiet_timers(Path(d), 1000.0)
+    got = json.loads((Path(d) / "timers.json").read_text())
+# src/web/timers.rs `due`: a timer fires only when `last` is before its latest scheduled time, so a `last` a day ahead never is
+assert set(got) == timers and all(v == {"last": 87400.0} for v in got.values()), got
+print("ok timers")

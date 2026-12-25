@@ -247,6 +247,16 @@ def tail_lines(skipped, differ):
     return out
 
 
+# the in-server timers (web/server.rs `timer_table`, web/upstream/handlers.rs); test_rust_compare.py holds this list to the source
+TIMERS = ("health", "update", "backup", "away-nudge", "upstream")
+
+
+def quiet_timers(state, now):
+    """Stamp every timer as run a day ahead, so none fires while requests are compared: the Python server of the goldens ran none,
+    and a run that crossed :00, :15, :30 or :45 had the upstream poll rewrite the fixture (`upstream.watched: 0 != golden 2`)."""
+    (state / "timers.json").write_text(json.dumps({name: {"last": now + 86400} for name in TIMERS}))
+
+
 def conditional(ask, tag, tries=3):
     """`ask(tag)` -> (status, headers, body) of a conditional request. A 200 under another tag means the version moved between
     the two requests (the usage breakdown is made again every minute, so a slow run meets that): ask again with the new tag, the
@@ -287,6 +297,7 @@ def main():
         if head != gold_commit:
             raise SystemExit(f"rust_compare: the checkout is at {head}, the golden at {gold_commit}")
         fx = make_fixture_state.build(tmp / "fx")
+        quiet_timers(fx / "state", time.time())
         # The Rust server takes the bug ledger as a command line (config `bugs_ledger_cmd`), where Python takes a script path and runs
         # it with its own interpreter: the same stub, run with python3. It is told where the stand-in claude is (Python has the path in
         # its source); a folder next to it is its working folder.
