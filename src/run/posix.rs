@@ -268,8 +268,9 @@ impl Posix {
     fn held_now(p: &Proc) -> Result<u64> {
         match ptable::held(p) {
             Ok(h) => Ok(h),
-            // fallback: a process that has ended since the table was read holds no memory now
-            Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            // fallback: a process that has ended since the table was read holds no memory now (the kernel says "no such file" once
+            // it is reaped and "no such process" before)
+            Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound || source.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) => Ok(0),
             Err(e) => Err(e),
         }
     }
@@ -676,6 +677,20 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert_eq!(be.jobs_held().unwrap(), 0);
+    }
+
+    /// The kernel answers "no such process" (ESRCH), not "no such file", for the memory of one that has ended and is not reaped.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_that_ended_after_the_table_was_read_holds_nothing() {
+        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        let p = ptable::snapshot().unwrap().into_iter().find(|p| p.pid == child.id() as i32).unwrap();
+        child.kill().unwrap();
+        while !ptable::snapshot().unwrap().iter().any(|q| q.pid == p.pid && ptable::is_zombie(q)) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(Posix::held_now(&p).unwrap(), 0);
+        child.wait().unwrap();
     }
 
     #[test]
