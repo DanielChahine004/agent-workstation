@@ -7,7 +7,6 @@ use job::web::http::Req;
 use job::web::plan::{auth::SHADOW_REFUSAL, ledger};
 use job::web::{routes, App};
 use serde_json::{json, Value};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -49,8 +48,7 @@ fn the_gauges_write_nothing_and_run_no_command_that_changes_state_in_shadow_mode
     }
     // a stand-in claude that records every call, and answers `auth status` only
     let exe = bin.join("claude");
-    std::fs::write(&exe, format!("#!/bin/sh\necho \"$@\" >> {}/calls.log\necho '{{\"loggedIn\": true}}'\n", root.display())).unwrap();
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    job::core::exe::write_exe(&exe, format!("#!/bin/sh\necho \"$@\" >> {}/calls.log\necho '{{\"loggedIn\": true}}'\n", root.display()), 0o755).unwrap();
     std::env::set_var("JOBS_STATE", &st);
     std::env::set_var("JOB_CONFIG", root.join("config.toml"));
     std::env::set_var("JOBS_CLAUDE_WSL", &exe);

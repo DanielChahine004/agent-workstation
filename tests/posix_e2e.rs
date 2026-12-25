@@ -331,9 +331,11 @@ fn a_runner_that_ends_at_once_is_an_error_and_the_record_does_not_stay_live() {
 #[test]
 fn readings_of_a_running_job_and_of_the_jobs_slice() {
     let mut fx = Fx::new("readings");
-    // holds 60 MB of touched pages until stopped
-    let id = fx.start("python3 -c \"import time; b = b'x' * (60 * 1024 * 1024); time.sleep(30)\"", json!({}));
+    // holds 60 MB of touched pages until stopped, and says so once they are all touched: the readings are then of memory that
+    // no longer grows between the process table and the per-process files
+    let id = fx.start("python3 -c \"import time; b = b'x' * (60 * 1024 * 1024); print('touched', flush=True); time.sleep(300)\"", json!({}));
     let r = fx.wait(&id, "running", |r| r.state() == "running");
+    fx.wait(&id, "the 60 MB", |_| fx.log(&id).lines().any(|l| l == "touched"));
     let t = Instant::now();
     let s = loop {
         let s = fx.be.stats(&r).expect("a running job's cgroup has readings");
@@ -483,6 +485,12 @@ fn finding_2_memory_shared_after_a_fork_counts_once() {
     assert!(peak > 300e6 && peak < 900e6, "peak {peak} is one copy of the 400 MB, not five: {}", r.to_text());
 }
 
+/// The runner has written down the session of the job's command.
+#[cfg(target_os = "linux")]
+fn command_recorded(fx: &Fx, id: &str) -> bool {
+    fx.state.dir().join("posix").join(format!("{PREFIX}{id}.cmd")).exists()
+}
+
 // Linux only: ends the command by its session id, which the macOS process table does not give
 #[cfg(target_os = "linux")]
 #[test]
@@ -491,8 +499,9 @@ fn finding_3_stop_and_reconcile_end_the_job_when_its_runner_is_gone() {
     let id = fx.start("sleep 301", json!({}));
     let r = fx.wait(&id, "running", |r| r.state() == "running");
     let runner = runner_of_job(&r);
-    // under load the runner can be "running" before its command has forked: wait for the command
-    wait_for("the command to start", 60, || !ptable::descendants(&ptable::snapshot().unwrap(), runner).is_empty());
+    // under load the runner can be "running" before its command has forked, and forked before the runner has written the
+    // command's session down, which is all `stop` and `live` have to find it by once the runner is gone: wait for that record
+    wait_for("the command to start", 60, || command_recorded(&fx, &id) && !ptable::descendants(&ptable::snapshot().unwrap(), runner).is_empty());
     let below = ptable::descendants(&ptable::snapshot().unwrap(), runner);
     kill9(runner);
     wait_for("the runner to end", 60, || !runs(runner));
@@ -505,7 +514,7 @@ fn finding_3_stop_and_reconcile_end_the_job_when_its_runner_is_gone() {
     let id = fx.start("sleep 302", json!({}));
     let r = fx.wait(&id, "running", |r| r.state() == "running");
     let runner = runner_of_job(&r);
-    wait_for("the command to start", 60, || !ptable::descendants(&ptable::snapshot().unwrap(), runner).is_empty());
+    wait_for("the command to start", 60, || command_recorded(&fx, &id) && !ptable::descendants(&ptable::snapshot().unwrap(), runner).is_empty());
     let below = ptable::descendants(&ptable::snapshot().unwrap(), runner);
     kill9(runner);
     wait_for("the runner to end", 60, || !runs(runner));

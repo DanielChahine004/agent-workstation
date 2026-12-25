@@ -752,14 +752,15 @@ mod tests {
         let f = fx("exec_psi_gpu");
         *f.fake.stats.lock().unwrap() = Some(stats);
         *f.probe.2.lock().unwrap() = Some(50.0);
-        f.submit(A, "sleep 1", json!({"gpu": true}));
+        // long enough that a runner held up between starting the command and its first reading still counts 0.8 s of it
+        f.submit(A, "sleep 3", json!({"gpu": true}));
         run(&f.ctx(), A, &Stop::default()).unwrap();
         let r = f.rec(A);
         assert_eq!((r.state(), r.f64("cpu_sec"), r.f64("cpu_wait_sec"), r.f64("cpu_stall_sec")), ("done", Some(1.0), Some(3.0), Some(1.0)), "{}", r.to_text());
         // 50 % of the command's wall time (`ended - started` also holds the setup and the end bookkeeping, so a margin)
         let wall = r.f64("ended").unwrap() - r.f64("started").unwrap();
         let busy = r.f64("gpu_busy_sec").unwrap();
-        // (a loaded machine stretches the wall time but not the 1 s command, so the busy time may only fall short of half the wall time)
+        // (a loaded machine stretches the wall time but not the 3 s command, so the busy time may only fall short of half the wall time)
         assert!(busy > 0.4 && busy < 0.5 * wall + 0.1, "busy {busy} s for {wall} s at 50 %");
         // a job without --gpu has no GPU time: null; no cgroup readings: both waits null
         let f = fx("exec_psi_none");

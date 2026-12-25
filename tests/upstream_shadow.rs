@@ -50,8 +50,7 @@ fn in_shadow_mode_the_upstream_watch_writes_nothing() {
     // the configured ledger command is not run: /api/bugs serves "preview: not run"
     let ran = dir.join("ledger-ran");
     let script = dir.join("ledger.sh");
-    std::fs::write(&script, format!("#!/bin/sh\ntouch {}\necho '{{\"entries\": []}}'\n", ran.display())).unwrap();
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    job::core::exe::write_exe(&script, format!("#!/bin/sh\ntouch {}\necho '{{\"entries\": []}}'\n", ran.display()), 0o755).unwrap();
     let (_, body) = job::web::upstream::ledger::BugLedger::new(Some(script.to_str().unwrap())).get();
     assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"error": "preview: not run"}));
     std::thread::sleep(std::time::Duration::from_millis(300));

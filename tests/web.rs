@@ -146,7 +146,7 @@ fn a_held_job_started_by_post_runs_in_a_test_unit_and_shows_in_the_status() {
     let (code, body) = fx.http("POST", &format!("/api/start/{id}"), &PAGE);
     assert_eq!((code, body.as_str()), (200, format!("started {id}").as_str()));
     fx.wait_state(&id, "running");
-    let unit = Command::new("systemctl").args(["--user", "list-units", "--no-legend", "--plain", "jobrs-test-*"]).output().unwrap();
+    let unit = job::core::userbus::command("systemctl").args(["--user", "list-units", "--no-legend", "--plain", "jobrs-test-*"]).output().unwrap();
     assert!(String::from_utf8_lossy(&unit.stdout).contains(&format!("jobrs-test-{id}.service")), "no test unit for {id}");
     let job = fx.status()["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id.as_str()).cloned().unwrap();
     assert_eq!(job["unit_prefix"], "jobrs-test-");

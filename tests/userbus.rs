@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 struct Fx {
@@ -21,8 +21,7 @@ impl Fx {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
         let fake = dir.join("bin/systemctl");
-        std::fs::write(&fake, format!("#!/bin/sh\necho \"${{XDG_RUNTIME_DIR-unset}} ${{DBUS_SESSION_BUS_ADDRESS-unset}}\" >> {}\necho no-answer >&2\nexit 1\n", dir.join("seen").display())).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        job::core::exe::write_exe(&fake, format!("#!/bin/sh\necho \"${{XDG_RUNTIME_DIR-unset}} ${{DBUS_SESSION_BUS_ADDRESS-unset}}\" >> {}\necho no-answer >&2\nexit 1\n", dir.join("seen").display()), 0o755).unwrap();
         Fx { dir }
     }
 

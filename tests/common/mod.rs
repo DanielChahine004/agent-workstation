@@ -80,7 +80,7 @@ pub fn home_fixture(name: &str) -> Fixture {
 /// True, after printing why, when this machine has no systemd user manager the test can use (a CI runner or a container has
 /// none): the test then returns early and shows up as skipped in the output, not as a failure.
 pub fn skip_without_systemd(test: &str) -> bool {
-    let ok = Command::new("systemctl").args(["--user", "show", "-p", "ControlGroup", "--value", "--", "-.slice"]).output().is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty());
+    let ok = job::core::userbus::command("systemctl").args(["--user", "show", "-p", "ControlGroup", "--value", "--", "-.slice"]).output().is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty());
     if !ok {
         eprintln!("skipped {test}: needs a systemd user manager (systemctl --user), and none answers here");
     }

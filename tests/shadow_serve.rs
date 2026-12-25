@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::Duration;
 
 const HELD: &str = "0101-000001-aaaa";
@@ -75,7 +75,7 @@ fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 
 /// Units whose names start with the test prefix (any state).
 fn test_units() -> String {
-    let o = Command::new("systemctl").args(["--user", "list-units", "jobrs-test-*", "--all", "--plain", "--no-legend"]).output().expect("systemctl runs");
+    let o = job::core::userbus::command("systemctl").args(["--user", "list-units", "jobrs-test-*", "--all", "--plain", "--no-legend"]).output().expect("systemctl runs");
     assert!(o.status.success(), "systemctl list-units: {}", String::from_utf8_lossy(&o.stderr));
     String::from_utf8_lossy(&o.stdout).into_owned()
 }

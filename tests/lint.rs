@@ -144,13 +144,16 @@ fn no_test_data_file_is_ignored_by_git() {
 /// A user-manager call built directly would miss the XDG_RUNTIME_DIR that `core::userbus::command` fills in.
 #[test]
 fn every_user_manager_command_is_built_by_userbus() {
-    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")];
     let mut bad = vec![];
     while let Some(d) = dirs.pop() {
         for e in std::fs::read_dir(d).unwrap() {
             let p = e.unwrap().path();
             if p.is_dir() {
                 dirs.push(p);
+                continue;
+            }
+            if p.ends_with("tests/lint.rs") || p.extension().is_none_or(|x| x != "rs") {
                 continue;
             }
             let text = std::fs::read_to_string(&p).unwrap();
@@ -207,4 +210,69 @@ fn the_config_scan_catches_each_way_in() {
         assert!(!reaches_the_owners_config(text).is_empty(), "accepted: {text}");
     }
     assert!(reaches_the_owners_config("common::job(&d).arg(\"ls\"); common::job_in_home(&h).env_clear(); Posix::new(common::job_path())").is_empty());
+}
+
+/// The first argument of the call that starts at `open` (the index just past its `(`), without a leading `&`.
+fn first_arg(line: &str, open: usize) -> &str {
+    let mut depth = 0;
+    for (i, c) in line[open..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' | ',' if depth == 0 => return line[open..open + i].trim_start_matches('&'),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    line[open..].trim_start_matches('&')
+}
+
+/// Lines of `text` that make a file executable a few lines after this process wrote or copied it: running it can then fail with
+/// "Text file busy" while another thread starts a process. `core::exe::write_exe` writes and sets the mode in one child.
+fn writes_then_runs(text: &str) -> Vec<usize> {
+    let lines: Vec<&str> = text.lines().collect();
+    let arg_of = |l: &str, calls: &[&str]| calls.iter().find_map(|c| l.find(c).map(|i| first_arg(l, i + c.len()).to_string()));
+    (0..lines.len())
+        .filter(|&i| {
+            let l = lines[i];
+            if !["from_mode(0o7", "from_mode(if "].iter().any(|m| l.contains(m)) {
+                return false;
+            }
+            let Some(file) = arg_of(l, &["set_permissions("]) else { return false };
+            // a copy's destination is its second argument, so the whole line is searched for it
+            lines[i.saturating_sub(5)..i].iter().any(|w| arg_of(w, &["fs::write(", " put("]).as_deref() == Some(file.as_str()) || (w.contains("fs::copy(") && w.contains(&format!("&{file})"))))
+        })
+        .map(|i| i + 1)
+        .collect()
+}
+
+#[test]
+fn the_write_then_run_scan_catches_the_forms_that_flaked() {
+    // the stand-ins of web::setup and tests/add_machine.rs, and the copy of tests/versions.rs, as they were when they failed
+    let stub = "std::fs::write(&p, body).unwrap();\nstd::fs::set_permissions(&p, Permissions::from_mode(0o755)).unwrap();";
+    let each = "std::fs::write(bin.join(n), body).unwrap();\nstd::fs::set_permissions(bin.join(n), Permissions::from_mode(0o755)).unwrap();";
+    let copy = "std::fs::copy(lean_build(), &to).unwrap();\nstd::fs::set_permissions(&to, Permissions::from_mode(0o700)).unwrap();";
+    let folder = "std::fs::write(g.join(\"a.md\"), \"x\").unwrap();\nstd::fs::set_permissions(&g, Permissions::from_mode(0o755)).unwrap();";
+    assert_eq!([stub, each, copy, folder].map(|t| writes_then_runs(t).len()), [1, 1, 1, 0]);
+}
+
+#[test]
+fn a_file_that_is_run_is_written_by_write_exe() {
+    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")];
+    let mut bad = vec![];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+                continue;
+            }
+            // exe.rs is the helper itself; versions.rs of the CLI retries a downloaded binary that is busy
+            if p.extension().is_none_or(|x| x != "rs") || p.ends_with("core/exe.rs") || p.ends_with("cli/versions.rs") || p.ends_with("tests/lint.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&p).unwrap();
+            bad.extend(writes_then_runs(&text).into_iter().map(|n| format!("{}:{n}", p.display())));
+        }
+    }
+    assert!(bad.is_empty(), "use core::exe::write_exe for a file that is then run: {bad:#?}");
 }

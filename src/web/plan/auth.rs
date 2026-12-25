@@ -268,26 +268,16 @@ fn wait_exit(child: &Arc<Mutex<std::process::Child>>, limit: Option<Duration>) -
 mod tests {
     use super::super::claude::ClaudeCli;
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
     /// The stand-in claude of the golden capture (compat/http/make_fixture_state.py STUB_SH), whose answers the golden files record.
     const STUB: &str = include_str!("../../../compat/plan/claude_stub.sh");
 
-    /// An executable written under a temporary name and renamed into place: a file that stays open for writing in another test
-    /// thread's fork is "text file busy" when run, a new file is not.
-    fn put_exe(path: &std::path::Path, text: &str) {
-        let tmp = path.with_extension("new");
-        std::fs::write(&tmp, text).unwrap();
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::rename(&tmp, path).unwrap();
-    }
-
     fn setup(name: &str) -> (CliAuth, PathBuf) {
         let d = crate::core::testutil::scratch(&format!("plan-auth-{name}"));
         std::fs::create_dir_all(d.join("bin")).unwrap();
         let exe = d.join("bin/claude");
-        put_exe(&exe, STUB);
+        crate::core::exe::write_exe(&exe, STUB, 0o755).unwrap();
         let claude = ClaudeCli { exe: exe.display().to_string(), cwd: d.join("work") };
         (CliAuth::new(Arc::new(claude), super::super::real_clock()), d)
     }
@@ -338,7 +328,7 @@ mod tests {
         assert_eq!(a.check(false), Some(false), "the reading is five minutes old at most");
         assert_eq!(a.check(true), Some(true));
         let before = fallback::count();
-        put_exe(&d.join("bin/claude"), "#!/bin/sh\necho not json\n");
+        crate::core::exe::write_exe(&d.join("bin/claude"), "#!/bin/sh\necho not json\n", 0o755).unwrap();
         assert_eq!(a.check(true), Some(true), "the last answer stays");
         assert!(fallback::count() > before, "and the failure is counted");
         // the status says the check failed (the block has no `error` key while the checks work)
@@ -346,7 +336,7 @@ mod tests {
         assert_eq!(s["logged_in"], true);
         assert!(s["error"]["why"].as_str().unwrap().contains("no JSON"), "{s}");
         assert!(s["error"]["t"].is_f64());
-        put_exe(&d.join("bin/claude"), STUB);
+        crate::core::exe::write_exe(&d.join("bin/claude"), STUB, 0o755).unwrap();
         a.check(true);
         assert!(a.snapshot().get("error").is_none(), "a good check clears it");
     }

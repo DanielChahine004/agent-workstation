@@ -116,7 +116,7 @@ impl Drop for Fx {
     fn drop(&mut self) {
         // Stop only the units this test made.
         for id in &self.ids {
-            let _ = std::process::Command::new("systemctl").args(["--user", "stop", &self.be.unit(id)]).output();
+            let _ = job::core::userbus::command("systemctl").args(["--user", "stop", &self.be.unit(id)]).output();
         }
     }
 }

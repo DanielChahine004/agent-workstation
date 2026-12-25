@@ -712,13 +712,11 @@ impl Runner for Arc<Recorder> {
 }
 
 fn binary(d: &Path, name: &str, elf: bool, exe: bool) {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(d).unwrap();
     let f = d.join(name);
     let mut b = if elf { b"\x7fELF".to_vec() } else { b"#!/bin".to_vec() };
     b.extend([0u8; 8]);
-    std::fs::write(&f, b).unwrap();
-    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(if exe { 0o755 } else { 0o644 })).unwrap();
+    crate::core::exe::write_exe(&f, b, if exe { 0o755 } else { 0o644 }).unwrap();
 }
 
 const ENV3: [(&str, &str); 4] = [("HOME", "/h"), ("PATH", "/p"), ("USER", "u"), ("XDG_RUNTIME_DIR", "/run/user/1")];

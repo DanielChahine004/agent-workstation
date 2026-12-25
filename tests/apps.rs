@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 struct Fx {
@@ -409,7 +409,7 @@ fn job_app_new_and_ls() {
 // ---------------------------------------------------------------- the systemd runner
 
 fn unit_active(unit: &str) -> bool {
-    Command::new("systemctl").args(["--user", "is-active", "--quiet", unit]).status().unwrap().success()
+    job::core::userbus::command("systemctl").args(["--user", "is-active", "--quiet", unit]).status().unwrap().success()
 }
 
 // Linux only: systemd
@@ -423,7 +423,7 @@ fn an_always_command_is_a_systemd_user_unit_that_goes_with_its_folder() {
     fx.wait("the unit is active", 20, || unit_active(unit).then_some(()));
     let (c, _, b) = fx.get("/apps/sample/api/ping");
     assert_eq!(c, 200, "{b}");
-    let show = Command::new("systemctl").args(["--user", "show", "-p", "Slice", "-p", "WorkingDirectory", unit]).output().unwrap();
+    let show = job::core::userbus::command("systemctl").args(["--user", "show", "-p", "Slice", "-p", "WorkingDirectory", unit]).output().unwrap();
     let show = String::from_utf8_lossy(&show.stdout).into_owned();
     assert!(!show.contains("jobs-proj.slice") && !show.contains("jobs.slice"), "no slice of the jobs' own: {show}");
     assert!(show.contains("WorkingDirectory=") && show.contains("apps/sample"), "{show}");

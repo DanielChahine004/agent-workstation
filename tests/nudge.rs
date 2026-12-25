@@ -697,10 +697,8 @@ fn the_courier_sends_through_the_nudge_delivery_and_tells_the_outcome() {
 // ---------------------------------------------------------------- the real runner, with a stand-in program
 
 fn script(dir: &Path, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join("claude-stand-in");
-    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    job::core::exe::write_exe(&p, format!("#!/bin/sh\n{body}\n"), 0o755).unwrap();
     p
 }
 

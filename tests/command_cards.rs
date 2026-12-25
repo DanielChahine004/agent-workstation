@@ -405,8 +405,8 @@ fn a_command_over_its_time_is_stopped_and_a_lost_run_is_failed() {
     git(&f.repo, &["remote", "add", "o", f.dir.join("bare").to_str().unwrap()]);
     git(&f.repo, &["init", "-q", "--bare", f.dir.join("bare").to_str().unwrap()]);
     let hook = f.repo.join(".git/hooks/pre-push");
-    put(&hook, "#!/bin/sh\nsleep 30\n");
-    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    job::core::exe::write_exe(&hook, "#!/bin/sh\nsleep 30\n", 0o755).unwrap();
     let r = f.file("git push o HEAD:refs/heads/x").unwrap();
     let (_, j) = f.store().claim(r["id"].as_str().unwrap(), &shown_hash(&r).unwrap(), 1000.0).unwrap();
     let e = job::cmdcard::run::run(&j, 0.2).unwrap();

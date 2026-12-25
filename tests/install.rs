@@ -474,9 +474,7 @@ fn fake_systemctl(fx: &Fx) -> String {
     let bin = fx.dir.join("fakebin");
     std::fs::create_dir_all(&bin).unwrap();
     let f = bin.join("systemctl");
-    std::fs::write(&f, "#!/bin/sh\ncase \"$*\" in *disable*) echo 'Failed to disable unit: Unit file jobs-dashboard.service does not exist.' >&2; exit 1 ;; esac\nexit 0\n").unwrap();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut f.metadata().unwrap().permissions(), 0o755);
-    std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    job::core::exe::write_exe(&f, "#!/bin/sh\ncase \"$*\" in *disable*) echo 'Failed to disable unit: Unit file jobs-dashboard.service does not exist.' >&2; exit 1 ;; esac\nexit 0\n", 0o755).unwrap();
     format!("{}:/usr/bin", bin.display())
 }
 
@@ -676,9 +674,7 @@ fn fake_curl(fx: &Fx) -> PathBuf {
     let bin = fx.dir.join("fakebin");
     std::fs::create_dir_all(&bin).unwrap();
     let c = bin.join("curl");
-    std::fs::write(&c, format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 22\n", fx.dir.join("curl_args.txt").display())).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&c, std::fs::Permissions::from_mode(0o755)).unwrap();
+    job::core::exe::write_exe(&c, format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 22\n", fx.dir.join("curl_args.txt").display()), 0o755).unwrap();
     bin
 }
 

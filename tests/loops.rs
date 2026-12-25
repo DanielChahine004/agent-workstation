@@ -5,7 +5,6 @@ mod common;
 
 use serde_json::{json, Value};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
 
@@ -43,8 +42,7 @@ impl Fx {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
         let f = Fx { dir };
-        f.write("bin/claude", STUB);
-        std::fs::set_permissions(f.dir.join("bin/claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        job::core::exe::write_exe(&f.dir.join("bin/claude"), STUB, 0o755).unwrap();
         f.write("concerns.md", "CONCERN-TOKEN: be rigorous.\n");
         f.config(true);
         f.write("Code/alpha/CLAUDE.md", "# Alpha\n\n## Objective\nObjective: OBJ-TOKEN.\nConstraints: none.\nMeasures: speed.\nDone: x.\n\n## Other\nNOT-THIS\n");
@@ -568,14 +566,27 @@ fn an_hour_old_switch_with_no_call_is_written_off() {
     assert!(r["expired_t"].as_f64().unwrap() >= unix_now() - 60.0, "{r}");
 }
 
+/// A project folder whose plan cannot be read: a scan of the projects names it on stderr, so a silent hook read none of them.
+/// (A time limit on the hook failed by chance on a loaded machine.)
+fn trap(f: &Fx) {
+    std::fs::create_dir_all(f.dir.join("Code/trap")).unwrap();
+    std::fs::write(f.dir.join("Code/trap/correspondence.md"), b"## S\n\xff\n").unwrap();
+}
+
+/// The stop hook lets the session stop and reads no project: nothing about `trap`.
+fn stops_unread(f: &Fx, input: &Value) {
+    let o = f.cmd(&["loop", "hook", "stop"], &[], &input.to_string());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success() && o.stdout.is_empty(), "{err}");
+    assert!(!err.contains("trap"), "the hook read the other projects: {err}");
+}
+
 #[test]
 fn hooks_are_quick_with_no_loop() {
     let f = Fx::new("quick");
-    let t = std::time::Instant::now();
-    assert_eq!(f.stop(), None);
-    assert!(t.elapsed().as_millis() < 100, "{:?}", t.elapsed());
+    trap(&f);
+    stops_unread(&f, &f.input(json!({})));
 }
-
 
 // ---- approve ----
 
@@ -922,16 +933,8 @@ fn a_waiting_job_past_the_end_is_not_continued() {
 #[test]
 fn an_unlooped_session_reads_only_the_looped_projects() {
     let f = on("unlooped", json!([]), json!([]));
-    // 3000 other projects: scanning them for a session no looped project names takes far longer than the limit
-    let heading = "## S\n<!-- session: 00000000-0000-4000-8000-000000000001 -->\nNow: x\n".repeat(20);
-    for i in 0..3000 {
-        std::fs::create_dir_all(f.dir.join(format!("Code/p{i}"))).unwrap();
-        f.write(&format!("Code/p{i}/correspondence.md"), &heading);
-    }
-    let input = f.input(json!({"cwd": f.dir.join("Code")}));
-    let t = std::time::Instant::now();
-    assert_eq!(f.hook("stop", &input, &[]), None);
-    assert!(t.elapsed().as_millis() < 100, "{:?}", t.elapsed());
+    trap(&f);
+    stops_unread(&f, &f.input(json!({"cwd": f.dir.join("Code")})));
 }
 
 #[test]
@@ -964,7 +967,7 @@ fn a_damaged_loops_file_is_set_aside_by_off_all() {
 
 fn slow_stub(f: &Fx, before_answer: &str) {
     let stub = STUB.replace("q = s[role]\n", &format!("q = s[role]\n{before_answer}\n"));
-    f.write("bin/claude", &stub);
+    job::core::exe::write_exe(&f.dir.join("bin/claude"), &stub, 0o755).unwrap();
 }
 
 #[test]

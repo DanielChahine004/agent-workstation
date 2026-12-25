@@ -332,8 +332,7 @@ mod tests {
     fn stub(dir: &Path, name: &str, script: &str) {
         std::fs::create_dir_all(dir).unwrap();
         let p = dir.join(name);
-        std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::core::exe::write_exe(&p, format!("#!/bin/sh\n{script}\n"), 0o755).unwrap();
     }
 
     fn search(dirs: &[&Path], app: &Path) -> Search {

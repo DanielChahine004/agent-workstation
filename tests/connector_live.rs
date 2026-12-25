@@ -39,11 +39,7 @@ cmd = json.loads(argv[argv.index("--settings") + 1])["hooks"]["PreToolUse"][0]["
 subprocess.run(cmd, shell=True, input=json.dumps({"tool_name": "SendMessage", "tool_input": {"to": title, "message": msg}}), text=True, stdout=subprocess.DEVNULL)
 print("SENT " + title)
 "#;
-    std::fs::write(&claude, script).unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    job::core::exe::write_exe(&claude, script, 0o755).unwrap();
     std::fs::create_dir_all(d.join("state")).unwrap();
     let alpha = fixture.home.join("Code/alpha");
     std::fs::write(alpha.join("readme.txt"), "alpha readme\n").unwrap();

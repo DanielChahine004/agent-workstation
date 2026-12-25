@@ -114,10 +114,8 @@ fn run_voice(mode: &str) -> (Value, Value) {
     std::fs::create_dir_all(dir.join("state")).unwrap();
     std::fs::create_dir_all(dir.join("Code")).unwrap();
     let claude = dir.join("claude");
-    std::fs::write(&claude, STAND_IN).unwrap();
+    job::core::exe::write_exe(&claude, STAND_IN, 0o755).unwrap();
     std::fs::write(dir.join("mode"), mode).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\nclaude_cmd = \"{1}\"\n", dir.display(), claude.display());
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();

@@ -406,9 +406,7 @@ fn a_damaged_auto_held_file_is_an_error_and_a_missing_one_is_off() {
 fn an_unported_command_runs_in_the_configured_python_cli_with_a_logged_fallback() {
     let fx = Fx::new("pycli");
     let stand_in = fx.work.join("pycli.sh");
-    std::fs::write(&stand_in, "#!/bin/sh\necho \"args: $*\"\necho \"state: $JOBS_STATE\"\nexit 3\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).unwrap();
+    job::core::exe::write_exe(&stand_in, "#!/bin/sh\necho \"args: $*\"\necho \"state: $JOBS_STATE\"\nexit 3\n", 0o755).unwrap();
     for cmd in ["connector", "upstream", "approval", "workflows", "plan", "page", "nudge", "watchdog", "backup"] {
         let mut c = fx.cmd(&[cmd, "news", "--mark"]);
         // a command line: the program, then its own leading arguments

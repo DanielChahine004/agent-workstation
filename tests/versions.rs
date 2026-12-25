@@ -141,7 +141,7 @@ impl Machine {
 
     fn install_copy(&self) -> PathBuf {
         let p = self.home.join(".local/bin/job");
-        std::fs::copy(lean_build(), &p).unwrap();
+        job::core::exe::write_exe(&p, std::fs::read(lean_build()).unwrap(), 0o755).unwrap();
         p
     }
 
@@ -785,7 +785,7 @@ fn install_systemd<'a>(m: &'a Machine, extra: &[(&str, &str)]) -> (SystemdMachin
 }
 
 fn sctl(args: &[&str]) -> std::process::Output {
-    Command::new("systemctl").arg("--user").args(args).output().unwrap()
+    job::core::userbus::command("systemctl").arg("--user").args(args).output().unwrap()
 }
 
 #[test]
@@ -850,14 +850,10 @@ fn a_switch_whose_process_died_is_rolled_back_by_the_next_switch_and_not_called_
     // a switch that wrote its record, moved the link to a binary that was never checked, and was killed
     let from = vd.join("_local/source/old-00000000/job");
     std::fs::create_dir_all(from.parent().unwrap()).unwrap();
-    std::fs::copy(lean_build(), &from).unwrap();
+    job::core::exe::write_exe(&from, std::fs::read(lean_build()).unwrap(), 0o755).unwrap();
     let to = vd.join("x/y/v9.9.9/job");
     std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-    std::fs::write(&to, script("v9.9.9", "1")).unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    job::core::exe::write_exe(&to, script("v9.9.9", "1"), 0o755).unwrap();
     std::fs::remove_file(m.installed()).unwrap();
     std::os::unix::fs::symlink(&to, m.installed()).unwrap();
     std::fs::write(vd.join("pending.json"), json!({"from": from.display().to_string(), "to": to.display().to_string(), "previous_before": null, "at": 1.0}).to_string()).unwrap();
@@ -936,18 +932,8 @@ fn the_failed_update_is_not_tried_again_and_a_services_check_sees_a_dead_memory_
     // services_up: a pid file whose process runs from the install path passes, a dead one fails
     let exe = m.dir.join("bin/job");
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-    std::fs::copy("/bin/sleep", &exe).unwrap();
-    // a file just copied is "text file busy" while another test thread's fork still holds its write descriptor: try again briefly
-    let mut tries = 0;
-    let mut child = loop {
-        match Command::new(&exe).arg("300").spawn() {
-            Err(e) if e.raw_os_error() == Some(26) && tries < 100 => {
-                tries += 1;
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            r => break r.unwrap(),
-        }
-    };
+    job::core::exe::write_exe(&exe, std::fs::read("/bin/sleep").unwrap(), 0o755).unwrap();
+    let mut child = Command::new(&exe).arg("300").spawn().unwrap();
     let pidfile = m.dir.join("memguard.pid");
     std::fs::write(&pidfile, child.id().to_string()).unwrap();
     let man = job::cli::install::Manifest { kind: job::cli::install::Kind::Posix, exe: exe.clone(), pids: vec![("memguard".into(), pidfile)], units: vec![] };

@@ -6,7 +6,6 @@
 
 mod common;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -91,8 +90,7 @@ fn shared_bin() -> PathBuf {
             ("pixi", PIXI),
         ];
         for (name, body) in files {
-            std::fs::write(d.join(name), body).unwrap();
-            std::fs::set_permissions(d.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            job::core::exe::write_exe(&d.join(name), body, 0o755).unwrap();
         }
         d
     })

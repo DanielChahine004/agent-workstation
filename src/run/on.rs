@@ -1148,7 +1148,6 @@ mod tests {
 
     use super::*;
     use crate::core::testutil::scratch;
-    use std::os::unix::fs::PermissionsExt;
 
     /// A machine whose pixi runs the command as given, and a shell runner that calls the stand-in ssh; for the detached-run tests.
     fn detached_fx(name: &str) -> (Fx, Machine, PathBuf, impl Fn(&str, &str) -> std::process::Output) {
@@ -1157,8 +1156,7 @@ mod tests {
         fake_ssh(&f.dir, "remote", &remote);
         let m = Machine { ssh: "remote".into(), ..f.machine() };
         std::fs::create_dir_all(remote.join(".pixi/bin")).unwrap();
-        std::fs::write(remote.join(".pixi/bin/pixi"), "#!/bin/bash\nshift 5\nexec \"$@\"\n").unwrap();
-        std::fs::set_permissions(remote.join(".pixi/bin/pixi"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::core::exe::write_exe(&remote.join(".pixi/bin/pixi"), "#!/bin/bash\nshift 5\nexec \"$@\"\n", 0o755).unwrap();
         let wrap = format!("ssh() {{ bash {} \"$@\"; }}; ", f.ssh.display());
         let run = move |cmd: &str, id: &str| Command::new("bash").arg("-c").arg(format!("{wrap}{cmd}")).env("JOB_ID", id).output().unwrap();
         (f, m, remote, run)
@@ -1597,7 +1595,7 @@ mod tests {
         // the machine's pixi
         let pixi = remote.join("pixi.sh");
         std::fs::write(&pixi, "[ \"$1 $2 $3 $4\" = \"run --frozen --no-install --manifest-path\" ] || exit 9\nshift 5\nexec \"$@\"\n").unwrap();
-        std::fs::write(remote.join(".pixi/bin/pixi"), format!("#!/bin/bash\nexec bash {} \"$@\"\n", pixi.display())).unwrap();
+        crate::core::exe::write_exe(&remote.join(".pixi/bin/pixi"), format!("#!/bin/bash\nexec bash {} \"$@\"\n", pixi.display()), 0o755).unwrap();
         let wrap = format!("ssh() {{ bash {} \"$@\"; }}; ", f.ssh.display());
         let n = std::cell::Cell::new(0);
         // each call is a job of its own, with its own run folder
@@ -1605,7 +1603,6 @@ mod tests {
             n.set(n.get() + 1);
             Command::new("bash").arg("-c").arg(format!("{wrap}{cmd}")).env("JOB_ID", format!("1220-000000-{:04}", n.get())).output().unwrap()
         };
-        std::fs::set_permissions(remote.join(".pixi/bin/pixi"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let cmd = remote_command(&m, "~/w/h_abc", "proj", 12, &["echo $HOME $JOB_CODE $OMP_NUM_THREADS; pwd; echo \"it's here\"".into()], 5, &Asks::default());
         let r = run(&cmd);
         assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
@@ -1727,8 +1724,7 @@ mod tests {
         let bin = dir.join("fakebin");
         std::fs::create_dir_all(&bin).unwrap();
         for (name, body) in fakes {
-            std::fs::write(bin.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::core::exe::write_exe(&bin.join(name), format!("#!/bin/sh\n{body}\n"), 0o755).unwrap();
         }
         bin
     }

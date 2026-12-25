@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 struct Fx {
@@ -239,7 +239,7 @@ fn a_cross_site_request_does_not_start_a_while_open_command() {
 fn a_second_server_does_not_stop_the_first_servers_command() {
     let a = Fx::with_backend("units_a", "systemd", |apps, _| copy_sample(&apps.join("sample"), free_port(), "always"));
     let unit = format!("{}sample.service", job::web::apps::run::unit_prefix(&a.dir.join("state/apps")).replace("jobapp-", "jobrs-test-app-"));
-    let active = |u: &str| Command::new("systemctl").args(["--user", "is-active", "--quiet", u]).status().unwrap().success();
+    let active = |u: &str| job::core::userbus::command("systemctl").args(["--user", "is-active", "--quiet", u]).status().unwrap().success();
     a.wait("the first server's unit is active", 20, || active(&unit).then_some(()));
     let _b = Fx::with_backend("units_b", "systemd", |_, _| {}); // empty apps folder, its own state
     std::thread::sleep(Duration::from_secs(9)); // three passes of the second server's loop
@@ -567,7 +567,7 @@ fn a_killed_server_takes_its_systemd_units_with_it() {
     let mut fx = Fx::with_backend("units_left", "systemd", |apps, _| grandchild_app(apps));
     let unit = format!("{}gc.service", job::web::apps::run::unit_prefix(&fx.dir.join("state/apps")).replace("jobapp-", "jobrs-test-app-"));
     assert!(unit.starts_with("jobrs-test-app-"), "test units only: {unit}");
-    let active = |u: &str| Command::new("systemctl").args(["--user", "is-active", "--quiet", u]).status().unwrap().success();
+    let active = |u: &str| job::core::userbus::command("systemctl").args(["--user", "is-active", "--quiet", u]).status().unwrap().success();
     fx.wait("the unit runs", 30, || active(&unit).then_some(()));
     let pid = fx.wait("the grandchild runs", 30, || gc_pid(&fx));
     fx.server.kill().unwrap();
@@ -577,7 +577,7 @@ fn a_killed_server_takes_its_systemd_units_with_it() {
         !active(&unit)
     });
     // clean up first: these are this test's own units
-    let _ = Command::new("systemctl").args(["--user", "stop", &unit]).status();
+    let _ = job::core::userbus::command("systemctl").args(["--user", "stop", &unit]).status();
     assert!(ended, "the unit outlived its killed server");
     assert!(gone_within(pid, 15), "the grandchild outlived the unit");
 }

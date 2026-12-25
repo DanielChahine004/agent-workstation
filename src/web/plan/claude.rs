@@ -128,14 +128,12 @@ impl Claude for ClaudeCli {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     fn script(name: &str, body: &str) -> (ClaudeCli, PathBuf) {
         let d = crate::core::testutil::scratch(&format!("plan-claude-{name}"));
         let exe = d.join("claude");
-        std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::core::exe::write_exe(&exe, format!("#!/bin/sh\n{body}\n"), 0o755).unwrap();
         (ClaudeCli { exe: exe.display().to_string(), cwd: d.join("work") }, d)
     }
 

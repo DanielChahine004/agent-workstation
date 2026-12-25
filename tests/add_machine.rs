@@ -6,7 +6,6 @@ mod common;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
@@ -49,8 +48,7 @@ impl Fx {
             std::fs::create_dir_all(d).unwrap();
         }
         for (n, body) in [("ssh-keygen", KEYGEN), ("ssh-copy-id", COPYID), ("ssh", SSH)] {
-            std::fs::write(bin.join(n), body).unwrap();
-            std::fs::set_permissions(bin.join(n), std::fs::Permissions::from_mode(0o755)).unwrap();
+            job::core::exe::write_exe(&bin.join(n), body, 0o755).unwrap();
         }
         let cfg = dir.join("config.toml");
         std::fs::write(&cfg, extra_config).unwrap();

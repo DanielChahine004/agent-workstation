@@ -238,9 +238,7 @@ mod tests {
         let e = f.version().unwrap_err();
         assert!(e.contains("not installed") && e.contains("Setup page"), "{e}");
         let exe = bin.join("claude");
-        std::fs::write(&exe, "#!/bin/sh\necho 2.1.9 '(Claude Code)'\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::core::exe::write_exe(&exe, "#!/bin/sh\necho 2.1.9 '(Claude Code)'\n", 0o755).unwrap();
         assert!(f.version().unwrap().contains("2.1.9"), "a Claude Code installed after start is used without a restart");
     }
 

@@ -5,7 +5,6 @@
 mod common;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
@@ -26,8 +25,7 @@ impl Server {
         let log = dir.join("calls.log");
         for p in ["claude", "gh", "ssh", "git"] {
             let exe = dir.join("bin").join(p);
-            std::fs::write(&exe, format!("#!/bin/sh\necho \"{p} $*\" >> '{}'\nexit 1\n", log.display())).unwrap();
-            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            job::core::exe::write_exe(&exe, format!("#!/bin/sh\necho \"{p} $*\" >> '{}'\nexit 1\n", log.display()), 0o755).unwrap();
         }
         let mut c = common::job(&dir);
         c.args(["serve", "--port", "0"])
