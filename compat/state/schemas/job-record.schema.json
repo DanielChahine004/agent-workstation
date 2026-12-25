@@ -178,13 +178,17 @@
    "type": "integer",
    "description": "bytes; the most anon + shmem the memory guard sampled"
   },
-  "mem_reserve": {
+  "mem_reserve_why": {
    "type": "string",
    "description": "what history sized the job at, and why"
   },
   "mem_need": {
    "type": "integer",
-   "description": "bytes assumed at start"
+   "description": "bytes it may come to hold, for the memory guard: --mem, else the older estimate"
+  },
+  "mem_reserve": {
+   "type": "integer",
+   "description": "bytes admission counts a just-started job at"
   },
   "cgroup": {
    "type": [

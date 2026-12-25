@@ -452,8 +452,8 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     // an --on job holds only its ssh client here: no PC memory check
     let on_name = rec.str("on").filter(|o| !o.is_empty()).map(String::from);
     let is_on = on_name.is_some();
-    let mem_wait = if is_on { Some(on::ON_MEM) } else { memcheck::wait_for_memory(state, ctx.be, ctx.probe, id, &rec, ctx.cfg.backfill, memcheck::SizeRule::of(ctx.cfg), &|| stop.is_set(), ctx.timing.mem_wait)? };
-    let need = match mem_wait {
+    let mem_wait = if is_on { Some((memcheck::StatedNeed(on::ON_MEM), memcheck::Reservation(on::ON_MEM))) } else { memcheck::wait_for_memory(state, ctx.be, ctx.probe, id, &rec, ctx.cfg.backfill, memcheck::SizeRule::of(ctx.cfg), &|| stop.is_set(), ctx.timing.mem_wait)? };
+    let (stated, reserved) = match mem_wait {
         Some(n) => n,
         None => {
             let note = stop_note(state, id, "while waiting for memory")?;
@@ -517,7 +517,8 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             r.set("started", started);
             r.set("cgroup", cg.clone());
             r.set("unit_pid", pid);
-            r.set("mem_need", need);
+            r.set(memcheck::MEM_NEED_KEY, stated.0);
+            r.set(memcheck::MEM_RESERVE_KEY, reserved.0);
             r.remove("mem_admitted");
             r.remove("mem_claim");
             r.remove("backfill_start");
@@ -1579,14 +1580,47 @@ mod tests {
         f.submit(A, "true", json!({"mem_limit": "6G", "name": "gate"}));
         run(&f.ctx(), A, &Stop::default()).unwrap();
         let r = f.rec(A);
-        assert_eq!(r.i64("mem_need"), Some(5 << 28), "{}", r.to_text());
-        assert_eq!(r.str("mem_reserve"), Some("reserves 1.2 GB (1.25 x the largest of 1 past run); limit 6.0 GB"), "{}", r.to_text());
+        assert_eq!((r.i64("mem_need"), r.i64("mem_reserve")), (Some(6 << 30), Some(5 << 28)), "{}", r.to_text());
+        assert_eq!(r.str("mem_reserve_why"), Some("reserves 1.2 GB (1.25 x the largest of 1 past run); limit 6.0 GB"), "{}", r.to_text());
         assert_eq!(r.str("mem_limit"), Some("6G"), "the kill limit is unchanged");
         // the switch off: as before
         let f = fx_env("exec_history_off", &[("JOB_RESERVE_FROM_HISTORY", "false")]);
         f.submit(B, "true", json!({"state": "done", "mem_limit": "6G", "name": "gate", "held_peak": 1u64 << 30, "ended": 5.0}));
         f.submit(A, "true", json!({"mem_limit": "6G", "name": "gate"}));
         run(&f.ctx(), A, &Stop::default()).unwrap();
-        assert_eq!((f.rec(A).i64("mem_need"), f.rec(A).get("mem_reserve")), (Some(6 << 30), None), "{}", f.rec(A).to_text());
+        assert_eq!((f.rec(A).i64("mem_reserve"), f.rec(A).get("mem_reserve_why")), (Some(6 << 30), None), "{}", f.rec(A).to_text());
+    }
+
+    /// The runner's record of a job with history, then frozen by the guard: does the guard resume it?
+    fn thawed_after_a_run(name: &str, switch: &str) -> bool {
+        const G: u64 = 1 << 30;
+        let mut f = fx_env(name, &[("JOB_RESERVE_FROM_HISTORY", switch)]);
+        f.submit(B, "true", json!({"state": "done", "mem_limit": "6G", "name": "gate", "held_peak": G, "ended": 5.0}));
+        f.submit(A, "true", json!({"mem_limit": "6G", "name": "gate"}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        let now = when::now();
+        f.state.update_job(A, |r| {
+            r.set("state", "paused");
+            r.set("paused_at", now - 20.0);
+            r.set("paused_from", "running");
+            r.set("auto_paused", json!({"t": now - 20.0, "reason": "x", "slice_bytes": 1}));
+        })
+        .unwrap();
+        // another job runs beside it; the jobs hold 8 of the 10 GB cap, so 5 GB more (--mem less what it holds) does not fit
+        const R: &str = "1217-120000-aa03";
+        f.submit(R, "true", json!({"state": "running", "started": now - 30.0, "cgroup": "/r"}));
+        f.fake.cap = 10 * G;
+        f.fake.set_used(8 * G);
+        f.fake.active.lock().unwrap().insert(A.into());
+        f.fake.cg_held.lock().unwrap().extend([(f.fake.cgroup.clone(), G), ("/r".to_string(), 7 * G)]);
+        crate::run::memguard::Guard::new().step(&f.state, &f.fake, now).unwrap();
+        let acts = f.fake.acts.lock().unwrap().clone();
+        acts.contains(&format!("thaw:{A}"))
+    }
+
+    #[test]
+    fn history_does_not_change_when_the_guard_resumes_a_job() {
+        assert!(!thawed_after_a_run("exec_thaw_off", "false"), "as before: --mem is what it may come to hold");
+        assert!(!thawed_after_a_run("exec_thaw_on", "true"), "the same with history");
     }
 }

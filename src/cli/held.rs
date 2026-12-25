@@ -249,7 +249,7 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
                     if page { format!("{why}; try again later") } else { format!("refused: {why}. Retry later, or start anyway with --force-mem.") },
                 ));
             }
-            admitted += need.0;
+            admitted += need.0 .0;
         }
     }
     let (now, bid) = (when::now(), platform::boot_id()?);

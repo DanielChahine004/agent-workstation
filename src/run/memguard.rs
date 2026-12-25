@@ -23,7 +23,7 @@
 
 use super::backend::Backend;
 use super::control::{pause_job, py_round, resume_guard_paused};
-use super::memcheck::{held_peak, HISTORY_MARGIN, mem_limit, HeldBytes, HELD_PEAK_KEY};
+use super::memcheck::{held_peak, mem_limit, HeldBytes, StatedNeed, HELD_PEAK_KEY, HISTORY_MARGIN, MEM_NEED_KEY};
 use super::oom::gb;
 use crate::cli::status::log_progress;
 use crate::core::record::JobRecord;
@@ -457,16 +457,16 @@ fn freezes(j: &JobRecord, now: f64) -> i64 {
     j.i64("guard_freezes").unwrap_or(0)
 }
 
-/// What the job may come to hold: what its start recorded as its need, else its `--mem`.
-fn need(j: &JobRecord) -> u64 {
+/// What the job may come to hold: the stated need its start recorded, else its `--mem`. Never the reservation admission uses.
+fn need(j: &JobRecord) -> StatedNeed {
     // fallback: a job with neither is not expected to take more than it holds
-    j.f64("mem_need").map(|n| n as u64).or_else(|| mem_limit(j)).unwrap_or(0)
+    StatedNeed(j.f64(MEM_NEED_KEY).map(|n| n as u64).or_else(|| mem_limit(j)).unwrap_or(0))
 }
 
 /// What the job may still take beyond the `held` it has now. One that has outgrown its stated need is judged by what it
 /// holds, as a new run is sized: up to [`HISTORY_MARGIN`] x that, at most its `--mem`.
 fn may_take(j: &JobRecord, held: u64) -> u64 {
-    let stated = need(j);
+    let StatedNeed(stated) = need(j);
     if stated == 0 || held < stated {
         return stated.saturating_sub(held);
     }
@@ -1427,11 +1427,13 @@ mod tests {
     }
 
     /// A is frozen holding 4 GB though its stated need was 2 GB; the jobs hold 8.8 of the 10 GB cap (the room ends at 9.5).
-    fn outgrown(name: &str, limit: &str) -> (Fx, Vec<String>) {
+    fn outgrown(name: &str, limit: Option<&str>) -> (Fx, Vec<String>) {
         let mut f = fx(name);
         f.paused(A, 100.0, 900.0);
         f.set(A, "mem_need", json!(2 * GB));
-        f.set(A, "mem_limit", json!(limit));
+        if let Some(limit) = limit {
+            f.set(A, "mem_limit", json!(limit));
+        }
         f.held(A, 4 * GB);
         f.job(R, "running", 200.0);
         f.cpu(R, 1.0);
@@ -1446,11 +1448,11 @@ mod tests {
     #[test]
     fn a_job_that_outgrew_its_need_is_not_taken_to_need_nothing_more() {
         // it may grow to 1.25 x the 4 GB it holds: 1 GB more, and 9.8 is over 9.5
-        let (f, out) = outgrown("mg-outgrown", "8G");
+        let (f, out) = outgrown("mg-outgrown", None);
         assert!(thawed(&out).is_empty(), "{out:?}");
         assert!(f.rec(A).str("wait_note").expect("a note").contains("may still take 1.0 GB"), "{}", f.rec(A).to_text());
         // at its --mem it can take no more, so it fits
-        let (_, out) = outgrown("mg-outgrown-capped", "4G");
+        let (_, out) = outgrown("mg-outgrown-capped", Some("4G"));
         assert_eq!(thawed(&out), [A], "{out:?}");
     }
 }

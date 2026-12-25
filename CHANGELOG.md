@@ -4,6 +4,7 @@
 
 - A job run as a shell line (`bash -c`, `;`, `&&`, `|`) is named after the first program it runs, past loops, conditions, groups and shell builtins (it was named `for`, `while` or `{ time`).
 - The queue counts a job at what its past runs held (1.25 x the largest of the last 5), not at its `--mem`, which stays the kill limit; `job run` and `job show` say the figure and why. The memory guard records each job's held peak, and no longer takes a job that outgrew its need to need nothing more. Config key `reserve_from_history` (default `true`).
+- The queue counts a job at what its past runs held (1.25 x the largest of the last 5), not at its `--mem`, which stays the kill limit; `job run` and `job show` say the figure and why. The memory guard records each job's held peak; its freeze and thaw test still counts the stated need (`--mem`), and no longer takes a job that outgrew its need to need nothing more. Config key `reserve_from_history` (default `true`).
 - A `job run --on` job shows the command you gave (the job's Details, `job show`, `job ls --json`, the log header); the generated ssh script is in a closed fold and in the log. Its name is the program, past leading pixi options, `env` and `NAME=value` words.
 - A job started while an update replaces `job` still starts (it failed with `Failed to find executable .../job (deleted)`). A removed binary is named as removed.
 - `job step list --ready` leaves out a step that already has a live run, or a held one that may start by itself, and names the run.
