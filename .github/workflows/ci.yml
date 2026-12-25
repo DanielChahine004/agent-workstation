@@ -15,7 +15,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --locked
+      # Ubuntu 24.04 refuses unprivileged user namespaces; the lockout tests hide sealed folders in one
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: cargo test --locked --no-fail-fast
       - run: python3 tools/check_fallbacks.py
       - name: the double-click downloads build (Windows .cmd, Mac zip, Linux .deb)
         run: sh installers/build-downloads.sh "${GITHUB_REPOSITORY}" v0.0.0 "$RUNNER_TEMP/downloads"
