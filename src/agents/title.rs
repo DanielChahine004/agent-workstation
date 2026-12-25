@@ -17,10 +17,11 @@ use std::time::{Duration, Instant};
 const INDEX_KEEP: Duration = Duration::from_secs(30);
 const CHUNK: u64 = 1 << 20;
 
-/// Whether a title is that of a retired or replaced session: it ends in "(retired DATE)" or "(old)", or starts with "OLD · ".
+/// Whether a title is that of a retired or replaced session: it starts with "Old - " (a replaced session is
+/// titled "Old - NAME - YYYY-MM-DD") or "OLD · ", or ends in "(retired DATE)" or "(old)".
 pub fn is_retired(title: &str) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^OLD · |(?i:\((retired\b[^()]*|old)\)(\s*\((wsl|windows)\))?\s*$)").expect("fixed pattern")).is_match(title)
+    R.get_or_init(|| Regex::new(r"^OLD · |^(?i:old - )|(?i:\((retired\b[^()]*|old)\)(\s*\((wsl|windows)\))?\s*$)").expect("fixed pattern")).is_match(title)
 }
 
 /// The title of one complete transcript line, if it is a rename record.
@@ -161,10 +162,10 @@ mod tests {
 
     #[test]
     fn retired_titles() {
-        for t in ["Net mender (retired 25 Dec)", "Net mender (Retired 3 Jan) (WSL)", "Net mender (old)", "Net mender (OLD) (Windows)", "OLD · Net mender"] {
+        for t in ["Net mender (retired 25 Dec)", "Net mender (Retired 3 Jan) (WSL)", "Net mender (old)", "Net mender (OLD) (Windows)", "OLD · Net mender", "Old - Net mender - 2026-12-25", "old - Net mender - 2026-12-25"] {
             assert!(is_retired(t), "{t}");
         }
-        for t in ["Net mender", "Retired nets", "Net mender (retired 25 Dec) helper", "Gold (olden)", "Cold storage", "old notes", "Net mender (old) helper", "GOLD · Net mender"] {
+        for t in ["Net mender", "Retired nets", "Net mender (retired 25 Dec) helper", "Gold (olden)", "Cold storage", "old notes", "Net mender (old) helper", "GOLD · Net mender", "Older notes", "Old-school parser", "Gold - plan"] {
             assert!(!is_retired(t), "{t}");
         }
     }
