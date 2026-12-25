@@ -751,13 +751,17 @@ mod tests {
     }
 
     fn fx(name: &str) -> Fx {
+        fx_env(name, &[])
+    }
+
+    fn fx_env(name: &str, extra: &[(&str, &str)]) -> Fx {
         let dir = scratch(name);
         let home = std::env::var("HOME").unwrap();
         let sd = dir.display().to_string();
         let cfg = Config::parse(None, "t", &|n| match n {
             "HOME" => Some(home.clone()),
             "JOBS_STATE" => Some(sd.clone()),
-            _ => None,
+            _ => extra.iter().find(|(k, _)| *k == n).map(|(_, v)| v.to_string()),
         })
         .unwrap();
         let state = cfg.state();
@@ -1066,7 +1070,122 @@ mod tests {
         let why = f.rec(A).str("mem_wait").unwrap().to_string();
         stop.request();
         t.join().unwrap();
-        assert!(why.ends_with(&format!("; held by running {B}, 1217-120000-aa03")), "{why}");
+        assert!(why.contains(&format!("; held by running {B}, 1217-120000-aa03; start cannot be estimated: ")), "{why}");
+    }
+
+    const H: &str = "1217-120000-bf01";
+    const J: &str = "1217-120000-bf02";
+    const K: &str = "1217-120000-bf03";
+
+    /// A 600 MB cap with two running jobs holding 50 MB (`ha`) and 55 MB (`hb`), and `big`, first in line, asking 550 MB:
+    /// it starts only when both have ended.
+    struct Line {
+        f: std::sync::Arc<Fx>,
+        stops: Vec<std::sync::Arc<Stop>>,
+        threads: Vec<std::thread::JoinHandle<()>>,
+    }
+
+    impl Line {
+        fn new(name: &str, env: &[(&str, &str)], hb_eta: Option<&str>) -> Line {
+            let mut f = fx_env(name, env);
+            f.fake.cap = 600 << 20;
+            let started = when::now() - 990.0;
+            for (id, n, mb, eta) in [(A, "ha", 50u64, Some("1h")), (B, "hb", 55, hb_eta)] {
+                f.submit(id, "sleep 9", json!({"name": n, "state": "running", "started": started, "eta": eta, "cgroup": format!("/cg/{n}")}));
+                f.fake.cg_held.lock().unwrap().insert(format!("/cg/{n}"), mb << 20);
+            }
+            f.fake.held.store(105 << 20, SeqCst);
+            let mut l = Line { f: std::sync::Arc::new(f), stops: vec![], threads: vec![] };
+            l.start(H, "echo big", json!({"name": "big", "mem_limit": "550M", "eta": "1h", "submitted": 1.0}));
+            wait_until("big waits", || l.f.rec(H).str("mem_wait").is_some());
+            l
+        }
+
+        fn start(&mut self, id: &'static str, cmd: &str, extra: serde_json::Value) {
+            self.f.submit(id, cmd, extra);
+            let (g, stop) = (self.f.clone(), std::sync::Arc::new(Stop::default()));
+            self.stops.push(stop.clone());
+            self.threads.push(std::thread::spawn(move || run(&g.ctx(), id, &stop).unwrap()));
+        }
+
+        fn waits(&self, id: &str, part: &str) {
+            wait_until(&format!("{id} waiting with {part:?}"), || self.f.rec(id).str("mem_wait").is_some_and(|w| w.contains(part)));
+        }
+
+        fn end_holders(&self) {
+            for id in [A, B] {
+                self.f.state.update_job(id, |r| {
+                    r.set("state", "done");
+                    r.set("ended", when::now());
+                })
+                .unwrap();
+            }
+            self.f.fake.held.store(0, SeqCst);
+        }
+
+        fn finish(self) {
+            for s in &self.stops {
+                s.request();
+            }
+            for t in self.threads {
+                t.join().unwrap();
+            }
+        }
+    }
+
+    /// The case of the report: a short job passes the job that cannot start yet, a long one does not.
+    #[test]
+    fn a_short_job_passes_the_blocked_head_and_a_long_one_does_not() {
+        let mut l = Line::new("exec_bf_case", &[], Some("2h"));
+        l.waits(H, "; expected to start in 1 h");
+        l.waits(H, "when ha, hb end");
+        l.start(J, "echo short", json!({"name": "short", "mem_limit": "200M", "eta": "10m", "submitted": 2.0}));
+        wait_until("the short job's end", || l.f.rec(J).state() == "done");
+        assert_eq!(l.f.rec(J).str("backfill_note"), Some("started ahead of big: ends before big can start"));
+        assert!(l.f.log(J).contains("### started ahead of big: ends before big can start\n"), "{}", l.f.log(J));
+        assert_eq!(l.f.rec(H).state(), "waiting");
+        l.start(K, "echo long", json!({"name": "long", "mem_limit": "200M", "eta": "3h", "submitted": 3.0}));
+        l.waits(K, "next in line after big, which waits for memory too; cannot pass it: eta 3h ends after big's expected start in 1 h");
+        assert_eq!(l.f.rec(K).state(), "waiting");
+        l.end_holders();
+        wait_until("both end", || l.f.rec(H).state() == "done" && l.f.rec(K).state() == "done");
+        assert!(l.f.rec(H).f64("started").unwrap() <= l.f.rec(K).f64("started").unwrap(), "big kept its place");
+        for id in [H, J, K] {
+            let r = l.f.rec(id);
+            assert!(!r.contains("mem_wait") && !r.contains("mem_admitted") && !r.contains("mem_claim"), "{}", r.to_text());
+        }
+        l.finish();
+    }
+
+    #[test]
+    fn a_holder_without_an_eta_lets_nothing_pass() {
+        let mut l = Line::new("exec_bf_no_eta", &[], None);
+        l.waits(H, "; start cannot be estimated: hb has no eta");
+        l.start(J, "echo short", json!({"name": "short", "mem_limit": "200M", "eta": "10m", "submitted": 2.0}));
+        l.waits(J, "cannot pass it: hb has no eta, so big's start cannot be estimated");
+        assert_eq!(l.f.rec(J).state(), "waiting");
+        l.finish();
+    }
+
+    #[test]
+    fn an_overrun_of_a_backfilled_job_is_recorded_on_both_jobs() {
+        let mut l = Line::new("exec_bf_overrun", &[], Some("2h"));
+        l.start(J, "sleep 2", json!({"name": "short", "mem_limit": "200M", "eta": "1s", "submitted": 2.0}));
+        wait_until("the short job's end", || l.f.rec(J).state() == "done");
+        assert_eq!(l.f.rec(J).str("backfill_overran"), Some("backfilled past big, overran its eta by 1 min"));
+        assert_eq!(l.f.rec(H).get("backfill_overruns"), Some(&json!(["short backfilled past this job, overran its eta by 1 min"])));
+        l.finish();
+    }
+
+    #[test]
+    fn with_backfill_off_the_order_is_strictly_first_come() {
+        let mut l = Line::new("exec_bf_off", &[("JOB_BACKFILL", "false")], Some("2h"));
+        l.start(J, "echo short", json!({"name": "short", "mem_limit": "200M", "eta": "10m", "submitted": 2.0}));
+        l.waits(J, "next in line after big");
+        assert_eq!(l.f.rec(J).str("mem_wait"), Some("next in line after big, which waits for memory too"));
+        assert!(!l.f.rec(H).str("mem_wait").unwrap().contains("expected"));
+        assert_eq!(l.f.rec(J).state(), "waiting");
+        l.finish();
     }
 
     #[test]
