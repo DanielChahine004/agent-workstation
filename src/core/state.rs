@@ -513,7 +513,13 @@ mod tests {
         let a = FileLock::try_acquire(&p).unwrap().expect("free lock is taken");
         assert!(FileLock::try_acquire(&p).unwrap().is_none(), "held lock must refuse");
         drop(a);
-        assert!(FileLock::try_acquire(&p).unwrap().is_some(), "released lock is free");
+        // A test beside this one that starts a program holds a copy of the lock's descriptor from its fork until its exec,
+        // so the release shows a moment later; the lock must be free well within a second.
+        let t0 = std::time::Instant::now();
+        while FileLock::try_acquire(&p).unwrap().is_none() {
+            assert!(t0.elapsed() < std::time::Duration::from_secs(2), "released lock is free");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     #[test]
