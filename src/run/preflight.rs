@@ -187,7 +187,7 @@ pub fn disk_problem(rec: &JobRecord, disks: &Disks, floor: DiskFloor) -> Option<
         }
         (usable, w.total as f64, "the WSL disk".into())
     };
-    let floor = if rec.bool(diskfloor::FORCE_KEY) == Some(true) { 0 } else { floor.bytes() };
+    let floor = if rec.bool(diskfloor::FORCE_KEY) == Some(true) || diskfloor::on_machine(rec) { 0 } else { floor.bytes() };
     let margin = DISK_MARGIN_MIN.max(DISK_MARGIN_FRAC * total).max(floor as f64);
     if usable - need < margin {
         return Some(format!(
@@ -328,6 +328,9 @@ mod tests {
         assert_eq!(disk_problem(&r, &disks(), floor).unwrap(), "100.0G of output on the WSL disk would leave 50.0G free, and at least 60.0G must stay free (150.0G is usable now)");
         let forced = j(&format!(r#"{{"id":"a","state":"held","disk":{},"cwd":"/data/u/p","force_disk":true}}"#, 100u64 << 30));
         assert_eq!(disk_problem(&forced, &disks(), floor), None);
+        // the output of a job on another machine is not on these disks
+        let on = j(&format!(r#"{{"id":"a","state":"held","disk":{},"cwd":"/data/u/p","on":"node1"}}"#, 100u64 << 30));
+        assert_eq!(disk_problem(&on, &disks(), floor), None);
     }
 
     #[test]

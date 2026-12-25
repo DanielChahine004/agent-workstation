@@ -587,7 +587,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         return die(format!("job run: no such directory {}", cwd.display()));
     }
     let force_disk = p.flag("force_disk");
-    if !force_disk {
+    if !force_disk && on_name.is_none() {
         if let Some(low) = diskfloor::low(&ctx.cfg, &cwd)? {
             ctx.state.log_refusal("run", None, None, &low.why());
             return die(format!("job run: refused: {}.", low.why()));

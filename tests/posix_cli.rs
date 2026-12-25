@@ -400,7 +400,7 @@ fn floor_fx(name: &str, floor: &str, free: &str) -> (Fx, PathBuf) {
     (fx, file)
 }
 
-const LOW: &str = "the test disk has 9.0G free, under the disk floor of 15.0G";
+const LOW: &str = "the test disk has 9.0G free, under the disk floor of 15.0G (config key disk_floor)";
 
 #[test]
 fn a_job_under_the_disk_floor_is_refused_and_no_job_is_made() {

@@ -1035,7 +1035,7 @@ mod tests {
         let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
         wait_until("the disk wait", || f.rec(A).str("disk_wait").is_some() || f.rec(A).state() == "done");
         assert_eq!(f.rec(A).state(), "waiting");
-        assert_eq!(f.rec(A).str("disk_wait"), Some("the test disk has 9.0G free, under the disk floor of 15.0G: free space, or add --force-disk for this one job"));
+        assert_eq!(f.rec(A).str("disk_wait"), Some("the test disk has 9.0G free, under the disk floor of 15.0G (config key disk_floor): free space, or add --force-disk for this one job"));
         std::fs::write(&free, "100G").unwrap();
         t.join().unwrap();
         let r = f.rec(A);

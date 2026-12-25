@@ -108,6 +108,8 @@ struct Fx {
     cfg: PathBuf,
     pushed: String,
     ids: Vec<String>,
+    /// Variables set on every command of this fixture, over the common ones.
+    env: Vec<(&'static str, String)>,
 }
 
 impl Fx {
@@ -155,7 +157,7 @@ impl Fx {
         let cfg = dir.join("machines.toml");
         // the waits of an environment's install, short for the tests
         std::fs::write(&cfg, format!("[node1]\nssh = \"{alias}\"\nroot = \"~/w\"\nenv = {{ JOB_ENV_BEAT = \"1\", JOB_ENV_POLL = \"1\", JOB_ENV_STALE = \"4\" }}\n")).unwrap();
-        Fx { state, repo, remote, out, bin, cfg, pushed, ids: vec![] }
+        Fx { state, repo, remote, out, bin, cfg, pushed, ids: vec![], env: vec![] }
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
@@ -171,6 +173,7 @@ impl Fx {
             .env("JOBRS_TEST_UNITS", "1")
             .env("JOB_BY", "run-on-test")
             .env("TZ", "UTC");
+        c.envs(self.env.iter().map(|(k, v)| (k, v)));
         c
     }
 
@@ -1009,4 +1012,34 @@ fn a_cluster_job_held_from_before_environments_per_lock_does_not_start() {
     std::fs::write(&rec, now.replace("run --frozen --no-install ", "run --frozen ")).unwrap();
     let o = fx.job(&["start", &id]);
     assert!(!o.status.success() && (text(&o.stderr) + &text(&o.stdout)).contains("submit it again with job run"), "{}{}", text(&o.stdout), text(&o.stderr));
+}
+
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn an_on_job_passes_this_pcs_disk_floor_and_a_local_job_does_not() {
+    let mut fx = Fx::new("onfloor");
+    let free = fx.state.parent().unwrap().join("free");
+    std::fs::write(&free, "9G").unwrap();
+    fx.env = vec![("JOBRS_TEST_FREE", free.display().to_string()), ("JOB_DISK_FLOOR", "15G".into())];
+    let (o, _) = fx.run(&[], &["true"]);
+    let want = "job run: refused: the test disk has 9.0G free, under the disk floor of 15.0G (config key disk_floor): free space, or add --force-disk for this one job.\n";
+    assert_eq!((o.status.code(), text(&o.stderr).as_str()), (Some(1), want), "{}", text(&o.stdout));
+    // run
+    let (o, id) = fx.run(&["--on", "node1", "--wait"], &["true"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    // held, then start
+    let (o, held) = fx.run(&["--on", "node1", "--hold"], &["true"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let o = fx.job(&["start", &held]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    fx.wait_state(&held, "done");
+    // again, then start
+    let o = fx.job(&["again", &id]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let again = text(&o.stdout).split_whitespace().find(|w| w.len() == 16 && *w != id).expect("the new id").to_string();
+    fx.ids.push(again.clone());
+    let o = fx.job(&["start", &again]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    fx.wait_state(&again, "done");
 }

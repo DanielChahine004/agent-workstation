@@ -29,7 +29,7 @@ pub struct Low {
 
 impl Low {
     fn fact(&self) -> String {
-        format!("{} has {} free, under the disk floor of {}", self.disk.name, fmt_bytes(Some(self.disk.free as f64)), fmt_bytes(Some(self.floor as f64)))
+        format!("{} has {} free, under the disk floor of {} (config key disk_floor)", self.disk.name, fmt_bytes(Some(self.disk.free as f64)), fmt_bytes(Some(self.floor as f64)))
     }
 
     /// The refusal and the waiting reason on the command line.
@@ -64,13 +64,19 @@ pub fn low(cfg: &Config, job_dir: &Path) -> Result<Option<Low>> {
     Ok(lowest(floor, disks))
 }
 
-/// [`low`] for a job's record: None for a job let through with `--force-disk`.
+/// [`low`] for a job's record: None for a job let through with `--force-disk`, and for a job on another machine (`--on`), which
+/// writes only its log here; that machine's own limit is its `min_free_gb`.
 pub fn low_for(cfg: &Config, rec: &JobRecord) -> Result<Option<Low>> {
-    if rec.bool(FORCE_KEY) == Some(true) {
+    if rec.bool(FORCE_KEY) == Some(true) || on_machine(rec) {
         return Ok(None);
     }
     // fallback: a record with no folder has none to read; the preflight refuses it by name
     low(cfg, Path::new(rec.str("cwd").unwrap_or("")))
+}
+
+/// Whether the job runs on another machine (`job run --on`), so its output is not on these disks.
+pub fn on_machine(rec: &JobRecord) -> bool {
+    rec.str("on").is_some_and(|o| !o.is_empty())
 }
 
 fn under_wsl() -> Result<bool> {
@@ -159,8 +165,8 @@ mod tests {
     #[test]
     fn the_fullest_disk_under_the_floor_is_named_and_one_at_the_floor_passes() {
         let low = lowest(15 << 30, vec![free("a", 20), free("b", 12), free("c", 3)]).unwrap();
-        assert_eq!(low.why(), "c has 3.0G free, under the disk floor of 15.0G: free space, or add --force-disk for this one job");
-        assert_eq!(low.page(), "c has 3.0G free, under the disk floor of 15.0G: free space first");
+        assert_eq!(low.why(), "c has 3.0G free, under the disk floor of 15.0G (config key disk_floor): free space, or add --force-disk for this one job");
+        assert_eq!(low.page(), "c has 3.0G free, under the disk floor of 15.0G (config key disk_floor): free space first");
         assert_eq!(lowest(15 << 30, vec![free("a", 15)]), None);
     }
 
