@@ -15,6 +15,8 @@ use crate::core::when::{self, local_zone, parse_since};
 use crate::run::survivors;
 use crate::run::control::{pause_job, reconcile, resume_job, stop_job};
 use crate::run::launch::launch;
+use crate::run::memcheck;
+use crate::run::oom::gb;
 use crate::run::platform;
 use crate::run::reason::{splitlines, tail_text};
 use serde_json::Value;
@@ -63,8 +65,11 @@ pub fn cmd_run(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let after = after_of(&rec);
     // an --on job holds no memory on this PC: the hint about this PC's memory does not apply
     if rec.str("on").is_none() {
-        if let Some(h) = mem_submit_hint(&rec, &ctx.jobs()?) {
+        if let Some(h) = mem_submit_hint(&rec, &ctx.jobs()?, memcheck::SizeRule::of(&ctx.cfg)) {
             eprintln!("{h}");
+        }
+        if let Some(line) = memcheck::reservation_line(&rec, &ctx.jobs()?, memcheck::SizeRule::of(&ctx.cfg)) {
+            eprintln!("job run: {line}");
         }
     }
     // fallback: a job with no cwd shows nothing
@@ -267,10 +272,24 @@ pub fn cmd_top(ctx: &Ctx) -> Res<i32> {
     Ok(0)
 }
 
+/// The two memory peaks of a record, each named for what it counts, or None when the guard recorded no held peak.
+fn peaks_view(j: &JobRecord) -> Option<Value> {
+    let memcheck::HeldBytes(held) = memcheck::held_peak(j)?;
+    let mut m = serde_json::Map::new();
+    m.insert("held (anon + shmem; sizes the queue)".into(), gb(held).into());
+    if let Some(peak) = j.f64("mem_peak") {
+        m.insert("cgroup memory.peak (with page cache; sizes nothing)".into(), gb(peak as u64).into());
+    }
+    Some(Value::Object(m))
+}
+
 pub fn cmd_show(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let mut j = ctx.find(p.id())?;
     j.remove("env_file");
     show_on(&mut j); // the command the user gave; the script made of it is in the log
+    if let Some(v) = peaks_view(&j) {
+        j.set("memory_peaks", v);
+    }
     println!("{}", py_json(&record_value(&j), Some(1)));
     Ok(0)
 }
@@ -908,5 +927,19 @@ mod tests {
         for k in [PermissionDenied, NetworkUnreachable, AddrNotAvailable, HostUnreachable] {
             assert!(!dashboard_is_down(&Error::from(k)), "{k:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod peak_tests {
+    use super::*;
+
+    #[test]
+    fn show_labels_the_held_peak_and_the_cgroup_peak_apart() {
+        let j = JobRecord::parse(r#"{"id":"a","state":"done","held_peak":1073741824,"mem_peak":4294967296}"#).unwrap();
+        let v = peaks_view(&j).expect("a view").to_string();
+        assert!(v.contains(r#""held (anon + shmem; sizes the queue)":"1.0 GB""#), "{v}");
+        assert!(v.contains(r#""cgroup memory.peak (with page cache; sizes nothing)":"4.0 GB""#), "{v}");
+        assert!(peaks_view(&JobRecord::parse(r#"{"id":"a","state":"done","mem_peak":1}"#).unwrap()).is_none(), "no held peak: show as before");
     }
 }

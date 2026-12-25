@@ -384,7 +384,7 @@ fn retry_guard(ctx: &Ctx, cmd: &str, cwd: &Path, on: Option<&str>) -> Res<Option
 
 /// One warning line for `job run`, or None: `--mem` below the largest peak of the same command and directory, or no `--mem`
 /// and no earlier run. Advice only.
-pub fn mem_submit_hint(rec: &JobRecord, jobs: &[JobRecord]) -> Option<String> {
+pub fn mem_submit_hint(rec: &JobRecord, jobs: &[JobRecord], rule: memcheck::SizeRule) -> Option<String> {
     let limit = memcheck::mem_limit(rec);
     let runs = memcheck::runs(rec, jobs);
     if let (Some(limit), false) = (limit, runs.is_empty()) {
@@ -402,7 +402,7 @@ pub fn mem_submit_hint(rec: &JobRecord, jobs: &[JobRecord]) -> Option<String> {
             ));
         }
     }
-    if limit.is_none() && runs.is_empty() {
+    if limit.is_none() && runs.is_empty() && memcheck::reservation_line(rec, jobs, rule).is_none() {
         let (guess, kind) = if rec.bool("gpu") == Some(true) { (memcheck::NEED_GPU_DEFAULT, " for a GPU job") } else { (memcheck::NEED_DEFAULT, "") };
         return Some(format!(
             "warning: no --mem and no earlier run of this command in this directory, so memory is only the {} default guess{kind}; if the job needs more, pass --mem (e.g. --mem {})",
@@ -633,13 +633,18 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             return die(format!("job run: refused: {why}"));
         }
     }
+    // fallback: --name is optional; the name derives from the command
+    let name = p.val("name").filter(|n| !n.is_empty()).map(String::from).unwrap_or_else(|| match on_rec.iter().find(|(k, _)| *k == "run_cmd") {
+        Some((_, Value::String(c))) => job_name(c),
+        _ => job_name(&cmd),
+    });
     let force_mem = p.flag("force_mem");
     let be = ctx.be()?;
-    let probe = JobRecord::from_value(json!({"id": "probe", "state": "starting", "mem_limit": mem, "cmd": cmd, "cwd": cwd.display().to_string(), "on": on_name}))?;
+    let probe = JobRecord::from_value(json!({"id": "probe", "state": "starting", "name": name, "project": project, "mem_limit": mem, "cmd": cmd, "cwd": cwd.display().to_string(), "on": on_name}))?;
     let jobs = ctx.jobs()?;
     let reading = memcheck::reading(be, &jobs)?;
-    let need = memcheck::need(&probe, &jobs);
-    if let Some(never) = memcheck::never(&reading, &need) {
+    let need = memcheck::need(&probe, &jobs, memcheck::SizeRule::of(&ctx.cfg));
+    if let Some(never) = memcheck::never(&reading, &probe, &need) {
         ctx.state.log_refusal("run", Some(project.as_str()), None, &never);
         return die(format!("job run: refused: {never}."));
     }
@@ -669,11 +674,6 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     let base = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()));
     let env = make_env(base, &id, &project, threads as u32, &ctx.home, &hook, Path::new("/run/WSL/1_interop").exists());
     ctx.state.write_env(&id, &if hold { scrub_env(&env) } else { env })?;
-    // fallback: --name is optional; the name derives from the command
-    let name = p.val("name").filter(|n| !n.is_empty()).map(String::from).unwrap_or_else(|| match on_rec.iter().find(|(k, _)| *k == "run_cmd") {
-        Some((_, Value::String(c))) => job_name(c),
-        _ => job_name(&cmd),
-    });
     let mut rec = JobRecord::from_value(json!({
         "id": id, "name": name, "name_set": p.val("name").is_some_and(|n| !n.is_empty()) || on_name.is_some(),
         "project": project, "by": by, "session": crate::core::config::real_env("CLAUDE_CODE_SESSION_ID"),
@@ -796,15 +796,20 @@ mod tests {
     fn mem_hint_words() {
         let j = |s: &str| JobRecord::parse(s).unwrap();
         let rec = j(r#"{"id":"n","state":"starting","cmd":"c","cwd":"/w","mem_limit":null}"#);
-        let hint = mem_submit_hint(&rec, &[]).unwrap();
+        let hint = mem_submit_hint(&rec, &[], memcheck::SizeRule::History).unwrap();
         assert_eq!(hint, "warning: no --mem and no earlier run of this command in this directory, so memory is only the 2.0 GB default guess; if the job needs more, pass --mem (e.g. --mem 3G)");
         let past = j(r#"{"id":"o","state":"done","cmd":"c","cwd":"/w","mem_peak":4294967296,"ended":5.0}"#);
         let small = j(r#"{"id":"n","state":"starting","cmd":"c","cwd":"/w","mem_limit":"1G"}"#);
         assert_eq!(
-            mem_submit_hint(&small, std::slice::from_ref(&past)).unwrap(),
+            mem_submit_hint(&small, std::slice::from_ref(&past), memcheck::SizeRule::History).unwrap(),
             "warning: --mem 1G is below the largest peak of this command in this directory (4.0 GB, last 1 run); the job may be killed; consider --mem 6G"
         );
         let fine = j(r#"{"id":"n","state":"starting","cmd":"c","cwd":"/w","mem_limit":"8G"}"#);
-        assert_eq!(mem_submit_hint(&fine, &[past]), None);
+        assert_eq!(mem_submit_hint(&fine, &[past], memcheck::SizeRule::History), None);
+        // history under the same name sizes the job, so it is not said to rest on the default guess
+        let named = j(r#"{"id":"o","state":"done","cmd":"old","cwd":"/w","name":"gate","project":"p","held_peak":1000,"ended":5.0}"#);
+        let new = j(r#"{"id":"n","state":"starting","cmd":"new","cwd":"/w","name":"gate","project":"p"}"#);
+        assert_eq!(mem_submit_hint(&new, std::slice::from_ref(&named), memcheck::SizeRule::History), None);
+        assert!(mem_submit_hint(&new, &[named], memcheck::SizeRule::Today).expect("a warning").contains("default guess"));
     }
 }

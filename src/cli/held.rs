@@ -199,7 +199,7 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
         });
         let why = match why {
             Some(w) => Some(w),
-            None => preflight::preflight(&ctx.state, be, r, disks.as_ref(), &ctx.home)?,
+            None => preflight::preflight(&ctx.state, be, r, disks.as_ref(), &ctx.home, memcheck::SizeRule::of(&ctx.cfg))?,
         };
         let why = match why {
             Some(w) => Some(w),
@@ -235,7 +235,7 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
             if !at_once {
                 continue;
             }
-            let need = memcheck::need(r, &jobs);
+            let need = memcheck::need(r, &jobs, memcheck::SizeRule::of(&ctx.cfg));
             let kept = memcheck::promised(&jobs, r.id(), when::now(), &|cg| crate::run::cgroup::held_or_gone(cg, be.cgroup_held(cg))) + admitted;
             if let Some(mut why) = memcheck::problem(r, &reading, &need, kept) {
                 if r.id() != id {

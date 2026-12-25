@@ -172,7 +172,15 @@
   },
   "mem_peak": {
    "type": "integer",
-   "description": "bytes"
+   "description": "bytes; the cgroup's memory.peak, page cache included"
+  },
+  "held_peak": {
+   "type": "integer",
+   "description": "bytes; the most anon + shmem the memory guard sampled"
+  },
+  "mem_reserve": {
+   "type": "string",
+   "description": "what history sized the job at, and why"
   },
   "mem_need": {
    "type": "integer",

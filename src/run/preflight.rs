@@ -243,7 +243,7 @@ pub fn expand(p: &str, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Str
 }
 
 /// Plain-English reason the job cannot start now, or None. Cheap, and only for things that are certainly wrong.
-pub fn preflight(state: &State, be: &dyn Backend, rec: &JobRecord, disks: Option<&Disks>, home: &Path) -> Result<Option<String>> {
+pub fn preflight(state: &State, be: &dyn Backend, rec: &JobRecord, disks: Option<&Disks>, home: &Path, rule: memcheck::SizeRule) -> Result<Option<String>> {
     // fallback: a record with no cwd shows an empty cwd, as Python
     let cwd = rec.str("cwd").unwrap_or("");
     if cwd.is_empty() || !Path::new(cwd).is_dir() {
@@ -263,7 +263,7 @@ pub fn preflight(state: &State, be: &dyn Backend, rec: &JobRecord, disks: Option
     }
     let jobs = crate::core::state::all_jobs(state)?.jobs;
     let r = memcheck::reading(be, &jobs)?;
-    if let Some(why) = memcheck::never(&r, &memcheck::need(rec, &jobs)) {
+    if let Some(why) = memcheck::never(&r, rec, &memcheck::need(rec, &jobs, rule)) {
         return Ok(Some(why));
     }
     Ok(disks.and_then(|d| disk_problem(rec, d)))

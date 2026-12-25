@@ -445,14 +445,14 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     };
 
     // before waiting for memory: a job that can never fit goes back to held, not into the wait
-    if let Some(why) = preflight::preflight(state, ctx.be, &rec, disks(&rec)?.as_ref(), ctx.home)? {
+    if let Some(why) = preflight::preflight(state, ctx.be, &rec, disks(&rec)?.as_ref(), ctx.home, memcheck::SizeRule::of(ctx.cfg))? {
         return back_to_held(why);
     }
     // before the GPU queue: never hold the GPU while waiting for memory
     // an --on job holds only its ssh client here: no PC memory check
     let on_name = rec.str("on").filter(|o| !o.is_empty()).map(String::from);
     let is_on = on_name.is_some();
-    let mem_wait = if is_on { Some(on::ON_MEM) } else { memcheck::wait_for_memory(state, ctx.be, ctx.probe, id, &rec, ctx.cfg.backfill, &|| stop.is_set(), ctx.timing.mem_wait)? };
+    let mem_wait = if is_on { Some(on::ON_MEM) } else { memcheck::wait_for_memory(state, ctx.be, ctx.probe, id, &rec, ctx.cfg.backfill, memcheck::SizeRule::of(ctx.cfg), &|| stop.is_set(), ctx.timing.mem_wait)? };
     let need = match mem_wait {
         Some(n) => n,
         None => {
@@ -503,7 +503,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         }
     }
     // things may have changed while it waited
-    if let Some(why) = preflight::preflight(state, ctx.be, &rec, disks(&rec)?.as_ref(), ctx.home)? {
+    if let Some(why) = preflight::preflight(state, ctx.be, &rec, disks(&rec)?.as_ref(), ctx.home, memcheck::SizeRule::of(ctx.cfg))? {
         return back_to_held(why);
     }
 
@@ -1570,5 +1570,23 @@ mod tests {
         names.sort();
         assert_eq!(names, ["db.lock", "env", "jobs", "logs", "pyhook"]);
         assert_eq!(all_jobs(&f.state).unwrap().jobs.len(), 1);
+    }
+
+    #[test]
+    fn a_job_with_history_is_started_at_what_past_runs_held() {
+        let f = fx("exec_history");
+        f.submit(B, "true", json!({"state": "done", "mem_limit": "6G", "name": "gate", "held_peak": 1u64 << 30, "ended": 5.0}));
+        f.submit(A, "true", json!({"mem_limit": "6G", "name": "gate"}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        let r = f.rec(A);
+        assert_eq!(r.i64("mem_need"), Some(5 << 28), "{}", r.to_text());
+        assert_eq!(r.str("mem_reserve"), Some("reserves 1.2 GB (1.25 x the largest of 1 past run); limit 6.0 GB"), "{}", r.to_text());
+        assert_eq!(r.str("mem_limit"), Some("6G"), "the kill limit is unchanged");
+        // the switch off: as before
+        let f = fx_env("exec_history_off", &[("JOB_RESERVE_FROM_HISTORY", "false")]);
+        f.submit(B, "true", json!({"state": "done", "mem_limit": "6G", "name": "gate", "held_peak": 1u64 << 30, "ended": 5.0}));
+        f.submit(A, "true", json!({"mem_limit": "6G", "name": "gate"}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        assert_eq!((f.rec(A).i64("mem_need"), f.rec(A).get("mem_reserve")), (Some(6 << 30), None), "{}", f.rec(A).to_text());
     }
 }

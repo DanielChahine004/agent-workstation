@@ -23,7 +23,7 @@
 
 use super::backend::Backend;
 use super::control::{pause_job, py_round, resume_guard_paused};
-use super::memcheck::mem_limit;
+use super::memcheck::{held_peak, HISTORY_MARGIN, mem_limit, HeldBytes, HELD_PEAK_KEY};
 use super::oom::gb;
 use crate::cli::status::log_progress;
 use crate::core::record::JobRecord;
@@ -142,6 +142,10 @@ impl Guard {
             let held = match be.cgroup_held(cg) {
                 Ok(h) => {
                     self.unread.remove(j.id());
+                    // kept on the record as it rises, so it is there however the job ends
+                    if held_peak(j).is_none_or(|p| HeldBytes(h) > p) && h > 0 {
+                        state.update_job(j.id(), |r| r.set(HELD_PEAK_KEY, h))?;
+                    }
                     Some(h)
                 }
                 Err(e) => {
@@ -317,9 +321,9 @@ impl Guard {
         // fallback: a paused job whose memory cannot be read counts as holding none, so its whole need must fit
         let held_of = |j: &JobRecord| j.str("cgroup").and_then(|c| be.cgroup_held(c).ok()).unwrap_or(0);
         let limit = cap - FLOOR_ROOM.min(cap / 20);
-        let fits = |j: &JobRecord| used + need(j).saturating_sub(held_of(j)) <= limit;
+        let fits = |j: &JobRecord| used + may_take(j, held_of(j)) <= limit;
         // what jobs just thawed may still take
-        let coming: u64 = local.iter().filter(|j| self.in_fair_run(j, now)).map(|j| need(j).saturating_sub(held_of(j))).sum();
+        let coming: u64 = local.iter().filter(|j| self.in_fair_run(j, now)).map(|j| may_take(j, held_of(j))).sum();
         let exempt = local.iter().any(|j| self.in_fair_run(j, now));
         let crowded = exempt && (used + coming) as f64 > THAW_FRAC * cap as f64;
         // too near the floor for any thaw but that of a stalled queue
@@ -407,7 +411,7 @@ impl Guard {
                     let paused_for = now - auto_t(j).expect("filtered on auto_paused");
                     let mut note = format!("paused {:.0} min, {waiting_on}", (paused_for / 60.0).floor());
                     if paused_for >= MAX_PAUSE_S {
-                        let more = need(j).saturating_sub(held_of(j));
+                        let more = may_take(j, held_of(j));
                         let why = if tight {
                             format!("too near the hard floor ({holds}, {} free on the machine)", gb(avail))
                         } else if !fits(j) {
@@ -457,6 +461,18 @@ fn freezes(j: &JobRecord, now: f64) -> i64 {
 fn need(j: &JobRecord) -> u64 {
     // fallback: a job with neither is not expected to take more than it holds
     j.f64("mem_need").map(|n| n as u64).or_else(|| mem_limit(j)).unwrap_or(0)
+}
+
+/// What the job may still take beyond the `held` it has now. One that has outgrown its stated need is judged by what it
+/// holds, as a new run is sized: up to [`HISTORY_MARGIN`] x that, at most its `--mem`.
+fn may_take(j: &JobRecord, held: u64) -> u64 {
+    let stated = need(j);
+    if stated == 0 || held < stated {
+        return stated.saturating_sub(held);
+    }
+    let grown = (held as f64 * HISTORY_MARGIN) as u64;
+    // fallback: no --mem: nothing bounds the job below the margin
+    mem_limit(j).map_or(grown, |l| grown.min(l)).saturating_sub(held)
 }
 
 /// The end of the floor note: the job the kernel would most likely kill, the largest holder, running or paused.
@@ -1386,5 +1402,55 @@ mod tests {
         f.set(A, "stuck_note", json!("memory guard: the guard cannot help: x keeps growing"));
         f.step(1000.0);
         assert!(f.rec(A).get("stuck_note").is_none());
+    }
+
+    #[test]
+    fn the_held_peak_is_recorded_and_stays_on_done_failed_stopped_and_killed_jobs() {
+        use crate::run::memcheck::HELD_PEAK_KEY;
+        let mut f = fx("mg-held-peak");
+        for id in [A, B, C, D] {
+            f.job(id, "running", 100.0);
+        }
+        for (t, gb) in [(1000.0, 2), (1001.0, 3), (1002.0, 1)] {
+            for id in [A, B, C, D] {
+                f.held(id, gb * GB);
+            }
+            f.step(t);
+        }
+        for (id, state) in [(A, "done"), (B, "failed"), (C, "stopped")] {
+            f.set(id, "state", json!(state));
+        }
+        assert!(fail_oom(&f.st, D, "killed for memory").unwrap());
+        for id in [A, B, C, D] {
+            assert_eq!(f.rec(id).i64(HELD_PEAK_KEY), Some(3 * GB as i64), "{}", f.rec(id).to_text());
+        }
+    }
+
+    /// A is frozen holding 4 GB though its stated need was 2 GB; the jobs hold 8.8 of the 10 GB cap (the room ends at 9.5).
+    fn outgrown(name: &str, limit: &str) -> (Fx, Vec<String>) {
+        let mut f = fx(name);
+        f.paused(A, 100.0, 900.0);
+        f.set(A, "mem_need", json!(2 * GB));
+        f.set(A, "mem_limit", json!(limit));
+        f.held(A, 4 * GB);
+        f.job(R, "running", 200.0);
+        f.cpu(R, 1.0);
+        f.held(R, 48 * GB / 10);
+        f.be.set_used(88 * GB / 10);
+        f.step(1795.0);
+        f.cpu(R, 30.0);
+        let out = f.step(1860.0);
+        (f, out)
+    }
+
+    #[test]
+    fn a_job_that_outgrew_its_need_is_not_taken_to_need_nothing_more() {
+        // it may grow to 1.25 x the 4 GB it holds: 1 GB more, and 9.8 is over 9.5
+        let (f, out) = outgrown("mg-outgrown", "8G");
+        assert!(thawed(&out).is_empty(), "{out:?}");
+        assert!(f.rec(A).str("wait_note").expect("a note").contains("may still take 1.0 GB"), "{}", f.rec(A).to_text());
+        // at its --mem it can take no more, so it fits
+        let (_, out) = outgrown("mg-outgrown-capped", "4G");
+        assert_eq!(thawed(&out), [A], "{out:?}");
     }
 }
