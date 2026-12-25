@@ -209,6 +209,9 @@ impl Headless {
     }
 }
 
+/// The environment variables that make Claude Code run no hooks (2.1.358).
+const HOOKS_OFF_VARS: [&str; 2] = ["CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE"];
+
 impl Deliver for Headless {
     fn run(&self, side: Side, prompt: &str, guard: Option<&Path>) -> Run {
         let (exe, cwd) = match side {
@@ -224,6 +227,10 @@ impl Deliver for Headless {
         let mut cmd = Command::new(exe);
         cmd.args(["-p", prompt, "--model", DELIVERY_MODEL, "--allowedTools", "SendMessage"]);
         if let Some(d) = guard {
+            // with either of these Claude Code runs no hook, so the run must not inherit them from this process
+            for v in HOOKS_OFF_VARS {
+                cmd.env_remove(v);
+            }
             let distro = std::env::var("WSL_DISTRO_NAME").ok(); // fallback: unset means Ubuntu (voice_guard::settings), as Python
             if let Err(e) = crate::core::exe::present(&self.guard_exe) {
                 return Run::CouldNotStart(format!("the delivery guard: {e}")); // never an unguarded voice run

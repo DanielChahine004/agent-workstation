@@ -44,7 +44,8 @@ pub fn guard_dir(base: &Path, to: &[String], message: &str) -> Result<PathBuf, S
 /// WSL binary through wsl.exe. Err on an unsafe path or distro name.
 ///
 /// The guard fails closed: Claude Code blocks a call on hook exit 2 only, so the command turns every failure into exit 2
-/// (`|| exit 2`: no wsl.exe or binary, a crash, a signal, `timeout`'s limit), and `onFailure: block` (Claude Code 2.1.295 and
+/// (`|| exit 2`: no wsl.exe or binary, a crash, a signal, `timeout`'s limit). It exits 0 only when the guard's allow answer is on
+/// stdout, because Git Bash turns the Windows exit codes 256, 512 and 65536 into 0. And `onFailure: block` (Claude Code 2.1.295 and
 /// later) covers what the command cannot: a shell that does not start and the hook's own time limit.
 pub fn settings(side: Side, exe: &Path, d: &Path, distro: Option<&str>) -> Result<String, String> {
     let (exe, d) = (exe.display().to_string(), d.display().to_string());
@@ -58,7 +59,7 @@ pub fn settings(side: Side, exe: &Path, d: &Path, distro: Option<&str>) -> Resul
         Side::Wsl => {
             // fallback: macOS has no /usr/bin/timeout; a hang there is left to the hook's own limit, which blocks
             let bound = if cfg!(target_os = "linux") { bound.as_str() } else { "" };
-            format!("{bound}{exe} _voice-guard {d} || exit 2")
+            format!("{bound}{exe} _voice-guard {d}")
         }
         Side::Windows => {
             let distro = distro.filter(|s| !s.is_empty()).unwrap_or("Ubuntu"); // fallback: no distro name is Ubuntu, as Python
@@ -67,9 +68,11 @@ pub fn settings(side: Side, exe: &Path, d: &Path, distro: Option<&str>) -> Resul
             }
             // Git Bash (the hook shell on Windows) rewrites an argument that starts with one "/" into a Windows path; "//" is left alone
             // by Git Bash, cmd and PowerShell, and Linux reads it as "/"
-            format!("{bound}wsl.exe -d {distro} --exec /{exe} _voice-guard /{d} || exit 2")
+            format!("{bound}wsl.exe -d {distro} --exec /{exe} _voice-guard /{d}")
         }
     };
+    // the guard's stdin passes into `$(..)`; its answer is printed only if it allows, anything else is exit 2
+    let cmd = format!(r#"out=$({cmd}) && case $out in *'"permissionDecision":"allow"'*) printf '%s\n' "$out";; *) exit 2;; esac || exit 2"#);
     let hook = json!({"type": "command", "command": cmd, "shell": "bash", "timeout": HOOK_LIMIT_S, "onFailure": "block"});
     // a settings file's `disableAllHooks: true` would switch the guard off; `--settings` overrides it
     Ok(json!({"disableAllHooks": false, "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}}).to_string())

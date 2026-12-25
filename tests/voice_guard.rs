@@ -76,6 +76,11 @@ fn the_hook_decides_as_pythons_voice_guard() {
     assert_eq!(hook(&scratch("missing").join("nope"), &call(json!({})).to_string()), 2, "an error denies");
 }
 
+/// The hook command around `run`: exit 0 only with the guard's allow answer on stdout, else exit 2.
+fn guarded(run: &str) -> String {
+    format!(r#"out=$({run}) && case $out in *'"permissionDecision":"allow"'*) printf '%s\n' "$out";; *) exit 2;; esac || exit 2"#)
+}
+
 #[test]
 fn the_folder_is_private_and_the_settings_name_the_hook() {
     let d = job::web::voice_guard::guard_dir(&scratch("modes"), &[TO.to_string()], MSG).unwrap();
@@ -86,9 +91,9 @@ fn the_folder_is_private_and_the_settings_name_the_hook() {
     let exe = Path::new("/opt/x/job");
     let s: Value = serde_json::from_str(&job::web::voice_guard::settings(job::web::nudge::Side::Wsl, exe, Path::new("/s/vg/t1"), None).unwrap()).unwrap();
     let h = &s["hooks"]["PreToolUse"][0];
-    assert_eq!((h["matcher"].clone(), h["hooks"][0]["type"].clone(), h["hooks"][0]["command"].clone()), (json!("*"), json!("command"), json!("/usr/bin/timeout -k 5 30 /opt/x/job _voice-guard /s/vg/t1 || exit 2")));
+    assert_eq!((h["matcher"].clone(), h["hooks"][0]["type"].clone(), h["hooks"][0]["command"].clone()), (json!("*"), json!("command"), json!(guarded("/usr/bin/timeout -k 5 30 /opt/x/job _voice-guard /s/vg/t1"))));
     let w: Value = serde_json::from_str(&job::web::voice_guard::settings(job::web::nudge::Side::Windows, exe, Path::new("/s/vg/t1"), Some("Ubuntu")).unwrap()).unwrap();
-    assert_eq!(w["hooks"]["PreToolUse"][0]["hooks"][0]["command"], json!("/usr/bin/timeout -k 5 30 wsl.exe -d Ubuntu --exec //opt/x/job _voice-guard //s/vg/t1 || exit 2"));
+    assert_eq!(w["hooks"]["PreToolUse"][0]["hooks"][0]["command"], json!(guarded("/usr/bin/timeout -k 5 30 wsl.exe -d Ubuntu --exec //opt/x/job _voice-guard //s/vg/t1")));
     // Claude Code's own limit on a hook lets the call through unless the hook says `onFailure: block` (its hooks reference)
     // a project's settings file may say `disableAllHooks: true`, which let a read past an exit-2 hook (2.1.358, 26 Dec 2026)
     assert_eq!((s["disableAllHooks"].clone(), w["disableAllHooks"].clone()), (json!(false), json!(false)));
@@ -105,6 +110,9 @@ import json, subprocess, sys, re, os
 argv = sys.argv
 prompt = argv[argv.index("-p") + 1]
 cmd = json.loads(argv[argv.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]["command"] if "--settings" in argv else None
+# Claude Code 2.1.358 runs no hook with either of these set (26 Dec 2026)
+if os.environ.get("CLAUDE_CODE_SIMPLE") or os.environ.get("CLAUDE_CODE_SAFE_MODE"):
+    cmd = None
 msg = re.search(r"Titles: Alpha\. <msg>(.*)</msg>", prompt, re.S).group(1)
 mode = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mode")).read().strip()
 open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "argv.json"), "w").write(json.dumps(argv))
@@ -115,8 +123,12 @@ if send is not None and cmd:
 print("SENT Alpha")
 "#;
 
+/// The variables that make Claude Code run no hooks.
+const HOOKS_OFF: [&str; 2] = ["CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE"];
+
 fn run_voice(mode: &str) -> (Value, Value) {
-    let dir = scratch(&format!("run_{mode}"));
+    let inherited = if std::env::var_os(HOOKS_OFF[0]).is_some() { "_inherited" } else { "" };
+    let dir = scratch(&format!("run_{mode}{inherited}"));
     std::fs::create_dir_all(dir.join("state")).unwrap();
     std::fs::create_dir_all(dir.join("Code")).unwrap();
     let claude = dir.join("claude");
@@ -148,6 +160,20 @@ fn a_voice_run_is_delivered_only_when_the_guard_saw_the_approved_send() {
     assert!(!a[a.iter().position(|x| x == "-p").unwrap() + 1].as_str().unwrap().contains("voice_guard"), "the folder never reaches the model");
     assert_eq!(run_voice("approved").0, json!({"delivered": true, "why": ""}));
     assert_eq!(run_voice("other").0, json!({"delivered": false, "why": "voice message altered in delivery (blocked)"}));
+}
+
+/// A server that itself carries a hooks-off variable must not pass it to the delivery run. The test runs itself again with both
+/// set, as setting them in this process would reach the other tests.
+#[test]
+fn a_delivery_run_does_not_inherit_the_variables_that_switch_hooks_off() {
+    if std::env::var_os(HOOKS_OFF[0]).is_some() {
+        assert_eq!(run_voice("approved").0, json!({"delivered": true, "why": ""}));
+        return;
+    }
+    let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+    c.args(["--exact", "a_delivery_run_does_not_inherit_the_variables_that_switch_hooks_off"]).envs(HOOKS_OFF.map(|v| (v, "1")));
+    let out = c.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
 }
 
 #[test]
@@ -243,7 +269,12 @@ fn a_hook_command_that_cannot_run_the_guard_denies() {
     let allow = format!("read -r call; [ \"$call\" = 'the call' ] || exit 9; printf '%s\\n' '{ALLOW}'");
     // A case's name, the stand-in program (script body, file mode; `None`: no file) and the wanted exit code.
     type Case<'a> = (&'a str, Option<(&'a str, u32)>, i32);
-    let cases: [Case; 8] = [
+    // Git Bash turns the Windows exit codes 256, 512 and 65536 into 0, so exit 0 alone does not show that the guard answered
+    let then_fails = format!("printf '%s\\n' '{ALLOW}'; exit 1");
+    let cases: [Case; 11] = [
+        ("exit 0 silent", Some(("exit 0", 0o755)), 2),
+        ("exit 0 chatty", Some(("echo nope", 0o755)), 2),
+        ("allows then fails", Some((&then_fails, 0o755)), 2),
         ("exit 127", Some(("exit 127", 0o755)), 2),
         ("exit 1", Some(("exit 1", 0o755)), 2),
         ("exit 2", Some(("exit 2", 0o755)), 2),
