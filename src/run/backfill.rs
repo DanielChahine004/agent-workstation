@@ -103,6 +103,7 @@ fn start_of(need: u64, taken: u64, r: &Reading, holders: &[Holder], now: f64) ->
     if r.jobs_cap > 0 {
         room = room.min(r.jobs_cap as i128 - r.jobs_used as i128 - taken as i128);
     }
+    // fallback: a holder with no known end frees nothing in time; its reason is reported below if the room falls short
     let mut known: Vec<(f64, &Holder)> = holders.iter().filter_map(|h| h.end.as_ref().ok().map(|t| (*t, h))).collect();
     known.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut waits_on = Vec::new();
@@ -204,11 +205,12 @@ pub fn decide(me: &JobRecord, need: &(u64, String), jobs: &[JobRecord], r: &Read
                 };
             }
             // `me` is the blocked head
-            let line = alone.unwrap_or_else(|| match &first {
-                Some(first) => next_in_line(first),
-                // fallback: with no one ahead nothing is taken, so `alone` holds the reason
-                None => "too little memory".into(),
-            });
+            // not alone: it does not fit only because of what the jobs ahead take, so it waits its turn
+            let line = match (alone, &first) {
+                (Some(why), _) => why,
+                (None, Some(first)) => next_in_line(first),
+                (None, None) => unreachable!("with no one ahead nothing is taken, so a job that does not fit has its reason"),
+            };
             let when = match start_of(need.0, kept + taken, r, &holders, now) {
                 Ok((at, on)) if on.is_empty() => format!("expected to start {}", in_time(at - now)),
                 Ok((at, on)) => format!("expected to start {}, when {} {}", in_time(at - now), on.join(", "), if on.len() == 1 { "ends" } else { "end" }),
