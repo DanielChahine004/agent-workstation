@@ -192,6 +192,8 @@ def main():
                     break
                 pg.click("#tr-plus")
             rep["zoomed_in_cards"] = pg.eval_on_selector_all("#tr-svg .trcard", "els => els.length")
+            pg.wait_for_selector("#tr-svg .trfx", state="attached", timeout=8000)
+            rep["card_facts"] = pg.eval_on_selector_all("#tr-svg .trfx", "els => els.map(e => e.textContent)")
             rep["evidence_marks"] = pg.eval_on_selector_all("#tr-svg .trev", "els => els.length")
             rep["zoomed_in_dots"] = pg.eval_on_selector_all("#tr-svg .trdot", "els => els.length")
             rep["card_text_px"] = round(pg.evaluate("() => parseFloat(getComputedStyle(document.querySelector('#tr-svg .trre')).fontSize) * document.getElementById('tr-g').getScreenCTM().a"), 1)
@@ -226,7 +228,6 @@ def main():
             pg.wait_for_selector("#tr-node:not([hidden])", timeout=3000)
             pg.wait_for_selector("#tr-node .trago:not(:empty)", timeout=8000)
             rep["sheet_facts"] = pg.inner_text("#tr-node .trfa")
-            rep["card_facts"] = pg.eval_on_selector_all("#tr-svg .trfx", "els => els.map(e => e.textContent)")
             rep["sheet"] = " | ".join(x for x in pg.inner_text("#tr-node").split("\n") if x.strip())
             rep["sheet_has_fig"] = pg.eval_on_selector_all("#tr-node img", "els => els.length")
             pg.click('#tr-node [data-tr="fi"][data-i="1"]')
