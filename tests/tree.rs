@@ -674,6 +674,29 @@ fn a_running_job_is_active_now() {
     assert!((v["steps"][1]["facts"]["last_t"].as_f64().unwrap() - now).abs() < 60.0, "{b}");
 }
 
+#[test]
+fn naming_other_runs_keeps_the_failed_one_and_its_reason() {
+    let (d, _) = evidence_repo("keep-failed");
+    good(&d, &["step", "set", "c", "--run", FAILED, "--run", HELD, "--run-note", "0101-100000-fa11=out of memory"]);
+    let out = good(&d, &["step", "set", "c", "--run", DONE]);
+    assert!(out.contains("kept run 0101-100000-fa11"), "{out}");
+    assert_eq!(lines(&d)[1]["runs"], json!([DONE, FAILED]), "the failed run stays, the held one is replaced");
+    assert_eq!(lines(&d)[1]["run_notes"][FAILED]["why"], "out of memory");
+}
+
+/// A reason written before reasons carried their time: a plain string.
+#[test]
+fn a_reason_stored_as_a_plain_string_still_loads() {
+    let (d, _) = evidence_repo("old-note");
+    let mut step = child(json!({"state": "dead", "runs": [FAILED]}));
+    step["run_notes"] = json!({FAILED: "out of memory"});
+    put_tree(&d, &[root(), step]);
+    let out = good(&d, &["step", "list"]);
+    assert!(!out.lines().find(|l| l.starts_with("c ")).unwrap().contains("[no evidence]"), "{out}");
+    good(&d, &["step", "set", "c", "--found", "typo fixed"]);
+    assert_eq!(lines(&d)[1]["run_notes"][FAILED], "out of memory");
+}
+
 // ---------- routes
 
 fn app(name: &str) -> (Arc<App>, PathBuf) {
