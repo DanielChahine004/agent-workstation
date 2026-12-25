@@ -1,6 +1,6 @@
 [package]
 name = "job"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 description = "Workload manager: job runner, queue and CLI"
 license = "MIT"

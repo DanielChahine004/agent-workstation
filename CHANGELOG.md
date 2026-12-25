@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.4 (26 Dec 2026)
+
 - `job` builds on macOS again.
 - On a machine without systemd, a job paused just as it starts stays paused (its command used to run on).
 - A push from a command card no longer deletes or moves a branch here with git 2.56.
