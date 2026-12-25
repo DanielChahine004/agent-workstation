@@ -93,6 +93,19 @@ pub struct Config {
     /// The voice server's address that says whether a call is live (`voice_call_url`): GET answers `{"live": bool, ...}`.
     /// Unset means no call is ever known to be live.
     pub voice_call_url: Option<String>,
+    /// The VPN whose uptime the dashboard shows (`[vpn]`); none means nothing is read and nothing is shown.
+    pub vpn: Option<VpnConfig>,
+}
+
+/// `[vpn]`: how to tell that the VPN is up. At least one of `process` and `interface` is set.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VpnConfig {
+    /// A Windows process that starts when the VPN connects.
+    pub process: Option<String>,
+    /// A name or description (`*`, `?`) of a Windows network interface that is connected only while the VPN is up.
+    pub interface: Option<String>,
+    /// The provider's limit on one session, in seconds (`limit = "12h"`).
+    pub limit_s: Option<f64>,
 }
 
 /// The `update` key.
@@ -296,7 +309,7 @@ impl Config {
             None => toml::Table::new(),
         };
         for k in table.keys() {
-            if !KEYS.iter().any(|(name, ..)| name == k) && k != "project_labels" && k != "project_aliases" && k != "loop" {
+            if !KEYS.iter().any(|(name, ..)| name == k) && k != "project_labels" && k != "project_aliases" && k != "loop" && k != "vpn" {
                 return Err(Error::Config(format!("unknown key `{k}` in {file_name}")));
             }
         }
@@ -380,6 +393,7 @@ impl Config {
             versions_dir: t.path("versions_dir")?,
             sealed_rule: t.path("sealed_rule")?,
             voice_call_url: t.str("voice_call_url")?,
+            vpn: vpn_table(&table, file_name)?,
             // fallback: optional config key: absent means its documented default
             apps_dir: t.path("apps_dir")?.unwrap_or_else(|| home.join(".local/share/job-rs/apps")),
             apps_json: t.path("apps_json")?,
@@ -446,6 +460,27 @@ fn loop_table(table: &toml::Table, home: &Path, file_name: &str) -> Result<LoopT
         }
     }
     Ok(t)
+}
+
+/// `[vpn]`: `process`, `interface`, `limit`; any other key, a value of the wrong kind, or neither of the first two, is an error.
+fn vpn_table(table: &toml::Table, file_name: &str) -> Result<Option<VpnConfig>> {
+    let bad = |m: &str| Error::Config(format!("[vpn] in {file_name}: {m}"));
+    let Some(v) = table.get("vpn") else { return Ok(None) };
+    let mut c = VpnConfig { process: None, interface: None, limit_s: None };
+    for (k, v) in v.as_table().ok_or_else(|| bad("must be a table"))? {
+        // fallback: a value that is no text, or an empty one, is refused with its key
+        let text = v.as_str().filter(|s| !s.is_empty()).ok_or_else(|| bad(&format!("`{k}` must be a non-empty text")));
+        match k.as_str() {
+            "process" => c.process = Some(text?.to_string()),
+            "interface" => c.interface = Some(text?.to_string()),
+            "limit" => c.limit_s = Some(crate::core::when::eta_seconds(text?).filter(|s| *s > 0.0).ok_or_else(|| bad("`limit` must be a time such as \"12h\" or \"11h30m\""))?),
+            other => return Err(bad(&format!("unknown key `{other}`"))),
+        }
+    }
+    if c.process.is_none() && c.interface.is_none() {
+        return Err(bad("needs `process` or `interface`"));
+    }
+    Ok(Some(c))
 }
 
 /// A table of text values (`[project_labels]`, `[project_aliases]`) in file order; absent means empty, anything else is an error naming the key.
@@ -748,6 +783,17 @@ mod tests {
         for (file, key) in [("update = \"sometimes\"\n", "update"), ("update_repo = \"nope\"\n", "update_repo"), ("forks = [\"a/b\", \"x y/z\"]\n", "forks"), ("forks = \"a/b\"\n", "forks")] {
             let e = cfg(Some(file), &[HOME]).unwrap_err().to_string();
             assert!(e.contains(key), "{file}: {e}");
+        }
+    }
+
+    #[test]
+    fn the_vpn_table_needs_a_way_to_see_it_and_a_readable_limit() {
+        assert!(cfg(None, &[HOME]).unwrap().vpn.is_none());
+        // 11 h 30 min = 41400 s
+        let v = cfg(Some("[vpn]\nprocess = \"tunnel\"\nlimit = \"11h30m\"\n"), &[HOME]).unwrap().vpn.unwrap();
+        assert_eq!((v.process.as_deref(), v.interface, v.limit_s), (Some("tunnel"), None, Some(41400.0)));
+        for bad in ["[vpn]\nlimit = \"1h\"", "[vpn]\nprocess = \"a\"\nlimit = \"soon\"", "[vpn]\nprocess = 3", "[vpn]\nprocess = \"a\"\nhost = \"b\""] {
+            assert!(cfg(Some(bad), &[HOME]).unwrap_err().to_string().contains("[vpn]"), "{bad}");
         }
     }
 

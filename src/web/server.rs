@@ -473,6 +473,14 @@ pub fn serve(mut ctx: Ctx, host: &str, port: u16) -> Res<i32> {
     app.docs.load()?;
     let mut sampler = Sampler::new(when::now(), Arc::clone(&app.storage));
     app.storage.start_loops().map_err(|e| Fail::Msg(format!("job serve: {e}")))?;
+    // Windows is read on its own thread, never while a request or a sample waits
+    if let Some(vpn) = app.vpn.clone().filter(|_| !crate::core::state::is_shadow() && testrun::allowed(testrun::Outside::Vpn)) {
+        sampler.vpn = Some(Arc::clone(&vpn));
+        std::thread::Builder::new().name("vpn".into()).spawn(move || loop {
+            vpn.tick(when::now());
+            std::thread::sleep(Duration::from_secs_f64(super::vpn::EVERY_S));
+        }).map_err(|e| Fail::Msg(format!("job serve: cannot start a thread: {e}")))?;
+    }
     // a failed first reading (a slow `nvidia-smi`, say) is reported like any later one, and the server still starts (20 Dec 2026)
     sample_once(&app, &mut sampler);
     super::upstream::handlers::start_threads(&app).map_err(|e| Fail::Msg(format!("job serve: cannot start a thread: {e}")))?;

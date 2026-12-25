@@ -118,6 +118,15 @@ target/release/job install          # same as the installer, with this binary
 ```
 Settings: `~/.config/job/config.toml`; each key also has a `JOB_*` environment variable.
 
+VPN uptime (WSL, optional): when your other machines need a VPN that runs as a Windows program, the dashboard can show how long it has been up (`Machine → Setup → Other machines`). Without this table nothing is read or shown.
+```
+[vpn]
+process = "myvpn-tunnel"    # a Windows process that starts when the VPN connects: its start time is the connection's
+# interface = "*My VPN*"    # or/and: a network interface (name or description, * and ?) connected only while the VPN is up
+# limit = "12h"             # your provider's session limit, if you know it: shows the time left
+```
+The server reads Windows once a minute through the Windows Python (`win_python`, else the first found), changes nothing there, and keeps the last 50 sessions in its state folder (`vpn.json`). Set at least one of `process` and `interface`; with `interface` alone, a session already up when the server starts shows as "at least" that long.
+
 </details>
 
 <details><summary>Runs on another machine: `job run --on MACHINE`</summary>

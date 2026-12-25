@@ -1700,6 +1700,7 @@ a.wxbtn { text-decoration: none; }
 .su-why { color: var(--muted); font-size: 0.84rem; }
 .su-state { font-size: 0.78rem; color: var(--faint); font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 .su-state.bad { color: var(--bad); }
+#su-vpn.warn { color: var(--queue); }
 .su-btn { flex: none; font: inherit; font-weight: 600; border-radius: 8px; padding: 8px 12px; cursor: pointer; border: 1px solid var(--line); background: var(--soft); color: var(--ink); white-space: nowrap; text-decoration: none; }
 .su-btn.pri { background: var(--accent); border-color: var(--accent); color: #fff; }
 .su-btn[disabled] { opacity: 0.6; cursor: default; }
@@ -3193,6 +3194,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     // a redraw that replaces the page keeps what is typed in the Add a machine form and where the cursor is
     const ae = document.activeElement, keep = ae && body.contains(ae) && ae.dataset && ae.dataset.suf ? { f: ae.dataset.suf, a: ae.selectionStart, b: ae.selectionEnd } : null;
     setInner(body, html);
+    vpnPaint();
     for (const k of ["host", "user", "pw"]) { const i = body.querySelector(`[data-suf="${k}"]`); if (i && i.value !== SU.form[k]) i.value = SU.form[k]; }
     if (keep) { const i = body.querySelector(`[data-suf="${keep.f}"]`); if (i && document.activeElement !== i) { i.focus(); try { i.setSelectionRange(keep.a, keep.b); } catch (e) {} } }
   }
@@ -3201,13 +3203,34 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const rows = (d.machines || []).map((m) => `<div class="su-row" data-su="${esc(m.name)}"><div class="su-mark ${m.ok ? "ok" : m.state === "checking" ? "" : "bad"}">${m.ok ? "\u2713" : m.state === "checking" ? "\u2026" : "!"}</div><div class="su-txt"><div class="su-name">${esc(m.name)}</div><div class="su-why">Runs jobs sent with --on; shows on the Map.</div><div class="su-state${m.ok || m.state === "checking" ? "" : " bad"}">${m.ok ? "reachable" : esc(m.state)}</div></div></div>`).join("");
     const err = d.machines_error ? `<p class="su-state bad">The machine list cannot be read: ${esc(d.machines_error)}</p>` : "";
     const off = SU.busy ? " disabled" : "";
-    return `${suTag(SU_ICON.servers, "Other machines")}${err}${rows}
+    return `${suTag(SU_ICON.servers, "Other machines")}<div class="su-why" id="su-vpn" hidden></div>${err}${rows}
       <div class="su-row wrap" data-su="Add a machine"><div class="su-mark">+</div><div class="su-txt"><div class="su-name">Add a machine</div><div class="su-why">First turn on Remote Login (Mac) or SSH (Linux) on it. The password is used once to set up a key, and is not kept.</div></div>
         <div class="su-form"><input data-suf="host" placeholder="Its name or address, e.g. macbook-air" autocomplete="off" autocapitalize="off" spellcheck="false"${off}>
         <div class="su-two"><input data-suf="user" placeholder="Its login name" aria-label="That machine's login name" autocomplete="off" autocapitalize="off" spellcheck="false"${off}><input data-suf="pw" type="password" placeholder="Its login password" aria-label="That machine's login password" autocomplete="new-password"${off}></div>
         <p class="su-why">The account you sign in with on that machine (its name is what <code>whoami</code> prints there). On a Mac, turn on Remote Login in System Settings \u2192 Sharing first.</p>
         <button type="button" class="su-btn pri" id="su-addm"${off}>${SU.busy === "machine" ? "Adding\u2026" : "Add"}</button></div></div>`;
   }
+  // The VPN the cluster machines need (status key `vpn`, only with `[vpn]` in the config): one line over the machines. It is
+  // written into its own element on each status poll, so the panel is not rebuilt.
+  function vpnText(v) {
+    const span = (s) => { const m = Math.floor(s / 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`; };
+    const at = (t) => { const d = new Date(t * 1000), hm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }); return d.toDateString() === new Date().toDateString() ? hm : `${d.toLocaleDateString("en", { weekday: "short" })} ${hm}`; };
+    if (v.state === "unknown") return `VPN state unknown: ${v.reason}`;
+    if (v.state === "down") return v.exact ? `VPN down since ${at(v.since)}` : `VPN down (seen since ${at(v.since)})`;
+    let t = v.exact ? `VPN up ${span(v.up_s)} (since ${at(v.since)})` : `VPN up at least ${span(v.up_s)} (seen since ${at(v.since)})`;
+    if (v.limit_s != null) t += v.up_s >= v.limit_s ? `, past its ${span(v.limit_s)} limit` : `, ${v.exact ? "about" : "at most"} ${span(v.limit_s - v.up_s)} left`;
+    else if (v.last_s != null) t += `, last session ended after ${span(v.last_s)}`;
+    return t;
+  }
+  function vpnPaint() {
+    const el = $("su-vpn"), st = window.__lastStatus, v = st && st.vpn;
+    if (!el) return;
+    el.hidden = !v;
+    el.textContent = v ? vpnText(v) : "";
+    // down matters when a job needs a cluster machine
+    el.classList.toggle("warn", !!v && v.state === "down" && st.jobs.some((j) => j.on && ["waiting", "queued", "running", "paused"].includes(j.state)));
+  }
+  window.addEventListener("status", vpnPaint);
   // Your phone: the address Tailscale serves this page at (tailnet only), as a link and a QR code; one button adds it when port 443 is free.
   function phoneRow(ph) {
     if (!ph) return "";

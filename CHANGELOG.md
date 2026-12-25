@@ -6,6 +6,7 @@
 - A job started from a git worktree belongs to the main checkout's project, not to "Worktrees".
 - "Answer by voice" is on by default and stays as you set it (the 1-hour expiry is gone). A question is held for voice only while `voice_call_url` reports a live call.
 - "Answer by voice" is on by default and stays as you set it (the 1-hour expiry is gone). A question is held for voice only while `voice_call_url` reports a call that hears questions, or within 5 minutes of a phone-connector request; a loop's stand-in gives way only to a live call.
+- With the new config table `[vpn]`, `Machine → Setup → Other machines` shows how long the VPN has been up (or since when it is down), and the time left under a set limit.
 - The Map and the other project names use one label per project, also when the config renames it: each job in `/api/status` carries `project_label`.
 - A job's every process is ended before its GPU lock and memory count are released, also one that left the shell's process group (`timeout`, `setsid`). One that SIGKILL does not end within 5 s, or that refuses the signal (a root child), is named in the job's note and its memory stays counted; if the job had the GPU no `--gpu` job starts until it is gone. `job stop ID` on the ended job tries again, else the note gives the `sudo kill` line.
 - A job that needs the whole memory cap starts when nothing runs: what waiting jobs' own processes hold no longer counts. A job waiting for memory names the running jobs.

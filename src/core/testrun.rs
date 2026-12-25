@@ -1,6 +1,6 @@
 //! What a test server (`JOBRS_TEST_UNITS` set) may start by itself: the one switch of every background loop and startup task that
 //! leaves this PC or reads the real machine. A real server is allowed all of it. A test server is allowed only what
-//! `JOBRS_TEST_OUTSIDE` names (a comma list of `claude`, `github`, `disks`), and, run with the account's own home folder, reads
+//! `JOBRS_TEST_OUTSIDE` names (a comma list of `claude`, `github`, `disks`, `vpn`), and, run with the account's own home folder, reads
 //! scratch folders in place of the home-based defaults (a test that wants a folder names it in its config or environment).
 
 use super::config::{real_env, Config};
@@ -17,6 +17,8 @@ pub enum Outside {
     GitHub,
     /// The folder-size and Windows drive scans of the real disks.
     Disks,
+    /// The Windows reading of `[vpn]`.
+    Vpn,
 }
 
 impl Outside {
@@ -25,6 +27,7 @@ impl Outside {
             Outside::Claude => "claude",
             Outside::GitHub => "github",
             Outside::Disks => "disks",
+            Outside::Vpn => "vpn",
         }
     }
 }

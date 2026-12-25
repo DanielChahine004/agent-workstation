@@ -81,7 +81,7 @@ impl SystemScanner {
     }
 
     /// The Windows Python: the configured one, else the first that works under `/mnt/<drive>/Users/*` (job.py `win_python`).
-    fn python(&self) -> Result<String> {
+    pub(crate) fn python(&self) -> Result<String> {
         let mut memo = self.found.lock().expect("python lock");
         if let Some(p) = &*memo {
             return Ok(p.clone());
