@@ -4,7 +4,7 @@
 use super::args::Parsed;
 use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res};
 use super::held::{self, after_of};
-use super::out::{ls_row, paused_note, print_jobs, py_json, score_note, state_word};
+use super::out::{after_note, ls_row, paused_note, print_jobs, py_json, score_note, state_word};
 use super::register::{failure_of, mem_submit_hint, register};
 use super::status::{project_now, record_value, stall_note, status, to_json};
 use crate::core::record::JobRecord;
@@ -166,11 +166,13 @@ pub fn cmd_ls(ctx: &Ctx, p: &Parsed) -> Res<i32> {
                 // fallback: absent optional note reads as empty text
                 let mem_wait = r.str("mem_wait").filter(|m| !m.is_empty()).map(|m| format!("[Waiting for memory: {m}] ")).unwrap_or_default();
                 // fallback: absent optional note reads as empty text
+                let after = after_note(&r).map(|w| format!("[{w}] ")).unwrap_or_default();
+                // fallback: absent optional note reads as empty text
                 let paused = paused_note(&r).map(|n| format!("[{n}] ")).unwrap_or_default();
                 // fallback: absent optional note reads as empty text
                 let blk = blocked.map(|b| format!("[Blocked: {b}] ")).unwrap_or_default();
                 println!(
-                    "{}  {word:<9} [{}] {}  {}{mem_wait}{paused}{blk}{}",
+                    "{}  {word:<9} [{}] {}  {}{mem_wait}{after}{paused}{blk}{}",
                     r.id(),
                     // fallback: a job with no project shows nothing
                     r.str("project").unwrap_or(""),

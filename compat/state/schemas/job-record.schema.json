@@ -266,7 +266,11 @@
   "snooze_until": {
    "type": "number"
   },
-  "mem_wait": {}
+  "mem_wait": {},
+  "after_wait": {
+   "type": "string",
+   "description": "what a live --after job waits for; dropped when the wait ends"
+  }
  },
  "required": [
   "id",

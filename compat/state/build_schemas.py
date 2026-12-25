@@ -91,6 +91,7 @@ kind("job-record", "jobs/<id>.json", "json", "job.py _write (via update/cmd_run/
          "stopped_by": S("who stopped it"), "no_progress_noted": N("time the no-PROGRESS notice was added"),
          "oversub_noted": B(), "stalled": B("running job may be stuck; dropped when state != running"),
          "snooze_until": N(), "mem_wait": ANY,
+         "after_wait": S("what a live --after job waits for; dropped when the wait ends"),
      }, req=("id", "name", "project", "by", "why", "cmd", "cwd", "gpu", "threads", "nice", "state", "submitted", "log", "slice"),
        d="One job. Keys beyond these may be present (additionalProperties open); keys listed are those job.py writes."),
      "One record per job; the single source of the job table.", "jobs")

@@ -290,3 +290,42 @@ fn a_whole_cap_job_starts_while_only_waiting_jobs_hold_memory() {
     assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
     until(&fx, &whole, "done");
 }
+
+/// A job started with `--after` says in `job ls` and in the status data what it waits for and when that ends. Expected
+/// texts are written from the rule: the first unfinished job, its why, its time left (eta 10m less a few seconds), the rest.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_chained_job_says_what_it_waits_for() {
+    let mut f = Fx::new("afterwhy", &[("JOB_BACKEND", "posix")]);
+    let (_, a) = f.run(&["--eta", "10m", "--why", "first fit"], &["sleep", "120"]);
+    let (_, b) = f.run(&["--after", &a, "--why", "second fit"], &["echo", "b"]);
+    let (_, c) = f.run(&["--after", &a, "--after", &b, "--why", "third fit"], &["echo", "c"]);
+    let (_, d) = f.run(&["--after", &b, "--why", "fourth fit"], &["echo", "d"]);
+    let want_b = format!("waits for {a} (first fit) to end, about 10 min left");
+    let want_c = format!("waits for {a} (first fit) to end, about 10 min left; and 1 more");
+    let want_d = format!("waits for {b} (second fit) to end; that job is queued itself");
+    let row = |out: &str, id: &str| out.lines().find(|l| l.starts_with(id)).unwrap_or_else(|| panic!("no {id} in {out}")).to_string();
+    let why_of = |rows: &serde_json::Value, id: &str| rows.as_array().unwrap().iter().find(|r| r["id"] == id).unwrap()["after_wait"].clone();
+    let json = |f: &Fx, args: &[&str]| -> serde_json::Value { serde_json::from_str(&text(&f.job(args).stdout)).unwrap() };
+    let t = std::time::Instant::now();
+    loop {
+        let out = text(&f.job(&["ls"]).stdout);
+        if row(&out, &b).contains(&want_b) && row(&out, &c).contains(&want_c) && row(&out, &d).contains(&want_d) {
+            assert!(row(&out, &b).contains(&format!("[{want_b}] ")), "{out}");
+            break;
+        }
+        assert!(t.elapsed().as_secs() < 30, "no waiting reason in:\n{out}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let since = text(&f.job(&["ls", "--since", "1h"]).stdout);
+    assert!(row(&since, &c).contains(&format!("[{want_c}] ")), "{since}");
+    let rows = json(&f, &["ls", "--json"]);
+    assert_eq!(why_of(&rows, &d), want_d.as_str());
+    let status = json(&f, &["json"]);
+    assert_eq!(why_of(&status["jobs"], &b), want_b.as_str());
+    // the job it waits for is stopped: the chained job is skipped, as before, and says no waiting reason
+    assert!(f.job(&["stop", "--force", &a]).status.success());
+    assert!(f.job(&["wait", &b]).status.code().is_some());
+    let r: serde_json::Value = serde_json::from_str(&f.read_record(&b)).unwrap();
+    assert_eq!((r["state"].as_str(), r.get("after_wait")), (Some("skipped"), None), "{r}");
+}

@@ -334,6 +334,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
                     r.set("state", "stopped");
                     r.set("ended", when::now());
                     r.set("note", note.clone());
+                    r.remove("after_wait");
                 })?;
                 remove_file(&state.env_path(id))?;
                 return Ok(());
@@ -356,6 +357,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
                     r.set("state", "skipped");
                     r.set("ended", when::now());
                     r.set("note", note.clone());
+                    r.remove("after_wait");
                 })?;
                 remove_file(&state.env_path(id))?;
                 return Ok(());
@@ -367,7 +369,16 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
                 // fallback: no note means null
                 state.update_job(id, |r| r.set("note", want.clone().map(Value::String).unwrap_or(Value::Null)))?;
             }
-            if deps.iter().all(|d| d.state() == "done") {
+            let why = after_wait(&deps, when::now());
+            if state.read_job(id)?.str("after_wait") != why.as_deref() {
+                state.update_job(id, |r| match &why {
+                    Some(w) => r.set("after_wait", w.clone()),
+                    None => {
+                        r.remove("after_wait");
+                    }
+                })?;
+            }
+            if why.is_none() {
                 break;
             }
             std::thread::sleep(ctx.timing.after_poll);
@@ -678,6 +689,36 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     remove_file(&state.env_path(id))?;
     drop(gpu_lock);
     Ok(())
+}
+
+/// Why a `--after` job still waits, from its dependencies in the order given: the first unfinished one, when it ends if
+/// that is known, and how many more. None: every one is done. (A failed one never gets here: the job is skipped.)
+fn after_wait(deps: &[JobRecord], now: f64) -> Option<String> {
+    let mut unfinished = deps.iter().filter(|d| d.state() != "done");
+    let first = unfinished.next()?;
+    let mut text = format!("waits for {} ({}) to end", first.id(), reason::clip(&crate::cli::held::purpose(first), 40));
+    match first.state() {
+        "running" => {
+            // a run with no eta or no start time gets no time left
+            if let (Some(eta), Some(start)) = (first.str("eta").and_then(when::eta_seconds), first.f64("started")) {
+                // fallback: a job never paused has no paused time
+                let left = eta - (now - start - first.f64("paused_sec").unwrap_or(0.0));
+                if left > 0.0 {
+                    text += &format!(", about {} min left", (left / 60.0).ceil());
+                } else {
+                    text += ", past its eta";
+                }
+            }
+        }
+        "held" => text += "; that job is held, not started yet",
+        "paused" => text += "; that job is paused",
+        _ => text += "; that job is queued itself",
+    }
+    let rest = unfinished.count();
+    if rest > 0 {
+        text += &format!("; and {rest} more");
+    }
+    Some(text)
 }
 
 #[cfg(test)]

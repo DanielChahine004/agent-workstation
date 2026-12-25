@@ -114,6 +114,11 @@ pub fn paused_note(j: &JobRecord) -> Option<String> {
     Some(format!("paused by memory guard: {reason}"))
 }
 
+/// What a live `--after` job waits for, as the runner stored it.
+pub fn after_note(j: &JobRecord) -> Option<&str> {
+    j.str("after_wait").filter(|w| !w.is_empty() && j.is_live())
+}
+
 /// The state as `job ls` prints it: a failed job whose check said no reads `check-no`.
 pub fn state_word(j: &JobRecord) -> String {
     let kind = match j.get("fail_kind") {
@@ -188,6 +193,9 @@ pub fn print_jobs(ctx: &Ctx, jobs: &[JobRecord]) -> Res<()> {
         if let Some(m) = j.str("mem_wait").filter(|m| !m.is_empty()) {
             notes += &format!("[Waiting for memory: {m}] ");
         }
+        if let Some(w) = after_note(j) {
+            notes += &format!("[{w}] ");
+        }
         if let Some(n) = paused_note(j) {
             notes += &format!("[{n}] ");
         }
@@ -228,8 +236,8 @@ pub fn ls_row(ctx: &Ctx, j: &JobRecord) -> Value {
         m.insert(k.to_string(), j.get(k).cloned().unwrap_or(Value::Null));
     }
     // an --on job also shows where it ran, which commit and which files came back, a --score job its flag, a job registered with
-    // --step its step and that step's label; other rows keep their keys
-    for k in ["on", "code", "fetched", "score", "step", "step_short"] {
+    // --step its step and that step's label, a --after job what it waits for; other rows keep their keys
+    for k in ["on", "code", "fetched", "score", "step", "step_short", "after_wait"] {
         if let Some(v) = j.get(k) {
             m.insert(k.to_string(), v.clone());
         }
