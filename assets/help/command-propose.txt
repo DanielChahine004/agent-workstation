@@ -1,18 +1,33 @@
-usage: job command propose [-h] --title TITLE --why WHY --back BACK [--dir DIR]
-                           [--by BY] -- COMMAND ...
+usage: job command propose [-h] --title TITLE --why WHY --back BACK [--risk RISK]
+                           [--when WHEN] [--dir DIR] [--by BY] -- COMMAND ...
+       job command propose --paste --where windows-admin|wsl-sudo --title TITLE --why WHY
+                           --risk RISK [--when WHEN] [--by BY] -- 'LINE' ['LINE' ...]
 
-Files a card and runs nothing. The user sees the exact command, your reason and, for rm and
-git clean, every file it would delete; Run on the card runs it, and you get the result as a message.
-A card takes: rm [-r] PATH ..., git clean -f[dxX] [PATH ...], git push [--force | --force-with-lease
-| --delete] REMOTE BRANCH|TAG|FROM:TO ..., git branch -d|-D NAME ..., git tag -d NAME ... Options go first. For
-anything else register a script with job run --hold. Refused: sealed or frozen folders, .git,
-Claude's own settings, hooks and rules, the workstation's own records, system folders, and a push to
-an address the config key command_never names.
+Files a card and runs nothing. The user sees the exact command, your reason and, for a deletion,
+every file it would delete; Run on the card runs it, and you get the result as a message.
+A card takes: rm [-r] PATH ..., find DIR -type f -mtime +N [-atime +N] -delete (the old files below
+one folder; no folder goes), git clean -f[dxX] [PATH ...], git push [--force | --force-with-lease
+| --delete] REMOTE BRANCH|TAG|FROM:TO ..., git branch -d|-D NAME ..., git tag -d NAME ... Options
+go first. For any other script use job run --hold --desk --does TEXT --risk TEXT -- CMD.
+Refused: sealed or frozen folders, .git, Claude's own settings, hooks and rules, the workstation's
+own records, system folders, and a push to an address the config key command_never names. Below a
+folder of the config key scratch_roots, rm -r may delete test fixtures named .git or .claude.
+
+--paste files a text the dashboard cannot or must not run: anything with sudo, anything on the
+Windows side, anything that stops WSL or the dashboard. Each argument after -- is one line. The card
+has Copy and "I ran it"; nothing checks that it ran. A text with sudo, wsl.exe or wsl --shutdown is
+refused without --paste.
 
 options:
   -h, --help     show this help message and exit
   --title TITLE  what it does, in the user's words (80 characters)
   --why WHY      what it is for (300 characters)
   --back BACK    how to get back what it removes or changes (300 characters)
+  --risk RISK    what can go wrong (300 characters); required with --paste
+  --when WHEN    no-jobs, or 'no-jobs-of PROJECT': the card waits until no job (of that project)
+                 runs; a tap while it waits makes it run by itself then, for a day at most
+  --paste        a text the user pastes; the dashboard never runs it
+  --where WHERE  with --paste: windows-admin (a Windows terminal as administrator) or wsl-sudo
+                 (a Linux terminal; it asks for the password)
   --dir DIR      the folder it runs in (default: this one)
   --by BY        your session's title

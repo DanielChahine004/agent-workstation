@@ -336,6 +336,7 @@ fn sampler_loop(app: Arc<App>, mut sampler: Sampler) {
             // the preview server shows what the idle runner would decide and acts on none of it, and parks nothing
             if !crate::core::state::is_shadow() {
                 act_on(&app, &s, &done_tx);
+                super::commands::tick(&app);
                 // the agents list decides which nudged sessions are parked
                 let agents = s.v.get("agents").and_then(|a| a.as_array()).cloned().unwrap_or_default(); // fallback: a sample without an agents block has no sessions
                 super::nudge::park_run(&app, &agents, when::now());

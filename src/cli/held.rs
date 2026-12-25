@@ -17,8 +17,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// What `job again` copies from an ended job: the request, never the outcome.
-const AGAIN_KEYS: [&str; 33] = [
-    "cmd", "cwd", "project", "name", "name_set", "why", "step", "step_short", "step_from", "step_tree", "by", "session", "eta", "gpu", "on_gpu", "threads", "out", "disk", "mem_limit", "nice", "needs_ok", "review", "review_gate", "check", "score", "allow_sealed_readable", "on", "code", "code_dir", "share", "fetch", "fetch_to", "run_cmd",
+const AGAIN_KEYS: [&str; 34] = [
+    crate::cmdcard::desk::KEY, "cmd", "cwd", "project", "name", "name_set", "why", "step", "step_short", "step_from", "step_tree", "by", "session", "eta", "gpu", "on_gpu", "threads", "out", "disk", "mem_limit", "nice", "needs_ok", "review", "review_gate", "check", "score", "allow_sealed_readable", "on", "code", "code_dir", "share", "fetch", "fetch_to", "run_cmd",
 ];
 
 pub fn purpose(rec: &JobRecord) -> String {
@@ -34,7 +34,7 @@ fn uses_gpu(rec: &JobRecord) -> bool {
 
 /// A held job needs the user's OK unless its flag says false; a GPU job always does.
 pub fn needs_ok(rec: &JobRecord) -> bool {
-    uses_gpu(rec) || rec.get("needs_ok").is_none_or(truthy)
+    uses_gpu(rec) || rec.contains(crate::cmdcard::desk::KEY) || rec.get("needs_ok").is_none_or(truthy)
 }
 
 fn truthy(v: &Value) -> bool {
@@ -144,16 +144,34 @@ pub fn start_job(ctx: &Ctx, id: &str, by: &str, force: Force) -> Res<(bool, Stri
 
 /// [`start_job`]; `page` words a refusal for the dashboard (no command-line flag to name).
 pub fn start_job_for(ctx: &Ctx, id: &str, by: &str, force: Force, page: bool) -> Res<(bool, String)> {
-    start_inner(ctx, id, by, force, page, false)
+    start_inner(ctx, id, by, force, Asked { page, auto: false, desk: false })
+}
+
+/// The start of a desk command (a held job filed with `--desk`): only the user's tap on its card calls this. Every other start refuses
+/// such a job.
+pub fn start_job_desk(ctx: &Ctx, id: &str, by: &str) -> Res<(bool, String)> {
+    start_inner(ctx, id, by, Force::default(), Asked { page: true, auto: false, desk: true })
+}
+
+/// Who asks for a start.
+#[derive(Clone, Copy)]
+struct Asked {
+    /// The dashboard: a refusal names no command-line flag.
+    page: bool,
+    /// The idle runner.
+    auto: bool,
+    /// The user's tap on a desk command's card.
+    desk: bool,
 }
 
 /// The idle runner's start: no memory check up front (each runner waits for memory itself) and every started record gets
 /// `auto_started`, so its own load does not count as the PC being busy.
 pub fn start_job_auto(ctx: &Ctx, id: &str, by: &str) -> Res<(bool, String)> {
-    start_inner(ctx, id, by, Force::default(), false, true)
+    start_inner(ctx, id, by, Force::default(), Asked { page: false, auto: true, desk: false })
 }
 
-fn start_inner(ctx: &Ctx, id: &str, by: &str, force: Force, page: bool, auto: bool) -> Res<(bool, String)> {
+fn start_inner(ctx: &Ctx, id: &str, by: &str, force: Force, asked: Asked) -> Res<(bool, String)> {
+    let Asked { page, auto, desk } = asked;
     let force_mem = force.mem;
     let Some(rec) = ctx.state.read_job_opt(id)? else { return Ok((false, format!("no such job {id}"))) };
     if rec.state() != "held" {
@@ -175,6 +193,13 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force: Force, page: bool, auto: bo
     chain.push(rec.clone());
     for r in &chain {
         r.after()?; // a malformed `after` must not start a job that then waits for nothing
+    }
+    // a desk command starts only by the user's tap on its card; and that tap starts the one job the card showed, nothing it waits for
+    if let Some(d) = chain.iter().find(|r| r.contains(crate::cmdcard::desk::KEY)).filter(|_| !desk) {
+        return Ok((false, format!("{} is a desk command: only the user's tap on its card (the dashboard's At the desk view) starts it", d.id())));
+    }
+    if desk && (chain.len() != 1 || !rec.contains(crate::cmdcard::desk::KEY)) {
+        return Ok((false, format!("{id} is no desk command that can start alone")));
     }
     if let Some(b) = bad {
         return Ok((
@@ -579,6 +604,9 @@ pub fn set_needs_ok(ctx: &Ctx, id: &str, value: bool) -> Res<(bool, String)> {
     }
     if !value && uses_gpu(&rec) {
         return Ok((false, format!("{id} uses the GPU: a GPU run starts only with your OK")));
+    }
+    if !value && rec.contains(crate::cmdcard::desk::KEY) {
+        return Ok((false, format!("{id} is a desk command: it starts only by your tap on its card")));
     }
     rec.set("needs_ok", value);
     ctx.state.write_job(&g, &mut rec)?;

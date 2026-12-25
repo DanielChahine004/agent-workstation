@@ -27,6 +27,22 @@ pub struct Ended {
     pub result: String,
     /// The end of what it printed.
     pub out: String,
+    /// Its exit code; 0 or 1 for a deletion the workstation did itself (all gone, or not all); None when a signal ended it or it never started.
+    pub exit: Option<i32>,
+    /// The first line of its output, at most 200 characters.
+    pub first: String,
+}
+
+impl Ended {
+    /// A command that never started.
+    pub fn not_run(result: String) -> Ended {
+        Ended { ok: false, result, out: String::new(), exit: None, first: String::new() }
+    }
+}
+
+/// The first line with text in it, cut for the card.
+fn first_line(t: &str) -> String {
+    t.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().filter(|c| !rules::hidden_text(&c.to_string())).take(200).collect() // fallback: no output, no line
 }
 
 /// A size as the page writes it.
@@ -64,11 +80,12 @@ pub fn run(j: &Job, limit_s: f64) -> Result<Ended, CardError> {
         let (files, r) = (d.files().count(), d.remove());
         let folders = d.entries.len() - files;
         let freed = format!("{} deleted, {} freed", count(r.files, r.folders), size(r.bytes));
-        if r.problems.is_empty() {
-            return Ok(Ended { ok: true, result: format!("{freed}."), out: String::new() });
-        }
+        let result = if r.problems.is_empty() { format!("{freed}.") } else { format!("{freed}, {} not deleted.", count(files - r.files, folders - r.folders)) };
+        // the full output of a deletion: its result, what stayed and why, then every path that went
+        let log = format!("{result}\n{}{}\n", r.problems.iter().map(|p| format!("not deleted: {p}\n")).collect::<String>(), r.gone.iter().map(|p| format!("deleted {}", p.display())).collect::<Vec<_>>().join("\n"));
+        std::fs::write(&j.log, log).map_err(|e| CardError::new(500, format!("cannot write its output file: {e}")))?;
         let out: Vec<char> = r.problems.join("\n").chars().take(OUT_MAX).collect();
-        return Ok(Ended { ok: false, result: format!("{freed}, {} not deleted.", count(files - r.files, folders - r.folders)), out: out.into_iter().collect() });
+        return Ok(Ended { ok: r.problems.is_empty(), first: result.clone(), result, out: out.into_iter().collect(), exit: Some(i32::from(!r.problems.is_empty())) });
     }
     let bad = |what: &str, e: std::io::Error| CardError::new(500, format!("{what}: {e}"));
     // a file, not a pipe: a program it leaves in the background would hold a pipe open for ever
@@ -90,8 +107,13 @@ pub fn run(j: &Job, limit_s: f64) -> Result<Ended, CardError> {
         }
         std::thread::sleep(Duration::from_millis(50));
     };
+    // the output file stays for as long as the card: the card links to it
     let out = tail(&read_end(&j.log).map_err(|e| bad("cannot read its output", e))?);
-    std::fs::remove_file(&j.log).map_err(|e| bad("cannot remove its output file", e))?;
+    let first = {
+        let mut head = vec![0u8; 2000];
+        let n = std::fs::File::open(&j.log).and_then(|mut f| f.read(&mut head)).map_err(|e| bad("cannot read its output", e))?;
+        first_line(&String::from_utf8_lossy(&head[..n]))
+    };
     let end = if late {
         format!("Stopped after {:.0} minutes", limit_s / 60.0)
     } else if st.success() {
@@ -100,5 +122,5 @@ pub fn run(j: &Job, limit_s: f64) -> Result<Ended, CardError> {
         // fallback: no exit code means that a signal ended it
         st.code().map_or("Stopped by a signal".to_string(), |c| format!("Failed with exit code {c}"))
     };
-    Ok(Ended { ok: st.success() && !late, result: format!("{end}."), out })
+    Ok(Ended { ok: st.success() && !late, result: format!("{end}."), out, exit: if late { None } else { st.code() }, first })
 }

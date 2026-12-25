@@ -1,7 +1,7 @@
 usage: job run [-h] [--why WHY] [--step ID] [--by BY] [--name NAME] [--project PROJECT]
                [--cwd CWD] [--gpu] [--gpu-mem GB] [--on MACHINE] [--code COMMIT] [--fetch GLOB] [--fetch-to DIR]
                [--share] [--eta ETA] [--review AGENT_ID] [--threads THREADS] [--after ID] [--hold]
-               [--auto-ok]
+               [--desk --does TEXT --risk TEXT] [--auto-ok]
                [--out PATH] [--disk SIZE] [--mem MEM] [--force-mem] [--force-disk] [--queue]
                [--check] [--score] [--allow-sealed-readable]
                [--nice NICE] [--retry] [--options-json] [--follow | --wait]
@@ -51,6 +51,13 @@ options:
                      does not
   --hold             register the job but do not start it: it waits, held, until `job start ID`
                      (or the dashboard)
+  --desk             with --hold, --does and --risk: a command only the user may run, shown on
+                     the dashboard's At the desk view with its text and the text of each script
+                     it names; only the tap on that card starts it (never `job start`, the idle
+                     start, voice or a loop). Refused with sudo, wsl.exe or wsl --shutdown in the
+                     command or a script: file those with `job command propose --paste`
+  --does TEXT        with --desk: what it does, in the user's words (300 characters)
+  --risk TEXT        with --desk: what can go wrong (300 characters)
   --auto-ok          with --hold: a cheap, repeatable run already agreed in the plan, which may
                      start by itself when the PC is idle (without it a held job waits for the
                      user's Start)

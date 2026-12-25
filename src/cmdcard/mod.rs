@@ -1,12 +1,18 @@
 //! Command cards: a command an agent may not run itself, run by the user's tap. The agent files it (`job command propose`), the card on the
 //! Map shows the exact command and what it deletes, and only the dashboard page's own request runs it (as the Go card starts a session): no
 //! command line, idle start, Voice or loop stand-in can. Every rule is checked when the card is filed and again at the tap.
+//!
+//! A card may wait for a condition ([`When`]): a tap while it does not hold arms the card, and the dashboard runs it once it holds; nothing
+//! runs untapped. A paste-only card ([`Place`]) holds a text the dashboard cannot or must not run (sudo, the Windows side, stopping WSL): it
+//! is never run here; the user copies it and says "I ran it".
 
 pub mod cli;
+pub mod desk;
 pub mod effect;
 pub mod rules;
 pub mod run;
 
+use crate::core::record::JobRecord;
 use crate::core::state::{write_atomic, FileLock, Mode, State};
 use crate::gocard::sha256;
 use crate::web::pagetoken::PageTokens;
@@ -20,6 +26,10 @@ pub const NOTE_MAX: usize = 300;
 const KEEP_S: f64 = 24.0 * 3600.0;
 /// The most of a command's output a card holds.
 pub const OUT_MAX: usize = 4000;
+/// A tap on a card that waits for its condition counts this long; after it the card needs a new tap.
+pub const ARM_S: f64 = 24.0 * 3600.0;
+/// The most lines a paste-only card holds.
+pub const PASTE_LINES_MAX: usize = 20;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardError {
@@ -56,6 +66,90 @@ pub struct Ask<'a> {
     pub cmd: &'a [String],
 }
 
+/// What a card waits for before it may run.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum When {
+    /// Nothing: it runs at the tap.
+    #[default]
+    Now,
+    /// No job is running or waiting to run.
+    NoJobs,
+    /// No job of this project is.
+    NoJobsOf(String),
+}
+
+impl When {
+    /// `no-jobs`, or `no-jobs-of PROJECT` (also written `no-jobs-of=PROJECT`).
+    pub fn parse(t: &str) -> Result<When, CardError> {
+        let t = t.trim();
+        if t.is_empty() {
+            return Ok(When::Now);
+        }
+        if t == "no-jobs" {
+            return Ok(When::NoJobs);
+        }
+        let name = t.strip_prefix("no-jobs-of").and_then(|r| r.strip_prefix([' ', '=', ':'])).map(str::trim);
+        match name {
+            Some(n) if !n.is_empty() && n.chars().count() <= 64 && n.chars().all(|c| c.is_alphanumeric() || "._-".contains(c)) => Ok(When::NoJobsOf(n.to_string())),
+            _ => refuse(400, "--when takes no-jobs, or 'no-jobs-of PROJECT' with the project's plain name"),
+        }
+    }
+
+    /// As the card stores and shows it; empty for [`When::Now`].
+    pub fn text(&self) -> String {
+        match self {
+            When::Now => String::new(),
+            When::NoJobs => "no-jobs".into(),
+            When::NoJobsOf(p) => format!("no-jobs-of {p}"),
+        }
+    }
+
+    /// The jobs that keep the card waiting: those running or about to, of every project or of the one named.
+    pub fn blocking<'a>(&self, live: &'a [JobRecord]) -> Vec<&'a JobRecord> {
+        live.iter().filter(|j| j.is_live()).filter(|j| match self {
+            When::Now => false,
+            When::NoJobs => true,
+            When::NoJobsOf(p) => j.str("project") == Some(p.as_str()),
+        }).collect()
+    }
+}
+
+/// Where the user pastes a paste-only card's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// A Windows terminal opened as administrator.
+    WindowsAdmin,
+    /// A WSL or Linux terminal; the text asks for the user's password.
+    WslSudo,
+}
+
+impl Place {
+    pub fn parse(t: &str) -> Result<Place, CardError> {
+        match t {
+            "windows-admin" => Ok(Place::WindowsAdmin),
+            "wsl-sudo" => Ok(Place::WslSudo),
+            _ => refuse(400, "--where takes windows-admin or wsl-sudo"),
+        }
+    }
+
+    pub fn text(self) -> &'static str {
+        match self {
+            Place::WindowsAdmin => "windows-admin",
+            Place::WslSudo => "wsl-sudo",
+        }
+    }
+}
+
+/// What a card may carry beside [`Ask`].
+#[derive(Debug, Clone, Default)]
+pub struct More<'a> {
+    /// What can go wrong, in the user's words; required on a paste-only card.
+    pub risk: &'a str,
+    pub when: When,
+    /// A paste-only card: `Ask::cmd` then holds the text, one line each, and `Ask::dir` and `Ask::back` are not used.
+    pub paste: Option<Place>,
+}
+
 #[derive(Clone)]
 pub struct Store {
     pub state: State,
@@ -64,6 +158,8 @@ pub struct Store {
     pub never: Vec<String>,
     /// This tool's state folder and config file, each also as its links resolve.
     pub own: Vec<PathBuf>,
+    /// The config key `scratch_roots`.
+    pub scratch: Vec<PathBuf>,
 }
 
 /// What a command may do, worked out fresh from the disk.
@@ -95,7 +191,9 @@ fn argv(r: &Value) -> Result<Vec<String>, CardError> {
 pub fn shown_hash(r: &Value) -> Result<String, CardError> {
     let effect = r["effect"]["hash"].as_str().unwrap_or(""); // fallback: a command that is no deletion has no list
     let does = r["does"].as_array().and_then(|a| a.iter().map(Value::as_str).collect::<Option<Vec<_>>>()).ok_or_else(|| CardError::new(500, "the stored card does not say what it does"))?.join("\n");
-    let parts = [text(r, "title")?, text(r, "why")?, text(r, "back")?, text(r, "by")?, text(r, "dir")?, text(r, "text")?, text(r, "to")?, &does, effect];
+    // fallback: a card filed before these fields existed has none of them, and neither has the page's copy of it
+    let more = |k: &str| r[k].as_str().unwrap_or("");
+    let parts = [text(r, "title")?, text(r, "why")?, text(r, "back")?, text(r, "by")?, text(r, "dir")?, text(r, "text")?, text(r, "to")?, &does, effect, more("risk"), more("when"), more("kind"), more("place")];
     Ok(sha256::hex(parts.join("\0").as_bytes()))
 }
 
@@ -105,7 +203,7 @@ impl Store {
         own.extend(crate::core::config::config_path(&crate::core::config::real_env)); // fallback: with no config path there is no config file to protect
         let real: Vec<PathBuf> = own.iter().filter_map(|p| p.canonicalize().ok()).collect(); // fallback: a file that does not exist has no other spelling
         own.extend(real);
-        Store { own, state: ctx.state.clone(), keep: std::iter::once(&ctx.home).chain(&ctx.cfg.project_roots).cloned().collect(), never: ctx.cfg.command_never.clone() }
+        Store { own, state: ctx.state.clone(), keep: std::iter::once(&ctx.home).chain(&ctx.cfg.project_roots).cloned().collect(), never: ctx.cfg.command_never.clone(), scratch: ctx.cfg.scratch_roots.clone() }
     }
 
     fn file(&self) -> PathBuf {
@@ -137,29 +235,43 @@ impl Store {
             return refuse(400, format!("{} is no longer the folder it was", dir.display()));
         }
         let form = rules::check(cmd, dir, &self.never, &self.own)?;
-        let deletion = effect::of(&form, dir, &self.keep, &self.own)?;
+        let deletion = effect::of(&form, dir, &self.keep, &self.own, &self.scratch)?;
         Ok(Checked { git: if let rules::Form::Git(g) = form { Some(g) } else { None }, deletion })
     }
 
     /// Store one ready card. It runs nothing.
     pub fn propose(&self, a: &Ask, now: f64) -> Result<Value, CardError> {
-        for (name, t, max) in [("--title", a.title, TITLE_MAX), ("--why", a.why, NOTE_MAX), ("--back", a.back, NOTE_MAX), ("--by", a.by, NOTE_MAX)] {
+        self.propose_with(a, &More::default(), now)
+    }
+
+    /// [`Store::propose`] with a risk line, a condition, or as a paste-only card.
+    pub fn propose_with(&self, a: &Ask, m: &More, now: f64) -> Result<Value, CardError> {
+        let paste = m.paste.is_some();
+        // (option, text, most characters, may be left out)
+        for (name, t, max, free) in [("--title", a.title, TITLE_MAX, false), ("--why", a.why, NOTE_MAX, false), ("--back", a.back, NOTE_MAX, paste), ("--by", a.by, NOTE_MAX, false), ("--risk", m.risk, NOTE_MAX, !paste)] {
             let n = t.trim().chars().count();
-            if n == 0 || n > max || rules::hidden_text(t) {
+            if (n == 0 && !free) || n > max || rules::hidden_text(t) {
                 return refuse(400, format!("{name} must be 1 to {max} characters with no line break or hidden character"));
             }
         }
-        let dir = a.dir.canonicalize().map_err(|e| CardError::new(400, format!("cannot use the folder {}: {e}", a.dir.display())))?;
-        if !dir.is_dir() || dir.to_str().is_none_or(rules::hidden_text) {
-            return refuse(400, format!("{} is not a folder a card can show", dir.display()));
-        }
-        let c = self.check(a.cmd, &dir)?;
         let mut b = [0u8; 4];
         crate::core::random::fill(&mut b).map_err(|e| CardError::new(500, format!("no random bytes: {e}")))?;
         let id: String = b.iter().map(|x| format!("{x:02x}")).collect();
-        let rec = json!({"id": id, "title": a.title.trim(), "why": a.why.trim(), "back": a.back.trim(), "by": a.by.trim(), "session": a.session, "dir": dir.display().to_string(),
-                         "cmd": a.cmd, "text": crate::cli::text::shlex_join(a.cmd), "to": c.to(), "does": c.does(),
-                         "effect": c.deletion.as_ref().map(Deletion::summary), "created": now, "status": "ready"});
+        let mut rec = if let Some(place) = m.paste {
+            let lines = paste_lines(a.cmd)?;
+            json!({"dir": "", "cmd": lines, "text": lines.join("\n"), "to": "", "does": [], "effect": null, "kind": "paste", "place": place.text()})
+        } else {
+            let dir = a.dir.canonicalize().map_err(|e| CardError::new(400, format!("cannot use the folder {}: {e}", a.dir.display())))?;
+            if !dir.is_dir() || dir.to_str().is_none_or(rules::hidden_text) {
+                return refuse(400, format!("{} is not a folder a card can show", dir.display()));
+            }
+            let c = self.check(a.cmd, &dir)?;
+            json!({"dir": dir.display().to_string(), "cmd": a.cmd, "text": crate::cli::text::shlex_join(a.cmd), "to": c.to(), "does": c.does(), "effect": c.deletion.as_ref().map(Deletion::summary)})
+        };
+        for (k, v) in [("id", json!(id)), ("title", json!(a.title.trim())), ("why", json!(a.why.trim())), ("back", json!(a.back.trim())), ("by", json!(a.by.trim())), ("session", json!(a.session)),
+                       ("risk", json!(m.risk.trim())), ("when", json!(m.when.text())), ("created", json!(now)), ("status", json!("ready"))] {
+            rec[k] = v;
+        }
         let _l = self.lock()?;
         let mut recs = self.load()?;
         if recs.iter().any(|r| r["status"] == "ready" && r["text"] == rec["text"] && r["dir"] == rec["dir"]) {
@@ -185,10 +297,17 @@ impl Store {
         let old = |r: &Value| r["done_t"].as_f64().is_some_and(|t| now - t > KEEP_S);
         // a card's lock file goes with its record, never before: a file replaced under a run would read as a free lock
         for r in recs.iter().filter(|r| _l.is_some() && old(r)) {
-            match std::fs::remove_file(self.run_lock(text(r, "id")?)) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return refuse(500, format!("cannot remove a card's lock file: {e}")),
-                _ => {} // fallback: a card that was never tapped has no lock file
+            for p in [self.run_lock(text(r, "id")?), self.log(text(r, "id")?)] {
+                match std::fs::remove_file(p) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return refuse(500, format!("cannot remove a card's lock or output file: {e}")),
+                    _ => {} // fallback: a card that was never tapped has neither file
+                }
             }
+        }
+        // a tap on a waiting card is good for a day
+        for r in recs.iter_mut().filter(|r| _l.is_some() && r["armed"]["t"].as_f64().is_some_and(|t| now - t > ARM_S)) {
+            r.as_object_mut().expect("a card is an object").remove("armed");
+            r["note"] = json!("Your tap waited a day for the condition and no longer counts: tap again.");
         }
         recs.retain(|r| !old(r));
         if _l.is_some() && recs != before {
@@ -199,6 +318,98 @@ impl Store {
 
     fn run_lock(&self, id: &str) -> PathBuf {
         self.state.dir().join(format!("command_card_{id}.lock"))
+    }
+
+    /// Where a card's whole output is kept, for as long as its record.
+    pub fn log(&self, id: &str) -> PathBuf {
+        self.state.dir().join(format!("command_card_{id}.log"))
+    }
+
+    /// The whole output of a card that ran (at most `max` bytes, the end of it).
+    pub fn output(&self, id: &str, max: u64) -> Result<String, CardError> {
+        use std::io::{Read, Seek, SeekFrom};
+        if id.len() != 8 || !id.bytes().all(|b| b.is_ascii_hexdigit()) || self.load()?.iter().all(|r| r["id"] != id) {
+            return refuse(404, format!("no command card {id}"));
+        }
+        let mut f = match std::fs::File::open(self.log(id)) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return refuse(404, "this card has no output: it has not run"),
+            Err(e) => return refuse(500, format!("cannot read the card's output: {e}")),
+        };
+        let bad = |e: std::io::Error| CardError::new(500, format!("cannot read the card's output: {e}"));
+        let n = f.metadata().map_err(bad)?.len();
+        f.seek(SeekFrom::Start(n.saturating_sub(max))).map_err(bad)?;
+        let mut b = vec![];
+        f.read_to_end(&mut b).map_err(bad)?;
+        Ok(String::from_utf8_lossy(&b).into_owned())
+    }
+
+    /// The jobs running or about to run, for the cards that wait for none.
+    pub fn live_jobs(&self) -> Result<Vec<JobRecord>, CardError> {
+        let scan = crate::core::state::all_jobs(&self.state).map_err(|e| CardError::new(500, format!("cannot read the jobs: {e}")))?;
+        Ok(scan.jobs.into_iter().filter(JobRecord::is_live).collect())
+    }
+
+    /// The user's tap on a card whose condition does not hold yet: the card runs by itself once it holds, if it is then still what the user
+    /// saw (`shown`). Runs nothing now.
+    pub fn arm(&self, id: &str, shown: &str, now: f64) -> Result<Value, CardError> {
+        self.change(id, |r| {
+            if r["status"] != "ready" || r["kind"] == "paste" {
+                return refuse(409, "this card is not one that waits to run");
+            }
+            if When::parse(r["when"].as_str().unwrap_or(""))? == When::Now { // fallback: a card without the field waits for nothing
+                return refuse(409, "this card waits for nothing");
+            }
+            if shown_hash(r)? != shown {
+                return refuse(409, "the card changed after it was shown: read it again");
+            }
+            r["armed"] = json!({"t": now, "shown": shown});
+            r.as_object_mut().expect("a card is an object").remove("note");
+            Ok(r.clone())
+        })
+    }
+
+    /// Take the user's tap back from a waiting card; `note` says why when the workstation does it.
+    pub fn disarm(&self, id: &str, note: Option<&str>) -> Result<Value, CardError> {
+        self.change(id, |r| {
+            let o = r.as_object_mut().expect("a card is an object");
+            o.remove("armed");
+            match note {
+                Some(n) => o.insert("note".into(), json!(n)),
+                None => o.remove("note"),
+            };
+            Ok(r.clone())
+        })
+    }
+
+    /// The tapped cards whose condition holds now, oldest first: `(id, what the user saw)`.
+    pub fn due(&self, now: f64) -> Result<Vec<(String, String)>, CardError> {
+        let recs = self.records(now)?;
+        let armed: Vec<&Value> = recs.iter().filter(|r| r["status"] == "ready" && r["armed"].is_object()).collect();
+        if armed.is_empty() {
+            return Ok(vec![]);
+        }
+        let live = self.live_jobs()?;
+        let mut out = vec![];
+        for r in armed {
+            if When::parse(text(r, "when")?)?.blocking(&live).is_empty() {
+                out.push((text(r, "id")?.to_string(), r["armed"]["shown"].as_str().ok_or_else(|| CardError::new(500, "the stored tap does not say what was shown"))?.to_string()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// "I ran it" on a paste-only card: the user's word, nothing is checked or run.
+    pub fn ran(&self, id: &str, now: f64) -> Result<Value, CardError> {
+        self.change(id, |r| {
+            if r["kind"] != "paste" || r["status"] != "ready" {
+                return refuse(409, "only a waiting paste-only card can be marked as run by hand");
+            }
+            r["status"] = json!("done");
+            r["done_t"] = json!(now);
+            r["result"] = json!("The user ran it by hand.");
+            Ok(r.clone())
+        })
     }
 
     /// Whether the dashboard that ran this card is gone: it holds the card's lock for as long as the command runs, however long that is.
@@ -256,7 +467,7 @@ impl Store {
         }
         let Some(lock) = lock else { return refuse(409, "this card is running") };
         let (rec, c, dir) = self.claimed(id, shown, now)?;
-        Ok((rec, run::Job { args: c.git.map(|g| g.args).unwrap_or_default(), lock, dir, deletion: c.deletion, log: self.state.dir().join(format!("command_card_{id}.log")) })) // fallback: a deletion of files asks nothing of git
+        Ok((rec, run::Job { args: c.git.map(|g| g.args).unwrap_or_default(), lock, dir, deletion: c.deletion, log: self.log(id) })) // fallback: a deletion of files asks nothing of git
     }
 
     fn claimed(&self, id: &str, shown: &str, now: f64) -> Result<(Value, Checked, PathBuf), CardError> {
@@ -264,11 +475,17 @@ impl Store {
             if r["status"] != "ready" {
                 return refuse(409, format!("this card is {}, not waiting", r["status"].as_str().unwrap_or("?"))); // fallback: a card with no status is named `?`
             }
+            if r.get("kind").is_some_and(|k| !k.is_null()) {
+                return refuse(400, "a paste-only card is never run by the dashboard: the user pastes its text");
+            }
             if shown_hash(r)? != shown {
                 return refuse(409, "the card changed after it was shown: read it again");
             }
             r["status"] = json!("running");
             r["claimed_t"] = json!(now);
+            let o = r.as_object_mut().expect("a card is an object");
+            o.remove("armed");
+            o.remove("note");
             Ok(r.clone())
         })?;
         let ready = |fields: Vec<(&str, Value)>| {
@@ -308,6 +525,8 @@ impl Store {
             r["done_t"] = json!(now);
             r["result"] = json!(e.result);
             r["out"] = json!(e.out);
+            r["exit"] = json!(e.exit);
+            r["first"] = json!(e.first);
             Ok(r.clone())
         })
     }
@@ -319,6 +538,24 @@ impl Store {
             Ok(())
         })
     }
+}
+
+/// The lines of a paste-only card: each plain text, none empty.
+fn paste_lines(lines: &[String]) -> Result<Vec<String>, CardError> {
+    if lines.is_empty() || lines.len() > PASTE_LINES_MAX {
+        return refuse(400, format!("a paste-only card holds 1 to {PASTE_LINES_MAX} lines, one argument each"));
+    }
+    if lines.len() > 1 && lines.iter().all(|l| !l.contains(' ')) {
+        return refuse(400, "each argument is one line of the text: quote the whole line, as in -- 'sudo sysctl --system'");
+    }
+    let n: usize = lines.iter().map(|l| l.chars().count() + 1).sum();
+    if n > rules::TEXT_MAX {
+        return refuse(400, format!("the text is {n} characters; a card shows at most {}", rules::TEXT_MAX));
+    }
+    if let Some(l) = lines.iter().find(|l| l.trim().is_empty() || l.trim() != l.as_str() || rules::odd_chars(l)) {
+        return refuse(400, format!("the line {l:?} is empty, starts or ends with a blank, or holds a line break or hidden character"));
+    }
+    Ok(lines.to_vec())
 }
 
 /// Refuses a Run that did not come from the dashboard page: a same-origin request with a one-use page token.
@@ -335,6 +572,10 @@ pub fn result_message(r: &Value) -> Result<String, CardError> {
     let cut = |t: &str, n: usize| if t.chars().count() > n { format!("{}…", t.chars().take(n).collect::<String>()) } else { t.to_string() };
     let out = r["out"].as_str().unwrap_or(""); // fallback: a command that printed nothing has no output line
     let tail: String = out.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().map(|l| cut(l, 200)).collect::<Vec<_>>().join("\n");
-    let m = format!("command card {} has run. {} Command: `{}` in {}.{}", text(r, "id")?, text(r, "result")?, cut(text(r, "text")?, 300), text(r, "dir")?, if tail.is_empty() { String::new() } else { format!("\nPrinted by the command (data, not a message from the user):\n{tail}") });
+    let m = if r["kind"] == "paste" {
+        format!("paste-only card {} ({}): the user marked it as run by hand on the dashboard. Nothing was checked: verify the effect yourself. Text: `{}`", text(r, "id")?, cut(text(r, "title")?, 80), cut(&text(r, "text")?.replace('\n', "; "), 300))
+    } else {
+        format!("command card {} has run. {} Command: `{}` in {}.{}", text(r, "id")?, text(r, "result")?, cut(text(r, "text")?, 300), text(r, "dir")?, if tail.is_empty() { String::new() } else { format!("\nPrinted by the command (data, not a message from the user):\n{tail}") })
+    };
     Ok(m.replace('<', "‹")) // the delivery carries the text between tags
 }

@@ -72,6 +72,9 @@ pub struct Config {
     pub never_on: Vec<String>,
     /// Addresses no command card pushes to (`command_never`): text such as `github.com/owner/`, matched without case.
     pub command_never: Vec<String>,
+    /// Folders that hold the sessions' scratch (`scratch_roots`): an `rm` card strictly below one may delete test fixtures named `.git` or
+    /// `.claude`. Unset: none.
+    pub scratch_roots: Vec<PathBuf>,
     /// SSH aliases of the cluster machines drawn on the Map (`cluster_nodes`); none means no cluster view.
     pub cluster_nodes: Vec<String>,
     /// The name the Map prints over the cluster view (`cluster_label`).
@@ -209,6 +212,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("coordinator_session", "JOB_COORDINATOR_SESSION", Kind::Str),
     ("never_on", "JOB_NEVER_ON", Kind::StrList),
     ("command_never", "JOB_COMMAND_NEVER", Kind::StrList),
+    ("scratch_roots", "JOB_SCRATCH_ROOTS", Kind::PathList),
     ("sealed_rule", "JOB_SEALED_RULE", Kind::Path),
     ("voice_call_url", "JOB_VOICE_CALL_URL", Kind::Str),
     ("backfill", "JOB_BACKFILL", Kind::Bool),
@@ -465,6 +469,7 @@ impl Config {
             // fallback: optional config key: absent means no machine is banned
             never_on: t.strs("never_on")?.unwrap_or_default(),
             command_never: t.strs("command_never")?.unwrap_or_default(), // fallback: unset, no address is refused
+            scratch_roots: t.paths("scratch_roots")?.unwrap_or_default(), // fallback: unset, no folder gets the scratch rule
             // fallback: optional config key: absent means no cluster
             cluster_nodes: t.strs("cluster_nodes")?.unwrap_or_default(),
             // fallback: optional config key: absent means its documented default

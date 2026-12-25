@@ -108,7 +108,7 @@ fn route_body_limit(path: &str) -> Option<usize> {
         "/api/setup/phone" => Some(super::setup::BODY_MAX),
         "/api/setup/machine" => Some(super::add_machine::BODY_MAX),
         "/api/versions/use" | "/api/versions/mode" | "/api/versions/fork" => Some(super::versions::BODY_MAX),
-        "/api/command/run" | "/api/command/dismiss" => Some(super::commands::BODY_MAX),
+        p if super::commands::POSTS.contains(&p) => Some(super::commands::BODY_MAX),
         "/api/session/go" | "/api/session/new" | "/api/session/dismiss" => Some(super::agents_api::SESSION_BODY_MAX),
         p => super::nudge::body_limit(p).or_else(|| super::docs::routes::body_limit(p)).or_else(|| super::connector::body_limit(p)).or_else(|| super::voice_act::body_limit(p)).or_else(|| super::voice_question::body_limit(p)),
     }
@@ -175,6 +175,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         "/api/disk-tree" => disk_tree(app, req),
         "/api/skills" => super::skills::get(app),
         p if p.starts_with("/api/command-files/") => super::commands::files(app, &p["/api/command-files/".len()..]),
+        p if p.starts_with("/api/command-output/") => super::commands::output(app, &p["/api/command-output/".len()..]),
         p if p.starts_with("/api/log/") => log(app, req),
         p if p.starts_with("/fonts/") && font_name(p) => match a.fonts.get(&p[1..]) {
             Some(f) => asset_reply(req, &f.body, &f.etag, "font/woff2", "public, max-age=31536000, immutable", false, &[]),
@@ -480,7 +481,7 @@ fn post(app: &Arc<App>, req: &Req) -> Out {
     if let Some(id) = path.strip_prefix("/api/open-session/").filter(|i| !i.is_empty() && !i.contains('/')) {
         return super::agents_api::open_session(app, req, id);
     }
-    if matches!(path.as_str(), "/api/command/run" | "/api/command/dismiss") {
+    if super::commands::POSTS.contains(&path.as_str()) {
         return super::commands::post(app, req, &path);
     }
     if matches!(path.as_str(), "/api/session/go" | "/api/session/new" | "/api/session/dismiss") {

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 /// The longest command text a card shows.
 pub const TEXT_MAX: usize = 2000;
-const FORMS: &str = "a card takes: rm [-r] PATH..., git clean -f[dxX] [PATH...], git push [--force | --force-with-lease | --delete] REMOTE BRANCH|TAG|FROM:TO..., git branch -d|-D NAME..., git tag -d NAME...; for anything else register a script with `job run --hold`";
+const FORMS: &str = "a card takes: rm [-r] PATH..., find DIR -type f -mtime +N [-atime +N] -delete, git clean -f[dxX] [PATH...], git push [--force | --force-with-lease | --delete] REMOTE BRANCH|TAG|FROM:TO..., git branch -d|-D NAME..., git tag -d NAME...; for anything else register a script with `job run --hold --desk`, or file a text the user pastes with `job command propose --paste`";
 const SYSTEM_BIN: [&str; 4] = ["/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"];
 
 /// What a card's command is.
@@ -19,10 +19,34 @@ const SYSTEM_BIN: [&str; 4] = ["/usr/bin", "/bin", "/usr/local/bin", "/opt/homeb
 pub enum Form {
     /// `rm`: the paths as written, and whether folders go too. The workstation deletes the listed files itself; `rm` never runs.
     Rm { paths: Vec<String>, deep: bool },
+    /// `find DIR -type f -mtime +N [-atime +N] -delete`: the files below one folder that are old enough. The workstation lists and deletes
+    /// them itself; `find` never runs. No folder goes.
+    Aged { dir: String, age: Age },
     /// `git clean`: the letters among d, x, X, and the paths. The workstation deletes what git lists.
     Clean { letters: String, paths: Vec<String> },
     /// A `git push` or a deletion of branches or tags.
     Git(GitRun),
+}
+
+/// Whole days as `find` counts them: `+N` matches a file whose age, cut to whole days, is more than N.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Days(pub u32);
+
+/// How old a file must be for an age-based deletion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Age {
+    /// Not changed for more than this (`-mtime +N`).
+    pub changed: Days,
+    /// And, when given, not read for more than this (`-atime +N`).
+    pub read: Option<Days>,
+}
+
+/// Why a text may not be filed as a command the dashboard runs, if so: it needs a password or stops what would run it. Such a text is filed
+/// with `--paste`, and the user runs it by hand.
+pub fn desk_only(text: &str) -> Option<String> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let r = R.get_or_init(|| Regex::new(r"(?i)(?:^|[^\w.-])(sudo|wsl\.exe|wsl\s+--shutdown|wsl\s+--terminate)(?:$|[^\w.-])").expect("fixed pattern"));
+    r.captures(text).map(|m| format!("the text holds `{}`, which the dashboard cannot or must not run: file it with `job command propose --paste --where wsl-sudo|windows-admin`, and the user pastes it", m[1].split_whitespace().collect::<Vec<_>>().join(" ")))
 }
 
 /// What git is asked, spelled out so that no git setting changes where it goes or what it touches.
@@ -58,9 +82,28 @@ pub fn hidden_text(s: &str) -> bool {
     R.get_or_init(|| Regex::new(r"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\x{2800}]|[\p{Zs}--\x20]|\x20{2}").expect("fixed pattern")).is_match(s)
 }
 
+/// As [`hidden_text`], but two blanks in a row are allowed: a text the user pastes may hold them inside quotes.
+pub fn odd_chars(s: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\x{2800}]|[\p{Zs}--\x20]").expect("fixed pattern")).is_match(s)
+}
+
 /// Why no card may touch this path, if so: sealed or frozen folders, git's own data, the Claude configuration (hooks, rules, settings), and
 /// `own`: this tool's state folder and config file.
 pub fn protected(p: &Path, own: &[PathBuf]) -> Option<String> {
+    protected_but(p, own, Fixtures::Refused)
+}
+
+/// Whether folders named `.git` or `.claude` may go: only inside a session's scratch folder, where they are test fixtures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fixtures {
+    Refused,
+    /// The deletion lies below a folder of the config key `scratch_roots`.
+    InScratch,
+}
+
+/// [`protected`]; with [`Fixtures::InScratch`] a folder named `.git` or `.claude` is no reason. Every other reason stays.
+pub fn protected_but(p: &Path, own: &[PathBuf], fixtures: Fixtures) -> Option<String> {
     if let Some(o) = own.iter().find(|o| p.starts_with(o) || o.starts_with(p)) {
         return Some(format!("{} holds the workstation's own records or settings ({})", p.display(), o.display()));
     }
@@ -73,9 +116,9 @@ pub fn protected(p: &Path, own: &[PathBuf]) -> Option<String> {
             "is in a frozen folder"
         } else if c.ends_with("sealed") && !c.ends_with("unsealed") {
             "is in a sealed folder"
-        } else if c == ".git" {
+        } else if c == ".git" && fixtures == Fixtures::Refused {
             "is git's own data"
-        } else if (c == ".claude" && next != Some("worktrees")) || c == ".claude.json" {
+        } else if ((c == ".claude" && next != Some("worktrees")) || c == ".claude.json") && fixtures == Fixtures::Refused {
             "is one of Claude's own settings, rules or hooks"
         } else if parts.get(1).is_some_and(|m| m == "mnt") && short.is_match(c) {
             "may be a Windows short name, which hides the real one"
@@ -320,6 +363,9 @@ pub fn check(cmd: &[String], dir: &Path, never: &[String], own: &[PathBuf]) -> R
     if cmd.iter().any(|a| hidden_text(a)) {
         return refuse(400, "the command holds a line break, a double space or a hidden character");
     }
+    if let Some(w) = desk_only(&text) {
+        return refuse(400, w);
+    }
     // the folder itself may hold the workstation's records (a home folder); what a deletion removes is judged file by file
     if let Some(w) = protected(dir, &[]).or_else(|| own.iter().find(|o| dir.starts_with(o)).map(|o| format!("{} holds the workstation's own records", o.display()))) {
         return refuse(400, w);
@@ -327,6 +373,7 @@ pub fn check(cmd: &[String], dir: &Path, never: &[String], own: &[PathBuf]) -> R
     let words: Vec<&str> = cmd.iter().map(String::as_str).collect();
     let (form, rest) = match words.as_slice() {
         ["rm", rest @ ..] => ("rm", rest),
+        ["find", rest @ ..] => return aged(rest),
         ["git", sub @ ("clean" | "push" | "branch" | "tag"), rest @ ..] => (*sub, rest),
         _ => return refuse(400, FORMS),
     };
@@ -412,6 +459,22 @@ pub fn check(cmd: &[String], dir: &Path, never: &[String], own: &[PathBuf]) -> R
             Ok(Form::Git(GitRun { to: String::new(), does, args }))
         }
     }
+}
+
+/// `find DIR -type f -mtime +N [-atime +N] -delete`, in this order and with nothing else: find reads its words as a program, so one form only.
+fn aged(rest: &[&str]) -> Result<Form, CardError> {
+    let days = |w: &str| w.strip_prefix('+').filter(|d| !d.is_empty() && d.len() <= 4 && d.bytes().all(|b| b.is_ascii_digit())).map(|d| Days(d.parse().expect("up to four digits")));
+    let (dir, changed, read) = match rest {
+        [dir, "-type", "f", "-mtime", m, "-delete"] => (dir, days(m), None),
+        [dir, "-type", "f", "-mtime", m, "-atime", a, "-delete"] => (dir, days(m), Some(days(a))),
+        _ => return refuse(400, "find on a card deletes old files below one folder, written exactly: find DIR -type f -mtime +N [-atime +N] -delete"),
+    };
+    let (Some(changed), Some(read)) = (changed, read.map_or(Some(None), |r| r.map(Some))) else { return refuse(400, "give the age as +N, whole days: -mtime +7") };
+    if dir.starts_with('-') {
+        return refuse(400, "name the folder first: find DIR -type f -mtime +N -delete");
+    }
+    plain_paths(&[dir])?;
+    Ok(Form::Aged { dir: dir.to_string(), age: Age { changed, read } })
 }
 
 /// The repository whose branches the card would change may lie elsewhere (a worktree's does): it keeps the same limits.

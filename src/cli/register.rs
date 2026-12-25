@@ -560,6 +560,13 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         }
         None => None,
     };
+    let desk = p.flag("desk");
+    if (desk || p.val("does").is_some() || p.val("risk").is_some()) && !(desk && hold) {
+        return die("job run: --desk, --does and --risk go together, with --hold: a desk command waits for the user's tap");
+    }
+    if desk && (p.flag("auto_ok") || !p.all("after").is_empty() || on_name.is_some()) {
+        return die("job run: a desk command starts only by the user's tap, alone and on this PC: no --auto-ok, --after or --on");
+    }
     if (p.flag("needs_ok") || p.flag("auto_ok")) && !hold {
         return die("job run: --auto-ok and --needs-ok only go with --hold");
     }
@@ -804,6 +811,11 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     if let Some(d) = disk {
         rec.set("disk", d);
+    }
+    if desk {
+        // fallback: a text left out is empty, which the check refuses
+        let d = crate::cmdcard::desk::check(p.val("does").unwrap_or(""), p.val("risk").unwrap_or(""), &cmd, &cwd).map_err(|e| Fail::Msg(format!("job run --desk: {e}")))?;
+        rec.set(crate::cmdcard::desk::KEY, d);
     }
     if hold {
         rec.set("needs_ok", Value::Bool(!p.flag("auto_ok"))); // fails safe: a held job needs your OK unless --auto-ok

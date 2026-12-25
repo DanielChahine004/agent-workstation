@@ -1,7 +1,7 @@
 //! What a deletion deletes: listed from the disk, never from the agent's words, and then deleted from that list by the workstation itself.
 //! Neither `rm` nor `git clean` runs, so nothing can go that the card did not list, however those programs would read the command.
 
-use super::rules::{git, hidden_text, protected, Form};
+use super::rules::{git, hidden_text, protected_but, Age, Fixtures, Form};
 use super::{refuse, CardError};
 use crate::gocard::sha256;
 use serde_json::{json, Value};
@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 /// The most files and folders one card deletes: as many as its list shows.
 pub const FILES_MAX: usize = 20_000;
+/// The most files and folders an age-based deletion looks at to find the old ones.
+pub const LOOKED_MAX: usize = 500_000;
 const GROUPS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -26,12 +28,21 @@ pub struct Entry {
     /// Device and number: the file itself, whatever its name.
     ino: (u64, u64),
     links: u64,
+    /// A plain file: neither a folder nor a link nor a device.
+    plain: bool,
+    atime: i64,
 }
 
 impl Entry {
     fn of(p: &Path) -> std::io::Result<Entry> {
         let m = p.symlink_metadata()?;
-        Ok(Entry { path: p.into(), dir: m.is_dir(), bytes: m.blocks() * 512, len: m.len(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()), ino: (m.dev(), m.ino()), links: m.nlink() })
+        Ok(Entry { path: p.into(), dir: m.is_dir(), bytes: m.blocks() * 512, len: m.len(), mtime: (m.mtime(), m.mtime_nsec()), ctime: (m.ctime(), m.ctime_nsec()), ino: (m.dev(), m.ino()), links: m.nlink(), plain: m.is_file(), atime: m.atime() })
+    }
+
+    /// Whether `find -type f -mtime +N [-atime +N]` matches it at `now`: a plain file whose age, cut to whole days, is more than N.
+    fn older(&self, age: Age, now: i64) -> bool {
+        let over = |t: i64, d: super::rules::Days| (now - t).div_euclid(86_400) > i64::from(d.0);
+        self.plain && over(self.mtime.0, age.changed) && age.read.is_none_or(|d| over(self.atime, d))
     }
 
     /// The same file, unchanged. A folder may have lost what was listed in it; a file with several names changes its ctime when one goes.
@@ -53,6 +64,8 @@ pub struct Removed {
     pub folders: usize,
     pub bytes: u64,
     pub problems: Vec<String>,
+    /// What went, in the order it went.
+    pub gone: Vec<PathBuf>,
 }
 
 impl Deletion {
@@ -89,7 +102,7 @@ impl Deletion {
 
     /// Delete the listed entries, the deepest first, each only if it is still the file that was listed. A folder goes only when it is empty.
     pub fn remove(&self) -> Removed {
-        let mut out = Removed { files: 0, folders: 0, bytes: 0, problems: vec![] };
+        let mut out = Removed { files: 0, folders: 0, bytes: 0, problems: vec![], gone: vec![] };
         for e in self.entries.iter().rev() {
             let up = e.path.parent().expect("a listed entry has a folder");
             let done = match (up.canonicalize(), Entry::of(&e.path)) {
@@ -98,6 +111,9 @@ impl Deletion {
                 (Ok(_), Ok(_)) => Err("it changed".to_string()),
                 (Err(x), _) | (_, Err(x)) => Err(x.to_string()),
             };
+            if done.is_ok() {
+                out.gone.push(e.path.clone());
+            }
             match done {
                 Ok(()) if e.dir => out.folders += 1,
                 Ok(()) => {
@@ -142,13 +158,26 @@ fn is_repository(p: &Path) -> bool {
     ["HEAD", "objects", "refs"].iter().all(|n| p.join(n).symlink_metadata().is_ok())
 }
 
+/// What a walk lists.
+#[derive(Clone, Copy)]
+struct Take {
+    fixtures: Fixtures,
+    /// Only plain files this old, as of the given time; None: everything, folders too.
+    older: Option<(Age, i64)>,
+}
+
 /// List `root` and all below it; no link is followed. A list of its own, not a call per level: a deep folder must not end the server's thread.
-fn walk(root: &Path, own: &[PathBuf], out: &mut Vec<Entry>) -> Result<(), CardError> {
+fn walk(root: &Path, own: &[PathBuf], take: Take, out: &mut Vec<Entry>) -> Result<(), CardError> {
     let mut todo = vec![root.to_path_buf()];
     let mut dev = None;
+    let mut looked = 0usize;
     while let Some(p) = todo.pop() {
         let bad = |e: std::io::Error| CardError::new(400, format!("cannot read {}: {e}", p.display()));
-        if let Some(w) = protected(&p, own) {
+        looked += 1;
+        if take.older.is_some() && looked + todo.len() > LOOKED_MAX {
+            return refuse(400, format!("the folder holds more than {LOOKED_MAX} files and folders: name a smaller one"));
+        }
+        if let Some(w) = protected_but(&p, own, take.fixtures) {
             return refuse(400, format!("nothing may be deleted there: {w}"));
         }
         if p.to_str().is_none_or(hidden_text) {
@@ -159,17 +188,26 @@ fn walk(root: &Path, own: &[PathBuf], out: &mut Vec<Entry>) -> Result<(), CardEr
             return refuse(400, format!("{} is another drive mounted inside the folder", p.display()));
         }
         if e.dir {
-            if is_repository(&p) {
+            if take.fixtures == Fixtures::Refused && is_repository(&p) {
                 return refuse(400, format!("nothing may be deleted there: {} is a git repository", p.display()));
             }
             for n in std::fs::read_dir(&p).map_err(bad)? {
                 todo.push(n.map_err(bad)?.path());
-                if out.len() + todo.len() >= FILES_MAX {
+                if take.older.is_none() && out.len() + todo.len() >= FILES_MAX {
                     return refuse(400, format!("more than {FILES_MAX} files and folders: split the deletion"));
                 }
             }
         }
-        out.push(e);
+        match take.older {
+            None => out.push(e),
+            Some((age, now)) if e.older(age, now) => {
+                if out.len() >= FILES_MAX {
+                    return refuse(400, format!("more than {FILES_MAX} files are that old: name a smaller folder or a greater age"));
+                }
+                out.push(e);
+            }
+            Some(_) => {}
+        }
     }
     Ok(())
 }
@@ -200,12 +238,25 @@ fn mounts() -> Result<Vec<PathBuf>, CardError> {
 }
 
 /// The deletion of an `rm` or a `git clean`, else None.
-pub fn of(form: &Form, dir: &Path, keep: &[PathBuf], own: &[PathBuf]) -> Result<Option<Deletion>, CardError> {
+/// `scratch`: the folders of the config key `scratch_roots`; an `rm` strictly below one may delete fixture folders named `.git` or `.claude`.
+pub fn of(form: &Form, dir: &Path, keep: &[PathBuf], own: &[PathBuf], scratch: &[PathBuf]) -> Result<Option<Deletion>, CardError> {
+    let mut older = None;
     let roots = match form {
         Form::Rm { paths, deep } => rm_roots(paths, *deep, dir)?,
+        Form::Aged { dir: d, age } => {
+            let r: PathBuf = dir.join(d).components().collect();
+            // the folder itself, never a link to one: find would not follow it either
+            if !r.symlink_metadata().map_err(|e| CardError::new(400, format!("cannot read {}: {e}", r.display())))?.is_dir() {
+                return refuse(400, format!("{} is not a folder", r.display()));
+            }
+            older = Some((*age, crate::core::when::now() as i64));
+            vec![r]
+        }
         Form::Clean { letters, paths } => clean_roots(letters, paths, dir)?,
         Form::Git(_) => return Ok(None),
     };
+    let scratch: Vec<PathBuf> = scratch.iter().filter_map(|s| s.canonicalize().ok()).collect(); // fallback: a scratch folder that does not exist allows nothing
+    let rm = matches!(form, Form::Rm { .. });
     let mounts = mounts()?;
     let mut entries = vec![];
     for r in &roots {
@@ -221,7 +272,8 @@ pub fn of(form: &Form, dir: &Path, keep: &[PathBuf], own: &[PathBuf]) -> Result<
         if let Some(g) = real.ancestors().skip(1).find(|a| is_repository(a)) {
             return refuse(400, format!("nothing may be deleted there: {} is a git repository", g.display()));
         }
-        walk(&real, own, &mut entries)?;
+        let fixtures = if rm && scratch.iter().any(|s| real.starts_with(s) && real != *s) { Fixtures::InScratch } else { Fixtures::Refused };
+        walk(&real, own, Take { fixtures, older }, &mut entries)?;
     }
     if entries.len() > FILES_MAX {
         return refuse(400, format!("more than {FILES_MAX} files and folders: split the deletion"));
@@ -229,7 +281,7 @@ pub fn of(form: &Form, dir: &Path, keep: &[PathBuf], own: &[PathBuf]) -> Result<
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     entries.dedup_by(|a, b| a.path == b.path);
     if entries.is_empty() {
-        return refuse(400, "the command would delete nothing");
+        return refuse(400, if older.is_some() { "no file there is that old: the command would delete nothing" } else { "the command would delete nothing" });
     }
     // a file frees its space once, and only when every one of its names is listed
     let mut names: HashMap<(u64, u64), u64> = HashMap::new();
