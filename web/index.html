@@ -332,7 +332,7 @@ article.job { border-left: 4px solid var(--jc, var(--line)); }
 .jhead .sp { flex: 1; }
 .pill { flex: none; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
 .s-running { color: var(--run); } .s-queued, .s-starting, .s-waiting { color: var(--queue); } .s-done { color: var(--ok); }
-.s-failed, .s-lost { color: var(--bad); } .s-check { color: var(--muted); } .s-stopped, .s-paused, .s-skipped, .s-cancelled { color: var(--stop); }
+.s-failed, .s-lost { color: var(--bad); } .s-check { color: var(--muted); } .s-setup { color: var(--stop); } .s-stopped, .s-paused, .s-skipped, .s-cancelled { color: var(--stop); }
 .s-held { color: var(--queue); }
 #sec-held.noheld { display: none !important; }
 .arow.held .ctl { margin-top: 6px; }
@@ -428,7 +428,7 @@ pre { margin: 6px 0 0; background: var(--soft); border: 1px solid var(--line); b
 .arow.bad { background: color-mix(in srgb, var(--bad) 7%, var(--panel)); box-shadow: inset 3px 0 0 var(--bad); }
 .afail { display: grid; gap: 1px; font-size: 0.84rem; }
 .afail b { color: var(--bad); font-weight: 600; }
-.arow.stopped .afail b { color: var(--stop); } .arow.chk .afail b { color: var(--muted); }
+.arow.stopped .afail b { color: var(--stop); } .arow.chk .afail b { color: var(--muted); } .arow.setup .afail b { color: var(--stop); }
 .aline { color: var(--muted); font-size: 0.74rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fcard { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
 .fday { padding: 8px 12px 4px; font-size: 0.76rem; font-weight: 600; color: var(--muted); background: var(--soft); border-top: 1px solid var(--line); }
@@ -2257,9 +2257,10 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   };
   // "broke" (the run itself broke: a fault) or "check" (a check ran to its end and said no: a result) for a failed or lost job, null for any other
   // state. The server decides (job.py fail_kind); a failed job without it is logged and counted as broke, never silently as a result.
+  const BAD_ENDS = new Set(["failed", "check-no", "badsetup", "lost"]);
   const failKind = (j) => {
-    if (j.state !== "failed" && j.state !== "lost") return null;
-    if (j.fail_kind !== "broke" && j.fail_kind !== "check") { console.error("job " + j.id + " is " + j.state + " but the status gives no fail_kind; shown as broke"); return "broke"; }
+    if (!BAD_ENDS.has(j.state)) return null;
+    if (!["broke", "check", "setup"].includes(j.fail_kind)) { console.error("job " + j.id + " is " + j.state + " but the status gives no fail_kind; shown as broke"); return "broke"; }
     return j.fail_kind;
   };
   const LIVE = new Set(["starting", "waiting", "queued", "running", "paused"]);
@@ -2381,7 +2382,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       const T = st.t || Date.now() / 1000;
       const all = (st.agents || []).slice().sort((x, y) => (x.started || 0) - (y.started || 0));
       const fresh = all.filter((a) => !(a.status === "idle" && !a.needs_you && a.status_since > STALE_S));
-      const jobs = (st.jobs || []).filter((j) => LIVE_ST.has(j.state) || ((j.state === "failed" || j.state === "lost") && T - (j.ended || 0) < FAIL_KEEP_S))
+      const jobs = (st.jobs || []).filter((j) => LIVE_ST.has(j.state) || (BAD_ENDS.has(j.state) && T - (j.ended || 0) < FAIL_KEEP_S))
         .sort((x, y) => (x.submitted || 0) - (y.submitted || 0));
       const idAgent = new Map(), nameAgent = new Map();
       for (const a of fresh) { nameAgent.set(norm(a.name), a); for (const j of a.jobs || []) idAgent.set(j.id, a); }
@@ -3945,7 +3946,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const aj = a.jobs || [], lj = aj.filter((j) => liveJobs.has(j.id)), bad = aj.filter((j) => !liveJobs.has(j.id) && failKind(j));
     for (const j of lj.slice(0, 6)) bits.push(`<a class="jchip s-${esc(j.state)}" href="#job-${esc(j.id)}" data-jump="job-${esc(j.id)}" title="${esc(j.state)} · ${esc(j.id)}">${esc(jlabel(j))}</a>`);
     if (lj.length > 6) bits.push(`<span>+${lj.length - 6} jobs</span>`);
-    for (const j of bad.slice(0, 2)) bits.push(`<span class="jchip s-${esc(failKind(j) === "check" ? "check" : j.state)}" title="${esc(failKind(j) === "check" ? "check said no" : j.state)} · ${esc(j.id)}${j.reason ? " · " + esc(j.reason) : ""}">${esc(jlabel(j))} ${failKind(j) === "check" ? "check said no" : "failed"}</span>`);
+    for (const j of bad.slice(0, 2)) { const k = failKind(j), word = k === "check" ? "check said no" : k === "setup" ? "setup broken" : j.state;
+      bits.push(`<span class="jchip s-${esc(k === "broke" ? j.state : k)}" title="${esc(word)} · ${esc(j.id)}${j.reason ? " · " + esc(j.reason) : ""}">${esc(jlabel(j))} ${k === "broke" ? "failed" : word}</span>`); }
     const nd = aj.length - lj.length - Math.min(bad.length, 2);
     if (nd > 0) bits.push(`<span>${nd} finished job${nd > 1 ? "s" : ""}</span>`);
     const openBtn = a.open_url ? `<a class="aopen" href="${esc(a.open_url)}" target="_blank" rel="noopener" aria-label="Open in Claude" title="Open in Claude" onclick="event.stopPropagation()"><span class="aoi">${SPARK}<span class="aol">Open in Claude</span></span></a>` : "";
@@ -7032,7 +7034,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   const chatN = (m) => m.n || parseInt(String(m.id).slice(1), 10) || 0;   // a message's number: a revised message keeps it, so it is not unread again
   const chatLab = (p) => chat.labels[p] || p;
   const chatWho = (m) => chat.names[m.sid] || m.who || "An agent";
-  const chatRun = (m) => (m.outcome === "done" ? "Run finished" : m.outcome === "failed" ? "Run failed" : m.outcome === "check" ? "Check said no" : "Run stopped");
+  const chatRun = (m) => (m.outcome === "done" ? "Run finished" : m.outcome === "failed" ? "Run failed" : m.outcome === "check" ? "Check said no" : m.outcome === "setup" ? "Setup broken" : "Run stopped");
   const chatLine = (m) => (m.kind === "image" ? `New picture${m.text ? ": " + m.text : ""}` : m.kind === "wait" ? `${m.needs ? "Needs you" : "Done"}: ${m.text}`
     : m.kind === "job" ? `${chatRun(m)}: ${m.text}` : m.text);
   const chatDay = (t) => {
@@ -7604,6 +7606,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     if (j.state === "lost") return j.reboot ? "Stopped by a restart of the machine" : "The runner vanished (machine restart or crash)";
     if (j.note) return /^out of memory/.test(j.note) ? "Killed (out of memory)" : j.note;
     if (failKind(j) === "check") return j.exit == null ? "Check said no" : `Check said no (exit ${j.exit})`;
+    if (failKind(j) === "setup") return j.exit == null ? "Setup broken" : `Setup broken (exit ${j.exit})`;
     const e = j.exit, m = { 1: "the command reported an error", 2: "wrong usage or a shell error", 126: "command not executable", 127: "command not found",
       130: "interrupted (Ctrl-C)", 137: "killed (out of memory or SIGKILL)", 139: "crashed (segmentation fault)", 143: "terminated (SIGTERM)" };
     if (e == null) return "Failed";
@@ -7623,14 +7626,14 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       return `<div class="arow"><div class="atop"><span class="aname">${esc(nice(bin))}</span><span class="sp"></span><span class="adur">${cores(u.cpu_now)} cores</span></div>
         <div class="awhy mono">${esc(u.cmd)}</div><div class="ameta"><span>pid ${esc(u.pid)}</span><span>${bytes(u.rss)}</span></div></div>`;
     }
-    const j = it.j, bad = failKind(j) === "broke", chk = failKind(j) === "check", nm = nice(j.name), withLog = bad || chk || j.state === "stopped";
-    const state = j.state === "done" ? `<span class="astate ok">${TICK}Done</span>` : `<span class="pill s-${chk ? "check" : esc(j.state)}">${esc(chk ? "check said no" : j.state === "lost" && j.reboot ? "stopped by a restart" : j.state)}</span>`;
-    const again = source && source.kind === "local" && (j.reboot || ["failed", "stopped"].includes(j.state)) ? `<button type="button" class="linkbtn" data-act="again" data-id="${esc(j.id)}">Run again</button>` : "";
-    return `<div class="arow${bad ? " bad" : ""}${chk ? " chk" : ""}${j.state === "stopped" ? " stopped" : ""}">
+    const j = it.j, bad = failKind(j) === "broke", chk = failKind(j) === "check", set = failKind(j) === "setup", nm = nice(j.name), withLog = bad || chk || set || j.state === "stopped";
+    const state = j.state === "done" ? `<span class="astate ok">${TICK}Done</span>` : `<span class="pill s-${chk ? "check" : set ? "setup" : esc(j.state)}">${esc(chk ? "check said no" : set ? "setup broken" : j.state === "lost" && j.reboot ? "stopped by a restart" : j.state)}</span>`;
+    const again = source && source.kind === "local" && (j.reboot || ["failed", "check-no", "badsetup", "stopped"].includes(j.state)) ? `<button type="button" class="linkbtn" data-act="again" data-id="${esc(j.id)}">Run again</button>` : "";
+    return `<div class="arow${bad ? " bad" : ""}${chk ? " chk" : ""}${set ? " setup" : ""}${j.state === "stopped" ? " stopped" : ""}">
       <div class="atop"><span class="aname">${esc(nm)}</span>${scoreTag(j)}<span class="sp"></span>${state}</div>
       ${j.why ? `<div class="awhy">${esc(j.why)}</div>` : ""}
       ${withLog ? `<div class="afail"><b>${esc(exitWords(j))}</b>${j.reason || j.fail_line ? `<span class="aline mono" title="${esc(j.hint || "")}">${esc(j.reason || j.fail_line)}</span>` : ""}</div>` : ""}
-      <div class="ameta">${showAg ? `<span>${actDot(j)}${esc(j.by_now || j.by || "")}</span>` : ""}<span>${dur(j.elapsed)}</span><span>${esc(dayClock(j.ended, now))}</span>${withLog ? `<button type="button" class="linkbtn" data-openlog="${esc(j.id)}" data-title="${esc(nm + (bad ? " failed" : chk ? " check said no" : ""))}">Log</button>` : ""}${again}</div></div>`;
+      <div class="ameta">${showAg ? `<span>${actDot(j)}${esc(j.by_now || j.by || "")}</span>` : ""}<span>${dur(j.elapsed)}</span><span>${esc(dayClock(j.ended, now))}</span>${withLog ? `<button type="button" class="linkbtn" data-openlog="${esc(j.id)}" data-title="${esc(nm + (bad ? " failed" : chk ? " check said no" : set ? " setup broken" : ""))}">Log</button>` : ""}${again}</div></div>`;
   };
   // Activity uses only the agents' map colours: grey for a job whose agent isn't known, no card colour when its agents differ
   const actCol = (j) => { const a = wsColors.agentOf(j); return a ? wsColors.agent(a) : wsColors.GREY; };
@@ -7645,10 +7648,10 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       const ags = new Map();
       for (const it of g.a) if (it.j && (it.j.by_now || it.j.by) && !ags.has(it.j.by_now || it.j.by)) ags.set(it.j.by_now || it.j.by, it.j);
       const agHTML = [...ags].slice(0, 2).map(([nmA, j]) => `<span class="agn" style="color:${actCol(j)}">${actDot(j)}${esc(nmA)}</span>`).join("") + (ags.size > 2 ? `<span class="agn">+${ags.size - 2}</span>` : "");
-      const nFail = g.a.filter((x) => x.j && failKind(x.j) === "broke").length, nChk = g.a.filter((x) => x.j && failKind(x.j) === "check").length;
+      const nFail = g.a.filter((x) => x.j && failKind(x.j) === "broke").length, nChk = g.a.filter((x) => x.j && failKind(x.j) === "check").length, nSet = g.a.filter((x) => x.j && failKind(x.j) === "setup").length;
       const rows = (open ? g.a : g.a.slice(0, ACT_ROWS)).map((it) => actRow(it, now, ags.size > 1)).join("");
       const cols = new Set([...ags.values()].map(actCol)), col = cols.size === 1 ? [...cols][0] : "";
-      return `<article class="agrp"${col && col !== wsColors.GREY ? ` style="--bc:${col}"` : ""}><header class="ahead"><span class="apname">${esc(g.k)}</span><span class="sp"></span>${nFail ? `<span class="astate bad">${nFail} failed</span>` : ""}${nChk ? `<span class="astate">${nChk} check said no</span>` : ""}<span class="acnt">${n}</span>${agHTML ? `<span class="ahag">${agHTML}</span>` : ""}</header>${rows}${n > ACT_ROWS ? `<button type="button" class="amore" data-actmore="${esc(id)}" aria-expanded="${open}">${open ? "Show fewer" : `+${n - ACT_ROWS} more`}</button>` : ""}</article>`;
+      return `<article class="agrp"${col && col !== wsColors.GREY ? ` style="--bc:${col}"` : ""}><header class="ahead"><span class="apname">${esc(g.k)}</span><span class="sp"></span>${nFail ? `<span class="astate bad">${nFail} failed</span>` : ""}${nChk ? `<span class="astate">${nChk} check said no</span>` : ""}${nSet ? `<span class="astate">${nSet} setup broken</span>` : ""}<span class="acnt">${n}</span>${agHTML ? `<span class="ahag">${agHTML}</span>` : ""}</header>${rows}${n > ACT_ROWS ? `<button type="button" class="amore" data-actmore="${esc(id)}" aria-expanded="${open}">${open ? "Show fewer" : `+${n - ACT_ROWS} more`}</button>` : ""}</article>`;
     }).join("");
   };
   document.addEventListener("click", (ev) => {

@@ -1,6 +1,7 @@
 //! Text helpers ported from Python: `shlex`, job names (job.py:13130), plain-words check of `--why` (job.py:13226) and the
 //! failure classifier (job.py:3562-3767).
 
+use crate::core::record::{JobState, SETUP_BROKEN_EXIT};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -597,8 +598,27 @@ fn check_name(cmd: &str, depth: u32) -> Option<String> {
 
 pub const OOM_NOTE: &str = "killed: out of memory";
 
-/// `"broke"` or `"check"` for a failed or lost job record; None for any other state. Python's `fail_kind`.
+/// The state of a command that ran to its own end: the one place that tells a check's no and a broken setup from a fault.
+pub fn exit_state(rc: i64, cmd: Option<&str>, check: bool) -> JobState {
+    if rc == 0 {
+        JobState::Done
+    } else if check && (rc == 126 || rc == 127 || rc == SETUP_BROKEN_EXIT) {
+        JobState::BadSetup
+    } else if fail_kind(JobState::Failed.as_str(), None, Some(&rc.into()), cmd, check) == Some("check") {
+        JobState::CheckNo
+    } else {
+        JobState::Failed
+    }
+}
+
+/// `"broke"`, `"check"` or `"setup"` for a record that ended badly or was lost; None for any other state. Python's `fail_kind`,
+/// which still labels the records written before `check-no` and `badsetup` had states of their own.
 pub fn fail_kind(state: &str, note: Option<&str>, exit: Option<&serde_json::Value>, cmd: Option<&str>, check: bool) -> Option<&'static str> {
+    match JobState::parse(state) {
+        Some(JobState::CheckNo) => return Some("check"),
+        Some(JobState::BadSetup) => return Some("setup"),
+        _ => {}
+    }
     if state != "failed" && state != "lost" {
         return None;
     }
@@ -773,5 +793,20 @@ mod tests {
         let cmds: Vec<String> = serde_json::from_str(&std::fs::read_to_string(std::env::var("NAMES_IN").unwrap()).unwrap()).unwrap();
         let names: Vec<String> = cmds.iter().map(|c| job_name(c)).collect();
         std::fs::write(std::env::var("NAMES_OUT").unwrap(), serde_json::to_string(&names).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_checks_no_and_a_broken_setup_are_not_faults() {
+        // the codes are the shell's (126 not executable, 127 not found), sysexits' EX_CONFIG (78) and timeout's (124)
+        use JobState::*;
+        for (rc, check, want) in [
+            (0, true, Done), (1, true, CheckNo), (78, true, BadSetup), (126, true, BadSetup), (127, true, BadSetup),
+            (1, false, Failed), (78, false, Failed), (127, false, Failed), (124, true, Failed), (137, true, Failed), (-9, true, Failed),
+        ] {
+            assert_eq!(exit_state(rc, Some("sh -c x"), check), want, "{rc} check={check}");
+        }
+        assert_eq!(exit_state(1, Some("pytest -x"), false), CheckNo);
+        let k = |s| fail_kind(s, None, Some(&json!(1)), None, false);
+        assert_eq!((k("check-no"), k("badsetup"), k("failed")), (Some("check"), Some("setup"), Some("broke")));
     }
 }

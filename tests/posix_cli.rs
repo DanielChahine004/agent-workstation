@@ -33,7 +33,7 @@ impl Fx {
         }
         // the test's own config (common::job names it): the memory-refusal test counts on a 12 GB jobs cap, whatever the RAM
         std::fs::write(dir.join("config.toml"), "mem_cap = \"12G\"\n").unwrap();
-        for tool in ["sh", "bash", "nice", "sleep", "echo", "cat"] {
+        for tool in ["sh", "bash", "nice", "sleep", "echo", "cat", "timeout"] {
             let real = ["/usr/bin", "/bin"].iter().map(|d| PathBuf::from(d).join(tool)).find(|p| p.exists()).unwrap_or_else(|| panic!("{tool} not found"));
             std::os::unix::fs::symlink(real, bin.join(tool)).unwrap();
         }
@@ -328,4 +328,60 @@ fn a_chained_job_says_what_it_waits_for() {
     assert!(f.job(&["wait", &b]).status.code().is_some());
     let r: serde_json::Value = serde_json::from_str(&f.read_record(&b)).unwrap();
     assert_eq!((r["state"].as_str(), r.get("after_wait")), (Some("skipped"), None), "{r}");
+}
+
+/// The words `job show` and `job ls` give an ended job.
+#[cfg(target_os = "linux")]
+fn state_of(fx: &Fx, id: &str) -> (String, String) {
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", id]).stdout).unwrap();
+    let ls = text(&fx.job(&["ls", "-a"]).stdout);
+    let row = ls.lines().find(|l| l.starts_with(id)).unwrap_or_else(|| panic!("no row for {id}: {ls}"));
+    (show["state"].as_str().unwrap().to_string(), row.to_string())
+}
+
+// The two past cases, as gates ran: a gate whose checks said no, and one stopped by a stale page reference.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_gate_that_says_no_and_a_gate_with_a_broken_setup_read_apart() {
+    let mut fx = Fx::new("gates", &[("JOB_BACKEND", "posix")]);
+    let (no, no_id) = fx.run(&["--wait", "--check"], &["sh", "-c", "echo 'GATE FAILED: 6 of 7 checks passed'; exit 1"]);
+    let stale = "echo 'setup broken: stale page reference web/index.html'; exit \"${JOB_SETUP_BROKEN_EXIT:-78}\"";
+    let (bad, bad_id) = fx.run(&["--wait", "--check"], &["sh", "-c", stale]);
+    assert_eq!((state_of(&fx, &no_id).0, state_of(&fx, &bad_id).0), ("check-no".into(), "badsetup".into()));
+    assert!(state_of(&fx, &no_id).1.contains("check-no") && state_of(&fx, &bad_id).1.contains("badsetup"));
+    assert_eq!((no.status.code(), bad.status.code()), (Some(1), Some(78)), "job wait stays non-zero");
+    assert!(text(&no.stdout).contains("check said no: "), "{}", text(&no.stdout));
+    assert!(text(&bad.stdout).contains("setup broken: "), "{}", text(&bad.stdout));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_a_check_job_reads_78_126_and_127_as_a_broken_setup() {
+    let mut fx = Fx::new("codes", &[("JOB_BACKEND", "posix")]);
+    for (cmd, check, want) in [
+        ("exit 126", true, "badsetup"),
+        ("/nonexistent-program", true, "badsetup"),
+        ("test \"$JOB_SETUP_BROKEN_EXIT\" = 78 && exit 78", true, "badsetup"),
+        ("exit 1", false, "failed"),
+        ("exit 78", false, "failed"),
+        ("exit 127", false, "failed"),
+        ("timeout 0.2 sleep 5", true, "failed"), // timeout's 124
+        ("kill -SEGV $$", true, "failed"),
+    ] {
+        let flags: &[&str] = if check { &["--wait", "--check"] } else { &["--wait"] };
+        let (o, id) = fx.run(flags, &["bash", "-c", cmd]);
+        assert_eq!(state_of(&fx, &id).0, want, "{cmd} check={check}: {}", text(&o.stdout));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_after_a_said_no_or_broken_one_is_skipped() {
+    let mut fx = Fx::new("chain", &[("JOB_BACKEND", "posix")]);
+    for code in ["exit 1", "exit 78"] {
+        let (_, first) = fx.run(&["--wait", "--check"], &["sh", "-c", code]);
+        let (o, next) = fx.run(&["--wait", "--after", &first], &["echo", "deployed"]);
+        assert_eq!(state_of(&fx, &next).0, "skipped", "{code}: {}", text(&o.stdout));
+        assert!(!o.status.success(), "{code}");
+    }
 }

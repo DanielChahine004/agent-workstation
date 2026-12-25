@@ -120,7 +120,8 @@ pub fn after_note(j: &JobRecord) -> Option<&str> {
     j.str("after_wait").filter(|w| !w.is_empty() && j.is_live())
 }
 
-/// The state as `job ls` prints it: a failed job whose check said no reads `check-no`.
+/// The state as `job ls` prints it: a record from before the `check-no` state, failed by a check's no, reads
+/// `check-no` too.
 pub fn state_word(j: &JobRecord) -> String {
     let kind = match j.get("fail_kind") {
         Some(v) => v.as_str().map(String::from),

@@ -12,7 +12,7 @@ use super::posix::{Posix, MEMORY_MAX_ENV};
 use super::systemd::{jobs_slice_of, Systemd};
 use super::{cgroup, env, memcheck, preflight, reason, survivors};
 use crate::core::config::{config_path, Config};
-use crate::core::record::{JobRecord, LIVE};
+use crate::core::record::{JobRecord, JobState, LIVE, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
 use crate::core::state::{open_append, remove_file, FileLock, State};
 use crate::core::units::fmt_dur;
 use crate::core::{when, Error, Result};
@@ -578,6 +578,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     cmd.current_dir(need_str(&rec, "cwd")?)
         .env_clear()
         .envs(&envmap)
+        .env(SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(log_err));
@@ -672,7 +673,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         };
         ("stopped", n)
     } else {
-        (if rc == 0 { "done" } else { "failed" }, None)
+        (crate::cli::text::exit_state(rc, rec.str("cmd"), rec.bool("check") == Some(true)).as_str(), None)
     };
     // --fetch: only a run that ended `done` is fetched; a failed fetch fails the job, with the cause
     let (end_state, note, fetched) = if is_on {
@@ -698,7 +699,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         // the command has ended, so no one else writes the log now
         open_append(&state.log_path(id))?.write_all(footer.as_bytes()).map_err(|e| Error::io("write", &state.log_path(id), e))?;
     }
-    let why_failed = (end_state == "failed").then(|| {
+    let why_failed = JobState::ended_nonzero(&end_state).then(|| {
         // once, from the log's tail (the footer line is already in it)
         // fallback: logged each time by fallback::used
         let cap = ctx.be.jobs_cap_text().unwrap_or_else(|e| {

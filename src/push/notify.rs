@@ -7,6 +7,7 @@
 //! Left out (see apps/push/README.md): the `waiting` alerts (Python switches them off, `WAITING_ALERTS = False`), the `project` kind
 //! (Python's target-slip watcher has no counterpart in the Rust core), and the CI triage class in a "CI failed" text.
 
+use crate::core::record::JobState;
 use super::store::Store;
 use crate::web::labels::{label_of_main, last_log_line, nice_job};
 use serde_json::{json, Map, Value};
@@ -240,7 +241,8 @@ impl Notifier {
             let live = |x: &str| LIVE.contains(&x);
             // a job that started and ended between two samples is seen first as finished
             if !live(&s) && (old.as_deref().is_some_and(live) || (old.is_none() && self.primed && t - num(j, "ended") < 60.0)) {
-                let broke = text(j, "fail_kind") == "broke";
+                // a check's no is an answer, not news; a fault and a broken setup are
+                let broke = matches!(text(j, "fail_kind"), "broke" | "setup");
                 if broke || (s == "held" && j.get("blocked").is_some_and(|b| !b.is_null() && b != "")) || (s == "done" && num(j, "elapsed") >= 300.0) {
                     let ok = s == "done";
                     let nm = nice_job(j.get("name").and_then(Value::as_str));
@@ -248,6 +250,8 @@ impl Notifier {
                         format!("{nm} finished ({})", dur_words(num(j, "elapsed")))
                     } else if s == "held" {
                         format!("{nm} could not start")
+                    } else if s == JobState::BadSetup.as_str() {
+                        format!("{nm}: setup broken")
                     } else if s == "failed" {
                         format!("{nm} failed")
                     } else {

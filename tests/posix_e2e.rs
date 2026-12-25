@@ -252,7 +252,7 @@ fn pause_freezes_the_unit_and_resume_thaws_it() {
 fn a_memory_kill_is_recorded_with_its_limit_and_hint() {
     let mut fx = Fx::new("oom");
     // 400 MB of touched pages against a 256M cap; held until stopped, because the Posix runner reads memory once a second
-    let id = fx.start("python3 -c \"import time; b = b'x' * (400 * 1024 * 1024); print(len(b)); time.sleep(60)\"", json!({}));
+    let id = fx.start("python3 -c \"import time; b = b'x' * (400 * 1024 * 1024); print(len(b)); time.sleep(60)\"", json!({"check": true}));
     let r = fx.ended(&id);
     assert_eq!(r.state(), "failed", "{}", r.to_text());
     let note = r.str("note").unwrap();

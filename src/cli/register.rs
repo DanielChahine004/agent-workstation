@@ -3,7 +3,7 @@
 use super::args::Parsed;
 use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res, TEST_PREFIX};
 use super::text::{job_name, plain_problems, shlex_join, shlex_split};
-use crate::core::record::{is_job_id, JobRecord};
+use crate::core::record::{JobRecord, JobState, is_job_id};
 use crate::core::tree::{self, TreeError};
 use crate::core::units::{parse_size, JobMem};
 use crate::core::when::{self, eta_seconds};
@@ -365,7 +365,7 @@ fn retry_guard(ctx: &Ctx, cmd: &str, cwd: &Path, on: Option<&str>) -> Res<Option
         };
         // an --on job's `cmd` is the ssh call; the command the user gave is `run_cmd`
         let theirs = if on.is_some() { r.str("run_cmd") } else { r.str("cmd") };
-        if r.state() != "failed" || theirs != Some(cmd) || r.str("on") != on || r.str("cwd") != Some(&cwd.display().to_string()) {
+        if !JobState::ended_nonzero(r.state()) || theirs != Some(cmd) || r.str("on") != on || r.str("cwd") != Some(&cwd.display().to_string()) {
             continue;
         }
         if let (Some(st), Some(en)) = (r.f64("started").filter(|x| *x != 0.0), r.f64("ended").filter(|x| *x != 0.0)) {

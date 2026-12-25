@@ -10,7 +10,7 @@ use crate::cli::held::{auto_held_get, disk_getter};
 use crate::cli::status::{warn_note, status_with, to_json, GpuCache, Status};
 use crate::core::state::JobCache;
 use crate::core::fallback;
-use crate::core::record::JobRecord;
+use crate::core::record::{JobRecord, JobState};
 use crate::core::Error;
 use super::gpu_users::{self, GpuPids, GpuUser};
 use super::machine::Storage;
@@ -148,7 +148,7 @@ impl Sampler {
             // fallback: a job with no session name shows null
             let by = j.get("by").cloned().unwrap_or(Value::Null); // no session list yet: the name typed at submit time
             j.set("by_now", by);
-            if matches!(j.state(), "failed" | "lost") {
+            if JobState::ended_nonzero(j.state()) || j.state() == "lost" {
                 if let Some(log) = j.str("log").filter(|l| !l.is_empty()).map(String::from) {
                     if self.fail_lines.len() > 500 {
                         self.fail_lines.clear();
