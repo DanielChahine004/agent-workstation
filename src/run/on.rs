@@ -765,39 +765,137 @@ fn task_names(manifest: &toml::Table) -> Vec<String> {
     found.iter().flat_map(|t| t.keys().cloned()).collect()
 }
 
+/// Whether `value` names the job's code folder, as `$JOB_CODE` or `${JOB_CODE}`.
+fn names_code(value: &str) -> bool {
+    value.contains("${JOB_CODE}") || value.match_indices("$JOB_CODE").any(|(i, m)| !value[i + m.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// Whether the shell text `text` assigns `k` a value the shell fills in from the code folder: `k=...$JOB_CODE...`, outside single quotes.
+fn shell_sets(text: &str, k: &str) -> bool {
+    let start = format!("{k}=");
+    let separator = |c: char| c.is_whitespace() || ";&|()<>".contains(c);
+    text.match_indices(&start).any(|(i, _)| {
+        if text[..i].chars().next_back().is_some_and(|c| !separator(c)) {
+            return false;
+        }
+        // the assignment's value up to its first unquoted separator, without what single quotes keep as written
+        let (mut value, mut single, mut double) = (String::new(), false, false);
+        for c in text[i + start.len()..].chars() {
+            match c {
+                '\'' if !double => single = !single,
+                '"' if !single => double = !double,
+                c if !single && !double && separator(c) => break,
+                c if !single => value.push(c),
+                _ => {}
+            }
+        }
+        names_code(&value)
+    })
+}
+
+/// Whether the command `words` itself sets `k` from the code folder: a word `k=...$JOB_CODE...`, or such an assignment in shell
+/// text (the text of a `sh -c` or `bash -c`, or a command of one word).
+fn sets_from_code(words: &[String], k: &str) -> bool {
+    if let [text] = words {
+        return shell_sets(text, k);
+    }
+    let shell_text = |i: usize| {
+        i >= 2
+            && words[i - 1].starts_with('-')
+            && words[i - 1].ends_with('c')
+            && words[..i - 1].iter().rev().find(|w| !w.starts_with('-')).is_some_and(|w| matches!(w.rsplit('/').next(), Some("sh" | "bash")))
+    };
+    let word_sets = |w: &str| w.strip_prefix(k).and_then(|r| r.strip_prefix('=')).is_some_and(names_code);
+    words.iter().enumerate().any(|(i, w)| if shell_text(i) { shell_sets(w, k) } else { word_sets(w) })
+}
+
+/// What to put in the command so that it sets each of `vars` (name, the manifest's value) from the code folder.
+fn words_to_set(vars: &[(&str, &str)], words: &[String]) -> String {
+    let values: Vec<(&str, String)> = vars
+        .iter()
+        .map(|&(k, v)| {
+            let mut new = v.to_string();
+            for root in ["PIXI_PROJECT_ROOT", "PIXI_WORKSPACE_ROOT"] {
+                new = new.replace(&format!("${{{root}}}"), "$JOB_CODE").replace(&format!("${root}"), "$JOB_CODE");
+            }
+            // fallback: a value that names no folder variable (the manifest's path, the project's name) gives no words to copy
+            if new == v {
+                new = "$JOB_CODE/...".to_string();
+            }
+            (k, new)
+        })
+        .collect();
+    let exports: String = values.iter().map(|(k, v)| format!("export {k}=\"{v}\"; ")).collect();
+    if words.len() == 1 {
+        return format!("put `{}` before the program in the shell text", exports.trim_end());
+    }
+    // a word of its own expands `$JOB_CODE` and `$HOME` on the machine and keeps every other `$` as written
+    let only_code_and_home = |v: &str| {
+        let mut rest = v.to_string();
+        for n in ["JOB_CODE", "HOME"] {
+            rest = rest.replace(&format!("${{{n}}}"), "").replace(&format!("${n}"), "");
+        }
+        !rest.contains('$')
+    };
+    if values.iter().all(|(_, v)| only_code_and_home(v)) {
+        let env: Vec<String> = values.iter().map(|(k, v)| sq(&format!("{k}={v}"))).collect();
+        format!("put `env {}` just before the program (after `-e NAME` if the command has one, so the environment's activation does not set it again)", env.join(" "))
+    } else {
+        format!("put `bash -c {}` in place of the program and its arguments (PROGRAM ARGS)", sq(&format!("{exports}PROGRAM ARGS")))
+    }
+}
+
 /// What in a manifest's `[activation]` tables cannot work on the machine, where the manifest lies in the environment's folder and
-/// not in the code: a script that is not under one of `env_files` (so not copied there), a variable set from the manifest's folder.
-fn activation_fault(manifest: &toml::Table, env_files: &[String]) -> Option<String> {
+/// not in the code: a script that is not under one of `env_files` (so not copied there), a variable set from the manifest's folder
+/// that the command `words` does not set from the code folder itself. Ok: the variables the command does set.
+fn activation_fault(manifest: &toml::Table, env_files: &[String], words: &[String]) -> std::result::Result<Vec<String>, String> {
     let mut found = Vec::new();
     tables(manifest, "activation", &mut found);
+    let (mut set, mut unset): (Vec<String>, Vec<(&str, &str)>) = (Vec::new(), Vec::new());
     for t in found {
         // fallback: an activation table without a list of scripts has none to check
         for s in t.get("scripts").and_then(toml::Value::as_array).into_iter().flatten().filter_map(toml::Value::as_str) {
             let s = s.trim_start_matches("./");
             if !env_files.iter().any(|f| s == f || s.starts_with(&format!("{f}/"))) {
-                return Some(format!("its activation script {s:?} would be missing there: name it in the machine's `env_files`"));
+                return Err(format!("its activation script {s:?} would be missing there: name it in the machine's `env_files`"));
             }
         }
         // fallback: an activation table without variables has none to check
         for (k, v) in t.get("env").and_then(toml::Value::as_table).into_iter().flatten() {
-            if v.as_str().is_some_and(|v| v.contains("PIXI_PROJECT_") || v.contains("PIXI_WORKSPACE_")) {
-                return Some(format!("its activation variable {k} is set from the manifest's folder, which is not the code there: use $JOB_CODE in the command instead"));
+            let Some(v) = v.as_str().filter(|v| v.contains("PIXI_PROJECT_") || v.contains("PIXI_WORKSPACE_")) else { continue };
+            if sets_from_code(words, k) {
+                if !set.contains(k) {
+                    set.push(k.clone());
+                }
+            } else if !unset.iter().any(|(n, _)| *n == k.as_str()) {
+                unset.push((k, v));
             }
         }
     }
-    None
+    if unset.is_empty() {
+        return Ok(set);
+    }
+    let named: Vec<String> = unset.iter().map(|(k, v)| format!("its activation variable {k} = {v:?}")).collect();
+    Err(format!(
+        "{} set from the manifest's folder, which is not the code there. Set {} from $JOB_CODE in the command: {}",
+        if named.len() == 1 { format!("{} is", named[0]) } else { format!("{} are", named.join(" and ")) },
+        if named.len() == 1 { "it" } else { "them" },
+        words_to_set(&unset, words)
+    ))
 }
 
 /// The environment of `commit` on machine `m`: its name's hash and the environment files the commit holds.
 struct EnvOf {
     key: String,
     files: Vec<String>,
+    /// The variables the command sets from the code folder in place of the manifest's value.
+    from_code: Vec<String>,
 }
 
 /// What names the environment of `commit`: a hash of its `pixi.toml`, `pixi.lock`, the machine's other `env_files` there and the
 /// machine's `env_build`. Refused, naming the cause: a commit without `pixi.toml` or `pixi.lock`, a lock that installs a package from
 /// a path, and a commit that holds an `env_files` path to build from on a machine without `env_build`.
-fn env_of(m: &Machine, cwd: &Path, commit: &str) -> Result<EnvOf> {
+fn env_of(m: &Machine, cwd: &Path, commit: &str, words: &[String]) -> Result<EnvOf> {
     let short = &commit[..7];
     let mut all = String::from("layout 2\n");
     let mut files = Vec::new();
@@ -812,9 +910,8 @@ fn env_of(m: &Machine, cwd: &Path, commit: &str) -> Result<EnvOf> {
         // fallback: a path of `env_files` the commit does not hold is part of the name as "absent"
         all += &format!("{f} {}\n", id.unwrap_or_else(|| "absent".to_string()));
     }
-    if let Some(why) = activation_fault(&manifest(&file_text(cwd, commit, "pixi.toml")?)?, &m.env_files) {
-        return err(format!("job run --on: commit {short}: pixi.toml lies in the environment's folder on the machine, not in the code, and {why}"));
-    }
+    let from_code = activation_fault(&manifest(&file_text(cwd, commit, "pixi.toml")?)?, &m.env_files, words)
+        .map_err(|why| Error::Other(format!("job run --on: commit {short}: pixi.toml lies in the environment's folder on the machine, not in the code, and {why}")))?;
     // a second manifest in the commit: a pixi call from its folder would find it, and with installs off run without its environment
     for f in git_out(cwd, &["ls-tree", "-r", "--name-only", commit])?.lines() {
         let second = match f.rsplit('/').next() {
@@ -855,7 +952,7 @@ fn env_of(m: &Machine, cwd: &Path, commit: &str) -> Result<EnvOf> {
     if !out.status.success() || out.stdout.len() < 12 {
         return err("job run --on: git hash-object failed");
     }
-    Ok(EnvOf { key: String::from_utf8_lossy(&out.stdout[..12]).into_owned(), files })
+    Ok(EnvOf { key: String::from_utf8_lossy(&out.stdout[..12]).into_owned(), files, from_code })
 }
 
 /// Refuse a command whose first word (after options to `pixi run`, such as `-e NAME`) is a pixi task of the commit: pixi runs a task
@@ -903,9 +1000,9 @@ pub struct Prepared {
 
 /// Make the environment folder of `commit` and its code folder in it on the machine, each once (see the module's text). Refusals: see
 /// [`env_of`]; and `program` not found there (see `program_check`), before anything is made.
-pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, program: Option<&Remote>) -> Result<Prepared> {
+pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, words: &[String], program: Option<&Remote>) -> Result<Prepared> {
     let short = &commit[..7];
-    let EnvOf { key, files } = env_of(m, cwd, commit)?;
+    let EnvOf { key, files, from_code } = env_of(m, cwd, commit, words)?;
     let probe = PROBE.replace("__STATE__", ENV_STATE).replace("__ROOT__", &remote_path(&m.root)).replace("__SHORT__", short).replace("__KEY__", &key).replace("__CHECK__", &program_check(m, program));
     let reply = ssh_run(ssh, m, &probe, Vec::new(), SSH_TIMEOUT)?;
     let got = answer(&reply, m)?;
@@ -932,7 +1029,8 @@ pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, program
                 None => format!("; code folder made from commit {short} alone (no earlier code folder of this repo on the machine to copy untracked files from)"),
             },
         };
-        Prepared { code: code.clone(), env: env.clone(), threads, note: format!("environment {env}: {how}{from}") }
+        let set: String = from_code.iter().map(|k| format!("\njob run --on: {k} is set by the command from $JOB_CODE (the manifest's value would point at the environment folder)")).collect();
+        Prepared { code: code.clone(), env: env.clone(), threads, note: format!("environment {env}: {how}{from}{set}") }
     };
     if got.contains_key("exists") {
         return Ok(done(need(&got, "state")?, None));
@@ -1345,7 +1443,7 @@ mod tests {
         }
 
         fn prepared(&self, commit: &str) -> Result<Prepared> {
-            prepare_code(&self.ssh(), &self.machine(), &self.repo, commit, None)
+            prepare_code(&self.ssh(), &self.machine(), &self.repo, commit, &[], None)
         }
 
         /// A hand-made `h_base` folder on the machine at the pushed commit.
@@ -1472,7 +1570,7 @@ mod tests {
     fn a_program_the_machine_does_not_have_is_refused_before_the_code_is_copied() {
         let f = fx("on_program");
         let name = |n: &str| Remote::Name { name: n.into(), env: "default".into() };
-        let with = |c: &str, p: Remote| prepare_code(&f.ssh(), &f.machine(), &f.repo, c, Some(&p));
+        let with = |c: &str, p: Remote| prepare_code(&f.ssh(), &f.machine(), &f.repo, c, &[], Some(&p));
         let path_refusal = "/no/such/prog: not found or not executable on machine node1";
         // a new environment: a full path is checked, a bare name cannot be
         let e = text(with(&f.pushed, Remote::Path("/no/such/prog".into())));
@@ -1611,12 +1709,12 @@ mod tests {
         let files = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let m = |t: &str| manifest(t).unwrap();
         let plain = files(&["pixi.toml", "pixi.lock"]);
-        assert_eq!(activation_fault(&m("[workspace]\nname = \"x\"\n[activation.env]\nA = \"1\"\n"), &plain), None);
+        assert_eq!(activation_fault(&m("[workspace]\nname = \"x\"\n[activation.env]\nA = \"1\"\n"), &plain, &[]), Ok(vec![]));
         let scripts = m("[activation]\nscripts = [\"./tools/setup.sh\"]\n");
-        assert!(activation_fault(&scripts, &plain).unwrap().contains("activation script \"tools/setup.sh\""));
-        assert_eq!(activation_fault(&scripts, &files(&["pixi.toml", "pixi.lock", "tools"])), None, "a script under env_files is copied to the environment's folder");
-        assert!(activation_fault(&m("[feature.g.activation]\nscripts = [\"s.sh\"]\n"), &plain).is_some());
-        assert!(activation_fault(&m("[target.linux-64.activation.env]\nPYTHONPATH = \"$PIXI_PROJECT_ROOT/src\"\n"), &plain).unwrap().contains("activation variable PYTHONPATH"));
+        assert!(activation_fault(&scripts, &plain, &[]).unwrap_err().contains("activation script \"tools/setup.sh\""));
+        assert_eq!(activation_fault(&scripts, &files(&["pixi.toml", "pixi.lock", "tools"]), &[]), Ok(vec![]), "a script under env_files is copied to the environment's folder");
+        assert!(activation_fault(&m("[feature.g.activation]\nscripts = [\"s.sh\"]\n"), &plain, &[]).is_err());
+        assert!(activation_fault(&m("[target.linux-64.activation.env]\nPYTHONPATH = \"$PIXI_PROJECT_ROOT/src\"\n"), &plain, &[]).unwrap_err().contains("activation variable PYTHONPATH"));
         let f = fx("on_activation");
         std::fs::write(f.repo.join("pixi.toml"), "[activation]\nscripts = [\"setup.sh\"]\n").unwrap();
         sh(&f.repo, "git", &["add", "-A"]);
@@ -1624,6 +1722,114 @@ mod tests {
         let at = sh(&f.repo, "git", &["rev-parse", "HEAD"]);
         let e = text(f.prep(&at));
         assert!(e.contains("activation script \"setup.sh\" would be missing there") && e.contains("`env_files`"), "{e}");
+    }
+
+    fn argv(w: &[&str]) -> Vec<String> {
+        w.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn folder_vars(text: &str, words: &[&str]) -> std::result::Result<Vec<String>, String> {
+        activation_fault(&manifest(text).unwrap(), &argv(&["pixi.toml", "pixi.lock"]), &argv(words))
+    }
+
+    const ONE_VAR: &str = "[feature.engine.activation.env]\nPYTHONPATH = \"$PIXI_PROJECT_ROOT/code\"\n";
+
+    #[test]
+    fn a_variable_the_command_sets_from_the_code_folder_is_let_through() {
+        for words in [
+            &["-e", "engine", "env", "PYTHONPATH=$JOB_CODE/code", "python", "run.py"][..],
+            &["env", "PYTHONPATH=/opt/x:$JOB_CODE/code", "python"],
+        ] {
+            assert_eq!(folder_vars(ONE_VAR, words), Ok(argv(&["PYTHONPATH"])), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn the_braced_form_of_the_code_folder_counts() {
+        assert_eq!(folder_vars(ONE_VAR, &["env", "PYTHONPATH=${JOB_CODE}/code", "python"]), Ok(argv(&["PYTHONPATH"])));
+    }
+
+    #[test]
+    fn a_variable_set_in_bash_c_text_or_one_word_of_shell_text_counts() {
+        for words in [
+            &["bash", "-c", "cd x && PYTHONPATH=\"$JOB_CODE/code\" python run.py"][..],
+            &["sh", "-c", "export PYTHONPATH=${JOB_CODE}/code; python run.py"],
+            &["-e", "engine", "/bin/bash", "-e", "-lc", "true;PYTHONPATH=$JOB_CODE/code python run.py"],
+            &["PYTHONPATH=\"$JOB_CODE/code\" python run.py"],
+        ] {
+            assert_eq!(folder_vars(ONE_VAR, words), Ok(argv(&["PYTHONPATH"])), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn an_uncovered_variable_is_refused_with_the_words_to_put_in_the_command() {
+        for words in [
+            &["python", "run.py"][..],
+            &["env", "PYTHONPATH=/code", "python"],
+            &["env", "PYTHONPATH=$JOB_CODEX/code", "python", "$JOB_CODE/a.py"],
+            &["env", "MYPYTHONPATH=$JOB_CODE/code", "python"],
+            &["echo", "--x=PYTHONPATH=$JOB_CODE"],
+            &["bash", "-c", "PYTHONPATH=/a python $JOB_CODE/run.py"],
+            &["bash", "-c", "PYTHONPATH='$JOB_CODE/code' python run.py"],
+        ] {
+            let e = folder_vars(ONE_VAR, words).unwrap_err();
+            assert!(e.contains("activation variable PYTHONPATH = \"$PIXI_PROJECT_ROOT/code\""), "{words:?}: {e}");
+        }
+        let e = folder_vars(ONE_VAR, &["python", "run.py"]).unwrap_err();
+        assert!(e.contains("put `env 'PYTHONPATH=$JOB_CODE/code'` just before the program") && e.contains("-e NAME"), "{e}");
+        // one word is shell text, where single quotes would keep $JOB_CODE as it is written
+        let e = folder_vars(ONE_VAR, &["python run.py"]).unwrap_err();
+        assert!(e.contains("put `export PYTHONPATH=\"$JOB_CODE/code\";` before the program in the shell text"), "{e}");
+        // a word of its own expands $JOB_CODE and $HOME only: another variable needs shell text
+        let e = folder_vars("[activation.env]\nP = \"${PIXI_WORKSPACE_ROOT}/a:$PATH\"\n", &["python", "run.py"]).unwrap_err();
+        assert!(e.contains("put `bash -c 'export P=\"$JOB_CODE/a:$PATH\"; PROGRAM ARGS'` in place of the program"), "{e}");
+    }
+
+    #[test]
+    fn one_uncovered_variable_of_two_refuses_naming_it_alone() {
+        let two = "[activation.env]\nA = \"$PIXI_PROJECT_ROOT/a\"\n[feature.g.activation.env]\nB = \"$PIXI_PROJECT_ROOT/b\"\n";
+        let e = folder_vars(two, &["env", "A=$JOB_CODE/a", "python"]).unwrap_err();
+        assert!(e.contains("activation variable B = ") && e.contains("`env 'B=$JOB_CODE/b'`") && !e.contains("A="), "{e}");
+        let e = folder_vars(two, &["python", "run.py"]).unwrap_err();
+        assert!(e.contains("`env 'A=$JOB_CODE/a' 'B=$JOB_CODE/b'`"), "{e}");
+        assert_eq!(folder_vars(two, &["env", "A=$JOB_CODE/a", "B=$JOB_CODE/b", "python"]), Ok(argv(&["A", "B"])));
+    }
+
+    #[test]
+    fn a_start_let_through_says_which_variable_the_command_sets_once() {
+        let f = fx("on_fromcode");
+        std::fs::write(f.repo.join("pixi.toml"), format!("{ONE_VAR}[target.linux-64.activation.env]\nPYTHONPATH = \"$PIXI_PROJECT_ROOT/code\"\n")).unwrap();
+        sh(&f.repo, "git", &["add", "-A"]);
+        sh(&f.repo, "git", &["commit", "-qm", "activation"]);
+        sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
+        let at = sh(&f.repo, "git", &["rev-parse", "HEAD"]);
+        let start = |w: &[&str]| prepare_code(&f.ssh(), &f.machine(), &f.repo, &at, &argv(w), None);
+        let e = text(start(&["python", "run.py"]));
+        assert!(e.contains("pixi.toml lies in the environment's folder") && e.contains("`env 'PYTHONPATH=$JOB_CODE/code'`"), "{e}");
+        let note = start(&["env", "PYTHONPATH=$JOB_CODE/code", "python", "run.py"]).unwrap().note;
+        let line = "PYTHONPATH is set by the command from $JOB_CODE (the manifest's value would point at the environment folder)";
+        assert_eq!(note.matches(line).count(), 1, "{note}");
+    }
+
+    // how the words reach the machine: $JOB_CODE stays as written on the PC and expands there, and `env` passes the other checks
+    #[test]
+    fn an_env_word_reaches_the_machine_with_the_code_folder_filled_in_there() {
+        let words = argv(&["env", "PYTHONPATH=$JOB_CODE/code", "printenv", "PYTHONPATH"]);
+        let f = fx("on_envword");
+        std::fs::write(f.repo.join("pixi.toml"), "[tasks]\nfit = \"x\"\n").unwrap();
+        sh(&f.repo, "git", &["add", "-A"]);
+        sh(&f.repo, "git", &["commit", "-qm", "task"]);
+        check_words(&f.repo, &sh(&f.repo, "git", &["rev-parse", "HEAD"]), &words).unwrap();
+        assert_eq!(crate::run::progcheck::remote_program(&words), Some(Remote::Name { name: "printenv".into(), env: "default".into() }));
+        let remote = f.dir.join("remote_home");
+        fake_ssh(&f.dir, "remote", &remote);
+        let m = Machine { ssh: "remote".into(), ..f.machine() };
+        std::fs::create_dir_all(remote.join(".pixi/bin")).unwrap();
+        crate::core::exe::write_exe(&remote.join(".pixi/bin/pixi"), "#!/bin/bash\nshift 5\nexec \"$@\"\n", 0o755).unwrap();
+        let cmd = remote_command(&m, "~/w/h_abc", "proj", 4, &words, 5, &Asks::default());
+        let wrap = format!("ssh() {{ bash {} \"$@\"; }}; {cmd}", f.ssh.display());
+        let r = Command::new("bash").arg("-c").arg(wrap).env("JOB_ID", "1220-000000-0001").env("JOB_CODE", "/not/this/pc").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&r.stdout).trim(), format!("{}/w/h_abc/code", remote.display()), "{}", String::from_utf8_lossy(&r.stderr));
     }
 
     #[test]

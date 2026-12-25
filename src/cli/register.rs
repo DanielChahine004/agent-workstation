@@ -585,7 +585,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         let commit = on::resolve_code(&cwd, p.val("code").filter(|c| !c.is_empty()))?;
         on::check_words(&cwd, &commit, &words)?;
         let program = progcheck::remote_program(&words);
-        let on::Prepared { code: code_dir, env: env_dir, threads: m_threads, note } = on::prepare_code(&["ssh"], &m, &cwd, &commit, program.as_ref())?;
+        let on::Prepared { code: code_dir, env: env_dir, threads: m_threads, note } = on::prepare_code(&["ssh"], &m, &cwd, &commit, &words, program.as_ref())?;
         eprintln!("job run --on: {note}");
         // the machine's threads, not the PC's: half of them unless --threads or the machine's max_threads says
         let asked = p.int("threads").filter(|t| *t != 0).map(u32::try_from).transpose().map_err(|e| Fail::from(crate::core::Error::Other(format!("job run: --threads: {e}"))))?;
