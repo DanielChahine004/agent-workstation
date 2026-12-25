@@ -5,7 +5,7 @@ use super::judge::{self, irreversible, label_of, points_elsewhere, question_text
 use super::{load, project_of, record};
 use crate::core::config::Config;
 use crate::core::when;
-use crate::web::connector::{call_live, voice_switch};
+use crate::web::connector::voice_holds;
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
@@ -79,8 +79,7 @@ fn with_overrules(cfg: &Config, project: &str, session: &str, out: Option<Value>
 
 fn answer(cfg: &Config, project: &str, dir: &Path, session: &str, input: &Value) -> Result<Option<Value>, String> {
     // voice answering on and a call live: the user answers
-    let url = cfg.voice_call_url.as_deref();
-    if voice_switch(&cfg.state_dir, url, when::now())? && call_live(url) {
+    if voice_holds(&cfg.state_dir, cfg.voice_call_url.as_deref())? {
         return Ok(None);
     }
     let questions = input["tool_input"]["questions"].as_array().filter(|q| !q.is_empty()).ok_or("the hook input has no questions")?;

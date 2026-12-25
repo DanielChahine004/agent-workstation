@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Page smoke of the switch "Answer by voice": with the voice add-on installed, the Map's connector card at 390 px shows it beside
-"Voice may act", off at first; a tap turns it on (the server's file says so), survives the card's polls, and a second tap turns it
-off; no JavaScript error.
+"Voice may act", on at first with no file; a tap turns it off (the server's file says so), survives the card's polls, and a second
+tap turns it on; no JavaScript error.
 
     voice_switch_smoke.py --job PATH_TO_JOB_BINARY [--shot FILE]
 
@@ -18,7 +18,7 @@ ON = '[data-conn="answer-by-voice"]'
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--job", required=True)
-    ap.add_argument("--shot", help="save the 390 px screenshot with the switch on here")
+    ap.add_argument("--shot", help="save the 390 px screenshot with the switch off here")
     a = ap.parse_args()
     from playwright.sync_api import sync_playwright
     tmp = Path(tempfile.mkdtemp(prefix="voice_switch_smoke_"))
@@ -51,19 +51,19 @@ def main():
             rep["at_first"] = pg.get_attribute(ON, "aria-checked")
             rep["labels"] = pg.eval_on_selector_all("#conn .crow .cx", "els => els.map(e => e.firstChild.textContent)")
             pg.click(ON)
-            pg.wait_for_function(f"""document.querySelector('{ON}').getAttribute('aria-checked') === 'true'""", timeout=10000)
+            pg.wait_for_function(f"""document.querySelector('{ON}').getAttribute('aria-checked') === 'false'""", timeout=10000)
             time.sleep(5)   # a poll of the add-on redraws the card
             rep["after_tap"] = [pg.get_attribute(ON, "aria-checked"), saved()]
             rep["fits_width"] = pg.evaluate("document.getElementById('conn').scrollWidth <= document.getElementById('conn').clientWidth")
             if a.shot:
                 pg.locator("#conn").screenshot(path=a.shot)
             pg.click(ON)
-            pg.wait_for_function(f"""document.querySelector('{ON}').getAttribute('aria-checked') === 'false'""", timeout=10000)
+            pg.wait_for_function(f"""document.querySelector('{ON}').getAttribute('aria-checked') === 'true'""", timeout=10000)
             time.sleep(1)
             rep["after_second_tap"] = saved()
             br.close()
-        ok = (rep["at_first"] == "false" and rep["labels"] == ["Voice may act", "Answer by voice"] and rep["after_tap"] == ["true", True]
-              and rep["fits_width"] and rep["after_second_tap"] is False)
+        ok = (rep["at_first"] == "true" and rep["labels"] == ["Voice may act", "Answer by voice"] and rep["after_tap"] == ["false", False]
+              and rep["fits_width"] and rep["after_second_tap"] is True)
         rep["js_errors"] = errors
         print(json.dumps(rep, indent=1))
         return 0 if ok and not errors else 1

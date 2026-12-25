@@ -558,12 +558,23 @@ fn a_switch_that_is_off_never_calls_the_url() {
 }
 
 #[test]
-fn an_hour_old_switch_with_no_call_is_written_off() {
-    let (f, out, _) = voice_ask("voiceexpired", json!({"on": true, "by": "x", "t": unix_now() - 3660.0}), &[]);
-    assert!(allowed(&out), "{out:?}");
-    let r = f.read_switch();
-    assert_eq!((r["on"].clone(), r["by"].clone()), (json!(false), json!("x")));
-    assert!(r["expired_t"].as_f64().unwrap() >= unix_now() - 60.0, "{r}");
+fn a_two_hour_old_switch_stays_on_and_with_no_call_the_stand_in_answers() {
+    let rec = json!({"on": true, "by": "x", "t": unix_now() - 7200.0});
+    let (f, out, err) = voice_ask("voicetwohours", rec.clone(), &[]);
+    assert!(allowed(&out), "{out:?} {err}");
+    assert_eq!(f.read_switch(), rec, "only the user writes the switch");
+}
+
+/// No switch file: it reads on, so a live call leaves the question to the user and no live call does not.
+#[test]
+fn a_missing_switch_file_reads_on_for_a_loop() {
+    let (url, hits) = voice_server(r#"{"live": true}"#);
+    let f = on("voicenofile", json!([decision("Lines")]), json!([holds()]));
+    let input = f.input(json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": question()}}));
+    assert_eq!(f.hook("ask", &input, &[("JOB_VOICE_CALL_URL", &url)]), None);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(allowed(&f.hook("ask", &input, &[])), "no voice_call_url: the stand-in answers");
+    assert!(!f.dir.join("state/connector/voiceq.json").exists());
 }
 
 /// A project folder whose plan cannot be read: a scan of the projects names it on stderr, so a silent hook read none of them.

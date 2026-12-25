@@ -42,7 +42,7 @@ const REPLY_TAIL: u64 = 8 << 20;
 const IMAGE_MIME: [(&str, &str); 5] = [(".png", "image/png"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".gif", "image/gif"), (".webp", "image/webp")];
 const DELIVER_SECRET: &str = "deliver.json";
 pub(super) const ACT_FILE: &str = "act.json";
-/// The switch "Answer by voice" (`voice_question`); a missing file is off.
+/// The switch "Answer by voice" (`voice_question`); a missing file is on.
 pub(crate) const SWITCH_ANSWER_FILE: &str = "voiceq.json";
 
 /// The body size the connector routes take (job.py: 8192 for the guarded three, 4096 for the page's five).
@@ -54,8 +54,6 @@ pub fn body_limit(path: &str) -> Option<usize> {
     }
 }
 
-/// The switch "Answer by voice" reads off when this long has passed since it was set or last answered by, with no live call.
-const SWITCH_TTL_S: f64 = 3600.0;
 /// How long the voice server has to say whether a call is live.
 const CALL_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -78,41 +76,17 @@ pub(crate) fn call_live(url: Option<&str>) -> bool {
     }
 }
 
-/// Is "Answer by voice" on at `now`? Every reader of the switch asks here. A switch that is on and has had no setting and no
-/// voice answer for [`SWITCH_TTL_S`], with no live call, is off: it is written so (`on` false, `expired_t`), so that the
-/// page and the voice tools show it too. A switch that is off calls nothing and writes nothing.
-pub(crate) fn voice_switch(state: &Path, url: Option<&str>, now: f64) -> Result<bool, String> {
+/// Is "Answer by voice" on? On until the user turns it off: a missing file is on, and only the page writes it. A file that
+/// cannot be read, or holds no true or false `on`, is an error.
+fn voice_switch(state: &Path) -> Result<bool, String> {
     let s = Store::new(state);
-    let on = |r: &Rec| r.get("on") == Some(&Value::Bool(true));
-    let used = |r: &Rec| num(r.get("t")).max(num(r.get("last_answer_t")));
-    let r = s.read(SWITCH_ANSWER_FILE)?;
-    if !on(&r) {
-        return Ok(false);
-    }
-    if now - used(&r) <= SWITCH_TTL_S || call_live(url) {
-        return Ok(true);
-    }
-    let _lock = s.lock()?;
-    let mut r = s.read(SWITCH_ANSWER_FILE)?; // again: it may have been set or answered by while the call was asked about
-    if !on(&r) {
-        return Ok(false);
-    }
-    if now - used(&r) <= SWITCH_TTL_S {
-        return Ok(true);
-    }
-    r.insert("on".into(), json!(false));
-    r.insert("expired_t".into(), json!(now));
-    s.write(SWITCH_ANSWER_FILE, &r)?;
-    Ok(false)
+    let Some(r) = s.read_opt(SWITCH_ANSWER_FILE)? else { return Ok(true) };
+    r.get("on").and_then(Value::as_bool).ok_or_else(|| format!("{} has no true or false `on`", s.d.join(SWITCH_ANSWER_FILE).display()))
 }
 
-/// Notes a question answered by voice, which keeps the switch on for another [`SWITCH_TTL_S`].
-pub(super) fn voice_answered(state: &Path, now: f64) -> Result<(), String> {
-    let s = Store::new(state);
-    let _lock = s.lock()?;
-    let mut r = s.read(SWITCH_ANSWER_FILE)?;
-    r.insert("last_answer_t".into(), json!(now));
-    s.write(SWITCH_ANSWER_FILE, &r)
+/// Is a question held for voice? Only with the switch on and a call live. A switch that is off calls nothing.
+pub(crate) fn voice_holds(state: &Path, url: Option<&str>) -> Result<bool, String> {
+    Ok(voice_switch(state)? && call_live(url))
 }
 
 // ---------------------------------------------------------------- the connector's files
@@ -147,14 +121,19 @@ impl Store {
 
     /// One file as an object; a file that is not there is empty. Anything else that is not a JSON object is an error naming the file.
     pub(crate) fn read(&self, name: &str) -> Result<Rec, String> {
+        Ok(self.read_opt(name)?.unwrap_or_default()) // fallback: a connector file not yet written holds nothing
+    }
+
+    /// As [`Store::read`], with None for a missing file.
+    fn read_opt(&self, name: &str) -> Result<Option<Rec>, String> {
         let p = self.d.join(name);
         let text = match std::fs::read_to_string(&p) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Rec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("{} cannot be read: {e}", p.display())),
         };
         match serde_json::from_str::<Value>(&text) {
-            Ok(Value::Object(m)) => Ok(m),
+            Ok(Value::Object(m)) => Ok(Some(m)),
             Ok(_) => Err(format!("{} is not a JSON object", p.display())),
             Err(e) => Err(format!("{} is damaged: {e}", p.display())),
         }

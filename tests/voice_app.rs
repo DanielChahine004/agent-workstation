@@ -142,27 +142,31 @@ fn install_copies_the_folder_names_the_state_and_shows_the_app() {
 fn no_voice_json_means_no_call_button_and_an_idle_connector_has_nothing_to_show() {
     let fx = Fx::new("empty", |_| {});
     assert_eq!(fx.state()["voice"], Value::Null);
-    // the server makes the connector's folder at its start: no request, no connection, the switch off, no file fetched
-    assert_eq!(fx.state()["connector"], json!({"pending": null, "connected": null, "act": {"on": false, "by": null, "t": null}, "answer_by_voice": {"on": false, "by": null, "t": null}, "base": null, "last_file": null}));
+    // the server makes the connector's folder at its start: no request, no connection, Answer by voice on, no file fetched
+    assert_eq!(fx.state()["connector"], json!({"pending": null, "connected": null, "act": {"on": false, "by": null, "t": null}, "answer_by_voice": {"on": true, "by": null, "t": null}, "base": null, "last_file": null}));
     // with no connector folder at all there is no card data
     std::fs::remove_dir_all(fx.dir.join("state/connector")).unwrap();
     assert_eq!(fx.state()["connector"], Value::Null);
 }
 
 #[test]
-fn an_hour_old_switch_shows_off_on_the_page_and_a_recent_answer_keeps_it_on() {
-    for (name, answered, on) in [("expired", None, false), ("answered", Some(300.0), true)] {
+fn the_page_shows_the_switch_on_until_the_user_turns_it_off() {
+    for (name, rec, on) in [("nofile", None, true), ("twohours", Some(true), true), ("off", Some(false), false)] {
         let fx = Fx::new(name, |s| {
-            let mut r = json!({"on": true, "by": "a page on this PC", "t": now() - 3660.0});
-            if let Some(a) = answered {
-                r["last_answer_t"] = json!(now() - a);
+            std::fs::create_dir_all(s.join("connector")).unwrap();
+            if let Some(o) = rec {
+                put(s, "connector/voiceq.json", &json!({"on": o, "by": "a page on this PC", "t": now() - 7200.0}));
             }
-            put(s, "connector/voiceq.json", &r);
         });
         assert_eq!(fx.state()["connector"]["answer_by_voice"]["on"], json!(on), "{name}");
-        let r: Value = serde_json::from_str(&std::fs::read_to_string(fx.dir.join("state/connector/voiceq.json")).unwrap()).unwrap();
-        assert_eq!(r["expired_t"].is_number(), !on, "{name}: {r}");
     }
+}
+
+#[test]
+fn a_switch_file_with_no_true_or_false_is_an_error_naming_it() {
+    let fx = Fx::new("noswitchvalue", |s| put(s, "connector/voiceq.json", &json!({})));
+    let e = fx.state()["connector"]["error"].as_str().unwrap().to_string();
+    assert!(e.contains("voiceq.json"), "{e}");
 }
 
 #[test]

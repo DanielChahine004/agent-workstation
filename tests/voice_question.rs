@@ -25,14 +25,38 @@ struct Fx {
     dir: PathBuf,
 }
 
-/// `wait` is how long an ask is held (the server's is 120 s).
+/// A voice server of the test's own that answers every GET with `body`.
+fn voice_server(body: &'static str) -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/call", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let mut s = s.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = std::io::Read::read(&mut s, &mut buf).unwrap();
+            std::io::Write::write_fmt(&mut s, format_args!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())).unwrap();
+        }
+    });
+    url
+}
+
+/// `wait` is how long an ask is held (the server's is 120 s). A call is live.
 fn fx(name: &str, wait: Duration) -> Fx {
+    fx_url(name, wait, Some(voice_server(r#"{"live": true}"#)))
+}
+
+/// `url` is the config key `voice_call_url`.
+fn fx_url(name: &str, wait: Duration, url: Option<String>) -> Fx {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("voice_question").join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("state/connector")).unwrap();
     std::fs::create_dir_all(dir.join("Code/demo/plan")).unwrap();
     std::fs::write(dir.join("Code/demo/correspondence.md"), "# Demo\n").unwrap();
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\n", dir.display());
+    let toml = match url {
+        Some(u) => format!("{toml}voice_call_url = \"{u}\"\n"),
+        None => toml,
+    };
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
     let mut app = App::new(Ctx::with_config(cfg, dir.clone()));
@@ -150,6 +174,7 @@ fn with_the_switch_off_the_headerless_post_of_the_hook_is_answered_off_at_once()
     let f = fx("off", Duration::from_secs(60));
     let req = Fx::ask_req(&json!({"session_id": SID, "tool_use_id": "t1", "questions": questions()}), &[]);
     assert!(wants_body(&req), "the server must read the body");
+    f.switch(false);
     let t0 = Instant::now();
     assert_eq!(f.send(req), (200, json!({"state": "off"})));
     assert!(t0.elapsed() < Duration::from_secs(5));
@@ -249,7 +274,7 @@ fn a_wrong_answer_is_422_naming_the_question_or_label_and_the_ask_stays_held() {
 }
 
 #[test]
-fn the_switch_is_off_at_first_is_turned_on_only_by_the_page_and_never_by_voice() {
+fn only_the_page_turns_the_switch_on_and_voice_never_writes_it() {
     let f = fx("switch", Duration::from_secs(60));
     assert_eq!(f.page("/api/connector/answer-by-voice", &json!({"on": true})).0, 403, "no page token");
     let h = vec![("Host", "127.0.0.1:8765"), ("X-Requested-By", "jobs-dashboard"), ("X-Connector-Secret", SECRET)];
@@ -374,12 +399,9 @@ fn a_scanned_question_no_hook_holds_says_its_voice_window_passed() {
     assert!(body.to_string().contains("voice window has passed"), "{body}");
 }
 
-/// The switch file as it was left `set` seconds ago, with a voice answer `answered` seconds ago if any.
-fn switch_left(f: &Fx, set: f64, answered: Option<f64>) {
-    let mut r = json!({"on": true, "by": "a page on this PC", "t": now() - set});
-    if let Some(a) = answered {
-        r["last_answer_t"] = json!(now() - a);
-    }
+/// The switch file as it was left on `set` seconds ago.
+fn switch_left(f: &Fx, set: f64) {
+    let r = json!({"on": true, "by": "a page on this PC", "t": now() - set});
     std::fs::write(f.dir.join("state/connector/voiceq.json"), r.to_string()).unwrap();
 }
 
@@ -387,29 +409,57 @@ fn switch_file(f: &Fx) -> Value {
     serde_json::from_str(&std::fs::read_to_string(f.dir.join("state/connector/voiceq.json")).unwrap()).unwrap()
 }
 
-#[test]
-fn an_hour_old_switch_reads_off_unless_voice_answered_since() {
-    let f = fx("expired", Duration::from_millis(100));
-    let ask = || f.send(Fx::ask_req(&json!({"session_id": SID, "tool_use_id": "toolu_1", "questions": questions()}), &[]));
-    switch_left(&f, 3660.0, None);
-    assert_eq!(ask(), (200, json!({"state": "off"})));
-    assert_eq!(switch_file(&f)["on"], false);
-    assert!(switch_file(&f)["expired_t"].is_number());
-    // an answer 5 minutes ago keeps it on: the ask is held, and times out
-    switch_left(&f, 3660.0, Some(300.0));
-    assert_eq!(ask(), (200, json!({"state": "timeout"})));
-    assert_eq!(switch_file(&f)["on"], true);
+fn ask_once(f: &Fx) -> (u16, Value) {
+    f.send(Fx::ask_req(&json!({"session_id": SID, "tool_use_id": "toolu_1", "questions": questions()}), &[]))
 }
 
 #[test]
-fn a_voice_answer_is_kept_on_the_switch() {
-    let f = fx("lastanswer", Duration::from_secs(20));
-    f.switch(true);
-    assert!(switch_file(&f).get("last_answer_t").is_none());
-    let t = f.hold("toolu_1");
-    let id = f.listed()["id"].as_str().unwrap().to_string();
-    let before = now();
-    let v = f.voice(&format!("/api/voice-question/{id}/answer"), json!({"answers": good()}));
-    assert_eq!(t.join().unwrap().1["state"], "answered", "{v}");
-    assert!(switch_file(&f)["last_answer_t"].as_f64().unwrap() >= before);
+fn a_switch_set_two_hours_ago_with_no_answer_since_is_still_on() {
+    let f = fx_url("twohours", Duration::from_millis(100), None);
+    switch_left(&f, 7200.0);
+    let before = switch_file(&f);
+    ask_once(&f);
+    assert_eq!(switch_file(&f), before, "only the user writes the switch");
+    assert_eq!(before["on"], true);
+}
+
+#[test]
+fn a_missing_switch_file_reads_on() {
+    let f = fx("missing", Duration::from_millis(100));
+    assert_eq!(ask_once(&f), (200, json!({"state": "timeout"})));
+    assert!(!f.dir.join("state/connector/voiceq.json").exists(), "reading writes nothing");
+}
+
+#[test]
+fn a_stored_off_stays_off() {
+    let f = fx("storedoff", Duration::from_secs(20));
+    std::fs::write(f.dir.join("state/connector/voiceq.json"), json!({"on": false, "by": "x", "t": now() - 7200.0}).to_string()).unwrap();
+    assert_eq!(ask_once(&f), (200, json!({"state": "off"})));
+    assert_eq!(switch_file(&f)["on"], false);
+}
+
+#[test]
+fn with_the_switch_on_and_no_live_call_no_question_is_held() {
+    let gone = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}/call", l.local_addr().unwrap())
+    };
+    for (name, url) in [("nokey", None), ("dead", Some(voice_server(r#"{"live": false}"#))), ("gone", Some(gone))] {
+        let f = fx_url(&format!("nocall_{name}"), Duration::from_secs(20), url);
+        f.switch(true);
+        let t = Instant::now();
+        assert_eq!(ask_once(&f), (200, json!({"state": "off"})), "{name}");
+        assert!(t.elapsed() < Duration::from_secs(10), "{name}: {:?}", t.elapsed());
+    }
+}
+
+#[test]
+fn a_switch_file_that_cannot_be_parsed_is_an_error_naming_it() {
+    let f = fx("damaged", Duration::from_secs(20));
+    for text in ["{broken", "{}", r#"{"on": "yes"}"#] {
+        std::fs::write(f.dir.join("state/connector/voiceq.json"), text).unwrap();
+        let (code, v) = ask_once(&f);
+        assert_eq!(code, 500, "{text}: {v}");
+        assert!(v.to_string().contains("voiceq.json"), "{text}: {v}");
+    }
 }
