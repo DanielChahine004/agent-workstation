@@ -1055,7 +1055,8 @@ mod tests {
         wait_until("gpu_wait", || f.rec(A).str("gpu_wait").is_some());
         assert_eq!(f.rec(A).str("gpu_wait"), Some("GPU in use by ? (outside the manager), pid 99"));
         assert_eq!(f.rec(A).state(), "queued");
-        assert!(FileLock::try_acquire(&f.state.gpu_lock_path()).unwrap().is_some(), "the lock is given back while the GPU is in use");
+        // Waited for, not read once: a command another test is starting holds a copy of the lock from its fork to its exec.
+        wait_until("the lock given back while the GPU is in use", || FileLock::try_acquire(&f.state.gpu_lock_path()).unwrap().is_some());
         f.probe.0.lock().unwrap().clear();
         t.join().unwrap();
         let r = f.rec(A);
