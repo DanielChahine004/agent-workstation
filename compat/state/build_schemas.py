@@ -290,7 +290,7 @@ kind("voice-guard-allowed", VG + "allowed", "text", "voice_guard.py decide (O_EX
      "Empty marker: the approved send was allowed. Absent = no approved send. Content is never read.", mode="0600")
 kind("voice-guard-denied", VG + "denied.jsonl", "jsonl", "voice_guard.py main (append, mode 0600, one line per denied call)", "job.py voice_guard_check (a bad line reads as {})",
      O({"tool": NULL(S("tool_name of the denied call; null if the call was not a JSON object")), "why": S("denial reason"),
-        "kind": S("shape = SendMessage with wrong fields (nothing sent, run may retry); altered = any other denial (delivery marked failed)", enum=["shape", "altered"])},
+        "kind": S("shape = SendMessage with wrong fields (nothing sent, run may retry); altered = any other denial (titles with no allowed send marked failed)", enum=["shape", "altered"])},
        req=("tool", "why", "kind"), extra=False), "One line per denied tool call. Absent = no denial.", mode="0600")
 
 # =====================================================================  legacy / scratch

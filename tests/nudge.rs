@@ -598,6 +598,7 @@ fn a_message_to_all_reaches_every_open_session_once_and_says_who_it_cannot_reach
     for (_, p) in &calls {
         assert!(p.contains("every session (normally by the user; the dashboard cannot prove who typed it):\nThe PC restarts at 9.</msg>"), "{p}");
         assert!(!p.contains("housekeeping") && !p.contains("away mode"), "nothing is added: {p}");
+        assert!(p.contains("all of it, the first line included"), "a run that dropped the first line was blocked (25 Dec 2026): {p}");
     }
     let tok = f.token();
     let (c, b) = f.http("POST", "/api/say-all", Some(&json!({"message": "again", "token": tok})), &same);

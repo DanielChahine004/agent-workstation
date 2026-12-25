@@ -18,7 +18,7 @@
   },
   "kind": {
    "type": "string",
-   "description": "shape = SendMessage with wrong fields (nothing sent, run may retry); altered = any other denial (delivery marked failed)",
+   "description": "shape = SendMessage with wrong fields (nothing sent, run may retry); altered = any other denial (titles with no allowed send marked failed)",
    "enum": [
     "shape",
     "altered"

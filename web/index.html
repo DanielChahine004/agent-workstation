@@ -5245,15 +5245,19 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   function ndStop() { ndSeq++; ndOpen = false; }
   const ndHM = (sec) => { const d = new Date(sec * 1000), p = (n) => String(n).padStart(2, "0"); return `${p(d.getHours())}:${p(d.getMinutes())}`; };
   const ndAge = (s) => (s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : `${Math.round(s / 3600)} h`);
+  // who was not reached, each reason once: "A, B (reason); C (other)"
+  const ndBy = (failed) => [...failed.reduce((m, x) => m.set(x.why, [...(m.get(x.why) || []), x.title]), new Map())].map(([why, titles]) => `${titles.join(", ")} (${why})`).join("; ");
+  const ndAll = (failed, n) => failed.length === n && new Set(failed.map((x) => x.why)).size === 1;   // nobody reached, all for one reason
   function renderNudge(st) {
     const n = st.nudge, box = $("nd-box");
     box.hidden = !n; if (!n) return;
     const idle = n.idle_now || [], last = n.last, mins = Math.ceil((n.wait_s || 0) / 60);
     let line = idle.length ? `${idle.length} idle: ${idle.join(", ")}` : "0 idle";
-    const bad = last && n.state === "failed", fl = (n.failed || []).map((x) => `${x.title} (${x.why})`).join(", ");
+    const bad = last && n.state === "failed", nf = n.failed || [];
     if (last && n.state === "sending") line = `Sending to ${(last.idle || []).length} sessions…`;
     else if (last && n.state === "sent") line = `Nudged ${ndHM(n.sent_t || last.epoch)}: ${(n.nudged || []).join(", ")}`;
-    else if (bad) line = (n.nudged && n.nudged.length ? `Nudged ${ndHM(n.sent_t || last.epoch)}: ${n.nudged.join(", ")}. ` : "") + `Not sent to: ${fl}`;
+    else if (bad) line = !(n.nudged && n.nudged.length) && ndAll(nf, (last.idle || []).length) ? `Nudge reached 0 of ${nf.length} sessions: ${nf[0].why}`
+      : (n.nudged && n.nudged.length ? `Nudged ${ndHM(n.sent_t || last.epoch)}: ${n.nudged.join(", ")}. ` : "") + `Not sent to: ${ndBy(nf)}`;
     setText("nd-state", line);
     const pk = n.parked || [], pel = $("nd-parked");
     pel.hidden = !pk.length;
@@ -5283,7 +5287,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const bad = l.state === "unknown" || l.failed.length;
     el.classList.toggle("warn", !!bad);
     setText(el, l.state === "sending" ? `Sending your message to ${l.to.length} sessions\u2026` : l.state === "unknown" ? `The message of ${ndHM(l.t)} was not confirmed.`
-      : `Message of ${ndHM(l.t)} reached ${l.sent.length} of ${l.to.length} sessions` + (l.failed.length ? `. Not reached: ${l.failed.map((x) => `${x.title} (${x.why})`).join(", ")}` : ""));
+      : `Message of ${ndHM(l.t)} reached ${l.sent.length} of ${l.to.length} sessions` + (ndAll(l.failed, l.to.length) ? `: ${l.failed[0].why}` : l.failed.length ? `. Not reached: ${ndBy(l.failed)}` : ""));
   }
   async function maLoad() {
     ma.t = Date.now();

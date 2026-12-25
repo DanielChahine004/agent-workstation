@@ -168,7 +168,8 @@ pub fn hook_main(d: &Path, stdin: &mut dyn Read) -> i32 {
 }
 
 /// After a guarded run: a title counts as sent only if the guard allowed its one call ([`marker`]). A denied call of another tool,
-/// or of SendMessage with another recipient or text, marks the delivery failed ("voice message altered in delivery"); a SendMessage
+/// or of SendMessage with another recipient or text, marks every title with no allowed call failed ("voice message altered in
+/// delivery"); a title whose call was allowed got exactly the approved text, also when the run had a denied try first. A SendMessage
 /// call with the wrong fields (kind "shape": the run guessed the schema) does not, because nothing was sent and the run may try
 /// again. Each denial is printed to stderr (tool and reason, never the text). Returns `(results, altered)`.
 pub fn check(d: &Path, titles: &[String], res: HashMap<String, Option<String>>) -> Result<(HashMap<String, Option<String>>, bool), String> {
@@ -196,12 +197,12 @@ pub fn check(d: &Path, titles: &[String], res: HashMap<String, Option<String>>) 
     for (i, t) in titles.iter().enumerate() {
         let allowed = marker(d, i).exists();
         let r: Option<String> = res.get(t).and_then(|v| v.clone());
-        let v = if altered {
-            Some("voice message altered in delivery (blocked)".to_string())
-        } else if r.is_none() && !allowed {
-            Some("the delivery guard saw no approved send".to_string())
-        } else {
+        let v = if allowed {
             r
+        } else if altered {
+            Some("voice message altered in delivery (blocked)".to_string())
+        } else {
+            r.or_else(|| Some("the delivery guard saw no approved send".to_string()))
         };
         out.insert(t.clone(), v);
     }

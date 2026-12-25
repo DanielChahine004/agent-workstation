@@ -247,7 +247,7 @@ pub fn pass(app: &Arc<App>, now: f64) -> Result<(), String> {
             finish(&path, &mut rec, Some("its title has a | sign, which the delivery cannot carry".into()), now)?;
         } else {
             save(&path, &rec)?;
-            nudge::send_tell(app, s.name, s.side, provider::from_agent(&from, &text), Box::new(move |_, failed| {
+            nudge::send_tell(app, s.name, s.side, provider::from_agent(&from, &nudge::normalise(&text)), Box::new(move |_, failed| {
                 // fallback: a failed entry with no reason text still reads as failed
                 let failure = failed.first().map(|f| f["why"].as_str().unwrap_or("not delivered").to_string());
                 if let Err(e) = finish(&path, &mut rec, failure, when::now()) {

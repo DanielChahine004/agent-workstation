@@ -88,10 +88,12 @@ def main():
                 if a.shots:
                     pg.screenshot(path=str(Path(a.shots) / "message_all_done.png"))
                 api["last"].update(sent=[], failed=[{"title": n, "why": "blocked"} for n in to])
+                pg.reload(wait_until="load")   # a finished send is asked again only each minute
                 pg.wait_for_function("document.querySelector('#ma-last').textContent.includes('reached 0')", timeout=15000)
                 line = pg.inner_text("#ma-last")
                 want(line.endswith("reached 0 of 6 sessions: blocked"), f"one shared reason is said once: {line}")
                 api["last"].update(sent=to[:3], failed=[{"title": to[3], "why": "blocked"}, {"title": to[4], "why": "no answer"}, {"title": to[5], "why": "blocked"}])
+                pg.reload(wait_until="load")   # a finished send is asked again only each minute
                 pg.wait_for_function("document.querySelector('#ma-last').textContent.includes('reached 3')", timeout=15000)
                 line = pg.inner_text("#ma-last")
                 want(line.endswith(f"reached 3 of 6 sessions. Not reached: {to[3]}, {to[5]} (blocked); {to[4]} (no answer)"), f"the unreached are grouped by reason: {line}")
