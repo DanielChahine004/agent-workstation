@@ -1,6 +1,8 @@
 //! Who may start among the jobs waiting for memory: first come first served, plus EASY backfill. A later job may pass the
 //! first waiter that cannot start (the blocked head) when it fits now and its `--eta` ends before the head can start. The
-//! head's start is reckoned from the etas of the jobs that hold memory.
+//! head's start is reckoned from the etas of the jobs that hold memory; the earliest reckoning is kept on the head's record
+//! (`backfill_start`), so it never moves later. While any job holding memory has no known end (no eta, past its eta,
+//! paused, memory unreadable), nothing passes.
 
 use super::memcheck::{self, Reading};
 use crate::core::record::JobRecord;
@@ -27,10 +29,28 @@ pub fn passed_note(head: &str) -> String {
     format!("started ahead of {head}: ends before {head} can start")
 }
 
+/// The verdict, and the head's start to keep on its record (head id, time) where it is new or earlier.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decision {
+    pub verdict: Verdict,
+    pub reserve: Option<(String, f64)>,
+}
+
+/// What the machine shows now.
+pub struct View<'a> {
+    pub r: &'a Reading,
+    pub now: f64,
+    /// The memory a cgroup holds, or why it cannot be read.
+    pub held_of: &'a dyn Fn(&str) -> std::result::Result<u64, String>,
+    /// Why the GPU may not be taken now (in use, or its use unknown); None: nothing has it open.
+    pub gpu: Option<&'a str>,
+}
+
 /// A job whose end frees memory.
 struct Holder {
     name: String,
-    free: u64,
+    /// None: it cannot be read.
+    free: Option<u64>,
     /// When it is expected to end, or why that is not known.
     end: std::result::Result<f64, String>,
 }
@@ -38,8 +58,11 @@ struct Holder {
 /// The blocked head: its expected start and the jobs it waits on, or why that cannot be estimated.
 struct Head {
     passed: Passed,
-    start: std::result::Result<(f64, Vec<String>), String>,
+    start: Start,
 }
+
+/// When the head is expected to start and the jobs it waits on, or why that cannot be estimated.
+type Start = std::result::Result<(f64, Vec<String>), String>;
 
 /// A job with no name is shown by its ID.
 fn name_of(j: &JobRecord) -> String {
@@ -61,69 +84,80 @@ fn in_time(seconds: f64) -> String {
     }
 }
 
-/// When a job that started (or starts) at `start` is expected to end. A job past its eta counts as ending its eta from now.
-fn expected_end(start: f64, eta: f64, now: f64) -> f64 {
-    let t = start + eta;
-    if t > now {
-        t
-    } else {
-        now + eta
-    }
-}
-
-fn holder(j: &JobRecord, now: f64, held_of: &dyn Fn(&str) -> Option<u64>) -> Option<Holder> {
+fn holder(j: &JobRecord, v: &View) -> Option<Holder> {
     if !j.is_live() {
         return None;
     }
-    let (start, free) = if let Some((at, claim)) = memcheck::claim(j, now) {
-        (at, claim)
+    let name = name_of(j);
+    let mut unread = None;
+    let (start, free) = if let Some((at, claim)) = memcheck::claim(j, v.now) {
+        (at, Some(claim))
     } else {
         let start = j.f64("started").filter(|t| *t != 0.0)?;
-        // held now, plus what is still kept for it if it just started
-        // fallback: a job with no cgroup reading holds 0
-        let held = j.str("cgroup").and_then(held_of).unwrap_or(0);
-        (start, held + memcheck::promised(std::slice::from_ref(j), "", now, held_of))
+        // fallback: a job with no cgroup holds nothing yet
+        match j.str("cgroup").map_or(Ok(0), v.held_of) {
+            // held now, plus what is still kept for it if it just started
+            Ok(held) => (start, Some(held + memcheck::promised(std::slice::from_ref(j), "", v.now, &|_| Some(held)))),
+            Err(e) => {
+                unread = Some(format!("cannot read the memory {name} holds: {e}"));
+                (start, None)
+            }
+        }
     };
-    let name = name_of(j);
-    let end = if j.state() == "paused" {
+    let end = if let Some(why) = unread {
+        Err(why)
+    } else if j.state() == "paused" {
         Err(format!("{name} is paused"))
     } else {
-        match eta_of(j) {
-            // fallback: a job never paused has no paused seconds
-            Some(e) => Ok(expected_end(start + j.f64("paused_sec").unwrap_or(0.0), e, now)),
-            None => Err(format!("{name} has no eta")),
-        }
+        ends(&name, start + memcheck::paused_in_run(j), eta_of(j), v.now)
     };
     Some(Holder { name, free, end })
 }
 
-/// When `need` bytes will be free, going by the holders' expected ends; `taken` is kept for other jobs.
-fn start_of(need: u64, taken: u64, r: &Reading, holders: &[Holder], now: f64) -> std::result::Result<(f64, Vec<String>), String> {
-    let mut room = r.avail as i128 - taken as i128;
-    if r.jobs_cap > 0 {
-        room = room.min(r.jobs_cap as i128 - r.jobs_used as i128 - taken as i128);
+/// When a job that started (or starts) at `start` ends. Past its eta, nothing says when.
+fn ends(name: &str, start: f64, eta: Option<f64>, now: f64) -> std::result::Result<f64, String> {
+    match eta {
+        None => Err(format!("{name} has no eta")),
+        Some(e) if start + e <= now => Err(format!("{name} is past its eta")),
+        Some(e) => Ok(start + e),
     }
-    // fallback: a holder with no known end frees nothing in time; its reason is reported below if the room falls short
-    let mut known: Vec<(f64, &Holder)> = holders.iter().filter_map(|h| h.end.as_ref().ok().map(|t| (*t, h))).collect();
+}
+
+/// When `need` bytes will be free, going by the holders' expected ends; `taken` is kept for other jobs. Unknown while any
+/// holder of memory has no known end, also one whose memory would not be needed by the others' ends.
+fn start_of(need: u64, taken: u64, holders: &[Holder], v: &View) -> Start {
+    if let Some(why) = holders.iter().filter(|h| h.free != Some(0)).find_map(|h| h.end.as_ref().err()) {
+        return Err(why.clone());
+    }
+    let mut room = v.r.avail as i128 - taken as i128;
+    if v.r.jobs_cap > 0 {
+        room = room.min(v.r.jobs_cap as i128 - v.r.jobs_used as i128 - taken as i128);
+    }
+    // only holders of nothing lack an end or a reading here
+    let mut known: Vec<(f64, u64, &str)> = holders
+        .iter()
+        .filter_map(|h| match (&h.end, h.free) {
+            (Ok(end), Some(free)) => Some((*end, free, h.name.as_str())),
+            _ => None, // fallback: such a holder has no memory, or the check above returned
+        })
+        .collect();
     known.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut waits_on = Vec::new();
-    let mut at = now;
-    for (end, h) in known {
+    let mut at = v.now;
+    for (end, free, name) in known {
         if room >= need as i128 {
             break;
         }
-        room += h.free as i128;
+        room += free as i128;
         at = end;
-        if h.free > 0 {
-            waits_on.push(h.name.clone());
+        if free > 0 {
+            waits_on.push(name.to_string());
         }
     }
     if room >= need as i128 {
-        return Ok((at, waits_on));
-    }
-    match holders.iter().filter(|h| h.free > 0).find_map(|h| h.end.as_ref().err()) {
-        Some(why) => Err(why.clone()),
-        None => Err("it does not fit even when every running job has ended".into()),
+        Ok((at, waits_on))
+    } else {
+        Err("it does not fit even when every running job has ended".into())
     }
 }
 
@@ -132,7 +166,8 @@ fn uses_gpu(j: &JobRecord) -> bool {
 }
 
 /// Why `w`, which fits, may not pass `head`; None: it may.
-fn bar(w: &JobRecord, head: &Head, gpu_busy: bool, now: f64) -> Option<String> {
+fn bar(w: &JobRecord, head: &Head, gpu_taken: bool, v: &View) -> Option<String> {
+    let now = v.now;
     let name = &head.passed.name;
     let start = match &head.start {
         Ok((start, _)) => *start,
@@ -142,24 +177,42 @@ fn bar(w: &JobRecord, head: &Head, gpu_busy: bool, now: f64) -> Option<String> {
         return Some("it is paused".into());
     }
     let Some(eta) = eta_of(w) else { return Some("it has no eta".into()) };
-    if now + eta > start {
+    if now + eta >= start {
         // fallback: `eta_of` read the text, so it is there
         let text = w.str("eta").unwrap_or_default();
-        return Some(format!("eta {text} ends after {name}'s expected start {}", in_time(start - now)));
+        let at = if start > now { format!("expected start {}", in_time(start - now)) } else { "expected start, which has passed".into() };
+        return Some(format!("eta {text} ends after {name}'s {at}"));
     }
-    if uses_gpu(w) && gpu_busy {
-        // it could wait for the GPU and so start, and end, after the head's start
-        return Some("the GPU is taken or queued for".into());
+    // a GPU job could wait for the GPU and so start, and end, after the head's start
+    if uses_gpu(w) {
+        if gpu_taken {
+            return Some("the GPU is taken or queued for".into());
+        }
+        return v.gpu.map(String::from);
     }
     None
 }
 
 /// The verdict for the live job `me`, one of `jobs`. The waiters before it are judged first, each as it would judge
 /// itself, and keep the memory they are due.
-pub fn decide(me: &JobRecord, need: &(u64, String), jobs: &[JobRecord], r: &Reading, now: f64, held_of: &dyn Fn(&str) -> Option<u64>) -> Verdict {
-    let kept = memcheck::promised(jobs, me.id(), now, held_of);
+pub fn decide(me: &JobRecord, need: &(u64, String), jobs: &[JobRecord], v: &View) -> Decision {
+    let (r, now) = (v.r, v.now);
+    // fallback: an unreadable cgroup keeps its job's whole need reserved; `holder` refuses to pass on it
+    let kept = memcheck::promised(jobs, me.id(), now, &|cg| (v.held_of)(cg).ok());
+    let mut reserve: Option<(String, f64)> = None;
+    // the head's start: the earliest ever reckoned, kept on its record
+    let mut reserved = |head: &JobRecord, start: Start| -> Start {
+        let (at, on) = start?;
+        match head.f64("backfill_start") {
+            Some(kept) if kept <= at => Ok((kept, on)),
+            _ => {
+                reserve = Some((head.id().to_string(), at));
+                Ok((at, on))
+            }
+        }
+    };
     let others = || jobs.iter().filter(|j| j.id() != me.id());
-    let mut holders: Vec<Holder> = others().filter_map(|j| holder(j, now, held_of)).collect();
+    let mut holders: Vec<Holder> = others().filter_map(|j| holder(j, v)).collect();
     let mut gpu_busy = others().any(|j| uses_gpu(j) && j.is_live() && (matches!(j.state(), "running" | "paused" | "queued") || memcheck::claim(j, now).is_some()));
     let ahead = memcheck::waiters_ahead(me, jobs);
     let first = ahead.first().map(|w| name_of(w));
@@ -170,13 +223,9 @@ pub fn decide(me: &JobRecord, need: &(u64, String), jobs: &[JobRecord], r: &Read
         let need_w = memcheck::need(w, jobs);
         let fits = memcheck::problem(w, r, &need_w, kept + taken).is_none();
         match &head {
-            None if fits => holders.push(Holder {
-                name: name_of(w),
-                free: need_w.0,
-                end: eta_of(w).map(|e| now + e).ok_or_else(|| format!("{} has no eta", name_of(w))),
-            }),
-            None => head = Some(Head { passed: Passed { id: w.id().to_string(), name: name_of(w) }, start: start_of(need_w.0, kept + taken, r, &holders, now) }),
-            Some(h) if !fits || bar(w, h, gpu_busy, now).is_some() => continue,
+            None if fits => holders.push(Holder { name: name_of(w), free: Some(need_w.0), end: ends(&name_of(w), now, eta_of(w), now) }),
+            None => head = Some(Head { passed: Passed { id: w.id().to_string(), name: name_of(w) }, start: reserved(w, start_of(need_w.0, kept + taken, &holders, v)) }),
+            Some(h) if !fits || bar(w, h, gpu_busy, v).is_some() => continue,
             Some(_) => {}
         }
         if fits {
@@ -186,20 +235,20 @@ pub fn decide(me: &JobRecord, need: &(u64, String), jobs: &[JobRecord], r: &Read
     }
     let alone = memcheck::problem(me, r, need, kept);
     let fits = memcheck::problem(me, r, need, kept + taken).is_none();
-    match head {
-        Some(h) => {
+    let verdict = match head {
+        Some(h) => 'v: {
             if let Some(why) = alone {
-                return Verdict::Wait(why);
+                break 'v Verdict::Wait(why);
             }
-            let why = if fits { bar(me, &h, gpu_busy, now) } else { Some("the free memory goes to jobs ahead in line".into()) };
+            let why = if fits { bar(me, &h, gpu_busy, v) } else { Some("the free memory goes to jobs ahead in line".into()) };
             match why {
                 Some(why) => Verdict::Wait(format!("{}; cannot pass it: {why}", next_in_line(&h.passed.name))),
                 None => Verdict::Start { passed: Some(h.passed) },
             }
         }
-        None => {
+        None => 'v: {
             if fits {
-                return match first {
+                break 'v match first {
                     None => Verdict::Start { passed: None },
                     Some(first) => Verdict::Wait(format!("{}; cannot pass it: it can start now", next_in_line(&first))),
                 };
@@ -211,14 +260,16 @@ pub fn decide(me: &JobRecord, need: &(u64, String), jobs: &[JobRecord], r: &Read
                 (None, Some(first)) => next_in_line(first),
                 (None, None) => unreachable!("with no one ahead nothing is taken, so a job that does not fit has its reason"),
             };
-            let when = match start_of(need.0, kept + taken, r, &holders, now) {
+            let when = match reserved(me, start_of(need.0, kept + taken, &holders, v)) {
+                Ok((at, _)) if at <= now => "its expected start has passed".into(),
                 Ok((at, on)) if on.is_empty() => format!("expected to start {}", in_time(at - now)),
                 Ok((at, on)) => format!("expected to start {}, when {} {}", in_time(at - now), on.join(", "), if on.len() == 1 { "ends" } else { "end" }),
                 Err(why) => format!("start cannot be estimated: {why}"),
             };
             Verdict::Wait(format!("{line}; {when}"))
         }
-    }
+    };
+    Decision { verdict, reserve }
 }
 
 #[cfg(test)]
@@ -244,10 +295,16 @@ mod tests {
 
     /// Cap 12 GB; `held` lists what each running job holds.
     fn verdict(me: &str, jobs: &[JobRecord], held: &[(&str, u64)]) -> Verdict {
+        decision(me, jobs, held).verdict
+    }
+
+    fn decision(me: &str, jobs: &[JobRecord], held: &[(&str, u64)]) -> Decision {
         let used = held.iter().map(|h| h.1).sum();
         let r = Reading { avail: 64 * G, total: 64 * G, jobs_cap: 12 * G, jobs_used: used, running: vec![] };
         let me = jobs.iter().find(|j| j.id() == me).unwrap();
-        decide(me, &memcheck::need(me, jobs), jobs, &r, NOW, &|cg| held.iter().find(|h| h.0 == cg).map(|h| h.1))
+        // a cgroup the test did not list is gone: it holds nothing
+        let held_of = |cg: &str| Ok(held.iter().find(|h| h.0 == cg).map_or(0, |h| h.1));
+        decide(me, &memcheck::need(me, jobs), jobs, &View { r: &r, now: NOW, held_of: &held_of, gpu: None })
     }
 
     fn line(v: Verdict) -> String {
@@ -292,22 +349,39 @@ mod tests {
     }
 
     #[test]
-    fn a_job_past_its_eta_counts_as_ending_its_eta_from_now() {
-        // `b` started 1000 s ago with eta 10m: it now counts as ending in 600 s
-        let mut jobs = vec![running("b", "10m"), waiting("h", 11, "1h", 1), waiting("j", 4, "9m", 2)];
-        assert_eq!(passed(verdict("j", &jobs, &[("b", 2 * G)])), "h");
-        jobs[2] = waiting("j", 4, "11m", 2);
-        assert!(line(verdict("j", &jobs, &[("b", 2 * G)])).ends_with("expected start in 10 min"));
+    fn a_job_past_its_eta_leaves_no_estimate() {
+        // `b` started 1000 s ago with eta 10m
+        let jobs = [running("b", "10m"), waiting("h", 11, "1h", 1), waiting("j", 4, "1m", 2)];
+        assert!(line(verdict("j", &jobs, &[("b", 2 * G)])).ends_with("cannot pass it: b is past its eta, so h's start cannot be estimated"));
     }
 
     #[test]
-    fn what_the_head_waits_on_must_have_an_eta_and_nothing_else_needs_one() {
+    fn every_holder_of_memory_must_have_a_known_end() {
         let mut jobs = case();
         jobs[1] = job(json!({"id": "b", "name": "b", "state": "running", "started": NOW - 1000.0, "cgroup": "b"}));
         jobs.push(waiting("j", 4, "1m", 2));
         assert_eq!(line(verdict("j", &jobs, HELD)), "next in line after h, which waits for memory too; cannot pass it: b has no eta, so h's start cannot be estimated");
-        // `b` holds so little that `h` fits once `a` ends
-        assert_eq!(passed(verdict("j", &jobs, &[("a", 2 * G), ("b", G / 2)])), "h");
+        // also one whose memory `h` could do without
+        assert!(line(verdict("j", &jobs, &[("a", 2 * G), ("b", G / 2)])).contains("b has no eta"));
+        // one that holds nothing does not count
+        assert_eq!(passed(verdict("j", &jobs, &[("a", 2 * G)])), "h");
+    }
+
+    #[test]
+    fn the_stored_start_stands_and_equality_does_not_pass() {
+        // computed now: 6200 s from now
+        let mut jobs = case();
+        jobs.push(waiting("j", 4, "6200s", 2));
+        assert_eq!(decision("j", &jobs, HELD).reserve, Some(("h".into(), NOW + 6200.0)));
+        assert!(line(verdict("j", &jobs, HELD)).contains("eta 6200s ends after h's expected start"));
+        jobs[3] = waiting("j", 4, "6199s", 2);
+        assert_eq!(passed(verdict("j", &jobs, HELD)), "h");
+        // an earlier one is on the record: it counts, and is not written again
+        jobs[2].set("backfill_start", NOW + 600.0);
+        jobs[3] = waiting("j", 4, "10m", 2);
+        let d = decision("j", &jobs, HELD);
+        assert_eq!(d.reserve, None);
+        assert!(line(d.verdict).contains("eta 10m ends after h's expected start in 10 min"));
     }
 
     #[test]

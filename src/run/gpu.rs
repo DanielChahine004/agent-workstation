@@ -32,6 +32,22 @@ pub trait GpuProbe {
     fn util(&self) -> Result<Option<f64>>;
 }
 
+/// Everything that has the GPU open: what a `--gpu` job of `jobs` left behind, then what the probe sees.
+pub fn users(probe: &dyn GpuProbe, jobs: &[JobRecord]) -> Result<Vec<String>> {
+    let mut v = left_over(jobs)?;
+    v.extend(probe.others()?);
+    Ok(v)
+}
+
+/// The processes that outlived their `--gpu` job; only those may still hold the GPU.
+fn left_over(jobs: &[JobRecord]) -> Result<Vec<String>> {
+    let of_gpu_jobs: Vec<JobRecord> = jobs.iter().filter(|j| j.bool("gpu") == Some(true)).cloned().collect();
+    Ok(survivors::alive(&of_gpu_jobs)?
+        .into_iter()
+        .map(|(job, s, _)| format!("{}, pid {} (left by job {job}: {})", s.name, s.pid, survivors::how_to_free(&job, std::slice::from_ref(&s))))
+        .collect())
+}
+
 /// `nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits` output -> the first GPU's utilisation in percent.
 pub fn parse_util(text: &str) -> Result<f64> {
     let l = text.lines().next().ok_or_else(|| Error::Other("nvidia-smi printed no utilisation".into()))?.trim();
@@ -161,12 +177,7 @@ pub fn wait_for_gpu(
         if head_of_queue(&jobs, id) == id {
             if let Some(lock) = FileLock::try_acquire(&lock_path)? {
                 // read again under the lock: a runner names what outlived SIGKILL before it gives the lock back
-                // only what a --gpu job left may still hold the GPU
-                let of_gpu_jobs: Vec<JobRecord> = all_jobs(state)?.jobs.into_iter().filter(|j| j.bool("gpu") == Some(true)).collect();
-                let mut left: Vec<String> = survivors::alive(&of_gpu_jobs)?
-                    .into_iter()
-                    .map(|(job, s, _)| format!("{}, pid {} (left by job {job}: {})", s.name, s.pid, survivors::how_to_free(&job, std::slice::from_ref(&s))))
-                    .collect();
+                let mut left = left_over(&all_jobs(state)?.jobs)?;
                 let others = match probe.others() {
                     Ok(o) => {
                         left.extend(o);

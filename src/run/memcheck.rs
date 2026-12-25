@@ -2,11 +2,12 @@
 //! Who of several waiting jobs may start is `backfill`'s.
 
 use super::backend::Backend;
-use super::backfill::{self, Verdict};
+use super::backfill::{self, Decision, Verdict, View};
+use super::gpu::GpuProbe;
 use super::oom::gb;
 use super::platform;
 use crate::core::record::{JobRecord, LIVE};
-use crate::core::state::{all_jobs, State};
+use crate::core::state::{all_jobs, DbGuard, State};
 use crate::core::units::parse_size;
 use crate::core::{when, Error, Result};
 use std::time::Duration;
@@ -167,6 +168,12 @@ pub fn claim(j: &JobRecord, now: f64) -> Option<(f64, u64)> {
     Some((at, j.f64("mem_claim")? as u64))
 }
 
+/// Seconds a job was paused since its command started; pauses while it waited are not part of its run.
+pub fn paused_in_run(j: &JobRecord) -> f64 {
+    // fallback: a job never paused has no paused seconds
+    j.f64("paused_sec").unwrap_or(0.0) - j.f64("paused_before_start").unwrap_or(0.0)
+}
+
 /// Plain-words reason there is too little memory to start the job now, or None. Room is the smaller of free memory and what
 /// is left under the jobs cap, both less `kept` (what recently started jobs may still take). `force_mem` skips the check.
 pub fn problem(rec: &JobRecord, r: &Reading, need: &(u64, String), kept: u64) -> Option<String> {
@@ -221,36 +228,77 @@ fn set_wait(state: &State, id: &str, why: Option<&str>) -> Result<()> {
     state.write_job(&g, &mut rec)
 }
 
-/// One look at the machine and the other jobs: may the job `me` start now?
-fn look(be: &dyn Backend, me: &JobRecord, need_v: &(u64, String), jobs: &[JobRecord], use_backfill: bool) -> Result<Verdict> {
+/// One look at the machine and the other jobs: may the job `me` start now? `gpu` is why the GPU may not be taken.
+fn look(be: &dyn Backend, me: &JobRecord, need_v: &(u64, String), jobs: &[JobRecord], use_backfill: bool, gpu: Option<&str>) -> Result<Decision> {
     let r = reading(be, jobs)?;
     let now = when::now();
-    let held_of = |cg: &str| super::cgroup::held_or_gone(cg, be.cgroup_held(cg));
+    let held_of = |cg: &str| match be.cgroup_held(cg) {
+        Ok(n) => Ok(n),
+        // a cgroup that is gone holds nothing
+        Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => {
+            crate::core::fallback::used_once(cg, "held memory of a cgroup", &e, "no job passes a waiting one");
+            Err(e.to_string())
+        }
+    };
+    let only = |verdict| Ok(Decision { verdict, reserve: None });
     if me.bool("force_mem") == Some(true) {
-        return Ok(Verdict::Start { passed: None });
+        return only(Verdict::Start { passed: None });
     }
     if use_backfill {
-        return Ok(backfill::decide(me, need_v, jobs, &r, now, &held_of));
+        return Ok(backfill::decide(me, need_v, jobs, &View { r: &r, now, held_of: &held_of, gpu }));
     }
-    if let Some(why) = problem(me, &r, need_v, promised(jobs, me.id(), now, &held_of)) {
-        return Ok(Verdict::Wait(why));
+    // fallback: an unreadable cgroup keeps its job's whole need reserved
+    if let Some(why) = problem(me, &r, need_v, promised(jobs, me.id(), now, &|cg| held_of(cg).ok())) {
+        return only(Verdict::Wait(why));
     }
-    Ok(match waiters_ahead(me, jobs).first() {
+    only(match waiters_ahead(me, jobs).first() {
         // fallback: a job with no name is shown by its ID
         Some(a) => Verdict::Wait(format!("next in line after {}, which waits for memory too", a.str("name").filter(|n| !n.is_empty()).unwrap_or(a.id()))),
         None => Verdict::Start { passed: None },
     })
 }
 
+/// Why the GPU may not be taken by a job that would pass, or None: nothing has it open. Read only when a GPU job is `me`
+/// or ahead of it, as the reading runs `nvidia-smi`.
+fn gpu_state(probe: &dyn GpuProbe, me: &JobRecord, jobs: &[JobRecord]) -> Option<String> {
+    let asks = me.bool("gpu") == Some(true) || waiters_ahead(me, jobs).iter().any(|j| j.bool("gpu") == Some(true));
+    if !asks {
+        // not consulted for a CPU job; a GPU waiter that shows up between this and the claim does not pass
+        return Some("the GPU's use was not read".into());
+    }
+    match super::gpu::users(probe, jobs) {
+        Ok(u) if u.is_empty() => None,
+        Ok(u) => Some(format!("the GPU is in use by {}", u.join("; "))),
+        Err(e) => {
+            crate::core::fallback::used_once("backfill", "GPU check", &e, "no GPU job passes a waiting one");
+            Some(format!("the GPU's use cannot be read: {e}"))
+        }
+    }
+}
+
+/// Keep the head's start on its record, unless an earlier one is there.
+fn reserve(state: &State, g: &DbGuard, reserve: &Option<(String, f64)>) -> Result<()> {
+    let Some((head, at)) = reserve else { return Ok(()) };
+    let Some(mut rec) = state.read_job_opt(head)? else { return Ok(()) };
+    if rec.is_live() && rec.f64("backfill_start").is_none_or(|kept| *at < kept) {
+        rec.set("backfill_start", *at);
+        state.write_job(g, &mut rec)?;
+    }
+    Ok(())
+}
+
 /// Let the job past the wait, if a fresh look under `db.lock` still says so, and record its claim: two waiters that look at
 /// once must not both take the same memory.
-fn admit(state: &State, be: &dyn Backend, id: &str, need_v: &(u64, String)) -> Result<Verdict> {
+fn admit(state: &State, be: &dyn Backend, id: &str, need_v: &(u64, String), gpu: Option<&str>) -> Result<Verdict> {
     let g = state.lock_db()?;
     let jobs = all_jobs(state)?.jobs;
-    let mut me = state.read_job(id)?;
-    let verdict = look(be, &me, need_v, &jobs, true)?;
-    if let Verdict::Start { passed } = &verdict {
+    let decision = look(be, &state.read_job(id)?, need_v, &jobs, true, gpu)?;
+    reserve(state, &g, &decision.reserve)?;
+    if let Verdict::Start { passed } = &decision.verdict {
+        let mut me = state.read_job(id)?;
         me.remove("mem_wait");
+        me.remove("backfill_start");
         me.set("mem_admitted", when::now());
         me.set("mem_claim", need_v.0);
         if let Some(p) = passed {
@@ -259,14 +307,14 @@ fn admit(state: &State, be: &dyn Backend, id: &str, need_v: &(u64, String)) -> R
         }
         state.write_job(&g, &mut me)?;
     }
-    Ok(verdict)
+    Ok(decision.verdict)
 }
 
 /// In the job's runner, before the GPU queue and the command: wait (state `waiting`, the reason in `mem_wait`) while
 /// there is too little room or an older job waits for memory (with `use_backfill`, a job that ends in time passes one that
 /// cannot start). Returns the need (bytes) to record, or None if a stop arrived.
 #[allow(clippy::too_many_arguments)]
-pub fn wait_for_memory(state: &State, be: &dyn Backend, id: &str, rec: &JobRecord, use_backfill: bool, stopped: &dyn Fn() -> bool, pause: Duration) -> Result<Option<u64>> {
+pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id: &str, rec: &JobRecord, use_backfill: bool, stopped: &dyn Fn() -> bool, pause: Duration) -> Result<Option<u64>> {
     let mut jobs = all_jobs(state)?.jobs;
     let need_v = need(rec, &jobs);
     let mut waited = false;
@@ -277,9 +325,15 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, id: &str, rec: &JobRecor
         // the record as it is now (a pause shows there); `force_mem` is the caller's
         // fallback: a record missing from the scan is judged as the runner read it at its start
         let me = jobs.iter().find(|j| j.id() == id).unwrap_or(rec);
-        let mut verdict = look(be, me, &need_v, &jobs, use_backfill)?;
+        // read before the lock: it can take seconds
+        let gpu = if use_backfill { gpu_state(probe, me, &jobs) } else { None };
+        let decision = look(be, me, &need_v, &jobs, use_backfill, gpu.as_deref())?;
+        if decision.reserve.is_some() {
+            reserve(state, &state.lock_db()?, &decision.reserve)?;
+        }
+        let mut verdict = decision.verdict;
         if use_backfill && rec.bool("force_mem") != Some(true) && matches!(verdict, Verdict::Start { .. }) {
-            verdict = admit(state, be, id, &need_v)?;
+            verdict = admit(state, be, id, &need_v, gpu.as_deref())?;
         }
         let why = match verdict {
             Verdict::Start { .. } => break,

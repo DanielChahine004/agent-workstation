@@ -236,10 +236,9 @@ fn rc_of(s: std::process::ExitStatus) -> i64 {
 
 /// A job that passed a blocked head and ran longer than its eta delayed it at most that much: said on both records and in
 /// both logs.
-fn record_overrun(state: &State, rec: &JobRecord, started: f64) -> Result<()> {
+fn record_overrun(state: &State, rec: &JobRecord, ran: f64) -> Result<()> {
     let (Some(head), Some(eta)) = (rec.str("backfill_past"), rec.str("eta").and_then(when::eta_seconds)) else { return Ok(()) };
-    // fallback: a job never paused has no paused seconds
-    let over = when::now() - started - rec.f64("paused_sec").unwrap_or(0.0) - eta;
+    let over = ran - memcheck::paused_in_run(rec) - eta;
     if over <= 0.0 {
         return Ok(());
     }
@@ -430,7 +429,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             for k in ["started", "queued_at", "cgroup", "unit_pid", "gpu_wait", "launched", "note"] {
                 r.set(k, Value::Null);
             }
-            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note"] {
+            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start"] {
                 r.remove(k);
             }
         })?;
@@ -452,7 +451,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     // an --on job holds only its ssh client here: no PC memory check
     let on_name = rec.str("on").filter(|o| !o.is_empty()).map(String::from);
     let is_on = on_name.is_some();
-    let mem_wait = if is_on { Some(on::ON_MEM) } else { memcheck::wait_for_memory(state, ctx.be, id, &rec, ctx.cfg.backfill, &|| stop.is_set(), ctx.timing.mem_wait)? };
+    let mem_wait = if is_on { Some(on::ON_MEM) } else { memcheck::wait_for_memory(state, ctx.be, ctx.probe, id, &rec, ctx.cfg.backfill, &|| stop.is_set(), ctx.timing.mem_wait)? };
     let need = match mem_wait {
         Some(n) => n,
         None => {
@@ -520,6 +519,11 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             r.set("mem_need", need);
             r.remove("mem_admitted");
             r.remove("mem_claim");
+            r.remove("backfill_start");
+            // what was paused before now is no part of the run (a holder's end, an overrun)
+            if let Some(p) = r.get("paused_sec").cloned() {
+                r.set("paused_before_start", p);
+            }
             state.write_job(&g, &mut r)?;
             break started;
         }
@@ -620,6 +624,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         std::thread::sleep(ctx.timing.child_poll);
     };
     let rc = rc_of(status);
+    let ran_until = when::now();
     // a stopped --on job also stops its run on the machine, which a lost link would have left going (it runs detached)
     let remote_stop_failed: Option<String> = match (&on_name, stop.is_set()) {
         (Some(name), true) => {
@@ -645,7 +650,6 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     let final_peak = ctx.be.final_peak();
 
     let cur = state.read_job(id)?;
-    record_overrun(state, &cur, started)?;
     let s = ctx.be.stats(&cur);
     if s.is_none() {
         crate::core::fallback::used("end-of-run readings", format!("no cgroup readings for {id}"), "cpu_sec and mem_peak null");
@@ -732,6 +736,10 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             r.set("hint", hint.clone().map(Value::String).unwrap_or(Value::Null));
         }
     })?;
+    // after the end state: the record of an overrun is a note on a finished job and never changes its result
+    if let Err(e) = record_overrun(state, &cur, ran_until - started) {
+        crate::core::fallback::used("overrun record", format!("{id}: {e}"), "the job's result kept, the overrun not fully recorded");
+    }
     remove_file(&state.env_path(id))?;
     drop(gpu_lock);
     Ok(())
