@@ -47,6 +47,7 @@ pub fn kept(log: &std::path::Path) -> PathBuf {
 
 /// The first line with text in it, cut for the card.
 fn first_line(t: &str) -> String {
+    // fallback: a run with no output has no first line
     t.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().filter(|c| !rules::hidden_text(&c.to_string())).take(200).collect() // fallback: no output, no line
 }
 

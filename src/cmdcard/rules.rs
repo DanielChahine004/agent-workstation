@@ -469,6 +469,7 @@ fn aged(rest: &[&str]) -> Result<Form, CardError> {
         [dir, "-type", "f", "-mtime", m, "-atime", a, "-delete"] => (dir, days(m), Some(days(a))),
         _ => return refuse(400, "a card takes: find only as the deletion of old files below one folder, written exactly: find DIR -type f -mtime +N [-atime +N] -delete"),
     };
+    // fallback: no default here: an age that is not +N refuses the card
     let (Some(changed), Some(read)) = (changed, read.map_or(Some(None), |r| r.map(Some))) else { return refuse(400, "give the age as +N, whole days: -mtime +7") };
     if dir.starts_with('-') {
         return refuse(400, "name the folder first: find DIR -type f -mtime +N -delete");

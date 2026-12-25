@@ -111,6 +111,7 @@ impl Deletion {
                 (Ok(_), Ok(_)) => Err("it changed".to_string()),
                 (Err(x), _) | (_, Err(x)) => Err(x.to_string()),
             };
+            // fallback: not a default: only a path that really went is listed as gone
             if done.is_ok() {
                 out.gone.push(e.path.clone());
             }

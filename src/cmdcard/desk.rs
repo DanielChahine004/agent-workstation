@@ -98,6 +98,7 @@ pub fn view(rec: &JobRecord, log: &Path, now: f64) -> Result<Option<Value>, Card
     };
     let first = if status == "ready" { String::new() } else { first_line(log) };
     let title = [s("why"), s("name")].into_iter().find(|t| !t.is_empty()).unwrap_or(rec.id()).to_string(); // fallback: a job with neither goes by its ID
+    // fallback: a desk record always holds both texts; an empty one then fails the shown check
     let mut v = json!({"id": rec.id(), "kind": "job", "title": title, "by": s("by"), "session": rec.str("session"), "dir": cwd, "text": cmd, "does": d["does"].as_str().unwrap_or(""), "risk": d["risk"].as_str().unwrap_or(""),
                        "scripts": scripts, "status": status, "state": rec.state(), "created": rec.submitted(), "done_t": rec.f64("ended"), "exit": rec.i64("exit"), "first": first, "blocked": rec.str("blocked")});
     v["shown"] = json!(shown_hash(&v)?);
@@ -110,5 +111,6 @@ fn first_line(log: &Path) -> String {
     let mut head = vec![0u8; 2000];
     // fallback: a job that wrote no log yet has no first line
     let n = std::fs::File::open(log).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+    // fallback: a job with no output yet has no first line
     String::from_utf8_lossy(&head[..n]).lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().filter(|c| !rules::hidden_text(&c.to_string())).take(200).collect() // fallback: no output, no line
 }
