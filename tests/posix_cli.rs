@@ -266,3 +266,27 @@ fn a_queued_run_short_of_memory_waits_in_its_runner_instead_of_being_refused() {
     let (o, _) = fx.run(&["--queue", "--force-mem"], &["echo", "x"]);
     assert!(text(&o.stderr).contains("--queue and --force-mem"), "{}{}", text(&o.stdout), text(&o.stderr));
 }
+
+/// A job asking for the whole cap starts while another job's runner is alive but still waiting (here for a held job).
+#[test]
+fn a_whole_cap_job_starts_while_only_waiting_jobs_hold_memory() {
+    let mut fx = Fx::new("wholecap", &[("JOB_BACKEND", "posix"), ("JOBS_MEM_CAP", "300M")]);
+    let (o, dep) = fx.run(&["--mem", "100M", "--hold"], &["echo", "dep"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let (o, waiter) = fx.run(&["--mem", "100M", "--after", &dep], &["echo", "later"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let show = |fx: &Fx, id: &str| -> serde_json::Value { serde_json::from_slice(&fx.job(&["show", id]).stdout).unwrap() };
+    let until = |fx: &Fx, id: &str, state: &str| {
+        for _ in 0..200 {
+            if show(fx, id)["state"] == state {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("{id} never reached {state}: {}", show(fx, id));
+    };
+    until(&fx, &waiter, "waiting");
+    let (o, whole) = fx.run(&["--mem", "300M"], &["echo", "whole"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    until(&fx, &whole, "done");
+}

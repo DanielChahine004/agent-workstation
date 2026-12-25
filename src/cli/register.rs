@@ -608,8 +608,8 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     let force_mem = p.flag("force_mem");
     let be = ctx.be()?;
     let probe = JobRecord::from_value(json!({"id": "probe", "state": "starting", "mem_limit": mem, "cmd": cmd, "cwd": cwd.display().to_string(), "on": on_name}))?;
-    let reading = memcheck::reading(be)?;
     let jobs = ctx.jobs()?;
+    let reading = memcheck::reading(be, &jobs)?;
     let need = memcheck::need(&probe, &jobs);
     if let Some(never) = memcheck::never(&reading, &need) {
         ctx.state.log_refusal("run", Some(project.as_str()), None, &never);

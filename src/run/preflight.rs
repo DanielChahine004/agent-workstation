@@ -262,7 +262,7 @@ pub fn preflight(state: &State, be: &dyn Backend, rec: &JobRecord, disks: Option
         }
     }
     let jobs = crate::core::state::all_jobs(state)?.jobs;
-    let r = memcheck::reading(be)?;
+    let r = memcheck::reading(be, &jobs)?;
     if let Some(why) = memcheck::never(&r, &memcheck::need(rec, &jobs)) {
         return Ok(Some(why));
     }

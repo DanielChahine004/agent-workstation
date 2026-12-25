@@ -279,15 +279,16 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     let cg = ctx.be.own_cgroup()?;
     let pid = std::process::id();
     let mut log = open_append(&state.log_path(id))?;
+    // recorded before any wait: the memory start check leaves out what the runners of waiting jobs hold
+    state.update_job(id, |r| {
+        r.set("cgroup", cg.clone());
+        r.set("unit_pid", pid);
+    })?;
 
     let after = rec.after()?;
     if !after.is_empty() {
         // --after: wait until every dependency is done; give up if one of them did not succeed.
-        state.update_job(id, |r| {
-            r.set("state", "waiting");
-            r.set("cgroup", cg.clone());
-            r.set("unit_pid", pid);
-        })?;
+        state.update_job(id, |r| r.set("state", "waiting"))?;
         loop {
             if stop.is_set() {
                 let note = stop_note(state, id, &format!("while waiting for {}", after.join(", ")))?;
@@ -917,6 +918,47 @@ mod tests {
         assert_eq!(r.state(), "done");
         assert!(!r.contains("mem_wait"), "the reason is cleared: {}", r.to_text());
         assert_eq!(r.i64("mem_need"), Some(512 << 20));
+    }
+
+    /// The fault of a whole-cap job that waited for ever: the only memory "held" was that of jobs still waiting (itself
+    /// included), whose commands had not started.
+    #[test]
+    fn a_whole_cap_job_starts_when_only_waiting_jobs_hold_memory() {
+        let f = std::sync::Arc::new(fx("exec_mem_whole_cap"));
+        for (id, state) in [(B, "waiting"), ("1217-120000-aa03", "queued"), ("1217-120000-aa04", "paused"), ("1217-120000-aa05", "starting")] {
+            f.submit(id, "echo w", json!({"state": state, "cgroup": format!("/cg/{id}"), "submitted": 4e9}));
+            f.fake.cg_held.lock().unwrap().insert(format!("/cg/{id}"), 100 << 20);
+        }
+        f.fake.cg_held.lock().unwrap().insert(f.fake.cgroup.clone(), 100 << 20);
+        f.fake.held.store(500 << 20, SeqCst); // the five runners above and nothing else
+        f.submit(A, "echo go", json!({"mem_limit": "12G", "submitted": 1.0}));
+        let g = f.clone();
+        let stop = std::sync::Arc::new(Stop::default());
+        let s = stop.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &s).unwrap());
+        wait_until("the whole-cap job's end", || f.rec(A).state() == "done");
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn a_job_waiting_for_memory_names_the_running_jobs_that_hold_it() {
+        let f = std::sync::Arc::new(fx("exec_mem_names"));
+        let started = when::now() - 1000.0;
+        for id in [B, "1217-120000-aa03"] {
+            f.submit(id, "sleep 9", json!({"state": "running", "started": started, "cgroup": format!("/cg/{id}")}));
+        }
+        f.submit("1217-120000-aa04", "echo w", json!({"state": "waiting", "cgroup": "/cg/w", "submitted": 4e9}));
+        f.fake.held.store(11800 << 20, SeqCst);
+        f.submit(A, "echo go", json!({"mem_limit": "512M", "submitted": 1.0}));
+        let g = f.clone();
+        let stop = std::sync::Arc::new(Stop::default());
+        let s = stop.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &s).unwrap());
+        wait_until("mem_wait", || f.rec(A).str("mem_wait").is_some());
+        let why = f.rec(A).str("mem_wait").unwrap().to_string();
+        stop.request();
+        t.join().unwrap();
+        assert!(why.ends_with(&format!("; held by running {B}, 1217-120000-aa03")), "{why}");
     }
 
     #[test]

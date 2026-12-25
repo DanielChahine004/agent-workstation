@@ -221,8 +221,8 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
         }
     }
     if !force_mem && !auto {
-        let reading = memcheck::reading(be)?;
         let jobs = ctx.jobs()?;
+        let reading = memcheck::reading(be, &jobs)?;
         let mut admitted: u64 = 0;
         for r in &chain {
             let mut at_once = r.bool("gpu") != Some(true);

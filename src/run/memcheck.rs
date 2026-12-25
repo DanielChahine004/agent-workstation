@@ -6,7 +6,7 @@ use super::platform;
 use crate::core::record::{JobRecord, LIVE};
 use crate::core::state::{all_jobs, State};
 use crate::core::units::parse_size;
-use crate::core::{when, Result};
+use crate::core::{when, Error, Result};
 use std::time::Duration;
 
 /// Need of a job with no `--mem` and no earlier run of the same command.
@@ -26,13 +26,41 @@ pub struct Reading {
     pub avail: u64,
     pub total: u64,
     pub jobs_cap: u64,
+    /// Memory held by the jobs slice, less what jobs whose command has not started hold.
     pub jobs_used: u64,
+    /// Ids of the jobs whose command has started and not ended, sorted.
+    pub running: Vec<String>,
+}
+
+/// The job's command has started: the runner sets `started` with the command, so a live job without it is still waiting
+/// (for memory, another job, the GPU or a machine, paused or not) or its runner is starting up.
+fn started(j: &JobRecord) -> bool {
+    j.f64("started").is_some_and(|t| t != 0.0)
 }
 
 /// Read the machine and the jobs slice. Any unreadable number is an error.
-pub fn reading(be: &dyn Backend) -> Result<Reading> {
+/// What the runners of waiting jobs hold (about 0.1 GB each) does not count: counted, it would keep a job that needs the
+/// whole cap waiting with nothing running, and every job queued behind it.
+pub fn reading(be: &dyn Backend, jobs: &[JobRecord]) -> Result<Reading> {
     let (avail, total) = platform::mem_avail_total()?;
-    Ok(Reading { avail, total, jobs_cap: be.jobs_cap()?, jobs_used: be.jobs_held()? })
+    let jobs_used = be.jobs_held()?.saturating_sub(waiting_held(be, jobs)?);
+    let mut running: Vec<String> = jobs.iter().filter(|j| j.is_live() && started(j)).map(|j| j.id().to_string()).collect();
+    running.sort();
+    Ok(Reading { avail, total, jobs_cap: be.jobs_cap()?, jobs_used, running })
+}
+
+/// Memory held by the live jobs whose command has not started. A cgroup that is gone holds nothing.
+fn waiting_held(be: &dyn Backend, jobs: &[JobRecord]) -> Result<u64> {
+    let mut tot = 0u64;
+    for j in jobs.iter().filter(|j| j.is_live() && !started(j)) {
+        let Some(cg) = j.str("cgroup").filter(|c| !c.is_empty()) else { continue };
+        match be.cgroup_held(cg) {
+            Ok(n) => tot += n,
+            Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(tot)
 }
 
 /// The job's `--mem` in bytes (None: none, or 0). A text that is not a size is logged and counted as a fallback, then read as none.
@@ -143,7 +171,8 @@ pub fn problem(rec: &JobRecord, r: &Reading, need: &(u64, String), kept: u64) ->
     if kept > 0 {
         bits.push(format!("{} kept for jobs that just started", gb(kept)));
     }
-    Some(format!("too little memory: {}; this job needs {} ({how})", bits.join(", "), gb(*n)))
+    let held_by = if r.running.is_empty() { "no job is running".to_string() } else { format!("held by running {}", r.running.join(", ")) };
+    Some(format!("too little memory: {}; this job needs {} ({how}); {held_by}", bits.join(", "), gb(*n)))
 }
 
 /// The live job waiting for memory that came before this one (oldest first), or None: only the oldest may start.
@@ -190,7 +219,7 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, id: &str, rec: &JobRecor
         if stopped() {
             return Ok(None);
         }
-        let r = reading(be)?;
+        let r = reading(be, &jobs)?;
         let kept = promised(&jobs, rec.id(), when::now(), &|cg| super::cgroup::held_or_gone(cg, be.cgroup_held(cg)));
         let mut why = problem(rec, &r, &need_v, kept);
         if why.is_none() && rec.bool("force_mem") != Some(true) {
@@ -224,7 +253,7 @@ mod tests {
     }
 
     fn reading_of(avail: u64, used: u64, cap: u64) -> Reading {
-        Reading { avail, total: 64 << 30, jobs_cap: cap, jobs_used: used }
+        Reading { avail, total: 64 << 30, jobs_cap: cap, jobs_used: used, running: vec![] }
     }
 
     #[test]
@@ -268,7 +297,7 @@ mod tests {
             never(&r, &(13 << 30, "--mem".into())).unwrap(),
             "this job needs 13.0 GB (--mem), so it can never fit under the 12.0 GB cap"
         );
-        let r = Reading { avail: 1, total: 8 << 30, jobs_cap: 0, jobs_used: 0 };
+        let r = Reading { avail: 1, total: 8 << 30, jobs_cap: 0, jobs_used: 0, running: vec![] };
         assert!(never(&r, &(9 << 30, "x".into())).unwrap().contains("in the machine's 8.0 GB"));
         assert!(never(&reading_of(1, 0, 12 << 30), &(12 << 30, "x".into())).is_none());
     }
@@ -279,11 +308,11 @@ mod tests {
         let need2 = (2u64 << 30, "default 2.0 GB; set --mem".to_string());
         assert_eq!(problem(&rec, &reading_of(30 << 30, 1 << 30, 12 << 30), &need2, 0), None);
         let w = problem(&rec, &reading_of(1 << 30, 1 << 30, 12 << 30), &need2, 0).unwrap();
-        assert_eq!(w, "too little memory: free 1.0 GB; this job needs 2.0 GB (default 2.0 GB; set --mem)");
+        assert_eq!(w, "too little memory: free 1.0 GB; this job needs 2.0 GB (default 2.0 GB; set --mem); no job is running");
         let w = problem(&rec, &reading_of(30 << 30, 11 << 30, 12 << 30), &need2, 1 << 30).unwrap();
         assert_eq!(
             w,
-            "too little memory: jobs hold 11.0 GB of their 12.0 GB cap, 1.0 GB kept for jobs that just started; this job needs 2.0 GB (default 2.0 GB; set --mem)"
+            "too little memory: jobs hold 11.0 GB of their 12.0 GB cap, 1.0 GB kept for jobs that just started; this job needs 2.0 GB (default 2.0 GB; set --mem); no job is running"
         );
         let forced = j(r#"{"id":"b","state":"starting","force_mem":true}"#);
         assert_eq!(problem(&forced, &reading_of(0, 12 << 30, 12 << 30), &need2, 0), None);
@@ -305,6 +334,23 @@ mod tests {
             _ => None,
         };
         assert_eq!(promised(&jobs, "s", now, &held), 2500 + NEED_DEFAULT);
+    }
+
+    #[test]
+    fn only_started_jobs_memory_counts_and_an_unreadable_waiter_is_an_error() {
+        let be = crate::run::fake::Fake::new();
+        be.set_used(1000);
+        let jobs = [
+            j(r#"{"id":"w","state":"waiting","cgroup":"/w"}"#),
+            j(r#"{"id":"r","state":"running","started":5.0,"cgroup":"/r"}"#),
+            j(r#"{"id":"p","state":"paused","started":5.0,"cgroup":"/p"}"#),
+            j(r#"{"id":"d","state":"done","cgroup":"/d"}"#),
+        ];
+        be.cg_held.lock().unwrap().extend([("/w".to_string(), 100), ("/r".to_string(), 600), ("/p".to_string(), 200), ("/d".to_string(), 50)]);
+        let r = reading(&be, &jobs).unwrap();
+        assert_eq!((r.jobs_used, r.running), (900, vec!["p".to_string(), "r".to_string()]));
+        be.unreadable.lock().unwrap().insert("/w".into());
+        assert!(reading(&be, &jobs).unwrap_err().to_string().contains("unreadable"));
     }
 
     #[test]
