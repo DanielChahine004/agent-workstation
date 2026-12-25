@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A session sits on the Map under its own project: the one whose `correspondence.md` heading carries its id, else its roster row's, else the one it was started in, else the one whose files it edited. Reading another project's files no longer moves it.
+- A job started from a git worktree belongs to the main checkout's project, not to "Worktrees".
 - The Map and the other project names use one label per project, also when the config renames it: each job in `/api/status` carries `project_label`.
 - A job's every process is ended before its GPU lock and memory count are released, also one that left the shell's process group (`timeout`, `setsid`). One that SIGKILL does not end within 5 s, or that refuses the signal (a root child), is named in the job's note and its memory stays counted; if the job had the GPU no `--gpu` job starts until it is gone. `job stop ID` on the ended job tries again, else the note gives the `sudo kill` line.
 - A job that needs the whole memory cap starts when nothing runs: what waiting jobs' own processes hold no longer counts. A job waiting for memory names the running jobs.

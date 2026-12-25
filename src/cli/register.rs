@@ -140,9 +140,23 @@ fn project_of_path(ctx: &Ctx, p: &Path) -> Option<String> {
     ctx.cfg.project_roots.iter().find_map(|r| p.strip_prefix(r).ok().and_then(|x| x.components().next()).map(|c| c.as_os_str().to_string_lossy().into_owned()))
 }
 
+/// The project of a folder: a git worktree below a project root (its `.git` is a file) counts for its main checkout's project, as
+/// git's common folder names it; any other folder for the first folder below the root.
+fn project_of_dir(ctx: &Ctx, dir: &Path) -> Res<Option<String>> {
+    // only folders below the root are looked at: a root that itself lies in a worktree says nothing about the job
+    let in_tree = ctx.cfg.project_roots.iter().find(|r| dir.starts_with(r)).is_some_and(|r| dir.ancestors().take_while(|a| a != r).any(|a| a.join(".git").is_file()));
+    if in_tree {
+        // None: a submodule, or a worktree whose main checkout is gone or outside every root
+        if let Some(p) = main_checkout("job run", dir)?.and_then(|m| project_of_path(ctx, &m)) {
+            return Ok(Some(p));
+        }
+    }
+    Ok(project_of_path(ctx, dir))
+}
+
 /// Project a job belongs to, and how that was decided: a script named in the command wins over the folder it runs in.
-fn infer_project(ctx: &Ctx, cmd: &str, cwd: &Path) -> (String, Option<String>) {
-    let here = project_of_path(ctx, cwd);
+fn infer_project(ctx: &Ctx, cmd: &str, cwd: &Path) -> Res<(String, Option<String>)> {
+    let here = project_of_dir(ctx, cwd)?;
     // Python: an unbalanced quote falls back to splitting on whitespace.
     // fallback: Python does the same: a command shlex cannot split is split on white space
     let toks = shlex_split(cmd).unwrap_or_else(|_| cmd.split_whitespace().map(String::from).collect());
@@ -161,15 +175,17 @@ fn infer_project(ctx: &Ctx, cmd: &str, cwd: &Path) -> (String, Option<String>) {
         };
         let exec = rustix::fs::access(p, rustix::fs::Access::EXEC_OK).is_ok(); // fallback: a file that cannot be tested for execute permission counts as not executable
         let is_script = p.is_file() && (SCRIPT_EXT.contains(&suffix) || exec);
-        let proj = project_of_path(ctx, p);
-        if let Some(proj) = proj {
-            if is_script && Some(&proj) != here.as_ref() {
-                return (proj, Some(format!("from {name}")));
+        if !is_script {
+            continue;
+        }
+        if let Some(proj) = project_of_dir(ctx, p.parent().expect("a path below a root has a parent"))? {
+            if Some(&proj) != here.as_ref() {
+                return Ok((proj, Some(format!("from {name}"))));
             }
         }
     }
     // fallback: Python Path.name is "" for a path with no last part
-    (here.unwrap_or_else(|| cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), None)
+    Ok((here.unwrap_or_else(|| cwd.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), None))
 }
 
 /// `(reason, hint)` of a failed record: the stored ones, else read from its log (not stored).
@@ -542,7 +558,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     let (project, how) = match p.val("project").filter(|x| !x.is_empty()) {
         Some(x) => (x.to_string(), None),
-        None => infer_project(ctx, &cmd, &cwd),
+        None => infer_project(ctx, &cmd, &cwd)?,
     };
     let by = who_am_i(p.val("by"));
     let out = p.val("out").filter(|o| !o.is_empty()).map(|o| {

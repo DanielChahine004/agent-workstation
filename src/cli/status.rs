@@ -52,6 +52,10 @@ pub fn project_now(ctx: &Ctx, cwd: Option<&str>, stored: Option<&str>) -> String
         if let Some(rest) = p.strip_prefix(&format!("{base}/")) {
             // fallback: a split always yields a first piece; the default is never used
             let top = rest.split('/').next().unwrap_or("");
+            // the shared folder of worktrees is no project: the stored one stands
+            if top == ".worktrees" {
+                continue;
+            }
             if is_opt && !crate::web::docs::view::is_opt_project(&ctx.cfg, top) {
                 continue;
             }

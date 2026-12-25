@@ -729,3 +729,36 @@ fn only_a_live_parent_job_lets_step_and_eta_be_left_out() {
     let (o, _) = nested(&mut fx, live, &["--auto-ok"]);
     assert!(refused(&o).contains("--auto-ok needs an --eta"), "{}", text(&o.stderr));
 }
+
+#[test]
+fn a_job_in_a_git_worktree_belongs_to_the_main_checkouts_project() {
+    if common::skip_without_systemd("a_job_in_a_git_worktree_belongs_to_the_main_checkouts_project") {
+        return;
+    }
+    let mut fx = Fx::new("worktree_project");
+    let code = fx.work.parent().unwrap().to_path_buf();
+    let (main, tree) = (code.join("walnut"), code.join(".worktrees/walnut/w1"));
+    std::fs::create_dir_all(&main).unwrap();
+    let git = |args: &[&str]| {
+        let o = Command::new("git").arg("-C").arg(&main).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"]).args(args).env_remove("GIT_DIR").env_remove("GIT_COMMON_DIR").output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", text(&o.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(&["worktree", "add", "-q", tree.to_str().unwrap()]);
+    let sub = tree.join("runs");
+    std::fs::create_dir_all(&sub).unwrap();
+    let (o, id) = hold_with(&mut fx, &["--eta", "1m", "--step", "none", "--cwd", sub.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap();
+    assert_eq!(show["project"], "walnut", "{show}");
+    // a script of the worktree, run from another project's folder: the script's project, under its main name
+    let script = tree.join("fit.sh");
+    std::fs::write(&script, "true\n").unwrap();
+    let o = fx.job(&["run", "--hold", "--why", "cli test", "--step", "none", "--eta", "1m", "--mem", "1G", "--", "bash", script.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let id = text(&o.stdout).split_whitespace().next().unwrap().to_string();
+    fx.ids.push(id.clone());
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap();
+    assert_eq!(show["project"], "walnut", "{show}");
+}

@@ -2,8 +2,9 @@
 """The Map names each project once, by the server's label, whether or not its session has a job; a tap on the name (a wide screen: a
 phone's Map draws no project names) opens the panel with all that project's sessions, also once the window is 390 px wide. Made-up status.
 
-Folder name and label differ, as they do with a `[project_labels]` entry. One project has two sessions, one with a running job and one
-without; the other has only a job, no session.
+Folder name and label differ, as they do with a `[project_labels]` entry. One project has two sessions, one with running jobs of its own
+and of the other project, and one without; the other has only jobs. A third session, which the server places nowhere, has only read the
+other project's files: it is under General.
 
     project_sheet_smoke.py --job JOB [--shot FILE] [--map-shot FILE]
 """
@@ -12,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
-ALPHA, ALTO = "00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000a2"
+ALPHA, ALTO, READER = "00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000a2", "00000000-0000-4000-8000-0000000000a3"
 NONE = "No sessions are active in this project."
 
 
@@ -26,8 +27,9 @@ def made_up(body: dict) -> dict:
     job = lambda i, proj, label, sid: {"id": i, "name": i + ".py", "state": "running", "project": proj, "project_label": label, "session": sid, "submitted": now - 60,
                                 "started": now - 60, "elapsed": 60, "cpu_now": 100, "mem_now": 1 << 30, "cpus": 1, "threads": 1}
     body["agents"] = [agent(ALPHA, "Alpha session", "alpha_fit", "Alpha optics", [{"id": "j-alpha", "state": "running", "name": "j-alpha.py"}]),
-                      agent(ALTO, "Alto session", "alpha_fit", "Alpha optics", [])]
-    body["jobs"] = [job("j-alpha", "alpha_fit", "Alpha optics", ALPHA), job("j-beta", "beta_run", "Beta survey", None)]
+                      agent(ALTO, "Alto session", "alpha_fit", "Alpha optics", [{"id": "j-gamma", "state": "running", "name": "j-gamma.py"}]),
+                      {**agent(READER, "Reader session", "beta_run", None, []), "cwd": "/made/up/code"}]
+    body["jobs"] = [job("j-alpha", "alpha_fit", "Alpha optics", ALPHA), job("j-beta", "beta_run", "Beta survey", None), job("j-gamma", "beta_run", "Beta survey", ALTO)]
     for k in ("agents_ver", "static", "static_same", "slow_ver", "slow_keys"):
         body.pop(k, None)
     return body
@@ -87,7 +89,7 @@ def main():
                 pg.wait_for_selector("#sec-map .mn.sh-ptag", timeout=15000)
                 pg.wait_for_timeout(2500)
                 names = sorted(n.split(",")[0].split(".")[0] for n in pg.locator("#sec-map .mn.sh-ptag").evaluate_all("els => els.map(e => e.getAttribute('aria-label'))"))
-                want(names == ["Alpha optics", "Beta survey"], f"the Map shows each project once, by its label: {names}")
+                want(names == ["Alpha optics", "Beta survey", "General"], f"the Map shows each project once, by its label, and the reader under General: {names}")
                 if a.map_shot:
                     pg.screenshot(path=a.map_shot)
                 both = ["Alpha session", "Alto session"]

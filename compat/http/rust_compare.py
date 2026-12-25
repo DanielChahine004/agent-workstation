@@ -49,6 +49,10 @@ OTHER_ROUTE = {
 # status keys under a built key that a later stage adds
 NESTED_NOT_YET = set()
 # keys the Rust server adds on purpose (a record it writes names the unit prefix of the tool that starts it; Python ignores the key)
+# Values that differ from Python's on purpose (25 Dec 2026; no golden holds such a case): `agents[].project_label` comes from the
+# session's correspondence.md heading, roster row, start folder and edited files (src/agents/scan.rs `placed`), where Python took the
+# project most named by the last 30 minutes' calls, reads included; a job started in a git worktree has its main checkout's project,
+# where Python took the first folder below the project root (`.worktrees`).
 # `jobs[].project_label`: the page names a job's project by the same label as the session cards (Python sends none)
 # and `Vary: Accept-Encoding` on every text answer over 1 KiB, which the Rust server compresses (19 Dec 2026: answers to a phone go compressed)
 EXTRA_OK = {"jobs[].unit_prefix", "jobs[].project_label", "nudge.parking", "headers.vary"}  # plan/scope.md rows 17 and 15

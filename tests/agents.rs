@@ -413,3 +413,127 @@ fn a_session_only_the_desktop_app_lists_takes_its_transcripts_title() {
     rename(&t, sid, "Net mender (retired 25 Dec)");
     assert_eq!(name_in(&agents.scan(&[], NOW).0, sid), "Net mender (retired 25 Dec)");
 }
+
+// ---- which project a session sits under (made-up projects `walnut` and `pecan`)
+
+/// The fixture's session A, renamed, started in `cwd` (below the home) with `tools` as its whole transcript.
+fn placed(name: &str, cwd: &str, tools: &[(&str, Value)]) -> (Fixture, Agents) {
+    let (f, _p, agents) = fixture(name);
+    for p in ["walnut", "pecan"] {
+        std::fs::create_dir_all(f.home.join("Code").join(p)).unwrap();
+    }
+    let reg = f.home.join(".claude/sessions").join(format!("{}.json", f.sleepers[0].id()));
+    let mut d: Value = serde_json::from_str(&std::fs::read_to_string(&reg).unwrap()).unwrap();
+    assert_eq!(d["sessionId"], A);
+    let cwd = f.home.join(cwd);
+    std::fs::create_dir_all(&cwd).unwrap();
+    d["cwd"] = json!(cwd.display().to_string());
+    d["name"] = json!("Nut counter");
+    std::fs::write(&reg, d.to_string()).unwrap();
+    std::fs::remove_file(f.home.join("Code/alpha/correspondence.md")).unwrap();
+    let t = transcript_of(&f, A);
+    std::fs::remove_dir_all(t.with_extension("")).unwrap(); // its subagents
+    std::fs::write(&t, "").unwrap();
+    use_tools(&f, 0, tools);
+    (f, agents)
+}
+
+/// Appends one tool call each to session A's transcript; `@HOME@` in an input is the fixture's home. `from` numbers the calls.
+fn use_tools(f: &Fixture, from: usize, tools: &[(&str, Value)]) {
+    use std::io::Write;
+    let mut out = std::fs::OpenOptions::new().append(true).open(transcript_of(f, A)).unwrap();
+    for (i, (tool, input)) in tools.iter().enumerate() {
+        let n = from + i;
+        // `parentUuid` first, as Claude Code writes: a line that starts with `type` is read only if it is a queued message
+        let line = json!({"parentUuid": "p", "type": "assistant", "uuid": format!("u{n}"), "timestamp": "2026-12-16T06:04:50.000Z", "requestId": format!("r{n}"),
+            "message": {"model": "claude-sonnet-5-5", "id": format!("m{n}"), "role": "assistant", "content": [{"type": "tool_use", "id": format!("tu{n}"), "name": tool, "input": input}],
+                "usage": {"input_tokens": 1}}});
+        writeln!(out, "{}", line.to_string().replace("@HOME@", &f.home.display().to_string())).unwrap();
+    }
+}
+
+fn reads_of_pecan() -> Vec<(&'static str, Value)> {
+    vec![
+        ("Bash", json!({"command": "cat @HOME@/Code/pecan/notes.txt"})),
+        ("Read", json!({"file_path": "@HOME@/Code/pecan/fit.py"})),
+        ("Grep", json!({"pattern": "x", "path": "@HOME@/Code/pecan"})),
+    ]
+}
+
+fn edit_of(project: &str) -> (&'static str, Value) {
+    ("Edit", json!({"file_path": format!("@HOME@/Code/{project}/fit.py"), "old_string": "a", "new_string": "b"}))
+}
+
+fn label_at(agents: &Agents, t: f64) -> Value {
+    agents.scan(&[], t).0.into_iter().find(|r| r["id"] == A).expect("session A is listed")["project_label"].clone()
+}
+
+fn heading(f: &Fixture, project: &str) {
+    std::fs::write(f.home.join("Code").join(project).join("correspondence.md"), format!("# P\n\n## Some other title\n<!-- session: {A} -->\nNow: counting.\n")).unwrap();
+}
+
+fn roster(f: &Fixture, project: &str) {
+    std::fs::write(f.home.join(".claude/roster.md"), format!("| Session title | Responsible for | Message when |\n|---|---|---|\n| Nut counter (WSL) | The nut count in `{project}` and its `plot`. | never |\n")).unwrap();
+}
+
+#[test]
+fn a_session_started_in_a_project_stays_there_when_it_reads_another() {
+    let (_f, agents) = placed("p_reads", "Code/walnut", &reads_of_pecan());
+    assert_eq!(label_at(&agents, NOW), "Walnut");
+}
+
+#[test]
+fn a_heading_with_the_session_id_places_a_session_with_no_job() {
+    let (f, agents) = placed("p_heading", "Code", &[]);
+    heading(&f, "walnut");
+    assert_eq!(label_at(&agents, NOW), "Walnut");
+}
+
+#[test]
+fn a_roster_row_places_a_session_with_no_job() {
+    let (f, agents) = placed("p_roster", "Code", &reads_of_pecan());
+    roster(&f, "walnut");
+    assert_eq!(label_at(&agents, NOW), "Walnut");
+}
+
+#[test]
+fn the_heading_comes_before_the_roster_row_and_the_row_before_the_start_folder() {
+    let (f, agents) = placed("p_order", "Code/pecan", &[edit_of("pecan")]);
+    roster(&f, "walnut");
+    assert_eq!(label_at(&agents, NOW), "Walnut", "roster over start folder");
+    let (f, agents) = placed("p_order2", "Code/pecan", &[edit_of("pecan")]);
+    heading(&f, "walnut");
+    roster(&f, "pecan");
+    assert_eq!(label_at(&agents, NOW), "Walnut", "heading over roster");
+}
+
+#[test]
+fn a_path_that_was_only_read_places_no_session() {
+    let (_f, agents) = placed("p_onlyread", "Code", &reads_of_pecan());
+    assert_eq!(label_at(&agents, NOW), Value::Null);
+}
+
+#[test]
+fn a_session_started_at_the_parent_folder_sits_under_the_project_it_edits() {
+    let mut tools = reads_of_pecan();
+    tools.push(edit_of("walnut"));
+    let (_f, agents) = placed("p_edits", "Code", &tools);
+    assert_eq!(label_at(&agents, NOW), "Walnut");
+}
+
+#[test]
+fn a_session_started_in_a_worktree_sits_under_the_main_project() {
+    let (f, agents) = placed("p_worktree", "Code/.worktrees/walnut/w1", &[]);
+    let gitdir = format!("gitdir: {}/Code/walnut/.git/worktrees/w1\n", f.home.display());
+    std::fs::write(f.home.join("Code/.worktrees/walnut/w1/.git"), gitdir).unwrap();
+    assert_eq!(label_at(&agents, NOW), "Walnut");
+}
+
+#[test]
+fn a_sessions_project_does_not_change_between_two_polls_when_it_only_reads() {
+    let (f, agents) = placed("p_polls", "Code", &[edit_of("walnut")]);
+    assert_eq!(label_at(&agents, NOW), "Walnut");
+    use_tools(&f, 1, &reads_of_pecan());
+    assert_eq!(label_at(&agents, NOW + 10.0), "Walnut", "after reading another project");
+    assert_eq!(label_at(&agents, NOW + 7200.0), "Walnut", "two hours later");
+}

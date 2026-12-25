@@ -22,6 +22,8 @@ pub struct RosterRow {
     pub title: String,
     pub responsible: String,
     pub message_when: String,
+    /// What the `responsible` cell names in backticks, in order: folders among them place the session (`agents::scan`).
+    pub ticked: Vec<String>,
 }
 
 /// One row per table row of the roster file. Header, separator and malformed rows are skipped.
@@ -39,7 +41,7 @@ pub fn parse_roster(text: &str) -> Vec<RosterRow> {
         if cells[0].to_lowercase().starts_with("session title") {
             continue;
         }
-        rows.push(RosterRow { title: plain_md(&cells[0]), responsible: plain_md(&cells[1]), message_when: plain_md(&cells[2]) });
+        rows.push(RosterRow { title: plain_md(&cells[0]), responsible: plain_md(&cells[1]), message_when: plain_md(&cells[2]), ticked: cells[1].split('`').skip(1).step_by(2).map(String::from).collect() });
     }
     rows
 }
@@ -62,7 +64,7 @@ pub fn clip(x: &str, n: usize) -> String {
 /// A session or heading title for comparing, as job.py `who_norm`: lower case, a trailing (WSL) or (Windows) dropped, every run of
 /// characters that are not letters or numbers (Python `str.isalnum`, so `\p{L}` and `\p{N}`, not Rust's wider `\w`) turned into one space.
 /// The one title normaliser of the dashboard: nudge targets, parking, `job who` and the roster all match through `title_match`.
-fn norm(x: &str) -> String {
+pub(crate) fn norm(x: &str) -> String {
     static A: OnceLock<Regex> = OnceLock::new();
     static B: OnceLock<Regex> = OnceLock::new();
     // Python's `strip()` and `\s` also count U+001C to U+001F

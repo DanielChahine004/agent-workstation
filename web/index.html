@@ -2353,17 +2353,17 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       for (const a of fresh) { nameAgent.set(norm(a.name), a); for (const j of a.jobs || []) idAgent.set(j.id, a); }
       const label = new Map();   // folder -> the server's label of its project
       for (const j of st.jobs || []) if (j.project && j.project_label) label.set(j.project, j.project_label);
-      for (const a of all) { const p = (a.projects || [])[0]; if (p && a.project_label && !label.has(p.name)) label.set(p.name, a.project_label); }
+      for (const a of all) for (const p of [...(a.home || []), ...(a.rel || [])]) if (p.label && !label.has(p.name)) label.set(p.name, p.label);
       const labels = new Set([...label.values(), ...all.map((a) => a.project_label).filter(Boolean)]);
       S = { agents: all, byId: new Map(all.map((a) => [a.id, a])), idAgent, nameAgent, proj: new Map(), shade: new Map(), rep: assignAgents(all), st, solo: new Map(), quiet: new Set(), label, labels };
       const ajob = new Map();
       for (const j of jobs) { const a = agentOf(j); if (a && !ajob.has(a.id)) ajob.set(a.id, j); }
       for (const a of all) {
-        const j = ajob.get(a.id), p0 = (a.projects || [])[0];
+        const j = ajob.get(a.id);
         let lab;
-        if (j) lab = nameOf(j.project);
-        else if (a.project_label) lab = a.project_label;
-        else if (p0 && nameOf(p0.name)) lab = nameOf(p0.name);
+        // the server places the session (a.projects names what was merely read too, so it places none); a job only where it could not
+        if (a.project_label) lab = a.project_label;
+        else if (j) lab = nameOf(j.project);
         else { const f = pl(a.cwd); lab = !f || /^(code|h|home)$/i.test(f) ? "General" : nameOf(a.cwd.split(/[\\/]/).pop()); }
         S.proj.set(a.id, lab);
       }
@@ -3816,7 +3816,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   function agentCard(a, T, liveJobs, openSet, picked) {
     const s = agentState(a), jp = a.job_progress;
     const ds = a.doing || (a.activity ? "Using " + tname(a.activity.tool) : "");
-    const proj = a.project_label || plabel(((a.projects || [])[0] || {}).name);
+    const proj = a.project_label;
     let l2;
     if (s.cls === "needs") l2 = `<span class="aneed">${esc(a.needs_plain || a.needs_msg || (a.waiting_for ? String(a.waiting_for) : "Waiting for you"))}</span>`
     if (s.cls === "needs" && !a.open_url) l2 += `<span class="aneed-pc">Answer on the PC: this session can't be opened from the phone</span>`;
@@ -3882,7 +3882,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   };
   // Finished and idle agents: a quiet list, one row each (what it last said, when), tap to open the full card in place.
   const rowHTML = (i) => {
-    const a = i.a, fresh = i.s.cls === "done", proj = a.project_label || plabel(((a.projects || [])[0] || {}).name);
+    const a = i.a, fresh = i.s.cls === "done", proj = a.project_label;
     const said = a.summary || a.doing || "";
     const open = a.open_url ? `<a class="iopen" href="${esc(a.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(a.name)} in Claude" title="Open in Claude" onclick="event.stopPropagation()">${SPARK}</a>` : "";
     return `<div class="irow${fresh ? " fresh" : ""}" role="button" tabindex="0" data-pick="${esc(a.id)}" aria-expanded="false" aria-label="${esc(a.name)}, ${fresh ? "finished" : "idle"} ${esc(ago(a.status_since))}. Show details">

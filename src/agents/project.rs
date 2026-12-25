@@ -16,6 +16,12 @@ use std::time::{Duration, Instant};
 /// `(host, path)` of a project folder, for the Sessions map.
 pub type ProjectDir = (Option<String>, Option<String>);
 
+/// Whether a path is a note, not work: a correspondence.md, or under a plan/ .claude/ scratch/ tmp/ Temp/ folder.
+pub fn is_note(path: &str) -> bool {
+    static NOTE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    NOTE.get_or_init(|| Regex::new(r"(?i)correspondence\.md|(?:^|/)(?:plan|\.claude|scratch|scratchpad|tmp|temp)(?:/|$)").expect("fixed pattern")).is_match(path)
+}
+
 const PNAME: &str = r#"([^/\s"'`;|&)<>,*?]+)"#;
 
 /// Folders and path patterns of one machine, built once from the config.
@@ -36,6 +42,7 @@ pub struct Places {
     re_lnx: Regex,
     code_name: String,
     main_cache: Mutex<HashMap<String, (Instant, String)>>,
+    path_cache: Mutex<HashMap<String, (Instant, Option<String>)>>,
     dir_cache: Mutex<HashMap<String, (Instant, ProjectDir)>>,
 }
 
@@ -85,6 +92,7 @@ impl Places {
             re_lnx,
             code_name,
             main_cache: Mutex::new(HashMap::new()),
+            path_cache: Mutex::new(HashMap::new()),
             dir_cache: Mutex::new(HashMap::new()),
         }
     }
@@ -114,13 +122,11 @@ impl Places {
 
     /// `projects_in(text)` without the notes: a word naming a correspondence.md, a plan/ .claude/ scratch/ tmp/ Temp/ folder is not work.
     pub fn work_projects(&self, text: &str) -> Vec<String> {
-        static NOTE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-        let note = NOTE.get_or_init(|| Regex::new(r"(?i)correspondence\.md|(?:^|/)(?:plan|\.claude|scratch|scratchpad|tmp|temp)(?:/|$)").expect("fixed pattern"));
         if !text.contains(['/', '\\', '~', '$']) {
             return vec![];
         }
         let t = text.replace('\\', "/");
-        let kept: Vec<&str> = t.split_whitespace().filter(|w| !note.is_match(w)).collect();
+        let kept: Vec<&str> = t.split_whitespace().filter(|w| !is_note(w)).collect();
         self.projects_in(&kept.join(" ")).into_iter().filter(|p| !p.starts_with('$') && !p.contains('*')).collect()
     }
 
@@ -176,32 +182,73 @@ impl Places {
         } else {
             None
         };
-        let Some(folder) = folder else { return name.to_string() };
+        // fallback: no main checkout found: not a worktree, so the name stands
+        folder.and_then(|f| self.main_of_worktree(&f)).unwrap_or_else(|| name.to_string())
+    }
+
+    /// The main project of the worktree checked out in `folder` (its `.git` is a file naming `<main>/.git/worktrees/<x>`), else None.
+    fn main_of_worktree(&self, folder: &Path) -> Option<String> {
         let gitfile = folder.join(".git");
         if !gitfile.is_file() {
-            return name.to_string();
+            return None;
         }
         let text = match std::fs::read_to_string(&gitfile) {
             Ok(t) => t,
             Err(e) => {
                 // fallback: Python does the same: a `.git` file that cannot be read leaves the name as it was
                 fallback::used_once(&gitfile.display().to_string(), "worktree name", e, "the folder's own name");
-                return name.to_string();
+                return None;
             }
         };
         let head: String = text.chars().take(2000).collect();
-        let Some(c) = Regex::new(r"^gitdir:\s*(.+?)\s*$").expect("fixed pattern").captures(head.trim()) else { return name.to_string() };
+        let c = Regex::new(r"^gitdir:\s*(.+?)\s*$").expect("fixed pattern").captures(head.trim())?;
         let gd = c[1].to_string();
-        if let Some(i) = gd.find("/.git/worktrees/").filter(|i| *i > 0) {
-            let main = Path::new(&gd[..i]);
-            if main.parent() == Some(self.code.as_path()) {
-                return file_name(main);
-            }
-            if main.parent() == Some(self.opt.as_path()) {
-                return format!("opt/{}", file_name(main));
+        let i = gd.find("/.git/worktrees/").filter(|i| *i > 0)?;
+        let main = Path::new(&gd[..i]);
+        if main.parent() == Some(self.code.as_path()) {
+            return Some(file_name(main));
+        }
+        (main.parent() == Some(self.opt.as_path())).then(|| format!("opt/{}", file_name(main)))
+    }
+
+    /// The folders that hold projects, with the prefix of their project names.
+    fn project_bases(&self) -> impl Iterator<Item = (&Path, &'static str)> {
+        [(Some(&self.code), ""), (Some(&self.opt), "opt/"), (self.win_code.as_ref(), "")].into_iter().filter_map(|(b, pre)| b.map(|b| (b.as_path(), pre)))
+    }
+
+    /// Whether `path` is a project folder's parent or lies below one.
+    pub fn under_project_bases(&self, path: &str) -> bool {
+        let p = self.norm_path(path);
+        self.project_bases().any(|(b, _)| Path::new(&p).starts_with(b))
+    }
+
+    /// The project a file or folder lies in: the main project of the worktree around it, else the project folder below a base.
+    /// None outside them, at a base itself and in a dot folder. Cached for 120 s.
+    pub fn project_of(&self, path: &str) -> Option<String> {
+        if let Some((t, v)) = self.path_cache.lock().expect("cache lock").get(path) {
+            if t.elapsed() < Duration::from_secs(120) {
+                return v.clone();
             }
         }
-        name.to_string()
+        let p = self.norm_path(path);
+        let out = self.project_bases().find_map(|(base, pre)| {
+            let rest = Path::new(&p).strip_prefix(base).ok()?; // fallback: a path outside this base is tried against the next one
+            let mut dir = base.to_path_buf();
+            for part in rest.components() {
+                dir.push(part);
+                if let Some(main) = self.main_of_worktree(&dir) {
+                    return Some(main);
+                }
+            }
+            let first = rest.components().next()?.as_os_str().to_string_lossy().into_owned();
+            (!first.starts_with('.') && base.join(&first).is_dir()).then(|| format!("{pre}{first}"))
+        });
+        let mut c = self.path_cache.lock().expect("cache lock");
+        if c.len() > 5000 {
+            c.clear();
+        }
+        c.insert(path.to_string(), (Instant::now(), out.clone()));
+        out
     }
 
     /// `alpha_beta_gamma` -> `Alpha beta gamma`; a worktree shows under its main project.

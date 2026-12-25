@@ -2,9 +2,10 @@
 //! and the transcripts, plus sessions that ended (kept as idle for a day), sessions only the desktop app knows, and edit collisions
 //! between agents (job.py `Agents`, `_registry`, `_record`, `_phase2`, `scan`, `hook`). Read-only on Claude's files.
 
-use super::project::{compact_flag, Places};
+use super::project::{compact_flag, is_note, Places};
+use super::who::{norm, title_match};
 use super::text::{doing_phrase, is_live, plain_needs, plain_summary, truthy};
-use super::title::Titles;
+use super::title::{is_retired, Titles};
 use super::transcript::{ts, Ord, Sess, SubMeta, TxFile, Which, SUB_TAIL, TX_TAIL};
 use super::waits::{first_live_wait, resolve_wait, wait_owners, wait_procs_now, wait_unnamed};
 use crate::cli::text::fail_kind;
@@ -102,6 +103,7 @@ struct Inner {
     desk_t: f64,
     reg: Ord<(String, Value)>,
     homes: Option<(std::time::Instant, HashMap<String, Vec<String>>)>,
+    roster: Option<(std::time::Instant, Vec<RosterProject>)>,
     delivery: (i128, HashSet<String>),
     bad: usize,
     /// `(host, file, cause)` of each session registry file that could not be read or parsed at the last registry pass (after one retry).
@@ -141,6 +143,25 @@ fn cwd_name(cwd: &str) -> String {
 }
 
 /// The project name a session without tool use is shown under: its folder, unless that is a plain home or a dated scratch folder.
+/// `(row title, project)` of a roster row that names a project folder.
+type RosterProject = (String, String);
+
+/// The project the roster gives the session called `name`: from the rows of exactly its title, else from those whose title
+/// matches it; None when they disagree, or the session is retired.
+fn roster_project(roster: &[RosterProject], name: &str) -> Option<String> {
+    if is_retired(name) {
+        return None;
+    }
+    let hits: Vec<&RosterProject> = roster.iter().filter(|r| title_match(&r.0, name)).collect();
+    let exact: Vec<&&RosterProject> = hits.iter().filter(|r| norm(&r.0) == norm(name)).collect();
+    let mut found: Vec<&String> = if exact.is_empty() { hits.iter().map(|r| &r.1).collect() } else { exact.iter().map(|r| &r.1).collect() };
+    found.dedup();
+    match found.as_slice() {
+        [one] => Some((*one).clone()),
+        _ => None,
+    }
+}
+
 fn top_from_cwd(cwd: &str) -> Option<String> {
     static D: OnceLock<Regex> = OnceLock::new();
     let n = cwd_name(cwd);
@@ -186,6 +207,7 @@ impl Agents {
                 desk_t: 0.0,
                 reg: Ord::default(),
                 homes: None,
+                roster: None,
                 delivery: (0, HashSet::new()),
                 bad: 0,
                 bad_reg: vec![],
@@ -686,7 +708,7 @@ impl Agents {
 
     #[allow(clippy::too_many_lines)]
     #[allow(clippy::too_many_arguments)]
-    fn record(&self, g: &Inner, s: &mut Sess, now: f64, jobs: &[Value], by: &HashMap<String, Vec<Value>>, helpers: Vec<Value>, homes: &HashMap<String, Vec<String>>) -> Value {
+    fn record(&self, g: &Inner, s: &mut Sess, now: f64, jobs: &[Value], by: &HashMap<String, Vec<Value>>, helpers: Vec<Value>, homes: &HashMap<String, Vec<String>>, roster: &[RosterProject]) -> Value {
         let r = s.reg.clone();
         let status = r.get("status").and_then(Value::as_str).map(String::from);
         let name = self.name_of(g, &s.id, &r);
@@ -810,7 +832,7 @@ impl Agents {
             }
             doing = Some(d);
         }
-        let top = counter_top(pc.clone(), 1).first().map(|x| x.0.clone()).or_else(|| top_from_cwd(s_of(&r, "cwd")));
+        let top = self.placed(&s.id, &name, s_of(&r, "cwd"), &s.edits, homes, roster);
         let born = num(r.get("startedAt")) / 1000.0; // a question from before this process started belongs to an earlier run
         let mut asks: Vec<Value> = s.pending.iter().filter(|(_, e)| e.ask.is_some() && e.t >= born - 5.0).map(|(k, e)| json!({"id": k, "t": e.t, "questions": e.ask})).collect();
         asks.sort_by(|a, b| num(a.get("t")).total_cmp(&num(b.get("t"))));
@@ -899,6 +921,66 @@ impl Agents {
         put("summary", json!(summary));
         put("job_progress", json!(jp));
         Value::Object(o)
+    }
+
+    /// The project a session sits under, decided here only, in this order of trust:
+    /// 1. a `correspondence.md` heading with its `<!-- session: ID -->` line (several: the one it edited most, else the first by name);
+    /// 2. its roster row: the one project folder its rows name first in backticks;
+    /// 3. its start folder, when inside a project (a worktree counts for its main project);
+    /// 4. the project whose files it edited (Edit and Write tools, notes left out): most files, then the latest edit. A path that
+    ///    was only read or named in a command never counts.
+    ///
+    /// Else the name of a start folder outside the project folders, as Python. The page takes a live job's project only when this is
+    /// None. Python instead took the job's, then the project most named by the calls of the last 30 minutes, reads included.
+    fn placed(&self, sid: &str, name: &str, cwd: &str, edits: &HashMap<String, f64>, homes: &HashMap<String, Vec<String>>, roster: &[RosterProject]) -> Option<String> {
+        let mut edited: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
+        for (path, t) in edits {
+            // a worktree kept under `.claude/worktrees` is work, not a note
+            if is_note(&path.replace("/.claude/worktrees/", "/worktrees/")) {
+                continue;
+            }
+            if let Some(p) = self.places.project_of(path) {
+                let e = edited.entry(p).or_insert((0, 0.0));
+                *e = (e.0 + 1, e.1.max(*t));
+            }
+        }
+        let n_of = |p: &str| edited.get(&self.places.main_project(p)).map_or(0, |e| e.0); // fallback: a project with no edited file counts none
+        let heading = homes.get(sid).and_then(|h| h.iter().rev().max_by_key(|p| n_of(p)).cloned());
+        heading
+            .or_else(|| roster_project(roster, name))
+            .or_else(|| self.places.project_of(cwd))
+            .or_else(|| edited.iter().max_by(|a, b| a.1 .0.cmp(&b.1 .0).then(a.1 .1.total_cmp(&b.1 .1)).then(b.0.cmp(a.0))).map(|(p, _)| p.clone()))
+            .or_else(|| top_from_cwd(cwd).filter(|_| !self.places.under_project_bases(cwd)))
+    }
+
+    /// Each roster row's title and the first project folder it names, read again after 15 s.
+    fn roster(&self, g: &mut Inner) -> Vec<RosterProject> {
+        if let Some((t, v)) = &g.roster {
+            if t.elapsed().as_secs_f64() < 15.0 {
+                return v.clone();
+            }
+        }
+        let text = match std::fs::read_to_string(&self.places.roster) {
+            Ok(t) => t,
+            Err(e) => {
+                // a machine with no roster has none; any other failure is said
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    fallback::used_once(&self.places.roster.display().to_string(), "roster", e, "no roster rows: sessions are placed without them");
+                }
+                String::new()
+            }
+        };
+        let rows: Vec<RosterProject> = super::who::parse_roster(&text).into_iter().filter_map(|r| {
+            let project = r.ticked.iter().find_map(|t| {
+                if t.contains(['/', '\\']) {
+                    return self.places.project_of(t);
+                }
+                [(self.places.code.join(t), t.clone()), (self.places.opt.join(t), format!("opt/{t}"))].into_iter().find(|(d, _)| !t.starts_with('.') && d.is_dir()).map(|x| x.1)
+            })?;
+            Some((r.title, project))
+        }).collect();
+        g.roster = Some((std::time::Instant::now(), rows.clone()));
+        rows
     }
 
     fn collisions(&self, recs: &[Value], now: f64) -> Vec<Value> {
@@ -1000,15 +1082,16 @@ impl Agents {
         r
     }
 
-    fn desk_records(&self, g: &Inner, now: f64) -> Vec<Value> {
+    fn desk_records(&self, g: &Inner, now: f64, homes: &HashMap<String, Vec<String>>, roster: &[RosterProject]) -> Vec<Value> {
         let mut out = vec![];
         for (_, info) in g.desk.iter().map(|(_, e)| e) {
             let Some(i) = info.as_ref().filter(|i| !i.archived) else { continue };
             if g.sess.contains(&i.id) || g.gone.contains(&i.id) || g.replaced.contains(&i.id) || g.repl.contains(&i.id) {
                 continue;
             }
-            let top = top_from_cwd(&i.cwd);
-            let mut r = json!({"id": i.id, "name": self.name_of(g, &i.id, &json!({"name": i.name, "cwd": i.cwd})), "host": "win", "entrypoint": "claude-desktop", "pid": null, "cwd": i.cwd, "status": "idle", "waiting_for": null,
+            let name = self.name_of(g, &i.id, &json!({"name": i.name, "cwd": i.cwd}));
+            let top = self.placed(&i.id, &name, &i.cwd, &Default::default(), homes, roster);
+            let mut r = json!({"id": i.id, "name": name, "host": "win", "entrypoint": "claude-desktop", "pid": null, "cwd": i.cwd, "status": "idle", "waiting_for": null,
                 "status_since": ((now - i.t).round_ties_even() as i64).max(0), "status_t": i.t, "started": i.started.round_ties_even() as i64, "open_url": null, "model": i.model,
                 "ctx": null, "ctx_limit": null, "ctx_hist": [], "compactions": [], "replace": "", "cache_expires": null, "activity": null, "recent": [], "last_text": null});
             let rest = json!({"projects": [], "rel": [], "home": [], "edits": {}, "models": {}, "subagents": {"n": 0, "active": 0, "models": {}}, "helpers": [], "jobs": [], "waiting_job": null,
@@ -1194,12 +1277,13 @@ impl Agents {
         }
         self.scan_waits(g, now);
         let homes = self.homes(g);
+        let roster = self.roster(g);
         let ids: Vec<String> = g.sess.iter().map(|(k, _)| k.clone()).collect();
         let mut recs = vec![];
         for id in ids {
             let mut s = std::mem::replace(g.sess.get_mut(&id).expect("listed"), Sess::new(&id));
             let helpers = self.helpers(&mut s, now, jobs);
-            let rec = self.record(g, &mut s, now, jobs, &by, helpers, &homes);
+            let rec = self.record(g, &mut s, now, jobs, &by, helpers, &homes, &roster);
             *g.sess.get_mut(&id).expect("still there") = s;
             recs.push(rec);
         }
@@ -1213,7 +1297,7 @@ impl Agents {
             r["name"] = json!(self.name_of(g, id, &r)); // a session renamed after it ended
             all.push(r);
         }
-        all.extend(self.desk_records(g, now));
+        all.extend(self.desk_records(g, now, &homes, &roster));
         all.extend(self.bad_rows(g, now));
         let own = self.delivery_ids(g);
         if !own.is_empty() {
