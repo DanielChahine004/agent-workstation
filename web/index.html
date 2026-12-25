@@ -1141,6 +1141,26 @@ button.wm { min-height: 44px; border: 0; padding: 0; background: none; color: va
 .wacts { flex: none; display: flex; flex-direction: column; align-items: flex-end; }
 .wb { flex: none; display: inline-flex; align-items: center; justify-content: flex-end; min-height: 44px; min-width: 44px; padding: 0 4px; background: none; border: 0; color: var(--accent); font: inherit; font-weight: 600; font-size: 0.85rem; text-decoration: none; cursor: pointer; }
 .wg + .wproj { margin-top: 10px; }
+/* Later: a waiting item put aside until a date or an event, its sheet, and the closed line of what is aside */
+.wp:has(.wl) { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+.wl { margin-left: auto; position: relative; font-weight: 600; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.wl::after { content: ""; position: absolute; left: 50%; bottom: 0; width: 64px; height: 34px; transform: translateX(-50%); }   /* above the words only: a larger one took the tap meant for the row */
+.bk { font-weight: 700; color: var(--ink); }
+.pa + .wg > .wr:first-child { border-top: 0; }
+.pa { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; margin: 0; padding: 0 12px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 0.9rem; font-weight: 600; text-align: left; cursor: pointer; }
+.lbk { position: fixed; inset: 0; z-index: 55; background: rgba(0, 0, 0, .55); }
+.lsh { position: fixed; left: 0; right: 0; bottom: 0; z-index: 56; max-width: 520px; margin: 0 auto; max-height: 92vh; max-height: 92dvh; overflow-y: auto; box-sizing: border-box; background: var(--panel); border: 1px solid var(--line); border-width: 1px 0 0; border-radius: 18px 18px 0 0; padding: 14px 16px calc(18px + env(safe-area-inset-bottom, 0px)); display: grid; gap: 10px; color: var(--ink); }
+.lsh h3 { margin: 0; font-size: 1.05rem; }
+.lsh .lab { font-weight: 700; font-size: 0.95rem; margin-top: 4px; }
+.lsh .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.lsh button, .lsh .ld, .lsh input[type="text"] { font: inherit; color: var(--ink); background: transparent; border: 1px solid var(--line); border-radius: 10px; min-height: 48px; min-width: 0; }
+.lsh button, .lsh .ld { display: flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 600; font-size: 0.9rem; line-height: 1.25; cursor: pointer; }
+.lsh small { font-weight: 400; color: var(--muted); font-size: 0.78rem; }
+.lsh .ld { position: relative; }
+.lsh .ld input { position: absolute; inset: 0; width: 100%; opacity: 0; font-size: 16px; }
+.lsh input[type="text"] { padding: 0 12px; font-size: 16px; width: 100%; box-sizing: border-box; }
+.lsh .go, .lsh .ld.picked { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+.lsh button:disabled { opacity: .5; cursor: default; }
 .wproj { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px; min-width: 0; }
 .wph { display: flex; align-items: baseline; gap: 8px; margin: 0 0 4px; font-size: 0.95rem; font-weight: 700; }
 .wph span { font-size: 0.78rem; font-weight: 600; color: var(--queue); }
@@ -3015,7 +3035,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     }
     const nw = waitCount(st);   // what waits on the user: the decision trees' steps and the correspondence files' "Waiting on you" items (the open questions have their own pill)
     // Back on the Map with the trees' steps in it (the user, 25 Dec 2026). `wait_pill` still keeps its phone alerts and the app icon's number off.
+    const na = asideRows(st).length;
     if (nw) pill("wait", " warn", 'data-sh="wait"', [`${nw} waiting on you`, `${nw} waiting`, `${nw} you`]);
+    else if (na) pill("wait", "", 'data-sh="wait"', [`${na} put aside`, `${na} aside`, `${na} aside`]);   // the way to what was put aside; nothing of it waits
     const cb = $("chatbtn");   // the Activity tab's button: the same words as the Map's pill
     if (cb) { cb.hidden = !st.chat; if (st.chat) setText(cb, chatLabel(st)); }
     const bm = bpModel(st);   // the user's pull requests and the upstream-bug ledger, one pill
@@ -5119,16 +5141,18 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     for (const d of docs) {
       const label = d.label || d.name;
       for (const x of d.tree_steps || []) {
-        if (x.ask) g.answer.push({ t: "step", pj: d.name, proj: label, id: x.id, what: x.q });
-        else if (shown(JSON.stringify(["p", d.name, x.id, x.rev]))) g.approve.push({ pj: d.name, proj: label, id: x.id, what: x.q, decides: x.decides, rev: x.rev, batch: x.batch === true });
+        if (x.ask) g.answer.push({ t: "step", pj: d.name, proj: label, id: x.id, what: x.q, back: x.back });
+        else if (shown(JSON.stringify(["p", d.name, x.id, x.rev]))) g.approve.push({ pj: d.name, proj: label, id: x.id, what: x.q, decides: x.decides, rev: x.rev, batch: x.batch === true, back: x.back });
       }
       for (const w of d.wait_items || []) if (shown(JSON.stringify(["i", d.name, w.id, w.t])))
-        g[w.kind === "answer" ? "answer" : w.kind === "review" ? "review" : "reply"].push({ t: "item", pj: d.name, proj: label, id: w.id, what: w.title, url: w.url, file: w.file, others: w.reaches_others, key: JSON.stringify(["i", d.name, w.id, w.t]), kind: w.kind });
+        g[w.kind === "answer" ? "answer" : w.kind === "review" ? "review" : "reply"].push({ t: "item", pj: d.name, proj: label, id: w.id, what: w.title, url: w.url, file: w.file, others: w.reaches_others, key: JSON.stringify(["i", d.name, w.id, w.t]), kind: w.kind, back: w.back });
       if (d.wait_items_error) g.bad.push({ proj: label, what: d.wait_items_error });
     }
+    for (const k of ["answer", "approve", "review", "reply"]) g[k].sort((a, b) => !!b.back - !!a.back);   // a returned item is first in its group
     if (docs.length) for (const k of wHide) if (!seen.has(k)) wHide.delete(k);
     return g;
   };
+  const asideRows = (st) => (Array.isArray(st.plan_docs) ? st.plan_docs : []).flatMap((d) => (d.aside || []).map((a) => ({ ...a, pj: d.name, proj: d.label || d.name })));   // put aside: in no count
   const waitCount = (st) => waitList(st).length + Object.values(waitGroups(st)).reduce((k, rows) => k + rows.length, 0);
   const waitQs = (st) => (st.questions && Array.isArray(st.questions.open) ? st.questions.open : []).reduce((k, x) => k + (x.questions || []).length, 0);
   const wAge = (s) => { s = Math.max(0, s); return s < 90 ? "now" : s < 3600 ? Math.round(s / 60) + " min" : s < 86400 ? Math.round(s / 3600) + " h" : Math.round(s / 86400) + " d"; };
@@ -5148,7 +5172,10 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     return [...projs.values()].map((p) => ({ label: p.label, n: p.n, ses: [...p.ses.values()].map((se) => ({ ...se, rows: se.rows.sort((a, b) => a.t - b.t) })).sort((a, b) => oldest(a.rows) - oldest(b.rows)) }))
       .sort((a, b) => Math.min(...a.ses.map((x) => oldest(x.rows))) - Math.min(...b.ses.map((x) => oldest(x.rows))));
   };
-  const wMain = (r) => `<span class="wp">${esc(r.proj)}</span><span class="ww">${esc(r.what)}</span>${r.decides ? `<span class="ws">decides: ${esc(r.decides)}</span>` : ""}`;
+  // "Later" (tree steps and plan/waiting.jsonl items only): it sits on the project's line, so it costs no row.
+  const wLater = (r) => (r.t === "step" || r.t === "item" || r.rev !== undefined) && r.pj !== undefined
+    ? `<span class="wl" role="button" tabindex="0" data-later="${r.t === "item" ? "item" : "step"}" data-pj="${esc(r.pj)}" data-id="${esc(r.id)}" data-proj="${esc(r.proj)}" data-what="${esc(r.what)}">Later</span>` : "";
+  const wMain = (r) => `<span class="wp">${esc(r.proj)}${r.back ? `<span class="bk">back: ${esc(r.back)}</span>` : ""}${wLater(r)}</span><span class="ww">${esc(r.what)}</span>${r.decides ? `<span class="ws">decides: ${esc(r.decides)}</span>` : ""}`;
   const wOne = `<span class="w1">one at a time</span>`;
   const wRow = (r) => {
     const step = `data-wtree="${esc(r.pj)}" data-step="${esc(r.id)}"`;
@@ -5162,6 +5189,11 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     return `<div class="wr"><button type="button" class="wm" ${step}>${wMain(r)}</button><button type="button" class="wb" data-wok="${esc(r.pj)}" data-id="${esc(r.id)}" data-rev="${esc(r.rev)}">Approve</button></div>`;
   };
   const wGroup = (title, rows, extra) => rows.length ? `<section class="wg"><div class="wgh"><h3 class="wgt">${title}</h3><span class="wn">${rows.length}</span>${extra || ""}</div>${rows.map(wRow).join("")}</section>` : "";
+  let asideOpen = false;   // the "Put aside" line, opened; kept across redraws
+  const asideRow = (a) => `<div class="wr" data-aside="${esc(a.id)}"><div class="wm"><span class="wp">${esc(a.proj)}</span><span class="ww">${esc(a.what)}</span><span class="ws bk">until ${esc(a.until || a.when)}${a.until ? "" : a.watch === "session" ? " · the session checks" : " · you tell us"}</span></div><div class="wacts">${
+    a.until ? "" : `<button type="button" class="wb" data-aback="you said it happened" data-kind="${a.t}" data-pj="${esc(a.pj)}" data-id="${esc(a.id)}">It has happened</button>`
+  }<button type="button" class="wb" data-aback="brought back" data-kind="${a.t}" data-pj="${esc(a.pj)}" data-id="${esc(a.id)}">Bring back</button></div></div>`;
+  const asideBlock = (rows) => rows.length ? `<button type="button" class="pa" data-apa aria-expanded="${asideOpen}">Put aside (${rows.length})<span aria-hidden="true">${asideOpen ? "\u2304" : "\u203a"}</span></button>${asideOpen ? `<section class="wg">${rows.map(asideRow).join("")}</section>` : ""}` : "";
   function renderWait(st) {
     const T = st.t, ok = (u) => /^https:\/\//.test(u || "");
     const html = waitModel(st).map((p) => `<article class="wproj"><h3 class="wph">${esc(p.label)}<span>${p.n}</span></h3>${p.ses.map((se) =>
@@ -5171,7 +5203,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const groups = wGroup("Answer", g.answer) + wGroup("Approve a plan", g.approve, nb >= 2 ? `<button type="button" class="wbatch" data-wbatch>Approve the ${nb} in-repo plans</button>` : "")
       + wGroup("Review", g.review) + wGroup("Reply or fetch", g.reply)
       + g.bad.map((r) => `<section class="wg"><div class="wr"><div class="wm">${wMain(r)}</div></div></section>`).join("");
-    setHTML("wait-body", n ? `<p class="wn wsum">${n} item${n > 1 ? "s" : ""}</p>${groups}${html}` : `<div class="empty">Nothing is waiting on you.</div>`);
+    setHTML("wait-body", (n ? `<p class="wn wsum">${n} item${n > 1 ? "s" : ""}</p>${groups}${html}` : `<div class="empty">Nothing is waiting on you.</div>`) + asideBlock(asideRows(st)));
   }
   const wRedraw = () => { const st = window.__lastStatus; if (st) { renderWait(st); renderPills(st); applyBadge(needsCount(st)); } };
   const wPost = (url, body) => fetch(url, { method: "POST", headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
@@ -5212,6 +5244,76 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     } catch (e) { toast("Not approved: " + e.message); }
     b.disabled = false;
     wRedraw();
+  });
+  // The "Later" sheet: its own element outside the redrawn list, so a poll never touches what is typed or picked in it.
+  let lt = null;   // {el, bk, row} while open
+  const ltDay = (d) => `${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()]} ${d.getDate()} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()]}`;
+  const ltIso = (d) => awayStr(d, "T").slice(0, 10);
+  const ltHide = () => { if (lt) { lt.el.remove(); lt.bk.remove(); lt = null; } };
+  const ltClose = () => { if (!lt) return; if (history.state && history.state.lt) history.back(); else ltHide(); };   // Back, Cancel and Escape are the same thing
+  async function ltPost(url, body) {
+    try {
+      const r = await wPost(url, body);
+      if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
+      const v = await r.json();
+      if (source && source.pull) source.pull();
+      return v;
+    } catch (e) { toast("Not done: " + e.message); return null; }
+  }
+  async function ltPut(cond) {
+    const { row } = lt;
+    ltClose();
+    const v = await ltPost("/api/aside", { project: row.pj, kind: row.later, id: row.id, ...cond });
+    if (!v) return;
+    const failed = (v.told || []).filter((x) => !x.ok);
+    toast(!cond.when ? "Put aside" : failed.length ? `Put aside. The session was not told: ${failed[0].why}` : v.told.length ? "Put aside; the session is told" : "Put aside. No open session to tell");
+  }
+  function ltOpen(row) {
+    ltHide();
+    const now = new Date(), day = (n) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + n);
+    const dates = [["Tomorrow", day(1)], ["Next week", day((8 - now.getDay()) % 7 || 7)], ["Next month", new Date(now.getFullYear(), now.getMonth() + 1, 1)]];
+    const bk = document.createElement("div"), el = document.createElement("div");
+    bk.className = "lbk"; el.className = "lsh"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", "Later"); el.tabIndex = -1;
+    el.innerHTML = `<h3>Later</h3><div class="wm"><span class="wp">${esc(row.proj)}</span><span class="ww">${esc(row.what)}</span></div><div class="lab">Remind me</div><div class="grid">`
+      + dates.map(([n, d]) => `<button type="button" data-until="${ltIso(d)}">${n}<small>${ltDay(d)}</small></button>`).join("")
+      + `<label class="ld">Pick a date<small>calendar</small><input type="date" min="${ltIso(day(1))}" aria-label="Pick a date"></label></div>`
+      + `<div class="lab">Or wait until something happens</div><input type="text" maxlength="120" aria-label="What has to happen" placeholder="e.g. the reply from Sam arrives">`
+      + `<span class="ws">Who watches: <b>you tell us</b></span><div class="grid"><button type="button" data-lt="no">Cancel</button><button type="button" class="go" data-lt="go" disabled>Put aside</button></div>`;
+    lt = { el, bk, row };
+    const date = el.querySelector('input[type="date"]'), text = el.querySelector('input[type="text"]'), go = el.querySelector('[data-lt="go"]'), pick = el.querySelector(".ld");
+    const sync = () => { go.disabled = !(date.value || text.value.trim()); pick.classList.toggle("picked", !!date.value);
+      pick.querySelector("small").textContent = date.value ? ltDay(new Date(date.value + "T00:00")) : "calendar"; };
+    date.addEventListener("change", () => { if (date.value) text.value = ""; sync(); });
+    date.addEventListener("click", () => { if (date.showPicker) try { date.showPicker(); } catch (e) {} });   // (a desktop browser opens nothing on a click into the hidden field)
+    text.addEventListener("input", () => { date.value = ""; sync(); });
+    text.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !go.disabled) go.click(); });
+    el.addEventListener("click", (ev) => {
+      const b = ev.target.closest("button");
+      if (!b || b.disabled) return;
+      if (b.dataset.until) ltPut({ until: b.dataset.until });
+      else if (b.dataset.lt === "no") ltClose();
+      else ltPut(date.value ? { until: date.value } : { when: text.value.trim() });
+    });
+    bk.addEventListener("click", ltClose);
+    document.body.append(bk, el);
+    try { history.pushState({ ...(history.state || {}), lt: 1 }, "", location.href); } catch (e) {}
+    el.focus({ preventScroll: true });
+  }
+  window.addEventListener("popstate", () => { if (lt && !(history.state && history.state.lt)) ltHide(); });
+  for (const type of ["click", "keydown"]) document.addEventListener(type, (ev) => {   // before the row's own tap: Later is inside the row
+    if (ev.type === "keydown" && lt && ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); ltClose(); return; }
+    const l = ev.target.closest && ev.target.closest("[data-later]");
+    if (!l || (ev.type === "keydown" && ev.key !== "Enter" && ev.key !== " ")) return;
+    ev.preventDefault(); ev.stopPropagation();
+    ltOpen({ ...l.dataset });
+  }, true);
+  document.addEventListener("click", async (ev) => {   // the "Put aside" line and what it lists
+    if (ev.target.closest("[data-apa]")) { asideOpen = !asideOpen; wRedraw(); return; }
+    const b = ev.target.closest("[data-aback]");
+    if (!b || b.disabled) return;
+    b.disabled = true;
+    const { pj, id, kind, aback } = b.dataset;
+    if (!await ltPost("/api/aside/back", { project: pj, kind, id, reason: aback })) b.disabled = false;
   });
   document.addEventListener("click", async (ev) => {   // Done: hide the item at once, then tell the server (every device then drops it)
     const b = ev.target.closest("[data-wdone]");
@@ -7184,7 +7286,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   // tr holds everything the user changed (view, open node), so the 1 s redraw of the page and the refetch below never reset it.
   const TR_FILE = "plan/tree.jsonl", TR_STATES = ["kept", "dead", "open", "planned"], TR_CLS = { kept: "trk", dead: "trd", open: "tro", planned: "trp" };
   const TR_WORD = { kept: "kept", dead: "dead end", open: "open now", planned: "planned" };
-  const trWaits = (n) => !n.reply && (!!n.wait || (n.state === "planned" && !n.ok));   // a step that needs the user, an answer or a word on its plan (Approve or a comment): amber until then (the same rule as `tree_waits` on the server)
+  const trAside = (n) => !!n.aside && !n.aside.back && !(n.aside.until && n.aside.until <= awayStr(new Date(), "T").slice(0, 10));
+  const trWaits = (n) => !n.reply && !trAside(n) && (!!n.wait || (n.state === "planned" && !n.ok));   // a step that needs the user, an answer or a word on its plan (Approve or a comment): amber until then (the same rule as `tree_waits` on the server)
   const trCls = (n) => (trWaits(n) ? "trw" : TR_CLS[n.state]);
   const TR_COLW = 430, TR_ROW = 100, TR_NW = 380, TR_NH = 84, TR_LOD = 11 / 14;   // cards once the smallest card text (14 px) is at least 11 px on screen
   const tr = { label: "", pj: "", has: false, text: null, err: "", nodes: null, pos: null, root: null, open: false, view: null, sel: "", mode: "", after: null, timer: 0, ptr: new Map(), busy: false };

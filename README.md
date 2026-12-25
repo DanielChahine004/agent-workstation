@@ -57,6 +57,8 @@ curl localhost:8765/api/routes   # every route the dashboard serves, as JSON
 
 `--step` is required: the id of the step in the project's research tree (`plan/tree.jsonl`, written with `job step`) that the run serves, or `none`. The tree is found from the run's folder upwards, else in the main git checkout. A `job run` made by a running job may leave out both: it takes that job's step. `--queue` waits for memory instead of being refused. `--eta` is required too.
 
+**Later.** A tree step or a `job wait-item` entry on that list has a "Later" link: tap a date (or pick one) or name an event, and it leaves the list and every count until then. A date brings it back by itself; for an event the project's open session is told what to look for, and it or you say when it happened (`job step set ID --aside-until DATE | --aside-when TEXT | --aside-back REASON`, the same on `job wait-item set`). What is put aside is listed at the bottom of the list. Open questions and `correspondence.md` items have no "Later" yet.
+
 **Waiting on you.** One list on the dashboard holds what needs you: open questions, tree steps that ask, plans to approve, then reviews, replies and fetches that a session adds with `job wait-item add --kind review --title "..." --url https://...` (kept in the project's `plan/waiting.jsonl`; `job wait-item --help`). One button approves the plans a session marked `job step --in-repo` (they only read and write inside their own repo); approving takes a one-use token the dashboard page asks for. A plan without the mark, or that names a merge, deletion, force-push, message or post to someone, spending, sealed or held-out data or the objective, or is marked `--reaches-others`, is approved on its own.
 
 A job shows live on its dashboard card by printing lines to its log: `PROGRESS 60/300 loss 0.31 acc 0.87` draws a progress bar and one curve per name-number pair (a new pass starts where the step count goes back), and `VIEW plan/preds.png` shows that picture or `.html` page, reloaded each time the job rewrites it (the file must be inside a project folder the dashboard shows).
@@ -127,6 +129,8 @@ target/release/job install          # same as the installer, with this binary
 Settings: `~/.config/job/config.toml`; each key also has a `JOB_*` environment variable.
 
 Jobs waiting for memory start first come, first served, with one exception (`backfill`, `JOB_BACKFILL`; default `true`): while the first of them cannot start, a later job that fits now and whose `--eta` ends before the first one's expected start (reckoned from the running jobs' etas, and never moved later once reckoned) starts ahead of it. Nothing passes while a job holding memory has no eta, is past it, is paused or cannot be read, and a `--gpu` job does not pass while the GPU is in use. `backfill = false` keeps strict order.
+
+A waiting or just-started job is counted at 1.25 x the most memory (anon + shmem) its last 5 finished runs held: at least 256 MB, never above `--mem`, which stays the kill limit (`reserve_from_history`, `JOB_RESERVE_FROM_HISTORY`; default `true`). Runs match by command and folder (a git worktree under `.worktrees/REPO/NAME` counts as `REPO`), else by project and job name. A job with no such runs is counted as before; the memory guard is what records the figure.
 
 VPN uptime (WSL, optional): when your other machines need a VPN that runs as a Windows program, the dashboard can show how long it has been up (`Machine → Setup → Other machines`). Without this table nothing is read or shown.
 ```

@@ -140,3 +140,22 @@ fn table_is_well_formed() {
         assert_eq!(*kind == "action", *method == "POST", "{path}");
     }
 }
+
+/// The tests call the handler with a body in hand; the server reads one only for the routes `wants_body` names, so a route left out
+/// there answers every real request "bad json".
+#[test]
+fn the_server_reads_the_body_of_every_route_that_takes_one() {
+    let unread: Vec<&str> = ROUTES
+        .iter()
+        .filter(|r| r.method == "POST" && !r.body.is_empty())
+        .filter(|r| {
+            let loopback = job::web::http::Peer { addr: "127.0.0.1".parse().unwrap(), server_port: 1 };
+            let headers = [("Host", "127.0.0.1:1"), ("X-Requested-By", "jobs-dashboard")].map(|(a, b)| (a.to_string(), b.to_string())).to_vec();
+            let req = Req { method: "POST".into(), target: r.example.into(), headers: headers.clone(), content_length: Some(2), body: vec![], peer: Some(loopback) };
+            let hook = Req { headers: vec![("Host".into(), "127.0.0.1:1".into()), ("X-Job-Hook".into(), "1".into())], ..Req { method: "POST".into(), target: r.example.into(), headers, content_length: Some(2), body: vec![], peer: Some(loopback) } };
+            !job::web::routes::wants_body(&req) && !job::web::routes::wants_body(&hook)
+        })
+        .map(|r| r.path)
+        .collect();
+    assert!(unread.is_empty(), "{unread:?}");
+}

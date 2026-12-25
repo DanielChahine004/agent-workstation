@@ -9,6 +9,7 @@ use super::held::needs_ok;
 use super::register::{find_tree, main_checkout};
 use crate::core::record::JobRecord;
 use crate::run::control::reconcile;
+use crate::core::aside::{self, Change, Condition, Watch};
 use crate::core::config::Config;
 use crate::core::tree::{self, Step, Tree, TreeError};
 use crate::web::workspaces::project_objective;
@@ -135,12 +136,42 @@ fn add(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     Ok(0)
 }
 
+/// The change the `--aside-*` and `--watch` options ask for, if any.
+pub(crate) fn aside_change(p: &Parsed) -> Result<Option<Change>, String> {
+    let (until, event, back) = (p.val("aside_until"), p.val("aside_when"), p.val("aside_back"));
+    let watch = p.val("watch").map(Watch::parse).transpose()?;
+    match (until, event, back, watch) {
+        (None, None, None, None) => Ok(None),
+        (None, None, None, Some(w)) => Ok(Some(Change::Watch(w))),
+        (None, None, Some(why), None) => Ok(Some(Change::Back(why.to_string()))),
+        (_, _, Some(_), _) => Err("--aside-back goes alone".into()),
+        (u, e, None, w) => Ok(Some(Change::Put(Condition::from_parts(u, e)?, w))),
+    }
+}
+
+/// What `set` prints after an aside change.
+pub(crate) fn aside_said(id: &str, a: &aside::Aside) -> String {
+    match (&a.back, a.until, &a.when) {
+        (Some(why), ..) => format!("{id} is back: {why}"),
+        (None, Some(d), _) => format!("{id} is put aside until {}", d.label()),
+        (None, None, w) => format!("{id} is put aside until {}; watched by the {}", w.as_deref().unwrap_or_default(), if a.watch == Some(Watch::Session) { "session" } else { "user" }), // fallback: a checked record that is away has one of the two
+    }
+}
+
 fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     let id = p.id();
     let new = fields(p)?;
     let (clear_wait, clear_reply, clear_after) = (p.flag("clear_wait"), p.flag("clear_reply"), p.flag("clear_after"));
     if clear_after && new.contains_key("after") {
         return Err(fail("--after replaces the list and --clear-after removes it: give one"));
+    }
+    if let Some(change) = aside_change(p).map_err(fail)? {
+        if !new.is_empty() || clear_wait || clear_reply || clear_after {
+            return Err(fail("give the aside options on their own"));
+        }
+        let a = tree::set_aside(dir, id, change, crate::core::when::now()).map_err(fail)?;
+        println!("{}", aside_said(id, &a));
+        return Ok(0);
     }
     if new.is_empty() && !clear_wait && !clear_reply && !clear_after {
         return Err(fail("nothing to change"));
@@ -179,6 +210,9 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
             drop_key(o, "wait");
             drop_key(o, "options");
         }
+        if clear_wait || new.contains_key("wait") {
+            drop_key(o, "aside"); // it was said of the question that was there
+        }
         if new.contains_key("wait") && o.contains_key("reply") {
             return Err(TreeError::Refused("this step holds the user's reply, which would hide a new question: read it, then add --clear-reply".into()));
         }
@@ -197,14 +231,21 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
 fn flags(s: &Step) -> String {
     let marks = [(s.obj.contains_key("ok"), "ok"), (s.waiting(), "waiting"), (s.obj.contains_key("reply"), "answered")];
     let by = s.obj.get("ok").and_then(|ok| ok["by"].as_str());
-    marks
+    let today = aside::clock(crate::core::when::now()).map(|c| c.0);
+    let away = s.aside().filter(|a| today.as_ref().is_ok_and(|t| a.back_reason(*t).is_none()));
+    let away = away.map(|a| match (a.until, a.when) {
+        (Some(d), _) => format!(" [aside until {}]", d.label()),
+        (None, w) => format!(" [aside until {}]", w.unwrap_or_default()), // fallback: a checked record that is away has one of the two
+    });
+    let marks: String = marks
         .iter()
         .filter(|(on, _)| *on)
         .map(|(_, name)| match by.filter(|_| *name == "ok") {
             Some(by) => format!(" [ok: {by}]"),
             None => format!(" [{name}]"),
         })
-        .collect()
+        .collect();
+    marks + &away.unwrap_or_default() // fallback: a step that is not aside adds no mark
 }
 
 fn check_list(p: &Parsed) -> Res<()> {

@@ -44,6 +44,8 @@ pub struct View<'a> {
     pub held_of: &'a dyn Fn(&str) -> std::result::Result<u64, String>,
     /// Why the GPU may not be taken now (in use, or its use unknown); None: nothing has it open.
     pub gpu: Option<&'a str>,
+    /// How the waiters ahead are sized.
+    pub rule: memcheck::SizeRule,
 }
 
 /// A job whose end frees memory.
@@ -195,7 +197,7 @@ fn bar(w: &JobRecord, head: &Head, gpu_taken: bool, v: &View) -> Option<String> 
 
 /// The verdict for the live job `me`, one of `jobs`. The waiters before it are judged first, each as it would judge
 /// itself, and keep the memory they are due.
-pub fn decide(me: &JobRecord, need: &(u64, String), jobs: &[JobRecord], v: &View) -> Decision {
+pub fn decide(me: &JobRecord, need: &(memcheck::Reservation, String), jobs: &[JobRecord], v: &View) -> Decision {
     let (r, now) = (v.r, v.now);
     // fallback: an unreadable cgroup keeps its job's whole need reserved; `holder` refuses to pass on it
     let kept = memcheck::promised(jobs, me.id(), now, &|cg| (v.held_of)(cg).ok());
@@ -220,16 +222,16 @@ pub fn decide(me: &JobRecord, need: &(u64, String), jobs: &[JobRecord], v: &View
     let mut head: Option<Head> = None;
     let mut taken = 0u64;
     for w in &ahead {
-        let need_w = memcheck::need(w, jobs);
+        let need_w = memcheck::need(w, jobs, v.rule);
         let fits = memcheck::problem(w, r, &need_w, kept + taken).is_none();
         match &head {
-            None if fits => holders.push(Holder { name: name_of(w), free: Some(need_w.0), end: ends(&name_of(w), now, eta_of(w), now) }),
-            None => head = Some(Head { passed: Passed { id: w.id().to_string(), name: name_of(w) }, start: reserved(w, start_of(need_w.0, kept + taken, &holders, v)) }),
+            None if fits => holders.push(Holder { name: name_of(w), free: Some(need_w.0 .0), end: ends(&name_of(w), now, eta_of(w), now) }),
+            None => head = Some(Head { passed: Passed { id: w.id().to_string(), name: name_of(w) }, start: reserved(w, start_of(need_w.0 .0, kept + taken, &holders, v)) }),
             Some(h) if !fits || bar(w, h, gpu_busy, v).is_some() => continue,
             Some(_) => {}
         }
         if fits {
-            taken += need_w.0;
+            taken += need_w.0 .0;
             gpu_busy |= uses_gpu(w);
         }
     }
@@ -260,7 +262,7 @@ pub fn decide(me: &JobRecord, need: &(u64, String), jobs: &[JobRecord], v: &View
                 (None, Some(first)) => next_in_line(first),
                 (None, None) => unreachable!("with no one ahead nothing is taken, so a job that does not fit has its reason"),
             };
-            let when = match reserved(me, start_of(need.0, kept + taken, &holders, v)) {
+            let when = match reserved(me, start_of(need.0 .0, kept + taken, &holders, v)) {
                 Ok((at, _)) if at <= now => "its expected start has passed".into(),
                 Ok((at, on)) if on.is_empty() => format!("expected to start {}", in_time(at - now)),
                 Ok((at, on)) => format!("expected to start {}, when {} {}", in_time(at - now), on.join(", "), if on.len() == 1 { "ends" } else { "end" }),
@@ -304,7 +306,7 @@ mod tests {
         let me = jobs.iter().find(|j| j.id() == me).unwrap();
         // a cgroup the test did not list is gone: it holds nothing
         let held_of = |cg: &str| Ok(held.iter().find(|h| h.0 == cg).map_or(0, |h| h.1));
-        decide(me, &memcheck::need(me, jobs), jobs, &View { r: &r, now: NOW, held_of: &held_of, gpu: None })
+        decide(me, &memcheck::need(me, jobs, memcheck::SizeRule::Today), jobs, &View { r: &r, now: NOW, held_of: &held_of, gpu: None, rule: memcheck::SizeRule::Today })
     }
 
     fn line(v: Verdict) -> String {

@@ -2,6 +2,7 @@
 //! JSON object a line. The project's session writes it with `job wait-item`; the page's Done removes a line. Every write holds a
 //! lock on `plan/`, checks the whole file as it would be, and replaces it by rename.
 
+use super::aside::{self, Aside};
 use super::state::{create_dir_all, write_atomic, FileLock, Mode};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -45,6 +46,8 @@ pub struct Item {
     pub reaches_others: bool,
     /// When it was added, seconds since 1970.
     pub t: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside: Option<Aside>,
 }
 
 pub fn check(i: &Item) -> Result<(), String> {
@@ -63,6 +66,9 @@ pub fn check(i: &Item) -> Result<(), String> {
     }
     if !i.t.is_finite() {
         return Err("t must be a time in seconds".into());
+    }
+    if let Some(a) = &i.aside {
+        a.check()?;
     }
     Ok(())
 }
@@ -123,6 +129,10 @@ fn write(dir: &Path, change: impl FnOnce(&mut Vec<Item>) -> Result<(), ItemError
     let _lock = FileLock::acquire_dir(plan).map_err(ItemError::Io)?;
     let mut items = load(dir).map_err(ItemError::Invalid)?;
     change(&mut items)?;
+    let (today, _) = aside::clock(super::when::now()).map_err(ItemError::Invalid)?;
+    for a in items.iter_mut().filter_map(|i| i.aside.as_mut()) {
+        a.settle(today);
+    }
     let out: String = items.iter().map(|i| format!("{}\n", serde_json::to_string(i).expect("an item is JSON"))).collect();
     parse(&out).map_err(ItemError::Invalid)?;
     write_atomic(&path, out.as_bytes(), Mode::Default).map_err(ItemError::Io)
@@ -137,6 +147,23 @@ pub fn add(dir: &Path, item: Item) -> Result<(), ItemError> {
         items.push(item);
         Ok(())
     })
+}
+
+/// Put an item aside, say who watches for its event, or bring it back; `now` is unix time.
+pub fn set_aside(dir: &Path, id: &str, change: aside::Change, now: f64) -> Result<Aside, ItemError> {
+    if !dir.join(FILE).exists() {
+        return Err(ItemError::NoItem(id.to_string()));
+    }
+    let (today, at) = aside::clock(now).map_err(ItemError::Invalid)?;
+    let mut out = None;
+    write(dir, |items| {
+        let item = items.iter_mut().find(|i| i.id == id).ok_or_else(|| ItemError::NoItem(id.to_string()))?;
+        let new = aside::apply(item.aside.as_ref(), change, today, &at).map_err(ItemError::Invalid)?;
+        item.aside = Some(new.clone());
+        out = Some(new);
+        Ok(())
+    })?;
+    Ok(out.expect("a write that succeeded ran its change"))
 }
 
 pub fn done(dir: &Path, id: &str) -> Result<(), ItemError> {

@@ -2,6 +2,7 @@
 //! `trParse` (web/index.html) plus the fields `plan`, `decides`, `ok`, `wait`, `options`, `reply` and `after` (which the page
 //! ignores); the error wording is the page's. Every write holds a lock on the `plan/` folder itself (no lock file is left), checks the whole file as it would be, and replaces it by rename.
 
+use super::aside::{self, Aside};
 use super::batch::{self, Rev};
 use super::state::{create_dir_all, write_atomic, FileLock, Mode};
 use super::tap_only::{self, By};
@@ -36,6 +37,11 @@ impl Step {
     /// None for the root.
     pub fn parent(&self) -> Option<&str> {
         self.text("parent")
+    }
+
+    /// The step's `aside` record, when it has one.
+    pub fn aside(&self) -> Option<Aside> {
+        self.obj.get("aside").map(|v| aside::from_value(v).expect("a parsed step has a valid aside"))
     }
 
     /// Needs the user: a `wait` that no `reply` has answered.
@@ -154,7 +160,16 @@ fn check(o: &Map<String, Value>) -> Result<(), String> {
     if o.get("reply").is_some_and(|v| !(v.get("text").is_some_and(|t| short_text(t, REPLY_MAX)) && iso_time(v.get("at")))) {
         return Err(format!("\"reply\" must be {{\"text\": at most {REPLY_MAX} characters, \"at\": an ISO time}}"));
     }
+    if let Some(v) = o.get("aside") {
+        aside::from_value(v)?;
+    }
     Ok(())
+}
+
+/// Does this step ask something of the user: a `wait`, or a plan with no `ok`, until a `reply`.
+pub fn asks_user(o: &Map<String, Value>) -> bool {
+    let has = |k: &str| o.get(k).is_some_and(|v| !v.is_null());
+    !has("reply") && (has("wait") || (o.get("state").and_then(Value::as_str) == Some("planned") && !has("ok")))
 }
 
 /// The tree of a file's text, else `plan/tree.jsonl line N: what is wrong`.
@@ -306,9 +321,44 @@ fn write(dir: &Path, add: bool, change: impl FnOnce(Option<&Tree>) -> Result<(us
     } else {
         lines[line - 1] = new;
     }
+    settle_asides(&mut lines)?;
     let out = lines.join("\n");
     parse(&out).map_err(TreeError::Invalid)?;
     write_atomic(&path, out.as_bytes(), Mode::Default).map_err(TreeError::Io)
+}
+
+/// A date that has come is written as `back` on the next write of the file (readers treat it as back before that).
+fn settle_asides(lines: &mut [String]) -> Result<(), TreeError> {
+    let (today, _) = aside::clock(when::now()).map_err(TreeError::Invalid)?;
+    for raw in lines.iter_mut() {
+        if !raw.contains("\"aside\"") {
+            continue;
+        }
+        let Ok(Value::Object(mut o)) = serde_json::from_str(raw) else { continue }; // fallback: a line that is not an object fails the whole-file check that follows
+        let Some(mut a) = o.get("aside").and_then(|v| aside::from_value(v).ok()) else { continue }; // fallback: a bad record fails the whole-file check that follows
+        if a.settle(today) {
+            o.insert("aside".into(), json!(a));
+            *raw = Value::Object(o).to_string();
+        }
+    }
+    Ok(())
+}
+
+/// Put a step aside, say who watches for its event, or bring it back; `now` is unix time.
+pub fn set_aside(dir: &Path, id: &str, change: aside::Change, now: f64) -> Result<Aside, TreeError> {
+    let (today, at) = aside::clock(now).map_err(TreeError::Invalid)?;
+    let mut out = None;
+    update(dir, id, |o| {
+        if matches!(change, aside::Change::Put(..)) && !asks_user(o) {
+            return Err(TreeError::Refused(format!("step \"{id}\" asks nothing of the user: there is nothing to put aside")));
+        }
+        let old = o.get("aside").map(aside::from_value).transpose().map_err(TreeError::Invalid)?;
+        let new = aside::apply(old.as_ref(), change, today, &at).map_err(TreeError::Refused)?;
+        o.insert("aside".into(), json!(new));
+        out = Some(new);
+        Ok(())
+    })?;
+    Ok(out.expect("an update that succeeded ran its change"))
 }
 
 /// Append a step (the file and `plan/` are made for the first one).
@@ -399,6 +449,7 @@ fn set_ok(dir: &Path, id: &str, how: Approve, by: By) -> Result<(), TreeError> {
             ok["via"] = json!("voice");
         }
         o.insert("ok".into(), ok);
+        o.shift_remove("aside"); // it is answered
         Ok(())
     })
 }
@@ -427,6 +478,7 @@ pub fn answer(dir: &Path, id: &str, text: &str, by: By, voice_needs_tap: bool) -
             reply["cannot_be_undone"] = json!(true);
         }
         o.insert("reply".into(), reply);
+        o.shift_remove("aside"); // it is answered
         Ok(())
     })
 }

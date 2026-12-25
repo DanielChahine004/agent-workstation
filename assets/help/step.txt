@@ -1,5 +1,6 @@
 usage: job step add  --id ID --parent P --state S --short SHORT --title TITLE [field ...]
        job step set  ID [field ...] [--clear-wait] [--clear-reply]
+       job step set  ID --aside-until DATE | --aside-when TEXT [--watch session] | --watch WHO | --aside-back REASON
        job step list [--planned] [--waiting] [--answered] [--json]
        job step list --ready [--all] [--json]
        job step list --all [--json]
@@ -37,6 +38,13 @@ In set, --option, --fig, --run and --after replace the whole list; --clear-after
 decides; to become kept or dead it needs --result. A changed plan or decides removes ok. --wait on a
 step with a reply needs --clear-reply. Write a value that starts with - as --result=-3%.
 
+aside (alone in a set): an item the user put aside; it leaves "Waiting on you" until then.
+  --aside-until DATE  YYYY-MM-DD, after today; it comes back by itself at local midnight
+  --aside-when TEXT   the event waited for, at most 120 characters
+  --watch WHO         session: you can see that event yourself and will say when it happens; user: you cannot
+  --aside-back REASON it is back, marked with REASON (at most 60), e.g. "reported by the session"
+A new --wait or --clear-wait drops the aside.
+
 list:
   --ready   the approved planned steps whose every after step is kept; each other approved step
             with what it waits on
@@ -66,3 +74,5 @@ schema: the fields of a step (one JSON object a line). "session" writes through 
   runs     list of strings session  job ids
   note     string          session  path of a longer note
   date     YYYY-MM-DD      session  as the session gives it
+  aside    {"until"|"when", "watch", "at", "back"}  user and session  put aside: "until" a date, or "when" an
+                                    event with "watch" user or session; once back only "at" and "back" (why)

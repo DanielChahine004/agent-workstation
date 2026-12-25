@@ -101,6 +101,10 @@ pub static STEP_SET: Spec = Spec {
         o(&["--clear-after"], "clear_after", Kind::Flag),
         o(&["--clear-wait"], "clear_wait", Kind::Flag),
         o(&["--clear-reply"], "clear_reply", Kind::Flag),
+        o(&["--aside-until"], "aside_until", Kind::Value),
+        o(&["--aside-when"], "aside_when", Kind::Value),
+        o(&["--watch"], "watch", Kind::Value),
+        o(&["--aside-back"], "aside_back", Kind::Value),
     ],
     pos: &["id"],
     optional_pos: 0,
@@ -154,6 +158,21 @@ pub static WAIT_ITEM_ADD: Spec = Spec {
 };
 
 pub static WAIT_ITEM_DONE: Spec = Spec { cmd: "wait-item done", opts: &[HELP, o(&["--project"], "project", Kind::Value)], pos: &["id"], optional_pos: 0, remainder: false };
+
+pub static WAIT_ITEM_SET: Spec = Spec {
+    cmd: "wait-item set",
+    opts: &[
+        HELP,
+        o(&["--aside-until"], "aside_until", Kind::Value),
+        o(&["--aside-when"], "aside_when", Kind::Value),
+        o(&["--watch"], "watch", Kind::Value),
+        o(&["--aside-back"], "aside_back", Kind::Value),
+        o(&["--project"], "project", Kind::Value),
+    ],
+    pos: &["id"],
+    optional_pos: 0,
+    remainder: false,
+};
 
 pub static RUN: Spec = Spec {
     cmd: "run",

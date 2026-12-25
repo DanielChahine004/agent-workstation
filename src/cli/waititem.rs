@@ -1,9 +1,9 @@
-//! `job wait-item add|done`: a session's way to put something on the user's "Waiting on you" list (`core/waititem.rs`).
+//! `job wait-item add|set|done`: a session's way to put something on the user's "Waiting on you" list (`core/waititem.rs`).
 
-use super::args::{parse, Stop, WAIT_ITEM_ADD, WAIT_ITEM_DONE};
+use super::args::{parse, Stop, WAIT_ITEM_ADD, WAIT_ITEM_DONE, WAIT_ITEM_SET};
 use super::ctx::{Fail, Res};
 use super::help;
-use super::step::project;
+use super::step::{aside_change, aside_said, project};
 use crate::core::waititem::{self, Item, Kind};
 
 fn fail(m: impl std::fmt::Display) -> Fail {
@@ -14,12 +14,13 @@ pub fn cmd_wait_item(args: &[String]) -> Res<i32> {
     let spec = match args.first().map(String::as_str) {
         Some("add") => &WAIT_ITEM_ADD,
         Some("done") => &WAIT_ITEM_DONE,
+        Some("set") => &WAIT_ITEM_SET,
         Some("-h" | "--help") => {
             print!("{}", help::help("wait-item").expect("wait-item has a help text"));
             return Ok(0);
         }
         _ => {
-            eprint!("{}\njob wait-item: error: choose add or done\n", help::help("wait-item").expect("wait-item has a help text").split("\n\n").next().expect("a split has a first piece"));
+            eprint!("{}\njob wait-item: error: choose add, set or done\n", help::help("wait-item").expect("wait-item has a help text").split("\n\n").next().expect("a split has a first piece"));
             return Err(Fail::Code(2));
         }
     };
@@ -43,6 +44,12 @@ pub fn cmd_wait_item(args: &[String]) -> Res<i32> {
         println!("done {}", p.id());
         return Ok(0);
     }
+    if spec.cmd == "wait-item set" {
+        let change = aside_change(&p).map_err(fail)?.ok_or_else(|| fail("nothing to change"))?;
+        let a = waititem::set_aside(&dir, p.id(), change, crate::core::when::now()).map_err(fail)?;
+        println!("{}", aside_said(p.id(), &a));
+        return Ok(0);
+    }
     let (Some(kind), Some(title)) = (p.val("kind"), p.val("title")) else { return Err(fail("add needs --kind and --title")) };
     if !dir.join("correspondence.md").is_file() {
         return Err(fail(format!("{} has no correspondence.md, so the dashboard would never show the item", dir.display())));
@@ -56,7 +63,7 @@ pub fn cmd_wait_item(args: &[String]) -> Res<i32> {
             b.iter().map(|x| format!("{x:02x}")).collect()
         }
     };
-    let item = Item { id: id.clone(), kind: Kind::parse(kind).map_err(fail)?, title: title.to_string(), url: p.val("url").map(String::from), file: p.val("file").map(String::from), reaches_others: p.flag("reaches_others"), t };
+    let item = Item { id: id.clone(), kind: Kind::parse(kind).map_err(fail)?, title: title.to_string(), url: p.val("url").map(String::from), file: p.val("file").map(String::from), reaches_others: p.flag("reaches_others"), t, aside: None };
     waititem::add(&dir, item).map_err(fail)?;
     println!("added {id}");
     Ok(0)

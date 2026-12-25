@@ -1,5 +1,6 @@
 //! Shared base: config, state files, job records, time.
 
+pub mod aside;
 pub mod away;
 pub mod batch;
 pub mod config;

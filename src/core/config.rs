@@ -97,6 +97,8 @@ pub struct Config {
     pub vpn: Option<VpnConfig>,
     /// A job that ends in time may pass a waiter that cannot start yet (`run::backfill`); false: strict first come first served.
     pub backfill: bool,
+    /// A job is sized at 1.25 x the most its last runs held (`run::memcheck::need`); false: at `--mem`, else the older estimate.
+    pub reserve_from_history: bool,
     /// A weighty act asked by voice waits for the user's tap, a question naming a hard-to-undo act needs the tap, and step
     /// approval, a waiting item's Done and the switch "Answer by voice" are closed to voice (`voice_acts_need_tap`; default
     /// false: the spoken yes is enough).
@@ -198,6 +200,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("sealed_rule", "JOB_SEALED_RULE", Kind::Path),
     ("voice_call_url", "JOB_VOICE_CALL_URL", Kind::Str),
     ("backfill", "JOB_BACKFILL", Kind::Bool),
+    ("reserve_from_history", "JOB_RESERVE_FROM_HISTORY", Kind::Bool),
     ("voice_acts_need_tap", "JOB_VOICE_ACTS_NEED_TAP", Kind::Bool),
     ("session_needs_go", "JOB_SESSION_NEEDS_GO", Kind::Bool),
     ("session_auto_per_hour", "JOB_SESSION_AUTO_PER_HOUR", Kind::U32),
@@ -416,6 +419,8 @@ impl Config {
             vpn: vpn_table(&table, file_name)?,
             // fallback: optional config key: absent means its documented default (on)
             backfill: t.bool("backfill")?.unwrap_or(true),
+            // fallback: optional config key: absent means its documented default (on)
+            reserve_from_history: t.bool("reserve_from_history")?.unwrap_or(true),
             // fallback: optional config key: absent means its documented default (the spoken yes is enough)
             voice_acts_need_tap: t.bool("voice_acts_need_tap")?.unwrap_or(false),
             // fallback: optional config key: absent means its documented default (a proposed session starts by itself)
@@ -789,9 +794,10 @@ mod tests {
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
                     backups_dir=\"/bd\"\nbackups_keep=3\nmachines_file=\"/m.toml\"\n\
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
-                    apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\nbackfill=false\n\
+                    apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\nbackfill=false\nreserve_from_history=false\n\
                     voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\n";
-        assert_eq!(KEYS.len(), 48);
+        assert_eq!(KEYS.len(), 49);
+        assert!(!cfg(Some(file), &[HOME]).unwrap().reserve_from_history && cfg(None, &[HOME]).unwrap().reserve_from_history);
         assert!(!cfg(Some(file), &[HOME]).unwrap().backfill);
         assert!(cfg(None, &[HOME]).unwrap().backfill);
         assert!(cfg(None, &[HOME, ("JOB_BACKFILL", "no")]).unwrap_err().to_string().contains("key `backfill`"));

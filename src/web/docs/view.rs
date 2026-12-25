@@ -2,6 +2,8 @@
 //! `doc_dir`, `DocView`, `doc_img_stamps`, `session_homes`).
 
 use crate::core::batch;
+use crate::core::aside::{Aside, AsideDate};
+use crate::core::tree;
 use crate::core::waititem;
 use super::files::{doc_read, DocError};
 use super::text::{doc_lines, head_of, session_marker};
@@ -393,13 +395,17 @@ pub fn snapshot(st: &mut ViewState, env: &ViewEnv) -> Result<(String, Vec<Value>
             }
         }
         // the tree's steps that wait on the user (an unanswered `wait`, a plan not yet approved): the card's "waiting" pill counts them with the file's items
+        // what the user put aside is left out of both lists and listed under `aside`; a date that has come needs no write
+        let today = AsideDate::on(env.now, &crate::core::when::local_zone()).map_err(Error::Parse)?;
+        let mut aside: Vec<Value> = vec![];
         match waititem::load(&d) {
-            Ok(items) if items.is_empty() => {
-                m.remove("wait_items");
-                m.remove("wait_items_error");
-            }
             Ok(items) => {
-                m.insert("wait_items".into(), json!(items));
+                let items = items_waiting(items, today, &mut aside);
+                if items.is_empty() {
+                    m.remove("wait_items");
+                } else {
+                    m.insert("wait_items".into(), json!(items));
+                }
                 m.remove("wait_items_error");
             }
             Err(why) => {
@@ -407,13 +413,18 @@ pub fn snapshot(st: &mut ViewState, env: &ViewEnv) -> Result<(String, Vec<Value>
                 m.insert("wait_items_error".into(), json!(why));
             }
         }
-        let steps = if has_tree { tree_waits(&d.join("plan").join("tree.jsonl")) } else { vec![] };
+        let steps = if has_tree { tree_waits(&d.join("plan").join("tree.jsonl"), today, &mut aside) } else { vec![] };
         if steps.is_empty() {
             m.remove("tree_wait");
             m.remove("tree_steps");
         } else {
             m.insert("tree_wait".into(), json!(steps.len()));
             m.insert("tree_steps".into(), json!(steps)); // the Map's "waiting on you" list
+        }
+        if aside.is_empty() {
+            m.remove("aside");
+        } else {
+            m.insert("aside".into(), json!(aside));
         }
         // when the tree was last edited: the card's "last changed" time counts it with the file's sections
         // fallback: a tree file that just went, or cannot be read, has no time; the map shows a read error
@@ -522,10 +533,47 @@ impl Homes {
     }
 }
 
-/// The steps of a tree file that wait on the user: a `wait`, or a planned step with no `ok` (its Approve tap), until a `reply`. The same
-/// rule as the page's `trWaits`. Read on each status, as the tree flag is; a line that is not JSON counts nothing here (the map names
-/// the bad line). Each is `{id, q, ask}`: its question, and whether it asks for an answer rather than a word on its plan.
-fn tree_waits(path: &std::path::Path) -> Vec<Value> {
+/// The `aside` row of a record that is away on `today`; else None, with the reason it came back when it was put aside.
+fn aside_row(a: Option<Aside>, today: AsideDate, kind: &str, id: &str, what: &str) -> (Option<Value>, Option<String>) {
+    let Some(a) = a else { return (None, None) };
+    if let Some(why) = a.back_reason(today) {
+        return (None, Some(why));
+    }
+    let mut row = json!({"t": kind, "id": id, "what": what});
+    match a.until {
+        Some(d) => row["until"] = json!(d.label()),
+        None => {
+            row["when"] = json!(a.when);
+            row["watch"] = json!(a.watch);
+        }
+    }
+    (Some(row), None)
+}
+
+/// The items that wait on `today`, a returned one marked `back`; those put aside go to `aside`.
+fn items_waiting(items: Vec<waititem::Item>, today: AsideDate, aside: &mut Vec<Value>) -> Vec<Value> {
+    items
+        .into_iter()
+        .filter_map(|mut i| {
+            let (away, back) = aside_row(i.aside.take(), today, "item", &i.id, &i.title);
+            if let Some(row) = away {
+                aside.push(row);
+                return None;
+            }
+            let mut row = json!(i);
+            if let Some(why) = back {
+                row["back"] = json!(why);
+            }
+            Some(row)
+        })
+        .collect()
+}
+
+/// The steps of a tree file that wait on the user (`tree::asks_user`, the same rule as the page's `trWaits`). Read on each status, as
+/// the tree flag is; a line that is not JSON counts nothing here (the map names the bad line). Each is `{id, q, ask}`: its question,
+/// and whether it asks for an answer rather than a word on its plan; `back` when it was put aside and has returned. A step that is put
+/// aside on `today` goes to `aside` instead.
+fn tree_waits(path: &std::path::Path, today: AsideDate, aside: &mut Vec<Value>) -> Vec<Value> {
     // fallback: an unreadable file counts no waiting step; the map shows the read error
     let text = std::fs::read_to_string(path).unwrap_or_default();
     text.lines()
@@ -533,17 +581,25 @@ fn tree_waits(path: &std::path::Path) -> Vec<Value> {
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter_map(|o| {
             let has = |k: &str| o.get(k).is_some_and(|v| !v.is_null());
-            let waits = !has("reply") && (has("wait") || (o["state"] == "planned" && !has("ok")));
+            let step = o.as_object().filter(|s| tree::asks_user(s))?;
             let q = ["question", "short", "title", "id"].iter().find_map(|k| o[*k].as_str());
-            if !waits {
+            // fallback: a bad record hides nothing; the map names the bad line
+            let record = step.get("aside").and_then(|v| crate::core::aside::from_value(v).ok());
+            // fallback: a step with no id or title is named by the map's error; its row shows empty text
+            let (away, back) = aside_row(record, today, "step", o["id"].as_str().unwrap_or_default(), q.unwrap_or_default());
+            if let Some(row) = away {
+                aside.push(row);
                 return None;
             }
             let mut row = json!({"id": o["id"], "q": q, "ask": has("wait")});
             // a plan to approve carries what its row shows, what the tap sends back, and whether the batch tap may take it
-            if let Some(step) = o.as_object().filter(|_| !has("wait")) {
+            if !has("wait") {
                 row["decides"] = o["decides"].clone();
                 row["rev"] = json!(batch::rev(step).0);
                 row["batch"] = json!(batch::why_not(step).is_none());
+            }
+            if let Some(why) = back {
+                row["back"] = json!(why);
             }
             Some(row)
         })
@@ -578,5 +634,25 @@ mod tests {
         assert_eq!(a["missing.png"], "");
         assert!(!b["p.png"].as_str().unwrap().is_empty(), "the other project's photo has its stamp");
         assert_eq!(b["missing.png"], "");
+    }
+
+    #[test]
+    fn a_put_aside_date_item_leaves_the_counts_until_its_day_and_returns_marked() {
+        let d = scratch("aside-view");
+        std::fs::create_dir_all(d.join("plan")).unwrap();
+        let day = |s: &str| AsideDate::try_from(s.to_string()).unwrap();
+        let aside = r#""aside":{"until":"2027-02-01","at":"2026-12-26T09:00:00+11:00"}"#;
+        std::fs::write(d.join("plan/tree.jsonl"), format!("{{\"id\":\"a\",\"wait\":\"May it?\",\"question\":\"May it?\",{aside}}}\n")).unwrap();
+        let items = waititem::parse(&format!("{{\"id\":\"i\",\"kind\":\"review\",\"title\":\"Read it\",\"reaches_others\":false,\"t\":1.0,{aside}}}\n")).unwrap();
+        for (today, waiting, mark) in [("2027-01-31", 0, None), ("2027-02-01", 1, Some("1 Feb"))] {
+            let mut away = vec![];
+            let steps = tree_waits(&d.join("plan/tree.jsonl"), day(today), &mut away);
+            let rows = items_waiting(items.clone(), day(today), &mut away);
+            assert_eq!((steps.len(), rows.len(), away.len()), (waiting, waiting, 2 - 2 * waiting), "{today}");
+            for r in steps.iter().chain(&rows) {
+                assert_eq!(r["back"].as_str(), mark, "{today}");
+                assert!(r.get("aside").is_none(), "{r}");
+            }
+        }
     }
 }
