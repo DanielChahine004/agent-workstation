@@ -146,6 +146,119 @@ fn assignment(w: &str) -> bool {
     re(&R, r"^[A-Za-z_]\w*=").is_match(w)
 }
 
+/// Words that open a loop, condition or group: the command follows them.
+const OPENERS: [&str; 8] = ["do", "then", "else", "elif", "if", "while", "until", "{"];
+/// Commands that are never what a job is for, besides [`SETUP`]; `for`, `case` and `select` head a list of words, not a program.
+const NEVER: [&str; 24] = ["for", "case", "select", "done", "fi", "esac", "}", "printf", "eval", "wait", "sleep", "false", "[", "[[", "test", "local", "declare", "readonly", "read", "shopt", "exit", "return", "break", "continue"];
+
+/// One command of a shell line: the byte ranges of its words, and whether a `(` opened a group before it.
+struct Cmd {
+    words: Vec<(usize, usize)>,
+    grouped: bool,
+}
+
+/// The commands of a shell line in order, split at `;`, newlines, `&&`, `||`, `|`, `&` and parentheses that stand outside
+/// quotes and `$(...)`; comments are left out. None for a line with an unclosed quote.
+fn commands(line: &str) -> Option<Vec<Cmd>> {
+    let b = line.as_bytes();
+    let mut out: Vec<Cmd> = Vec::new();
+    let mut cmd = Cmd { words: Vec::new(), grouped: false };
+    let (mut start, mut quote, mut depth, mut i) = (None, None, 0usize, 0);
+    while i < b.len() {
+        let c = b[i];
+        if let Some(q) = quote {
+            if c == b'\\' && q != b'\'' {
+                i += 1;
+            } else if c == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        let prev = i.checked_sub(1).map(|j| b[j]);
+        let next = b.get(i + 1).copied();
+        let redirect = c == b'&' && (matches!(prev, Some(b'>' | b'<')) || next == Some(b'>'));
+        // `$(`, `<(` and `((` stay inside their word, as does all they hold
+        let opens = c == b'(' && (depth > 0 || matches!(prev, Some(b'$' | b'<' | b'>')) || next == Some(b'('));
+        let splits = depth == 0 && !opens && !redirect && matches!(c, b';' | b'\n' | b'|' | b'&' | b'(' | b')');
+        if splits || (depth == 0 && matches!(c, b' ' | b'\t' | b'\r')) {
+            if let Some(s) = start.take() {
+                cmd.words.push((s, i));
+            }
+            if splits {
+                // `name()` defines a function: the name runs nothing
+                if c == b'(' && next == Some(b')') {
+                    cmd.words.clear();
+                }
+                let grouped = c == b'(';
+                if !cmd.words.is_empty() {
+                    out.push(std::mem::replace(&mut cmd, Cmd { words: Vec::new(), grouped }));
+                } else {
+                    cmd.grouped |= grouped;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'#' && start.is_none() {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        start.get_or_insert(i);
+        match c {
+            b'\'' | b'"' | b'`' => quote = Some(c),
+            b'\\' => i += 1,
+            b'(' if opens => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if let Some(s) = start {
+        cmd.words.push((s, b.len()));
+    }
+    if !cmd.words.is_empty() {
+        out.push(cmd);
+    }
+    Some(out)
+}
+
+/// The text of the first command of a shell line that runs a program, past keywords, builtins and assignments, and whether a
+/// loop, condition or group stands before it. None when the line has no such command.
+fn first_program(line: &str) -> Option<(&str, bool)> {
+    let mut nested = false;
+    for cmd in commands(line)? {
+        nested |= cmd.grouped;
+        let words: Vec<&str> = cmd.words.iter().map(|&(a, z)| &line[a..z]).collect();
+        let mut k = 0;
+        while let Some(&w) = words.get(k) {
+            if OPENERS.contains(&w) || w == "!" {
+                nested = true;
+            } else if w == "time" || w == "exec" {
+                while words.get(k + 1).is_some_and(|x| x.starts_with('-')) {
+                    k += 1;
+                }
+            } else if !assignment(w) {
+                break;
+            }
+            k += 1;
+        }
+        let Some(&head) = words.get(k) else { continue };
+        nested |= matches!(head, "for" | "case" | "select");
+        if NEVER.contains(&head) || SETUP.contains(&head) || head.starts_with(['<', '>']) || head.starts_with("((") {
+            continue;
+        }
+        let end = cmd.words.last().expect("a command has words").1;
+        return Some((&line[cmd.words[k].0..end], nested));
+    }
+    None
+}
+
 /// Name of the first real step of a compound command (`cd x && python fit.py` -> `fit.py`), as Python's `job_name`.
 pub fn job_name(cmd: &str) -> String {
     // Python: an unbalanced quote leaves `t` empty and the name comes from the split on `;` / `&&` / `||`.
@@ -159,6 +272,15 @@ pub fn job_name(cmd: &str) -> String {
     if t.len() >= 3 && ["bash", "sh", "zsh"].contains(&path_name(&t[0])) && ["-c", "-lc", "-ec"].contains(&t[1].as_str()) {
         return job_name(&t[2]);
     }
+    if let Some((program, nested)) = first_program(cmd) {
+        let name = step_name(program);
+        // a loop, condition or group does several things: the program alone names it, without a subcommand word
+        return match name.split_once(' ') {
+            Some((first, _)) if nested && name != "python -c" => first.to_string(),
+            _ => name,
+        };
+    }
+    // only shell words: the name is made as before
     static SPLIT: OnceLock<Regex> = OnceLock::new();
     static ASSIGN: OnceLock<Regex> = OnceLock::new();
     let parts: Vec<&str> = re(&SPLIT, r"\s*(?:;|&&|\|\|)\s*").split(cmd).filter(|x| !x.trim().is_empty()).collect();
@@ -528,6 +650,41 @@ mod tests {
     }
 
     #[test]
+    fn name_of_a_shell_line_is_its_first_program() {
+        // Command shapes from real job logs; each expected name is the first program the line runs, read off the line.
+        let cross = r#"bash -c 'export PATH=$HOME/.cargo/bin:$HOME/.local/share/zigenv/bin:$PATH; rc=0; for t in aarch64-apple-darwin x86_64-apple-darwin; do echo "== $t"; cargo-zigbuild clippy --target $t --all-targets -- -D warnings || rc=1; done; echo "mac rc=$rc"; cargo clippy --all-targets -- -D warnings; echo "linux clippy rc=$?"; cargo test --locked --no-fail-fast --test lint; echo "test rc=$?"; exit $rc'"#;
+        assert_eq!(job_name(cross), "cargo-zigbuild");
+    }
+
+    #[test]
+    fn name_of_a_repeat_loop() {
+        assert_eq!(job_name(r#"bash -c 'for i in $(seq 1 20); do cargo test --test systemd_e2e 2>&1 | grep -E "^test result|panicked|error" ; done'"#), "cargo");
+    }
+
+    #[test]
+    fn name_of_a_timed_group() {
+        assert_eq!(job_name(r#"bash -c '{ time pixi run pytest -q -m '"'"'not slow'"'"' -n 8 ; } > /tmp/x1.log 2>&1'"#), "pytest");
+    }
+
+    #[test]
+    fn name_of_a_subshell() {
+        assert_eq!(job_name(r#"bash -c '(uptime; for c in 1_1 6_12; do ./build/demo_cpu --case case_${c}.bin | grep -E "^TIME"; done; uptime) 2>&1 | tee run.log'"#), "uptime");
+    }
+
+    #[test]
+    fn name_of_a_wait_loop() {
+        assert_eq!(job_name("bash -c 'while pgrep -f mkbuild.sh >/dev/null; do sleep 5; done'"), "pgrep");
+    }
+
+    #[test]
+    fn name_past_comments_tests_and_quoted_separators() {
+        assert_eq!(job_name("# a note\nif [ -f x ]; then exec ./run.sh 'a;b'; fi"), "run.sh");
+        assert_eq!(job_name("cd x && cargo test"), "cargo test");
+        // nothing but shell words: the name stays as it was
+        assert_eq!(job_name(r#"bash -c 'for i in $(seq 1 60); do echo "PROGRESS $i/60"; sleep 10; done'"#), "for");
+    }
+
+    #[test]
     fn name_of_only_skipped_words_is_unchanged() {
         assert_eq!(job_name("-e engine"), "-e engine");
         assert_eq!(job_name("-e engine env"), "-e engine");
@@ -608,5 +765,13 @@ mod tests {
         assert_eq!(k("failed", None, json!(-15), None, true), Some("broke"));
         assert_eq!(k("failed", None, json!(null), None, true), Some("broke"));
         assert_eq!(k("failed", None, json!(1), Some("timeout 5 bash -c 'ctest -R a'"), false), Some("check"));
+    }
+
+    #[test]
+    #[ignore]
+    fn zz_count_names() {
+        let cmds: Vec<String> = serde_json::from_str(&std::fs::read_to_string(std::env::var("NAMES_IN").unwrap()).unwrap()).unwrap();
+        let names: Vec<String> = cmds.iter().map(|c| job_name(c)).collect();
+        std::fs::write(std::env::var("NAMES_OUT").unwrap(), serde_json::to_string(&names).unwrap()).unwrap();
     }
 }
