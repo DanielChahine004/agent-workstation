@@ -29,6 +29,15 @@ def rec(t, question, choice, holds=True, outcome="answered"):
                 challenger=[{"holds": True, "fault": ""}] if holds else [{"holds": False, "fault": "No size was measured."}, {"holds": True, "fault": ""}])
 
 
+def wait_until(pg, cond, what, secs=30):
+    """Wait for `cond()`, which may read the server's files; the page keeps running meanwhile. A fixed sleep failed on a loaded machine."""
+    end = time.time() + secs
+    while not cond():
+        if time.time() > end:
+            raise AssertionError(f"never happened within {secs} s: {what}")
+        pg.wait_for_timeout(100)
+
+
 def run(br, a, tmp, width, height):
     d = tmp / str(width)
     state, code = d / "state", d / "Code"
@@ -71,9 +80,11 @@ def run(br, a, tmp, width, height):
         rep["on_until_8am"] = [first["on"], lt.tm_hour, lt.tm_min, 0 < first["until"] - time.time() <= 24 * 3600]
         pg.click(card + ' [data-lp="time"][data-k="4h"]')
         pg.wait_for_function(f"""!document.querySelector('{card} [data-lp="time"]')""", timeout=10000)
-        time.sleep(1.5)
-        rep["until_4h"] = abs(loops()["until"] - time.time() - 4 * 3600) < 60
-        rep["until_text"] = pg.inner_text(until) == "until {}:{:02d}".format(*time.localtime(loops()["until"])[3:5])
+        in_4h = lambda: abs(loops()["until"] - time.time() - 4 * 3600) < 60
+        shown = lambda: pg.inner_text(until) == "until {}:{:02d}".format(*time.localtime(loops()["until"])[3:5])
+        wait_until(pg, in_4h, "the server took the 4 h end time")
+        wait_until(pg, shown, "the card shows the new end time")
+        rep["until_4h"], rep["until_text"] = in_4h(), shown()
 
         now = time.time()
         recs = [rec(now, "Show loop passes as a number or a bar?", "A bar with both numbers"), rec(now, "Read job logs in the old format?", "Yes, read old and new"),
@@ -136,7 +147,7 @@ def run(br, a, tmp, width, height):
 
         pg.click(sw)
         pg.wait_for_function(f"""document.querySelector('{sw}').getAttribute('aria-checked') === 'false'""", timeout=10000)
-        time.sleep(2)
+        wait_until(pg, lambda: not loops()["on"], "the server took the switch off")
         rep["off"] = [loops()["on"], pg.get_attribute(sw, "aria-checked")]
         pg.click(head)
         pg.wait_for_selector(sw, state="hidden", timeout=5000)

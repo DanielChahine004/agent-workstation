@@ -237,6 +237,16 @@ def compare_one(rec, gold, is_status):
     return out, missing
 
 
+def tail_lines(skipped, differ):
+    """The closing lines, `skipped` [(request, route number, why)] and `differ` [(request, lines)]: each count with its names,
+    and the differing requests last, so a caller that shows only the tail (a gate) still names them."""
+    names = [f"{nm} (route {n})" if why == "not yet built" else f"{nm} (route {n}: {why})" for nm, n, why in skipped]
+    out = [f"requests not yet built: {len(names)}" + (": " + ", ".join(names) if names else "")]
+    if differ:
+        out.append(f"DIFFERENT in {len(differ)}: " + ", ".join(nm for nm, _ in differ))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--server-cmd", default=os.environ.get("COMPAT_SERVER_CMD"), required=not os.environ.get("COMPAT_SERVER_CMD"))
@@ -411,10 +421,6 @@ def main():
     for nm, n, got, want in results["dropped"]:
         if got != want:
             results["differ"].append((nm + f" (dropped route {n})", [f"answered {got}, a dropped route answers {want}"]))
-    skipped = results["skipped"]
-    by = {}
-    for nm, n, why in skipped:
-        by.setdefault("not yet built", []).append(f"{nm} (route {n})" if why == "not yet built" else f"{nm} (route {n}: {why})")
     nd = len(results["dropped"])
     print(f"strict files: {len(results['match'])} match, {len(results['differ'])} differ")
     print(f"dropped routes: {nd} requests sent, {sum(1 for _, _, g, w in results['dropped'] if g == w)} answered as a fallthrough should (404, or 403 for a foreign Host)")
@@ -423,7 +429,7 @@ def main():
     print(f"status keys the golden has and the Rust server does not send: {len(status_missing)}")
     for why in ("dropped", "not yet built"):
         print(f"  {why}: " + ", ".join(sorted(k for k, w in status_missing.items() if w == why)))
-    print(f"requests not yet built: {len(by.get('not yet built', []))}")
+    print("\n".join(tail_lines(results["skipped"], results["differ"])))
     sys.exit(3 if results["differ"] else 0)
 
 

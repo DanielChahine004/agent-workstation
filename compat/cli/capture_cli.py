@@ -239,6 +239,14 @@ def diff_steps(a, b):
     return out
 
 
+def userns_note(steps, uid_map):
+    """The closing line for a run whose `job` was refused its test jobs' counters from inside a user namespace, else None."""
+    if uid_map.split() == ["0", "0", "4294967295"] or not any("(process io counters)" in s["stderr"] for s in steps):
+        return None
+    return ("CAUSE this run is in a user namespace (a job that hides held-out folders from itself), so /proc/PID/io of the test jobs, "
+            "which run outside it, is refused: move such folders out of the project (`job show` of this job lists them) and run again")
+
+
 def strict_steps(path):
     """None = every step is strict, else the set of strict step names (compat/strict.toml, `[cli] strict`)."""
     s = tomllib.loads(Path(path).read_text()).get("cli", {}).get("strict")
@@ -362,6 +370,10 @@ def main():
             hard = strict is None or name is None or name in strict
             print(("DIFF " if hard else "NOT-YET ") + line)
             failed = failed or hard
+        uid_map = Path("/proc/self/uid_map")
+        note = userns_note(result["steps"], uid_map.read_text()) if diffs and uid_map.exists() else None
+        if note:
+            print(note)
     sys.exit(1 if failed else 0)
 
 

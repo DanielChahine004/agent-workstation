@@ -110,6 +110,7 @@ def run(job, br, width, shots, want):
             pg.wait_for_selector('#tr-node [data-tr="ok"]', timeout=8000)
             want("ok" not in step(t, "alpha", "p3"), f"{width}: a one-at-a-time row opens its step and approves nothing")
             want(not errors, f"{width}: no JavaScript error: {errors}")
+            pg.unroute_all(behavior="wait")   # a status poll still in add_question would read a response the close has dropped
             ctx.close()
         finally:
             srv.terminate()
