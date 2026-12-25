@@ -1573,11 +1573,13 @@ mod tests {
         assert_eq!(all_jobs(&f.state).unwrap().jobs.len(), 1);
     }
 
+    // These records say `force_mem`: the runner reads this machine's free memory, and a runner with under 6 GB free
+    // (a GitHub Mac) would wait for it for ever. The reservation and the guard do not read the flag.
     #[test]
     fn a_job_with_history_is_started_at_what_past_runs_held() {
         let f = fx("exec_history");
         f.submit(B, "true", json!({"state": "done", "mem_limit": "6G", "name": "gate", "held_peak": 1u64 << 30, "ended": 5.0}));
-        f.submit(A, "true", json!({"mem_limit": "6G", "name": "gate"}));
+        f.submit(A, "true", json!({"mem_limit": "6G", "name": "gate", "force_mem": true}));
         run(&f.ctx(), A, &Stop::default()).unwrap();
         let r = f.rec(A);
         assert_eq!((r.i64("mem_need"), r.i64("mem_reserve")), (Some(6 << 30), Some(5 << 28)), "{}", r.to_text());
@@ -1586,7 +1588,7 @@ mod tests {
         // the switch off: as before
         let f = fx_env("exec_history_off", &[("JOB_RESERVE_FROM_HISTORY", "false")]);
         f.submit(B, "true", json!({"state": "done", "mem_limit": "6G", "name": "gate", "held_peak": 1u64 << 30, "ended": 5.0}));
-        f.submit(A, "true", json!({"mem_limit": "6G", "name": "gate"}));
+        f.submit(A, "true", json!({"mem_limit": "6G", "name": "gate", "force_mem": true}));
         run(&f.ctx(), A, &Stop::default()).unwrap();
         assert_eq!((f.rec(A).i64("mem_reserve"), f.rec(A).get("mem_reserve_why")), (Some(6 << 30), None), "{}", f.rec(A).to_text());
     }
@@ -1596,7 +1598,7 @@ mod tests {
         const G: u64 = 1 << 30;
         let mut f = fx_env(name, &[("JOB_RESERVE_FROM_HISTORY", switch)]);
         f.submit(B, "true", json!({"state": "done", "mem_limit": "6G", "name": "gate", "held_peak": G, "ended": 5.0}));
-        f.submit(A, "true", json!({"mem_limit": "6G", "name": "gate"}));
+        f.submit(A, "true", json!({"mem_limit": "6G", "name": "gate", "force_mem": true}));
         run(&f.ctx(), A, &Stop::default()).unwrap();
         let now = when::now();
         f.state.update_job(A, |r| {
