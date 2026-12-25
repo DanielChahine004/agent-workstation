@@ -513,3 +513,62 @@ fn a_label_that_is_not_a_question_is_refused() {
     refused(&d, &["step", "add", "--id", "r", "--parent", "none", "--state", "kept", "--short", "Edge fix", "--title", "The root", "--result", "works"], "short question");
 }
 
+
+/// The reported case (25 Dec 2026): a planned, approved step whose run had been going for hours was listed as ready. A step
+/// with a live run, or a held run that may start by itself, is not ready; a held run that needs the user's Start, an ended
+/// run and a run of another project's step of the same id change nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_list_ready_leaves_out_a_step_with_a_run() {
+    let home = scratch("ready-run");
+    let (a, b) = (home.join("Code/a"), home.join("Code/b"));
+    let steps = [vec![root()], ["live", "auto", "ask", "ended", "other", "wt"].map(|id| step_after(id, true, &[])).to_vec()].concat();
+    for d in [&a, &b] {
+        std::fs::create_dir_all(d).unwrap();
+        put_tree(d, &steps);
+        git(d, &["init", "-q"]);
+        git(d, &["add", "."]);
+        git(d, &["commit", "-qm", "tree"]);
+    }
+    git(&a, &["worktree", "add", "-q", "-b", "side", "../a-wt"]);
+    let posix = |dir: &Path, args: &[&str]| {
+        let o = common::job_in_home(&home).current_dir(dir).env("JOBS_STATE", home.join("state")).env("JOB_BACKEND", "posix").env("JOBRS_TEST_UNITS", "1").env("JOB_BY", "tree-test").args(args).output().expect("run job");
+        assert!(o.status.success(), "{args:?}: {}", said(&o));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let run = |dir: &Path, step: &str, extra: &[&str], cmd: &[&str]| {
+        let args = [&["run", "--why", "ready test", "--step", step, "--eta", "1m", "--mem", "100M"][..], extra, &["--"], cmd].concat();
+        posix(dir, &args).split_whitespace().next().expect("job run prints the id").to_string()
+    };
+    let live = run(&a, "live", &[], &["sleep", "120"]);
+    let auto = run(&a, "auto", &["--hold", "--auto-ok"], &["true"]);
+    run(&a, "ask", &["--hold"], &["true"]);
+    let ended = run(&a, "ended", &[], &["true"]);
+    posix(&a, &["wait", &ended]);
+    let other = run(&b, "other", &[], &["sleep", "120"]);
+    let wt = run(&home.join("Code/a-wt"), "wt", &[], &["sleep", "120"]);
+
+    let out = posix(&a, &["step", "list", "--ready"]);
+    let all = posix(&a, &["step", "list", "--ready", "--all"]);
+    let json: Value = serde_json::from_str(&posix(&a, &["step", "list", "--ready", "--json"])).unwrap();
+    for id in [&live, &other, &wt] {
+        posix(&a, &["stop", "--force", id]);
+    }
+    let block_a: Vec<&str> = all.lines().skip_while(|l| *l != "a").skip(1).take_while(|l| l.starts_with("  ")).map(str::trim_start).collect();
+    for lines in [out.lines().collect::<Vec<_>>(), block_a] {
+        let line = |id: &str| *lines.iter().find(|l| l.split_whitespace().next() == Some(id)).unwrap_or_else(|| panic!("no {id} in {lines:?}"));
+        for id in ["ask", "ended", "other"] {
+            assert!(!line(id).contains("run "), "{id} is ready: {lines:?}");
+        }
+        assert!(line("live").ends_with(&format!("run {live} is going (running)")), "{lines:?}");
+        assert!(line("auto").ends_with(&format!("run {auto} is going (held)")), "{lines:?}");
+        assert!(line("wt").ends_with(&format!("run {wt} is going (running)")), "{lines:?}");
+        // the ready ones come first
+        let order: Vec<&str> = lines.iter().map(|l| l.split_whitespace().next().unwrap()).collect();
+        assert_eq!(order, ["ask", "ended", "other", "live", "auto", "wt"]);
+    }
+    let ids = |k: &str| json[k].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(ids("ready"), ["ask", "ended", "other"]);
+    assert_eq!(ids("not_ready"), ["live", "auto", "wt"]);
+    assert_eq!(json["not_ready"][0]["run"], json!({"id": live, "state": "running"}));
+}

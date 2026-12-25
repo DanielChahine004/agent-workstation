@@ -4,7 +4,11 @@
 use super::args::{parse, Parsed, Stop, STEP_ADD, STEP_LIST, STEP_SET, STEP_SHOW};
 use super::ctx::{Fail, Res};
 use super::help;
-use super::register::main_checkout;
+use super::ctx::Ctx;
+use super::held::needs_ok;
+use super::register::{find_tree, main_checkout};
+use crate::core::record::JobRecord;
+use crate::run::control::reconcile;
 use crate::core::config::Config;
 use crate::core::tree::{self, Step, Tree, TreeError};
 use crate::web::workspaces::project_objective;
@@ -230,21 +234,81 @@ fn approved(tree: &Tree) -> Vec<(&Step, Vec<&Step>)> {
     tree.steps.iter().filter(|s| s.approved()).map(|s| (s, tree.held_by(s))).collect()
 }
 
-/// `--ready` as text: the ready steps first, then each held one with what it waits on.
-fn ready_lines(tree: &Tree) -> Vec<String> {
-    let (ready, held): (Vec<_>, Vec<_>) = approved(tree).into_iter().partition(|(_, h)| h.is_empty());
-    ready.iter().map(|(s, _)| line(s)).chain(held.iter().map(|(s, h)| format!("{}  {}", line(s), waits_on(h)))).collect()
+/// A job that is at work for a step: live, or held and free to start by itself.
+fn going(j: &JobRecord) -> bool {
+    j.is_live() || (j.state() == "held" && !needs_ok(j))
 }
 
-/// `--ready` as data: `{"ready": [step], "not_ready": [step + "waits_on": [{id, state}]]}`.
-fn ready_json(tree: &Tree) -> Map<String, Value> {
+/// Every job that is at work for some step, oldest first.
+fn going_jobs() -> Res<Vec<JobRecord>> {
+    let ctx = Ctx::load()?;
+    let mut jobs = ctx.jobs()?;
+    jobs.retain(|j| going(j) && j.str("step").is_some_and(|s| s != "none"));
+    if !jobs.is_empty() {
+        reconcile(&ctx.state, ctx.be()?, &mut jobs)?; // a job that died unseen holds no step
+        jobs.retain(going);
+    }
+    Ok(jobs)
+}
+
+/// The folder that names a project: a git worktree stands for its main checkout.
+fn checkout(dir: &Path) -> Res<PathBuf> {
+    if dir.join(".git").is_file() {
+        if let Some(main) = main_checkout("job step", dir)? {
+            return Ok(main);
+        }
+    }
+    dir.canonicalize().map_err(|e| fail(format!("cannot resolve {}: {e}", dir.display())))
+}
+
+/// Step id -> `(job id, state)` for each approved step of the tree in `dir` that a job is at work for (a running one is named
+/// before others). A job belongs to the project whose tree its `--step` was checked against: the one of its folder.
+fn runs_of(dir: &Path, tree: &Tree, jobs: &[JobRecord]) -> Res<HashMap<String, (String, String)>> {
+    let here = checkout(dir)?;
+    let mut runs: HashMap<String, (String, String)> = HashMap::new();
+    for (s, _) in approved(tree) {
+        for j in jobs.iter().filter(|j| j.str("step") == Some(s.id())) {
+            let found = j.str("cwd").map(Path::new).filter(|c| c.is_dir()).map(find_tree).transpose();
+            let theirs = match found {
+                Ok(Some(Some((d, _)))) => checkout(&d)?,
+                // fallback: a job whose project cannot be told is named on stderr and holds no step
+                _ => {
+                    eprintln!("job step: cannot tell the project of job {} (its folder or tree is gone or broken): not counted for step {}", j.id(), s.id());
+                    continue;
+                }
+            };
+            if theirs == here && (j.state() == "running" || !runs.contains_key(s.id())) {
+                runs.insert(s.id().to_string(), (j.id().to_string(), j.state().to_string()));
+            }
+        }
+    }
+    Ok(runs)
+}
+
+/// `--ready` as text: the ready steps first, then each other approved one with what it waits on.
+fn ready_lines(tree: &Tree, runs: &HashMap<String, (String, String)>) -> Vec<String> {
+    let (ready, other): (Vec<_>, Vec<_>) = approved(tree).into_iter().partition(|(s, h)| h.is_empty() && !runs.contains_key(s.id()));
+    let why = |s: &Step, held: &[&Step]| {
+        let steps = (!held.is_empty()).then(|| waits_on(held));
+        let run = runs.get(s.id()).map(|(id, state)| format!("run {id} is going ({state})"));
+        steps.into_iter().chain(run).collect::<Vec<_>>().join("; ")
+    };
+    ready.iter().map(|(s, _)| line(s)).chain(other.iter().map(|(s, h)| format!("{}  {}", line(s), why(s, h)))).collect()
+}
+
+/// `--ready` as data: `{"ready": [step], "not_ready": [step + "waits_on": [{id, state}] + "run": {id, state} if a job is at work]}`.
+fn ready_json(tree: &Tree, runs: &HashMap<String, (String, String)>) -> Map<String, Value> {
     let (mut ready, mut not_ready) = (vec![], vec![]);
     for (s, held) in approved(tree) {
         let mut o = s.obj.clone();
-        if held.is_empty() {
+        let run = runs.get(s.id());
+        if held.is_empty() && run.is_none() {
             ready.push(Value::Object(o));
         } else {
             o.insert("waits_on".into(), held.iter().map(|h| json!({"id": h.id(), "state": h.text("state")})).collect());
+            if let Some((id, state)) = run {
+                o.insert("run".into(), json!({"id": id, "state": state}));
+            }
             not_ready.push(Value::Object(o));
         }
     }
@@ -254,10 +318,11 @@ fn ready_json(tree: &Tree) -> Map<String, Value> {
 fn list(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     let tree = tree::load(dir).map_err(fail)?;
     if p.flag("ready") {
+        let runs = runs_of(dir, &tree, &going_jobs()?)?;
         if p.flag("json") {
-            println!("{}", Value::Object(ready_json(&tree)));
+            println!("{}", Value::Object(ready_json(&tree, &runs)));
         } else {
-            let lines = ready_lines(&tree);
+            let lines = ready_lines(&tree, &runs);
             if lines.is_empty() {
                 println!("no approved planned step");
             }
@@ -336,6 +401,7 @@ fn survey() -> Res<Survey> {
 fn list_all(p: &Parsed) -> Res<i32> {
     let survey = survey()?;
     let (ready, json) = (p.flag("ready"), p.flag("json"));
+    let jobs = if ready { going_jobs()? } else { vec![] };
     let mut data = vec![];
     let mut broken = false;
     for (name, dir, found) in &survey.trees {
@@ -349,11 +415,12 @@ fn list_all(p: &Parsed) -> Res<i32> {
                 }
             }
             Ok(tree) if ready => {
-                let lines = ready_lines(tree);
+                let runs = runs_of(dir, tree, &jobs)?;
+                let lines = ready_lines(tree, &runs);
                 if lines.is_empty() {
                     continue;
                 }
-                o.extend(ready_json(tree));
+                o.extend(ready_json(tree, &runs));
                 if !json {
                     println!("{name}");
                     lines.iter().for_each(|l| println!("  {l}"));

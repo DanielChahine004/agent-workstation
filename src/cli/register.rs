@@ -237,7 +237,7 @@ pub(crate) fn main_checkout(who: &str, cwd: &Path) -> Res<Option<PathBuf>> {
 
 /// The first folder, from `cwd` upwards, that holds `plan/tree.jsonl`, and its tree; else that of the main git checkout (a
 /// worktree does not have an ignored `plan/`).
-fn find_tree(cwd: &Path) -> Res<Option<(PathBuf, tree::Tree)>> {
+pub(crate) fn find_tree(cwd: &Path) -> Res<Option<(PathBuf, tree::Tree)>> {
     let load = |dir: &Path| match tree::load(dir) {
         Ok(t) => Ok(Some((dir.to_path_buf(), t))),
         Err(TreeError::NoFile) => Ok(None),

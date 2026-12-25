@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A job started while an update replaces `job` still starts (it failed with `Failed to find executable .../job (deleted)`). A removed binary is named as removed.
+- `job step list --ready` leaves out a step that already has a live run, or a held one that may start by itself, and names the run.
 - A `job run --after` job that waits says for which job, about how many minutes that has left, and how many more.
 - A session sits on the Map under its own project: the one whose `correspondence.md` heading carries its id, else its roster row's, else the one it was started in, else the one whose files it edited. Reading another project's files no longer moves it.
 - A job started from a git worktree belongs to the main checkout's project, not to "Worktrees".
