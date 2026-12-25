@@ -264,7 +264,7 @@ fn run_all_runs_the_ready_cards_in_order_and_stops_at_the_first_failure() {
 fn a_paste_only_card_is_never_run_and_i_ran_it_is_the_users_tap() {
     let f = fx("paste");
     let r = f.paste(&["echo 'kernel.core_pattern=|/bin/false' | sudo tee /etc/sysctl.d/60-no-dumps.conf", "sudo sysctl --system"]).unwrap();
-    assert_eq!((r["kind"].as_str(), r["place"].as_str(), r["text"].as_str().unwrap().lines().count()), (Some("paste"), Some("wsl-sudo"), Some(2)));
+    assert_eq!((r["kind"].as_str(), r["place"].as_str(), r["text"].as_str().unwrap().lines().count()), (Some("paste"), Some("wsl-sudo"), 2));
     // no tap runs it
     let (c, b) = f.tap(&r);
     assert!(c == 400 && b.contains("never run"), "{c} {b}");

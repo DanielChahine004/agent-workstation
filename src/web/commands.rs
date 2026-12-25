@@ -38,7 +38,7 @@ pub fn list(app: &Arc<App>) -> Out {
             // the jobs a card waits for, by the session that runs each
             let when = When::parse(r["when"].as_str().unwrap_or(""))?; // fallback: a card without the field waits for nothing
             r["waits_on"] = json!(when.blocking(&live).iter().map(|j| waiting_job(j, &named)).collect::<Vec<_>>());
-            r["has_output"] = json!(store.log(r["id"].as_str().unwrap_or("")).is_file()); // fallback: a card without an id has no output file
+            r["has_output"] = json!(run::kept(&store.log(r["id"].as_str().unwrap_or(""))).is_file()); // fallback: a card without an id has no output file
         }
         // the held jobs filed as desk commands, and those that ran in the last day
         let hidden = desk_hidden(&store)?;

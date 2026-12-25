@@ -46,7 +46,7 @@ pub struct Age {
 pub fn desk_only(text: &str) -> Option<String> {
     static R: OnceLock<Regex> = OnceLock::new();
     let r = R.get_or_init(|| Regex::new(r"(?i)(?:^|[^\w.-])(sudo|wsl\.exe|wsl\s+--shutdown|wsl\s+--terminate)(?:$|[^\w.-])").expect("fixed pattern"));
-    r.captures(text).map(|m| format!("the text holds `{}`, which the dashboard cannot or must not run: file it with `job command propose --paste --where wsl-sudo|windows-admin`, and the user pastes it", m[1].split_whitespace().collect::<Vec<_>>().join(" ")))
+    r.captures(text).map(|m| format!("a card takes: no text that holds `{}`, which the dashboard cannot or must not run; file it with `job command propose --paste --where wsl-sudo|windows-admin`, and the user pastes it", m[1].split_whitespace().collect::<Vec<_>>().join(" ")))
 }
 
 /// What git is asked, spelled out so that no git setting changes where it goes or what it touches.
@@ -467,7 +467,7 @@ fn aged(rest: &[&str]) -> Result<Form, CardError> {
     let (dir, changed, read) = match rest {
         [dir, "-type", "f", "-mtime", m, "-delete"] => (dir, days(m), None),
         [dir, "-type", "f", "-mtime", m, "-atime", a, "-delete"] => (dir, days(m), Some(days(a))),
-        _ => return refuse(400, "find on a card deletes old files below one folder, written exactly: find DIR -type f -mtime +N [-atime +N] -delete"),
+        _ => return refuse(400, "a card takes: find only as the deletion of old files below one folder, written exactly: find DIR -type f -mtime +N [-atime +N] -delete"),
     };
     let (Some(changed), Some(read)) = (changed, read.map_or(Some(None), |r| r.map(Some))) else { return refuse(400, "give the age as +N, whole days: -mtime +7") };
     if dir.starts_with('-') {

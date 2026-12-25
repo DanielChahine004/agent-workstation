@@ -297,7 +297,7 @@ impl Store {
         let old = |r: &Value| r["done_t"].as_f64().is_some_and(|t| now - t > KEEP_S);
         // a card's lock file goes with its record, never before: a file replaced under a run would read as a free lock
         for r in recs.iter().filter(|r| _l.is_some() && old(r)) {
-            for p in [self.run_lock(text(r, "id")?), self.log(text(r, "id")?)] {
+            for p in [self.run_lock(text(r, "id")?), self.log(text(r, "id")?), run::kept(&self.log(text(r, "id")?))] {
                 match std::fs::remove_file(p) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => return refuse(500, format!("cannot remove a card's lock or output file: {e}")),
                     _ => {} // fallback: a card that was never tapped has neither file
@@ -320,7 +320,7 @@ impl Store {
         self.state.dir().join(format!("command_card_{id}.lock"))
     }
 
-    /// Where a card's whole output is kept, for as long as its record.
+    /// Where a card's output goes while it runs; [`run::kept`] names where it stays afterwards, for as long as the record.
     pub fn log(&self, id: &str) -> PathBuf {
         self.state.dir().join(format!("command_card_{id}.log"))
     }
@@ -331,7 +331,7 @@ impl Store {
         if id.len() != 8 || !id.bytes().all(|b| b.is_ascii_hexdigit()) || self.load()?.iter().all(|r| r["id"] != id) {
             return refuse(404, format!("no command card {id}"));
         }
-        let mut f = match std::fs::File::open(self.log(id)) {
+        let mut f = match std::fs::File::open(run::kept(&self.log(id))) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return refuse(404, "this card has no output: it has not run"),
             Err(e) => return refuse(500, format!("cannot read the card's output: {e}")),
