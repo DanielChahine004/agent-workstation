@@ -4,6 +4,7 @@
 
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
+use job::gocard::launch::wsl_argv;
 use job::gocard::{shown_hash, Hooks, SgError, Store};
 use job::web::agents_api::auto_sessions;
 use job::web::App;
@@ -45,16 +46,24 @@ fn fx(name: &str, extra: &str, fail: Option<&'static str>) -> Fx {
 impl Fx {
     /// `job session propose`, as a session runs it; its output.
     fn propose(&self) -> String {
+        self.propose_with(&[])
+    }
+    /// `env`: what the proposing session's environment adds.
+    fn propose_with(&self, env: &[(String, String)]) -> String {
         let o = std::process::Command::new(env!("CARGO_BIN_EXE_job"))
             .args(["session", "propose", "--title", "Helper", "--place", "wsl", "--model", "claude-opus-5-5", "--why", "a side task", "--prompt", "do it", "--dir"])
             .arg(&self.dir)
             .env_clear()
+            .envs(env.iter().cloned())
             .env("HOME", &self.dir)
             .env("JOB_CONFIG", self.dir.join("config.toml"))
             .output()
             .unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+    fn records(&self) -> Vec<Value> {
+        Store { paths: &self.app.go_paths }.records(job::core::when::now()).unwrap()
     }
     fn record(&self) -> Value {
         let recs = Store { paths: &self.app.go_paths }.records(job::core::when::now()).unwrap();
@@ -108,4 +117,54 @@ fn one_that_cannot_start_by_itself_is_left_on_the_go_card_with_the_reason() {
     let r = f.record();
     assert_eq!((r["status"].clone(), r["error"].clone()), (json!("ready"), json!("tmux is missing")));
     assert_eq!(r["why"], json!("did not start by itself: tmux is missing | a side task"), "the card shows why");
+}
+
+/// Left for the user's Go, with the bound on the card.
+fn on_the_go_card(r: &Value, bound: &str) {
+    assert_eq!(r["status"], json!("ready"), "{r}");
+    let why = r["why"].as_str().unwrap();
+    assert!(why.starts_with("did not start by itself: ") && why.contains(bound) && why.ends_with("a side task"), "{why}");
+}
+
+#[test]
+fn at_most_four_start_by_themselves_in_an_hour() {
+    for (name, extra, most) in [("rate", "", 4), ("rate_one", "session_auto_per_hour = 1\n", 1)] {
+        let f = fx(name, extra, None);
+        for _ in 0..=most {
+            f.propose();
+            auto_sessions(&f.app).unwrap();
+        }
+        assert_eq!(f.launched.lock().unwrap().len(), most, "{name}");
+        on_the_go_card(f.records().last().unwrap(), "session_auto_per_hour");
+    }
+}
+
+#[test]
+fn a_proposal_older_than_ten_minutes_does_not_start_by_itself() {
+    let f = fx("stale", "", None);
+    f.propose();
+    let id = f.record()["id"].as_str().unwrap().to_string();
+    Store { paths: &f.app.go_paths }.update(&id, &[("created", json!(job::core::when::now() - 601.0))]).unwrap();
+    auto_sessions(&f.app).unwrap();
+    assert!(f.launched.lock().unwrap().is_empty());
+    on_the_go_card(&f.record(), "10 minutes");
+}
+
+#[test]
+fn a_session_that_started_by_itself_cannot_start_another() {
+    let f = fx("depth", "", None);
+    f.propose();
+    auto_sessions(&f.app).unwrap();
+    // what the launcher gives the session it starts
+    let started = f.launched.lock().unwrap()[0].clone();
+    let env: Vec<(String, String)> = wsl_argv(&started, "claude", &vec![]).iter().filter(|a| a.starts_with("JOB_AUTO_SESSION=")).map(|a| a.split_once('=').unwrap()).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    assert_eq!(env.len(), 1, "the started session is marked");
+    // and a job it starts keeps the mark
+    let kept = job::core::config::env_overrides(&|k| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())).unwrap();
+    assert_eq!(kept, env);
+    let said = f.propose_with(&env);
+    assert!(said.contains("the user starts it with Go"), "{said}");
+    auto_sessions(&f.app).unwrap();
+    assert_eq!(f.launched.lock().unwrap().len(), 1);
+    on_the_go_card(f.records().last().unwrap(), "depth 1");
 }

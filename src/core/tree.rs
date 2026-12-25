@@ -366,7 +366,12 @@ fn set_ok(dir: &Path, id: &str, how: Approve, by: By) -> Result<(), TreeError> {
         if o.get("state").and_then(Value::as_str) != Some("planned") {
             return Err(TreeError::Refused(format!("step \"{id}\" is not planned: there is nothing to approve")));
         }
-        let changed = || TreeError::Refused(format!("step \"{id}\" changed since it was shown: it is not approved"));
+        let changed = || {
+            TreeError::Refused(match by {
+                By::Voice => format!("step \"{id}\" is not approved: the plan changed and must be read again (voice approves only the version it read back, its \"rev\")"),
+                By::Tap => format!("step \"{id}\" changed since it was shown: it is not approved"),
+            })
+        };
         let mut ok = json!({"at": now_iso()?});
         match how {
             Approve::Tap { seen } => {

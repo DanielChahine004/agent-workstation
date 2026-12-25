@@ -119,6 +119,8 @@ pub fn approve(docs: &Docs, req: &Req, body: &Map<String, Value>, seg: &str, id:
         Err(o) => return o,
     };
     written(match body.get("rev") {
+        // voice names the version it read back: none is read as a changed one
+        None if by_of(req) == By::Voice => tree::approve_seen(&dir, &id, &Rev(String::new()), By::Voice),
         None => tree::approve(&dir, &id, by_of(req)),
         Some(Value::String(r)) => tree::approve_seen(&dir, &id, &Rev(r.clone()), by_of(req)),
         Some(_) => return Out::text(400, "\"rev\" must be a string"),
@@ -133,7 +135,11 @@ pub const BATCH_BODY_MAX: usize = BATCH_MAX * 700;
 /// eligible ones are approved, the others come back with why.
 pub fn batch(docs: &Docs, req: &Req, body: &Map<String, Value>) -> Out {
     let asked: Option<Vec<(&str, &str, &str)>> = body.get("steps").and_then(Value::as_array).filter(|a| (1..=BATCH_MAX).contains(&a.len()))
-        .and_then(|a| a.iter().map(|s| Some((s.get("project")?.as_str()?, s.get("id")?.as_str()?, s.get("rev")?.as_str()?))).collect());
+        // voice names each version it read back: none is read as a changed one (refused step by step, with why)
+        .and_then(|a| a.iter().map(|s| Some((s.get("project")?.as_str()?, s.get("id")?.as_str()?, match s.get("rev") {
+            None if by_of(req) == By::Voice => "",
+            rev => rev?.as_str()?,
+        }))).collect());
     let Some(asked) = asked else { return Out::text(400, &format!("send {{\"steps\": [{{\"project\", \"id\", \"rev\"}}]}} of 1 to {BATCH_MAX} steps")) };
     let (mut approved, mut refused) = (vec![], vec![]);
     for (project, id, rev) in asked {

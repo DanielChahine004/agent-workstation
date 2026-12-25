@@ -27,6 +27,12 @@ const BAD_TITLE: &str = "\"&|<>^%!`\\";
 pub const EXPIRE_S: f64 = 24.0 * 3600.0;
 pub const STARTING_MAX_S: f64 = 300.0;
 pub const BLANK_MODE: &str = "auto";
+/// A proposal older than this when the server first sees it waits for Go.
+pub const AUTO_MAX_AGE_S: f64 = 600.0;
+/// The window of the `session_auto_per_hour` bound.
+pub const AUTO_RATE_WINDOW_S: f64 = 3600.0;
+/// Set in the environment of a session that started by itself: what it proposes waits for Go (depth 1).
+pub const AUTO_ENV: &str = "JOB_AUTO_SESSION";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SgError {
@@ -372,43 +378,55 @@ impl Store<'_> {
         self.run_launch(&rec, run, now)
     }
 
-    /// Starts every ready record marked `auto`, one at a time. One that does not start goes back to `ready` without the mark,
-    /// with the reason in `error` and on the card (`why`), so the user's Go can try it. True when any record was claimed.
-    pub fn start_auto(&self, run: &Hooks, now: &dyn Fn() -> f64) -> Result<bool, SgError> {
+    /// Starts every ready record marked `auto`, one at a time, within the bounds: at most `per_hour` in an hour, none proposed
+    /// over [`AUTO_MAX_AGE_S`] before, none asked for by a session that itself started by itself. One over a bound, or that does
+    /// not start, is left `ready` without the mark, with the reason on the card (`why`), so the user's Go can start it. True when
+    /// any record changed.
+    pub fn start_auto(&self, per_hour: u32, run: &Hooks, now: &dyn Fn() -> f64) -> Result<bool, SgError> {
         let mut any = false;
         loop {
             let rec = {
                 let _l = self.lock()?;
                 let mut recs = self.load()?;
+                let t = now();
+                let started = recs.iter().filter(|r| r.get("auto_t").and_then(Value::as_f64).is_some_and(|a| t - a < AUTO_RATE_WINDOW_S)).count();
                 let Some(r) = recs.iter_mut().find(|r| s_of(r, "status") == Some("ready") && r.get("auto") == Some(&Value::Bool(true))) else { return Ok(any) };
+                any = true;
+                let bound = if r.get("from_auto") == Some(&Value::Bool(true)) {
+                    Some("the session that asked had itself started by itself (depth 1)".to_string())
+                } else if r.get("created").and_then(Value::as_f64).is_none_or(|c| t - c > AUTO_MAX_AGE_S) {
+                    Some(format!("proposed over {} minutes before the dashboard saw it", AUTO_MAX_AGE_S / 60.0))
+                } else if started >= per_hour as usize {
+                    Some(format!("{started} sessions already started by themselves in the last hour (session_auto_per_hour = {per_hour})"))
+                } else {
+                    None
+                };
+                if let Some(bound) = bound {
+                    to_go_card(r, &bound);
+                    self.save(&recs)?;
+                    continue;
+                }
                 let o = r.as_object_mut().expect("a record is an object");
                 o.remove("auto");
+                o.insert("auto_started".into(), json!(true));
+                o.insert("auto_t".into(), json!(t));
                 o.insert("status".into(), json!("starting"));
-                o.insert("claimed_t".into(), json!(now()));
+                o.insert("claimed_t".into(), json!(t));
                 let rec = r.clone();
                 self.save(&recs)?;
                 rec
             };
-            any = true;
             let out = self.run_launch(&rec, run, now)?;
             if s_of(&out, "status") == Some("failed") {
-                self.back_to_ready(&out)?;
+                let _l = self.lock()?;
+                let mut recs = self.load()?;
+                for r in recs.iter_mut().filter(|r| s_of(r, "id") == s_of(&out, "id")) {
+                    let error = s_of(r, "error").unwrap_or("no reason recorded").to_string(); // fallback: a failed record always holds its error
+                    to_go_card(r, &error);
+                }
+                self.save(&recs)?;
             }
         }
-    }
-
-    fn back_to_ready(&self, failed: &Value) -> Result<(), SgError> {
-        let _l = self.lock()?;
-        let mut recs = self.load()?;
-        for r in recs.iter_mut().filter(|r| s_of(r, "id") == s_of(failed, "id")) {
-            let error = s_of(r, "error").unwrap_or("no reason recorded").to_string(); // fallback: a failed record always holds its error
-            let why = format!("did not start by itself: {} | {}", bad_text().replace_all(&error, " "), s_of(r, "why").unwrap_or("")); // fallback: a record with no reason adds none
-            let o = r.as_object_mut().expect("a record is an object");
-            o.insert("status".into(), json!("ready"));
-            o.insert("why".into(), json!(why));
-            o.remove("done_t");
-        }
-        self.save(&recs)
     }
 
     /// Launch the record claimed under the lock; the launcher re-checks it. Records the result.
@@ -433,6 +451,17 @@ impl Store<'_> {
             }
         }
     }
+}
+
+/// Leaves a record to the user's Go, saying on the card why it did not start by itself.
+fn to_go_card(r: &mut Value, reason: &str) {
+    let why = format!("did not start by itself: {} | {}", bad_text().replace_all(reason, " "), s_of(r, "why").unwrap_or("")); // fallback: a record with no reason adds none
+    let o = r.as_object_mut().expect("a record is an object");
+    o.remove("auto");
+    o.remove("auto_started");
+    o.remove("done_t");
+    o.insert("status".into(), json!("ready"));
+    o.insert("why".into(), json!(why));
 }
 
 /// What starts a session and what watches it after: replaced by recorders in tests.

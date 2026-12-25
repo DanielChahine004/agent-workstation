@@ -234,7 +234,7 @@ fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
     // written before the held request is released, so a failed write gives the session no answer
     if actor(req) != PAGE_ACTOR {
         let mark = if cannot_be_undone { " (cannot be undone)" } else { "" };
-        if let Err(e) = log_run(app, &format!("{}{mark}", title(app, ask, answers)), now) {
+        if let Err(e) = log_run(app, &format!("{}{mark}", title(app, ask, answers)), &req.path(), &Map::new(), now) {
             return no(500, &e);
         }
     }

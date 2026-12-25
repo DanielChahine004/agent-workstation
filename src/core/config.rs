@@ -104,6 +104,8 @@ pub struct Config {
     /// A session that `job session propose` asks for waits for the user's Go (`session_needs_go`; default false: the dashboard
     /// starts it).
     pub session_needs_go: bool,
+    /// The most proposed sessions the dashboard starts by itself in an hour (`session_auto_per_hour`); the rest wait for Go.
+    pub session_auto_per_hour: u32,
 }
 
 /// `[vpn]`: how to tell that the VPN is up. At least one of `process` and `interface` is set.
@@ -199,6 +201,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("backfill", "JOB_BACKFILL", Kind::Bool),
     ("voice_acts_need_tap", "JOB_VOICE_ACTS_NEED_TAP", Kind::Bool),
     ("session_needs_go", "JOB_SESSION_NEEDS_GO", Kind::Bool),
+    ("session_auto_per_hour", "JOB_SESSION_AUTO_PER_HOUR", Kind::U32),
 ];
 
 /// A value from the file or the environment, before it is typed.
@@ -270,6 +273,10 @@ pub fn env_overrides(env: EnvFn) -> Result<Vec<(String, String)>> {
             _ => v,
         };
         out.push((var.to_string(), v));
+    }
+    // not a config key: the mark of a session that started by itself, which a job it starts keeps (`gocard::AUTO_ENV`)
+    if let Some(v) = env_nonempty(env, crate::gocard::AUTO_ENV) {
+        out.push((crate::gocard::AUTO_ENV.to_string(), v));
     }
     Ok(out)
 }
@@ -414,6 +421,8 @@ impl Config {
             voice_acts_need_tap: t.bool("voice_acts_need_tap")?.unwrap_or(false),
             // fallback: optional config key: absent means its documented default (a proposed session starts by itself)
             session_needs_go: t.bool("session_needs_go")?.unwrap_or(false),
+            // fallback: optional config key: absent means its documented default
+            session_auto_per_hour: t.u32("session_auto_per_hour", 0, u32::MAX)?.unwrap_or(4),
             // fallback: optional config key: absent means its documented default
             apps_dir: t.path("apps_dir")?.unwrap_or_else(|| home.join(".local/share/job-rs/apps")),
             apps_json: t.path("apps_json")?,
@@ -782,8 +791,8 @@ mod tests {
                     backups_dir=\"/bd\"\nbackups_keep=3\nmachines_file=\"/m.toml\"\n\
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
                     apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\nbackfill=false\n\
-                    voice_acts_need_tap=true\nsession_needs_go=true\n";
-        assert_eq!(KEYS.len(), 47);
+                    voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\n";
+        assert_eq!(KEYS.len(), 48);
         assert!(!cfg(Some(file), &[HOME]).unwrap().backfill);
         assert!(cfg(None, &[HOME]).unwrap().backfill);
         assert!(cfg(None, &[HOME, ("JOB_BACKFILL", "no")]).unwrap_err().to_string().contains("key `backfill`"));
@@ -796,6 +805,7 @@ mod tests {
         assert_eq!((c.apps_dir.as_path(), c.apps_json.as_deref(), c.app_previews_dir.as_path(), c.app_previews_cmd.as_deref()), (Path::new("/ad"), Some(Path::new("/aj")), Path::new("/ap"), Some("pv")));
         let d = cfg(None, &[HOME]).unwrap();
         assert_eq!((c.voice_acts_need_tap, c.session_needs_go, d.voice_acts_need_tap, d.session_needs_go), (true, true, false, false));
+        assert_eq!((c.session_auto_per_hour, d.session_auto_per_hour), (2, 4));
         assert!(cfg(None, &[HOME, ("JOB_SESSION_NEEDS_GO", "true")]).unwrap().session_needs_go);
         assert!(cfg(Some("voice_acts_need_tap = \"yes\""), &[HOME]).unwrap_err().to_string().contains("voice_acts_need_tap"));
         assert_eq!((d.apps_dir.as_path(), d.apps_json.as_deref(), d.app_previews_cmd.as_deref()), (Path::new("/h/.local/share/job-rs/apps"), None, None));

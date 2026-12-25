@@ -206,7 +206,7 @@ pub fn auto_sessions(app: &Arc<super::App>) -> Result<(), SgError> {
         return Ok(());
     }
     let store = Store { paths: &app.go_paths };
-    if store.start_auto(&app.go_hooks, &when::now)? {
+    if store.start_auto(app.ctx.cfg.session_auto_per_hour, &app.go_hooks, &when::now)? {
         app.wake();
     }
     Ok(())

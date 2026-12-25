@@ -71,9 +71,15 @@ pub fn cmd_session(ctx: &Ctx, args: &[String]) -> Res<i32> {
             let how = if ctx.cfg.session_needs_go {
                 "the user starts it with Go on the dashboard"
             } else {
-                // only a record marked here starts by itself: one proposed before this rule still waits for its Go
-                store.update(&s("id"), &[("auto", serde_json::Value::Bool(true))]).map_err(fail)?;
-                "it starts by itself while the dashboard runs (`job session ls` shows it)"
+                // only a record marked here starts by itself: one proposed before this rule still waits for its Go. The dashboard
+                // judges the bounds, so a proposal from a session that started by itself is marked too and gets the reason there
+                let from_auto = crate::core::config::real_env(super::AUTO_ENV).is_some_and(|v| !v.is_empty());
+                store.update(&s("id"), &[("auto", serde_json::Value::Bool(true)), ("from_auto", serde_json::Value::Bool(from_auto))]).map_err(fail)?;
+                if from_auto {
+                    "the user starts it with Go on the dashboard (this session started by itself)"
+                } else {
+                    "it starts by itself while the dashboard runs (`job session ls` shows it)"
+                }
             };
             println!("{}  ready: {} ({} {}, {}, {}); {how}", s("id"), s("title"), s("place"), s("dir"), s("model"), s("mode"));
             Ok(0)

@@ -44,8 +44,9 @@ const fn gn(path: &'static str, purpose: &'static str, example: &'static str) ->
     Route { method: "GET", path, kind: "view", weight: "never", purpose, body: &[], query: &[], example, probe: "" }
 }
 
-/// Sign-in and new devices: voice may ask, but the act runs only on the user's tap (voice cannot prove who spoke).
-const TAP_ALWAYS: [&str; 3] = ["/api/cli-auth/start", "/api/cli-auth/code", "/api/setup/phone"];
+/// Voice may ask, but the act runs only on the user's tap: sign-in and new devices (voice cannot prove who spoke), another machine's
+/// key on this PC, and another release or fork (the binary that replaces this one need keep none of these rules).
+pub const TAP_ALWAYS: [&str; 6] = ["/api/cli-auth/start", "/api/cli-auth/code", "/api/setup/phone", "/api/setup/machine", "/api/versions/use", "/api/versions/fork"];
 /// Open to voice unless `voice_acts_need_tap` is on, which makes them `never`.
 const NEVER_WITH_TAP: [&str; 4] = ["/api/tree/<project>/step/<id>/approve", "/api/tree/approve-batch", "/api/wait-item/<project>/<id>/done", "/api/connector/answer-by-voice"];
 

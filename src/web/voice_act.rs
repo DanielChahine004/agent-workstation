@@ -176,14 +176,29 @@ const RUNS_FILE: &str = "voice_runs.json";
 const RECENT_S: f64 = 900.0;
 const RUNS_KEEP: usize = 50;
 
-/// Records one act run by voice (light, or tapped), for the Map line: its card title and the time. Written before the route runs, so a
-/// failed write stops the act.
-pub(super) fn log_run(app: &Arc<App>, title: &str, now: f64) -> Result<(), String> {
+/// Body keys that no finished record keeps.
+const SECRET_KEYS: [&str; 1] = ["password"];
+
+fn drop_secrets(body: &mut Map<String, Value>) {
+    for k in SECRET_KEYS {
+        body.remove(k);
+    }
+}
+
+/// Records one act run by voice: its card title and the time (the Map line), the path it acted on, what it carried, and that voice
+/// did it. Written before the route runs, so a failed write stops the act.
+pub(super) fn log_run(app: &Arc<App>, title: &str, path: &str, body: &Map<String, Value>, now: f64) -> Result<(), String> {
     let s = Store::new(app.ctx.state.dir());
     let _lock = s.lock()?;
     let mut f = s.read(RUNS_FILE)?;
     let mut runs: Vec<Value> = f.get("runs").and_then(Value::as_array).cloned().unwrap_or_default(); // fallback: no log yet has no runs
-    runs.push(json!({"title": title, "t": now}));
+    let mut body = body.clone();
+    drop_secrets(&mut body);
+    let mut run = json!({"title": title, "t": now, "path": path, "by": "voice"});
+    if !body.is_empty() {
+        run["body"] = Value::Object(body);
+    }
+    runs.push(run);
     let keep = runs.len().saturating_sub(RUNS_KEEP);
     f.insert("runs".into(), Value::Array(runs.split_off(keep)));
     s.write(RUNS_FILE, &f)
@@ -304,7 +319,14 @@ impl Acts<'_> {
 
     fn write(&self, id: &str, rec: &Map<String, Value>) -> Result<(), String> {
         crate::core::state::create_dir_all(&self.dir()).map_err(|e| e.to_string())?;
-        write_atomic(&self.file(id), &serde_json::to_vec(rec).expect("a JSON object serialises"), Mode::Secret).map_err(|e| e.to_string())
+        let mut rec = rec.clone();
+        // only an act that still waits needs its secrets: once it ran, was refused or expired the file drops them
+        if state_of(&rec) != "waiting" {
+            if let Some(Value::Object(body)) = rec.get_mut("body") {
+                drop_secrets(body);
+            }
+        }
+        write_atomic(&self.file(id), &serde_json::to_vec(&rec).expect("a JSON object serialises"), Mode::Secret).map_err(|e| e.to_string())
     }
 
     /// One act as an object; None when there is none. A file that is not a JSON object is an error naming it.
@@ -390,6 +412,19 @@ fn broken(what: &str, e: &str) -> Out {
     refused(500, &format!("{what}: {e}"))
 }
 
+/// An act that ran and whose outcome could not be written: it is never answered "refused" (a retry would repeat it). The outcome is
+/// kept in memory for `pending`, and the answer carries this warning.
+fn unsaved(app: &Arc<App>, id: &str, mut rec: Map<String, Value>, error: &str) -> String {
+    let warning = format!("the act ran, but its record could not be written: {error}; do not repeat it");
+    eprintln!("job serve: voice act: {id}: {warning}");
+    if let Some(Value::Object(body)) = rec.get_mut("body") {
+        drop_secrets(body);
+    }
+    rec.insert("warning".into(), json!(warning));
+    app.voice_unsaved.lock().expect("voice unsaved lock").insert(id.into(), rec);
+    warning
+}
+
 // ---------------------------------------------------------------- POST /api/connector/run
 
 /// Is the "Voice may act" switch on? A missing file is off; a damaged one is an error.
@@ -430,7 +465,7 @@ fn decide(app: &Arc<App>, p: &Map<String, Value>, port: u16, now: f64) -> Result
     if route.weight == "light" {
         // a voice answer's line names the session, question and label, which only its route knows: it writes the line itself
         if route.path != super::voice_question::ANSWER_ROUTE {
-            log_run(app, &card_title(app, target, route.purpose, &body), now)?;
+            log_run(app, &card_title(app, target, route.purpose, &body), target, &body, now)?;
         }
         let (status, result) = execute(app, route, target, body, "voice", port);
         app.wake();
@@ -448,14 +483,22 @@ fn decide(app: &Arc<App>, p: &Map<String, Value>, port: u16, now: f64) -> Result
         rec.insert("run_server".into(), json!(app.started));
         let write = |rec: &Map<String, Value>| s.lock().and_then(|_lock| Acts { s: &s }.write(&id, rec));
         write(&rec)?;
-        log_run(app, &card_title(app, target, route.purpose, &body), now)?;
+        if let Err(e) = log_run(app, &card_title(app, target, route.purpose, &body), target, &body, now) {
+            rec.insert("state".into(), json!("refused"));
+            rec.insert("why".into(), json!(format!("the run could not be recorded, so it did not run: {e}")));
+            write(&rec)?;
+            return Err(e);
+        }
         let (status, result) = execute(app, route, target, body, "voice", port);
         app.wake();
         rec.insert("state".into(), json!("done"));
         rec.insert("status".into(), json!(status));
         rec.insert("result".into(), result.clone());
-        write(&rec)?;
-        return Ok(answer(200, json!({"state": "done", "id": id, "status": status, "result": result})));
+        let mut out = json!({"state": "done", "id": id, "status": status, "result": result});
+        if let Err(e) = write(&rec) {
+            out["warning"] = json!(unsaved(app, &id, rec, &e));
+        }
+        return Ok(answer(200, out));
     }
     let _lock = s.lock()?;
     Acts { s: &s }.write(&id, &rec)?;
@@ -473,7 +516,11 @@ fn view(rec: &Map<String, Value>) -> Value {
         s => s,
     };
     let f = |k: &str| rec.get(k).cloned().unwrap_or(Value::Null); // a field the state does not set is null // fallback: a field the state does not set is null, as the contract says
-    json!({"state": st, "status": f("status"), "result": f("result"), "why": f("why")})
+    let mut v = json!({"state": st, "status": f("status"), "result": f("result"), "why": f("why")});
+    if let Some(w) = rec.get("warning") {
+        v["warning"] = w.clone();
+    }
+    v
 }
 
 pub fn pending_route(app: &Arc<App>, req: &Req, path: &str) -> Out {
@@ -483,6 +530,9 @@ pub fn pending_route(app: &Arc<App>, req: &Req, path: &str) -> Out {
     let id = path.strip_prefix("/api/connector/pending/").unwrap_or(""); // fallback: no id fails the id check just below and answers 404
     if !id_ok(id) {
         return refused(404, "no such voice act");
+    }
+    if let Some(rec) = app.voice_unsaved.lock().expect("voice unsaved lock").get(id) {
+        return answer(200, view(rec));
     }
     let s = Store::new(app.ctx.state.dir());
     let r = (|| {
@@ -549,6 +599,8 @@ pub fn list(app: &Arc<App>, req: &Req) -> Out {
     let acts: Vec<Value> = all
         .iter()
         .filter(|r| matches!(state_of(r), "waiting" | "running"))
+        // one that ran but could not be written still reads "running" on disk
+        .filter(|r| !r.get("id").and_then(Value::as_str).is_some_and(|id| app.voice_unsaved.lock().expect("voice unsaved lock").contains_key(id)))
         .map(|r| {
             let (method, path) = (r.get("method").and_then(Value::as_str).unwrap_or(""), r.get("path").and_then(Value::as_str).unwrap_or("")); // fallback: a stored act always holds its method and path; the route is looked up again just below
             let route = classify(method, path, app.ctx.cfg.voice_acts_need_tap).ok(); // fallback: an act whose route is no longer listed shows no purpose
@@ -647,26 +699,26 @@ fn answer_act(app: &Arc<App>, id: &str, approve: bool, now: f64) -> Out {
     let (method, target) = (rec["method"].as_str().unwrap_or(""), rec["path"].as_str().unwrap_or("")); // fallback: an act without method or path fails classify just below and is refused with the cause
     let route = match classify(method, target, app.ctx.cfg.voice_acts_need_tap) {
         Ok(r) => r,
-        Err(why) => return store_outcome(&s, id, rec, "refused", None, None, Some(&why), 409),
+        Err(why) => return store_outcome(app, &s, id, rec, "refused", None, None, Some(&why), 409),
     };
     let body = match clean_body(route, rec.get("body").unwrap_or(&Value::Null)) { // fallback: no body is an empty body
         Ok(b) => b,
-        Err(why) => return store_outcome(&s, id, rec, "refused", None, None, Some(&why), 409),
+        Err(why) => return store_outcome(app, &s, id, rec, "refused", None, None, Some(&why), 409),
     };
     let port = match rec.get("port").and_then(Value::as_u64).map(u16::try_from) {
         Some(Ok(p)) => p,
         _ => return broken("voice act", "the stored act holds no port"),
     };
-    if let Err(e) = log_run(app, &card_title(app, target, route.purpose, &body), now) {
-        return store_outcome(&s, id, rec, "refused", None, None, Some(&format!("the run could not be recorded, so it did not run: {e}")), 500);
+    if let Err(e) = log_run(app, &card_title(app, target, route.purpose, &body), target, &body, now) {
+        return store_outcome(app, &s, id, rec.clone(), "refused", None, None, Some(&format!("the run could not be recorded, so it did not run: {e}")), 500);
     }
     let (status, result) = execute(app, route, target, body, "voice, approved on the dashboard page", port);
     app.wake();
-    store_outcome(&s, id, rec, "done", Some(status), Some(result), None, 200)
+    store_outcome(app, &s, id, rec.clone(), "done", Some(status), Some(result), None, 200)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn store_outcome(s: &Store, id: &str, mut rec: Map<String, Value>, state: &str, status: Option<u16>, result: Option<Value>, why: Option<&str>, code: u16) -> Out {
+fn store_outcome(app: &Arc<App>, s: &Store, id: &str, mut rec: Map<String, Value>, state: &str, status: Option<u16>, result: Option<Value>, why: Option<&str>, code: u16) -> Out {
     rec.insert("state".into(), json!(state));
     rec.insert("status".into(), json!(status));
     rec.insert("result".into(), result.clone().unwrap_or(Value::Null)); // fallback: an act that did not run has no result
@@ -676,6 +728,10 @@ fn store_outcome(s: &Store, id: &str, mut rec: Map<String, Value>, state: &str, 
         Acts { s }.write(id, &rec)
     })();
     if let Err(e) = w {
+        if state == "done" {
+            let warning = unsaved(app, id, rec, &e);
+            return answer(code, json!({"ok": true, "state": state, "status": status, "result": result, "warning": warning}));
+        }
         return broken("voice act", &e);
     }
     if state == "refused" {

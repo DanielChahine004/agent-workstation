@@ -4,6 +4,7 @@
 
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
+use job::gocard::Hooks;
 use job::web::http::{Peer, Req};
 use job::web::idle::Decision;
 use job::web::routes::handle;
@@ -26,6 +27,11 @@ struct Fx {
 
 /// `extra` is added to the config file.
 fn fx(name: &str, extra: &str) -> Fx {
+    fx_launch(name, extra, |_| {})
+}
+
+/// `launch` runs while a session is started (`/api/session/new`), in place of the real launcher.
+fn fx_launch(name: &str, extra: &str, launch: fn(&std::path::Path)) -> Fx {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("voice_all").join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("state/jobs")).unwrap();
@@ -51,6 +57,8 @@ fn fx(name: &str, extra: &str) -> Fx {
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
     let mut app = App::new(Ctx::with_config(cfg, dir.clone()));
     app.voice_q.wait = Duration::from_secs(60);
+    let d = dir.clone();
+    app.go_hooks = Hooks { launch: Box::new(move |_| { launch(&d); Ok(json!({})) }), watch: Box::new(|_| {}) }; // no session starts in a test
     // the status route answers from the latest sample: one with no sessions
     let app = Arc::new(app);
     let mut v = serde_json::Map::new();
@@ -95,6 +103,14 @@ impl Fx {
     fn route(&self, path: &str) -> Value {
         self.get("/api/routes")["routes"].as_array().unwrap().iter().find(|r| r["path"] == path && r["method"] == "POST").unwrap().clone()
     }
+    /// A request as the page sends it, with a fresh page token.
+    fn page(&self, path: &str) -> Value {
+        let h = [("Host", "127.0.0.1:8765"), ("X-Requested-By", "jobs-dashboard"), ("Sec-Fetch-Site", "same-origin")];
+        send(&self.app, &request("POST", path, Some(&json!({"token": self.app.tokens.issue_now()})), &h, false)).1
+    }
+    fn record(&self, id: &str) -> String {
+        std::fs::read_to_string(self.dir.join(format!("state/connector/pending/{id}.json"))).unwrap()
+    }
     fn tree(&self, step: Value) -> PathBuf {
         let p = self.dir.join("Code/demo/plan/tree.jsonl");
         let root = json!({"id": "r", "parent": null, "state": "kept", "short": "root", "title": "Root", "result": "works"});
@@ -105,6 +121,10 @@ impl Fx {
 
 fn step_c(p: &std::path::Path) -> Value {
     serde_json::from_str(std::fs::read_to_string(p).unwrap().lines().nth(1).unwrap()).unwrap()
+}
+
+fn rev_of(step: &Value) -> String {
+    job::core::batch::rev(step.as_object().unwrap()).0
 }
 
 fn planned() -> Value {
@@ -150,7 +170,7 @@ fn with_voice_may_act_off_no_weighty_act_runs() {
 fn voice_approves_a_planned_step_and_the_step_says_so() {
     let f = fx("approve", "");
     let tree = f.tree(planned());
-    let v = f.run("/api/tree/demo/step/c/approve", json!({}));
+    let v = f.run("/api/tree/demo/step/c/approve", json!({"rev": rev_of(&planned())}));
     assert_eq!((v["state"].clone(), v["status"].clone()), (json!("done"), json!(200)), "{v}");
     let ok = step_c(&tree)["ok"].clone();
     assert!(ok["at"].is_string(), "{ok}");
@@ -300,4 +320,96 @@ fn voice_answers_a_step_that_names_a_merge_and_the_reply_marks_it() {
     assert_eq!(v["status"], json!(200), "{v}");
     let reply = step_c(&tree)["reply"].clone();
     assert_eq!((reply["text"].clone(), reply["via"].clone(), reply["cannot_be_undone"].clone()), (json!("left"), json!("voice"), json!(true)));
+}
+
+// ---------------------------------------------------------------- the review's findings
+
+#[test]
+fn switching_the_release_by_voice_waits_for_the_tap() {
+    stays_with_the_tap("use", "/api/versions/use", json!({"tag": "v0.0.1"}));
+}
+
+#[test]
+fn adding_a_fork_by_voice_waits_for_the_tap() {
+    stays_with_the_tap("fork", "/api/versions/fork", json!({"repo": "o/r", "add": true}));
+}
+
+#[test]
+fn adding_a_machine_by_voice_waits_for_the_tap() {
+    stays_with_the_tap("machine", "/api/setup/machine", json!({"host": "-x", "user": "u", "password": "pw-s3cret"}));
+}
+
+#[test]
+fn a_finished_record_does_not_hold_the_password() {
+    for action in ["approve", "refuse"] {
+        let f = fx(&format!("password_{action}"), "");
+        // a host the route refuses at once: nothing is contacted
+        let v = f.run("/api/setup/machine", json!({"host": "-x", "user": "u", "password": "pw-s3cret"}));
+        let id = v["id"].as_str().unwrap().to_string();
+        let done = f.page(&format!("/api/voice-acts/{id}/{action}"));
+        assert_eq!(done["ok"], json!(true), "{done}");
+        assert!(!f.record(&id).contains("pw-s3cret"), "{action}: {}", f.record(&id));
+    }
+}
+
+/// The record folder cannot be written from the moment the act runs.
+fn spoil_the_records(dir: &std::path::Path) {
+    let p = dir.join("state/connector/pending");
+    std::fs::rename(&p, dir.join("state/connector/pending.was")).unwrap();
+    std::fs::write(&p, "not a folder").unwrap();
+}
+
+const NEW_SESSION: &str = "/api/session/new";
+
+fn new_session() -> Value {
+    json!({"place": "wsl", "dir": "/tmp", "model": "claude-opus-5-5"})
+}
+
+#[test]
+fn an_act_that_ran_is_answered_done_when_its_record_cannot_be_written() {
+    let f = fx_launch("unwritable", "", spoil_the_records);
+    let v = f.run(NEW_SESSION, new_session());
+    assert_eq!((v["state"].clone(), v["status"].clone()), (json!("done"), json!(200)), "{v}");
+    assert!(v["warning"].as_str().unwrap().contains("record could not be written"), "{v}");
+}
+
+#[test]
+fn a_tapped_act_that_ran_is_read_as_done_when_its_record_cannot_be_written() {
+    let f = fx_launch("unwritable_tap", NEED_TAP, spoil_the_records);
+    let id = f.run(NEW_SESSION, new_session())["id"].as_str().unwrap().to_string();
+    let v = f.page(&format!("/api/voice-acts/{id}/approve"));
+    assert_eq!((v["ok"].clone(), v["state"].clone()), (json!(true), json!("done")), "{v}");
+    assert!(v["warning"].as_str().unwrap().contains("record could not be written"), "{v}");
+    let h = [("Host", "127.0.0.1:8765"), ("X-Connector-Secret", SECRET)];
+    let (_, p) = send(&f.app, &request("GET", &format!("/api/connector/pending/{id}"), None, &h, true));
+    assert_eq!((p["state"].clone(), p["status"].clone()), (json!("done"), json!(200)), "{p}");
+}
+
+#[test]
+fn voice_approves_only_the_plan_version_it_read_back() {
+    let f = fx("rev", "");
+    let tree = f.tree(planned());
+    let mut other = planned();
+    other["plan"] = json!("an older plan");
+    for body in [json!({}), json!({"rev": rev_of(&other)})] {
+        let v = f.run("/api/tree/demo/step/c/approve", body.clone());
+        assert_eq!(v["status"], json!(409), "{body}: {v}");
+        assert!(v["result"].as_str().unwrap().contains("the plan changed and must be read again"), "{v}");
+        assert!(step_c(&tree).get("ok").is_none(), "{body}");
+    }
+    for step in [json!({"project": "demo", "id": "c"}), json!({"project": "demo", "id": "c", "rev": rev_of(&other)})] {
+        let v = f.run("/api/tree/approve-batch", json!({"steps": [step]}));
+        assert!(v["result"].to_string().contains("the plan changed and must be read again"), "{v}");
+        assert!(step_c(&tree).get("ok").is_none(), "{step}");
+    }
+    // the app's tap keeps its rule: no rev needed
+    assert_eq!(f.page("/api/tree/demo/step/c/approve"), json!({"ok": true}));
+}
+
+#[test]
+fn a_light_act_records_what_it_acted_on_and_that_voice_did_it() {
+    let f = fx("light_record", "");
+    f.run("/api/pr-seen", json!({"repo": "o/n", "number": 7}));
+    let line = f.get("/api/voice-acts")["recent"][0].clone();
+    assert_eq!((line["path"].clone(), line["by"].clone(), line["body"].clone()), (json!("/api/pr-seen"), json!("voice"), json!({"repo": "o/n", "number": 7})), "{line}");
 }

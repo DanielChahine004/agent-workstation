@@ -15,7 +15,9 @@ pub const TRUST_S: f64 = 20.0;
 pub const LINK_S: f64 = 60.0;
 
 /// The PowerShell script a Windows start runs; the name and the prompt reach it through files, never on the command line.
-pub const GO_PS1: &str = r#"param([string]$NameFile, [string]$Model, [string]$Mode, [string]$PromptFile, [string]$Dir)
+pub const GO_PS1: &str = r#"param([string]$NameFile, [string]$Model, [string]$Mode, [string]$PromptFile, [string]$Dir, [switch]$Auto)
+# a session that started by itself carries the mark, into WSL too
+if ($Auto) { $env:JOB_AUTO_SESSION = "1"; $env:WSLENV = "JOB_AUTO_SESSION/u:$env:WSLENV" }
 Set-Location -LiteralPath $Dir
 $Name = (Get-Content -Raw -Encoding UTF8 -LiteralPath $NameFile).Trim()
 $a = @("--remote-control=$Name", '--model', $Model, '--permission-mode', $Mode)
@@ -104,6 +106,9 @@ pub fn wsl_argv(rec: &Value, binary: &str, env: &Env) -> Vec<String> {
     let id = g("id");
     let mut inner: Vec<String> = vec!["env".into(), "-i".into()];
     inner.extend(env.iter().map(|(k, v)| format!("{k}={v}")));
+    if super::super::agents::text::truthy(rec.get("auto_started")) {
+        inner.push(format!("{}=1", super::AUTO_ENV));
+    }
     inner.extend([binary.to_string(), format!("--remote-control={}", g("title")), "--model".into(), g("model"), "--permission-mode".into(), g("mode")]);
     if !g("prompt").is_empty() {
         inner.push(g("prompt"));
@@ -200,6 +205,9 @@ pub fn launch(rec: &Value, paths: &GoPaths, run: &dyn Runner, get_env: &dyn Fn(&
         argv.extend(["-PromptFile".into(), wp(&format!("{id}.txt"))]);
     }
     argv.extend(["-Dir".into(), g("dir")]);
+    if super::super::agents::text::truthy(rec.get("auto_started")) {
+        argv.push("-Auto".into());
+    }
     // stdio detached: otherwise the WSL-side caller hangs until the window closes
     match run.spawn_detached(&argv, &win.cmd.parent().and_then(Path::parent).and_then(Path::parent).map(|d| d.to_path_buf()).unwrap_or_else(|| PathBuf::from("/"))) { // fallback: a command with no drive folder starts from the root
         Ok(()) => Ok(json!({})),
