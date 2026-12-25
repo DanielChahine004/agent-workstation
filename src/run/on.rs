@@ -244,11 +244,8 @@ if [ -e "$E/.pixi" ]; then
     echo "### removing what an install that did not finish left in $E/.pixi"
     find "$E/.pixi" -type d -exec chmod u+w {} + 2>/dev/null; rm -rf "$E/.pixi" || no "cannot remove the unfinished $E/.pixi"
 fi
-# pixi.lock must be the lock of pixi.toml; the check must not leave another lock behind
-cp "$E/pixi.lock" "$L/lock.orig" || no "cannot write to $L"
-nice -n "$N" "$PIXI" lock --check --manifest-path "$E/pixi.toml"; c=$?
-if ! cmp -s "$E/pixi.lock" "$L/lock.orig"; then chmod u+w "$E/pixi.lock" 2>/dev/null; cp "$L/lock.orig" "$E/pixi.lock" && chmod a-w "$E/pixi.lock" || no "pixi changed $E/pixi.lock and it could not be put back"; c=1; fi
-[ "$c" = 0 ] || no "the commit's pixi.lock is not the lock of its pixi.toml (pixi lock --check): run pixi lock and commit both"
+# pixi.lock alone decides what is installed (--frozen). Whether it is the lock of pixi.toml is not checked here: the machine's pixi
+# may be older than the one that wrote the lock, and then calls a matching lock stale (seen on a real machine, 0.81 against 0.84)
 echo "### installing every environment of pixi.lock into $E (nice $N)"
 nice -n "$N" "$PIXI" install --frozen --all --manifest-path "$E/pixi.toml" || no "pixi install failed in $E (exit $?)"
 [ -d "$E/.pixi/envs/default/conda-meta" ] || no "pixi install left no default environment in $E"

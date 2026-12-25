@@ -29,8 +29,7 @@ fn sh(cwd: &Path, prog: &str, args: &[&str]) -> String {
 /// `PIXI_NO_INSTALL`. `install [--all]` writes the environment (`--all`: the environment `extra` too). `run` without `--no-install`
 /// installs when the environment does not hold the folder's manifest and lock; with it, and with no environment, the command runs with
 /// the system's tools and no error. `$HOME/installs` gets a line per install with its nice level; `$HOME/install_fails` makes an install
-/// fail; while `$HOME/install_hangs` is there an install stops half-way, having written `$HOME/install_hanging`. `lock --check` fails,
-/// and rewrites the lock, for a manifest that holds the words "not locked".
+/// fail; while `$HOME/install_hangs` is there an install stops half-way, having written `$HOME/install_hanging`.
 const PIXI: &str = r#"#!/bin/bash
 sub=$1; shift
 keep=${PIXI_NO_INSTALL:+1}; all=; m=; name=default
@@ -39,7 +38,6 @@ while :; do
         --frozen) shift ;;
         --no-install) keep=1; shift ;;
         --all) all=1; shift ;;
-        --check) shift ;;
         -e) name=$2; shift 2 ;;
         --manifest-path) m=$2; shift 2 ;;
         *) break ;;
@@ -71,11 +69,6 @@ install() {
 }
 case $sub in
     install) install ;;
-    lock)
-        # `lock --check`: a manifest that says "not locked" stands for one its lock does not match; as the real one, the lock is rewritten
-        if grep -q "not locked" "$d/pixi.toml"; then
-            chmod u+w "$d/pixi.lock" 2>/dev/null; echo "solved anew" >> "$d/pixi.lock"; echo "pixi: lock file not up-to-date with the workspace" >&2; exit 1
-        fi ;;
     run)
         if [ -z "$keep" ]; then
             { cmp -s "$d/pixi.lock" "$e/installed_lock" && cmp -s "$d/pixi.toml" "$e/installed_manifest"; } || install
@@ -753,11 +746,11 @@ fn a_dead_lock_of_another_machine_is_taken_over_and_an_unwritable_folder_is_refu
 }
 
 // The review of the second build: a lock whose owner's process number is by now another live program of this machine (after a
-// restart) was waited on for ever; a lock that is not the lock of its manifest was installed without a word.
+// restart) was waited on for ever; a manifest above the folder a run starts in was what the job's plain pixi calls used.
 // Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
 #[cfg(target_os = "linux")]
 #[test]
-fn a_silent_lock_of_a_live_process_number_is_taken_over_and_a_lock_that_does_not_match_its_manifest_is_refused() {
+fn a_silent_lock_of_a_live_process_number_is_taken_over_and_a_manifest_above_the_start_folder_is_refused() {
     let mut fx = Fx::new("pidreuse");
     let (o, held) = fx.run(&["--on", "node1", "--hold"], &[ENV_LOCK]);
     assert!(o.status.success(), "{}", text(&o.stderr));
@@ -771,16 +764,7 @@ fn a_silent_lock_of_a_live_process_number_is_taken_over_and_a_lock_that_does_not
     fx.wait_state(&held, "done");
     let log = fx.log(&held);
     assert!(log.contains("### taking over the install lock") && log.contains("has shown no sign of life") && log.contains("lock=lock one"), "{log}");
-    // a manifest changed without its lock
-    fx.push("pixi.toml", "[workspace]\nname = \"one\"\n# not locked\n");
-    let (o, bad) = fx.run(&["--on", "node1", "--wait"], &["echo ran"]);
-    let log = fx.log(&bad);
-    assert!(!o.status.success() && log.contains("pixi.lock is not the lock of its pixi.toml") && !log.lines().any(|l| l == "ran"), "{log}");
-    let env = fx.env_of(&bad);
-    assert_eq!(std::fs::read_to_string(env.join("pixi.lock")).unwrap(), "lock one\n", "the check left the commit's lock in place");
-    assert!(!env.join(".ready").exists() && !env.join(".pixi").exists() && fx.installs().len() == 1, "nothing was installed for it");
     // a manifest above the folder the run starts in: a plain pixi call of the job there would use it
-    fx.push("pixi.toml", "[workspace]\nname = \"one\"\n");
     std::fs::write(fx.remote.join("w/pixi.toml"), "[workspace]\nname = \"stray\"\n").unwrap();
     let (o, stray) = fx.run(&["--on", "node1", "--wait"], &["echo ran"]);
     let log = fx.log(&stray);
