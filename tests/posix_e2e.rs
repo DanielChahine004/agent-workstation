@@ -211,6 +211,44 @@ fn stop_while_waiting_for_a_dependency() {
     stop_job(&fx.state, &fx.be, &a, None).unwrap();
 }
 
+// The record says `running` before the command exists (the runner still reads the commit), so a pause can come first: the
+// command must then start paused. A slow `git` on the job's PATH holds that window open. macOS CI, 26 Dec 2026.
+#[test]
+fn a_pause_that_comes_before_the_command_exists_still_stops_it() {
+    let mut fx = Fx::new("pause_early");
+    let r = fx.submit("sleep 300", json!({}));
+    let shim = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e-posix/pause_early/shim");
+    std::fs::create_dir_all(&shim).unwrap();
+    job::core::exe::write_exe(&shim.join("git"), "#!/bin/sh\nsleep 2\nexit 1\n", 0o755).unwrap();
+    let hook = ensure_pyhook(&fx.state).unwrap();
+    let home = PathBuf::from(std::env::var("HOME").unwrap());
+    let path = format!("{}:{}", shim.display(), std::env::var("PATH").unwrap());
+    let env = make_env(std::env::vars().filter(|(k, _)| k != "PATH").chain([("PATH".to_string(), path)]), r.id(), "rstest", 1, &home, &hook, false);
+    fx.state.write_env(r.id(), &env).unwrap();
+    launch(&fx.state, &fx.be, &r).unwrap();
+    let id = r.id().to_string();
+    let rec = fx.wait(&id, "running", |r| r.state() == "running");
+    let runner: i32 = rec.str("cgroup").unwrap().strip_prefix("posix:").unwrap().parse().unwrap();
+    let (ok, msg) = pause_job(&fx.state, &fx.be, &id, None).unwrap();
+    assert!(ok, "{msg}");
+    assert!(!fx.rec(&id).contains("commit_why"), "the pause came after the commit read: the window this test is for was missed");
+    fx.wait(&id, "the commit read", |r| r.contains("commit_why"));
+    // the command is now started: it and everything below the runner must be stopped, and stay so
+    let stopped = || {
+        let all = ptable::snapshot().unwrap();
+        let below = ptable::descendants(&all, runner);
+        !below.is_empty() && below.iter().all(|pid| all.iter().find(|p| p.pid == *pid).unwrap().state == 'T')
+    };
+    let t = Instant::now();
+    while !stopped() {
+        assert!(t.elapsed() < Duration::from_secs(10), "the command runs although the job is paused");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(fx.rec(&id).state(), "paused");
+    stop_job(&fx.state, &fx.be, &id, None).unwrap();
+    fx.ended(&id);
+}
+
 #[test]
 fn pause_freezes_the_unit_and_resume_thaws_it() {
     let mut fx = Fx::new("pause");

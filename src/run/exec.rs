@@ -719,6 +719,14 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     stop.child_pgid.store(child.id() as i32, Ordering::SeqCst); // setsid: the group id is the pid
     let mut on_error = EndOnError { ctx, id, cg: &cg, gpu: rec.bool("gpu") == Some(true), armed: true };
     ctx.be.note_command(id, child.id())?;
+    // The record says `running` while the commit is still being read, so a pause may have come before the command existed.
+    // Without systemd a freeze reaches only what runs at that moment: freeze again, now that it does.
+    if ctx.be.kind() == "posix" {
+        let _g = state.lock_db()?;
+        if state.read_job(id)?.state() == "paused" {
+            ctx.be.freeze(id)?;
+        }
+    }
     if stop.is_set() {
         stop.request();
     }

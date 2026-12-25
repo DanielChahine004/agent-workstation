@@ -146,6 +146,8 @@ impl Fx {
             .env("HOME", self.dir.join("home"))
             .env("JOBS_STATE", self.dir.join("state"))
             .env("JOB_PROJECT_ROOTS", self.dir.join("code"))
+            // the made-up project is in no checkout, also where the build folder lies inside one (a CI runner, a fresh clone)
+            .env("GIT_CEILING_DIRECTORIES", self.dir.canonicalize().unwrap())
             .env("JOBRS_TEST_UNITS", "1")
             .env("CLAUDE_CODE_SESSION_ID", SESSION)
             .env("JOB_BY", "gate-test");

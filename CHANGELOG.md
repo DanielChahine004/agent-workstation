@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `job` builds on macOS again.
+- On a machine without systemd, a job paused just as it starts stays paused (its command used to run on).
 - A push from a command card no longer deletes or moves a branch here with git 2.56.
 
 - A job run as a shell line (`bash -c`, `;`, `&&`, `|`) is named after the first program it runs, past loops, conditions, groups and shell builtins (it was named `for`, `while` or `{ time`).

@@ -256,9 +256,11 @@ fn a_dangling_git_file_is_a_failure_with_a_warning() {
     std::fs::write(fx.work.join(".git"), "gitdir: /nonexistent/worktree\n").unwrap();
     let (o, id) = fx.submit(&["--wait"], SHOW_ENV);
     let err = text(&o.stderr);
-    assert!(err.contains("warning: job: no commit recorded") && err.contains("/nonexistent/worktree"), "{err}");
+    // git 2.56 names the broken `.git` file, older versions the folder it points at
+    let broken = |w: &str| w.contains("/nonexistent/worktree") || w.contains("gitfile does not point to a valid repository");
+    assert!(err.contains("warning: job: no commit recorded") && broken(&err), "{err}");
     let s = fx.show(&id);
-    assert!(s["commit"].is_null() && s["commit_why"].as_str().is_some_and(|w| w.contains("/nonexistent/worktree")), "{s}");
+    assert!(s["commit"].is_null() && s["commit_why"].as_str().is_some_and(broken), "{s}");
 }
 
 #[test]
