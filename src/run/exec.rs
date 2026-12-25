@@ -1133,6 +1133,11 @@ mod tests {
 
     impl Line {
         fn new(name: &str, env: &[(&str, &str)], hb_eta: Option<&str>) -> Line {
+            Line::with(name, env, hb_eta, &|_| {})
+        }
+
+        /// `new`, with the two holders changed by `tweak` before `big` first looks.
+        fn with(name: &str, env: &[(&str, &str)], hb_eta: Option<&str>, tweak: &dyn Fn(&Fx)) -> Line {
             let mut f = fx_env(name, env);
             f.fake.cap = 600 << 20;
             let started = when::now() - 990.0;
@@ -1141,6 +1146,7 @@ mod tests {
                 f.fake.cg_held.lock().unwrap().insert(format!("/cg/{n}"), mb << 20);
             }
             f.fake.held.store(105 << 20, SeqCst);
+            tweak(&f);
             let mut l = Line { f: std::sync::Arc::new(f), stops: vec![], threads: vec![] };
             l.start(H, "echo big", json!({"name": "big", "mem_limit": "550M", "eta": "1h", "submitted": 1.0}));
             wait_until("big waits", || l.f.rec(H).str("mem_wait").is_some());
@@ -1217,9 +1223,136 @@ mod tests {
     fn an_overrun_of_a_backfilled_job_is_recorded_on_both_jobs() {
         let mut l = Line::new("exec_bf_overrun", &[], Some("2h"));
         l.start(J, "sleep 2", json!({"name": "short", "mem_limit": "200M", "eta": "1s", "submitted": 2.0}));
-        wait_until("the short job's end", || l.f.rec(J).state() == "done");
+        wait_until("the overrun on the short job", || l.f.rec(J).str("backfill_overran").is_some());
         assert_eq!(l.f.rec(J).str("backfill_overran"), Some("backfilled past big, overran its eta by 1 min"));
+        wait_until("the overrun on big", || l.f.rec(H).contains("backfill_overruns"));
         assert_eq!(l.f.rec(H).get("backfill_overruns"), Some(&json!(["short backfilled past this job, overran its eta by 1 min"])));
+        l.finish();
+    }
+
+    fn short(mb: u32, eta: &str, submitted: f64) -> serde_json::Value {
+        json!({"name": format!("short{submitted}"), "mem_limit": format!("{mb}M"), "eta": eta, "submitted": submitted})
+    }
+
+    /// A job that passed and overran holds memory with no known end: no further job passes, so overruns do not chain.
+    #[test]
+    fn nothing_passes_while_a_job_the_head_needs_is_past_its_eta() {
+        let mut l = Line::new("exec_bf_chain", &[], Some("2h"));
+        l.start(J, "sleep 30", short(200, "1s", 2.0));
+        wait_until("the first short job runs past its eta", || {
+            let r = l.f.rec(J);
+            r.state() == "running" && r.f64("started").is_some_and(|t| when::now() > t + 1.0)
+        });
+        l.start(K, "echo k", short(100, "10m", 3.0));
+        l.waits(K, "cannot pass it: short2 is past its eta, so big's start cannot be estimated");
+        assert_eq!(l.f.rec(K).state(), "waiting");
+        l.finish();
+    }
+
+    /// A 10 h job 1 min over its eta does not let a 9 h job pass.
+    #[test]
+    fn a_holder_just_past_a_long_eta_lets_no_long_job_pass() {
+        let mut l = Line::with("exec_bf_over_10h", &[], Some("10h"), &|f| {
+            f.state.update_job(B, |r| r.set("started", when::now() - 36060.0)).unwrap();
+        });
+        l.start(J, "echo j", short(200, "9h", 2.0));
+        l.waits(J, "cannot pass it: hb is past its eta");
+        assert_eq!(l.f.rec(J).state(), "waiting");
+        l.finish();
+    }
+
+    #[test]
+    fn the_heads_start_is_kept_and_never_moves_later() {
+        let mut l = Line::new("exec_bf_fixed_start", &[], Some("2h"));
+        wait_until("big's start stored", || l.f.rec(H).f64("backfill_start").is_some());
+        let first = l.f.rec(H).f64("backfill_start").unwrap();
+        l.f.state.update_job(B, |r| r.set("eta", "5h")).unwrap();
+        l.start(J, "echo j", short(200, "3h", 2.0));
+        l.waits(J, "cannot pass it: eta 3h ends after big's expected start in 1 h");
+        assert_eq!(l.f.rec(H).f64("backfill_start"), Some(first));
+        l.f.state.update_job(B, |r| r.set("eta", "30m")).unwrap();
+        wait_until("an earlier start replaces it", || l.f.rec(H).f64("backfill_start").is_some_and(|t| t < first));
+        l.finish();
+    }
+
+    /// Room could come from `hb` alone, but `ha` has memory and no eta.
+    #[test]
+    fn one_holder_without_an_eta_lets_nothing_pass_though_another_would_do() {
+        let mut l = Line::with("exec_bf_one_no_eta", &[], Some("10h"), &|f| {
+            f.state.update_job(A, |r| {
+                r.remove("eta");
+            })
+            .unwrap();
+        });
+        l.start(J, "echo j", short(200, "9h", 2.0));
+        l.waits(J, "cannot pass it: ha has no eta, so big's start cannot be estimated");
+        assert_eq!(l.f.rec(J).state(), "waiting");
+        l.finish();
+    }
+
+    #[test]
+    fn a_holder_whose_memory_cannot_be_read_lets_nothing_pass() {
+        let mut l = Line::new("exec_bf_unreadable", &[], Some("2h"));
+        l.f.fake.unreadable.lock().unwrap().insert("/cg/ha".into());
+        l.start(J, "echo j", short(200, "10m", 2.0));
+        l.waits(J, "cannot pass it: cannot read the memory ha holds");
+        assert_eq!(l.f.rec(J).state(), "waiting");
+        l.finish();
+    }
+
+    /// Paused 5 h before it started: it still ends 1 h after its start.
+    #[test]
+    fn a_pause_before_the_start_does_not_move_a_holders_end() {
+        let mut l = Line::with("exec_bf_paused_before", &[], Some("1h"), &|f| {
+            f.state.update_job(B, |r| {
+                r.set("paused_sec", 18000);
+                r.set("paused_before_start", 18000);
+            })
+            .unwrap();
+        });
+        l.start(J, "echo j", short(200, "3h", 2.0));
+        l.waits(J, "cannot pass it: eta 3h ends after big's expected start in");
+        assert_eq!(l.f.rec(J).state(), "waiting");
+        l.finish();
+    }
+
+    #[test]
+    fn the_start_records_the_pauses_before_it_and_an_overrun_counts_only_later_ones() {
+        let f = fx("exec_bf_paused_overrun");
+        f.submit(H, "echo h", json!({"name": "big", "state": "done", "ended": 1.0}));
+        f.submit(A, "sleep 2", json!({"name": "s", "eta": "1s", "backfill_past": H, "paused_sec": 18000}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        let r = f.rec(A);
+        assert_eq!(r.i64("paused_before_start"), Some(18000));
+        assert_eq!(r.str("backfill_overran"), Some("backfilled past big, overran its eta by 1 min"), "{}", r.to_text());
+    }
+
+    #[test]
+    fn a_failed_overrun_record_leaves_the_jobs_result() {
+        let f = fx("exec_bf_overrun_fails");
+        std::fs::write(f.state.job_path(H), "{not json").unwrap();
+        f.submit(A, "sleep 2", json!({"eta": "1s", "backfill_past": H}));
+        let before = crate::core::fallback::own::count();
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        let r = f.rec(A);
+        assert_eq!((r.state(), r.i64("exit")), ("done", Some(0)), "{}", r.to_text());
+        assert!(crate::core::fallback::own::count() > before, "counted");
+    }
+
+    #[test]
+    fn a_gpu_job_does_not_pass_while_the_gpu_is_in_use_or_unreadable() {
+        let mut l = Line::new("exec_bf_gpu", &[], Some("2h"));
+        *l.f.probe.0.lock().unwrap() = vec!["? (outside the manager), pid 99".into()];
+        let mut j = short(200, "10m", 2.0);
+        j["gpu"] = json!(true);
+        l.start(J, "echo j", j);
+        l.waits(J, "cannot pass it: the GPU is in use by ? (outside the manager), pid 99");
+        *l.f.probe.1.lock().unwrap() = Some("driver not loaded".into());
+        l.waits(J, "cannot pass it: the GPU's use cannot be read: driver not loaded");
+        assert_eq!(l.f.rec(J).state(), "waiting");
+        *l.f.probe.1.lock().unwrap() = None;
+        l.f.probe.0.lock().unwrap().clear();
+        wait_until("it passes once the GPU is free", || l.f.rec(J).state() == "done");
         l.finish();
     }
 
