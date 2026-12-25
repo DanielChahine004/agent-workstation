@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Page smoke of the VPN line in Machine -> Setup -> Other machines, at 375 and 390 px, in each of its forms.
+"""Page smoke of the VPN line in Machine -> Setup -> Other machines, at 375 and 390 px, in each of its forms, and on the Map beside the cluster (the label on the link to it, and before the not-reachable line).
 
     vpn_smoke.py --job PATH_TO_JOB_BINARY [--shots DIR]
 
@@ -41,6 +41,101 @@ cat '{d}/answer'
     return srv, f"http://127.0.0.1:{port}"
 
 
+def add_cluster_job(pg):
+    """The status answer the page gets, with one waiting `--on` job added (the server's own jobs are not touched)."""
+    def handle(route):
+        r = route.fetch(url=route.request.url.split("?")[0])
+        st = r.json()
+        st["jobs"].append({"id": "j1", "name": "demo", "state": "waiting", "on": "node1", "node": "node1", "node_place": 1, "project": "demo", "cmd": "true", "cwd": "/tmp", "queued_at": time.time()})
+        route.fulfill(response=r, json=st)
+    pg.route(re.compile(r"/api/status(\?|$)"), handle)
+
+
+def nodes_answer(reachable):
+    def handle(route):
+        node = {"ok": True, "load": 30.0, "threads": 64, "mem_total": 256 << 30, "mem_free": 200 << 30, "disks": [], "shared": [], "cpu_model": "Example CPU",
+                "users": ["you"], "gpus": [], "cpu_users": [], "mem_users": [], "last_seen": time.time()}
+        if not reachable:
+            node = {"ok": False, "err": "timed out", "last_seen": time.time() - 600}
+        route.fulfill(status=200, content_type="application/json",
+                      body=json.dumps({"t": time.time(), "nodes": {"node1": node, "node2": node}, "cluster_nodes": ["node1", "node2"], "cluster_label": "LAB CLUSTER"}))
+    return handle
+
+
+# what the Map's cluster block shows: the label on the link to the cluster, or the not-reachable line, and whether either is amber
+MAP_JS = """(() => {
+  const host = document.getElementById('cl-map'), svg = host && host.querySelector('svg'), off = host && host.querySelector('.cl-off');
+  const i = document.createElement('i'); i.style.color = 'var(--queue)'; document.body.appendChild(i); const amber = getComputedStyle(i).color; i.remove();
+  const label = svg && [...svg.querySelectorAll(':scope > text')].find((t) => t.getAttribute('y') === '17');
+  const head = off && off.querySelector('b');
+  return { label: label ? label.textContent : null, off: off ? off.textContent : null, viewBox: svg ? svg.getAttribute('viewBox') : null,
+    right: label ? label.getBBox().x + label.getBBox().width : 0,
+    amber: (!!label && getComputedStyle(label).fill === amber) || (!!head && getComputedStyle(head).color === amber),
+    wide: document.documentElement.scrollWidth - innerWidth };
+})()"""
+
+
+def map_checks(br, job, tmp, errors):
+    """The Map's cluster block: the VPN's time on the link to the cluster, `VPN down` before the not-reachable line."""
+    now = int(time.time())
+    up = json.dumps({"process_start": now - 22320 - 5})
+    short = json.dumps({"process_start": now - 300})
+    down = json.dumps({"process_start": None})
+    VPN = '[vpn]\nprocess = "tunnel"\n'
+    gone = r"cluster not reachable · last seen \d\d:\d\d"
+    # name, [vpn] config, reader's answer, waiting job, nodes reachable, label, not-reachable line, amber
+    cases = [
+        ("up", VPN, up, False, True, r"VPN up 6 h 12 min", None, False),
+        ("limit_no_room", VPN + 'limit = "12h"\n', up, False, True, r"VPN up 6 h 12 min", None, False),
+        ("limit_fits", VPN + 'limit = "1h"\n', short, False, True, r"VPN up 5 min, about 5[345] min left", None, False),
+        ("down", VPN, down, False, False, None, "VPN down · " + gone, False),
+        ("down_job", VPN, down, True, False, None, "VPN down · " + gone, True),
+        ("down_reachable_job", VPN, down, True, True, r"VPN down", None, True),
+        ("unknown", VPN, "FAIL access is denied", True, True, r"VPN unknown", None, False),
+        ("absent", "", up, True, True, r"VPN", None, False),
+        ("absent_gone", "", up, True, False, None, gone, False),
+    ]
+    bad, boxes = [], {}
+    for name, vpn, answer, onjob, reachable, label, off, amber in cases:
+        srv, base = server(job, tmp, "map_" + name, 'cluster_nodes = ["node1", "node2"]\n' + vpn, answer)
+        try:
+            for width in (375, 390):
+                ctx = br.new_context(viewport={"width": width, "height": 844}, timezone_id="UTC", service_workers="block")
+                pg = ctx.new_page()
+                pg.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+                if onjob:
+                    add_cluster_job(pg)
+                pg.route("**/api/cluster/nodes*", nodes_answer(reachable))
+                pg.goto(base + "/#map", wait_until="load")
+                pg.wait_for_selector("#cl-map svg, #cl-map .cl-off", timeout=60000)
+
+                def right(got):
+                    text = got["off"] if off else got["label"]
+                    return text is not None and re.fullmatch(off or label, text) and got["amber"] == amber and (got["off"] is None) == (off is None)
+                t0 = time.time()
+                while not right(got := pg.evaluate(MAP_JS)) and time.time() - t0 < 30:
+                    pg.wait_for_timeout(200)
+                if not right(got):
+                    bad.append(f"map {name} {width}: {got}, want label {label!r} or line {off!r}, amber {amber}")
+                else:
+                    with pg.expect_response(re.compile(r"/api/status"), timeout=30000):
+                        pass
+                    pg.wait_for_timeout(300)
+                    if not right(again := pg.evaluate(MAP_JS)):
+                        bad.append(f"map {name} {width}: after a poll {again}")
+                if got["wide"] > 1 or got["right"] > 390:
+                    bad.append(f"map {name} {width}: too wide {got}")
+                boxes[name, width] = got["viewBox"]
+                ctx.close()
+        finally:
+            srv.kill()
+            srv.wait()
+    for width in (375, 390):   # the VPN words move nothing: the same drawing size as without [vpn]
+        if boxes.get(("absent", width)) is None or boxes.get(("down_reachable_job", width)) != boxes.get(("absent", width)):
+            bad.append(f"map {width}: the drawing changed size: {boxes}")
+    return bad, [c[0] for c in cases]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--job", required=True)
@@ -77,12 +172,7 @@ def main():
                         pg = ctx.new_page()
                         pg.on("pageerror", lambda e: errors.append(f"page error: {e}"))
                         if onjob:
-                            def with_job(route):
-                                r = route.fetch(url=route.request.url.split("?")[0])
-                                st = r.json()
-                                st["jobs"].append({"id": "j1", "name": "demo", "state": "waiting", "on": "node1", "project": "demo", "cmd": "true", "cwd": "/tmp", "queued_at": time.time()})
-                                route.fulfill(response=r, json=st)
-                            pg.route(re.compile(r"/api/status(\?|$)"), with_job)
+                            add_cluster_job(pg)
                         pg.goto(base + "/#setup", wait_until="load")
                         pg.wait_for_selector('#sec-setup .su-row[data-su="node2"] .su-mark.ok', timeout=60000)
                         if want is None:
@@ -115,10 +205,12 @@ def main():
                 finally:
                     srv.kill()
                     srv.wait()
+            map_bad, map_cases = map_checks(br, a.job, tmp, errors)
+            bad += map_bad
             br.close()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    print(json.dumps({"cases": [c[0] for c in cases], "failed": bad, "js_errors": errors}, indent=1))
+    print(json.dumps({"cases": [c[0] for c in cases], "map_cases": map_cases, "failed": bad, "js_errors": errors}, indent=1))
     return 1 if bad or errors else 0
 
 

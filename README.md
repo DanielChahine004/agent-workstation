@@ -136,7 +136,7 @@ Jobs waiting for memory start first come, first served, with one exception (`bac
 
 A waiting or just-started job is counted at 1.25 x the most memory (anon + shmem) its last 5 finished runs held: at least 256 MB, never above `--mem`, which stays the kill limit (`reserve_from_history`, `JOB_RESERVE_FROM_HISTORY`; default `true`). Runs match by command and folder (a git worktree under `.worktrees/REPO/NAME` counts as `REPO`), else by project and job name. A job with no such runs is counted as before; the memory guard is what records the figure.
 
-VPN uptime (WSL, optional): when your other machines need a VPN that runs as a Windows program, the dashboard can show how long it has been up (`Machine → Setup → Other machines`). Without this table nothing is read or shown.
+VPN uptime (WSL, optional): when your other machines need a VPN that runs as a Windows program, the dashboard can show how long it has been up (`Machine → Setup → Other machines`, and on the Map on the link to the cluster). Without this table nothing is read or shown.
 ```
 [vpn]
 process = "myvpn-tunnel"    # a Windows process that starts when the VPN connects: its start time is the connection's

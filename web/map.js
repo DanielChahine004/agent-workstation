@@ -2218,6 +2218,22 @@
 
   // a job's own tap target: opens that job's sheet, as a job on the PC's map does (the user, 18 Dec 2026)
   const jobG = (j, inner) => `<g class="cl-job" data-jid="${esc(j.id)}" tabindex="0" role="button" aria-label="${esc(j.label || j.name || j.id)}: open this job">${inner}</g>`;
+  // The VPN's time, on the link to the cluster (status key `vpn`, only with `[vpn]` in the config; the words are index.html's vpnWords).
+  // Amber only when the VPN is down and a cluster job waits or runs.
+  const VPN_PX = 11.5, VPN_ROOM = 390 - 204 - 4;   // the label starts at x=204 of the 390-wide drawing
+  const vpnAmber = (st) => !!st.vpn && st.vpn.state === "down" && st.jobs.some((j) => j.node && ["waiting", "queued", "running", "paused"].includes(j.state));
+  const pen = document.createElement("canvas").getContext("2d");
+  const textW = (t) => {
+    pen.font = `700 ${VPN_PX}px ${getComputedStyle(document.body).getPropertyValue("--f-body")}`;
+    if (!pen.font.includes(`${VPN_PX}px`)) throw new Error("cluster Map: cannot measure the VPN label");
+    return pen.measureText(t).width;
+  };
+  const vpnLabel = (st) => {
+    if (!st.vpn) return T(204, 17, "VPN", 10.5, 700, "cl-m");
+    const w = window.vpnWords(st.vpn), more = w.head + w.extra;
+    const text = esc(w.extra && textW(more) <= VPN_ROOM ? more : w.head);
+    return `<text x="204" y="17" font-size="${VPN_PX}" font-weight="700" class="cl-m"${vpnAmber(st) ? ' style="fill:var(--queue)"' : ""}>${text}</text>`;
+  };
   function clusterSvg(st, by, nodes) {
     const ok = NODES.filter((n) => nodes[n] && nodes[n].ok);
     const sc = { cpu: Math.max(...ok.map((n) => nodes[n].threads)), ram: Math.max(...ok.map((n) => nodes[n].mem_total / GB)), gpu: Math.max(1, ...ok.flatMap((n) => nodes[n].gpus.map((g) => g.total / 1024))) };
@@ -2227,7 +2243,7 @@
     const cw = 88, gap = 6, x0 = 8, qTop = 62, base = qTop + 26 + qn * 28, jy = base + 8;
     const R = Math.min(2, Math.max(0, ...NODES.map((n) => by[n].run.length)));
     const my = R ? jy + (R - 1) * 54 + 96 : base + 30;
-    let s = `<path class="cl-vpn" d="M195,0 v26"/>` + T(204, 17, "VPN", 10.5, 700, "cl-m") + T(12, 48, esc(LABEL), 11.5, 800, "cl-cap"), maxH = 0;
+    let s = `<path class="cl-vpn" d="M195,0 v26"${vpnAmber(st) ? ' style="stroke:var(--queue)"' : ""}/>` + vpnLabel(st) + T(12, 48, esc(LABEL), 11.5, 800, "cl-cap"), maxH = 0;
     NODES.forEach((n, ci) => {
       const x = x0 + ci * (cw + gap), nd = nodes[n], nj = by[n], cx = x + cw / 2, runs = nj.run.slice(0, R);
       let rb = "", g = `<g class="cln" data-node="${n}" tabindex="0" role="button" aria-label="${esc(n)}: open this machine">`, hitAt = g.length;
@@ -2328,7 +2344,8 @@
     else if (doc && !NODES.length) { html = ""; }   // no cluster configured: nothing to draw
     else if (!reach) {
       const seen = nodes ? Math.max(0, ...NODES.map((n) => (nodes[n] && nodes[n].last_seen) || 0)) : 0;
-      html = `<div class="cl-off">cluster not reachable${seen ? " · last seen " + hm(seen * 1000) : ""}</div>`;
+      const vpnDown = st.vpn && st.vpn.state === "down" ? `<b${vpnAmber(st) ? ' style="color:var(--queue)"' : ""}>VPN down</b> · ` : "";
+      html = `<div class="cl-off">${vpnDown}cluster not reachable${seen ? " · last seen " + hm(seen * 1000) : ""}</div>`;
     } else { const r = clusterSvg(st, by, nodes); h = r.H; html = `<svg viewBox="0 0 390 ${h}" role="group" aria-label="The cluster's machines: their queues, running jobs and load">${r.html}</svg>`; }
     if (html !== sig) { sig = html; host.innerHTML = html; }
     const sh = window.sheetSel && window.sheetSel(), openNode = sh && sh.k === "node" ? sh.name : null;   // the machine page is the sheet's body

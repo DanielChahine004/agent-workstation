@@ -3250,15 +3250,21 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   }
   // The VPN the cluster machines need (status key `vpn`, only with `[vpn]` in the config): one line over the machines. It is
   // written into its own element on each status poll, so the panel is not rebuilt.
-  function vpnText(v) {
+  // The words for a reading, in three parts: the Setup line shows all, the Map's link label (map.js) the head and, if it fits, the extra.
+  function vpnWords(v) {
     const span = (s) => { const m = Math.floor(s / 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`; };
     const at = (t) => { const d = new Date(t * 1000), hm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }); return d.toDateString() === new Date().toDateString() ? hm : `${d.toLocaleDateString("en", { weekday: "short" })} ${hm}`; };
-    if (v.state === "unknown") return `VPN state unknown: ${v.reason}`;
-    if (v.state === "down") return v.exact ? `VPN down since ${at(v.since)}` : `VPN down (seen since ${at(v.since)})`;
-    let t = v.exact ? `VPN up ${span(v.up_s)} (since ${at(v.since)})` : `VPN up at least ${span(v.up_s)} (seen since ${at(v.since)})`;
-    if (v.limit_s != null) t += v.up_s >= v.limit_s ? `, past its ${span(v.limit_s)} limit` : `, ${v.exact ? "about" : "at most"} ${span(v.limit_s - v.up_s)} left`;
-    else if (v.last_s != null) t += `, last session ended after ${span(v.last_s)}`;
-    return t;
+    if (v.state === "unknown") return { head: "VPN unknown", since: `: ${v.reason}`, extra: "" };
+    if (v.state === "down") return { head: "VPN down", since: v.exact ? ` since ${at(v.since)}` : ` (seen since ${at(v.since)})`, extra: "" };
+    const w = v.exact ? { head: `VPN up ${span(v.up_s)}`, since: ` (since ${at(v.since)})`, extra: "" } : { head: `VPN up at least ${span(v.up_s)}`, since: ` (seen since ${at(v.since)})`, extra: "" };
+    if (v.limit_s != null) w.extra = v.up_s >= v.limit_s ? `, past its ${span(v.limit_s)} limit` : `, ${v.exact ? "about" : "at most"} ${span(v.limit_s - v.up_s)} left`;
+    else if (v.last_s != null) w.extra = `, last session ended after ${span(v.last_s)}`;
+    return w;
+  }
+  window.vpnWords = vpnWords;
+  function vpnText(v) {
+    const w = vpnWords(v);
+    return v.state === "unknown" ? `VPN state unknown${w.since}` : w.head + w.since + w.extra;
   }
   function vpnPaint() {
     const el = $("su-vpn"), st = window.__lastStatus, v = st && st.vpn;
