@@ -38,6 +38,14 @@ def wait_until(pg, cond, what, secs=30):
         pg.wait_for_timeout(100)
 
 
+# Counts the loop's POSTs the page has not finished with: it drops a tap while one is in flight (web/index.html `lpSet`). The count
+# goes down in a timer set as the answer's text arrives, so it runs after the page's own code that was waiting for that text.
+POSTS = """window.__posts = 0; const f = window.fetch;
+window.fetch = (u, o) => { if (!(o && o.method === "POST" && String(u).includes("/api/loop/"))) return f(u, o);
+  window.__posts++;
+  return f(u, o).then((r) => { const text = r.text.bind(r); r.text = () => text().finally(() => setTimeout(() => window.__posts--, 0)); return r; }); };"""
+
+
 def run(br, a, tmp, width, height):
     d = tmp / str(width)
     state, code = d / "state", d / "Code"
@@ -58,6 +66,7 @@ def run(br, a, tmp, width, height):
         port = int(srv.stdout.readline().strip().rsplit(":", 1)[1])
         assert port != 8765
         ctx = br.new_context(viewport={"width": width, "height": height}, color_scheme="dark")
+        ctx.add_init_script(POSTS)
         pg = ctx.new_page()
         pg.on("pageerror", lambda e: errors.append(f"page error: {e}"))
         pg.on("console", lambda m: errors.append(f"console {m.type}: {m.text}") if m.type == "error" and "Failed to load resource" not in m.text else None)
@@ -78,6 +87,7 @@ def run(br, a, tmp, width, height):
         first = loops()
         lt = time.localtime(first["until"])
         rep["on_until_8am"] = [first["on"], lt.tm_hour, lt.tm_min, 0 < first["until"] - time.time() <= 24 * 3600]
+        pg.wait_for_function("window.__posts === 0", timeout=15000)
         pg.click(card + ' [data-lp="time"][data-k="4h"]')
         pg.wait_for_function(f"""!document.querySelector('{card} [data-lp="time"]')""", timeout=10000)
         in_4h = lambda: abs(loops()["until"] - time.time() - 4 * 3600) < 60

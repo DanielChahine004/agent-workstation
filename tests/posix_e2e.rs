@@ -312,7 +312,7 @@ fn a_missing_working_directory_is_a_refused_start() {
 fn a_runner_that_ends_at_once_is_an_error_and_the_record_does_not_stay_live() {
     let mut fx = Fx::new("not_taken");
     // `true _exec ID` exits at once, so no runner ever takes over the record
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e").join("not_taken");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e-posix").join("not_taken");
     let cfg = Config::parse(None, "t", &|n| match n {
         "HOME" => Some(std::env::var("HOME").unwrap()),
         "JOBS_STATE" => Some(dir.join("state").display().to_string()),
@@ -371,7 +371,7 @@ fn readings_of_a_running_job_and_of_the_jobs_slice() {
 #[test]
 fn processes_the_command_orphans_stay_in_the_tree_and_die_with_the_job() {
     let mut fx = Fx::new("orphans");
-    let pidfile = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e").join("orphans").join("orphan.pid");
+    let pidfile = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e-posix").join("orphans").join("orphan.pid");
     // setsid: the orphan leaves the command's process group, so only the runner's cleanup can end it
     let cmd = format!("(setsid sleep 300 & echo $! > {}); echo made; sleep 1; echo end", pidfile.display());
     let id = fx.start(&cmd, json!({}));
@@ -476,7 +476,7 @@ fn finding_2_memory_shared_after_a_fork_counts_once() {
     let mut fx = Fx::new("pss");
     // the parent holds 400 MB; 4 children share it copy-on-write; --mem 1G. Per-process anon memory adds up to 2 GB.
     let script = "import os, time\nb = b'x' * (400 * 1024 * 1024)\nkids = []\nfor _ in range(4):\n    pid = os.fork()\n    if pid == 0:\n        time.sleep(4)\n        os._exit(0)\n    kids.append(pid)\nfor k in kids:\n    os.waitpid(k, 0)\n";
-    let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e").join("pss").join("fork.py");
+    let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e-posix").join("pss").join("fork.py");
     std::fs::write(&file, script).unwrap();
     let id = fx.start(&format!("python3 {}", file.display()), json!({"mem_limit": "1G"}));
     let r = fx.ended(&id);
