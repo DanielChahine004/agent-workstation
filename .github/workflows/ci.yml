@@ -42,7 +42,7 @@ jobs:
           tail -1 install.log | grep -q "http://localhost:18765"
           for i in $(seq 1 20); do curl -fsS -o /dev/null http://localhost:18765/ && break; sleep 1; done
           curl -fsS -o /dev/null http://localhost:18765/
-          id=$(job run --why "macOS smoke" --by ci -- echo hello | grep "log:" | awk '{print $1}')
+          id=$(job run --why "macOS smoke" --by ci --step none --eta 1m -- echo hello | grep "log:" | awk '{print $1}')
           job wait "$id"
           job logs "$id" | grep -q hello
           job uninstall --purge
