@@ -7,6 +7,7 @@ use super::held::{self, after_of};
 use super::out::{after_note, ls_row, paused_note, print_jobs, py_json, score_note, state_word};
 use super::register::{failure_of, mem_submit_hint, register};
 use super::status::{project_now, record_value, stall_note, status, to_json};
+use super::text::show_on;
 use crate::core::record::JobRecord;
 use crate::core::state::remove_file;
 use crate::core::units::fmt_bytes;
@@ -269,6 +270,7 @@ pub fn cmd_top(ctx: &Ctx) -> Res<i32> {
 pub fn cmd_show(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let mut j = ctx.find(p.id())?;
     j.remove("env_file");
+    show_on(&mut j); // the command the user gave; the script made of it is in the log
     println!("{}", py_json(&record_value(&j), Some(1)));
     Ok(0)
 }

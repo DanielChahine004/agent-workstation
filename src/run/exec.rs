@@ -2,6 +2,7 @@
 //! with its output in the log, and writes the end state (job.py:13429 `cmd_exec`).
 
 use super::lockout;
+use crate::cli::text::on_view;
 use super::backend::{Backend, OomSnapshot};
 use super::gpu::{wait_for_gpu, GpuProbe, NvidiaSmi, Turn};
 use super::on;
@@ -541,15 +542,19 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         std::thread::sleep(ctx.timing.child_poll);
     };
     let oom0: OomSnapshot = ctx.be.oom_snapshot(&cg);
+    // an --on job's `cmd` is the script the tool made: the header leads with the words the user gave
+    let command = match on_view(&rec) {
+        Some(v) => format!("{}\n### ran on {} by this script:\n### $ {}", v.command, py_str(rec.get("on")), v.script),
+        None => py_str(rec.get("cmd")),
+    };
     let header = format!(
-        "### job {id} [{}] by {} -- {}\n### {}  cwd={}  threads={}\n### $ {}\n",
+        "### job {id} [{}] by {} -- {}\n### {}  cwd={}  threads={}\n### $ {command}\n",
         py_str(rec.get("project")),
         py_str(rec.get("by")),
         py_str(rec.get("why")),
         stamp()?,
         py_str(rec.get("cwd")),
-        py_str(rec.get("threads")),
-        py_str(rec.get("cmd"))
+        py_str(rec.get("threads"))
     );
     {
         use std::io::Write;
@@ -906,6 +911,16 @@ mod tests {
         assert!(log.contains("\n\n### 20") && log.trim_end().ends_with("s"), "{log}");
         assert!(lines.last().unwrap().contains(" done (exit 0) after 0s"), "{log}");
         assert!(!f.state.env_path(A).exists());
+    }
+
+    #[test]
+    fn the_log_header_of_an_on_job_leads_with_the_given_words() {
+        let f = fx("exec_on_header");
+        f.submit(A, "true # generated", json!({"on": "node1", "run_cmd": "python check.py"}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        let log = f.log(A);
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(&lines[2..5], ["### $ python check.py", "### ran on node1 by this script:", "### $ true # generated"], "{log}");
     }
 
     #[test]

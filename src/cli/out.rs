@@ -3,7 +3,7 @@
 use super::ctx::{Ctx, Res};
 use super::held::{held_blocked, disk_getter};
 use super::status::{fmt_g, project_now, warn_note};
-use super::text::fail_kind;
+use super::text::{fail_kind, show_on};
 use crate::core::record::JobRecord;
 use crate::core::units::{fmt_bytes, fmt_dur};
 use crate::core::when;
@@ -231,10 +231,12 @@ pub fn ls_row(ctx: &Ctx, j: &JobRecord) -> Value {
         "id", "name", "project", "state", "why", "cmd", "cwd", "out", "out_exists", "submitted", "started", "ended", "exit", "reason", "log", "start_by", "reboot", "again_of", "mem_wait",
         "blocked", "check", "auto_paused",
     ];
+    let mut shown = j.clone();
+    show_on(&mut shown); // an --on job's row has the command the user gave
     let mut m = serde_json::Map::new();
     for k in FIELDS {
         // fallback: an absent key or reading shows as JSON null, as Python dict.get returns None
-        m.insert(k.to_string(), j.get(k).cloned().unwrap_or(Value::Null));
+        m.insert(k.to_string(), shown.get(k).cloned().unwrap_or(Value::Null));
     }
     // an --on job also shows where it ran, which commit and which files came back, a --score job its flag, a job registered with
     // --step its step and that step's label, a --after job what it waits for; other rows keep their keys
