@@ -23,6 +23,7 @@ jobs:
         run: sh installers/build-downloads.sh "${GITHUB_REPOSITORY}" v0.0.0 "$RUNNER_TEMP/downloads"
 
   # macOS runs only while the repo is public: on a private repo GitHub bills macOS minutes at 10 times Linux
+  # a macOS job cancelled at 15 minutes with no step run got no runner (GitHub is short of Macs): run it again
   macos:
     if: ${{ !github.event.repository.private }}
     runs-on: macos-15
