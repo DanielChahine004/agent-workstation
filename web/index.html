@@ -1289,6 +1289,14 @@ button.qbadge { flex: none; min-height: 0; padding: 1px 9px; border-radius: 999p
 .mpill svg { width: 14px; height: 14px; flex: none; }
 .mpill { position: relative; } .mpill::after { content: ""; position: absolute; inset: -7px -1px; } .mpill.warn::after { inset: -8px -2px; }   /* a 44 px tall hit area (6 px above and below the border); the pill stays 32 */
 .mpill.warn { color: var(--queue); border: 2px solid var(--queue); background: color-mix(in srgb, var(--queue) 16%, var(--panel)); padding: 3px 11px; }
+.mappills .mpill { min-width: 40px; justify-content: center; white-space: nowrap; }
+/* a short text keeps a 44 px wide hit area: it reaches 2 px past the pill on each side, half the smallest gap */
+.mappills .mpill::after { left: -3px; right: -3px; } .mappills .mpill.warn::after { left: -4px; right: -4px; }
+.mappills.tight { column-gap: 4px; }
+.mappills.tighter .mpill { padding-left: 6px; padding-right: 6px; }
+.mappills.tighter .mpill.warn { padding-left: 5px; padding-right: 5px; }
+.mappills.tightest .mpill { padding-left: 4px; padding-right: 4px; }
+.mappills.tightest .mpill.warn { padding-left: 2px; padding-right: 2px; }
 .planuse { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 8px; }
 .planuse:empty { display: none; }
 
@@ -2987,14 +2995,19 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   })();
   // Small pills above the map for what has no map card: bugs and pull requests, open questions, held jobs.
   function renderPills(st) {
-    const b = [], qb = st.questions;
+    const b = [], qb = st.questions, forms = {};
+    // one pill: its texts from full to shortest (HTML); fitPills picks one, the full words stay the accessible name
+    const pill = (key, cls, attrs, list) => {
+      forms[key] = list;
+      b.push(`<button type="button" class="mpill${cls}" ${attrs} aria-label="${list[0].replace(/<[^>]*>/g, "")}"><span data-fit="${key}">${list[0]}</span></button>`);
+    };
     if (!$("sec-q").classList.contains("noq")) {
       const n = qb && Array.isArray(qb.open) ? qb.open.reduce((k, x) => k + (x.questions || []).length, 0) : 0;
-      b.push(`<button type="button" class="mpill warn" data-sh="q">${n ? `${n} question${n > 1 ? "s" : ""} waiting for you` : "Open questions"}</button>`);
+      pill("q", " warn", 'data-sh="q"', n ? [`${n} question${n > 1 ? "s" : ""} waiting for you`, `${n} question${n > 1 ? "s" : ""}`, `${n} Q${n > 1 ? "s" : ""}`] : ["Open questions", "Questions", "Qs"]);
     }
     const nw = waitCount(st);   // what waits on the user: the decision trees' steps and the correspondence files' "Waiting on you" items (the open questions have their own pill)
     // Back on the Map with the trees' steps in it (the user, 25 Dec 2026). `wait_pill` still keeps its phone alerts and the app icon's number off.
-    if (nw) b.push(`<button type="button" class="mpill warn" data-sh="wait">${nw} waiting on you</button>`);
+    if (nw) pill("wait", " warn", 'data-sh="wait"', [`${nw} waiting on you`, `${nw} waiting`, `${nw} you`]);
     const cb = $("chatbtn");   // the Activity tab's button: the same words as the Map's pill
     if (cb) { cb.hidden = !st.chat; if (st.chat) setText(cb, chatLabel(st)); }
     const bm = bpModel(st);   // the user's pull requests and the upstream-bug ledger, one pill
@@ -3002,41 +3015,68 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       const nd = bpNeed(st, bm), nn = bpNewsList(st, bm).length;
       const open = bpCounts(bm).filter((x) => / open bugs?$/.test(x)).map((x) => x.replace(/ bugs?$/, ""));   // need you = the amber boxes; the other counts as on the sheet's top line
       const need = nd ? `${nd} need${nd > 1 ? "" : "s"} you` : "", nw2 = nn ? `${nn} new` : "";
-      // The pill row stays one line (the user, 18 Dec 2026): fitPills drops counts from the end of this list until the row fits, the
-      // least needed first (open, then new); the full counts are on the sheet the pill opens.
-      const fits = [[...open, need, nw2], [need, nw2], [need || nw2], [nd ? `${nd} you` : nw2], [nd ? String(nd) : ""]].map((l) => l.filter(Boolean).map((x) => `<span class="bpcn">${esc(x)}</span>`).join(" · "));
-      bpFits = [...new Set(fits)].map((txt) => `<b>Bugs</b>${txt ? " · " + txt : ""}`);
-      b.push(`<button type="button" class="mpill${nd || nn ? " warn" : ""}" data-sh="bp"><span id="bpfit">${bpFits[0]}</span></button>`);
+      // shorter texts drop the least needed count first (open, then new); the full counts are on the sheet the pill opens
+      const fits = [[...open, need, nw2], [need, nw2], [need || nw2], [nd ? `${nd} you` : nw2], [nd ? String(nd) : ""], [""]].map((l) => l.filter(Boolean).map((x) => `<span class="bpcn">${esc(x)}</span>`).join(" · "));
+      pill("bp", nd || nn ? " warn" : "", 'data-sh="bp"', [...new Set(fits)].map((txt) => `<b>Bugs</b>${txt ? " · " + txt : ""}`));
     }
     // the Away pill shows once away mode has been used here (on, a return time, a log or a file error), not on a fresh install
     const aw = st.away;
-    if (aw && (aw.on || aw.bad || aw.return || (aw.log && aw.log.length))) { const ap = awayPill(awayCur(st)); b.push(`<button type="button" class="mpill${ap.warn ? " warn" : ""}" data-sh="away">${esc(ap.text)}</button>`); }
+    if (aw && (aw.on || aw.bad || aw.return || (aw.log && aw.log.length))) { const ap = awayPill(awayCur(st)); pill("away", ap.warn ? " warn" : "", 'data-sh="away"', [ap.text, ...ap.short].map(esc)); }
     const nh = (st.jobs || []).filter((j) => j.state === "held").length;   // runs agents registered for you to start
     const nbl = (st.jobs || []).filter((j) => j.state === "held" && j.dead_dep).length;   // their chain can never finish: amber, they cannot start by themselves
-    if (nh) b.push(`<button type="button" class="mpill${nbl ? " warn" : ""}" data-sh="held">${nh} held job${nh > 1 ? "s" : ""}${nbl ? ` · ${nbl} blocked` : ""}</button>`);
+    const blocked = nbl ? ` · ${nbl} blocked` : "";
+    if (nh) pill("held", nbl ? " warn" : "", 'data-sh="held"', [`${nh} held job${nh > 1 ? "s" : ""}${blocked}`, `${nh} held${blocked}`, `${nh} held`]);
     if ((st.agents || []).length && window.mapSessions) {   // swaps the job map for the map of which agent works on which project
       const on = window.mapSessions.on();
-      b.push(`<button type="button" class="mpill" id="sesspill" aria-expanded="${on}" title="${on ? "Back to the job map" : "Map of which agent works on which project"}">${on ? "Back to map" : "Sessions"}</button>`);
+      // the texts off and on: fitPills measures both, so a tap changes no other pill
+      pill("sess", "", `id="sesspill" aria-expanded="${on}" title="${on ? "Back to the job map" : "Map of which agent works on which project"}"`, on ? PILL_ON : PILL_OFF);
     }
     const hadFocus = document.activeElement && document.activeElement.id === "sesspill";
+    pillForms = forms;
     setHTML("mappills", b.join(""));
     fitPills();
     if (hadFocus && document.activeElement.id !== "sesspill" && $("sesspill")) $("sesspill").focus({ preventScroll: true });   // the redraw replaced the button
   }
-  // One row of pills: while the last pill sits below the first, the Bugs pill takes its next shorter text.
+  // The pill row stays one line (the user, 18 and 25 Dec 2026): fitPills takes these steps, least needed first, until the row fits.
+  // A step [pill, n] gives that pill its n-th shorter text (its last one when it has fewer); a step ["row", class] shrinks the gap
+  // or the sides. The Bugs count goes last but one, after the sides: it says how many need the user.
   // Measuring makes the browser lay out the page, so a fit is kept for the same pills at the same window width (most polls change
   // neither) and only a new text or width measures again.
-  var bpFits = [], pillFit = { key: "", i: -1 };
+  const PILL_STEPS = [["sess", 1], ["bp", 1], ["held", 1], ["away", 1], ["q", 1], ["wait", 1], ["bp", 2], ["bp", 3], ["away", 2], ["held", 2],
+    ["bp", 4], ["q", 2], ["wait", 2], ["row", "tight"], ["row", "tighter"], ["bp", 5], ["row", "tightest"]];
+  const PILL_OFF = ["Sessions"], PILL_ON = ["Back to map", "Map"];
+  var pillForms = {}, pillFit = { key: "", level: -1 };
   function fitPills() {
-    const row = $("mappills"), s = $("bpfit");
+    const row = $("mappills");
     // a hidden row (the Map tab not shown) measures as one line: fit nothing then, the observer below fits it once it has a width
-    if (!row || !s || !row.firstElementChild || !row.offsetWidth) return;
-    const key = memo["mappills"] + "\n" + bpFits.join("\n") + "\n" + window.innerWidth;
-    if (key === pillFit.key && pillFit.i >= 0) { if (s.innerHTML !== bpFits[pillFit.i]) s.innerHTML = bpFits[pillFit.i]; return; }
+    if (!row || !row.firstElementChild || !row.offsetWidth) return;
+    const key = memo["mappills"] + "\n" + JSON.stringify(pillForms) + "\n" + window.innerWidth;
+    const set = (k, list, n) => {
+      const el = row.querySelector(`[data-fit="${k}"]`), t = list[Math.min(n, list.length - 1)];
+      if (el && el.innerHTML !== t) el.innerHTML = t;
+    };
+    const apply = (level) => {
+      const at = {};
+      for (const [k, n] of PILL_STEPS.slice(0, level)) if (k !== "row") at[k] = n;
+      for (const k in pillForms) set(k, pillForms[k], at[k] || 0);
+      PILL_STEPS.forEach(([k, c], i) => { if (k === "row") row.classList.toggle(c, i < level); });
+      return at.sess || 0;
+    };
+    if (key === pillFit.key) { apply(pillFit.level); return; }
     const one = () => row.lastElementChild.offsetTop === row.firstElementChild.offsetTop;
-    for (let i = 0; i < bpFits.length; i++) {
-      if (s.innerHTML !== bpFits[i]) s.innerHTML = bpFits[i];
-      if (one() || i === bpFits.length - 1) { pillFit = { key, i }; return; }
+    const last = PILL_STEPS.length;
+    for (let level = 0; level <= last; level++) {
+      const n = apply(level);
+      let fits = one();
+      if (fits && pillForms.sess) {   // with the Sessions pill off and on
+        for (const list of [PILL_OFF, PILL_ON]) { set("sess", list, n); fits = fits && one(); }
+        set("sess", pillForms.sess, n);
+      }
+      if (fits || level === last) {
+        if (!fits) console.error(`pill row: more than one line at ${window.innerWidth} px with every short text`);
+        pillFit = { key, level };
+        return;
+      }
     }
   }
   if (document.fonts) document.fonts.ready.then(() => { pillFit.key = ""; fitPills(); });   // the web font changes widths: fit again once
@@ -5159,8 +5199,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   };
   const awayStr = (d, sep) => { const p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}${sep}${p(d.getHours())}:${p(d.getMinutes())}`; };
   // away mode is on only while the file exists and its return time is ahead (the server's `on`, from the hooks' away.py)
-  const awayPill = (a) => a.bad ? { warn: true, text: "Away mode file error" } : !a.on ? { warn: false, text: "Away mode off" }
-    : { warn: true, text: `Away until ${awayFmt(a.return)}` };
+  const awayPill = (a) => a.bad ? { warn: true, text: "Away mode file error", short: ["Away error"] } : !a.on ? { warn: false, text: "Away mode off", short: ["Away off"] }
+    : { warn: true, text: `Away until ${awayFmt(a.return)}`, short: [`Away to ${awayFmt(a.return).replace(/ \d+ \w+/, "")}`, "Away"] };
   const awayDefault = (a) => { if (a.on && a.return) return a.return.replace(" ", "T"); const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); return awayStr(d, "T"); };
   function renderAway(st) {
     const a = awayCur(st);

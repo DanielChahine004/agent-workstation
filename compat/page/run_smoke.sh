@@ -43,6 +43,7 @@ step "== the one Waiting on you list at 390 and 1280 px: groups and counts, batc
 step "== the decision tree at 390 px: button, tree drawn, zoom changes the detail, a tap opens the node, view kept across redraws, the Working notes link, a project with no tree, a bad file names its line" "$py" "$d/tree_smoke.py" --job "$job" ${TREE_OUT_SHOT:+--shot-out "$TREE_OUT_SHOT"} ${TREE_IN_SHOT:+--shot-in "$TREE_IN_SHOT"}
 step "== a local agent's question at 390 and 1280 px: answer buttons, a tap and typed text reach its inbox, a draft survives redraws, a Claude question has none, no JavaScript error" "$py" "$d/qanswer_smoke.py" --job "$job" ${QANSWER_SHOTS:+--shots "$QANSWER_SHOTS"}
 step "== a tap on a project on the Map: its sessions listed, also at 390 px, a project with none says so, no JavaScript error" "$py" "$d/project_sheet_smoke.py" --job "$job" ${PROJECT_SHOT:+--shot "$PROJECT_SHOT"}
+step "== the pills above the Map at 320 to 430 px: one row with every pill at once, Sessions off and on, no sideways scroll, a tap moves no other pill" "$py" "$d/pillrow_smoke.py" --job "$job" ${PILLROW_SHOTS:+--shots "$PILLROW_SHOTS"}
 wait
 bad=0
 for f in "$tmp"/*.title; do b=${f%.title}; cat "$f"; cat "$b.out"; r=$(cat "$b.rc"); [ "$r" = 0 ] || { echo "FAILED (exit $r)"; bad=1; }; done
