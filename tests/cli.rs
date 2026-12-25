@@ -189,6 +189,28 @@ fn held_jobs_chain_repoint_start_again_and_cancel() {
 }
 
 #[test]
+fn a_memory_limit_without_a_unit_is_refused_and_no_job_is_made() {
+    let mut fx = Fx::new("membare");
+    let o = fx.job(&["run", "--why", "cli test", "--step", "none", "--eta", "1m", "--mem", "4", "--", "true"]);
+    // a job made by mistake is stopped with the others when the fixture is dropped
+    fx.ids.extend(text(&o.stdout).split_whitespace().next().filter(|id| id.len() == 16).map(String::from));
+    assert_eq!((o.status.code(), text(&o.stderr)), (Some(1), "job run: --mem 4 is 4 bytes; write a unit, for example --mem 4G\n".to_string()), "{}", text(&o.stdout));
+    assert_eq!(text(&fx.job(&["ls", "--json"]).stdout).trim(), "[]");
+    // `job again` registers a held job from an ended record, which may hold a limit written before this check
+    let jobs = fx.state.join("jobs");
+    std::fs::create_dir_all(&jobs).unwrap();
+    let old = "1226-000000-0000";
+    let rec = format!(r#"{{"id":"{old}","state":"failed","name":"old","cmd":"true","cwd":{:?},"mem_limit":"4","submitted":1.0}}"#, fx.work);
+    std::fs::write(jobs.join(format!("{old}.json")), rec).unwrap();
+    let o = fx.job(&["again", old]);
+    let said = format!("{}{}", text(&o.stdout), text(&o.stderr));
+    fx.ids.extend(text(&o.stdout).split_whitespace().next().filter(|id| id.len() == 16 && *id != old).map(String::from));
+    assert!(!o.status.success() && said.contains("--mem 4 is 4 bytes; write a unit"), "{said}");
+    let rows: serde_json::Value = serde_json::from_slice(&fx.job(&["ls", "--json"]).stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+}
+
+#[test]
 fn usage_errors_and_help() {
     let fx = Fx::new("usage");
     let o = fx.job(&["run", "--", "echo", "x"]);
