@@ -8,7 +8,7 @@
 - One "Waiting on you" list, grouped by what you do: answer, approve a plan, review, reply or fetch, then the items of `correspondence.md`. One tap approves the plans marked `job step --in-repo` that no deny word matches; every approval needs a one-use page token; the server judges each again and refuses a changed one.
 - `job wait-item add|done` puts items on that list (`plan/waiting.jsonl`); `job step --reaches-others` marks a plan that is approved on its own.
 - `job run` requires `--step ID` (a step of the project's `plan/tree.jsonl`, or `none`) and `--eta`; the record keeps the step and its short label. Records made before this still load and run again. A `job run` made by a running job may leave out both and takes that job's step.
-- A renamed session shows its new name: the title in its transcript wins over the desktop app's and the registry's. A session retired as "NAME (retired DATE)" is never taken for a roster row's session.
+- A renamed session shows its new name: the title in its transcript wins over the desktop app's and the registry's. A session marked "NAME (retired DATE)", "NAME (old)" or "OLD · NAME" is never taken for a roster row's session.
 - `job run --queue`: when too little memory is free, the job waits for it instead of being refused.
 - `job step list --all` surveys every project's tree; steps take `--after ID`; `job step list --ready` lists the approved plans that may start.
 
