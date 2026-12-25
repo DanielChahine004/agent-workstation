@@ -6,7 +6,8 @@
 Starts `job serve --port 0` on the synthetic fixture state (never port 8765), switches "Voice may act" on, registers one held job and
 asks to let it start by itself (`/api/hold-ok/<job>`, a weighty act; a stop is light since 20 Dec 2026) through
 `POST /api/connector/run` with the connector secret the server wrote (as the voice connector does). The page must show one card under
-the pills; a poll redraw must not replace the card; Approve must set the job's `needs_ok` to false and the card must go. Runs under a Python with playwright (PAGE_TEST_PYTHON, see run_smoke.sh).
+the pills (the server runs with JOB_VOICE_ACTS_NEED_TAP=true: by default the act runs on the spoken yes, and the card is
+for the acts that still wait); a poll redraw must not replace the card; Approve must set the job's `needs_ok` to false and the card must go. Runs under a Python with playwright (PAGE_TEST_PYTHON, see run_smoke.sh).
 """
 import argparse, json, os, shutil, subprocess, sys, tempfile, time, urllib.request
 from pathlib import Path
@@ -36,7 +37,7 @@ def main():
     (state / "connector").mkdir(parents=True, exist_ok=True)
     (state / "connector" / "act.json").write_text(json.dumps({"on": True, "by": "smoke", "t": time.time()}))
     (state / "jobs" / f"{JOB}.json").write_text(json.dumps({"id": JOB, "state": "held", "submitted": time.time() - 1260, "name": "alpha dev fields, beta calibration", "cmd": "true", "project": "alpha_main", "needs_ok": True}))
-    env = dict(os.environ, HOME=str(fx / "home"), JOBS_STATE=str(state), JOB_CONFIG=str(tmp / "none.toml"), JOBRS_TEST_UNITS="1", JOB_BACKUPS=str(tmp / "backups"))
+    env = dict(os.environ, HOME=str(fx / "home"), JOBS_STATE=str(state), JOB_CONFIG=str(tmp / "none.toml"), JOBRS_TEST_UNITS="1", JOB_VOICE_ACTS_NEED_TAP="true", JOB_BACKUPS=str(tmp / "backups"))
     env.update(json.loads((fx / "env.json").read_text()))
     srv = subprocess.Popen([a.job, "serve", "--port", "0"], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     errors, rep = [], {}
