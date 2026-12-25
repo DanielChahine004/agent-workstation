@@ -33,7 +33,9 @@ impl Fx {
         }
         // the test's own config (common::job names it): the memory-refusal test counts on a 12 GB jobs cap, whatever the RAM
         std::fs::write(dir.join("config.toml"), "mem_cap = \"12G\"\n").unwrap();
-        for tool in ["sh", "bash", "nice", "sleep", "echo", "cat", "timeout"] {
+        // `timeout` is GNU's, which macOS lacks; only a Linux-only test runs it
+        let gnu: &[&str] = if cfg!(target_os = "linux") { &["timeout"] } else { &[] };
+        for tool in ["sh", "bash", "nice", "sleep", "echo", "cat"].iter().chain(gnu) {
             let real = ["/usr/bin", "/bin"].iter().map(|d| PathBuf::from(d).join(tool)).find(|p| p.exists()).unwrap_or_else(|| panic!("{tool} not found"));
             std::os::unix::fs::symlink(real, bin.join(tool)).unwrap();
         }
