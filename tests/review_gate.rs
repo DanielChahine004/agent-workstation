@@ -314,7 +314,9 @@ fn every_project_file_the_command_names_is_tied() {
     assert!(out.contains("`Run verdict (arms, app): go`") && out.contains("brief must name step arms"), "{out}");
     // a program outside the project is never the script
     f.agent("abs", BRIEF, &[], Some(&go("arms", "arms.py")));
-    let rec = f.record(&f.hold("arms", "3h", Some("abs"), &["taskset", "-c", "0", "/usr/bin/python3", "arms.py"]));
+    // `taskset` is Linux only; `nice` is the wrapper every system has
+    let wrapper = if cfg!(target_os = "linux") { ["taskset", "-c", "0"] } else { ["nice", "-n", "1"] };
+    let rec = f.record(&f.hold("arms", "3h", Some("abs"), &[&wrapper[..], &["/usr/bin/python3", "arms.py"]].concat()));
     assert!(rec["review"]["script"].as_str().unwrap().ends_with("/arms.py"), "{rec}");
 }
 
