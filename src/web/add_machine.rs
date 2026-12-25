@@ -171,14 +171,14 @@ struct Askpass {
 
 impl Askpass {
     fn new(under: &Path) -> Result<Askpass, String> {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::os::unix::fs::DirBuilderExt;
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()); // fallback: a clock before 1970 only changes the folder's name
         let dir = under.join(format!("askpass-{}-{nanos}", std::process::id()));
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
         let a = Askpass { dir };
         let f = a.script();
-        std::fs::write(&f, format!("#!/bin/sh\nprintf '%s\\n' \"${PW_VAR}\"\n")).map_err(|e| format!("cannot write {}: {e}", f.display()))?;
-        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("cannot set the mode of {}: {e}", f.display()))?;
+        // ssh runs this at once, while the server's other threads start processes of their own
+        crate::core::exe::write_exe(&f, format!("#!/bin/sh\nprintf '%s\\n' \"${PW_VAR}\"\n"), 0o700)?;
         Ok(a)
     }
     fn script(&self) -> PathBuf {

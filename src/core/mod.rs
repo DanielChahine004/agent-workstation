@@ -4,6 +4,7 @@ pub mod away;
 pub mod batch;
 pub mod config;
 pub mod error;
+pub mod exe;
 pub mod fallback;
 pub mod pyjson;
 pub mod random;
