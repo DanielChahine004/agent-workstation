@@ -191,6 +191,11 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force_mem: bool, page: bool, auto:
         } else {
             Some("its saved environment file is missing (use Run again to make a fresh copy)".to_string())
         };
+        // a cluster job registered before environments were per lock would reinstall the shared one under running jobs
+        let why = why.or_else(|| {
+            let old = r.str("on").is_some() && r.str("reattach_of").is_none() && r.str("cmd").is_some_and(crate::run::on::reinstalls);
+            old.then(|| "registered before environments were per pixi.lock: its command can reinstall an environment other jobs run from; submit it again with job run".to_string())
+        });
         let why = match why {
             Some(w) => Some(w),
             None => preflight::preflight(&ctx.state, be, r, disks.as_ref(), &ctx.home)?,

@@ -29,7 +29,8 @@ options:
                      --fetch); skips this PC's memory check and GPU queue; one --on job at a time
                      per machine unless --share; the machine's limits (README) can refuse the run
   --code COMMIT      with --on: the pushed commit to run (default: HEAD of the job's repo);
-                     unpacked once into <root>/h_<short> on the machine
+                     unpacked once into <root>/h_<short>-<env> on the machine; <env> names the
+                     environment of its pixi.lock, installed once in <root>/env_<env>
   --fetch GLOB       with --on: after success, copy <code>/results/GLOB back (repeatable); a
                      failed copy fails the job
   --fetch-to DIR     with --on: where --fetch puts files (default: results/ in the job's cwd)

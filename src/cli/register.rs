@@ -566,7 +566,8 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     let mut threads = threads;
     if let (Some(name), Some((m, pick))) = (&on_name, machine) {
         let commit = on::resolve_code(&cwd, p.val("code").filter(|c| !c.is_empty()))?;
-        let (code_dir, m_threads) = on::prepare_code(&["ssh"], &m, &cwd, &commit)?;
+        let on::Prepared { code: code_dir, env: env_dir, threads: m_threads, note } = on::prepare_code(&["ssh"], &m, &cwd, &commit)?;
+        eprintln!("job run --on: {note}");
         // the machine's threads, not the PC's: half of them unless --threads or the machine's max_threads says
         let asked = p.int("threads").filter(|t| *t != 0).map(u32::try_from).transpose().map_err(|e| Fail::from(crate::core::Error::Other(format!("job run: --threads: {e}"))))?;
         threads = i64::from(on::threads_for(&m, m_threads, asked));
@@ -590,7 +591,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             // the machine's GPU, not the PC's: the record's `gpu` (the PC's GPU queue) stays false
             on_rec.push(("on_gpu", json!(true)));
         }
-        cmd = on::remote_command(&m, &code_dir, &project, threads as u32, &words, 5, &on::Asks { pick, disk });
+        cmd = on::remote_command(&m, &code_dir, &project, threads as u32, &words, 5, &on::Asks { env: Some(&env_dir), pick, disk });
     }
     let mut after: Vec<String> = Vec::new();
     for key in p.all("after") {

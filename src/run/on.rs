@@ -3,7 +3,12 @@
 //!
 //! The job stays a local job whose command is one ssh call, so records, logs, `--after` chains and the dashboard work as for any job.
 //! What differs: no PC memory check and no PC GPU queue (a per-machine queue instead), and the code is a pushed commit unpacked on the
-//! machine. Every network call goes through [`ssh_run`] (and the `rsync` of [`fetch_results`]); the program name is a parameter, so tests
+//! machine.
+//!
+//! Environments (25 Dec 2026: a tree with another `pixi.lock` reinstalled the shared one under a running job, which died): the code folder
+//! `<root>/h_<commit>-<env>` links its `.pixi` to `<root>/env_<env>/.pixi`, `<env>` a hash of `pixi.lock` (and of the machine's other
+//! `env_files` but `pixi.toml`). That environment is installed once, by the first run that needs it, and never again; runs use
+//! `pixi run --no-install`, so no start rewrites what another job runs from. Every network call goes through [`ssh_run`] (and the `rsync` of [`fetch_results`]); the program name is a parameter, so tests
 //! put a stand-in `ssh` in place and never reach a real machine.
 
 use super::backend::Backend;
@@ -26,7 +31,9 @@ pub const SSH_OPTS: [&str; 10] =
 pub const SSH_OWN_OPTS: [&str; 8] = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ControlMaster=no", "-o", "ControlPath=none"];
 /// What an `--on` job holds on this PC (its ssh client): about 0.1 GB.
 pub const ON_MEM: u64 = 100 << 20;
-/// The files that must not differ between the newest `h_*` folder's commit and the commit to run.
+/// The files that make up the environment. A change to `pixi.lock` gets an environment of its own; `pixi.toml` changes nothing that
+/// `pixi.lock` does not; any other file must not differ between the newest `h_*` folder's commit and the commit to run (what it builds
+/// is made by hand).
 pub const ENV_FILES: [&str; 2] = ["pixi.toml", "pixi.lock"];
 /// Thread variables set on the machine from `--threads`.
 pub const THREAD_VARS: [&str; 7] = ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "RAYON_NUM_THREADS", "NUMBA_NUM_THREADS", "POLARS_MAX_THREADS", "JOB_THREADS"];
@@ -43,7 +50,7 @@ pub struct Machine {
     pub name: String,
     /// The ssh alias.
     pub ssh: String,
-    /// The working root on the machine (shared-disk layout: `<root>/<project>`, `<root>/h_<commit>`).
+    /// The working root on the machine (shared-disk layout: `<root>/<project>`, `<root>/h_<commit>-<env>`, `<root>/env_<env>`).
     pub root: String,
     /// The machine's pixi binary.
     pub pixi: String,
@@ -76,7 +83,9 @@ pub struct Limits {
 
 /// What one job asks of its machine, for [`remote_command`].
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Asks {
+pub struct Asks<'a> {
+    /// The environment folder of [`prepare_code`], installed by the run when it is not yet. None: none to install.
+    pub env: Option<&'a str>,
     /// Pick a GPU with at least this much free memory.
     pub pick: Option<Mib>,
     /// The job's `--disk`, in bytes.
@@ -203,6 +212,33 @@ GPUS
     return 3
 }"#;
 
+/// The sh function `job_env`: install the environment folder once. `.ready` marks a whole one; `.installing` (a folder: making it is
+/// atomic, on a shared disk too) lets one run install while the others wait, at most 30 minutes; a failed or stopped install removes it.
+const ENV_READY: &str = r####"job_env() {
+    E=__ENV__
+    echo "### environment: $E"
+    [ -d "$E" ] || { echo "job run --on: environment: refused: no folder $E"; return 3; }
+    n=0
+    while [ ! -f "$E/.ready" ]; do
+        if mkdir "$E/.installing" 2>/dev/null; then
+            (
+                trap 'rmdir "$E/.installing"' EXIT; trap 'exit 143' TERM INT
+                [ -f "$E/.ready" ] && exit 0
+                echo "### installing the environment from pixi.lock"
+                __PIXI__ install --frozen --manifest-path "$E/pixi.toml" || exit
+                # pixi records the path it installed to and refuses the same environment through a link, as every code folder uses it
+                for r in "$E"/.pixi/envs/*/conda-meta/pixi_env_prefix; do [ ! -f "$r" ] || mv "$r" "$r.moved" || exit; done
+                : > "$E/.ready"
+            ) || { echo "job run --on: environment: refused: pixi install failed in $E"; return 3; }
+        else
+            [ "$n" -lt 360 ] || { echo "job run --on: environment: refused: $E/.installing is 30 min old; if no run is installing it, remove that folder"; return 3; }
+            [ "$n" -gt 0 ] || echo "### waiting: another run is installing this environment"
+            n=$((n+1)); sleep 5
+        fi
+    done
+}
+"####;
+
 /// What the detached runner does for the machine's limits before the command: `(setup lines, checks that must pass)`.
 fn limit_lines(m: &Machine, asks: &Asks, overridden: &[(String, &str)]) -> (String, Vec<String>) {
     let (mut setup, mut checks) = (String::new(), Vec::new());
@@ -229,6 +265,10 @@ fn limit_lines(m: &Machine, asks: &Asks, overridden: &[(String, &str)]) -> (Stri
             name = literal(&m.name),
         );
         checks.push("job_disk_check".to_string());
+    }
+    if let Some(env) = asks.env {
+        setup += &ENV_READY.replace("__ENV__", &remote_path(env)).replace("__PIXI__", &remote_path(&m.pixi));
+        checks.push("job_env".to_string());
     }
     if let Some(Mib(need)) = asks.pick {
         setup += GPU_PICK;
@@ -480,28 +520,81 @@ pub fn resolve_code(cwd: &Path, commit: Option<&str>) -> Result<String> {
     Ok(full)
 }
 
-/// Step 1 on the machine: does `<root>/h_<short>` exist; else which `h_*` folder is the newest, and at which commit.
+/// Step 1 on the machine: do the code and environment folders exist; else which `h_*` folder is the newest, and at which commit.
 const PROBE: &str = r#"set -e
-R=__ROOT__; D="$R/h___SHORT__"
-echo "threads $(nproc)"; echo "code $D"
-if [ -d "$D" ]; then echo "exists 1"; exit 0; fi
+R=__ROOT__; D="$R/h___SHORT__-__KEY__"; E="$R/env___KEY__"
+echo "threads $(nproc)"; echo "code $D"; echo "env $E"
+if [ -d "$D" ] && [ -d "$E" ]; then echo "exists 1"; __STATE__; exit 0; fi
 base=$(ls -dt "$R"/h_*/ 2>/dev/null | grep -v '\.\(new\|tmp\)\.' | head -1 || true); base=${base%/}
 [ -n "$base" ] || { echo "no h_* folder under $R to copy the environment from; make the first one by hand" >&2; exit 3; }
 echo "base $base"
-if [ -f "$base/.job_commit" ]; then echo "basecommit $(cat "$base/.job_commit")"; else echo "basecommit $(basename "$base" | sed 's/^h_//')"; fi
+if [ -f "$base/.job_commit" ]; then echo "basecommit $(cat "$base/.job_commit")"; else echo "basecommit $(basename "$base" | sed 's/^h_//; s/-.*//')"; fi
 "#;
 
-/// Step 2 on the machine: copy the base folder without `results/` (its `.pixi` link stays a link), unpack the commit over the copy.
+/// The answer line on how the environment folder `$E` stands.
+const ENV_STATE: &str = r#"if [ ! -f "$E/.ready" ]; then echo "state new"; elif [ -L "$E/.pixi" ]; then echo "state adopted $(readlink "$E/.pixi")"; else echo "state ready"; fi"#;
+
+/// Step 2 on the machine: make the environment folder (the commit unpacked; its `.pixi` comes from the run's install) unless it is
+/// there, then the code folder: the base folder without `results/` and `.pixi`, the commit unpacked over it, `.pixi` linked to the
+/// environment's. Nothing already there is written to. With `ADOPT=1` (the base's commit has the same environment files) the base's
+/// environment is linked instead of installing one, if every conda package installed in it is one `pixi.lock` lists.
 const COPY: &str = r#"set -e
-D=__CODE__; base=__BASE__
-if [ -d "$D" ]; then cat >/dev/null; exit 0; fi
-T="$D.tmp.$$"; rm -rf "$T"; mkdir -p "$T"; trap 'rm -rf "$T"' EXIT
-rsync -a --exclude=/results/ "$base"/ "$T"/
-tar -x -C "$T"
-echo __COMMIT__ > "$T/.job_commit"
-if [ -d "$D" ]; then exit 0; fi
-mv "$T" "$D"; trap - EXIT
+D=__CODE__; E=__ENV__; base=__BASE__; ADOPT=__ADOPT__
+T="$D.tmp.$$"; U="$E.tmp.$$"; A="$D.tar.tmp.$$"; rm -rf "$T" "$U" "$A"; mkdir -p "$T" "$U"; trap 'rm -rf "$T" "$U" "$A"' EXIT
+cat > "$A"
+adopt() {
+    P=$(cd "$base/.pixi" 2>/dev/null && pwd -P) || { echo "why $base has no environment"; return 0; }
+    set -- "$P"/envs/default/conda-meta/*.json
+    [ -f "$1" ] || { echo "why $P lists no installed conda packages to compare with pixi.lock"; return 0; }
+    for j; do
+        n=${j##*/}; n=${n%.json}
+        grep -qF -e "/$n.conda" -e "/$n.tar.bz2" "$U/pixi.lock" || { echo "why $P holds $n, which pixi.lock does not list"; return 0; }
+    done
+    ln -s "$P" "$U/.pixi"; : > "$U/.ready"
+}
+if [ ! -d "$E" ]; then
+    tar -x -C "$U" -f "$A"
+    [ "$ADOPT" = 0 ] || adopt
+    mv -T "$U" "$E" 2>/dev/null || [ -d "$E" ]
+fi
+if [ ! -d "$D" ]; then
+    rsync -a --exclude=/results/ --exclude=/.pixi "$base"/ "$T"/
+    tar -x -C "$T" -f "$A"
+    echo __COMMIT__ > "$T/.job_commit"
+    rm -rf "$T/.pixi"; ln -s "$E/.pixi" "$T/.pixi"
+    mv -T "$T" "$D" 2>/dev/null || [ -d "$D" ]
+fi
+__STATE__
 "#;
+
+/// The hash that names the environment of `commit`: of `pixi.lock` and of `files`' contents there. A commit without `pixi.lock` is
+/// refused.
+fn env_key(cwd: &Path, commit: &str, files: &[&str]) -> Result<String> {
+    let mut all = String::new();
+    for f in std::iter::once(&"pixi.lock").chain(files) {
+        let r = git_raw(cwd, &["rev-parse", "--verify", "-q", &format!("{commit}:{f}")])?;
+        let id = match r.status.code() {
+            Some(0) => String::from_utf8_lossy(&r.stdout).trim().to_string(),
+            Some(1) if *f != "pixi.lock" => "absent".to_string(),
+            Some(1) => return err(format!("job run --on: commit {} has no pixi.lock: commit it, the machine's environment is made from it", &commit[..7])),
+            c => return err(format!("job run --on: git rev-parse {commit}:{f} failed (exit {})", code_text(c))),
+        };
+        all += &format!("{f} {id}\n");
+    }
+    let mut child = Command::new("git")
+        .args(["hash-object", "--stdin"])
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| Error::Other(format!("job run --on: cannot run git: {e}")))?;
+    child.stdin.take().expect("piped").write_all(all.as_bytes()).map_err(|e| Error::Other(format!("job run --on: cannot write to git: {e}")))?;
+    let out = child.wait_with_output().map_err(|e| Error::Other(format!("job run --on: cannot run git: {e}")))?;
+    if !out.status.success() || out.stdout.len() < 12 {
+        return err("job run --on: git hash-object failed");
+    }
+    Ok(String::from_utf8_lossy(&out.stdout[..12]).into_owned())
+}
 
 fn answer(r: &Reply, m: &Machine) -> Result<std::collections::HashMap<String, String>> {
     let e = String::from_utf8_lossy(&r.stderr).trim().to_string();
@@ -514,40 +607,76 @@ fn answer(r: &Reply, m: &Machine) -> Result<std::collections::HashMap<String, St
     Ok(String::from_utf8_lossy(&r.stdout).lines().filter_map(|l| l.split_once(' ')).map(|(k, v)| (k.to_string(), v.trim().to_string())).collect())
 }
 
-/// Make `<root>/h_<short>` on the machine (once) from the pushed commit. Returns (the folder there, the machine's thread count).
-/// Refuses, naming the cause, when one of `m.env_files` differs between the newest existing `h_*` folder's commit and `commit`.
-pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str) -> Result<(String, u32)> {
+/// What [`prepare_code`] made or found on the machine.
+#[derive(Debug)]
+pub struct Prepared {
+    /// The job's code folder there.
+    pub code: String,
+    /// The environment folder its `.pixi` links into.
+    pub env: String,
+    /// The machine's thread count.
+    pub threads: u32,
+    /// How the environment stands, for the start message.
+    pub note: String,
+}
+
+/// Make the code folder of `commit` and its environment folder on the machine, each once (see the module's text). Refuses, naming the
+/// cause, when one of `m.env_files` other than `pixi.toml` and `pixi.lock` differs between the newest `h_*` folder's commit and `commit`.
+pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str) -> Result<Prepared> {
     let short = &commit[..7];
-    let probe = PROBE.replace("__ROOT__", &remote_path(&m.root)).replace("__SHORT__", short);
+    let by_hand: Vec<&str> = m.env_files.iter().map(String::as_str).filter(|f| !ENV_FILES.contains(f)).collect();
+    let key = env_key(cwd, commit, &by_hand)?;
+    let probe = PROBE.replace("__STATE__", ENV_STATE).replace("__ROOT__", &remote_path(&m.root)).replace("__SHORT__", short).replace("__KEY__", &key);
     let got = answer(&ssh_run(ssh, m, &probe, Vec::new(), SSH_TIMEOUT)?, m)?;
-    let need = |k: &str| got.get(k).cloned().ok_or_else(|| Error::Other(format!("job run --on: unexpected answer from {}: no `{k}` line", m.ssh)));
-    let code = need("code")?;
-    let threads: u32 = need("threads")?.parse().map_err(|e| Error::Other(format!("job run --on: {} gave no thread count: {e}", m.ssh)))?;
+    let need = |got: &std::collections::HashMap<String, String>, k: &str| {
+        got.get(k).cloned().ok_or_else(|| Error::Other(format!("job run --on: unexpected answer from {}: no `{k}` line", m.ssh)))
+    };
+    let (code, env) = (need(&got, "code")?, need(&got, "env")?);
+    let threads: u32 = need(&got, "threads")?.parse().map_err(|e| Error::Other(format!("job run --on: {} gave no thread count: {e}", m.ssh)))?;
+    let done = |state: String, why: Option<&String>| {
+        let how = match state.split_once(' ') {
+            Some(("adopted", p)) => format!("uses {p}, installed before, nothing installed"),
+            _ if state == "ready" => "installed before, reused".to_string(),
+            _ => "not installed yet: the run installs it from pixi.lock (nothing built by hand elsewhere is in it)".to_string(),
+        };
+        // fallback: `why` is only sent when an older environment was looked at and not taken
+        let why = why.map(|w| format!("; {w}")).unwrap_or_default();
+        Prepared { code: code.clone(), env: env.clone(), threads, note: format!("environment {env}: {how}{why}") }
+    };
     if got.contains_key("exists") {
-        return Ok((code, threads));
+        return Ok(done(need(&got, "state")?, None));
     }
-    let (base, base_commit) = (need("base")?, need("basecommit")?);
+    let (base, base_commit) = (need(&got, "base")?, need(&got, "basecommit")?);
     let base_full = git_out(cwd, &["rev-parse", "--verify", &format!("{base_commit}^{{commit}}")]).map_err(|e| {
         Error::Other(format!("job run --on: cannot tell whether the environment changed: the commit of {base} ({base_commit}) is not in this repo ({e})"))
     })?;
-    if !m.env_files.is_empty() {
+    let differs = |files: &[&str]| -> Result<Option<String>> {
         let mut args = vec!["diff", "--name-only", &base_full[..], commit, "--"];
-        args.extend(m.env_files.iter().map(String::as_str));
-        let changed = git_out(cwd, &args)?;
-        if let Some(f) = changed.lines().next() {
+        args.extend_from_slice(files);
+        Ok(git_out(cwd, &args)?.lines().next().map(String::from))
+    };
+    if !by_hand.is_empty() {
+        if let Some(f) = differs(&by_hand)? {
             return err(format!(
                 "job run --on: environment changed: {f} differs between {base} (commit {}) and {short} (a new environment is a separate decision)",
                 &base_full[..7]
             ));
         }
     }
+    let adopt = differs(&["pixi.lock"])?.is_none();
     let tar = git_raw(cwd, &["archive", commit])?;
     if !tar.status.success() {
         return err(format!("job run --on: git archive {short} failed: {}", String::from_utf8_lossy(&tar.stderr).trim()));
     }
-    let copy = COPY.replace("__CODE__", &sq(&code)).replace("__BASE__", &sq(&base)).replace("__COMMIT__", commit);
-    answer(&ssh_run(ssh, m, &copy, tar.stdout, SSH_TIMEOUT)?, m)?;
-    Ok((code, threads))
+    let copy = COPY
+        .replace("__STATE__", ENV_STATE)
+        .replace("__CODE__", &sq(&code))
+        .replace("__ENV__", &sq(&env))
+        .replace("__BASE__", &sq(&base))
+        .replace("__ADOPT__", if adopt { "1" } else { "0" })
+        .replace("__COMMIT__", commit);
+    let made = answer(&ssh_run(ssh, m, &copy, tar.stdout, SSH_TIMEOUT)?, m)?;
+    Ok(done(need(&made, "state")?, made.get("why")))
 }
 
 /// The part of an `--on` job's command that names its run on the machine: the job's own ID, read from `$JOB_ID` on this PC.
@@ -583,7 +712,7 @@ pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, 
         vars.push(format!("{k}=\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"").replace('`', "\\`")));
     }
     // the detached runner: `$1` is the run's folder; the exit code is written whole (renamed into place) once the command ends
-    let run = format!("nice -n {nice} {} run --frozen --manifest-path \"$JOB_CODE/pixi.toml\" {inner}; c=$?", remote_path(&m.pixi));
+    let run = format!("nice -n {nice} {} run --frozen --no-install --manifest-path \"$JOB_CODE/pixi.toml\" {inner}; c=$?", remote_path(&m.pixi));
     let (setup, checks) = limit_lines(m, asks, &overridden);
     let run = if checks.is_empty() { run } else { format!("if {}; then {run}; else c=$?; fi", checks.join(" && ")) };
     let runner = format!("{setup}{run}; echo $c > \"$1/exit.part\" && mv \"$1/exit.part\" \"$1/exit\"");
@@ -605,6 +734,11 @@ pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, 
     parts.push(RUN_ID_PART.into());
     parts.push(sq(&script));
     parts.join(" ")
+}
+
+/// Whether an `--on` job's command lets pixi install: one registered before 25 Dec 2026.
+pub fn reinstalls(cmd: &str) -> bool {
+    cmd.contains(" run --frozen --manifest-path ")
 }
 
 /// The command of a job that follows the run of job `run_id` instead of starting its own: `cmd` (the original job's command) with its
@@ -768,7 +902,7 @@ mod tests {
         fake_ssh(&f.dir, "remote", &remote);
         let m = Machine { ssh: "remote".into(), ..f.machine() };
         std::fs::create_dir_all(remote.join(".pixi/bin")).unwrap();
-        std::fs::write(remote.join(".pixi/bin/pixi"), "#!/bin/bash\nshift 4\nexec \"$@\"\n").unwrap();
+        std::fs::write(remote.join(".pixi/bin/pixi"), "#!/bin/bash\nshift 5\nexec \"$@\"\n").unwrap();
         std::fs::set_permissions(remote.join(".pixi/bin/pixi"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let wrap = format!("ssh() {{ bash {} \"$@\"; }}; ", f.ssh.display());
         let run = move |cmd: &str, id: &str| Command::new("bash").arg("-c").arg(format!("{wrap}{cmd}")).env("JOB_ID", id).output().unwrap();
@@ -875,6 +1009,7 @@ mod tests {
             sh(&repo, "git", &["config", k, v]);
         }
         std::fs::write(repo.join("pixi.toml"), "env one\n").unwrap();
+        std::fs::write(repo.join("pixi.lock"), "lock one\n").unwrap();
         std::fs::write(repo.join("run.py"), "print(1)\n").unwrap();
         sh(&repo, "git", &["add", "-A"]);
         sh(&repo, "git", &["commit", "-qm", "one"]);
@@ -904,6 +1039,10 @@ mod tests {
         }
 
         fn prep(&self, commit: &str) -> Result<(String, u32)> {
+            self.prepared(commit).map(|p| (p.code, p.threads))
+        }
+
+        fn prepared(&self, commit: &str) -> Result<Prepared> {
             prepare_code(&self.ssh(), &self.machine(), &self.repo, commit)
         }
 
@@ -983,10 +1122,13 @@ mod tests {
         let base = f.base();
         let (code, threads) = f.prep(&f.pushed).unwrap();
         let d = PathBuf::from(&code);
-        assert_eq!(d, f.home.join(format!("w/h_{}", &f.pushed[..7])));
+        let name = d.file_name().unwrap().to_str().unwrap().to_string();
+        assert!(d.parent() == Some(&f.home.join("w")) && name.starts_with(&format!("h_{}-", &f.pushed[..7])), "{name}");
         assert_eq!(std::fs::read_to_string(d.join("run.py")).unwrap(), "print(1)\n", "the commit over the copy");
         assert_eq!(std::fs::read_to_string(d.join("built.so")).unwrap(), "compiled\n", "the copy's other files stay");
-        assert!(d.join(".pixi").symlink_metadata().unwrap().file_type().is_symlink(), "the shared environment is kept");
+        let env = f.home.join("w").join(format!("env_{}", name.split_once('-').unwrap().1));
+        assert_eq!(std::fs::read_link(d.join(".pixi")).unwrap(), env.join(".pixi"), "linked to the environment of its lock");
+        assert!(!env.join(".ready").exists(), "the base's environment has nothing installed to take: the run installs one");
         assert!(!d.join("results").exists(), "results/ is not copied");
         assert_eq!(std::fs::read_to_string(d.join(".job_commit")).unwrap().trim(), f.pushed);
         assert!(threads >= 1);
@@ -1010,14 +1152,51 @@ mod tests {
     // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
     #[cfg(target_os = "linux")]
     #[test]
-    fn environment_change_refused_naming_the_file_and_the_folder_stays_absent() {
+    fn the_environment_follows_the_lock_not_the_manifest_or_the_commit() {
         let f = fx("on_env");
         f.base();
-        let new = f.commit("pixi.toml", "env two\n");
+        let one = f.prepared(&f.pushed).unwrap();
+        let manifest = f.commit("pixi.toml", "env one, a new task\n");
         sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
-        let e = text(f.prep(&new));
-        assert!(e.contains("environment changed: pixi.toml differs between"), "{e}");
-        assert!(!f.home.join(format!("w/h_{}", &new[..7])).exists());
+        let same = f.prepared(&manifest).unwrap();
+        assert!(same.env == one.env && same.code != one.code, "{same:?} {one:?}");
+        let lock = f.commit("pixi.lock", "lock two\n");
+        sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
+        assert_ne!(f.prepared(&lock).unwrap().env, one.env);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_hand_made_environment_is_taken_only_when_it_holds_what_the_lock_lists() {
+        for (installed, taken) in [("numpy-2.3.0-h1_0", true), ("numpy-1.0.0-h1_0", false)] {
+            let f = fx(&format!("on_adopt_{taken}"));
+            let lock = f.commit("pixi.lock", "- conda: https://x/linux-64/numpy-2.3.0-h1_0.conda\n");
+            sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
+            let base = f.base();
+            std::fs::write(base.join(".job_commit"), format!("{lock}\n")).unwrap();
+            let meta = f.dir.join("shared_env/envs/default/conda-meta");
+            std::fs::create_dir_all(&meta).unwrap();
+            std::fs::write(meta.join(format!("{installed}.json")), "{}").unwrap();
+            let p = f.prepared(&lock).unwrap();
+            let env = Path::new(&p.env);
+            assert_eq!(env.join(".ready").exists(), taken, "{p:?}");
+            if taken {
+                assert_eq!(std::fs::read_link(env.join(".pixi")).unwrap(), std::fs::canonicalize(f.dir.join("shared_env")).unwrap());
+                assert!(p.note.contains("nothing installed"), "{}", p.note);
+            } else {
+                assert!(!env.join(".pixi").exists() && p.note.contains(installed), "{}", p.note);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_commit_without_pixi_lock_is_refused() {
+        let f = fx("on_nolock");
+        f.base();
+        std::fs::remove_file(f.repo.join("pixi.lock")).unwrap();
+        let bare = f.commit("run.py", "print(4)\n");
+        assert!(text(f.prep(&bare)).contains("has no pixi.lock"));
     }
 
     // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
@@ -1066,7 +1245,7 @@ mod tests {
         std::fs::create_dir_all(remote.join(".pixi/bin")).unwrap();
         // the machine's pixi
         let pixi = remote.join("pixi.sh");
-        std::fs::write(&pixi, "[ \"$1 $2 $3\" = \"run --frozen --manifest-path\" ] || exit 9\nshift 4\nexec \"$@\"\n").unwrap();
+        std::fs::write(&pixi, "[ \"$1 $2 $3 $4\" = \"run --frozen --no-install --manifest-path\" ] || exit 9\nshift 5\nexec \"$@\"\n").unwrap();
         std::fs::write(remote.join(".pixi/bin/pixi"), format!("#!/bin/bash\nexec bash {} \"$@\"\n", pixi.display())).unwrap();
         let wrap = format!("ssh() {{ bash {} \"$@\"; }}; ", f.ssh.display());
         let n = std::cell::Cell::new(0);
@@ -1161,8 +1340,8 @@ mod tests {
     #[test]
     fn a_machine_without_limit_keys_gives_the_same_command_as_before() {
         let m = Machine { name: "node1".into(), ssh: "node1".into(), root: "~/w".into(), pixi: "~/.pixi/bin/pixi".into(), env_files: vec![], env: vec![("Q".into(), "a$HOME".into())], limits: Limits::default() };
-        let got = remote_command(&m, "~/w/h_abc", "proj", 4, &["python".into(), "run.py".into()], 5, &Asks { pick: None, disk: Some(1 << 40) });
-        assert_eq!(got, r####"ssh -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none node1 "J=$JOB_ID; " 'set -e; [ -n "$J" ] || { echo '"'"'job run --on: no job ID for the run folder'"'"' >&2; exit 2; }; R="$HOME/w"; W="$R/proj"; D="$W/.job/$J"; mkdir -p "$W"; cd "$W"; export JOB_CODE="$HOME/w/h_abc"; export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=4 NUMBA_NUM_THREADS=4 POLARS_MAX_THREADS=4 JOB_THREADS=4 Q="a$HOME"; if [ ! -f "$D/pid" ]; then mkdir -p "$D"; setsid nohup bash -c '"'"'nice -n 5 "$HOME/.pixi/bin/pixi" run --frozen --manifest-path "$JOB_CODE/pixi.toml" python run.py; c=$?; echo $c > "$1/exit.part" && mv "$1/exit.part" "$1/exit"'"'"' job-run "$D" > "$D/log" 2>&1 < /dev/null & echo $! > "$D/pid"; else echo "### following the run already started in $D"; fi; tail -n +1 -F --pid="$(cat "$D/pid")" "$D/log" 2>/dev/null || true; if [ -f "$D/exit" ]; then exit "$(cat "$D/exit")"; fi; echo "### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted" >&2; exit 1'"####);
+        let got = remote_command(&m, "~/w/h_abc", "proj", 4, &["python".into(), "run.py".into()], 5, &Asks { disk: Some(1 << 40), ..Asks::default() });
+        assert_eq!(got, r####"ssh -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none node1 "J=$JOB_ID; " 'set -e; [ -n "$J" ] || { echo '"'"'job run --on: no job ID for the run folder'"'"' >&2; exit 2; }; R="$HOME/w"; W="$R/proj"; D="$W/.job/$J"; mkdir -p "$W"; cd "$W"; export JOB_CODE="$HOME/w/h_abc"; export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=4 NUMBA_NUM_THREADS=4 POLARS_MAX_THREADS=4 JOB_THREADS=4 Q="a$HOME"; if [ ! -f "$D/pid" ]; then mkdir -p "$D"; setsid nohup bash -c '"'"'nice -n 5 "$HOME/.pixi/bin/pixi" run --frozen --no-install --manifest-path "$JOB_CODE/pixi.toml" python run.py; c=$?; echo $c > "$1/exit.part" && mv "$1/exit.part" "$1/exit"'"'"' job-run "$D" > "$D/log" 2>&1 < /dev/null & echo $! > "$D/pid"; else echo "### following the run already started in $D"; fi; tail -n +1 -F --pid="$(cat "$D/pid")" "$D/log" 2>/dev/null || true; if [ -f "$D/exit" ]; then exit "$(cat "$D/exit")"; fi; echo "### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted" >&2; exit 1'"####);
     }
 
     fn all_limits() -> Limits {
@@ -1174,7 +1353,7 @@ mod tests {
         let f = fx("on_carry");
         let env = vec![("TMPDIR".into(), "/shared/tmp".into()), ("OMP_NUM_THREADS".into(), "64".into()), ("KEEP".into(), "1".into())];
         let m = Machine { limits: all_limits(), env, ..f.machine() };
-        let cmd = remote_command(&m, "~/w/h_abc", "proj", 8, &["true".into()], 5, &Asks { pick: Some(Mib(8192)), disk: None });
+        let cmd = remote_command(&m, "~/w/h_abc", "proj", 8, &["true".into()], 5, &Asks { pick: Some(Mib(8192)), ..Asks::default() });
         for want in ["OMP_NUM_THREADS=8 ", "JOB_THREADS=8", "KEEP=\"1\"", "-job-${1##*/}", "XDG_CACHE_HOME=", "PIXI_CACHE_DIR=", "trap ", "df -Pk", "52428800", "job_gpu_pick 8192"] {
             assert!(cmd.contains(want), "{want}: {cmd}");
         }
@@ -1183,7 +1362,7 @@ mod tests {
 
     /// Run `cmd` on a stand-in machine whose PATH starts with `bin`; (exit code, output).
     #[cfg(target_os = "linux")]
-    fn run_limited(name: &str, limits: Limits, env: Vec<(String, String)>, asks: Asks, fakes: &[(&str, &str)], script: &str) -> (Option<i32>, String, String) {
+    fn run_limited(name: &str, limits: Limits, env: Vec<(String, String)>, asks: Asks<'_>, fakes: &[(&str, &str)], script: &str) -> (Option<i32>, String, String) {
         let (f, m, _remote, run) = detached_fx(name);
         let bin = fake_bin(&f.dir, fakes);
         let m = Machine { limits, env, ..m };
@@ -1228,7 +1407,7 @@ mod tests {
         assert_eq!(code, Some(3), "{out}");
         assert!(out.contains("20.0 GB free") && out.contains("min_free_gb = 50 GB") && !out.contains("ran\n"), "{out}");
         let l10 = Limits { min_free_gb: Some(10.0), ..Limits::default() };
-        let (code, out, _) = run_limited("df_disk", l10.clone(), vec![], Asks { pick: None, disk: Some(30 << 30) }, &df, "echo ran");
+        let (code, out, _) = run_limited("df_disk", l10.clone(), vec![], Asks { disk: Some(30 << 30), ..Asks::default() }, &df, "echo ran");
         assert_eq!(code, Some(3), "{out}");
         assert!(out.contains("20.0 GB free") && out.contains("--disk 30.0 GB"), "{out}");
         let (code, out, _) = run_limited("df_ok", l10, vec![], Asks::default(), &df, "echo ran");
@@ -1285,7 +1464,7 @@ mod tests {
     fn a_refused_gpu_pick_ends_the_run_with_its_reason_as_the_last_line_and_a_picked_one_reaches_the_command() {
         let smi = |free: u32| format!("case \"$1\" in --query-gpu=*) echo '0, GPU-a, {free}';; esac");
         let l = Limits { gpu_pick: Some(Mib(8192)), ..Limits::default() };
-        let asks = || Asks { pick: Some(Mib(8192)), disk: None };
+        let asks = || Asks { pick: Some(Mib(8192)), ..Asks::default() };
         let (code, out, _) = run_limited("pick_run", l.clone(), vec![], asks(), &[("nvidia-smi", &smi(9000))], "echo \"cuda=$CUDA_VISIBLE_DEVICES\"");
         assert!(code == Some(0) && out.contains("GPU picked: 0 (free 9000 MiB)\ncuda=0"), "{out}");
         let (code, out, _) = run_limited("pick_full", l, vec![], asks(), &[("nvidia-smi", &smi(100))], "echo ran");

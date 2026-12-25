@@ -130,7 +130,7 @@ job run --on node1 [--code COMMIT] [--fetch 'GLOB' --fetch-to DIR] [--share] --w
   [node1]
   ssh = "node1"                 # ssh alias
   root = "~/work"               # working root on the machine
-  env_files = ["pixi.toml", "pixi.lock"]   # must match the newest code folder, else refused
+  env_files = ["pixi.toml", "pixi.lock"]   # what makes up the environment (see below)
   env = { PIXI_CACHE_DIR = "/tmp/pixi-cache-$USER" }   # optional; $NAME expands on the machine
   ```
 - All keys of a machine's table (`ssh` and `root` are required; GB means 1024^3 bytes):
@@ -140,7 +140,7 @@ job run --on node1 [--code COMMIT] [--fetch 'GLOB' --fetch-to DIR] [--share] --w
   | `ssh` | | The ssh alias. |
   | `root` | | Working root on the machine. |
   | `pixi` | `~/.pixi/bin/pixi` | The machine's pixi. |
-  | `env_files` | `["pixi.toml", "pixi.lock"]` | Files that must match the newest code folder, else refused. |
+  | `env_files` | `["pixi.toml", "pixi.lock"]` | What makes up the environment. Any file but `pixi.toml` and `pixi.lock` must match the newest code folder, else refused. |
   | `env` | none | Variables exported before the command. |
   | `gpu_only` | `false` | A job without `--gpu` is refused. |
   | `max_threads` | none | A job gets `min(machine's threads, max_threads)`; a larger `--threads` is refused. Overrides thread variables in `env`. |
@@ -148,7 +148,9 @@ job run --on node1 [--code COMMIT] [--fetch 'GLOB' --fetch-to DIR] [--share] --w
   | `gpu_mem_gb` | `8` | Free GPU memory `gpu_pick` needs, unless `--gpu-mem` says. |
   | `local_scratch` | `false` | `TMPDIR`, `XDG_CACHE_HOME` and `PIXI_CACHE_DIR` are `/tmp/$USER-job-<job ID>` on the machine, removed at the end; overrides them in `env`. |
   | `min_free_gb` | none | A run is refused when the disk of `root` has less free than this, or than the job's `--disk`. The check runs when the job starts, after the code copy. |
-- `--code` (default: HEAD of the job's repo; must be pushed) is unpacked once into `<root>/h_<short>`; the command runs in `<root>/<project>` under `pixi run --frozen` with `JOB_CODE` set to the code folder.
+- `--code` (default: HEAD of the job's repo; must be pushed) is unpacked once into `<root>/h_<short>-<env>`; the command runs in `<root>/<project>` under `pixi run --frozen --no-install` with `JOB_CODE` set to the code folder. The first folder, `<root>/h_<commit>`, is made by hand.
+- Environments: `<env>` is a hash of `pixi.lock` (and of the other `env_files` but `pixi.toml`); the commit must hold `pixi.lock`. Each has a folder `<root>/env_<env>`, which the code folder's `.pixi` links into, so a start with another lock never touches the environment a job runs from. It is installed once, by the first run that needs it (`pixi install --frozen`; nothing built by hand elsewhere is in it) Its `conda-meta/pixi_env_prefix` is renamed, because pixi otherwise refuses an environment reached through a link. Where the newest code folder has the same lock and its environment holds only conda packages the lock lists, that one is linked instead. The start message names the folder.
+- Old environments stay on the machine's disk. One is unused when no `<root>/h_*-<env>` folder of a run you still need names it: `ls -d <root>/env_* <root>/h_*`.
 - `$JOB_CODE` and `$HOME` in the command's words expand on the machine (`-- python '$JOB_CODE/run.py'`); for any other shell feature, wrap the command in `bash -c '...'`.
 - `--fetch GLOB` copies `<code>/results/GLOB` back after success; a failed copy fails the job.
 - Config keys for the cluster: `cluster_nodes` (`JOB_CLUSTER_NODES`, comma-separated ssh aliases; default none, so the Map shows no cluster view), `cluster_label` (`JOB_CLUSTER_LABEL`, default `CLUSTER`) and `never_on` (`JOB_NEVER_ON`: machines `--on` refuses, whatever the machine list says). `command_never` (`JOB_COMMAND_NEVER`, a list of text; default none) names addresses a command card may never push to, for example `github.com/OWNER/`. `coordinator_session` (`JOB_COORDINATOR_SESSION`, default `Coordinator`) is the title of the one session the nudge never messages. `[project_aliases]` maps an old project folder name to its current name for display.

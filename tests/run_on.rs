@@ -31,7 +31,11 @@ fn shared_bin() -> PathBuf {
         std::fs::create_dir_all(&d).unwrap();
         let files = [
             ("ssh", "#!/bin/bash\nwhile [ \"$1\" = -o ]; do shift 2; done\nexport HOME=\"$(cat \"$(dirname \"$0\")/homes/$1\")\"; shift\nexec bash -c \"$*\"\n"),
-            ("pixi", "#!/bin/bash\n[ \"$1 $2 $3\" = \"run --frozen --manifest-path\" ] || exit 9\nshift 4\nexec \"$@\"\n"),
+            // `pixi install|run --frozen [--no-install] --manifest-path M`: the environment is `<M's folder>/.pixi/envs/default`, and `installed_lock`
+            // there says which lock it holds. As the real pixi: `run` without `--no-install` reinstalls an environment that holds another lock.
+            // As pixi 0.84.2 too: an install records the environment's path, and a later use through another path (a link) is refused.
+            // `$HOME/installs` gets a line per install; `$HOME/install_fails` makes an install fail.
+            ("pixi", "#!/bin/bash\nsub=$1; shift\n[ \"$1\" = --frozen ] || exit 9; shift\nkeep=; [ \"$1\" = --no-install ] && { keep=1; shift; }\n[ \"$1\" = --manifest-path ] || exit 9\nd=$(dirname \"$2\"); shift 2\ne=\"$d/.pixi/envs/default\"\ninstall() { [ ! -e \"$HOME/install_fails\" ] || exit 1; mkdir -p \"$e\" && sleep 1 && cp \"$d/pixi.lock\" \"$e/installed_lock\" && mkdir -p \"$e/conda-meta\" && echo \"$e/conda-meta\" > \"$e/conda-meta/pixi_env_prefix\" && echo \"$d\" >> \"$HOME/installs\"; }\nif [ $sub = install ]; then install; exit; fi\n[ $sub = run ] || exit 9\nr=\"$e/conda-meta/pixi_env_prefix\"; [ ! -f \"$r\" ] || [ \"$(cat \"$r\")\" = \"$e/conda-meta\" ] || { echo 'the environment directory has moved' >&2; exit 7; }\nif [ -n \"$keep\" ]; then [ -f \"$e/installed_lock\" ] || { echo 'no environment' >&2; exit 8; }\nelif [ -f \"$d/pixi.lock\" ] && ! cmp -s \"$d/pixi.lock\" \"$e/installed_lock\"; then install || exit; fi\nexec \"$@\"\n"),
         ];
         for (name, body) in files {
             std::fs::write(d.join(name), body).unwrap();
@@ -79,6 +83,7 @@ impl Fx {
             sh(&repo, "git", &["config", k, v]);
         }
         std::fs::write(repo.join("pixi.toml"), "env one\n").unwrap();
+        std::fs::write(repo.join("pixi.lock"), "lock one\n").unwrap();
         sh(&repo, "git", &["add", "-A"]);
         sh(&repo, "git", &["commit", "-qm", "one"]);
         sh(&repo, "git", &["remote", "add", "origin", bare.to_str().unwrap()]);
@@ -86,6 +91,11 @@ impl Fx {
         let pushed = sh(&repo, "git", &["rev-parse", "HEAD"]);
         std::fs::create_dir_all(remote.join("w/h_base")).unwrap();
         std::fs::write(remote.join("w/h_base/.job_commit"), format!("{pushed}\n")).unwrap();
+        // the hand-made first folder, its environment a link, as on a real machine
+        let env = remote.join("shared_env/envs/default");
+        std::fs::create_dir_all(&env).unwrap();
+        std::fs::write(env.join("installed_lock"), "lock one\n").unwrap();
+        std::os::unix::fs::symlink(remote.join("shared_env"), remote.join("w/h_base/.pixi")).unwrap();
         let cfg = dir.join("machines.toml");
         std::fs::write(&cfg, format!("[node1]\nssh = \"{alias}\"\nroot = \"~/w\"\n")).unwrap();
         Fx { state, repo, remote, out, bin, cfg, pushed, ids: vec![] }
@@ -229,7 +239,8 @@ fn a_run_goes_to_the_machine_fetches_on_success_and_shows_its_machine() {
     let so = text(&o.stdout);
     assert!(o.status.success(), "{so}{}", text(&o.stderr));
     let show = fx.show(&id);
-    let code_dir = format!("{}/w/h_{}", fx.remote.display(), &fx.pushed[..7]);
+    let code_dir = show["code_dir"].as_str().unwrap().to_string();
+    assert!(code_dir.starts_with(&format!("{}/w/h_{}-", fx.remote.display(), &fx.pushed[..7])), "{code_dir}");
     assert_eq!(
         (show["state"].as_str(), show["on"].as_str(), show["code"].as_str(), show["code_dir"].as_str(), show["share"].as_bool()),
         (Some("done"), Some("node1"), Some(fx.pushed.as_str()), Some(code_dir.as_str()), Some(false)),
@@ -340,8 +351,9 @@ fn a_lost_link_fails_the_job_but_not_the_run_and_reattach_follows_it_and_fetches
     assert!(!run_dir.join("exit").exists(), "the run had not ended when the link dropped");
     // On a real machine the run goes on after the link drops. Here the machine is this PC, so the job's end killed the run with the
     // job's other processes (the unit test in src/run/on.rs follows a live run); write what the run would have left when it ended.
-    std::fs::create_dir_all(fx.remote.join(format!("w/h_{}/results", &fx.pushed[..7]))).unwrap();
-    std::fs::write(fx.remote.join(format!("w/h_{}/results/r1.txt", &fx.pushed[..7])), "ok\n").unwrap();
+    let results = PathBuf::from(fx.show(&id)["code_dir"].as_str().unwrap()).join("results");
+    std::fs::create_dir_all(&results).unwrap();
+    std::fs::write(results.join("r1.txt"), "ok\n").unwrap();
     std::fs::write(run_dir.join("log"), "started\nfinished\n").unwrap();
     std::fs::write(run_dir.join("exit"), "0\n").unwrap();
     let o = fx.job(&["reattach", &id]);
@@ -400,4 +412,119 @@ fn stopping_a_cluster_job_stops_its_run_on_the_machine() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     panic!("the run on the machine (pid {pid}) is still going after the stop");
+}
+
+/// The lock a job's environment holds, read by the job itself through its code folder.
+#[cfg(target_os = "linux")]
+const ENV_LOCK: &str = "cat \"$JOB_CODE/.pixi/envs/default/installed_lock\"";
+
+#[cfg(target_os = "linux")]
+impl Fx {
+    /// Commit `text` as `file` and push it.
+    fn push(&self, file: &str, text: &str) -> String {
+        std::fs::write(self.repo.join(file), text).unwrap();
+        sh(&self.repo, "git", &["add", "-A"]);
+        sh(&self.repo, "git", &["commit", "-qm", "next"]);
+        sh(&self.repo, "git", &["push", "-q", "origin", "main"]);
+        sh(&self.repo, "git", &["rev-parse", "HEAD"])
+    }
+
+    /// The environment the code folder of job `id` uses, links resolved.
+    fn env_of(&self, id: &str) -> PathBuf {
+        let code = self.show(id)["code_dir"].as_str().unwrap().to_string();
+        std::fs::canonicalize(Path::new(&code).join(".pixi")).unwrap()
+    }
+
+    fn installs(&self) -> usize {
+        // fallback: no file means no install has run
+        std::fs::read_to_string(self.remote.join("installs")).map_or(0, |t| t.lines().count())
+    }
+}
+
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_with_another_lock_leaves_a_running_jobs_environment_as_it_was() {
+    let mut fx = Fx::new("twolocks");
+    let gate = fx.out.join("a_may_end");
+    let script = format!("{ENV_LOCK}; while [ ! -e {} ]; do sleep 0.1; done; {ENV_LOCK}", gate.display());
+    let (o, a) = fx.run(&["--on", "node1"], &[&script]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    for _ in 0..80 {
+        if text(&fx.job(&["logs", &a]).stdout).contains("lock one") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    // a second tree with another lock, and the folder someone made by hand for it: newer, with the same environment link
+    let two = fx.push("pixi.lock", "lock two\n");
+    let hand = fx.remote.join("w/h_hand");
+    std::fs::create_dir_all(&hand).unwrap();
+    std::fs::write(hand.join(".job_commit"), format!("{two}\n")).unwrap();
+    std::os::unix::fs::symlink(fx.remote.join("shared_env"), hand.join(".pixi")).unwrap();
+    let (o, b) = fx.run(&["--on", "node1", "--share", "--wait"], &[ENV_LOCK]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    assert!(text(&fx.job(&["logs", &b]).stdout).contains("lock two"), "the second job runs on its own lock");
+    std::fs::create_dir_all(&fx.out).unwrap();
+    std::fs::write(&gate, "").unwrap();
+    fx.wait_state(&a, "done");
+    let log = text(&fx.job(&["logs", &a]).stdout);
+    assert_eq!(log.matches("lock one").count(), 2, "a's environment changed while it ran:\n{log}");
+    assert!(!log.contains("lock two"), "{log}");
+    assert_eq!(std::fs::read_to_string(fx.remote.join("shared_env/envs/default/installed_lock")).unwrap(), "lock one\n");
+    assert_ne!(fx.env_of(&a), fx.env_of(&b));
+    assert!(text(&o.stderr).contains(fx.env_of(&b).parent().unwrap().to_str().unwrap()), "the start names the environment folder: {}", text(&o.stderr));
+}
+
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn equal_locks_share_one_environment_and_nothing_is_installed_again() {
+    let mut fx = Fx::new("samelock");
+    let (o, a) = fx.run(&["--on", "node1", "--wait"], &[ENV_LOCK]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    fx.push("run.py", "print(2)\n");
+    let (o, b) = fx.run(&["--on", "node1", "--wait"], &[ENV_LOCK]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    assert_ne!(fx.show(&a)["code_dir"], fx.show(&b)["code_dir"]);
+    assert_eq!(fx.env_of(&a), fx.env_of(&b));
+    assert_eq!(fx.installs(), 1, "the hand-made environment lists no conda packages, so one is installed, once");
+    assert!(text(&o.stderr).contains("installed before, reused"), "{}", text(&o.stderr));
+}
+
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn two_starts_with_a_new_lock_install_it_once_and_a_failed_install_fails_loudly_and_is_retried() {
+    let mut fx = Fx::new("together");
+    fx.push("pixi.lock", "lock two\n");
+    std::fs::write(fx.remote.join("install_fails"), "").unwrap();
+    let (o, bad) = fx.run(&["--on", "node1", "--wait"], &["echo ran"]);
+    assert!(!o.status.success());
+    let log = text(&fx.job(&["logs", &bad]).stdout);
+    assert!(log.contains("environment: refused: pixi install failed") && !log.contains("\nran\n"), "{log}");
+    std::fs::rename(fx.remote.join("install_fails"), fx.remote.join("install_fails.off")).unwrap();
+    let (_, a) = fx.run(&["--on", "node1", "--share", "--retry"], &[ENV_LOCK]);
+    let (_, b) = fx.run(&["--on", "node1", "--share", "--retry"], &[ENV_LOCK]);
+    for id in [&a, &b] {
+        fx.wait_state(id, "done");
+        let log = text(&fx.job(&["logs", id]).stdout);
+        assert!(log.contains("lock two"), "{log}");
+    }
+    assert_eq!(fx.installs(), 1);
+}
+
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cluster_job_held_from_before_environments_per_lock_does_not_start() {
+    let mut fx = Fx::new("oldheld");
+    let (o, id) = fx.run(&["--on", "node1", "--hold"], &["true"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let rec = fx.state.join("jobs").join(format!("{id}.json"));
+    let now = std::fs::read_to_string(&rec).unwrap();
+    assert!(now.contains("run --frozen --no-install "));
+    std::fs::write(&rec, now.replace("run --frozen --no-install ", "run --frozen ")).unwrap();
+    let o = fx.job(&["start", &id]);
+    assert!(!o.status.success() && (text(&o.stderr) + &text(&o.stdout)).contains("submit it again with job run"), "{}{}", text(&o.stdout), text(&o.stderr));
 }
