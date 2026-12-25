@@ -189,7 +189,7 @@ fn cli_add_set_list_show() {
 
     // planned -> kept needs --result; it drops plan and decides, and says so
     refused(&d, &["step", "set", "p", "--state", "kept"], "--result");
-    record(&d.join("state"), DONE, json!({"state": "done"}));
+    record(&d.join("state"), DONE, json!({"state": "done", "step": "p", "cwd": d.display().to_string()}));
     std::fs::write(d.join("a.png"), "x").unwrap();
     std::fs::write(d.join("b.png"), "x").unwrap();
     let out = good(&d, &["step", "set", "p", "--state", "kept", "--result", "kept it", "--run", DONE]);
@@ -316,7 +316,9 @@ fn an_old_tree_without_after_is_unchanged() {
     let d = repo("cli-old");
     let old = [root(), child(json!({})), planned(json!({}))];
     put_tree(&d, &old);
-    let j: Value = serde_json::from_str(&good(&d, &["step", "list", "--json"])).unwrap();
+    let mut j: Value = serde_json::from_str(&good(&d, &["step", "list", "--json"])).unwrap();
+    // the kept root shows nothing for its answer: that is said, and nothing else is added
+    assert!(j[0].as_object_mut().unwrap().shift_remove("unproven").is_some());
     assert_eq!(j, Value::Array(old.to_vec()));
 }
 
@@ -470,7 +472,7 @@ fn evidence_repo(name: &str) -> (PathBuf, String) {
     let o = Command::new("git").current_dir(&d).args(["rev-parse", "HEAD"]).output().unwrap();
     let commit = String::from_utf8(o.stdout).unwrap().trim().to_string();
     for (id, state) in [(DONE, "done"), (FAILED, "failed"), (HELD, "held")] {
-        record(&d.join("state"), id, json!({"state": state}));
+        record(&d.join("state"), id, json!({"state": state, "step": "c", "cwd": d.display().to_string()}));
     }
     (d, commit)
 }
@@ -516,7 +518,9 @@ fn a_named_run_that_did_not_finish_needs_a_reason() {
     good(&d, &["step", "set", "c", "--run", HELD]);
     refused(&d, &answered(&[]), "run 0101-100000-4e1d is still held");
     good(&d, &["step", "set", "c", "--run", FAILED, "--run-note", "0101-100000-fa11=out of memory"]);
-    assert_eq!(lines(&d)[1]["run_notes"], json!({"0101-100000-fa11": "out of memory"}));
+    let note = &lines(&d)[1]["run_notes"]["0101-100000-fa11"];
+    assert_eq!(note["why"], "out of memory");
+    note["at"].as_str().expect("a reason says when it was given").parse::<jiff::Timestamp>().unwrap();
     // the stored reason counts on the next write
     good(&d, &answered(&[]));
 }
@@ -543,6 +547,131 @@ fn the_tree_api_adds_each_steps_facts() {
     assert!(v["steps"][0].get("facts").is_none());
     let (_, b) = ask(&a, "GET", "/api/tree/demo/step/c", "");
     assert_eq!(serde_json::from_str::<Value>(&b).unwrap()["facts"]["jobs"], json!({"done": 1}));
+}
+
+/// `job` in `dir` with the posix back-end, as the run tests use it.
+fn posix_job(home: &Path, dir: &Path, args: &[&str]) -> String {
+    let o = common::job_in_home(home).current_dir(dir).env("JOBS_STATE", home.join("state")).env("JOB_BACKEND", "posix").env("JOBRS_TEST_UNITS", "1").env("JOB_BY", "tree-test").args(args).output().expect("run job");
+    assert!(o.status.success(), "{args:?}: {}", said(&o));
+    said(&o)
+}
+
+/// A job run from a worktree stays counted once the worktree is gone; an old record that cannot be placed is said, not dropped.
+#[test]
+fn a_job_from_a_removed_worktree_is_still_counted() {
+    let home = projects("gone-wt");
+    let code = home.join("Code");
+    git(&code.join("a"), &["worktree", "add", "-q", "-b", "side", "../.worktrees/a/side"]);
+    let wt = code.join(".worktrees/a/side");
+    let out = posix_job(&home, &wt, &["run", "--why", "count test", "--step", "p1", "--eta", "1m", "--mem", "100M", "--hold", "--", "true"]);
+    let id = out.split_whitespace().find(|w| w.len() == 16 && w.as_bytes()[4] == b'-').expect("job run prints the id").to_string();
+    let rec: Value = serde_json::from_str(&std::fs::read_to_string(home.join("state/jobs").join(format!("{id}.json"))).unwrap()).unwrap();
+    assert_eq!(rec["step_tree"], json!(code.join("a").canonicalize().unwrap().display().to_string()));
+    record(&home.join("state"), "0101-100000-01d0", json!({"state": "done", "step": "p1", "project": ".worktrees", "cwd": wt.display().to_string()}));
+    record(&home.join("state"), "0101-100000-01d1", json!({"state": "done", "step": "p1", "project": "b", "cwd": code.join("b-gone").display().to_string()}));
+    git(&code.join("a"), &["worktree", "remove", "--force", "../.worktrees/a/side"]);
+    let out = posix_job(&home, &code.join("a"), &["step", "list"]);
+    let p1 = out.lines().find(|l| l.starts_with("p1 ")).unwrap();
+    assert!(p1.contains("  · 1 held, 1 not placed  · last "), "{p1}");
+    let j: Value = serde_json::from_str(&posix_job(&home, &code.join("a"), &["step", "show", "p1", "--json"])).unwrap();
+    assert_eq!((&j["facts"]["jobs"], &j["facts"]["unplaced"]), (&json!({"held": 1}), &json!(1)));
+}
+
+#[test]
+fn an_evidence_file_is_a_file_of_the_project_with_something_in_it() {
+    let (d, _) = evidence_repo("files");
+    let outside = scratch("files-outside");
+    std::fs::write(outside.join("o.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(outside.join("o.txt"), d.join("link.txt")).unwrap();
+    std::os::unix::fs::symlink(&outside, d.join("linked")).unwrap();
+    std::fs::write(d.join("empty.txt"), "").unwrap();
+    for (path, why) in [("plan/tree.jsonl", "the tree file itself"), (".git/HEAD", "inside .git"), ("empty.txt", "is empty"),
+        ("link.txt", "outside the project"), ("linked/o.txt", "outside the project")] {
+        refused(&d, &answered(&["--file", path]), why);
+    }
+}
+
+#[test]
+fn a_named_run_is_of_this_step_and_project() {
+    let (d, _) = evidence_repo("own-runs");
+    let other = repo("own-runs-other");
+    put_tree(&other, &[root(), child(json!({}))]);
+    record(&d.join("state"), "0101-100000-0ff1", json!({"state": "done", "step": "r", "cwd": d.display().to_string()}));
+    record(&d.join("state"), "0101-100000-0ff0", json!({"state": "done", "step": "c", "cwd": other.display().to_string()}));
+    refused(&d, &answered(&["--run", "0101-100000-0ff1"]), "run 0101-100000-0ff1 is of step r, not of this step");
+    refused(&d, &["step", "set", "c", "--run", "0101-100000-0ff0"], "run 0101-100000-0ff0 is not a job of this project");
+}
+
+#[test]
+fn a_reason_is_given_after_the_run_ended_and_says_something() {
+    let (d, _) = evidence_repo("reasons");
+    refused(&d, &["step", "set", "c", "--run", HELD, "--run-note", "0101-100000-4e1d=slow"], "wait for it or stop it");
+    for blank in ["0101-100000-fa11=.", "0101-100000-fa11=\u{200b}", "0101-100000-fa11=\u{3164} - "] {
+        refused(&d, &["step", "set", "c", "--run", FAILED, "--run-note", blank], "ID=WHY");
+    }
+    // a reason stored before the run ended (the run was held then) does not explain how it ended
+    record(&d.join("state"), FAILED, json!({"state": "failed", "step": "c", "cwd": d.display().to_string(), "ended": 1_790_000_000.0}));
+    put_tree(&d, &[root(), child(json!({"runs": [FAILED], "run_notes": {FAILED: {"why": "early", "at": "2026-01-01T00:00:00Z"}}}))]);
+    refused(&d, &answered(&[]), "given before the run ended");
+    good(&d, &["step", "set", "c", "--run-note", "0101-100000-fa11=out of memory"]);
+    good(&d, &answered(&[]));
+}
+
+#[test]
+fn only_an_answer_to_the_steps_question_is_evidence() {
+    let (d, _) = evidence_repo("replies");
+    let at = "2026-12-25T10:00:00+11:00";
+    put_tree(&d, &[root(), planned(json!({"id": "c", "reply": {"text": "do not run this", "at": at}}))]);
+    refused(&d, &answered(&[]), "no evidence");
+    // the answer route records what was answered, so clearing the question later keeps the proof
+    put_tree(&d, &[root(), child(json!({"wait": "Which way?"}))]);
+    tree::answer(&d, "c", "left", job::core::tap_only::By::Tap, false).unwrap();
+    assert_eq!(lines(&d)[1]["reply"]["to"], "Which way?");
+    good(&d, &answered(&["--clear-wait"]));
+}
+
+#[test]
+fn an_unproven_answer_is_named_everywhere_and_may_still_be_edited() {
+    let (a, demo) = app("routes-unproven");
+    std::fs::write(demo.join("plan/tree.jsonl"), file(&[root(), child(json!({"state": "dead", "runs": ["gone"], "wait": "Which?"}))])).unwrap();
+    let (code, b) = ask(&a, "GET", "/api/tree/demo", "");
+    assert_eq!(code, 200, "{b}");
+    let v: Value = serde_json::from_str(&b).unwrap();
+    assert!(v["steps"][1]["unproven"][0].as_str().unwrap().starts_with("run gone:"), "{b}");
+    let d = demo.clone();
+    let j: Value = serde_json::from_str(&good(&d, &["step", "list", "--json", "--project", "."])).unwrap();
+    assert!(j[1]["unproven"].is_array(), "{j}");
+    assert!(good(&d, &["step", "show", "c", "--project", "."]).contains("unproven: run gone:"));
+    good(&d, &["step", "set", "c", "--clear-wait", "--project", "."]);
+    good(&d, &["step", "set", "c", "--found", "typo fixed", "--project", "."]);
+    refused(&d, &["step", "set", "c", "--result", "another", "--project", "."], "run gone:");
+}
+
+#[test]
+fn a_record_that_cannot_be_read_or_dated_is_named() {
+    let (a, demo) = app("routes-bad-record");
+    let state = demo.parent().unwrap().join("state");
+    record(&state, DONE, json!({"state": "done", "step": "c", "cwd": demo.display().to_string(), "submitted": 1e18}));
+    std::fs::write(state.join("jobs/0101-100000-bbbb.json"), "{bad").unwrap();
+    let (code, b) = ask(&a, "GET", "/api/tree/demo", "");
+    assert_eq!(code, 200, "{b}");
+    let v: Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(v["bad_records"]["count"], 2, "{b}");
+    let o = common::job_in_home(&demo).current_dir(&demo).env("JOBS_STATE", &state).args(["step", "list", "--project", "."]).output().unwrap();
+    let out = said(&o);
+    assert!(o.status.success() && out.contains("0101-100000-bbbb.json") && out.contains(&format!("{DONE}: submitted is not a time")), "{out}");
+    let o = common::job_in_home(&demo).current_dir(&demo).env("JOBS_STATE", &state).args(["step", "set", "c", "--run", "0101-100000-bbbb", "--project", "."]).output().unwrap();
+    assert!(!o.status.success() && said(&o).contains("run 0101-100000-bbbb: its record cannot be read"), "{}", said(&o));
+}
+
+#[test]
+fn a_running_job_is_active_now() {
+    let (a, demo) = app("routes-running");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    record(&demo.parent().unwrap().join("state"), DONE, json!({"state": "running", "step": "c", "cwd": demo.display().to_string(), "submitted": now - 7200.0, "started": now - 7200.0}));
+    let (_, b) = ask(&a, "GET", "/api/tree/demo", "");
+    let v: Value = serde_json::from_str(&b).unwrap();
+    assert!((v["steps"][1]["facts"]["last_t"].as_f64().unwrap() - now).abs() < 60.0, "{b}");
 }
 
 // ---------- routes
