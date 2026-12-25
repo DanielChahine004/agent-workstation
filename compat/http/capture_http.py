@@ -840,6 +840,9 @@ def main():
     ap.add_argument("--src", help="use this checkout of the Python workstation instead of a fresh clone (it is modified: apps.json)")
     ap.add_argument("--keep", action="store_true", help="keep the scratch folder")
     a = ap.parse_args()
+    # the capture mounts its fixture over the home folder, so a source there is gone once the server starts
+    if a.src and (Path(a.src).resolve() == Path(os.path.expanduser("~")).resolve() or Path(os.path.expanduser("~")).resolve() in Path(a.src).resolve().parents):
+        raise SystemExit(f"capture_http: --src {Path(a.src).resolve()} is under the home folder, which the capture hides; copy it elsewhere")
     out = Path(a.out).resolve()
     if out == GOLDEN.resolve() and not a.update_golden:
         raise SystemExit(f"capture_http: {out} is the golden folder; pass --update-golden to overwrite it")
