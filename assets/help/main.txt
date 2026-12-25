@@ -7,6 +7,8 @@ Every long CPU/GPU run from any project or agent goes through here, so that:
   * each project gets an equal, kernel-enforced CPU share (systemd slice jobs-<project>.slice);
     a project running alone can still use the whole machine, and nothing starves;
   * thread-count env vars are set for you (OMP/MKL/OPENBLAS/NUMEXPR/NUMBA/POLARS/RAYON, JOB_THREADS);
+  * the command gets JOB_COMMIT (HEAD of its folder's repository as it starts) and JOB_DIRTY (1: tracked files
+    differ from HEAD, 0: none; untracked files do not count), both unset outside git; `job show ID` gives them;
   * --gpu jobs queue for the single GPU and run one at a time;
   * everyone sees who runs what, why, and what it costs: `job ls`, `job top`, http://localhost:8765.
 

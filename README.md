@@ -143,6 +143,8 @@ The server reads Windows once a minute through the Windows Python (`win_python`,
 
 </details>
 
+Every job's record holds the code it ran: `commit` (HEAD of the job's folder's repository as the command starts) and `dirty` (tracked files differ from HEAD, staged or not; untracked files do not count). The command gets `JOB_COMMIT` and `JOB_DIRTY` (`1` or `0`). Outside a git repository, or when git fails (also warned), `commit` is null, `commit_why` says why and neither variable is set. An `--on` job has its pinned commit and `dirty` false. If HEAD moved between registration and start, `commit_submitted` keeps the earlier one. `job show ID` adds `commit_short`, such as `1a2b3c4 + changes`.
+
 <details><summary>Runs on another machine: `job run --on MACHINE`</summary>
 
 ```

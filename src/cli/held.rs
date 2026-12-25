@@ -9,6 +9,7 @@ use crate::core::units::JobMem;
 use crate::core::{when, Error};
 use crate::run::env::{ensure_pyhook, make_env, scrub_env};
 use crate::run::backend::stamp;
+use crate::run::commit::CodeState;
 use crate::run::launch::launch;
 use crate::run::{lockout, memcheck, platform, preflight};
 use serde_json::{json, Value};
@@ -495,6 +496,13 @@ pub fn again_job(ctx: &Ctx, id: &str, notes: &mut Vec<String>) -> Res<(bool, Str
     let project = rec.str("project").unwrap_or("").to_string();
     rec.set("slice", ctx.slice_for(&project));
     stamp(&mut rec, ctx.be()?);
+    // the code as it is now; the runner reads it again when the command starts
+    let cwd = rec.str("cwd").ok_or_else(|| Error::Record(format!("{id}: record has no `cwd`")))?;
+    let code = CodeState::of_job(rec.str("code"), Path::new(cwd));
+    if let Some(warning) = code.warning() {
+        eprintln!("{warning}");
+    }
+    code.write(&mut rec);
     ctx.state.write_env(&new, &env)?;
     let g = ctx.state.lock_db()?;
     ctx.state.write_job(&g, &mut rec)?;

@@ -10,7 +10,7 @@ use super::backend::UNIT_PREFIX_KEY;
 use super::choose::{runner_kind, Kind};
 use super::posix::{Posix, MEMORY_MAX_ENV};
 use super::systemd::{jobs_slice_of, Systemd};
-use super::{cgroup, env, memcheck, preflight, reason, survivors};
+use super::{cgroup, commit::CodeState, env, memcheck, preflight, reason, survivors};
 use crate::core::config::{config_path, Config};
 use crate::core::record::{JobRecord, LIVE};
 use crate::core::state::{open_append, remove_file, FileLock, State};
@@ -567,6 +567,13 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     let log_err = log.try_clone().map_err(|e| Error::io("duplicate", &state.log_path(id), e))?;
     // searched again now, after every wait: what was made while the job waited is hidden too
     let folders = hidden_at_start(ctx, id)?;
+    // the code the command runs on, read now: a held or queued job starts long after it was registered
+    let code = CodeState::of_job(rec.str("code"), Path::new(need_str(&rec, "cwd")?));
+    if let Some(warning) = code.warning() {
+        append_log(state, id, &warning)?;
+    }
+    state.update_job(id, |r| code.write_at_start(r))?;
+    code.set_env(&mut envmap);
     let shell = ["/bin/bash", "-c", need_str(&rec, "cmd")?];
     let mut cmd = if folders.is_empty() {
         let mut c = Command::new(shell[0]);

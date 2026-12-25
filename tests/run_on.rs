@@ -226,6 +226,20 @@ fn run_help_lists_the_on_options() {
     }
 }
 
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn an_on_job_gets_the_pushed_commit_as_clean_whatever_the_folder_holds() {
+    let mut fx = Fx::new("oncommit");
+    std::fs::write(fx.repo.join("pixi.lock"), "edited here, not pushed\n").unwrap();
+    let (o, id) = fx.run(&["--on", "node1", "--wait"], &["echo commit=$JOB_COMMIT dirty=$JOB_DIRTY"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let s = fx.show(&id);
+    assert_eq!((s["commit"].as_str(), s["dirty"].as_bool()), (Some(fx.pushed.as_str()), Some(false)), "{s}");
+    let log = text(&fx.job(&["logs", &id]).stdout);
+    assert!(log.contains(&format!("commit={} dirty=0\n", fx.pushed)), "{log}");
+}
+
 #[test]
 fn refusals_name_the_cause_and_register_nothing() {
     let mut fx = Fx::new("refuse");

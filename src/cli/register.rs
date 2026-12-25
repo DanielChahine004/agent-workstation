@@ -8,6 +8,7 @@ use crate::core::tree::{self, TreeError};
 use crate::core::units::{parse_size, JobMem};
 use crate::core::when::{self, eta_seconds};
 use crate::run::backend::stamp;
+use crate::run::commit::CodeState;
 use crate::run::env::{ensure_pyhook, job_path, make_env, scrub_env};
 use crate::run::lockout;
 use crate::run::memcheck;
@@ -609,7 +610,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             // the machine's GPU, not the PC's: the record's `gpu` (the PC's GPU queue) stays false
             on_rec.push(("on_gpu", json!(true)));
         }
-        cmd = on::remote_command(&m, &code_dir, &project, threads as u32, &words, 5, &on::Asks { env: Some(&env_dir), pick, disk });
+        cmd = on::remote_command(&m, &code_dir, &project, threads as u32, &words, 5, &on::Asks { env: Some(&env_dir), commit: Some(&commit), pick, disk });
     }
     let mut after: Vec<String> = Vec::new();
     for key in p.all("after") {
@@ -665,6 +666,10 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             return die(format!("job run: refused: {refused}"));
         }
     };
+    let code = CodeState::of_job(on_rec.iter().find(|(k, _)| *k == "code").and_then(|(_, v)| v.as_str()), &cwd);
+    if let Some(warning) = code.warning() {
+        eprintln!("{warning}");
+    }
     ctx.state.ensure_dirs()?;
     let hook = ensure_pyhook(&ctx.state)?;
     // Ids are minute-and-second plus 16 random bits, so they repeat over a year: take one no record or env file holds, under
@@ -683,6 +688,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }))?;
     stamp(&mut rec, be); // which implementation's units run this job; only that one may mark or stop it
     rec.set("step", step.id);
+    code.write(&mut rec);
     if let Some(short) = step.short {
         rec.set("step_short", short);
     }

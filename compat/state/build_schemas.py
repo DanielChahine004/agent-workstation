@@ -94,6 +94,11 @@ kind("job-record", "jobs/<id>.json", "json", "job.py _write (via update/cmd_run/
          "oversub_noted": B(), "stalled": B("running job may be stuck; dropped when state != running"),
          "snooze_until": N(), "mem_wait": ANY,
          "after_wait": S("what a live --after job waits for; dropped when the wait ends"),
+         "commit": NULL(S("full hash of HEAD of cwd's repository as the command starts (at registration before that); an --on job's pinned `code`; null without one")),
+         "dirty": B("tracked files differed from HEAD, staged or not (untracked files do not count); absent without a commit"),
+         "commit_why": S("why `commit` is null"),
+         "commit_submitted": NULL(S("`commit` at registration, when HEAD had moved by the start")),
+         "dirty_submitted": NULL(B("`dirty` at registration, beside commit_submitted")),
      }, req=("id", "name", "project", "by", "why", "cmd", "cwd", "gpu", "threads", "nice", "state", "submitted", "log", "slice"),
        d="One job. Keys beyond these may be present (additionalProperties open); keys listed are those job.py writes."),
      "One record per job; the single source of the job table.", "jobs")
