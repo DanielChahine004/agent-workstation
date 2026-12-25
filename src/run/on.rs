@@ -1615,6 +1615,8 @@ mod tests {
         assert!(q.env == p.env && q.code != p.code, "the same environment files: one environment, a code folder each");
     }
 
+    // Linux only: the stand-in ssh runs the scripts of a cluster machine (`nproc`, GNU tools)
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_machine_root_that_is_not_there_is_refused_by_name() {
         let f = fx("on_noroot");
@@ -1797,6 +1799,8 @@ mod tests {
         assert_eq!(folder_vars(two, &["env", "A=$JOB_CODE/a", "B=$JOB_CODE/b", "python"]), Ok(argv(&["A", "B"])));
     }
 
+    // Linux only: the stand-in ssh runs the scripts of a cluster machine (`nproc`, GNU tools)
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_start_let_through_says_which_variable_the_command_sets_once() {
         let f = fx("on_fromcode");
@@ -1814,6 +1818,8 @@ mod tests {
     }
 
     // how the words reach the machine: $JOB_CODE stays as written on the PC and expands there, and `env` passes the other checks
+    // Linux only: the stand-in ssh runs the scripts of a cluster machine (`nproc`, GNU tools)
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_env_word_reaches_the_machine_with_the_code_folder_filled_in_there() {
         let words = argv(&["env", "PYTHONPATH=$JOB_CODE/code", "printenv", "PYTHONPATH"]);
@@ -1874,6 +1880,8 @@ mod tests {
         assert!(check_words(&f.repo, &at, &words(&["fit; echo shell text of one word runs under bash -c"])).is_ok());
     }
 
+    // Linux only: the stand-in ssh runs the scripts of a cluster machine (`nproc`, GNU tools)
+    #[cfg(target_os = "linux")]
     #[test]
     fn home_and_tilde_expand_on_the_machine_only_and_quotes_survive() {
         let f = fx("on_quote");

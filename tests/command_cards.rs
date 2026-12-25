@@ -348,13 +348,15 @@ fn a_push_shows_where_it_goes_and_does_not_run_when_that_changes() {
     }
     git(&f.repo, &["remote", "add", "o", f.dir.join("one").to_str().unwrap()]);
     let r = f.file("git push --force o HEAD:refs/heads/main").unwrap();
-    assert_eq!(r["to"].as_str().unwrap(), f.dir.join("one").to_str().unwrap());
+    // the card shows the real folder: macOS keeps the temporary folder behind a link (/var -> /private/var)
+    let real = |d: &str| f.dir.join(d).canonicalize().unwrap().display().to_string();
+    assert_eq!(r["to"].as_str().unwrap(), real("one"));
     git(&f.repo, &["remote", "set-url", "o", f.dir.join("two").to_str().unwrap()]);
     let (c, t) = f.tap(&r);
     assert!(c == 409 && t.contains("the address changed"), "{c} {t}");
     git(&f.repo, &["remote", "set-url", "o", f.dir.join("one").to_str().unwrap()]);
     let now = f.card(&r);
-    assert_eq!(now["to"].as_str().unwrap(), f.dir.join("two").to_str().unwrap(), "the card shows the address it would have gone to");
+    assert_eq!(now["to"].as_str().unwrap(), real("two"), "the card shows the address it would have gone to");
     assert_eq!(f.tap(&now).0, 409);
     assert_eq!(f.tap(&f.card(&r)).0, 200);
     assert_eq!(f.ended(&r)["status"], "done");
@@ -503,7 +505,8 @@ fn empty_folders_are_listed_and_counted() {
 fn a_very_deep_folder_and_a_very_full_one_are_listed_on_a_servers_small_stack() {
     let f = fx("deep");
     let mut deep = f.repo.join("tmp");
-    for _ in 0..1500 {
+    // macOS takes a path of at most 1024 bytes, Linux 4096
+    for _ in 0..if cfg!(target_os = "macos") { 400 } else { 1500 } {
         deep.push("d");
     }
     std::fs::create_dir_all(&deep).unwrap();

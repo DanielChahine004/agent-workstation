@@ -170,7 +170,7 @@ fn pixi_run_is_checked_in_the_environment_pixi_reports() {
     std::fs::create_dir_all(&envbin).unwrap();
     script(&envbin.join("in-env"), "#!/bin/sh\n", 0o755);
     let fake = format!(
-        "#!/bin/sh\ncase \"$1\" in\n  shell-hook) echo '{{\"environment_variables\":{{\"PATH\":\"{}:/usr/bin\"}}}}';;\n  task) echo '[{{\"features\":[{{\"tasks\":[{{\"name\":\"mytask\"}}]}}]}}]';;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\n  shell-hook) echo '{{\"environment_variables\":{{\"PATH\":\"{}:/usr/bin:/bin\"}}}}';;\n  task) echo '[{{\"features\":[{{\"tasks\":[{{\"name\":\"mytask\"}}]}}]}}]';;\nesac\n",
         envbin.display()
     );
     script(&fx.bin.join("pixi"), &fake, 0o755);

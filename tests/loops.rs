@@ -748,7 +748,7 @@ fn a_loop_that_ends_during_the_decision_gives_no_answer_and_no_approval() {
     // past its end
     let f = on("endmid", json!([]), json!([]));
     let file = f.dir.join("state/loops.json");
-    f.script(json!({"decider": [decision("Lines")], "challenger": [holds()], "sh": format!("sed -i 's/\"until\": [0-9.]*/\"until\": 5.0/' {}", file.display())}));
+    f.script(json!({"decider": [decision("Lines")], "challenger": [holds()], "sh": format!("sed -i.bak 's/\"until\": [0-9.]*/\"until\": 5.0/' {}", file.display())}));
     assert!(denied(&f.ask(question())).contains("loop ended"));
 }
 
