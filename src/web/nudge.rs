@@ -1093,6 +1093,7 @@ pub fn say_request_with(app: &Arc<App>, agents: &[Value], session: Option<&Value
 
 /// As [`say_request_with`], refused when the session was sent a text under `gap` seconds ago; 0 for a note that must not be lost when
 /// two follow each other (each put-aside item has its own).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn say_gapped(app: &Arc<App>, agents: &[Value], session: Option<&Value>, message: Option<&Value>, now: f64, prefix: &str, edited: &'static str, gap: f64, on_done: Option<OnDone>) -> (u16, Value) {
     let Some(message) = message.and_then(Value::as_str) else { return refusal(400, "The message must be text.") };
     if let Some(r) = bad_text(message) {

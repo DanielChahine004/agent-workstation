@@ -111,9 +111,7 @@ fn one_line(s: &str, max: usize) -> bool {
 
 impl Aside {
     pub fn check(&self) -> Result<(), String> {
-        if super::when::parse_since(&self.at, 0.0, &TimeZone::UTC).is_err() {
-            return Err("aside \"at\" must be an ISO time".into());
-        }
+        super::when::parse_since(&self.at, 0.0, &TimeZone::UTC).map_err(|_| "aside \"at\" must be an ISO time")?;
         if let Some(b) = &self.back {
             if self.until.is_some() || self.when.is_some() || self.watch.is_some() {
                 return Err("an aside that is back holds only \"at\" and \"back\"".into());
@@ -208,10 +206,10 @@ mod tests {
 
     #[test]
     fn local_midnight_starts_the_day() {
-        // 2027-02-01 00:00 in Sydney (UTC+11) is 2027-01-31 13:00 UTC = 1801400400
-        let tz = TimeZone::get("Australia/Sydney").unwrap();
-        assert_eq!(AsideDate::on(1_801_400_399.0, &tz).unwrap(), day("2027-01-31"));
-        assert_eq!(AsideDate::on(1_801_400_400.0, &tz).unwrap(), day("2027-02-01"));
+        // 2027-02-01 00:00 in New York (UTC-5) is 05:00 UTC = 1801458000
+        let tz = TimeZone::get("America/New_York").unwrap();
+        assert_eq!(AsideDate::on(1_801_457_999.0, &tz).unwrap(), day("2027-01-31"));
+        assert_eq!(AsideDate::on(1_801_458_000.0, &tz).unwrap(), day("2027-02-01"));
     }
 
     #[test]
