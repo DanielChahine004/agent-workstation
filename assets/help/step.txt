@@ -46,6 +46,8 @@ An old answer with no evidence may still be edited, as long as the edit does not
 A job no project can be told for is counted apart, as "not placed".
 list and show give each step's jobs by state and its last activity, read from the job records.
 
+A run that ended otherwise than done stays on its step: --run cannot drop it.
+
 In set, --option, --fig, --run, --file, --commit and --after replace the whole list; --clear-after removes after. A step that leaves planned loses plan and
 decides; to become kept or dead it needs --result. A changed plan or decides removes ok. --wait on a
 step with a reply needs --clear-reply. Write a value that starts with - as --result=-3%.

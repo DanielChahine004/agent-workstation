@@ -137,7 +137,8 @@ fn check(o: &Map<String, Value>) -> Result<(), String> {
             return Err(format!("\"{k}\" must be a list of strings"));
         }
     }
-    let note_ok = |n: &Value| n.get("why").is_some_and(|w| short_text(w, 200)) && iso_time(n.get("at"));
+    // a plain string is a reason written before reasons carried their time
+    let note_ok = |n: &Value| short_text(n, 200) || (n.get("why").is_some_and(|w| short_text(w, 200)) && iso_time(n.get("at")));
     if o.get("run_notes").is_some_and(|v| !v.as_object().is_some_and(|m| m.values().all(note_ok))) {
         return Err("\"run_notes\" must be {job id: {\"why\": at most 200 characters, \"at\": an ISO time}}".into());
     }

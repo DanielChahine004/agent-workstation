@@ -222,6 +222,7 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     }
     let notes = take_notes(&mut new);
     let mut removed: Vec<&str> = vec![];
+    let mut held_on: Vec<String> = vec![];
     tree::update(dir, id, |o| {
         let mut drop_key = |o: &mut Map<String, Value>, k: &'static str| {
             if o.shift_remove(k).is_some() {
@@ -271,6 +272,16 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
             return Err(TreeError::Refused("this step holds the user's reply, which would hide a new question: read it, then add --clear-reply".into()));
         }
         o.extend(new.clone());
+        if new.contains_key("runs") {
+            let found = Ctx::load().and_then(|ctx| records(&ctx)).map_err(|f| TreeError::Refused(super::ctx::describe(&f)))?;
+            let runs = o.get_mut("runs").and_then(Value::as_array_mut).expect("--run makes a list");
+            for (run, how) in evidence::must_keep(&before, id, &found) {
+                if !runs.iter().any(|r| r.as_str() == Some(&run.0)) {
+                    held_on.push(format!("kept run {} (ended {how}): a run that did not finish stays on its step", run.0));
+                    runs.push(json!(run.0));
+                }
+            }
+        }
         evidence::settle_notes(o, notes).map_err(TreeError::Refused)?;
         // an old answer that shows nothing may still be edited, as long as the edit does not answer it anew
         if !answers && evidence::answered(&before) && !gaps_now(dir, &before).map_err(|f| TreeError::Refused(super::ctx::describe(&f)))?.is_empty() {
@@ -284,6 +295,7 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     } else {
         println!("set {id}; removed {}", removed.join(", "));
     }
+    held_on.iter().for_each(|k| println!("{k}"));
     Ok(0)
 }
 

@@ -130,6 +130,9 @@ fn run_gap(step: &Map<String, Value>, id: &str, records: &Records, project: &mut
         }
     } else {
         let Some(note) = note else { return Some(Gap::UnstatedEnd(run, state.to_string())) };
+        if note.is_string() {
+            return None; // written before reasons carried their time: there is none to compare
+        }
         let at = note.get("at").and_then(Value::as_str).and_then(|at| at.parse::<jiff::Timestamp>().ok()); // fallback: a reason with no readable time counts as given too early, and the refusal says so
         // a record with no end time cannot date the reason
         let early = job.f64("ended").is_some_and(|ended| at.is_none_or(|at| at.as_second() < ended.floor() as i64));
@@ -168,6 +171,21 @@ pub(crate) fn gaps(dir: &Path, step: &Map<String, Value>, records: &Records, pro
         gaps.push(Gap::NoEvidence);
     }
     Ok(gaps)
+}
+
+/// The runs of `before` (the step `id` as it was) that a new list of runs may not leave out: those of this step that ended
+/// otherwise than done, and those with a stated reason whose record is gone. Each is returned with how it ended.
+pub(crate) fn must_keep(before: &Map<String, Value>, id: &str, records: &Records) -> Vec<(RunId, String)> {
+    let noted = |run: &str| before.get("run_notes").and_then(|n| n.get(run)).is_some();
+    strings(before, "runs")
+        .filter_map(|run| {
+            let ended = match records.jobs.iter().find(|j| j.id() == run) {
+                Some(j) => (j.str("step") == Some(id) && j.state() != "done" && ENDED.contains(&j.state())).then(|| j.state().to_string()),
+                None => noted(run).then(|| "unfinished".to_string()),
+            };
+            ended.map(|how| (RunId(run.to_string()), how))
+        })
+        .collect()
 }
 
 /// Put the reasons `given` by this write on the step, beside those it held; a reason for a run the step does not name is
