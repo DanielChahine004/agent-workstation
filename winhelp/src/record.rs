@@ -130,6 +130,16 @@ impl Record {
         }
     }
 
+    /// `open_or_set_aside`, and if even that fails, a record in memory only (review 3: never a silent exit). The second value is
+    /// what to say on the page, if anything.
+    pub fn open_or_memory(path: PathBuf, now: UnixSecs) -> (Record, Option<String>) {
+        match Record::open_or_set_aside(path, now) {
+            Ok(r) => r,
+            // fallback: the record cannot be kept on disk; the helper runs with it in memory and the page says so
+            Err(e) => (Record::memory(), Some(format!("the record cannot be kept ({e}); this run's entries are not saved"))),
+        }
+    }
+
     /// Reads the file (a missing file is an empty record; a damaged line is an error naming it).
     pub fn open(path: PathBuf) -> Result<Record, String> {
         let entries = match std::fs::read_to_string(&path) {
@@ -231,6 +241,21 @@ mod tests {
         assert!(dir.join("record.tsv.damaged-30").exists());
         r.add(31, Kind::LinuxUp, "").unwrap();
         assert_eq!(Record::open(p).unwrap().all().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Review 3: a record that can be neither read nor moved aside gives one in memory and a sentence for the page.
+    #[test]
+    fn a_record_that_cannot_be_moved_aside_runs_in_memory() {
+        let dir = scratch("memory");
+        let p = dir.join("record.tsv");
+        std::fs::create_dir_all(p.join("x")).unwrap(); // a folder: cannot be read as the record
+        std::fs::create_dir_all(dir.join("record.tsv.damaged-40").join("y")).unwrap(); // and the aside name is taken
+        let (mut r, note) = Record::open_or_memory(p.clone(), 40);
+        let note = note.expect("the page is told");
+        assert!(note.contains("cannot be kept") && note.contains("not saved"), "{note}");
+        r.add(41, Kind::LinuxUp, "").expect("the record in memory works");
+        assert_eq!(r.all().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

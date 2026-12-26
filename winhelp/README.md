@@ -7,10 +7,10 @@ only; Mac and Linux get nothing.
 sign-in ─► "keeps WSL running" shortcut ─► hidden wsl.exe sleep infinity      (as before the helper; the helper never touches it)
         └► "Windows helper" shortcut   ─► workstation-helper.exe
                                                │
-              every 0.5 s: does the Linux machine run (process snapshot)? only if so, is the distribution in `wsl --list --running`?
+                every 0.5 s: is there a WSL machine process (vmmemWSL or vmmem)? a snapshot; wsl.exe is never asked
                                                │
-                 Linux down ─► listen on 127.0.0.1:<dashboard port> ─► page: "Linux is stopped", record, Start Linux
-                 Linux up   ─► close the port ─► WSL's forwarding gives it back to the dashboard
+       proven down (none, two reads in a row, helper up 60 s) ─► listen on 127.0.0.1:<dashboard port> ─► page, record, Start Linux
+       anything else (a machine, a failed read)              ─► port free ─► WSL's forwarding gives it to the dashboard
 ```
 
 - **Its own life.** The helper has its own Startup shortcut and is not in the path that keeps Linux running. If it is missing,
@@ -23,9 +23,11 @@ sign-in ─► "keeps WSL running" shortcut ─► hidden wsl.exe sleep infinity
   alone. Every other address gets a 503, so the offline copy never stores the helper's page.
 - **Back to the dashboard.** The page polls `/winhelp/state` every 2 s; an unmarked answer under 500 is the dashboard, and the page
   reloads to `/`.
-- **Is Linux running?** First the process `vmmemWSL` (or `vmmem`): without it the Linux machine is down and nothing is asked. With it,
-  `wsl.exe --list --running --quiet` (at most every 3 s, 10 s limit) says whether the distribution runs; that only reads, and the
-  machine is up already. `vm_may_run` and `distro_running` in `src/lib.rs`.
+- **Is Linux running? Fail towards "up".** The helper holds the port only on proof that Linux is down: no WSL machine process
+  (`vmmemWSL`, or `vmmem` on older WSL) on two reads in a row, and never in its first 60 s, so at sign-in WSL takes the port first.
+  Anything else counts as up and leaves the port to the dashboard: a machine process, a read that fails. The accepted cost: if
+  another distribution (or Windows Sandbox) keeps a machine running while the dashboard's distribution is stopped, there is no page.
+  `linux_from_processes` in `src/lib.rs`, the proof in `Helper::tick`.
 
 ## Actions
 One: **Start Linux**. At the tap the page asks for a one-use token (`/winhelp/token`, good for 60 s) and sends it back with the
@@ -38,9 +40,9 @@ lists the record kept (the last 500 to 1000 entries; older ones are dropped, fro
 **The limit.** Starting Linux is the only thing a request can do, and any program on this PC can ask for it: it can read the page and
 send the request as a browser does, as it could run `wsl.exe` itself. The helper cannot tell a person's tap from such a program, so the
 record says "requested", not "tapped". It adds no power a program on this PC did not have, and while Linux is down no Linux program runs
-to try. A device on the private network (Tailscale) can ask too, as it can open the dashboard. A program on this PC that asks for many
-tokens can delay a tap by up to 60 s (at most 64 are open; a new one never pushes out a live one); idle connections cannot keep a
-request out (at 16 open, the oldest that has sent nothing is closed).
+to try. A device on the private network (Tailscale) can ask too, as it can open the dashboard. A program on this PC can keep the page
+from answering (by holding connections or tokens, or by ending the helper); the PC then behaves as without the helper. Only honest
+clients are served well: at most 16 connections are read at once (more are closed at once) and 64 tokens open (more are refused).
 
 By itself the helper starts nothing and stops nothing: at its start it only records that it started, it never stops Linux, and it takes
 no action from its command line. If Linux comes up without a request, the page names the program that started `wsl.exe` when it can
@@ -50,19 +52,20 @@ A request is read within 5 s in all, its head at most 16 KB and its body at most
 
 ## Files (`%LOCALAPPDATA%\agent-workstation\`)
 `workstation-helper.exe`, `uninstall-helper.ps1`, and `helper\`: `record.tsv` (the record; one that cannot be read is moved aside to
-`record.tsv.damaged-<time>` and a new one started), `helper.lock` (one helper at a time).
+`record.tsv.damaged-<time>` and a new one started; if even that fails, the helper runs with the record in memory and says so on the
+page), `helper.lock` (one helper at a time).
 
 ## Install, update, uninstall
 `install.ps1` (the double-click download) first writes the "keeps WSL running" shortcut exactly as before the helper. Then, apart from
 it, the helper: it downloads `workstation-helper.new.exe` and its `.sha256`, checks the checksum and that the program answers
 `--version`, and only then stops the running helper, waits for it to exit and puts the new one in place. It writes the helper's own
-shortcut, `Agent workstation (Windows helper).lnk` in the Startup folder (`workstation-helper.exe --port 8765 --distro <default
-distribution>`), starts it, and says whether it is running three seconds later. The helper is installed even when the install cannot
+shortcut, `Agent workstation (Windows helper).lnk` in the Startup folder (`workstation-helper.exe --port 8765`), restarts the helper
+with those arguments, and says whether the process it started is still running three seconds later. The helper is installed even when the install cannot
 read the dashboard address (port 8765 then). If a download fails or does not run, a helper already installed stays as it was; with
 none, nothing is installed and the PC works as before.
 
-Uninstall: Settings > Apps > Installed apps > "Agent workstation (Windows helper)". It stops the helper and removes its shortcut, files
-and entry, and nothing else. The C runtime is built in (`.cargo/config.toml`), so no Visual C++ runtime is needed; no administrator
+Uninstall: Settings > Apps > Installed apps > "Agent workstation (Windows helper)". It stops the helper and removes its shortcut (found in the Startup
+folder when it runs), files and entry, and nothing else. The C runtime is built in (`.cargo/config.toml`), so no Visual C++ runtime is needed; no administrator
 right and no code signing.
 
 ## Build and test

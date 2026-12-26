@@ -45,7 +45,7 @@ fn the_keeper_is_masters_and_comes_first() {
     }
     let body = &t[t.find("$printed = New-Object").expect("the main body")..];
     let kept = body.find("WSL keeps running while you are signed in").unwrap();
-    let helper = body.find("Install-WindowsHelper $port $distros[0]").expect("the helper part is called");
+    let helper = body.find("Install-WindowsHelper $port\n").expect("the helper part is called");
     let check = body.find("if (-not $url)").expect("the address check");
     assert!(kept < helper && helper < check, "keeper, then the helper (review B2: before the address check)");
 }
@@ -68,6 +68,18 @@ fn the_helper_part_needs_no_script_module_cmdlet() {
     for bad in ["Get-FileHash", "Expand-Archive", "Compress-Archive"] {
         assert!(!helper_part(&t).contains(bad), "the helper part calls {bad}");
     }
+}
+
+/// Review 3, N6: the uninstaller finds the Startup folder when it runs, so the file holds no user folder, and it is written as ASCII.
+#[test]
+fn the_uninstaller_finds_the_shortcut_when_it_runs() {
+    let t = install_ps1();
+    let h = helper_part(&t);
+    let s = h.find("$text = @'").expect("the uninstaller");
+    let un = &h[s..s + h[s..].find("\n'@").expect("its end")];
+    assert!(un.contains("param([string]$Startup = [Environment]::GetFolderPath('Startup'))"), "{un}");
+    assert!(!un.contains("HELPER_LNK") && !h.contains("$helperLnk.Replace"), "no path is baked in");
+    assert!(un.is_ascii() && h.contains("Set-Content -Encoding ascii -Path $un"));
 }
 
 #[cfg(windows)]
@@ -231,7 +243,7 @@ mod windows {
     fn without_a_helper_a_failed_download_installs_nothing() {
         let (_root, local, startup) = fresh("install_none");
         let key = "AgentWorkstationHelperTestNone";
-        let o = ps(&vars(&local, &startup, &format!("http://127.0.0.1:{}", spare_port()), key), &format!("Install-WindowsHelper {} 'NoSuchDistro'; \"KEY=$(Test-Path 'HKCU:\\Software\\{key}')\"", spare_port()));
+        let o = ps(&vars(&local, &startup, &format!("http://127.0.0.1:{}", spare_port()), key), &format!("Install-WindowsHelper {}; \"KEY=$(Test-Path 'HKCU:\\Software\\{key}')\"", spare_port()));
         let text = out(&o);
         assert!(o.status.success() && text.contains("WSL keeps running as before, without the Start Linux page") && text.contains("KEY=False"), "{text}");
         assert!(names(&startup).is_empty(), "no shortcut is written");
@@ -244,9 +256,9 @@ mod windows {
         let dir = app(&local);
         std::fs::write(dir.join("helper"), "a file, not a folder").unwrap();
         let key = "AgentWorkstationHelperTestExits";
-        let o = ps(&vars(&local, &startup, &release(std::fs::read(HELPER).unwrap()), key), &format!("Install-WindowsHelper {} 'NoSuchDistro'; Remove-Item -Force 'HKCU:\\Software\\{key}'", spare_port()));
+        let o = ps(&vars(&local, &startup, &release(std::fs::read(HELPER).unwrap()), key), &format!("Install-WindowsHelper {}; Remove-Item -Force 'HKCU:\\Software\\{key}'", spare_port()));
         let text = out(&o);
-        assert!(o.status.success() && text.contains("was installed but is not running"), "{text}");
+        assert!(o.status.success() && text.contains("was installed but is not running (it ended at once with exit 3"), "{text}");
     }
 
     /// Review B3 and review 2: a re-run whose download fails keeps the installed helper, starts it from its own shortcut, and the
@@ -262,13 +274,11 @@ mod windows {
         let key = "AgentWorkstationHelperTestKeep";
         let port = spare_port();
         let v = vars(&local, &startup, &format!("http://127.0.0.1:{}", spare_port()), key);
-        let o = ps(&v, &format!("Install-WindowsHelper {port} 'NoSuchDistro'"));
+        let o = ps(&v, &format!("Install-WindowsHelper {port}"));
         let text = out(&o);
-        let served = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(); // the distribution is not running: the page is up
         let un = exe.with_file_name("uninstall-helper.ps1");
-        let u = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&un).output();
+        let u = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&un).arg("-Startup").arg(&startup).output();
         assert!(o.status.success() && text.contains("the one already installed stays") && text.contains("runs: while Linux is stopped"), "{text}");
-        assert!(served, "the started helper serves its page on port {port}");
         assert_eq!(std::fs::read(&exe).ok(), None, "the uninstaller removed the program ({} bytes before)", before.len());
         let u = u.unwrap();
         assert!(u.status.success(), "{}", out(&u));
@@ -277,6 +287,19 @@ mod windows {
         assert!(!local.join("agent-workstation").exists(), "the helper's folder is gone");
         let k = ps("", &format!("Test-Path 'HKCU:\\Software\\{key}'"));
         assert_eq!(String::from_utf8_lossy(&k.stdout).trim(), "False", "its Installed apps entry is gone");
+    }
+
+    /// Review 3, N5: an older helper still running must not make a failed start look like a running one. Here the "helper" is a
+    /// copy of ping, running, and the new start (ping with --port) ends at once.
+    #[test]
+    fn a_start_that_ends_is_reported_even_while_an_older_helper_ran() {
+        let (_root, local, startup) = fresh("start_old_running");
+        let exe = app(&local).join("workstation-helper.exe");
+        let mut old = running_stand_in(&exe);
+        let o = ps(&vars(&local, &startup, "http://127.0.0.1:1", "AgentWorkstationHelperTestOld"), &format!("$why = Start-Helper {}; \"WHY=$why\"", spare_port()));
+        let text = out(&o);
+        assert!(o.status.success() && text.contains("WHY=it ended at once with exit"), "{text}");
+        assert!(wait(&mut old, Duration::from_secs(5)), "the older one was stopped first");
     }
 
     /// The shortcut the helper part writes runs the helper itself: no cmd line, no keeper.

@@ -3,7 +3,6 @@
 
 use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Request bodies over this size are refused (a Start request sends a token of 32 characters).
@@ -37,11 +36,10 @@ impl Req {
     }
 }
 
-/// A stream whose every read waits only for what is left of one deadline, and marks `sent` at the first byte.
+/// A stream whose every read waits only for what is left of one deadline.
 struct Timed<'a> {
     s: &'a TcpStream,
     end: Instant,
-    sent: &'a AtomicBool,
 }
 
 impl Read for Timed<'_> {
@@ -52,22 +50,13 @@ impl Read for Timed<'_> {
         }
         self.s.set_read_timeout(Some(left))?;
         let mut s = self.s;
-        let n = s.read(buf)?;
-        if n > 0 {
-            self.sent.store(true, Ordering::SeqCst);
-        }
-        Ok(n)
+        s.read(buf)
     }
 }
 
 /// Reads one request: at most `MAX_HEAD + MAX_BODY` bytes, all within `deadline`.
 pub fn read(stream: &TcpStream, deadline: Duration) -> Result<Req, String> {
-    read_marking(stream, deadline, &AtomicBool::new(false))
-}
-
-/// `read`, setting `sent` once the client has sent a byte (the serving loop closes only connections that have sent nothing).
-pub fn read_marking(stream: &TcpStream, deadline: Duration, sent: &AtomicBool) -> Result<Req, String> {
-    let mut r = BufReader::new(Timed { s: stream, end: Instant::now() + deadline, sent }.take((MAX_HEAD + MAX_BODY) as u64));
+    let mut r = BufReader::new(Timed { s: stream, end: Instant::now() + deadline }.take((MAX_HEAD + MAX_BODY) as u64));
     let mut head = 0usize;
     let mut line = || -> Result<String, String> {
         let mut l = String::new();

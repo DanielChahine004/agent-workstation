@@ -8,6 +8,9 @@ use crate::{page, Linux, Platform, UnixSecs};
 /// How long after a Start request Linux has to come up before the helper says it did not; the port stays free meanwhile.
 pub const START_WAIT: UnixSecs = 60;
 
+/// For this long after the helper starts it never holds the port, so at sign-in WSL takes it first (review 3).
+pub const SETTLE: UnixSecs = 60;
+
 /// What a tap asks for. The only action of this version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -33,11 +36,17 @@ pub struct Helper<P: Platform> {
     starting_until: Option<UnixSecs>,
     /// The last problem recorded, so a lasting one is recorded once.
     last_problem: Option<String>,
+    /// When the helper started (`begin`, or the first `tick`).
+    started: Option<UnixSecs>,
+    /// "Down" reads in a row; any other read sets it to 0.
+    down_reads: u32,
+    /// `SETTLE`; tests over real sockets set 0.
+    pub settle: UnixSecs,
 }
 
 impl<P: Platform> Helper<P> {
     pub fn new(platform: P, record: Record, port: u16) -> Helper<P> {
-        Helper { platform, record, port, tokens: Tokens::default(), linux: None, since: None, starting_until: None, last_problem: None }
+        Helper { platform, record, port, tokens: Tokens::default(), linux: None, since: None, starting_until: None, last_problem: None, started: None, down_reads: 0, settle: SETTLE }
     }
 
     fn note(&mut self, now: UnixSecs, kind: Kind, detail: &str) {
@@ -63,19 +72,29 @@ impl<P: Platform> Helper<P> {
     /// At the helper's start: record it, and nothing else. Starting Linux at sign-in is the job of the Startup entry that keeps WSL
     /// running, which the helper never touches (review 2); the first `tick` reads where Linux stands.
     pub fn begin(&mut self, now: UnixSecs) {
+        self.started = Some(now);
         self.note(now, Kind::HelperStarted, crate::VERSION);
     }
 
     /// Reads whether Linux runs and records any change. Returns whether the helper should hold the port now.
+    ///
+    /// It fails towards "Linux is up" (review 3): the port is held only on proof that Linux is down, which is two "Down" reads in a
+    /// row and at least `settle` seconds after the helper started. A read that fails counts as up. Anything short of proof leaves
+    /// the port to the dashboard and changes nothing recorded.
     pub fn tick(&mut self, now: UnixSecs) -> bool {
+        let started = *self.started.get_or_insert(now);
         let l = match self.platform.linux() {
             Ok(l) => l,
             Err(e) => {
-                // cannot tell whether Linux runs: the port is left free, so the dashboard is never shut out by mistake
+                self.down_reads = 0;
                 self.problem(now, format!("cannot tell whether Linux runs ({e}); the page is not shown"));
                 return false;
             }
         };
+        self.down_reads = if l == Linux::Down { self.down_reads.saturating_add(1) } else { 0 };
+        if l == Linux::Down && (self.down_reads < 2 || now - started < self.settle) {
+            return false;
+        }
         let was = self.linux.replace(l);
         match (was, l) {
             (Some(Linux::Up), Linux::Down) | (None, Linux::Down) => {
@@ -226,39 +245,73 @@ pub mod tests {
         tap_on(token, "localhost:8765")
     }
 
+    /// A helper past its settling time, Linux as `f` says, read twice; the next free time is `T`.
+    fn settled(f: Fake) -> Helper<Fake> {
+        let mut h = Helper::new(f, Record::memory(), 8765);
+        h.begin(0);
+        h.tick(SETTLE);
+        h.tick(SETTLE + 1);
+        h
+    }
+    const T: UnixSecs = SETTLE + 2;
+
     /// Review 2: the helper starts nothing at its own start, even with Linux down; only a request starts Linux.
     #[test]
     fn the_helper_starts_nothing_by_itself() {
-        let mut h = Helper::new(Fake { start_works: true, ..Fake::default() }, Record::memory(), 8765);
-        h.begin(0);
-        assert!(h.tick(1), "Linux down at the helper's start: hold the port");
-        assert!(h.tick(100));
+        let mut h = settled(Fake { start_works: true, ..Fake::default() });
+        assert!(h.tick(T), "Linux down, proven: hold the port");
+        assert!(h.tick(T + 100));
         assert_eq!(h.platform.starts, 0, "neither the start nor time starts Linux");
-        let t = token(&mut h, 101);
-        let Outcome::Act(a, via) = h.answer(101, &tap(&t)) else { panic!("a good request acts") };
-        assert_eq!(h.act(101, a, via).status, 200);
+        let t = token(&mut h, T + 101);
+        let Outcome::Act(a, via) = h.answer(T + 101, &tap(&t)) else { panic!("a good request acts") };
+        assert_eq!(h.act(T + 101, a, via).status, 200);
         assert_eq!(h.platform.starts, 1);
-        assert!(!h.tick(102));
+        assert!(!h.tick(T + 102));
         let kinds: Vec<Kind> = h.record.last(10).iter().map(|e| e.kind).collect();
         assert_eq!(kinds, [Kind::HelperStarted, Kind::StartRequested, Kind::LinuxUp]);
     }
 
     #[test]
     fn stop_then_request() {
-        let mut h = Helper::new(Fake { up: true, start_works: true, ..Fake::default() }, Record::memory(), 8765);
-        h.begin(0);
-        assert!(!h.tick(1), "Linux up: port free");
+        let mut h = settled(Fake { up: true, start_works: true, ..Fake::default() });
+        assert!(!h.tick(T), "Linux up: port free");
         h.platform.up = false;
-        assert!(h.tick(2), "Linux stopped: hold the port");
+        assert!(!h.tick(T + 1), "one Down read is no proof");
+        assert!(h.tick(T + 2), "Linux stopped: hold the port");
         assert_eq!(h.platform.starts, 0, "a stop is never followed by a start without a request");
-        let t = token(&mut h, 3);
-        let Outcome::Act(a, via) = h.answer(4, &tap(&t)) else { panic!("a good request acts") };
+        let t = token(&mut h, T + 3);
+        let Outcome::Act(a, via) = h.answer(T + 4, &tap(&t)) else { panic!("a good request acts") };
         assert_eq!(via, "from this PC");
-        assert_eq!(h.act(4, a, via).status, 200);
+        assert_eq!(h.act(T + 4, a, via).status, 200);
         assert_eq!(h.platform.starts, 1);
-        assert!(!h.tick(5));
+        assert!(!h.tick(T + 5));
         let kinds: Vec<Kind> = h.record.last(10).iter().map(|e| e.kind).collect();
         assert_eq!(kinds, [Kind::HelperStarted, Kind::LinuxStopped, Kind::StartRequested, Kind::LinuxUp]);
+    }
+
+    /// Review 3: never in the first `SETTLE` seconds, so at sign-in WSL takes the port first.
+    #[test]
+    fn nothing_is_held_in_the_first_minute() {
+        let mut h = Helper::new(Fake::default(), Record::memory(), 8765);
+        h.begin(1000);
+        for s in 0..SETTLE {
+            assert!(!h.tick(1000 + s), "held {s} s after the start");
+        }
+        assert!(h.tick(1000 + SETTLE));
+        let mut h = Helper::new(Fake::default(), Record::memory(), 8765);
+        assert!(!h.tick(5), "without begin, the first read starts the clock");
+        assert!(h.tick(5 + SETTLE));
+    }
+
+    /// Review 3: two Down reads in a row, and anything else in between starts the count again.
+    #[test]
+    fn down_needs_two_reads_in_a_row() {
+        let mut h = settled(Fake { up: true, ..Fake::default() });
+        for (i, (up, fail, held)) in [(false, false, false), (true, false, false), (false, false, false), (false, true, false), (false, false, false), (false, false, true)].into_iter().enumerate() {
+            h.platform.up = up;
+            h.platform.fail_read = fail;
+            assert_eq!(h.tick(T + i as UnixSecs), held, "read {i}");
+        }
     }
 
     /// Review A1: the record says what is known (requested, and through which address), never that a person tapped.
@@ -347,10 +400,10 @@ pub mod tests {
 
     #[test]
     fn started_elsewhere_is_named_and_not_stopped() {
-        let mut h = Helper::new(Fake { starters: vec!["Code.exe".into()], ..Fake::default() }, Record::memory(), 8765);
-        assert!(h.tick(0));
+        let mut h = settled(Fake { starters: vec!["Code.exe".into()], ..Fake::default() });
+        assert!(h.tick(T));
         h.platform.up = true;
-        assert!(!h.tick(1), "Linux started by another program: give the port back");
+        assert!(!h.tick(T + 1), "Linux started by another program: give the port back");
         let e = h.record.last(1)[0].clone();
         assert_eq!(e.kind, Kind::StartedElsewhere);
         assert_eq!(e.text(), "Linux was started by Code.exe, not from this page");
@@ -359,19 +412,23 @@ pub mod tests {
 
     #[test]
     fn failed_start_is_recorded_and_port_taken_back() {
-        let mut h = Helper::new(Fake::default(), Record::memory(), 8765);
-        assert!(h.tick(0));
-        h.act(1, Action::StartLinux, "from this PC");
-        assert!(!h.tick(2), "port free while Linux starts");
-        assert!(h.tick(1 + START_WAIT), "after the wait, the page again");
+        let mut h = settled(Fake::default());
+        assert!(h.tick(T));
+        h.act(T + 1, Action::StartLinux, "from this PC");
+        assert!(!h.tick(T + 2), "port free while Linux starts");
+        assert!(h.tick(T + 1 + START_WAIT), "after the wait, the page again");
         assert_eq!(h.record.last(1)[0].kind, Kind::StartFailed);
     }
 
+    /// Review 3: a read that fails counts as up: the port is let go even while it was held.
     #[test]
     fn unreadable_state_frees_the_port() {
-        let mut h = Helper::new(Fake { fail_read: true, ..Fake::default() }, Record::memory(), 8765);
-        assert!(!h.tick(0));
-        assert!(!h.tick(1));
-        assert_eq!(h.record.last(10).len(), 1, "a lasting problem is recorded once");
+        let mut h = settled(Fake::default());
+        assert!(h.tick(T));
+        h.platform.fail_read = true;
+        assert!(!h.tick(T + 1));
+        assert!(!h.tick(T + 2));
+        let problems = h.record.all().iter().filter(|e| e.kind == Kind::Problem).count();
+        assert_eq!(problems, 1, "a lasting problem is recorded once");
     }
 }

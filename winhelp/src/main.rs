@@ -1,4 +1,4 @@
-//! `workstation-helper [--port N] [--distro NAME] [--data DIR]`: the Windows helper (lib.rs). Its own Startup shortcut runs it at
+//! `workstation-helper [--port N] [--data DIR]`: the Windows helper (lib.rs). Its own Startup shortcut runs it at
 //! sign-in, beside the one that keeps WSL running, which it never touches. It takes no action from its command line: the one action,
 //! Start Linux, is a request from its page (README, "Actions").
 //!
@@ -6,16 +6,15 @@
 //! folder or lock). None of them changes anything for Linux: the helper is not in the path that keeps it running.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-const USAGE: &str = "usage: workstation-helper [--port N] [--distro NAME] [--data DIR] | --version";
+const USAGE: &str = "usage: workstation-helper [--port N] [--data DIR] | --version";
 
 struct Args {
     port: u16,
-    distro: Option<String>,
     data: Option<std::path::PathBuf>,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
-    let mut a = Args { port: 8765, distro: None, data: None };
+    let mut a = Args { port: 8765, data: None };
     while let Some(x) = it.next() {
         match x.as_str() {
             "--version" => {
@@ -26,7 +25,6 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
                 let v = it.next().ok_or("--port needs a number")?;
                 a.port = v.parse().map_err(|e| format!("--port {v:?}: {e}"))?;
             }
-            "--distro" => a.distro = Some(it.next().ok_or("--distro needs a distribution's name")?),
             "--data" => a.data = Some(it.next().ok_or("--data needs a folder")?.into()),
             _ => return Err(format!("unknown argument {x:?}\n{USAGE}")),
         }
@@ -81,14 +79,9 @@ fn run(a: Args) -> i32 {
             return 3;
         }
     };
-    let (record, aside) = match Record::open_or_set_aside(data.join("record.tsv"), now()) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("workstation-helper: {e}");
-            return 3;
-        }
-    };
-    let mut h = Helper::new(Windows::new(a.distro), record, a.port);
+    // a record that cannot be kept is no reason to stop: the helper runs with one in memory and says so on the page (review 3)
+    let (record, aside) = Record::open_or_memory(data.join("record.tsv"), now());
+    let mut h = Helper::new(Windows::new(), record, a.port);
     h.begin(now());
     if let Some(why) = aside {
         h.problem(now(), why);
@@ -108,8 +101,8 @@ mod tests {
 
     #[test]
     fn args() {
-        let a = parse(["--port", "9000", "--distro", "Ubuntu", "--data", "x"].map(String::from).into_iter()).unwrap().unwrap();
-        assert_eq!((a.port, a.distro.as_deref()), (9000, Some("Ubuntu")));
+        let a = parse(["--port", "9000", "--data", "x"].map(String::from).into_iter()).unwrap().unwrap();
+        assert_eq!(a.port, 9000);
         assert!(parse(["--start"].map(String::from).into_iter()).is_err(), "no action from the command line");
         assert!(parse(["--port"].map(String::from).into_iter()).is_err());
     }
