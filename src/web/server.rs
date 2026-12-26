@@ -5,7 +5,7 @@
 use crate::core::testrun::{self, Outside};
 use super::http::{finish, Out, Req, Resp};
 use super::pyurl::{normalise_target, py_int, py_repr, reason};
-use super::routes::{handle, wants_body};
+use super::routes::{handle, is_hook_ask, wants_body};
 use super::sample::{Sample, Sampler};
 use super::timers::{Schedule, Timer, Timers, TICK_S};
 use super::App;
@@ -257,6 +257,13 @@ fn serve_conn(app: &Arc<App>, stream: TcpStream) -> std::io::Result<()> {
         if req.header("Transfer-Encoding").is_some() {
             close = true;
         }
+        // the hook's ask is held for minutes and must know whether its caller is still there: it writes its own reply
+        if is_hook_ask(&req) {
+            let mut caller = SocketCaller { s: &mut w, req: &req };
+            return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::voice_question::ask(app, &req, &mut caller)))
+                // fallback: a panicking handler closes the connection; the panic message is logged and the hook shows the selector
+                .unwrap_or_else(|_| Err(std::io::Error::other("the ask handler panicked")));
+        }
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(app, &req)))
             // fallback: a panicking handler answers 500 naming the cause; the panic message is logged
             .unwrap_or_else(|_| Out::text(500, "internal error: the handler panicked (see the server's log)"));
@@ -266,6 +273,30 @@ fn serve_conn(app: &Arc<App>, stream: TcpStream) -> std::io::Result<()> {
         if close {
             return Ok(());
         }
+    }
+}
+
+/// The socket of a held ask. The connection closes after its one reply.
+struct SocketCaller<'a> {
+    s: &'a mut TcpStream,
+    req: &'a Req,
+}
+
+impl super::voice_question::Caller for SocketCaller<'_> {
+    /// A closed connection reads as end of file; one still open has nothing to read yet.
+    fn gone(&mut self) -> bool {
+        let peek = self.s.set_nonblocking(true).and_then(|()| self.s.peek(&mut [0]));
+        if let Err(e) = self.s.set_nonblocking(false) {
+            eprintln!("job serve: a held question's socket cannot be set back to blocking: {e}");
+            return true;
+        }
+        match peek {
+            Ok(n) => n == 0,
+            Err(e) => e.kind() != std::io::ErrorKind::WouldBlock,
+        }
+    }
+    fn deliver(&mut self, out: Out) -> std::io::Result<()> {
+        write_resp(self.s, &finish(out, self.req), true)
     }
 }
 

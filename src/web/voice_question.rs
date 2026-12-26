@@ -1,4 +1,8 @@
-//! Answering a session's selector question by voice (spec `plan/specs/voice_question_routes.md`).
+//! Answering a session's selector question by voice (spec `plan/specs/voice_question_routes.md`) or by a tap on the dashboard
+//! (switch "Answer by tap", `connector/tapq.json`, off until the user turns it on; spec `plan/specs/tapanswer.md`). With the tap
+//! switch on, an ask is held `tap_hold` with no call needed, its status entry says `tap`, `POST /api/voice-question/<id>/release`
+//! ends the hold, and the finished ask stays listed in `questions.answered` for [`KEEP_S`]: "sent" only once the waiting request
+//! took the answer, "nobody" when that request is gone. The switch for voice and its condition are for voice only.
 //!
 //! 1. The PreToolUse hook of `AskUserQuestion` posts `{session_id, tool_use_id, questions}` to `POST /api/voice-question/ask` (this PC
 //!    only). With the switch "Answer by voice" off (`connector/voiceq.json`; on until the user turns it off), or with neither
@@ -12,7 +16,7 @@
 //!    forge the request or the inbox line; that is out of scope. Such a question is marked `local` in `questions.open` (the page draws
 //!    answer buttons for it) and also takes a typed answer that is no option (AskUserQuestion's `Other`).
 
-use super::connector::{answer, ask_holds};
+use super::connector::{answer, ask_holds, tap_switch};
 use super::http::{Out, Req};
 use super::routes::{actor, read_body, PAGE_ACTOR};
 use super::voice_act::{id_ok, log_run, new_id};
@@ -26,6 +30,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+/// How often a held ask looks at the clock and whether its caller is still there.
+const SLICE: Duration = Duration::from_millis(200);
+/// How long a finished tap-held ask stays listed for the page.
+const KEEP_S: f64 = 120.0;
+/// How long a tap waits to learn whether its answer reached the waiting request.
+const OUTCOME_WAIT: Duration = Duration::from_secs(40);
+const REACHED_NOBODY: &str = "the session's request is gone: the answer reached nobody";
+/// The line the hook adds to the session's context for an answer the page gave. Any program on this PC can post the same
+/// request, so it does not say who did.
+const PAGE_CONTEXT: &str = "Answered through the dashboard page, not in the Claude app.";
+
 pub const ASK_PATH: &str = "/api/voice-question/ask";
 pub const ANSWER_ROUTE: &str = "/api/voice-question/<id>/answer";
 /// How long an ask is held for the voice answer.
@@ -35,32 +50,98 @@ const ANSWER_BODY_MAX: usize = 65536;
 /// The longest typed answer to a local agent's question, in characters.
 const FREE_TEXT_MAX: usize = 2000;
 
+/// Who gave an answer.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Via {
+    Page,
+    Voice,
+}
+
+impl Via {
+    pub fn name(self) -> &'static str {
+        match self {
+            Via::Page => "page",
+            Via::Voice => "voice",
+        }
+    }
+}
+
+/// How a finished ask ended.
+enum End {
+    /// The waiting request took the answer.
+    Sent { answer: String, via: Via },
+    /// The waiting request was gone; `answer` is what was given to it, if anything was.
+    Nobody { answer: Option<String> },
+}
+
+enum Phase {
+    Waiting,
+    Answered { answers: Map<String, Value>, via: Via },
+    /// "Show it there now": the hold ends and the selector shows in the app.
+    Released,
+    Done { at: f64, end: End },
+}
+
 struct Ask {
     session: String,
     tool_use_id: String,
     questions: Vec<Value>,
     asked: f64,
     until: f64,
-    answers: Option<Map<String, Value>>,
+    /// Held by the tap switch: the page draws buttons for it and keeps it listed once finished.
+    tap: bool,
+    phase: Phase,
+}
+
+/// The request that waits for an ask's answer: the hook's connection.
+pub trait Caller {
+    /// Has it gone away?
+    fn gone(&mut self) -> bool;
+    /// Writes the reply; an error means it was not taken.
+    fn deliver(&mut self, out: Out) -> std::io::Result<()>;
+}
+
+/// A caller inside this process, which cannot go away: it keeps the reply.
+#[derive(Default)]
+pub struct Captured(pub Option<Out>);
+
+impl Caller for Captured {
+    fn gone(&mut self) -> bool {
+        false
+    }
+    fn deliver(&mut self, out: Out) -> std::io::Result<()> {
+        self.0 = Some(out);
+        Ok(())
+    }
 }
 
 /// The asks now held, by id.
 pub struct Held {
-    /// How long an ask is held (shortened in tests).
+    /// How long an ask is held for voice (shortened in tests).
     pub wait: Duration,
+    /// How long an ask is held for a tap (config key `tap_hold`).
+    pub tap_wait: Duration,
+    /// The time the hold is measured by, in seconds since 1970 (tests set their own).
+    pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
     asks: Mutex<HashMap<String, Ask>>,
-    answered: Condvar,
+    changed: Condvar,
 }
 
-impl Default for Held {
-    fn default() -> Held {
-        Held { wait: Duration::from_secs(WAIT_S), asks: Mutex::default(), answered: Condvar::new() }
+impl Held {
+    pub fn new(tap_wait: Duration) -> Held {
+        Held { wait: Duration::from_secs(WAIT_S), tap_wait, clock: Arc::new(when::now), asks: Mutex::default(), changed: Condvar::new() }
     }
+}
+
+/// Drops the finished asks that have been listed long enough.
+fn purge(asks: &mut HashMap<String, Ask>, now: f64) {
+    asks.retain(|_, a| !matches!(a.phase, Phase::Done { at, .. } if now - at > KEEP_S));
 }
 
 /// The body size of the answer route.
 pub fn body_limit(path: &str) -> Option<usize> {
-    path.strip_prefix("/api/voice-question/")?.strip_suffix("/answer").map(|_| ANSWER_BODY_MAX)
+    let rest = path.strip_prefix("/api/voice-question/")?;
+    (rest.ends_with("/answer") || rest.ends_with("/release")).then_some(ANSWER_BODY_MAX)
 }
 
 fn no(code: u16, why: &str) -> Out {
@@ -80,43 +161,98 @@ fn question_ok(q: &Value) -> bool {
     text_of(q, "question").is_some() && q.get("options").and_then(Value::as_array).is_some_and(|o| !o.is_empty() && o.iter().all(|o| label_of(o).is_some()))
 }
 
-/// The answer to the hook. The request has passed the local checks (`routes::post`).
-pub fn ask(app: &Arc<App>, req: &Req) -> Out {
+/// What the ask's body and the switches say: the reply to give at once, or the new ask.
+fn accept(app: &Arc<App>, req: &Req) -> Result<(String, Ask), Out> {
     let p: Value = match serde_json::from_slice(&req.body) {
         Ok(p) => p,
-        Err(_) => return no(400, "bad json"), // fallback: a body that is not JSON is refused with 400, never read as something else
+        Err(_) => return Err(no(400, "bad json")), // fallback: a body that is not JSON is refused with 400, never read as something else
     };
-    let held_for_voice = match ask_holds(app.ctx.state.dir(), app.ctx.cfg.voice_call_url.as_deref(), when::now()) {
-        Ok(h) => h,
-        Err(e) => return no(500, &e),
-    };
-    if !held_for_voice {
-        return answer(200, json!({"state": "off"}));
+    let state = app.ctx.state.dir();
+    let held_for_voice = ask_holds(state, app.ctx.cfg.voice_call_url.as_deref(), when::now()).map_err(|e| no(500, &e))?;
+    let tap = tap_switch(state).map_err(|e| no(500, &e))?;
+    if !held_for_voice && !tap {
+        return Err(answer(200, json!({"state": "off"})));
     }
     let (Some(session), Some(tool_use_id), Some(questions)) = (text_of(&p, "session_id"), text_of(&p, "tool_use_id"), p.get("questions").and_then(Value::as_array)) else {
-        return no(400, "send session_id, tool_use_id and questions");
+        return Err(no(400, "send session_id, tool_use_id and questions"));
     };
     if questions.is_empty() || !questions.iter().all(question_ok) {
-        return no(400, "each question needs its text and options with labels");
+        return Err(no(400, "each question needs its text and options with labels"));
     }
-    let id = match new_id() {
-        Ok(i) => i,
-        Err(e) => return no(500, &e),
+    let id = new_id().map_err(|e| no(500, &e))?;
+    let held = &app.voice_q;
+    let asked = (held.clock)();
+    let wait = if tap { held.tap_wait } else { held.wait };
+    Ok((id, Ask { session: session.into(), tool_use_id: tool_use_id.into(), questions: questions.clone(), asked, until: asked + wait.as_secs_f64(), tap, phase: Phase::Waiting }))
+}
+
+/// The hook's request: holds it until an answer, "Show it there now", the end of the hold or the caller's going away. The
+/// request has passed the local checks (`routes`). The error is that of writing a reply.
+pub fn ask(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Result<()> {
+    let (id, new) = match accept(app, req) {
+        Ok(x) => x,
+        Err(out) => return caller.deliver(out),
     };
     let held = &app.voice_q;
-    let asked = when::now();
-    let ask = Ask { session: session.into(), tool_use_id: tool_use_id.into(), questions: questions.clone(), asked, until: asked + held.wait.as_secs_f64(), answers: None };
     let mut asks = held.asks.lock().expect("voice question lock");
-    asks.insert(id.clone(), ask);
+    purge(&mut asks, new.asked);
+    // a tool use asked again replaces its finished entry
+    asks.retain(|_, a| !(a.session == new.session && a.tool_use_id == new.tool_use_id && matches!(a.phase, Phase::Done { .. })));
+    asks.insert(id.clone(), new);
     app.wake();
-    let (mut asks, _) = held.answered.wait_timeout_while(asks, held.wait, |a| a[&id].answers.is_none()).expect("voice question lock");
-    let done = asks.remove(&id).expect("only this request removes its ask");
-    drop(asks);
-    app.wake();
-    match done.answers {
-        Some(a) => answer(200, json!({"state": "answered", "answers": a})),
-        None => answer(200, json!({"state": "timeout"})),
+    loop {
+        let a = &asks[&id];
+        if !matches!(a.phase, Phase::Waiting) {
+            break;
+        }
+        if (held.clock)() >= a.until {
+            asks.remove(&id);
+            drop(asks);
+            app.wake();
+            return caller.deliver(answer(200, json!({"state": "timeout"})));
+        }
+        if caller.gone() {
+            asks.get_mut(&id).expect("held").phase = Phase::Done { at: (held.clock)(), end: End::Nobody { answer: None } };
+            held.changed.notify_all();
+            drop(asks);
+            app.wake();
+            return Ok(());
+        }
+        asks = held.changed.wait_timeout(asks, SLICE).expect("voice question lock").0;
     }
+    let a = &asks[&id];
+    let Phase::Answered { answers, via } = &a.phase else {
+        asks.remove(&id);
+        drop(asks);
+        app.wake();
+        return caller.deliver(answer(200, json!({"state": "off"})));
+    };
+    let (answers, via) = (answers.clone(), *via);
+    let chosen = a.questions.iter().filter_map(|q| answers.get(text_of(q, "question")?)?.as_str()).collect::<Vec<_>>().join("; ");
+    let page_tap = via == Via::Page && a.tap;
+    let line = page_tap.then(|| title(app, a, &answers));
+    drop(asks); // the phase stays `Answered`, which nothing else changes, while the reply is written
+    let mut reply = json!({"state": "answered", "answers": answers});
+    if page_tap {
+        reply["additionalContext"] = json!(PAGE_CONTEXT);
+    }
+    let sent = if caller.gone() { Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)) } else { caller.deliver(answer(200, reply)) };
+    let now = (held.clock)();
+    if let (Ok(()), Some(line)) = (&sent, &line) {
+        // the answer is already with the session, so a failed write can only be said
+        if let Err(e) = log_run(app, line, ASK_PATH, &Map::new(), Via::Page, now) {
+            eprintln!("job serve: the Map line of an answer the session took could not be written: {e}");
+        }
+    }
+    let end = match &sent {
+        Ok(()) => End::Sent { answer: chosen, via },
+        // fallback: a reply that could not be written reached nobody, which the page and the tap are told; the error is returned
+        Err(_) => End::Nobody { answer: Some(chosen) },
+    };
+    held.asks.lock().expect("voice question lock").get_mut(&id).expect("an answered ask stays until it is done").phase = Phase::Done { at: now, end };
+    held.changed.notify_all();
+    app.wake();
+    sent
 }
 
 /// Is `value` one or more of the labels, each at most once, joined by ", "? (A label may itself hold ", ".)
@@ -217,30 +353,55 @@ fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
     };
     let held = &app.voice_q;
     let mut asks = held.asks.lock().expect("voice question lock");
-    let now = when::now();
-    let Some(ask) = asks.get_mut(id).filter(|a| id_ok(id) && a.answers.is_none() && a.until > now) else {
+    let now = (held.clock)();
+    let found = asks.get_mut(id).filter(|_| id_ok(id));
+    if found.as_ref().is_some_and(|a| matches!(a.phase, Phase::Done { end: End::Nobody { .. }, .. })) {
+        return no(410, REACHED_NOBODY);
+    }
+    let Some(ask) = found.filter(|a| matches!(a.phase, Phase::Waiting) && a.until > now) else {
         drop(asks);
-        return give_local(app, req, id, &body, now);
+        return give_local(app, req, id, &body, when::now());
     };
     let Some(answers) = body.get("answers").and_then(Value::as_object) else { return no(422, "send {\"answers\": {question: label}}") };
     if let Err(why) = check(&ask.questions, answers, Takes::Options) {
         return no(422, &why);
     }
+    let via = if actor(req) == PAGE_ACTOR { Via::Page } else { Via::Voice };
     // with `voice_acts_need_tap` the ask stays held for the tap; else the spoken yes answers it and the Map line marks it
-    let cannot_be_undone = actor(req) != PAGE_ACTOR && needs_tap(&texts_of(&ask.questions));
+    let cannot_be_undone = via == Via::Voice && needs_tap(&texts_of(&ask.questions));
     if cannot_be_undone && app.ctx.cfg.voice_acts_need_tap {
         return no(409, "this question needs a tap in the app: it names something hard to undo, so voice may not answer it");
     }
     // written before the held request is released, so a failed write gives the session no answer
-    if actor(req) != PAGE_ACTOR {
+    if via == Via::Voice {
         let mark = if cannot_be_undone { " (cannot be undone)" } else { "" };
-        if let Err(e) = log_run(app, &format!("{}{mark}", title(app, ask, answers)), &req.path(), &Map::new(), now) {
+        if let Err(e) = log_run(app, &format!("{}{mark}", title(app, ask, answers)), &req.path(), &Map::new(), via, now) {
             return no(500, &e);
         }
     }
-    ask.answers = Some(answers.clone());
-    held.answered.notify_all();
-    answer(200, json!({"ok": true}))
+    ask.phase = Phase::Answered { answers: answers.clone(), via };
+    held.changed.notify_all();
+    // "sent" is said only once the waiting request has taken the answer
+    let (asks, _) = held.changed.wait_timeout_while(asks, OUTCOME_WAIT, |a| a.get(id).is_some_and(|a| !matches!(a.phase, Phase::Done { .. }))).expect("voice question lock");
+    match asks.get(id).map(|a| &a.phase) {
+        Some(Phase::Done { end: End::Sent { .. }, .. }) => answer(200, json!({"ok": true})),
+        Some(Phase::Done { end: End::Nobody { .. }, .. }) => no(410, REACHED_NOBODY),
+        _ => no(500, "cannot tell whether the answer reached the session"),
+    }
+}
+
+/// `POST /api/voice-question/<id>/release`, the page's "Show it there now", or None for another path.
+pub fn release_route(app: &Arc<App>, req: &Req, path: &str) -> Option<Out> {
+    let id = path.strip_prefix("/api/voice-question/")?.strip_suffix("/release")?;
+    if actor(req) != PAGE_ACTOR {
+        return Some(no(403, "only the dashboard page ends a hold"));
+    }
+    let held = &app.voice_q;
+    let mut asks = held.asks.lock().expect("voice question lock");
+    let Some(a) = asks.get_mut(id).filter(|a| id_ok(id) && a.tap && matches!(a.phase, Phase::Waiting)) else { return Some(no(404, NO_QUESTION)) };
+    a.phase = Phase::Released;
+    held.changed.notify_all();
+    Some(answer(200, json!({"ok": true})))
 }
 
 const NO_QUESTION: &str = "no such question waits (unknown, answered or expired)";
@@ -302,15 +463,39 @@ fn shaped(q: &Value) -> Value {
 }
 
 /// Adds the held asks to the status' open questions, each in place of the scanned entry of the same tool use, and marks the entries
-/// of local sessions.
-pub fn add_open(app: &App, open: &mut Vec<Value>, agents: &[Value]) {
-    let asks = app.voice_q.asks.lock().expect("voice question lock");
-    for (id, a) in asks.iter().filter(|(_, a)| a.answers.is_none()) {
+/// of local sessions; returns the finished tap-held asks, which also take the scanned entry's place.
+pub fn add_open(app: &App, open: &mut Vec<Value>, agents: &[Value]) -> Vec<Value> {
+    let mut answered = vec![];
+    let mut asks = app.voice_q.asks.lock().expect("voice question lock");
+    purge(&mut asks, (app.voice_q.clock)());
+    for (id, a) in asks.iter() {
+        let done = match &a.phase {
+            Phase::Waiting | Phase::Answered { .. } => None,
+            Phase::Done { at, end } if a.tap => Some(match end {
+                End::Sent { answer, via } => json!({"state": "sent", "answer": answer, "via": via.name(), "t": at}),
+                End::Nobody { answer } => json!({"state": "nobody", "answer": answer, "t": at}),
+            }),
+            Phase::Released | Phase::Done { .. } => continue,
+        };
         open.retain(|e| !(e["session"].as_str() == Some(a.session.as_str()) && e["id"].as_str() == Some(a.tool_use_id.as_str())));
         let url = agents.iter().find(|x| x["id"].as_str() == Some(a.session.as_str())).and_then(|x| x.get("open_url")).cloned().unwrap_or(Value::Null); // fallback: a session with no link shows null, as the other entries
-        open.push(json!({"id": id, "session": a.session, "agent": name_of(agents, &a.session), "open_url": url, "t": a.asked,
-                         "questions": a.questions.iter().map(shaped).collect::<Vec<_>>(), "voice_until": a.until}));
+        let mut e = json!({"id": id, "session": a.session, "agent": name_of(agents, &a.session), "open_url": url, "t": a.asked,
+                           "questions": a.questions.iter().map(shaped).collect::<Vec<_>>()});
+        if a.tap {
+            e["tap"] = json!(true);
+        }
+        match done {
+            Some(d) => {
+                e["done"] = d;
+                answered.push(e);
+            }
+            None => {
+                e["voice_until"] = json!(a.until);
+                open.push(e);
+            }
+        }
     }
+    drop(asks);
     // a local agent has no app: the page draws answer buttons for its questions
     let home = provider::local_home(app.ctx.state.dir());
     for e in open.iter_mut() {
@@ -319,4 +504,5 @@ pub fn add_open(app: &App, open: &mut Vec<Value>, agents: &[Value]) {
         }
     }
     open.sort_by(|a, b| a["t"].as_f64().unwrap_or(0.0).total_cmp(&b["t"].as_f64().unwrap_or(0.0))); // fallback: a question always has a time
+    answered
 }

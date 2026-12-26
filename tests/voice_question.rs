@@ -49,6 +49,11 @@ fn fx(name: &str, wait: Duration) -> Fx {
 
 /// `url` is the config key `voice_call_url`.
 fn fx_url(name: &str, wait: Duration, url: Option<String>) -> Fx {
+    fx_clock(name, wait, url, None)
+}
+
+/// As [`fx_url`], with the hold measured by `clock`.
+fn fx_clock(name: &str, wait: Duration, url: Option<String>, clock: Option<Arc<std::sync::Mutex<f64>>>) -> Fx {
     let dir = common::tmp(format!("voice_question/{name}"));
     std::fs::create_dir_all(dir.join("state/connector")).unwrap();
     std::fs::create_dir_all(dir.join("Code/demo/plan")).unwrap();
@@ -62,6 +67,9 @@ fn fx_url(name: &str, wait: Duration, url: Option<String>) -> Fx {
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
     let mut app = App::new(Ctx::with_config(cfg, dir.to_path_buf()));
     app.voice_q.wait = wait;
+    if let Some(c) = clock {
+        app.voice_q.clock = Arc::new(move || *c.lock().unwrap());
+    }
     let app = Arc::new(app);
     app.docs.load().unwrap();
     std::fs::write(dir.join("state/connector/deliver.json"), json!({"secret": SECRET}).to_string()).unwrap();
@@ -513,4 +521,30 @@ fn a_connector_record_that_cannot_be_read_is_an_error_naming_it() {
         assert_eq!(code, 500, "{text}: {v}");
         assert!(v.to_string().contains("tokens.json"), "{text}: {v}");
     }
+}
+
+/// The hold of a tap by a clock of the test's own: 600 s by default, no sleeping it out.
+#[test]
+fn a_tap_hold_lasts_600_seconds_by_the_clock() {
+    for (name, at, expect) in [("inside", 599.0, "answered"), ("over", 601.0, "timeout")] {
+        let clock = Arc::new(std::sync::Mutex::new(1_000_000.0));
+        let f = fx_clock(&format!("tapclock_{name}"), Duration::from_secs(60), None, Some(Arc::clone(&clock)));
+        std::fs::write(f.dir.join("state/connector/tapq.json"), json!({"on": true}).to_string()).unwrap();
+        let t = f.hold("toolu_1");
+        let e = f.listed();
+        assert_eq!(e["voice_until"], json!(1_000_600.0), "{e}");
+        *clock.lock().unwrap() = 1_000_000.0 + at;
+        let path = format!("/api/voice-question/{}/answer", e["id"].as_str().unwrap());
+        let code = f.page(&path, &json!({"answers": good()})).0;
+        assert_eq!(t.join().unwrap().1["state"], json!(expect), "{name}");
+        // at 601 s the answer is refused: either the hold has ended (404) or it is past its end
+        assert_eq!(code == 200, expect == "answered", "{name}: {code}");
+    }
+}
+
+#[test]
+fn with_both_switches_off_nothing_is_held() {
+    let f = fx_url("bothoff", Duration::from_secs(20), None);
+    f.switch(false);
+    assert_eq!(ask_once(&f), (200, json!({"state": "off"})));
 }

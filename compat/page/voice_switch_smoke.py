@@ -62,7 +62,7 @@ def main():
             time.sleep(1)
             rep["after_second_tap"] = saved()
             br.close()
-        ok = (rep["at_first"] == "true" and rep["labels"] == ["Voice may act", "Answer by voice"] and rep["after_tap"] == ["false", False]
+        ok = (rep["at_first"] == "true" and rep["labels"] == ["Voice may act", "Answer by voice", "Answer by tap"] and rep["after_tap"] == ["false", False]
               and rep["fits_width"] and rep["after_second_tap"] is True)
         rep["js_errors"] = errors
         print(json.dumps(rep, indent=1))

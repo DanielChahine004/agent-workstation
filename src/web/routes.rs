@@ -59,6 +59,11 @@ fn dispatch(app: &Arc<App>, req: &Req) -> Out {
     }
 }
 
+/// Is this the hook's held ask, which the server answers on its own socket (`voice_question::ask`)?
+pub fn is_hook_ask(req: &Req) -> bool {
+    req.method == "POST" && !crate::core::state::is_shadow() && bad_target(req).is_none() && req.path() == super::voice_question::ASK_PATH && local_hook(req) && req.header(VOICE_HEADER).is_none()
+}
+
 /// Does the server read this request's body? Only a POST that passed the Host and CSRF checks and holds a body of the size its
 /// route takes: a client that stalls its body is never waited for by a request that would be refused (job.py `post`: the checks
 /// come before `read_body`). The body of any other request is left unread and the connection closes after the answer.
@@ -257,8 +262,12 @@ fn status(app: &Arc<App>, req: &Req) -> Out {
     // the agents: the open selector questions are made per request; the list is left out when the page holds this version (?ahave=)
     let agents: Vec<Value> = v.get("agents").and_then(Value::as_array).cloned().unwrap_or_default(); // fallback: a sample with no agent list has none
     let mut open = open_questions(&agents);
-    super::voice_question::add_open(app, &mut open, &agents);
-    v.insert("questions".into(), json!({"open": open}));
+    let answered = super::voice_question::add_open(app, &mut open, &agents);
+    let mut questions = json!({"open": open});
+    if !answered.is_empty() {
+        questions["answered"] = Value::Array(answered);
+    }
+    v.insert("questions".into(), questions);
     if v.get("agents").is_some_and(Value::is_array) {
         let av = agents_ver(&agents);
         v.insert("agents_ver".into(), json!(av));
@@ -472,7 +481,11 @@ fn post(app: &Arc<App>, req: &Req) -> Out {
         if !local_hook(req) {
             return Out::text(403, "forbidden");
         }
-        return super::voice_question::ask(app, req);
+        let mut caller = super::voice_question::Captured::default();
+        return match super::voice_question::ask(app, req, &mut caller) {
+            Ok(()) => caller.0.expect("an in-process ask is always answered"),
+            Err(e) => Out::text(500, &format!("the reply could not be kept: {e}")),
+        };
     }
     if req.path().starts_with("/apps/") {
         return super::apps::serve::post(app, req);
@@ -499,7 +512,7 @@ fn post(app: &Arc<App>, req: &Req) -> Out {
     if matches!(path.as_str(), "/api/session/go" | "/api/session/new" | "/api/session/dismiss") {
         return super::agents_api::session_post(app, req, &path);
     }
-    if let Some(o) = super::voice_question::answer_route(app, req, &path) {
+    if let Some(o) = super::voice_question::answer_route(app, req, &path).or_else(|| super::voice_question::release_route(app, req, &path)) {
         app.wake();
         return o;
     }

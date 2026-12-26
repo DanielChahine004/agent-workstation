@@ -196,14 +196,14 @@ fn mask_secrets(body: &mut Map<String, Value>) {
 
 /// Records one act run by voice: its card title and the time (the Map line), the path it acted on, what it carried, and that voice
 /// did it. Written before the route runs, so a failed write stops the act.
-pub(super) fn log_run(app: &Arc<App>, title: &str, path: &str, body: &Map<String, Value>, now: f64) -> Result<(), String> {
+pub(super) fn log_run(app: &Arc<App>, title: &str, path: &str, body: &Map<String, Value>, via: super::voice_question::Via, now: f64) -> Result<(), String> {
     let s = Store::new(app.ctx.state.dir());
     let _lock = s.lock()?;
     let mut f = s.read(RUNS_FILE)?;
     let mut runs: Vec<Value> = f.get("runs").and_then(Value::as_array).cloned().unwrap_or_default(); // fallback: no log yet has no runs
     let mut body = body.clone();
     drop_secrets(&mut body);
-    let mut run = json!({"title": title, "t": now, "path": path, "by": "voice"});
+    let mut run = json!({"title": title, "t": now, "path": path, "by": via.name()});
     if !body.is_empty() {
         run["body"] = Value::Object(body);
     }
@@ -474,7 +474,7 @@ fn decide(app: &Arc<App>, p: &Map<String, Value>, port: u16, now: f64) -> Result
     if route.weight == "light" {
         // a voice answer's line names the session, question and label, which only its route knows: it writes the line itself
         if route.path != super::voice_question::ANSWER_ROUTE {
-            log_run(app, &card_title(app, target, route.purpose, &body), target, &body, now)?;
+            log_run(app, &card_title(app, target, route.purpose, &body), target, &body, super::voice_question::Via::Voice, now)?;
         }
         let (status, result) = execute(app, route, target, body, "voice", port);
         app.wake();
@@ -492,7 +492,7 @@ fn decide(app: &Arc<App>, p: &Map<String, Value>, port: u16, now: f64) -> Result
         rec.insert("run_server".into(), json!(app.started));
         let write = |rec: &Map<String, Value>| s.lock().and_then(|_lock| Acts { s: &s }.write(&id, rec));
         write(&rec)?;
-        if let Err(e) = log_run(app, &card_title(app, target, route.purpose, &body), target, &body, now) {
+        if let Err(e) = log_run(app, &card_title(app, target, route.purpose, &body), target, &body, super::voice_question::Via::Voice, now) {
             rec.insert("state".into(), json!("refused"));
             rec.insert("why".into(), json!(format!("the run could not be recorded, so it did not run: {e}")));
             write(&rec)?;
@@ -719,7 +719,7 @@ fn answer_act(app: &Arc<App>, id: &str, approve: bool, now: f64) -> Out {
         Some(Ok(p)) => p,
         _ => return broken("voice act", "the stored act holds no port"),
     };
-    if let Err(e) = log_run(app, &card_title(app, target, route.purpose, &body), target, &body, now) {
+    if let Err(e) = log_run(app, &card_title(app, target, route.purpose, &body), target, &body, super::voice_question::Via::Voice, now) {
         return store_outcome(app, &s, id, rec.clone(), "refused", None, None, Some(&format!("the run could not be recorded, so it did not run: {e}")), 500);
     }
     let (status, result) = execute(app, route, target, body, "voice, approved on the dashboard page", port);

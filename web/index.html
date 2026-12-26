@@ -1246,6 +1246,12 @@ button.lpq { display: flex; align-items: center; gap: 8px; width: 100%; min-heig
 .qother input { flex: 1; min-width: 0; min-height: 44px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; }
 .qsend { flex: none; min-height: 44px; padding: 6px 14px; border: 1px solid var(--accent); border-radius: 10px; background: color-mix(in srgb, var(--accent) 10%, var(--panel)); color: var(--ink); font: inherit; cursor: pointer; }
 .qall .qsend { flex: 1; }
+.qrec { font-style: normal; font-weight: 600; font-size: 0.72rem; color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 0 7px; white-space: nowrap; }
+.qhold { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; justify-content: space-between; }
+.qhold .qh { flex: 1 1 14em; }
+.qrel { min-height: 44px; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 0.8rem; text-decoration: underline; cursor: pointer; }
+.q .qsent { color: var(--ok); font-weight: 600; }
+.qlost { color: var(--queue); font-weight: 600; }
 .qopt:disabled, .qsend:disabled { opacity: 0.5; cursor: default; }
 .q.qold { border-left-width: 4px; padding-left: 12px; border-left-color: color-mix(in srgb, var(--queue) calc(100% * var(--qage, 0.2)), var(--line)); }
 .qf { display: flex; gap: 6px; min-width: 0; }
@@ -4877,7 +4883,10 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const typed = (s.typed[i] || "").trim(), picked = (q.options || []).map((o) => o.label).filter((l) => (s.picked[i] || []).includes(l));
     return q.multi ? picked.concat(typed ? [typed] : []).join(", ") : typed || picked[0] || "";
   };
-  const qControls = (x, q, i, s) => `<div class="qbtns">${(q.options || []).map((o, j) => `<button type="button" class="qopt" data-qi="${i}" data-qopt="${j}" aria-pressed="${(s.picked[i] || []).includes(o.label)}"${s.busy ? " disabled" : ""}><b>${esc(o.label)}</b>${o.description ? `<span>${esc(o.description)}</span>` : ""}</button>`).join("")}</div>` +
+  // Claude marks its recommended option in the label; the card shows a chip and sends the whole label.
+  const QREC = /\s*\(Recommended\)$/i;
+  const qShort = (label) => label.replace(QREC, "");
+  const qControls = (x, q, i, s) => `<div class="qbtns">${(q.options || []).map((o, j) => `<button type="button" class="qopt" data-qi="${i}" data-qopt="${j}" aria-pressed="${(s.picked[i] || []).includes(o.label)}"${s.busy ? " disabled" : ""}><b>${esc(qShort(o.label))}${QREC.test(o.label) ? ` <i class="qrec">recommended</i>` : ""}</b>${o.description ? `<span>${esc(o.description)}</span>` : ""}</button>`).join("")}</div>` +
     (q.multi ? `<div class="qh">Pick any, then Send</div>` : "");
   const qInput = (i) => `<input type="text" data-qi="${i}" maxlength="2000" placeholder="Or type an answer" aria-label="Or type an answer" autocomplete="off">`;
   const qSendBtn = `<button type="button" class="qsend">Send</button>`;
@@ -4888,6 +4897,19 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     return qs.map((q, i) => head(q) + qControls(x, q, i, s) + `<div class="qother">${qInput(i)}${one ? qSendBtn : ""}</div>`).join("") +
       (one ? "" : `<div class="qother qall">${qSendBtn}</div>`);
   };
+  // A Claude question held for a tap (`tap`): its buttons until the hold's end, then what became of the answer (`done`).
+  const qTapBody = (x) => {
+    const s = qSt(qKey(x)), qs = x.questions || [], d = x.done;
+    const head = (q) => `${q.header ? `<div class="qh">${esc(q.header)}</div>` : ""}<div class="qx">${esc(q.question)}</div>`;
+    const short = (a) => String(a).split("; ").map(qShort).join("; ");
+    const sentNote = (via, t) => `<div class="qh">Answered ${via === "voice" ? "by voice" : "on this page"}${t ? ` at ${esc(clock(t))}` : ""}. The session reads it as your selector answer.</div>`;
+    if (d && d.state === "sent") return qs.map(head).join("") + `<div class="qx qsent">Answered: ${esc(short(d.answer))}, sent to the session</div>` + sentNote(d.via, d.t);
+    if (d) return qs.map(head).join("") + (d.answer ? `<div class="qx qlost">${esc(short(d.answer))} reached nobody: the session no longer waits.</div>` : `<div class="qx qlost">The session stopped waiting; no answer can reach it from here.</div>`) + `<div class="qh">Answer in the Claude app.</div>`;
+    if (s.sent) return qs.map(head).join("") + `<div class="qx qsent">Answered: ${esc(short(s.sent))}, sent to the session</div>` + sentNote("page", 0);
+    const one = qs.length === 1 && !qs[0].multi;
+    return qs.map((q, i) => head(q) + qControls(x, q, i, s)).join("") + (one ? "" : `<div class="qother qall">${qSendBtn}</div>`) +
+      `<div class="qhold"><span class="qh">${one ? "Tap an option to answer." : "Pick, then Send."} Held here until ${esc(clock(x.voice_until))}, then the selector shows in the Claude app.</span><button type="button" class="qrel">Show it there now</button></div>`;
+  };
   const qAge = (x, T) => { const age = Math.max(0, T - x.t), old = age > 1800 && isFinite(age); return { age, old, qage: old ? Math.min(1, 0.2 + 0.8 * Math.log(age / 1800) / Math.log(48)).toFixed(2) : 0 }; };
   const qCard = (x, T) => {
     const open = /^https:\/\//.test(x.open_url || "") ? `<a class="aopen" href="${esc(x.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(x.agent || "this agent")} in Claude" title="Open in Claude"><span class="aoi">${SPARK}<span class="aol">Open in Claude</span></span></a>` : "";
@@ -4896,6 +4918,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       return `<article class="q" data-qk="${esc(qKey(x))}" id="q-${esc(x.session)}-${esc(x.id)}"><div class="q1"><span class="qa">${agDot(x.agent)}${esc(x.agent || "An agent")}</span><span class="qt"></span></div>${qLocalBody(x)}<div class="qh">This agent runs on a local model, so it has no app: answer here.</div></article>`;
     }
     const head = `<div class="q1"><span class="qa">${agDot(x.agent)}${esc(x.agent || "An agent")}</span><span class="qt${old ? " old" : ""}">${esc(ago(age))}</span>${open}</div>`;
+    if (x.tap) return `<article class="q" data-qk="${esc(qKey(x))}" id="q-${esc(x.id)}">${head}${qTapBody(x)}</article>`;
     const body = (x.questions || []).map((q) => `${q.header ? `<div class="qh">${esc(q.header)}</div>` : ""}<div class="qx">${esc(q.question)}</div>` +
       ((q.options || []).length ? `<ul class="qo">${q.options.map((o) => `<li><b>${esc(o.label)}</b>${o.description ? ` <span>${esc(o.description)}</span>` : ""}</li>`).join("")}</ul>` : "") +
       (q.multi ? `<div class="qh">Pick any</div>` : "")).join("");
@@ -5221,7 +5244,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       }).join("") + (va.err ? `<div class="vact-err">${esc(va.err)}</div>` : "");
     }
     // the muted lines: acts run by voice in the last 15 minutes, newest first, three at most, then "+N more"
-    const lines = va.recent.slice(0, 3).map((r) => `Voice: ${r.title} \u00b7 ${vaTime(r.t)}`);
+    const lines = va.recent.slice(0, 3).map((r) => `${r.by === "page" ? "Dashboard" : "Voice"}: ${r.title} \u00b7 ${vaTime(r.t)}`);
     if (va.recent.length > 3) lines.push(`+${va.recent.length - 3} more`);
     const rk = JSON.stringify(lines), rv = $("vruns");
     if (rk !== va.rkey) { va.rkey = rk; rv.innerHTML = lines.map((l) => `<div>${esc(l)}</div>`).join(""); }
@@ -5635,9 +5658,10 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const authCard = renderQAuth(st);
     if (!b || !Array.isArray(b.open)) { sec.classList.toggle("noq", !authCard); return; }
     const n = b.open.reduce((k, x) => k + (x.questions || []).length, 0);
-    sec.classList.toggle("noq", !authCard && !b.open.length);
+    const cards = b.open.concat(b.answered || []).sort((p, q) => p.t - q.t);   // a finished tap answer stays a while, and counts for nothing
+    sec.classList.toggle("noq", !authCard && !cards.length);
     setText("q-aside", n ? `${n} waiting for you` : "");
-    drawQs(b.open, st.t);
+    drawQs(cards, st.t);
   }
   // One element per question, rebuilt only when its HTML changes: a card being typed in is not replaced because another one changed.
   // The list is oldest first, so cards that stay keep their order and are never moved (a move would drop the keyboard).
@@ -5694,10 +5718,20 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     } catch (e) { toast("Not sent: " + (e instanceof TypeError ? "couldn't reach the PC" : e.message)); }
     s.busy = false; drawQs(qOpen, qT);
   }
+  async function qRelease(card) {
+    const x = qOpen.find((e) => qKey(e) === card.dataset.qk);
+    if (!x) return;
+    try {
+      const r = await fetch(`/api/voice-question/${encodeURIComponent(x.id)}/release`, { method: "POST", headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body: "{}" });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).why || String(r.status));
+      toast("The selector now shows in the Claude app");
+    } catch (e) { toast("Not done: " + (e instanceof TypeError ? "couldn't reach the PC" : e.message)); }
+  }
   $("qs").addEventListener("click", (ev) => {
     const card = ev.target.closest("[data-qk]");
     if (!card) return;
     if (ev.target.closest(".qsend")) return qSend(card);
+    if (ev.target.closest(".qrel")) return qRelease(card);
     const b = ev.target.closest("[data-qopt]"), x = qOpen.find((e) => qKey(e) === card.dataset.qk);
     if (!b || !x) return;
     const i = b.dataset.qi, q = x.questions[i], label = q.options[b.dataset.qopt].label, s = qSt(qKey(x));
@@ -5725,7 +5759,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   // Sheet closed: draw nothing, but keep what the map pills read (the noq flag).
   function qLight(st) {
     const sec = $("sec-q"), b = st.questions, a = st.cli_auth, auth = !!(a && a.logged_in === false);
-    sec.classList.toggle("noq", !auth && !(b && Array.isArray(b.open) && b.open.length));
+    sec.classList.toggle("noq", !auth && !(b && Array.isArray(b.open) && (b.open.length || (b.answered || []).length)));
   }
   document.addEventListener("click", (ev) => {
     const jb = ev.target.closest("[data-qjump]");
