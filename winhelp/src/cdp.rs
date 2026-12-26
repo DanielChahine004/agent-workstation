@@ -14,6 +14,7 @@
 //! stream (`Page.frameNavigated`); a poll's later look at the origin is never used to judge a link.
 
 use crate::json::{self, Json};
+use crate::shape::{Arrival, Caught};
 use crate::vpn::{Browser, Press};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -80,6 +81,8 @@ pub struct Link {
     pub origin: String,
     /// Asked for by the main frame (not a child frame, and for a pop-up: opened by the main frame).
     pub main: bool,
+    /// How it reached Chrome: a navigation, a redirect of the main frame's request, or a new window.
+    pub via: Arrival,
 }
 
 /// What Chrome's events say, kept in the order they came and in constant memory.
@@ -101,14 +104,14 @@ impl Watch {
         Watch { prefix: format!("{scheme}:"), doc_origin: String::new(), main_frame: String::new(), main_target: String::new(), seen_nav: false, links: VecDeque::new(), popups: Vec::new(), cert_error: false }
     }
 
-    fn link(&mut self, url: &str, main: bool) {
+    fn link(&mut self, url: &str, main: bool, via: Arrival) {
         if !url.starts_with(&self.prefix) {
             return;
         }
         if self.links.len() >= MAX_LINKS {
             self.links.pop_front();
         }
-        self.links.push_back(Link { url: url.chars().take(MAX_LINK).collect(), origin: self.doc_origin.clone(), main });
+        self.links.push_back(Link { url: url.chars().take(MAX_LINK).collect(), origin: self.doc_origin.clone(), main, via });
     }
 
     /// Takes one event, in arrival order.
@@ -130,13 +133,14 @@ impl Watch {
             "Page.frameRequestedNavigation" => {
                 if let (Some(frame), Some(url)) = (text(p, "frameId"), text(p, "url")) {
                     let main = frame == self.main_frame;
-                    self.link(&url, main);
+                    self.link(&url, main, Arrival::Direct);
                 }
             }
             "Network.requestWillBeSent" => {
                 if let Some(url) = text(p.and_then(|p| p.get("request")), "url") {
                     let main = text(p, "frameId").is_some_and(|f| f == self.main_frame);
-                    self.link(&url, main);
+                    let via = if p.is_some_and(|p| p.get("redirectResponse").is_some()) { Arrival::Redirect } else { Arrival::Direct };
+                    self.link(&url, main, via);
                 }
             }
             "Target.targetCreated" | "Target.targetInfoChanged" => {
@@ -144,7 +148,7 @@ impl Watch {
                 if let (Some(url), Some(id)) = (text(ti, "url"), text(ti, "targetId")) {
                     if id != self.main_target && text(ti, "type").is_some_and(|t| t == "page") && url.starts_with(&self.prefix) {
                         let main = text(ti, "openerFrameId").is_some_and(|f| f == self.main_frame);
-                        self.link(&url, main);
+                        self.link(&url, main, Arrival::NewTarget);
                         if self.popups.len() < MAX_LINKS {
                             self.popups.push(id);
                         }
@@ -493,7 +497,7 @@ impl<P: ChromeProc> Browser for CdpBrowser<P> {
         Ok(())
     }
 
-    fn handoff_url(&mut self, origin: &str) -> Result<Option<String>, String> {
+    fn handoff_url(&mut self, origin: &str) -> Result<Option<Caught>, String> {
         self.digest()?;
         // a window opened with the link is closed whatever happens to the link, so that Chrome never acts on it
         let popups = std::mem::take(&mut self.cdp.watch.popups);
@@ -502,7 +506,7 @@ impl<P: ChromeProc> Browser for CdpBrowser<P> {
             let _ = self.call_browser("Target.closeTarget", Json::Obj(vec![("targetId".into(), Json::str(&id))]));
         }
         // each link is judged by the main-frame document committed before it in the event stream, never by where the page is now
-        let taken = self.cdp.watch.links.iter().find(|l| l.main && l.origin == origin).map(|l| l.url.clone());
+        let taken = self.cdp.watch.links.iter().find(|l| l.main && l.origin == origin).map(|l| Caught { url: l.url.clone(), how: l.via });
         self.cdp.watch.links.clear();
         let Some(url) = taken else { return Ok(None) };
         // Chrome's own navigation to the link is cancelled, so that only the helper hands it over
@@ -735,7 +739,7 @@ pub mod tests {
     fn poll_link(b: &mut CdpBrowser<FakeProc>) -> Option<String> {
         for _ in 0..50 {
             if let Some(u) = b.handoff_url(ORIGIN).unwrap() {
-                return Some(u);
+                return Some(u.url);
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -929,7 +933,7 @@ pub mod tests {
     fn press_and_poll(b: &mut CdpBrowser<FakeProc>) -> Option<String> {
         assert_eq!(b.press("Start", ORIGIN).unwrap(), Press::Pressed);
         std::thread::sleep(Duration::from_millis(150));
-        b.handoff_url(ORIGIN).unwrap()
+        b.handoff_url(ORIGIN).unwrap().map(|c| c.url)
     }
 
     /// Fault 1 (review 2): the page goes to another origin, asks for the link there, and is back on the portal within 20 ms. The poll
@@ -1087,5 +1091,18 @@ pub mod tests {
         let (b, _, _, _) = rig(FakePage::new(false, &[]));
         let left = b.deadline.saturating_duration_since(Instant::now());
         assert!(left > Duration::from_secs(290) && left <= Duration::from_secs(300), "{left:?}");
+    }
+
+    /// spec_vpn_inspect.md: how the link arrived is kept (`direct`, `redirect`, `new_target`).
+    #[test]
+    fn how_the_link_arrived_is_told() {
+        for (events, how) in [(vec![requested(LINK, "MAIN")], Arrival::Direct), (vec![request_sent(LINK, "MAIN")], Arrival::Redirect), (vec![window("P1", LINK, "MAIN")], Arrival::NewTarget)] {
+            let (mut b, _, _, _) = rig_with(events);
+            assert_eq!(b.press("Start", ORIGIN).unwrap(), Press::Pressed);
+            std::thread::sleep(Duration::from_millis(150));
+            let c = b.handoff_url(ORIGIN).unwrap().expect("a link");
+            assert_eq!(c.how, how);
+            assert!(!format!("{c:?}").contains("vpn.test"), "Debug shows no text of the link");
+        }
     }
 }

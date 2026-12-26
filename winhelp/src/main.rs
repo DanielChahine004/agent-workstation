@@ -129,7 +129,7 @@ fn run(a: Args) -> i32 {
 /// refused; 4 too soon after the last start; 5 any other failure. `run` is the detached worker `start` begins; it is not for typing.
 fn vpn_main(args: &[String]) -> i32 {
     use workstation_helper::vpn;
-    let usage = "usage: workstation-helper vpn start --token HEX | vpn status";
+    let usage = "usage: workstation-helper vpn start --token HEX | vpn inspect --token HEX | vpn status";
     let dirs = match vpn::Dirs::from_env() {
         Ok(d) => d,
         Err(e) => {
@@ -148,8 +148,10 @@ fn vpn_main(args: &[String]) -> i32 {
                 1
             }
         },
-        ["start", "--token", t] => vpn_start(&dirs, t),
-        ["run"] => vpn_run(&dirs),
+        ["start", "--token", t] => vpn_start(&dirs, t, false),
+        ["inspect", "--token", t] => vpn_start(&dirs, t, true),
+        ["run"] => vpn_run(&dirs, false),
+        ["run-inspect"] => vpn_run(&dirs, true),
         _ => {
             eprintln!("workstation-helper vpn: {usage}");
             2
@@ -170,29 +172,29 @@ fn vpn_status(dirs: &workstation_helper::vpn::Dirs) -> Result<workstation_helper
 }
 
 #[cfg(not(windows))]
-fn vpn_start(_: &workstation_helper::vpn::Dirs, _: &str) -> i32 {
+fn vpn_start(_: &workstation_helper::vpn::Dirs, _: &str, _: bool) -> i32 {
     eprintln!("workstation-helper vpn: start runs on Windows only");
     2
 }
 
 #[cfg(not(windows))]
-fn vpn_run(_: &workstation_helper::vpn::Dirs) -> i32 {
+fn vpn_run(_: &workstation_helper::vpn::Dirs, _: bool) -> i32 {
     eprintln!("workstation-helper vpn: run runs on Windows only");
     2
 }
 
 #[cfg(windows)]
-fn vpn_start(dirs: &workstation_helper::vpn::Dirs, token: &str) -> i32 {
+fn vpn_start(dirs: &workstation_helper::vpn::Dirs, token: &str, inspect: bool) -> i32 {
     use workstation_helper::{vpn, winvpn::WinVpn};
-    let o = vpn::start(&mut WinVpn::new(), dirs, token);
+    let o = if inspect { vpn::inspect(&mut WinVpn::new(), dirs, token) } else { vpn::start(&mut WinVpn::new(), dirs, token) };
     println!("{}", o.status.line());
     o.code
 }
 
 #[cfg(windows)]
-fn vpn_run(dirs: &workstation_helper::vpn::Dirs) -> i32 {
+fn vpn_run(dirs: &workstation_helper::vpn::Dirs, inspect: bool) -> i32 {
     use workstation_helper::{now, vpn, winvpn::WinVpn};
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vpn::worker(&mut WinVpn::new(), dirs)));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if inspect { vpn::worker_inspect(&mut WinVpn::new(), dirs) } else { vpn::worker(&mut WinVpn::new(), dirs) }));
     match ran {
         Ok(c) => c,
         Err(p) => {

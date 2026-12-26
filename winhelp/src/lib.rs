@@ -21,6 +21,7 @@ pub mod json;
 pub mod page;
 pub mod record;
 pub mod serve;
+pub mod shape;
 pub mod token;
 pub mod vpn;
 #[cfg(windows)]

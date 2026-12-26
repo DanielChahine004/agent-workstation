@@ -5,7 +5,7 @@
 //! descriptors to a child in `STARTUPINFO.lpReserved2` (a count, one flag byte per descriptor, then one handle per descriptor), which
 //! `Command` cannot set, so Chrome is started with `CreateProcessW` here.
 use crate::cdp::{Cdp, CdpBrowser, ChromeProc};
-use crate::vpn::{Checked, Config, VpnPlatform};
+use crate::vpn::{Checked, Config, Mode, Opener, VpnPlatform};
 use crate::{Mono, UnixSecs};
 use std::os::windows::io::FromRawHandle as _;
 use std::os::windows::process::CommandExt as _;
@@ -325,14 +325,49 @@ impl VpnPlatform for WinVpn {
         }
     }
 
-    fn spawn_worker(&mut self) -> Result<u32, String> {
+    fn scheme_command(&mut self, scheme: &str) -> Result<Option<String>, String> {
+        // the default value of HKCR\<scheme>\shell\open\command, read only
+        let mut key: Handle = 0;
+        let sub = format!("{scheme}\\shell\\open\\command");
+        // SAFETY: NUL-ended name, a writable handle slot, closed below
+        let rc = unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, wide(&sub).as_ptr(), 0, KEY_READ, &mut key) };
+        if rc == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        if rc != 0 {
+            return Err(format!("cannot read the registry for the handler of {scheme} (Windows error {rc})"));
+        }
+        let mut len = 0u32;
+        // SAFETY: the key just opened; a null name is the key's default value; only its size is asked
+        let rc = unsafe { RegQueryValueExW(key, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut len) };
+        let result = if rc == ERROR_FILE_NOT_FOUND {
+            Ok(None)
+        } else if rc != 0 {
+            Err(format!("cannot read the handler of {scheme} (Windows error {rc})"))
+        } else {
+            let mut buf = vec![0u8; len as usize];
+            // SAFETY: a buffer of the size just asked for
+            let rc = unsafe { RegQueryValueExW(key, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), buf.as_mut_ptr(), &mut len) };
+            if rc != 0 {
+                Err(format!("cannot read the handler of {scheme} (Windows error {rc})"))
+            } else {
+                let units: Vec<u16> = buf[..len as usize].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+                String::from_utf16(&units).map(Some).map_err(|_| format!("the handler of {scheme} is not text"))
+            }
+        };
+        // SAFETY: the key opened above
+        unsafe { RegCloseKey(key) };
+        result
+    }
+
+    fn spawn_worker(&mut self, mode: Mode) -> Result<u32, String> {
         let exe = std::env::current_exe().map_err(|e| format!("cannot find the helper's own file: {e}"))?;
         // the worker must hold nothing of the caller's pipe, or the dashboard would wait for it to end
         for w in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
             no_inherit_std(w)?;
         }
         let child = std::process::Command::new(&exe)
-            .args(["vpn", "run"])
+            .args(["vpn", if mode == Mode::Start { "run" } else { "run-inspect" }])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -400,6 +435,12 @@ impl VpnPlatform for WinVpn {
         Ok((browser, pid))
     }
 
+    fn check_cluster(&mut self) -> Result<Checked, String> {
+        Ok(Checked::NotChecked)
+    }
+}
+
+impl Opener for WinVpn {
     fn open_handoff(&mut self, url: &str) -> Result<(), String> {
         // SAFETY: NUL-ended strings; no window handle
         let r = unsafe { ShellExecuteW(0, wide("open").as_ptr(), wide(url).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
@@ -407,10 +448,6 @@ impl VpnPlatform for WinVpn {
             return Err(format!("ShellExecute could not open the VPN client's link (code {r})")); // the link itself is not named: it may hold a secret
         }
         Ok(())
-    }
-
-    fn check_cluster(&mut self) -> Result<Checked, String> {
-        Ok(Checked::NotChecked)
     }
 }
 

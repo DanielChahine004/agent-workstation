@@ -34,6 +34,8 @@ function go() {
   else if (m === 'pathpct') location.href = 'f5-vpn-test://vpn.test/a%20b?server=vpn.test';
   else if (m === 'raceback') location.href = 'http://localhost:{{PORT}}/evilrace.html';
   else if (m === 'r302') location.href = '/to302.html';
+  else if (m === 'secret') { const S = 'SECRETx7Q9' + 'abcdefghijklmnopqrstuZ'; location.href = 'f5-vpn-test://vpn.test/' + S + '/go?' + S + '=1&session=' + S + '&server=vpn.test&n=42'; } // built here so the page's own text does not hold the secret
+  else if (m === 'uq') location.href = 'f5-vpn-test-uq://vpn.test/?server=vpn.test&token=abc';
   else if (m === 'popup') window.open('f5-vpn-test://vpn.test/?server=vpn.test&token=popup');
   else location.href = 'f5-vpn-test://vpn.test/?server=vpn.test&token=abc';
 }

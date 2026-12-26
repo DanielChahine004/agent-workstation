@@ -116,6 +116,29 @@ impl Env {
         (o.status.code().unwrap(), String::from_utf8(o.stdout).unwrap(), el)
     }
 
+    /// `vpn <sub> --token`, with stdout and stderr kept (for the secret search).
+    fn run_sub(&self, sub: &str) -> (i32, String, String) {
+        std::fs::write(self.dir.join("vpn-token"), TOKEN).unwrap();
+        let o = self.cmd(&["vpn", sub, "--token", TOKEN]).output().unwrap();
+        (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    }
+
+    /// The config without the link's three lists, as the user's is before `vpn inspect` has been run.
+    fn without_link_rules(&self) {
+        let p = self.dir.join("vpn.toml");
+        let t = std::fs::read_to_string(&p).unwrap();
+        let kept: Vec<&str> = t.lines().filter(|l| !l.starts_with("handoff_hosts") && !l.starts_with("handoff_keys") && !l.starts_with("handoff_host_keys")).collect();
+        std::fs::write(&p, kept.join("\n") + "\n").unwrap();
+    }
+
+    /// Replaces the scheme in the config.
+    fn with_scheme(&self, scheme: &str) {
+        let p = self.dir.join("vpn.toml");
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert!(t.contains(&format!("handoff_scheme = '{SCHEME}'")));
+        std::fs::write(&p, t.replace(&format!("handoff_scheme = '{SCHEME}'"), &format!("handoff_scheme = '{scheme}'"))).unwrap();
+    }
+
     fn start(&self) -> (i32, String, Duration) {
         std::fs::write(self.dir.join("vpn-token"), TOKEN).unwrap();
         self.start_with(TOKEN)
@@ -214,12 +237,20 @@ fn wait_no_workers(secs: u64) {
     }
 }
 
+fn scheme_key_of(scheme: &str) -> String {
+    format!(r"HKCU\Software\Classes\{scheme}")
+}
+
 fn scheme_key() -> String {
-    format!(r"HKCU\Software\Classes\{SCHEME}")
+    scheme_key_of(SCHEME)
+}
+
+fn scheme_exists_of(scheme: &str) -> bool {
+    Command::new("reg").args(["query", &scheme_key_of(scheme)]).output().unwrap().status.success()
 }
 
 fn scheme_exists() -> bool {
-    Command::new("reg").args(["query", &scheme_key()]).output().unwrap().status.success()
+    scheme_exists_of(SCHEME)
 }
 
 /// Registers the stand-in scheme for this user. Its handler appends the link to `opened.txt` beside it. Removed on drop.
@@ -229,8 +260,13 @@ struct Scheme {
 
 impl Scheme {
     fn register(handler_dir: &Path) -> Scheme {
-        assert!(!scheme_exists(), "{} is already registered: not this test's", scheme_key());
-        let key = scheme_key();
+        Scheme::register_as(SCHEME, handler_dir, true)
+    }
+
+    /// `quoted`: the handler's command line has `"%1"` (as it should) or a bare `%1` (a fault the helper must refuse).
+    fn register_as(scheme: &str, handler_dir: &Path, quoted: bool) -> Scheme {
+        assert!(!scheme_exists_of(scheme), "{} is already registered: not this test's", scheme_key_of(scheme));
+        let key = scheme_key_of(scheme);
         std::fs::create_dir_all(handler_dir).unwrap();
         let handler = handler_dir.join("handler.cmd");
         std::fs::write(&handler, "@echo \"%~1\">>\"%~dp0opened.txt\"\r\n").unwrap();
@@ -238,9 +274,10 @@ impl Scheme {
             let o = Command::new("reg").arg("add").args(args).arg("/f").output().unwrap();
             assert!(o.status.success(), "reg add {args:?}: {}", String::from_utf8_lossy(&o.stderr));
         };
-        reg(&[&key, "/ve", "/d", &format!("URL:{SCHEME}")]);
+        reg(&[&key, "/ve", "/d", &format!("URL:{scheme}")]);
         reg(&[&key, "/v", "URL Protocol", "/d", ""]);
-        reg(&[&format!(r"{key}\shell\open\command"), "/ve", "/d", &format!("\"{}\" \"%1\"", handler.display())]);
+        let arg = if quoted { "\"%1\"" } else { "%1" };
+        reg(&[&format!(r"{key}\shell\open\command"), "/ve", "/d", &format!("\"{}\" {arg}", handler.display())]);
         Scheme { key }
     }
 }
@@ -507,6 +544,116 @@ fn scenario_popup_blocked(c: &Ctx) {
     wait_no_workers(70);
 }
 
+const SECRET: &str = "SECRETx7Q9abcdefghijklmnopqrstuZ";
+
+/// Every file under `dir`, with whether it holds `needle` (as bytes, and as UTF-16, which Chrome and Windows sometimes use).
+fn search(dir: &Path, needle: &str, out: &mut Vec<(PathBuf, bool)>) {
+    let wide: Vec<u8> = needle.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let has = |h: &[u8], n: &[u8]| h.windows(n.len()).any(|w| w == n);
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            search(&p, needle, out);
+        } else if let Ok(b) = std::fs::read(&p) {
+            out.push((p, has(&b, needle.as_bytes()) || has(&b, &wide)));
+        } else {
+            // a file Chrome holds open and locked: counted as unsearched, listed below
+            out.push((p.with_extension("LOCKED-UNREAD"), false));
+        }
+    }
+}
+
+/// spec_vpn_inspect.md: `vpn inspect` on a page whose link holds a made-up 32-character secret as a value, in the path and in a key
+/// name. The secret is searched for in every place the helper or the test wrote; Chrome's own profile may hold it (its history).
+fn scenario_inspect(c: &Ctx) {
+    c.reset_opened();
+    let e = Env::new("inspect", c.port, &c.url("tunnel.html", "secret"));
+    e.without_link_rules();
+    let (code, out, err) = e.run_sub("inspect");
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("\"state\":\"running\""), "{out}");
+    let s = e.wait_state(&["inspected", "failed"], 90);
+    assert!(s.contains("\"state\":\"inspected\"") && s.contains("vpn-shape.json"), "{s}\n{}", e.record());
+    let pid = e.chrome_pid();
+    wait_gone(pid, 15);
+    wait_no_workers(15);
+    let opened = c.opened_after_a_while();
+    assert_eq!(opened, "", "inspect handed the link to Windows: {opened}");
+    // the places searched
+    let mut found = Vec::new();
+    let mut places = Vec::new();
+    for (name, text) in [("stdout of vpn inspect", &out), ("stderr of vpn inspect", &err)] {
+        places.push((name.to_string(), text.contains(SECRET)));
+    }
+    let (_, out2, err2) = (0, e.status(), String::new());
+    places.push(("stdout of vpn status".into(), out2.contains(SECRET)));
+    places.push(("stderr of vpn status".into(), err2.contains(SECRET)));
+    let mut files = Vec::new();
+    search(&e.dir, SECRET, &mut files);
+    search(&c.shared, SECRET, &mut files);
+    for (p, hit) in &files {
+        places.push((p.display().to_string().replace(&e.dir.display().to_string(), "<test dir>").replace(&c.shared.display().to_string(), "<handler dir>"), *hit));
+    }
+    for (p, hit) in &places {
+        let in_profile = p.contains("vpn-profile");
+        println!("SEARCH {} {p}", if *hit { "FOUND   " } else { "not found" });
+        if *hit {
+            found.push((p.clone(), in_profile));
+        }
+    }
+    println!("SEARCH {} places, {} with the secret, of which {} in Chrome's profile", places.len(), found.len(), found.iter().filter(|f| f.1).count());
+    let state_file = e.dir.join("vpn-state.json");
+    assert!(state_file.exists() && e.dir.join("helper").join("record.tsv").exists() && e.dir.join("vpn-shape.json").exists());
+    assert!(found.iter().all(|f| f.1), "the secret is outside Chrome's profile: {found:?}");
+    let shape = std::fs::read_to_string(e.dir.join("vpn-shape.json")).unwrap();
+    println!("SHAPE {}", shape.trim());
+    assert!(shape.contains("\"arrival\":\"direct\"") && shape.contains("\"scheme\":\"f5-vpn-test\"") && shape.contains("\"host\":\"vpn.test\""), "{shape}");
+    assert!(shape.contains("\"path\":[\"<base64ish,32>\",\"go\"]"), "{shape}");
+    assert!(shape.contains("\"percent1_quoted\":true") && shape.contains("handler.cmd"), "{shape}");
+    assert!(shape.contains("{\"key\":\"server\",\"value\":\"vpn.test\"}") && shape.contains("{\"key\":\"n\",\"value\":\"<digits,2>\"}"), "{shape}");
+    assert!(!shape.contains("n=42") && !shape.contains("abc"), "{shape}");
+    // a second inspect within the gap is too soon, like a start
+    let (code, _, _) = e.run_sub("inspect");
+    assert_eq!(code, 4);
+}
+
+/// spec_vpn_inspect.md 2b: a handler whose command line has a bare `%1` is read into the shape, and refuses a real hand-over.
+fn scenario_unquoted_handler(c: &Ctx) {
+    const UQ: &str = "f5-vpn-test-uq";
+    let shared = std::env::temp_dir().join(format!("winhelp-vpn-it-uq-{}", std::process::id()));
+    let scheme = Scheme::register_as(UQ, &shared, false);
+    assert!(scheme_exists_of(UQ));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // inspect: the shape file says the handler does not quote %1
+        let e = Env::new("uq-inspect", c.port, &c.url("tunnel.html", "uq"));
+        e.without_link_rules();
+        e.with_scheme(UQ);
+        let (code, out, err) = e.run_sub("inspect");
+        assert_eq!(code, 0, "{out}{err}");
+        let st = e.wait_state(&["inspected", "failed"], 90);
+        assert!(st.contains("\"state\":\"inspected\""), "{st}\n{}", e.record());
+        let shape = std::fs::read_to_string(e.dir.join("vpn-shape.json")).unwrap();
+        println!("SHAPE uq {}", shape.trim());
+        assert!(shape.contains("\"percent1_quoted\":false") && shape.contains("handler.cmd"), "{shape}");
+        // start: refused before the link goes to Windows
+        let e2 = Env::new("uq-start", c.port, &c.url("tunnel.html", "uq"));
+        e2.with_scheme(UQ);
+        let (code, out, err) = e2.run_sub("start");
+        assert_eq!(code, 0, "{out}{err}");
+        let s = e2.wait_state(&["failed", HANDED], 90);
+        println!("STATUS uq start {s}");
+        assert!(s.contains("\"state\":\"failed\"") && s.contains("\"step\":\"client\"") && s.contains("does not put %1 in double quotes"), "{s}");
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!shared.join("opened.txt").exists(), "the handler ran");
+    }));
+    drop(scheme);
+    assert!(!scheme_exists_of(UQ), "{UQ} is still registered");
+    std::fs::remove_dir_all(&shared).ok(); // fallback: a leftover temp folder is harmless
+    if let Err(p) = r {
+        std::panic::resume_unwind(p);
+    }
+}
+
 type Scenario = (&'static str, Box<dyn Fn(&Ctx)>);
 
 #[test]
@@ -543,6 +690,8 @@ fn real_chrome_against_hostile_pages() {
         ("review 2 fault 5: a sign-in origin is only waited on", Box::new(scenario_signin_only_waits)),
         ("review 2 fault 9: link by 302", Box::new(|c| scenario_link_by(c, "r302"))),
         ("review 2 fault 9: link in a new window (blocked by Chrome)", Box::new(scenario_popup_blocked)),
+        ("inspect: a 32-character secret is nowhere but Chrome's profile", Box::new(scenario_inspect)),
+        ("inspect 2b: a handler with an unquoted %1", Box::new(scenario_unquoted_handler)),
     ];
     let mut failed = Vec::new();
     // WORKSTATION_HELPER_TEST_ONLY: run only the scenarios whose name contains this text

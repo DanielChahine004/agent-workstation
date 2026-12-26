@@ -15,6 +15,7 @@
 
 use crate::json::{self, Json};
 use crate::record::{Kind, Record};
+use crate::shape::{self, Caught};
 use crate::{Mono, UnixSecs};
 use std::path::{Path, PathBuf};
 
@@ -66,10 +67,12 @@ pub enum State {
     Failed,
     SignInNeeded,
     Refused,
+    /// `vpn inspect` caught the link and wrote its shape (`vpn-shape.json`); nothing was handed over.
+    Inspected,
 }
 
 impl State {
-    pub const ALL: [State; 6] = [State::Idle, State::Running, State::HandedOver, State::Failed, State::SignInNeeded, State::Refused];
+    pub const ALL: [State; 7] = [State::Idle, State::Running, State::HandedOver, State::Failed, State::SignInNeeded, State::Refused, State::Inspected];
     pub fn name(self) -> &'static str {
         match self {
             State::Idle => "idle",
@@ -78,10 +81,11 @@ impl State {
             State::Failed => "failed",
             State::SignInNeeded => "sign_in_needed",
             State::Refused => "refused",
+            State::Inspected => "inspected",
         }
     }
     pub fn parse(s: &str) -> Result<State, String> {
-        State::ALL.into_iter().find(|x| x.name() == s).ok_or_else(|| "the state is not one of idle, running, handed_over, failed, sign_in_needed, refused".to_string())
+        State::ALL.into_iter().find(|x| x.name() == s).ok_or_else(|| "the state is not one of idle, running, handed_over, failed, sign_in_needed, refused, inspected".to_string())
     }
 }
 
@@ -223,6 +227,9 @@ impl Dirs {
     }
     pub fn profile(&self) -> PathBuf {
         self.root.join("vpn-profile")
+    }
+    pub fn shape(&self) -> PathBuf {
+        self.root.join("vpn-shape.json")
     }
     pub fn record(&self) -> PathBuf {
         self.root.join("helper").join("record.tsv")
@@ -402,8 +409,19 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
     parse_config_with(text, LOCAL_PAGES)
 }
 
+/// The config for `vpn inspect`: the link's rules (`handoff_hosts`, `handoff_keys`, `handoff_host_keys`) may be missing, since inspect
+/// is how they are learned. If given they are checked as always.
+pub fn parse_config_inspect(text: &str) -> Result<Config, String> {
+    parse_config_mode(text, LOCAL_PAGES, false)
+}
+
 /// `local_ok`: a test build, which may start from `http` and `file` pages (`LOCAL_PAGES`).
 pub fn parse_config_with(text: &str, local_ok: bool) -> Result<Config, String> {
+    parse_config_mode(text, local_ok, true)
+}
+
+/// `link_rules`: the link's three lists are required and not empty (every real hand-over); false for `vpn inspect`.
+fn parse_config_mode(text: &str, local_ok: bool, link_rules: bool) -> Result<Config, String> {
     let mut m: Vec<(String, Val)> = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let l = line.trim();
@@ -455,19 +473,31 @@ pub fn parse_config_with(text: &str, local_ok: bool) -> Result<Config, String> {
         Some(l) => l.iter().map(|o| check_origin(o, local_ok)).collect::<Result<Vec<_>, _>>().map_err(|e| format!("vpn.toml: signin_origins: {e}"))?,
         None => Vec::new(), // fallback: no separate sign-in origins are named; the README says what that means
     };
-    let hosts = list_of("handoff_hosts")?.ok_or("vpn.toml: handoff_hosts is missing")?;
-    if hosts.is_empty() {
+    let hosts = match list_of("handoff_hosts")? {
+        Some(h) => h,
+        None if !link_rules => Vec::new(), // fallback: inspect runs before the link's rules are known
+        None => return Err("vpn.toml: handoff_hosts is missing".into()),
+    };
+    if hosts.is_empty() && link_rules {
         return Err("vpn.toml: handoff_hosts must name at least one host".into());
     }
     let handoff_hosts = hosts.iter().map(|h| check_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| format!("vpn.toml: {e}"))?;
     // the link's real format is filled in from one real link; the repo carries none, so both lists are required and may not be empty
-    let keys = list_of("handoff_keys")?.ok_or("vpn.toml: handoff_keys is missing")?;
-    if keys.is_empty() {
+    let keys = match list_of("handoff_keys")? {
+        Some(h) => h,
+        None if !link_rules => Vec::new(), // fallback: inspect runs before the link's rules are known
+        None => return Err("vpn.toml: handoff_keys is missing".into()),
+    };
+    if keys.is_empty() && link_rules {
         return Err("vpn.toml: handoff_keys must name at least one query key".into());
     }
     let handoff_keys = keys.iter().map(|k| check_key(k)).collect::<Result<Vec<_>, _>>().map_err(|e| format!("vpn.toml: {e}"))?;
-    let host_keys = list_of("handoff_host_keys")?.ok_or("vpn.toml: handoff_host_keys is missing")?;
-    if host_keys.is_empty() {
+    let host_keys = match list_of("handoff_host_keys")? {
+        Some(h) => h,
+        None if !link_rules => Vec::new(), // fallback: inspect runs before the link's rules are known
+        None => return Err("vpn.toml: handoff_host_keys is missing".into()),
+    };
+    if host_keys.is_empty() && link_rules {
         return Err("vpn.toml: handoff_host_keys must name at least one key whose value is a host".into());
     }
     let handoff_host_keys = host_keys.iter().map(|k| check_key(k)).collect::<Result<Vec<_>, _>>().map_err(|e| format!("vpn.toml: {e}"))?;
@@ -592,7 +622,7 @@ pub trait Browser {
     /// The first link to the hand-off scheme that the main frame asked for (by a navigation, a redirect, or a window it opened) while its
     /// committed document was on `origin`: judged by that document at the time of the link in Chrome's event stream, not by where the page
     /// is now. Taken once. Chrome's own navigation to it is cancelled.
-    fn handoff_url(&mut self, origin: &str) -> Result<Option<String>, String>;
+    fn handoff_url(&mut self, origin: &str) -> Result<Option<Caught>, String>;
     /// Whether a certificate error was seen on any load.
     fn security_fault(&mut self) -> Result<bool, String>;
     /// Closes Chrome, waits for it to end, ends the process the helper started if it does not (also when `Browser.close` is not answered).
@@ -634,16 +664,31 @@ pub trait VpnPlatform {
     /// The worker's side: waits up to `secs` for the lock (held by `vpn start` until it exits) and keeps it for the run.
     fn wait_run_lock(&mut self, secs: u64) -> Result<(), String>;
     /// Starts `vpn run` detached (no console window, no inherited handles); returns its process id.
-    fn spawn_worker(&mut self) -> Result<u32, String>;
+    fn spawn_worker(&mut self, mode: Mode) -> Result<u32, String>;
     /// Whether Windows has a handler registered for this URL scheme.
     fn scheme_registered(&mut self, scheme: &str) -> Result<bool, String>;
     /// Starts Chrome on the profile folder; returns the page and Chrome's process id. `left_secs` is what is left of the run's time: the
     /// launch and every later call of the page wait no longer than that.
     fn launch_chrome(&mut self, cfg: &Config, profile: &Path, left_secs: u64) -> Result<(Self::B, u32), String>;
-    /// Hands a link to Windows (ShellExecute).
-    fn open_handoff(&mut self, url: &str) -> Result<(), String>;
+    /// The default value of `HKCR\<scheme>\shell\open\command` (read only), or None if there is none.
+    fn scheme_command(&mut self, scheme: &str) -> Result<Option<String>, String>;
     /// Whether a cluster machine answers. A stub: "not checked".
     fn check_cluster(&mut self) -> Result<Checked, String>;
+}
+
+/// Hands a link to Windows (ShellExecute). A separate trait, so that code that needs only `VpnPlatform` (`vpn inspect`) cannot reach it:
+/// the call does not exist there, by type, not by a flag.
+pub trait Opener: VpnPlatform {
+    fn open_handoff(&mut self, url: &str) -> Result<(), String>;
+}
+
+/// What a worker is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// `vpn start`: the whole run, ending in the hand-over.
+    Start,
+    /// `vpn inspect`: the same run up to the link, which is read for its shape and dropped.
+    Inspect,
 }
 
 /// What a command prints, and its exit code. Exit codes: 0 done; 1 the state file cannot be read; 2 bad arguments; 3 refused; 4 too soon
@@ -853,7 +898,16 @@ fn state_for_start(dirs: &Dirs, wall: UnixSecs, rec: &mut Record) -> Result<Stat
 
 /// `vpn start --token HEX`: returns at once; the work is the worker's.
 pub fn start<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str) -> Outcome {
-    match start_inner(v, dirs, token) {
+    start_mode(v, dirs, token, Mode::Start)
+}
+
+/// `vpn inspect --token HEX`: the same token, lock, gap and record rules as `start`; its worker never hands anything to Windows.
+pub fn inspect<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str) -> Outcome {
+    start_mode(v, dirs, token, Mode::Inspect)
+}
+
+fn start_mode<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str, mode: Mode) -> Outcome {
+    match start_inner(v, dirs, token, mode) {
         Ok(o) => o,
         Err(e) => {
             // fallback: a start that cannot go on says why in the status line and exits 5; the state file is written when it can be
@@ -863,7 +917,7 @@ pub fn start<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str) -> Outcome {
     }
 }
 
-fn start_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str) -> Result<Outcome, String> {
+fn start_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str, mode: Mode) -> Result<Outcome, String> {
     let wall = v.wall();
     if token.len() < TOKEN_MIN_LEN || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(format!("--token must be at least {TOKEN_MIN_LEN} hex digits"));
@@ -903,10 +957,13 @@ fn start_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str) -> Result<Ou
     let run = prior.run + 1;
     let s = Status { state: State::Running, step: Some(Step::Open), since: wall, handed_over_at: None, ends_at: None, error: None, do_: None, run };
     // the record first: a run that cannot be recorded does not start
-    note(&mut rec, wall, &format!("VPN sign-in started (run {run})"))?;
+    match mode {
+        Mode::Start => note(&mut rec, wall, &format!("VPN sign-in started (run {run})"))?,
+        Mode::Inspect => note(&mut rec, wall, &format!("VPN link inspection started (run {run})"))?,
+    }
     write_state(dirs, &s)?;
     write_gap(dirs, &Gap { wall, pid: v.pid(), reached_okta: false, worker: 0 })?;
-    match v.spawn_worker() {
+    match v.spawn_worker(mode) {
         Ok(w) => {
             write_gap(dirs, &Gap { wall, pid: v.pid(), reached_okta: false, worker: w })?;
             Ok(Outcome { code: 0, status: s })
@@ -939,8 +996,9 @@ impl Fail {
     }
 }
 
-enum Done {
-    HandedOver,
+/// Where a run got to: the link was caught, or the page asked for a password.
+enum Reached {
+    Link(Caught),
     SignIn(Step),
 }
 
@@ -1065,7 +1123,8 @@ impl<V: VpnPlatform> Run<'_, V> {
         }
     }
 
-    fn drive<B: Browser>(&mut self, b: &mut B) -> Result<Done, Fail> {
+    /// The steps of every run, up to and including catching the link (the same for `start` and `inspect`).
+    fn drive_to_link<B: Browser>(&mut self, b: &mut B) -> Result<Reached, Fail> {
         let cfg = self.cfg.clone();
         let io = |step: Step| move |e: String| Fail::at(step, e);
         self.enter(Step::Open, "opening the VPN page").map_err(io(Step::Open))?;
@@ -1076,7 +1135,7 @@ impl<V: VpnPlatform> Run<'_, V> {
         write_gap(self.dirs, &Gap { reached_okta: true, ..g }).map_err(io(Step::Okta))?;
         let b1 = cfg.button1.clone();
         if let Wait::SignIn = self.wait_for(b, OKTA_WAIT, "the VPN page's first button", |b, o| b.button_visible(&b1, o))? {
-            return Ok(Done::SignIn(Step::Okta));
+            return Ok(Reached::SignIn(Step::Okta));
         }
         let portal = cfg.portal_origin.clone();
 
@@ -1087,10 +1146,10 @@ impl<V: VpnPlatform> Run<'_, V> {
 
         self.enter(Step::Start, "waiting for the second button").map_err(io(Step::Start))?;
         if let Wait::SignIn = self.wait_for(b, STEP_WAIT, "the second button", |b, o| b.button_visible(&b2, o))? {
-            return Ok(Done::SignIn(Step::Start));
+            return Ok(Reached::SignIn(Step::Start));
         }
         b.forget_navigations().map_err(io(Step::Start))?;
-        let mut early: Option<String> = None;
+        let mut early: Option<Caught> = None;
         self.press_button(b, &cfg.button2, "the second button", &mut |b: &mut B| {
             early = b.handoff_url(&portal)?;
             Ok(early.is_some())
@@ -1104,13 +1163,63 @@ impl<V: VpnPlatform> Run<'_, V> {
                 got = b.handoff_url(o)?;
                 Ok(got.is_some())
             })? {
-                return Ok(Done::SignIn(Step::Client));
+                return Ok(Reached::SignIn(Step::Client));
             }
             url = got;
         }
-        let url = url.expect("the wait ended ready only with a link");
+        let caught = url.expect("the wait ended ready only with a link");
+        Ok(Reached::Link(caught))
+    }
+
+    /// The scheme's handler, read from the registry, and whether it quotes `%1`.
+    fn handler(&mut self) -> Result<Option<shape::Handler>, Fail> {
+        let scheme = self.cfg.handoff_scheme.clone();
+        match self.v.scheme_command(&scheme).map_err(|e| Fail::at(Step::Client, e))? {
+            None => Ok(None),
+            Some(c) => match shape::parse_handler(&c) {
+                Ok(h) => Ok(Some(h)),
+                Err(why) => Err(Fail::at(Step::Client, why)),
+            },
+        }
+    }
+
+    /// `vpn inspect`'s end: the link becomes a shape and is dropped; the shape and the handler go to `vpn-shape.json`. Nothing is
+    /// handed over: this type has no `open_handoff` to call.
+    fn record_shape<B: Browser>(&mut self, b: &mut B, caught: Caught) -> Result<(), Fail> {
+        let io = |e: String| Fail::at(Step::Client, e);
+        let portal_host = shape::host_of_origin(&self.cfg.portal_origin).to_string();
+        let sh = shape::shape_of(&caught.url, &portal_host, caught.how);
+        drop(caught);
+        let handler = match self.handler() {
+            Ok(h) => h,
+            // fallback: a handler with no %1 or no program is written as it is, unparsed, so the file shows what is there
+            Err(_) => {
+                let scheme = self.cfg.handoff_scheme.clone();
+                self.v.scheme_command(&scheme).map_err(io)?.map(|c| shape::Handler { exe: String::new(), quoted: false, command: c })
+            }
+        };
+        write_atomic(&self.dirs.shape(), &format!("{}\n", sh.to_json(handler.as_ref()))).map_err(io)?;
+        let tally = self.tally(b.lost_contexts());
+        self.put(State::Inspected, None, None, Some(cap(&format!("shape written to {}", self.dirs.shape().display()))), None).map_err(io)?;
+        self.say(&format!("VPN link shape written ({}){tally}", sh.counts())).map_err(io)?;
+        Ok(())
+    }
+}
+
+impl<V: Opener> Run<'_, V> {
+    /// `vpn start`'s end: the link is checked, the handler is checked, and Windows gets the link.
+    fn hand_over<B: Browser>(&mut self, b: &mut B, caught: Caught) -> Result<(), Fail> {
+        let cfg = self.cfg.clone();
+        let io = |step: Step| move |e: String| Fail::at(step, e);
+        let url = caught.url;
         // the link goes to Windows only after it has passed the check; nothing of it but its host (on the list) is kept
         let host = validate_handoff(&url, &cfg).map_err(|why| Fail::at(Step::Client, format!("the VPN client's link was not accepted: {why}")))?;
+        // the handler must put %1 in double quotes, or a link could add arguments to the VPN client's command line
+        match self.handler()? {
+            Some(h) if h.quoted => {}
+            Some(_) => return Err(Fail::at(Step::Client, shape::HANDLER_UNQUOTED)),
+            None => return Err(Fail::at(Step::Client, "the VPN client's handler has no command line")),
+        }
         self.v.open_handoff(&url).map_err(io(Step::Client))?;
 
         // From here Windows has the link. The state says so first; whatever goes wrong after (the record, the check) is a note on a
@@ -1136,7 +1245,7 @@ impl<V: VpnPlatform> Run<'_, V> {
         if let Some(p) = problem {
             self.put(State::HandedOver, None, Some(p.into()), None, Some(at)).map_err(io(Step::Client))?;
         }
-        Ok(Done::HandedOver)
+        Ok(())
     }
 
     /// A record line after the hand-over: whether it could be written (a failure is shown in the state's error, not as a failed run).
@@ -1149,8 +1258,57 @@ impl<V: VpnPlatform> Run<'_, V> {
 }
 
 /// `vpn run`: the detached worker. Returns the exit code: 0 handed over, or waiting for the user to sign in; 5 failed.
-pub fn worker<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> i32 {
-    match worker_inner(v, dirs) {
+pub fn worker<V: Opener>(v: &mut V, dirs: &Dirs) -> i32 {
+    report(worker_inner(v, dirs, Mode::Start, |run, b, c| run.hand_over(b, c)))
+}
+
+/// `vpn run-inspect`: the worker of `vpn inspect`. It needs only `VpnPlatform`, so it has no way to hand a link to Windows.
+///
+/// By construction: `open_handoff` (ShellExecute) is a method of `Opener`, not of `VpnPlatform`, and the inspect worker is generic over
+/// `VpnPlatform` alone. The three doc tests below are one proof. The inspect worker takes a platform that has no hand-over method:
+///
+/// ```
+/// use workstation_helper::vpn::{worker_inspect, Dirs, VpnPlatform};
+/// fn inspect_with<V: VpnPlatform>(v: &mut V, d: &Dirs) -> i32 {
+///     worker_inspect(v, d)
+/// }
+/// ```
+///
+/// Code that has only `VpnPlatform` cannot call a hand-over (this does not compile):
+///
+/// ```compile_fail,E0599
+/// use workstation_helper::vpn::VpnPlatform;
+/// fn reach<V: VpnPlatform>(v: &mut V) {
+///     let _ = v.open_handoff("f5-vpn://x/");
+/// }
+/// ```
+///
+/// and the start worker cannot be given a platform that has only `VpnPlatform` (this does not compile either):
+///
+/// ```compile_fail,E0277
+/// use workstation_helper::vpn::{worker, Dirs, VpnPlatform};
+/// fn start_with<V: VpnPlatform>(v: &mut V, d: &Dirs) -> i32 {
+///     worker(v, d)
+/// }
+/// ```
+///
+/// Control for the two failures above: the same call compiles where the bound includes `Opener`:
+///
+/// ```
+/// use workstation_helper::vpn::{worker, Dirs, Opener};
+/// fn start_with<V: Opener>(v: &mut V, d: &Dirs) -> i32 {
+///     worker(v, d)
+/// }
+/// fn reach<V: Opener>(v: &mut V) {
+///     let _ = v.open_handoff("f5-vpn://x/");
+/// }
+/// ```
+pub fn worker_inspect<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> i32 {
+    report(worker_inner(v, dirs, Mode::Inspect, |run, b, c| run.record_shape(b, c)))
+}
+
+fn report(r: Result<i32, String>) -> i32 {
+    match r {
         Ok(c) => c,
         Err(e) => {
             eprintln!("workstation-helper vpn run: {}", cap(&e));
@@ -1159,7 +1317,10 @@ pub fn worker<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> i32 {
     }
 }
 
-fn worker_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<i32, String> {
+fn worker_inner<V: VpnPlatform, F>(v: &mut V, dirs: &Dirs, mode: Mode, finish: F) -> Result<i32, String>
+where
+    F: FnOnce(&mut Run<'_, V>, &mut V::B, Caught) -> Result<(), Fail>,
+{
     let began = v.mono(); // the run's 300 s start here, before the wait for the lock
     v.wait_run_lock(LOCK_WAIT)?;
     let wall = v.wall();
@@ -1169,7 +1330,10 @@ fn worker_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<i32, String> {
     }
     let rec = open_record(dirs, wall)?;
     let cfg = match std::fs::read_to_string(dirs.config()) {
-        Ok(t) => parse_config(&t),
+        Ok(t) => match mode {
+            Mode::Start => parse_config(&t),
+            Mode::Inspect => parse_config_inspect(&t),
+        },
         Err(e) => Err(format!("cannot read {}: {e}", dirs.config().display())),
     };
     let placeholder = Config { chrome: String::new(), start_url: String::new(), button1: String::new(), button2: String::new(), handoff_scheme: String::new(), handoff_hosts: Vec::new(), handoff_keys: Vec::new(), handoff_host_keys: Vec::new(), portal_origin: String::new(), signin_origins: Vec::new(), headless: false };
@@ -1178,10 +1342,13 @@ fn worker_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<i32, String> {
         Ok(c) => c,
         Err(e) => return finish_failed(&mut run, Fail::at(Step::Open, e), None::<&mut V::B>),
     };
-    match run.v.scheme_registered(&cfg.handoff_scheme) {
-        Ok(true) => {}
-        Ok(false) => return finish_failed(&mut run, Fail::at(Step::Open, format!("Windows has no handler registered for the scheme {}", cfg.handoff_scheme)), None::<&mut V::B>),
-        Err(e) => return finish_failed(&mut run, Fail::at(Step::Open, e), None::<&mut V::B>),
+    // inspect never hands over, so the scheme needs no handler for it to run (its handler is read and written to the shape)
+    if mode == Mode::Start {
+        match run.v.scheme_registered(&cfg.handoff_scheme) {
+            Ok(true) => {}
+            Ok(false) => return finish_failed(&mut run, Fail::at(Step::Open, format!("Windows has no handler registered for the scheme {}", cfg.handoff_scheme)), None::<&mut V::B>),
+            Err(e) => return finish_failed(&mut run, Fail::at(Step::Open, e), None::<&mut V::B>),
+        }
     }
     run.cfg = cfg.clone();
     run.enter(Step::Open, "starting Chrome")?;
@@ -1191,15 +1358,18 @@ fn worker_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<i32, String> {
         Err(e) => return finish_failed(&mut run, Fail::at(Step::Open, format!("cannot start Chrome: {e}")), None::<&mut V::B>),
     };
     run.say(&format!("VPN Chrome started (process {pid})"))?;
-    match run.drive(&mut browser) {
-        Ok(Done::HandedOver) => {
-            if let Err(e) = browser.close() {
-                let w = run.v.wall();
-                note_problem(&mut run.rec, w, &format!("VPN Chrome: {e}"))?;
+    match run.drive_to_link(&mut browser) {
+        Ok(Reached::Link(c)) => match finish(&mut run, &mut browser, c) {
+            Ok(()) => {
+                if let Err(e) = browser.close() {
+                    let w = run.v.wall();
+                    note_problem(&mut run.rec, w, &format!("VPN Chrome: {e}"))?;
+                }
+                Ok(0)
             }
-            Ok(0)
-        }
-        Ok(Done::SignIn(step)) => {
+            Err(f) => finish_failed(&mut run, f, Some(&mut browser)),
+        },
+        Ok(Reached::SignIn(step)) => {
             run.put(State::SignInNeeded, Some(step), None, Some(SIGN_IN_DO.into()), None)?;
             let tally = run.tally(browser.lost_contexts());
             run.say(&format!("VPN sign-in needed at the PC: the VPN page asked for a password{tally}; Chrome is left open"))?;
@@ -1241,6 +1411,7 @@ pub fn record_panic(dirs: &Dirs, wall: UnixSecs, why: &str) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shape::Arrival;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
@@ -1254,6 +1425,7 @@ mod tests {
         button2_at: Option<u64>,
         link_at: Option<u64>,
         link: String,
+        arrival: Arrival,
         origin: String,
         /// The main frame is on this origin from this second.
         moves_to: Option<(u64, String)>,
@@ -1282,6 +1454,7 @@ mod tests {
                 button2_at: Some(2),
                 link_at: Some(2),
                 link: "f5-vpn-test://vpn.test/?session=SECRET-LINK".into(),
+                arrival: Arrival::Direct,
                 origin: PORTAL.into(),
                 moves_to: None,
                 cert_error_at: None,
@@ -1375,12 +1548,12 @@ mod tests {
         fn forget_navigations(&mut self) -> Result<(), String> {
             Ok(())
         }
-        fn handoff_url(&mut self, origin: &str) -> Result<Option<String>, String> {
+        fn handoff_url(&mut self, origin: &str) -> Result<Option<Caught>, String> {
             let p = self.page.borrow();
             let ready = p.link_at.is_some_and(|a| self.t.get() >= a) && p.pressed.iter().any(|(x, _)| x == "Start") && self.origin() == origin;
             if ready && !self.seen_link {
                 self.seen_link = true;
-                return Ok(Some(p.link.clone()));
+                return Ok(Some(Caught { url: p.link.clone(), how: p.arrival }));
             }
             Ok(None)
         }
@@ -1410,6 +1583,10 @@ mod tests {
         ms: u64,
         /// When the link is handed over, this record file is replaced by a folder, so that the next write to it fails.
         break_record: Option<PathBuf>,
+        /// The handler's command line in the registry.
+        command: Option<String>,
+        /// The mode of each worker started.
+        modes: Vec<Mode>,
     }
 
     impl Fake {
@@ -1427,6 +1604,8 @@ mod tests {
                 opened: Rc::new(RefCell::new(Vec::new())),
                 ms: 0,
                 break_record: None,
+                command: Some(r#""C:\f5\f5vpn.exe" "%1""#.into()),
+                modes: Vec::new(),
             }
         }
     }
@@ -1457,7 +1636,8 @@ mod tests {
         fn wait_run_lock(&mut self, _: u64) -> Result<(), String> {
             Ok(())
         }
-        fn spawn_worker(&mut self) -> Result<u32, String> {
+        fn spawn_worker(&mut self, mode: Mode) -> Result<u32, String> {
+            self.modes.push(mode);
             if self.spawn_fails {
                 return Err("no such file".into());
             }
@@ -1475,6 +1655,15 @@ mod tests {
             self.page.borrow_mut().launched_with = Some(left_secs);
             Ok((FakeB { page: self.page.clone(), t: self.t.clone(), seen_link: false }, 1234))
         }
+        fn scheme_command(&mut self, _: &str) -> Result<Option<String>, String> {
+            Ok(self.command.clone())
+        }
+        fn check_cluster(&mut self) -> Result<Checked, String> {
+            Ok(Checked::NotChecked)
+        }
+    }
+
+    impl Opener for Fake {
         fn open_handoff(&mut self, url: &str) -> Result<(), String> {
             if let Some(p) = &self.break_record {
                 std::fs::remove_file(p).unwrap();
@@ -1482,9 +1671,6 @@ mod tests {
             }
             self.opened.borrow_mut().push(url.into());
             Ok(())
-        }
-        fn check_cluster(&mut self) -> Result<Checked, String> {
-            Ok(Checked::NotChecked)
         }
     }
 
@@ -2281,6 +2467,128 @@ mod tests {
         assert!(s.handed_over_at.is_some() && s.ends_at.is_some());
         assert_eq!(f.opened.borrow().len(), 1);
         assert!(f.page.borrow().closed);
+    }
+
+    // ---- spec_vpn_inspect.md ----
+
+    const INSPECT_CFG: &str = "chrome = 'C:\\x\\chrome.exe'\nstart_url = \"https://vpn.example.invalid/\"\nbutton1 = \"Tunnel\"\nbutton2 = \"Start\"\nhandoff_scheme = \"f5-vpn-test\"\nportal_origin = \"https://portal.test\"\nsignin_origins = [\"https://signin.test\"]\n";
+
+    fn inspect_start(f: &mut Fake, d: &Dirs) -> Outcome {
+        put_token(d, TOKEN, f.wall(), 1);
+        inspect(f, d, TOKEN)
+    }
+
+    const SECRET: &str = "SECRETx7Q9abcdefghijklmnopqrstuZ";
+
+    #[test]
+    fn inspect_catches_the_link_writes_its_shape_and_hands_nothing_over() {
+        let d = scratch("inspect");
+        std::fs::write(d.config(), INSPECT_CFG).unwrap(); // no handoff_hosts, handoff_keys or handoff_host_keys: not known yet
+        let mut f = Fake::new();
+        f.page.borrow_mut().link = format!("f5-vpn-test://vpn.test/{SECRET}/go?{SECRET}=1&session={SECRET}&server=vpn.test&n=42");
+        f.page.borrow_mut().arrival = Arrival::Redirect;
+        let o = inspect_start(&mut f, &d);
+        assert_eq!(o.code, 0);
+        assert_eq!(f.modes, [Mode::Inspect], "the worker started is the inspect worker");
+        assert_eq!(worker_inspect(&mut f, &d), 0);
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!((s.state, s.step, s.error), (State::Inspected, None, None));
+        assert!(s.do_.unwrap().contains("vpn-shape.json"));
+        assert!(f.opened.borrow().is_empty(), "nothing is handed over");
+        assert!(f.page.borrow().closed);
+        let pressed: Vec<String> = f.page.borrow().pressed.iter().map(|(x, _)| x.clone()).collect();
+        assert_eq!(pressed, ["Tunnel", "Start"], "inspect presses the two configured buttons and nothing else");
+        let shape = std::fs::read_to_string(d.shape()).unwrap();
+        assert_eq!(
+            shape.trim(),
+            r#"{"scheme":"f5-vpn-test","host":"vpn.test","path":["<base64ish,32>","go"],"query":[{"key":"<base64ish,32>","value":"<digits,1>"},{"key":"session","value":"<base64ish,32>"},{"key":"server","value":"vpn.test"},{"key":"n","value":"<digits,2>"}],"fragment":null,"arrival":"redirect","handler":{"exe":"C:\\f5\\f5vpn.exe","percent1_quoted":true,"command":"\"C:\\f5\\f5vpn.exe\" \"%1\""}}"#
+        );
+        let all = all_text(&d);
+        assert!(!all.contains("SECRET") && !all.contains("x7Q9") && !all.contains("session=") && !all.contains("n=42"), "the link is nowhere: {all}");
+        let rec = Record::open(d.record()).unwrap();
+        assert!(rec.all().iter().any(|e| e.text().contains("VPN link shape written (2 path segments, 4 query keys, arrived redirect)")), "{:?}", rec.all());
+    }
+
+    #[test]
+    fn inspect_has_the_starts_token_gap_and_origin_rules() {
+        let d = scratch("inspect-rules");
+        std::fs::write(d.config(), INSPECT_CFG).unwrap();
+        let mut f = Fake::new();
+        // no token: refused, nothing started
+        assert_eq!(inspect(&mut f, &d, TOKEN).code, 3);
+        assert!(f.modes.is_empty());
+        // a start, then inspect within the gap
+        assert_eq!(inspect_start(&mut f, &d).code, 0);
+        let g = read_gap(&d).unwrap().unwrap();
+        write_gap(&d, &Gap { reached_okta: true, ..g }).unwrap();
+        f.wall.set(f.wall() + 100);
+        assert_eq!(inspect_start(&mut f, &d).code, 4, "the same 10 minute gap");
+        // a link asked for from another origin is not caught
+        let d = scratch("inspect-origin");
+        std::fs::write(d.config(), INSPECT_CFG).unwrap();
+        let mut f = Fake::new();
+        f.page.borrow_mut().moves_to = Some((3, "https://evil.test".into()));
+        f.page.borrow_mut().link_at = Some(3);
+        assert_eq!(inspect_start(&mut f, &d).code, 0);
+        assert_eq!(worker_inspect(&mut f, &d), 5);
+        assert!(!d.shape().exists());
+        // a password field: sign-in needed, as for a start
+        let d = scratch("inspect-pw");
+        std::fs::write(d.config(), INSPECT_CFG).unwrap();
+        let mut f = Fake::new();
+        f.page.borrow_mut().password_at = Some(0);
+        assert_eq!(inspect_start(&mut f, &d).code, 0);
+        assert_eq!(worker_inspect(&mut f, &d), 0);
+        assert_eq!(read_state(&d).unwrap().unwrap().state, State::SignInNeeded);
+        assert!(!d.shape().exists());
+    }
+
+    #[test]
+    fn a_start_still_needs_the_links_rules_in_the_config() {
+        let d = scratch("start-needs-rules");
+        std::fs::write(d.config(), INSPECT_CFG).unwrap();
+        let mut f = Fake::new();
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 5);
+        assert!(read_state(&d).unwrap().unwrap().error.unwrap().contains("handoff_hosts is missing"));
+        assert!(parse_config_inspect(&format!("{INSPECT_CFG}handoff_keys = [\"a\"]\nhandoff_host_keys = [\"b\"]\n")).unwrap_err().contains("not in handoff_keys"), "given rules are still checked");
+    }
+
+    #[test]
+    fn inspect_writes_the_handler_even_when_it_does_not_quote_and_when_there_is_none() {
+        for (cmd, want) in [(Some(r#""C:\f5\f5vpn.exe" %1"#), r#""percent1_quoted":false"#), (None, r#""handler":null"#)] {
+            let d = scratch("inspect-handler");
+            std::fs::write(d.config(), INSPECT_CFG).unwrap();
+            let mut f = Fake::new();
+            f.command = cmd.map(String::from);
+            assert_eq!(inspect_start(&mut f, &d).code, 0);
+            assert_eq!(worker_inspect(&mut f, &d), 0);
+            assert_eq!(read_state(&d).unwrap().unwrap().state, State::Inspected);
+            let shape = std::fs::read_to_string(d.shape()).unwrap();
+            assert!(shape.contains(want), "{shape}");
+        }
+    }
+
+    /// The handler must put %1 in double quotes before every real hand-over.
+    #[test]
+    fn a_handler_that_does_not_quote_percent_1_refuses_the_hand_over() {
+        for (cmd, why) in [(Some(r#""C:\f5\f5vpn.exe" %1"#), shape::HANDLER_UNQUOTED), (Some(r#"C:\f5\f5vpn.exe"#), "no %1"), (None, "no command line")] {
+            let d = scratch("unquoted");
+            let mut f = Fake::new();
+            f.command = cmd.map(String::from);
+            assert_eq!(do_start(&mut f, &d).code, 0);
+            assert_eq!(worker(&mut f, &d), 5);
+            let s = read_state(&d).unwrap().unwrap();
+            assert_eq!((s.state, s.step), (State::Failed, Some(Step::Client)));
+            assert!(s.error.unwrap().contains(why));
+            assert!(f.opened.borrow().is_empty(), "the link was not handed over");
+        }
+        // quoted: goes through
+        let d = scratch("quoted");
+        let mut f = Fake::new();
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        assert_eq!(f.opened.borrow().len(), 1);
     }
 
     /// Review 2, fault 7: the launch is given what is left of the run.

@@ -90,7 +90,19 @@ phone / dashboard tap ─► dashboard (WSL) writes vpn-token, runs  workstation
                                               ─► client (the VPN client's link goes to Windows) ─► check (a stub: "not checked")
 ```
 - `vpn start --token HEX`: starts a run, or says one is going. Exit 0 started or already running; 3 token refused; 4 too soon; 5 failed.
-- `vpn status`: one JSON line from `vpn-state.json`; every field always present: `state` (`idle|running|handed_over|failed|sign_in_needed|refused`),
+- `vpn inspect --token HEX`: the same token, one-run lock, 10 minute gap and record rules as `vpn start`, and the same steps up to catching the
+  link (every origin and ordering rule above holds), but it never hands the link to Windows: it runs a separate worker (`vpn run-inspect`) built
+  on a platform type that has no hand-over call, so the call cannot be reached. `vpn.toml` needs no `handoff_hosts`, `handoff_keys` or
+  `handoff_host_keys` for it (it is how they are learned). The link becomes a **shape** and is dropped at once: it is never written to the state
+  file, record, stdout, stderr or a temp file (Chrome's own profile is Chrome's). The shape goes to `vpn-shape.json` beside the state file and
+  the state ends `inspected` (`do` names the file). The shape keeps the scheme and host; each path segment and each query key name as text only
+  if it looks like a word (`[A-Za-z0-9._-]` or `_` for a key, at most 32 characters, not all digits/hex from 8 characters, at most 2 digits, not a
+  mix of upper case, lower case and digits), else as `<kind,length>`; each value as `<kind,length>` (`digits|hex|base64ish|hostname|path|other`),
+  except a host name equal to the portal's or the link's own host. It also keeps key order and repeats, and how the link arrived: `direct`,
+  `redirect` (302) or `new_target`. The shape file also holds the scheme's Windows handler: `HKCR\<scheme>\shell\open\command` (read only): the
+  program, whether `%1` is in double quotes, and the whole command line. Before every real hand-over the same check runs; a handler that does not
+  put `%1` in double quotes refuses it (state `failed`, step `client`).
+- `vpn status`: one JSON line from `vpn-state.json`; every field always present: `state` (`idle|running|handed_over|failed|sign_in_needed|refused|inspected`),
   `step` (`open|okta|tunnel|start|client|check|null`), `since`, `handed_over_at`, `ends_at` (`handed_over_at` + 36000), `error`, `do`, `run`.
   Exit 0, or 1 only if the file exists and cannot be read. It is true to the worker: a `running` state whose worker is gone (the run lock is
   free, and the worker's process is not just starting, see "The gap") is printed as `failed` ("the worker ended without finishing") and
