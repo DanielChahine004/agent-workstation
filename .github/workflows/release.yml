@@ -1,4 +1,4 @@
-# On a v* tag: build the four release binaries install.sh downloads (each with a .sha256) and attach them, with install.sh, to a GitHub release.
+# On a v* tag: build the four release binaries install.sh downloads and the Windows helper install.ps1 downloads (each with a .sha256) and attach them, with install.sh, to a GitHub release.
 # The macOS builds run only while the repository is public: a macOS minute costs 10 Linux minutes on a private repository.
 name: release
 
@@ -74,10 +74,29 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  windows:
+    # the Windows helper (winhelp/): built on Windows, MSVC, the ordinary kind of binary for Smart App Control
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the helper and write its checksum
+        shell: bash
+        working-directory: winhelp
+        run: |
+          cargo build --release --locked
+          mkdir -p ../dist
+          cp target/release/workstation-helper.exe ../dist/workstation-helper.exe
+          cd ../dist && sha256sum workstation-helper.exe > workstation-helper.exe.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: workstation-helper.exe
+          path: dist/*
+          if-no-files-found: error
+
   publish:
-    needs: [linux, macos]
+    needs: [linux, macos, windows]
     # the macOS builds are skipped on a private repository; a failed or cancelled build stops the release
-    if: ${{ !cancelled() && needs.linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.macos.result) }}
+    if: ${{ !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.macos.result) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

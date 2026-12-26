@@ -1,0 +1,23 @@
+[package]
+name = "workstation-helper"
+# the same version as the `job` crate in ../Cargo.toml (tests/version.rs fails when they differ)
+version = "0.1.4"
+edition = "2021"
+description = "Windows helper: while Linux (WSL) is stopped, answers at the dashboard's address with one page and a Start Linux button"
+license = "MIT"
+repository = "https://github.com/DanielChahine004/agent-workstation"
+publish = false
+
+# its own workspace: not a member of the `job` package one folder up
+[workspace]
+
+[dependencies]
+
+[[bin]]
+name = "workstation-helper"
+path = "src/main.rs"
+
+[profile.release]
+lto = "thin"
+strip = true
+opt-level = "s"
