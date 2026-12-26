@@ -1,0 +1,4 @@
+# The C runtime is linked into the helper, so it runs on a PC without the Visual C++ runtime (review 2, R2: without this the exe
+# imports VCRUNTIME140.dll and fails to load there). tests/static_crt.rs checks the built exe.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

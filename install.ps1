@@ -42,29 +42,20 @@ if (-not $wsl -or $distros.Count -eq 0) {
 
 # the dashboard is opened from Windows below (`--no-open`: WSL may have no browser opener)
 $line = "curl -fsSL '$base/install.sh' | JOB_RELEASE_URL='$base' sh -s -- --no-open"
-# WSL stops a distribution once no Windows program is attached to it, which would stop the dashboard with it. One shortcut in the
-# Startup folder keeps it running from each sign-in. It runs the Windows helper (winhelp/): the helper keeps a hidden `wsl.exe` attached
-# and, while Linux is stopped, shows a page with Start Linux at the dashboard's address. Only if the helper could not be started at all
-# (missing, not a program, or blocked) does the same shortcut run the old keeper, a hidden `sleep infinity` (Get-HelperArgs).
+# WSL stops a distribution once no Windows program is attached to it, which would stop the dashboard with it; a hidden
+# `sleep infinity` started now and at each sign-in (a shortcut in the Startup folder) keeps it running
 $keep = Join-Path ([Environment]::GetFolderPath('Startup')) 'Agent workstation (keeps WSL running).lnk'
 $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
 $keepArgs = '--headless wsl.exe --exec sleep infinity'
+# ---- The Windows helper (winhelp/) ----
+# While Linux is stopped, the helper shows a page with Start Linux at the dashboard's address. It has its own Startup shortcut, its
+# own files and its own Installed apps entry, and never changes the shortcut above: if it is missing, blocked, crashes or is removed,
+# WSL keeps running as before (winhelp/tests/install_ps1.rs checks this part).
 $helperDir = Join-Path $env:LOCALAPPDATA 'agent-workstation'
 $helperExe = Join-Path $helperDir 'workstation-helper.exe'
+$helperLnk = Join-Path ([Environment]::GetFolderPath('Startup')) 'Agent workstation (Windows helper).lnk'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AgentWorkstationHelper'
-$defaultPort = 8765
-# The Startup line. cmd expands %LOCALAPPDATA% itself, so the shortcut holds no user name, and `cd` takes the rest of its line, so a
-# space in the profile folder needs no quotes. The old keeper runs only on the codes cmd gives a program that could not start: 9009 not
-# found (or the folder is missing), 5 access denied, 193 and 216 not a Windows program, 225 blocked as malware, 1260 blocked by policy,
-# 4551 blocked by Smart App Control or application control. The helper's own exits (0, 2, 3; main.rs) and a killed helper start nothing:
-# starting Linux is a tap's job, never a side effect (tests: winhelp/tests/install_ps1.rs).
-function Get-HelperArgs([int]$port) {
-    '--headless cmd.exe /d /v:on /c "set e=9009& cd /d %LOCALAPPDATA%\agent-workstation && (.\workstation-helper.exe --port ' + $port +
-    ' & set e=!errorlevel!) & (set f=) & (for %c in (5 193 216 225 1260 4551 9009) do @if !e!==%c set f=1) & if defined f wsl.exe --exec sleep infinity"'
-}
-# Stops the installed helper and waits until it has exited, so its file can be replaced or removed. Only the program at this path:
-# a helper started from anywhere else is not this install's. Its hidden `wsl.exe` keeps running (Linux stays up); a new helper takes
-# it over from keeper.pid, and the cmd.exe that ran it ends without starting the old keeper (a killed helper is not "could not start").
+# Stops the installed helper (only the program at this path) and waits until it has exited, so its file can be replaced or removed.
 function Stop-Helper {
     $ids = @(Get-CimInstance Win32_Process -Filter "Name='workstation-helper.exe'" | Where-Object { $_.ExecutablePath -eq $helperExe } | ForEach-Object { $_.ProcessId })
     if ($ids.Count -eq 0) { return }
@@ -73,11 +64,17 @@ function Stop-Helper {
     $left = @(Get-Process -Id $ids -ErrorAction SilentlyContinue)
     if ($left.Count -gt 0) { throw "the running helper (process $($left.Id -join ', ')) did not exit within 20 s" }
 }
-# The helper, checksum checked, and its entry in Installed apps; throws naming why it could not. Nothing on disk changes before the
-# download and its checksum are good.
-function Install-Helper {
+# The version a helper program answers to `--version`; throws unless it runs and answers.
+function Get-HelperVersion([string]$exe) {
+    try { $v = (& $exe --version | Out-String).Trim() } catch { throw "$exe does not run ($($_.Exception.Message))" }
+    if ($LASTEXITCODE -ne 0 -or $v -notmatch '^workstation-helper (\S+)$') { throw "$exe does not answer --version (exit $LASTEXITCODE`: $v)" }
+    $Matches[1]
+}
+# Downloads the helper beside the installed one and checks its checksum and that it runs; only then is the installed one stopped and
+# replaced (review 2, R4). Returns the new version; throws naming why, with nothing installed changed.
+function Install-HelperFile {
     New-Item -ItemType Directory -Force $helperDir | Out-Null
-    $new = "$helperExe.new"
+    $new = Join-Path $helperDir 'workstation-helper.new.exe'
     try {
         Invoke-WebRequest -UseBasicParsing -Uri "$base/workstation-helper.exe" -OutFile $new
         # to a file: a release serves .sha256 as binary, and Windows PowerShell then gives its Content as bytes, not text
@@ -86,15 +83,20 @@ function Install-Helper {
         if ($want -notmatch '^[0-9a-f]{64}$') { throw "workstation-helper.exe.sha256 holds no SHA-256 ($want)" }
         $got = (Get-FileHash -Algorithm SHA256 $new).Hash.ToLower()
         if ($want -ne $got) { throw "workstation-helper.exe has checksum $got, the release says $want" }
+        $ver = Get-HelperVersion $new
         Stop-Helper
         Move-Item -Force $new $helperExe
+        $ver
     } finally {
         foreach ($f in $new, "$new.sha256") { if (Test-Path $f) { Remove-Item -Force $f } }
     }
-    # the uninstaller: Settings > Apps > Installed apps > "Agent workstation (Windows helper)" > Uninstall (this user only, no administrator)
+}
+# Writes the uninstaller and the helper's entry in Installed apps (this user only, no administrator). The uninstaller removes the
+# helper's shortcut, program, data and entry, and nothing else.
+function Register-Helper([string]$ver) {
     $un = Join-Path $helperDir 'uninstall-helper.ps1'
-    Set-Content -Encoding utf8 -Path $un -Value @'
-# Removes the Windows helper and points the Startup shortcut back at the old keeper (the dashboard then works as before the helper).
+    $text = @'
+# Removes the Windows helper: its Startup shortcut, its program and data, and its Installed apps entry. Nothing else is changed.
 $ErrorActionPreference = 'Stop'
 $dir = Split-Path -Parent $PSCommandPath
 $exe = Join-Path $dir 'workstation-helper.exe'
@@ -103,23 +105,15 @@ if ($ids.Count -gt 0) {
     Stop-Process -Id $ids -Force
     Wait-Process -Id $ids -Timeout 20 -ErrorAction SilentlyContinue
 }
-$keep = Join-Path ([Environment]::GetFolderPath('Startup')) 'Agent workstation (keeps WSL running).lnk'
-if (Test-Path $keep) {
-    $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($keep)
-    $lnk.TargetPath = Join-Path $env:SystemRoot 'System32\conhost.exe'
-    $lnk.Arguments = '--headless wsl.exe --exec sleep infinity'
-    $lnk.Description = 'Keeps WSL running while you are signed in, so the workstation dashboard stays up.'
-    $lnk.Save()
-}
-foreach ($f in 'workstation-helper.exe', 'helper') { $p = Join-Path $dir $f; if (Test-Path $p) { Remove-Item -Recurse -Force $p } }
-$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AgentWorkstationHelper'
+foreach ($p in 'HELPER_LNK', $exe, (Join-Path $dir 'helper')) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } }
+$key = 'UNINSTALL_KEY'
 if (Test-Path $key) { Remove-Item -Force $key }
 Remove-Item -Force $PSCommandPath
 if (-not (Get-ChildItem $dir -Force)) { Remove-Item $dir }
-Write-Host 'The Windows helper is removed. WSL keeps running from the next sign-in through the old Startup entry.'
+Write-Host 'The Windows helper is removed.'
 '@
+    Set-Content -Encoding utf8 -Path $un -Value $text.Replace('HELPER_LNK', $helperLnk.Replace("'", "''")).Replace('UNINSTALL_KEY', $uninstallKey)
     New-Item -Force $uninstallKey | Out-Null
-    $ver = ((& $helperExe --version | Out-String).Trim()) -replace '^workstation-helper ', ''
     foreach ($kv in @(
         @('DisplayName', 'Agent workstation (Windows helper)'), @('DisplayVersion', $ver), @('Publisher', 'Agent workstation'),
         @('UninstallString', "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$un`""), @('InstallLocation', $helperDir))) {
@@ -127,60 +121,71 @@ Write-Host 'The Windows helper is removed. WSL keeps running from the next sign-
     }
     foreach ($n in 'NoModify', 'NoRepair') { New-ItemProperty -Force -Path $uninstallKey -Name $n -PropertyType DWord -Value 1 | Out-Null }
 }
-# Whether the installed helper answers `--version`: a re-run whose download fails keeps it.
-function Test-Helper {
-    if (-not (Test-Path $helperExe)) { return $false }
-    try { $v = (& $helperExe --version | Out-String); return ($LASTEXITCODE -eq 0 -and $v -match '^workstation-helper ') } catch { return $false }
+# Writes the helper's own Startup shortcut, starts the helper, and returns whether it is running a few seconds later (review 2, R2: the
+# install says so when it is not). A second helper exits at once, so a re-run never runs two.
+function Start-Helper([int]$port, [string]$distro) {
+    $a = "--port $port"
+    if ($distro) { $a += " --distro `"$distro`"" }
+    $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($helperLnk)
+    $lnk.TargetPath = $helperExe
+    $lnk.Arguments = $a
+    $lnk.WorkingDirectory = $helperDir
+    $lnk.Description = 'Shows a Start Linux page at the workstation dashboard address while Linux is stopped.'
+    $lnk.Save()
+    Start-Process -FilePath $helperExe -ArgumentList $a -WorkingDirectory $helperDir
+    Start-Sleep -Seconds 3
+    @(Get-CimInstance Win32_Process -Filter "Name='workstation-helper.exe'" | Where-Object { $_.ExecutablePath -eq $helperExe }).Count -gt 0
 }
-# The Startup line to write: the helper's when it is installed now or a working one was already there, else the old keeper.
-function Get-StartupArgs([int]$port) {
+# The whole helper part. Any failure leaves the PC as it is without the helper, and says so; it never stops the install.
+function Install-WindowsHelper([int]$port, [string]$distro) {
     try {
-        Install-Helper
-        return (Get-HelperArgs $port)
-    } catch {
-        if (Test-Helper) {
+        try { $ver = Install-HelperFile } catch {
+            if (-not (Test-Path $helperExe)) {
+                # named fallback: without the helper the PC works as before it
+                Write-Host "install.ps1: the Windows helper was not installed ($($_.Exception.Message)); WSL keeps running as before, without the Start Linux page."
+                return
+            }
             # named fallback: the download failed, so the helper already installed stays, unchanged
             Write-Host "install.ps1: the new Windows helper was not installed ($($_.Exception.Message)); the one already installed stays."
-            return (Get-HelperArgs $port)
+            $ver = Get-HelperVersion $helperExe
         }
-        # named fallback: without the helper the Startup entry runs the old keeper, and the dashboard works as before
-        Write-Host "install.ps1: the Windows helper was not installed ($($_.Exception.Message)); WSL keeps running through the old Startup entry."
-        return $keepArgs
+        Register-Helper $ver
+        if (Start-Helper $port $distro) {
+            Write-Host "The Windows helper $ver runs: while Linux is stopped, the dashboard address shows a Start Linux page (remove it in Settings > Apps > Installed apps)."
+        } else {
+            Write-Host "install.ps1: the Windows helper $ver was installed but is not running (its record: $helperDir\helper\record.tsv); WSL keeps running as before, without the Start Linux page."
+        }
+    } catch {
+        Write-Host "install.ps1: the Windows helper part failed ($($_.Exception.Message)); WSL keeps running as before."
     }
 }
-# Writes the Startup shortcut and starts what it runs (a second helper exits 0 at once, so a re-run starts nothing twice).
-function Set-Startup([string]$lnkArgs) {
-    $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($keep)
-    $lnk.TargetPath = $conhost
-    $lnk.Arguments = $lnkArgs
-    $lnk.Description = 'Keeps WSL running while you are signed in, and shows a Start Linux page at the dashboard address while it is stopped.'
-    $lnk.Save()
-    if ($lnkArgs -ne $keepArgs) {
-        Start-Process -FilePath $conhost -ArgumentList $lnkArgs -WindowStyle Hidden
-        Write-Host "WSL keeps running while you are signed in, and the dashboard address shows a Start Linux page while Linux is stopped (the Windows helper; remove it in Settings > Apps > Installed apps)."
-    } else {
-        $running = @(Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | Where-Object { $_.CommandLine -like '*--exec sleep infinity*' })
-        if ($running.Count -eq 0) { Start-Process -FilePath $conhost -ArgumentList $keepArgs -WindowStyle Hidden }
-        Write-Host "WSL keeps running while you are signed in (remove the shortcut '$keep' to stop that)."
-    }
-}
+# ---- end of the Windows helper ----
 if ($DryRun) {
     Write-Host "dry-run: WSL is installed (default distribution first of: $($distros -join ', '))"
     Write-Host "dry-run: would run: wsl.exe -- sh -c `"$line`""
-    Write-Host "dry-run: would download $base/workstation-helper.exe (checksum checked) to $helperExe"
-    Write-Host "dry-run: would write the shortcut $keep ($conhost $(Get-HelperArgs $defaultPort)), start it, add 'Agent workstation (Windows helper)' to Installed apps, and open the dashboard address the install prints"
+    Write-Host "dry-run: would write the shortcut $keep ($conhost $keepArgs), start it, and open the dashboard address the install prints"
+    Write-Host "dry-run: would download $base/workstation-helper.exe (checksum checked) to $helperExe, write its own shortcut $helperLnk, start it, and add 'Agent workstation (Windows helper)' to Installed apps"
     exit 0
 }
 $printed = New-Object System.Collections.Generic.List[string]
 & wsl.exe -- sh -c $line 2>&1 | ForEach-Object { $t = "$_"; Write-Host $t; $printed.Add($t) }
 if ($LASTEXITCODE -ne 0) { Write-Host "install.ps1: the install in WSL failed (exit $LASTEXITCODE)"; exit $LASTEXITCODE }
+$ws = New-Object -ComObject WScript.Shell
+$lnk = $ws.CreateShortcut($keep)
+$lnk.TargetPath = $conhost
+$lnk.Arguments = $keepArgs
+$lnk.Description = 'Keeps WSL running while you are signed in, so the workstation dashboard stays up.'
+$lnk.Save()
+$running = @(Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" | Where-Object { $_.CommandLine -like '*--exec sleep infinity*' })
+if ($running.Count -eq 0) { Start-Process -FilePath $conhost -ArgumentList $keepArgs -WindowStyle Hidden }
+Write-Host "WSL keeps running while you are signed in (remove the shortcut '$keep' to stop that)."
 # `job install` prints the dashboard address as its last line
 $url = $printed | ForEach-Object { [regex]::Matches($_, 'https?://[^\s]+') | ForEach-Object { $_.Value } } | Select-Object -Last 1
-# the Startup entry comes first, so WSL keeps running even when the address cannot be read (review B2)
-$port = $defaultPort
+# the helper comes before the address check, so it is installed even when the address cannot be read (review B2)
+$port = 8765
 if ($url) { $port = ([uri]$url).Port }
-Set-Startup (Get-StartupArgs $port)
-if (-not $url) { Write-Host "install.ps1: the install printed no dashboard address; open http://localhost:$defaultPort yourself."; exit 1 }
+Install-WindowsHelper $port $distros[0]
+if (-not $url) { Write-Host 'install.ps1: the install printed no dashboard address; open http://localhost:8765 yourself.'; exit 1 }
 $url = $url.TrimEnd('/') + '/#setup'
 Write-Host "Opening $url"
 Start-Process $url

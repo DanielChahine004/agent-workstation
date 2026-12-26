@@ -1,21 +1,21 @@
-//! `workstation-helper [--port N] [--data DIR]`: the Windows helper (lib.rs). The Startup shortcut runs it at sign-in. It takes no
-//! action from its command line: the one action, Start Linux, is a request from its page (README, "Actions").
+//! `workstation-helper [--port N] [--distro NAME] [--data DIR]`: the Windows helper (lib.rs). Its own Startup shortcut runs it at
+//! sign-in, beside the one that keeps WSL running, which it never touches. It takes no action from its command line: the one action,
+//! Start Linux, is a request from its page (README, "Actions").
 //!
-//! Exit codes: 0 once the `wsl.exe` that keeps Linux running is started (whatever happens later), or when another helper already runs;
-//! 2 bad arguments, or not Windows; 3 it could not set up or start that `wsl.exe`. The Startup shortcut starts the old keeper on none
-//! of these, only when the helper could not be started at all (install.ps1, Get-HelperArgs): so these codes must stay clear of 5, 193,
-//! 216, 225, 1260, 4551 and 9009.
+//! Exit codes: 0 when it ends, or when another helper already runs; 2 bad arguments, or not Windows; 3 it could not set up (its data
+//! folder or lock). None of them changes anything for Linux: the helper is not in the path that keeps it running.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-const USAGE: &str = "usage: workstation-helper [--port N] [--data DIR] | --version";
+const USAGE: &str = "usage: workstation-helper [--port N] [--distro NAME] [--data DIR] | --version";
 
 struct Args {
     port: u16,
+    distro: Option<String>,
     data: Option<std::path::PathBuf>,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
-    let mut a = Args { port: 8765, data: None };
+    let mut a = Args { port: 8765, distro: None, data: None };
     while let Some(x) = it.next() {
         match x.as_str() {
             "--version" => {
@@ -26,6 +26,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
                 let v = it.next().ok_or("--port needs a number")?;
                 a.port = v.parse().map_err(|e| format!("--port {v:?}: {e}"))?;
             }
+            "--distro" => a.distro = Some(it.next().ok_or("--distro needs a distribution's name")?),
             "--data" => a.data = Some(it.next().ok_or("--data needs a folder")?.into()),
             _ => return Err(format!("unknown argument {x:?}\n{USAGE}")),
         }
@@ -74,38 +75,30 @@ fn run(a: Args) -> i32 {
     // fallback: the name binds the lock file for the whole run, it is not thrown away
     let _held = match std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(&lock) {
         Ok(f) => f,
-        Err(e) if e.raw_os_error() == Some(32) => return 0, // ERROR_SHARING_VIOLATION: another helper runs and keeps Linux running
+        Err(e) if e.raw_os_error() == Some(32) => return 0, // ERROR_SHARING_VIOLATION: another helper runs
         Err(e) => {
             eprintln!("workstation-helper: cannot open {}: {e}", lock.display());
             return 3;
         }
     };
-    let record = match Record::open(data.join("record.tsv")) {
+    let (record, aside) = match Record::open_or_set_aside(data.join("record.tsv"), now()) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("workstation-helper: {e}");
             return 3;
         }
     };
-    let platform = match Windows::new(data.clone()) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("workstation-helper: {e}");
-            return 3;
-        }
-    };
-    let mut h = Helper::new(platform, record, a.port);
-    if let Err(e) = h.begin(now()) {
-        h.problem(now(), format!("could not start the wsl.exe that keeps Linux running: {e}"));
-        return 3;
+    let mut h = Helper::new(Windows::new(a.distro), record, a.port);
+    h.begin(now());
+    if let Some(why) = aside {
+        h.problem(now(), why);
     }
     let bind = format!("127.0.0.1:{}", a.port);
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve::run(&mut h, &bind, &|| false)));
     if let Err(p) = ran {
         let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "unknown".into()); // fallback: a panic payload that is not text is named unknown
-        h.problem(now(), format!("the helper stopped after an internal error ({why}); Linux keeps running; sign out and in to restart it"));
+        h.problem(now(), format!("the helper stopped after an internal error ({why}); sign out and in to restart it"));
     }
-    // exit 0: the wsl.exe keeper started above still runs, so the shortcut must not start the old one (which would start Linux)
     0
 }
 
@@ -115,8 +108,8 @@ mod tests {
 
     #[test]
     fn args() {
-        let a = parse(["--port", "9000", "--data", "x"].map(String::from).into_iter()).unwrap().unwrap();
-        assert_eq!(a.port, 9000);
+        let a = parse(["--port", "9000", "--distro", "Ubuntu", "--data", "x"].map(String::from).into_iter()).unwrap().unwrap();
+        assert_eq!((a.port, a.distro.as_deref()), (9000, Some("Ubuntu")));
         assert!(parse(["--start"].map(String::from).into_iter()).is_err(), "no action from the command line");
         assert!(parse(["--port"].map(String::from).into_iter()).is_err());
     }

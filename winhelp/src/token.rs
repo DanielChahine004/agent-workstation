@@ -1,10 +1,12 @@
 //! One-use tokens: the page asks for one at the moment of the tap (GET /winhelp/token, `http::same_page`) and returns it with the Start
-//! request. A token is good once, for `LIFE` seconds, so an open page holds none that can go stale or be pushed out.
+//! request. A token is good once, for `LIFE` seconds, so an open page holds none that can go stale. A new token never pushes out a
+//! live one (review 2, R9): with `MAX` open, the next request is refused until one is used or expires. A program on this PC that
+//! asks for many can so delay a tap by up to `LIFE` seconds; it cannot make a tap's token fail, and it can do no more than that.
 
 use crate::UnixSecs;
 
 pub const LIFE: UnixSecs = 60;
-/// Tokens alive at once; the oldest goes first.
+/// Tokens alive at once.
 pub const MAX: usize = 64;
 
 /// 16 bytes from the system's random source.
@@ -31,7 +33,7 @@ impl Tokens {
         let t: String = random16()?.iter().map(|b| format!("{b:02x}")).collect();
         self.live.retain(|(_, at)| now - at < LIFE);
         if self.live.len() >= MAX {
-            self.live.remove(0);
+            return Err(format!("{MAX} requests are open (each for {LIFE} s); try again in a minute"));
         }
         self.live.push((t.clone(), now));
         Ok(t)
@@ -65,5 +67,21 @@ mod tests {
         let b = ts.issue(100).unwrap();
         assert!(!ts.take(&b, 100 + LIFE), "an old token is refused");
         assert_ne!(ts.issue(1).unwrap(), ts.issue(1).unwrap());
+    }
+
+    /// Review 2, R9: 64 more requests do not push out a live token; the 65th is refused instead.
+    #[test]
+    fn a_flood_never_evicts_a_live_token() {
+        let mut ts = Tokens::default();
+        let mine = ts.issue(0).unwrap();
+        let mut refused = 0;
+        for _ in 0..MAX {
+            if ts.issue(1).is_err() {
+                refused += 1;
+            }
+        }
+        assert_eq!(refused, 1);
+        assert!(ts.take(&mine, 2), "the first token still works");
+        assert!(ts.issue(LIFE + 2).is_ok(), "expired ones free their places");
     }
 }

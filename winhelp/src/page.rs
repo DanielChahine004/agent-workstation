@@ -7,7 +7,7 @@ use crate::UnixSecs;
 pub struct View<'a> {
     /// When Linux was seen to stop; None while it runs or before the first read.
     pub since: Option<UnixSecs>,
-    /// A tap (or the sign-in start) is waiting for Linux to come up.
+    /// A Start request is waiting for Linux to come up.
     pub starting: bool,
     pub port: u16,
     /// The last entries of the record, oldest first.
@@ -123,7 +123,7 @@ setTimeout(poll, 2000);
 "##;
 
 /// The page's footer: only what holds (review A6). Who can ask: anyone on this PC or the private network; what a request can do: start
-/// Linux, nothing else; what is listed: every request and what the helper did by itself, the whole record one link away.
+/// Linux, nothing else; what is listed: every request and what the helper did by itself, the kept record one link away.
 pub const FOOTER: &str = "Reachable from this PC and your private network (Tailscale). A request can only start Linux, and any program on this PC can make one; each is kept in the record";
 
 pub fn render(v: &View) -> String {
@@ -148,7 +148,7 @@ pub fn render(v: &View) -> String {
 <section class="card">{when}<ul class="rec">{rows}</ul>
 <div class="act"><p>Starts Linux and its dashboard; about half a minute.</p><button id="start" type="button">Start Linux now</button></div>
 <p class="err" role="alert"></p></section>
-<footer>Helper {ver} · port {port} · {footer} (<a href="/winhelp/record">whole record</a>).</footer>
+<footer>Helper {ver} · port {port} · {footer} (<a href="/winhelp/record">record</a>).</footer>
 </main><script>{SCRIPT}</script></body></html>
 "#,
         since = v.since.map(|s| s.to_string()).unwrap_or_default(), // fallback: no stop time seen yet leaves the attribute empty
@@ -160,9 +160,13 @@ pub fn render(v: &View) -> String {
     )
 }
 
-/// The whole record as text, newest last, times in UTC (the page shows local time; this is the plain list).
+/// The kept record as text (the last entries; older ones are dropped, `record::KEEP`), newest last, times in UTC (the page shows local time; this is the plain list).
 pub fn record_text(entries: &[Entry]) -> String {
-    let mut o = format!("Windows helper {} record: {} entries, times in seconds since 1970 (UTC)\n", crate::VERSION, entries.len());
+    let mut o = format!(
+        "Windows helper {} record: the last {} entries (older ones are dropped), times in seconds since 1970 (UTC)\n",
+        crate::VERSION,
+        entries.len()
+    );
     for e in entries {
         o.push_str(&format!("{}\t{}\n", e.at, e.text()));
     }
@@ -183,7 +187,7 @@ mod tests {
         assert!(!p.contains("<b>x</b>"));
         assert!(p.contains("Start Linux now"));
         assert!(!p.contains("VPN"), "the VPN card is not in this version");
-        // review A6: the two untrue sentences are gone, and the whole record is one link away
+        // review A6: the two untrue sentences are gone, and the kept record is one link away
         assert!(!p.contains("this PC only") && !p.contains("is a tap"), "{p}");
         assert!(p.contains("any program on this PC can make one") && p.contains(r#"href="/winhelp/record""#));
         assert_eq!(state_json(&v), r#"{"state":"stopped","since":5,"mark":"5-started-elsewhere","version":"0.1.4"}"#.replace("0.1.4", crate::VERSION));

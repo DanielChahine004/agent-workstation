@@ -8,8 +8,6 @@ fn main() {
     let stop = now - 7 * 60;
     let entries = [
         Entry { at: now - 5 * 3600, kind: Kind::HelperStarted, detail: workstation_helper::VERSION.into() },
-        Entry { at: now - 5 * 3600 + 2, kind: Kind::SignInStart, detail: String::new() },
-        Entry { at: now - 5 * 3600 + 9, kind: Kind::LinuxUp, detail: String::new() },
         Entry { at: stop, kind: Kind::LinuxStopped, detail: String::new() },
     ];
     let v = View { since: Some(stop), starting: false, port: 8765, entries: &entries };
