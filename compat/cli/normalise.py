@@ -17,7 +17,7 @@ TIME, CORES and MEM cell is masked by digit shape inside its own cell and right-
 column (`cancelled`) shifts the cells to its right, and the shift is applied. A "-" cell stays "-" except on live rows
 (running/paused/starting/queued/waiting), where a sample may or may not exist yet: there "-" and a number both become
 the shape token. Job IDs become <IDn> padded to the ID's width.
-`top`, `reduce_top`: line 1 (machine-wide) keeps its labels and punctuation; sizes become `9U`, other decimals `9.9`,
+`top`, `reduce_top`: line 1 (machine-wide) loses a final " throttled: <known reasons>" and keeps its labels and punctuation; sizes become `9U`, other decimals `9.9`,
 other integers `9`. Project rows keep name, RUNNING, QUEUED, PAUSED (fixture values) and mask CORES, MEM, UNMANAGED by
 shape. Rows outside `job`, which the code builds only from unmanaged processes (no running, queued or paused job:
 all three counts 0, including the "(other)" row), are dropped: the scratch state's own project always has a live job in
@@ -248,7 +248,13 @@ def _table_lines(lines, ids):
     return out
 
 
+# why the GPU is throttled, the CPU line's optional end: present only while it is. A closed list (job.py `_THROTTLE`).
+_WHY = "(?:hardware thermal|software thermal|hardware slowdown|power brake|power cap)"
+THROTTLE_RE = re.compile(r" throttled: %s(?:, %s)*$" % (_WHY, _WHY))
+
+
 def _top_line1(line):
+    line = THROTTLE_RE.sub("", line)
     line = SIZE_RE.sub("\x01", line)
     line = re.sub(r"\d+\.\d+", "\x02", line)
     line = re.sub(r"\d+", "9", line)

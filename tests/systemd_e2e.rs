@@ -34,6 +34,11 @@ static SEQ: AtomicU32 = AtomicU32::new(0);
 
 impl Fx {
     fn new(name: &str) -> Fx {
+        Fx::capped(name, None)
+    }
+
+    /// `cap`: the `MemoryMax` of every unit, in place of the record's.
+    fn capped(name: &str, cap: Option<&str>) -> Fx {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e").join(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -53,6 +58,10 @@ impl Fx {
         let state = cfg.state();
         state.ensure_dirs().unwrap();
         let be = Systemd::new(cfg, cfg_file, PathBuf::from(common::job_path()), PREFIX, "jobrs.slice");
+        let be = match cap {
+            Some(m) => be.with_memory_max(m),
+            None => be,
+        };
         Fx { state, be, ids: vec![] }
     }
 
@@ -321,7 +330,8 @@ fn a_unit_that_never_runs_the_runner_is_marked_lost() {
     assert!(e.to_string().contains("failed to start"), "{e}");
     let r = fx.rec(r.id());
     assert_eq!(r.state(), "lost", "{}", r.to_text());
-    assert!(r.str("note").unwrap().starts_with("failed to start; see: journalctl --user -u job-"));
+    let note = r.str("note").unwrap();
+    assert!(note.starts_with(&format!("failed to start: its unit ended with systemd result exit-code; see: journalctl --user -u {PREFIX}")), "{note}");
     assert!(!fx.state.env_path(r.id()).exists(), "env file removed");
 }
 
@@ -362,4 +372,22 @@ fn readings_of_a_running_job_and_of_the_jobs_slice() {
     let r = stop_job(&fx.state, &fx.be, &id, None).unwrap();
     assert_eq!(r.state(), "stopped");
     assert!(fx.be.stats(&r).is_none(), "the cgroup is gone after the unit ends");
+}
+
+/// 26 Dec, `--mem 64M`: the kernel killed the runner before it took over and the message said only "failed to start".
+#[test]
+fn a_runner_killed_for_memory_while_starting_is_named_in_the_message_and_the_record() {
+    if common::skip_without_systemd("a_runner_killed_for_memory_while_starting_is_named_in_the_message_and_the_record") {
+        return;
+    }
+    let mut fx = Fx::capped("start_oom", Some("1M"));
+    let rec = fx.submit("true", json!({}));
+    let id = rec.id().to_string();
+    let e = launch(&fx.state, &fx.be, &rec).unwrap_err().to_string();
+    assert!(e.contains("failed to start: killed for memory while starting (limit 1M"), "{e}");
+    assert!(e.contains(&format!("journalctl --user -u {PREFIX}{id}")), "{e}");
+    let r = fx.rec(&id);
+    assert_eq!(r.state(), "lost");
+    let note = r.str("note").unwrap();
+    assert!(note.starts_with("failed to start: killed for memory while starting (limit 1M"), "{note}");
 }

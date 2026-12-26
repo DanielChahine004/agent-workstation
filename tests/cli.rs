@@ -17,6 +17,8 @@ const PROJ: &str = "agent-workstation";
 struct Fx {
     state: PathBuf,
     work: PathBuf,
+    /// This fixture's own unit names: job ids are unique within one state folder only, the user's unit names across all.
+    prefix: String,
     ids: Vec<String>,
 }
 
@@ -33,7 +35,8 @@ impl Fx {
         let (state, work) = (dir.join("state"), dir.join("code").join(PROJ));
         std::fs::create_dir_all(&state).unwrap();
         std::fs::create_dir_all(&work).unwrap();
-        Fx { state, work, ids: vec![] }
+        let prefix = format!("jobrs-test-cli-{}-{n}-", std::process::id());
+        Fx { state, work, prefix, ids: vec![] }
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
@@ -44,6 +47,7 @@ impl Fx {
             .env("JOBS_STATE", &self.state)
             .env("JOB_PROJECT_ROOTS", self.work.parent().unwrap())
             .env("JOBRS_TEST_UNITS", "1")
+            .env("JOBRS_TEST_UNIT_PREFIX", &self.prefix)
             .env("JOB_BY", "cli-test")
             .env("TZ", "UTC");
         c
@@ -186,6 +190,30 @@ fn held_jobs_chain_repoint_start_again_and_cancel() {
     // an unknown id
     let u = fx.job(&["stop", "9999-999999-ffff"]);
     assert_eq!((u.status.code(), text(&u.stderr)), (Some(1), "job: no job matches '9999-999999-ffff' (see `job ls -a`)\n".to_string()));
+}
+
+/// GitHub run 51856349462: `job start` said "Unit jobrs-test-1225-222134-5614.service was already loaded". Here a unit of that
+/// form is made to exist first, as another state folder that drew the same id would have it.
+#[test]
+fn a_unit_of_another_state_folder_with_the_same_job_id_does_not_stop_a_start() {
+    if common::skip_without_systemd("a_unit_of_another_state_folder_with_the_same_job_id_does_not_stop_a_start") {
+        return;
+    }
+    let mut fx = Fx::new("samename");
+    let (o, id) = fx.run(&["--hold", "--out", "out.txt", "--disk", "1G"], &["echo", "mine"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let other = format!("jobrs-test-{id}");
+    let made = job::core::userbus::command("systemd-run")
+        .args(["--user", "--collect", "--quiet", &format!("--unit={other}"), "--slice=jobrs-test.slice", "-p", "MemoryMax=64M", "sleep", "60"])
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let s = fx.job(&["start", &id]);
+    let w = fx.job(&["wait", &id]);
+    let stopped = job::core::userbus::command("systemctl").args(["--user", "stop", &format!("{other}.service")]).status().unwrap();
+    assert!(stopped.success());
+    assert_eq!(text(&s.stdout), format!("started {id}\n"), "{}", text(&s.stderr));
+    assert_eq!(text(&w.stdout), format!("{id} done exit=0\n"));
 }
 
 #[test]

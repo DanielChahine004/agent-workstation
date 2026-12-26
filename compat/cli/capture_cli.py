@@ -235,7 +235,7 @@ def diff_steps(a, b):
     for x, y in zip(sa, sb):
         for k in ("argv", "exit", "stdout", "stderr"):
             if x[k] != y[k]:
-                out.append((x["name"], "step %s: %s differs" % (x["name"], k)))
+                out.append((x["name"], "step %s: %s differs: golden %.300r now %.300r" % (x["name"], k, x[k], y[k])))
     return out
 
 

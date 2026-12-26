@@ -1,6 +1,6 @@
 //! The `Systemd` back-end: one transient user unit per job, started with `systemd-run --user`.
 
-use super::backend::{Backend, JobStats, LaunchError, OomSnapshot};
+use super::backend::{Backend, JobStats, LaunchError, OomSnapshot, StartFailure};
 use super::proc;
 use super::survivors::{self, Survivor};
 use super::{cgroup, lockout, oom};
@@ -193,6 +193,22 @@ fn parse_slice_props(text: &str, slice: &str) -> Result<(Option<PathBuf>, Option
     Ok((cg, max))
 }
 
+/// The `UNIT_RESULT` the user manager logged for a unit, from `journalctl -o json` lines.
+fn cause_from_journal(lines: &str, limit: Option<&str>) -> StartFailure {
+    let mut result = None;
+    for line in lines.lines() {
+        match serde_json::from_str::<serde_json::Value>(line) {
+            Ok(v) => result = v.get("UNIT_RESULT").and_then(|r| r.as_str()).map(String::from).or(result),
+            Err(e) => return StartFailure::Unknown { why: format!("journalctl gave a line that is not JSON: {e}") },
+        }
+    }
+    match result.as_deref() {
+        Some("oom-kill") => StartFailure::OutOfMemory { limit: limit.map(String::from) },
+        Some(r) => StartFailure::Ended { result: r.to_string() },
+        None => StartFailure::Unknown { why: "the journal holds no result for its unit".to_string() },
+    }
+}
+
 /// `systemctl is-active` result: exit 0 is active, 3 is inactive or failed, 4 is no such unit. Any other exit (1: cannot reach
 /// the bus, say) says nothing about the unit and is an error, never "not active".
 fn is_active_from(o: &proc::Out, unit: &str) -> Result<bool> {
@@ -223,6 +239,30 @@ pub fn parse_live_units(text: &str, prefix: &str) -> HashSet<String> {
 impl Backend for Systemd {
     fn unit_prefix(&self) -> &str {
         &self.unit_prefix
+    }
+
+    fn start_failure_hint(&self, id: &str) -> String {
+        format!("journalctl --user -u {}{id}", self.unit_prefix)
+    }
+
+    /// `--collect` removes the failed unit at once, so its result is read from the journal.
+    fn start_failure(&self, rec: &JobRecord) -> StartFailure {
+        let unit = self.unit(rec.id());
+        let limit = self.memory_max_override.as_deref().or_else(|| rec.str("mem_limit").filter(|m| !m.is_empty()));
+        let mut cause = StartFailure::Unknown { why: String::new() };
+        // the manager's lines can reach the journal a moment after the unit has ended
+        for _ in 0..20 {
+            cause = match proc::run(userbus::command("journalctl").args(["--user", "-u", &unit, "-o", "json", "--no-pager"]), Some(Duration::from_secs(10))) {
+                Ok(o) if o.succeeded() => cause_from_journal(&o.stdout, limit),
+                Ok(o) => return StartFailure::Unknown { why: format!("journalctl failed: {}", o.stderr.trim()) },
+                Err(e) => return StartFailure::Unknown { why: e.to_string() },
+            };
+            if !matches!(cause, StartFailure::Unknown { .. }) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        cause
     }
 
     fn launch(&self, rec: &JobRecord) -> std::result::Result<(), LaunchError> {
@@ -407,6 +447,20 @@ impl Systemd {
 mod tests {
     use super::*;
     use crate::core::config::Config;
+
+    #[test]
+    fn the_journal_result_names_the_cause_of_a_failed_start() {
+        // lines as systemd 255 wrote them for a unit killed at MemoryMax=4M (other fields left out)
+        let oom = concat!(
+            r#"{"MESSAGE":"Started x.service.","JOB_RESULT":"done"}"#, "\n",
+            r#"{"MESSAGE":"x.service: A process of this unit has been killed by the OOM killer."}"#, "\n",
+            r#"{"MESSAGE":"x.service: Failed with result 'oom-kill'.","UNIT_RESULT":"oom-kill"}"#, "\n"
+        );
+        assert_eq!(cause_from_journal(oom, Some("64M")), StartFailure::OutOfMemory { limit: Some("64M".into()) });
+        assert_eq!(cause_from_journal(r#"{"UNIT_RESULT":"exit-code"}"#, None), StartFailure::Ended { result: "exit-code".into() });
+        assert!(matches!(cause_from_journal(r#"{"MESSAGE":"Started x.service."}"#, None), StartFailure::Unknown { .. }));
+        assert!(matches!(cause_from_journal("-- No entries --", None), StartFailure::Unknown { .. }));
+    }
 
     #[test]
     fn a_slice_with_no_cgroup_holds_nothing_for_the_start_check_and_is_an_error_for_the_guard() {

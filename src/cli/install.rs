@@ -627,7 +627,7 @@ fn start_detached(dry: bool, exe: &Path, sub: &str, name: &str, state_dir: &Path
 
 // ---------------------------------------------------------------------------------------------------- uninstall
 
-pub fn cmd_uninstall(_ctx: &Ctx, p: &Parsed) -> Res<i32> {
+pub fn cmd_uninstall(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     refuse_shadow("uninstall")?;
     let dry = p.flag("dry_run");
     let manifest = manifest_path()?;
@@ -637,6 +637,9 @@ pub fn cmd_uninstall(_ctx: &Ctx, p: &Parsed) -> Res<i32> {
         m[key].as_array().ok_or_else(|| Fail::Msg(format!("job uninstall: {} has no list {key:?}", manifest.display())))?.iter().map(|v| v.as_str().map(PathBuf::from).ok_or_else(|| Fail::Msg(format!("job uninstall: {key:?} in {} holds a non-text entry", manifest.display())))).collect()
     };
     let (files, dirs, purge) = (list("files")?, list("dirs")?, list("purge")?);
+    // a switch or rollback that still runs restarts the services; stopping them under it leaves the new memory guard running
+    let versions = super::versions::versions_dir(&ctx.cfg, &ctx.home);
+    let _switch = if !dry && versions.is_dir() { Some(super::versions::lock_switch(&versions, super::versions::CLI_LOCK_WAIT_S).map_err(|e| Fail::Msg(format!("job uninstall: {e}")))?) } else { None };
     let text_of = |v: &Value, what: &str| -> Res<String> { v.as_str().map(String::from).ok_or_else(|| Fail::Msg(format!("job uninstall: {what} in {} is missing or not text", manifest.display()))) };
     let kind = Kind::parse(&text_of(&m["kind"], "kind")?, "kind in install.json")?;
     println!("job uninstall: back-end {}", kind.name());

@@ -186,10 +186,44 @@ impl Machine {
     }
 }
 
+/// A test stops every daemon it starts: one still running 10 s after the test is killed, and the test fails naming it.
 impl Drop for Machine {
     fn drop(&mut self) {
+        let mut left = daemons(&self.home);
+        for _ in 0..100 {
+            if left.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            left = daemons(&self.home);
+        }
+        for (pid, _) in &left {
+            unsafe { libc::kill(*pid, libc::SIGKILL) };
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
+        if !left.is_empty() && !std::thread::panicking() {
+            panic!("still running after the test: {left:?}");
+        }
     }
+}
+
+/// `(pid, command line)` of every `job serve`, `memguard` and `_restart` whose HOME is `home` (read from /proc: Linux only).
+fn daemons(home: &Path) -> Vec<(i32, String)> {
+    if !cfg!(target_os = "linux") {
+        return vec![];
+    }
+    let want = format!("HOME={}", home.display()).into_bytes();
+    let mut found = vec![];
+    for e in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() else { continue };
+        // another user's process, or one that ended since the listing, cannot be read and is not this test's
+        let (Ok(env), Ok(cmd)) = (std::fs::read(e.path().join("environ")), std::fs::read(e.path().join("cmdline"))) else { continue };
+        let daemon = cmd.split(|b| *b == 0).nth(1).is_some_and(|a| [&b"serve"[..], b"memguard", b"_restart"].contains(&a));
+        if daemon && env.split(|b| *b == 0).any(|v| v == want) {
+            found.push((pid, text(&cmd).replace('\0', " ")));
+        }
+    }
+    found
 }
 
 /// `Command::output`, again while the file is "busy": another test's fork holds the write handle of a binary just copied until it execs.
@@ -665,6 +699,24 @@ fn install_posix<'a>(m: &'a Machine, extra: &[(&str, &str)]) -> (u16, Guard<impl
         assert!(o.status.success(), "uninstall: {}{}", text(&o.stdout), text(&o.stderr));
     });
     (port, guard)
+}
+
+#[test]
+fn uninstall_waits_for_a_running_switch_so_no_memory_guard_starts_after_it() {
+    let m = Machine::new("lockwait");
+    let (_port, guard) = install_posix(&m, &[]);
+    std::fs::create_dir_all(m.versions()).unwrap();
+    // what `job _restart --verify` and a rollback hold while they restart the services
+    let lock = job::core::state::FileLock::try_acquire(&m.versions().join(".switch.lock")).unwrap().expect("no switch runs");
+    let mut c = m.cmd(Path::new(common::job_path()), &["uninstall", "--purge"]);
+    let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let waited = child.try_wait().unwrap().is_none();
+    drop(lock);
+    let o = child.wait_with_output().unwrap();
+    assert!(o.status.success() && text(&o.stdout).contains("stopped `job memguard`"), "{}{}", text(&o.stdout), text(&o.stderr));
+    std::mem::forget(guard); // it would uninstall a second time
+    assert!(waited, "uninstall did not wait for the switch: {}", text(&o.stdout));
 }
 
 #[test]

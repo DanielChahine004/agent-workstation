@@ -323,7 +323,7 @@ pub fn lock_switch(vd: &Path, wait_s: u64) -> R<state::FileLock> {
 /// How long a request (the page, the automatic update) waits for another switch.
 const API_LOCK_WAIT_S: u64 = 10;
 /// How long a command waits for another switch.
-const CLI_LOCK_WAIT_S: u64 = 180;
+pub const CLI_LOCK_WAIT_S: u64 = 180;
 
 fn pending_path(vd: &Path) -> PathBuf {
     vd.join("pending.json")

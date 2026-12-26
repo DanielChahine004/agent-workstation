@@ -54,6 +54,18 @@ pub const TEST_PREFIX: &str = "jobrs-test-";
 pub const TEST_SLICE: &str = "jobrs-test.slice";
 pub const TEST_JOBS_SLICE: &str = "jobrs.slice";
 pub const TEST_MEMORY: &str = "256M";
+/// Test runs only: unit names of one test's own. Job ids are unique within one state folder, unit names across the user's manager.
+pub const TEST_PREFIX_ENV: &str = "JOBRS_TEST_UNIT_PREFIX";
+
+/// The unit prefix of a test run: `$JOBRS_TEST_UNIT_PREFIX`, else [`TEST_PREFIX`]. It must stay inside `jobrs-test-`.
+pub fn test_prefix() -> Res<String> {
+    let p = crate::core::config::real_env(TEST_PREFIX_ENV).filter(|p| !p.is_empty()).unwrap_or_else(|| TEST_PREFIX.to_string()); // fallback: no own prefix means the shared test prefix
+    if p.starts_with(TEST_PREFIX) && p.ends_with('-') {
+        Ok(p)
+    } else {
+        Err(Fail::Msg(format!("{TEST_PREFIX_ENV} must start with {TEST_PREFIX:?} and end with '-', not {p:?}")))
+    }
+}
 
 pub struct Ctx {
     pub cfg: Config,
@@ -109,9 +121,9 @@ impl Ctx {
         let cfg_path = config_path(&crate::core::config::real_env)?;
         let env = crate::core::config::process_env_overrides()?;
         let be: Box<dyn Backend + Send + Sync> = match (choice.kind, self.test_units) {
-            (Kind::Systemd, true) => Box::new(Systemd::new(self.cfg.clone(), cfg_path, exe, TEST_PREFIX, TEST_JOBS_SLICE).with_memory_max(TEST_MEMORY).with_config_env(env)),
+            (Kind::Systemd, true) => Box::new(Systemd::new(self.cfg.clone(), cfg_path, exe, &test_prefix()?, TEST_JOBS_SLICE).with_memory_max(TEST_MEMORY).with_config_env(env)),
             (Kind::Systemd, false) => Box::new(Systemd::new(self.cfg.clone(), cfg_path, exe, "job-", "jobs.slice").with_config_env(env)),
-            (Kind::Posix, true) => Box::new(Posix::new(self.cfg.clone(), cfg_path, exe, TEST_PREFIX).with_memory_max(TEST_MEMORY).with_config_env(env)),
+            (Kind::Posix, true) => Box::new(Posix::new(self.cfg.clone(), cfg_path, exe, &test_prefix()?).with_memory_max(TEST_MEMORY).with_config_env(env)),
             (Kind::Posix, false) => Box::new(Posix::new(self.cfg.clone(), cfg_path, exe, Posix::PREFIX).with_config_env(env)),
         };
         Ok(self.be.get_or_init(|| (choice, be)))

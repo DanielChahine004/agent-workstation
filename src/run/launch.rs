@@ -41,9 +41,9 @@ pub fn launch(state: &State, be: &dyn Backend, rec: &JobRecord) -> Result<(), La
         std::thread::sleep(POLL);
     }
     if !be.is_active(id)? {
-        let hint = be.start_failure_hint(id);
-        mark_lost(state, id, Some(&format!("failed to start; see: {hint}")), None, false)?;
-        return Err(LaunchError::NotTaken(format!("{id} failed to start ({hint})")));
+        let (cause, hint) = (be.start_failure(rec), be.start_failure_hint(id));
+        mark_lost(state, id, Some(&format!("failed to start: {cause}; see: {hint}")), None, false)?;
+        return Err(LaunchError::NotTaken(format!("{id} failed to start: {cause} ({hint})")));
     }
     Ok(())
 }

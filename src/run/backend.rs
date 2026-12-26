@@ -75,6 +75,28 @@ pub fn stamp(rec: &mut JobRecord, be: &dyn Backend) {
     }
 }
 
+/// Why a job's unit ended before its runner took over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartFailure {
+    /// The kernel killed it at a memory limit; `limit` is the unit's own, when it has one.
+    OutOfMemory { limit: Option<String> },
+    /// Another systemd result (`exit-code`, `signal`, `resources`, ...).
+    Ended { result: String },
+    /// No record says why; `why` says what was looked at.
+    Unknown { why: String },
+}
+
+impl std::fmt::Display for StartFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StartFailure::OutOfMemory { limit: Some(l) } => write!(f, "killed for memory while starting (limit {l}; raise --mem)"),
+            StartFailure::OutOfMemory { limit: None } => write!(f, "killed for memory while starting (no limit of its own: the jobs cap or the machine ran out)"),
+            StartFailure::Ended { result } => write!(f, "its unit ended with systemd result {result}"),
+            StartFailure::Unknown { why } => write!(f, "cause unknown: {why}"),
+        }
+    }
+}
+
 pub trait Backend {
     /// Prefix of the unit names this back-end starts and looks for (`<prefix><id>.service`).
     fn unit_prefix(&self) -> &str;
@@ -157,6 +179,10 @@ pub trait Backend {
     /// readings are samples). Called by the runner after the command has ended; None when the back-end has no such figure.
     fn final_peak(&self) -> Option<u64> {
         None
+    }
+    /// Why the unit of a job whose runner never took over ended. `rec`: the job's record, which names its limit.
+    fn start_failure(&self, _rec: &JobRecord) -> StartFailure {
+        StartFailure::Unknown { why: "this back-end records no cause".to_string() }
     }
     /// Where to look when a job's runner never took over.
     fn start_failure_hint(&self, id: &str) -> String {

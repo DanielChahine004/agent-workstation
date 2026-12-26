@@ -1,7 +1,7 @@
 //! `job run`: check the request and write the job's record and environment file (job.py:13249 `register`).
 
 use super::args::Parsed;
-use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res, TEST_PREFIX};
+use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res, test_prefix, TEST_PREFIX};
 use super::text::{job_name, plain_problems, shlex_join, shlex_split};
 use crate::agents::project::Places;
 use crate::core::record::{JobRecord, JobState, is_job_id};
@@ -259,18 +259,19 @@ pub(crate) fn find_tree(cwd: &Path) -> Res<Option<(PathBuf, tree::Tree)>> {
 
 /// The unit prefixes that make a process part of a job. A debug build under `JOBRS_TEST_UNITS` counts test units only, so the
 /// test suite can itself run as a job; a release build ignores the variable.
-fn job_unit_prefixes(ctx: &Ctx) -> &'static [&'static str] {
+fn job_unit_prefixes(ctx: &Ctx) -> Res<Vec<String>> {
     if cfg!(debug_assertions) && ctx.test_units {
-        &[TEST_PREFIX]
+        let own = test_prefix()?;
+        Ok(if own == TEST_PREFIX { vec![own] } else { vec![own, TEST_PREFIX.to_string()] })
     } else {
-        &["job-", TEST_PREFIX]
+        Ok(vec!["job-".to_string(), TEST_PREFIX.to_string()])
     }
 }
 
 /// The job unit named in the text of `/proc/<pid>/cgroup`, if any.
-fn job_unit_in<'a>(cgroup: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+fn job_unit_in<'a>(cgroup: &'a str, prefixes: &[impl AsRef<str>]) -> Option<&'a str> {
     cgroup.lines().flat_map(|l| l.split('/')).find(|part| {
-        part.strip_suffix(".service").is_some_and(|unit| prefixes.iter().any(|p| unit.strip_prefix(p).is_some_and(is_job_id)))
+        part.strip_suffix(".service").is_some_and(|unit| prefixes.iter().any(|p| unit.strip_prefix(p.as_ref()).is_some_and(is_job_id)))
     })
 }
 
@@ -284,7 +285,7 @@ pub fn scoring_inside_job(ctx: &Ctx) -> Res<Option<String>> {
     if cfg!(target_os = "linux") {
         let path = Path::new("/proc/self/cgroup");
         let text = std::fs::read_to_string(path).map_err(|e| crate::core::Error::io("read", path, e))?;
-        if let Some(unit) = job_unit_in(&text, job_unit_prefixes(ctx)) {
+        if let Some(unit) = job_unit_in(&text, &job_unit_prefixes(ctx)?) {
             return refusal(format!("in the unit {unit}"));
         }
     }
