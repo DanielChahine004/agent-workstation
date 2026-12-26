@@ -11,7 +11,7 @@ use super::backend::UNIT_PREFIX_KEY;
 use super::choose::{runner_kind, Kind};
 use super::posix::{Posix, MEMORY_MAX_ENV};
 use super::systemd::{jobs_slice_of, Systemd};
-use super::{cgroup, commit::{self, CodeState}, diskfloor, env, memcheck, notmoved, preflight, quiet, reason, review, sealstat, slots, survivors};
+use super::{cgroup, commit::{self, CodeState}, diskfloor, diskio, env, memcheck, notmoved, preflight, quiet, reason, review, sealstat, slots, survivors};
 use crate::core::config::{config_path, Config};
 use crate::core::record::{JobRecord, JobState, EXPECTED_NO_KEY, EXPECT_FAIL_KEY, LIVE, SCORE_ENV, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
 use crate::core::state::{all_jobs, create_dir_all, open_append, remove_file, write_atomic, FileLock, Mode, State};
@@ -669,7 +669,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         state.update_job(id, |r| {
             r.set("state", "held");
             r.set("blocked", why.clone());
-            for k in ["started", "queued_at", "cgroup", "unit_pid", "gpu_wait", "launched", "note"] {
+            for k in ["started", "queued_at", "cgroup", "unit_pid", "gpu_wait", "launched", "note", diskio::WRITTEN_KEY, diskio::READ_KEY, diskio::SOURCE_KEY, diskio::MISSES_KEY, diskio::UNMEASURED_KEY] {
                 r.set(k, Value::Null);
             }
             for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", slots::HELD_KEY, slots::WAIT_KEY, slots::QUEUED_KEY, notmoved::KEY] {
@@ -946,7 +946,18 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     let mut long = (!rec.get("review").is_some_and(|v| v.is_object()) && !rec.contains(review::UNREVIEWED)).then_some(LongWatch { next: started + ctx.timing.long_run.as_secs_f64(), tries: 0, sent: None });
     // an --on job's processes here are only its ssh client: their use says nothing of the run
     let mut idle = (!is_on).then(|| IdleWatch::new(child.id() as i32));
+    let mut meter = diskio::Meter::new(ctx.be.kind(), &cg, is_on);
+    let (mut sampled, mut persisted): (Option<Instant>, Option<(Instant, diskio::Reading)>) = (None, None);
     let status = loop {
+        // the bytes read and written, kept in the record while the command runs: a runner that is killed leaves its last figure
+        if sampled.is_none_or(|t| t.elapsed() >= diskio::SAMPLE) {
+            sampled = Some(Instant::now());
+            let reading = meter.sample(id).clone();
+            if persisted.as_ref().is_none_or(|(t, last)| t.elapsed() >= diskio::PERSIST && *last != reading) {
+                state.update_job(id, |r| reading.write_to(r))?;
+                persisted = Some((Instant::now(), reading));
+            }
+        }
         if let Some(w) = idle.as_mut().filter(|w| w.looked.elapsed() >= ctx.timing.idle_sample) {
             if let Err(e) = w.look(ctx, id) {
                 crate::core::fallback::used_once(id, "idle mark", e, "no idle mark this round");
@@ -999,7 +1010,9 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     };
     gpu_sample(ctx, id, &mut gpu_hold);
     // the shell has ended; what it started (also outside its process group) ends now, before anything of the job is released
+    meter.sample(id); // processes the command left are still there
     let left_note = end_processes(ctx, id, &cg, on_error.gpu)?;
+    let disk_bytes = meter.sample(id).clone();
     on_error.armed = false; // only now: an error above leaves the guard to try again
     let final_peak = ctx.be.final_peak();
 
@@ -1101,6 +1114,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     state.update_job(id, |r| {
         r.set("state", end_state.clone());
         r.remove(quiet::IDLE_KEY);
+        disk_bytes.write_to(r);
         if let Some(files) = &fetched {
             r.set("fetched", files.clone());
         }

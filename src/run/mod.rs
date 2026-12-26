@@ -8,6 +8,7 @@ pub mod cgroup;
 pub mod commit;
 pub mod control;
 pub mod diskfloor;
+pub mod diskio;
 pub mod diskwarn;
 pub mod env;
 #[cfg(test)]

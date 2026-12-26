@@ -847,3 +847,70 @@ fn a_job_in_a_git_worktree_belongs_to_the_main_checkouts_project() {
     let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap();
     assert_eq!(show["project"], "walnut", "{show}");
 }
+
+/// Python that writes `bytes` to the file `name` in the working folder and waits for the disk (fsync), then sleeps.
+fn writer(name: &str, bytes: u64, then_sleep: u64) -> String {
+    format!("import os,time\nf=open('{name}','wb')\nf.write(bytes({bytes}))\nf.flush()\nos.fsync(f.fileno())\ntime.sleep({then_sleep})")
+}
+
+fn shown(fx: &Fx, id: &str) -> serde_json::Value {
+    serde_json::from_slice(&fx.job(&["show", id]).stdout).unwrap()
+}
+
+/// The expected number is what the job itself writes: 50 MB, plus at most 30 MB of the shell's, log's and runner's own.
+fn written_between(fx: &Fx, id: &str, low: u64, high: u64) {
+    let show = shown(fx, id);
+    let w = show["written_bytes"].as_u64().unwrap_or_else(|| panic!("no written_bytes: {show}"));
+    assert!((low..high).contains(&w), "written {w}: {show}");
+    assert!(show["read_bytes"].is_u64(), "{show}");
+    let text = show["disk_io"].as_str().unwrap_or_else(|| panic!("no disk_io: {show}"));
+    assert!(text.starts_with("written "), "{text}");
+    let source = show["io_source"].as_str().unwrap();
+    assert!(["cgroup", "process_tree"].contains(&source), "{show}");
+    assert_eq!(source == "process_tree", text.contains("process tree") && show["io_misses"].as_str().is_some_and(|m| m.contains("detach")), "{show}");
+}
+
+#[test]
+fn a_job_records_the_bytes_it_wrote() {
+    if common::skip_without_systemd("a_job_records_the_bytes_it_wrote") {
+        return;
+    }
+    let mut fx = Fx::new("io_one");
+    let (o, id) = fx.run(&["--wait"], &["python3", "-c", &writer("big", 50_000_000, 0)]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    written_between(&fx, &id, 50_000_000, 80_000_000);
+}
+
+#[test]
+fn short_lived_processes_are_counted_and_nothing_twice() {
+    if common::skip_without_systemd("short_lived_processes_are_counted_and_nothing_twice") {
+        return;
+    }
+    let mut fx = Fx::new("io_short");
+    let one = writer("part$i", 2_000_000, 0);
+    let script = format!("i=0; while [ $i -lt 25 ]; do i=$((i+1)); python3 -c \"{one}\" || exit 1; done");
+    let (o, id) = fx.run(&["--wait"], &["sh", "-c", &script]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    written_between(&fx, &id, 50_000_000, 80_000_000);
+}
+
+#[test]
+fn a_detached_process_is_counted_as_far_as_it_was_sampled_and_a_running_job_shows_it() {
+    if common::skip_without_systemd("a_detached_process_is_counted_as_far_as_it_was_sampled_and_a_running_job_shows_it") {
+        return;
+    }
+    let mut fx = Fx::new("io_orphan");
+    // the subshell ends at once, so the writer leaves the job's process tree; it lives 4 s more, then the command goes on
+    let script = format!("(python3 -c \"{}\" &); sleep 30", writer("big", 20_000_000, 4));
+    let (o, id) = fx.run(&[], &["sh", "-c", &script]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    // while it runs (past the writer's end, before the next command ends) the record and `job top` hold the figure
+    std::thread::sleep(std::time::Duration::from_secs(12));
+    let show = shown(&fx, &id);
+    assert_eq!(show["state"], "running", "{show}");
+    assert!(show["written_bytes"].as_u64().is_some_and(|w| (20_000_000..40_000_000).contains(&w)), "{show}");
+    let top = text(&fx.job(&["top"]).stdout);
+    assert!(top.contains("WRITTEN") && top.lines().any(|l| l.starts_with(&id) && l.contains("M tree")), "{top}");
+    let status: serde_json::Value = serde_json::from_slice(&fx.job(&["ls", "--json"]).stdout).unwrap();
+    assert!(status.to_string().contains("\"written_bytes\":"), "{status}");
+}

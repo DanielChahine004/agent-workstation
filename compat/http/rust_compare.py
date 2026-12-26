@@ -67,6 +67,8 @@ EXTRA_OK |= {"jobs[].has_ended"}
 EXTRA_OK |= {"jobs[].slot_ask", "jobs[].slot_held", "jobs[].slot_wait", "jobs[].slot_queued_at", "jobs[].idle", "jobs[].idle_note"}
 # why a waiting job stays on this PC (src/run/notmoved.rs): the Python build never recorded it
 EXTRA_OK |= {"jobs[].not_moved"}
+# the bytes a job read and wrote (src/run/diskio.rs): the Python build never recorded them
+EXTRA_OK |= {"jobs[].written_bytes", "jobs[].read_bytes", "jobs[].io_source", "jobs[].io_misses", "jobs[].io_unmeasured"}
 # job run --check --expect-fail (plan/specs/expectfail.md): the Python build has no such flag
 EXTRA_OK |= {"jobs[].expect_fail", "jobs[].expected_no"}
 # the slow parts the Rust server builds so far: `slow_keys` lists these and no others (the golden lists the later stages' too)

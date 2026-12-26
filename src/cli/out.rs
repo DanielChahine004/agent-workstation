@@ -201,8 +201,16 @@ fn fmt_progress(pr: Option<&Value>) -> String {
 const STATE_WIDTH: usize = CHECK_SAID_NO.len();
 
 /// The job table of `job ls` and `job top`.
-pub fn print_jobs(ctx: &Ctx, jobs: &[JobRecord]) -> Res<()> {
-    println!("{} {} {} {} {} {} {} {} GPU  WHY", pad("ID", 17), pad("PROJECT", 18), pad("BY", 20), pad("STATE", STATE_WIDTH), rpad("TIME", 7), rpad("CORES", 5), rpad("MEM", 6), rpad("THR", 3));
+/// Which columns a job table has: `job top` adds the bytes each job wrote.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Columns {
+    List,
+    Top,
+}
+
+pub fn print_jobs(ctx: &Ctx, jobs: &[JobRecord], columns: Columns) -> Res<()> {
+    let written = |cell: String| if columns == Columns::Top { format!("{} ", rpad(&cell, 10)) } else { String::new() };
+    println!("{} {} {} {} {} {} {} {}{} GPU  WHY", pad("ID", 17), pad("PROJECT", 18), pad("BY", 20), pad("STATE", STATE_WIDTH), rpad("TIME", 7), rpad("CORES", 5), rpad("MEM", 6), written("WRITTEN".into()), rpad("THR", 3));
     let now = when::now();
     let get = disk_getter(ctx);
     for j in jobs {
@@ -254,7 +262,7 @@ pub fn print_jobs(ctx: &Ctx, jobs: &[JobRecord]) -> Res<()> {
         }
         let state = if block.is_some() { "blocked".to_string() } else { state_word(j) };
         println!(
-            "{} {} {} {} {} {} {} {} {}  {}{}{}",
+            "{} {} {} {} {} {} {} {}{} {}  {}{}{}",
             pad(j.id(), 17),
             // fallback: a record with no project shows an empty project, as Python
             pad(&clip(j.str("project").unwrap_or(""), 18), 18),
@@ -263,6 +271,7 @@ pub fn print_jobs(ctx: &Ctx, jobs: &[JobRecord]) -> Res<()> {
             rpad(&fmt_dur(j.f64("elapsed")), 7),
             rpad(&cores, 5),
             rpad(&fmt_bytes(j.f64("mem_now")), 6),
+            written(crate::run::diskio::written_cell(j)),
             rpad(&thr, 3),
             if j.bool("gpu") == Some(true) { "yes" } else { "   " },
             notes,
@@ -289,6 +298,13 @@ pub fn ls_row(ctx: &Ctx, j: &JobRecord) -> Value {
     for k in FIELDS {
         // fallback: an absent key or reading shows as JSON null, as Python dict.get returns None
         m.insert(k.to_string(), shown.get(k).cloned().unwrap_or(Value::Null));
+    }
+    // the disk figures, or why there are none, only on a job that has them: never a null or 0 in place of a figure
+    use crate::run::diskio::{MISSES_KEY, READ_KEY, SOURCE_KEY, UNMEASURED_KEY, WRITTEN_KEY};
+    for k in [WRITTEN_KEY, READ_KEY, SOURCE_KEY, MISSES_KEY, UNMEASURED_KEY] {
+        if let Some(v) = shown.get(k) {
+            m.insert(k.to_string(), v.clone());
+        }
     }
     // an --on job also shows where it ran, which commit and which files came back, a --score job its flag, a job registered with
     // --step its step and that step's label, a --after job what it waits for; other rows keep their keys

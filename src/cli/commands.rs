@@ -4,7 +4,7 @@
 use super::args::Parsed;
 use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res};
 use super::held::{self, after_of};
-use super::out::{after_note, expect_note, ls_row, paused_note, print_jobs, py_json, queue_notes, score_note, state_word, unreviewed_note};
+use super::out::{after_note, expect_note, ls_row, Columns, paused_note, print_jobs, py_json, queue_notes, score_note, state_word, unreviewed_note};
 use super::register::{failure_of, mem_submit_hint, register};
 use super::status::{project_now, record_value, stall_note, status, to_json};
 use super::text::{show_on, CHECK_SAID_NO, PASSED_UNEXPECTEDLY, SAID_NO_AS_EXPECTED, SETUP_BROKEN};
@@ -211,7 +211,7 @@ pub fn cmd_ls(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     }
     let st = status(ctx)?;
     if !p.flag("all") {
-        print_jobs(ctx, &st.jobs)?;
+        print_jobs(ctx, &st.jobs, Columns::List)?;
     } else {
         let mut jobs = ctx.jobs()?;
         reconcile(&ctx.state, ctx.be()?, &mut jobs)?;
@@ -225,7 +225,7 @@ pub fn cmd_ls(ctx: &Ctx, p: &Parsed) -> Res<i32> {
             let start = j.f64("started").filter(|x| *x != 0.0).unwrap_or_else(|| j.submitted());
             j.set("elapsed", (end - start).round_ties_even() as i64);
         }
-        print_jobs(ctx, &jobs)?;
+        print_jobs(ctx, &jobs, Columns::List)?;
     }
     if !st.unmanaged.is_empty() {
         let items: Vec<String> =
@@ -291,7 +291,7 @@ pub fn cmd_top(ctx: &Ctx) -> Res<i32> {
     }
     println!();
     let live: Vec<JobRecord> = st.jobs.iter().filter(|j| j.is_live()).cloned().collect();
-    print_jobs(ctx, &live)?;
+    print_jobs(ctx, &live, Columns::Top)?;
     Ok(0)
 }
 
@@ -312,6 +312,9 @@ pub fn cmd_show(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     show_on(&mut j); // the command the user gave; the script made of it is in the log
     if let Some(v) = peaks_view(&j) {
         j.set("memory_peaks", v);
+    }
+    if let Some(line) = crate::run::diskio::describe(&j) {
+        j.set("disk_io", line);
     }
     if let Some(short) = crate::run::commit::short(&j) {
         j.set("commit_short", short);

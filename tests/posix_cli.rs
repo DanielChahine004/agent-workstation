@@ -579,3 +579,14 @@ fn run_options_json_lists_each_option_and_runs_nothing() {
     }
     assert!(!fx.state.join("jobs").exists() || std::fs::read_dir(fx.state.join("jobs")).unwrap().next().is_none(), "nothing registered");
 }
+
+#[test]
+fn a_posix_job_says_its_disk_bytes_are_not_measured() {
+    let mut fx = Fx::new("io", &[("JOB_BACKEND", "posix")]);
+    let (o, id) = fx.run(&["--wait"], &["echo", "no cgroup here"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap();
+    let why = show["disk_io"].as_str().unwrap_or_else(|| panic!("no disk_io: {show}"));
+    assert!(why.starts_with("not measured: ") && why.contains("posix"), "{why}");
+    assert!(show.get("written_bytes").is_none() && show.get("read_bytes").is_none(), "never 0 as a stand-in: {show}");
+}

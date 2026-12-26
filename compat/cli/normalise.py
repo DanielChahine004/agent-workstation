@@ -48,7 +48,7 @@ EPOCH_KEYS = {"submitted", "started", "ended", "t_submit", "t_start", "t_end", "
               "updated", "mtime", "created", "start_time", "end_time"}
 JSON_VOLATILE = EPOCH_KEYS | {
     "pid", "pgid", "ppid", "ts", "time", "elapsed", "dur", "duration", "cpu", "cores", "mem", "peak", "rss",
-    "age", "host", "boot",
+    "age", "host", "boot", "written_bytes", "read_bytes",
 }
 
 
@@ -192,6 +192,8 @@ def _cell_token(name, cell, live):
         raise _UnknownForm("TIME cell %r has no known duration form" % cell)
     if name == "MEM":
         tok, ok = "9U", SIZE_RE.fullmatch(cell)
+    elif name == "WRITTEN":
+        tok, ok = "9U tree", re.fullmatch(SIZE_RE.pattern + " (?:tree|cgrp)", cell)
     elif name in ("CORES", "UNMANAGED"):
         tok, ok = "9.9", re.fullmatch(r"\d+\.\d", cell)
     else:
@@ -222,6 +224,8 @@ def _mask_cells(line, cols, live, shift=0):
 
 
 JOB_COLS = {"TIME": 7, "CORES": 5, "MEM": 6}
+# `top` alone: the bytes each job wrote and their source
+TOP_COLS = {**JOB_COLS, "WRITTEN": 10}
 PROJ_COLS = {"CORES": 6, "MEM": 7, "UNMANAGED": 9}
 STATE_W = 8   # width of the STATE column (`{state:<8}`); a longer word pushes the cells to its right
 
@@ -235,7 +239,7 @@ def _table_lines(lines, ids):
     out, cols, hdr = [], None, None
     for line in lines:
         if line.startswith("ID ") and "PROJECT" in line and "STATE" in line:
-            hdr, cols = line, _cols(line, JOB_COLS)
+            hdr, cols = line, _cols(line, TOP_COLS if "WRITTEN" in line else JOB_COLS)
             out.append(line)
         elif cols is not None and line.strip():
             si = hdr.find("STATE")
