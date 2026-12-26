@@ -64,6 +64,12 @@ pub fn is_hook_ask(req: &Req) -> bool {
     req.method == "POST" && !crate::core::state::is_shadow() && bad_target(req).is_none() && req.path() == super::voice_question::ASK_PATH && local_hook(req) && req.header(VOICE_HEADER).is_none()
 }
 
+/// Is this the wait for the next held question, which the server answers on its own socket (`voice_question::next`), so that a
+/// caller that goes away is seen? The Host rule is that of every GET, the status' among them.
+pub fn is_next_wait(req: &Req) -> bool {
+    req.method == "GET" && bad_target(req).is_none() && req.path() == super::voice_question::NEXT_PATH && host_ok(req.header("Host").unwrap_or("")) && req.header(VOICE_HEADER).is_none() // fallback: a request with no Host header has an empty one, which is refused
+}
+
 /// Does the server read this request's body? Only a POST that passed the Host and CSRF checks and holds a body of the size its
 /// route takes: a client that stalls its body is never waited for by a request that would be refused (job.py `post`: the checks
 /// come before `read_body`). The body of any other request is left unread and the connection closes after the answer.
@@ -152,6 +158,13 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         "/map.js" => asset_reply(req, &a.map_js.body, &a.map_js.etag, "text/javascript; charset=utf-8", "no-cache", true, &[]),
         "/sw.js" => asset_reply(req, &a.sw_js.body, &a.sw_js.etag, "text/javascript; charset=utf-8", "no-cache", true, &[("Service-Worker-Allowed", "/")]),
         "/api/status" => status(app, req),
+        super::voice_question::NEXT_PATH => {
+            let mut caller = super::voice_question::Captured::default();
+            match super::voice_question::next(app, req, &mut caller) {
+                Ok(()) => caller.0.expect("a caller that stays is always answered"),
+                Err(e) => Out::text(500, &format!("the reply could not be kept: {e}")),
+            }
+        }
         "/api/voice-acts" => super::voice_act::list(app, req), // the acts voice waits to run: the Map's card
         p if p.starts_with("/api/connector/pending/") => super::voice_act::pending_route(app, req, p), // the connector's guard, not the page's
         "/api/routes" => Out::json(200, &super::route_list::to_json_for(app.ctx.cfg.voice_acts_need_tap)).header("Cache-Control", "no-cache"),

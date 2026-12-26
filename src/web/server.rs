@@ -5,7 +5,7 @@
 use crate::core::testrun::{self, Outside};
 use super::http::{finish, Out, Req, Resp};
 use super::pyurl::{normalise_target, py_int, py_repr, reason};
-use super::routes::{handle, is_hook_ask, wants_body};
+use super::routes::{handle, is_hook_ask, is_next_wait, wants_body};
 use super::sample::{Sample, Sampler};
 use super::timers::{Schedule, Timer, Timers, TICK_S};
 use super::App;
@@ -263,6 +263,13 @@ fn serve_conn(app: &Arc<App>, stream: TcpStream) -> std::io::Result<()> {
             return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::voice_question::ask(app, &req, &mut caller)))
                 // fallback: a panicking handler closes the connection; the panic message is logged and the hook shows the selector
                 .unwrap_or_else(|_| Err(std::io::Error::other("the ask handler panicked")));
+        }
+        // so is the wait for the next held question: a caller that goes away must free its place
+        if is_next_wait(&req) {
+            let mut caller = SocketCaller { s: &mut w, req: &req };
+            return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::voice_question::next(app, &req, &mut caller)))
+                // fallback: a panicking handler closes the connection; the panic message is logged
+                .unwrap_or_else(|_| Err(std::io::Error::other("the next-question handler panicked")));
         }
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(app, &req)))
             // fallback: a panicking handler answers 500 naming the cause; the panic message is logged

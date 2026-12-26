@@ -39,6 +39,9 @@ const fn p(path: &'static str, weight: &'static str, purpose: &'static str, body
 const fn pq(path: &'static str, weight: &'static str, purpose: &'static str, query: &'static [&'static str], example: &'static str) -> Route {
     Route { method: "POST", path, kind: "action", weight, purpose, body: &[], query, example, probe: "" }
 }
+const fn gq(path: &'static str, purpose: &'static str, query: &'static [&'static str], example: &'static str) -> Route {
+    Route { method: "GET", path, kind: "view", weight: "light", purpose, body: &[], query, example, probe: "" }
+}
 /// A GET that voice must not reach through `run`: the connector's own read, or a page route that answers only the page.
 const fn gn(path: &'static str, purpose: &'static str, example: &'static str) -> Route {
     Route { method: "GET", path, kind: "view", weight: "never", purpose, body: &[], query: &[], example, probe: "" }
@@ -72,6 +75,7 @@ pub static ROUTES: &[Route] = &[
     g("/api/routes", "view", "This list: every route the dashboard serves.", "/api/routes"),
     g("/api/versions", "view", "The Versions page: releases with forks, the version in use, the update mode.", "/api/versions"),
     g("/api/status", "view", "The whole dashboard state: jobs, sessions, machine, gauges.", "/api/status"),
+    gq("/api/voice-question/next", "Wait for the next question held for voice: the status' held entries once one was asked after `after`, 204 after `wait` seconds (0 to 50).", &["wait", "after"], "/api/voice-question/next"),
     g("/api/apps", "view", "The Apps tab's tiles: link tiles, then folder apps.", "/api/apps"),
     g("/api/addons", "view", "The inject scripts and service workers of the installed add-on apps.", "/api/addons"),
     g("/api/app-preview/<slug>", "asset", "The preview picture of a link tile.", "/api/app-preview/none"),

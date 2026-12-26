@@ -15,6 +15,9 @@
 //!    use the same id. The page only: voice may not. A process of the same user could
 //!    forge the request or the inbox line; that is out of scope. Such a question is marked `local` in `questions.open` (the page draws
 //!    answer buttons for it) and also takes a typed answer that is no option (AskUserQuestion's `Other`).
+//! 4. `GET /api/voice-question/next?wait=N&after=T` ([`next`]) answers 200 `{"open": [the status' held entries]}` once a question
+//!    that waits for its answer was asked after `after`, else 204 after `wait` seconds. At most [`WAITERS_MAX`] requests wait at
+//!    once, each on its connection's own thread, asleep on the condition variable an ask signals; the next one is refused with 429.
 
 use super::connector::{answer, ask_holds, tap_switch};
 use super::http::{Out, Req};
@@ -27,8 +30,9 @@ use crate::core::tap_only::needs_tap;
 use crate::core::when;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How often a held ask looks at the clock and whether its caller is still there.
 const SLICE: Duration = Duration::from_millis(200);
@@ -43,6 +47,11 @@ const PAGE_CONTEXT: &str = "Answered through the dashboard page, not in the Clau
 
 pub const ASK_PATH: &str = "/api/voice-question/ask";
 pub const ANSWER_ROUTE: &str = "/api/voice-question/<id>/answer";
+pub const NEXT_PATH: &str = "/api/voice-question/next";
+/// The longest `wait` of [`next`], in seconds.
+const NEXT_WAIT_MAX_S: u8 = 50;
+/// How many [`next`] requests may wait at once.
+const WAITERS_MAX: usize = 8;
 /// How long an ask is held for the voice answer.
 const WAIT_S: u64 = 120;
 // room for several typed answers of FREE_TEXT_MAX characters, escaped in JSON
@@ -125,11 +134,33 @@ pub struct Held {
     pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
     asks: Mutex<HashMap<String, Ask>>,
     changed: Condvar,
+    /// How many [`next`] requests now wait.
+    waiters: AtomicUsize,
 }
 
 impl Held {
     pub fn new(tap_wait: Duration) -> Held {
-        Held { wait: Duration::from_secs(WAIT_S), tap_wait, clock: Arc::new(when::now), asks: Mutex::default(), changed: Condvar::new() }
+        Held { wait: Duration::from_secs(WAIT_S), tap_wait, clock: Arc::new(when::now), asks: Mutex::default(), changed: Condvar::new(), waiters: AtomicUsize::new(0) }
+    }
+
+    /// How many [`next`] requests now wait.
+    pub fn waiting(&self) -> usize {
+        self.waiters.load(Ordering::SeqCst)
+    }
+
+    /// A place among the waiting requests, or None when all [`WAITERS_MAX`] are taken.
+    fn place(&self) -> Option<Place<'_>> {
+        self.waiters.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < WAITERS_MAX).then_some(n + 1)).ok()?; // fallback: no free place is None, which `next` refuses with 429
+        Some(Place(&self.waiters))
+    }
+}
+
+/// One waiting request's place, given back when dropped.
+struct Place<'a>(&'a AtomicUsize);
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -162,7 +193,7 @@ fn question_ok(q: &Value) -> bool {
 }
 
 /// What the ask's body and the switches say: the reply to give at once, or the new ask.
-fn accept(app: &Arc<App>, req: &Req) -> Result<(String, Ask), Out> {
+fn accept(app: &Arc<App>, req: &Req) -> Result<(String, Accepted), Out> {
     let p: Value = match serde_json::from_slice(&req.body) {
         Ok(p) => p,
         Err(_) => return Err(no(400, "bad json")), // fallback: a body that is not JSON is refused with 400, never read as something else
@@ -181,9 +212,17 @@ fn accept(app: &Arc<App>, req: &Req) -> Result<(String, Ask), Out> {
     }
     let id = new_id().map_err(|e| no(500, &e))?;
     let held = &app.voice_q;
-    let asked = (held.clock)();
-    let wait = if tap { held.tap_wait } else { held.wait };
-    Ok((id, Ask { session: session.into(), tool_use_id: tool_use_id.into(), questions: questions.clone(), asked, until: asked + wait.as_secs_f64(), tap, phase: Phase::Waiting }))
+    let hold = if tap { held.tap_wait } else { held.wait };
+    Ok((id, Accepted { session: session.into(), tool_use_id: tool_use_id.into(), questions: questions.clone(), hold, tap }))
+}
+
+/// An ask that passed the checks, not yet held.
+struct Accepted {
+    session: String,
+    tool_use_id: String,
+    questions: Vec<Value>,
+    hold: Duration,
+    tap: bool,
 }
 
 /// The hook's request: holds it until an answer, "Show it there now", the end of the hold or the caller's going away. The
@@ -195,10 +234,14 @@ pub fn ask(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Resul
     };
     let held = &app.voice_q;
     let mut asks = held.asks.lock().expect("voice question lock");
-    purge(&mut asks, new.asked);
+    let asked = (held.clock)();
+    let Accepted { session, tool_use_id, questions, hold, tap } = new;
+    let new = Ask { session, tool_use_id, questions, asked, until: asked + hold.as_secs_f64(), tap, phase: Phase::Waiting };
+    purge(&mut asks, asked);
     // a tool use asked again replaces its finished entry
     asks.retain(|_, a| !(a.session == new.session && a.tool_use_id == new.tool_use_id && matches!(a.phase, Phase::Done { .. })));
     asks.insert(id.clone(), new);
+    held.changed.notify_all(); // the requests in `next`
     app.wake();
     loop {
         let a = &asks[&id];
@@ -478,24 +521,40 @@ pub fn add_open(app: &App, open: &mut Vec<Value>, agents: &[Value]) -> Vec<Value
             Phase::Released | Phase::Done { .. } => continue,
         };
         open.retain(|e| !(e["session"].as_str() == Some(a.session.as_str()) && e["id"].as_str() == Some(a.tool_use_id.as_str())));
-        let url = agents.iter().find(|x| x["id"].as_str() == Some(a.session.as_str())).and_then(|x| x.get("open_url")).cloned().unwrap_or(Value::Null); // fallback: a session with no link shows null, as the other entries
-        let mut e = json!({"id": id, "session": a.session, "agent": name_of(agents, &a.session), "open_url": url, "t": a.asked,
-                           "questions": a.questions.iter().map(shaped).collect::<Vec<_>>()});
-        if a.tap {
-            e["tap"] = json!(true);
-        }
         match done {
             Some(d) => {
+                let mut e = entry(id, a, agents);
                 e["done"] = d;
                 answered.push(e);
             }
-            None => {
-                e["voice_until"] = json!(a.until);
-                open.push(e);
-            }
+            None => open.push(held_entry(id, a, agents)),
         }
     }
     drop(asks);
+    finish_open(app, open);
+    answered
+}
+
+/// What the status says of one ask.
+fn entry(id: &str, a: &Ask, agents: &[Value]) -> Value {
+    let url = agents.iter().find(|x| x["id"].as_str() == Some(a.session.as_str())).and_then(|x| x.get("open_url")).cloned().unwrap_or(Value::Null); // fallback: a session with no link shows null, as the other entries
+    let mut e = json!({"id": id, "session": a.session, "agent": name_of(agents, &a.session), "open_url": url, "t": a.asked,
+                       "questions": a.questions.iter().map(shaped).collect::<Vec<_>>()});
+    if a.tap {
+        e["tap"] = json!(true);
+    }
+    e
+}
+
+/// The entry of a held ask.
+fn held_entry(id: &str, a: &Ask, agents: &[Value]) -> Value {
+    let mut e = entry(id, a, agents);
+    e["voice_until"] = json!(a.until);
+    e
+}
+
+/// Marks the entries of local sessions and orders the list by ask time.
+fn finish_open(app: &App, open: &mut [Value]) {
     // a local agent has no app: the page draws answer buttons for its questions
     let home = provider::local_home(app.ctx.state.dir());
     for e in open.iter_mut() {
@@ -504,5 +563,71 @@ pub fn add_open(app: &App, open: &mut Vec<Value>, agents: &[Value]) -> Vec<Value
         }
     }
     open.sort_by(|a, b| a["t"].as_f64().unwrap_or(0.0).total_cmp(&b["t"].as_f64().unwrap_or(0.0))); // fallback: a question always has a time
-    answered
+}
+
+/// `wait` of [`next`]: whole seconds, at most [`NEXT_WAIT_MAX_S`].
+#[derive(Clone, Copy)]
+struct WaitSecs(u8);
+
+/// `after` of [`next`]: seconds since 1970.
+#[derive(Clone, Copy)]
+struct After(f64);
+
+fn next_params(req: &Req) -> Result<(WaitSecs, After), Out> {
+    let wait = match req.param("wait") {
+        None => WaitSecs(0),
+        Some(s) => match s.parse::<u8>() {
+            Ok(n) if n <= NEXT_WAIT_MAX_S => WaitSecs(n),
+            _ => return Err(no(400, &format!("wait must be whole seconds from 0 to {NEXT_WAIT_MAX_S}, not {s:?}"))),
+        },
+    };
+    let after = match req.param("after") {
+        None => After(0.0),
+        Some(s) => match s.parse::<f64>() {
+            Ok(t) if t.is_finite() => After(t),
+            _ => return Err(no(400, &format!("after must be a number of seconds since 1970, not {s:?}"))),
+        },
+    };
+    Ok((wait, after))
+}
+
+/// `GET /api/voice-question/next`: replies as soon as a question that waits for its answer was asked after `after`, at the end of
+/// `wait` with 204, and not at all once the caller has gone. The request has passed the status' checks (`routes`). The error is
+/// that of writing the reply.
+pub fn next(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Result<()> {
+    let (WaitSecs(wait), After(after)) = match next_params(req) {
+        Ok(x) => x,
+        Err(out) => return caller.deliver(out),
+    };
+    let end = Instant::now() + Duration::from_secs(wait.into());
+    let held = &app.voice_q;
+    let mut place = None;
+    let mut asks = held.asks.lock().expect("voice question lock");
+    let out = loop {
+        let now = (held.clock)();
+        let waits = |a: &Ask| matches!(a.phase, Phase::Waiting) && a.until > now;
+        if asks.values().any(|a| waits(a) && a.asked > after) {
+            let agents = sampled_agents(app);
+            let mut open: Vec<Value> = asks.iter().filter(|(_, a)| waits(a)).map(|(id, a)| held_entry(id, a, &agents)).collect();
+            finish_open(app, &mut open);
+            break answer(200, json!({"open": open}));
+        }
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break Out::new(204, "", "text/plain");
+        }
+        if place.is_none() {
+            place = held.place();
+            if place.is_none() {
+                break no(429, &format!("{WAITERS_MAX} requests already wait for a question"));
+            }
+        } else if caller.gone() {
+            return Ok(());
+        }
+        // an ask wakes this at once; the slice is only for seeing a caller that went away
+        asks = held.changed.wait_timeout(asks, left.min(SLICE)).expect("voice question lock").0;
+    };
+    drop(asks);
+    drop(place);
+    caller.deliver(out)
 }
