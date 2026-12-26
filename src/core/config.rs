@@ -982,8 +982,8 @@ mod tests {
 
     #[test]
     fn slots_are_tables_with_a_count_and_one_path_per_slot() {
-        assert!(cfg(None, &[]).unwrap().slots.is_empty());
-        let c = cfg(Some("[slots.build]\ncount = 2\npaths = [\"~/a\", \"/b\"]\n[slots.gpu-2]\ncount = 1\n"), &[("HOME", "/h")]).unwrap();
+        assert!(cfg(None, &[HOME]).unwrap().slots.is_empty());
+        let c = cfg(Some("[slots.build]\ncount = 2\npaths = [\"~/a\", \"/b\"]\n[slots.gpu-2]\ncount = 1\n"), &[HOME]).unwrap();
         let build = &c.slots[&SlotName::parse("build").unwrap()];
         assert_eq!((build.count, build.paths.clone()), (2, vec![PathBuf::from("/h/a"), PathBuf::from("/b")]));
         assert_eq!(SlotName::parse("gpu-2").unwrap().env_var(), "JOB_SLOT_GPU_2");
@@ -995,7 +995,7 @@ mod tests {
             ("[slots.Build]\ncount = 1\n", "bad slot name"),
             ("[slots.a-b]\ncount = 1\n[slots.a_b]\ncount = 1\n", "same variable"),
         ] {
-            let e = cfg(Some(bad), &[]).unwrap_err().to_string();
+            let e = cfg(Some(bad), &[HOME]).unwrap_err().to_string();
             assert!(e.contains(says), "{bad}: {e}");
         }
     }

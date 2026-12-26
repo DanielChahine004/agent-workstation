@@ -192,7 +192,7 @@ fn a_job_stopped_while_it_waits_leaves_the_queue() {
     fx.waits(&b, &a);
     fx.waits(&c, "build slot");
     assert!(fx.job(&["stop", &b]).status.success());
-    assert_eq!(fx.wait(&b, "stopped", |r| r["state"] == "stopped")["note"], "stopped from slots-test while waiting for a slot");
+    assert_eq!(fx.wait(&b, "stopped", |r| r["state"] == "stopped")["note"], "stopped while waiting for a slot");
     fx.end("a");
     fx.started(&c);
 }
