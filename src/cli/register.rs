@@ -579,8 +579,11 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     let (hold, gpu) = (p.flag("hold"), p.flag("gpu"));
     let on_name = p.val("on").filter(|o| !o.is_empty()).map(String::from);
-    if on_name.is_none() && (p.val("code").is_some() || !p.all("fetch").is_empty() || p.val("fetch_to").is_some() || p.flag("share") || p.val("gpu_mem").is_some()) {
-        return die("job run: --code, --fetch, --fetch-to, --share and --gpu-mem only go with --on MACHINE");
+    if on_name.is_none() && (p.val("code").is_some() || p.val("fetch_to").is_some() || p.flag("share") || p.val("gpu_mem").is_some()) {
+        return die("job run: --code, --fetch-to, --share and --gpu-mem only go with --on MACHINE");
+    }
+    if on_name.is_some() && p.flag("here") {
+        return die("job run: --here and --on contradict: one keeps the job on this PC, the other runs it on a machine");
     }
     // the machine's limits refuse the job here, before the retry guard and any ssh call
     let machine = match &on_name {
@@ -850,6 +853,15 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
                 rec.set(key, json!(dirs));
             }
         }
+    }
+    for k in ["here", "timing"] {
+        if p.flag(k) {
+            rec.set(k, true);
+        }
+    }
+    // what a job here would bring back if it moved (`notmoved`); an --on job's `fetch` is among `on_rec`
+    if on_name.is_none() && !p.all("fetch").is_empty() {
+        rec.set("fetch", json!(p.all("fetch")));
     }
     if let Some(found) = sealed {
         rec.set(lockout::HIDDEN, json!(found.folders));

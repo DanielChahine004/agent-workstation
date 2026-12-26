@@ -63,6 +63,8 @@ EXTRA_OK |= {"jobs[].commit", "jobs[].dirty", "jobs[].commit_why", "jobs[].commi
 EXTRA_OK |= {"jobs[].has_ended"}
 # named slots and the idle mark (src/run/slots.rs, src/run/quiet.rs): the Python build had neither
 EXTRA_OK |= {"jobs[].slot_ask", "jobs[].slot_held", "jobs[].slot_wait", "jobs[].slot_queued_at", "jobs[].idle", "jobs[].idle_note"}
+# why a waiting job stays on this PC (src/run/notmoved.rs): the Python build never recorded it
+EXTRA_OK |= {"jobs[].not_moved"}
 # the slow parts the Rust server builds so far: `slow_keys` lists these and no others (the golden lists the later stages' too)
 SLOW_BUILT = {"auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth"}
 DROPPED_STATUS = {"approvals", "approvals_skipped", "calendar", "scheduled", "workflows", "connector", "voice"}

@@ -253,6 +253,9 @@ pub fn print_jobs(ctx: &Ctx, jobs: &[JobRecord]) -> Res<()> {
             // fallback: a record with no why shows nothing
             clip(j.str("why").unwrap_or(""), 60),
         );
+        if let Some(line) = crate::run::notmoved::line(j) {
+            println!("{}{line}", " ".repeat(18));
+        }
     }
     Ok(())
 }
@@ -272,7 +275,7 @@ pub fn ls_row(ctx: &Ctx, j: &JobRecord) -> Value {
     }
     // an --on job also shows where it ran, which commit and which files came back, a --score job its flag, a job registered with
     // --step its step and that step's label, a --after job what it waits for; other rows keep their keys
-    for k in ["on", "code", "fetched", "score", "step", "step_short", "after_wait", "disk_wait", "slot_ask", "slot_held", "slot_wait", "idle", crate::run::diskfloor::FORCE_KEY, crate::run::review::UNREVIEWED] {
+    for k in ["on", "code", "fetched", "score", "step", "step_short", "after_wait", "disk_wait", crate::run::notmoved::KEY, "slot_ask", "slot_held", "slot_wait", "idle", crate::run::diskfloor::FORCE_KEY, crate::run::review::UNREVIEWED] {
         if let Some(v) = j.get(k) {
             m.insert(k.to_string(), v.clone());
         }

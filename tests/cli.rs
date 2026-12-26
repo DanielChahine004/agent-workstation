@@ -105,6 +105,38 @@ fn run_wait_in_a_real_unit_then_show_logs_and_ls() {
     assert_eq!(row, format!("{id}  done      [{PROJ}] echo  cli test\n"));
 }
 
+/// What `not_moved` reads is on the record: a job that is only held, so no unit starts.
+#[test]
+fn here_timing_and_fetch_are_recorded_without_on() {
+    let mut fx = Fx::new("here");
+    let (o, id) = fx.run(&["--hold", "--here", "--timing", "--fetch", "r*.json"], &["true"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let show: serde_json::Value = serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap();
+    assert_eq!((show["here"].as_bool(), show["timing"].as_bool()), (Some(true), Some(true)), "{show}");
+    assert_eq!(show["fetch"], serde_json::json!(["r*.json"]));
+}
+
+/// The record of a job waiting for memory or the GPU: `ls` shows its line under it, in the table and in the short list.
+#[test]
+fn ls_shows_why_a_waiting_job_stays_here() {
+    let mut fx = Fx::new("ls_stays");
+    let (o, id) = fx.run(&["--hold"], &["true"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let file = fx.state.join("jobs").join(format!("{id}.json"));
+    let mut rec: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    // queued for the GPU; this test's own process stands for its runner
+    for (k, v) in [("state", serde_json::json!("queued")), ("gpu", serde_json::json!(true)), ("unit_pid", serde_json::json!(std::process::id())), ("not_moved", serde_json::json!({"t": 1.0, "line": "stays here: no --fetch"}))] {
+        rec[k] = v;
+    }
+    std::fs::write(&file, rec.to_string()).unwrap();
+    for args in [&["ls"][..], &["ls", "--by", "cli-test"][..]] {
+        let out = text(&fx.job(args).stdout);
+        assert!(out.contains("stays here: no --fetch"), "{args:?}: {out}");
+    }
+    let json: serde_json::Value = serde_json::from_slice(&fx.job(&["ls", "--json"]).stdout).unwrap();
+    assert_eq!(json[0]["not_moved"]["line"], "stays here: no --fetch", "{json}");
+}
+
 #[test]
 fn a_failing_check_exits_with_its_code_and_says_why() {
     if common::skip_without_systemd("a_failing_check_exits_with_its_code_and_says_why") {

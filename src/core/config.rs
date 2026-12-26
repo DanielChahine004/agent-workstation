@@ -110,6 +110,9 @@ pub struct Config {
     pub slots: Slots,
     /// The VPN whose uptime the dashboard shows (`[vpn]`); none means nothing is read and nothing is shown.
     pub vpn: Option<VpnConfig>,
+    /// Each job waiting on this PC records why it would not move to the cluster (`[autoon] reasons`, default true;
+    /// `run::notmoved`).
+    pub autoon_reasons: bool,
     /// A job that ends in time may pass a waiter that cannot start yet (`run::backfill`); false: strict first come first served.
     pub backfill: bool,
     /// A job is sized at 1.25 x the most its last runs held (`run::memcheck::need`); false: at `--mem`, else the older estimate.
@@ -351,7 +354,7 @@ impl Config {
             None => toml::Table::new(),
         };
         for k in table.keys() {
-            if !KEYS.iter().any(|(name, ..)| name == k) && k != "project_labels" && k != "project_aliases" && k != "loop" && k != "vpn" && k != "slots" {
+            if !KEYS.iter().any(|(name, ..)| name == k) && k != "project_labels" && k != "project_aliases" && k != "loop" && k != "vpn" && k != "slots" && k != "autoon" {
                 return Err(Error::Config(format!("unknown key `{k}` in {file_name}")));
             }
         }
@@ -449,6 +452,7 @@ impl Config {
             voice_call_url: t.str("voice_call_url")?,
             vpn: vpn_table(&table, file_name)?,
             slots: slots_table(&table, &home, file_name)?,
+            autoon_reasons: autoon_table(&table, file_name)?,
             // fallback: optional config key: absent means its documented default (on)
             backfill: t.bool("backfill")?.unwrap_or(true),
             // fallback: optional config key: absent means its documented default (on)
@@ -580,6 +584,20 @@ fn slots_table(table: &toml::Table, home: &Path, file_name: &str) -> Result<Slot
         slots.insert(slot, SlotDef { count, paths });
     }
     Ok(slots)
+}
+
+/// `[autoon]`: `reasons = true|false` (default true); any other key, or a value of the wrong kind, is an error.
+fn autoon_table(table: &toml::Table, file_name: &str) -> Result<bool> {
+    let bad = |m: &str| Error::Config(format!("[autoon] in {file_name}: {m}"));
+    let mut reasons = true;
+    let Some(v) = table.get("autoon") else { return Ok(reasons) };
+    for (k, v) in v.as_table().ok_or_else(|| bad("must be a table"))? {
+        match k.as_str() {
+            "reasons" => reasons = v.as_bool().ok_or_else(|| bad("`reasons` must be true or false"))?,
+            other => return Err(bad(&format!("unknown key `{other}`"))),
+        }
+    }
+    Ok(reasons)
 }
 
 /// A table of text values (`[project_labels]`, `[project_aliases]`) in file order; absent means empty, anything else is an error naming the key.
@@ -997,6 +1015,15 @@ mod tests {
         ] {
             let e = cfg(Some(bad), &[HOME]).unwrap_err().to_string();
             assert!(e.contains(says), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn autoon_reasons_are_on_unless_switched_off() {
+        assert!(cfg(None, &[HOME]).unwrap().autoon_reasons);
+        assert!(!cfg(Some("[autoon]\nreasons = false\n"), &[HOME]).unwrap().autoon_reasons);
+        for bad in ["[autoon]\nreasons = \"no\"", "[autoon]\nmove = true", "autoon = 1"] {
+            assert!(cfg(Some(bad), &[HOME]).unwrap_err().to_string().contains("[autoon]"), "{bad}");
         }
     }
 

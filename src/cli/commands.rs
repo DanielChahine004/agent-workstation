@@ -169,11 +169,12 @@ fn select_jobs(ctx: &Ctx, since: Option<&str>, by: Option<&str>, project: Option
 pub fn cmd_ls(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let (since, by, project, as_json) = (p.val("since"), p.val("by"), p.val("project"), p.flag("json"));
     if as_json || since.is_some() || by.is_some() || project.is_some() {
-        let rows: Vec<Value> = select_jobs(ctx, since, by, project)?.iter().map(|j| ls_row(ctx, j)).collect();
+        let jobs = select_jobs(ctx, since, by, project)?;
+        let rows: Vec<Value> = jobs.iter().map(|j| ls_row(ctx, j)).collect();
         if as_json {
             println!("{}", py_json(&Value::Array(rows), None));
         } else {
-            for r in &rows {
+            for (r, job) in rows.iter().zip(&jobs) {
                 let r = JobRecord::from_value(r.clone())?;
                 let blocked = r.str("blocked").filter(|b| !b.is_empty());
                 let word = if blocked.is_some() { "blocked".to_string() } else { state_word(&r) };
@@ -199,6 +200,9 @@ pub fn cmd_ls(ctx: &Ctx, p: &Parsed) -> Res<i32> {
                     // fallback: a job with no why shows nothing
                     r.str("why").unwrap_or("")
                 );
+                if let Some(line) = crate::run::notmoved::line(job) {
+                    println!("{}{line}", " ".repeat(18));
+                }
             }
         }
         return Ok(0);

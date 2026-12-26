@@ -10,7 +10,7 @@ use super::backend::UNIT_PREFIX_KEY;
 use super::choose::{runner_kind, Kind};
 use super::posix::{Posix, MEMORY_MAX_ENV};
 use super::systemd::{jobs_slice_of, Systemd};
-use super::{cgroup, commit::{self, CodeState}, diskfloor, env, memcheck, preflight, quiet, reason, review, sealstat, slots, survivors};
+use super::{cgroup, commit::{self, CodeState}, diskfloor, env, memcheck, notmoved, preflight, quiet, reason, review, sealstat, slots, survivors};
 use crate::core::config::{config_path, Config};
 use crate::core::record::{JobRecord, JobState, LIVE, SCORE_ENV, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
 use crate::core::state::{create_dir_all, open_append, remove_file, write_atomic, FileLock, Mode, State};
@@ -51,6 +51,10 @@ pub struct Timing {
     pub idle_sample: Duration,
     /// How long a job's processes use under 1 % of a core before it is marked idle.
     pub idle_after: Duration,
+    /// A job that has waited this long for memory or the GPU records why it stays here (`notmoved`)...
+    pub reason_after: Duration,
+    /// ...and again at most this often.
+    pub reason_every: Duration,
 }
 
 impl Default for Timing {
@@ -66,6 +70,8 @@ impl Default for Timing {
             long_run: review::LONG,
             idle_sample: Duration::from_secs(10),
             idle_after: Duration::from_secs(180),
+            reason_after: Duration::from_secs(120),
+            reason_every: Duration::from_secs(300),
         }
     }
 }
@@ -628,7 +634,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             for k in ["started", "queued_at", "cgroup", "unit_pid", "gpu_wait", "launched", "note"] {
                 r.set(k, Value::Null);
             }
-            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", slots::HELD_KEY, slots::WAIT_KEY, slots::QUEUED_KEY] {
+            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", slots::HELD_KEY, slots::WAIT_KEY, slots::QUEUED_KEY, notmoved::KEY] {
                 r.remove(k);
             }
         })?;
@@ -645,6 +651,17 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     // an --on job holds only its ssh client here: no PC memory check
     let on_name = rec.str("on").filter(|o| !o.is_empty()).map(String::from);
     let is_on = on_name.is_some();
+    // asked on every turn of the memory and GPU waits: stop requested? On the way, why the job stays on this PC
+    let watch = std::cell::RefCell::new(notmoved::Watch::new(ctx.timing.reason_after, ctx.timing.reason_every));
+    let stopped = || {
+        if !is_on {
+            if let Err(e) = watch.borrow_mut().tick(ctx.cfg, state, id, envmap.get("PATH").map(String::as_str)) {
+                // fallback: the job goes on waiting; only its line about moving is missing
+                crate::core::fallback::used("not-moved reason", format!("{id}: {e}"), "no reason recorded this time");
+            }
+        }
+        stop.is_set()
+    };
     // the disk floor before the waits, and again after them: a job under it takes no memory claim and no GPU
     let (stated, reserved, gpu_lock, claims) = loop {
         if !wait_for_disk(ctx, id, &rec, stop)? {
@@ -684,7 +701,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             }
         }
         // before the GPU queue: never hold the GPU while waiting for memory
-        let mem_wait = if is_on { Some((memcheck::StatedNeed(on::ON_MEM), memcheck::Reservation(on::ON_MEM))) } else { memcheck::wait_for_memory(state, ctx.be, ctx.probe, id, &rec, ctx.cfg.backfill, memcheck::SizeRule::of(ctx.cfg), &|| stop.is_set(), ctx.timing.mem_wait)? };
+        let mem_wait = if is_on { Some((memcheck::StatedNeed(on::ON_MEM), memcheck::Reservation(on::ON_MEM))) } else { memcheck::wait_for_memory(state, ctx.be, ctx.probe, id, &rec, ctx.cfg.backfill, memcheck::SizeRule::of(ctx.cfg), &stopped, ctx.timing.mem_wait)? };
         let (stated, reserved) = match mem_wait {
             Some(n) => n,
             None => {
@@ -720,7 +737,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
                 r.set("cgroup", cg.clone());
                 r.set("unit_pid", pid);
             };
-            match wait_for_gpu(state, ctx.be, ctx.probe, id, &mark, &|| stop.is_set(), ctx.timing.gpu_poll)? {
+            match wait_for_gpu(state, ctx.be, ctx.probe, id, &mark, &stopped, ctx.timing.gpu_poll)? {
                 Turn::Taken(l) => gpu_lock = Some(l),
                 Turn::Stopped => {
                     let note = stop_note(state, id, "while queued for the GPU")?;
@@ -775,6 +792,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             r.remove("mem_admitted");
             r.remove("mem_claim");
             r.remove("backfill_start");
+            r.remove(notmoved::KEY);
             // what was paused before now is no part of the run (a holder's end, an overrun)
             if let Some(p) = r.get("paused_sec").cloned() {
                 r.set("paused_before_start", p);
@@ -1139,6 +1157,8 @@ mod tests {
             kill_after: Duration::from_millis(400),
             watch_every: Duration::from_millis(100),
             gpu_sample: Duration::from_millis(50),
+            reason_after: Duration::from_millis(100),
+            reason_every: Duration::from_millis(100),
         }
     }
 
@@ -1576,6 +1596,23 @@ mod tests {
         assert_eq!(r.state(), "done");
         assert!(!r.contains("mem_wait"), "the reason is cleared: {}", r.to_text());
         assert_eq!(r.i64("mem_need"), Some(512 << 20));
+    }
+
+    #[test]
+    fn a_job_waiting_for_memory_records_why_it_stays_here_until_it_starts() {
+        let f = std::sync::Arc::new(fx("exec_not_moved"));
+        f.fake.held.store(11800 << 20, SeqCst);
+        f.submit(A, "echo go", json!({"mem_limit": "512M"}));
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
+        wait_until("the reason", || f.rec(A).contains(notmoved::KEY));
+        let r = f.rec(A);
+        assert_eq!(notmoved::line(&r), Some("stays here: no --fetch"), "{}", r.to_text());
+        f.fake.held.store(10 << 30, SeqCst);
+        t.join().unwrap();
+        let r = f.rec(A);
+        assert_eq!(r.state(), "done");
+        assert!(!r.contains(notmoved::KEY), "a job that started has no reason: {}", r.to_text());
     }
 
     /// The fault of a whole-cap job that waited for ever: the only memory "held" was that of jobs still waiting (itself

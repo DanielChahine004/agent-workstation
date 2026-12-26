@@ -33,7 +33,7 @@ pub enum CodeState {
 }
 
 /// `git -C cwd args`, found on `path` (None: this process's PATH) and given up on after [`GIT_LIMIT`].
-fn git(cwd: &Path, path: Option<&str>, args: &[&str]) -> Result<proc::Out, String> {
+pub(crate) fn git(cwd: &Path, path: Option<&str>, args: &[&str]) -> Result<proc::Out, String> {
     let mut c = Command::new("git");
     // answer for `cwd`, not for a repository a caller's hook points at, and leave the index as it is
     c.arg("-C").arg(cwd).args(args).env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE").env_remove("GIT_COMMON_DIR");

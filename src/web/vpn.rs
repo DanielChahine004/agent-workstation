@@ -116,6 +116,39 @@ impl Record {
     }
 }
 
+/// The VPN as the dashboard last saw it, for a process other than it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Link {
+    Up,
+    Down,
+    /// The reason it is not known.
+    Unknown(String),
+}
+
+/// Read `vpn.json` of `state_dir` at `now`; a reading older than [`STALE_S`] says nothing.
+pub fn link_at(state_dir: &std::path::Path, now: f64) -> Link {
+    let file = state_dir.join("vpn.json");
+    let record: Record = match std::fs::read(&file) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(r) => r,
+            Err(e) => return Link::Unknown(format!("cannot read {}: {e}", file.display())),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Link::Unknown("the dashboard has not read it".into()),
+        Err(e) => return Link::Unknown(format!("cannot read {}: {e}", file.display())),
+    };
+    match record.session {
+        Some(s) if now - s.seen <= STALE_S => {
+            if s.up {
+                Link::Up
+            } else {
+                Link::Down
+            }
+        }
+        Some(s) => Link::Unknown(format!("no reading for {:.0} s", now - s.seen)),
+        None => Link::Unknown("the dashboard has not read it".into()),
+    }
+}
+
 #[derive(Default)]
 struct Held {
     record: Record,

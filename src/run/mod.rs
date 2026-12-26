@@ -18,6 +18,7 @@ pub mod launch;
 pub mod lockout;
 pub mod memcheck;
 pub mod memguard;
+pub mod notmoved;
 pub mod on;
 pub mod oom;
 pub mod platform;

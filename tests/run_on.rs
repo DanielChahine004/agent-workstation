@@ -272,7 +272,7 @@ fn refusals_name_the_cause_and_register_nothing() {
     let cases: [(&[&str], &str); 6] = [
         (&["--on", "nowhere"], "unknown machine \"nowhere\"; known: node1"),
         (&["--on", "banned1"], "never allowed"),
-        (&["--fetch", "*.json"], "only go with --on MACHINE"),
+        (&["--fetch-to", "d"], "only go with --on MACHINE"),
         (&["--on", "node1", "--gpu"], "--gpu is the PC's GPU queue"),
         (&["--on", "node1", "--code", "deadbeef"], "git rev-parse"),
         (&["--share"], "only go with --on MACHINE"),
