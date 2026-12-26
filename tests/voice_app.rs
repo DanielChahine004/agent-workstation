@@ -256,19 +256,17 @@ fn the_voice_server_refuses_a_call_without_the_core_secret() {
     let env = Fx::env_of(&dir);
     let (ok, out, err) = run_job(&env, &["app", "install", voice_src().to_str().unwrap()]);
     assert!(ok, "install: {out}{err}");
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let mut kid = Command::new("python3").arg("server.py").current_dir(dir.join("apps/voice")).env("PORT", port.to_string()).env("JOB_APP_SECRET", "the-secret").env("JOB_APP_DIR", dir.join("apps/voice")).stdout(Stdio::null()).stderr(Stdio::inherit()).spawn().unwrap();
+    // the server takes a free port itself and says which: a port picked here could go to another test's server before this one binds it
+    let mut kid = Command::new("python3").arg("server.py").current_dir(dir.join("apps/voice")).env("PORT", "0").env("JOB_APP_SECRET", "the-secret").env("JOB_APP_DIR", dir.join("apps/voice")).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+    let mut first = String::new();
+    BufReader::new(kid.stdout.take().unwrap()).read_line(&mut first).expect("the voice server prints its address");
+    let port: u16 = first.trim().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("no port in {first:?}"));
     let ask = |headers: &str| -> u16 {
-        for _ in 0..50 {
-            if let Ok(mut s) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-                s.write_all(format!("GET /api/state HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n{headers}\r\n").as_bytes()).unwrap();
-                let mut raw = String::new();
-                s.read_to_string(&mut raw).unwrap();
-                return raw.split_whitespace().nth(1).unwrap().parse().unwrap();
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        panic!("the voice server never listened on {port}");
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(format!("GET /api/state HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n{headers}\r\n").as_bytes()).unwrap();
+        let mut raw = String::new();
+        s.read_to_string(&mut raw).unwrap();
+        raw.split_whitespace().nth(1).unwrap().parse().unwrap()
     };
     let none = ask("");
     let wrong = ask("X-Job-App-Secret: nope\r\n");

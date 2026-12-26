@@ -167,6 +167,37 @@ fn every_user_manager_command_is_built_by_userbus() {
     assert!(bad.is_empty(), "use core::userbus::command for systemctl and systemd-run: {bad:?}");
 }
 
+/// Options only the GNU tools take, which failed the Mac CI: macOS `touch` has no `-d "N days ago"`, `date` no `-d TEXT`,
+/// `stat` no `-c`, `find` no `-printf`. A test sets a file's time with `File::set_times`.
+const GNU_ONLY: &str = r#"\btouch\b[^&;|]*[\s"]-d\b|\bdate\b[\s",\[\]()&.args]+-d\b|\bstat\b[\s",\[\]()&.args]+(-c|--format)\b|\bfind\b.*\s-printf\b"#;
+
+#[test]
+fn no_call_uses_an_option_only_gnu_tools_take() {
+    let gnu = regex::Regex::new(GNU_ONLY).unwrap();
+    // the two calls that failed, and their spellings in a shell line
+    for planted in [r#"Command::new("touch").args(["-d", &x])"#, r#"Command::new("touch").args(["-m", "-d", "30 days ago"])"#, "touch -d '3 hours ago' f", "date -d yesterday", r#"Command::new("stat").args(["-c", "%s"])"#, "find . -printf %p"] {
+        assert!(gnu.is_match(planted), "{planted}");
+    }
+    assert!(!gnu.is_match("touch a && cp -d b c") && !gnu.is_match("date +%F"));
+    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")];
+    let mut bad = vec![];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+                continue;
+            }
+            if p.ends_with("tests/lint.rs") || p.extension().is_none_or(|x| x != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&p).unwrap();
+            bad.extend(text.lines().enumerate().filter(|(_, l)| gnu.is_match(l)).map(|(n, l)| format!("{}:{}: {}", p.display(), n + 1, l.trim())));
+        }
+    }
+    assert!(bad.is_empty(), "macOS tools do not take these options: {bad:#?}");
+}
+
 /// Why `text`, one file of tests/, could run the binary on the owner's `~/.config/job/config.toml` (empty: it cannot, as far
 /// as this scan reads). The ways in are `tests/common`'s `job`, `job_in_home` and `isolated`, which give each run its own config.
 fn reaches_the_owners_config(text: &str) -> Vec<&'static str> {

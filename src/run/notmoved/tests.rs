@@ -102,7 +102,10 @@ fn a_commit_that_is_not_pushed_with_the_fetch_age() {
     let upstream = sh(&f.repo, "git rev-parse --abbrev-ref @{upstream}");
     // never fetched: a clone and a push write no FETCH_HEAD
     assert_eq!(f.stays(json!({})), NotMoved::NotPushed { push: PushGap::Ahead { commit: head.clone(), upstream: upstream.clone(), fetched_s: None } });
-    sh(&f.repo, "git fetch -q && touch -d '3 hours ago' .git/FETCH_HEAD");
+    sh(&f.repo, "git fetch -q");
+    // no `touch`: its options for this differ between GNU and macOS
+    let fetched = std::fs::File::options().write(true).open(f.repo.join(".git/FETCH_HEAD")).unwrap();
+    fetched.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 3600)).unwrap();
     let why = f.stays(json!({}));
     let NotMoved::NotPushed { push: PushGap::Ahead { fetched_s: Some(age), .. } } = &why else { panic!("{why:?}") };
     assert!((10800..10900).contains(age), "{age}");

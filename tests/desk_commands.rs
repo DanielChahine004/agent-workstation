@@ -12,9 +12,11 @@ use job::web::route_list::ROUTES;
 use job::web::routes::{handle, handle_voice, VOICE_HEADER};
 use job::web::App;
 use serde_json::{json, Value};
+use std::fs::FileTimes;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 struct Fx {
     app: Arc<App>,
@@ -33,9 +35,19 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
 }
 
+/// The time `days` days ago.
+fn days_ago(days: u32) -> SystemTime {
+    SystemTime::now() - Duration::from_secs(u64::from(days) * 86_400)
+}
+
+/// Set a file's change and read times as given. No `touch`: its options for this differ between GNU and macOS.
+fn set_times(p: &Path, times: FileTimes) {
+    std::fs::File::options().write(true).open(p).unwrap().set_times(times).unwrap();
+}
+
 /// Set a file's change and read times to `days` days ago.
 fn aged(p: &Path, days: u32) {
-    assert!(Command::new("touch").args(["-d", &format!("{days} days ago")]).arg(p).status().unwrap().success());
+    set_times(p, FileTimes::new().set_accessed(days_ago(days)).set_modified(days_ago(days)));
 }
 
 fn fx(name: &str) -> Fx {
@@ -43,6 +55,8 @@ fn fx(name: &str) -> Fx {
     assert!(Command::new("/bin/rm").arg("-rf").arg(&dir).status().unwrap().success());
     std::fs::create_dir_all(dir.join("state")).unwrap();
     std::fs::create_dir_all(dir.join("scratch")).unwrap();
+    // macOS reaches its temp folder through a link (/var -> /private/var), and a scratch root counts only as a real folder
+    let dir = dir.canonicalize().unwrap();
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away.md\"\naway_log = \"{0}/log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/projects\"]\nscratch_roots = [\"{0}/scratch\"]\n", dir.display());
     let home = dir.join("home").display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
@@ -372,7 +386,7 @@ fn an_age_based_delete_lists_and_deletes_only_the_old_files_of_one_folder() {
     assert!(c == 200 && out.contains("old/one.bin") && out.contains("old/deep/two.bin"), "{c} {out}");
     // read lately: -atime keeps it
     put(&cache.join("read.bin"), "data");
-    assert!(Command::new("touch").args(["-m", "-d", "30 days ago"]).arg(cache.join("read.bin")).status().unwrap().success());
+    set_times(&cache.join("read.bin"), FileTimes::new().set_modified(days_ago(30)));
     assert!(f.file("find cache -type f -mtime +7 -atime +7 -delete").unwrap_err().msg.contains("delete nothing"));
     assert_eq!(f.file("find cache -type f -mtime +7 -delete").unwrap()["effect"]["files"], 1);
 }
