@@ -70,6 +70,14 @@ function Get-HelperVersion([string]$exe) {
     if ($LASTEXITCODE -ne 0 -or $v -notmatch '^workstation-helper (\S+)$') { throw "$exe does not answer --version (exit $LASTEXITCODE`: $v)" }
     $Matches[1]
 }
+# '' if the helper can tell here whether Linux runs (every WSL distribution is WSL 2; the program decides, `--wsl-check`), else why
+# not (review 4, 8).
+function Test-Wsl2([string]$exe) {
+    $said = (& $exe --wsl-check 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -eq 0) { return '' }
+    if (-not $said) { $said = "it gave exit $LASTEXITCODE" }
+    $said
+}
 # Downloads the helper beside the installed one and checks its checksum and that it runs; only then is the installed one stopped and
 # replaced (review 2, R4). Returns the new version; throws naming why, with nothing installed changed.
 function Install-HelperFile {
@@ -86,6 +94,8 @@ function Install-HelperFile {
         try { $got = ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($new))) -replace '-', '').ToLower() } finally { $sha.Dispose() }
         if ($want -ne $got) { throw "workstation-helper.exe has checksum $got, the release says $want" }
         $ver = Get-HelperVersion $new
+        $notHere = Test-Wsl2 $new
+        if ($notHere) { throw "the helper cannot work on this PC: $notHere" }
         Stop-Helper
         Move-Item -Force $new $helperExe
         $ver
@@ -151,9 +161,18 @@ function Install-WindowsHelper([int]$port) {
                 Write-Host "install.ps1: the Windows helper was not installed ($($_.Exception.Message)); WSL keeps running as before, without the Start Linux page."
                 return
             }
-            # named fallback: the download failed, so the helper already installed stays, unchanged
-            Write-Host "install.ps1: the new Windows helper was not installed ($($_.Exception.Message)); the one already installed stays."
+            # named fallback: the download failed, so the helper already installed is kept; it is restarted below and its shortcut
+            # and uninstaller are written again
+            Write-Host "install.ps1: the new Windows helper was not installed ($($_.Exception.Message)); the one already installed is kept and restarted."
             $ver = Get-HelperVersion $helperExe
+        }
+        # review 4, 8: where the helper cannot tell whether Linux runs (a WSL 1 distribution) it is neither run nor started at sign-in
+        $notHere = Test-Wsl2 $helperExe
+        if ($notHere) {
+            Stop-Helper
+            if (Test-Path -LiteralPath $helperLnk) { Remove-Item -Force -LiteralPath $helperLnk }
+            Write-Host "install.ps1: the Windows helper is not started ($notHere); WSL keeps running as before, without the Start Linux page."
+            return
         }
         Register-Helper $ver
         $why = Start-Helper $port

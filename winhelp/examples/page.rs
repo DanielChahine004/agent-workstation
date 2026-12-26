@@ -10,6 +10,6 @@ fn main() {
         Entry { at: now - 5 * 3600, kind: Kind::HelperStarted, detail: workstation_helper::VERSION.into() },
         Entry { at: stop, kind: Kind::LinuxStopped, detail: String::new() },
     ];
-    let v = View { since: Some(stop), starting: false, port: 8765, entries: &entries };
+    let v = View { since: Some(stop), since_before: false, starting: false, port: 8765, entries: &entries };
     print!("{}", render(&v));
 }

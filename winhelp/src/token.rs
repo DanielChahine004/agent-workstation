@@ -3,9 +3,10 @@
 //! live one: with `MAX` open, the next request is refused until one is used or expires. A program on this PC that keeps asking can
 //! so keep Start from working as long as it goes on; that is not defended (review 3).
 
-use crate::UnixSecs;
+use crate::Mono;
 
-pub const LIFE: UnixSecs = 60;
+/// Seconds, on the monotonic clock (review 4, 2).
+pub const LIFE: u64 = 60;
 /// Tokens alive at once.
 pub const MAX: usize = 64;
 
@@ -25,13 +26,13 @@ fn random16() -> Result<[u8; 16], String> {
 
 #[derive(Default)]
 pub struct Tokens {
-    live: Vec<(String, UnixSecs)>,
+    live: Vec<(String, Mono)>,
 }
 
 impl Tokens {
-    pub fn issue(&mut self, now: UnixSecs) -> Result<String, String> {
+    pub fn issue(&mut self, now: Mono) -> Result<String, String> {
         let t: String = random16()?.iter().map(|b| format!("{b:02x}")).collect();
-        self.live.retain(|(_, at)| now - at < LIFE);
+        self.live.retain(|(_, at)| now.secs_after(*at) < LIFE);
         if self.live.len() >= MAX {
             return Err(format!("{MAX} requests are open (each for {LIFE} s); try again in a minute"));
         }
@@ -40,8 +41,8 @@ impl Tokens {
     }
 
     /// True once for a live token; the token is then gone.
-    pub fn take(&mut self, t: &str, now: UnixSecs) -> bool {
-        self.live.retain(|(_, at)| now - at < LIFE);
+    pub fn take(&mut self, t: &str, now: Mono) -> bool {
+        self.live.retain(|(_, at)| now.secs_after(*at) < LIFE);
         match self.live.iter().position(|(x, _)| x == t) {
             Some(i) => {
                 self.live.remove(i);
@@ -59,29 +60,29 @@ mod tests {
     #[test]
     fn one_use_and_expiry() {
         let mut ts = Tokens::default();
-        let a = ts.issue(100).unwrap();
+        let a = ts.issue(Mono::at(100)).unwrap();
         assert_eq!(a.len(), 32);
-        assert!(!ts.take("nope", 100));
-        assert!(ts.take(&a, 101));
-        assert!(!ts.take(&a, 101), "a token is good once");
-        let b = ts.issue(100).unwrap();
-        assert!(!ts.take(&b, 100 + LIFE), "an old token is refused");
-        assert_ne!(ts.issue(1).unwrap(), ts.issue(1).unwrap());
+        assert!(!ts.take("nope", Mono::at(100)));
+        assert!(ts.take(&a, Mono::at(101)));
+        assert!(!ts.take(&a, Mono::at(101)), "a token is good once");
+        let b = ts.issue(Mono::at(100)).unwrap();
+        assert!(!ts.take(&b, Mono::at(100 + LIFE)), "an old token is refused");
+        assert_ne!(ts.issue(Mono::at(1)).unwrap(), ts.issue(Mono::at(1)).unwrap());
     }
 
     /// Review 2, R9: 64 more requests do not push out a live token; the 65th is refused instead.
     #[test]
     fn a_flood_never_evicts_a_live_token() {
         let mut ts = Tokens::default();
-        let mine = ts.issue(0).unwrap();
+        let mine = ts.issue(Mono::at(0)).unwrap();
         let mut refused = 0;
         for _ in 0..MAX {
-            if ts.issue(1).is_err() {
+            if ts.issue(Mono::at(1)).is_err() {
                 refused += 1;
             }
         }
         assert_eq!(refused, 1);
-        assert!(ts.take(&mine, 2), "the first token still works");
-        assert!(ts.issue(LIFE + 2).is_ok(), "expired ones free their places");
+        assert!(ts.take(&mine, Mono::at(2)), "the first token still works");
+        assert!(ts.issue(Mono::at(LIFE + 2)).is_ok(), "expired ones free their places");
     }
 }

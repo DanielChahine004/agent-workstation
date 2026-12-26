@@ -79,8 +79,9 @@ impl Entry {
             Kind::LinuxStopped => "Linux stopped".into(),
             Kind::StartRequested => format!("Start Linux requested {d}"),
             Kind::LinuxUp => "Linux is running again".into(),
-            Kind::StartedElsewhere if d.is_empty() => "Linux was started by another program (not known which)".into(),
-            Kind::StartedElsewhere => format!("Linux was started by {d}, not from this page"),
+            // review 4, 6: only what is known: a machine process appeared (Windows Sandbox makes one too), and who ran wsl.exe before
+            Kind::StartedElsewhere if d.is_empty() => "A virtual machine process appeared, not from this page (no program is known to have started wsl.exe)".into(),
+            Kind::StartedElsewhere => format!("A virtual machine came up after {d} started wsl.exe, not from this page"),
             Kind::StartFailed => format!("Linux did not start within {d} s; try Start Linux again"),
             Kind::Problem => d.clone(),
         }

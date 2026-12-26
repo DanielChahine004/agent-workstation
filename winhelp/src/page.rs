@@ -7,6 +7,8 @@ use crate::UnixSecs;
 pub struct View<'a> {
     /// When Linux was seen to stop; None while it runs or before the first read.
     pub since: Option<UnixSecs>,
+    /// Linux was already down when the helper came, so it stopped before `since` (review 4, 5).
+    pub since_before: bool,
     /// A Start request is waiting for Linux to come up.
     pub starting: bool,
     pub port: u16,
@@ -132,8 +134,9 @@ pub fn render(v: &View) -> String {
         .iter()
         .map(|e| format!(r#"<li><time class="mono" data-t="{}">{}</time><span>{}</span></li>"#, e.at, e.at, esc(&e.text())))
         .collect();
+    let (stopped, down_for) = if v.since_before { ("stopped before", "down for over") } else { ("stopped", "down for") };
     let when = match v.since {
-        Some(s) => format!(r#"<div class="when"><div><small class="mono">stopped</small><b class="mono"><time data-t="{s}">{s}</time></b></div><div style="text-align:right"><small class="mono">down for</small><b class="mono" id="ago"></b></div></div>"#),
+        Some(s) => format!(r#"<div class="when"><div><small class="mono">{stopped}</small><b class="mono"><time data-t="{s}">{s}</time></b></div><div style="text-align:right"><small class="mono">{down_for}</small><b class="mono" id="ago"></b></div></div>"#),
         None => String::new(), // fallback: before the first stop is seen there is no time to show
     };
     let mark = v.entries.last().map(|e| format!("{}-{}", e.at, e.kind.name())).unwrap_or_default(); // fallback: an empty record has no mark
@@ -181,7 +184,7 @@ mod tests {
     #[test]
     fn page_escapes_and_says_only_what_holds() {
         let es = [Entry { at: 5, kind: Kind::StartedElsewhere, detail: "<b>x</b>".into() }];
-        let v = View { since: Some(5), starting: false, port: 8765, entries: &es };
+        let v = View { since: Some(5), since_before: false, starting: false, port: 8765, entries: &es };
         let p = render(&v);
         assert!(p.contains("&lt;b&gt;x&lt;/b&gt;"));
         assert!(!p.contains("<b>x</b>"));
