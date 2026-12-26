@@ -14,7 +14,7 @@ use super::posix::{Posix, MEMORY_MAX_ENV};
 use super::systemd::{jobs_slice_of, Systemd};
 use super::{cgroup, commit::{self, CodeState}, diskfloor, diskio, env, memcheck, notmoved, preflight, quiet, reason, review, sealstat, slots, survivors};
 use crate::core::config::{config_path, Config};
-use crate::core::record::{JobRecord, JobState, EXPECTED_NO_KEY, EXPECT_FAIL_KEY, LIVE, SCORE_ENV, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
+use crate::core::record::{JobRecord, JobState, JOB_FAULT_EXIT, EXPECTED_NO_KEY, EXPECT_FAIL_KEY, LIVE, SCORE_ENV, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
 use crate::core::state::{all_jobs, create_dir_all, open_append, remove_file, write_atomic, FileLock, Mode, State};
 use crate::core::units::fmt_dur;
 use crate::core::{when, Error, Result};
@@ -1003,9 +1003,15 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     if is_on && rc == linklost::SSH_ERROR && !stop.is_set() {
         // fallback: a job that follows no other run has its own
         let run_id = rec.str("reattach_of").unwrap_or(id);
-        if linklost::run_may_go_on(&state.log_path(id), run_id)? {
-            let followed = linklost::follow(ctx, id, run_id, &rec, &envmap, stop)?;
-            (rc, link_fault) = (followed.rc, followed.fault);
+        match linklost::logged(&state.log_path(id), run_id)? {
+            linklost::Logged::Not => {}
+            linklost::Logged::MayGoOn => {
+                let followed = linklost::follow(ctx, id, run_id, &rec, &envmap, stop)?;
+                (rc, link_fault) = (followed.rc, followed.fault);
+            }
+            // the link broke between the run's last line and ssh's own end: the machine's code stands, and the normal end follows
+            linklost::Logged::Ended(code) => rc = code,
+            linklost::Logged::Lost => (rc, link_fault) = (JOB_FAULT_EXIT, Some("the run ended without writing its exit code: it was killed, or the machine restarted".into())),
         }
     }
     watch_long(ctx, id, started, &mut long, true);
@@ -1069,7 +1075,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     // --fetch: only a run that ended `done` is fetched; a failed fetch fails the job, with the cause
     let (end_state, note, fetched) = if is_on {
         let mut lg = open_append(&state.log_path(id))?;
-        let e = on::fetch_if_done(&["ssh"], &["rsync"], (&ctx.cfg.machines_file, &ctx.cfg.never_on), &rec, end_state, note, &mut lg);
+        let e = on::fetch_if_done(&["ssh"], &["rsync"], (&ctx.cfg.machines_file, &ctx.cfg.never_on, ctx.cfg.ssh_alive), &rec, end_state, note, &mut lg);
         (e.state, e.note, e.fetched)
     } else {
         (end_state.to_string(), note, None)

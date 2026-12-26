@@ -5,6 +5,7 @@
 //! paused, memory unreadable), nothing passes.
 
 use super::memcheck::{self, Reading};
+use crate::core::record::{lane_of, Lane};
 use crate::core::record::JobRecord;
 use crate::core::when::eta_seconds;
 
@@ -215,7 +216,7 @@ pub fn decide(me: &JobRecord, need: &(memcheck::Reservation, String), jobs: &[Jo
     };
     let others = || jobs.iter().filter(|j| j.id() != me.id());
     let mut holders: Vec<Holder> = others().filter_map(|j| holder(j, v)).collect();
-    let mut gpu_busy = others().any(|j| uses_gpu(j) && j.is_live() && (matches!(j.state(), "running" | "paused" | "queued") || memcheck::claim(j, now).is_some()));
+    let mut gpu_busy = others().any(|j| uses_gpu(j) && j.is_live() && ((matches!(lane_of(j.state()), Some(Lane::Running | Lane::Paused)) || j.state() == "queued") || memcheck::claim(j, now).is_some()));
     let ahead = memcheck::waiters_ahead(me, jobs);
     let first = ahead.first().map(|w| name_of(w));
     let next_in_line = |name: &str| format!("next in line after {name}, which waits for memory too");

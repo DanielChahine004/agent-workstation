@@ -126,6 +126,11 @@ pub struct Config {
     /// Between attempts to follow it again: the VPN check's own period. Tests only may shorten it (`JOBRS_TEST_LINK_RETRY`, seconds,
     /// read where `JOBRS_TEST_UNITS` is set).
     pub link_retry: std::time::Duration,
+    /// How long an attempt may take to reach the machine before it is ended: ssh's `ConnectTimeout` and 30 s for the machine's
+    /// login shell and shared disk. Tests only may shorten it (`JOBRS_TEST_LINK_REACH`, seconds).
+    pub link_reach: std::time::Duration,
+    /// The `ServerAlive` probes of an `--on` run's ssh calls (`ssh_alive_interval` seconds, `ssh_alive_count`).
+    pub ssh_alive: crate::run::on::SshAlive,
     /// Each job waiting on this PC records why it would not move to the cluster (`[autoon] reasons`, default true;
     /// `run::notmoved`).
     pub autoon_reasons: bool,
@@ -237,6 +242,8 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("disk_warn", "JOB_DISK_WARN", Kind::Size),
     ("vpn_warn_before", "JOB_VPN_WARN_BEFORE", Kind::Str),
     ("link_lost_for", "JOB_LINK_LOST_FOR", Kind::Str),
+    ("ssh_alive_interval", "JOB_SSH_ALIVE_INTERVAL", Kind::U32),
+    ("ssh_alive_count", "JOB_SSH_ALIVE_COUNT", Kind::U32),
     ("gpu_idle_after", "JOB_GPU_IDLE_AFTER", Kind::Str),
     ("gpu_idle_under_pct", "JOB_GPU_IDLE_UNDER_PCT", Kind::U32),
     ("project_roots", "JOB_PROJECT_ROOTS", Kind::PathList),
@@ -546,6 +553,20 @@ impl Config {
                 Some(s) => s.parse().ok().and_then(|x| std::time::Duration::try_from_secs_f64(x).ok()).ok_or_else(|| Error::Config(format!("JOBRS_TEST_LINK_RETRY: not a number of seconds: {s:?}")))?, // fallback: an unreadable number is the error
                 // fallback: the VPN check's period unless a test shortens it
                 None => std::time::Duration::from_secs_f64(crate::web::vpn::EVERY_S),
+            },
+            link_reach: match env_nonempty(env, "JOBRS_TEST_UNITS").and_then(|_| env_nonempty(env, "JOBRS_TEST_LINK_REACH")) {
+                Some(s) => s.parse().ok().and_then(|x| std::time::Duration::try_from_secs_f64(x).ok()).ok_or_else(|| Error::Config(format!("JOBRS_TEST_LINK_REACH: not a number of seconds: {s:?}")))?, // fallback: an unreadable number is the error
+                // fallback: the connect limit and the machine's start, unless a test shortens it
+                None => std::time::Duration::from_secs(crate::run::on::CONNECT_TIMEOUT_S + 30),
+            },
+            ssh_alive: {
+                let d = crate::run::on::SshAlive::default();
+                crate::run::on::SshAlive {
+                    // fallback: optional config keys: absent means the documented default (15 s, 8 probes)
+                    interval_s: t.u32("ssh_alive_interval", 1, 3600)?.unwrap_or(d.interval_s),
+                    // fallback: optional config key: absent means the documented default of 8 probes
+                    count: t.u32("ssh_alive_count", 1, 1000)?.unwrap_or(d.count),
+                }
             },
             vpn_warn_before: match t.str("vpn_warn_before")? {
                 Some(s) => crate::core::when::eta_seconds(&s)
@@ -1090,7 +1111,7 @@ mod tests {
     #[test]
     fn every_key_is_in_the_table_and_the_struct_default_parses() {
         // Each key of the design table can be set from the file with a value of its kind.
-        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\nvpn_warn_before=\"20m\"\nlink_lost_for=\"6h\"\ngpu_idle_after=\"5m\"\ngpu_idle_under_pct=20\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
+        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\nvpn_warn_before=\"20m\"\nlink_lost_for=\"6h\"\nssh_alive_interval=5\nssh_alive_count=3\ngpu_idle_after=\"5m\"\ngpu_idle_under_pct=20\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
                     win_code=\"/w\"\nclaude_homes=[\"/c\"]\ndesktop_sessions=\"/d\"\nroster=\"/r\"\naway_file=\"/af\"\naway_log=\"/al\"\n\
                     claude_cmd=\"cc\"\nclaude_win_exe=\"e\"\nclaude_win_cwd=\"w\"\nnudge_win_cwd=\"nw\"\nbugs_ledger_cmd=\"b\"\npython_cli=\"p q\"\ntestproof_cmd=\"t {name}\"\nupstream_owner=\"u\"\ngithub_owner=\"go\"\n\
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
@@ -1098,7 +1119,7 @@ mod tests {
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
                     apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\ntap_hold=\"7m\"\nstop_grace=\"5s\"\nbackfill=false\nreserve_from_history=false\n\
                     voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\nscratch_roots=[\"/sc\"]\n";
-        assert_eq!(KEYS.len(), 58);
+        assert_eq!(KEYS.len(), 60);
         assert_eq!(cfg(Some(file), &[HOME]).unwrap().tap_hold.as_secs(), 420);
         assert_eq!(cfg(None, &[HOME]).unwrap().tap_hold.as_secs(), 600);
         assert!(cfg(Some("tap_hold = \"0m\""), &[HOME]).unwrap_err().to_string().contains("tap_hold"));

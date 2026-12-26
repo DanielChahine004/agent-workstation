@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The order the counts are given in; a state not listed here follows, by name.
-const ORDER: [&str; 15] = ["running", "paused", "starting", "queued", "waiting", "held", "done", "check said no", "check-no", "setup broken", "failed", "stopped", "lost", "skipped", "cancelled"];
+const ORDER: [&str; 16] = ["running", "link-lost", "paused", "starting", "queued", "waiting", "held", "done", "check said no", "check-no", "setup broken", "failed", "stopped", "lost", "skipped", "cancelled"];
 
 /// Seconds since 1970.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
@@ -227,4 +227,16 @@ pub(crate) fn step_facts(ctx: &Ctx, dir: &Path, tree: &Tree, jobs: &[JobRecord])
         all.get_mut(id).expect("a counted step has facts").jobs = n;
     }
     Ok(all)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_order_of_the_counts_names_every_state() {
+        for s in crate::core::record::JobState::ALL {
+            // `job ls` words `badsetup` as "setup broken"
+            let word = if s == crate::core::record::JobState::BadSetup { "setup broken" } else { s.as_str() };
+            assert!(super::ORDER.contains(&word), "{s:?}");
+        }
+    }
 }

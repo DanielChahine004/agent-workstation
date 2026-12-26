@@ -1070,18 +1070,23 @@ fn an_on_job_passes_this_pcs_disk_floor_and_a_local_job_does_not() {
 /// before the machine sees it.
 #[cfg(target_os = "linux")]
 const DROPPABLE_SSH: &str = r#"#!/bin/bash
-while [ "$1" = -o ]; do shift 2; done
+opts=; while [ "$1" = -o ]; do opts="$opts $2"; shift 2; done
 export HOME="$(cat "$(dirname "$0")/homes/$1")"; shift
 lost() { echo 'ssh: connect to host: No route to host' >&2; exit 255; }
 [ ! -e "$HOME/no_link" ] || lost
-case "$*" in *"setsid nohup"*) [ ! -e "$HOME/refuse_run" ] || lost ;; *) exec bash -c "$*" ;; esac
+case "$*" in *"setsid nohup"*) echo "$opts" >> "$HOME/run_opts"; [ ! -e "$HOME/refuse_run" ] || lost ;; *) exec bash -c "$*" ;; esac
+# a call that never answers
+[ ! -e "$HOME/hang" ] || exec sleep 1000
 setsid bash -c "$*" & p=$!
 trap 'kill -KILL -- -$p 2>/dev/null; exit 143' TERM INT
 while kill -0 $p 2>/dev/null; do
     [ ! -e "$HOME/no_link" ] || { kill -KILL -- -$p; lost; }
     sleep 0.05
 done
-wait $p
+wait $p; c=$?
+# the link breaks after the run's last line arrived, before ssh returns its status
+[ ! -e "$HOME/late_drop" ] || lost
+exit $c
 "#;
 
 #[cfg(target_os = "linux")]
@@ -1230,4 +1235,85 @@ fn a_255_before_the_run_started_or_from_the_run_itself_fails_as_before() {
     let (_, id) = fx.run(&["--on", "node1", "--project", "proj", "--wait"], &["exit 255"]);
     let s = fx.show(&id);
     assert_eq!((s["state"].as_str(), s["exit"].as_i64(), s.get("link")), (Some("failed"), Some(255), None), "{s}");
+}
+
+/// The link breaks after the exit line arrived: the run's code is the one the machine gave, and the normal end follows.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_that_drops_after_the_exit_line_ends_the_run_as_the_machine_said() {
+    let mut fx = Fx::droppable("latedrop", "1h");
+    fx.touch("late_drop");
+    let out = fx.out.display().to_string();
+    let (o, id) = fx.run(&["--on", "node1", "--project", "proj", "--fetch", "r*.txt", "--fetch-to", &out], &["mkdir -p \"$JOB_CODE/results\"; echo ok > \"$JOB_CODE/results/r1.txt\""]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let (_, dep) = fx.run(&["--after", &id], &["true"]);
+    let s = fx.wait_state(&id, "done");
+    assert_eq!((s["exit"].as_i64(), s["fetched"].clone()), (Some(0), serde_json::json!(["r1.txt"])), "{s}");
+    fx.wait_state(&dep, "done");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_attempt_that_never_answers_is_ended_and_the_next_one_reattaches() {
+    let mut fx = Fx::droppable("linkhang", "1h");
+    fx.env.push(("JOBRS_TEST_LINK_REACH", "1".into()));
+    let id = fx.held_run(&[], "true");
+    fx.touch("no_link");
+    fx.wait_state(&id, "link-lost");
+    fx.touch("hang");
+    fx.link_up();
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    let s = fx.show(&id);
+    assert!(fx.logs(&id).contains("no answer (nothing within"), "{s}");
+    std::fs::remove_file(fx.remote.join("hang")).unwrap();
+    fx.wait_state(&id, "running");
+    fx.touch("go");
+    fx.wait_state(&id, "done");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_attempt_that_never_answers_does_not_outlast_link_lost_for() {
+    let mut fx = Fx::droppable("linkhangcap", "3s");
+    let id = fx.held_run(&[], "true");
+    fx.touch("no_link");
+    fx.wait_state(&id, "link-lost");
+    fx.touch("hang");
+    fx.link_up();
+    let s = fx.wait_state(&id, "failed");
+    assert!(s["note"].as_str().unwrap().contains("link lost for 3s"), "{s}");
+}
+
+/// A dead link that says nothing must still end ssh with 255: the run's ssh call asks for that, and the config can say how soon.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_ssh_call_of_an_on_job_asks_for_a_dead_link_to_be_noticed() {
+    for (env, interval, count) in [(vec![], 15, 8), (vec![("JOB_SSH_ALIVE_INTERVAL", "5".to_string()), ("JOB_SSH_ALIVE_COUNT", "3".to_string())], 5, 3)] {
+        let mut fx = Fx::droppable("alive", "1h");
+        fx.env.extend(env);
+        let (o, _) = fx.run(&["--on", "node1", "--project", "proj", "--wait"], &["true"]);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        let got = std::fs::read_to_string(fx.remote.join("run_opts")).unwrap();
+        assert!(got.contains(&format!("ServerAliveInterval={interval} ServerAliveCountMax={count}")), "{got}");
+    }
+}
+
+/// A node that restarted may have given the run's pid to another process: that one is not followed as the run.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reused_pid_on_the_machine_is_not_followed_as_the_run() {
+    let mut fx = Fx::droppable("linkpid", "1h");
+    let id = fx.held_run(&[], "true");
+    fx.touch("no_link");
+    fx.wait_state(&id, "link-lost");
+    let dir = fx.remote.join("w/proj/.job").join(&id);
+    let runner = std::fs::read_to_string(dir.join("pid")).unwrap().trim().to_string();
+    Command::new("kill").args(["-KILL", "--", &format!("-{runner}")]).output().unwrap();
+    let mut other = Command::new("sleep").arg("60").spawn().unwrap();
+    std::fs::write(dir.join("pid"), format!("{}\n", other.id())).unwrap();
+    fx.link_up();
+    let s = fx.wait_state(&id, "failed");
+    assert!(s["note"].as_str().unwrap().contains("without writing its exit code"), "{s}");
+    other.kill().unwrap();
+    other.wait().unwrap();
 }

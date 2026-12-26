@@ -17,7 +17,7 @@
   if (!sec) return;
   const NS = "http://www.w3.org/2000/svg";
   const STALE_S = 86400, FRESH_S = 900, FAIL_KEEP_S = 120;   // a failed job stays on the map 2 min, as a notice (Activity keeps the history)
-  const LIVE = new Set(["starting", "waiting", "queued", "running", "paused"]);
+  const LIVE = new Set(window.JOB_LIVE);
   // "broke" (a fault) or "check" (a check ran to its end and said no: a result, neutral, no alert) for a failed or lost job, null otherwise.
   // The server decides (job.py fail_kind); a failed job without it is logged and counted as broke, never silently as a result.
   const BAD_ENDS = new Set(["failed", "check-no", "badsetup", "lost"]);
@@ -822,7 +822,7 @@
       if (par) { if (!kids.has(par.id)) kids.set(par.id, []); kids.get(par.id).push(j); } else roots.push(j);
     }
     const waitText = (j) => { const un = unmet(j), hp = (j.after || []).map((id) => byId.get(id)).find((p) => p && p.state === "held");
-      return un.length ? "after " + jn(un[0]) + (un.length > 1 ? ` +${un.length - 1}` : "") : hp ? `after ${jn(hp)} (held)` : j.gpu ? "waiting for the GPU" : "waiting for threads"; };
+      return un.length ? "after " + jn(un[0]) + (un[0].state === "link-lost" ? " (link lost)" : "") + (un.length > 1 ? ` +${un.length - 1}` : "") : hp ? `after ${jn(hp)} (held)` : j.gpu ? "waiting for the GPU" : "waiting for threads"; };
     const seenW = new Set(), chains = [];
     const walk = (head, text) => {
       if (seenW.has(head.id)) return;
@@ -2119,8 +2119,9 @@
     for (const n of NODES) out[n] = { run: [], queue: [] };
     for (const j of (st && st.jobs) || []) {
       if (!j.node || !out[j.node]) continue;
-      if (j.state === "running" || j.state === "paused") out[j.node].run.push(j);
-      else if (j.state === "waiting" || j.state === "queued") out[j.node].queue.push(j);
+      const L = window.JOB_LANES;
+      if (L.running.includes(j.state) || L.paused.includes(j.state)) out[j.node].run.push(j);
+      else if (L.queued.includes(j.state)) out[j.node].queue.push(j);
     }
     for (const n of NODES) { out[n].run.sort((a, b) => (a.started || 0) - (b.started || 0)); out[n].queue.sort((a, b) => (a.node_place || 1e9) - (b.node_place || 1e9)); }
     return out;
@@ -2210,7 +2211,7 @@
       `<rect class="cl-trk" x="${x + 14}" y="${y + h - 9}" width="${w - 24}" height="3" rx="1.5"/>` +
       (frac != null ? `<rect x="${x + 14}" y="${y + h - 9}" width="${((w - 24) * Math.max(0, Math.min(1, frac))).toFixed(1)}" height="3" rx="1.5" fill="${col}"/>` : "");
   };
-  const runSub = (j) => { const l = leftOf(j); return j.state === "paused" ? "paused" : l == null ? (j.elapsed != null ? spanC(j.elapsed) + " so far" : "running") : l <= 0 ? "over its estimate" : "~" + spanC(l) + " left"; };
+  const runSub = (j) => { const l = leftOf(j); return j.state === "paused" ? "paused" : j.state === "link-lost" ? "link lost" : l == null ? (j.elapsed != null ? spanC(j.elapsed) + " so far" : "running") : l <= 0 ? "over its estimate" : "~" + spanC(l) + " left"; };
   const fracOf = (j) => (j.progress && j.progress.frac != null ? j.progress.frac : null);
   // Our share of each part: all of "you" on the node belongs to the running jobs (the node does not say which), split evenly among them.
   const ribbons = (runs, fromX, fromY, ps, px, py, scale) => runs.map((j, k) => ps.map((p, i) => {
@@ -2231,7 +2232,7 @@
     const v = st.vpn;
     if (!v) return null;
     if (v.state === "unknown") return { words: "VPN unknown", detail: null, warn: false };   // the reason is on Machine -> Setup
-    if (v.state === "down") return { words: "VPN off", detail: [`${v.exact ? "since" : "seen since"} ${window.vpnAt(v.since)}`], warn: st.jobs.some((j) => j.node && ["waiting", "queued", "running", "paused"].includes(j.state)) };
+    if (v.state === "down") return { words: "VPN off", detail: [`${v.exact ? "since" : "seen since"} ${window.vpnAt(v.since)}`], warn: st.jobs.some((j) => j.node && window.JOB_LIVE.includes(j.state)) };
     if (v.state !== "up") throw new Error(`cluster Map: unknown VPN state ${v.state}`);
     // `exact` false: the start is only when the server first saw it up, so the time up is a floor and the time left a ceiling
     const began = `${v.exact ? "began" : "seen since"} ${window.vpnAt(v.since)}`;

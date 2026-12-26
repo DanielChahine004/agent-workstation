@@ -2,7 +2,7 @@
 
 use super::{change, load, project_of, Loop, Loops, Rest, Wait};
 use crate::core::config::Config;
-use crate::core::record::ENDED;
+use crate::core::record::{lane_of, Lane, ENDED};
 use crate::core::state::all_jobs;
 use crate::core::when;
 use serde_json::{json, Value};
@@ -12,9 +12,6 @@ use std::path::Path;
 /// A pass shorter than this did nothing; three in a row and the session is spinning.
 const QUICK_S: f64 = 60.0;
 const QUICK_MAX: u32 = 3;
-/// States of a job whose end wakes the session.
-const WAKES: [&str; 5] = ["starting", "waiting", "queued", "running", "link-lost"];
-
 /// True when the transcript holds a message the user typed after `after`.
 fn user_wrote_since(transcript: &Path, after: f64) -> Result<bool, String> {
     let raw = std::fs::read(transcript).map_err(|e| format!("cannot read the transcript {}: {e}", transcript.display()))?;
@@ -80,7 +77,8 @@ pub fn stop(cfg: &Config, home: &Path, input: &Value) -> Result<Option<Value>, S
         }
         _ => false,
     };
-    let mut waits: Vec<String> = mine.iter().filter(|j| WAKES.contains(&j.state())).map(|j| format!("job {}", j.id())).collect();
+    // the end of a running or queued job wakes the session (a paused one ends only once someone resumes it)
+    let mut waits: Vec<String> = mine.iter().filter(|j| matches!(lane_of(j.state()), Some(Lane::Running | Lane::Queued))).map(|j| format!("job {}", j.id())).collect();
     waits.extend(running.iter().map(|(_, what)| what.clone()));
     let crons = input["session_crons"].as_array().into_iter().flatten(); // fallback: an input with no session_crons list has none
     waits.extend(crons.map(|c| format!("cron {} ({})", text(&c["id"]), text(&c["schedule"]))));

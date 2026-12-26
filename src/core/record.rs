@@ -7,6 +7,21 @@ use super::{Error, Result};
 use serde::Serialize;
 use serde_json::{ser::PrettyFormatter, Map, Value};
 
+/// Where a live job stands. `web/index.html`'s `JOB_LANES` is this, for the page; a test holds the two equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    /// Its command runs, here or on a machine (a `link-lost` run goes on there).
+    Running,
+    Paused,
+    /// Started, waiting to run.
+    Queued,
+}
+
+/// The lane of a record's state word; None for a job that is not live, and for a word this build does not know.
+pub fn lane_of(word: &str) -> Option<Lane> {
+    JobState::parse(word).and_then(JobState::lane)
+}
+
 /// Every state a job record can hold: the one list of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobState {
@@ -60,6 +75,16 @@ impl JobState {
 
     pub fn parse(word: &str) -> Option<JobState> {
         JobState::ALL.into_iter().find(|s| s.as_str() == word)
+    }
+
+    /// No wildcard arm: a new state does not compile until it chooses.
+    pub const fn lane(self) -> Option<Lane> {
+        match self {
+            JobState::Running | JobState::LinkLost => Some(Lane::Running),
+            JobState::Paused => Some(Lane::Paused),
+            JobState::Starting | JobState::Waiting | JobState::Queued => Some(Lane::Queued),
+            JobState::Held | JobState::Done | JobState::CheckNo | JobState::BadSetup | JobState::Failed | JobState::Stopped | JobState::Lost | JobState::Skipped | JobState::Cancelled => None,
+        }
     }
 
     /// True when a job in this state will not run again. No wildcard arm: a new state does not compile until it chooses.
@@ -342,6 +367,19 @@ mod tests {
         }
         let r = JobRecord::parse(r#"{"id":"a","state":"from-a-newer-build"}"#).unwrap();
         assert_eq!(r.has_ended_value(), Value::Null);
+    }
+
+    #[test]
+    fn the_live_list_and_the_pages_job_lanes_are_the_states_lanes() {
+        let words = |want: Lane| JobState::ALL.into_iter().filter(|s| s.lane() == Some(want)).map(JobState::as_str).collect::<std::collections::BTreeSet<_>>();
+        for s in JobState::ALL {
+            assert_eq!(s.lane().is_some(), LIVE.contains(&s.as_str()), "{s:?}");
+        }
+        let page = include_str!("../../web/index.html");
+        let line = page.lines().find_map(|l| l.trim().strip_prefix("window.JOB_LANES = ")).expect("the page's JOB_LANES line");
+        let lanes: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> = serde_json::from_str(line.trim_end_matches(';')).unwrap();
+        let want = [("running", words(Lane::Running)), ("paused", words(Lane::Paused)), ("queued", words(Lane::Queued))];
+        assert_eq!(lanes, want.into_iter().collect());
     }
 
     #[test]

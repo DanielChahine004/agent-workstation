@@ -54,20 +54,34 @@ pub fn said(line: &str, run_id: &str) -> Option<Said> {
     }
 }
 
-/// Whether the job's log shows a run that reached the machine and has not said how it ended: what a 255 of ssh leaves behind.
-pub fn run_may_go_on(log: &std::path::Path, run_id: &str) -> Result<bool> {
+/// What a job's log says of its run when ssh ended with [`SSH_ERROR`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Logged {
+    /// The run never reached the machine, or a follower found none there: the 255 stands.
+    Not,
+    /// It reached the machine and has not said how it ended: it may go on.
+    MayGoOn,
+    /// The machine said the run ended with this code, before the link broke.
+    Ended(i64),
+    /// The machine said the run is gone without an exit code.
+    Lost,
+}
+
+pub fn logged(log: &std::path::Path, run_id: &str) -> Result<Logged> {
     let read = |e| Error::io("read", log, e);
     let mut lines = BufReader::new(std::fs::File::open(log).map_err(read)?);
     let (mut line, mut reached) = (Vec::new(), false);
     while lines.read_until(b'\n', &mut line).map_err(read)? > 0 {
         match said(&String::from_utf8_lossy(&line), run_id) {
             Some(Said::Reached) => reached = true,
-            Some(Said::Exit(_) | Said::NotFound | Said::Lost) => return Ok(false),
+            Some(Said::Exit(c)) => return Ok(Logged::Ended(c)),
+            Some(Said::NotFound) => return Ok(Logged::Not),
+            Some(Said::Lost) => return Ok(Logged::Lost),
             Some(Said::Running) | None => {}
         }
         line.clear();
     }
-    Ok(reached)
+    Ok(if reached { Logged::MayGoOn } else { Logged::Not })
 }
 
 /// One thing that happened to the link, with its time.
@@ -194,6 +208,11 @@ impl Follow<'_, '_> {
         let mut log = None;
         let (mut held, mut line, mut end) = (Vec::new(), Vec::new(), None);
         let mut exited: Option<(i64, Instant)> = None;
+        // until the machine answers, the attempt has `link_reach`, and no longer than is left of `link_lost_for`
+        let started = Instant::now();
+        let left = self.ctx.cfg.link_lost_for.limit.as_secs_f64() - (when::now() - self.link.dropped_at);
+        let limit = if left > 0.0 { self.ctx.cfg.link_reach.min(Duration::from_secs_f64(left)) } else { self.ctx.cfg.link_reach };
+        let mut timed_out = false;
         loop {
             let got = rx.recv_timeout(self.ctx.timing.child_poll);
             // fallback: no chunk this round (a quiet command, or the pipe closed); the exit is looked at below
@@ -237,6 +256,10 @@ impl Follow<'_, '_> {
                 }
                 self.ctx.be.reap_orphans(child.id())?;
             }
+            if log.is_none() && exited.is_none() && !timed_out && started.elapsed() >= limit {
+                timed_out = true;
+                stop.kill_child();
+            }
             // all output read, or something else keeps the pipe open after the command ended
             if let Some((rc, at)) = exited {
                 if matches!(got, Err(mpsc::RecvTimeoutError::Disconnected)) || at.elapsed() > Duration::from_secs(5) {
@@ -250,7 +273,7 @@ impl Follow<'_, '_> {
                         let text = String::from_utf8_lossy(&held);
                         // fallback: a command that printed nothing is named by its exit code alone
                         let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output");
-                        Attempt::NoAnswer(format!("exit {rc}: {}", last.trim()))
+                        Attempt::NoAnswer(if timed_out { format!("nothing within {:.0} s", limit.as_secs_f64()) } else { format!("exit {rc}: {}", last.trim()) })
                     });
                 }
             }
@@ -294,7 +317,7 @@ pub fn follow(ctx: &Ctx, id: &str, run_id: &str, rec: &JobRecord, env: &HashMap<
         match f.attempt(&cmd, cwd, env, stop)? {
             Attempt::NoAnswer(why) => {
                 f.line(&format!("reattach attempt {} to {on_name}: no answer ({why})", f.link.attempts))?;
-                if over {
+                if over || when::now() - f.link.dropped_at >= lost_for.limit.as_secs_f64() {
                     f.mark(Some(What::GaveUp), None)?;
                     let why = format!("link lost for {}; the run may still be going on {on_name}: job reattach {id}", lost_for.text);
                     return Ok(Followed { rc: SSH_ERROR, fault: Some(why) });

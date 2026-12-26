@@ -425,3 +425,51 @@ fn a_test_folder_guard_is_not_thrown_away_by_a_tuple_pattern() {
     }
     assert!(bad.is_empty(), "name the guard (`_dir`, not `_`): {bad:#?}");
 }
+
+/// The runs of quoted words of a line that are separated only by `,` or `|`: a list or a match pattern.
+fn word_lists(line: &str) -> Vec<Vec<&str>> {
+    let parts: Vec<&str> = line.split('"').collect();
+    let mut out: Vec<Vec<&str>> = vec![];
+    for i in (1..parts.len()).step_by(2) {
+        match out.last_mut() {
+            Some(l) if matches!(parts[i - 1].trim(), "," | "|") => l.push(parts[i]),
+            _ => out.push(vec![parts[i]]),
+        }
+    }
+    out
+}
+
+/// Which states are live is said once (`JobState::lane`, and `JOB_LANES` in the page, which a test holds equal to it). A copy
+/// written out elsewhere misses the next state added (27 Dec 2026: four copies lacked `link-lost`).
+#[test]
+fn no_other_list_of_the_live_states_is_written_out() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = vec![];
+    let mut dirs = vec![root.join("src"), root.join("web")];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs" || x == "js" || x == "html") {
+                files.push(p);
+            }
+        }
+    }
+    let mut found = vec![];
+    for p in files {
+        // record.rs is the home; facts.rs orders every state (its own test says none is missing)
+        if p.ends_with("core/record.rs") || p.ends_with("cli/facts.rs") {
+            continue;
+        }
+        for (n, line) in std::fs::read_to_string(&p).unwrap().lines().enumerate() {
+            if line.starts_with("#[cfg(test)]") {
+                break;
+            }
+            if word_lists(line).iter().any(|l| l.contains(&"running") && l.contains(&"queued")) {
+                found.push(format!("{}:{}", p.strip_prefix(root).unwrap().display(), n + 1));
+            }
+        }
+    }
+    assert!(found.is_empty(), "lists of live states written out (use JobState::lane, or window.JOB_LANES in the page): {found:?}");
+}

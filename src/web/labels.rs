@@ -1,6 +1,7 @@
 //! Words for people: job names and project names as the page shows them (job.py `nice_job`, `project_label`), and the glance
 //! line `headline` (`make_headline`).
 
+use crate::core::record::{lane_of, Lane};
 use crate::core::record::JobRecord;
 use crate::core::units::fmt_bytes;
 use crate::run::reason::{clip, splitlines, tail_text};
@@ -176,7 +177,7 @@ pub fn headline(jobs: &[JobRecord], agents: &[Value], now: f64) -> Value {
     let mut big: Option<&JobRecord> = None;
     for j in jobs {
         // fallback: a job with no elapsed time loses the comparison, as Python
-        if j.state() == "running" && j.get("progress").is_some_and(|p| !p.is_null()) && big.is_none_or(|b| j.f64("elapsed").unwrap_or(0.0) > b.f64("elapsed").unwrap_or(0.0)) {
+        if lane_of(j.state()) == Some(Lane::Running) && j.get("progress").is_some_and(|p| !p.is_null()) && big.is_none_or(|b| j.f64("elapsed").unwrap_or(0.0) > b.f64("elapsed").unwrap_or(0.0)) {
             big = Some(j);
         }
     }
@@ -189,7 +190,7 @@ pub fn headline(jobs: &[JobRecord], agents: &[Value], now: f64) -> Value {
     });
     json!({
         "needs_you": needs, "working": working,
-        "jobs_running": jobs.iter().filter(|j| j.state() == "running").count(),
+        "jobs_running": jobs.iter().filter(|j| lane_of(j.state()) == Some(Lane::Running)).count(),
         "big_job": big_job,
         // fallback: a job that never ended is not counted as failed in the hour
         "failed_1h": jobs.iter().filter(|j| matches!(j.str("fail_kind"), Some("broke" | "setup")) && now - j.f64("ended").unwrap_or(0.0) < 3600.0).count(),
@@ -269,6 +270,13 @@ mod tests {
         assert_eq!(held_chips(&j, &names), ["GPU", "2 threads", "disk 2.0G", "after fit a", "after b"]);
         let j = JobRecord::parse(r#"{"id":"h","state":"held","gpu":false,"threads":0}"#).unwrap();
         assert!(held_chips(&j, &names).is_empty());
+    }
+
+    #[test]
+    fn a_link_lost_job_counts_as_running() {
+        let j = |s: &str| JobRecord::parse(s).unwrap();
+        let jobs = [j(r#"{"id":"a","state":"link-lost"}"#), j(r#"{"id":"b","state":"running"}"#)];
+        assert_eq!(headline(&jobs, &[], 0.0)["jobs_running"], 2);
     }
 
     #[test]

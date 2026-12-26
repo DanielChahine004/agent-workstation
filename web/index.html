@@ -2120,6 +2120,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
 </div>
 
 <script>
+// which states are live, and where each stands: the server's `JobState::lane` (a test holds the two equal). map.js reads it too.
+window.JOB_LANES = {"running": ["running", "link-lost"], "paused": ["paused"], "queued": ["starting", "waiting", "queued"]};
+window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
 (() => {
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -2305,7 +2308,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   // A `job run --check --expect-fail` job's two answers in words (src/cli/text.rs says the same); null for any other job.
   const expectWords = (j) => j.expected_no === true ? "said no, as expected" : j.expect_fail === true && j.state === "check-no" && j.exit === 0 ? "passed unexpectedly" : null;
   window.expectWords = expectWords;   // the Map (map.js) says the same
-  const LIVE = new Set(["starting", "waiting", "queued", "running", "link-lost", "paused"]);
+  const LIVE = new Set(window.JOB_LIVE);
   const pending = new Map(); // job id -> {text, until}: an action sent, waiting for the state to change
   const WINDOW = 60; // seconds shown in the gauges
 
@@ -2332,7 +2335,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   window.wsColors = (() => {
     const HUE_KEY = "map-project-hues", HUE_ORDER = [1, 3, 7, 5, 6, 2, 4, 8], STALE_S = 86400, FAIL_KEEP_S = 3600;
     const SH = [null, [58, "ink"], [60, "panel"], [38, "ink"], [40, "panel"], [26, "ink"]];
-    const LIVE_ST = new Set(["starting", "waiting", "queued", "running", "link-lost", "paused"]);
+    const LIVE_ST = LIVE;
     const GREY = "var(--faint)";
     const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
     const pl = (p) => { const s = String(p || "").split(/[\\/]/).pop().replace(/[_-]+/g, " ").trim(); return s ? s[0].toUpperCase() + s.slice(1) : ""; };
@@ -3310,7 +3313,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     el.hidden = !v;
     el.textContent = v ? vpnText(v) : "";
     // down matters when a job needs a cluster machine
-    el.classList.toggle("warn", !!v && v.state === "down" && st.jobs.some((j) => j.on && ["waiting", "queued", "running", "link-lost", "paused"].includes(j.state)));
+    el.classList.toggle("warn", !!v && v.state === "down" && st.jobs.some((j) => j.on && window.JOB_LIVE.includes(j.state)));
   }
   window.addEventListener("status", vpnPaint);
   // Your phone: the address Tailscale serves this page at (tailnet only), as a link and a QR code; one button adds it when port 443 is free.
@@ -5851,10 +5854,10 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const T = st.t, ags = st.agents || [], jobs = st.jobs || [];
     if (st.headline) return st.headline;
     let big = null;
-    for (const j of jobs) if (j.state === "running" && j.progress && (!big || (j.elapsed || 0) > (big.elapsed || 0))) big = j;
+    for (const j of jobs) if (window.JOB_LANES.running.includes(j.state) && j.progress && (!big || (j.elapsed || 0) > (big.elapsed || 0))) big = j;
     return { needs_you: ags.filter((a) => a.needs_you || a.status === "waiting").length, working: ags.filter((a) => a.status === "busy" && !a.needs_you).length,
       big_job: big ? { name: nice(big.name), pct: Math.round(big.progress.frac * 100), eta_s: big.progress.left } : null,
-      jobs_running: jobs.filter((j) => j.state === "running").length,
+      jobs_running: jobs.filter((j) => window.JOB_LANES.running.includes(j.state)).length,
       failed_1h: jobs.filter((j) => ["broke", "setup"].includes(failKind(j)) && T - (j.ended || 0) < 3600).length };
   }
   // What waits on the user, as one number for the tab title and the app badge: the Map's "waiting on you" count (correspondence
@@ -8216,7 +8219,6 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   if ("serviceWorker" in navigator && (["localhost", "127.0.0.1"].includes(location.hostname) || location.hostname.endsWith(".ts.net")))
     navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch((e) => console.error("offline copy not set up", e));
   // ---------- data sources
-  const LIVE_STATES = ["starting", "waiting", "queued", "running", "paused"];
   async function localSource() {
     let busy = false, timer = null, hist = [], keep = null, ghKeep = null, pKeep = null, pdKeep = null, aKeep = null, sKeep = null, periodMs = 1000;
     const POLL_FAST = 1000, POLL_SLOW = 5000, rts = [];
@@ -8249,7 +8251,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
           st.jobs = st.jobs.concat(keep.done);
           st.machine.disks = keep.disks;
         } else if (st.static) {
-          keep = { key: st.static, done: st.jobs.filter((j) => !LIVE_STATES.includes(j.state)), disks: st.machine.disks };
+          keep = { key: st.static, done: st.jobs.filter((j) => !window.JOB_LIVE.includes(j.state)), disks: st.machine.disks };
         }
         if (st.github) ghKeep = { ver: st.github_ver, block: st.github };
         else if (st.github_ver && ghKeep && ghKeep.ver === st.github_ver) st.github = ghKeep.block;

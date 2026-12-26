@@ -61,6 +61,7 @@ step "== the pills above the Map at 320 to 430 px: one row with every pill at on
 step "== the live state at 375, 390 and 1280 px: stale, paused and down show the dot alone on a phone, a tap shows the words" "$py" "$d/live_dot_smoke.py" --job "$job" ${LIVE_DOT_SHOTS:+--shots "$LIVE_DOT_SHOTS"}
 step "== Later on the Waiting on you list at 320 to 430 px: put aside until a date or an event and back, the sheet and the opened line kept across redraws, the four pictured states" "$py" "$d/aside_smoke.py" --job "$job" ${ASIDE_SHOTS:+--shots "$ASIDE_SHOTS"}
 step "== a project's overview page at 390 px: the button under Decision tree, opened in a frame that runs no script and loads nothing from the web, Back returns, none without the file" "$py" "$d/overview_smoke.py" --job "$job" ${OVERVIEW_SHOTS:+--shots "$OVERVIEW_SHOTS"}
+step "== a link-lost cluster job at 390 px: one card through link lost and running, on its machine on the Map, its waiting job says so, the VPN warning counts it, no JavaScript error" "$py" "$d/linklost_smoke.py" --job "$job"
 wait
 bad=0
 for f in "$tmp"/*.title; do b=${f%.title}; cat "$f"; cat "$b.out"; r=$(cat "$b.rc"); [ "$r" = 0 ] || { echo "FAILED (exit $r)"; bad=1; }; done
