@@ -1232,7 +1232,9 @@ mod tests {
         assert!(lines[2].starts_with("### $ echo out; echo err >&2;"), "{log}");
         assert!(log.contains("\nout\nerr\nadj=300 id=1217-120000-aa01\n"), "the command's output and OOM score: {log}");
         assert!(log.contains("\n\n### 20") && log.trim_end().ends_with("s"), "{log}");
-        assert!(lines.last().unwrap().contains(" done (exit 0) after 0s"), "{log}");
+        // The run time is whatever the machine took: under load the echo takes over a second (gate 1226-144712-435d).
+        let end = lines.last().unwrap().split(" done (exit 0) after ").nth(1).unwrap_or_else(|| panic!("no done line: {log}"));
+        assert!(end.strip_suffix('s').is_some_and(|n| n.parse::<u32>().is_ok()), "the run time in whole seconds: {log}");
         assert!(!f.state.env_path(A).exists());
     }
 
