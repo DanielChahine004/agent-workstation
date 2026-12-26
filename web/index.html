@@ -2290,6 +2290,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (!["broke", "check", "setup"].includes(j.fail_kind)) { console.error("job " + j.id + " is " + j.state + " but the status gives no fail_kind; shown as broke"); return "broke"; }
     return j.fail_kind;
   };
+  // A `job run --check --expect-fail` job's two answers in words (src/cli/text.rs says the same); null for any other job.
+  const expectWords = (j) => j.expected_no === true ? "said no, as expected" : j.expect_fail === true && j.state === "check-no" && j.exit === 0 ? "passed unexpectedly" : null;
+  window.expectWords = expectWords;   // the Map (map.js) says the same
   const LIVE = new Set(["starting", "waiting", "queued", "running", "paused"]);
   const pending = new Map(); // job id -> {text, until}: an action sent, waiting for the state to change
   const WINDOW = 60; // seconds shown in the gauges
@@ -3981,7 +3984,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const aj = a.jobs || [], lj = aj.filter((j) => liveJobs.has(j.id)), bad = aj.filter((j) => !liveJobs.has(j.id) && failKind(j));
     for (const j of lj.slice(0, 6)) bits.push(`<a class="jchip s-${esc(j.state)}" href="#job-${esc(j.id)}" data-jump="job-${esc(j.id)}" title="${esc(j.state)} · ${esc(j.id)}">${esc(jlabel(j))}</a>`);
     if (lj.length > 6) bits.push(`<span>+${lj.length - 6} jobs</span>`);
-    for (const j of bad.slice(0, 2)) { const k = failKind(j), word = k === "check" ? "check said no" : k === "setup" ? "setup broken" : j.state;
+    for (const j of bad.slice(0, 2)) { const k = failKind(j), word = expectWords(j) || (k === "check" ? "check said no" : k === "setup" ? "setup broken" : j.state);
       bits.push(`<span class="jchip s-${esc(k === "broke" ? j.state : k)}" title="${esc(word)} · ${esc(j.id)}${j.reason ? " · " + esc(j.reason) : ""}">${esc(jlabel(j))} ${k === "broke" ? "failed" : word}</span>`); }
     const nd = aj.length - lj.length - Math.min(bad.length, 2);
     if (nd > 0) bits.push(`<span>${nd} finished job${nd > 1 ? "s" : ""}</span>`);
@@ -7794,6 +7797,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     if (j.state === "stopped") return j.note ? j.note.replace(/^stopped/, "Stopped") : "Stopped by you";
     if (j.state === "lost") return j.reboot ? "Stopped by a restart of the machine" : "The runner vanished (machine restart or crash)";
     if (j.note) return /^out of memory/.test(j.note) ? "Killed (out of memory)" : j.note;
+    if (expectWords(j)) return sentence(expectWords(j)) + (j.expected_no ? ` (exit ${j.exit})` : "");
     if (failKind(j) === "check") return j.exit == null ? "Check said no" : `Check said no (exit ${j.exit})`;
     if (failKind(j) === "setup") return j.exit == null ? "Setup broken" : `Setup broken (exit ${j.exit})`;
     const e = j.exit, m = { 1: "the command reported an error", 2: "wrong usage or a shell error", 126: "command not executable", 127: "command not found",
@@ -7816,12 +7820,13 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         <div class="awhy mono">${esc(u.cmd)}</div><div class="ameta"><span>pid ${esc(u.pid)}</span><span>${bytes(u.rss)}</span></div></div>`;
     }
     const j = it.j, bad = failKind(j) === "broke", chk = failKind(j) === "check", set = failKind(j) === "setup", nm = nice(j.name), withLog = bad || chk || set || j.state === "stopped";
-    const state = j.state === "done" ? `<span class="astate ok">${TICK}Done</span>` : `<span class="pill s-${chk ? "check" : set ? "setup" : esc(j.state)}">${esc(chk ? "check said no" : set ? "setup broken" : j.state === "lost" && j.reboot ? "stopped by a restart" : j.state)}</span>`;
+    const said = expectWords(j);   // an expected no ends done, and says so instead of "Done", in the neutral colour of an answer
+    const state = j.expected_no ? `<span class="pill s-check">${esc(said)}</span>` : j.state === "done" ? `<span class="astate ok">${TICK}Done</span>` : `<span class="pill s-${chk ? "check" : set ? "setup" : esc(j.state)}">${esc(chk ? said || "check said no" : set ? "setup broken" : j.state === "lost" && j.reboot ? "stopped by a restart" : j.state)}</span>`;
     const again = source && source.kind === "local" && (j.reboot || ["failed", "check-no", "badsetup", "stopped"].includes(j.state)) ? `<button type="button" class="linkbtn" data-act="again" data-id="${esc(j.id)}">Run again</button>` : "";
     return `<div class="arow${bad ? " bad" : ""}${chk ? " chk" : ""}${set ? " setup" : ""}${j.state === "stopped" ? " stopped" : ""}">
       <div class="atop"><span class="aname">${esc(nm)}</span>${scoreTag(j)}<span class="sp"></span>${state}</div>
       ${j.why ? `<div class="awhy">${esc(j.why)}</div>` : ""}
-      ${withLog ? `<div class="afail"><b>${esc(exitWords(j))}</b>${j.reason || j.fail_line ? `<span class="aline mono" title="${esc(j.hint || "")}">${esc(j.reason || j.fail_line)}</span>` : ""}</div>` : ""}
+      ${withLog ? `<div class="afail"><b>${esc(exitWords(j))}</b>${(j.reason || j.fail_line) && (j.reason || j.fail_line) !== said ? `<span class="aline mono" title="${esc(j.hint || "")}">${esc(j.reason || j.fail_line)}</span>` : ""}</div>` : ""}
       <div class="ameta">${showAg ? `<span>${actDot(j)}${esc(j.by_now || j.by || "")}</span>` : ""}<span>${dur(j.elapsed)}</span><span>${esc(dayClock(j.ended, now))}</span>${withLog ? `<button type="button" class="linkbtn" data-openlog="${esc(j.id)}" data-title="${esc(nm + (bad ? " failed" : chk ? " check said no" : set ? " setup broken" : ""))}">Log</button>` : ""}${again}</div></div>`;
   };
   // Activity uses only the agents' map colours: grey for a job whose agent isn't known, no card colour when its agents differ

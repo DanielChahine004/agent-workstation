@@ -206,9 +206,7 @@
   #sec-map .mn.failed .t2 { fill: var(--bad); font-weight: 600; }
   #sec-map .mn.failed .gx { display: block; stroke: var(--bad); stroke-width: 2; stroke-linecap: round; fill: none; }
   #sec-map .mn.checkno .bg { stroke: var(--muted); stroke-width: 1.5; }
-  #sec-map .mn.checkno .gx { display: block; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; fill: none; }
   #sec-map .mn.setup .bg { stroke: var(--stop); stroke-width: 2; }
-  #sec-map .mn.setup .gx { display: block; stroke: var(--stop); stroke-width: 2; stroke-linecap: round; fill: none; }
   #sec-map .mn.sh-ptag > .tx { opacity: 1; }
   #sec-map .mn.sh-ptag .t1 { fill: color-mix(in srgb, var(--hue, var(--ink)) 55%, var(--ink)); }   /* project names in their colour, like the cards */
   #sec-map .mn.outside .bg { stroke-dasharray: none; stroke: var(--line); }
@@ -926,7 +924,9 @@
     for (const j of st.jobs || []) if (!failKind(j)) { const k = fkey(j); retried.set(k, Math.max(retried.get(k) || 0, j.submitted || 0)); }
     for (const j of jobs) if (failKind(j) && (retried.get(fkey(j)) || 0) <= (j.submitted || 0)) {
       const kind = failKind(j), chk = kind === "check", set = kind === "setup";   // a check's no is neutral; a broken setup is amber
-      add({ k: "f:" + j.id, layer: 3, shape: "chip", label: jn(j), sub: "", tip: `${chk ? "Check said no" : set ? "Setup broken" : "Failed"} · ${plOf(j)}${j.reason ? " · " + j.reason : ""}`, color: colorOf(j), cls: chk ? "checkno" : set ? "setup" : "failed", nav: { t: "failed", id: j.id }, cg: "f", chev: false });
+      // a no and a broken setup say so in words; only a fault keeps the red X
+      const said = chk ? window.expectWords(j) || "check said no" : set ? "setup broken" : "";
+      add({ k: "f:" + j.id, layer: 3, shape: "chip", label: jn(j), sub: said, tip: `${said ? said[0].toUpperCase() + said.slice(1) : "Failed"} · ${plOf(j)}${j.reason ? " · " + j.reason : ""}`, color: colorOf(j), cls: chk ? "checkno" : set ? "setup" : "failed", nav: { t: "failed", id: j.id }, cg: "f", chev: false });
     }
 
     // Stick figures: an agent waiting for a job sits on that job's box (running box or queued chip).
@@ -1068,7 +1068,7 @@
       // an agent with a desk scene: its name uses the card's width (beside the Claude mark); the scene sits on the bottom row,
       // right of the one-word state, which is made tall enough for it (AGX)
       const scene = n.shape === "agent" && !!n.fig;
-      const res = n.shape === "gauge" ? 0 : n.open || n.fig ? OPEN_W : (n.cls === "failed" || n.cls === "checkno" || n.cls === "setup" || n.cls === "paused" ? 16 : 0);
+      const res = n.shape === "gauge" ? 0 : n.open || n.fig ? OPEN_W : (n.cls === "failed" || n.cls === "paused" ? 16 : 0);
       const aw0 = Math.max(24, n.w - n.txx - (n.shape === "ptag" ? 4 : narrow ? 7 : PADX) - res - (n.shape === "gauge" && !vertical ? ICON_W : 0));   // phone: the icon sits above the state line, beside the short name
       const aw = scene ? Math.max(24, aw0 - (vertical ? PH_FIGCOL : FIGCOL)) : aw0;
       // phone: the desk scene is small, so the card stays short
@@ -1138,7 +1138,7 @@
     };
     const sizeChip = (n, maxW) => {
       if (n.stk) return sizeStack(n, maxW);
-      const res = n.cls === "failed" || n.cls === "checkno" || n.cls === "setup" || n.cls === "paused" ? 12 : 0, pad = maxW < 110 ? 9 : CPAD;   // narrow (stacked on a narrow job): less padding
+      const res = n.cls === "failed" || n.cls === "paused" ? 12 : 0, pad = maxW < 110 ? 9 : CPAD;   // narrow (stacked on a narrow job): less padding
       n.txx = pad; n.hx = 0; n.hxR = 0;
       const w1 = Math.ceil(tw(n.label, FS2, 600)), w2 = n.sub ? Math.ceil(tw(n.sub, FS2, 400)) : 0;
       n.w = Math.min(pad * 2 + res + Math.max(w1, w2), maxW);
