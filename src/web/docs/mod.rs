@@ -234,7 +234,7 @@ impl Docs {
             n => format!("{n} cluster jobs wait"),
         };
         // with a Reconnect button the item carries it; without one the user goes to the PC
-        let how = if vpn.get("reconnect").is_some() { "" } else { " Reconnect it on the PC." };
+        let how = if crate::web::vpn::has_button(vpn) { "" } else { " Reconnect it on the PC." };
         Some(json!({"id": "vpn:down", "kind": "vpn", "fixed": true, "project": "", "project_label": "Cluster VPN", "session": null, "agent": null,
             "open_url": null, "url": vpn.get("signin_url"), "text": format!("The cluster VPN is down: {jobs}.{how}"), "t": vpn["since"]}))
     }

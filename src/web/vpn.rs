@@ -229,6 +229,11 @@ impl Record {
     }
 }
 
+/// Is there a Reconnect button for the status block `vpn` to point to: set up, and its helper found?
+pub fn has_button(vpn: &Value) -> bool {
+    vpn.get("reconnect").is_some_and(|r| r["missing"].is_null())
+}
+
 /// The VPN as the dashboard last saw it, for a process other than it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Link {
@@ -346,6 +351,9 @@ impl Vpn {
     /// The minute's look at the helper, so that a run is told of with no page open.
     pub fn watch_reconnect(&self, now: f64) {
         let Some(Err(e)) = self.reconnect_status(now) else { return };
+        if matches!(e, Failure::Missing(_)) {
+            return; // logged once, where it is found
+        }
         let mut h = self.held.lock().expect("vpn lock");
         if h.run_error.as_ref() != Some(&e) {
             eprintln!("job serve: vpn reconnect status: {e}");
@@ -418,10 +426,10 @@ impl Vpn {
         if let Some(url) = &self.cfg.signin_url {
             v["signin_url"] = json!(url.as_str());
         }
-        if self.reconnect.is_some() {
+        if let Some(r) = &self.reconnect {
             // due: down, or the limit is within `vpn_warn_before`; an unknown state is not
             let due = s.is_some_and(|s| !s.up || self.cfg.limit_s.is_some_and(|l| s.since + l - now <= self.rules.warn_before_s));
-            v["reconnect"] = json!({"due": due, "last": h.run_last});
+            v["reconnect"] = json!({"due": due, "last": h.run_last, "missing": r.missing()});
         }
         if !h.record.notices.is_empty() {
             v["notices"] = json!(h.record.notices);

@@ -44,6 +44,11 @@ fn fake_python(dir: &Path, answer: &str, fail: Option<&str>) -> PathBuf {
 }
 
 fn start(dir: &Path, config: &str) -> Server {
+    start_logging(dir, config, Stdio::inherit())
+}
+
+/// [`start`] with the server's log sent to `log`.
+fn start_logging(dir: &Path, config: &str, log: Stdio) -> Server {
     std::fs::write(dir.join("config.toml"), config).unwrap();
     let mut child = common::job(dir)
         .args(["serve", "--port", "0"])
@@ -53,7 +58,7 @@ fn start(dir: &Path, config: &str) -> Server {
         .env("JOBRS_TEST_OUTSIDE", "vpn")
         .env("JOB_BACKUPS", dir.join("backups"))
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(log)
         .spawn()
         .expect("start job serve");
     let mut first = String::new();
@@ -634,7 +639,8 @@ fn a_reconnect_cmd_that_is_not_just_an_existing_file_is_refused_with_its_key() {
     let token = format!("reconnect_token_file = \"{}\"", dir.join("token").display());
     for (table, key) in [
         (format!("reconnect_cmd = \"{exe} vpn start\"\n{token}"), "reconnect_cmd"),
-        (format!("reconnect_cmd = \"{}\"\n{token}", dir.join("absent.exe").display()), "reconnect_cmd"),
+        (format!("reconnect_cmd = \"{} --now\"\n{token}", dir.join("absent.bin").display()), "reconnect_cmd"),
+        (format!("reconnect_cmd = \"{} vpn start\"\n{token}", dir.join("absent.exe").display()), "reconnect_cmd"),
         (format!("reconnect_cmd = \"helper.exe\"\n{token}"), "reconnect_cmd"),
         (format!("reconnect_cmd = \"{}\"\n{token}", dir.display()), "reconnect_cmd"),
         (format!("reconnect_cmd = \"{exe}\""), "reconnect_token_file"),
@@ -649,4 +655,40 @@ fn a_reconnect_cmd_that_is_not_just_an_existing_file_is_refused_with_its_key() {
     std::fs::write(dir.join("config.toml"), format!("[vpn]\nprocess = \"a\"\n{token}\n")).unwrap();
     let out = common::job(&dir).args(["ls"]).env("JOBS_STATE", dir.join("state")).env("JOB_CONFIG", dir.join("config.toml")).env("JOB_VPN_RECONNECT_CMD", format!("{exe}")).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A helper that is not there (an unmounted drive, an uninstalled program) costs the button, never the rest of `job`.
+#[test]
+fn a_missing_helper_hides_the_button_says_so_once_and_leaves_job_working() {
+    let dir = scratch("missing");
+    saved_up(&dir, 34000.0);
+    cluster_job(&dir, "0101-000001-bbbb", json!({"on": "node1"}));
+    let conf = helper_config(&dir, "");
+    let exe = dir.join("helper.exe");
+    std::fs::rename(&exe, dir.join("helper.gone")).unwrap();
+    std::fs::write(dir.join("config.toml"), &conf).unwrap();
+    let out = common::job(&dir).args(["ls"]).env("JOBS_STATE", dir.join("state")).env("JOB_CONFIG", dir.join("config.toml")).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let log = std::fs::File::create(dir.join("serve.log")).unwrap();
+    let t = now();
+    let s = start_logging(&dir, &conf, log.into());
+    let v = read_new(&s, &dir, t);
+    let said = format!("Reconnect helper not found: {}", exe.display());
+    assert_eq!((v["reconnect"]["missing"].clone(), v["reconnect"]["due"].clone()), (json!(exe.display().to_string()), json!(true)), "{v}");
+    for _ in 0..2 {
+        assert_eq!(tap(&s), (502, json!({"error": said})));
+        assert_eq!(ask(&s), (502, json!({"error": said})));
+        status(&s);
+    }
+    assert!(!dir.join("token").exists(), "no token is written for a helper that is not there");
+    assert!(chat_vpn(&s, 1)[0].get("button").is_none(), "no link to a button that is not shown");
+    let t0 = Instant::now();
+    while vpn_items(&status(&s)).is_empty() {
+        assert!(t0.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(vpn_items(&status(&s))[0]["text"], "The cluster VPN is down: 1 cluster job waits. Reconnect it on the PC.");
+    drop(s);
+    let logged = std::fs::read_to_string(dir.join("serve.log")).unwrap();
+    assert_eq!(logged.matches("Reconnect helper not found").count(), 1, "{logged}");
 }

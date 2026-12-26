@@ -5402,6 +5402,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   window.vpnReHtml = (link) => {
     const st = window.__lastStatus, v = st && st.vpn, rc = v && v.reconnect;
     if (!rc) return "";
+    if (rc.missing) return rc.due ? `<span class="vpnre" data-vpnre>Reconnect helper not found: ${esc(rc.missing)}</span>` : "";
     const r = vr.run, moot = v.state === "up" && !rc.due;   // nothing left to reconnect
     let text = "", button = rc.due;
     if (vr.posting) { text = "Connecting"; button = false; }

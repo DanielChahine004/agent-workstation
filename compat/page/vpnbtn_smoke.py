@@ -279,6 +279,20 @@ def link_checks(br, job, tmp, errors):
         p.ctx.close()
     finally:
         s.stop()
+    s = Server(job, tmp, "gone")
+    try:
+        (s.d / "helper.exe").rename(s.d / "helper.gone")
+        p = Page(br, s, errors)
+        words = f"Reconnect helper not found: {s.d}/helper.exe"
+        p.until(lambda: p.text() == words, "helper gone: the line in the button's place", bad)
+        p.pg.click('.mpill[data-sh="wait"]')
+        p.until(lambda: p.text("#wait-body") == words, "helper gone: the line on the Waiting item", bad)
+        if p.pg.query_selector("[data-vpnre-go], [data-vpngo]") or p.sent:
+            bad.append("helper gone: a button, a link or a request")
+        p.fits("helper gone", bad)
+        p.ctx.close()
+    finally:
+        s.stop()
     s = Server(job, tmp, "unset", reconnect=False)
     try:
         p = Page(br, s, errors, at="/#vpn")

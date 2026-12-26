@@ -154,7 +154,8 @@ pub struct VpnConfig {
 /// `[vpn] reconnect_cmd` and `reconnect_token_file`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReconnectConfig {
-    /// The helper program (`reconnect_cmd`, `JOB_VPN_RECONNECT_CMD`): an existing file, run with fixed arguments and no shell.
+    /// The helper program (`reconnect_cmd`, `JOB_VPN_RECONNECT_CMD`): a full path, run with fixed arguments and no shell. The file
+    /// may be absent (a drive not mounted): that is checked when it is used (`web::vpn_reconnect`).
     pub cmd: PathBuf,
     /// Where each start's one-use token is written for the helper to read.
     pub token_file: PathBuf,
@@ -641,13 +642,23 @@ fn vpn_table(table: &toml::Table, file_name: &str, home: &Path, env: EnvFn) -> R
     Ok(Some(c))
 }
 
-/// The helper's path and the token file: both absolute (`~` is the home folder), the helper an existing file. The whole value
-/// is the path, so one with arguments names no file and is refused.
+/// Does a value that names no file read as a program with arguments: a later word that is an option, text after `.exe`, or a
+/// leading part that is a file?
+fn has_arguments(s: &str) -> bool {
+    let low = s.to_ascii_lowercase();
+    s.split_whitespace().skip(1).any(|w| w.starts_with('-'))
+        || low.match_indices(".exe").any(|(i, m)| low[i + m.len()..].starts_with(char::is_whitespace))
+        || s.match_indices(char::is_whitespace).any(|(i, _)| Path::new(&s[..i]).is_file())
+}
+
+/// The helper's path and the token file: both absolute (`~` is the home folder). The whole helper value is the path; one that is
+/// relative, a folder or reads as having arguments is refused. A file that is not there is not refused here: one optional button
+/// must not stop every `job` command.
 fn reconnect_keys(cmd: &str, source: &str, token_file: &str, file_name: &str, home: &Path) -> Result<ReconnectConfig> {
     let what = format!("[vpn] reconnect_cmd ({source})");
     let exe = expand(cmd, home, &what)?;
-    if !exe.is_absolute() || !exe.is_file() {
-        return Err(Error::Config(format!("{what} must be the full path of an existing program, with no arguments, got {cmd:?}")));
+    if !exe.is_absolute() || exe.is_dir() || (!exe.is_file() && has_arguments(cmd)) {
+        return Err(Error::Config(format!("{what} must be the full path of a program, with no arguments, got {cmd:?}")));
     }
     let what = format!("[vpn] reconnect_token_file ({file_name})");
     let token = expand(token_file, home, &what)?;

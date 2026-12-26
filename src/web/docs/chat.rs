@@ -348,7 +348,7 @@ impl Chat {
                 fields.push(("url", url.clone()));
             }
             // the warning and the drop link to the Reconnect button, where there is one
-            if vpn.get("reconnect").is_some() && kind != "started" {
+            if crate::web::vpn::has_button(vpn) && kind != "started" {
                 fields.push(("button", json!(true)));
             }
             self.add(&mut g, &format!("vpn:{kind}:{t}"), fields)?;

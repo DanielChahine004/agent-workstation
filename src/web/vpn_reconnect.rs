@@ -16,6 +16,7 @@ use serde_json::json;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -91,6 +92,8 @@ impl Verb {
 pub enum Failure {
     /// It could not be run, or was still running at the time limit.
     NotRun(String),
+    /// No file at `reconnect_cmd`.
+    Missing(String),
     /// `vpn start` exit 3: the helper did not accept the start; its state is as before.
     Refused(String),
     Exit { verb: &'static str, code: Option<i32>, why: String },
@@ -103,6 +106,7 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Failure::NotRun(why) => write!(f, "the VPN helper did not run: {why}"),
+            Failure::Missing(path) => write!(f, "Reconnect helper not found: {path}"),
             Failure::Refused(why) => write!(f, "The helper refused the start: {why}"),
             Failure::Exit { verb, code: Some(c), why } => write!(f, "vpn {verb} failed (exit {c}): {why}"),
             Failure::Exit { verb, code: None, why } => write!(f, "vpn {verb} was stopped by a signal: {why}"),
@@ -175,16 +179,33 @@ pub struct Reconnect {
     cache: Mutex<Option<(Instant, Answer)>>,
     /// One start at a time: a second one must not replace the token the first is being checked against.
     starting: Mutex<()>,
+    /// The missing helper was logged.
+    told_missing: AtomicBool,
 }
 
 impl Reconnect {
     pub fn new(cfg: ReconnectConfig) -> Reconnect {
-        Reconnect { cfg, cache: Mutex::default(), starting: Mutex::default() }
+        Reconnect { cfg, cache: Mutex::default(), starting: Mutex::default(), told_missing: AtomicBool::new(false) }
+    }
+
+    /// The helper's path when no file is there, looked at now; logged the first time in this server's life.
+    pub fn missing(&self) -> Option<String> {
+        if self.cfg.cmd.is_file() {
+            return None;
+        }
+        let path = self.cfg.cmd.display().to_string();
+        if !self.told_missing.swap(true, Ordering::Relaxed) {
+            eprintln!("job serve: vpn reconnect: {}", Failure::Missing(path.clone()));
+        }
+        Some(path)
     }
 
     fn call(&self, verb: Verb, token: Option<&Token>) -> Answer {
         if !testrun::allowed(Outside::Vpn) {
             return Err(Failure::NotRun("a test run may not run the helper".into()));
+        }
+        if let Some(path) = self.missing() {
+            return Err(Failure::Missing(path));
         }
         let mut cmd = Command::new(&self.cfg.cmd);
         cmd.args(["vpn", verb.word()]);
@@ -205,6 +226,9 @@ impl Reconnect {
     /// Run `vpn start` with a new token.
     pub fn start(&self) -> Answer {
         let _one = self.starting.lock().expect("vpn start lock");
+        if let Some(path) = self.missing() {
+            return Err(Failure::Missing(path));
+        }
         let token = Token::new()?;
         token.write(&self.cfg.token_file)?;
         let answer = self.call(Verb::Start, Some(&token));
@@ -230,6 +254,8 @@ fn reply(answer: Option<Answer>) -> Out {
     match answer {
         None => Out::json(404, &json!({"error": "not set up: [vpn] reconnect_cmd is not set"})),
         Some(Ok(s)) => Out::json(200, &serde_json::to_value(s).expect("a status serialises")),
+        // logged once, where it is found
+        Some(Err(e @ Failure::Missing(_))) => Out::json(502, &json!({"error": e.to_string()})),
         Some(Err(e @ Failure::Refused(_))) => {
             eprintln!("job serve: vpn reconnect: {e}");
             Out::json(409, &json!({"error": e.to_string(), "refused": true}))

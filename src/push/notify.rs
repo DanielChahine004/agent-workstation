@@ -399,7 +399,7 @@ impl Notifier {
             if subs.is_empty() {
                 continue;
             }
-            let (url, open) = if vpn.get("reconnect").is_some() { ("/#vpn", None) } else { ("/", vpn.get("signin_url").and_then(Value::as_str)) };
+            let (url, open) = if crate::web::vpn::has_button(vpn) { ("/#vpn", None) } else { ("/", vpn.get("signin_url").and_then(Value::as_str)) };
             let payload = make_payload("Cluster VPN", body, &mark, "vpn", url, open, None);
             self.out.push(Msg { subs, payload, urgency: "normal" });
             if let Err(e) = self.store.mark_disk_sent(&mark, at) {
