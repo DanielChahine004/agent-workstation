@@ -5282,34 +5282,33 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     await vaLoad();
   });
   vaLoad(); setInterval(() => { if (!document.hidden && !$("vacts").hidden) vaLoad(); }, 2000); setInterval(vaDraw, 1000);
-  // ---------- Waiting on you: `waiting` (items from the correspondence files), by project, then session. The open selector questions have their own pill.
+  // ---------- Waiting on you: `waiting`, the server's one list of what waits on the user (each record has a `kind`). The open selector questions have their own pill.
+  // The kinds drawn by project and session, below the groups: correspondence items and the disk and VPN warnings.
+  const W_LINES = new Set(["item", "disk", "vpn"]);
   const wDone = new Set();   // ids of items the user just ticked off: hidden at once, until the server no longer sends them
   const waitList = (st) => {
     const all = Array.isArray(st.waiting) ? st.waiting : [], ids = new Set(all.map((w) => w.id));
     for (const i of wDone) if (!ids.has(i)) wDone.delete(i);
-    return all.filter((w) => !wDone.has(w.id));
+    return all.filter((w) => W_LINES.has(w.kind) && !wDone.has(w.id));
   };
   // The whole list, by what the user does: open selector questions and tree steps that ask (Answer), plans without an OK (Approve),
   // the projects' plan/waiting.jsonl items (Review; Reply or fetch), then the correspondence files' items. The Map's pill counts
-  // exactly these rows. wHide: outside items just ticked off and plans just approved, hidden until the server no longer sends them.
+  // exactly these rows; command cards have their own button. wHide: outside items just ticked off and plans just approved, hidden
+  // until the server no longer sends them.
   const wHide = new Set();
   const waitGroups = (st) => {
-    const docs = Array.isArray(st.plan_docs) ? st.plan_docs : [], seen = new Set(), g = { answer: [], approve: [], review: [], reply: [], bad: [] };
+    const all = Array.isArray(st.waiting) ? st.waiting : [], seen = new Set(), g = { answer: [], approve: [], review: [], reply: [], bad: [] };
     const shown = (k) => { seen.add(k); return !wHide.has(k); };
-    for (const x of (st.questions && Array.isArray(st.questions.open) ? st.questions.open : []))
-      for (const q of x.questions || []) g.answer.push({ t: "q", proj: x.agent || "An agent", what: q.question });
-    for (const d of docs) {
-      const label = d.label || d.name;
-      for (const x of d.tree_steps || []) {
-        if (x.ask) g.answer.push({ t: "step", pj: d.name, proj: label, id: x.id, what: x.q, back: x.back });
-        else if (shown(JSON.stringify(["p", d.name, x.id, x.rev]))) g.approve.push({ pj: d.name, proj: label, id: x.id, what: x.q, decides: x.decides, rev: x.rev, batch: x.batch === true, back: x.back });
-      }
-      for (const w of d.wait_items || []) if (shown(JSON.stringify(["i", d.name, w.id, w.t])))
-        g[w.kind === "answer" ? "answer" : w.kind === "review" ? "review" : "reply"].push({ t: "item", pj: d.name, proj: label, id: w.id, what: w.title, url: w.url, file: w.file, others: w.reaches_others, key: JSON.stringify(["i", d.name, w.id, w.t]), kind: w.kind, back: w.back });
-      if (d.wait_items_error) g.bad.push({ proj: label, what: d.wait_items_error });
+    for (const x of all) {
+      const at = { pj: x.project, proj: x.project_label || x.project, id: x.id, back: x.back };
+      if (x.kind === "question") g.answer.push({ t: "q", proj: x.agent || "An agent", what: x.text });
+      else if (x.kind === "step") g.answer.push({ t: "step", ...at, what: x.q });
+      else if (x.kind === "plan") { if (shown(JSON.stringify(["p", x.project, x.id, x.rev]))) g.approve.push({ ...at, what: x.q, decides: x.decides, rev: x.rev, batch: x.batch === true }); }
+      else if (x.kind === "wait_item") { const key = JSON.stringify(["i", x.project, x.id, x.t]); if (shown(key)) g[x.act === "answer" ? "answer" : x.act === "review" ? "review" : "reply"].push({ t: "item", ...at, what: x.text, url: x.url, file: x.file, others: x.reaches_others, key, kind: x.act }); }
+      else if (x.kind === "wait_error") g.bad.push({ proj: at.proj, what: x.text });
     }
     for (const k of ["answer", "approve", "review", "reply"]) g[k].sort((a, b) => !!b.back - !!a.back);   // a returned item is first in its group
-    if (docs.length) for (const k of wHide) if (!seen.has(k)) wHide.delete(k);
+    if (Array.isArray(st.waiting)) for (const k of wHide) if (!seen.has(k)) wHide.delete(k);
     return g;
   };
   const asideRows = (st) => (Array.isArray(st.plan_docs) ? st.plan_docs : []).flatMap((d) => (d.aside || []).map((a) => ({ ...a, pj: d.name, proj: d.label || d.name })));   // put aside: in no count

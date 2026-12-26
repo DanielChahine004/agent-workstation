@@ -44,6 +44,8 @@ def add_question(route):
     r = route.fetch()
     body = r.json()
     body["questions"] = QUESTION
+    if "waiting" in body:   # a slow part: left out when the page holds it, with the question already in it
+        body["waiting"].append({"kind": "question", "id": "q1#0", "project": "", "text": "Switch the made-up model?", "agent": "Gamma manager"})
     route.fulfill(response=r, body=json.dumps(body))
 
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The status `waiting` list holds everything that waits on you, each record with a `kind` (also open questions, tree steps, plans, `waiting.jsonl` items and command cards); the page counts from it, so voice and alerts see what the page sees. The phone is told once per new item ("Waiting on you: PROJECT", under "An agent needs me"), with a chat line.
 - The phone is told once when a disk has less than `disk_warn` free (default `55G`, `0` off; above `disk_floor`): for the drive holding the WSL disk file, with that file's size. `job top` shows the line.
 - `job run --slot NAME` (repeatable): the job waits in the queue until one of the slots of NAME (`[slots.NAME]`: `count`, optional `paths`) is free, reserving no memory, and reads `waiting: NAME slot, used by ...`. The command gets `JOB_SLOT_<NAME>` and `JOB_SLOT_<NAME>_PATH`.
 - A running job whose processes used under 1 % of one core for 3 minutes reads `idle 3 min: <what it waits on>` (lock file, child wait, network, sleep, unknown).

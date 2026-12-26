@@ -32,6 +32,10 @@ def status(route: Route) -> None:
                                    "questions": [{"question": f"Made-up question {i}?", "header": "", "options": []} for i in range(3)]}]}
     body["plan_docs"] = [{"name": "alpha", "label": "Alpha", "tree_steps": [], "wait_items": [
         {"id": f"w{i}", "kind": "review", "title": "Review a made-up draft", "url": "https://example.org/r", "reaches_others": False, "t": 1790000000 + i} for i in range(11)]}]
+    # the server's one list, as it would hold these
+    body["waiting"] = [{"kind": "question", "id": f"q1#{i}", "project": "", "text": f"Made-up question {i}?", "agent": "Gamma manager"} for i in range(3)] + [
+        {"kind": "wait_item", "id": w["id"], "project": "alpha", "project_label": "Alpha", "text": w["title"], "act": w["kind"], "url": w["url"], "reaches_others": False, "t": w["t"]}
+        for w in body["plan_docs"][0]["wait_items"]]
     body["upstream"] = {"news": [{"id": f"n{i}", "t": now, "text": "made-up update"} for i in range(2)]}
     body["away"] = {"on": True, "return": "2026-12-27 09:00", "passed": False, "bad": False, "log": []}
     # held jobs are part of the finished list, which the server leaves out when the page already has it (static_same)

@@ -14,7 +14,7 @@ pub struct Store {
     pub dir: PathBuf,
     subs: Mutex<Vec<Value>>,
     /// Disk -> the `warned_at` of the low-disk notice last pushed for it (`disk_sent.json`), so a restart repeats none. The VPN
-    /// notices keep their marks here too, as `vpn-warn` and `vpn-drop` (no disk has such a name).
+    /// notices keep their marks here too, as `vpn-warn` and `vpn-drop`, and the waiting items' as `wait:<key>` (no disk has such a name).
     disk_sent: Mutex<BTreeMap<String, f64>>,
 }
 
@@ -162,6 +162,8 @@ impl Store {
     pub fn mark_disk_sent(&self, disk: &str, warned_at: f64) -> Result<(), String> {
         let mut m = self.disk_sent.lock().expect("disk marks lock");
         m.insert(disk.to_string(), warned_at);
+        // a waiting item's notice is offered for half an hour: its mark is not needed after a day
+        m.retain(|k, t| !k.starts_with("wait:") || warned_at - *t <= 86400.0);
         write_atomic(&self.dir.join("disk_sent.json"), &serde_json::to_string(&*m).expect("JSON serialises"))
     }
 

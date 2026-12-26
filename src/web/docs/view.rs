@@ -422,7 +422,7 @@ pub fn snapshot(st: &mut ViewState, env: &ViewEnv) -> Result<(String, Vec<Value>
                 m.insert("wait_items_error".into(), json!(why));
             }
         }
-        let steps = if has_tree { tree_waits(&d.join("plan").join("tree.jsonl"), today, &mut aside) } else { vec![] };
+        let steps: Vec<Value> = if has_tree { tree_waits(&d.join("plan").join("tree.jsonl"), today, &mut aside).into_iter().map(|w| w.row).collect() } else { vec![] };
         if steps.is_empty() {
             m.remove("tree_wait");
             m.remove("tree_steps");
@@ -560,7 +560,7 @@ fn aside_row(a: Option<Aside>, today: AsideDate, kind: &str, id: &str, what: &st
 }
 
 /// The items that wait on `today`, a returned one marked `back`; those put aside go to `aside`.
-fn items_waiting(items: Vec<waititem::Item>, today: AsideDate, aside: &mut Vec<Value>) -> Vec<Value> {
+pub(crate) fn items_waiting(items: Vec<waititem::Item>, today: AsideDate, aside: &mut Vec<Value>) -> Vec<Value> {
     items
         .into_iter()
         .filter_map(|mut i| {
@@ -578,11 +578,21 @@ fn items_waiting(items: Vec<waititem::Item>, today: AsideDate, aside: &mut Vec<V
         .collect()
 }
 
+/// One tree step that waits on the user: its row on the page, and what the one waiting list (`web::waiting`) says of it.
+pub(crate) struct TreeWait {
+    pub row: Value,
+    /// The `wait` question; for a plan to approve, what it decides, else the plan.
+    pub text: String,
+    pub options: Vec<String>,
+    /// When the step was written (`written`), seconds since 1970.
+    pub written: Option<f64>,
+}
+
 /// The steps of a tree file that wait on the user (`tree::asks_user`, the same rule as the page's `trWaits`). Read on each status, as
 /// the tree flag is; a line that is not JSON counts nothing here (the map names the bad line). Each is `{id, q, ask}`: its question,
 /// and whether it asks for an answer rather than a word on its plan; `back` when it was put aside and has returned. A step that is put
 /// aside on `today` goes to `aside` instead.
-fn tree_waits(path: &std::path::Path, today: AsideDate, aside: &mut Vec<Value>) -> Vec<Value> {
+pub(crate) fn tree_waits(path: &std::path::Path, today: AsideDate, aside: &mut Vec<Value>) -> Vec<TreeWait> {
     // fallback: an unreadable file counts no waiting step; the map shows the read error
     let text = std::fs::read_to_string(path).unwrap_or_default();
     text.lines()
@@ -610,7 +620,13 @@ fn tree_waits(path: &std::path::Path, today: AsideDate, aside: &mut Vec<Value>) 
             if let Some(why) = back {
                 row["back"] = json!(why);
             }
-            Some(row)
+            // fallback: a step with no wording shows its question, as its row does
+            let text = ["wait", "decides", "plan"].iter().find_map(|k| o[*k].as_str()).or(q).unwrap_or_default().to_string();
+            // fallback: a step with no options offers none
+            let options = o["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+            // fallback: a step with no `written` has no time of its own
+            let written = o["written"].as_str().and_then(|s| s.parse::<jiff::Timestamp>().ok()).map(|t| t.as_second() as f64);
+            Some(TreeWait { row, text, options, written })
         })
         .collect()
 }
@@ -655,7 +671,7 @@ mod tests {
         let items = waititem::parse(&format!("{{\"id\":\"i\",\"kind\":\"review\",\"title\":\"Read it\",\"reaches_others\":false,\"t\":1.0,{aside}}}\n")).unwrap();
         for (today, waiting, mark) in [("2027-01-31", 0, None), ("2027-02-01", 1, Some("1 Feb"))] {
             let mut away = vec![];
-            let steps = tree_waits(&d.join("plan/tree.jsonl"), day(today), &mut away);
+            let steps: Vec<Value> = tree_waits(&d.join("plan/tree.jsonl"), day(today), &mut away).into_iter().map(|w| w.row).collect();
             let rows = items_waiting(items.clone(), day(today), &mut away);
             assert_eq!((steps.len(), rows.len(), away.len()), (waiting, waiting, 2 - 2 * waiting), "{today}");
             for r in steps.iter().chain(&rows) {

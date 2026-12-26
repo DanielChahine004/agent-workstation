@@ -269,20 +269,29 @@ fn status(app: &Arc<App>, req: &Req) -> Out {
     v.insert("server_started".into(), json!(app.started));
     // the project docs: plans, Waiting items, spec checklists, chat (each left out when the page holds its version); read the agents
     // before the page's `ahave` leaves them out
-    if let Err(e) = app.docs.add_status(&mut v, &disk_warned, req.param("pdv").as_deref(), req.param("phave").as_deref()) {
+    if let Err(e) = app.docs.add_status(&mut v, req.param("pdv").as_deref(), req.param("phave").as_deref()) {
         return fail("status", crate::cli::ctx::Fail::Core(e));
     }
     // the agents: the open selector questions are made per request; the list is left out when the page holds this version (?ahave=)
     let agents: Vec<Value> = v.get("agents").and_then(Value::as_array).cloned().unwrap_or_default(); // fallback: a sample with no agent list has none
     let mut open = open_questions(&agents);
     let answered = super::voice_question::add_open(app, &mut open, &agents);
+    // the one list of what waits on the user, and each session's share of it
+    let waiting = match app.docs.waiting_list(&app.ctx, &v, &disk_warned, &open) {
+        Ok(w) => w,
+        Err(e) => return fail("status", crate::cli::ctx::Fail::Core(e)),
+    };
+    if let Some(list) = v.get_mut("agents").and_then(Value::as_array_mut) {
+        super::waiting::mark_agents(list, &waiting);
+    }
+    v.insert("waiting".into(), Value::Array(waiting));
     let mut questions = json!({"open": open});
     if !answered.is_empty() {
         questions["answered"] = Value::Array(answered);
     }
     v.insert("questions".into(), questions);
     if v.get("agents").is_some_and(Value::is_array) {
-        let av = agents_ver(&agents);
+        let av = agents_ver(v["agents"].as_array().expect("agents is a list"));
         v.insert("agents_ver".into(), json!(av));
         if req.param("ahave").as_deref() == Some(av.as_str()) {
             v.remove("agents");

@@ -146,7 +146,7 @@ pub(crate) fn project_of_path(ctx: &Ctx, p: &Path) -> Option<String> {
 
 /// The project of a folder: a git worktree below a project root (its `.git` is a file) counts for its main checkout's project, as
 /// git's common folder names it; any other folder for the first folder below the root.
-fn project_of_dir(ctx: &Ctx, dir: &Path) -> Res<Option<String>> {
+pub(crate) fn project_of_dir(ctx: &Ctx, dir: &Path) -> Res<Option<String>> {
     // only folders below the root are looked at: a root that itself lies in a worktree says nothing about the job
     let in_tree = ctx.cfg.project_roots.iter().find(|r| dir.starts_with(r)).is_some_and(|r| dir.ancestors().take_while(|a| a != r).any(|a| a.join(".git").is_file()));
     if in_tree {

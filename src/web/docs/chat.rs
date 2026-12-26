@@ -352,6 +352,16 @@ impl Chat {
         Ok(())
     }
 
+    /// A line for each new waiting item (`web::waiting`). `step` files its own line for a correspondence item of a known session.
+    pub fn waiting_notices(&self, notices: &[crate::web::waiting::Notice]) -> Result<(), Error> {
+        let mut g = self.inner.lock().expect("chat lock");
+        for n in notices.iter().filter(|n| n.kind != crate::web::waiting::Kind::Item || n.session.is_none()) {
+            let fields = vec![("t", json!(n.t)), ("project", json!(n.project)), ("sid", json!(n.session.as_deref().unwrap_or(""))), ("who", json!(n.project_label)), ("kind", json!("wait")), ("text", json!(n.text)), ("needs", json!(false))]; // fallback: an item nobody is known to have filed has no session
+            self.add(&mut g, &format!("waitnew:{}:{}", n.key, n.t), fields)?;
+        }
+        Ok(())
+    }
+
     pub fn step(&self, a: &StepIn) -> Result<(), Error> {
         let now = a.now;
         let mut g = self.inner.lock().expect("chat lock");

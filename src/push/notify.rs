@@ -2,12 +2,13 @@
 //! from the sampler. One `step` per status sample. The first sample only primes the state, so a restart announces no old news.
 //!
 //! Flow: status sample -> `step` (finished, needs you, job, idle, collision, memory, memory guard, question, scheduled task,
-//! compaction, upstream, pull request) -> `send` (who wants this kind, rate limit, tag) -> `Msg` list -> the sender thread.
+//! compaction, upstream, pull request, new waiting item) -> `send` (who wants this kind, rate limit, tag) -> `Msg` list -> the sender thread.
 //!
 //! Left out (see apps/push/README.md): the `waiting` alerts (Python switches them off, `WAITING_ALERTS = False`), the `project` kind
 //! (Python's target-slip watcher has no counterpart in the Rust core), and the CI triage class in a "CI failed" text.
 
 use crate::core::record::JobState;
+use crate::web::waiting::NEWS_S;
 use super::store::Store;
 use crate::web::labels::{label_of_main, last_log_line, nice_job};
 use serde_json::{json, Map, Value};
@@ -18,6 +19,8 @@ const LIVE: [&str; 5] = ["starting", "waiting", "queued", "running", "paused"];
 const QA_PUSH_AFTER_S: f64 = 60.0;
 /// A VPN notice older than this is not pushed.
 const VPN_NEWS_S: f64 = 1800.0;
+/// The most of a waiting item's text a push shows.
+const WAIT_BODY: usize = 120;
 const COMPACT_AT: [usize; 2] = [10, 12];
 const MEM_ALERT_SWAP_FREE: f64 = (1u64 << 30) as f64;
 const MEM_ALERT_PSI: f64 = 25.0;
@@ -200,6 +203,7 @@ impl Notifier {
         self.step_memguard(list(st, "jobs"), now);
         self.step_disks(list(&st["machine"]["disks"], "warned"), now);
         self.step_vpn(st.get("vpn").unwrap_or(&Value::Null), now);   // fallback: no vpn block means no `[vpn]` table, so no notices
+        self.step_waiting(st, now);
         self.step_questions(list(st, "agents"), st.get("t").and_then(Value::as_f64).unwrap_or(now), now);   // fallback: a sample with no time is stamped with the clock
         self.step_sched(list(st, "scheduled"), now);
         self.step_compactions(list(st, "agents"), now);
@@ -398,6 +402,38 @@ impl Notifier {
             self.out.push(Msg { subs, payload, urgency: "normal" });
             if let Err(e) = self.store.mark_disk_sent(&mark, at) {
                 eprintln!("push: {e}: the VPN notice may be sent again after a restart");
+            }
+        }
+    }
+
+    /// One push for each new waiting item (status `wait_notices`), under the choice "An agent needs me". The mark is kept, so a
+    /// restart of either side repeats none.
+    fn step_waiting(&mut self, st: &Value, now: f64) {
+        let agents = list(st, "agents");
+        for n in list(st, "wait_notices") {
+            let (key, Some(at)) = (text(n, "key"), n.get("t").and_then(Value::as_f64)) else {
+                eprintln!("push: a waiting notice with no time, not sent: {n}");
+                continue;
+            };
+            let mark = format!("wait:{key}");
+            if now - at > NEWS_S || self.store.disk_sent(&mark).is_some_and(|sent| sent >= at) {
+                continue;
+            }
+            let subs = self.store.targets("needs_you", now);
+            if subs.is_empty() {
+                continue;
+            }
+            let mut body = text(n, "text").to_string();
+            if body.chars().count() > WAIT_BODY {
+                body = format!("{}\u{2026}", chars(&body, WAIT_BODY - 1).trim_end());
+            }
+            let url = if matches!(text(n, "kind"), "step" | "plan") { format!("/#tree-{}", text(n, "project")) } else { "/".to_string() };
+            let open_url = agents.iter().find(|a| n["session"].is_string() && a["id"] == n["session"]).and_then(|a| a.get("open_url")).and_then(Value::as_str);
+            let project = Some(text(n, "project_label")).filter(|p| !p.is_empty()).unwrap_or("this PC");   // fallback: a command of no project is the PC's
+            let payload = make_payload(&format!("Waiting on you: {project}"), &body, &mark, "needs_you", &url, open_url, None);
+            self.out.push(Msg { subs, payload, urgency: "high" });
+            if let Err(e) = self.store.mark_disk_sent(&mark, at) {
+                eprintln!("push: {e}: the notice may be sent again after a restart");
             }
         }
     }

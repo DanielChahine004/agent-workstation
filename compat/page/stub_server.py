@@ -75,6 +75,8 @@ def main():
                 body = unmask(d, time.time())
                 body["t"] = time.time()
                 now = body["t"]
+                for w in body.get("waiting", []):   # the Python goldens predate `kind`: their records are correspondence items
+                    w.setdefault("kind", "item")
                 # the reference fixture has no agent session; one made-up record makes the page draw an agent card
                 body["agents"] = [{"id": "00000000-0000-4000-8000-0000000000a1", "name": "Alpha session", "cwd": "/home/x/Code/alpha", "host": "pc", "entrypoint": "cli",
                                    "pid": 123, "started": now - 3600, "status_t": now, "model": "claude-opus-4", "ctx": 50000, "ctx_limit": 200000, "state": "working",

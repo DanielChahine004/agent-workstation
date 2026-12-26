@@ -63,6 +63,8 @@ A `--check` job that exits non-zero reads `check-no` (the check said no). It rea
 
 **Waiting on you.** One list on the dashboard holds what needs you: open questions, tree steps that ask, plans to approve, then reviews, replies and fetches that a session adds with `job wait-item add --kind review --title "..." --url https://...` (kept in the project's `plan/waiting.jsonl`; `job wait-item --help`). One button approves the plans a session marked `job step --in-repo` (they only read and write inside their own repo); approving takes a one-use token the dashboard page asks for. A plan without the mark, or that names a merge, deletion, force-push, message or post to someone, spending, sealed or held-out data or the objective, or is marked `--reaches-others`, is approved on its own.
 
+The server keeps that list in the status key `waiting` (with the command cards, which have their own button on the page), so every reader sees the same items. Each new one is pushed to the phone once, under "An agent needs me", and written in the chat; one already older than 30 minutes when first seen is not. Open questions, low disk and the VPN keep their own alerts.
+
 A job shows live on its dashboard card by printing lines to its log: `PROGRESS 60/300 loss 0.31 acc 0.87` draws a progress bar and one curve per name-number pair (a new pass starts where the step count goes back), and `VIEW plan/preds.png` shows that picture or `.html` page, reloaded each time the job rewrites it (the file must be inside a project folder the dashboard shows).
 
 </details>

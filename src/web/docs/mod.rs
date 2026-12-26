@@ -35,6 +35,7 @@ pub mod view;
 use crate::cli::ctx::Ctx;
 use crate::core::state::is_shadow;
 use crate::core::{fallback, Error};
+use crate::web::waiting;
 use chat::{session_name, Chat, StepIn};
 use page::Heading;
 use crate::run::diskwarn::Raised;
@@ -57,6 +58,7 @@ struct Loaded {
     done: WaitingDone,
     chat: Chat,
     specs: Specs,
+    news: Mutex<waiting::News>,
     view: Mutex<ViewState>,
     homes: Mutex<Homes>,
     last_step: Mutex<f64>,
@@ -98,6 +100,7 @@ impl Docs {
             done: WaitingDone::new(&self.state),
             chat: Chat::load(&self.state, now)?,
             specs: Specs::new(self.roots.code().to_vec(), &self.state),
+            news: Mutex::new(waiting::News::load(&self.state)?),
             view: Mutex::new(ViewState::default()),
             homes: Mutex::new(Homes::default()),
             last_step: Mutex::new(0.0),
@@ -332,6 +335,14 @@ impl Docs {
                 l.chat.vpn_notices(vpn, now)?;
             }
             l.chat.step(&StepIn { rows: &rows, agents, jobs, now, replaced: v.get("replaced"), track: &l.track, job_project: &jp })?;
+            if !is_shadow() {
+                // the low-disk warnings, the VPN and the open questions are announced by their own alerts
+                let disks = crate::run::diskwarn::raised_in(v.get("machine").and_then(|m| m.get("disks")))?;
+                let list = self.waiting_list(ctx, v, &disks, &[])?;
+                let mut news = l.news.lock().expect("news lock");
+                news.note(&list, now)?;
+                l.chat.waiting_notices(&news.recent(now))?;
+            }
             match first_err.into_inner().expect("error lock") {
                 Some(e) => Err(e),
                 None => Ok(()),
@@ -342,19 +353,44 @@ impl Docs {
         }
     }
 
-    /// The status keys of the docs part, added to the status answer: `plan_docs_ver`, `plan_docs` (unless the page holds this version,
-    /// `pdv`), `wait_pill`, `waiting` (the low-disk warnings `disks` and the VPN item first, so a list cut short at the end keeps them), `spec_projects_ver`,
-    /// `spec_projects` (unless `phave` is this version), `chat`.
-    pub fn add_status(&self, v: &mut Map<String, Value>, disks: &[Raised], pdv: Option<&str>, phave: Option<&str>) -> Result<(), Error> {
-        let (dver, rows) = self.snapshot()?;
+    /// The one list of what waits on the user (status `waiting`): the low-disk warnings `disks` and the VPN item first (a list cut
+    /// short at the end keeps them), the correspondence files' items, `questions` (the open ones of the status), every project's
+    /// tree steps and `plan/waiting.jsonl` items that are not put aside, and the command cards that wait for a tap. `v` is the
+    /// status or the sample: its `agents`, `jobs`, `vpn` and `replaced` are read.
+    pub fn waiting_list(&self, ctx: &Ctx, v: &Map<String, Value>, disks: &[Raised], questions: &[Value]) -> Result<Vec<Value>, Error> {
+        let (_, rows) = self.snapshot()?;
         let empty = vec![];
-        let agents = v.get("agents").and_then(Value::as_array).unwrap_or(&empty).clone(); // fallback: a sample with no agents list has none
-        let mut waiting: Vec<Value> = disks.iter().map(Self::disk_item).collect();
-        waiting.extend(Self::vpn_item(v));
-        waiting.extend(Self::waiting_items(&rows, &agents, v.get("replaced")));
+        let agents = v.get("agents").and_then(Value::as_array).unwrap_or(&empty); // fallback: a sample with no agents list has none
+        let jobs = v.get("jobs").and_then(Value::as_array).unwrap_or(&empty); // fallback: a sample with no jobs list has none
+        let mut out: Vec<Value> = disks.iter().map(Self::disk_item).collect();
+        out.extend(Self::vpn_item(v));
+        out.extend(Self::waiting_items(&rows, agents, v.get("replaced")).into_iter().map(|mut w| {
+            w["kind"] = json!(waiting::Kind::Item);
+            w
+        }));
+        let mut entries: Vec<waiting::Entry> = waiting::questions(questions, agents);
+        entries.extend(waiting::projects(&self.roots, crate::core::when::now())?);
+        entries.extend(waiting::commands(ctx, jobs, agents, v.get("replaced")));
+        out.extend(entries.into_iter().map(|e| serde_json::to_value(e).expect("a waiting entry serialises")));
+        let news = self.l().news.lock().expect("news lock");
+        for w in &mut out {
+            news.date(w);
+        }
+        drop(news);
+        Ok(out)
+    }
+
+    /// The status keys of the docs part, added to the status answer: `plan_docs_ver`, `plan_docs` (unless the page holds this version,
+    /// `pdv`), `wait_pill`, `wait_notices` (the new waiting items to push, when there are any), `spec_projects_ver`,
+    /// `spec_projects` (unless `phave` is this version), `chat`.
+    pub fn add_status(&self, v: &mut Map<String, Value>, pdv: Option<&str>, phave: Option<&str>) -> Result<(), Error> {
+        let (dver, rows) = self.snapshot()?;
         v.insert("plan_docs_ver".into(), json!(dver));
         v.insert("wait_pill".into(), json!(false)); // the push for a new Waiting item is switched off, as Python (WAITING_ALERTS)
-        v.insert("waiting".into(), json!(waiting));
+        let notices = self.l().news.lock().expect("news lock").recent(crate::core::when::now());
+        if !notices.is_empty() {
+            v.insert("wait_notices".into(), json!(notices));
+        }
         if pdv != Some(dver.as_str()) {
             v.insert("plan_docs".into(), json!(rows));
         }
