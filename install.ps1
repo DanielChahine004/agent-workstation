@@ -61,7 +61,9 @@ function Stop-Helper {
     if ($ids.Count -eq 0) { return }
     Stop-Process -Id $ids -Force -ErrorAction SilentlyContinue # one that exited meanwhile is gone already
     Wait-Process -Id $ids -Timeout 20 -ErrorAction SilentlyContinue
-    $left = @(Get-Process -Id $ids -ErrorAction SilentlyContinue)
+    # still running = not exited and still this program: an exited process can stay listed while a handle to it is open, and its id
+    # can go to a new process (CI run 51940808250 reported an exited stand-in as "did not exit")
+    $left = @(Get-Process -Id $ids -ErrorAction SilentlyContinue | Where-Object { -not $_.HasExited -and $_.Path -eq $helperExe })
     if ($left.Count -gt 0) { throw "the running helper (process $($left.Id -join ', ')) did not exit within 20 s" }
 }
 # The version a helper program answers to `--version`; throws unless it runs and answers.
