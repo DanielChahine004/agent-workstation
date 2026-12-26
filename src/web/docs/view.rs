@@ -586,6 +586,8 @@ pub(crate) struct TreeWait {
     pub options: Vec<String>,
     /// When the step was written (`written`), seconds since 1970.
     pub written: Option<f64>,
+    /// The session that set the `wait`; None for a plan to approve and where the step does not say.
+    pub filed_by: Option<String>,
 }
 
 /// The steps of a tree file that wait on the user (`tree::asks_user`, the same rule as the page's `trWaits`). Read on each status, as
@@ -626,7 +628,8 @@ pub(crate) fn tree_waits(path: &std::path::Path, today: AsideDate, aside: &mut V
             let options = o["options"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
             // fallback: a step with no `written` has no time of its own
             let written = o["written"].as_str().and_then(|s| s.parse::<jiff::Timestamp>().ok()).map(|t| t.as_second() as f64);
-            Some(TreeWait { row, text, options, written })
+            let filed_by = o["filed_by"].as_str().filter(|_| has("wait")).map(String::from);
+            Some(TreeWait { row, text, options, written, filed_by })
         })
         .collect()
 }

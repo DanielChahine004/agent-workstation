@@ -121,9 +121,18 @@ pub fn questions(open: &[Value], agents: &[Value]) -> Vec<Entry> {
     out
 }
 
+/// Who filed `e`: the session `sid`, with its shown name and link where known.
+fn filed(e: &mut Entry, sid: Option<&str>, agents: &[Value], replaced: Option<&Value>) {
+    if let Some(s) = sid.filter(|s| !s.is_empty()) {
+        e.session = Some(s.to_string());
+        e.agent = super::docs::chat::session_name(Some(s), agents, replaced);
+        e.open_url = open_url_of(agents, s);
+    }
+}
+
 /// Every project's tree steps and plans that wait, and its `plan/waiting.jsonl` items; what was put aside is left out. A project
 /// needs no correspondence.md to be listed.
-pub fn projects(roots: &Roots, now: f64) -> Result<Vec<Entry>, Error> {
+pub fn projects(roots: &Roots, now: f64, agents: &[Value], replaced: Option<&Value>) -> Result<Vec<Entry>, Error> {
     let today = AsideDate::on(now, &crate::core::when::local_zone()).map_err(Error::Parse)?;
     let mut out = vec![];
     let mut aside = vec![];
@@ -136,6 +145,7 @@ pub fn projects(roots: &Roots, now: f64) -> Result<Vec<Entry>, Error> {
             e.options = w.options;
             e.t = w.written.unwrap_or(0.0); // fallback: a step with no `written` has no time of its own
             e.keep(&w.row, &["q", "back", "decides", "rev", "batch"]);
+            filed(&mut e, w.filed_by.as_deref(), agents, replaced);
             out.push(e);
         }
         match waititem::load(&dir) {
@@ -145,6 +155,7 @@ pub fn projects(roots: &Roots, now: f64) -> Result<Vec<Entry>, Error> {
                     e.t = row["t"].as_f64().unwrap_or(0.0); // fallback: an item always has its time
                     e.keep(&row, &["url", "file", "reaches_others", "back"]);
                     e.row.insert("act".into(), row["kind"].clone());
+                    filed(&mut e, row["filed_by"].as_str(), agents, replaced);
                     out.push(e);
                 }
             }
@@ -157,13 +168,6 @@ pub fn projects(roots: &Roots, now: f64) -> Result<Vec<Entry>, Error> {
 /// The command cards and desk jobs that wait for a tap. A card already tapped (`armed`: it waits for its condition) does not.
 pub fn commands(ctx: &Ctx, jobs: &[Value], agents: &[Value], replaced: Option<&Value>) -> Vec<Entry> {
     let mut out = vec![];
-    let filed = |e: &mut Entry, sid: Option<&str>| {
-        if let Some(s) = sid.filter(|s| !s.is_empty()) {
-            e.session = Some(s.to_string());
-            e.agent = super::docs::chat::session_name(Some(s), agents, replaced);
-            e.open_url = open_url_of(agents, s);
-        }
-    };
     let broken = |id: &str, why: String| Entry::new(Kind::WaitError, "", id, &why);
     match Store::of(ctx).records(crate::core::when::now()) {
         Ok(cards) => {
@@ -172,7 +176,7 @@ pub fn commands(ctx: &Ctx, jobs: &[Value], agents: &[Value], replaced: Option<&V
                 let project = Some(text_of(c, "dir")).filter(|d| !d.is_empty()).and_then(|d| crate::cli::register::project_of_dir(ctx, Path::new(d)).ok().flatten()).unwrap_or_default();
                 let mut e = Entry::new(Kind::Command, &project, text_of(c, "id"), text_of(c, "title"));
                 e.t = c["created"].as_f64().unwrap_or(0.0); // fallback: a card always has its time
-                filed(&mut e, c["session"].as_str());
+                filed(&mut e, c["session"].as_str(), agents, replaced);
                 out.push(e);
             }
         }
@@ -188,7 +192,7 @@ pub fn commands(ctx: &Ctx, jobs: &[Value], agents: &[Value], replaced: Option<&V
                 let what = [s("why"), s("name")].into_iter().find(|t| !t.is_empty()).unwrap_or(rec.id()); // fallback: a job with neither goes by its ID, as its card
                 let mut e = Entry::new(Kind::Command, s("project"), rec.id(), what);
                 e.t = rec.submitted();
-                filed(&mut e, rec.str("session"));
+                filed(&mut e, rec.str("session"), agents, replaced);
                 out.push(e);
             }
             Ok(None) => {} // fallback: a job pruned since the sample waits for nothing
@@ -202,9 +206,7 @@ pub fn commands(ctx: &Ctx, jobs: &[Value], agents: &[Value], replaced: Option<&V
 pub fn mark_agents(agents: &mut [Value], list: &[Value]) {
     for a in agents {
         let ids: Vec<Value> = list.iter().filter(|w| w["session"].is_string() && w["session"] == a["id"]).map(|w| w["id"].clone()).collect();
-        if !ids.is_empty() {
-            a["user_waits"] = Value::Array(ids);
-        }
+        a["user_waits"] = Value::Array(ids);
     }
 }
 

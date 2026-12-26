@@ -36,6 +36,10 @@ impl Drop for Fx {
 }
 
 fn serve(dir: &Path) -> (Child, u16) {
+    serve_with(dir, &[])
+}
+
+fn serve_with(dir: &Path, more: &[(&str, std::path::PathBuf)]) -> (Child, u16) {
     let env = [
         ("JOBS_STATE", dir.join("state")),
         ("JOB_CONFIG", dir.join("config.toml")),
@@ -43,7 +47,7 @@ fn serve(dir: &Path) -> (Child, u16) {
         ("JOBS_OPT", dir.join("opt")),
         ("JOB_BACKUPS", dir.join("backups")),
     ];
-    let mut server = common::job(dir).args(["serve", "--port", "0"]).envs(env).env("JOBRS_TEST_UNITS", "1").env_remove("JOBS_WIN_CODE").stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
+    let mut server = common::job(dir).args(["serve", "--port", "0"]).envs(env).envs(more.iter().cloned()).env("JOBRS_TEST_UNITS", "1").env_remove("JOBS_WIN_CODE").stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
     let mut first = String::new();
     BufReader::new(server.stdout.take().unwrap()).read_line(&mut first).expect("the server prints its address");
     let port: u16 = first.trim().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("no port in {first:?}"));
@@ -210,4 +214,79 @@ fn each_new_item_is_alerted_once_also_past_a_restart() {
     assert!(pushes(&mut Notifier::new(Arc::clone(&st)), &s).is_empty(), "a restarted add-on");
     let chat = fx.request("GET", "/api/chat?thread=alpha&since=0", "").1;
     assert_eq!(chat["messages"].as_array().unwrap().iter().filter(|m| m["kind"] == "wait").count(), 1, "{chat}");
+}
+
+const S1: &str = "11111111-1111-4111-8111-111111111111";
+const S2: &str = "22222222-2222-4222-8222-222222222222";
+
+/// `job ARGS --project DIR`, run by the session `session`, or by no session.
+fn job_as(fixture: &Path, project: &Path, session: Option<&str>, args: &[&str]) {
+    let mut c = common::job(fixture);
+    c.args(args).arg("--project").arg(project).env("JOBS_STATE", fixture.join("state")).env_remove("CLAUDE_CODE_SESSION_ID");
+    if let Some(s) = session {
+        c.env("CLAUDE_CODE_SESSION_ID", s);
+    }
+    let out = c.output().expect("run job");
+    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn a_wait_names_the_session_that_filed_it() {
+    if common::skip_without_systemd("a_wait_names_the_session_that_filed_it") {
+        return;
+    }
+    let f = common::home_fixture("waitby");
+    let (dir, alpha) = (f.dir.clone(), f.home.join("Code/alpha"));
+    std::fs::create_dir_all(dir.join("state")).unwrap();
+    std::fs::create_dir_all(alpha.join("plan")).unwrap();
+    std::fs::write(alpha.join("correspondence.md"), "# Alpha\n").unwrap();
+    // the fixture's second session is made a session of the same project
+    for e in std::fs::read_dir(f.home.join(".claude/sessions")).unwrap().flatten() {
+        let text = std::fs::read_to_string(e.path()).unwrap();
+        if text.contains(S2) {
+            std::fs::write(e.path(), text.replace("Code/beta", "Code/alpha")).unwrap();
+        }
+    }
+    let step = |session, verb: &str, id: &str, more: &[&str]| {
+        let mut args = vec!["step", verb];
+        match verb {
+            "add" => args.extend(["--id", id, "--parent", if id == "a" { "none" } else { "a" }, "--state", "open", "--short", "Made up?", "--title", "Made up", "--result", "Built"]),
+            _ => args.push(id),
+        }
+        args.extend(more);
+        job_as(&dir, &alpha, session, &args);
+    };
+    step(Some(S1), "add", "a", &["--wait", "Deploy the made-up box?"]);
+    step(None, "add", "b", &["--wait", "Filed by hand?"]);
+    // the same wait sent again, and any other change, leave the filer
+    step(Some(S1), "add", "c", &["--wait", "Which box?"]);
+    step(Some(S2), "set", "c", &["--wait", "Which box?"]);
+    step(Some(S2), "set", "c", &["--result", "Rebuilt"]);
+    // a changed wait is the changer's; changed by no session it is nobody's
+    step(Some(S1), "add", "d", &["--wait", "First?"]);
+    step(None, "set", "d", &["--wait", "Second?"]);
+    job_as(&dir, &alpha, Some(S1), &["wait-item", "add", "--id", "w1", "--kind", "review", "--title", "Review the made-up draft"]);
+    job_as(&dir, &alpha, None, &["wait-item", "add", "--id", "w2", "--kind", "review", "--title", "Filed by hand"]);
+    let env = [("JOB_PROJECT_ROOTS", f.home.join("Code")), ("JOB_CLAUDE_HOMES", f.home.join(".claude"))];
+    let (server, port) = serve_with(&dir, &env);
+    let fx = Fx { server, port, dir: common::tmp("waitlist/by") };
+    let s = fx.until("the steps, the items and the sessions", |s| of_kind(s, "step").len() == 4 && of_kind(s, "wait_item").len() == 2 && s["agents"].as_array().is_some_and(|a| a.len() == 2));
+    let by = |id: &str| {
+        let w = s["waiting"].as_array().unwrap().iter().find(|w| w["id"] == id).unwrap_or_else(|| panic!("no {id}"));
+        (w["session"].clone(), w["agent"].clone())
+    };
+    let first = (json!(S1), json!("Alpha session"));
+    assert_eq!((by("a"), by("c"), by("w1")), (first.clone(), first.clone(), first));
+    for id in ["b", "d", "w2"] {
+        assert_eq!(by(id), (Value::Null, Value::Null), "{id}");
+    }
+    let agent = |id: &str| s["agents"].as_array().unwrap().iter().find(|a| a["id"] == id).unwrap_or_else(|| panic!("no agent {id}")).clone();
+    // the fixture session also has an open selector question, filed by itself
+    assert_eq!(agent(S1)["user_waits"], json!(["tu6#0", "a", "c", "w1"]));
+    assert_eq!((agent(S2)["project"].clone(), agent(S2)["user_waits"].clone()), (agent(S1)["project"].clone(), json!([])));
+    // clearing a wait leaves who filed it in the step
+    step(Some(S2), "set", "a", &["--clear-wait"]);
+    let line = std::fs::read_to_string(alpha.join("plan/tree.jsonl")).unwrap().lines().next().unwrap().to_string();
+    let a: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!((a.get("wait"), a["filed_by"].clone()), (None, json!(S1)), "{line}");
 }

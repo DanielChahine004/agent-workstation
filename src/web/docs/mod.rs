@@ -369,7 +369,7 @@ impl Docs {
             w
         }));
         let mut entries: Vec<waiting::Entry> = waiting::questions(questions, agents);
-        entries.extend(waiting::projects(&self.roots, crate::core::when::now())?);
+        entries.extend(waiting::projects(&self.roots, crate::core::when::now(), agents, v.get("replaced"))?);
         entries.extend(waiting::commands(ctx, jobs, agents, v.get("replaced")));
         out.extend(entries.into_iter().map(|e| serde_json::to_value(e).expect("a waiting entry serialises")));
         let news = self.l().news.lock().expect("news lock");

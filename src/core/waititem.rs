@@ -3,6 +3,7 @@
 //! lock on `plan/`, checks the whole file as it would be, and replaces it by rename.
 
 use super::aside::{self, Aside};
+use super::session::SessionId;
 use super::state::{create_dir_all, write_atomic, FileLock, Mode};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -48,6 +49,9 @@ pub struct Item {
     pub t: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aside: Option<Aside>,
+    /// The session that added it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filed_by: Option<SessionId>,
 }
 
 pub fn check(i: &Item) -> Result<(), String> {
@@ -69,6 +73,9 @@ pub fn check(i: &Item) -> Result<(), String> {
     }
     if let Some(a) = &i.aside {
         a.check()?;
+    }
+    if i.filed_by.as_ref().is_some_and(|s| s.0.is_empty()) {
+        return Err("filed_by must be a session id".into());
     }
     Ok(())
 }

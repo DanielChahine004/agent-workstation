@@ -1,6 +1,7 @@
 //! `job step add|set|list|show`: a session's way to write its project's decision tree (`core/tree.rs`), and to survey every
 //! project's (`list --all`). `ok` and `reply` are the user's; this command never writes them.
 
+use crate::core::session::SessionId;
 use super::args::{parse, Parsed, Stop, STEP_ADD, STEP_LIST, STEP_SET, STEP_SHOW};
 use super::ctx::{Fail, Res};
 use super::help;
@@ -150,11 +151,26 @@ fn add(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     o.insert("id".into(), json!(id));
     o.extend(fields(p)?);
     let given = take_notes(&mut o);
+    if o.contains_key("wait") {
+        set_filer(&mut o);
+    }
     evidence::settle_notes(&mut o, given).map_err(fail)?;
     may_write(dir, id, &o).map_err(fail)?;
     tree::add(dir, o).map_err(fail)?;
     println!("added {id}");
     Ok(0)
+}
+
+/// `filed_by` of a step whose `wait` is being set or changed: the calling session, else nobody.
+fn set_filer(o: &mut Map<String, Value>) {
+    match SessionId::calling() {
+        Some(s) => {
+            o.insert("filed_by".into(), json!(s));
+        }
+        None => {
+            o.shift_remove("filed_by");
+        }
+    }
 }
 
 /// The change the `--aside-*` and `--watch` options ask for, if any.
@@ -284,6 +300,9 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
             return Err(TreeError::Refused("this step holds the user's reply, which would hide a new question: read it, then add --clear-reply".into()));
         }
         tree::keep_old_answer(o, &new)?;
+        if new.get("wait").is_some_and(|w| o.get("wait") != Some(w)) {
+            set_filer(o);
+        }
         o.extend(new.clone());
         if new.contains_key("runs") {
             let found = Ctx::load().and_then(|ctx| records(&ctx)).map_err(|f| TreeError::Refused(super::ctx::describe(&f)))?;

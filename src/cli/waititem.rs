@@ -1,5 +1,6 @@
 //! `job wait-item add|set|done`: a session's way to put something on the user's "Waiting on you" list (`core/waititem.rs`).
 
+use crate::core::session::SessionId;
 use super::args::{parse, Stop, WAIT_ITEM_ADD, WAIT_ITEM_DONE, WAIT_ITEM_SET};
 use super::ctx::{Fail, Res};
 use super::help;
@@ -63,7 +64,7 @@ pub fn cmd_wait_item(args: &[String]) -> Res<i32> {
             b.iter().map(|x| format!("{x:02x}")).collect()
         }
     };
-    let item = Item { id: id.clone(), kind: Kind::parse(kind).map_err(fail)?, title: title.to_string(), url: p.val("url").map(String::from), file: p.val("file").map(String::from), reaches_others: p.flag("reaches_others"), t, aside: None };
+    let item = Item { id: id.clone(), kind: Kind::parse(kind).map_err(fail)?, title: title.to_string(), url: p.val("url").map(String::from), file: p.val("file").map(String::from), reaches_others: p.flag("reaches_others"), t, aside: None, filed_by: SessionId::calling() };
     waititem::add(&dir, item).map_err(fail)?;
     println!("added {id}");
     Ok(0)

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Waiting items name the session that filed them: `job step --wait` and `job wait-item add` record `filed_by`, the status `waiting` record has its `session` and name, and `agents[].user_waits` lists each session's open ones. Items filed before stay unnamed. An older `job` cannot read a `plan/waiting.jsonl` line with `filed_by`.
 - The status `waiting` list holds everything that waits on you, each record with a `kind` (also open questions, tree steps, plans, `waiting.jsonl` items and command cards); the page counts from it, so voice and alerts see what the page sees. The phone is told once per new item ("Waiting on you: PROJECT", under "An agent needs me"), with a chat line.
 - The phone is told once when a disk has less than `disk_warn` free (default `55G`, `0` off; above `disk_floor`): for the drive holding the WSL disk file, with that file's size. `job top` shows the line.
 - `job run --slot NAME` (repeatable): the job waits in the queue until one of the slots of NAME (`[slots.NAME]`: `count`, optional `paths`) is free, reserving no memory, and reads `waiting: NAME slot, used by ...`. The command gets `JOB_SLOT_<NAME>` and `JOB_SLOT_<NAME>_PATH`.

@@ -186,6 +186,9 @@ fn check(o: &Map<String, Value>) -> Result<(), String> {
     if o.get("run_notes").is_some_and(|v| !v.as_object().is_some_and(|m| m.values().all(note_ok))) {
         return Err("\"run_notes\" must be {job id: {\"why\": at most 200 characters, \"at\": an ISO time}}".into());
     }
+    if o.get("filed_by").is_some_and(|v| !short_text(v, usize::MAX)) {
+        return Err("\"filed_by\" must be a session id".into());
+    }
     if o.get("written").is_some_and(|v| !iso_time(Some(v))) {
         return Err("\"written\" must be an ISO time".into());
     }
