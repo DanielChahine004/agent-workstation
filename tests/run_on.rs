@@ -423,7 +423,7 @@ fn jobs_on_one_machine_run_one_at_a_time_in_order_and_share_runs_beside() {
 fn drop_link(fx: &Fx, id: &str) {
     let log = format!("{}/w/proj/.job/{id}/log", fx.remote.display());
     for _ in 0..80 {
-        if Command::new("pkill").args(["-KILL", "-f", &format!("tail -n \\+1 -F --pid=[0-9]+ {log}")]).status().unwrap().success() {
+        if Command::new("pkill").args(["-KILL", "-f", &format!("tail -c \\+1 -F --pid=[0-9]+ {log}")]).status().unwrap().success() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1069,12 +1069,23 @@ fn an_on_job_passes_this_pcs_disk_floor_and_a_local_job_does_not() {
 /// does (the detached run on the machine goes on); while `$HOME/refuse_run` exists the call that would start the run ends with 255
 /// before the machine sees it.
 #[cfg(target_os = "linux")]
-const DROPPABLE_SSH: &str = r#"#!/bin/bash
+const DROPPABLE_SSH: &str = r####"#!/bin/bash
 opts=; while [ "$1" = -o ]; do opts="$opts $2"; shift 2; done
 export HOME="$(cat "$(dirname "$0")/homes/$1")"; shift
 lost() { echo 'ssh: connect to host: No route to host' >&2; exit 255; }
 [ ! -e "$HOME/no_link" ] || lost
-case "$*" in *"setsid nohup"*) echo "$opts" >> "$HOME/run_opts"; [ ! -e "$HOME/refuse_run" ] || lost ;; *) exec bash -c "$*" ;; esac
+[ ! -e "$HOME/no_fetch" ] || case "$*" in "rsync "*) lost ;; esac
+# what a call that follows the run may meet, and what the call that starts it may meet
+id=$(printf %s "$*" | sed -n 's/^J=\([0-9a-f-]*\); JOB_FOLLOW_ONLY=1;.*/\1/p')
+if [ -n "$id" ]; then
+    [ ! -e "$HOME/drop_reached" ] || { echo "### job-link $id reached" >&2; exit 255; }
+    [ ! -e "$HOME/hang_reached" ] || { echo "### job-link $id reached" >&2; exec sleep 1000; }
+    # ssh has ended and its output is still coming, for longer than the 5 s a silent pipe is given
+    [ ! -e "$HOME/slow_tail" ] || { printf '### job-link %s %s\n' "$id" reached "$id" running >&2; (for i in $(seq 16); do sleep 0.5; echo "slow $i"; done; echo "### job-link $id exit 0" >&2) & exit 0; }
+elif [ -e "$HOME/drop_start" ]; then
+    case "$*" in *"setsid nohup"*) bash -c "$*" > /dev/null 2>&1 < /dev/null & sleep 1; lost ;; esac
+fi
+case "$*" in *"setsid nohup"*) echo "$opts" >> "$HOME/run_opts"; [ -n "$(printf %s "$*" | grep -F "JOB_FOLLOW_ONLY=1;")" ] || [ ! -e "$HOME/refuse_run" ] || lost ;; *) exec bash -c "$*" ;; esac
 # a call that never answers
 [ ! -e "$HOME/hang" ] || exec sleep 1000
 setsid bash -c "$*" & p=$!
@@ -1087,7 +1098,7 @@ wait $p; c=$?
 # the link breaks after the run's last line arrived, before ssh returns its status
 [ ! -e "$HOME/late_drop" ] || lost
 exit $c
-"#;
+"####;
 
 #[cfg(target_os = "linux")]
 impl Fx {
@@ -1171,7 +1182,7 @@ fn a_dropped_link_reads_link_lost_holds_dependants_and_reattaches_to_the_exit_co
     assert_eq!(s["exit"], 3, "{s}");
     assert_eq!(events(&s), ["dropped", "reattached", "ended"], "{s}");
     let log = fx.logs(&id);
-    assert!(log.contains("following the run already started") && log.contains("up\nsecond\n"), "{log}");
+    assert!(log.contains("following the run already started") && log.lines().filter(|l| *l == "up" || *l == "second").eq(["up", "second"]), "{log}");
     assert!(log.contains("reattach attempt 1 to node1: no answer"), "{log}");
     fx.wait_state(&dep, "skipped");
     fx.wait_state(&queued, "done");
@@ -1230,7 +1241,8 @@ fn a_255_before_the_run_started_or_from_the_run_itself_fails_as_before() {
     fx.touch("refuse_run");
     let (_, id) = fx.run(&["--on", "node1", "--project", "proj", "--wait"], &["true"]);
     let s = fx.show(&id);
-    assert_eq!((s["state"].as_str(), s["exit"].as_i64(), s.get("link")), (Some("failed"), Some(255), None), "{s}");
+    // whether it started was not known, so the machine was asked: it has no run
+    assert_eq!((s["state"].as_str(), s["exit"].as_i64(), events(&s)), (Some("failed"), Some(255), vec!["dropped", "not-found"]), "{s}");
     std::fs::remove_file(fx.remote.join("refuse_run")).unwrap();
     let (_, id) = fx.run(&["--on", "node1", "--project", "proj", "--wait"], &["exit 255"]);
     let s = fx.show(&id);
@@ -1313,7 +1325,163 @@ fn a_reused_pid_on_the_machine_is_not_followed_as_the_run() {
     std::fs::write(dir.join("pid"), format!("{}\n", other.id())).unwrap();
     fx.link_up();
     let s = fx.wait_state(&id, "failed");
-    assert!(s["note"].as_str().unwrap().contains("without writing its exit code"), "{s}");
+    assert!(s["note"].as_str().unwrap().contains("outcome lost on the node"), "{s}");
     other.kill().unwrap();
     other.wait().unwrap();
+}
+
+/// The run ended done and the link died before its files came: the job waits for the link with the exit code it has.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_that_drops_at_the_fetch_keeps_the_exit_code_and_fetches_later() {
+    let mut fx = Fx::droppable("fetchdrop", "1h");
+    fx.touch("late_drop");
+    fx.touch("no_fetch");
+    let out = fx.out.display().to_string();
+    let (o, id) = fx.run(&["--on", "node1", "--project", "proj", "--fetch", "r*.txt", "--fetch-to", &out], &["mkdir -p \"$JOB_CODE/results\"; echo ok > \"$JOB_CODE/results/r1.txt\""]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let (_, dep) = fx.run(&["--after", &id], &["true"]);
+    let s = fx.wait_state(&id, "link-lost");
+    assert_eq!(s["link"]["run_exit"], 0, "{s}");
+    assert_eq!(fx.show(&dep)["state"], "waiting");
+    std::fs::remove_file(fx.remote.join("no_fetch")).unwrap();
+    let s = fx.wait_state(&id, "done");
+    assert_eq!((s["exit"].as_i64(), s["fetched"].clone()), (Some(0), serde_json::json!(["r1.txt"])), "{s}");
+    fx.wait_state(&dep, "done");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fetch_the_link_never_allows_ends_with_the_runs_exit_code_and_says_how_to_fetch() {
+    let mut fx = Fx::droppable("fetchcap", "2s");
+    fx.touch("no_fetch");
+    let out = fx.out.display().to_string();
+    let (o, id) = fx.run(&["--on", "node1", "--project", "proj", "--fetch", "r*.txt", "--fetch-to", &out], &["mkdir -p \"$JOB_CODE/results\"; echo ok > \"$JOB_CODE/results/r1.txt\""]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let s = fx.wait_state(&id, "done");
+    let note = s["note"].as_str().unwrap();
+    assert!(note.contains("NOT fetched") && note.contains(&format!("job reattach {id}")), "{s}");
+    assert_eq!((s["exit"].as_i64(), s.get("fetched")), (Some(0), None), "{s}");
+}
+
+/// The machine's `exit` file is empty (a full disk, a power cut) and the run's process is gone.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_empty_exit_file_is_an_outcome_lost_on_the_node_and_frees_the_machine() {
+    let mut fx = Fx::droppable("noexit", "1h");
+    let id = fx.held_run(&[], "true");
+    let (_, queued) = fx.run(&["--on", "node1", "--project", "proj"], &["true"]);
+    fx.touch("no_link");
+    fx.wait_state(&id, "link-lost");
+    let dir = fx.remote.join("w/proj/.job").join(&id);
+    let runner = std::fs::read_to_string(dir.join("pid")).unwrap().trim().to_string();
+    Command::new("kill").args(["-KILL", "--", &format!("-{runner}")]).output().unwrap();
+    std::fs::write(dir.join("exit"), "").unwrap();
+    fx.link_up();
+    let s = fx.wait_state(&id, "failed");
+    assert!(s["note"].as_str().unwrap().contains("outcome lost on the node"), "{s}");
+    fx.wait_state(&queued, "done");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_follower_that_hangs_after_reaching_the_machine_is_ended() {
+    let mut fx = Fx::droppable("hangreached", "3s");
+    fx.env.push(("JOBRS_TEST_LINK_REACH", "1".into()));
+    let id = fx.held_run(&[], "true");
+    fx.touch("no_link");
+    fx.wait_state(&id, "link-lost");
+    fx.touch("hang_reached");
+    fx.link_up();
+    let s = fx.wait_state(&id, "failed");
+    assert!(s["note"].as_str().unwrap().contains("link lost for 3s"), "{s}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn drops_that_never_see_the_run_do_not_restart_link_lost_for() {
+    let mut fx = Fx::droppable("dropreached", "3s");
+    let id = fx.held_run(&[], "true");
+    fx.touch("no_link");
+    fx.wait_state(&id, "link-lost");
+    fx.touch("drop_reached");
+    fx.link_up();
+    let s = fx.wait_state(&id, "failed");
+    assert!(s["note"].as_str().unwrap().contains("link lost for 3s"), "{s}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn job_reattach_starts_nothing_where_the_machine_has_no_run() {
+    let mut fx = Fx::droppable("reattachnone", "1h");
+    let (o, id) = fx.run(&["--on", "node1", "--project", "proj", "--wait"], &["echo x >> \"$HOME/starts\""]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    std::fs::remove_dir_all(fx.remote.join("w/proj/.job").join(&id)).unwrap();
+    let o = fx.job(&["reattach", &id]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let new = text(&o.stdout).split_whitespace().next().unwrap().to_string();
+    fx.ids.push(new.clone());
+    let s = fx.wait_state(&new, "failed");
+    assert!(s["note"].as_str().is_some_and(|n| n.contains("no run of")), "{s}");
+    assert_eq!(std::fs::read_to_string(fx.remote.join("starts")).unwrap().lines().count(), 1);
+}
+
+/// The link dies before the machine's first line gets back: the run has started all the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_that_drops_before_the_start_is_confirmed_is_asked_and_not_recorded_failed() {
+    let mut fx = Fx::droppable("dropstart", "1h");
+    fx.touch("drop_start");
+    let (o, id) = fx.run(&["--on", "node1", "--project", "proj"], &["until [ -e \"$HOME/go\" ]; do sleep 0.05; done"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    fx.wait_log(&id, "following the run already started");
+    let mut s = fx.wait_state(&id, "running");
+    // `running` is also the state before the drop is seen
+    for _ in 0..80 {
+        if events(&s) == ["dropped", "reattached"] {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        s = fx.show(&id);
+    }
+    assert_eq!(events(&s), ["dropped", "reattached"], "{s}");
+    fx.touch("go");
+    fx.wait_state(&id, "done");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_follower_slow_to_drain_after_ssh_ends_is_read_to_its_exit_line() {
+    let mut fx = Fx::droppable("slowtail", "1h");
+    let id = fx.held_run(&[], "true");
+    fx.touch("no_link");
+    fx.wait_state(&id, "link-lost");
+    fx.touch("slow_tail");
+    fx.link_up();
+    fx.wait_state(&id, "done");
+    assert!(fx.logs(&id).contains("slow 16"));
+    fx.touch("go");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn each_line_of_the_runs_log_is_written_once_however_often_the_link_drops() {
+    let mut fx = Fx::droppable("once", "1h");
+    let id = fx.held_run(&[], "echo second; until [ -e \"$HOME/go2\" ]; do sleep 0.05; done; echo third");
+    for round in 0..2 {
+        fx.touch("no_link");
+        fx.wait_state(&id, "link-lost");
+        if round == 0 {
+            fx.touch("go");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        fx.link_up();
+        fx.wait_state(&id, "running");
+    }
+    fx.touch("go2");
+    fx.wait_state(&id, "done");
+    let log = fx.logs(&id);
+    for want in ["up", "second", "third"] {
+        assert_eq!(log.lines().filter(|l| *l == want).count(), 1, "{want}: {log}");
+    }
 }

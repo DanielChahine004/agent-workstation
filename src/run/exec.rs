@@ -1005,13 +1005,25 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         let run_id = rec.str("reattach_of").unwrap_or(id);
         match linklost::logged(&state.log_path(id), run_id)? {
             linklost::Logged::Not => {}
-            linklost::Logged::MayGoOn => {
-                let followed = linklost::follow(ctx, id, run_id, &rec, &envmap, stop)?;
+            // a command from before the script said where it is never says `reached`: its 255 stands
+            linklost::Logged::Unknown if !rec.str("cmd").is_some_and(|c| c.contains("### job-link")) => {}
+            logged @ (linklost::Logged::MayGoOn | linklost::Logged::Unknown) => {
+                let start = if logged == linklost::Logged::Unknown { linklost::Start::Unknown } else { linklost::Start::Seen };
+                let followed = linklost::follow(ctx, id, run_id, &rec, start, &envmap, stop)?;
                 (rc, link_fault) = (followed.rc, followed.fault);
             }
             // the link broke between the run's last line and ssh's own end: the machine's code stands, and the normal end follows
             linklost::Logged::Ended(code) => rc = code,
-            linklost::Logged::Lost => (rc, link_fault) = (JOB_FAULT_EXIT, Some("the run ended without writing its exit code: it was killed, or the machine restarted".into())),
+            linklost::Logged::Lost => (rc, link_fault) = (JOB_FAULT_EXIT, Some("outcome lost on the node: the run left no readable exit code (it was killed, the machine restarted, or its disk filled)".into())),
+        }
+    }
+    // a `job reattach` follows only: where the machine has no run it started nothing, and says so
+    if is_on && rc == JOB_FAULT_EXIT && !stop.is_set() && link_fault.is_none() {
+        if let Some(run_id) = rec.str("reattach_of") {
+            if linklost::logged(&state.log_path(id), run_id)? == linklost::Logged::Not {
+                // fallback: message text only; a cluster job's record has `on`
+                link_fault = Some(format!("no run of {run_id} on {}: nothing was started", rec.str("on").unwrap_or("?")));
+            }
         }
     }
     watch_long(ctx, id, started, &mut long, true);
@@ -1074,8 +1086,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     }
     // --fetch: only a run that ended `done` is fetched; a failed fetch fails the job, with the cause
     let (end_state, note, fetched) = if is_on {
-        let mut lg = open_append(&state.log_path(id))?;
-        let e = on::fetch_if_done(&["ssh"], &["rsync"], (&ctx.cfg.machines_file, &ctx.cfg.never_on, ctx.cfg.ssh_alive), &rec, end_state, note, &mut lg);
+        let e = linklost::fetch(ctx, id, &rec, rc, end_state, note, stop)?;
         (e.state, e.note, e.fetched)
     } else {
         (end_state.to_string(), note, None)

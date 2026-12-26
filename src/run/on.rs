@@ -1227,13 +1227,14 @@ pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, 
     let script = format!(
         "set -e; [ -n \"$J\" ] || {{ echo 'job run --on: no job ID for the run folder' >&2; exit {JOB_FAULT_EXIT}; }}; {}; mkdir -p \"$W\" && cd \"$W\" || exit {JOB_FAULT_EXIT}; export JOB_CODE={}; export {}; \
          echo \"### job-link $J reached\" >&2; \
-         if [ ! -f \"$D/pid\" ]; then [ -z \"${{JOB_FOLLOW_ONLY-}}\" ] || {{ echo \"### job-link $J not-found\" >&2; exit {JOB_FAULT_EXIT}; }}; mkdir -p \"$D\"; {RUN_MARK}=\"$J\" setsid nohup bash -c {} job-run \"$D\" > \"$D/log\" 2>&1 < /dev/null & echo $! > \"$D/pid\"; \
+         if [ ! -f \"$D/pid\" ]; then {FOLLOW_GUARD}; mkdir -p \"$D\"; {RUN_MARK}=\"$J\" setsid nohup bash -c {} job-run \"$D\" > \"$D/log\" 2>&1 < /dev/null & echo $! > \"$D/pid\"; \
          P=\"$(cat \"$D/pid\")\"; \
-         else echo \"### following the run already started in $D\"; P=\"$(cat \"$D/pid\")\"; \
+         else echo \"### following the run already started in $D\" >&2; P=\"$(cat \"$D/pid\")\"; \
          if grep -qsxzF \"{RUN_MARK}=$J\" \"/proc/$P/environ\"; then [ -f \"$D/exit\" ] || echo \"### job-link $J running\" >&2; else P=; fi; fi; \
-         if [ -n \"$P\" ]; then tail -n +1 -F --pid=\"$P\" \"$D/log\" 2>/dev/null || true; else cat \"$D/log\" || true; fi; \
-         if [ -f \"$D/exit\" ]; then c=\"$(cat \"$D/exit\")\"; echo \"### job-link $J exit $c\" >&2; exit \"$c\"; fi; \
-         echo \"### job-link $J lost\" >&2; echo \"### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted\" >&2; exit {JOB_FAULT_EXIT}",
+         F=$((${{{LOG_FROM}:-0}}+1)); if [ -n \"$P\" ]; then tail -c +\"$F\" -F --pid=\"$P\" \"$D/log\" 2>/dev/null || true; else tail -c +\"$F\" \"$D/log\" || true; fi; \
+         c=; [ ! -f \"$D/exit\" ] || c=\"$(cat \"$D/exit\")\" || c=; \
+         case $c in \"\"|*[!0-9]*) ;; *) echo \"### job-link $J exit $c\" >&2; exit \"$c\" ;; esac; \
+         echo \"### job-link $J lost\" >&2; echo \"### the run on this machine ended without writing its exit code ($D/exit is missing, empty or unreadable): it was killed, the machine restarted, or its disk filled\" >&2; exit {JOB_FAULT_EXIT}",
         run_dir_lines(m, project),
         remote_path(code_dir),
         vars.join(" "),
@@ -1267,9 +1268,39 @@ pub fn reattach_command(cmd: &str, run_id: &str) -> Result<String> {
     Ok(cmd.replacen(RUN_ID_PART, &format!("'J={run_id}; '"), 1))
 }
 
-/// [`reattach_command`] that only follows: where the machine has no run of `run_id`, it starts none and says so.
+/// What a follower's command holds where the run would be started: where there is no run it says so and starts nothing.
+const FOLLOW_GUARD: &str = r####"[ -z "${JOB_FOLLOW_ONLY-}" ] || { echo "### job-link $J not-found" >&2; echo "### no run of $J on this machine: nothing was started" >&2; exit 125; }"####;
+/// The line before [`FOLLOW_GUARD`] in every detached script, as it stands in a job's `cmd`.
+const START_TEST: &str = r#"[ ! -f "$D/pid" ]; then "#;
+/// The shell variable by which a follower asks for the run's log from a byte offset on (the bytes it already holds).
+const LOG_FROM: &str = "JOB_LOG_FROM";
+
+/// [`reattach_command`] that only follows: where the machine has no run of `run_id`, it starts none and says so. A command
+/// registered before the guard was in the script gets it put in; one that cannot take it is refused.
 pub fn follow_command(cmd: &str, run_id: &str) -> Result<String> {
-    Ok(reattach_command(cmd, run_id)?.replacen(&format!("'J={run_id}; '"), &format!("'J={run_id}; JOB_FOLLOW_ONLY=1; '"), 1))
+    let only = format!("'J={run_id}; JOB_FOLLOW_ONLY=1; '");
+    let cmd = if cmd.matches(&only).count() == 1 { cmd.to_string() } else { reattach_command(cmd, run_id)?.replacen(&format!("'J={run_id}; '"), &only, 1) };
+    if cmd.contains("JOB_FOLLOW_ONLY-") {
+        return Ok(cmd);
+    }
+    if cmd.matches(START_TEST).count() != 1 {
+        return err(format!("job reattach: the command of {run_id} cannot be made to follow without starting it: its script has no `{START_TEST}`"));
+    }
+    Ok(cmd.replacen(START_TEST, &format!("{START_TEST}{FOLLOW_GUARD}; "), 1))
+}
+
+/// The command that starts afresh what a follower's command (`cmd`, of run `run_id`) follows; None if it does not name that run once.
+pub fn unfollow(cmd: &str, run_id: &str) -> Option<String> {
+    let found: Vec<String> = [format!("'J={run_id}; '"), format!("'J={run_id}; JOB_FOLLOW_ONLY=1; '")].into_iter().filter(|p| cmd.matches(p.as_str()).count() == 1).collect();
+    match found.as_slice() {
+        [one] => Some(cmd.replacen(one.as_str(), RUN_ID_PART, 1)),
+        _ => None,
+    }
+}
+
+/// A [`follow_command`] that asks for the run's log from byte `from` on.
+pub fn follow_from(cmd: &str, from: u64) -> String {
+    cmd.replacen("JOB_FOLLOW_ONLY=1; '", &format!("JOB_FOLLOW_ONLY=1; {LOG_FROM}={from}; '"), 1)
 }
 
 /// The environment variable that marks every process of a run on a machine with its job's ID: the runner is started with it, so
@@ -1390,7 +1421,7 @@ pub fn stop_remote(ssh: &[&str], m: &Machine, project: &str, run_id: &str) -> Re
 pub fn queue_state(jobs: &[JobRecord], me: &JobRecord) -> (bool, Option<String>) {
     let on = me.str("on").expect("the runner asks for an --on job, whose record has `on`");
     let mine: Vec<&JobRecord> = jobs.iter().filter(|j| j.str("on") == Some(on) && j.id() != me.id()).collect();
-    let busy: Vec<&str> = mine.iter().filter(|j| matches!(lane_of(j.state()), Some(Lane::Running | Lane::Paused))).map(|j| j.id()).collect();
+    let busy: Vec<&str> = mine.iter().filter(|j| matches!(lane_of(j.state()), Some(Lane::Running | Lane::Paused)) && !crate::run::linklost::run_ended(j)).map(|j| j.id()).collect();
     // (time it joined the queue, id) of every exclusive job in line, `me` included
     let mut line: Vec<(f64, &str)> = Vec::new();
     for j in mine.iter().copied().chain(std::iter::once(me)) {
@@ -1450,9 +1481,28 @@ pub struct Ended {
     pub fetched: Option<Vec<String>>,
 }
 
+/// A fetch that failed because the link did: the files are still on the machine, so it is tried again.
+#[derive(Debug)]
+pub struct LinkDown(pub String);
+
+/// Why a fetch failed.
+enum FetchFault {
+    Link(String),
+    Other(Error),
+}
+
+impl From<Error> for FetchFault {
+    fn from(e: Error) -> Self {
+        FetchFault::Other(e)
+    }
+}
+
+/// rsync's exit codes for a broken connection: socket I/O (10), the data stream cut (12), timeouts (30, 35) and ssh's own 255.
+const RSYNC_LINK_CODES: [i32; 5] = [10, 12, 30, 35, 255];
+
 /// After a run: only one that ended `done` is fetched; a failed fetch makes the job `failed`, with the cause. The names of the files
 /// fetched are written at the end of `log`. `machines`: the machine list file and the `never_on` names.
-pub fn fetch_if_done(ssh: &[&str], rsync: &[&str], machines: (&Path, &[String], SshAlive), rec: &JobRecord, state: &str, note: Option<String>, log: &mut dyn Write) -> Ended {
+pub fn fetch_if_done(ssh: &[&str], rsync: &[&str], machines: (&Path, &[String], SshAlive), rec: &JobRecord, state: &str, note: Option<String>, log: &mut dyn Write) -> std::result::Result<Ended, LinkDown> {
     let patterns: Vec<String> = match rec.get("fetch").and_then(Value::as_array) {
         Some(a) => a.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
         // fallback: a record without --fetch has no patterns to fetch
@@ -1460,17 +1510,18 @@ pub fn fetch_if_done(ssh: &[&str], rsync: &[&str], machines: (&Path, &[String], 
     };
     let on_name = rec.str("on").unwrap_or("?"); // fallback: message text only; a fetching record always has `on`
     if state != "done" || patterns.is_empty() {
-        return Ended { state: state.into(), note, fetched: None };
+        return Ok(Ended { state: state.into(), note, fetched: None });
     }
     match fetch_results(ssh, rsync, machines, rec, &patterns, log) {
-        Ok(files) => Ended { state: state.into(), note, fetched: Some(files) },
-        Err(e) => Ended { state: "failed".into(), note: Some(format!("fetch from {} failed: {e}", on_name)), fetched: None },
+        Ok(files) => Ok(Ended { state: state.into(), note, fetched: Some(files) }),
+        Err(FetchFault::Link(why)) => Err(LinkDown(why)),
+        Err(FetchFault::Other(e)) => Ok(Ended { state: "failed".into(), note: Some(format!("fetch from {} failed: {e}", on_name)), fetched: None }),
     }
 }
 
 /// rsync `<code_dir>/results/GLOB` from the machine to `--fetch-to` (default `results/` of the job's cwd) for each pattern; the files
 /// fetched, named at the end of `log`.
-fn fetch_results(ssh: &[&str], rsync: &[&str], machines: (&Path, &[String], SshAlive), rec: &JobRecord, patterns: &[String], log: &mut dyn Write) -> Result<Vec<String>> {
+fn fetch_results(ssh: &[&str], rsync: &[&str], machines: (&Path, &[String], SshAlive), rec: &JobRecord, patterns: &[String], log: &mut dyn Write) -> std::result::Result<Vec<String>, FetchFault> {
     let on = rec.str("on").ok_or_else(|| Error::Record(format!("{}: --fetch without `on`", rec.id())))?;
     let (file, never_on, alive) = machines;
     let m = machine_for(file, never_on, on)?;
@@ -1494,7 +1545,8 @@ fn fetch_results(ssh: &[&str], rsync: &[&str], machines: (&Path, &[String], SshA
         if !r.status.success() {
             let tail: Vec<char> = String::from_utf8_lossy(&r.stderr).trim().chars().collect();
             let tail: String = tail[tail.len().saturating_sub(300)..].iter().collect();
-            return err(format!("fetch of {g:?} from {on} failed (rsync exit {}): {tail}", code_text(r.status.code())));
+            let why = format!("fetch of {g:?} from {on} failed (rsync exit {}): {tail}", code_text(r.status.code()));
+            return Err(if r.status.code().is_some_and(|c| RSYNC_LINK_CODES.contains(&c)) { FetchFault::Link(why) } else { FetchFault::Other(Error::Other(why)) });
         }
         got.extend(String::from_utf8_lossy(&r.stdout).lines().filter(|n| !n.trim().is_empty() && !n.ends_with('/')).map(String::from));
     }
@@ -1555,7 +1607,7 @@ mod tests {
         let r = run(&again, "1220-110000-bbbb");
         let out = String::from_utf8_lossy(&r.stdout).to_string();
         assert_eq!(r.status.code(), Some(3), "{out}{}", String::from_utf8_lossy(&r.stderr));
-        assert!(out.contains("following the run already started") && out.contains("up\nsecond"), "{out}");
+        assert!(String::from_utf8_lossy(&r.stderr).contains("following the run already started") && out.contains("up\nsecond"), "{out}");
         assert_eq!(std::fs::read_to_string(d.join("exit")).unwrap().trim(), "3");
         assert!(!remote.join("w/proj/.job/1220-110000-bbbb").exists(), "the follower starts no run of its own");
     }
@@ -2225,7 +2277,7 @@ mod tests {
     fn a_machine_without_limit_keys_gives_the_same_command_as_before() {
         let m = Machine { name: "node1".into(), ssh: "node1".into(), root: "~/w".into(), pixi: "~/.pixi/bin/pixi".into(), env_files: vec![], env_build: None, env: vec![("Q".into(), "a$HOME".into())], limits: Limits::default() };
         let got = remote_command(&m, "~/w/h_abc", "proj", 4, &["python".into(), "run.py".into()], 5, &Asks { disk: Some(1 << 40), ..Asks::default() });
-        assert_eq!(got, r####"ssh -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=8 node1 "J=$JOB_ID; " 'set -e; [ -n "$J" ] || { echo '"'"'job run --on: no job ID for the run folder'"'"' >&2; exit 125; }; R="$HOME/w"; W="$R/proj"; D="$W/.job/$J"; mkdir -p "$W" && cd "$W" || exit 125; export JOB_CODE="$HOME/w/h_abc"; export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=4 NUMBA_NUM_THREADS=4 POLARS_MAX_THREADS=4 JOB_THREADS=4 JOB_SETUP_BROKEN_EXIT=78 Q="a$HOME"; echo "### job-link $J reached" >&2; if [ ! -f "$D/pid" ]; then [ -z "${JOB_FOLLOW_ONLY-}" ] || { echo "### job-link $J not-found" >&2; exit 125; }; mkdir -p "$D"; JOB_RUN_ID="$J" setsid nohup bash -c '"'"'nice -n 5 "$HOME/.pixi/bin/pixi" run --frozen --no-install --manifest-path "$JOB_CODE/pixi.toml" python run.py; c=$?; echo $c > "$1/exit.part" && mv "$1/exit.part" "$1/exit"'"'"' job-run "$D" > "$D/log" 2>&1 < /dev/null & echo $! > "$D/pid"; P="$(cat "$D/pid")"; else echo "### following the run already started in $D"; P="$(cat "$D/pid")"; if grep -qsxzF "JOB_RUN_ID=$J" "/proc/$P/environ"; then [ -f "$D/exit" ] || echo "### job-link $J running" >&2; else P=; fi; fi; if [ -n "$P" ]; then tail -n +1 -F --pid="$P" "$D/log" 2>/dev/null || true; else cat "$D/log" || true; fi; if [ -f "$D/exit" ]; then c="$(cat "$D/exit")"; echo "### job-link $J exit $c" >&2; exit "$c"; fi; echo "### job-link $J lost" >&2; echo "### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted" >&2; exit 125'"####);
+        assert_eq!(got, r####"ssh -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=8 node1 "J=$JOB_ID; " 'set -e; [ -n "$J" ] || { echo '"'"'job run --on: no job ID for the run folder'"'"' >&2; exit 125; }; R="$HOME/w"; W="$R/proj"; D="$W/.job/$J"; mkdir -p "$W" && cd "$W" || exit 125; export JOB_CODE="$HOME/w/h_abc"; export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=4 NUMBA_NUM_THREADS=4 POLARS_MAX_THREADS=4 JOB_THREADS=4 JOB_SETUP_BROKEN_EXIT=78 Q="a$HOME"; echo "### job-link $J reached" >&2; if [ ! -f "$D/pid" ]; then [ -z "${JOB_FOLLOW_ONLY-}" ] || { echo "### job-link $J not-found" >&2; echo "### no run of $J on this machine: nothing was started" >&2; exit 125; }; mkdir -p "$D"; JOB_RUN_ID="$J" setsid nohup bash -c '"'"'nice -n 5 "$HOME/.pixi/bin/pixi" run --frozen --no-install --manifest-path "$JOB_CODE/pixi.toml" python run.py; c=$?; echo $c > "$1/exit.part" && mv "$1/exit.part" "$1/exit"'"'"' job-run "$D" > "$D/log" 2>&1 < /dev/null & echo $! > "$D/pid"; P="$(cat "$D/pid")"; else echo "### following the run already started in $D" >&2; P="$(cat "$D/pid")"; if grep -qsxzF "JOB_RUN_ID=$J" "/proc/$P/environ"; then [ -f "$D/exit" ] || echo "### job-link $J running" >&2; else P=; fi; fi; F=$((${JOB_LOG_FROM:-0}+1)); if [ -n "$P" ]; then tail -c +"$F" -F --pid="$P" "$D/log" 2>/dev/null || true; else tail -c +"$F" "$D/log" || true; fi; c=; [ ! -f "$D/exit" ] || c="$(cat "$D/exit")" || c=; case $c in ""|*[!0-9]*) ;; *) echo "### job-link $J exit $c" >&2; exit "$c" ;; esac; echo "### job-link $J lost" >&2; echo "### the run on this machine ended without writing its exit code ($D/exit is missing, empty or unreadable): it was killed, the machine restarted, or its disk filled" >&2; exit 125'"####);
     }
 
     fn all_limits() -> Limits {
@@ -2438,7 +2490,7 @@ mod tests {
         let (f, rec, out) = fetch_fx("on_fetch_state");
         for s in ["failed", "stopped", "lost"] {
             let mut log = Vec::new();
-            let e = fetch_if_done(&f.ssh(), &["rsync"], (&f.cfg, &[], SshAlive::default()), &rec, s, Some("n".into()), &mut log);
+            let e = fetch_if_done(&f.ssh(), &["rsync"], (&f.cfg, &[], SshAlive::default()), &rec, s, Some("n".into()), &mut log).unwrap();
             assert_eq!(e, Ended { state: s.into(), note: Some("n".into()), fetched: None });
             assert!(log.is_empty());
         }
@@ -2450,7 +2502,7 @@ mod tests {
         let (f, rec, out) = fetch_fx("on_fetch_ok");
         // rsync reaches the stand-in ssh through -e, as it reaches the real one
         let mut log = Vec::new();
-        let e = fetch_if_done(&f.ssh(), &["rsync"], (&f.cfg, &[], SshAlive::default()), &rec, "done", None, &mut log);
+        let e = fetch_if_done(&f.ssh(), &["rsync"], (&f.cfg, &[], SshAlive::default()), &rec, "done", None, &mut log).unwrap();
         assert_eq!(e.state, "done", "{:?}", e.note);
         let mut got = e.fetched.clone().unwrap();
         got.sort();
@@ -2469,7 +2521,7 @@ mod tests {
         let fake_rsync = bin.join("rsync.sh");
         std::fs::write(&fake_rsync, "echo 'rsync: link_stat failed: No such file' >&2\nexit 23\n").unwrap();
         rec.set("fetch", serde_json::json!(["a*.json"]));
-        let e = fetch_if_done(&f.ssh(), &["bash", fake_rsync.to_str().unwrap()], (&f.cfg, &[], SshAlive::default()), &rec, "done", None, &mut Vec::new());
+        let e = fetch_if_done(&f.ssh(), &["bash", fake_rsync.to_str().unwrap()], (&f.cfg, &[], SshAlive::default()), &rec, "done", None, &mut Vec::new()).unwrap();
         assert_eq!(e.state, "failed");
         let note = e.note.unwrap();
         assert!(note.contains("fetch from node1 failed: fetch of \"a*.json\" from node1 failed (rsync exit 23)"), "{note}");
