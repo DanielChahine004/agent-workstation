@@ -99,8 +99,9 @@ fn lxss_key() -> String {
     std::env::var("WORKSTATION_HELPER_LXSS").unwrap_or_else(|_| r"Software\Microsoft\Windows\CurrentVersion\Lxss".into()) // fallback: the variable is for tests; without it, WSL's own key
 }
 
-/// WSL's registered distributions, each with its WSL version (`None` if it cannot be read). Only subkeys named `{...}` are
-/// distributions. A missing key is no distribution.
+/// WSL's registered distributions of this Windows user (another user's are not seen), each with its registry `Flags` (`None` if
+/// they cannot be read; `crate::VM_MODE` in them is WSL 2). Only subkeys named `{...}` are distributions. A missing key is no
+/// distribution.
 pub fn distributions() -> Result<Vec<(String, Option<u32>)>, String> {
     let path = lxss_key();
     let mut key: Handle = 0;
@@ -137,11 +138,11 @@ pub fn distributions() -> Result<Vec<(String, Option<u32>)>, String> {
             };
             let mut v = 0u32;
             let mut vlen = 4u32;
-            let version = match RegGetValueW(key, wsub.as_ptr(), wide("Version").as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut v as *mut u32).cast(), &mut vlen) {
+            let flags = match RegGetValueW(key, wsub.as_ptr(), wide("Flags").as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut v as *mut u32).cast(), &mut vlen) {
                 0 => Some(v),
                 _ => None,
             };
-            out.push((dname, version));
+            out.push((dname, flags));
         }
         RegCloseKey(key);
         match err {

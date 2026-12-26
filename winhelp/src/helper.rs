@@ -187,6 +187,10 @@ impl<P: Platform> Helper<P> {
                     }
                     Err(e) => {
                         self.note(now.wall, Kind::Problem, &format!("Start Linux failed: {e}"));
+                        // review 5, 2: as after a start that did not bring Linux up, the page returns only on fresh proof
+                        self.settle_from = Some(now.mono);
+                        self.down_reads = 0;
+                        self.first_down = None;
                         Resp::new(500, "application/json", format!(r#"{{"ok":false,"error":{}}}"#, page::json_str(&e)))
                     }
                 }
@@ -251,6 +255,7 @@ pub mod tests {
         pub starts: usize,
         pub start_works: bool,
         pub start_says: Option<String>,
+        pub start_fails: bool,
         pub fail_read: bool,
         pub starters: Vec<String>,
     }
@@ -265,6 +270,9 @@ pub mod tests {
         }
         fn start_linux(&mut self) -> Result<Option<String>, String> {
             self.starts += 1;
+            if self.start_fails {
+                return Err("wsl.exe cannot be started (test)".into());
+            }
             if self.start_works {
                 self.up = true;
             }
@@ -554,6 +562,17 @@ pub mod tests {
         let failed = T + 1 + START_WAIT;
         assert!(!h.tick(at(failed + SETTLE - 1)), "still settling");
         assert!(h.tick(at(failed + SETTLE)), "a minute later, with two fresh Down reads, the page again");
+    }
+
+    /// Review 5, 2: a Start that cannot even launch wsl.exe also needs fresh proof before the page returns.
+    #[test]
+    fn a_start_that_cannot_launch_needs_fresh_proof() {
+        let mut h = settled(Fake { start_fails: true, ..Fake::default() });
+        assert!(h.tick(at(T)));
+        assert_eq!(h.act(at(T), Action::StartLinux, "from this PC").status, 500);
+        assert!(!h.tick(at(T + 1)), "not at the next read");
+        assert!(!h.tick(at(T + SETTLE - 1)), "still settling");
+        assert!(h.tick(at(T + SETTLE)), "a minute later, with two fresh Down reads");
     }
 
     /// Review 3: a read that fails counts as up: the port is let go even while it was held.

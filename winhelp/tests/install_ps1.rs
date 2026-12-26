@@ -138,15 +138,18 @@ mod windows {
         vars_wsl(local, startup, base, key, 2)
     }
 
-    /// As `vars`, with the test's one distribution on WSL `version` (the helper reads that list through WORKSTATION_HELPER_LXSS).
+    /// As `vars`, with the test's one distribution on WSL `version` (the helper reads that list through WORKSTATION_HELPER_LXSS). As
+    /// WSL writes it (review 5, 1): `Version` 2 (the file system) either way, and `Flags` 0xf for WSL 2, 0x7 for WSL 1.
     fn vars_wsl(local: &Path, startup: &Path, base: &str, key: &str, version: u32) -> String {
+        let flags = if version == 2 { 0xf } else { 0x7 };
         let dir = local.join("agent-workstation");
         format!(
             "$base = '{base}'\n$helperDir = '{}'\n$helperExe = '{}'\n$helperLnk = '{}'\n$uninstallKey = 'HKCU:\\Software\\{key}'\n$env:LOCALAPPDATA = '{}'\n\
              $lxssTest = 'Software\\{key}Lxss'\n$env:WORKSTATION_HELPER_LXSS = $lxssTest\n\
              $d = New-Item -Force \"HKCU:\\$lxssTest\\{{00000000-0000-0000-0000-000000000001}}\"\n\
              New-ItemProperty -Force -Path $d.PSPath -Name DistributionName -Value 'TestLinux' | Out-Null\n\
-             New-ItemProperty -Force -Path $d.PSPath -Name Version -PropertyType DWord -Value {version} | Out-Null\n",
+             New-ItemProperty -Force -Path $d.PSPath -Name Version -PropertyType DWord -Value 2 | Out-Null\n\
+             New-ItemProperty -Force -Path $d.PSPath -Name Flags -PropertyType DWord -Value {flags} | Out-Null\n",
             dir.display(),
             dir.join("workstation-helper.exe").display(),
             startup.join("Agent workstation (Windows helper).lnk").display(),
