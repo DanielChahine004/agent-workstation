@@ -44,7 +44,7 @@ const DELIVER_SECRET: &str = "deliver.json";
 pub(super) const ACT_FILE: &str = "act.json";
 /// The switch "Answer by voice" (`voice_question`); a missing file is on.
 pub(crate) const SWITCH_ANSWER_FILE: &str = "voiceq.json";
-/// The switch "Answer by tap" (`voice_question`); a missing file is off.
+/// The switch "Answer by tap" (`voice_question`); a missing file is on.
 const SWITCH_TAP_FILE: &str = "tapq.json";
 
 /// The body size the connector routes take (job.py: 8192 for the guarded three, 4096 for the page's five).
@@ -91,19 +91,27 @@ fn connector_last_call(state: &Path) -> Result<Option<f64>, String> {
     }
 }
 
-/// Is "Answer by tap" on? Off until the user turns it on; only the page writes it.
-pub(crate) fn tap_switch(state: &Path) -> Result<bool, String> {
+/// A voice switch: on when nothing is stored; a stored file decides. A file that cannot be read, or holds no true or false
+/// `on`, is an error.
+fn switch(state: &Path, file: &str) -> Result<bool, String> {
     let s = Store::new(state);
-    let Some(r) = s.read_opt(SWITCH_TAP_FILE)? else { return Ok(false) };
-    r.get("on").and_then(Value::as_bool).ok_or_else(|| format!("{} has no true or false `on`", s.d.join(SWITCH_TAP_FILE).display()))
+    let Some(r) = s.read_opt(file)? else { return Ok(true) };
+    r.get("on").and_then(Value::as_bool).ok_or_else(|| format!("{} has no true or false `on`", s.d.join(file).display()))
 }
 
-/// Is "Answer by voice" on? On until the user turns it off: a missing file is on, and only the page writes it. A file that
-/// cannot be read, or holds no true or false `on`, is an error.
+/// Is "Voice may act" on?
+pub(super) fn act_switch(state: &Path) -> Result<bool, String> {
+    switch(state, ACT_FILE)
+}
+
+/// Is "Answer by tap" on?
+pub(crate) fn tap_switch(state: &Path) -> Result<bool, String> {
+    switch(state, SWITCH_TAP_FILE)
+}
+
+/// Is "Answer by voice" on?
 fn voice_switch(state: &Path) -> Result<bool, String> {
-    let s = Store::new(state);
-    let Some(r) = s.read_opt(SWITCH_ANSWER_FILE)? else { return Ok(true) };
-    r.get("on").and_then(Value::as_bool).ok_or_else(|| format!("{} has no true or false `on`", s.d.join(SWITCH_ANSWER_FILE).display()))
+    switch(state, SWITCH_ANSWER_FILE)
 }
 
 /// Does a loop's stand-in give way to voice? Only with the switch on and a call live. A switch that is off calls nothing.

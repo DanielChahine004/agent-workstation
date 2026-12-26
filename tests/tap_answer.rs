@@ -124,9 +124,20 @@ fn answer_path(e: &Value) -> String {
 }
 
 #[test]
-fn with_the_switch_off_nothing_is_held() {
+fn with_the_switch_stored_off_nothing_is_held() {
     let f = Fx::new("off");
+    assert_eq!(f.page("/api/connector/answer-by-tap", &json!({"on": false})).0, 200);
     assert_eq!(read_reply(&mut f.ask()), (200, json!({"state": "off"})));
+}
+
+#[test]
+fn with_nothing_stored_a_question_is_held_for_a_tap() {
+    let f = Fx::new("unstored");
+    let mut hook = f.ask();
+    let e = f.listed();
+    assert_eq!(e["tap"], json!(true), "{e}");
+    assert_eq!(f.page(&answer_path(&e), &json!({"answers": good()})).0, 200);
+    assert_eq!(read_reply(&mut hook).1["state"], json!("answered"));
 }
 
 #[test]

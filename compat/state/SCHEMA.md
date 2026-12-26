@@ -158,7 +158,7 @@ Each project's `correspondence.md` and `plan/`; `apps.json`; approval packets an
 - **connector-decision**: The dashboard's Approve for a pending request (Refuse deletes pending instead).
 - **connector-codes**: Authorization codes (hashed).
 - **connector-tokens**: The current token pair (hashes only); at most one.
-- **connector-act**: Switch: may voice send messages. Absent = off.
+- **connector-act**: Switch: may voice send messages. Absent = on.
 - **connector-deliver**: Shared secret for connector -> dashboard calls.
 - **connector-public**: Public base of the connector.
 - **connector-deliveries**: Messages delivered through message_session.

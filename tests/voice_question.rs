@@ -74,6 +74,8 @@ fn fx_clock(name: &str, wait: Duration, url: Option<String>, clock: Option<Arc<s
     app.docs.load().unwrap();
     std::fs::write(dir.join("state/connector/deliver.json"), json!({"secret": SECRET}).to_string()).unwrap();
     std::fs::write(dir.join("state/connector/act.json"), json!({"on": true}).to_string()).unwrap();
+    // these tests are about the hold for voice: "Answer by tap" (on when nothing is stored) is stored off; a tap test stores it on
+    std::fs::write(dir.join("state/connector/tapq.json"), json!({"on": false}).to_string()).unwrap();
     let f = Fx { app, dir };
     f.agents(&[json!({"id": SID, "name": "Alpha", "open_url": null, "asks": []})]);
     f

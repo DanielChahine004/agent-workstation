@@ -1,7 +1,7 @@
 //! Voice actions, the dashboard's side (spec `plan/specs/voice_act_dashboard.md`). The phone connector asks `POST /api/connector/run`
 //! to press a button of the app; this server alone decides, from its own route list (`route_list::ROUTES`), what happens:
 //! 1. the guard (loopback peer, Host, `X-Connector-Secret`) as for `deliver`; a failed check runs nothing;
-//! 2. the "Voice may act" switch (`act.json`, written by `dash_act_set`) must be on;
+//! 2. the "Voice may act" switch (`act.json`; on until stored off) must be on;
 //! 3. the route must be in the list with kind `action` and a weight other than `never` (`route_list::weight`);
 //! 4. `light`: the route runs now. `weighty`: the act is recorded under `<state>/connector/pending/` and runs now too, on the
 //!    read-back and spoken yes the voice server owns (the user, 25 Dec 2026), except where `route_list::waits_for_tap` says it
@@ -14,7 +14,7 @@
 //! `X-Voice-Run`, which only this module may set (`routes::handle` refuses it from outside). A route that records who acted reads it
 //! with `routes::actor` ("voice", or "voice, approved on the dashboard page").
 
-use super::connector::{answer, guard_checks, odd_chars, voice_text, Store, ACT_FILE};
+use super::connector::{act_switch, answer, guard_checks, odd_chars, voice_text, Store};
 use super::http::{Out, Req};
 use super::route_list::{waits_for_tap, weight, Route, ROUTES};
 use super::routes::{read_body, VOICE_HEADER};
@@ -436,11 +436,6 @@ fn unsaved(app: &Arc<App>, id: &str, mut rec: Map<String, Value>, error: &str) -
 
 // ---------------------------------------------------------------- POST /api/connector/run
 
-/// Is the "Voice may act" switch on? A missing file is off; a damaged one is an error.
-fn switch_on(s: &Store) -> Result<bool, String> {
-    Ok(s.read(ACT_FILE)?.get("on").and_then(Value::as_bool) == Some(true))
-}
-
 pub fn run(app: &Arc<App>, req: &Req) -> Out {
     let p = match guard_checks(app, req).and_then(|()| read_body(req, 8192).map_err(|(c, t)| (c, t.to_string()))) {
         Ok(p) => p,
@@ -452,7 +447,7 @@ pub fn run(app: &Arc<App>, req: &Req) -> Out {
 
 fn decide(app: &Arc<App>, p: &Map<String, Value>, port: u16, now: f64) -> Result<Out, String> {
     let s = Store::new(app.ctx.state.dir());
-    if !switch_on(&s)? {
+    if !act_switch(app.ctx.state.dir())? {
         return Ok(refused(200, "voice actions are off"));
     }
     let (Some(method), Some(target)) = (p.get("method").and_then(Value::as_str), p.get("path").and_then(Value::as_str)) else {
@@ -667,7 +662,7 @@ fn answer_act(app: &Arc<App>, id: &str, approve: bool, now: f64) -> Out {
     let s = Store::new(app.ctx.state.dir());
     let a = Acts { s: &s };
     if approve {
-        match switch_on(&s) {
+        match act_switch(app.ctx.state.dir()) {
             Ok(true) => {}
             Ok(false) => return refused(409, "voice actions are off"), // turning voice off stops everything voice started
             Err(e) => return broken("voice act", &e),

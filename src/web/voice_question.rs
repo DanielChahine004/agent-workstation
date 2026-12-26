@@ -1,5 +1,5 @@
 //! Answering a session's selector question by voice (spec `plan/specs/voice_question_routes.md`) or by a tap on the dashboard
-//! (switch "Answer by tap", `connector/tapq.json`, off until the user turns it on; spec `plan/specs/tapanswer.md`). With the tap
+//! (switch "Answer by tap", `connector/tapq.json`, on until stored off; spec `plan/specs/tapanswer.md`). With the tap
 //! switch on, an ask is held `tap_hold` with no call needed, its status entry says `tap`, `POST /api/voice-question/<id>/release`
 //! ends the hold, and the finished ask stays listed in `questions.answered` for [`KEEP_S`]: "sent" only once the waiting request
 //! took the answer, "nobody" when that request is gone. The switch for voice and its condition are for voice only.

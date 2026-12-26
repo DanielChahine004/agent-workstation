@@ -283,7 +283,7 @@ kind("connector-tokens", CD + "tokens.json", "json", "connector.py issue (atomic
      O({"client_id": S(), "access_sha256": S(), "access_exp": N(), "refresh_sha256": S(), "refresh_exp": N(), "approved_t": NULL(N()), "resource": S(), "code_sha256": S(),
         "client_name": NULL(S()), "dead_refresh": A(S(), d="at most 50"), "last_call_t": NULL(N()), "prev_refresh_sha256": S(), "rotated_t": N()},
        req=("client_id", "access_sha256", "access_exp", "refresh_sha256", "refresh_exp")), "The current token pair (hashes only); at most one.", mode="0600")
-kind("connector-act", CD + "act.json", "json", "job.py (Voice may act switch)", "connector.py", O({"on": B(), "by": S(), "t": N()}, req=("on",)), "Switch: may voice send messages. Absent = off.")
+kind("connector-act", CD + "act.json", "json", "job.py (Voice may act switch)", "connector.py", O({"on": B(), "by": S(), "t": N()}, req=("on",)), "Switch: may voice send messages. Absent = on.")
 kind("connector-deliver", CD + "deliver.json", "json", "job.py at start (secret)", "connector.py deliver_via_dashboard/reply_via_dashboard/file_via_dashboard", O({"secret": S()}, req=("secret",)), "Shared secret for connector -> dashboard calls.", mode="0600")
 kind("connector-public", CD + "public.json", "json", "connector.py at start", "job.py dash_status", O({"base": S("public base URL")}, req=("base",)), "Public base of the connector.")
 kind("connector-deliveries", CD + "deliveries.json", "json", "connector.py (DELIVERIES_KEEP: 24 h, 50)", "connector.py reply tool",

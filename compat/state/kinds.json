@@ -678,7 +678,7 @@
   "writer": "job.py (Voice may act switch)",
   "reader": "connector.py",
   "schema": "schemas/connector-act.schema.json",
-  "about": "Switch: may voice send messages. Absent = off.",
+  "about": "Switch: may voice send messages. Absent = on.",
   "mode": null
  },
  {

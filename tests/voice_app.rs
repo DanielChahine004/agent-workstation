@@ -141,8 +141,8 @@ fn install_copies_the_folder_names_the_state_and_shows_the_app() {
 fn no_voice_json_means_no_call_button_and_an_idle_connector_has_nothing_to_show() {
     let fx = Fx::new("empty", |_| {});
     assert_eq!(fx.state()["voice"], Value::Null);
-    // the server makes the connector's folder at its start: no request, no connection, Answer by voice on, no file fetched
-    assert_eq!(fx.state()["connector"], json!({"pending": null, "connected": null, "act": {"on": false, "by": null, "t": null}, "answer_by_voice": {"on": true, "by": null, "t": null}, "answer_by_tap": {"on": false, "by": null, "t": null}, "base": null, "last_file": null}));
+    // the server makes the connector's folder at its start: no request, no connection, all three switches on, no file fetched
+    assert_eq!(fx.state()["connector"], json!({"pending": null, "connected": null, "act": {"on": true, "by": null, "t": null}, "answer_by_voice": {"on": true, "by": null, "t": null}, "answer_by_tap": {"on": true, "by": null, "t": null}, "base": null, "last_file": null}));
     // with no connector folder at all there is no card data
     std::fs::remove_dir_all(fx.dir.join("state/connector")).unwrap();
     assert_eq!(fx.state()["connector"], Value::Null);
@@ -169,7 +169,9 @@ fn a_switch_file_with_no_true_or_false_is_an_error_naming_it() {
 }
 
 #[test]
-fn answer_by_tap_is_off_until_set_and_a_damaged_switch_is_named() {
+fn answer_by_tap_is_on_until_stored_off_and_a_damaged_switch_is_named() {
+    let fx = Fx::new("tapoff", |s| put(s, "connector/tapq.json", &json!({"on": false, "by": "a page on this PC", "t": 5.0})));
+    assert_eq!(fx.state()["connector"]["answer_by_tap"], json!({"on": false, "by": "a page on this PC", "t": 5.0}));
     let fx = Fx::new("tapswitch", |s| put(s, "connector/tapq.json", &json!({"on": true, "by": "a page on this PC", "t": 5.0})));
     assert_eq!(fx.state()["connector"]["answer_by_tap"], json!({"on": true, "by": "a page on this PC", "t": 5.0}));
     let fx = Fx::new("notapvalue", |s| put(s, "connector/tapq.json", &json!({})));
@@ -215,16 +217,21 @@ fn the_connector_block_shows_the_pending_request_and_the_connection_without_secr
         json!({"pending": {"req_id": "r1", "client_name": "Claude", "redirect_host": "claude.ai", "t_created": t - 5.0, "t_expires": t + 300.0},
                "connected": {"client_name": "Claude", "approved_t": 1000.0, "last_call_t": 2000.0},
                "act": {"on": true, "by": "dashboard", "t": 3000.0}, "answer_by_voice": {"on": true, "by": "page", "t": t - 100.0},
-               "answer_by_tap": {"on": false, "by": null, "t": null}, "base": "https://pc.ts.net:8446",
+               "answer_by_tap": {"on": true, "by": null, "t": null}, "base": "https://pc.ts.net:8446",
                "last_file": {"path": "inbox/a.png", "size": 5, "t": 4000.0}})
     );
     assert!(!fx.get("/apps/voice/api/state").2.contains("secret"));
-    // an expired request and an expired connection are gone; the switch defaults to off
+    // an expired request and an expired connection are gone; Voice may act defaults to on, and a stored off reads off
     put(&fx.dir.join("state"), "connector/pending.json", &json!({"req_id": "r1", "t_expires": t - 1.0}));
     put(&fx.dir.join("state"), "connector/tokens.json", &json!({"refresh_exp": t - 1.0}));
     std::fs::remove_file(fx.dir.join("state/connector/act.json")).unwrap();
     let c = fx.state()["connector"].clone();
-    assert_eq!((c["pending"].clone(), c["connected"].clone(), c["act"].clone()), (Value::Null, Value::Null, json!({"on": false, "by": null, "t": null})));
+    assert_eq!((c["pending"].clone(), c["connected"].clone(), c["act"].clone()), (Value::Null, Value::Null, json!({"on": true, "by": null, "t": null})));
+    put(&fx.dir.join("state"), "connector/act.json", &json!({"on": false, "by": "x", "t": 1.0}));
+    assert_eq!(fx.state()["connector"]["act"], json!({"on": false, "by": "x", "t": 1.0}));
+    put(&fx.dir.join("state"), "connector/act.json", &json!({}));
+    let e = fx.state()["connector"]["error"].as_str().unwrap().to_string();
+    assert!(e.contains("act.json"), "{e}");
 }
 
 #[test]

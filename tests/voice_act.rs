@@ -216,16 +216,27 @@ fn an_approved_act_cannot_be_approved_twice() {
 }
 
 #[test]
-fn with_the_switch_off_or_missing_every_run_is_refused_and_nothing_runs() {
+fn with_the_switch_stored_off_every_run_is_refused_and_nothing_runs() {
     let f = fx("switch");
     f.put("act.json", &json!({"on": false, "by": "test", "t": 1.0}));
     for (m, p, b) in [("POST", "/api/pr-seen", json!({"repo": "o/n", "number": 1})), ("POST", &format!("/api/stop/{HELD}"), json!({}))] {
         assert_eq!(f.run(m, p, b), (200, json!({"state": "refused", "why": "voice actions are off"})));
     }
-    std::fs::remove_file(f.conn().join("act.json")).unwrap();
-    assert_eq!(f.run("POST", "/api/pr-seen", json!({"repo": "o/n", "number": 1})).1["why"], json!("voice actions are off"));
     assert_eq!(f.job()["state"], json!("held"));
     assert!(!f.conn().join("pending").exists() || std::fs::read_dir(f.conn().join("pending")).unwrap().count() == 0);
+}
+
+#[test]
+fn with_nothing_stored_a_run_runs_and_a_damaged_switch_runs_nothing() {
+    let f = fx("unstored");
+    std::fs::remove_file(f.conn().join("act.json")).unwrap();
+    let (c, v) = f.run("POST", "/api/pr-seen", json!({"repo": "o/n", "number": 1}));
+    assert_eq!((c, v["state"].clone()), (200, json!("done")), "{v}");
+    f.put("act.json", &json!({}));
+    let (_, v) = f.run("POST", &format!("/api/stop/{HELD}"), json!({}));
+    assert_eq!(v["state"], json!("refused"), "{v}");
+    assert!(v["why"].as_str().unwrap().contains("act.json"), "{v}");
+    assert_eq!(f.job()["state"], json!("held"));
 }
 
 #[test]

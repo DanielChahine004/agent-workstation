@@ -2,7 +2,7 @@
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "connector-act.schema.json",
  "title": "connector-act",
- "description": "Switch: may voice send messages. Absent = off.",
+ "description": "Switch: may voice send messages. Absent = on.",
  "type": "object",
  "properties": {
   "on": {
