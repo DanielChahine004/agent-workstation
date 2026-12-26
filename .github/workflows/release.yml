@@ -79,6 +79,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # a release is the helper the tests passed on, its version equal to the job's (tests/version.rs): none is built otherwise
+      - name: Test the helper
+        working-directory: winhelp
+        run: cargo test --locked --no-fail-fast
       - name: Build the helper and write its checksum
         shell: bash
         working-directory: winhelp

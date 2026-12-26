@@ -13,5 +13,5 @@ fn main() {
         Entry { at: stop, kind: Kind::LinuxStopped, detail: String::new() },
     ];
     let v = View { since: Some(stop), starting: false, port: 8765, entries: &entries };
-    print!("{}", render(&v, "0123456789abcdef0123456789abcdef"));
+    print!("{}", render(&v));
 }

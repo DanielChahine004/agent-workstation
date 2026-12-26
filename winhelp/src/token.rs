@@ -1,8 +1,9 @@
-//! One-use tokens: each page carries a fresh one, and a Start tap must return it. A token is good once, for `LIFE` seconds.
+//! One-use tokens: the page asks for one at the moment of the tap (GET /winhelp/token, `http::same_page`) and returns it with the Start
+//! request. A token is good once, for `LIFE` seconds, so an open page holds none that can go stale or be pushed out.
 
 use crate::UnixSecs;
 
-pub const LIFE: UnixSecs = 15 * 60;
+pub const LIFE: UnixSecs = 60;
 /// Tokens alive at once; the oldest goes first.
 pub const MAX: usize = 64;
 

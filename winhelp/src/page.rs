@@ -95,10 +95,14 @@ function starting(){ body.classList.add("starting"); $("h1").textContent="Linux 
 if (body.dataset.state === "starting") starting();
 $("#start").addEventListener("click", async ()=>{
   const b=$("#start"); b.disabled=true; $(".err").textContent="";
+  const H={"X-Requested-By":"workstation-helper"};
   try {
+    // a token fetched now, at the tap, good for one request: none lies in the open page
+    const t = await fetch("/winhelp/token", {cache:"no-store", headers:H});
+    if (!t.ok) throw new Error(await t.text());
+    const {token} = await t.json();
     const r = await fetch("/winhelp/start", {method:"POST", cache:"no-store",
-      headers:{"X-Requested-By":"workstation-helper","Content-Type":"application/x-www-form-urlencoded"},
-      body:"token="+encodeURIComponent($("input[name=token]").value)});
+      headers:{...H, "Content-Type":"application/x-www-form-urlencoded"}, body:"token="+encodeURIComponent(token)});
     if (!r.ok) throw new Error(await r.text());
     starting();
   } catch (e) { b.disabled=false; $(".err").textContent = String(e.message || e); }
@@ -118,7 +122,11 @@ async function poll(){
 setTimeout(poll, 2000);
 "##;
 
-pub fn render(v: &View, token: &str) -> String {
+/// The page's footer: only what holds (review A6). Who can ask: anyone on this PC or the private network; what a request can do: start
+/// Linux, nothing else; what is listed: every request and what the helper did by itself, the whole record one link away.
+pub const FOOTER: &str = "Reachable from this PC and your private network (Tailscale). A request can only start Linux, and any program on this PC can make one; each is kept in the record";
+
+pub fn render(v: &View) -> String {
     let rows: String = v
         .entries
         .iter()
@@ -139,17 +147,26 @@ pub fn render(v: &View, token: &str) -> String {
 <p class="sub">The dashboard comes back on this page by itself once Linux runs.</p>
 <section class="card">{when}<ul class="rec">{rows}</ul>
 <div class="act"><p>Starts Linux and its dashboard; about half a minute.</p><button id="start" type="button">Start Linux now</button></div>
-<input type="hidden" name="token" value="{token}"><p class="err" role="alert"></p></section>
-<footer>Helper {ver} · this PC only · port {port} · every action here is a tap, kept in the list above.</footer>
+<p class="err" role="alert"></p></section>
+<footer>Helper {ver} · port {port} · {footer} (<a href="/winhelp/record">whole record</a>).</footer>
 </main><script>{SCRIPT}</script></body></html>
 "#,
         since = v.since.map(|s| s.to_string()).unwrap_or_default(), // fallback: no stop time seen yet leaves the attribute empty
         state = if v.starting { "starting" } else { "stopped" },
         mark = esc(&mark),
-        token = esc(token),
         ver = esc(crate::VERSION),
         port = v.port,
+        footer = esc(FOOTER),
     )
+}
+
+/// The whole record as text, newest last, times in UTC (the page shows local time; this is the plain list).
+pub fn record_text(entries: &[Entry]) -> String {
+    let mut o = format!("Windows helper {} record: {} entries, times in seconds since 1970 (UTC)\n", crate::VERSION, entries.len());
+    for e in entries {
+        o.push_str(&format!("{}\t{}\n", e.at, e.text()));
+    }
+    o
 }
 
 #[cfg(test)]
@@ -158,15 +175,17 @@ mod tests {
     use crate::record::Kind;
 
     #[test]
-    fn page_escapes_and_carries_token() {
+    fn page_escapes_and_says_only_what_holds() {
         let es = [Entry { at: 5, kind: Kind::StartedElsewhere, detail: "<b>x</b>".into() }];
         let v = View { since: Some(5), starting: false, port: 8765, entries: &es };
-        let p = render(&v, "abc");
+        let p = render(&v);
         assert!(p.contains("&lt;b&gt;x&lt;/b&gt;"));
         assert!(!p.contains("<b>x</b>"));
-        assert!(p.contains(r#"name="token" value="abc""#));
         assert!(p.contains("Start Linux now"));
         assert!(!p.contains("VPN"), "the VPN card is not in this version");
+        // review A6: the two untrue sentences are gone, and the whole record is one link away
+        assert!(!p.contains("this PC only") && !p.contains("is a tap"), "{p}");
+        assert!(p.contains("any program on this PC can make one") && p.contains(r#"href="/winhelp/record""#));
         assert_eq!(state_json(&v), r#"{"state":"stopped","since":5,"mark":"5-started-elsewhere","version":"0.1.4"}"#.replace("0.1.4", crate::VERSION));
     }
 
