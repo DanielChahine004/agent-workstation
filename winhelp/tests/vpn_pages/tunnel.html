@@ -12,15 +12,30 @@ document.cookie = 'sess=COOKIESECRET';
 if (m === 'leak') Array.prototype.find = function () { throw new Error('PAGETEXT ' + document.cookie + ' f5-vpn-test://vpn.test/?token=LINKSECRET'); };
 if (m === 'flood') setInterval(() => history.pushState(0, '', '?flood#' + Math.random() + 'A'.repeat(1500000)), 50);
 if (m === 'fixedpw') document.body.insertAdjacentHTML('beforeend', '<input type=password style="position:fixed;top:0;left:0">');
+if (m === 'samepw') document.body.insertAdjacentHTML('beforeend', '<iframe srcdoc="<input type=password>"></iframe>');
+if (m === 'upperpw') document.body.insertAdjacentHTML('beforeend', '<input type="PASSWORD">');
+if (m === 'autopw') document.body.insertAdjacentHTML('beforeend', '<input type="text" autocomplete="current-password">');
 if (m === 'shadowpw') { const d = document.createElement('div'); document.body.append(d); d.attachShadow({ mode: 'open' }).innerHTML = '<input type=password>'; }
-function tunnel() { document.getElementById('step').textContent = 'Tunnel chosen.'; setTimeout(() => document.getElementById('start').hidden = false, 800); }
+function tunnel() {
+  document.getElementById('step').textContent = 'Tunnel chosen.';
+  // after button 1 the page goes to another origin (localhost): 'leave' for good, 'tosignin' to a page with nothing on it
+  if (m === 'leave' || m === 'tosignin') { setTimeout(() => location.href = 'http://localhost:{{PORT}}/plain.html', 300); return; }
+  setTimeout(() => document.getElementById('start').hidden = false, 800);
+}
 // A real portal hands off to the VPN client by a link like this one; the stand-in's scheme is the test's own.
 function go() {
   document.getElementById('step').textContent = 'Starting.';
   if (m === 'quote') location.href = 'f5-vpn-test:x" /injected "arg two';
   else if (m === 'host') location.href = 'f5-vpn-test://attacker.example/?server=attacker.example&x=a" b';
   else if (m === 'iframe') { const f = document.createElement('iframe'); f.src = 'http://localhost:{{PORT}}/inner.html'; document.body.append(f); }
-  else location.href = 'f5-vpn-test://vpn.test/?server=test&token=abc';
+  else if (m === 'key') location.href = 'f5-vpn-test://vpn.test/?server=vpn.test&evil=1';
+  else if (m === 'serverhost') location.href = 'f5-vpn-test://vpn.test/?server=attacker.example&token=abc';
+  else if (m === 'pct') location.href = 'f5-vpn-test://vpn.test/?server=vpn.test&token=a%22b';
+  else if (m === 'pathpct') location.href = 'f5-vpn-test://vpn.test/a%20b?server=vpn.test';
+  else if (m === 'raceback') location.href = 'http://localhost:{{PORT}}/evilrace.html';
+  else if (m === 'r302') location.href = '/to302.html';
+  else if (m === 'popup') window.open('f5-vpn-test://vpn.test/?server=vpn.test&token=popup');
+  else location.href = 'f5-vpn-test://vpn.test/?server=vpn.test&token=abc';
 }
 </script>
 </body></html>

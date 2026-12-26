@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Hop</title></head>
+<body>
+<script>
+// Redirects n times (every ms milliseconds), alternating between two origins, then lands on the portal page.
+const q = new URLSearchParams(location.search);
+const n = Number(q.get('n'));
+const ms = Number(q.get('ms')) || 60;
+const origins = ['http://127.0.0.1:{{PORT}}', 'http://localhost:{{PORT}}'];
+setTimeout(() => location.replace(n > 0 ? origins[n % 2] + '/hop.html?n=' + (n - 1) + '&ms=' + ms : origins[0] + '/tunnel.html'), ms);
+</script>
+</body></html>

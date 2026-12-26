@@ -10,7 +10,7 @@ use crate::{Mono, UnixSecs};
 use std::os::windows::io::FromRawHandle as _;
 use std::os::windows::process::CommandExt as _;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 type Handle = isize;
 const HANDLE_FLAG_INHERIT: u32 = 0x1;
@@ -307,6 +307,10 @@ impl VpnPlatform for WinVpn {
         Ok(true)
     }
 
+    fn release_run_lock(&mut self) {
+        self.lock = None; // the handle closes: the mutex is free (abandoned, which the worker's wait takes as free)
+    }
+
     fn wait_run_lock(&mut self, secs: u64) -> Result<(), String> {
         let (h, _) = self.mutex(false)?;
         // SAFETY: the handle is the mutex just opened
@@ -338,7 +342,7 @@ impl VpnPlatform for WinVpn {
         Ok(child.id())
     }
 
-    fn launch_chrome(&mut self, cfg: &Config, profile: &Path) -> Result<(Self::B, u32), String> {
+    fn launch_chrome(&mut self, cfg: &Config, profile: &Path, left_secs: u64) -> Result<(Self::B, u32), String> {
         std::fs::create_dir_all(profile).map_err(|e| format!("cannot make {}: {e}", profile.display()))?;
         let mut args = vec![quote(&cfg.chrome)?, quote(&format!("--user-data-dir={}", profile.display()))?, "--remote-debugging-pipe".into(), "--no-first-run".into(), "--no-default-browser-check".into()];
         if cfg.headless {
@@ -392,7 +396,7 @@ impl VpnPlatform for WinVpn {
         let input = unsafe { std::fs::File::from_raw_handle(from_chrome_r.0 as *mut core::ffi::c_void) };
         std::mem::forget(from_chrome_r);
         let pid = proc.pid;
-        let browser = CdpBrowser::connect(Cdp::new(input, out), proc)?;
+        let browser = CdpBrowser::connect(Cdp::new(input, out, &cfg.handoff_scheme), proc, Duration::from_secs(left_secs))?;
         Ok((browser, pid))
     }
 

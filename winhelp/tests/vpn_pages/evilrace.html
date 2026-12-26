@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Race</title></head>
+<body>
+<script>
+// Another origin's page: asks for the VPN client's link, and is gone to the portal's origin again within 20 ms (tests/vpn_chrome.rs).
+location.href = 'f5-vpn-test://vpn.test/?server=vpn.test&token=FROMEVIL';
+setTimeout(() => location.replace('http://127.0.0.1:{{PORT}}/plain.html'), 20);
+</script>
+</body></html>

@@ -138,7 +138,7 @@ fn vpn_main(args: &[String]) -> i32 {
         }
     };
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["status"] => match vpn::status(&dirs) {
+        ["status"] => match vpn_status(&dirs) {
             Ok(s) => {
                 println!("{}", s.line());
                 0
@@ -155,6 +155,18 @@ fn vpn_main(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// The state line, true to the worker (a `running` state whose worker is gone is `failed`).
+#[cfg(windows)]
+fn vpn_status(dirs: &workstation_helper::vpn::Dirs) -> Result<workstation_helper::vpn::Status, String> {
+    workstation_helper::vpn::status(&mut workstation_helper::winvpn::WinVpn::new(), dirs)
+}
+
+/// Off Windows no worker can exist, so the state file is all there is to read.
+#[cfg(not(windows))]
+fn vpn_status(dirs: &workstation_helper::vpn::Dirs) -> Result<workstation_helper::vpn::Status, String> {
+    workstation_helper::vpn::read_state(dirs).map(|s| s.unwrap_or_else(workstation_helper::vpn::Status::idle)) // fallback: no state file means no run yet, which is idle
 }
 
 #[cfg(not(windows))]

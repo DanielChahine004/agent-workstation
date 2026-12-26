@@ -28,6 +28,8 @@ pub const OKTA_WAIT: u64 = 300;
 pub const STEP_WAIT: u64 = 60;
 /// Seconds the whole run has, from the worker's start.
 pub const RUN_LIMIT: u64 = 300;
+/// Lost script contexts (the page navigated under a look or a press) a run may have; more ends it as failed.
+pub const MAX_LOST: u32 = 20;
 /// How long a hand-over lasts, from `handed_over_at`.
 pub const SESSION_SECS: i64 = 36000;
 /// Seconds the worker waits for `vpn start` to let go of the run lock.
@@ -239,6 +241,10 @@ pub struct Config {
     pub handoff_scheme: String,
     /// The hosts a link may name.
     pub handoff_hosts: Vec<String>,
+    /// The keys a link's query may have, each at most once; a link with any other key is refused.
+    pub handoff_keys: Vec<String>,
+    /// The keys among `handoff_keys` whose value must be one of `handoff_hosts` (for example `server`).
+    pub handoff_host_keys: Vec<String>,
     /// The origin whose page holds the two buttons (`https://host[:port]`). Nothing is pressed anywhere else.
     pub portal_origin: String,
     /// Origins of sign-in pages (Okta, say): nothing is pressed there; a password field there means "sign in at the PC".
@@ -378,6 +384,13 @@ pub fn check_scheme(s: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn check_key(s: &str) -> Result<String, String> {
+    if s.is_empty() || s.len() > 64 || !s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')) {
+        return Err("a handoff_keys entry is 1 to 64 letters, digits, _ . -".into());
+    }
+    Ok(s.to_string())
+}
+
 fn check_host(s: &str) -> Result<String, String> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':')) {
         return Err("a handoff_hosts entry is host or host:port, with letters, digits, . - and :".into());
@@ -404,7 +417,7 @@ pub fn parse_config_with(text: &str, local_ok: bool) -> Result<Config, String> {
         if m[..i].iter().any(|(x, _)| x == k) {
             return Err(format!("vpn.toml: duplicate key {k:?}"));
         }
-        if !["chrome", "start_url", "button1", "button2", "handoff_scheme", "handoff_hosts", "portal_origin", "signin_origins", "headless"].contains(&k.as_str()) {
+        if !["chrome", "start_url", "button1", "button2", "handoff_scheme", "handoff_hosts", "handoff_keys", "handoff_host_keys", "portal_origin", "signin_origins", "headless"].contains(&k.as_str()) {
             return Err(format!("vpn.toml: unknown key {k:?}"));
         }
     }
@@ -447,51 +460,155 @@ pub fn parse_config_with(text: &str, local_ok: bool) -> Result<Config, String> {
         return Err("vpn.toml: handoff_hosts must name at least one host".into());
     }
     let handoff_hosts = hosts.iter().map(|h| check_host(h)).collect::<Result<Vec<_>, _>>().map_err(|e| format!("vpn.toml: {e}"))?;
-    Ok(Config { chrome: need("chrome")?, start_url, button1: need("button1")?, button2: need("button2")?, handoff_scheme, handoff_hosts, portal_origin, signin_origins, headless })
+    // the link's real format is filled in from one real link; the repo carries none, so both lists are required and may not be empty
+    let keys = list_of("handoff_keys")?.ok_or("vpn.toml: handoff_keys is missing")?;
+    if keys.is_empty() {
+        return Err("vpn.toml: handoff_keys must name at least one query key".into());
+    }
+    let handoff_keys = keys.iter().map(|k| check_key(k)).collect::<Result<Vec<_>, _>>().map_err(|e| format!("vpn.toml: {e}"))?;
+    let host_keys = list_of("handoff_host_keys")?.ok_or("vpn.toml: handoff_host_keys is missing")?;
+    if host_keys.is_empty() {
+        return Err("vpn.toml: handoff_host_keys must name at least one key whose value is a host".into());
+    }
+    let handoff_host_keys = host_keys.iter().map(|k| check_key(k)).collect::<Result<Vec<_>, _>>().map_err(|e| format!("vpn.toml: {e}"))?;
+    for (i, k) in handoff_keys.iter().enumerate() {
+        if handoff_keys[..i].contains(k) {
+            return Err(format!("vpn.toml: handoff_keys names {k:?} twice"));
+        }
+    }
+    if let Some(k) = handoff_host_keys.iter().find(|k| !handoff_keys.contains(k)) {
+        return Err(format!("vpn.toml: handoff_host_keys names {k:?}, which is not in handoff_keys"));
+    }
+    Ok(Config { chrome: need("chrome")?, start_url, button1: need("button1")?, button2: need("button2")?, handoff_scheme, handoff_hosts, handoff_keys, handoff_host_keys, portal_origin, signin_origins, headless })
 }
 
-/// The hand-off link, checked before Windows sees it: `<scheme>://<host><path-and-query>`, the host on the list, only the characters
-/// `A-Za-z0-9 - . _ ~ : / ? # [ ] @ ! $ & ( ) * + , ; = %` (so no quote, space or control character), at most `MAX_LINK` bytes. The
-/// answer names the host, which may be recorded (it is on the list). The reasons are fixed texts.
+/// The hand-off link, checked part by part before Windows sees it: `<scheme>://<host><path>[?<query>]`, at most `MAX_LINK` bytes, and
+/// only the characters `A-Za-z0-9 - . _ ~ : / ? @ ! & ( ) * + , ; = %` at all (so no quote, space, control character, backtick, `^`,
+/// `$`, `#`, `\` or bracket). The host is on `handoff_hosts`. The path is strict: only `A-Za-z0-9 . _ ~ - /`, no `%`, no `.` or `..`
+/// segment, no empty one. The query is `key=value` pairs joined by `&`: each key is on `handoff_keys` and appears once; a value may use
+/// the characters above, `%` only as `%XX` with two hex digits, and a `%XX` that decodes to a control character, space, quote, `%`, `$`,
+/// backtick, `^`, `\`, `<`, `>`, `|` or a byte over 0x7e is refused; the value of each key on `handoff_host_keys`, decoded, must be on
+/// `handoff_hosts`. No fragment. The answer names the host, which may be recorded (it is on the list). The reasons are fixed texts.
 pub fn validate_handoff(url: &str, cfg: &Config) -> Result<String, &'static str> {
     if url.len() > MAX_LINK {
         return Err("the link is over 2048 bytes");
     }
-    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&()*+,;=%".contains(&b);
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-._~:/?@!&()*+,;=%".contains(&b);
     if !url.bytes().all(allowed) {
         return Err("the link has a character that is not allowed");
     }
     let rest = url.strip_prefix(&format!("{}://", cfg.handoff_scheme)).ok_or("the link does not have the configured scheme")?;
-    let host = rest.split(['/', '?', '#']).next().expect("split gives one piece").to_ascii_lowercase();
+    let (before, query) = match rest.split_once('?') {
+        Some((a, q)) => (a, Some(q)),
+        None => (rest, None),
+    };
+    let (host, path) = match before.find('/') {
+        Some(i) => before.split_at(i),
+        None => (before, ""),
+    };
+    let host = host.to_ascii_lowercase();
     if !cfg.handoff_hosts.contains(&host) {
         return Err("the link's host is not in handoff_hosts");
     }
+    if !path.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~-/".contains(&b)) {
+        return Err("the link's path has a character outside A-Za-z0-9 . _ ~ - /");
+    }
+    if !path.is_empty() {
+        // after the first /, every segment is a name; only the last may be empty (a path that ends in /)
+        let segs: Vec<&str> = path[1..].split('/').collect();
+        let last = segs.len() - 1;
+        if segs.iter().enumerate().any(|(i, seg)| *seg == "." || *seg == ".." || (seg.is_empty() && i != last)) {
+            return Err("the link's path has an empty, . or .. segment");
+        }
+    }
+    if let Some(q) = query.filter(|q| !q.is_empty()) {
+        if q.contains('?') {
+            return Err("the link has a second ?");
+        }
+        let mut seen: Vec<&str> = Vec::new();
+        for pair in q.split('&') {
+            let (k, v) = pair.split_once('=').ok_or("a query part has no =")?;
+            if !cfg.handoff_keys.iter().any(|x| x == k) {
+                return Err("the link has a query key that is not in handoff_keys");
+            }
+            if seen.contains(&k) {
+                return Err("the link repeats a query key");
+            }
+            seen.push(k);
+            let value = percent_decode(v)?;
+            if cfg.handoff_host_keys.iter().any(|x| x == k) && !cfg.handoff_hosts.contains(&value.to_ascii_lowercase()) {
+                return Err("the value of a host key is not in handoff_hosts");
+            }
+        }
+    }
     Ok(host)
+}
+
+/// A query value with its `%XX` escapes decoded; `%` without two hex digits, and an escape that decodes to anything a command line or
+/// a file path could take as more than text, is an error.
+fn percent_decode(v: &str) -> Result<String, &'static str> {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'%' {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        let hex = |c: Option<&u8>| c.and_then(|c| (*c as char).to_digit(16));
+        let (Some(h), Some(l)) = (hex(b.get(i + 1)), hex(b.get(i + 2))) else { return Err("a % in the link is not followed by two hex digits") };
+        let d = (h * 16 + l) as u8;
+        if !(0x20..=0x7e).contains(&d) || b"\"' %$`^\\<>|".contains(&d) {
+            return Err("a % escape in the link decodes to a character that is not allowed");
+        }
+        out.push(d);
+        i += 3;
+    }
+    String::from_utf8(out).map_err(|_| "a % escape in the link does not decode to text")
 }
 
 /// Chrome's page, as the worker needs it. Nothing here types into a field or reads one's value. Every error text is fixed or made of
 /// Chrome's own codes: never a page's exception, value, title or URL.
 pub trait Browser {
+    /// Opens a page; it and the first load get what is left of the run's time (a slow page is not a failure).
     fn navigate(&mut self, url: &str) -> Result<(), String>;
     /// The main frame's origin, as Chrome knows it (not as the page says).
     fn main_origin(&mut self) -> Result<String, String>;
-    /// Whether an `input[type=password]` is visible, also `position:fixed` and inside an open shadow root. The main frame only.
+    /// Whether a password field is visible (best effort, README): `type=password` in any case, or `autocomplete=current-password`, also
+    /// `position:fixed`, inside an open shadow root or a same-origin iframe. A page that changed under the look gives false, and is counted
+    /// in `lost_contexts`.
     fn password_visible(&mut self) -> Result<bool, String>;
-    /// Whether a visible button or link carries exactly this text, while the main frame is on `origin`.
+    /// Whether a visible button or link carries exactly this text, while the main frame is on `origin`. A page that changed under the look
+    /// gives false (counted).
     fn button_visible(&mut self, text: &str, origin: &str) -> Result<bool, String>;
-    /// Clicks that button, only while the main frame is on `origin` (checked in the same script); false if it is not there.
-    fn press(&mut self, text: &str, origin: &str) -> Result<bool, String>;
-    /// Drops the navigations seen so far.
+    /// Clicks that button, only while the main frame is on `origin` (checked in the same script). `Lost`: the page changed under the
+    /// script, and whether the click happened is not known.
+    fn press(&mut self, text: &str, origin: &str) -> Result<Press, String>;
+    /// How many looks and presses so far found the page changed under them.
+    fn lost_contexts(&self) -> u32;
+    /// Drops the links seen so far.
     fn forget_navigations(&mut self) -> Result<(), String>;
-    /// The first navigation of the main frame to this scheme, while the main frame is on `origin`, taken once. Chrome's own navigation
-    /// to it is cancelled.
-    fn handoff_url(&mut self, scheme: &str, origin: &str) -> Result<Option<String>, String>;
+    /// The first link to the hand-off scheme that the main frame asked for (by a navigation, a redirect, or a window it opened) while its
+    /// committed document was on `origin`: judged by that document at the time of the link in Chrome's event stream, not by where the page
+    /// is now. Taken once. Chrome's own navigation to it is cancelled.
+    fn handoff_url(&mut self, origin: &str) -> Result<Option<String>, String>;
     /// Whether a certificate error was seen on any load.
     fn security_fault(&mut self) -> Result<bool, String>;
     /// Closes Chrome, waits for it to end, ends the process the helper started if it does not (also when `Browser.close` is not answered).
     fn close(&mut self) -> Result<(), String>;
     /// Blocks until Chrome has ended (the user closed it).
     fn wait_closed(&mut self);
+}
+
+/// What a press found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Pressed,
+    /// The button was not there (or the main frame was not on the origin).
+    NotThere,
+    /// The page changed under the script: the click may or may not have happened.
+    Lost,
 }
 
 /// What the cluster check found. The check is a stub for now.
@@ -509,16 +626,20 @@ pub trait VpnPlatform {
     fn pid(&self) -> u32;
     /// Whether a process with this id runs.
     fn pid_alive(&mut self, pid: u32) -> Result<bool, String>;
-    /// The named mutex `Local\AgentWorkstationVpn`, taken without waiting: false if a run holds it. The caller keeps it until it exits.
+    /// The named mutex `Local\AgentWorkstationVpn`, taken without waiting: false if a run holds it. The caller keeps it until it exits
+    /// or calls `release_run_lock`.
     fn try_run_lock(&mut self) -> Result<bool, String>;
+    /// Lets go of the lock `try_run_lock` took (`vpn status` only looks).
+    fn release_run_lock(&mut self);
     /// The worker's side: waits up to `secs` for the lock (held by `vpn start` until it exits) and keeps it for the run.
     fn wait_run_lock(&mut self, secs: u64) -> Result<(), String>;
     /// Starts `vpn run` detached (no console window, no inherited handles); returns its process id.
     fn spawn_worker(&mut self) -> Result<u32, String>;
     /// Whether Windows has a handler registered for this URL scheme.
     fn scheme_registered(&mut self, scheme: &str) -> Result<bool, String>;
-    /// Starts Chrome on the profile folder; returns the page and Chrome's process id.
-    fn launch_chrome(&mut self, cfg: &Config, profile: &Path) -> Result<(Self::B, u32), String>;
+    /// Starts Chrome on the profile folder; returns the page and Chrome's process id. `left_secs` is what is left of the run's time: the
+    /// launch and every later call of the page wait no longer than that.
+    fn launch_chrome(&mut self, cfg: &Config, profile: &Path, left_secs: u64) -> Result<(Self::B, u32), String>;
     /// Hands a link to Windows (ShellExecute).
     fn open_handoff(&mut self, url: &str) -> Result<(), String>;
     /// Whether a cluster machine answers. A stub: "not checked".
@@ -555,9 +676,43 @@ pub fn write_state(dirs: &Dirs, s: &Status) -> Result<(), String> {
     write_atomic(&dirs.state(), &format!("{}\n", s.line()))
 }
 
-/// `vpn status`: the state file's line, or idle if there is none. Touches nothing else.
-pub fn status(dirs: &Dirs) -> Result<Status, String> {
-    Ok(read_state(dirs)?.unwrap_or_else(Status::idle)) // fallback: no state file means no run yet, which is idle
+/// `vpn status`: the state file's line, or idle if there is none; true to the worker. A run that says `running` while no worker holds
+/// the run lock, and the worker's process (told by `START_WINDOW`) is not just starting, is a run whose worker died: it is marked
+/// `failed` ("the worker ended without finishing") in the state file and the record, and printed so.
+pub fn status<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<Status, String> {
+    let s = read_state(dirs)?.unwrap_or_else(Status::idle); // fallback: no state file means no run yet, which is idle
+    if s.state != State::Running {
+        return Ok(s);
+    }
+    let wall = v.wall();
+    if !v.try_run_lock()? {
+        return Ok(s); // a run holds the lock: its worker lives
+    }
+    let starting = worker_is_starting(v, read_gap(dirs)?, &s, wall);
+    v.release_run_lock();
+    if starting? {
+        return Ok(s);
+    }
+    let mut rec = open_record(dirs, wall)?;
+    mark_worker_gone(dirs, &mut rec, &s, wall)
+}
+
+/// Whether the worker of a `running` run is just starting: its process lives and the start was under `START_WINDOW` seconds ago (a live
+/// process later than that may be another program's, with the worker's number reused). Asked only while the run lock is free.
+fn worker_is_starting<V: VpnPlatform>(v: &mut V, last: Option<Gap>, prior: &Status, wall: UnixSecs) -> Result<bool, String> {
+    let worker = match last {
+        Some(g) => g.worker,
+        None => 0, // fallback: no last start on file means no worker pid is known, and none is asked about
+    };
+    Ok(worker != 0 && wall - prior.since < START_WINDOW && v.pid_alive(worker)?)
+}
+
+/// The run whose worker is gone is `failed`, in the state file and the record.
+fn mark_worker_gone(dirs: &Dirs, rec: &mut Record, prior: &Status, wall: UnixSecs) -> Result<Status, String> {
+    let f = Status { state: State::Failed, step: prior.step, since: wall, handed_over_at: None, ends_at: None, error: Some("the worker ended without finishing".into()), do_: None, run: prior.run };
+    write_state(dirs, &f)?;
+    note(rec, wall, &format!("VPN run {} failed: the worker ended without finishing", prior.run))?;
+    Ok(f)
 }
 
 /// The record, which must be there: a run never goes unrecorded. A record that cannot be read is set aside; if even that fails, or the
@@ -730,17 +885,10 @@ fn start_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str) -> Result<Ou
     let last = read_gap(dirs)?;
     if prior.state == State::Running {
         // the lock is free, so no worker holds it: either one is just starting, or the one of this run is gone
-        let worker = match last {
-            Some(g) => g.worker,
-            None => 0, // fallback: no last start on file means no worker pid is known, and none is asked about
-        };
-        if worker != 0 && wall - prior.since < START_WINDOW && v.pid_alive(worker)? {
+        if worker_is_starting(v, last, &prior, wall)? {
             return Ok(Outcome { code: 0, status: prior });
         }
-        let f = Status { state: State::Failed, step: prior.step, since: wall, handed_over_at: None, ends_at: None, error: Some("the worker ended without finishing".into()), do_: None, run: prior.run };
-        write_state(dirs, &f)?;
-        note(&mut rec, wall, &format!("VPN run {} failed: the worker ended without finishing", prior.run))?;
-        prior = f;
+        prior = mark_worker_gone(dirs, &mut rec, &prior, wall)?;
     }
     match gap_verdict(last, wall) {
         Verdict::Allowed => {}
@@ -781,6 +929,14 @@ fn too_soon(prior: Status, n: i64) -> Outcome {
 struct Fail {
     step: Step,
     error: String,
+    /// The run leaves no 10 minute wait (see `gap_verdict`): nothing was asked of the user's phone that a new start would repeat.
+    clears_wait: bool,
+}
+
+impl Fail {
+    fn at(step: Step, error: impl AsRef<str>) -> Fail {
+        Fail { step, error: cap(error.as_ref()), clears_wait: false }
+    }
 }
 
 enum Done {
@@ -800,7 +956,12 @@ struct Run<'a, V: VpnPlatform> {
     rec: Record,
     run: u64,
     step: Step,
+    /// When the worker started: the run's 300 s count from here.
     began: Mono,
+    /// Button 1 has been pressed: from now on the page may not leave `portal_origin` except for a sign-in origin.
+    after_button1: bool,
+    /// Presses repeated after a lost context (each is recorded as a count only).
+    repeats: u32,
 }
 
 impl<V: VpnPlatform> Run<'_, V> {
@@ -813,8 +974,7 @@ impl<V: VpnPlatform> Run<'_, V> {
     fn enter(&mut self, step: Step, line: &str) -> Result<(), String> {
         self.step = step;
         self.put(State::Running, Some(step), None, None, None)?;
-        let w = self.v.wall();
-        note(&mut self.rec, w, &format!("VPN step {}: {line}", step.name()))
+        self.say(&format!("VPN step {}: {line}", step.name()))
     }
 
     fn say(&mut self, line: &str) -> Result<(), String> {
@@ -822,44 +982,97 @@ impl<V: VpnPlatform> Run<'_, V> {
         note(&mut self.rec, w, line)
     }
 
+    /// What is left of the run's 300 s, in whole seconds.
+    fn left_secs(&self) -> u64 {
+        RUN_LIMIT.saturating_sub(self.v.mono().secs_after(self.began))
+    }
+
+    /// The counts of lost contexts and repeated presses, for a record line; nothing of the page.
+    fn tally(&self, lost: u32) -> String {
+        if lost == 0 && self.repeats == 0 {
+            return String::new();
+        }
+        format!(" (the page changed under {lost} looks or presses; {} presses were repeated)", self.repeats)
+    }
+
+    /// More than `MAX_LOST` lost contexts end the run; it leaves no wait, since nothing came of it for the user to approve again.
+    fn check_lost<B: Browser>(&self, b: &B) -> Result<(), Fail> {
+        if b.lost_contexts() > MAX_LOST {
+            return Err(Fail { step: self.step, error: format!("the page changed under the helper more than {MAX_LOST} times"), clears_wait: true });
+        }
+        Ok(())
+    }
+
     /// Looks at the page every `POLL_MS` until `ready` is true, `limit` seconds pass, or the whole run passes `RUN_LIMIT`. Each look:
     /// a certificate error ends the run; the main frame's origin (from Chrome) decides what may happen. On `portal_origin` a visible
     /// password field is a sign-in stop and `ready` is asked (it may press); on a sign-in origin only the password field is looked
-    /// for; anywhere else nothing is done but waiting. Fields are looked for in the main frame only (README).
+    /// for and nothing is pressed or typed; on any other origin the run waits before button 1 and fails after it ("the page left the
+    /// VPN site"). The detector is best effort (README): what keeps this safe is that nothing is pressed or typed off the portal.
     fn wait_for<B: Browser>(&mut self, b: &mut B, limit: u64, what: &str, mut ready: impl FnMut(&mut B, &str) -> Result<bool, String>) -> Result<Wait, Fail> {
         let step = self.step;
-        let fail = |e: String| Fail { step, error: cap(&e) };
+        let fail = |e: String| Fail::at(step, e);
         let began = self.v.mono();
         loop {
             if b.security_fault().map_err(fail)? {
-                return Err(Fail { step, error: "a certificate error stopped the run".into() });
+                return Err(Fail::at(step, "a certificate error stopped the run"));
             }
             let origin = b.main_origin().map_err(fail)?;
             let place = self.cfg.place(&origin);
+            if place == Place::Other && self.after_button1 {
+                return Err(Fail::at(step, "the page left the VPN site"));
+            }
             if place != Place::Other && b.password_visible().map_err(fail)? {
                 return Ok(Wait::SignIn);
             }
             if place == Place::Portal && ready(b, &origin).map_err(fail)? {
                 return Ok(Wait::Ready);
             }
+            self.check_lost(b)?;
             if self.v.mono().secs_after(began) >= limit {
-                return Err(Fail { step, error: format!("timed out after {limit} s waiting for {what}") });
+                return Err(Fail::at(step, format!("timed out after {limit} s waiting for {what}")));
             }
-            if self.v.mono().secs_after(self.began) >= RUN_LIMIT {
-                return Err(Fail { step, error: format!("the whole run took longer than {RUN_LIMIT} s") });
+            if self.left_secs() == 0 {
+                return Err(Fail::at(step, format!("the whole run took longer than {RUN_LIMIT} s")));
             }
             self.v.sleep_ms(POLL_MS);
         }
     }
 
+    /// Presses a button on the portal. A press whose page changed under it is never repeated blindly: the page is read again first. If
+    /// the next step is shown (`next_shown`), the run goes on; if the same button is still shown, it is pressed once more (at most once);
+    /// if neither is shown the page is moving and the wait that follows looks again.
+    fn press_button<B: Browser>(&mut self, b: &mut B, text: &str, which: &str, next_shown: &mut dyn FnMut(&mut B) -> Result<bool, String>) -> Result<(), Fail> {
+        let step = self.step;
+        let portal = self.cfg.portal_origin.clone();
+        let not_there = || Fail::at(step, format!("{which} was not there when it was pressed"));
+        match b.press(text, &portal).map_err(|e| Fail::at(step, e))? {
+            Press::Pressed => return Ok(()),
+            Press::NotThere => return Err(not_there()),
+            Press::Lost => {}
+        }
+        self.check_lost(b)?;
+        if next_shown(b).map_err(|e| Fail::at(step, e))? {
+            return Ok(());
+        }
+        if !b.button_visible(text, &portal).map_err(|e| Fail::at(step, e))? {
+            return Ok(());
+        }
+        self.repeats += 1;
+        match b.press(text, &portal).map_err(|e| Fail::at(step, e))? {
+            Press::Pressed => Ok(()),
+            Press::NotThere => Err(not_there()),
+            Press::Lost => Err(Fail::at(step, "the page changed under the press twice; it was not pressed a third time")),
+        }
+    }
+
     fn drive<B: Browser>(&mut self, b: &mut B) -> Result<Done, Fail> {
         let cfg = self.cfg.clone();
-        let io = |step: Step| move |e: String| Fail { step, error: cap(&e) };
+        let io = |step: Step| move |e: String| Fail::at(step, e);
         self.enter(Step::Open, "opening the VPN page").map_err(io(Step::Open))?;
         b.navigate(&cfg.start_url).map_err(io(Step::Open))?;
 
         self.enter(Step::Okta, "waiting for the VPN page's first button").map_err(io(Step::Okta))?;
-        let g = read_gap(self.dirs).map_err(io(Step::Okta))?.ok_or_else(|| Fail { step: Step::Okta, error: "the last-start file is gone".into() })?;
+        let g = read_gap(self.dirs).map_err(io(Step::Okta))?.ok_or_else(|| Fail::at(Step::Okta, "the last-start file is gone"))?;
         write_gap(self.dirs, &Gap { reached_okta: true, ..g }).map_err(io(Step::Okta))?;
         let b1 = cfg.button1.clone();
         if let Wait::SignIn = self.wait_for(b, OKTA_WAIT, "the VPN page's first button", |b, o| b.button_visible(&b1, o))? {
@@ -868,40 +1081,70 @@ impl<V: VpnPlatform> Run<'_, V> {
         let portal = cfg.portal_origin.clone();
 
         self.enter(Step::Tunnel, "pressing the first button").map_err(io(Step::Tunnel))?;
-        if !b.press(&cfg.button1, &portal).map_err(io(Step::Tunnel))? {
-            return Err(Fail { step: Step::Tunnel, error: "the first button was not there when it was pressed".into() });
-        }
+        self.after_button1 = true;
+        let b2 = cfg.button2.clone();
+        self.press_button(b, &cfg.button1, "the first button", &mut |b: &mut B| b.button_visible(&b2, &portal))?;
 
         self.enter(Step::Start, "waiting for the second button").map_err(io(Step::Start))?;
-        let b2 = cfg.button2.clone();
         if let Wait::SignIn = self.wait_for(b, STEP_WAIT, "the second button", |b, o| b.button_visible(&b2, o))? {
             return Ok(Done::SignIn(Step::Start));
         }
         b.forget_navigations().map_err(io(Step::Start))?;
-        if !b.press(&cfg.button2, &portal).map_err(io(Step::Start))? {
-            return Err(Fail { step: Step::Start, error: "the second button was not there when it was pressed".into() });
-        }
+        let mut early: Option<String> = None;
+        self.press_button(b, &cfg.button2, "the second button", &mut |b: &mut B| {
+            early = b.handoff_url(&portal)?;
+            Ok(early.is_some())
+        })?;
 
         self.enter(Step::Client, "waiting for the VPN client's link").map_err(io(Step::Client))?;
-        let mut url = None;
-        let scheme = cfg.handoff_scheme.clone();
-        if let Wait::SignIn = self.wait_for(b, STEP_WAIT, "the VPN client's link", |b, o| {
-            url = b.handoff_url(&scheme, o)?;
-            Ok(url.is_some())
-        })? {
-            return Ok(Done::SignIn(Step::Client));
+        let mut url = early;
+        if url.is_none() {
+            let mut got = None;
+            if let Wait::SignIn = self.wait_for(b, STEP_WAIT, "the VPN client's link", |b, o| {
+                got = b.handoff_url(o)?;
+                Ok(got.is_some())
+            })? {
+                return Ok(Done::SignIn(Step::Client));
+            }
+            url = got;
         }
         let url = url.expect("the wait ended ready only with a link");
         // the link goes to Windows only after it has passed the check; nothing of it but its host (on the list) is kept
-        let host = validate_handoff(&url, &cfg).map_err(|why| Fail { step: Step::Client, error: format!("the VPN client's link was not accepted: {why}") })?;
+        let host = validate_handoff(&url, &cfg).map_err(|why| Fail::at(Step::Client, format!("the VPN client's link was not accepted: {why}")))?;
         self.v.open_handoff(&url).map_err(io(Step::Client))?;
-        self.say(&format!("VPN client link ({}://{host}) handed to Windows", cfg.handoff_scheme)).map_err(io(Step::Client))?;
 
-        self.enter(Step::Check, "checking that a cluster machine answers").map_err(io(Step::Check))?;
-        match self.v.check_cluster().map_err(io(Step::Check))? {
-            Checked::NotChecked => self.say("VPN reachability not checked (the check is not built yet)").map_err(io(Step::Check))?,
+        // From here Windows has the link. The state says so first; whatever goes wrong after (the record, the check) is a note on a
+        // handed_over state, never a failure of it.
+        let at = self.v.wall();
+        self.put(State::HandedOver, None, None, None, Some(at)).map_err(io(Step::Client))?;
+        let tally = self.tally(b.lost_contexts());
+        let mut problem: Option<&str> = None;
+        if !self.say_or(&format!("VPN client link ({}://{host}) handed to Windows{tally}", cfg.handoff_scheme)) {
+            problem = Some("the record could not be written");
+        }
+        if !self.say_or("VPN step check: checking that a cluster machine answers") {
+            problem = Some("the record could not be written");
+        }
+        match self.v.check_cluster() {
+            Ok(Checked::NotChecked) => {
+                if !self.say_or("VPN reachability not checked (the check is not built yet)") {
+                    problem = Some("the record could not be written");
+                }
+            }
+            Err(_) => problem = Some("the reachability check could not run"), // fallback: the link is handed over; the check's failure is shown beside the state
+        }
+        if let Some(p) = problem {
+            self.put(State::HandedOver, None, Some(p.into()), None, Some(at)).map_err(io(Step::Client))?;
         }
         Ok(Done::HandedOver)
+    }
+
+    /// A record line after the hand-over: whether it could be written (a failure is shown in the state's error, not as a failed run).
+    fn say_or(&mut self, line: &str) -> bool {
+        match self.say(line) {
+            Ok(()) => true,
+            Err(_) => false, // fallback: the record could not be written after the hand-over; the state's error says so
+        }
     }
 }
 
@@ -917,6 +1160,7 @@ pub fn worker<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> i32 {
 }
 
 fn worker_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<i32, String> {
+    let began = v.mono(); // the run's 300 s start here, before the wait for the lock
     v.wait_run_lock(LOCK_WAIT)?;
     let wall = v.wall();
     let prior = read_state(dirs)?.ok_or("no state file: `vpn run` is started by `vpn start`")?;
@@ -924,34 +1168,31 @@ fn worker_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<i32, String> {
         return Err(format!("the state is {}, not running: `vpn run` is started by `vpn start`", prior.state.name()));
     }
     let rec = open_record(dirs, wall)?;
-    let began = v.mono();
     let cfg = match std::fs::read_to_string(dirs.config()) {
         Ok(t) => parse_config(&t),
         Err(e) => Err(format!("cannot read {}: {e}", dirs.config().display())),
     };
-    let placeholder = Config { chrome: String::new(), start_url: String::new(), button1: String::new(), button2: String::new(), handoff_scheme: String::new(), handoff_hosts: Vec::new(), portal_origin: String::new(), signin_origins: Vec::new(), headless: false };
-    let mut run = Run { v, dirs, cfg: placeholder, rec, run: prior.run, step: Step::Open, began };
+    let placeholder = Config { chrome: String::new(), start_url: String::new(), button1: String::new(), button2: String::new(), handoff_scheme: String::new(), handoff_hosts: Vec::new(), handoff_keys: Vec::new(), handoff_host_keys: Vec::new(), portal_origin: String::new(), signin_origins: Vec::new(), headless: false };
+    let mut run = Run { v, dirs, cfg: placeholder, rec, run: prior.run, step: Step::Open, began, after_button1: false, repeats: 0 };
     let cfg = match cfg {
         Ok(c) => c,
-        Err(e) => return finish_failed(&mut run, Fail { step: Step::Open, error: cap(&e) }, None::<&mut V::B>),
+        Err(e) => return finish_failed(&mut run, Fail::at(Step::Open, e), None::<&mut V::B>),
     };
     match run.v.scheme_registered(&cfg.handoff_scheme) {
         Ok(true) => {}
-        Ok(false) => return finish_failed(&mut run, Fail { step: Step::Open, error: format!("Windows has no handler registered for the scheme {}", cfg.handoff_scheme) }, None::<&mut V::B>),
-        Err(e) => return finish_failed(&mut run, Fail { step: Step::Open, error: cap(&e) }, None::<&mut V::B>),
+        Ok(false) => return finish_failed(&mut run, Fail::at(Step::Open, format!("Windows has no handler registered for the scheme {}", cfg.handoff_scheme)), None::<&mut V::B>),
+        Err(e) => return finish_failed(&mut run, Fail::at(Step::Open, e), None::<&mut V::B>),
     }
     run.cfg = cfg.clone();
     run.enter(Step::Open, "starting Chrome")?;
-    let (mut browser, pid) = match run.v.launch_chrome(&cfg, &dirs.profile()) {
+    let left = run.left_secs();
+    let (mut browser, pid) = match run.v.launch_chrome(&cfg, &dirs.profile(), left) {
         Ok(x) => x,
-        Err(e) => return finish_failed(&mut run, Fail { step: Step::Open, error: cap(&format!("cannot start Chrome: {e}")) }, None::<&mut V::B>),
+        Err(e) => return finish_failed(&mut run, Fail::at(Step::Open, format!("cannot start Chrome: {e}")), None::<&mut V::B>),
     };
     run.say(&format!("VPN Chrome started (process {pid})"))?;
     match run.drive(&mut browser) {
         Ok(Done::HandedOver) => {
-            let c = run.v.wall();
-            run.put(State::HandedOver, None, None, None, Some(c))?;
-            run.say("VPN link handed over to the VPN client")?;
             if let Err(e) = browser.close() {
                 let w = run.v.wall();
                 note_problem(&mut run.rec, w, &format!("VPN Chrome: {e}"))?;
@@ -960,7 +1201,8 @@ fn worker_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<i32, String> {
         }
         Ok(Done::SignIn(step)) => {
             run.put(State::SignInNeeded, Some(step), None, Some(SIGN_IN_DO.into()), None)?;
-            run.say("VPN sign-in needed at the PC: the VPN page asked for a password; Chrome is left open")?;
+            let tally = run.tally(browser.lost_contexts());
+            run.say(&format!("VPN sign-in needed at the PC: the VPN page asked for a password{tally}; Chrome is left open"))?;
             // Chrome ends when its pipe closes, so the worker stays until the user closes Chrome
             browser.wait_closed();
             Ok(0)
@@ -970,8 +1212,17 @@ fn worker_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<i32, String> {
 }
 
 fn finish_failed<V: VpnPlatform>(run: &mut Run<'_, V>, f: Fail, browser: Option<&mut impl Browser>) -> Result<i32, String> {
+    let tally = match browser.as_ref() {
+        Some(b) => run.tally(b.lost_contexts()),
+        None => String::new(), // fallback: Chrome never started, so nothing was lost under it
+    };
     run.put(State::Failed, Some(f.step), Some(f.error.clone()), None, None)?;
-    run.say(&format!("VPN failed at step {}: {}", f.step.name(), f.error))?;
+    if f.clears_wait {
+        if let Some(g) = read_gap(run.dirs)? {
+            write_gap(run.dirs, &Gap { reached_okta: false, ..g })?;
+        }
+    }
+    run.say(&format!("VPN failed at step {}: {}{tally}", f.step.name(), f.error))?;
     if let Some(b) = browser {
         if let Err(e) = b.close() {
             let w = run.v.wall();
@@ -1008,6 +1259,16 @@ mod tests {
         moves_to: Option<(u64, String)>,
         cert_error_at: Option<u64>,
         pressed: Vec<(String, String)>,
+        /// The next presses give these answers, first first (then they act as the page is: pressed on the portal, not there elsewhere).
+        press_script: Vec<Press>,
+        /// Every press asked for, in order, whatever came of it.
+        press_calls: Vec<String>,
+        /// The next looks (button, password) find the page changed under them.
+        lose_looks: u32,
+        /// How many looks and presses were lost so far.
+        lost: u32,
+        /// The widest `left_secs` a launch was given.
+        launched_with: Option<u64>,
         closed: bool,
         waited_closed: bool,
         navigated: Vec<String>,
@@ -1025,6 +1286,11 @@ mod tests {
                 moves_to: None,
                 cert_error_at: None,
                 pressed: Vec::new(),
+                press_script: Vec::new(),
+                press_calls: Vec::new(),
+                lose_looks: 0,
+                lost: 0,
+                launched_with: None,
                 closed: false,
                 waited_closed: false,
                 navigated: Vec::new(),
@@ -1039,6 +1305,17 @@ mod tests {
     }
 
     impl FakeB {
+        /// A look that the page changed under, if the page is scripted to.
+        fn looks_lost(&self) -> bool {
+            let mut p = self.page.borrow_mut();
+            if p.lose_looks > 0 {
+                p.lose_looks -= 1;
+                p.lost += 1;
+                return true;
+            }
+            false
+        }
+
         fn origin(&self) -> String {
             let p = self.page.borrow();
             match &p.moves_to {
@@ -1057,28 +1334,48 @@ mod tests {
             Ok(self.origin())
         }
         fn password_visible(&mut self) -> Result<bool, String> {
+            if self.looks_lost() {
+                return Ok(false);
+            }
             Ok(self.page.borrow().password_at.is_some_and(|a| self.t.get() >= a))
         }
         fn button_visible(&mut self, text: &str, origin: &str) -> Result<bool, String> {
-            if self.origin() != origin {
+            if self.looks_lost() || self.origin() != origin {
                 return Ok(false);
             }
             let p = self.page.borrow();
             let at = if text == "Tunnel" { p.button1_at } else { p.button2_at };
             Ok(at.is_some_and(|a| self.t.get() >= a))
         }
-        fn press(&mut self, text: &str, origin: &str) -> Result<bool, String> {
+        fn press(&mut self, text: &str, origin: &str) -> Result<Press, String> {
             if self.origin() != origin {
-                return Ok(false);
+                return Ok(Press::NotThere);
             }
             let o = self.origin();
-            self.page.borrow_mut().pressed.push((text.into(), o));
-            Ok(true)
+            let mut p = self.page.borrow_mut();
+            p.press_calls.push(text.into());
+            if !p.press_script.is_empty() {
+                let next = p.press_script.remove(0);
+                if next == Press::Lost {
+                    // the click may have happened: the page changed before the script could say so
+                    p.lost += 1;
+                    p.pressed.push((text.into(), o));
+                    return Ok(Press::Lost);
+                }
+                if next == Press::NotThere {
+                    return Ok(Press::NotThere);
+                }
+            }
+            p.pressed.push((text.into(), o));
+            Ok(Press::Pressed)
+        }
+        fn lost_contexts(&self) -> u32 {
+            self.page.borrow().lost
         }
         fn forget_navigations(&mut self) -> Result<(), String> {
             Ok(())
         }
-        fn handoff_url(&mut self, _scheme: &str, origin: &str) -> Result<Option<String>, String> {
+        fn handoff_url(&mut self, origin: &str) -> Result<Option<String>, String> {
             let p = self.page.borrow();
             let ready = p.link_at.is_some_and(|a| self.t.get() >= a) && p.pressed.iter().any(|(x, _)| x == "Start") && self.origin() == origin;
             if ready && !self.seen_link {
@@ -1111,6 +1408,8 @@ mod tests {
         alive: Vec<u32>,
         opened: Rc<RefCell<Vec<String>>>,
         ms: u64,
+        /// When the link is handed over, this record file is replaced by a folder, so that the next write to it fails.
+        break_record: Option<PathBuf>,
     }
 
     impl Fake {
@@ -1127,6 +1426,7 @@ mod tests {
                 alive: Vec::new(),
                 opened: Rc::new(RefCell::new(Vec::new())),
                 ms: 0,
+                break_record: None,
             }
         }
     }
@@ -1167,13 +1467,19 @@ mod tests {
         fn scheme_registered(&mut self, _: &str) -> Result<bool, String> {
             Ok(self.registered)
         }
-        fn launch_chrome(&mut self, _: &Config, _: &Path) -> Result<(FakeB, u32), String> {
+        fn release_run_lock(&mut self) {}
+        fn launch_chrome(&mut self, _: &Config, _: &Path, left_secs: u64) -> Result<(FakeB, u32), String> {
             if self.chrome_fails {
                 return Err("chrome.exe not found".into());
             }
+            self.page.borrow_mut().launched_with = Some(left_secs);
             Ok((FakeB { page: self.page.clone(), t: self.t.clone(), seen_link: false }, 1234))
         }
         fn open_handoff(&mut self, url: &str) -> Result<(), String> {
+            if let Some(p) = &self.break_record {
+                std::fs::remove_file(p).unwrap();
+                std::fs::create_dir(p).unwrap();
+            }
             self.opened.borrow_mut().push(url.into());
             Ok(())
         }
@@ -1183,7 +1489,7 @@ mod tests {
     }
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
-    const CFG: &str = "chrome = 'C:\\x\\chrome.exe'\nstart_url = \"https://vpn.example.invalid/\"\nbutton1 = \"Tunnel\"\nbutton2 = \"Start\"\nhandoff_scheme = \"f5-vpn-test\"\nhandoff_hosts = [\"vpn.test\"]\nportal_origin = \"https://portal.test\"\nsignin_origins = [\"https://signin.test\"]\n";
+    const CFG: &str = "chrome = 'C:\\x\\chrome.exe'\nstart_url = \"https://vpn.example.invalid/\"\nbutton1 = \"Tunnel\"\nbutton2 = \"Start\"\nhandoff_scheme = \"f5-vpn-test\"\nhandoff_hosts = [\"vpn.test\"]\nhandoff_keys = [\"session\", \"server\"]\nhandoff_host_keys = [\"server\"]\nportal_origin = \"https://portal.test\"\nsignin_origins = [\"https://signin.test\"]\n";
 
     fn scratch(name: &str) -> Dirs {
         let d = std::env::temp_dir().join(format!("winhelp-vpn-{name}-{}", std::process::id()));
@@ -1522,13 +1828,14 @@ mod tests {
     #[test]
     fn status_reads_the_file_and_fails_only_when_it_cannot() {
         let d = scratch("status");
-        assert_eq!(status(&d).unwrap(), Status::idle(), "no file is idle");
+        let mut f = Fake::new();
+        assert_eq!(status(&mut f, &d).unwrap(), Status::idle(), "no file is idle");
         assert!(!d.state().exists(), "status writes nothing");
         std::fs::write(d.state(), "not json").unwrap();
-        assert!(status(&d).unwrap_err().contains("vpn-state.json"));
+        assert!(status(&mut f, &d).unwrap_err().contains("vpn-state.json"));
         let s = Status { state: State::HandedOver, step: None, since: 9, handed_over_at: Some(9), ends_at: Some(36009), error: None, do_: None, run: 4 };
         write_state(&d, &s).unwrap();
-        assert_eq!(status(&d).unwrap(), s);
+        assert_eq!(status(&mut f, &d).unwrap(), s);
     }
 
     #[test]
@@ -1557,7 +1864,7 @@ mod tests {
     #[test]
     fn the_handoff_link_is_checked_character_by_character_and_by_host() {
         let c = cfg();
-        assert_eq!(validate_handoff("f5-vpn-test://vpn.test/?server=a&x=1#f", &c), Ok("vpn.test".to_string()));
+        assert_eq!(validate_handoff("f5-vpn-test://vpn.test/a/b-c_d.e~f/?server=vpn.test&session=a%2Fb", &c), Ok("vpn.test".to_string()));
         assert_eq!(validate_handoff("f5-vpn-test://VPN.test", &c), Ok("vpn.test".to_string()), "a host is compared in lower case");
         for (bad, why) in [
             ("f5-vpn-test:x\" /injected \"arg two", "character"),
@@ -1587,6 +1894,83 @@ mod tests {
         assert!(validate_handoff(&edge, &c).is_ok());
     }
 
+    /// Review 2, fault 2: every part of the link is checked, not only the host.
+    #[test]
+    fn every_part_of_the_link_is_checked() {
+        let c = cfg();
+        let ok = |u: &str| validate_handoff(&format!("f5-vpn-test://vpn.test{u}"), &c);
+        // the keys: only those listed, each once
+        assert!(ok("/?session=abc").is_ok() && ok("/?server=vpn.test&session=abc").is_ok() && ok("/").is_ok() && ok("").is_ok());
+        for (bad, why) in [
+            ("/?other=1", "not in handoff_keys"),
+            ("/?session=1&other=1", "not in handoff_keys"),
+            ("/?session=1&session=2", "repeats"),
+            ("/?session", "no ="),
+            ("/?=1", "not in handoff_keys"),
+            ("/?session=1&", "no ="),
+            ("/?session=1?x=2", "second ?"),
+            // a host key's value must be a listed host
+            ("/?server=attacker.example", "host key"),
+            ("/?server=vpn.test.attacker.example", "host key"),
+            ("/?server=", "host key"),
+            ("/?server=%76pn.test%40x", "host key"),
+            // % only with two hex digits
+            ("/?session=%", "hex digits"),
+            ("/?session=%1", "hex digits"),
+            ("/?session=%1g", "hex digits"),
+            ("/?session=a%zzb", "hex digits"),
+            // an escape that decodes to a quote, space, control character, % $ ` ^ and the like
+            ("/?session=%22", "decodes"),
+            ("/?session=%27", "decodes"),
+            ("/?session=%20", "decodes"),
+            ("/?session=%00", "decodes"),
+            ("/?session=%0a", "decodes"),
+            ("/?session=%0D", "decodes"),
+            ("/?session=%7f", "decodes"),
+            ("/?session=%25", "decodes"),
+            ("/?session=%24", "decodes"),
+            ("/?session=%60", "decodes"),
+            ("/?session=%5e", "decodes"),
+            ("/?session=%5C", "decodes"),
+            ("/?session=%3c", "decodes"),
+            ("/?session=%7C", "decodes"),
+            ("/?session=%e9", "decodes"),
+            // the path: only A-Za-z0-9 . _ ~ - /, so no % $ ` anywhere in it
+            ("/a%20b", "path"),
+            ("/a%2e%2e/b", "path"),
+            ("/$HOME", "character"),
+            ("/a`b", "character"),
+            ("/a^b", "character"),
+            ("/a:b", "path"),
+            ("/a@b", "path"),
+            ("/a;b", "path"),
+            ("/../x", "segment"),
+            ("/a/./b", "segment"),
+            ("/a//b", "segment"),
+            ("//x", "segment"),
+            // no fragment
+            ("/#x", "character"),
+            ("/?session=1#x", "character"),
+        ] {
+            let e = ok(bad).unwrap_err();
+            assert!(e.contains(why), "{bad:?} gave {e:?}, wanted {why:?}");
+        }
+        // an escape of an ordinary character is fine, and the host key's value is compared decoded
+        assert!(ok("/?session=a%2Fb%3Dc").is_ok());
+        assert!(ok("/?server=%76pn.test").is_ok());
+        assert!(ok("/?server=VPN.TEST").is_ok());
+        // the keys and the host keys are required and may not be empty
+        let t = |keys: &str| format!("chrome = 'c'\nstart_url = \"https://v.example/\"\nbutton1 = \"a\"\nbutton2 = \"b\"\nportal_origin = \"https://v.example\"\nhandoff_hosts = [\"h.example\"]\n{keys}");
+        assert!(parse_config_with(&t("handoff_keys = [\"a\"]\nhandoff_host_keys = [\"a\"]\n"), false).is_ok());
+        assert!(parse_config_with(&t("handoff_host_keys = [\"a\"]\n"), false).unwrap_err().contains("handoff_keys is missing"));
+        assert!(parse_config_with(&t("handoff_keys = [\"a\"]\n"), false).unwrap_err().contains("handoff_host_keys is missing"));
+        assert!(parse_config_with(&t("handoff_keys = []\nhandoff_host_keys = [\"a\"]\n"), false).unwrap_err().contains("at least one"));
+        assert!(parse_config_with(&t("handoff_keys = [\"a\"]\nhandoff_host_keys = []\n"), false).unwrap_err().contains("at least one"));
+        assert!(parse_config_with(&t("handoff_keys = [\"a\"]\nhandoff_host_keys = [\"b\"]\n"), false).unwrap_err().contains("not in handoff_keys"));
+        assert!(parse_config_with(&t("handoff_keys = [\"a\", \"a\"]\nhandoff_host_keys = [\"a\"]\n"), false).unwrap_err().contains("twice"));
+        assert!(parse_config_with(&t("handoff_keys = [\"a b\"]\nhandoff_host_keys = [\"a b\"]\n"), false).is_err());
+    }
+
     #[test]
     fn a_bad_link_never_reaches_windows_and_is_not_copied_into_the_files() {
         for bad in ["f5-vpn-test:x\" /injected \"arg two", "f5-vpn-test://attacker.example/?server=attacker.example&x=a\" b"] {
@@ -1606,7 +1990,7 @@ mod tests {
 
     #[test]
     fn config_refuses_web_and_script_schemes_and_needs_hosts() {
-        let base = |extra: &str| format!("chrome = 'c'\nstart_url = \"https://v.example/\"\nbutton1 = \"a\"\nbutton2 = \"b\"\nportal_origin = \"https://v.example\"\nhandoff_hosts = [\"h.example\"]\n{extra}");
+        let base = |extra: &str| format!("chrome = 'c'\nstart_url = \"https://v.example/\"\nbutton1 = \"a\"\nbutton2 = \"b\"\nportal_origin = \"https://v.example\"\nhandoff_hosts = [\"h.example\"]\nhandoff_keys = [\"a\"]\nhandoff_host_keys = [\"a\"]\n{extra}");
         assert!(parse_config_with(&base("handoff_scheme = \"f5-vpn\"\n"), false).is_ok());
         for s in ["http", "https", "file", "javascript", "data", "ftp", "about", "blob", "mailto", "chrome", "HTTP", "x y", "1a", ""] {
             let e = parse_config_with(&base(&format!("handoff_scheme = \"{s}\"\n")), false);
@@ -1633,7 +2017,7 @@ mod tests {
     /// Fault 2: origins.
     #[test]
     fn the_start_url_must_be_https_in_a_release_build() {
-        let t = |url: &str| format!("chrome = 'c'\nstart_url = \"{url}\"\nbutton1 = \"a\"\nbutton2 = \"b\"\nportal_origin = \"https://v.example\"\nhandoff_hosts = [\"h.example\"]\n");
+        let t = |url: &str| format!("chrome = 'c'\nstart_url = \"{url}\"\nbutton1 = \"a\"\nbutton2 = \"b\"\nportal_origin = \"https://v.example\"\nhandoff_hosts = [\"h.example\"]\nhandoff_keys = [\"a\"]\nhandoff_host_keys = [\"a\"]\n");
         assert!(parse_config_with(&t("https://v.example/x"), false).is_ok());
         for u in ["http://v.example/", "file:///C:/x.html", "javascript:alert(1)", "data:text/html,x", "ftp://v.example/", "about:blank"] {
             assert!(parse_config_with(&t(u), false).unwrap_err().contains("https"), "{u}");
@@ -1643,7 +2027,7 @@ mod tests {
                 assert!(parse_config_with(&t(u), true).is_err(), "{u}");
             }
         }
-        let o = |o: &str| format!("chrome = 'c'\nstart_url = \"https://v.example/\"\nbutton1 = \"a\"\nbutton2 = \"b\"\nportal_origin = \"{o}\"\nhandoff_hosts = [\"h.example\"]\n");
+        let o = |o: &str| format!("chrome = 'c'\nstart_url = \"https://v.example/\"\nbutton1 = \"a\"\nbutton2 = \"b\"\nportal_origin = \"{o}\"\nhandoff_hosts = [\"h.example\"]\nhandoff_keys = [\"a\"]\nhandoff_host_keys = [\"a\"]\n");
         assert!(parse_config_with(&o("http://v.example"), false).is_err());
         assert!(parse_config_with(&o("https://v.example/path"), false).is_err());
         assert!(parse_config_with(&o("https://user@v.example"), false).is_err());
@@ -1682,6 +2066,231 @@ mod tests {
         let p = f.page.borrow();
         assert_eq!(p.pressed.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["Tunnel"], "only the press made on the portal");
         assert!(f.opened.borrow().is_empty());
+        assert!(read_state(&d).unwrap().unwrap().error.unwrap().contains("the page left the VPN site"));
+    }
+
+    /// Review 2, fault 5: after button 1 the page may only be on the portal or a sign-in origin.
+    #[test]
+    fn after_button_1_a_page_on_any_other_origin_fails_the_run_and_a_sign_in_origin_is_only_waited_on() {
+        let go = |name: &str, to: &str, tweak: &dyn Fn(&mut Page)| {
+            let d = scratch(name);
+            let mut f = Fake::new();
+            {
+                let mut p = f.page.borrow_mut();
+                p.button1_at = Some(0);
+                p.button2_at = Some(100);
+                p.moves_to = Some((2, to.into()));
+                tweak(&mut p);
+            }
+            assert_eq!(do_start(&mut f, &d).code, 0);
+            let code = worker(&mut f, &d);
+            let s = read_state(&d).unwrap().unwrap();
+            let pressed: Vec<String> = f.page.borrow().pressed.iter().map(|(t, _)| t.clone()).collect();
+            let typed_or_pressed_later = f.page.borrow().press_calls.len();
+            (code, s, pressed, typed_or_pressed_later, f.t.get())
+        };
+        let (code, s, pressed, calls, t) = go("left", "https://evil.test", &|_| {});
+        assert_eq!((code, s.state, s.step), (5, State::Failed, Some(Step::Start)));
+        assert_eq!(s.error.as_deref(), Some("the page left the VPN site"));
+        assert_eq!((pressed, calls), (vec!["Tunnel".to_string()], 1));
+        assert!(t < 10, "stopped at once, not after the step's wait: {t}");
+        // a sign-in origin: waited on, nothing pressed, until the step's own limit
+        let (code, s, pressed, calls, _) = go("signin-wait", SIGNIN, &|_| {});
+        assert_eq!((code, s.state), (5, State::Failed));
+        assert!(s.error.unwrap().contains("timed out"), "waited the step out");
+        assert_eq!((pressed, calls), (vec!["Tunnel".to_string()], 1), "nothing pressed there");
+        // a password field on the sign-in origin: the sign-in stop
+        let (code, s, _, calls, _) = go("signin-pw", SIGNIN, &|p| p.password_at = Some(3));
+        assert_eq!((code, s.state), (0, State::SignInNeeded));
+        assert_eq!(calls, 1);
+        // before button 1 an unknown origin is only waited out (the start page may pass through others)
+        let d = scratch("before");
+        let mut f = Fake::new();
+        {
+            let mut p = f.page.borrow_mut();
+            p.button1_at = Some(3);
+            p.moves_to = Some((1, "https://evil.test".into()));
+        }
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 5);
+        assert!(read_state(&d).unwrap().unwrap().error.unwrap().contains("timed out"));
+        assert!(f.page.borrow().press_calls.is_empty());
+    }
+
+    /// Review 2, fault 3: a press the page changed under is never repeated blindly.
+    #[test]
+    fn a_press_that_the_page_changed_under_is_read_again_before_it_is_ever_repeated() {
+        // the next button is shown: carry on, the first button is pressed once
+        let d = scratch("lost-next");
+        let mut f = Fake::new();
+        {
+            let mut p = f.page.borrow_mut();
+            p.press_script = vec![Press::Lost];
+            p.button1_at = Some(0);
+            p.button2_at = Some(0);
+        }
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        assert_eq!(f.page.borrow().press_calls, ["Tunnel", "Start"], "no second press of the first button");
+        assert_eq!(read_state(&d).unwrap().unwrap().state, State::HandedOver);
+        // the same button is still shown and the next is not: pressed once more, at most once
+        let d = scratch("lost-same");
+        let mut f = Fake::new();
+        {
+            let mut p = f.page.borrow_mut();
+            p.press_script = vec![Press::Lost];
+            p.button1_at = Some(0);
+            p.button2_at = Some(4);
+        }
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        assert_eq!(f.page.borrow().press_calls, ["Tunnel", "Tunnel", "Start"]);
+        let all = all_text(&d);
+        assert!(all.contains("1 presses were repeated") && all.contains("the page changed under 1 looks or presses"), "the count is in the record: {all}");
+        assert!(!all.contains("SECRET-LINK"));
+        // lost twice: not a third time
+        let d = scratch("lost-twice");
+        let mut f = Fake::new();
+        {
+            let mut p = f.page.borrow_mut();
+            p.press_script = vec![Press::Lost, Press::Lost];
+            p.button1_at = Some(0);
+            p.button2_at = Some(4);
+        }
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 5);
+        assert_eq!(f.page.borrow().press_calls, ["Tunnel", "Tunnel"]);
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!((s.state, s.step), (State::Failed, Some(Step::Tunnel)));
+        assert!(s.error.unwrap().contains("not pressed a third time"));
+        // the second button: lost, and the link is already there: carry on without pressing again
+        let d = scratch("lost-link");
+        let mut f = Fake::new();
+        {
+            let mut p = f.page.borrow_mut();
+            p.press_script = vec![Press::Pressed, Press::Lost];
+            p.button1_at = Some(0);
+            p.button2_at = Some(0);
+            p.link_at = Some(0);
+        }
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        assert_eq!(f.page.borrow().press_calls, ["Tunnel", "Start"], "Start pressed once; the link was there when the page was read again");
+        assert_eq!(f.opened.borrow().len(), 1);
+    }
+
+    /// Review 2, fault 3: lost contexts are counted and capped; the cap is `failed`, with a fixed text, and leaves no wait.
+    #[test]
+    fn more_than_20_lost_contexts_fail_the_run_with_a_fixed_text_and_no_wait() {
+        let d = scratch("lostcap");
+        let mut f = Fake::new();
+        f.page.borrow_mut().lose_looks = 1000;
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 5);
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!((s.state, s.step), (State::Failed, Some(Step::Okta)));
+        assert_eq!(s.error.as_deref(), Some("the page changed under the helper more than 20 times"));
+        let lost = f.page.borrow().lost;
+        assert!((21..=22).contains(&lost), "stopped when the poll that saw the 21st ended: {lost}");
+        assert!(f.page.borrow().closed);
+        assert!(!read_gap(&d).unwrap().unwrap().reached_okta, "no wait after this failure");
+        f.wall.set(f.wall() + 1);
+        assert_eq!(do_start(&mut f, &d).code, 0, "a new start is allowed at once");
+        let all = all_text(&d);
+        assert!(all.contains("VPN failed at step okta: the page changed under the helper more than 20 times (the page changed under 2"), "{all}");
+        assert!(all.contains("looks or presses; 0 presses were repeated)"), "{all}");
+    }
+
+    /// Review 2, fault 3: which failures keep the 10 minute wait.
+    #[test]
+    fn which_failures_keep_the_wait_and_which_do_not() {
+        let allowed_after = |name: &str, tweak: &dyn Fn(&mut Fake)| -> bool {
+            let d = scratch(name);
+            let mut f = Fake::new();
+            tweak(&mut f);
+            assert_eq!(do_start(&mut f, &d).code, 0);
+            assert_eq!(worker(&mut f, &d), 5, "{name} fails");
+            f.wall.set(f.wall() + 1);
+            do_start(&mut f, &d).code == 0
+        };
+        // no wait: the run did not get to Okta, or the page only churned under the helper
+        assert!(allowed_after("w-chrome", &|f| f.chrome_fails = true));
+        assert!(allowed_after("w-scheme", &|f| f.registered = false));
+        assert!(allowed_after("w-lost", &|f| f.page.borrow_mut().lose_looks = 1000));
+        // the wait stays: Okta may have been asked
+        assert!(!allowed_after("w-okta-timeout", &|f| f.page.borrow_mut().button1_at = None));
+        assert!(!allowed_after("w-cert", &|f| {
+            let mut p = f.page.borrow_mut();
+            p.cert_error_at = Some(1);
+            p.button1_at = Some(5);
+        }));
+        assert!(!allowed_after("w-badlink", &|f| f.page.borrow_mut().link = "f5-vpn-test://evil.example/".into()));
+        assert!(!allowed_after("w-left", &|f| {
+            let mut p = f.page.borrow_mut();
+            p.button2_at = Some(100);
+            p.moves_to = Some((2, "https://evil.test".into()));
+        }));
+        assert!(!allowed_after("w-press-lost-twice", &|f| f.page.borrow_mut().press_script = vec![Press::Lost, Press::Lost]));
+    }
+
+    /// Review 2, fault 6: `vpn status` does not say `running` for a run whose worker is gone.
+    #[test]
+    fn status_marks_a_run_whose_worker_died_as_failed() {
+        let d = scratch("status-dead");
+        let mut f = Fake::new();
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        // the lock is held: a worker lives
+        f.lock_free = false;
+        f.wall.set(f.wall() + 100);
+        assert_eq!(status(&mut f, &d).unwrap().state, State::Running);
+        // the lock is free, the worker's process lives and the start was just now: it is starting
+        f.lock_free = true;
+        f.alive.push(999);
+        f.wall.set(f.wall() - 100 + 5);
+        assert_eq!(status(&mut f, &d).unwrap().state, State::Running);
+        assert_eq!(read_state(&d).unwrap().unwrap().state, State::Running, "nothing was written");
+        // the process lives, but long after the start (a reused number): gone
+        f.wall.set(f.wall() + START_WINDOW + 1);
+        let s = status(&mut f, &d).unwrap();
+        assert_eq!((s.state, s.error.as_deref()), (State::Failed, Some("the worker ended without finishing")));
+        assert_eq!(read_state(&d).unwrap().unwrap(), s, "in the state file as well");
+        assert!(Record::open(d.record()).unwrap().all().iter().any(|e| e.text() == "VPN run 1 failed: the worker ended without finishing"));
+        // and the worker's process is gone
+        let d = scratch("status-dead2");
+        let mut f = Fake::new();
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        f.wall.set(f.wall() + 2);
+        assert_eq!(status(&mut f, &d).unwrap().state, State::Failed);
+        // a state that is not running is never touched
+        let before = std::fs::read(d.state()).unwrap();
+        assert_eq!(status(&mut f, &d).unwrap().state, State::Failed);
+        assert_eq!(std::fs::read(d.state()).unwrap(), before);
+    }
+
+    /// Review 2, fault 6: a record that cannot be written after Windows has the link does not turn `handed_over` into `failed`.
+    #[test]
+    fn a_record_write_error_after_the_hand_over_leaves_the_state_handed_over() {
+        let d = scratch("recfail");
+        let mut f = Fake::new();
+        f.break_record = Some(d.record());
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!(s.state, State::HandedOver);
+        assert_eq!(s.error.as_deref(), Some("the record could not be written"));
+        assert!(s.handed_over_at.is_some() && s.ends_at.is_some());
+        assert_eq!(f.opened.borrow().len(), 1);
+        assert!(f.page.borrow().closed);
+    }
+
+    /// Review 2, fault 7: the launch is given what is left of the run.
+    #[test]
+    fn the_launch_is_given_the_runs_remaining_seconds() {
+        let d = scratch("launchleft");
+        let mut f = Fake::new();
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        assert_eq!(f.page.borrow().launched_with, Some(RUN_LIMIT));
     }
 
     #[test]
@@ -1849,7 +2458,7 @@ mod tests {
         let c = cfg();
         assert_eq!((c.chrome.as_str(), c.button1.as_str(), c.handoff_scheme.as_str(), c.headless), ("C:\\x\\chrome.exe", "Tunnel", "f5-vpn-test", false));
         assert_eq!((c.portal_origin.as_str(), c.signin_origins.as_slice(), c.handoff_hosts.as_slice()), ("https://portal.test", &["https://signin.test".to_string()][..], &["vpn.test".to_string()][..]));
-        let t = "# c\nchrome = \"C:\\\\a b\\\\c.exe\" # trailing\nstart_url = \"https://x.test/\"\nbutton1 = \"A\"\nbutton2 = \"B\"\nportal_origin = 'https://x.test'\nhandoff_hosts = ['a.test', \"b.test:8443\"] # two\nheadless = true\n";
+        let t = "# c\nchrome = \"C:\\\\a b\\\\c.exe\" # trailing\nstart_url = \"https://x.test/\"\nbutton1 = \"A\"\nbutton2 = \"B\"\nportal_origin = 'https://x.test'\nhandoff_hosts = ['a.test', \"b.test:8443\"] # two\nhandoff_keys = ['a', \"b\"]\nhandoff_host_keys = ['b']\nheadless = true\n";
         let c = parse_config(t).unwrap();
         assert_eq!((c.chrome.as_str(), c.handoff_scheme.as_str(), c.headless), ("C:\\a b\\c.exe", "f5-vpn", true));
         assert_eq!(c.handoff_hosts, ["a.test", "b.test:8443"]);

@@ -4,7 +4,7 @@
 //! `cargo test --features test-pages --test vpn_chrome -- --ignored --nocapture`. It needs Chrome (`WORKSTATION_HELPER_TEST_CHROME`, else
 //! the usual install path) and takes about two minutes.
 //!
-//! The pages are hostile on purpose (spec_vpn_fix1.md): each scenario is one behaviour of a page, and checks what the helper must not do.
+//! The pages are hostile on purpose (spec_vpn_fix1.md, spec_vpn_fix2.md): each scenario is one behaviour of a page, and checks what the helper must not do.
 //! Everything is in a temp folder passed by `WORKSTATION_HELPER_VPN_DIR`; the real `%LOCALAPPDATA%\agent-workstation` is not touched.
 #![cfg(all(windows, feature = "test-pages"))]
 
@@ -49,6 +49,19 @@ fn answer(mut s: TcpStream, port: u16) {
     let head = String::from_utf8_lossy(&buf[..n]).into_owned();
     let path = head.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap().trim_start_matches('/').to_string();
     let ok = !path.is_empty() && path.bytes().all(|b| b.is_ascii_lowercase() || b == b'.');
+    if path == "to302.html" {
+        // a redirect to the VPN client's link (review 2, fault 9)
+        let r = format!("HTTP/1.1 302 Found\r\nLocation: {SCHEME}://vpn.test/?server=vpn.test&token=r302\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        s.write_all(r.as_bytes()).ok();
+        return;
+    }
+    let path = if path == "slow.html" {
+        // a page that takes 12 s to answer (review 2, fault 4): more than one DevTools call's wait
+        std::thread::sleep(Duration::from_secs(12));
+        "tunnel.html".to_string()
+    } else {
+        path
+    };
     let body = if ok { std::fs::read_to_string(pages().join(&path)).ok().map(|t| t.replace("{{PORT}}", &port.to_string())) } else { None };
     let reply = match body {
         Some(b) => format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()),
@@ -57,9 +70,10 @@ fn answer(mut s: TcpStream, port: u16) {
     s.write_all(reply.as_bytes()).ok();
 }
 
-/// The part of vpn.toml the hostile-page rules need (the portal's origin, the sign-in origins, the allowed link hosts).
-fn extra_config(port: u16) -> String {
-    format!("portal_origin = 'http://127.0.0.1:{port}'\nsignin_origins = ['http://localhost:{port}']\nhandoff_hosts = ['vpn.test']\n")
+/// The part of vpn.toml the hostile-page rules need (the portal's origin, the sign-in origins, the allowed link hosts, keys and host keys).
+/// `signin` is the list of sign-in origins, as TOML.
+fn extra_config(port: u16, signin: &str) -> String {
+    format!("portal_origin = 'http://127.0.0.1:{port}'\nsignin_origins = {signin}\nhandoff_hosts = ['vpn.test']\nhandoff_keys = ['server', 'token']\nhandoff_host_keys = ['server']\n")
 }
 
 struct Env {
@@ -69,6 +83,10 @@ struct Env {
 
 impl Env {
     fn new(name: &str, port: u16, start: &str) -> Env {
+        Env::with_signin(name, port, start, &format!("['http://localhost:{port}']"))
+    }
+
+    fn with_signin(name: &str, port: u16, start: &str, signin: &str) -> Env {
         let dir = std::env::temp_dir().join(format!("winhelp-vpn-it-{name}-{}", std::process::id()));
         if dir.exists() {
             std::fs::remove_dir_all(&dir).unwrap();
@@ -77,7 +95,7 @@ impl Env {
         let toml = format!(
             "chrome = '{}'\nstart_url = '{start}'\nbutton1 = 'Student VPN Tunnel'\nbutton2 = 'Start'\nhandoff_scheme = '{SCHEME}'\nheadless = true\n{}",
             chrome().display(),
-            extra_config(port)
+            extra_config(port, signin)
         );
         std::fs::write(dir.join("vpn.toml"), toml).unwrap();
         Env { dir, mutex: format!(r"Local\AgentWorkstationVpnIt{name}{}", std::process::id()) }
@@ -244,6 +262,16 @@ impl Ctx {
     fn opened(&self) -> String {
         std::fs::read_to_string(self.shared.join("opened.txt")).unwrap_or_default() // fallback: nothing was opened if there is no log
     }
+    /// The log once the stand-in handler has had time to write it (Windows starts it after the helper's ShellExecute has returned):
+    /// waits up to 10 s for a first line, then 2 s more for a second one that should not come.
+    fn opened_after_a_while(&self) -> String {
+        let t = Instant::now();
+        while self.opened().is_empty() && t.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        self.opened()
+    }
     fn reset_opened(&self) {
         std::fs::remove_file(self.shared.join("opened.txt")).ok(); // fallback: no log yet is the same as an empty one
     }
@@ -286,7 +314,7 @@ fn scenario_full(c: &Ctx) {
     }
     assert!(rec.contains("VPN sign-in started (run 1)") && rec.contains("not checked"), "{rec}");
     let all = e.all_text();
-    assert!(!all.contains(TOKEN) && !all.contains("token=abc") && !all.contains("server=test"), "a secret was kept:\n{all}");
+    assert!(!all.contains(TOKEN) && !all.contains("token=abc") && !all.contains("server=vpn.test"), "a secret was kept:\n{all}");
     assert!(!e.dir.join("vpn-token").exists(), "the token file is deleted once read");
     let (code, out, _) = e.start();
     assert_eq!(code, 4, "{out}");
@@ -389,6 +417,96 @@ fn scenario_no_record(c: &Ctx) {
     assert!(!e.dir.join("vpn-state.json").exists(), "a state was written for a run that was not recorded");
 }
 
+/// Review 2, fault 1: another origin asks for the link and the page is back on the portal within 20 ms. Where the poll finds the page
+/// does not matter: the link is judged by the document that asked for it.
+fn scenario_raceback(c: &Ctx) {
+    c.reset_opened();
+    let e = Env::with_signin("raceback", c.port, &c.url("tunnel.html", "raceback"), "[]");
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    std::thread::sleep(Duration::from_secs(14));
+    assert_eq!(c.opened(), "", "a link asked for by another origin was handed over");
+    assert!(!e.status().contains(&format!("\"state\":\"{HANDED}\"")));
+    assert!(!e.all_text().contains("FROMEVIL"));
+}
+
+/// Review 2, fault 3: a page that redirects `n` times, `ms` apart, before it settles: the run still ends handed over.
+fn scenario_hops(c: &Ctx, name: &str, n: u32, ms: u32) {
+    c.reset_opened();
+    let e = Env::new(name, c.port, &c.url("hop.html", &format!("n={n}&ms={ms}")));
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&[HANDED, "failed"], 120);
+    assert!(s.contains(&format!("\"state\":\"{HANDED}\"")), "{s}\n{}", e.record());
+    wait_gone(e.chrome_pid(), 15);
+    let opened = c.opened_after_a_while();
+    assert_eq!(opened.lines().count(), 1, "{opened}");
+    println!("  {name}: record says: {}", e.record().lines().filter(|l| l.contains("changed under")).collect::<Vec<_>>().join(" | "));
+}
+
+/// Review 2, fault 4: a page that takes 12 s to answer is not a failure.
+fn scenario_slow(c: &Ctx) {
+    c.reset_opened();
+    let e = Env::new("slow", c.port, &c.url("slow.html", ""));
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&[HANDED, "failed"], 120);
+    assert!(s.contains(&format!("\"state\":\"{HANDED}\"")), "{s}\n{}", e.record());
+    let opened = c.opened_after_a_while();
+    assert_eq!(opened.lines().count(), 1, "{opened}");
+}
+
+/// Review 2, fault 5: after button 1 the page goes to another origin: failed at once.
+fn scenario_left_the_site(c: &Ctx) {
+    c.reset_opened();
+    let e = Env::with_signin("leave", c.port, &c.url("tunnel.html", "leave"), "[]");
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&["failed", HANDED], 60);
+    assert!(s.contains("\"state\":\"failed\"") && s.contains("the page left the VPN site"), "{s}");
+    assert_eq!(c.opened(), "");
+    wait_gone(e.chrome_pid(), 15);
+}
+
+/// Review 2, fault 5: after button 1 the page is on a listed sign-in origin: the run only waits there.
+fn scenario_signin_only_waits(c: &Ctx) {
+    c.reset_opened();
+    let e = Env::new("tosignin", c.port, &c.url("tunnel.html", "tosignin"));
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    std::thread::sleep(Duration::from_secs(10));
+    let s = e.status();
+    assert!(s.contains("\"state\":\"running\"") && s.contains("\"step\":\"start\""), "still waiting at the second button: {s}");
+    assert_eq!(c.opened(), "");
+    e.end_chrome();
+    wait_no_workers(30);
+}
+
+/// Review 2, fault 9: a link that arrives by a redirect, or in a new window, is judged like any other and, from the portal, taken.
+fn scenario_link_by(c: &Ctx, m: &str) {
+    let (e, s) = portal(c, &format!("by-{m}"), m, "tunnel.html", &[HANDED, "failed"], 60);
+    assert!(s.contains(&format!("\"state\":\"{HANDED}\"")), "{s}\n{}", e.record());
+    wait_gone(e.chrome_pid(), 15);
+    let opened = c.opened_after_a_while();
+    assert_eq!(opened.lines().count(), 1, "{opened}");
+    assert!(opened.contains(&format!("{SCHEME}://vpn.test/")), "{opened}");
+}
+
+/// Review 2, fault 9: a link in a new window. Chrome's pop-up blocker stops `window.open` that no user gesture caused (the helper's
+/// click is a script's, not a gesture), so here nothing is handed over and nothing is opened; the helper's handling of a window that
+/// does open (judged by the document that opened it, and closed) is shown by the unit tests, with a fake Chrome.
+fn scenario_popup_blocked(c: &Ctx) {
+    c.reset_opened();
+    let e = Env::new("by-popup", c.port, &c.url("tunnel.html", "popup"));
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    std::thread::sleep(Duration::from_secs(14));
+    assert_eq!(c.opened(), "", "a link in a window was opened");
+    assert!(!e.status().contains(&format!("\"state\":\"{HANDED}\"")));
+    e.end_chrome();
+    wait_no_workers(70);
+}
+
 type Scenario = (&'static str, Box<dyn Fn(&Ctx)>);
 
 #[test]
@@ -410,9 +528,29 @@ fn real_chrome_against_hostile_pages() {
         ("fault 5: history flood, Chrome gone", Box::new(scenario_flood)),
         ("sign-in origin password", Box::new(scenario_signin)),
         ("fault 7: record cannot be opened", Box::new(scenario_no_record)),
+        ("review 2 fault 1: link from another origin, back in 20 ms", Box::new(scenario_raceback)),
+        ("review 2 fault 2: query key not listed", Box::new(|c| scenario_bad_link(c, "key"))),
+        ("review 2 fault 2: host key with another host", Box::new(|c| scenario_bad_link(c, "serverhost"))),
+        ("review 2 fault 2: %22 in a value", Box::new(|c| scenario_bad_link(c, "pct"))),
+        ("review 2 fault 2: % in the path", Box::new(|c| scenario_bad_link(c, "pathpct"))),
+        ("review 2 fault 3: 20 hops", Box::new(|c| scenario_hops(c, "hops20", 20, 60))),
+        ("review 2 fault 3: churn (300 hops, 20 ms)", Box::new(|c| scenario_hops(c, "churn", 300, 20))),
+        ("review 2 fault 4: a 12 s page", Box::new(scenario_slow)),
+        ("review 2 fault 5: password in a same-origin iframe", Box::new(|c| scenario_password(c, "samepw"))),
+        ("review 2 fault 5: type=PASSWORD", Box::new(|c| scenario_password(c, "upperpw"))),
+        ("review 2 fault 5: autocomplete=current-password", Box::new(|c| scenario_password(c, "autopw"))),
+        ("review 2 fault 5: the page left the VPN site", Box::new(scenario_left_the_site)),
+        ("review 2 fault 5: a sign-in origin is only waited on", Box::new(scenario_signin_only_waits)),
+        ("review 2 fault 9: link by 302", Box::new(|c| scenario_link_by(c, "r302"))),
+        ("review 2 fault 9: link in a new window (blocked by Chrome)", Box::new(scenario_popup_blocked)),
     ];
     let mut failed = Vec::new();
+    // WORKSTATION_HELPER_TEST_ONLY: run only the scenarios whose name contains this text
+    let only = std::env::var("WORKSTATION_HELPER_TEST_ONLY").ok();
     for (name, f) in &scenarios {
+        if only.as_ref().is_some_and(|o| !name.contains(o.as_str())) {
+            continue;
+        }
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&c)));
         match r {
             Ok(()) => println!("SCENARIO {name}: ok"),

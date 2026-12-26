@@ -79,8 +79,9 @@ right and no code signing.
 
 ## VPN reconnect (`workstation-helper vpn ...`)
 **Okta is the real gate.** Everything below only opens the VPN page and presses two buttons; the user still approves the sign-in in
-Okta on the phone, and nothing here can do that for them. The helper never types into a field and never reads one's value; if the page
-shows a password field it stops and says "sign in at the PC". Passwords and cookies stay in Chrome's own profile.
+Okta on the phone, and nothing here can do that for them. The helper never types into a field and never reads one's value. It looks for a
+password field as a best effort (see "The password stop" below) and, if it sees one, stops and says "sign in at the PC". Passwords and cookies
+stay in Chrome's own profile.
 
 ```
 phone / dashboard tap ─► dashboard (WSL) writes vpn-token, runs  workstation-helper.exe vpn start --token HEX      (returns in about 1 s)
@@ -91,7 +92,9 @@ phone / dashboard tap ─► dashboard (WSL) writes vpn-token, runs  workstation
 - `vpn start --token HEX`: starts a run, or says one is going. Exit 0 started or already running; 3 token refused; 4 too soon; 5 failed.
 - `vpn status`: one JSON line from `vpn-state.json`; every field always present: `state` (`idle|running|handed_over|failed|sign_in_needed|refused`),
   `step` (`open|okta|tunnel|start|client|check|null`), `since`, `handed_over_at`, `ends_at` (`handed_over_at` + 36000), `error`, `do`, `run`.
-  Exit 0, or 1 only if the file exists and cannot be read. It touches nothing else.
+  Exit 0, or 1 only if the file exists and cannot be read. It is true to the worker: a `running` state whose worker is gone (the run lock is
+  free, and the worker's process is not just starting, see "The gap") is printed as `failed` ("the worker ended without finishing") and
+  written so, to the state file and the record. It touches nothing else.
 - **`handed_over` means Windows accepted the VPN client's link (ShellExecute), no more.** Whether the tunnel then came up is not checked yet
   (the `check` step is a stub that says "not checked"). A refused start (`refused`) is printed only; it never changes `vpn-state.json`, which
   always describes the last run.
@@ -100,7 +103,8 @@ phone / dashboard tap ─► dashboard (WSL) writes vpn-token, runs  workstation
   gives exit 3 and state `refused` (in the printed line), with the reason in `error`. The token is never written to the record, the state file or stdout.
 - **The gap.** At most one run at a time (the named mutex `Local\AgentWorkstationVpn`; a second start prints the state, as `running`, and
   changes nothing), and at least 10 minutes between starts (exit 4, "next start allowed in N s"; state unchanged), except that a last run
-  which failed before the Okta step leaves no wait. The wait is kept across processes as the last start's wall time, its process id and the
+  which failed before the Okta step, or failed only because the page kept changing under the helper (more than 20 lost script contexts; nothing
+  was handed over), leaves no wait. Every other failure keeps it (see "Which failures keep the wait"). The wait is kept across processes as the last start's wall time, its process id and the
   worker's (`vpn-last-start`), because a monotonic clock does not survive a process. A clock set back restarts the 10 minutes from the time seen;
   a clock set forward ends the wait early. A start that finds `running` with no live worker marks that run `failed` ("the worker ended
   without finishing") and goes on. In plain words: **any program running as the user can write the token file and start one run per
@@ -110,23 +114,49 @@ phone / dashboard tap ─► dashboard (WSL) writes vpn-token, runs  workstation
   when it starts, so VPN lines appear on its page after its next restart.
 - **The page is hostile.** Anything Chrome can reach (a redirect, an iframe, a compromised portal, an injected script) is treated as an attacker
   trying to steer the VPN client's command line, to get buttons pressed on another origin, or to write its own data into the helper's files.
-  - *The link.* It is handed to Windows only as `<scheme>://<host><path-and-query>` with the host in `handoff_hosts`, at most 2048 bytes, only
-    the characters `A-Za-z0-9 - . _ ~ : / ? # [ ] @ ! $ & ( ) * + , ; = %` (no quote, space or control character), from the main frame while it
-    is on `portal_origin`. `handoff_scheme` must be a custom scheme: `http`, `https`, `file`, `javascript`, `data` and the like are refused, and
-    so is a scheme with no Windows handler registered (checked before Chrome starts). The helper cancels Chrome's own navigation to the link
-    (`Page.stopLoading`, then `about:blank`), so only the helper hands it over (a best effort: the cancel is sent when the helper sees the request, a poll later than Chrome's own navigation starts).
+  - *The link.* Every part is checked before Windows sees it. Form: `<scheme>://<host><path>[?<query>]`, at most 2048 bytes, only the
+    characters `A-Za-z0-9 - . _ ~ : / ? @ ! & ( ) * + , ; = %` at all (so no quote, space, control character, backtick, `^`, `$`, `#`, `\` or
+    bracket; no fragment). The host is in `handoff_hosts`. **The path** is stricter: only `A-Za-z0-9 . _ ~ - /` (so no `%`, `$` or backtick), and no
+    `.`, `..` or empty segment. **The query** is `key=value` pairs joined by `&`: each key is in `handoff_keys` and appears at most once (any
+    other key refuses the link); a `%` must be followed by two hex digits, and a `%XX` that decodes to a control character, space, quote,
+    `%`, `$`, backtick, `^`, `\`, `<`, `>`, `|` or a byte over 0x7e refuses the link; the decoded value of each key in `handoff_host_keys`
+    (say `server`) must be in `handoff_hosts`. `handoff_keys` and `handoff_host_keys` are required and not empty: the real format is filled in
+    from one real link, and the repo carries none. `handoff_scheme` must be a custom scheme: `http`, `https`, `file`, `javascript`, `data` and the like
+    are refused, and so is a scheme with no Windows handler registered (checked before Chrome starts). The helper cancels Chrome's own
+    navigation to the link (`Page.stopLoading`, then `about:blank`), so only the helper hands it over (a best effort: the cancel is sent
+    when the helper sees the link, up to one poll later than Chrome's own navigation starts).
+  - *Which link counts, judged over the order of events.* The helper reads Chrome's events as they arrive, in order, and stamps each link
+    with the main-frame document committed before it (`Page.frameNavigated`). A link counts only if that document was on `portal_origin` and the
+    main frame asked for it: by a navigation, by a redirect of the main frame's request (a 302), or in a new window the main frame opened
+    (the window is closed either way). A link asked for by another origin that is gone again within 20 ms is refused; where the page is when the
+    helper next looks does not enter into it. A link from an iframe is refused.
   - *Origins.* `start_url` must be `https`. Before every press, and inside the same script, the main frame's origin (read from Chrome, not from the
-    page) must equal `portal_origin`; on any other origin, including those in `signin_origins`, nothing is pressed and the run only waits. A visible
-    password field on `portal_origin` or on a `signin_origins` origin is a "sign in at the PC" stop. A password field on an unlisted origin is
-    only waited out. A build for tests (`--features test-pages`, never a release build, and no environment variable) may also take `http` and `file`.
+    page) must equal `portal_origin`; on any other origin, including those in `signin_origins`, nothing is pressed. Before button 1 the run waits on any
+    origin (the start page may pass through others). **After button 1**, if the top document leaves `portal_origin` for an origin that is not a
+    `signin_origins` one, the run stops as `failed` ("the page left the VPN site"); on a `signin_origins` origin it only waits and presses and types
+    nothing. A build for tests (`--features test-pages`, never a release build, and no environment variable) may also take `http` and `file`.
   - *Page data.* Every script runs in an isolated world, so a page that replaces built-ins cannot reach it. Only fixed texts reach the state file and the
     record: never a page's exceptions, values, titles or URLs. The record keeps the link's host, which is on the allowed list, and the link
     itself is never kept. Every stored text is cut at 200 characters.
-  - *What is not seen.* A password field in a cross-origin iframe, or in a closed shadow root, is unseen (only the main frame and open shadow roots
-    are searched, and `position:fixed` fields are found). The sign-in stop therefore rests on the origin rule: while the main frame is not on
-    `portal_origin` nothing is pressed.
-  - *Limits.* The whole run has 300 s (on the monotonic clock) besides each step's own limit; a certificate error on any load ends it as `failed`.
-    If `Browser.close` is not answered in time, Chrome's process is ended by its handle.
+  - *The password stop is best effort.* A visible `input` with `type=password` (any case) or `autocomplete=current-password` is looked for in the
+    main frame, in open shadow roots and in same-origin iframes, and `position:fixed` ones are found. A password field in a cross-origin iframe, in a
+    closed shadow root, or drawn as something that is not an `input`, is not seen. **That is safe because the stop is not what protects the
+    sign-in**: nothing is pressed or typed off the portal, and the helper never types at all, so a sign-in page it does not recognise is only
+    waited on until the step's limit (or, after button 1, ends the run if it is not a listed sign-in origin).
+  - *Pages that change under a script.* A script the page navigated under (Chrome's error -32000, or a lost context) is counted and the page
+    is looked at again at the next poll; more than 20 in a run ends it as `failed` with a fixed text. A press that was lost is never repeated blindly: the page is
+    read again first; if the next step's button (or the link) is shown the run goes on, if the same button is still shown it is pressed once more
+    (at most once, else `failed`). The counts, and no page text, are in the record line.
+  - *Limits.* The whole run has 300 s in all, on the monotonic clock, from the worker's start: the launch, every DevTools call, the first load of a
+    slow start page (a 12 s page is fine) and the close each get what is left of it (a close gets at least 2 s, so the run's end does not leave
+    Chrome behind). A certificate error on any load ends the run as `failed`. If `Browser.close` is not answered in time, Chrome's process is ended
+    by its handle. Each step also has its own limit (300 s for the first button, 60 s for each later step).
+  - *Which failures keep the wait.* The 10 minute wait is kept after every failure of a run that got to the Okta step (the start page was opened, so
+    the user's phone may have been asked): a timeout, a certificate error, a refused link, a button that was not there, the page leaving the VPN site,
+    a lost press, a dead worker. It is not kept after a failure before that step (no config, no handler for the scheme, Chrome did not start) or after
+    the lost-context cap (more than 20 lost script contexts, with nothing handed over).
+  - *A record that cannot be written after the hand-over* does not change `handed_over` to `failed`: the state stays `handed_over` and its `error`
+    says "the record could not be written".
 - **Sign-in needed.** The run stops, state `sign_in_needed`, and Chrome is left open (Chrome ends when its
   pipe closes, so the worker stays until the user closes Chrome; a start meanwhile answers with that state).
 - **Config**, `%LOCALAPPDATA%\agent-workstation\vpn.toml` (nothing of the university is in this repo; these are placeholders):
@@ -137,6 +167,8 @@ portal_origin = "https://vpn.example.invalid"             # the page with the tw
 button1 = "Name of the first button"                      # the visible text, matched exactly
 button2 = "Name of the second button"
 handoff_hosts = ["client-host.example.invalid"]           # the hosts the VPN client's link may name
+handoff_keys = ["server", "session"]                      # the query keys the link may have, each once; any other key refuses it
+handoff_host_keys = ["server"]                            # the keys among them whose value must be one of handoff_hosts
 # optional:
 signin_origins = ["https://login.example.invalid"]        # sign-in pages (Okta, say): nothing is pressed there
 handoff_scheme = "f5-vpn"                                 # the scheme of the VPN client's link (default f5-vpn); a custom scheme only
