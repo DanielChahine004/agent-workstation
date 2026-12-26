@@ -110,7 +110,7 @@ pub struct Config {
     /// default 10 minutes). The question hook's own limits must be longer.
     pub tap_hold: std::time::Duration,
     /// How long `job serve` lets the requests in flight finish after SIGTERM (`stop_grace`, default 20 s, at most 25 s: the
-    /// service manager kills the process at 30 s).
+    /// service manager kills the process at [`SERVICE_STOP_S`]).
     pub stop_grace: std::time::Duration,
     /// A `--gpu` job under this share of GPU use for this long, while another waits for the GPU, is named in its session's job
     /// news (`gpu_idle_after`, a time such as "10m"; `gpu_idle_under_pct`; `run::gpuidle`).
@@ -276,8 +276,11 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("session_auto_per_hour", "JOB_SESSION_AUTO_PER_HOUR", Kind::U32),
 ];
 
-/// The longest `stop_grace`: the installed services give the process 30 s before SIGKILL.
-const STOP_GRACE_MAX_S: f64 = 25.0;
+const STOP_GRACE_DEFAULT_S: u64 = 20;
+/// How long the installed services give a process after SIGTERM before SIGKILL (`TimeoutStopSec`, `ExitTimeOut`, `job`'s own stop).
+pub const SERVICE_STOP_S: u64 = STOP_GRACE_DEFAULT_S + 15;
+/// The longest `stop_grace`: the server ends by itself well before the service manager kills it.
+const STOP_GRACE_MAX_S: f64 = (SERVICE_STOP_S - 10) as f64;
 
 /// A value from the file or the environment, before it is typed.
 enum Raw {
@@ -515,7 +518,7 @@ impl Config {
                     .map(std::time::Duration::from_secs_f64)
                     .ok_or_else(|| Error::Config(format!("key `stop_grace`: expected a time above 0 and at most {STOP_GRACE_MAX_S} s, such as \"20s\", got {s:?}")))?,
                 // fallback: optional config key: absent means its documented default
-                None => std::time::Duration::from_secs(20),
+                None => std::time::Duration::from_secs(STOP_GRACE_DEFAULT_S),
             },
             vpn: vpn_table(&table, file_name, &home, env)?,
             vpn_warn_before: match t.str("vpn_warn_before")? {

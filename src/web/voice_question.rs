@@ -19,8 +19,8 @@
 //!    that waits for its answer was asked after `after`, else 204 after `wait` seconds. At most [`WAITERS_MAX`] requests wait at
 //!    once, each on its connection's own thread, asleep on the condition variable an ask signals; the next one is refused with 429.
 //! 5. A stopping server (`stop`) answers each held ask 503 `{"state":"restarting","id":...}` with `Retry-After`, after writing it
-//!    to `held_asks.json` in the state folder, and `next` 204. The new server lists the question as held until its old end. An
-//!    answer given meanwhile is recorded (202) and goes to the same tool use when it asks again.
+//!    its id to `held_asks.json` in the state folder, and `next` 204. The new server neither lists such a question nor takes an
+//!    answer to it until the same tool use asks again; it then has its old id and hold, so the page shows one card.
 
 use super::connector::{answer, ask_holds, tap_switch};
 use super::http::{Out, Req};
@@ -67,7 +67,7 @@ const ANSWER_BODY_MAX: usize = 65536;
 const FREE_TEXT_MAX: usize = 2000;
 
 /// Who gave an answer.
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Via {
     Page,
     Voice,
@@ -106,32 +106,21 @@ struct Ask {
     until: f64,
     /// Held by the tap switch: the page draws buttons for it and keeps it listed once finished.
     tap: bool,
-    /// The server stopped while it was held, so no request waits for it until the same tool use asks again.
-    detached: bool,
     phase: Phase,
 }
 
-/// Where the asks that no request waits for are kept over a restart, in the state folder.
+/// Where the ids of the asks held at a stop are kept, in the state folder.
 const HELD_FILE: &str = "held_asks.json";
 
-/// One line of [`HELD_FILE`].
+/// An ask a stop cut off: only what a repost needs to get its old id and hold back. It is never listed and takes no answer.
 #[derive(Serialize, Deserialize)]
-struct Saved {
+struct Carried {
     id: String,
     session: String,
     tool_use_id: String,
     questions: Vec<Value>,
     asked: f64,
     until: f64,
-    tap: bool,
-    /// An answer given while no request waited.
-    answer: Option<SavedAnswer>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct SavedAnswer {
-    answers: Map<String, Value>,
-    via: Via,
 }
 
 /// The request that waits for an ask's answer: the hook's connection.
@@ -166,6 +155,8 @@ pub struct Held {
     pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
     asks: Mutex<HashMap<String, Ask>>,
     changed: Condvar,
+    /// The asks a stop cut off, this server's or the last one's, until reposted.
+    carried: Mutex<Vec<Carried>>,
     /// [`HELD_FILE`]'s path, set by [`Held::load`]; none in a server that is never stopped (tests).
     file: std::sync::OnceLock<PathBuf>,
     /// How many [`next`] requests now wait.
@@ -174,47 +165,53 @@ pub struct Held {
 
 impl Held {
     pub fn new(tap_wait: Duration) -> Held {
-        Held { wait: Duration::from_secs(WAIT_S), tap_wait, clock: Arc::new(when::now), asks: Mutex::default(), changed: Condvar::new(), file: Default::default(), waiters: AtomicUsize::new(0) }
+        Held { wait: Duration::from_secs(WAIT_S), tap_wait, clock: Arc::new(when::now), asks: Mutex::default(), changed: Condvar::new(), carried: Default::default(), file: Default::default(), waiters: AtomicUsize::new(0) }
     }
 
-    /// Takes back the asks the last server left, and remembers where to leave this one's. A file that cannot be read is an
-    /// error: the server does not start and write over it.
-    pub fn load(&self, state: &Path) -> Result<(), String> {
+    /// Reads the ids the last server left, and remembers where to leave this one's. A file that cannot be read costs only the
+    /// old ids (a repost gets a new one), so the server starts without it.
+    pub fn load(&self, state: &Path) {
         let path = state.join(HELD_FILE);
-        let saved: Vec<Saved> = match std::fs::read(&path) {
-            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("the held questions in {} cannot be read: {e}", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
-            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        let read = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice::<Vec<Carried>>(&b).map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+            Err(e) => Err(e.to_string()),
         };
-        self.file.set(path).map_err(|_| "the held questions were loaded twice".to_string())?;
-        let mut asks = self.asks.lock().expect("voice question lock");
-        for s in saved {
-            let phase = match s.answer {
-                Some(a) => Phase::Answered { answers: a.answers, via: a.via },
-                None => Phase::Waiting,
-            };
-            asks.insert(s.id, Ask { session: s.session, tool_use_id: s.tool_use_id, questions: s.questions, asked: s.asked, until: s.until, tap: s.tap, detached: true, phase });
+        match read {
+            Ok(c) => *self.carried.lock().expect("carried lock") = c,
+            // fallback: a lost file means new ids for reposted questions; logged and counted
+            Err(e) => {
+                crate::core::fallback::used("held questions", format!("{}: {e}", path.display()), "none: a reposted question gets a new id");
+            }
         }
-        purge(&mut asks, (self.clock)());
-        Ok(())
+        self.file.set(path).expect("the held questions are loaded once, at the start of the server");
     }
 
-    /// Writes the asks no request waits for. Called with the `asks` lock held.
-    fn save(&self, asks: &HashMap<String, Ask>) -> Result<(), String> {
+    /// Keeps a cut-off ask and writes the file.
+    fn carry(&self, ask: Carried) -> Result<(), String> {
+        let mut carried = self.carried.lock().expect("carried lock");
+        carried.push(ask);
+        self.save(&carried)
+    }
+
+    /// The cut-off ask that this repost is, if its hold has not ended.
+    fn take_back(&self, session: &str, tool_use_id: &str, questions: &[Value]) -> Option<Carried> {
+        let now = (self.clock)();
+        let mut carried = self.carried.lock().expect("carried lock");
+        carried.retain(|c| c.until > now);
+        let i = carried.iter().position(|c| c.session == session && c.tool_use_id == tool_use_id && c.questions == questions)?;
+        let found = carried.swap_remove(i);
+        if let Err(e) = self.save(&carried) {
+            // the file still lists it; the request now holds it, and the next stop writes the file again
+            eprintln!("job serve: {e}");
+        }
+        Some(found)
+    }
+
+    /// Called with the `carried` lock held.
+    fn save(&self, carried: &[Carried]) -> Result<(), String> {
         let Some(path) = self.file.get() else { return Err("this server keeps no held questions over a restart".into()) };
-        let saved: Vec<Saved> = asks
-            .iter()
-            .filter(|(_, a)| a.detached)
-            .filter_map(|(id, a)| {
-                let answer = match &a.phase {
-                    Phase::Waiting => None,
-                    Phase::Answered { answers, via } => Some(SavedAnswer { answers: answers.clone(), via: *via }),
-                    Phase::Released | Phase::Done { .. } => return None,
-                };
-                Some(Saved { id: id.clone(), session: a.session.clone(), tool_use_id: a.tool_use_id.clone(), questions: a.questions.clone(), asked: a.asked, until: a.until, tap: a.tap, answer })
-            })
-            .collect();
-        let bytes = serde_json::to_vec(&saved).map_err(|e| format!("cannot write the held questions: {e}"))?;
+        let bytes = serde_json::to_vec(carried).map_err(|e| format!("cannot write the held questions: {e}"))?;
         write_atomic(path, &bytes, Mode::Secret).map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
 
@@ -251,13 +248,7 @@ impl Drop for Place<'_> {
 
 /// Drops the finished asks that have been listed long enough.
 fn purge(asks: &mut HashMap<String, Ask>, now: f64) {
-    asks.retain(|_, a| match a.phase {
-        Phase::Done { at, .. } => now - at <= KEEP_S,
-        // no request will end these, so the end of their hold does
-        Phase::Waiting if a.detached => a.until > now,
-        Phase::Answered { .. } if a.detached => now - a.until <= KEEP_S,
-        _ => true,
-    });
+    asks.retain(|_, a| !matches!(a.phase, Phase::Done { at, .. } if now - at > KEEP_S));
 }
 
 /// The body size of the answer route.
@@ -328,19 +319,12 @@ pub fn ask(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Resul
     let asked = (held.clock)();
     let Accepted { session, tool_use_id, questions, hold, tap } = new;
     let mut id = id;
-    let mut new = Ask { session, tool_use_id, questions, asked, until: asked + hold.as_secs_f64(), tap, detached: false, phase: Phase::Waiting };
+    let mut new = Ask { session, tool_use_id, questions, asked, until: asked + hold.as_secs_f64(), tap, phase: Phase::Waiting };
     purge(&mut asks, asked);
-    // the same tool use asking again after a restart takes back its question: same id and hold, and an answer given meanwhile
-    let kept = asks.iter().find(|(_, a)| a.detached && a.session == new.session && a.tool_use_id == new.tool_use_id).map(|(k, _)| k.clone());
-    if let Some(kept) = kept {
-        let old = asks.remove(&kept).expect("just found");
-        if old.questions == new.questions {
-            (id, new) = (kept, Ask { detached: false, ..old });
-        }
-        if let Err(e) = held.save(&asks) {
-            // the file still lists it; this request now holds it, and the next stop writes it again
-            eprintln!("job serve: {e}");
-        }
+    // the same tool use asking again after a restart takes back its id and hold, so the page shows one card
+    if let Some(old) = held.take_back(&new.session, &new.tool_use_id, &new.questions) {
+        id = old.id;
+        (new.asked, new.until) = (old.asked, old.until);
     }
     // a tool use asked again replaces its finished entry
     asks.retain(|_, a| !(a.session == new.session && a.tool_use_id == new.tool_use_id && matches!(a.phase, Phase::Done { .. })));
@@ -366,16 +350,16 @@ pub fn ask(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Resul
             return Ok(());
         }
         if app.stop.stopping() {
-            // written before the asker is told its id is kept
-            asks.get_mut(&id).expect("held").detached = true;
-            let saved = held.save(&asks);
+            // no longer listed or answerable; written before the asker is told its id is kept
+            let a = asks.remove(&id).expect("held");
             drop(asks);
             app.stop.hand_back();
-            return caller.deliver(match saved {
+            let kept = held.carry(Carried { id: id.clone(), session: a.session, tool_use_id: a.tool_use_id, questions: a.questions, asked: a.asked, until: a.until });
+            return caller.deliver(match kept {
                 Ok(()) => restarting_reply(Some(&id)),
                 Err(e) => {
-                    eprintln!("job serve: stop: question {id} is lost: {e}");
-                    no(500, &format!("restarting, and the question could not be kept: {e}"))
+                    eprintln!("job serve: stop: the id of question {id} is lost: {e}");
+                    restarting_reply(None)
                 }
             });
         }
@@ -542,14 +526,6 @@ fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
     }
     ask.phase = Phase::Answered { answers: answers.clone(), via };
     held.changed.notify_all();
-    if ask.detached {
-        // no request waits: the answer is kept for the same tool use to ask again
-        if let Err(e) = held.save(&asks) {
-            asks.get_mut(id).expect("held").phase = Phase::Waiting;
-            return no(500, &e);
-        }
-        return answer(202, json!({"ok": true, "state": "recorded", "why": "recorded, not yet with the session: no request has waited for it since the dashboard restarted"}));
-    }
     // "sent" is said only once the waiting request has taken the answer
     let (asks, _) = held.changed.wait_timeout_while(asks, OUTCOME_WAIT, |a| a.get(id).is_some_and(|a| !matches!(a.phase, Phase::Done { .. }))).expect("voice question lock");
     match asks.get(id).map(|a| &a.phase) {
@@ -570,13 +546,6 @@ pub fn release_route(app: &Arc<App>, req: &Req, path: &str) -> Option<Out> {
     let Some(a) = asks.get_mut(id).filter(|a| id_ok(id) && a.tap && matches!(a.phase, Phase::Waiting)) else { return Some(no(404, NO_QUESTION)) };
     a.phase = Phase::Released;
     held.changed.notify_all();
-    if a.detached {
-        // no request holds it, so ending the hold is dropping it
-        asks.remove(id);
-        if let Err(e) = held.save(&asks) {
-            return Some(no(500, &e));
-        }
-    }
     Some(answer(200, json!({"ok": true})))
 }
 
@@ -646,11 +615,6 @@ pub fn add_open(app: &App, open: &mut Vec<Value>, agents: &[Value]) -> Vec<Value
     purge(&mut asks, (app.voice_q.clock)());
     for (id, a) in asks.iter() {
         let done = match &a.phase {
-            // answered while no request waited: not "sent"
-            Phase::Answered { answers, via } if a.detached && a.tap => {
-                let chosen = a.questions.iter().filter_map(|q| answers.get(text_of(q, "question")?)?.as_str()).collect::<Vec<_>>().join("; ");
-                Some(json!({"state": "recorded", "answer": chosen, "via": via.name()}))
-            }
             Phase::Waiting | Phase::Answered { .. } => None,
             Phase::Done { at, end } if a.tap => Some(match end {
                 End::Sent { answer, via } => json!({"state": "sent", "answer": answer, "via": via.name(), "t": at}),

@@ -1,7 +1,8 @@
 //! SIGTERM to a real `job serve` (`src/web/stop.rs`): a restart never silently drops a request someone is waiting on. Expected
 //! values come from the spec (`softrestart`): a request in flight gets its full answer; a held question is answered 503
-//! `{"state":"restarting","id":...}` with `Retry-After`, listed as held by the next server and takes an answer there; a
-//! `next` waiter gets 204 at once; the process is gone within `stop_grace` even with a request that never ends.
+//! `{"state":"restarting","id":...}` with `Retry-After`, neither listed nor answerable at the next server until posted again,
+//! and then listed once under its old id; a `next` waiter gets 204 at once; the process is gone within `stop_grace` even with
+//! a request that never ends, which (not being safe to repeat) is closed without an answer.
 
 mod common;
 
@@ -159,10 +160,9 @@ fn a_request_in_flight_gets_its_full_answer() {
     assert!(f.gone(t) < GRACE, "it does not wait out the bound once nothing is in flight");
 }
 
-#[test]
-fn a_held_question_is_handed_back_and_held_again() {
-    let dir = scratch("held");
-    let mut old = serve(&dir);
+/// Asks, waits until listed, stops the server and reads the asker's 503; returns the listed entry.
+fn hold_and_stop(dir: &Path) -> Value {
+    let mut old = serve(dir);
     let asker = old.ask();
     let listed = old.wait_held();
     let t = old.term();
@@ -171,49 +171,37 @@ fn a_held_question_is_handed_back_and_held_again() {
     assert!(r.head.contains("\r\nRetry-After: "), "{r:?}");
     assert_eq!(r.json(), json!({"ok": false, "state": "restarting", "why": "restarting: ask again", "id": listed["id"]}));
     assert!(old.gone(t) < GRACE);
-
-    let mut new = serve(&dir);
-    let again = new.held().pop().expect("listed as held by the new server");
-    for key in ["id", "session", "questions", "t", "voice_until", "tap"] {
-        assert_eq!(again[key], listed[key], "{key}");
-    }
-    assert_eq!(again["questions"][0]["question"], json!("Merge it now?"));
-    assert_eq!(again["questions"][0]["options"][1]["label"], json!("Wait"));
-    let path = format!("/api/voice-question/{}/answer", listed["id"].as_str().unwrap());
-    let r = new.page(&path, &json!({"answers": {"Merge it now?": "Wait"}}));
-    assert_eq!((r.code, r.json()["state"].clone()), (202, json!("recorded")), "not said to be sent: {r:?}");
-    let status = new.get("/api/status").json();
-    assert_eq!(status["questions"]["answered"][0]["done"]["state"], json!("recorded"), "{status}");
-    assert_eq!(status["questions"]["answered"][0]["done"]["answer"], json!("Wait"));
-    // a second restart keeps the recorded answer, and the same tool use asking again gets it
-    let t = new.term();
-    new.gone(t);
-    let third = serve(&dir);
-    let r = read_reply(third.ask());
-    assert_eq!(r.code, 200, "{r:?}");
-    assert_eq!(r.json()["state"], json!("answered"));
-    assert_eq!(r.json()["answers"], json!({"Merge it now?": "Wait"}));
+    listed
 }
 
 #[test]
-fn asking_again_before_any_answer_takes_back_the_same_question() {
-    let dir = scratch("again");
-    let mut old = serve(&dir);
-    let asker = old.ask();
-    let listed = old.wait_held();
-    let t = old.term();
-    assert_eq!(read_reply(asker).code, 503);
-    old.gone(t);
+fn a_question_cut_off_by_a_restart_is_hidden_until_it_is_posted_again() {
+    let dir = scratch("held");
+    let listed = hold_and_stop(&dir);
     let new = serve(&dir);
-    let asker = new.ask();
-    settle();
-    let held = new.held();
-    assert_eq!(held.len(), 1, "{held:?}");
-    assert_eq!(held[0]["id"], listed["id"]);
+    let open = new.get("/api/status").json()["questions"].clone();
+    assert_eq!(open, json!({"open": []}), "no card for a question no request waits for");
     let path = format!("/api/voice-question/{}/answer", listed["id"].as_str().unwrap());
-    let r = new.page(&path, &json!({"answers": {"Merge it now?": "Now"}}));
-    assert_eq!(r.code, 200, "a request waits again, so it is sent: {r:?}");
-    assert_eq!(read_reply(asker).json()["answers"], json!({"Merge it now?": "Now"}));
+    let r = new.page(&path, &json!({"answers": {"Merge it now?": "Wait"}}));
+    assert!(r.code == 404 || r.code == 410, "a tap is not accepted: {r:?}");
+    let asker = new.ask();
+    new.wait_held();
+    let held = new.held();
+    assert_eq!(held.len(), 1, "one card: {held:?}");
+    for key in ["id", "session", "questions", "t", "voice_until", "tap"] {
+        assert_eq!(held[0][key], listed[key], "{key}");
+    }
+    let r = new.page(&path, &json!({"answers": {"Merge it now?": "Wait"}}));
+    assert_eq!(r.code, 200, "{r:?}");
+    assert_eq!(read_reply(asker).json()["answers"], json!({"Merge it now?": "Wait"}));
+}
+
+#[test]
+fn a_file_of_held_questions_that_cannot_be_read_does_not_stop_the_start() {
+    let dir = scratch("bad_file");
+    std::fs::write(dir.join("state/held_asks.json"), "not json").unwrap();
+    let f = serve(&dir);
+    assert_eq!(f.get("/api/status").code, 200);
 }
 
 #[test]
@@ -230,7 +218,7 @@ fn a_next_waiter_gets_204_at_once() {
 }
 
 #[test]
-fn a_request_that_never_ends_is_told_restarting_at_the_bound() {
+fn a_request_that_never_ends_is_closed_at_the_bound() {
     let dir = scratch("never");
     // a log that is a pipe nobody writes: opening it never returns
     let pipe = std::ffi::CString::new(dir.join("state/logs/0101-100000-aaa1.log").to_str().unwrap()).unwrap();
@@ -241,9 +229,10 @@ fn a_request_that_never_ends_is_told_restarting_at_the_bound() {
     let idle = f.send("");
     settle();
     let t = f.term();
-    let r = read_reply(s);
-    assert_eq!(r.code, 503, "{r:?}");
-    assert_eq!(r.json()["state"], json!("restarting"));
+    let mut s = s;
+    let mut got = vec![];
+    s.read_to_end(&mut got).expect("the server closes the connection");
+    assert_eq!(String::from_utf8_lossy(&got), "", "no 503: a request that may have acted is not said to be refused");
     let took = f.gone(t);
     assert!(took >= GRACE - Duration::from_millis(100) && took < GRACE + SLACK, "{took:?}");
     drop(idle);

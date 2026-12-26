@@ -206,7 +206,16 @@ Tables: `[vpn]`, `[slots.NAME]` and `[autoon]` (all below), `[loop]` (see Loop),
 </details>
 
 
-When the dashboard is stopped or restarted (SIGTERM), it takes no new connection and lets the requests in flight finish for at most `stop_grace` (`JOB_STOP_GRACE`; default `20s`; at most `25s`; the installed services kill at 30 s). What is still open then is answered 503 `{"ok": false, "state": "restarting", "why": "restarting: ask again", "id": null}` with `Retry-After`. A held selector question is answered so at once, with its `id`: the new server holds it until its old end, the same `tool_use_id` asking again gets it back, and an answer given before that is recorded (202) rather than sent.
+When the dashboard is stopped or restarted (SIGTERM), it takes no new connection and lets the requests in flight finish for at most `stop_grace` (`JOB_STOP_GRACE`; default `20s`; at most `25s`; the installed services kill at 35 s). What is done with a request still open:
+
+| Request | What the caller gets |
+|---|---|
+| Held selector question (`POST /api/voice-question/ask`), at once | 503 `{"state": "restarting", "id": ...}` with `Retry-After`: safe to post again |
+| `GET /api/voice-question/next`, at once | 204 |
+| An ask or `next` still unanswered after `stop_grace` | 503 with `Retry-After` |
+| Anything else after `stop_grace` (a message send may already have delivered) | the connection closes with no answer: the outcome is unknown |
+
+A cut-off question is neither listed nor answerable until the same `tool_use_id` posts it again; it then has its old id and hold.
 
 A job is refused, and a waiting one is not started, while a disk it would fill has less than `disk_floor` free (`JOB_DISK_FLOOR`; default `15G`; `0` turns it off): the disk of the job's folder, of the state folder and, under WSL, the Windows drive holding the WSL disk file. `--force-disk` lets one job through and is noted on it. A `job run --on` job is not held to it (only its log is written here); the machine's own limit is `min_free_gb`.
 

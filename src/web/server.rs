@@ -277,6 +277,10 @@ fn serve_conn(app: &Arc<App>, stream: TcpStream, conn: &Registered) -> std::io::
         if req.header("Transfer-Encoding").is_some() {
             close = true;
         }
+        // only these two are certainly safe to send again, so only they are told "restarting" when a stop cuts them
+        if is_hook_ask(&req) || is_next_wait(&req) {
+            conn.repeatable();
+        }
         // the hook's ask is held for minutes and must know whether its caller is still there: it writes its own reply
         if is_hook_ask(&req) {
             let mut caller = SocketCaller { s: &mut w, req: &req, conn };
@@ -578,7 +582,7 @@ pub fn serve(mut ctx: Ctx, host: &str, port: u16) -> Res<i32> {
     super::upstream::handlers::start_threads(&app).map_err(|e| Fail::Msg(format!("job serve: cannot start a thread: {e}")))?;
     let addr = listener.local_addr().map_err(|e| Fail::Msg(format!("job serve: the server has no address: {e}")))?;
     if !crate::core::state::is_shadow() {
-        app.voice_q.load(app.ctx.state.dir()).map_err(|e| Fail::Msg(format!("job serve: {e}")))?;
+        app.voice_q.load(app.ctx.state.dir());
     }
     stop_on_sigterm(Arc::clone(&app), addr)?;
     println!("serving on http://{addr}");

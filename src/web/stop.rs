@@ -1,5 +1,7 @@
 //! The soft stop of `job serve` (SIGTERM): no new connection, requests in flight finish, at most `stop_grace` (config), and
-//! whatever is still open then is answered 503 "restarting: ask again". No socket a request waits on is closed bare.
+//! a request still open then is, by what it is: a held question's ask or a `next` wait, safe to send again, answered 503
+//! "restarting: ask again"; any other (a message send may already have delivered) closed without an answer, so that its
+//! caller reports "unknown", never "refused".
 //!
 //! Every connection is registered here by the accept loop and leaves when its thread ends. Its [`Phase`] decides who may write
 //! to it: the handler claims it before it writes, the stop claims it at the end of the grace.
@@ -40,6 +42,8 @@ enum Phase {
 pub struct Conn {
     sock: TcpStream,
     phase: Mutex<Phase>,
+    /// May the request now on it be sent again without doing anything twice?
+    repeatable: AtomicBool,
 }
 
 /// What a stop did.
@@ -47,6 +51,8 @@ pub struct Conn {
 pub struct Report {
     pub finished: usize,
     pub restarting: usize,
+    /// Closed without an answer: not safe to send again.
+    pub unanswered: usize,
     /// Still being written when the grace ended.
     pub cut_mid_answer: usize,
     pub took: Duration,
@@ -55,6 +61,9 @@ pub struct Report {
 impl std::fmt::Display for Report {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "stopped in {:.2} s: {} requests finished, {} answered \"restarting\"", self.took.as_secs_f64(), self.finished, self.restarting)?;
+        if self.unanswered > 0 {
+            write!(f, ", {} closed without an answer", self.unanswered)?;
+        }
         if self.cut_mid_answer > 0 {
             write!(f, ", {} cut in the middle of their answer", self.cut_mid_answer)?;
         }
@@ -89,11 +98,17 @@ impl Drop for Registered {
 }
 
 impl Registered {
+    /// The request now on this connection is safe to send again.
+    pub fn repeatable(&self) {
+        self.conn.repeatable.store(true, Ordering::SeqCst);
+    }
+
     /// The first byte of a request has arrived.
     pub fn begin(&self) {
         let mut p = self.conn.phase.lock().expect("phase lock");
         if *p == Phase::Idle {
             *p = Phase::Busy;
+            self.conn.repeatable.store(false, Ordering::SeqCst);
         }
     }
 
@@ -128,7 +143,7 @@ impl Stop {
 
     /// Adds a new connection; None once the server is stopping.
     pub fn register(self: &Arc<Self>, sock: &TcpStream) -> std::io::Result<Option<Registered>> {
-        let conn = Arc::new(Conn { sock: sock.try_clone()?, phase: Mutex::new(Phase::Idle) });
+        let conn = Arc::new(Conn { sock: sock.try_clone()?, phase: Mutex::new(Phase::Idle), repeatable: AtomicBool::new(false) });
         let mut conns = self.conns.lock().expect("stop lock");
         if self.stopping() {
             return Ok(None);
@@ -139,7 +154,8 @@ impl Stop {
     }
 
     /// Stops the server's connections: `listening` is woken so the accept loop ends, `wake` wakes the held requests, idle
-    /// connections are closed, the rest have `grace` to finish, and what is left is answered "restarting" through `write`.
+    /// connections are closed, the rest have `grace` to finish; of what is left, the repeatable requests are answered
+    /// "restarting" through `write` and the others are closed.
     pub fn drain(&self, grace: Duration, listening: SocketAddr, wake: impl FnOnce(), write: impl Fn(&mut TcpStream, Out) -> std::io::Result<()>) -> Report {
         let began = Instant::now();
         {
@@ -166,21 +182,24 @@ impl Stop {
             }
         }
         let (conns, _) = self.left.wait_timeout_while(conns, grace.saturating_sub(began.elapsed()), |c| !c.is_empty()).expect("stop lock");
-        let (mut cut, mut mid) = (0, 0);
+        let (mut cut, mut unanswered, mut mid) = (0, 0, 0);
         for c in conns.values() {
             let mut p = c.phase.lock().expect("phase lock");
             match *p {
                 Phase::Busy => {
                     *p = Phase::Cut;
-                    cut += 1;
-                    let sent = c.sock.try_clone().and_then(|mut s| {
-                        s.set_nonblocking(false)?;
-                        s.set_write_timeout(Some(CUT_WRITE))?;
-                        write(&mut s, restarting_reply(None))?;
+                    let again = c.repeatable.load(Ordering::SeqCst);
+                    let ended = c.sock.try_clone().and_then(|mut s| {
+                        if again {
+                            s.set_nonblocking(false)?;
+                            s.set_write_timeout(Some(CUT_WRITE))?;
+                            write(&mut s, restarting_reply(None))?;
+                        }
                         s.shutdown(Shutdown::Both)
                     });
-                    if let Err(e) = sent {
-                        eprintln!("job serve: stop: a request could not be told \"restarting\": {e}");
+                    *(if again { &mut cut } else { &mut unanswered }) += 1;
+                    if let Err(e) = ended {
+                        eprintln!("job serve: stop: a request could not be ended: {e}");
                     }
                 }
                 Phase::Writing => mid += 1,
@@ -189,7 +208,7 @@ impl Stop {
         }
         drop(conns);
         let back = self.handed_back.load(Ordering::SeqCst);
-        Report { finished: self.written.load(Ordering::SeqCst).saturating_sub(back), restarting: back + cut, cut_mid_answer: mid, took: began.elapsed() }
+        Report { finished: self.written.load(Ordering::SeqCst).saturating_sub(back), restarting: back + cut, unanswered, cut_mid_answer: mid, took: began.elapsed() }
     }
 }
 
@@ -199,4 +218,38 @@ fn nothing_queued(s: &TcpStream) -> bool {
     // SAFETY: the descriptor is open while `s` lives, and the buffer is one byte long
     let n = unsafe { libc::recv(s.as_raw_fd(), std::ptr::addr_of_mut!(b).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
     n <= 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// Expected values: the review of the soft stop (only a repeatable request is answered; the rest are closed bare).
+    #[test]
+    fn at_the_bound_only_a_repeatable_request_is_answered() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(Stop::default());
+        let open = |again: bool| {
+            let client = TcpStream::connect(addr).unwrap();
+            let registered = stop.register(&listener.accept().unwrap().0).unwrap().unwrap();
+            registered.begin();
+            if again {
+                registered.repeatable();
+            }
+            (client, registered)
+        };
+        let ((mut wait, held_a), (mut send, held_b)) = (open(true), open(false));
+        let report = stop.drain(Duration::from_millis(50), addr, || {}, |s, out| s.write_all(&out.body));
+        assert_eq!((report.restarting, report.unanswered), (1, 1), "{report:?}");
+        let read = |s: &mut TcpStream| {
+            let mut t = String::new();
+            s.read_to_string(&mut t).unwrap();
+            t
+        };
+        assert!(read(&mut wait).contains("\"state\":\"restarting\""));
+        assert_eq!(read(&mut send), "");
+        drop((held_a, held_b));
+    }
 }

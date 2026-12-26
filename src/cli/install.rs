@@ -7,7 +7,7 @@
 
 use super::args::Parsed;
 use super::ctx::{Ctx, Fail, Res};
-use crate::core::config::{config_path, real_env, Config};
+use crate::core::config::{config_path, real_env, Config, SERVICE_STOP_S};
 use crate::core::state::{self, Mode};
 use crate::core::Error;
 use crate::core::userbus;
@@ -128,7 +128,7 @@ pub fn service_text(desc: &str, exe: &Path, sub: &str, path_env: &str, cfg: &Pat
         None => String::new(),
     };
     Ok(format!(
-        "[Unit]\nDescription={desc}\n\n[Service]\nExecStart={exe_q} {sub}\nEnvironment={path_q}\nEnvironment={cfg_q}\nRestart=always\nRestartSec={restart_sec}\nTimeoutStopSec=30\n{nice}\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription={desc}\n\n[Service]\nExecStart={exe_q} {sub}\nEnvironment={path_q}\nEnvironment={cfg_q}\nRestart=always\nRestartSec={restart_sec}\nKillMode=mixed\nTimeoutStopSec={SERVICE_STOP_S}\n{nice}\n[Install]\nWantedBy=default.target\n"
     ))
 }
 
@@ -142,7 +142,7 @@ pub fn plist_text(label: &str, exe: &Path, sub: &str, path_env: &str, cfg: &Path
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
          <plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>{}</string>\n  <key>ProgramArguments</key>\n  <array><string>{}</string><string>{sub}</string></array>\n\
          \x20 <key>EnvironmentVariables</key>\n  <dict><key>PATH</key><string>{}</string><key>JOB_CONFIG</key><string>{}</string></dict>\n\
-         \x20 <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>\n  <key>ExitTimeOut</key><integer>30</integer>\n  <key>StandardOutPath</key><string>{}</string>\n  <key>StandardErrorPath</key><string>{}</string>\n</dict>\n</plist>\n",
+         \x20 <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>\n  <key>ExitTimeOut</key><integer>{SERVICE_STOP_S}</integer>\n  <key>StandardOutPath</key><string>{}</string>\n  <key>StandardErrorPath</key><string>{}</string>\n</dict>\n</plist>\n",
         xml(label),
         xml(&exe.display().to_string()),
         xml(path_env),
@@ -246,13 +246,20 @@ fn uid() -> u32 {
 
 /// Run `prog args`, or only say so under `--dry-run`.
 fn call(dry: bool, prog: &str, args: &[&str]) -> Res<()> {
+    call_within(Duration::from_secs(30), dry, prog, args)
+}
+
+/// How long a restart of the services may take: their whole stop time, and as long again to start.
+const RESTART_LIMIT: Duration = Duration::from_secs(2 * SERVICE_STOP_S);
+
+fn call_within(limit: Duration, dry: bool, prog: &str, args: &[&str]) -> Res<()> {
     let line = format!("{prog} {}", args.join(" "));
     if dry {
         println!("dry-run: would run: {line}");
         return Ok(());
     }
     let mut c = if prog == "systemctl" { userbus::command(prog) } else { std::process::Command::new(prog) };
-    let o = proc::run(c.args(args), Some(Duration::from_secs(30)))?;
+    let o = proc::run(c.args(args), Some(limit))?;
     if !o.succeeded() {
         return Err(Fail::Msg(format!("`{line}` failed: {}", o.stderr.trim())));
     }
@@ -710,7 +717,7 @@ pub fn stop_detached(dry: bool, name: &str, pidfile: &Path) -> Res<()> {
 }
 
 /// How long a process has to end after SIGTERM before it gets SIGKILL: longer than the dashboard's longest `stop_grace`.
-const TERM_GRACE_S: u64 = 30;
+const TERM_GRACE_S: u64 = SERVICE_STOP_S;
 /// The same for the rollback of a failed start, which stops a dashboard that never answered and so holds no request.
 const TERM_GRACE_FORCED_S: u64 = 10;
 
@@ -831,11 +838,11 @@ pub fn restart_services(m: &Manifest, state_dir: &Path, force: bool) -> Res<()> 
             // waits for the restart to finish (no --no-block), so a failed start is an error here
             let mut args = vec!["--user", "restart"];
             args.extend(m.units.iter().map(String::as_str));
-            call(false, "systemctl", &args)
+            call_within(RESTART_LIMIT, false, "systemctl", &args)
         }
         Kind::Launchd => {
             for l in [DASHBOARD_LABEL, MEMGUARD_LABEL] {
-                call(false, "launchctl", &["kickstart", "-k", &format!("gui/{}/{l}", uid())])?;
+                call_within(RESTART_LIMIT, false, "launchctl", &["kickstart", "-k", &format!("gui/{}/{l}", uid())])?;
             }
             Ok(())
         }
@@ -860,6 +867,16 @@ pub fn restart_services(m: &Manifest, state_dir: &Path, force: bool) -> Res<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Expected values: the review of the soft stop (grace default 20 s + 15; only the server gets SIGTERM; a restart may
+    /// take longer than a stop).
+    #[test]
+    fn the_service_gives_the_server_its_stop_time_and_a_restart_waits_longer() {
+        let t = service_text("d", Path::new("/job"), "serve", "/x", Path::new("/c"), None, 5).unwrap();
+        assert!(t.contains("\nKillMode=mixed\n") && t.contains("\nTimeoutStopSec=35\n"), "{t}");
+        assert!(plist_text("l", Path::new("/job"), "serve", "/x", Path::new("/c"), Path::new("/l")).contains("<key>ExitTimeOut</key><integer>35</integer>"));
+        assert!(RESTART_LIMIT > Duration::from_secs(35));
+    }
 
     #[test]
     fn quoting_escapes_percent_dollar_and_quote() {
