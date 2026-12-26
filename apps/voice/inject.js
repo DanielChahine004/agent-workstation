@@ -1,6 +1,6 @@
 // Voice call add-on, loaded by the dashboard page after start (apps/voice/app.toml `inject`).
 // It puts three things into the page, as the Python dashboard has them: the header's call button (with the answering-model button), the call
-// bar with its transcript, and the voice connector card on the Map (approve, refuse, disconnect, "Voice may act", "Answer by voice").
+// bar with its transcript, and the voice connector card on the Map (approve, refuse, disconnect, "Voice may act", "Answer by voice", "Answer by tap").
 // In: GET /apps/voice/api/state every 4 s (server.py: the `voice` block from voice.json and the `connector` block from the connector's files).
 // Out: the call itself goes only between this page and the voice server (token + WebSocket); the card posts to the dashboard's /api/connector/*.
 (function () {
@@ -382,6 +382,10 @@ body.pcdown #callbtn, body.pcdown #localsw { display: none !important; }
     const voiceRow = (k || a.on || q.on || pend) ? `<div class="cb crow"><span class="cx" id="connVqLbl">Answer by voice` +
       `<span class="hint">${q.on ? `${q.t ? `On since ${esc(clock(q.t))}, by ${esc(q.by || "?")} (a label, not proof).` : "On by default."} In a call, or within 5 minutes of a voice chat using the connector, a question waits 2 minutes for a spoken answer, then shows in the app.` : "Off: questions show in the app at once."}</span></span>` +
       `<button type="button" class="swbtn" role="switch" aria-checked="${q.on ? "true" : "false"}" aria-labelledby="connVqLbl" data-conn="answer-by-voice"></button></div>` : "";
+    const tq = c.answer_by_tap || {};   // "Answer by tap": while on, a session's question waits on the dashboard for a tap before its selector shows
+    const tapRow = (k || a.on || q.on || tq.on || pend) ? `<div class="cb crow"><span class="cx" id="connTqLbl">Answer by tap` +
+      `<span class="hint">${tq.on ? `On since ${esc(clock(tq.t))}, by ${esc(tq.by || "?")} (a label, not proof). A question waits on this page for a tap (10 minutes unless set otherwise), then shows in the app.` : "Off: a question is not held for a tap."}</span></span>` +
+      `<button type="button" class="swbtn" role="switch" aria-checked="${tq.on ? "true" : "false"}" aria-labelledby="connTqLbl" data-conn="answer-by-tap"></button></div>` : "";
     if (pend) {
       box.classList.add("pend");
       connVis();
@@ -392,7 +396,7 @@ body.pcdown #callbtn, body.pcdown #localsw { display: none !important; }
         : `<div class="hint">Type the 4 letters on your Claude sign-in page. Once approved, Claude reads the workstation's state; it can message sessions only while Voice may act is on.</div>`) + note +
         `<div class="cb"><input id="connCode" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Code from the Claude sign-in page" placeholder="Code"${fill ? ` value="${esc(lk.code)}"` : ""}>` +
         `<button type="button" data-conn="approve" data-req="${esc(p.req_id)}">Approve</button>` +
-        `<button type="button" data-conn="refuse" data-req="${esc(p.req_id)}">Refuse</button></div>` + actRow + voiceRow);
+        `<button type="button" data-conn="refuse" data-req="${esc(p.req_id)}">Refuse</button></div>` + actRow + voiceRow + tapRow);
       if (fill) {
         const age = $("connAge"), s = Math.max(0, Math.round(st.t - (p.t_created || st.t)));
         if (age) age.textContent = s < 120 ? s + " s" : Math.round(s / 60) + " min";
@@ -405,12 +409,12 @@ body.pcdown #callbtn, body.pcdown #localsw { display: none !important; }
     const lf = c.last_file;
     setHTML(note + (k ? `<div class="cb crow"><span class="cx">Claude connected since ${esc(clock(k.approved_t))}</span>` +
       `<button type="button" data-conn="disconnect">Disconnect</button></div>` : "") +
-      (lf && lf.path ? `<div class="hint">last file fetched: ${esc(lf.path)}, ${ago(Math.max(0, st.t - lf.t))}</div>` : "") + actRow + voiceRow);
+      (lf && lf.path ? `<div class="hint">last file fetched: ${esc(lf.path)}, ${ago(Math.max(0, st.t - lf.t))}</div>` : "") + actRow + voiceRow + tapRow);
   }
   box.addEventListener("click", async (ev) => {
     const b = ev.target.closest("[data-conn]");
     if (!b) return;
-    const act = b.dataset.conn, isSwitch = act === "act" || act === "answer-by-voice", on = isSwitch ? b.getAttribute("aria-checked") !== "true" : null;
+    const act = b.dataset.conn, isSwitch = act === "act" || act === "answer-by-voice" || act === "answer-by-tap", on = isSwitch ? b.getAttribute("aria-checked") !== "true" : null;
     if (on && act === "act" && !(await ask("Let voice chat message sessions?", "Voice chat may then send a message to one session, after reading it back and hearing yes. At most 6 messages per 10 minutes.", "Turn on"))) return;
     box.querySelectorAll("button").forEach((x) => { x.disabled = true; });
     try {
@@ -428,7 +432,7 @@ body.pcdown #callbtn, body.pcdown #localsw { display: none !important; }
         return;
       }
       if (act === "refuse" && d.ok) connLink = null;
-      toast(d.ok ? ({ approve: "Approved", refuse: "Refused", disconnect: "Disconnected", act: on ? "Voice may message sessions" : "Voice can only read", "answer-by-voice": on ? "Questions wait for voice" : "Questions show in the app" })[act] : d.why || "Not done");
+      toast(d.ok ? ({ approve: "Approved", refuse: "Refused", disconnect: "Disconnected", act: on ? "Voice may message sessions" : "Voice can only read", "answer-by-voice": on ? "Questions wait for voice" : "Questions show in the app", "answer-by-tap": on ? "Questions wait for a tap" : "Questions are not held for a tap" })[act] : d.why || "Not done");
     } catch (e) { toast("Couldn't reach the PC"); }
     box.querySelectorAll("button").forEach((x) => { x.disabled = false; });
   });

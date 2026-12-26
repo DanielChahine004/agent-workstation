@@ -34,6 +34,7 @@ step "== an --on job at 390 px: the command as given, the generated script in a 
 step "== the scoring tag at 390 px: beside the title of a --score job on its live, held and finished cards, no JavaScript error" "$py" "$d/score_tag_smoke.py" --job "$job" ${SCORE_SHOT:+--shot "$SCORE_SHOT"}
 step "== the last-changed times on the Activity tab: an edit of the tree or of a Now line makes its card and heading recent" "$py" "$d/ages_smoke.py" --job "$job"
 step "== the switch Answer by voice on the Map at 390 px: beside Voice may act, on at first, a tap turns it off and on, no JavaScript error" "$py" "$d/voice_switch_smoke.py" --job "$job" ${VOICE_SWITCH_SHOT:+--shot "$VOICE_SWITCH_SHOT"}
+step "== answer by tap at 390 px: a held question's buttons, picks kept across redraws, the tap reaches the waiting hook, no sideways scroll, no JavaScript error" "$py" "$d/tapanswer_smoke.py" --job "$job" ${TAPANSWER_SHOT:+--shot "$TAPANSWER_SHOT"}
 step "== the loop switch on the Activity cards at 390 px and desktop: on, end time, counts, a decision opened and overruled, off, redraws, no JavaScript error" "$py" "$d/loop_smoke.py" --job "$job" ${LOOP_SHOTS:+--shots "$LOOP_SHOTS"}
 step "== the Skills panel on the Machine tab at 390 and 1280 px: both groups, preload labels, no sideways scroll, no redraw across polls" "$py" "$d/skills_smoke.py" --job "$job" ${SKILLS_SHOTS:+--shots "$SKILLS_SHOTS"}
 step "== correspondence titles stay on one row at 375, 390 and 1280 px: shrunk to fit, cut with … only past 75%" "$py" "$d/title_row_smoke.py" --job "$job"

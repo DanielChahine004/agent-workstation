@@ -5,7 +5,7 @@
 //! Two kinds of route:
 //! 1. Loopback routes (`deliver`, `reply`, `file`): Host `127.0.0.1:PORT` or `localhost:PORT`, no forwarding or Tailscale headers,
 //!    a loopback peer, and the secret in the header `X-Connector-Secret`. A refusal answers `{"delivered": false, "refused": true, "why"}`.
-//! 2. Page routes (`approve`, `refuse`, `check`, `disconnect`, `act`, `answer-by-voice`): the page's Host and CSRF rules only (the caller checked them).
+//! 2. Page routes (`approve`, `refuse`, `check`, `disconnect`, `act`, `answer-by-voice`, `answer-by-tap`): the page's Host and CSRF rules only (the caller checked them).
 //!
 //! Both kinds read and write the connector's JSON files in `<state>/connector/` under the connector's lock file (`flock`, shared
 //! with the Python connector). A file that cannot be read as a JSON object is an error naming it (Python reads it as empty).
@@ -44,12 +44,14 @@ const DELIVER_SECRET: &str = "deliver.json";
 pub(super) const ACT_FILE: &str = "act.json";
 /// The switch "Answer by voice" (`voice_question`); a missing file is on.
 pub(crate) const SWITCH_ANSWER_FILE: &str = "voiceq.json";
+/// The switch "Answer by tap" (`voice_question`); a missing file is off.
+const SWITCH_TAP_FILE: &str = "tapq.json";
 
 /// The body size the connector routes take (job.py: 8192 for the guarded three, 4096 for the page's five).
 pub fn body_limit(path: &str) -> Option<usize> {
     match path.strip_prefix("/api/connector/")? {
         "deliver" | "reply" | "file" | "run" => Some(8192),
-        "approve" | "refuse" | "check" | "disconnect" | "act" | "answer-by-voice" => Some(4096),
+        "approve" | "refuse" | "check" | "disconnect" | "act" | "answer-by-voice" | "answer-by-tap" => Some(4096),
         _ => None,
     }
 }
@@ -87,6 +89,13 @@ fn connector_last_call(state: &Path) -> Result<Option<f64>, String> {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v.as_f64().map(Some).ok_or_else(|| format!("{}: `last_call_t` is not a number", s.d.join("tokens.json").display())),
     }
+}
+
+/// Is "Answer by tap" on? Off until the user turns it on; only the page writes it.
+pub(crate) fn tap_switch(state: &Path) -> Result<bool, String> {
+    let s = Store::new(state);
+    let Some(r) = s.read_opt(SWITCH_TAP_FILE)? else { return Ok(false) };
+    r.get("on").and_then(Value::as_bool).ok_or_else(|| format!("{} has no true or false `on`", s.d.join(SWITCH_TAP_FILE).display()))
 }
 
 /// Is "Answer by voice" on? On until the user turns it off: a missing file is on, and only the page writes it. A file that
@@ -321,7 +330,7 @@ fn dash_switch_set(s: &Store, file: &str, on: bool, by: &str, now: f64) -> Resul
 }
 
 fn page_route(app: &Arc<App>, req: &Req, action: &str, now: f64) -> Out {
-    if !["approve", "refuse", "check", "disconnect", "act", "answer-by-voice"].contains(&action) {
+    if !["approve", "refuse", "check", "disconnect", "act", "answer-by-voice", "answer-by-tap"].contains(&action) {
         return refusal_out(404, "not found");
     }
     let s = Store::new(app.ctx.state.dir());
@@ -337,7 +346,7 @@ fn page_route(app: &Arc<App>, req: &Req, action: &str, now: f64) -> Out {
     };
     let done = match action {
         "disconnect" => dash_disconnect(&s),
-        "act" | "answer-by-voice" => {
+        "act" | "answer-by-voice" | "answer-by-tap" => {
             let Some(on) = p.get("on").and_then(Value::as_bool) else { return refusal_out(400, "send {\"on\": true} or {\"on\": false}") };
             let same_origin = req.header("Sec-Fetch-Site").is_some_and(|v| v.trim_matches(crate::core::away::py_space).eq_ignore_ascii_case("same-origin"));
             if on && (!same_origin || app.tokens.take(p.get("token").and_then(Value::as_str), now).is_none()) {
@@ -349,7 +358,11 @@ fn page_route(app: &Arc<App>, req: &Req, action: &str, now: f64) -> Out {
                 _ if local => "a page on this PC".to_string(),
                 _ => over_tailscale(&Search::system(&app.ctx.home), req.header("X-Forwarded-For")),
             };
-            let file = if action == "act" { ACT_FILE } else { SWITCH_ANSWER_FILE };
+            let file = match action {
+                "act" => ACT_FILE,
+                "answer-by-voice" => SWITCH_ANSWER_FILE,
+                _ => SWITCH_TAP_FILE,
+            };
             dash_switch_set(&s, file, on, &by, now) // a label, not proof
         }
         "check" => {

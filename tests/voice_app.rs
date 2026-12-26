@@ -142,7 +142,7 @@ fn no_voice_json_means_no_call_button_and_an_idle_connector_has_nothing_to_show(
     let fx = Fx::new("empty", |_| {});
     assert_eq!(fx.state()["voice"], Value::Null);
     // the server makes the connector's folder at its start: no request, no connection, Answer by voice on, no file fetched
-    assert_eq!(fx.state()["connector"], json!({"pending": null, "connected": null, "act": {"on": false, "by": null, "t": null}, "answer_by_voice": {"on": true, "by": null, "t": null}, "base": null, "last_file": null}));
+    assert_eq!(fx.state()["connector"], json!({"pending": null, "connected": null, "act": {"on": false, "by": null, "t": null}, "answer_by_voice": {"on": true, "by": null, "t": null}, "answer_by_tap": {"on": false, "by": null, "t": null}, "base": null, "last_file": null}));
     // with no connector folder at all there is no card data
     std::fs::remove_dir_all(fx.dir.join("state/connector")).unwrap();
     assert_eq!(fx.state()["connector"], Value::Null);
@@ -166,6 +166,15 @@ fn a_switch_file_with_no_true_or_false_is_an_error_naming_it() {
     let fx = Fx::new("noswitchvalue", |s| put(s, "connector/voiceq.json", &json!({})));
     let e = fx.state()["connector"]["error"].as_str().unwrap().to_string();
     assert!(e.contains("voiceq.json"), "{e}");
+}
+
+#[test]
+fn answer_by_tap_is_off_until_set_and_a_damaged_switch_is_named() {
+    let fx = Fx::new("tapswitch", |s| put(s, "connector/tapq.json", &json!({"on": true, "by": "a page on this PC", "t": 5.0})));
+    assert_eq!(fx.state()["connector"]["answer_by_tap"], json!({"on": true, "by": "a page on this PC", "t": 5.0}));
+    let fx = Fx::new("notapvalue", |s| put(s, "connector/tapq.json", &json!({})));
+    let e = fx.state()["connector"]["error"].as_str().unwrap().to_string();
+    assert!(e.contains("tapq.json"), "{e}");
 }
 
 #[test]
@@ -205,7 +214,8 @@ fn the_connector_block_shows_the_pending_request_and_the_connection_without_secr
         c,
         json!({"pending": {"req_id": "r1", "client_name": "Claude", "redirect_host": "claude.ai", "t_created": t - 5.0, "t_expires": t + 300.0},
                "connected": {"client_name": "Claude", "approved_t": 1000.0, "last_call_t": 2000.0},
-               "act": {"on": true, "by": "dashboard", "t": 3000.0}, "answer_by_voice": {"on": true, "by": "page", "t": t - 100.0}, "base": "https://pc.ts.net:8446",
+               "act": {"on": true, "by": "dashboard", "t": 3000.0}, "answer_by_voice": {"on": true, "by": "page", "t": t - 100.0},
+               "answer_by_tap": {"on": false, "by": null, "t": null}, "base": "https://pc.ts.net:8446",
                "last_file": {"path": "inbox/a.png", "size": 5, "t": 4000.0}})
     );
     assert!(!fx.get("/apps/voice/api/state").2.contains("secret"));

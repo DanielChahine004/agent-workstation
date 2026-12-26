@@ -106,6 +106,9 @@ pub struct Config {
     /// The voice server's address that says whether a call is live (`voice_call_url`): GET answers `{"live": bool, ...}`.
     /// Unset means no call is ever known to be live.
     pub voice_call_url: Option<String>,
+    /// How long a session's selector question is held for a tap with "Answer by tap" on (`tap_hold`, a time such as "10m";
+    /// default 10 minutes). The question hook's own limits must be longer.
+    pub tap_hold: std::time::Duration,
     /// A `--gpu` job under this share of GPU use for this long, while another waits for the GPU, is named in its session's job
     /// news (`gpu_idle_after`, a time such as "10m"; `gpu_idle_under_pct`; `run::gpuidle`).
     pub gpu_idle: GpuIdleRule,
@@ -226,6 +229,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("scratch_roots", "JOB_SCRATCH_ROOTS", Kind::PathList),
     ("sealed_rule", "JOB_SEALED_RULE", Kind::Path),
     ("voice_call_url", "JOB_VOICE_CALL_URL", Kind::Str),
+    ("tap_hold", "JOB_TAP_HOLD", Kind::Str),
     ("backfill", "JOB_BACKFILL", Kind::Bool),
     ("reserve_from_history", "JOB_RESERVE_FROM_HISTORY", Kind::Bool),
     ("voice_acts_need_tap", "JOB_VOICE_ACTS_NEED_TAP", Kind::Bool),
@@ -455,6 +459,14 @@ impl Config {
             versions_dir: t.path("versions_dir")?,
             sealed_rule: t.path("sealed_rule")?,
             voice_call_url: t.str("voice_call_url")?,
+            tap_hold: match t.str("tap_hold")? {
+                Some(s) => crate::core::when::eta_seconds(&s)
+                    .filter(|x| *x > 0.0)
+                    .map(std::time::Duration::from_secs_f64)
+                    .ok_or_else(|| Error::Config(format!("key `tap_hold`: expected a time above 0 such as \"10m\", got {s:?}")))?,
+                // fallback: optional config key: absent means its documented default
+                None => std::time::Duration::from_secs(600),
+            },
             vpn: vpn_table(&table, file_name)?,
             gpu_idle: GpuIdleRule {
                 after: match t.str("gpu_idle_after")? {
@@ -954,9 +966,12 @@ mod tests {
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
                     backups_dir=\"/bd\"\nbackups_keep=3\nmachines_file=\"/m.toml\"\n\
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
-                    apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\nbackfill=false\nreserve_from_history=false\n\
+                    apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\ntap_hold=\"7m\"\nbackfill=false\nreserve_from_history=false\n\
                     voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\nscratch_roots=[\"/sc\"]\n";
-        assert_eq!(KEYS.len(), 55);
+        assert_eq!(KEYS.len(), 56);
+        assert_eq!(cfg(Some(file), &[HOME]).unwrap().tap_hold.as_secs(), 420);
+        assert_eq!(cfg(None, &[HOME]).unwrap().tap_hold.as_secs(), 600);
+        assert!(cfg(Some("tap_hold = \"0m\""), &[HOME]).unwrap_err().to_string().contains("tap_hold"));
         assert_eq!(cfg(Some(file), &[HOME]).unwrap().scratch_roots, vec![PathBuf::from("/sc")]);
         for (k, _, _) in KEYS {
             assert!(file.contains(&format!("\n{k}=")) || file.starts_with(&format!("{k}=")), "the file string lacks the key {k}");
