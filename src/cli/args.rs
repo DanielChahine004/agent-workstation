@@ -300,6 +300,13 @@ pub static TELL: Spec = Spec {
     optional_pos: 0,
     remainder: false,
 };
+pub static TESTPROOF: Spec = Spec {
+    cmd: "testproof",
+    opts: &[HELP, o(&["--repo"], "repo", Kind::Value), o(&["--cmd"], "cmd", Kind::Value), o(&["--json"], "json", Kind::Flag)],
+    pos: &["commit"],
+    optional_pos: 0,
+    remainder: false,
+};
 pub static MCP: Spec = Spec { cmd: "mcp", opts: &[HELP], pos: &[], optional_pos: 0, remainder: false };
 /// `job session propose`: the required options are checked by the command (the parser has no "required" mark); the two prompt options
 /// exclude each other.
@@ -366,6 +373,7 @@ pub fn spec_of(cmd: &str) -> Option<&'static Spec> {
         "who" => &WHO,
         "agent" => &AGENT,
         "tell" => &TELL,
+        "testproof" => &TESTPROOF,
         "mcp" => &MCP,
         "du" => &DU,
         "use" => &USE,
@@ -383,7 +391,7 @@ pub const NOT_BUILT: &[&str] = &["connector", "upstream", "approval", "workflows
 /// The names the top-level usage lists.
 pub const CHOICES: &[&str] = &[
     "run", "_exec", "ls", "list", "top", "start", "hold-ok", "needs-ok", "auto-held", "repoint", "again", "reattach", "show", "stop", "pause", "resume", "wait", "logs", "json", "du", "serve",
-    "use", "update", "version", "mcp", "connector", "who", "upstream", "approval", "workflows", "plan", "page", "nudge", "memguard", "watchdog", "backup", "prune", "loop", "agent", "tell",
+    "use", "update", "version", "mcp", "connector", "who", "upstream", "approval", "workflows", "plan", "page", "nudge", "memguard", "watchdog", "backup", "prune", "loop", "agent", "tell", "testproof",
 ];
 
 /// Whether the commands in [`NOT_BUILT`] are listed: only where `python_cli` is configured, since elsewhere they cannot run.

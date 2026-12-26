@@ -1,0 +1,23 @@
+usage: job testproof [-h] [--repo DIR] [--cmd CMD] [--json] COMMIT
+
+Show that COMMIT's new tests fail on the old code. In a scratch worktree of COMMIT the test targets it
+adds or changes run; then every file outside tests/ is put back to the parent's and they run again.
+When only other files under tests/ changed (a helper, a fixture), every target runs. v1 covers files
+under tests/ only: tests inside #[cfg(test)] in a source file cannot be split from the code.
+
+result, one of:
+  Proven      every target passed on COMMIT and failed on the old code (the only exit 0)
+  NotProven   names the targets that also passed on the old code
+  NoTests     COMMIT adds or changes no test under tests/
+  CannotRun   says why (a target fails on COMMIT itself, no test command, git, a signal)
+
+positional arguments:
+  COMMIT
+
+options:
+  -h, --help  show this help message and exit
+  --repo DIR  the repository (default: the current folder)
+  --cmd CMD   the command that runs one target, a shell line holding {name} (the file name without its
+              ending) or {file} (tests/...), not inside quotes; default: the config key testproof_cmd,
+              else in a Cargo repository `cargo test --test {name}`
+  --json      print the result as one JSON object

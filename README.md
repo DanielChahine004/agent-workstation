@@ -149,6 +149,8 @@ The server reads Windows once a minute through the Windows Python (`win_python`,
 
 Every job's record holds the code it ran: `commit` (HEAD of the job's folder's repository as the command starts) and `dirty` (tracked files differ from HEAD, staged or not; untracked files do not count). The command gets `JOB_COMMIT` and `JOB_DIRTY` (`1` or `0`). Outside a git repository `commit` is null and neither variable is set. When git fails or takes over 10 s (also warned), `commit_why` says why: what it could not tell is null and its variable unset; a failure at the start keeps the values read at registration (`commit_read`). An `--on` job has its pinned commit and `dirty` false. If HEAD or `dirty` changed between registration and start, `commit_submitted` and `dirty_submitted` keep the earlier values. `job show ID` adds `commit_short`, such as `1a2b3c4 + changes`.
 
+`job testproof COMMIT [--repo DIR] [--cmd CMD] [--json]` shows that a commit's new tests fail on the old code. In a scratch worktree it runs the test targets the commit adds or changes under `tests/`, then puts every other file back to the parent's and runs them again. The result is `Proven` (the only exit 0), `NotProven` (names the targets that also passed on the old code), `NoTests` or `CannotRun` (says why). A compile error on the old code counts as a failure; the report keeps each run's last lines. `--cmd` (or the config key `testproof_cmd`) is a shell line with `{name}` or `{file}`; in a Cargo repository the default is `cargo test --test {name}`. Tests inside `#[cfg(test)]` in source files are not covered.
+
 <details><summary>Runs on another machine: `job run --on MACHINE`</summary>
 
 ```

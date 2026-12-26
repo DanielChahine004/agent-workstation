@@ -16,6 +16,7 @@ pub mod register;
 pub mod status;
 pub mod step;
 pub mod tell;
+pub mod testproof;
 pub mod text;
 pub mod versions;
 pub mod waititem;
@@ -215,6 +216,7 @@ fn run(args: &[String]) -> Res<i32> {
         "uninstall" => install::cmd_uninstall(&ctx, &p),
         "agent" => commands::cmd_agent(&ctx, &p),
         "tell" => tell::cmd_tell(&ctx, &p),
+        "testproof" => testproof::cmd_testproof(&ctx, &p),
         "who" => crate::agents::who::cmd_who(&ctx, &crate::agents::who::WhoArgs { roster: p.val("roster"), json: p.flag("json"), objectives: p.flag("objectives") }),
         "use" => versions::cmd_use(&ctx, &p),
         "update" => versions::cmd_update(&ctx, &p),

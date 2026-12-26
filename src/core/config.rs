@@ -76,6 +76,9 @@ pub struct Config {
     pub cluster_label: String,
     /// Title of the session that is never nudged (`coordinator_session`).
     pub coordinator_session: String,
+    /// The command `job testproof` runs one test target with (`testproof_cmd`, holding `{name}` or `{file}`); none means
+    /// its `--cmd`, or the Cargo default in a Cargo repository.
+    pub testproof_cmd: Option<String>,
     /// The stand-in of `job loop` (`[loop] models`): the models asked in turn; the first that answers decides.
     pub loop_models: Vec<String>,
     /// The model that tries to break the stand-in's decision (`[loop] challenger`).
@@ -179,6 +182,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("nudge_win_cwd", "JOB_NUDGE_WIN_CWD", Kind::Str),
     ("bugs_ledger_cmd", "JOB_BUGS_LEDGER", Kind::Str),
     ("python_cli", "JOB_PYTHON_CLI", Kind::Str),
+    ("testproof_cmd", "JOB_TESTPROOF_CMD", Kind::Str),
     ("upstream_owner", "JOB_UPSTREAM_OWNER", Kind::Str),
     ("github_owner", "JOB_GITHUB_OWNER", Kind::Str),
     ("upstream_wake_session", "JOB_UPSTREAM_WAKE_SESSION", Kind::Str),
@@ -398,6 +402,7 @@ impl Config {
             nudge_win_cwd: t.str("nudge_win_cwd")?,
             bugs_ledger_cmd: t.str("bugs_ledger_cmd")?,
             python_cli: t.str("python_cli")?,
+            testproof_cmd: t.str("testproof_cmd")?,
             upstream_owner: t.str("upstream_owner")?,
             github_owner: t.str("github_owner")?,
             upstream_wake_session: t.str("upstream_wake_session")?,
@@ -838,13 +843,13 @@ mod tests {
         // Each key of the design table can be set from the file with a value of its kind.
         let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
                     win_code=\"/w\"\nclaude_homes=[\"/c\"]\ndesktop_sessions=\"/d\"\nroster=\"/r\"\naway_file=\"/af\"\naway_log=\"/al\"\n\
-                    claude_cmd=\"cc\"\nclaude_win_exe=\"e\"\nclaude_win_cwd=\"w\"\nnudge_win_cwd=\"nw\"\nbugs_ledger_cmd=\"b\"\npython_cli=\"p q\"\nupstream_owner=\"u\"\ngithub_owner=\"go\"\n\
+                    claude_cmd=\"cc\"\nclaude_win_exe=\"e\"\nclaude_win_cwd=\"w\"\nnudge_win_cwd=\"nw\"\nbugs_ledger_cmd=\"b\"\npython_cli=\"p q\"\ntestproof_cmd=\"t {name}\"\nupstream_owner=\"u\"\ngithub_owner=\"go\"\n\
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
                     backups_dir=\"/bd\"\nbackups_keep=3\nmachines_file=\"/m.toml\"\n\
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
                     apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\nbackfill=false\nreserve_from_history=false\n\
                     voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\n";
-        assert_eq!(KEYS.len(), 50);
+        assert_eq!(KEYS.len(), 51);
         assert!(!cfg(Some(file), &[HOME]).unwrap().reserve_from_history && cfg(None, &[HOME]).unwrap().reserve_from_history);
         assert!(!cfg(Some(file), &[HOME]).unwrap().backfill);
         assert!(cfg(None, &[HOME]).unwrap().backfill);
@@ -866,6 +871,7 @@ mod tests {
         assert_eq!(cfg(None, &[HOME]).unwrap().machines_file, Path::new("/h/.config/jobs/machines.toml"));
         assert_eq!(c.nudge_win_cwd.as_deref(), Some("nw"));
         assert_eq!(c.python_cli.as_deref(), Some("p q"));
+        assert_eq!(c.testproof_cmd.as_deref(), Some("t {name}"));
         assert_eq!(c.github_owner.as_deref(), Some("go"));
         assert_eq!(c.claude_win_cwd.as_deref(), Some("w"));
         assert_eq!(cfg(None, &[HOME, ("JOB_NUDGE_WIN_CWD", "/mnt/c/n")]).unwrap().nudge_win_cwd.as_deref(), Some("/mnt/c/n"));
