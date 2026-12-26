@@ -1355,6 +1355,27 @@ button.qbadge { flex: none; min-height: 0; padding: 1px 9px; border-radius: 999p
 .ccb i { display: block; height: 9px; } .ccb b { display: block; height: 100%; min-width: 1px; border-radius: 2px; background: var(--accent); }
 .ccb em { font-style: normal; text-align: right; color: var(--muted); }
 .ccf { max-height: 40vh; overflow-y: auto; overscroll-behavior: contain; }
+/* At the desk: one row per command; the tapped row opens its card inside the list */
+.cch { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cch small { display: block; font: 400 0.78rem var(--f-body, inherit); color: var(--muted); }
+.cca { flex: none; white-space: nowrap; min-height: 40px; padding: 0 14px; border: 1px solid var(--accent); border-radius: 10px; background: var(--panel); color: var(--accent); font-weight: 600; font-size: 0.88rem; }
+.cca:disabled { opacity: 0.55; }
+.ccl { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; min-width: 0; }
+.ccr { display: grid; grid-template-columns: minmax(0, 1fr) auto 14px; gap: 2px 8px; align-items: center; width: 100%; min-height: 56px; padding: 9px 12px; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; color: var(--ink); text-align: left; font: inherit; }
+.ccr:first-child { border-top: 0; }
+.cct { font-weight: 600; font-size: 0.92rem; line-height: 1.25; overflow-wrap: anywhere; }
+.ccs { grid-column: 1; font-size: 0.78rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cck { grid-row: 1 / 3; grid-column: 2; font-size: 0.74rem; font-weight: 600; padding: 3px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+.cck.p { background: var(--soft); color: var(--muted); } .cck.w { background: color-mix(in srgb, var(--queue) 14%, transparent); color: var(--queue); }
+.cck.ok { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); } .cck.bad { background: color-mix(in srgb, var(--bad) 14%, transparent); color: var(--bad); }
+.ccc { grid-row: 1 / 3; grid-column: 3; color: var(--faint); }
+.ccl .sgc { border: 0; border-top: 1px solid var(--line); border-radius: 0; }
+.ccd { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; margin: 0; font-size: 0.86rem; overflow-wrap: anywhere; }
+.ccd dt { color: var(--muted); max-width: 6.5rem; } .ccd dd { margin: 0; } .ccd dd.r { color: var(--queue); }
+.ccw { border: 1px solid var(--queue); border-radius: 10px; padding: 8px 10px; font-size: 0.84rem; color: var(--queue); overflow-wrap: anywhere; }
+.ccw b, .ccw span { display: block; } .ccw span { color: var(--ink); }
+.sgc button.sgo.soft { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+.sgact { flex-wrap: wrap; }
 .sgnew { border: 1px dashed var(--faint); background: none; color: var(--muted); min-height: 44px; font-size: 0.95rem; }
 .sgtwo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 .sgtwo .sgnew { width: 100%; padding: 4px 6px; }
@@ -4996,69 +5017,139 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     await sgLoad();
   });
   sgLoad(); setInterval(() => { if (!document.hidden && !$("sg").hidden) sgLoad(); }, 2000);
-  // ---------- Command cards: a command an agent may not run itself; only the user's Run tap here runs it (POST /api/command/run with a one-use token)
-  const cc = { cards: [], open: new Map(), out: new Set(), busy: new Set(), err: "", sig: null };   // open: id -> the full file list once read
+  // ---------- At the desk: every command that waits for the user's hand, one row each; a tap on a row opens its card. Three kinds: a command
+  // card (Run: POST /api/command/run with a one-use token), a paste-only card (Copy, then "I ran it"), and a held job filed as a desk command
+  // (Start: POST /api/command/start). Nothing runs without the tap, and the server runs only what the card drew (the `shown` hash).
+  const cc = { cards: [], jobs: [], sel: null, open: new Map(), out: new Set(), busy: new Set(), copied: null, err: "", sig: null };   // open: id -> the full file list once read
   const ccSize = (b) => { const mb = b / 1048576; return mb >= 1024 ? (mb / 1024).toFixed(1) + " GB" : mb >= 1 ? Math.round(mb) + " MB" : Math.round(b / 1024) + " kB"; };
   const ccN = (n) => n.toLocaleString("en") + (n === 1 ? " file" : " files");
   const ccWhat = (e) => [e.files ? ccN(e.files) : "", e.empty ? `${e.empty.toLocaleString("en")} empty folder${e.empty === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
-  const ccShown = async (r) => {   // sha256 of the fields drawn on the card: the server runs nothing else
+  const ccSha = async (t) => {
     if (!(window.crypto && crypto.subtle)) throw new Error("this page needs a secure connection (https or localhost) to run a command");
-    const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode([r.title, r.why, r.back, r.by, r.dir, r.text, r.to, r.does.join("\n"), r.effect ? r.effect.hash : "", r.risk || "", r.when || "", r.kind || "", r.place || ""].join("\0")));
-    return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    return [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, "0")).join("");
   };
-  function ccCard(r) {
-    const e = r.effect, id = esc(r.id), who = r.session_name && r.session_name !== r.by ? `${r.by} (session ${r.session_name})` : r.by;
-    let h = `<div class="sgc" data-cc="${id}"><div class="sgt">${esc(r.title)}</div><div class="sgw">${esc(r.why)} &middot; asked by ${esc(who)}, ${sgHM(r.created)}</div>`
-      + `<div class="sgch"><span class="pl">${esc(r.dir)}</span></div><pre class="sgp open">${esc(r.text)}</pre>`;
+  // sha256 of the fields drawn on the card: the server runs nothing else
+  const ccShown = (r) => ccSha([r.title, r.why, r.back, r.by, r.dir, r.text, r.to, r.does.join("\n"), r.effect ? r.effect.hash : "", r.risk || "", r.when || "", r.kind || "", r.place || ""].join("\0"));
+  // the same for a desk job: each script's hash is taken from the text the card drew
+  const ccJobShown = async (j) => ccSha([j.id, j.by, j.dir, j.text, j.does, j.risk, j.program, j.env, ...(await Promise.all(j.scripts.map(async (x) => `${x.path}\n${x.text == null ? x.sha : await ccSha(x.text)}`)))].join("\0"));
+  const ccWho = (r) => r.session_name && r.session_name !== r.by ? `${r.by} (session ${r.session_name})` : r.by;
+  const ccCond = (r) => r.when === "no-jobs" ? "no job runs" : `no ${String(r.when).replace(/^no-jobs-of /, "")} job runs`;
+  const ccPlace = (r) => r.place === "windows-admin" ? "A Windows terminal opened as administrator." : "A WSL terminal; it asks for your password.";
+  const ccWaits = (r) => r.status === "ready" && !r.kind && r.waits_on && r.waits_on.length > 0;
+  const ccAll = () => cc.cards.filter((r) => r.status === "ready" && !r.kind && !r.armed && !ccWaits(r));   // what Run all takes: never a paste-only card
+  const ccItems = () => [...cc.cards.filter((r) => r.status !== "dismissed"), ...cc.jobs];
+  const ccDl = (rows) => `<dl class="ccd">${rows.filter(([, v]) => v).map(([k, v, c]) => `<dt>${k}</dt><dd${c ? ` class="${c}"` : ""}>${esc(v)}</dd>`).join("")}</dl>`;
+  function ccRow(r) {
+    const e = r.effect, open = cc.sel === r.id, job = r.kind === "job", paste = r.kind === "paste";
+    let pill, cls = "", sub;
     if (r.status === "ready") {
-      const busy = cc.busy.has(r.id), files = cc.open.get(r.id);
+      pill = paste ? "paste" : job ? "job" : r.armed ? "waiting" : e ? ccSize(e.bytes) : "git";
+      cls = paste || job ? "p" : r.armed || ccWaits(r) ? "w" : "";
+      sub = `${r.session_name || r.by} \u00b7 ${paste ? (r.place === "windows-admin" ? "Windows admin: you paste it" : "needs sudo: you paste it") : job ? (r.error ? "cannot be started" : "a held job") : r.armed ? `runs when ${ccCond(r)}` : ccWaits(r) ? `waits: ${r.waits_on.length} job${r.waits_on.length === 1 ? "" : "s"} running` : r.back}`;
+    } else if (r.status === "running") { pill = "running"; cls = "w"; sub = `${r.session_name || r.by} \u00b7 since ${sgHM(job ? r.created : r.claimed_t)}`; }
+    else { const ok = r.status === "done"; pill = ok ? "done" : "failed"; cls = ok ? "ok" : "bad"; sub = `${ok ? "Done" : "Failed"} ${r.done_t ? sgHM(r.done_t) : ""} \u00b7 ${job ? r.first || r.note || "" : r.result || ""}`; }
+    return `<button type="button" class="ccr" data-cc-row="${esc(r.id)}" aria-expanded="${open}"><span class="cct">${esc(r.title)}</span><span class="cck ${cls}">${esc(pill)}</span><span class="ccc" aria-hidden="true">${open ? "\u2303" : "\u203a"}</span><span class="ccs">${esc(sub)}</span></button>`
+      + (open ? (job ? ccJob(r) : ccCard(r)) : "");
+  }
+  function ccCard(r) {
+    const e = r.effect, id = esc(r.id), paste = r.kind === "paste", busy = cc.busy.has(r.id);
+    let h = `<div class="sgc" data-cc="${id}"><div class="sgw">asked by ${esc(ccWho(r))}, ${sgHM(r.created)}${r.dir ? ` &middot; in <span class="pl">${esc(r.dir)}</span>` : ""}</div><pre class="sgp open">${esc(r.text)}</pre>`;
+    if (r.status === "ready") {
+      const files = cc.open.get(r.id);
+      h += ccDl([["Why", r.why], ["Risk", r.risk, "r"], [paste ? "" : `To get ${e && e.files !== 1 ? "them" : "it"} back`, r.back], ["Where", paste ? ccPlace(r) : ""], ["Pushes to", r.to], ["Runs", paste && r.when ? `Best when ${ccCond(r)}.` : ""]]);
       if (e) {
         const top = Math.max(1, ...e.groups.map((g) => g[1]));
         h += `<div class="ccb">${e.groups.map(([n, b]) => `<span>${esc(n)}</span><i><b style="width:${(100 * b / top).toFixed(1)}%"></b></i><em>${ccSize(b)}</em>`).join("")}</div>`
           + `<button type="button" class="sgr" data-cc-files="${id}">${files ? "Hide the list" : `See all: ${ccWhat(e)}`}</button>`
           + (files ? `<pre class="sgp open ccf">${esc(files)}</pre>` : "");
-      } else h += (r.to ? `<div class="sgw"><b>Pushes to:</b> ${esc(r.to)}</div>` : "") + r.does.map((d) => `<div class="sgw">${esc(d)}</div>`).join("");
-      h += `<div class="sgw"><b>To get ${e && e.files !== 1 ? "them" : "it"} back:</b> ${esc(r.back)}</div>`
-        + `<div class="sgact"><button type="button" class="sgo" data-cc-run="${id}"${busy ? " disabled" : ""}>${busy ? "Checking\u2026" : "Run\u2026"}</button>`
+      } else h += r.does.map((d) => `<div class="sgw">${esc(d)}</div>`).join("");
+      if (r.note) h += `<div class="sgs warn"><span>${esc(r.note)}</span></div>`;
+      if (ccWaits(r) || r.armed) {
+        const n = (r.waits_on || []).length;
+        h += `<div class="ccw"><b>${n ? `${n} job${n === 1 ? " is" : "s are"} running now` : "No job is running now"}</b>${(r.waits_on || []).map((j) => `<span>${esc(j.session_name || j.by || j.id)} &middot; ${esc(j.what || j.id)}</span>`).join("")}</div>`;
+      }
+      if (paste) h += `<div class="sgact"><button type="button" class="sgo" data-cc-copy="${id}">${cc.copied === r.id ? "Copied" : "Copy"}</button><button type="button" class="sgd" data-cc-ran="${id}"${busy ? " disabled" : ""}>I ran it</button><button type="button" class="sgd" data-cc-dismiss="${id}"${busy ? " disabled" : ""}>Dismiss</button></div>`;
+      else if (r.armed) h += `<div class="sgs warn"><span>&#9679; You tapped at ${sgHM(r.armed.t)}: it runs by itself when ${esc(ccCond(r))}, if it is still what this card shows.</span></div>`
+        + `<div class="sgact"><button type="button" class="sgd" data-cc-unwait="${id}"${busy ? " disabled" : ""}>Take the tap back</button><button type="button" class="sgd" data-cc-dismiss="${id}"${busy ? " disabled" : ""}>Dismiss</button></div>`;
+      else h += `<div class="sgact"><button type="button" class="sgo${ccWaits(r) ? " soft" : ""}" data-cc-run="${id}"${busy ? " disabled" : ""}>${busy ? "Checking\u2026" : ccWaits(r) ? `Run when ${esc(ccCond(r))}` : "Run\u2026"}</button>`
         + `<button type="button" class="sgd" data-cc-dismiss="${id}"${busy ? " disabled" : ""}>Dismiss</button></div>`;
     } else if (r.status === "running") h += `<div class="sgs"><span>&#9679; Running since ${sgHM(r.claimed_t)}</span></div>`;
     else {
-      const o = cc.out.has(r.id);
-      h += `<div class="sgs ${r.status === "done" ? "ok" : "bad"}"><span>&#9679; ${r.status === "done" ? "Done" : "Failed"} ${sgHM(r.done_t)}</span></div><div class="sgw">${esc(r.result)}${r.told === true ? ` ${esc(r.session_name || r.by)} was told.` : r.told === false ? ` ${esc(r.session_name || r.by)} could not be told.` : ""}</div>`
+      const o = cc.out.has(r.id), ok = r.status === "done";
+      h += `<div class="sgs ${ok ? "ok" : "bad"}"><span>${ok ? "&#10003; Ran" : "&#10007; Failed"} ${sgHM(r.done_t)}${r.exit == null ? "" : ` &middot; exit ${r.exit}`}</span>${r.has_output ? `<a href="/api/command-output/${id}" target="_blank" rel="noopener">full output</a>` : ""}</div>`
+        + `<div class="sgw">${esc(r.result)}${r.told === true ? ` ${esc(r.session_name || r.by)} was told.` : r.told === false ? ` ${esc(r.session_name || r.by)} could not be told.` : ""}</div>`
+        + (r.first && !String(r.result).startsWith(r.first) ? `<pre class="sgp open">${esc(r.first)}</pre>` : "")
         + (r.out ? `<button type="button" class="sgr" data-cc-out="${id}">${o ? "Hide the output" : "See the output"}</button>${o ? `<pre class="sgp open ccf">${esc(r.out)}</pre>` : ""}` : "")
         + `<div class="sgact"><button type="button" class="sgd" data-cc-dismiss="${id}">Dismiss</button></div>`;
     }
     return h + "</div>";
   }
+  function ccJob(j) {
+    const id = esc(j.id), busy = cc.busy.has(j.id);
+    let h = `<div class="sgc" data-cc="${id}"><div class="sgw">filed by ${esc(ccWho(j))}, ${sgHM(j.created)} &middot; a held job &middot; in <span class="pl">${esc(j.dir)}</span></div><pre class="sgp open">${esc(j.text)}</pre>`
+      + ccDl([["Does", j.does], ["Risk", j.risk, "r"], ["Program", j.program]]);
+    if (j.status === "ready") {
+      h += j.scripts.map((x) => `<div class="sgw">${esc(x.path)}${x.text == null ? ` &middot; ${esc(x.sha)}: not shown` : ""}</div>${x.text == null ? "" : `<pre class="sgp open ccf">${esc(x.text)}</pre>`}`).join("");
+      if (j.error) h += `<div class="sgs bad"><span>It cannot be started: ${esc(j.error)}</span></div>`;
+      else h += `<div class="sgw">It runs as written: what a script calls or reads is not shown here.</div>`
+        + `<div class="sgact"><button type="button" class="sgo" data-cc-start="${id}"${busy ? " disabled" : ""}>${busy ? "Checking\u2026" : "Start\u2026"}</button></div>`;
+      h += `<div class="sgw">To drop it, cancel the held job ${id} under Jobs.</div>`;
+    } else if (j.status === "running") h += `<div class="sgs"><span>&#9679; Running &middot; ${esc(j.state)}</span><a href="/api/log/${id}" target="_blank" rel="noopener">full output</a></div>` + (j.first ? `<pre class="sgp open">${esc(j.first)}</pre>` : "");
+    else {
+      const ok = j.status === "done";
+      h += `<div class="sgs ${ok ? "ok" : "bad"}"><span>${ok ? "&#10003; Ran" : "&#10007; " + esc(j.state)} ${j.done_t ? sgHM(j.done_t) : ""}${j.exit == null ? "" : ` &middot; exit ${j.exit}`}</span><a href="/api/log/${id}" target="_blank" rel="noopener">full output</a></div>`
+        + (j.first ? `<pre class="sgp open">${esc(j.first)}</pre>` : "") + (j.note ? `<div class="sgw">${esc(j.note)}</div>` : "")
+        + `<div class="sgact"><button type="button" class="sgd" data-cc-jobdismiss="${id}">Dismiss</button></div>`;
+    }
+    return h + "</div>";
+  }
   function ccDraw() {
-    const shown = cc.cards.filter((r) => r.status !== "dismissed"), n = shown.filter((r) => r.status === "ready").length;
-    const sig = JSON.stringify([shown, [...cc.open.keys()], [...cc.out], [...cc.busy], cc.err]);
+    const shown = ccItems(), n = shown.filter((r) => r.status === "ready").length, all = ccAll();
+    if (cc.sel && !shown.some((r) => r.id === cc.sel)) cc.sel = null;
+    const sig = JSON.stringify([shown, cc.sel, [...cc.open.keys()], [...cc.out], [...cc.busy], cc.copied, cc.err]);
     if (sig === cc.sig) return;   // nothing changed: a scroll or a tap in progress stays
     cc.sig = sig;
-    const el = $("cc-list"), tops = new Map([...el.querySelectorAll(".sgc")].map((c) => [c.dataset.cc, (c.querySelector(".ccf") || {}).scrollTop || 0]));
+    const el = $("cc-list"), tops = [...el.querySelectorAll(".ccf")].map((f) => f.scrollTop);
     el.hidden = !shown.length && !cc.err;
-    el.innerHTML = (shown.length ? `<h2 class="sg-h">${n ? `Commands ready to run &middot; ${n}` : "Commands"}</h2>` + shown.map(ccCard).join("") : "")
-      + (n ? `<p class="sgfoot">A deletion removes exactly the files listed; any other command does only what its lines say. Only your tap starts it.</p>` : "")
+    el.innerHTML = (shown.length ? `<div class="cch"><h2 class="sg-h">At the desk${n ? ` &middot; ${n}` : ""}<small>Only you can run these. Nothing runs until you tap.</small></h2>`
+        + (all.length > 1 ? `<button type="button" class="cca" id="cc-all"${cc.busy.has("all") ? " disabled" : ""}>Run all (${all.length})</button>` : "") + `</div><div class="ccl">${shown.map(ccRow).join("")}</div>` : "")
       + (cc.err ? `<p class="sgfoot" role="alert" style="color:var(--bad)">${esc(cc.err)}</p>` : "");
-    for (const c of el.querySelectorAll(".sgc")) { const f = c.querySelector(".ccf"); if (f) f.scrollTop = tops.get(c.dataset.cc) || 0; }
+    el.querySelectorAll(".ccf").forEach((f, i) => { f.scrollTop = tops[i] || 0; });
   }
   async function ccLoad() {
     try {
       const r = await fetch("/api/commands", { cache: "no-store" });
       if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
-      const was = new Map(cc.cards.map((x) => [x.id, x.effect && x.effect.hash]));
-      cc.cards = (await r.json()).cards; cc.err = "";
+      const was = new Map(cc.cards.map((x) => [x.id, x.effect && x.effect.hash])), d = await r.json();
+      cc.cards = d.cards; cc.jobs = d.jobs || []; cc.err = "";
       for (const x of cc.cards) if (was.has(x.id) && was.get(x.id) !== (x.effect && x.effect.hash)) cc.open.delete(x.id);   // a new list: the opened one is out of date
-    } catch (e) { cc.err = "The command cards could not be read: " + e.message; }
+    } catch (e) { cc.err = "The desk commands could not be read: " + e.message; }
     ccDraw();
   }
   document.addEventListener("click", async (ev) => {
-    const t = ev.target.closest("[data-cc-run], [data-cc-dismiss], [data-cc-files], [data-cc-out]");
+    const t = ev.target.closest("[data-cc-row], [data-cc-run], [data-cc-dismiss], [data-cc-files], [data-cc-out], [data-cc-copy], [data-cc-ran], [data-cc-unwait], [data-cc-start], [data-cc-jobdismiss], #cc-all");
     if (!t) return;
-    const d = t.dataset, id = d.ccRun || d.ccDismiss || d.ccFiles || d.ccOut, r = cc.cards.find((x) => x.id === id);
+    const d = t.dataset;
+    if (d.ccRow) { cc.sel = cc.sel === d.ccRow ? null : d.ccRow; cc.copied = null; ccDraw(); return; }
+    if (t.id === "cc-all") {
+      if (cc.busy.has("all")) return;
+      try {
+        const list = ccAll(), cards = await Promise.all(list.map(async (r) => ({ id: r.id, shown: await ccShown(r) })));   // what each card shows now, before the question
+        if (!(await ask(`Run these ${list.length} commands?`, list.map((r, i) => `${i + 1}. ${r.title}: ${r.effect ? `delete ${ccWhat(r.effect)}, ${ccSize(r.effect.bytes)}` : r.text}`).join("\n") + "\nIn this order; it stops at the first that fails. A deletion can't be undone.", "Run all", true))) return;
+        cc.busy.add("all"); ccDraw();
+        await sgPost("/api/command/run-all", { cards }, true);
+      } catch (e) { toast("Not done: " + e.message); }
+      cc.busy.delete("all");
+      await ccLoad(); return;
+    }
+    const id = d.ccRun || d.ccDismiss || d.ccFiles || d.ccOut || d.ccCopy || d.ccRan || d.ccUnwait || d.ccStart || d.ccJobdismiss, r = ccItems().find((x) => x.id === id);
     if (!r || cc.busy.has(id)) return;
     if (d.ccOut) { if (cc.out.has(id)) cc.out.delete(id); else cc.out.add(id); ccDraw(); return; }
     if (d.ccFiles && cc.open.has(id)) { cc.open.delete(id); ccDraw(); return; }
+    if (d.ccCopy) {
+      try { await navigator.clipboard.writeText(r.text); cc.copied = id; } catch (e) { cc.copied = null; toast("Not copied: the browser refused the clipboard. Select the text and copy it."); }
+      ccDraw(); return;
+    }
     try {
       if (d.ccFiles) {
         const a = await fetch(`/api/command-files/${encodeURIComponent(id)}`, { cache: "no-store" });
@@ -5068,11 +5159,24 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
         ccDraw(); return;
       }
       if (d.ccRun) {
-        const e = r.effect, shown = await ccShown(r);   // what the card shows now, before the question: a change while it is open is refused
-        if (!(await ask(e ? `Delete ${ccWhat(e)}?` : "Run this command?", e ? `${ccSize(e.bytes)} in ${e.base}. This can't be undone.` : `${r.text}\nin ${r.dir}${r.to ? `\nto ${r.to}` : ""}\n${r.does.join("\n")}`, e ? "Delete files" : "Run", true))) return;
+        const e = r.effect, wait = ccWaits(r), shown = await ccShown(r);   // what the card shows now, before the question: a change while it is open is refused
+        const what = e ? `${ccSize(e.bytes)} in ${e.base}. This can't be undone.` : `${r.text}\nin ${r.dir}${r.to ? `\nto ${r.to}` : ""}\n${r.does.join("\n")}`;
+        if (!(await ask(wait ? `Run it when ${ccCond(r)}?` : e ? `Delete ${ccWhat(e)}?` : "Run this command?", wait ? `It then runs by itself, without another tap, if it is still what this card shows.\n${e ? `Deletes ${ccWhat(e)}: ` : ""}${what}` : what, wait ? "Run when free" : e ? "Delete files" : "Run", true))) return;
         cc.busy.add(id); ccDraw();
-        await sgPost("/api/command/run", { id, shown }, true);
-      } else { cc.busy.add(id); ccDraw(); await sgPost("/api/command/dismiss", { id }); }
+        await sgPost("/api/command/run", { id, shown, wait }, true);
+      } else if (d.ccStart) {
+        const shown = await ccJobShown(r);
+        if (!(await ask("Start this command?", `${r.text}\nin ${r.dir}\n${r.does}\nRisk: ${r.risk}\nIt runs as written and can't be undone from here.`, "Start", true))) return;
+        cc.busy.add(id); ccDraw();
+        await sgPost("/api/command/start", { id, shown }, true);
+      } else if (d.ccRan) {
+        if (!(await ask("You ran it yourself?", `${r.session_name || r.by} is told that you ran:\n${r.text}`, "I ran it", false))) return;
+        cc.busy.add(id); ccDraw();
+        await sgPost("/api/command/ran", { id }, true);
+      } else {
+        cc.busy.add(id); ccDraw();
+        await sgPost(d.ccUnwait ? "/api/command/wait-off" : d.ccJobdismiss ? "/api/command/job-dismiss" : "/api/command/dismiss", { id });
+      }
     } catch (e) { toast("Not done: " + e.message); }
     cc.busy.delete(id);
     await ccLoad();
