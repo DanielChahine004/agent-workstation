@@ -275,7 +275,7 @@
     "top"
    ],
    "exit": 0,
-   "stdout": "CPU 9% of 9 threads, load 9.9  |  RAM 9U/9U, swap 9U  |  GPU 9% 9U/9U 9°C throttled: power cap\n\nPROJECT                  RUNNING QUEUED PAUSED  CORES     MEM UNMANAGED\nwork                           1      0      0    9.9      9U       9.9\n\nID                PROJECT            BY                   STATE       TIME CORES    MEM THR GPU  WHY\n<ID4>             work               compat               running       9s   9.9     9U  22      compat capture\n",
+   "stdout": "CPU 9% of 9 threads, load 9.9  |  RAM 9U/9U, swap 9U  |  GPU 9% 9U/9U 9°C\n\nPROJECT                  RUNNING QUEUED PAUSED  CORES     MEM UNMANAGED\nwork                           1      0      0    9.9      9U       9.9\n\nID                PROJECT            BY                   STATE       TIME CORES    MEM THR GPU  WHY\n<ID4>             work               compat               running       9s   9.9     9U  22      compat capture\n",
    "stderr": ""
   },
   {
@@ -638,7 +638,7 @@
     "top"
    ],
    "exit": 0,
-   "stdout": "CPU 9% of 9 threads, load 9.9  |  RAM 9U/9U, swap 9U  |  GPU 9% 9U/9U 9°C throttled: power cap\n\nPROJECT                  RUNNING QUEUED PAUSED  CORES     MEM UNMANAGED\n\nID                PROJECT            BY                   STATE       TIME CORES    MEM THR GPU  WHY\n",
+   "stdout": "CPU 9% of 9 threads, load 9.9  |  RAM 9U/9U, swap 9U  |  GPU 9% 9U/9U 9°C\n\nPROJECT                  RUNNING QUEUED PAUSED  CORES     MEM UNMANAGED\n\nID                PROJECT            BY                   STATE       TIME CORES    MEM THR GPU  WHY\n",
    "stderr": ""
   },
   {
