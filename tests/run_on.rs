@@ -1073,6 +1073,7 @@ const DROPPABLE_SSH: &str = r####"#!/bin/bash
 opts=; while [ "$1" = -o ]; do opts="$opts $2"; shift 2; done
 export HOME="$(cat "$(dirname "$0")/homes/$1")"; shift
 lost() { echo 'ssh: connect to host: No route to host' >&2; exit 255; }
+dropped() { echo 'client_loop: send disconnect: Broken pipe' >&2; exit 255; }
 [ ! -e "$HOME/no_link" ] || lost
 [ ! -e "$HOME/no_fetch" ] || case "$*" in "rsync "*) lost ;; esac
 # what a call that follows the run may meet, and what the call that starts it may meet
@@ -1083,20 +1084,23 @@ if [ -n "$id" ]; then
     # ssh has ended and its output is still coming, for longer than the 5 s a silent pipe is given
     [ ! -e "$HOME/slow_tail" ] || { printf '### job-link %s %s\n' "$id" reached "$id" running >&2; (for i in $(seq 16); do sleep 0.5; echo "slow $i"; done; echo "### job-link $id exit 0" >&2) & exit 0; }
 elif [ -e "$HOME/drop_start" ]; then
-    case "$*" in *"setsid nohup"*) bash -c "$*" > /dev/null 2>&1 < /dev/null & sleep 1; lost ;; esac
+    case "$*" in *"setsid nohup"*) bash -c "$*" > /dev/null 2>&1 < /dev/null & sleep 1; dropped ;; esac
+elif [ -e "$HOME/start_unanswered" ]; then
+    case "$*" in *"setsid nohup"*) dropped ;; esac
 fi
+[ -z "$id" ] || [ ! -e "$HOME/start_unanswered" ] || dropped
 case "$*" in *"setsid nohup"*) echo "$opts" >> "$HOME/run_opts"; [ -n "$(printf %s "$*" | grep -F "JOB_FOLLOW_ONLY=1;")" ] || [ ! -e "$HOME/refuse_run" ] || lost ;; *) exec bash -c "$*" ;; esac
 # a call that never answers
 [ ! -e "$HOME/hang" ] || exec sleep 1000
 setsid bash -c "$*" & p=$!
 trap 'kill -KILL -- -$p 2>/dev/null; exit 143' TERM INT
 while kill -0 $p 2>/dev/null; do
-    [ ! -e "$HOME/no_link" ] || { kill -KILL -- -$p; lost; }
+    [ ! -e "$HOME/no_link" ] || { kill -KILL -- -$p; dropped; }
     sleep 0.05
 done
 wait $p; c=$?
 # the link breaks after the run's last line arrived, before ssh returns its status
-[ ! -e "$HOME/late_drop" ] || lost
+[ ! -e "$HOME/late_drop" ] || dropped
 exit $c
 "####;
 
@@ -1241,8 +1245,7 @@ fn a_255_before_the_run_started_or_from_the_run_itself_fails_as_before() {
     fx.touch("refuse_run");
     let (_, id) = fx.run(&["--on", "node1", "--project", "proj", "--wait"], &["true"]);
     let s = fx.show(&id);
-    // whether it started was not known, so the machine was asked: it has no run
-    assert_eq!((s["state"].as_str(), s["exit"].as_i64(), events(&s)), (Some("failed"), Some(255), vec!["dropped", "not-found"]), "{s}");
+    assert_eq!((s["state"].as_str(), s["exit"].as_i64(), s.get("link")), (Some("failed"), Some(255), None), "{s}");
     std::fs::remove_file(fx.remote.join("refuse_run")).unwrap();
     let (_, id) = fx.run(&["--on", "node1", "--project", "proj", "--wait"], &["exit 255"]);
     let s = fx.show(&id);
@@ -1434,7 +1437,6 @@ fn a_link_that_drops_before_the_start_is_confirmed_is_asked_and_not_recorded_fai
     fx.touch("drop_start");
     let (o, id) = fx.run(&["--on", "node1", "--project", "proj"], &["until [ -e \"$HOME/go\" ]; do sleep 0.05; done"]);
     assert!(o.status.success(), "{}", text(&o.stderr));
-    fx.wait_log(&id, "following the run already started");
     let mut s = fx.wait_state(&id, "running");
     // `running` is also the state before the drop is seen
     for _ in 0..80 {
@@ -1484,4 +1486,58 @@ fn each_line_of_the_runs_log_is_written_once_however_often_the_link_drops() {
     for want in ["up", "second", "third"] {
         assert_eq!(log.lines().filter(|l| *l == want).count(), 1, "{want}: {log}");
     }
+}
+
+/// The start got no answer and none comes: a mistyped node or a VPN that stays down must not hold the queue for `link_lost_for`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_that_is_never_answered_fails_after_the_short_bound_with_sshs_own_words() {
+    let mut fx = Fx::droppable("startmute", "1h");
+    fx.env.push(("JOBRS_TEST_LINK_START", "2".into()));
+    fx.touch("start_unanswered");
+    let (o, id) = fx.run(&["--on", "node1", "--project", "proj"], &["true"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let s = fx.wait_state(&id, "failed");
+    let note = s["note"].as_str().unwrap();
+    assert!(note.contains("Broken pipe") && note.contains("not known"), "{s}");
+    assert_eq!((s["exit"].as_i64(), events(&s)), (Some(255), vec!["dropped", "gave-up"]), "{s}");
+}
+
+/// ssh that never connected started nothing: the job fails at once.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_whose_connection_was_never_made_fails_at_once() {
+    let mut fx = Fx::droppable("startrefused", "1h");
+    fx.touch("refuse_run");
+    let (o, id) = fx.run(&["--on", "node1", "--project", "proj"], &["true"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let s = fx.wait_state(&id, "failed");
+    assert_eq!((s["exit"].as_i64(), s.get("link")), (Some(255), None), "{s}");
+    assert!(fx.logs(&id).contains("No route to host"));
+}
+
+/// Once the run is seen going, `link_lost_for` counts, not the short bound of an unanswered start.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_seen_going_after_an_unanswered_start_is_waited_for_past_the_short_bound() {
+    let mut fx = Fx::droppable("startseen", "1h");
+    fx.env.push(("JOBRS_TEST_LINK_START", "3".into()));
+    fx.touch("drop_start");
+    let (o, id) = fx.run(&["--on", "node1", "--project", "proj"], &["until [ -e \"$HOME/go\" ]; do sleep 0.05; done"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    // the follower has seen the run going (`running` alone is also the state before the drop is seen)
+    for _ in 0..80 {
+        if events(&fx.show(&id)).contains(&"reattached") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    assert_eq!(events(&fx.show(&id)), ["dropped", "reattached"]);
+    fx.touch("no_link");
+    fx.wait_state(&id, "link-lost");
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    assert_eq!(fx.show(&id)["state"], "link-lost");
+    fx.link_up();
+    fx.touch("go");
+    fx.wait_state(&id, "done");
 }

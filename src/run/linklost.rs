@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 pub const KEY: &str = "link";
 /// ssh's exit code for its own errors.
 pub const SSH_ERROR: i64 = 255;
+/// How long a start that got no answer is asked about before the job fails: ssh broke off before the machine's first line, so
+/// the run may or may not have started. `link_lost_for` counts only once the run has been seen started or going.
+pub const START_UNKNOWN_FOR: Duration = Duration::from_secs(180);
 /// Events kept in a record.
 const KEEP_EVENTS: usize = 50;
 
@@ -77,9 +80,11 @@ pub enum Logged {
 pub fn logged(log: &std::path::Path, run_id: &str) -> Result<Logged> {
     let read = |e| Error::io("read", log, e);
     let mut lines = BufReader::new(std::fs::File::open(log).map_err(read)?);
-    let (mut line, mut reached) = (Vec::new(), false);
+    let (mut line, mut reached, mut never) = (Vec::new(), false, false);
     while lines.read_until(b'\n', &mut line).map_err(read)? > 0 {
-        match said(&String::from_utf8_lossy(&line), run_id) {
+        let text = String::from_utf8_lossy(&line);
+        never |= never_connected(&text);
+        match said(&text, run_id) {
             Some(Said::Reached) => reached = true,
             Some(Said::Exit(c)) => return Ok(Logged::Ended(c)),
             Some(Said::NotFound) => return Ok(Logged::Not),
@@ -88,7 +93,20 @@ pub fn logged(log: &std::path::Path, run_id: &str) -> Result<Logged> {
         }
         line.clear();
     }
-    Ok(if reached { Logged::MayGoOn } else { Logged::Unknown })
+    Ok(match (reached, never) {
+        (true, _) => Logged::MayGoOn,
+        (false, true) => Logged::Not,
+        (false, false) => Logged::Unknown,
+    })
+}
+
+/// Whether a line is ssh saying it never got a connection to run anything on: no such name, no TCP connection, or no login.
+fn never_connected(line: &str) -> bool {
+    let line = line.trim_end();
+    line.starts_with("ssh: Could not resolve hostname ")
+        || line.starts_with("ssh: connect to host")
+        || line.starts_with("Connection timed out during banner exchange")
+        || line.contains(": Permission denied (")
 }
 
 /// One thing that happened to the link, with its time.
@@ -249,6 +267,8 @@ struct Follow<'a, 'c> {
     run_id: &'a str,
     on: &'a str,
     link: LinkRecord,
+    /// Seconds after `link.dropped_at` at which the job gives up.
+    give_up_s: f64,
 }
 
 impl Follow<'_, '_> {
@@ -310,9 +330,9 @@ impl Follow<'_, '_> {
         let (mut early_out, mut early_err) = (Vec::new(), Vec::new());
         let (mut line, mut end, mut running) = (Vec::new(), None, false);
         let mut exited: Option<(i64, Instant)> = None;
-        // until the machine answers, the attempt has `link_reach`, and no longer than is left of `link_lost_for`
+        // until the machine answers, the attempt has `link_reach`, and no longer than is left before the job gives up
         let started = Instant::now();
-        let left = self.ctx.cfg.link_lost_for.limit.as_secs_f64() - (when::now() - self.link.dropped_at);
+        let left = self.give_up_s - (when::now() - self.link.dropped_at);
         let limit = if left > 0.0 { self.ctx.cfg.link_reach.min(Duration::from_secs_f64(left)) } else { self.ctx.cfg.link_reach };
         let (mut heard, mut timed_out) = (Instant::now(), false);
         loop {
@@ -436,7 +456,14 @@ pub fn follow(ctx: &Ctx, id: &str, run_id: &str, rec: &JobRecord, start: Start, 
     let lost_for = &ctx.cfg.link_lost_for;
     let mut seam = Seam::of(&ctx.state.log_path(id), run_id)?;
     let mut start = start;
-    let mut f = Follow { ctx, id, run_id, on: on_name, link: LinkRecord::default() };
+    // what ssh said as it broke off, for a job that ends without ever hearing from the machine
+    let said_by_ssh = last_words(&ctx.state.log_path(id))?;
+    let short = ctx.cfg.link_start.min(lost_for.limit);
+    let give_up = |start: Start| match start {
+        Start::Seen => lost_for.limit,
+        Start::Unknown => short,
+    };
+    let mut f = Follow { ctx, id, run_id, on: on_name, link: LinkRecord::default(), give_up_s: give_up(start).as_secs_f64() };
     f.drop_now(match start {
         Start::Seen => "the run there goes on and will be followed again",
         Start::Unknown => "before the machine answered: it will be asked whether the run started",
@@ -447,7 +474,8 @@ pub fn follow(ctx: &Ctx, id: &str, run_id: &str, rec: &JobRecord, start: Start, 
         if stop.is_set() {
             return Ok(Followed { rc: SSH_ERROR, fault: None });
         }
-        let over = when::now() - f.link.dropped_at > lost_for.limit.as_secs_f64();
+        f.give_up_s = give_up(start).as_secs_f64();
+        let over = when::now() - f.link.dropped_at > f.give_up_s;
         // the machine is asked once more before giving up, whatever the VPN reading says
         if Instant::now() < next && !over {
             std::thread::sleep(ctx.timing.child_poll);
@@ -466,6 +494,7 @@ pub fn follow(ctx: &Ctx, id: &str, run_id: &str, rec: &JobRecord, start: Start, 
         let (came, running) = f.attempt(&cmd, cwd, env, &mut seam, stop)?;
         if running {
             start = Start::Seen;
+            f.give_up_s = give_up(start).as_secs_f64();
         }
         match came {
             Attempt::Open(why) => {
@@ -473,13 +502,13 @@ pub fn follow(ctx: &Ctx, id: &str, run_id: &str, rec: &JobRecord, start: Start, 
                 // the clock starts again only from a time the run was seen going
                 if running {
                     f.drop_now("the run there goes on and will be followed again")?;
-                } else if over || when::now() - f.link.dropped_at >= lost_for.limit.as_secs_f64() {
+                } else if over || when::now() - f.link.dropped_at >= f.give_up_s {
                     f.mark(Some(What::GaveUp), None)?;
-                    let may = match start {
-                        Start::Seen => format!("the run may still be going on {on_name}"),
-                        Start::Unknown => format!("whether the run started on {on_name} is not known"),
+                    let why = match start {
+                        Start::Seen => format!("link lost for {}; the run may still be going on {on_name}: job reattach {id}", lost_for.text),
+                        Start::Unknown => format!("{said_by_ssh}; no answer from {on_name} in {:.0} s, so whether the run started there is not known: job reattach {id}", short.as_secs_f64()),
                     };
-                    return Ok(Followed { rc: SSH_ERROR, fault: Some(format!("link lost for {}; {may}: job reattach {id}", lost_for.text)) });
+                    return Ok(Followed { rc: SSH_ERROR, fault: Some(why) });
                 }
             }
             Attempt::Ended(exit) => {
@@ -501,6 +530,20 @@ pub fn follow(ctx: &Ctx, id: &str, run_id: &str, rec: &JobRecord, start: Start, 
             Attempt::Stopped => return Ok(Followed { rc: SSH_ERROR, fault: None }),
         }
     }
+}
+
+/// The last line of a job's log that is neither a heading of the job's own nor empty.
+fn last_words(log: &std::path::Path) -> Result<String> {
+    let read = |e| Error::io("read", log, e);
+    let mut last = None;
+    for line in BufReader::new(std::fs::File::open(log).map_err(read)?).split(b'\n') {
+        let line = String::from_utf8_lossy(&line.map_err(read)?).trim().to_string();
+        if !line.is_empty() && !line.starts_with("###") {
+            last = Some(line);
+        }
+    }
+    // fallback: an ssh that broke off without a word is said to have
+    Ok(last.unwrap_or_else(|| "ssh ended with 255 and said nothing".into()))
 }
 
 /// `--fetch` after a run that ended with `exit`. A link that fails leaves the job `link-lost`, its exit code kept, and the fetch is
@@ -528,7 +571,7 @@ pub fn fetch(ctx: &Ctx, id: &str, rec: &JobRecord, exit: i64, state: &str, note:
                 // fallback: a job whose link never dropped before has no link record yet
                 let link = LinkRecord::of(&ctx.state.read_job(id)?)?.unwrap_or_default();
                 let on_name = rec.str("on").ok_or_else(|| Error::Record(format!("{id}: record has no `on`")))?;
-                let mut f = Follow { ctx, id, run_id: id, on: on_name, link };
+                let mut f = Follow { ctx, id, run_id: id, on: on_name, link, give_up_s: lost_for.limit.as_secs_f64() };
                 f.link.run_exit = Some(exit);
                 f.drop_now(&format!("the run ended with exit {exit}; its files will be fetched once the link is back"))?;
                 f

@@ -129,6 +129,9 @@ pub struct Config {
     /// How long an attempt may take to reach the machine before it is ended: ssh's `ConnectTimeout` and 30 s for the machine's
     /// login shell and shared disk. Tests only may shorten it (`JOBRS_TEST_LINK_REACH`, seconds).
     pub link_reach: std::time::Duration,
+    /// How long a start that got no answer is asked about ([`crate::run::linklost::START_UNKNOWN_FOR`]). Tests only may shorten it
+    /// (`JOBRS_TEST_LINK_START`, seconds).
+    pub link_start: std::time::Duration,
     /// The `ServerAlive` probes of an `--on` run's ssh calls (`ssh_alive_interval` seconds, `ssh_alive_count`).
     pub ssh_alive: crate::run::on::SshAlive,
     /// Each job waiting on this PC records why it would not move to the cluster (`[autoon] reasons`, default true;
@@ -558,6 +561,11 @@ impl Config {
                 Some(s) => s.parse().ok().and_then(|x| std::time::Duration::try_from_secs_f64(x).ok()).ok_or_else(|| Error::Config(format!("JOBRS_TEST_LINK_REACH: not a number of seconds: {s:?}")))?, // fallback: an unreadable number is the error
                 // fallback: the connect limit and the machine's start, unless a test shortens it
                 None => std::time::Duration::from_secs(crate::run::on::CONNECT_TIMEOUT_S + 30),
+            },
+            link_start: match env_nonempty(env, "JOBRS_TEST_UNITS").and_then(|_| env_nonempty(env, "JOBRS_TEST_LINK_START")) {
+                Some(s) => s.parse().ok().and_then(|x| std::time::Duration::try_from_secs_f64(x).ok()).ok_or_else(|| Error::Config(format!("JOBRS_TEST_LINK_START: not a number of seconds: {s:?}")))?, // fallback: an unreadable number is the error
+                // fallback: the fixed bound, unless a test shortens it
+                None => crate::run::linklost::START_UNKNOWN_FOR,
             },
             ssh_alive: {
                 let d = crate::run::on::SshAlive::default();
