@@ -95,16 +95,20 @@ phone / dashboard tap ─► dashboard (WSL) writes vpn-token, runs  workstation
   on a platform type that has no hand-over call, so the call cannot be reached (doc tests that do not compile show it). `vpn.toml` needs no
   `handoff_pattern` for it (it is how one is learned). The link becomes a **shape** and is dropped at once: it is never written to the state
   file, record, stdout, stderr or a temp file (Chrome's own profile is Chrome's). The shape goes to `vpn-shape.json` beside the state file and
-  the state ends `inspected` (`do` names the file). The shape keeps the scheme and host; each path segment and each query key name as text only
-  if it looks like a word (`[A-Za-z0-9._-]` or `_` for a key, at most 32 characters, not all digits/hex from 8 characters, at most 2 digits, not a
-  mix of upper case, lower case and digits), else as `<kind,length>`; each value as `<kind,length>` (`digits|hex|base64ish|hostname|path|other`),
-  except a host name equal to the portal's or the link's own host. It also keeps key order and repeats, and how the link arrived: `direct`,
-  `redirect` (302) or `new_target`. The shape file also holds the scheme's Windows handler: `HKCR\<scheme>\shell\open\command` (read only): the
-  program, whether `%1` is in double quotes, and the whole command line. Before every real hand-over the same check runs; a handler that does not
+  the state ends `inspected` (`do` names the file). The shape writes **nothing of the link but what the config names**: the scheme; the host only if it is the portal's host or a host
+  the config names (the portal, a sign-in origin, the start page), else `<kind,length>`; a port only if it is digits; a path segment or key name
+  only if it is in `inspect_words` (a list in `vpn.toml`; empty by default, so every one is `<kind,length>`); every value as `<kind,length>`
+  (`digits|hex|base64ish|hostname|path|other`). A link with no `//` writes no literal host. It keeps key order and repeats, and how the link
+  arrived: `direct` or `redirect` (302). **List in `inspect_words` only the words F5's public documentation names**, and **read `vpn-shape.json`
+  before you share it**: the file's first key and the status line's `do` say so. For each main document from button 1 to the link it also lists
+  the number of frames and each frame's origin as `same-origin`, `signin` or `<other>` (no content, no hosts). The shape file also holds the
+  scheme's Windows handler: the one Windows will use (`UserChoice`, else `HKCU\Software\Classes\<scheme>`, else `HKCR\<scheme>`; read only), as
+  the program's file name (not its folder), whether `%1` is in double quotes, and which of the three it was found in; not its path or command
+  line. Before every real hand-over the same check runs on that handler; one that does not
   put `%1` in double quotes refuses it (state `failed`, step `client`). The shape file also has `pattern`: a `handoff_pattern` that this very link
   matches (see "The link"), made only of what the shape keeps and, for each value, a class and a length range (about 3/4 to 5/4 of the length
-  seen, plus one); or `null` with `pattern_note` saying why there is none (a path segment or key name that is not a plain word, a value that
-  is empty or has a character the format cannot hold, a fragment). **It is never taken by itself**: the user reviews it, and puts it in
+  seen, plus one); or `null` with `pattern_note` saying why there is none (a host the config does not name, a path segment or key name that is not in `inspect_words`, a value that
+  is empty, starts with `-` or has a character the format cannot hold, a fragment). **It is never taken by itself**: the user reviews it, and puts it in
   `vpn.toml` by hand.
 - `vpn status`: one JSON line from `vpn-state.json`; every field always present: `state` (`idle|running|handed_over|failed|sign_in_needed|refused|inspected`),
   `step` (`open|okta|tunnel|start|client|check|null`), `since`, `handed_over_at`, `ends_at` (`handed_over_at` + 36000), `error`, `do`, `run`.
@@ -137,7 +141,8 @@ phone / dashboard tap ─► dashboard (WSL) writes vpn-token, runs  workstation
     none. It fixes the scheme (`handoff_scheme`), the host, the exact path and the exact keys, each once, in order. For each key, a literal
     value, `@host` (a host value: compared in lower case, any `%` refused), or a value shape `[class:min-max]`: one class of `digits` `[0-9]`,
     `hex` `[0-9a-f]`, `alnum` `[A-Za-z0-9]`, `token` `[A-Za-z0-9_-]`, with a length of 1 to 512. A missing, extra, repeated or reordered key
-    refuses the link. Nothing is decoded: no value or path can hold `% & ; = @ # ? /` (raw or encoded), so a real link whose values need one of
+    refuses the link. A value never starts with `-` (in any class). The host is compared in lower case and the link handed over is the
+    lower-cased form that was checked. Nothing is decoded: no value or path can hold `% & ; = @ # ? /` (raw or encoded), so a real link whose values need one of
     them is not covered by this format, and `vpn inspect` then gives no pattern for it. At most 2048 bytes. A made-up example, as one line of
     `vpn.toml`:
     `handoff_pattern = "f5-vpn://vpn.example.invalid/connect/start?server=@vpn.example.invalid&sid=[hex:20-32]&n=[digits:1-3]&mode=plain"`.
@@ -152,8 +157,12 @@ phone / dashboard tap ─► dashboard (WSL) writes vpn-token, runs  workstation
     with a fixed text, and the window is closed; from button 1 the main frame commits only documents on `portal_origin` or a `signin_origins` origin
     (`about:blank`, `blob:` and `data:` documents are not), and a commit anywhere else fails the run as soon as its event is read, even if the page is
     back by the next poll; a redirect chain toward the link with any hop off `portal_origin` is refused (from `Network.requestWillBeSent` and its
-    `redirectResponse`). **2. No frame from another origin**: no frame in the page, from the events when the link comes and from `Page.getFrameTree`
-    read after it, may have an origin other than `portal_origin`; if one does, the link is refused. **3. The full pattern** above. Besides, exactly
+    `redirectResponse`). **2. No frame from another origin, at any time in this document**: frames belong to the main document that is current, and are dropped
+    at each main-frame commit (Chrome runs with `--disable-features=BackForwardCache`, so an old page is not kept with its frames). A frame
+    from another origin, or an out-of-process `iframe` target, sets a flag for the document; the flag is never cleared until the next
+    main-frame commit, so a link while it is set is refused even if the frame has gone. `Page.getFrameTree`, read after the link, is checked too.
+    An event of the kinds these rules read (a request, a navigation, a frame or target event) that is over 256 KB is not dropped unread: the run fails
+    with a fixed text, because a redirect chain not seen whole is not clean. **3. The full pattern** above. Besides, exactly
     one link: a different second link, before, with or after it (a 1 ms flood, say), fails the run; the same link twice is one.
     **What is left.** With those three, a foreign page can at most cause a link of the portal's own shape to the configured host. The one harm
     that stays possible is **a session code that is not the user's**: it could sign the user in to the same VPN server under another session.
@@ -162,7 +171,7 @@ phone / dashboard tap ─► dashboard (WSL) writes vpn-token, runs  workstation
     origin (the start page may pass through others); only a second tab is a fault then. **From button 1**, a commit of the top document on an origin
     that is neither `portal_origin` nor a `signin_origins` one (or on `about:`, `blob:`, `data:`) fails the run as `failed` ("the VPN page moved to a
     page that is not on the VPN site or a sign-in site"), judged from Chrome's events as they arrive, not from where the page is at a poll; on a
-    `signin_origins` origin it only waits and presses and types nothing. A build for tests (`--features test-pages`, never a release build, and no
+    `signin_origins` origin it only waits and presses and types nothing (see "Sign-in needed"). A build for tests (`--features test-pages`, never a release build, and no
     environment variable except for the one test below) may also take `http` and `file`. A test-only switch, `WORKSTATION_HELPER_TEST_ALLOW_POPUPS`,
     exists only in a `test-pages` build and starts Chrome with its pop-up blocker off, to show the run refusing a window.
   - *Page data.* Every script runs in an isolated world, so a page that replaces built-ins cannot reach it. Only fixed texts reach the state file and the
@@ -181,7 +190,9 @@ phone / dashboard tap ─► dashboard (WSL) writes vpn-token, runs  workstation
     slow start page (a 12 s page is fine) and the close each get what is left of it (a close gets at least 2 s, so the run's end does not leave
     Chrome behind; the ask and the wait for the process share that limit, so a close ends within the run's end plus 2 s). A certificate error on any load ends the run as `failed`. If `Browser.close` is not answered in time, Chrome's process is ended
     by its handle. Each step also has its own limit (300 s for the first button, 60 s for each later step).
-    The call to Windows (ShellExecute) runs on a thread with a 10 s limit; if it does not return, the run fails with a fixed text.
+    The call to Windows (ShellExecute) runs on a thread with a limit of 10 s, and no more than the run has left of its 300 s. If it does not
+    return, the state is `handed_over` with the error "the VPN client may have been opened" (Windows may have opened it); the 10 minute wait
+    stays. The state write after a hand-over is tried three times; if all fail, the record says so.
   - *`vpn status` and `vpn start` together.* `status` takes the run lock, reads the state again under it, and keeps the lock through any write, so
     a worker that finished between status's first read and its lock is not marked failed. `start` tries the lock again for up to 2 s (every
     100 ms) before it decides a run is going, so a status poll that holds the lock for a moment is not taken for one. A start that has the lock
@@ -192,8 +203,24 @@ phone / dashboard tap ─► dashboard (WSL) writes vpn-token, runs  workstation
     the lost-context cap (more than 20 lost script contexts, with nothing handed over).
   - *A record that cannot be written after the hand-over* does not change `handed_over` to `failed`: the state stays `handed_over` and its `error`
     says "the record could not be written".
-- **Sign-in needed.** The run stops, state `sign_in_needed`, and Chrome is left open (Chrome ends when its
-  pipe closes, so the worker stays until the user closes Chrome; a start meanwhile answers with that state).
+- **Sign-in needed.** A password field on a `signin_origins` origin is **waited on**: the state is `sign_in_needed`, nothing is pressed or typed,
+  and the run keeps watching, so it goes on when the user has signed in and the page is back on the portal. A password field on the portal or on
+  any other origin **stops** the run: state `sign_in_needed`, Chrome open for the user. Either way Chrome never stays open past the run's time (300 s
+  for `vpn start`, 600 s for `vpn inspect`, monotonic): at the limit Chrome is closed, the profile wiped, and the state is `sign_in_needed` if a
+  password field was ever seen, else `failed`. A start meanwhile answers with the state.
+- **The profile** (`vpn-profile\`, the user's decision of 27 Dec: keep the sign-in, wipe the rest). It persists between runs, so a later reconnect
+  needs only the Okta approval. After every run and every inspect, once Chrome's process has ended (asked of its handle), these are deleted: the
+  caches (cache, code cache, GPU and shader caches, Service Worker), History, Visited Links, Top Sites, Sessions, Current and Last Session and Tabs,
+  Network Persistent State, and others that name sites (Favicons, Shortcuts, DIPS, Network Action Predictor, Web Data, `segmentation_platform`);
+  `Preferences` is cut to the helper's own keys. A name that cannot be deleted, or a Chrome that has not ended, is an error in the state and the
+  record. **What stays on disk: `Cookies` (the session cookies of the VPN and sign-in sites), `Local State`, `Preferences` (the helper's keys only)
+  and `Login Data`, which stays empty because the helper never saves a password. The cookies are readable by any program running as the user, as
+  in the normal Chrome.** Before every launch `Preferences` gets `protocol_handler.excluded_schemes.<scheme> = true` (Chrome itself never starts the
+  VPN client, even if "always allow" was once set), every `allowed_origin_protocol_pairs` entry removed, `credentials_enable_service = false` and
+  `profile.password_manager_enabled = false`; Chrome runs with `--disk-cache-size=1 --media-cache-size=1 --disable-features=BackForwardCache`.
+  The helper also refuses to start (state `failed`, a fixed text) if a Chrome policy (`AutoLaunchProtocolsFromOrigins` or `URLAllowlist`, under
+  HKLM or HKCU `Software\Policies\Google\Chrome`, read only) names the scheme. Chrome does not send custom-scheme navigations through the
+  DevTools `Fetch` domain (tried), so the excluded scheme is the guard.
 - **Config**, `%LOCALAPPDATA%\agent-workstation\vpn.toml` (nothing of the university is in this repo; these are placeholders):
 ```toml
 chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
@@ -204,6 +231,7 @@ button2 = "Name of the second button"
 # optional:
 handoff_pattern = "f5-vpn://client-host.example.invalid/connect?server=@client-host.example.invalid&session=[token:16-40]"  # the one link shape to hand over; none: every link refused
 signin_origins = ["https://login.example.invalid"]        # sign-in pages (Okta, say): nothing is pressed there
+inspect_words = []                                        # path segments and key names that vpn inspect may write as they are: F5's public documentation only
 handoff_scheme = "f5-vpn"                                 # the scheme of the VPN client's link (default f5-vpn); a custom scheme only
 headless = false                                          # default false: Chrome is visible at the PC
 ```

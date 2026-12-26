@@ -151,6 +151,21 @@ impl Env {
         std::fs::write(&p, kept.join("\n") + "\n").unwrap();
     }
 
+    /// Chrome with a window, whatever the suite's setting (spec_vpn_fix4.md 4a.1 is tested as the user runs it).
+    fn headed(&self) {
+        let p = self.dir.join("vpn.toml");
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert!(t.contains("headless = true") || t.contains("headless = false"));
+        std::fs::write(&p, t.replace("headless = true", "headless = false")).unwrap();
+    }
+
+    /// The profile as the reviewer left it: "always allow" for the scheme from the portal's origin, as the user's own Chrome would hold it.
+    fn seed_always_allow(&self, port: u16) {
+        let d = self.dir.join("vpn-profile").join("Default");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("Preferences"), format!("{{\"protocol_handler\":{{\"allowed_origin_protocol_pairs\":{{\"http://127.0.0.1:{port}\":{{\"{SCHEME}\":true}}}}}}}}")).unwrap();
+    }
+
     /// Replaces the scheme in the config.
     fn with_scheme(&self, scheme: &str) {
         let p = self.dir.join("vpn.toml");
@@ -462,6 +477,68 @@ fn scenario_signin(c: &Ctx) {
     wait_no_workers(20);
 }
 
+/// Searches the profile for each needle; what is found is printed, and only the Cookies file may hold any (the user's choice).
+fn profile_search(e: &Env, port: u16, label: &str) {
+    let portal = format!("127.0.0.1:{port}");
+    for needle in [SECRET, "f5-vpn-test://", portal.as_str()] {
+        let mut hits = Vec::new();
+        search(&e.dir.join("vpn-profile"), needle, &mut hits);
+        let names: Vec<String> = hits.iter().filter(|h| h.1).map(|h| h.0.strip_prefix(&e.dir).unwrap().display().to_string()).collect();
+        println!("PROFILE SEARCH {label} {needle:?}: {} files searched, found in {names:?}", hits.len());
+        assert!(names.iter().all(|n| n.ends_with("Cookies")), "{needle:?} is in the profile after {label}: {names:?}");
+    }
+    assert!(!e.dir.join("vpn-profile").join("Default").join("History").exists(), "History is still there after {label}");
+}
+
+/// Spec 4a.1, headed: Chrome never starts the VPN client itself. The profile holds "always allow" for the scheme from the portal's
+/// origin; a page asks for the link, in an inspect and with Chrome left alone for 10 s. The stand-in handler must never run.
+fn scenario_chrome_alone(c: &Ctx) {
+    c.reset_opened();
+    // inspect: the page asks for the link at once; Chrome may not run the handler before the helper cancels the navigation
+    let e = Env::new("alone-inspect", c.port, &c.url("tunnel.html", "secret"));
+    e.headed();
+    e.without_link_rules();
+    e.seed_always_allow(c.port);
+    let (code, out, err) = e.run_sub("inspect");
+    assert_eq!(code, 0, "{out}{err}");
+    let s = e.wait_state(&["inspected", "failed"], 90);
+    assert!(s.contains("\"state\":\"inspected\""), "{s}\n{}", e.record());
+    wait_no_workers(20);
+    assert_eq!(c.opened_after_a_while(), "", "Chrome started the handler in an inspect");
+    drop(e);
+    // a page that shows a password field (the run stops, Chrome stays open) and asks for the link 1.5 s later; Chrome is left alone
+    let e = Env::new("alone-wait", c.port, &c.url("tunnel.html", "pwlink"));
+    e.headed();
+    e.seed_always_allow(c.port);
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&["sign_in_needed", "failed"], 60);
+    assert!(s.contains("sign_in_needed"), "{s}\n{}", e.record());
+    let pid = e.chrome_pid();
+    std::thread::sleep(Duration::from_secs(10));
+    assert!(running(pid), "Chrome was left open");
+    assert_eq!(c.opened(), "", "Chrome started the handler by itself, 10 s after the link");
+    Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output().unwrap();
+    wait_gone(pid, 15);
+    wait_no_workers(30);
+}
+
+/// Spec 4a.2: a password field on a sign-in origin is waited on (nothing pressed, nothing typed) and the run goes on when the page comes
+/// back to the portal.
+fn scenario_signin_wait(c: &Ctx) {
+    c.reset_opened();
+    let e = Env::new("signin-wait", c.port, &c.url("tunnel.html", "signinpw"));
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&["sign_in_needed", HANDED, "failed"], 60);
+    println!("STATUS signin-wait first {s}");
+    assert!(s.contains("sign_in_needed"), "the password on the sign-in origin was seen: {s}\n{}", e.record());
+    let s = e.wait_state(&[HANDED, "failed"], 90);
+    assert!(s.contains(&format!("\"state\":\"{HANDED}\"")), "{s}\n{}", e.record());
+    assert_eq!(c.opened_after_a_while().lines().count(), 1);
+    wait_no_workers(30);
+}
+
 /// Fault 7: a record that cannot be opened (held by another program) means no start.
 fn scenario_no_record(c: &Ctx) {
     use std::os::windows::fs::OpenOptionsExt as _;
@@ -585,7 +662,7 @@ fn search(dir: &Path, needle: &str, out: &mut Vec<(PathBuf, bool)>) {
 }
 
 /// spec_vpn_inspect.md: `vpn inspect` on a page whose link holds a made-up 32-character secret as a value, in the path and in a key
-/// name. The secret is searched for in every place the helper or the test wrote; Chrome's own profile may hold it (its history).
+/// name. The secret is searched for in every place the helper or the test wrote, the profile included (wiped after the run).
 fn scenario_inspect(c: &Ctx) {
     c.reset_opened();
     let e = Env::new("inspect", c.port, &c.url("tunnel.html", "secret"));
@@ -623,16 +700,27 @@ fn scenario_inspect(c: &Ctx) {
         }
     }
     println!("SEARCH {} places, {} with the secret, of which {} in Chrome's profile", places.len(), found.len(), found.iter().filter(|f| f.1).count());
+    assert!(found.iter().all(|f| f.0.ends_with("Cookies")), "the secret is somewhere but a Cookies file: {found:?}");
     let state_file = e.dir.join("vpn-state.json");
     assert!(state_file.exists() && e.dir.join("helper").join("record.tsv").exists() && e.dir.join("vpn-shape.json").exists());
-    assert!(found.iter().all(|f| f.1), "the secret is outside Chrome's profile: {found:?}");
+    // spec_vpn_fix4.md 4a.4: after the run the profile holds none of the secret, the link or the portal's address, except the sign-in files
+    // the user chose to keep (Cookies may hold the made-up session cookie). What the search finds is printed.
+    profile_search(&e, c.port, "inspect");
+    // the page sets a session cookie (`sess`, no expiry): is the sign-in kept across the run? Chrome writes the name in the clear
+    let cookies = e.dir.join("vpn-profile").join("Default").join("Network").join("Cookies");
+    let kept = std::fs::read(&cookies).map(|b| b.windows(4).any(|w| w == b"sess")).unwrap_or(false); // fallback: no Cookies file means the cookie was not kept
+    println!("PROFILE COOKIE session cookie `sess` in the Cookies file after the run: {kept}");
+    assert!(!e.dir.join("vpn-profile").join("Default").join("History").exists());
+    assert!(e.dir.join("vpn-profile").join("Local State").exists(), "the sign-in files stay");
     let shape = std::fs::read_to_string(e.dir.join("vpn-shape.json")).unwrap();
     println!("SHAPE {}", shape.trim());
-    assert!(shape.contains("\"arrival\":\"direct\"") && shape.contains("\"scheme\":\"f5-vpn-test\"") && shape.contains("\"host\":\"vpn.test\""), "{shape}");
-    assert!(shape.contains("\"path\":[\"<base64ish,32>\",\"go\"]"), "{shape}");
-    assert!(shape.contains("\"percent1_quoted\":true") && shape.contains("handler.cmd"), "{shape}");
-    assert!(shape.contains("{\"key\":\"server\",\"value\":\"vpn.test\"}") && shape.contains("{\"key\":\"n\",\"value\":\"<digits,2>\"}"), "{shape}");
-    assert!(!shape.contains("n=42") && !shape.contains("abc"), "{shape}");
+    // the link's host (vpn.test) is not the portal's (127.0.0.1) and no word is listed: only kinds and lengths are written
+    assert!(shape.contains("\"arrival\":\"direct\"") && shape.contains("\"scheme\":\"f5-vpn-test\"") && shape.contains("\"host\":\"<hostname,8>\""), "{shape}");
+    assert!(shape.contains("\"path\":[\"<base64ish,32>\",\"<other,2>\"]"), "{shape}");
+    assert!(shape.contains("\"percent1_quoted\":true") && shape.contains("\"exe\":\"handler.cmd\"") && shape.contains("\"found_in\":\"HKCU\"") && !shape.contains("winhelp-vpn-it"), "{shape}");
+    assert!(shape.contains("{\"key\":\"<other,6>\",\"value\":\"<hostname,8>\"}") && shape.contains("{\"key\":\"<other,1>\",\"value\":\"<digits,2>\"}"), "{shape}");
+    assert!(shape.contains("\"read_before_sharing\"") && shape.contains("\"documents\":["), "{shape}");
+    assert!(!shape.contains("n=42") && !shape.contains("abc") && !shape.contains("SECRET"), "{shape}");
     // a second inspect within the gap is too soon, like a start
     let (code, _, _) = e.run_sub("inspect");
     assert_eq!(code, 4);
@@ -802,6 +890,11 @@ fn real_chrome_against_hostile_pages() {
         ("review 3 rule 3: links 1 ms apart", Box::new(scenario_flood_1ms)),
         ("review 3 fault 3: status polled while a start runs", Box::new(scenario_status_race)),
         ("inspect: a 32-character secret is nowhere but Chrome's profile", Box::new(scenario_inspect)),
+        ("review 4 4a.1 headed: Chrome never starts the client itself (always allow seeded)", Box::new(scenario_chrome_alone)),
+        ("review 4 4a.2: a password on a sign-in origin is waited on", Box::new(scenario_signin_wait)),
+        ("review 4 4b.1: a foreign frame of the page before is not this page's", Box::new(|c| scenario_accepted(c, "r4-xgone", "xgone"))),
+        ("review 4 4b.2: a foreign frame that was removed before the link still refuses it", Box::new(|c| scenario_refused(c, "r4-removed", "removed", workstation_helper::cdp::FAULT_FOREIGN, false))),
+        ("review 4 4b.3: a frame event too large to read fails the run", Box::new(|c| scenario_refused(c, "r4-bigframe", "bigframe", workstation_helper::cdp::EVENT_TOO_BIG, false))),
         ("inspect 2b: a handler with an unquoted %1", Box::new(scenario_unquoted_handler)),
     ];
     let mut failed = Vec::new();

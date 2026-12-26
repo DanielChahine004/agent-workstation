@@ -1411,6 +1411,29 @@ pub mod tests {
         assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_MULTI);
     }
 
+    /// Review 4, 4b.3: an event the rules depend on that is too large to read fails the run with a fixed text; it is not dropped. One the
+    /// rules do not use is still dropped unread.
+    #[test]
+    fn a_rule_event_too_large_to_read_fails_the_run_and_other_big_events_are_dropped() {
+        let first_error = |method: &str| {
+            let mut bytes = format!(r#"{{"method":"{method}","params":{{"x":"{}"}}}}"#, "A".repeat(MAX_EVENT + 10)).into_bytes();
+            bytes.push(0);
+            let mut cdp = Cdp::new(std::io::Cursor::new(bytes), std::io::sink(), "f5-vpn-test");
+            let t = Instant::now();
+            loop {
+                if let Err(e) = cdp.pump() {
+                    return e;
+                }
+                assert!(t.elapsed() < Duration::from_secs(5), "no error for {method}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        for m in ["Network.requestWillBeSent", "Target.targetCreated", "Target.targetInfoChanged", "Target.targetDestroyed", "Page.frameRequestedNavigation", "Page.frameDetached"] {
+            assert_eq!(first_error(m), EVENT_TOO_BIG, "{m}");
+        }
+        assert_eq!(first_error("Network.dataReceived"), "Chrome closed the pipe", "an event no rule reads is dropped, and only the pipe's end shows");
+    }
+
     /// Rule 2: a frame Chrome keeps in another process shows only as an `iframe` target, not in the frame tree.
     #[test]
     fn a_frame_in_another_process_is_a_foreign_frame_until_its_target_goes() {

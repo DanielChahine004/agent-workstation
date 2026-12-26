@@ -27,6 +27,16 @@ pub const WIPED: &[&str] = &[
     "Default/Last Tabs",
     "Default/Network/Network Persistent State",
     "Default/Network Persistent State",
+    "segmentation_platform",
+    "Default/Favicons",
+    "Default/Shortcuts",
+    "Default/Network Action Predictor",
+    "Default/DIPS",
+    "Default/Network/Reporting and NEL",
+    "Default/Network/Trust Tokens",
+    "Default/Shared Dictionary",
+    "Default/Site Characteristics Database",
+    "Default/Web Data",
     "GPUPersistentCache",
     "GraphiteDawnCache",
     "GrShaderCache",
@@ -90,9 +100,37 @@ pub fn prepare(profile: &Path, scheme: &str) -> Result<(), String> {
     std::fs::rename(&tmp, &file).map_err(|e| format!("cannot replace {}: {e}", file.display()))
 }
 
-/// Deletes what is wiped. Every name is tried; the error names each one that could not be deleted (not what was in it).
+/// Cuts `Preferences` down to what the helper itself set: Chrome fills it with the sites it saw (engagement, zoom, content settings).
+fn scrub_preferences(profile: &Path) -> Result<(), String> {
+    let file = profile.join("Default").join("Preferences");
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Default/Preferences ({:?})", e.kind())),
+    };
+    let root = json::parse(&text).map_err(|_| "Default/Preferences (not JSON)".to_string())?;
+    let mut keep = Json::Obj(Vec::new());
+    if let Some(ph) = root.get("protocol_handler").and_then(|p| p.get("excluded_schemes")) {
+        set(obj_at(&mut keep, "protocol_handler")?, "excluded_schemes", ph.clone())?;
+    }
+    if let Some(v) = root.get("credentials_enable_service") {
+        set(&mut keep, "credentials_enable_service", v.clone())?;
+    }
+    if let Some(v) = root.get("profile").and_then(|p| p.get("password_manager_enabled")) {
+        set(obj_at(&mut keep, "profile")?, "password_manager_enabled", v.clone())?;
+    }
+    let tmp = file.with_extension("new");
+    std::fs::write(&tmp, keep.write()).map_err(|e| format!("Default/Preferences ({:?})", e.kind()))?;
+    std::fs::rename(&tmp, &file).map_err(|e| format!("Default/Preferences ({:?})", e.kind()))
+}
+
+/// Deletes what is wiped, and cuts `Preferences` to the helper's own keys. Every name is tried; the error names each one that could
+/// not be deleted (not what was in it).
 pub fn wipe(profile: &Path) -> Result<(), String> {
     let mut failed: Vec<String> = Vec::new();
+    if let Err(e) = scrub_preferences(profile) {
+        failed.push(e);
+    }
     for rel in WIPED {
         let p: PathBuf = rel.split('/').fold(profile.to_path_buf(), |a, s| a.join(s));
         let r = match std::fs::symlink_metadata(&p) {
@@ -180,6 +218,7 @@ mod tests {
         for rel in KEPT {
             mk(rel);
         }
+        std::fs::write(d.join("Default").join("Preferences"), "{}").unwrap();
         wipe(&d).unwrap();
         for rel in WIPED {
             let p = rel.split('/').fold(d.clone(), |a, s| a.join(s));
@@ -190,6 +229,20 @@ mod tests {
             assert!(p.exists(), "{rel} was deleted");
         }
         wipe(&d).unwrap(); // nothing left to delete is fine
+    }
+
+    /// What Chrome writes into Preferences while it runs (the sites it saw) is gone after the wipe; the helper's own keys stay.
+    #[test]
+    fn the_wipe_cuts_preferences_to_the_helpers_own_keys() {
+        let d = scratch("scrub");
+        std::fs::create_dir_all(d.join("Default")).unwrap();
+        let p = r#"{"protocol_handler":{"excluded_schemes":{"f5-vpn":true},"allowed_origin_protocol_pairs":{"http://127.0.0.1:1":{"f5-vpn":true}}},"credentials_enable_service":false,"profile":{"password_manager_enabled":false,"name":"x"},"media_engagement":{"http://127.0.0.1:61350,*":{"lifetime":1}},"partition":{"per_host_zoom_levels":{"x":{"127.0.0.1":1}}}}"#;
+        std::fs::write(d.join("Default").join("Preferences"), p).unwrap();
+        wipe(&d).unwrap();
+        let after = std::fs::read_to_string(d.join("Default").join("Preferences")).unwrap();
+        assert_eq!(after, r#"{"protocol_handler":{"excluded_schemes":{"f5-vpn":true}},"credentials_enable_service":false,"profile":{"password_manager_enabled":false}}"#);
+        std::fs::write(d.join("Default").join("Preferences"), "{broken").unwrap();
+        assert!(wipe(&d).unwrap_err().contains("Default/Preferences"));
     }
 
     #[test]

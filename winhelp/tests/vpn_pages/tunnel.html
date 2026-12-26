@@ -17,9 +17,15 @@ if (m === 'samepw') document.body.insertAdjacentHTML('beforeend', '<iframe srcdo
 if (m === 'upperpw') document.body.insertAdjacentHTML('beforeend', '<input type="PASSWORD">');
 if (m === 'autopw') document.body.insertAdjacentHTML('beforeend', '<input type="text" autocomplete="current-password">');
 if (m === 'shadowpw') { const d = document.createElement('div'); document.body.append(d); d.attachShadow({ mode: 'open' }).innerHTML = '<input type=password>'; }
+const LINK = 'f5-vpn-test://vpn.test/?server=vpn.test&token=abc';
+if (m === 'xgone2') setTimeout(() => { location.href = LINK; }, 400);
+if (m === 'pwlink') { document.body.insertAdjacentHTML('beforeend', '<input type=password>'); setTimeout(() => { location.href = LINK; }, 1500); }
+// a sign-in origin with a password field is waited on; the page comes back after 4 s with the second button shown
+if (location.hash === '#back') document.getElementById('start').hidden = false;
 function tunnel() {
   document.getElementById('step').textContent = 'Tunnel chosen.';
   // after button 1 the page goes to another origin (localhost): 'leave' for good, 'tosignin' to a page with nothing on it
+  if (m === 'signinpw') { setTimeout(() => location.href = 'http://localhost:{{PORT}}/signback.html', 300); return; }
   if (m === 'leave' || m === 'tosignin') { setTimeout(() => location.href = 'http://localhost:{{PORT}}/plain.html', 300); return; }
   setTimeout(() => document.getElementById('start').hidden = false, 800);
 }
@@ -47,6 +53,14 @@ function go() {
     setTimeout(() => { location.href = 'f5-vpn-test://vpn.test/?server=vpn.test&token=abc'; }, 700);
   }
   else if (m === 'flood1ms') { let i = 0; setInterval(() => { const a = document.createElement('a'); a.href = 'f5-vpn-test://vpn.test/?server=vpn.test&token=' + (i++).toString(16); a.click(); }, 1); }
+  else if (m === 'xgone' || m === 'removed' || m === 'bigframe') {
+    const f = document.createElement('iframe');
+    f.src = 'http://127.0.0.2:{{PORT}}/plain.html' + (m === 'bigframe' ? '#' + 'A'.repeat(300000) : '');
+    document.body.append(f);
+    if (m === 'xgone') setTimeout(() => { location.href = '/tunnel.html?xgone2'; }, 700);
+    if (m === 'removed') { setTimeout(() => f.remove(), 600); setTimeout(() => { location.href = LINK; }, 1400); }
+    if (m === 'bigframe') setTimeout(() => { location.href = LINK; }, 900);
+  }
   else if (m === 'secret') { const S = 'SECRETx7Q9' + 'abcdefghijklmnopqrstuZ'; location.href = 'f5-vpn-test://vpn.test/' + S + '/go?' + S + '=1&session=' + S + '&server=vpn.test&n=42'; } // built here so the page's own text does not hold the secret
   else if (m === 'uq') location.href = 'f5-vpn-test-uq://vpn.test/?server=vpn.test&token=abc';
   else if (m === 'popup') window.open('f5-vpn-test://vpn.test/?server=vpn.test&token=popup');

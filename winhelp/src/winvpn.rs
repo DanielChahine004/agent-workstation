@@ -554,6 +554,33 @@ impl Opener for WinVpn {
 mod tests {
     use super::*;
 
+    /// The registry readers, on a key of this test's own under HKCU (removed after): a string value is read, a key that is not there is
+    /// none, and the policy reader names a scheme that one of the values holds.
+    #[test]
+    fn the_registry_readers_read_strings_and_a_missing_key_is_none() {
+        let sub = format!("Software\\Classes\\winhelp-test-reg-{}", std::process::id());
+        let key = format!("HKCU\\{sub}");
+        let reg = |args: &[&str]| assert!(std::process::Command::new("reg").args(args).output().unwrap().status.success(), "reg {args:?}");
+        assert_eq!(reg_strings(HKEY_CURRENT_USER, &sub).unwrap(), Vec::<String>::new(), "no key: no values");
+        assert_eq!(reg_string(HKEY_CURRENT_USER, &sub, None).unwrap(), None);
+        reg(&["add", &key, "/v", "1", "/d", "f5-vpn-test://*", "/f"]);
+        reg(&["add", &key, "/v", "2", "/d", "other", "/f"]);
+        reg(&["add", &key, "/ve", "/d", "dflt", "/f"]);
+        let r = std::panic::catch_unwind(|| {
+            let mut v = reg_strings(HKEY_CURRENT_USER, &sub).unwrap();
+            v.sort();
+            assert_eq!(v, ["dflt", "f5-vpn-test://*", "other"]);
+            assert_eq!(reg_string(HKEY_CURRENT_USER, &sub, Some("2")).unwrap().as_deref(), Some("other"));
+            assert_eq!(reg_string(HKEY_CURRENT_USER, &sub, None).unwrap().as_deref(), Some("dflt"));
+            assert_eq!(reg_string(HKEY_CURRENT_USER, &sub, Some("3")).unwrap(), None);
+        });
+        reg(&["delete", &key, "/f"]);
+        r.unwrap();
+        assert!(!std::process::Command::new("reg").args(["query", &key]).output().unwrap().status.success(), "the test key is gone");
+        // no Chrome policy of this PC names a made-up scheme (read only)
+        assert!(!WinVpn::new().policy_names_scheme("winhelp-no-such-scheme").unwrap());
+    }
+
     #[test]
     fn the_run_lock_is_held_by_one_at_a_time() {
         std::env::set_var("WORKSTATION_HELPER_VPN_MUTEX", format!(r"Local\AgentWorkstationVpnTest{}", std::process::id()));
