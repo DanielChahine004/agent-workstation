@@ -197,7 +197,7 @@ fn the_command_comes_from_the_config_and_repo_names_the_repository() {
     let fx = Fx::new("config");
     fx.commit(&[("value", Some("old\n"))]);
     let c = fx.commit(&[("value", Some("new\n")), ("tests/v.sh", Some("grep -q new value\n"))]);
-    let o = fx.cmd(&[&c, "--repo", fx.repo.to_str().unwrap(), "--json"]).current_dir(&fx.tmp.parent().unwrap()).env("JOB_TESTPROOF_CMD", SH).output().unwrap();
+    let o = fx.cmd(&[&c, "--repo", fx.repo.to_str().unwrap(), "--json"]).current_dir(fx.tmp.parent().unwrap()).env("JOB_TESTPROOF_CMD", SH).output().unwrap();
     let (code, v) = fx.report(o);
     assert_eq!((code, v["outcome"].as_str()), (0, Some("proven")), "{v:#}");
     fx.untouched(&c, "");
