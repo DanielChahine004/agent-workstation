@@ -1546,7 +1546,7 @@ button.aw-go { background: var(--accent); color: #fff; border-color: var(--accen
 .trn { cursor: pointer; }
 .trcard { fill: var(--soft); stroke: var(--c); stroke-width: 2; } .trd .trcard { fill: var(--panel); stroke-dasharray: 5 4; }
 .trti { font-size: 15px; font-weight: 700; fill: var(--ink); } .trd .trti { fill: var(--muted); }
-.trre { font-size: 14px; fill: var(--accent); } .trfx { font-size: 13px; fill: var(--muted); font-variant-numeric: tabular-nums; } .trd .trre { fill: var(--faint); } .tro .trre { fill: #b07a00; }
+.trre { font-size: 14px; fill: var(--accent); } .trd .trre { fill: var(--faint); } .tro .trre { fill: #b07a00; }
 .trdot { fill: var(--c); stroke: var(--c); stroke-width: 5; } .trd .trdot { fill: var(--bg); stroke-dasharray: 6 5; }
 .trsh { font-size: 30px; font-weight: 700; fill: var(--ink); paint-order: stroke; stroke: var(--bg); stroke-width: 8; } .trd .trsh { fill: var(--muted); }
 .trsel .trcard { stroke-width: 5; } .trsel .trdot { stroke-width: 9; }
@@ -7420,12 +7420,12 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     if ((v.k >= TR_LOD ? "cards" : "dots") !== tr.mode || (tr.mode === "dots" && v.k !== tr.drawnK)) { trDraw(); return; }   // dots keep their screen size, so each zoom redraws them
     g.setAttribute("transform", `translate(${v.x.toFixed(2)} ${v.y.toFixed(2)}) scale(${v.k.toFixed(5)})`);
   }
-  // each step's jobs by state and last activity, as the server reads them from the job records (the tree file holds none of it)
+  // each step's jobs by state and last activity, as the server reads them from the job records (the tree file holds none of it);
+  // shown in the step's sheet, not on its card (the user's choice)
   const trCounts = (f) => Object.entries(f.jobs).map(([s, n]) => `${n} ${s}`).concat(f.unplaced ? [`${f.unplaced} not placed`] : []).join(" · ");
   const trTotal = (f) => Object.values(f.jobs).reduce((a, b) => a + b, 0);
   const trSeen = (f) => (f.last_t === null ? "" : pdAgo(pdNow() - f.last_t));
   const trFact = (id) => { const f = tr.facts.get(id); return f && (trTotal(f) || f.unplaced) ? f : null; };   // a step with no jobs shows nothing extra
-  const trCardFact = (f) => (trTotal(f) ? `${trTotal(f)} job${trTotal(f) > 1 ? "s" : ""}${trSeen(f) ? " · " + trSeen(f) : ""}` : `${f.unplaced} not placed`);
   async function trFacts() {
     const name = tr.pj, facts = new Map();
     let err = "";
@@ -7474,7 +7474,6 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       const [x, y] = tr.pos.get(n.id), sel = n.id === tr.sel ? " trsel" : "";
       if (cards) o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}" transform="translate(${x} ${y - TR_NH / 2})"><rect class="trcard" width="${TR_NW}" height="${TR_NH}" rx="10"/>`
         + `<text class="trti" x="12" y="25">${trLines(trQ(n)).map((l, i) => `<tspan x="12" dy="${i ? 19 : 0}">${esc(l)}</tspan>`).join("")}</text><text class="trre" x="12" y="${TR_NH - 15}">${esc(n.wait && !n.reply ? "needs you" : n.result || (n.ok ? (n.ok.by === "stand-in" ? "approved by stand-in" : "planned · approved") : "planned · waits for Approve"))}</text>`
-        + (trFact(n.id) ? `<text class="trfx" x="${TR_NW - 12}" y="${TR_NH - 15}" text-anchor="end">${esc(trCardFact(trFact(n.id)))}</text>` : "")
         + (n.figs && n.figs.length ? `<g class="trev" transform="translate(${TR_NW - 30} 12)" aria-label="has a picture"><rect x="0" y="10" width="4" height="8"/><rect x="6" y="4" width="4" height="14"/><rect x="12" y="7" width="4" height="11"/></g>` : "") + `</g>`);
       else o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}">${trWaits(n) ? `<circle class="trhalo" cx="${x}" cy="${y}" r="${(10 * u).toFixed(2)}"/>` : ""}<circle class="trhit" cx="${x}" cy="${y}" r="${Math.min(16 * u, TR_ROW / 2).toFixed(2)}"/>`
         + `<circle class="trdot" cx="${x}" cy="${y}" r="${(5 * u).toFixed(2)}" style="stroke-width:${((sel ? 4 : 2) * u).toFixed(2)};stroke-dasharray:${n.state === "dead" ? `${(2.5 * u).toFixed(2)} ${(2 * u).toFixed(2)}` : "none"}"/>`
