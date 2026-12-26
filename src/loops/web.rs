@@ -10,6 +10,7 @@ use crate::core::tap_only::By;
 use crate::core::tree;
 use crate::core::when;
 use serde::{Deserialize, Serialize};
+use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -72,14 +73,18 @@ fn text(v: &Value) -> String {
     }
 }
 
-/// The times of the user's replies on the steps of the project's tree.
-fn reply_times(dir: &Path) -> Result<Vec<f64>, String> {
+/// The project's tree; None when it has no tree file.
+fn tree_of(dir: &Path) -> Result<Option<tree::Tree>, String> {
     if !dir.join(tree::FILE).is_file() {
-        return Ok(vec![]);
+        return Ok(None);
     }
-    let t = tree::load(dir).map_err(|e| e.to_string())?;
-    t.steps
-        .iter()
+    tree::load(dir).map(Some).map_err(|e| e.to_string())
+}
+
+/// The times of the user's replies on the steps of the project's tree.
+fn reply_times(t: Option<&tree::Tree>) -> Result<Vec<f64>, String> {
+    t.into_iter()
+        .flat_map(|t| &t.steps)
         .filter_map(|s| s.obj.get("reply"))
         .map(|r| {
             let at = r["at"].as_str().ok_or("a reply in the tree has no time")?;
@@ -89,12 +94,59 @@ fn reply_times(dir: &Path) -> Result<Vec<f64>, String> {
         .collect()
 }
 
+/// A picture of a tree step.
+#[derive(Debug, Clone, Serialize)]
+pub struct StepPicture {
+    pub step: String,
+    pub path: String,
+    pub caption: String,
+}
+
+/// What a file name in a question stands for.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum Picture {
+    Found(StepPicture),
+    /// No step of the tree has a picture of this name.
+    Missing { missing: String },
+}
+
+/// The pictures the question names, in the order it names them: those of the tree whose file name is the named one (each path
+/// once).
+fn pictures(t: Option<&tree::Tree>, question: &str) -> Vec<Picture> {
+    let named = Regex::new(r"[\w.-]+\.(?:png|jpg|jpeg|svg|webp)\b").expect("fixed pattern");
+    let mut names: Vec<&str> = vec![];
+    for m in named.find_iter(question) {
+        if !names.contains(&m.as_str()) {
+            names.push(m.as_str());
+        }
+    }
+    let mut out = vec![];
+    for name in names {
+        let mut paths: Vec<&str> = vec![];
+        for s in t.into_iter().flat_map(|t| &t.steps) {
+            for f in s.obj.get("figs").and_then(Value::as_array).into_iter().flatten() { // fallback: a step with no figs has no pictures
+                let path = f["path"].as_str().expect("a parsed step's figs have paths");
+                if Path::new(path).file_name().is_some_and(|n| n == name) && !paths.contains(&path) {
+                    paths.push(path);
+                    out.push(Picture::Found(StepPicture { step: s.id().to_string(), path: path.to_string(), caption: text(&f["caption"]) }));
+                }
+            }
+        }
+        if paths.is_empty() {
+            out.push(Picture::Missing { missing: name.to_string() });
+        }
+    }
+    out
+}
+
 /// The records the page lists: every question's latest one. The parked ones the user has not answered come first, then what the
 /// stand-in decided, newest first. A parked question counts as answered once the user answered it here, or replied on a step of
 /// the tree after it was parked (no record names its step).
 pub fn decisions(cfg: &Config, project: &str, dir: &Path) -> Result<Vec<Value>, String> {
     let all = overrules(cfg)?.remove(project).unwrap_or_default(); // fallback: a project with no overrules has none
-    let replies = reply_times(dir)?;
+    let tree = tree_of(dir)?;
+    let replies = reply_times(tree.as_ref())?;
     let mut seen = std::collections::HashSet::new();
     let (mut parked, mut decided) = (vec![], vec![]);
     for (i, r) in records(cfg, project)?.iter().enumerate().rev() {
@@ -120,7 +172,7 @@ pub fn decisions(cfg: &Config, project: &str, dir: &Path) -> Result<Vec<Value>, 
             None => objection,
         };
         let why = if is_parked { text(&r["reason"]) } else { text(&r["why"]) };
-        let out = json!({"id": id, "time": time, "session": r["session"], "parked": is_parked, "question": question,
+        let out = json!({"id": id, "time": time, "session": r["session"], "parked": is_parked, "question": question, "pictures": pictures(tree.as_ref(), &question),
             "choice": if is_parked { String::new() } else { text(&r["choice"]) }, "why": why, "serves": text(&r["serves"]),
             "evidence": text(&r["evidence"]), "against": against.trim(), "reply": text(&r["reply"]), "changes_if": text(&r["would_change"]),
             "undo": text(&r["undo"]), "overruled": over.map(|o| json!({"time": o.time, "text": o.text}))});

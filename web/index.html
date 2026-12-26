@@ -1211,6 +1211,9 @@ button.lpq { display: flex; align-items: center; gap: 8px; width: 100%; min-heig
 .lpq small { display: block; color: var(--muted); font-size: 0.85rem; }
 .lpq b { font-weight: 600; }
 .lpq em { display: block; font-style: normal; font-size: 0.8rem; color: var(--bad); }
+.lpfigs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 0 14px 10px; }
+.lpfigs img { width: 100%; height: auto; background: #fff; border-radius: 6px; cursor: zoom-in; }
+.lpfigs .trcap { margin: 0 0 6px; font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
 .lpd dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); margin: 0 14px; }
 .lpd dt, .lpd dd { margin: 0; padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .lpd dt { color: var(--faint); font-size: 0.8rem; }
@@ -6884,6 +6887,9 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     else if (b.dataset.lp === "list") lpOpen(name);
     else if (b.dataset.lp === "need") lpOpen(name, true);   // the waiting item is listed first on the decisions screen, opened
   });
+  // A picture of a tree step: the image (a tap opens it full size) and its caption; `tap` is the attribute the caller's clicks key on.
+  const figHtml = (pj, f, tap) => `<img src="${esc(fileUrl(pj, f.path))}" alt="${esc(f.caption)}" ${tap} decoding="async"><p class="trcap">${esc(f.caption)}</p>`;
+  const figOpen = (img) => { $("sd-img").src = img.src; $("sd-cap").textContent = img.alt; $("sd-prev").disabled = true; $("sd-next").disabled = true; $("shotdlg").showModal(); };
   const lpv = { open: false, name: "", data: null, err: "", row: "", asking: "", draft: "", busy: false, timer: 0, h: "", need: false };
   async function lpLoad() {
     const name = lpv.name;
@@ -6912,6 +6918,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       h += `<div class="lpd${open ? " open" : ""}" data-id="${esc(r.id)}"><button type="button" class="lpq" data-lpv="row" aria-expanded="${open}"><span><small>${esc(r.question)}</small><b>${esc(r.choice || "Needs you")}</b>` +
         (r.overruled ? `<em>${r.parked ? "Answered" : "Overruled"}${r.overruled.text ? ": " + esc(r.overruled.text) : ""}</em>` : "") + `</span><span aria-hidden="true">${open ? "⌄" : "›"}</span></button>`;
       if (open) {
+        if (r.pictures.length) h += `<div class="lpfigs">` + r.pictures.map((f) => (f.missing ? `<p class="lperr">Picture not found: ${esc(f.missing)}</p>` : figHtml(lpv.name, f, `data-lpv="fig"`))).join("") + `</div>`;
         h += `<dl>${row("Why", r.why)}${row("Serves", r.serves)}${row("Evidence", r.evidence)}${row("Against", r.against)}${row("Reply", r.reply)}${row("Changes if", r.changes_if)}${row("Undo", r.undo)}</dl>`;
         const say = r.parked ? "Your answer" : "What instead? (optional)";
         if (!r.overruled) h += `<div class="lpo">` + (lpv.asking === r.id
@@ -6923,7 +6930,11 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     h += `</div>`;
     if (h === lpv.h) return;
     const y = root.scrollTop, a = document.activeElement, typing = a && a.dataset.lpv === "text", sel = typing ? [a.selectionStart, a.selectionEnd] : null;
-    lpv.h = h; root.innerHTML = h; root.scrollTop = y;
+    // a picture already loaded is moved into the new list: a fresh one has no height until it loads, so the list would jump
+    const imgs = new Map([...root.querySelectorAll("img")].map((im) => [im.getAttribute("src"), im]));
+    lpv.h = h; root.innerHTML = h;
+    for (const im of root.querySelectorAll("img")) { const was = imgs.get(im.getAttribute("src")); if (was) im.replaceWith(was); }
+    root.scrollTop = y;
     const i = root.querySelector('input[data-lpv="text"]');
     if (i) { i.value = lpv.draft; if (typing) { i.focus({ preventScroll: true }); i.setSelectionRange(sel[0], sel[1]); } }
   }
@@ -6945,6 +6956,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     if (!b) return;
     const k = b.dataset.lpv, id = b.closest(".lpd") && b.closest(".lpd").dataset.id;
     if (k === "back") return history.back();
+    if (k === "fig") return figOpen(b);
     if (k === "row") { lpv.row = lpv.row === id ? "" : id; lpv.asking = ""; lpv.draft = ""; }
     else if (k === "ask") { lpv.asking = id; lpv.draft = ""; }
     else if (k === "send" && !lpv.busy) {
@@ -7531,7 +7543,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
               : `<p class="trl">Or write a comment</p><textarea class="trtxt" id="tr-ans" maxlength="500" aria-label="Your comment on this plan" placeholder="What to change, a question, or why not"></textarea><div class="trbt"><button type="button" data-tr="ans">Send comment</button></div>`)) : "")
       + (tr.msg && tr.msg.id === n.id ? `<p class="trer">${esc(tr.msg.text)}</p>` : "")
       + (n.result ? `<p class="trl">Answer</p><p class="trtx trans">${esc(n.result)}</p>` : "")
-      + (f ? `<img src="${esc(fileUrl(tr.pj, f.path))}" alt="${esc(f.caption)}" data-tr="fig" decoding="async"><p class="trcap">${esc(f.caption)}</p>`
+      + (f ? figHtml(tr.pj, f, `data-tr="fig"`)
         + (figs.length > 1 ? `<p class="trfd">${figs.map((_, i) => `<button type="button" data-tr="fi" data-i="${i}" aria-label="picture ${i + 1} of ${figs.length}" aria-pressed="${i === fi}"></button>`).join("")}</p>` : "")
         : `<p class="trnp">No picture for this step yet.</p>`)
       + ((n.note || runs) ? `<p class="trlk">${n.note ? fileA(tr.pj, n.note.replace(/#.*$/, ""), "Details" + (n.note.includes("#") ? ": " + esc(n.note.replace(/^[^#]*#/, "")) : "") + " ›", n.note.includes("#") ? n.note.replace(/^[^#]*#/, "") : "") : ""}${n.note && runs ? " · " : ""}${runs ? "Runs: " + runs : ""}</p>` : "");
@@ -7626,7 +7638,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     ev.preventDefault();
     if (t.dataset.tr === "x") { tr.sel = ""; trDraw(); }
     else if (t.dataset.tr === "fi") { tr.figI = +t.dataset.i; trNodeDraw(); }
-    else if (t.dataset.tr === "fig") { $("sd-img").src = t.src; $("sd-cap").textContent = t.alt; $("sd-prev").disabled = true; $("sd-next").disabled = true; $("shotdlg").showModal(); }
+    else if (t.dataset.tr === "fig") figOpen(t);
     else if (t.dataset.tr === "ok") trPost(tr.sel, "approve");
     else if (t.dataset.tr === "cp") {   // the project, the step's id and its question: an agent finds it with `job step show ID` in that project
       const n = (tr.nodes || []).find((x) => x.id === tr.sel), txt = n ? `${tr.pj} step ${n.id}: ${trQ(n)}` : "";

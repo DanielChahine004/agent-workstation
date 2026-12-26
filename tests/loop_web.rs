@@ -214,3 +214,40 @@ fn voice_answers_no_hard_act_and_only_the_asker_is_told() {
     std::fs::write(&file, all.to_string()).unwrap();
     assert_eq!(take(SID), None);
 }
+
+/// A tree whose two steps hold the pictures `plan/one.png` and `plan/two.jpg` (spec parkpics).
+fn tree_with_pictures(f: &Fx) {
+    let step = |id: &str, parent: Value, path: &str, caption: &str| {
+        json!({"id": id, "parent": parent, "state": "open", "short": id, "title": id, "result": "open", "figs": [{"path": path, "caption": caption}]}).to_string()
+    };
+    std::fs::create_dir_all(f.dir.join("Code/alpha/plan")).unwrap();
+    std::fs::write(f.dir.join("Code/alpha/plan/tree.jsonl"), format!("{}\n{}\n", step("a", Value::Null, "plan/one.png", "First."), step("b", json!("a"), "plan/two.jpg", "Second."))).unwrap();
+}
+
+fn pictures_of(f: &Fx, question: &str) -> Value {
+    tree_with_pictures(f);
+    f.record(parked(question));
+    let (code, a) = f.ask("GET", "/api/loop/alpha/decisions", "");
+    assert_eq!(code, 200, "{a}");
+    a["records"][0]["pictures"].clone()
+}
+
+#[test]
+fn a_question_gets_the_tree_pictures_it_names_in_its_order() {
+    let f = Fx::new("pictures_two");
+    let p = pictures_of(&f, "Which layout (two.jpg, or one.png)? See two.jpg.");
+    assert_eq!(p, json!([{"step": "b", "path": "plan/two.jpg", "caption": "Second."}, {"step": "a", "path": "plan/one.png", "caption": "First."}]));
+}
+
+#[test]
+fn a_named_picture_that_no_step_has_is_said_to_be_missing() {
+    let f = Fx::new("pictures_missing");
+    let p = pictures_of(&f, "Keep gone_3.svg and one.png?");
+    assert_eq!(p, json!([{"missing": "gone_3.svg"}, {"step": "a", "path": "plan/one.png", "caption": "First."}]));
+}
+
+#[test]
+fn a_question_that_names_no_file_has_no_pictures() {
+    let f = Fx::new("pictures_none");
+    assert_eq!(pictures_of(&f, "Ship before the check? (version 1.2, not one.pngs)"), json!([]));
+}

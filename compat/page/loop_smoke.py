@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Page smoke of the loop switch on the Activity tab's project cards, at 390 px and a desktop size: switch on (8 am preselected),
 change the end time, see the counts and the parked question, open a decision, overrule it with a line that survives the redraws,
-switch off; a project with no objective has no switch; nothing scrolls sideways at 360 and 390 px, no text under 11 px, no
+switch off; the parked question shows the tree pictures it names (a tap opens one, a redraw keeps it open and the scroll,
+a name with no picture is said); a project with no objective has no switch; nothing scrolls sideways at 360 and 390 px, no text under 11 px, no
 JavaScript error.
 
     loop_smoke.py --job PATH_TO_JOB_BINARY [--shots FOLDER]
@@ -9,7 +10,7 @@ JavaScript error.
 Starts `job serve --port 0` on scratch projects and state (never port 8765). The decision records are written by hand.
 Runs under a Python with playwright (PAGE_TEST_PYTHON, see run_smoke.sh).
 """
-import argparse, json, os, shutil, signal, subprocess, sys, tempfile, time
+import argparse, base64, json, os, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -27,6 +28,11 @@ def rec(t, question, choice, holds=True, outcome="answered"):
                 constraints="none broken", evidence="21 font files, 360 KB: web/fonts/", objection="Every download gets bigger.",
                 reply="360 KB is small next to the app.", would_change="The fonts make the download noticeably bigger.", undo="Revert one commit.",
                 challenger=[{"holds": True, "fault": ""}] if holds else [{"holds": False, "fault": "No size was measured."}, {"holds": True, "fault": ""}])
+
+
+# a 1 x 1 pixel
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+PARKED = "Ship small fixes before the full check? (quick.png, full.png, gone.png)"
 
 
 def wait_until(pg, cond, what, secs=30):
@@ -56,6 +62,12 @@ def run(br, a, tmp, width, height):
         (code / name / "correspondence.md").write_text(f"# {name}\n\n## Work\nNow: made-up work.\n")
         if objective:
             (code / name / "CLAUDE.md").write_text("## Objective\nObjective: a.\nConstraints: b.\nMeasures: c.\n")
+    (code / "alpha" / "plan").mkdir()
+    for f in ("quick.png", "full.png"):
+        (code / "alpha" / "plan" / f).write_bytes(PNG)
+    figs = [{"path": "plan/quick.png", "caption": "The quick gate."}, {"path": "plan/full.png", "caption": "The full check."}]
+    (code / "alpha" / "plan" / "tree.jsonl").write_text(json.dumps({"id": "root", "parent": None, "state": "open", "short": "Ship?", "title": "Shipping",
+                                                                    "result": "open", "figs": figs}) + "\n")
     (d / "config.toml").write_text(f'state_dir = "{state}"\nproject_roots = ["{code}"]\nopt_root = "{d}/opt"\naway_file = "{d}/away.md"\n'
                                    f'away_log = "{d}/away-log.md"\nroster = "{d}/roster.md"\n')
     env = dict(os.environ, HOME=str(d), JOBS_STATE=str(state), JOB_CONFIG=str(d / "config.toml"), JOBRS_TEST_UNITS="1", JOB_BACKUPS=str(d / "backups"), JOB_BACKEND="posix")
@@ -99,7 +111,7 @@ def run(br, a, tmp, width, height):
         now = time.time()
         recs = [rec(now, "Show loop passes as a number or a bar?", "A bar with both numbers"), rec(now, "Read job logs in the old format?", "Yes, read old and new"),
                 rec(now, "Load fonts from a web service?", "No, ship them in the app", holds=False), rec(now, "Retry a failed download during install?", "3 times, then show the error"),
-                rec(now, "Ship small fixes before the full check?", "", outcome="parked")]
+                rec(now, PARKED, "", outcome="parked")]
         (state / "loop_decisions" / "alpha.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
         s = json.loads((state / "loops.json").read_text())
         s["projects"]["alpha"]["used"] = 6
@@ -124,6 +136,21 @@ def run(br, a, tmp, width, height):
         pg.click(card + ' [data-lp="need"]')
         pg.wait_for_selector('#lpv .lpd.open [data-lpv="ask"]', timeout=10000)
         rep["need_opens_parked"] = "Ship small fixes" in pg.inner_text("#lpv .lpd.open")
+        pics = "#lpv .lpd.open .lpfigs"
+        pg.wait_for_function(f"""[...document.querySelectorAll('{pics} img')].filter((i) => i.complete && i.naturalWidth).length === 2""", timeout=15000)
+        rep["pictures"] = [pg.eval_on_selector_all(pics + " img", "a => a.map((i) => i.alt)"), pg.inner_text(pics + " .lperr"),
+                           pg.eval_on_selector(pics + " img", "i => i.getBoundingClientRect().width >= i.closest('.lpd').clientWidth - 30")]
+        pg.set_viewport_size({"width": width, "height": 400})
+        pg.locator(pics + " img").nth(1).click()
+        pg.wait_for_selector("#shotdlg[open]", timeout=5000)
+        at = pg.evaluate("document.getElementById('lpv').scrollTop")
+        recs.append(rec(time.time(), "A record while the picture is open?", "Yes"))
+        (state / "loop_decisions" / "alpha.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
+        pg.wait_for_selector('#lpv .lpd:has-text("A record while the picture is open?")', state="attached", timeout=15000)
+        rep["picture_kept"] = [at > 0, pg.evaluate("document.getElementById('lpv').scrollTop") == at, pg.locator("#shotdlg[open]").count(),
+                               pg.eval_on_selector("#sd-cap", "e => e.textContent")]
+        pg.click("#sd-x")
+        pg.set_viewport_size({"width": width, "height": height})
         row = '#lpv .lpd:has-text("Load fonts")'
         pg.click(row + ' [data-lpv="row"]')
         detail = pg.inner_text(row)
@@ -167,7 +194,9 @@ def run(br, a, tmp, width, height):
               and rep["at_first"] == ["false", 0] and rep["on_until_8am"] == [True, 8, 0, True] and rep["until_4h"] and rep["until_text"]
               and rep["counts"] == [True, True, True] and rep["bar"] == "15%" and min(rep["smallest_px"]) >= 11 and rep["need_opens_parked"] and rep["detail"]
               and rep["open_rows"] == 1 and rep["after_redraw"] == ["use the web service", "INPUT", 1]
-              and rep["overruled"] == ["Overruled: use the web service", ["use the web service"]] and not any(rep["sideways"]) and rep["off"] == [False, "false"])
+              and rep["overruled"] == ["Overruled: use the web service", ["use the web service"]] and not any(rep["sideways"]) and rep["off"] == [False, "false"]
+              and rep["pictures"] == [["The quick gate.", "The full check."], "Picture not found: gone.png", True]
+              and rep["picture_kept"] == [True, True, 1, "The full check."])
         rep["js_errors"] = errors
         print(width, json.dumps(rep))
         return ok and not errors
