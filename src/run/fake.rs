@@ -145,9 +145,9 @@ impl Backend for Fake {
 }
 
 /// A GPU probe whose answer the test sets.
-/// `.1` set: the probe fails with that text.
+/// `.1` set: the probe fails with that text. `.3` set: the utilisation reading alone fails, so a `--gpu` job can still start.
 /// The GPU probe of the tests: the processes with the GPU open, an error to give, and the utilisation to report (percent).
-pub struct Probe(pub Mutex<Vec<String>>, pub Mutex<Option<String>>, pub Mutex<Option<f64>>);
+pub struct Probe(pub Mutex<Vec<String>>, pub Mutex<Option<String>>, pub Mutex<Option<f64>>, pub Mutex<Option<String>>);
 
 impl GpuProbe for Probe {
     fn others(&self) -> Result<Vec<String>> {
@@ -157,7 +157,7 @@ impl GpuProbe for Probe {
         Ok(self.0.lock().unwrap().clone())
     }
     fn util(&self) -> Result<Option<f64>> {
-        if let Some(e) = self.1.lock().unwrap().clone() {
+        if let Some(e) = self.1.lock().unwrap().clone().or_else(|| self.3.lock().unwrap().clone()) {
             return Err(Error::Other(e));
         }
         Ok(*self.2.lock().unwrap())

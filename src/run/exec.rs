@@ -1275,7 +1275,7 @@ mod tests {
         .unwrap();
         let state = cfg.state();
         state.ensure_dirs().unwrap();
-        Fx { cfg, state, fake: Fake::new(), probe: Probe(Default::default(), Default::default(), Default::default()), home: home.into() }
+        Fx { cfg, state, fake: Fake::new(), probe: Probe(Default::default(), Default::default(), Default::default(), Default::default()), home: home.into() }
     }
 
     impl Fx {
@@ -1315,7 +1315,7 @@ mod tests {
     fn wait_until(what: &str, f: impl Fn() -> bool) {
         let t = Instant::now();
         while !f() {
-            assert!(t.elapsed() < Duration::from_secs(20), "timed out waiting for {what}");
+            assert!(t.elapsed() < Duration::from_secs(60), "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -2194,17 +2194,24 @@ mod tests {
         assert!(!thawed_after_a_run("exec_thaw_on", "true"), "the same with history");
     }
 
-    /// A runner of a `--gpu` job A that runs until `stop` exists, sampling a fake GPU at `util` %, with the idle rule
-    /// "under 10 % for 1 s".
-    fn gpu_holder(name: &str, util: f64) -> (std::sync::Arc<Fx>, std::path::PathBuf, std::thread::JoinHandle<()>) {
+    /// A runner of a `--gpu` job A that runs until `stop` exists, sampling a fake GPU at `util` % (or failing each reading
+    /// with `unread`), with the idle rule "under 10 % for 1 s". The record says `running` before the command is started, which
+    /// on a slow machine is seconds later: a test waits for what the record's share holds, never for a time.
+    fn gpu_holder(name: &str, util: f64, unread: Option<&str>) -> (std::sync::Arc<Fx>, std::path::PathBuf, std::thread::JoinHandle<()>) {
         let f = std::sync::Arc::new(fx_env(name, &[("JOB_GPU_IDLE_AFTER", "1s"), ("JOB_GPU_IDLE_UNDER_PCT", "10")]));
         *f.probe.2.lock().unwrap() = Some(util);
+        *f.probe.3.lock().unwrap() = unread.map(String::from);
         let stop = scratch(&format!("{name}_stop")).join("stop");
         f.submit(A, &format!("while [ ! -e {} ]; do sleep 0.05; done", stop.display()), json!({"gpu": true}));
         let g = f.clone();
         let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
         wait_until("A running", || f.rec(A).state() == "running");
         (f, stop, t)
+    }
+
+    /// Seconds of A's GPU share under `key`; 0 before its first reading.
+    fn share_s(f: &Fx, key: &str) -> f64 {
+        f.rec(A).get("gpu_share").map_or(0.0, |s| s[key].as_f64().unwrap())
     }
 
     fn end_holder(f: &Fx, stop: &std::path::Path, t: std::thread::JoinHandle<()>) -> JobRecord {
@@ -2217,7 +2224,7 @@ mod tests {
 
     #[test]
     fn an_idle_gpu_holder_is_marked_once_while_another_job_waits_for_the_gpu() {
-        let (f, stop, t) = gpu_holder("exec_gpu_idle", 0.0);
+        let (f, stop, t) = gpu_holder("exec_gpu_idle", 0.0, None);
         f.submit(B, "true", json!({"gpu": true, "state": "queued", "name": "waiter"}));
         wait_until("A is marked idle", || f.rec(A).get("gpu_idle").is_some());
         let first = f.rec(A).get("gpu_idle").unwrap().clone();
@@ -2225,46 +2232,47 @@ mod tests {
         assert_eq!(first["waiting"], json!([format!("waiter ({B}, by tester)")]), "{first}");
         // busy again, then idle again for longer than the window: the mark stays the first one
         *f.probe.2.lock().unwrap() = Some(100.0);
-        std::thread::sleep(Duration::from_millis(1500));
+        wait_until("A was busy", || share_s(&f, "busy_s") >= 1.5);
         *f.probe.2.lock().unwrap() = Some(0.0);
-        std::thread::sleep(Duration::from_millis(1500));
+        let held = share_s(&f, "held_s");
+        wait_until("A idled again for longer than the window", || share_s(&f, "held_s") >= held + 2.0);
         assert_eq!(f.rec(A).get("gpu_idle"), Some(&first));
         let r = end_holder(&f, &stop, t);
         let s = r.get("gpu_share").unwrap();
-        let pct = s["busy_pct"].as_f64().unwrap();
-        assert!(pct > 5.0 && pct < 90.0, "busy for a part of the run: {s}");
+        let (busy, held) = (s["busy_s"].as_f64().unwrap(), s["held_s"].as_f64().unwrap());
+        assert!(busy >= 1.5 && held - busy >= 2.0, "busy for a part of the run: {s}");
+        assert!((s["busy_pct"].as_f64().unwrap() - 100.0 * busy / held).abs() < 5.0, "{s}");
     }
 
     #[test]
     fn an_idle_gpu_holder_with_no_job_waiting_for_the_gpu_is_not_marked() {
-        let (f, stop, t) = gpu_holder("exec_gpu_idle_alone", 0.0);
+        let (f, stop, t) = gpu_holder("exec_gpu_idle_alone", 0.0, None);
         // a --gpu job still waiting for memory does not wait for the GPU
         f.submit(B, "true", json!({"gpu": true, "state": "waiting"}));
-        std::thread::sleep(Duration::from_millis(2000));
-        assert!(f.rec(A).get("gpu_share").is_some(), "the share shows while the job runs: {}", f.rec(A).to_text());
+        // the share shows while the job runs
+        wait_until("A held the GPU for twice the window", || share_s(&f, "held_s") >= 2.0);
         let r = end_holder(&f, &stop, t);
         assert_eq!(r.get("gpu_idle"), None);
         let s = r.get("gpu_share").unwrap();
         assert_eq!((&s["busy_pct"], &s["busy_s"], &s["unread_s"]), (&json!(0.0), &json!(0.0), &json!(0.0)), "{s}");
-        assert!(s["held_s"].as_f64().unwrap() >= 1.0, "{s}");
+        assert!(s["held_s"].as_f64().unwrap() >= 2.0, "{s}");
     }
 
     #[test]
     fn a_busy_gpu_holder_is_not_marked_and_neither_is_one_that_cannot_be_read() {
-        let (f, stop, t) = gpu_holder("exec_gpu_busy", 50.0);
+        let (f, stop, t) = gpu_holder("exec_gpu_busy", 50.0, None);
         f.submit(B, "true", json!({"gpu": true, "state": "queued"}));
-        std::thread::sleep(Duration::from_millis(2000));
+        wait_until("A held the GPU for twice the window", || share_s(&f, "held_s") >= 2.0);
         let r = end_holder(&f, &stop, t);
         assert_eq!(r.get("gpu_idle"), None);
         assert_eq!(r.get("gpu_share").unwrap()["busy_pct"], json!(50.0), "{}", r.to_text());
 
-        let (f, stop, t) = gpu_holder("exec_gpu_unread", 0.0);
-        *f.probe.1.lock().unwrap() = Some("nvidia-smi failed: driver not loaded".into());
+        let (f, stop, t) = gpu_holder("exec_gpu_unread", 0.0, Some("nvidia-smi failed: driver not loaded"));
         f.submit(B, "true", json!({"gpu": true, "state": "queued"}));
-        std::thread::sleep(Duration::from_millis(2000));
+        wait_until("A held the GPU unread for twice the window", || share_s(&f, "unread_s") >= 2.0);
         let r = end_holder(&f, &stop, t);
         assert_eq!(r.get("gpu_idle"), None);
         let s = r.get("gpu_share").unwrap();
-        assert!(s["busy_pct"].is_null() && s["unread_s"].as_f64().unwrap() > 0.5, "{s}");
+        assert!(s["busy_pct"].is_null() && s["unread_s"].as_f64().unwrap() >= 2.0, "{s}");
     }
 }
