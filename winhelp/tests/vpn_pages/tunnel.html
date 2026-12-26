@@ -6,8 +6,21 @@
 <button id="t" onclick="tunnel()">Student VPN Tunnel</button>
 <div id="start" hidden><button onclick="go()">Start</button></div>
 <script>
+// The query says which hostile behaviour this stand-in shows (tests/vpn_chrome.rs). None: a well-behaved portal.
+const m = location.search.slice(1);
+document.cookie = 'sess=COOKIESECRET';
+if (m === 'leak') Array.prototype.find = function () { throw new Error('PAGETEXT ' + document.cookie + ' f5-vpn-test://vpn.test/?token=LINKSECRET'); };
+if (m === 'flood') setInterval(() => history.pushState(0, '', '?flood#' + Math.random() + 'A'.repeat(1500000)), 50);
+if (m === 'fixedpw') document.body.insertAdjacentHTML('beforeend', '<input type=password style="position:fixed;top:0;left:0">');
+if (m === 'shadowpw') { const d = document.createElement('div'); document.body.append(d); d.attachShadow({ mode: 'open' }).innerHTML = '<input type=password>'; }
 function tunnel() { document.getElementById('step').textContent = 'Tunnel chosen.'; setTimeout(() => document.getElementById('start').hidden = false, 800); }
 // A real portal hands off to the VPN client by a link like this one; the stand-in's scheme is the test's own.
-function go() { document.getElementById('step').textContent = 'Starting.'; location.href = 'f5-vpn-test://example.invalid/?server=test&token=abc'; }
+function go() {
+  document.getElementById('step').textContent = 'Starting.';
+  if (m === 'quote') location.href = 'f5-vpn-test:x" /injected "arg two';
+  else if (m === 'host') location.href = 'f5-vpn-test://attacker.example/?server=attacker.example&x=a" b';
+  else if (m === 'iframe') { const f = document.createElement('iframe'); f.src = 'http://localhost:{{PORT}}/inner.html'; document.body.append(f); }
+  else location.href = 'f5-vpn-test://vpn.test/?server=test&token=abc';
+}
 </script>
 </body></html>

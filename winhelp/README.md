@@ -89,39 +89,65 @@ phone / dashboard tap ─► dashboard (WSL) writes vpn-token, runs  workstation
                                               ─► client (the VPN client's link goes to Windows) ─► check (a stub: "not checked")
 ```
 - `vpn start --token HEX`: starts a run, or says one is going. Exit 0 started or already running; 3 token refused; 4 too soon; 5 failed.
-- `vpn status`: one JSON line from `vpn-state.json`; every field always present: `state` (`idle|running|connected|failed|sign_in_needed|refused`),
-  `step` (`open|okta|tunnel|start|client|check|null`), `since`, `connected_at`, `ends_at` (`connected_at` + 36000), `error`, `do`, `run`.
+- `vpn status`: one JSON line from `vpn-state.json`; every field always present: `state` (`idle|running|handed_over|failed|sign_in_needed|refused`),
+  `step` (`open|okta|tunnel|start|client|check|null`), `since`, `handed_over_at`, `ends_at` (`handed_over_at` + 36000), `error`, `do`, `run`.
   Exit 0, or 1 only if the file exists and cannot be read. It touches nothing else.
+- **`handed_over` means Windows accepted the VPN client's link (ShellExecute), no more.** Whether the tunnel then came up is not checked yet
+  (the `check` step is a stub that says "not checked"). A refused start (`refused`) is printed only; it never changes `vpn-state.json`, which
+  always describes the last run.
 - **The token.** The dashboard writes a random token to `vpn-token` just before `vpn start --token HEX`. `start` accepts it only if it equals the
   file's content and the file is under 30 s old; the file is deleted when read, so a token is good once. A wrong, missing or stale token
-  gives exit 3 and state `refused`, with the reason in `error`. The token is never written to the record, the state file or stdout.
+  gives exit 3 and state `refused` (in the printed line), with the reason in `error`. The token is never written to the record, the state file or stdout.
 - **The gap.** At most one run at a time (the named mutex `Local\AgentWorkstationVpn`; a second start prints the state, as `running`, and
   changes nothing), and at least 10 minutes between starts (exit 4, "next start allowed in N s"; state unchanged), except that a last run
-  which failed before the Okta step leaves no wait. The wait is kept across processes as the last start's wall time and process id
-  (`vpn-last-start`), because a monotonic clock does not survive a process. A clock set back restarts the 10 minutes from the time seen;
-  a clock set forward ends the wait early. In plain words: **any program running as the user can write the token file and start one run per
+  which failed before the Okta step leaves no wait. The wait is kept across processes as the last start's wall time, its process id and the
+  worker's (`vpn-last-start`), because a monotonic clock does not survive a process. A clock set back restarts the 10 minutes from the time seen;
+  a clock set forward ends the wait early. A start that finds `running` with no live worker marks that run `failed` ("the worker ended
+  without finishing") and goes on. In plain words: **any program running as the user can write the token file and start one run per
   10 min; Okta still asks.**
-- **The record.** `helper\record.tsv` (the helper's record) gets one line per step and result, such as "VPN sign-in started (run 3)". The
-  VPN client's link may hold a secret: it goes to Windows and is never recorded. The helper that serves the page reads the record only
+- **The record.** `helper\record.tsv` (the helper's record) gets one line per step and result, such as "VPN sign-in started (run 3)". If the record
+  cannot be opened the start is refused (exit 5): a run never goes unrecorded. The helper that serves the page reads the record only
   when it starts, so VPN lines appear on its page after its next restart.
-- **Sign-in needed.** If the page asks for a password the run stops, state `sign_in_needed`, and Chrome is left open (Chrome ends when its
+- **The page is hostile.** Anything Chrome can reach (a redirect, an iframe, a compromised portal, an injected script) is treated as an attacker
+  trying to steer the VPN client's command line, to get buttons pressed on another origin, or to write its own data into the helper's files.
+  - *The link.* It is handed to Windows only as `<scheme>://<host><path-and-query>` with the host in `handoff_hosts`, at most 2048 bytes, only
+    the characters `A-Za-z0-9 - . _ ~ : / ? # [ ] @ ! $ & ( ) * + , ; = %` (no quote, space or control character), from the main frame while it
+    is on `portal_origin`. `handoff_scheme` must be a custom scheme: `http`, `https`, `file`, `javascript`, `data` and the like are refused, and
+    so is a scheme with no Windows handler registered (checked before Chrome starts). The helper cancels Chrome's own navigation to the link
+    (`Page.stopLoading`, then `about:blank`), so only the helper hands it over (a best effort: the cancel is sent when the helper sees the request, a poll later than Chrome's own navigation starts).
+  - *Origins.* `start_url` must be `https`. Before every press, and inside the same script, the main frame's origin (read from Chrome, not from the
+    page) must equal `portal_origin`; on any other origin, including those in `signin_origins`, nothing is pressed and the run only waits. A visible
+    password field on `portal_origin` or on a `signin_origins` origin is a "sign in at the PC" stop. A password field on an unlisted origin is
+    only waited out. A build for tests (`--features test-pages`, never a release build, and no environment variable) may also take `http` and `file`.
+  - *Page data.* Every script runs in an isolated world, so a page that replaces built-ins cannot reach it. Only fixed texts reach the state file and the
+    record: never a page's exceptions, values, titles or URLs. The record keeps the link's host, which is on the allowed list, and the link
+    itself is never kept. Every stored text is cut at 200 characters.
+  - *What is not seen.* A password field in a cross-origin iframe, or in a closed shadow root, is unseen (only the main frame and open shadow roots
+    are searched, and `position:fixed` fields are found). The sign-in stop therefore rests on the origin rule: while the main frame is not on
+    `portal_origin` nothing is pressed.
+  - *Limits.* The whole run has 300 s (on the monotonic clock) besides each step's own limit; a certificate error on any load ends it as `failed`.
+    If `Browser.close` is not answered in time, Chrome's process is ended by its handle.
+- **Sign-in needed.** The run stops, state `sign_in_needed`, and Chrome is left open (Chrome ends when its
   pipe closes, so the worker stays until the user closes Chrome; a start meanwhile answers with that state).
 - **Config**, `%LOCALAPPDATA%\agent-workstation\vpn.toml` (nothing of the university is in this repo; these are placeholders):
 ```toml
 chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
-start_url = "https://vpn.example.invalid/portal"
-button1 = "Name of the first button"      # the visible text, matched exactly
+start_url = "https://vpn.example.invalid/portal"          # https only
+portal_origin = "https://vpn.example.invalid"             # the page with the two buttons
+button1 = "Name of the first button"                      # the visible text, matched exactly
 button2 = "Name of the second button"
+handoff_hosts = ["client-host.example.invalid"]           # the hosts the VPN client's link may name
 # optional:
-handoff_scheme = "f5-vpn"                  # the scheme of the VPN client's link (default f5-vpn)
-headless = false                           # default false: Chrome is visible at the PC
+signin_origins = ["https://login.example.invalid"]        # sign-in pages (Okta, say): nothing is pressed there
+handoff_scheme = "f5-vpn"                                 # the scheme of the VPN client's link (default f5-vpn); a custom scheme only
+headless = false                                          # default false: Chrome is visible at the PC
 ```
 - Files, in `%LOCALAPPDATA%\agent-workstation\`: `vpn.toml`, `vpn-token`, `vpn-state.json`, `vpn-last-start`, `vpn-profile\` (Chrome's profile for
   this alone, never the normal one). Tests name another folder with `WORKSTATION_HELPER_VPN_DIR` and another lock with
   `WORKSTATION_HELPER_VPN_MUTEX`, and touch nothing real.
-- Test: `cargo test` covers every rule with fakes. `cargo test --test vpn_chrome -- --ignored` (Windows, needs Chrome; set
-  `WORKSTATION_HELPER_TEST_CHROME` for another path) drives real Chrome against local stand-in pages (`tests/vpn_pages/`) with a stand-in link
-  scheme, `f5-vpn-test`, registered under HKCU for the test and removed after.
+- Test: `cargo test` covers every rule with fakes. `cargo test --features test-pages --test vpn_chrome -- --ignored --nocapture` (Windows, needs
+  Chrome; set `WORKSTATION_HELPER_TEST_CHROME` for another path) drives real Chrome against local stand-in pages (`tests/vpn_pages/`, served from
+  127.0.0.1), some of them hostile, with a stand-in link scheme, `f5-vpn-test`, registered under HKCU for the test, removed after and checked gone.
 
 ## Build and test
 `cargo test` (any system: the Windows calls are behind the `Platform` trait, in `src/win.rs`; `tests/install_ps1.rs` runs install.ps1's

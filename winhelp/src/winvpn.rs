@@ -81,7 +81,25 @@ extern "system" {
     fn CreatePipe(read: *mut Handle, write: *mut Handle, attrs: *const SecurityAttributes, size: u32) -> i32;
     fn CreateProcessW(app: *const u16, cmd: *mut u16, pa: *const SecurityAttributes, ta: *const SecurityAttributes, inherit: i32, flags: u32, env: *const core::ffi::c_void, cwd: *const u16, si: *mut StartupInfoW, pi: *mut ProcessInformation) -> i32;
     fn TerminateProcess(h: Handle, code: u32) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+    fn GetExitCodeProcess(h: Handle, code: *mut u32) -> i32;
 }
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegOpenKeyExW(key: Handle, sub: *const u16, options: u32, sam: u32, out: *mut Handle) -> i32;
+    fn RegQueryValueExW(key: Handle, name: *const u16, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32;
+    fn RegCloseKey(key: Handle) -> i32;
+}
+
+/// HKEY_CLASSES_ROOT, sign-extended as Windows defines it.
+const HKEY_CLASSES_ROOT: Handle = 0x8000_0000u32 as i32 as Handle;
+const KEY_READ: u32 = 0x2_0019;
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const STILL_ACTIVE: u32 = 259;
+const ERROR_INVALID_PARAMETER: i32 = 87;
+const ERROR_ACCESS_DENIED: i32 = 5;
+const ERROR_FILE_NOT_FOUND: i32 = 2;
 
 #[link(name = "shell32")]
 extern "system" {
@@ -237,6 +255,49 @@ impl VpnPlatform for WinVpn {
         std::process::id()
     }
 
+    fn pid_alive(&mut self, pid: u32) -> Result<bool, String> {
+        // SAFETY: a plain query; the handle opened is closed below
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if h == 0 {
+            let e = std::io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(ERROR_INVALID_PARAMETER) => Ok(false), // no such process
+                Some(ERROR_ACCESS_DENIED) => Ok(true),      // it exists but is not ours to ask
+                _ => Err(format!("cannot ask about process {pid}: {e}")),
+            };
+        }
+        let h = Owned(h);
+        let mut code = 0u32;
+        // SAFETY: a process handle just opened and a writable u32
+        if unsafe { GetExitCodeProcess(h.0, &mut code) } == 0 {
+            return Err(format!("cannot read the exit state of process {pid}: {}", std::io::Error::last_os_error()));
+        }
+        Ok(code == STILL_ACTIVE)
+    }
+
+    fn scheme_registered(&mut self, scheme: &str) -> Result<bool, String> {
+        // a URL scheme has a handler when HKEY_CLASSES_ROOT\<scheme> has a value "URL Protocol" (HKCU\Software\Classes is merged in)
+        let mut key: Handle = 0;
+        // SAFETY: NUL-ended name, a writable handle slot, closed below
+        let rc = unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, wide(scheme).as_ptr(), 0, KEY_READ, &mut key) };
+        if rc == ERROR_FILE_NOT_FOUND {
+            return Ok(false);
+        }
+        if rc != 0 {
+            return Err(format!("cannot read the registry for the scheme {scheme} (Windows error {rc})"));
+        }
+        let mut len = 0u32;
+        // SAFETY: the key just opened; only the existence of the value is asked (no data buffer)
+        let rc = unsafe { RegQueryValueExW(key, wide("URL Protocol").as_ptr(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut len) };
+        // SAFETY: the key opened above
+        unsafe { RegCloseKey(key) };
+        match rc {
+            0 => Ok(true),
+            ERROR_FILE_NOT_FOUND => Ok(false),
+            rc => Err(format!("cannot read the URL Protocol value of the scheme {scheme} (Windows error {rc})")),
+        }
+    }
+
     fn try_run_lock(&mut self) -> Result<bool, String> {
         let (h, existed) = self.mutex(true)?;
         if existed {
@@ -362,6 +423,18 @@ mod tests {
         assert!(!b.try_run_lock().unwrap(), "a second start finds it taken");
         drop(a);
         assert!(b.try_run_lock().unwrap(), "free again once the first ends");
+    }
+
+    #[test]
+    fn processes_and_schemes_are_told_apart() {
+        let mut w = WinVpn::new();
+        assert!(w.pid_alive(std::process::id()).unwrap());
+        let mut c = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        let pid = c.id();
+        c.wait().unwrap();
+        assert!(!w.pid_alive(pid).unwrap(), "an ended process we started");
+        assert!(!w.scheme_registered("f5-vpn-test-never-registered").unwrap());
+        assert!(w.scheme_registered("http").unwrap());
     }
 
     #[test]

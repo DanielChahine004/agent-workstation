@@ -21,3 +21,8 @@ path = "src/main.rs"
 lto = "thin"
 strip = true
 opt-level = "s"
+
+[features]
+# for tests only: lets vpn.toml name an http or file start page (tests/vpn_chrome.rs drives real Chrome against local pages). A release
+# build is made without it, and then only https is accepted.
+test-pages = []

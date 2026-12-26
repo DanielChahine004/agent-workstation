@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Test start</title></head>
+<body>
+<script>
+// Sends the browser to the same portal page on another origin (localhost, not 127.0.0.1): buttons there must not be pressed.
+const q = location.search;
+setTimeout(() => location.href = 'http://localhost:{{PORT}}/tunnel.html' + q, 700);
+</script>
+</body></html>
