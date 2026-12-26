@@ -3,7 +3,9 @@
 //! Flow: a request finds the last count and, when it is older than [`MAX_AGE_S`] and none runs, starts one on its own thread;
 //! it answers at once with what there is (`{"ready": false}` before the first). A count reads the skill folders and agent files
 //! of the configured Claude folders, then the transcripts written in the last [`DAYS`] days. [`Counter`] keeps what it found
-//! in each transcript and how far it read, so a later count reads only what was added.
+//! in each transcript and how far it read, so a later count reads only what was added. That is saved in [`STATE_FILE`] of the job
+//! state folder after each count and read back at start, so a restart reads only what was added too. A transient read error is
+//! tried again ([`TRIES`]); a file that still cannot be read is named, keeps what was read from it before, and is read next time.
 //!
 //! Tokens are characters / 4. A skill's full size is SKILL.md plus the .md files of its folder that SKILL.md names. A load is a
 //! `Skill` tool call (a preload through an agent's front matter is not one; the starts of those agent types are given).
@@ -12,16 +14,27 @@ use super::http::Out;
 use super::App;
 use crate::core::when;
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub const DAYS: f64 = 7.0;
 /// A count older than this is made again when the panel asks.
 pub const MAX_AGE_S: f64 = 60.0;
+
+/// The read state of the transcripts, in the job state folder.
+const STATE_FILE: &str = "skills_read.json";
+/// Raise when [`FileState`] or what [`events_of`] takes from a line changes: an older file is then dropped and all is read again.
+const STATE_VERSION: u32 = 1;
+/// Reads of one transcript in one count, when the error is a transient one.
+const TRIES: u32 = 3;
+const PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+/// How many bytes before the offset are kept to notice a file rewritten in place.
+const TAIL: usize = 64;
 
 /// Where a count reads.
 #[derive(Clone)]
@@ -68,23 +81,127 @@ pub struct Report {
     pub scan_s: f64,
 }
 
-#[derive(Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 enum What {
     Load(String),
     Start(String),
 }
 
-#[derive(Default)]
+/// Which file a path led to: device and inode.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+struct FileId {
+    dev: u64,
+    ino: u64,
+}
+
+/// What a `stat` says of a transcript.
+#[derive(Clone, Copy)]
+struct Stat {
+    id: FileId,
+    len: u64,
+    /// Modification time, nanoseconds since 1970.
+    mtime_ns: i128,
+}
+
+fn stat(path: &Path) -> std::io::Result<Stat> {
+    let m = std::fs::metadata(path)?;
+    Ok(Stat { id: FileId { dev: m.dev(), ino: m.ino() }, len: m.len(), mtime_ns: i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec()) })
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
 struct FileState {
+    /// The file and its size and time at the last complete read.
+    id: FileId,
+    size: u64,
+    mtime_ns: i128,
+    /// Bytes taken: all complete lines before it.
     offset: u64,
+    /// The bytes just before `offset`.
+    tail: Vec<u8>,
     events: Vec<(f64, String, What)>,
     bad_lines: u64,
 }
 
+impl FileState {
+    /// Why what was read before no longer holds for the file `now` is at this path.
+    fn stale(&self, now: &Stat) -> Option<&'static str> {
+        if self.offset == 0 {
+            None
+        } else if self.id != now.id {
+            Some("it is another file")
+        } else if now.len < self.size.max(self.offset) {
+            Some("it shrank")
+        } else if now.len == self.size && now.len == self.offset && now.mtime_ns != self.mtime_ns {
+            Some("it was rewritten at the same size")
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    version: u32,
+    files: HashMap<PathBuf, FileState>,
+}
+
+trait Source: Read + Seek {}
+impl<T: Read + Seek> Source for T {}
+/// Opens a transcript (replaced in tests).
+type Open = Box<dyn FnMut(&Path) -> std::io::Result<Box<dyn Source>> + Send>;
+
 /// What was found in each transcript so far.
-#[derive(Default)]
 pub struct Counter {
     files: HashMap<PathBuf, FileState>,
+    /// Where `files` is saved; none keeps it in memory only.
+    state: Option<PathBuf>,
+    open: Open,
+}
+
+impl Default for Counter {
+    fn default() -> Counter {
+        Counter { files: HashMap::new(), state: None, open: Box::new(|p| Ok(Box::new(std::fs::File::open(p)?))) }
+    }
+}
+
+/// The saved read state; an `Err` says why every transcript has to be read in full.
+fn load(path: &Path) -> Result<HashMap<PathBuf, FileState>, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if v["version"] != STATE_VERSION {
+        return Err(format!("its version is {}, not {STATE_VERSION}", v["version"]));
+    }
+    serde_json::from_value::<Saved>(v).map(|s| s.files).map_err(|e| e.to_string())
+}
+
+impl Counter {
+    /// A counter that goes on from the read state saved in the job state folder `dir`.
+    pub fn saved_in(dir: &Path) -> Counter {
+        let path = dir.join(STATE_FILE);
+        let files = match load(&path) {
+            _ if !path.exists() => {
+                eprintln!("skills: no saved read state yet ({}); every transcript is read in full", path.display());
+                HashMap::new()
+            }
+            Ok(files) => files,
+            // fallback: with no usable saved state every transcript is read in full
+            Err(e) => {
+                crate::core::fallback::used_once(&path.display().to_string(), "skills read state", format!("{}: {e}", path.display()), "a full read of every transcript");
+                HashMap::new()
+            }
+        };
+        Counter { files, state: Some(path), ..Counter::default() }
+    }
+
+    fn save(&self) -> Result<(), String> {
+        // the preview server never writes
+        let Some(path) = self.state.as_ref().filter(|_| !crate::core::state::is_shadow()) else { return Ok(()) };
+        let text = serde_json::to_vec(&json!({"version": STATE_VERSION, "files": self.files})).map_err(|e| e.to_string())?;
+        if let Some(dir) = path.parent() {
+            crate::core::state::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        crate::core::state::write_atomic(path, &text, crate::core::state::Mode::Default).map_err(|e| e.to_string())
+    }
 }
 
 fn tokens(chars: usize) -> u64 {
@@ -340,19 +457,51 @@ fn events_of(line: &str, out: &mut FileState) {
     }
 }
 
-/// Read the complete lines added since `st.offset`; returns the bytes taken.
-fn read_new(path: &Path, len: u64, st: &mut FileState) -> std::io::Result<u64> {
-    if len < st.offset {
-        *st = FileState::default(); // the file was rewritten
+/// The errors worth another try; any other is reported at once.
+fn transient(e: &std::io::Error) -> bool {
+    [
+        libc::ENOMEM,    // the kernel had no memory for the read just then (seen on a Windows drive mounted into Linux)
+        libc::EAGAIN,    // "try again": the resource is busy for a moment
+        libc::EINTR,     // a signal cut the call short
+        libc::EIO,       // a mounted drive's transport dropped the request; the file itself is fine
+        libc::ETIMEDOUT, // a mounted or network drive answered too late
+    ]
+    .iter()
+    .any(|&n| e.raw_os_error() == Some(n))
+}
+
+/// `read`, up to [`TRIES`] times while its error is transient.
+fn retried<T>(path: &Path, mut read: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut tried = 1;
+    loop {
+        match read() {
+            // fallback: a transient read error is tried again, from the last good offset
+            Err(e) if transient(&e) && tried < TRIES => {
+                crate::core::fallback::used("skills transcript read", format!("{}: {e}", path.display()), "another try");
+                tried += 1;
+                std::thread::sleep(PAUSE);
+            }
+            other => return other,
+        }
     }
-    if len == st.offset {
-        return Ok(0);
+}
+
+/// Read the complete lines added since `st.offset`. A file whose bytes before the offset changed is read from the start.
+fn read_new(open: &mut Open, path: &Path, st: &mut FileState, taken: &mut u64) -> std::io::Result<()> {
+    let mut f = open(path)?;
+    if !st.tail.is_empty() {
+        let mut before = vec![0; st.tail.len()];
+        f.seek(SeekFrom::Start(st.offset - st.tail.len() as u64))?;
+        f.read_exact(&mut before)?;
+        if before != st.tail {
+            eprintln!("skills: {}: it was rewritten; reading it in full", path.display());
+            *st = FileState::default();
+            *taken = 0;
+        }
     }
-    let mut f = std::fs::File::open(path)?;
     f.seek(SeekFrom::Start(st.offset))?;
     let mut r = BufReader::with_capacity(1 << 20, f);
     let mut line = Vec::new();
-    let mut taken = 0;
     loop {
         line.clear();
         let n = r.read_until(b'\n', &mut line)?;
@@ -360,11 +509,34 @@ fn read_new(path: &Path, len: u64, st: &mut FileState) -> std::io::Result<u64> {
         if n == 0 || line.last() != Some(&b'\n') {
             break;
         }
-        taken += n as u64;
+        *taken += n as u64;
         st.offset += n as u64;
+        st.tail.extend_from_slice(&line[line.len().saturating_sub(TAIL)..]);
+        st.tail.drain(..st.tail.len().saturating_sub(TAIL));
         events_of(&String::from_utf8_lossy(&line), st);
     }
+    Ok(())
+}
+
+/// Bring `st` up to the file as `now` has it; returns the bytes taken. `st` changes only when the whole read succeeds, so a
+/// file that fails is read again from where it was (from the start, if it had been rewritten).
+fn update(open: &mut Open, path: &Path, now: Stat, st: &mut FileState) -> std::io::Result<u64> {
+    if let Some(why) = st.stale(&now) {
+        eprintln!("skills: {}: {why}; reading it in full", path.display());
+        *st = FileState::default();
+    }
+    let mut work = st.clone();
+    let mut taken = 0;
+    if now.len != work.offset {
+        retried(path, || read_new(open, path, &mut work, &mut taken))?;
+    }
+    (work.id, work.size, work.mtime_ns) = (now.id, now.len, now.mtime_ns);
+    *st = work;
     Ok(taken)
+}
+
+fn unread(path: &Path, home: &Path, e: std::io::Error) -> String {
+    format!("{}: could not be read this time ({e}); it is read again at the next count.", shown(path, home))
 }
 
 impl Counter {
@@ -382,22 +554,22 @@ impl Counter {
         let mut bytes_read = 0;
         let mut live = HashSet::new();
         for p in paths {
-            let meta = std::fs::metadata(&p).and_then(|m| Ok((m.len(), m.modified()?)));
-            let (len, modified) = match meta {
+            let now = match retried(&p, || stat(&p)) {
                 Ok(m) => m,
                 Err(e) => {
-                    problems.push(format!("{}: {e}", shown(&p, home)));
+                    problems.push(unread(&p, home, e));
+                    // what was read from it before still counts
+                    live.extend(self.files.contains_key(&p).then_some(p));
                     continue;
                 }
             };
-            // fallback: a file time before 1970 is older than any window
-            if modified.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) < since {
+            if (now.mtime_ns as f64) / 1e9 < since {
                 continue;
             }
             let st = self.files.entry(p.clone()).or_default();
-            match read_new(&p, len, st) {
+            match update(&mut self.open, &p, now, st) {
                 Ok(n) => bytes_read += n,
-                Err(e) => problems.push(format!("{}: {e}", shown(&p, home))),
+                Err(e) => problems.push(unread(&p, home, e)),
             }
             st.events.retain(|(t, ..)| *t >= since);
             live.insert(p);
@@ -424,6 +596,9 @@ impl Counter {
         if bad > 0 {
             problems.push(format!("{bad} transcript line{} could not be read, so loads may be missing", if bad == 1 { "" } else { "s" }));
         }
+        if let Err(e) = self.save() {
+            problems.push(format!("what was read could not be saved ({e}); after a restart every transcript is read again."));
+        }
         let mut skills: Vec<Skill> = skills.into_values().collect();
         for p in skills.iter_mut().flat_map(|s| &mut s.preloaded_by) {
             // fallback: an agent type with no start in the window has started 0 times
@@ -441,13 +616,17 @@ struct State {
 }
 
 /// The cached count of the running server.
-#[derive(Default)]
 pub struct Skills {
     state: Arc<Mutex<State>>,
     counter: Arc<Mutex<Counter>>,
 }
 
 impl Skills {
+    /// Goes on from the read state saved in the job state folder `state_dir`.
+    pub fn new(state_dir: &Path) -> Skills {
+        Skills { state: Default::default(), counter: Arc::new(Mutex::new(Counter::saved_in(state_dir))) }
+    }
+
     /// The last count, at once; a new one is started behind it when it is old.
     pub fn get(&self, src: impl FnOnce() -> Sources) -> Result<Value, String> {
         let mut st = self.state.lock().expect("skills state lock");
@@ -504,5 +683,88 @@ pub fn get(app: &App) -> Out {
     match app.skills.get(src) {
         Ok(v) => Out::json(200, &v).header("Cache-Control", "no-cache").gz(),
         Err(e) => Out::text(500, &format!("skills: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::fallback::own;
+
+    /// A home with one transcript of three loads of `alpha`, and its sources.
+    fn home(name: &str) -> (PathBuf, Sources) {
+        let dir = std::env::temp_dir().join(format!("job-skills-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("projects/p")).unwrap();
+        std::fs::create_dir_all(dir.join("skills/alpha")).unwrap();
+        std::fs::write(dir.join("skills/alpha/SKILL.md"), "---\nname: alpha\ndescription: a\n---\n").unwrap();
+        let at = jiff::Timestamp::now().to_string();
+        let lines: String = ["t1", "t2", "t3"]
+            .map(|id| format!("{}\n", json!({"type": "assistant", "timestamp": at, "message": {"content": [{"type": "tool_use", "id": id, "name": "Skill", "input": {"skill": "alpha"}}]}})))
+            .concat();
+        std::fs::write(dir.join("projects/p/one.jsonl"), lines).unwrap();
+        let src = Sources { claude_homes: vec![dir.clone()], session_homes: vec![dir.clone()], user_home: dir.clone() };
+        (dir, src)
+    }
+
+    /// Reads the first `good` bytes, then fails with "out of memory".
+    struct Failing {
+        file: std::fs::File,
+        good: usize,
+    }
+    impl Read for Failing {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.good == 0 {
+                return Err(std::io::Error::from_raw_os_error(libc::ENOMEM));
+            }
+            let n = buf.len().min(self.good);
+            let n = self.file.read(&mut buf[..n])?;
+            self.good -= n;
+            Ok(n)
+        }
+    }
+    impl Seek for Failing {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            self.file.seek(to)
+        }
+    }
+
+    /// A counter whose first `failures` opens give a failing reader: the first one a line and a half in, the next ones at once
+    /// (`every_line` false) or again a line and a half on (true).
+    fn flaky(failures: u32, every_line: bool) -> Counter {
+        let mut left = failures;
+        let open: Open = Box::new(move |p| {
+            let file = std::fs::File::open(p)?;
+            if left == 0 {
+                return Ok(Box::new(file));
+            }
+            let line = std::fs::metadata(p)?.len() as usize / 3;
+            let good = if every_line || left == failures { line + line / 2 } else { 0 };
+            left -= 1;
+            Ok(Box::new(Failing { file, good }))
+        });
+        Counter { open, ..Counter::default() }
+    }
+
+    #[test]
+    fn two_transient_errors_are_tried_again_and_nothing_counts_twice() {
+        let (dir, src) = home("twice");
+        let before = own::count();
+        let r = flaky(2, true).count(&src, when::now());
+        assert_eq!((r.skills[0].loads, r.problems, own::count() - before), (3, vec![], 2));
+        assert_eq!(r.bytes_read, std::fs::metadata(dir.join("projects/p/one.jsonl")).unwrap().len());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_always_fails_is_named_and_read_at_the_next_count() {
+        let (dir, src) = home("always");
+        let mut c = flaky(3, false);
+        let r = c.count(&src, when::now());
+        let want = "~/projects/p/one.jsonl: could not be read this time (Cannot allocate memory (os error 12)); it is read again at the next count.";
+        assert_eq!((r.skills[0].loads, r.problems, r.bytes_read), (0, vec![want.to_string()], 0));
+        let r = c.count(&src, when::now());
+        assert_eq!((r.skills[0].loads, r.problems), (3, vec![]));
+        assert_eq!(r.bytes_read, std::fs::metadata(dir.join("projects/p/one.jsonl")).unwrap().len());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

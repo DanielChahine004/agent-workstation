@@ -138,3 +138,84 @@ fn what_cannot_be_read_is_named() {
     }
     assert_eq!(r.skills.len(), 2);
 }
+
+/// The first finished count of a new server over `dir`'s state folder.
+fn served(dir: &Path, home: &Path) -> Value {
+    let a = app(dir, home);
+    let t0 = Instant::now();
+    loop {
+        let v = ask(&a);
+        if v["ready"] == true {
+            return v;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(20), "never ready: {v}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// (loads of alpha, loads of beta, starts of painter).
+fn counted(v: &Value) -> (u64, u64, u64) {
+    let s = &v["skills"];
+    let of = |n: &str| s.as_array().unwrap().iter().find(|r| r["name"] == n).unwrap().clone();
+    (of("alpha")["loads"].as_u64().unwrap(), of("beta")["loads"].as_u64().unwrap(), of("beta")["preloaded_by"][0]["starts"].as_u64().unwrap())
+}
+
+fn size(home: &Path, f: &str) -> u64 {
+    std::fs::metadata(home.join("projects").join(f)).unwrap().len()
+}
+
+const ALL: [&str; 3] = ["p/one.jsonl", "p/resumed.jsonl", "p/one/subagents/agent-1.jsonl"];
+
+#[test]
+fn a_new_server_over_the_same_state_folder_reads_only_what_was_added() {
+    let dir = scratch("restart");
+    let home = made_up_home(&dir);
+    let first = served(&dir, &home);
+    assert_eq!(first["bytes_read"].as_u64().unwrap(), ALL.iter().map(|f| size(&home, f)).sum::<u64>());
+    let second = served(&dir, &home);
+    println!("second start read {} bytes of {}", second["bytes_read"], first["bytes_read"]);
+    assert_eq!(second["bytes_read"], 0);
+    assert_eq!((counted(&second), &second["skills"], &second["not_sized"], &second["problems"]), ((2, 0, 1), &first["skills"], &first["not_sized"], &json!([])));
+    let line = call("t9", 0.0, "Skill", json!({"skill": "beta"}));
+    let mut f = std::fs::OpenOptions::new().append(true).open(home.join("projects/p/one.jsonl")).unwrap();
+    f.write_all(line.as_bytes()).unwrap();
+    let third = served(&dir, &home);
+    assert_eq!((third["bytes_read"].as_u64().unwrap(), counted(&third)), (line.len() as u64, (2, 1, 1)));
+}
+
+#[test]
+fn a_changed_transcript_or_another_state_version_is_read_again_in_full() {
+    let dir = scratch("stale");
+    let home = made_up_home(&dir);
+    served(&dir, &home);
+    let one = home.join("projects/p/one.jsonl");
+    let beta = |id: &str| call(id, 0.0, "Skill", json!({"skill": "beta"}));
+
+    // shrunk: what was in it before is gone from the count
+    std::fs::write(&one, beta("s1")).unwrap();
+    let v = served(&dir, &home);
+    assert_eq!((v["bytes_read"].as_u64().unwrap(), counted(&v)), (size(&home, "p/one.jsonl"), (2, 1, 0)));
+
+    // rewritten in place and longer (same file, other content)
+    std::fs::write(&one, [beta("r1"), beta("r2"), beta("r3")].concat()).unwrap();
+    let v = served(&dir, &home);
+    assert_eq!((v["bytes_read"].as_u64().unwrap(), counted(&v)), (size(&home, "p/one.jsonl"), (2, 3, 0)));
+
+    // replaced by another file of the same size
+    let new = home.join("projects/p/new");
+    std::fs::write(&new, [beta("q1"), beta("q1"), beta("q1")].concat()).unwrap();
+    std::fs::rename(&new, &one).unwrap();
+    let v = served(&dir, &home);
+    assert_eq!((v["bytes_read"].as_u64().unwrap(), counted(&v)), (size(&home, "p/one.jsonl"), (2, 1, 0)));
+
+    // a state file of another version, or a damaged one
+    let state = dir.join("state/skills_read.json");
+    let mut s: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    s["version"] = json!(999);
+    let all: u64 = ALL.iter().map(|f| size(&home, f)).sum();
+    for text in [s.to_string(), "{\"version\":".to_string()] {
+        std::fs::write(&state, text).unwrap();
+        let v = served(&dir, &home);
+        assert_eq!((v["bytes_read"].as_u64().unwrap(), counted(&v), &v["problems"]), (all, (2, 1, 0), &json!([])));
+    }
+}
