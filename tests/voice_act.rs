@@ -161,16 +161,16 @@ fn a_weighty_route_waits_for_the_tap_then_runs_by_voice_and_pending_gives_the_re
 }
 
 #[test]
-fn stop_is_light_so_voice_stops_a_held_job_at_once() {
-    let f = fx("stop_light");
+fn stop_is_weighty_so_with_the_need_tap_key_it_waits_for_the_tap() {
+    let f = fx("stop_weighty");
     let (c, v) = f.run("POST", &format!("/api/stop/{HELD}"), json!({}));
-    assert_eq!((c, v["state"].clone(), v["status"].clone()), (200, json!("done"), json!(200)), "{v}");
-    assert!(v["result"].as_str().unwrap().contains(HELD), "{v}");
+    assert_eq!((c, v["state"].clone()), (200, json!("pending")), "{v}");
+    assert_eq!(f.job()["state"], json!("held"), "nothing ran");
+    assert_eq!(f.acts()["acts"][0]["title"], json!("cancel a held job"));
+    let id = v["id"].as_str().unwrap().to_string();
+    assert_eq!(f.page_post(&format!("/api/voice-acts/{id}/approve"), Some(&f.token())).0, 200);
     let j = f.job();
-    assert_eq!((j["state"].clone(), j["stopped_by"].clone()), (json!("cancelled"), json!("voice")));
-    assert!(f.acts()["acts"].as_array().unwrap().is_empty(), "no card to tap");
-    let recent = f.acts()["recent"].clone();
-    assert_eq!(recent[0]["title"], json!("cancel a held job"), "the Map line still shows it: {recent}");
+    assert_eq!((j["state"].clone(), j["stopped_by"].clone()), (json!("cancelled"), json!("voice, approved on the dashboard page")));
 }
 
 #[test]

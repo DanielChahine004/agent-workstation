@@ -4,7 +4,7 @@
     voice_act_smoke.py --job PATH_TO_JOB_BINARY [--shot FILE]
 
 Starts `job serve --port 0` on the synthetic fixture state (never port 8765), switches "Voice may act" on, registers one held job and
-asks to let it start by itself (`/api/hold-ok/<job>`, a weighty act; a stop is light since 20 Dec 2026) through
+asks to let it start by itself (`/api/hold-ok/<job>`, a weighty act; a stop is weighty too since 26 Dec 2026) through
 `POST /api/connector/run` with the connector secret the server wrote (as the voice connector does). The page must show one card under
 the pills (the server runs with JOB_VOICE_ACTS_NEED_TAP=true: by default the act runs on the spoken yes, and the card is
 for the acts that still wait); a poll redraw must not replace the card; Approve must set the job's `needs_ok` to false and the card must go. Runs under a Python with playwright (PAGE_TEST_PYTHON, see run_smoke.sh).

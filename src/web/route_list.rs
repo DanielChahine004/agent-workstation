@@ -15,7 +15,7 @@ pub struct Route {
     pub kind: &'static str,
     /// `weighty`: a voice action that changes or stops work, starts an install or deletes; `light` otherwise; `never`: not a voice
     /// action at all (hook and connector plumbing, not buttons). Weights follow the user's choices of 18 Dec 2026 recorded in the voice
-    /// plan (voice_acts_plan.md, Choices): buttons that change voice's own power are open to voice, as weighty acts; stop is light by the user's choice of 20 Dec 2026.
+    /// plan (voice_acts_plan.md, Choices): buttons that change voice's own power are open to voice, as weighty acts; stop is weighty since 26 Dec 2026 (the user's choice: a light act has no read-back, and a stop cannot be undone).
     /// What the app does on a tap, voice does on a read-back and the user's spoken yes (the user, 25 Dec 2026): see [`weight`] and
     /// [`waits_for_tap`] for what the config key `voice_acts_need_tap` and the sign-in routes change.
     pub weight: &'static str,
@@ -174,7 +174,7 @@ pub static ROUTES: &[Route] = &[
     p("/api/versions/fork", "weighty", "Add or remove a fork (OWNER/REPO) on the Versions page.", &[("repo", "string", true), ("add", "boolean", false), ("rm", "boolean", false)], "/api/versions/fork", "{}"),
     pq("/api/du/rescan", "light", "Rescan the disk use (query `d` for one drive).", &["d"], "/api/du/rescan?d=none"),
     p("/apps/<name>/api/<path>", "never", "A call to a folder app's own command, passed on by the core with the app's secret (add-on plumbing, not a button).", &[], "/apps/none/api/x", "{}"),
-    p("/api/stop/<job>", "light", "Stop a running job, or cancel a held one.", &[], "/api/stop/0101-100000-aaa1", ""),
+    p("/api/stop/<job>", "weighty", "Stop a running job, or cancel a held one.", &[], "/api/stop/0101-100000-aaa1", ""),
     p("/api/pause/<job>", "light", "Freeze a running job.", &[], "/api/pause/0101-100000-aaa1", ""),
     p("/api/resume/<job>", "light", "Unfreeze a paused job.", &[], "/api/resume/0101-100000-aaa1", ""),
     p("/api/start/<job>", "light", "Start a held job.", &[], "/api/start/0101-100000-aaa1", ""),

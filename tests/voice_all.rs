@@ -150,6 +150,16 @@ fn a_weighty_act_runs_on_voice_without_a_tap_and_leaves_its_record() {
 }
 
 #[test]
+fn a_voice_stop_is_weighty_and_without_the_need_tap_key_runs_on_the_spoken_yes() {
+    let f = fx("stop", "");
+    let stop = f.route("/api/stop/<job>");
+    assert_eq!((stop["weight"].clone(), stop["tap"].clone()), (json!("weighty"), json!(false)), "{stop}");
+    let v = f.run("/api/stop/0101-100000-aaa1", json!({}));
+    // no such job here: the route ran and answered, and the act left its record as every weighty act does
+    assert_eq!((v["state"].clone(), v["id"].is_string()), (json!("done"), true), "{v}");
+}
+
+#[test]
 fn with_voice_acts_need_tap_a_weighty_act_waits_for_the_tap() {
     let f = fx("weighty_tap", NEED_TAP);
     let v = f.run(&format!("/api/hold-ok/{HELD}"), json!({}));
