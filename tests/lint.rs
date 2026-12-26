@@ -16,6 +16,13 @@ fn src_has_no_unannotated_fallback() {
     assert!(ok, "silent fallbacks in src/ (fix the code, or add `// fallback: <why>`):\n{out}");
 }
 
+/// The Windows helper (winhelp/, its own crate, built and tested on Windows) passes the same lint.
+#[test]
+fn winhelp_src_has_no_unannotated_fallback() {
+    let (ok, out) = lint(&Path::new(env!("CARGO_MANIFEST_DIR")).join("winhelp/src"));
+    assert!(ok, "silent fallbacks in winhelp/src/ (fix the code, or add `// fallback: <why>`):\n{out}");
+}
+
 fn scratch(name: &str, text: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("jobrs-test-lint-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();

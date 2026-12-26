@@ -7,6 +7,8 @@ license = "MIT"
 repository = "https://github.com/DanielChahine004/agent-workstation"
 readme = "README.md"
 build = "build.rs"
+# the Windows helper is its own crate (winhelp/Cargo.toml), built on Windows by ci.yml and release.yml
+exclude = ["winhelp"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

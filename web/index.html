@@ -8134,6 +8134,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         const t0 = performance.now();
         try {
           r = await fetch(`/api/status${q}`, { cache: "no-store", signal: AbortSignal.timeout(15000) });
+          // Linux is stopped and the Windows helper holds this address (winhelp/): its page, outside this page's offline copy, has Start Linux
+          if (r.headers.get("X-Workstation-Helper")) { location.replace("/winhelp/"); return; }
           if (r.ok) st = await r.json();
         } catch (e) { reached = e instanceof SyntaxError; throw e; }   // a garbled answer is still an answer
         if (!r.ok) { reached = ![502, 503, 504].includes(r.status); throw new Error("HTTP " + r.status); }
