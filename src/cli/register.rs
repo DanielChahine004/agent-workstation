@@ -690,7 +690,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             // the machine's GPU, not the PC's: the record's `gpu` (the PC's GPU queue) stays false
             on_rec.push(("on_gpu", json!(true)));
         }
-        cmd = on::remote_command(&m, &code_dir, &project, threads as u32, &words, 5, &on::Asks { env: Some(&env_dir), commit: Some(&commit), pick, disk });
+        cmd = on::remote_command(&m, &code_dir, &project, threads as u32, &words, 5, &on::Asks { env: Some(&env_dir), commit: Some(&commit), pick, disk, score: p.flag("score") });
     }
     let mut after: Vec<String> = Vec::new();
     for key in p.all("after") {

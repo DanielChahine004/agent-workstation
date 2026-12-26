@@ -77,6 +77,8 @@ impl JobState {
 pub const SETUP_BROKEN_EXIT: i64 = 78;
 /// The variable that gives a job that code.
 pub const SETUP_BROKEN_ENV: &str = "JOB_SETUP_BROKEN_EXIT";
+/// The variable that tells a command its run is a `--score` run (`1`); unset for any other.
+pub const SCORE_ENV: &str = "JOB_SCORE";
 /// The exit code by which the job tool's own lines report its own fault (a refusal or a lost run on an `--on` machine):
 /// `failed`, never a check's answer. 125 is the wrapper's own code by the convention of `timeout` and `env`.
 pub const JOB_FAULT_EXIT: i64 = 125;
@@ -152,6 +154,11 @@ impl JobRecord {
     pub fn has_ended_value(&self) -> Value {
         // fallback: a state word of another build has no answer and shows as null, which a reader sees is neither true nor false
         JobState::parse(self.state()).map_or(Value::Null, |s| Value::Bool(s.has_ended()))
+    }
+
+    /// A `job run --score` run: scored against held-out truth.
+    pub fn scoring(&self) -> bool {
+        self.bool("score") == Some(true)
     }
 
     pub fn is_live(&self) -> bool {

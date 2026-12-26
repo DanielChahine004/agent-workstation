@@ -17,7 +17,7 @@
 
 use super::backend::Backend;
 use super::control::reconcile;
-use crate::core::record::{JobRecord, JOB_FAULT_EXIT, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
+use crate::core::record::{JobRecord, JOB_FAULT_EXIT, SCORE_ENV, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
 use crate::core::state::{all_jobs, State};
 use crate::core::{when, Error, Result};
 use serde_json::Value;
@@ -99,6 +99,8 @@ pub struct Asks<'a> {
     pub pick: Option<Mib>,
     /// The job's `--disk`, in bytes.
     pub disk: Option<u64>,
+    /// A `--score` run: the command gets `JOB_SCORE=1`.
+    pub score: bool,
 }
 
 /// The free GPU memory a picked GPU needs when neither `gpu_mem_gb` nor `--gpu-mem` says.
@@ -1181,6 +1183,9 @@ pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, 
     // after the machine's own `env`, which cannot say what code this is
     if let Some(commit) = asks.commit {
         vars.push(format!("JOB_COMMIT={commit} JOB_DIRTY=0"));
+    }
+    if asks.score {
+        vars.push(format!("{SCORE_ENV}=1"));
     }
     // the detached runner: `$1` is the run's folder; the exit code is written whole (renamed into place) once the command ends
     // the job's own pixi calls are the machine's pixi and read pixi's two variables, so none of them installs or solves either

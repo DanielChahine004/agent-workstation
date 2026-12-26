@@ -12,7 +12,7 @@ use super::posix::{Posix, MEMORY_MAX_ENV};
 use super::systemd::{jobs_slice_of, Systemd};
 use super::{cgroup, commit::{self, CodeState}, diskfloor, env, memcheck, preflight, reason, review, survivors};
 use crate::core::config::{config_path, Config};
-use crate::core::record::{JobRecord, JobState, LIVE, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
+use crate::core::record::{JobRecord, JobState, LIVE, SCORE_ENV, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
 use crate::core::state::{create_dir_all, open_append, remove_file, write_atomic, FileLock, Mode, State};
 use crate::core::units::fmt_dur;
 use crate::core::{when, Error, Result};
@@ -752,6 +752,12 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     commit::set_env(&stamped, &mut envmap);
     // a desk command runs only as the user's tap saw it: the record, its scripts and its saved environment are compared here, after every wait
     crate::cmdcard::desk::at_spawn(&rec, state).map_err(|e| Error::Other(format!("desk command not run: {e}")))?;
+    // only a scoring run's command reads `JOB_SCORE`: one inherited from whoever submitted the job is removed
+    if rec.scoring() {
+        envmap.insert(SCORE_ENV.into(), "1".into());
+    } else {
+        envmap.remove(SCORE_ENV);
+    }
     let shell = ["/bin/bash", "-c", need_str(&rec, "cmd")?];
     let mut cmd = if folders.is_empty() {
         let mut c = Command::new(shell[0]);

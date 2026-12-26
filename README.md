@@ -211,7 +211,7 @@ The pattern is searched for in each folder's own name (Rust `regex` syntax); oth
 - `job run` searches the job's project: the outermost folder from `--cwd` upwards that holds `plan/` or `.git`, stopping below the project roots and `$HOME`, and the main checkout of a git worktree. All of it is searched except the inside of `.git`; a link whose name matches gives the folder it points at. More than 200 000 folders is an error (files do not count). `job show` lists what was found as `sealed_hidden`. A job in no project (`$HOME`, a scratch folder) has nothing searched: `job run` says so and records it as `sealed_note`.
 - With systemd, the command cannot open those folders. They are searched again when it starts, after any wait (`--after`, `--queue`, the GPU, `--hold`).
 - A job without `--score` is refused when git tracks a file in such a folder.
-- `--score` jobs can read them. They may not be started, rerun or let start by themselves from inside a job, even with `JOB_ID` unset.
+- `--score` jobs can read them. They may not be started, rerun or let start by themselves from inside a job, even with `JOB_ID` unset. The command gets `JOB_SCORE=1`.
 - Without systemd (macOS, plain Linux) folders cannot be hidden: a job without `--score` in a project that has them is refused, unless `--allow-sealed-readable`.
 
 What it does not stop (it guards against a script reading the truth, not against one written to get round it):

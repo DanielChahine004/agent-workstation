@@ -233,6 +233,17 @@ fn run_help_lists_the_on_options() {
 // Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
 #[cfg(target_os = "linux")]
 #[test]
+fn a_score_run_on_a_machine_gets_job_score() {
+    let mut fx = Fx::new("onscore");
+    let (o, id) = fx.run(&["--on", "node1", "--project", "proj", "--score", "--wait"], &["echo score=${JOB_SCORE-unset}"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let log = text(&fx.job(&["logs", &id]).stdout);
+    assert!(log.contains("\nscore=1\n"), "{log}");
+}
+
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
 fn an_on_job_gets_the_pushed_commit_as_clean_whatever_the_folder_holds() {
     let mut fx = Fx::new("oncommit");
     std::fs::write(fx.repo.join("pixi.lock"), "edited here, not pushed\n").unwrap();
