@@ -128,7 +128,8 @@ fn a_delete_under_a_frozen_folder_is_filed_as_frozen_with_each_folder_and_its_si
     let r = f.file(&format!("rm -r {}/deep", f.dir.display())).unwrap();
     assert_eq!(r["folders"], json!([deep]));
     // the age-based form, and a command filed from inside the frozen folder
-    assert!(Command::new("touch").args(["-d", "9 days ago"]).arg(f.work.join("run_frozen/a.bin")).status().unwrap().success());
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(9 * 86400);
+    std::fs::File::options().write(true).open(f.work.join("run_frozen/a.bin")).unwrap().set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
     assert_eq!(f.file("find run_frozen -type f -mtime +7 -delete").unwrap()["frozen"], true);
     assert_eq!(f.file_in(&f.work.join("run_frozen"), "rm b.bin", When::Now).unwrap()["frozen"], true);
     let plain = f.file("rm -r plain").unwrap();
