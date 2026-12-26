@@ -980,14 +980,18 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     Ok(())
 }
 
-/// Write the status beside the folders of a scoring run that ended `done`; returns the line for its log.
+/// Write the status beside the folders of a scoring run that ended `done`; returns the lines for its log.
 fn mark_scored(state: &State, rec: &JobRecord) -> Result<String> {
-    let dirs = sealstat::dirs_of(rec)?;
+    let named = sealstat::Named::of(rec)?;
+    let dirs: Vec<String> = named.made.iter().chain(&named.scored).map(|d| d.path().display().to_string()).collect();
     if dirs.is_empty() {
-        return Ok(format!("this record names no --sealed folder (registered before --sealed): no {} written", sealstat::FILE));
+        return Ok(format!("this record names no --sealed or --sealed-make folder (registered before them): no {} written", sealstat::FILE));
     }
-    sealstat::mark(state, rec, &dirs, when::now())?;
-    Ok(format!("{} written beside: {}", sealstat::FILE, dirs.iter().map(|d| d.path().display().to_string()).collect::<Vec<_>>().join(", ")))
+    let mut said = format!("{} written beside: {}", sealstat::FILE, dirs.join(", "));
+    for dir in sealstat::mark(state, rec, &named, when::now())? {
+        said += &format!("\n{}: scored, generation not recorded", dir.path().display());
+    }
+    Ok(said)
 }
 
 /// Why a `--after` job still waits, from its dependencies in the order given: the first unfinished one, when it ends if

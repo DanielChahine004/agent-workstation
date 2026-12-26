@@ -148,7 +148,7 @@ fn run(args: &[String]) -> Res<i32> {
     if cmd == "wait-item" {
         return waititem::cmd_wait_item(&args[1..]);
     }
-    // needs no config: it reads only the status file beside the folder
+    // `status` reads only the file beside the folder; `generated` reads the job record too
     if cmd == "sealed" {
         return sealed::cmd_sealed(&args[1..]);
     }

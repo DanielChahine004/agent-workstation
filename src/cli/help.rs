@@ -5,7 +5,7 @@
 pub fn help(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
         "run" => include_str!("../../assets/help/run.txt"),
-        "sealed" | "sealed status" => include_str!("../../assets/help/sealed.txt"),
+        "sealed" | "sealed status" | "sealed generated" => include_str!("../../assets/help/sealed.txt"),
         "ls" => include_str!("../../assets/help/ls.txt"),
         "wait" => include_str!("../../assets/help/wait.txt"),
         "logs" => include_str!("../../assets/help/logs.txt"),

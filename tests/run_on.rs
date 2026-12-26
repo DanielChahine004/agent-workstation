@@ -248,7 +248,8 @@ fn a_score_run_on_a_machine_gets_job_score_and_leaves_the_status_here() {
     let file = std::fs::read_to_string(Path::new(&dir).parent().unwrap().join("SEALED_STATUS.json")).unwrap();
     let file: serde_json::Value = serde_json::from_str(&file).unwrap();
     let e = &file[format!("data_{}", "sealed")];
-    assert_eq!((e["job"].as_str(), e["commit"].as_str()), (Some(id.as_str()), Some(fx.pushed.as_str())), "{file}");
+    let run = &e["scored"][0];
+    assert_eq!((run["job"].as_str(), run["commit"].as_str()), (Some(id.as_str()), Some(fx.pushed.as_str())), "{file}");
 }
 
 // Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
