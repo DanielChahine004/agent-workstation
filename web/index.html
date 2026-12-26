@@ -5089,7 +5089,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     let h = `<div class="sgc" data-cc="${id}"><div class="sgw">filed by ${esc(ccWho(j))}, ${sgHM(j.created)} &middot; a held job &middot; in <span class="pl">${esc(j.dir)}</span></div><pre class="sgp open">${esc(j.text)}</pre>`
       + ccDl([["Does", j.does], ["Risk", j.risk, "r"], ["Program", j.program]]);
     if (j.status === "ready") {
-      h += j.scripts.map((x) => `<div class="sgw">${esc(x.path)}${x.text == null ? ` &middot; ${esc(x.sha)}: not shown` : ""}</div>${x.text == null ? "" : `<pre class="sgp open ccf">${esc(x.text)}</pre>`}`).join("");
+      // the program file is named in the list above; any other file that is not text is named with its size (all are pinned, drawn or not)
+      h += j.scripts.filter((x) => x.text != null || x.path !== j.program).map((x) => `<div class="sgw">${esc(x.path)}${x.text == null ? ` &middot; ${esc(String(x.sha).split(", changed")[0])}: not shown` : ""}</div>${x.text == null ? "" : `<pre class="sgp open ccf">${esc(x.text)}</pre>`}`).join("");
       if (j.error) h += `<div class="sgs bad"><span>It cannot be started: ${esc(j.error)}</span></div>`;
       else h += `<div class="sgw">It runs as written: what a script calls or reads is not shown here.</div>`
         + `<div class="sgact"><button type="button" class="sgo" data-cc-start="${id}"${busy ? " disabled" : ""}>${busy ? "Checking\u2026" : "Start\u2026"}</button></div>`;
