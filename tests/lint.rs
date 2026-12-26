@@ -341,15 +341,29 @@ fn a_test_folder_goes_with_its_guard_and_stays_when_the_test_fails() {
     std::fs::write(path.join("deep/er/file"), "x").unwrap();
     drop(a);
     assert!(!path.exists() && !path.parent().unwrap().exists(), "{} and its emptied group folder are gone", path.display());
-    let failed = std::panic::catch_unwind(|| {
-        let _b = common::tmp("lint-guard-failed/b");
+    let mut kept = std::path::PathBuf::new();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let b = common::tmp("lint-guard-failed/b");
+        kept = b.to_path_buf();
         panic!("a failing test");
-    });
+    }));
     assert!(failed.is_err());
-    let kept = path.parent().unwrap().with_file_name("lint-guard-failed").join("b");
     assert!(kept.is_dir(), "a failing test keeps its folder");
-    drop(common::tmp("lint-guard-failed/b"));
-    assert!(!kept.exists());
+    // this test's own leftover: remove it and the two folders made for it
+    std::fs::remove_dir(&kept).unwrap();
+    std::fs::remove_dir(kept.parent().unwrap()).unwrap();
+    std::fs::remove_dir(kept.parent().unwrap().parent().unwrap()).unwrap();
+}
+
+/// Two tests cannot meet in a folder: the same name gives a new one, and no folder above it below the build tmp is shared
+/// (macOS answers "Invalid argument" to a `mkdir` inside a folder another thread is removing).
+#[test]
+fn no_two_test_folders_share_a_path_or_a_parent() {
+    let (a, same, other) = (common::tmp("lint-own/a"), common::tmp("lint-own/a"), common::tmp("lint-own/b"));
+    assert!(a.is_dir() && same.is_dir(), "the second folder of a name does not remove the first");
+    let parents: std::collections::HashSet<&Path> = [&a, &same, &other].into_iter().map(|t| t.parent().unwrap()).collect();
+    assert_eq!(parents.len(), 3, "a parent is shared: {parents:?}");
+    assert_eq!(a.file_name().unwrap(), "a", "the name given stays the folder's name");
 }
 
 #[test]

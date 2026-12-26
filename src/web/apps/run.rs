@@ -140,6 +140,30 @@ impl PosixRunner {
     }
 }
 
+/// The command gets descriptors 0, 1 and 2 only. The command outlives requests, so a client's connection it inherited would stay
+/// open after the answer, and the client would never read its end. macOS has no `accept4`, so a connection has no close-on-exec
+/// flag for a moment after `accept`: the flag is set here, in the forked child, on all that it holds.
+fn only_standard_descriptors(c: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: getdtablesize only reads a limit of this process
+    let limit = unsafe { libc::getdtablesize() };
+    // SAFETY: the closure only calls fcntl, which is async-signal-safe
+    unsafe {
+        c.pre_exec(move || {
+            for fd in 3..limit {
+                // close-on-exec rather than close: the standard library reports a failed exec through a descriptor of its own
+                if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) != 0 {
+                    let e = std::io::Error::last_os_error();
+                    if e.raw_os_error() != Some(libc::EBADF) {
+                        return Err(e);
+                    }
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
 impl Runner for PosixRunner {
     fn start(&self, u: &Unit) -> Result<(), String> {
         use std::os::unix::process::CommandExt;
@@ -174,6 +198,7 @@ impl Runner for PosixRunner {
             c.env("PORT", p.to_string());
         }
         c.envs(u.env.iter().map(|(k, v)| (k, v)));
+        only_standard_descriptors(&mut c);
         let kid = c.spawn().map_err(|e| format!("cannot start `{}`: {e}", u.command.join(" ")))?;
         self.kids.lock().expect("kids lock").insert(u.name.to_string(), kid);
         Ok(())

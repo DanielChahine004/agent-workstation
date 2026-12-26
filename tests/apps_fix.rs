@@ -6,7 +6,9 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Child, Stdio};
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 struct Fx {
@@ -41,6 +43,11 @@ impl Fx {
     }
 
     fn with_backend(name: &str, backend: &str, setup: impl FnOnce(&Path, &Path)) -> Fx {
+        Fx::with_server(name, backend, setup, |_| {})
+    }
+
+    /// `prep` changes the server's `Command` before it is spawned.
+    fn with_server(name: &str, backend: &str, setup: impl FnOnce(&Path, &Path), prep: impl FnOnce(&mut Command)) -> Fx {
         let dir = common::tmp(format!("apps_fix/{name}"));
         std::fs::create_dir_all(dir.join("state")).unwrap();
         setup(&dir.join("apps"), &dir.join("Code"));
@@ -56,7 +63,10 @@ impl Fx {
         .map(|(k, v)| (k.to_string(), v.display().to_string()))
         .chain([("JOB_BACKEND".to_string(), backend.to_string()), ("JOBRS_TEST_UNITS".to_string(), "1".to_string())])
         .collect();
-        let mut server = common::job(&dir).args(["serve", "--port", "0"]).envs(env.clone()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
+        let mut command = common::job(&dir);
+        command.args(["serve", "--port", "0"]).envs(env.clone()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        prep(&mut command);
+        let mut server = command.spawn().expect("start job serve");
         let mut first = String::new();
         BufReader::new(server.stdout.take().unwrap()).read_line(&mut first).expect("the server prints its address");
         let port: u16 = first.trim().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("no port in {first:?}"));
@@ -82,7 +92,10 @@ impl Fx {
         }
         s.write_all(format!("{r}\r\n{body}").as_bytes()).unwrap();
         let mut raw = Vec::new();
-        s.read_to_end(&mut raw).unwrap();
+        if let Err(e) = s.read_to_end(&mut raw) {
+            // what had arrived tells a server that did not answer from one whose answer's connection was never closed
+            panic!("{method} {path}: {e}, after {} bytes of the answer: {:?}", raw.len(), String::from_utf8_lossy(&raw));
+        }
         let text = String::from_utf8_lossy(&raw).into_owned();
         let (head, body) = text.split_once("\r\n\r\n").expect("a response with headers");
         let mut lines = head.split("\r\n");
@@ -326,6 +339,34 @@ fn a_posix_command_ends_with_its_server() {
     fx.server.kill().unwrap(); // SIGKILL: no clean-up code of the server runs
     fx.server.wait().unwrap();
     fx.wait("the command ends with the server", 10, || (!alive(pid)).then_some(()));
+}
+
+/// An add-on's command gets no descriptor of the server but the standard three. One that holds a client's connection keeps it open
+/// after the server has answered and closed it, so the client never reads the end (macOS has no `accept4`: a command started
+/// between `accept` and the close-on-exec flag inherits the connection). Here the server holds a descriptor without that flag.
+#[test]
+fn an_add_ons_command_inherits_no_descriptor_of_the_server() {
+    const FD: i32 = 200;
+    let held = std::fs::File::open("/dev/null").unwrap();
+    let from = held.as_raw_fd();
+    let fx = Fx::with_server(
+        "fds",
+        "posix",
+        |apps, _| {
+            let a = apps.join("fds");
+            std::fs::create_dir_all(&a).unwrap();
+            std::fs::write(a.join("app.toml"), "name = \"Fds\"\ngroup = \"Samples\"\nnote = \"says which descriptors it got\"\nicon = \"app\"\ncommand = \"python3 fds.py\"\nrun = \"always\"\n").unwrap();
+            std::fs::write(a.join("fds.py"), format!("import os, time\ntry:\n    os.fstat({FD})\n    got = 'open'\nexcept OSError:\n    got = 'closed'\nwith open('fd.part', 'w') as f:\n    f.write(got)\nos.rename('fd.part', 'fd.txt')\ntime.sleep(600)\n")).unwrap();
+        },
+        |server| {
+            // SAFETY: the closure only calls dup2, which is async-signal-safe; the copy it makes has no close-on-exec flag
+            unsafe {
+                server.pre_exec(move || if libc::dup2(from, FD) == FD { Ok(()) } else { Err(std::io::Error::last_os_error()) });
+            }
+        },
+    );
+    let got = fx.wait("the command reports", 20, || std::fs::read_to_string(fx.dir.join("apps/fds/fd.txt")).ok());
+    assert_eq!(got, "closed", "the command holds descriptor {FD} of the server");
 }
 
 // ---------------------------------------------------------------- the security re-check

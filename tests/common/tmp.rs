@@ -12,32 +12,29 @@ const ROOT: &str = env!("CARGO_TARGET_TMPDIR");
 #[must_use]
 pub struct Tmp(PathBuf);
 
-/// The new empty folder `<build tmp>/<rel>`.
+/// A new empty folder `<build tmp>/<pid>-<n>/<rel>`: every call has its own, so no two tests, threads or processes can meet in
+/// one. Nothing below the build tmp is shared either: macOS answers "Invalid argument" to a `mkdir` inside a folder that
+/// another thread is removing, which a group folder shared between tests was (each guard removes its emptied parents).
 pub fn tmp(rel: impl AsRef<Path>) -> Tmp {
     let rel = rel.as_ref();
     assert!(rel.components().next().is_some() && rel.components().all(|c| matches!(c, Component::Normal(_))), "a test folder is named below the build tmp, not {rel:?}");
-    let dir = Path::new(ROOT).join(rel);
-    remove(&dir);
-    for _ in 0..1000 {
-        match std::fs::create_dir_all(&dir) {
-            Ok(()) => return Tmp(dir),
-            // another test just removed the emptied parent folder
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => panic!("cannot make {}: {e}", dir.display()),
-        }
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let dir = Path::new(ROOT).join(format!("{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst))).join(rel);
+    remove(&dir); // an earlier process with this pid may have failed and kept it
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        panic!("cannot make {}: {e}", dir.display());
     }
-    panic!("cannot make {}: its parent keeps being removed", dir.display());
+    Tmp(dir)
 }
 
 /// One folder for all users in a test process at the same time, removed when the last one drops it (a `static` is never
-/// dropped). `fill` runs each time the folder is made anew; its name is `<name>-<pid>-<n>`.
+/// dropped). `fill` runs each time the folder is made anew.
 pub fn shared_tmp(slot: &Mutex<Weak<Tmp>>, name: &str, fill: impl FnOnce(&Path)) -> Arc<Tmp> {
-    static SEQ: AtomicU32 = AtomicU32::new(0);
     let mut slot = slot.lock().unwrap();
     if let Some(t) = slot.upgrade() {
         return t;
     }
-    let t = Arc::new(tmp(format!("{name}-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst))));
+    let t = Arc::new(tmp(name));
     fill(&t);
     *slot = Arc::downgrade(&t);
     t
