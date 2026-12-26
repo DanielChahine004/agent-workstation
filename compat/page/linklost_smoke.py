@@ -47,8 +47,10 @@ def main():
             pg.route("**/api/cluster/nodes*", nodes_answer(True))
             pg.goto(base + "/#map", wait_until="load")
             pg.wait_for_selector("#cl-map svg", timeout=60000)
-            pg.wait_for_timeout(3000)
             on_node = f'#cl-map g[data-node="node1"] g.cl-job[data-jid="{LOST}"]'
+            # the jobs reach the Map with a later poll, which a loaded machine is slow to give
+            pg.wait_for_selector(on_node, state="attached", timeout=60000)
+            pg.wait_for_timeout(3000)
             seen = pg.eval_on_selector_all(on_node, "a => a.map((e) => e.textContent)")
             want(len(seen) == 1 and "link lost" in seen[0], f"the Map shows the run on its machine as link lost: {seen}")
             said = pg.eval_on_selector("#sec-map", "e => e.textContent")
