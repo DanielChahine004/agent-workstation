@@ -1639,6 +1639,25 @@ mod tests {
     }
 
     #[test]
+    fn a_command_registered_before_the_follow_guard_gets_it_so_reattach_starts_nothing() {
+        let old = format!(r#"ssh node1 {RUN_ID_PART}'W=x; if [ ! -f "$D/pid" ]; then mkdir -p "$D"; fi'"#);
+        let got = follow_command(&old, "1221-173917-5e74").unwrap();
+        assert!(got.contains(r####"[ ! -f "$D/pid" ]; then [ -z "${JOB_FOLLOW_ONLY-}" ] || { echo "### job-link $J not-found" >&2;"####) && got.contains("JOB_FOLLOW_ONLY=1; '"), "{got}");
+        assert_eq!(follow_command(&got, "1221-173917-5e74").unwrap(), got);
+        assert!(follow_command(&format!("ssh node1 {RUN_ID_PART}'run'"), "1221-173917-5e74").is_err(), "a script that cannot take the guard is refused");
+    }
+
+    #[test]
+    fn a_link_lost_job_whose_run_has_ended_no_longer_holds_its_machine() {
+        let j = |s: &str| JobRecord::parse(s).unwrap();
+        let me = j(r#"{"id":"b","on":"node1","state":"waiting","queued_at":2}"#);
+        let holds = j(r#"{"id":"a","on":"node1","state":"link-lost","link":{"dropped_at":1,"attempts":1,"events":[]}}"#);
+        let ended = j(r#"{"id":"a","on":"node1","state":"link-lost","link":{"dropped_at":1,"run_exit":0,"attempts":1,"events":[]}}"#);
+        assert!(!queue_state(&[holds], &me).0);
+        assert!(queue_state(&[ended], &me).0);
+    }
+
+    #[test]
     fn a_follower_can_be_reattached_again() {
         let first = format!("ssh node1 {RUN_ID_PART}'run'");
         let follower = reattach_command(&first, "1221-173917-5e74").unwrap();
