@@ -1,7 +1,7 @@
 usage: job run [-h] [--why WHY] [--step ID] [--by BY] [--name NAME] [--project PROJECT]
                [--cwd CWD] [--gpu] [--gpu-mem GB] [--on MACHINE] [--code COMMIT] [--fetch GLOB] [--fetch-to DIR]
                [--share] [--eta ETA] [--review AGENT_ID] [--threads THREADS] [--after ID] [--hold]
-               [--desk --does TEXT --risk TEXT] [--auto-ok]
+               [--desk --does TEXT --risk TEXT] [--auto-ok] [--slot NAME]
                [--out PATH] [--disk SIZE] [--mem MEM] [--force-mem] [--force-disk] [--queue]
                [--check] [--score] [--sealed DIR] [--sealed-make DIR]
                [--allow-sealed-readable]
@@ -50,6 +50,9 @@ options:
   --threads THREADS  thread pool size (default {THREADS}; the kernel shares the cores)
   --after ID         start only after this job finishes successfully (repeatable); skipped if it
                      does not
+  --slot NAME        hold one of the config's [slots.NAME] while the job runs (repeatable): it
+                     waits for a free one, first come first served, reserving no memory; the
+                     command gets JOB_SLOT_<NAME> (0 up) and, with paths set, JOB_SLOT_<NAME>_PATH
   --hold             register the job but do not start it: it waits, held, until `job start ID`
                      (or the dashboard)
   --desk             with --hold, --does and --risk: a command only the user may run, shown on

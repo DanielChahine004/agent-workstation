@@ -3,6 +3,7 @@
 //! File: `$JOB_CONFIG`, else `$XDG_CONFIG_HOME/job/config.toml`, else `~/.config/job/config.toml`. A missing file means
 //! defaults; an unknown key or a bad value is an error that names the key. An empty environment variable counts as unset.
 
+use super::slots::{SlotDef, SlotName, Slots};
 use super::state::State;
 use super::units::{fmt_bytes, parse_size, typed_size, DiskFloor, DiskWarn};
 use super::{Error, Result};
@@ -105,6 +106,8 @@ pub struct Config {
     /// The voice server's address that says whether a call is live (`voice_call_url`): GET answers `{"live": bool, ...}`.
     /// Unset means no call is ever known to be live.
     pub voice_call_url: Option<String>,
+    /// The named slots of `job run --slot` (`[slots.NAME]`: `count`, optional `paths`, one folder per slot).
+    pub slots: Slots,
     /// The VPN whose uptime the dashboard shows (`[vpn]`); none means nothing is read and nothing is shown.
     pub vpn: Option<VpnConfig>,
     /// A job that ends in time may pass a waiter that cannot start yet (`run::backfill`); false: strict first come first served.
@@ -348,7 +351,7 @@ impl Config {
             None => toml::Table::new(),
         };
         for k in table.keys() {
-            if !KEYS.iter().any(|(name, ..)| name == k) && k != "project_labels" && k != "project_aliases" && k != "loop" && k != "vpn" {
+            if !KEYS.iter().any(|(name, ..)| name == k) && k != "project_labels" && k != "project_aliases" && k != "loop" && k != "vpn" && k != "slots" {
                 return Err(Error::Config(format!("unknown key `{k}` in {file_name}")));
             }
         }
@@ -445,6 +448,7 @@ impl Config {
             sealed_rule: t.path("sealed_rule")?,
             voice_call_url: t.str("voice_call_url")?,
             vpn: vpn_table(&table, file_name)?,
+            slots: slots_table(&table, &home, file_name)?,
             // fallback: optional config key: absent means its documented default (on)
             backfill: t.bool("backfill")?.unwrap_or(true),
             // fallback: optional config key: absent means its documented default (on)
@@ -543,6 +547,39 @@ fn vpn_table(table: &toml::Table, file_name: &str) -> Result<Option<VpnConfig>> 
         return Err(bad("needs `process` or `interface`"));
     }
     Ok(Some(c))
+}
+
+/// `[slots.NAME]`: `count` (1 or more) and optionally `paths`, that many folders. Anything else is an error naming it.
+fn slots_table(table: &toml::Table, home: &Path, file_name: &str) -> Result<Slots> {
+    let mut slots = Slots::new();
+    let Some(v) = table.get("slots") else { return Ok(slots) };
+    for (name, v) in v.as_table().ok_or_else(|| Error::Config(format!("slots in {file_name} must be tables [slots.NAME]")))? {
+        let bad = |m: &str| Error::Config(format!("[slots.{name}] in {file_name}: {m}"));
+        let slot = SlotName::parse(name).map_err(|e| bad(&e.to_string()))?;
+        if let Some(other) = slots.keys().find(|k| k.env_var() == slot.env_var()) {
+            return Err(bad(&format!("gives the same variable {} as [slots.{other}]", slot.env_var())));
+        }
+        let (mut count, mut paths) = (None, vec![]);
+        for (k, v) in v.as_table().ok_or_else(|| bad("must be a table"))? {
+            match k.as_str() {
+                // fallback: a count that is no positive whole number is refused with its key
+                "count" => count = Some(v.as_integer().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0).ok_or_else(|| bad("`count` must be a whole number, 1 or more"))?),
+                "paths" => {
+                    // fallback: an ill-typed list is refused with its key
+                    let list: Option<Vec<&str>> = v.as_array().and_then(|a| a.iter().map(toml::Value::as_str).collect());
+                    let list = list.filter(|l| !l.is_empty()).ok_or_else(|| bad("`paths` must be a non-empty list of folders"))?;
+                    paths = list.into_iter().map(|p| expand(p, home, &format!("slots.{name}.paths"))).collect::<Result<_>>()?;
+                }
+                other => return Err(bad(&format!("unknown key `{other}`"))),
+            }
+        }
+        let count = count.ok_or_else(|| bad("needs `count`"))?;
+        if !paths.is_empty() && paths.len() != count as usize {
+            return Err(bad(&format!("`paths` has {} folders for count = {count}", paths.len())));
+        }
+        slots.insert(slot, SlotDef { count, paths });
+    }
+    Ok(slots)
 }
 
 /// A table of text values (`[project_labels]`, `[project_aliases]`) in file order; absent means empty, anything else is an error naming the key.
@@ -940,6 +977,26 @@ mod tests {
         // a limit without a unit is refused, as `mem_cap`'s bare number is
         for bad in ["[vpn]\nprocess = \"a\"\nlimit = \"10\"", "[vpn]\nprocess = \"a\"\nlimit = 36000", "[vpn]\nlimit = \"1h\"", "[vpn]\nprocess = \"a\"\nlimit = \"soon\"", "[vpn]\nprocess = 3", "[vpn]\nprocess = \"a\"\nhost = \"b\""] {
             assert!(cfg(Some(bad), &[HOME]).unwrap_err().to_string().contains("[vpn]"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn slots_are_tables_with_a_count_and_one_path_per_slot() {
+        assert!(cfg(None, &[]).unwrap().slots.is_empty());
+        let c = cfg(Some("[slots.build]\ncount = 2\npaths = [\"~/a\", \"/b\"]\n[slots.gpu-2]\ncount = 1\n"), &[("HOME", "/h")]).unwrap();
+        let build = &c.slots[&SlotName::parse("build").unwrap()];
+        assert_eq!((build.count, build.paths.clone()), (2, vec![PathBuf::from("/h/a"), PathBuf::from("/b")]));
+        assert_eq!(SlotName::parse("gpu-2").unwrap().env_var(), "JOB_SLOT_GPU_2");
+        for (bad, says) in [
+            ("[slots.build]\n", "needs `count`"),
+            ("[slots.build]\ncount = 0\n", "1 or more"),
+            ("[slots.build]\ncount = 2\npaths = [\"/a\"]\n", "1 folders for count = 2"),
+            ("[slots.build]\ncount = 1\nsize = 1\n", "unknown key `size`"),
+            ("[slots.Build]\ncount = 1\n", "bad slot name"),
+            ("[slots.a-b]\ncount = 1\n[slots.a_b]\ncount = 1\n", "same variable"),
+        ] {
+            let e = cfg(Some(bad), &[]).unwrap_err().to_string();
+            assert!(e.contains(says), "{bad}: {e}");
         }
     }
 

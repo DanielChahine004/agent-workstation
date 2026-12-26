@@ -10,7 +10,7 @@ use super::backend::UNIT_PREFIX_KEY;
 use super::choose::{runner_kind, Kind};
 use super::posix::{Posix, MEMORY_MAX_ENV};
 use super::systemd::{jobs_slice_of, Systemd};
-use super::{cgroup, commit::{self, CodeState}, diskfloor, env, memcheck, preflight, reason, review, sealstat, survivors};
+use super::{cgroup, commit::{self, CodeState}, diskfloor, env, memcheck, preflight, quiet, reason, review, sealstat, slots, survivors};
 use crate::core::config::{config_path, Config};
 use crate::core::record::{JobRecord, JobState, LIVE, SCORE_ENV, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
 use crate::core::state::{create_dir_all, open_append, remove_file, write_atomic, FileLock, Mode, State};
@@ -47,6 +47,10 @@ pub struct Timing {
     pub gpu_sample: Duration,
     /// A job with no review that runs this long is marked, and its session told (`review::LONG`).
     pub long_run: Duration,
+    /// Between CPU readings of a running job, for its idle mark.
+    pub idle_sample: Duration,
+    /// How long a job's processes use under 1 % of a core before it is marked idle.
+    pub idle_after: Duration,
 }
 
 impl Default for Timing {
@@ -60,6 +64,8 @@ impl Default for Timing {
             watch_every: Duration::from_secs(1),
             gpu_sample: Duration::from_secs(5),
             long_run: review::LONG,
+            idle_sample: Duration::from_secs(10),
+            idle_after: Duration::from_secs(180),
         }
     }
 }
@@ -488,6 +494,55 @@ fn mark_disk_wait(ctx: &Ctx, id: &str, low: &diskfloor::Low) -> Result<()> {
     Ok(())
 }
 
+/// The idle mark of one running job (`quiet`).
+struct IdleWatch {
+    command: i32,
+    looked: Instant,
+    quiet: quiet::Quiet,
+    paused_sec: Option<f64>,
+}
+
+impl IdleWatch {
+    fn new(command: i32) -> IdleWatch {
+        IdleWatch { command, looked: Instant::now(), quiet: Default::default(), paused_sec: None }
+    }
+
+    /// Read the job's CPU use once; put the mark on its record or take it off.
+    fn look(&mut self, ctx: &Ctx, id: &str) -> Result<()> {
+        self.looked = Instant::now();
+        let rec = ctx.state.read_job(id)?;
+        // a pause (the runner is frozen with the job) is no part of a quiet stretch
+        let paused_sec = rec.f64("paused_sec");
+        if rec.state() != "running" || paused_sec != self.paused_sec {
+            self.paused_sec = paused_sec;
+            self.quiet.reset();
+        }
+        let since = match ctx.be.stats(&rec) {
+            Some(s) if rec.state() == "running" => {
+                // the runner's own use is not the job's
+                let own = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
+                let own = own.tv_sec as u64 * 1_000_000 + own.tv_nsec as u64 / 1000;
+                let now = when::now();
+                self.quiet.sample(now, s.cpu_usec.saturating_sub(own)).filter(|since| now - since >= ctx.timing.idle_after.as_secs_f64())
+            }
+            _ => {
+                self.quiet.reset();
+                None
+            }
+        };
+        let mark = since.map(|since| Ok::<_, Error>(serde_json::json!({"since": since, "waits_on": quiet::waits_on(self.command)?.word()}))).transpose()?;
+        if rec.get(quiet::IDLE_KEY) != mark.as_ref() {
+            ctx.state.update_job(id, |r| match &mark {
+                Some(m) => r.set(quiet::IDLE_KEY, m.clone()),
+                None => {
+                    r.remove(quiet::IDLE_KEY);
+                }
+            })?;
+        }
+        Ok(())
+    }
+}
+
 /// Run one job to its end state. `Ok` means the end (or a stop, a skip, back to held) is recorded.
 pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     let state = ctx.state;
@@ -573,7 +628,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             for k in ["started", "queued_at", "cgroup", "unit_pid", "gpu_wait", "launched", "note"] {
                 r.set(k, Value::Null);
             }
-            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start"] {
+            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", slots::HELD_KEY, slots::WAIT_KEY, slots::QUEUED_KEY] {
                 r.remove(k);
             }
         })?;
@@ -591,7 +646,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     let on_name = rec.str("on").filter(|o| !o.is_empty()).map(String::from);
     let is_on = on_name.is_some();
     // the disk floor before the waits, and again after them: a job under it takes no memory claim and no GPU
-    let (stated, reserved, gpu_lock) = loop {
+    let (stated, reserved, gpu_lock, claims) = loop {
         if !wait_for_disk(ctx, id, &rec, stop)? {
             let note = stop_note(state, id, "while waiting for disk space")?;
             state.update_job(id, |r| {
@@ -605,6 +660,28 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         // before waiting for memory: a job that can never fit goes back to held, not into the wait
         if let Some(why) = preflight::preflight(state, ctx.be, &rec, disks(&rec)?.as_ref(), ctx.cfg.disk_floor, ctx.home, memcheck::SizeRule::of(ctx.cfg))? {
             return back_to_held(why);
+        }
+        // the named slots first: a job waiting for one reserves no memory and holds no GPU
+        let asked = slots::asked(&rec)?;
+        let mut claims = vec![];
+        if !asked.is_empty() {
+            if let Some(name) = asked.iter().find(|n| !ctx.cfg.slots.contains_key(n)) {
+                return back_to_held(slots::unknown(name.as_str(), &ctx.cfg.slots));
+            }
+            match slots::wait_for_slots(state, ctx.be, id, &ctx.cfg.slots, &|| stop.is_set(), ctx.timing.gpu_poll)? {
+                Some(c) => claims = c,
+                None => {
+                    let note = stop_note(state, id, "while waiting for a slot")?;
+                    state.update_job(id, |r| {
+                        r.set("state", "stopped");
+                        r.set("ended", when::now());
+                        r.set("note", note.clone());
+                        r.remove(slots::WAIT_KEY);
+                    })?;
+                    remove_file(&state.env_path(id))?;
+                    return Ok(());
+                }
+            }
         }
         // before the GPU queue: never hold the GPU while waiting for memory
         let mem_wait = if is_on { Some((memcheck::StatedNeed(on::ON_MEM), memcheck::Reservation(on::ON_MEM))) } else { memcheck::wait_for_memory(state, ctx.be, ctx.probe, id, &rec, ctx.cfg.backfill, memcheck::SizeRule::of(ctx.cfg), &|| stop.is_set(), ctx.timing.mem_wait)? };
@@ -658,11 +735,11 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             }
         }
         if diskfloor::low_for(ctx.cfg, &rec)?.is_none() {
-            break (stated, reserved, gpu_lock);
+            break (stated, reserved, gpu_lock, claims);
         }
         drop(gpu_lock);
         state.update_job(id, |r| {
-            for k in ["mem_admitted", "mem_claim", "backfill_start", "queued_at", "gpu_wait"] {
+            for k in ["mem_admitted", "mem_claim", "backfill_start", "queued_at", "gpu_wait", slots::HELD_KEY, slots::QUEUED_KEY] {
                 r.remove(k);
             }
         })?;
@@ -758,6 +835,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     } else {
         envmap.remove(SCORE_ENV);
     }
+    slots::set_env(&ctx.cfg.slots, &claims, &mut envmap)?;
     let shell = ["/bin/bash", "-c", need_str(&rec, "cmd")?];
     let mut cmd = if folders.is_empty() {
         let mut c = Command::new(shell[0]);
@@ -810,7 +888,14 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     // watches a job with no review for running too long; None once marked, or with a review
     // an `unchecked` review of a short eta is a string: only a checked one is an object
     let mut long = (!rec.get("review").is_some_and(|v| v.is_object()) && !rec.contains(review::UNREVIEWED)).then_some(LongWatch { next: started + ctx.timing.long_run.as_secs_f64(), tries: 0, sent: None });
+    // an --on job's processes here are only its ssh client: their use says nothing of the run
+    let mut idle = (!is_on).then(|| IdleWatch::new(child.id() as i32));
     let status = loop {
+        if let Some(w) = idle.as_mut().filter(|w| w.looked.elapsed() >= ctx.timing.idle_sample) {
+            if let Err(e) = w.look(ctx, id) {
+                crate::core::fallback::used_once(id, "idle mark", e, "no idle mark this round");
+            }
+        }
         if long.as_ref().is_some_and(|w| when::now() >= w.next) {
             watch_long(ctx, id, started, &mut long, false);
         }
@@ -948,6 +1033,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     };
     state.update_job(id, |r| {
         r.set("state", end_state.clone());
+        r.remove(quiet::IDLE_KEY);
         if let Some(files) = &fetched {
             r.set("fetched", files.clone());
         }
@@ -1046,6 +1132,8 @@ mod tests {
             long_run: Duration::from_secs(2 * 3600),
             after_poll: Duration::from_millis(30),
             mem_wait: Duration::from_millis(30),
+            idle_sample: Duration::from_millis(100),
+            idle_after: Duration::from_millis(300),
             gpu_poll: Duration::from_millis(30),
             child_poll: Duration::from_millis(20),
             kill_after: Duration::from_millis(400),
@@ -1314,6 +1402,33 @@ mod tests {
         for k in ["gpu_busy_sec", "cpu_wait_sec", "cpu_stall_sec"] {
             assert!(r.get(k).is_some_and(|v| v.is_null()), "{k}: {}", r.to_text());
         }
+    }
+
+    #[test]
+    fn a_job_with_no_cpu_use_is_marked_idle_and_the_mark_goes_when_it_works() {
+        let f = std::sync::Arc::new(fx("exec_idle"));
+        // the backend's CPU total of the job: far above the runner's own, which is taken off it
+        const START: u64 = 1 << 50;
+        f.fake.cg_cpu.lock().unwrap().insert(A.into(), START);
+        let go = f.cfg.state_dir.join("go");
+        f.submit(A, &format!("while [ ! -e '{}' ]; do sleep 5; done", go.display()), json!({}));
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
+        wait_until("the idle mark", || f.rec(A).get("idle").is_some());
+        let r = f.rec(A);
+        assert_eq!(r.state(), "running");
+        assert_eq!(r.get("idle").unwrap()["waits_on"], if cfg!(target_os = "linux") { "sleep" } else { "unknown" });
+        // a full core again at every reading
+        let used = std::cell::Cell::new(START);
+        wait_until("the mark cleared", || {
+            used.set(used.get() + 1_000_000);
+            f.fake.cg_cpu.lock().unwrap().insert(A.into(), used.get());
+            std::thread::sleep(Duration::from_millis(20));
+            f.rec(A).get("idle").is_none()
+        });
+        assert_eq!(f.rec(A).state(), "running", "nothing is stopped by the mark");
+        std::fs::write(&go, "").unwrap();
+        t.join().unwrap();
     }
 
     #[test]

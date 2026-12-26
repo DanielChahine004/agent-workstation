@@ -10,6 +10,7 @@ pub mod fallback;
 pub mod pyjson;
 pub mod random;
 pub mod record;
+pub mod slots;
 pub mod state;
 pub mod tap_only;
 pub mod testrun;

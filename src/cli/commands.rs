@@ -4,7 +4,7 @@
 use super::args::Parsed;
 use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res};
 use super::held::{self, after_of};
-use super::out::{after_note, ls_row, paused_note, print_jobs, py_json, score_note, state_word, unreviewed_note};
+use super::out::{after_note, ls_row, paused_note, print_jobs, py_json, queue_notes, score_note, state_word, unreviewed_note};
 use super::register::{failure_of, mem_submit_hint, register};
 use super::status::{project_now, record_value, stall_note, status, to_json};
 use super::text::show_on;
@@ -177,6 +177,7 @@ pub fn cmd_ls(ctx: &Ctx, p: &Parsed) -> Res<i32> {
                 let r = JobRecord::from_value(r.clone())?;
                 let blocked = r.str("blocked").filter(|b| !b.is_empty());
                 let word = if blocked.is_some() { "blocked".to_string() } else { state_word(&r) };
+                let queue = queue_notes(&r, when::now());
                 // fallback: absent optional note reads as empty text
                 let mem_wait = r.str("mem_wait").filter(|m| !m.is_empty()).map(|m| format!("[Waiting for memory: {m}] ")).unwrap_or_default();
                 // fallback: absent optional note reads as empty text
@@ -188,7 +189,7 @@ pub fn cmd_ls(ctx: &Ctx, p: &Parsed) -> Res<i32> {
                 // fallback: absent optional note reads as empty text
                 let blk = blocked.map(|b| format!("[Blocked: {b}] ")).unwrap_or_default();
                 println!(
-                    "{}  {word:<9} [{}] {}  {}{mem_wait}{disk_wait}{after}{paused}{blk}{}{}",
+                    "{}  {word:<9} [{}] {}  {}{queue}{mem_wait}{disk_wait}{after}{paused}{blk}{}{}",
                     r.id(),
                     // fallback: a job with no project shows nothing
                     r.str("project").unwrap_or(""),

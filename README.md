@@ -134,6 +134,14 @@ A job is refused, and a waiting one is not started, while a disk it would fill h
 
 Under `disk_warn` free (`JOB_DISK_WARN`; default `55G`; `0` turns it off; must be above `disk_floor`) on the state folder's disk or the Windows drive holding the WSL disk file, the dashboard server raises one notice, which the push alerts send to the phone. It is raised again only after that disk has had more than the line plus 5 GB free, and it clears itself; nothing dismisses it.
 
+Named slots are for what only so many jobs may use at once, such as build folders: `job run --slot build` (repeatable) waits in the queue until one is free, first come first served, reserving no memory, and reads `waiting: build slot, used by ...`. The command gets `JOB_SLOT_BUILD` (0 up) and, with `paths`, `JOB_SLOT_BUILD_PATH`. A slot is free once its job has ended or is gone.
+```
+[slots.build]
+count = 3
+# paths = ["~/b1", "~/b2", "~/b3"]   # optional: one folder per slot
+```
+A running job whose processes used under 1 % of one core for 3 minutes reads `idle 3 min: <what its lowest process waits on>`. Nothing is stopped by it.
+
 Jobs waiting for memory start first come, first served, with one exception (`backfill`, `JOB_BACKFILL`; default `true`): while the first of them cannot start, a later job that fits now and whose `--eta` ends before the first one's expected start (reckoned from the running jobs' etas, and never moved later once reckoned) starts ahead of it. Nothing passes while a job holding memory has no eta, is past it, is paused or cannot be read, and a `--gpu` job does not pass while the GPU is in use. `backfill = false` keeps strict order.
 
 A waiting or just-started job is counted at 1.25 x the most memory (anon + shmem) its last 5 finished runs held: at least 256 MB, never above `--mem`, which stays the kill limit (`reserve_from_history`, `JOB_RESERVE_FROM_HISTORY`; default `true`). Runs match by command and folder (a git worktree under `.worktrees/REPO/NAME` counts as `REPO`), else by project and job name. A job with no such runs is counted as before; the memory guard is what records the figure.

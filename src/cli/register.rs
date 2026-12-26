@@ -542,6 +542,16 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             }
         },
     };
+    let mut slots: Vec<String> = vec![];
+    for name in p.all("slot") {
+        if !ctx.cfg.slots.keys().any(|k| k.as_str() == name) {
+            return die(format!("job run: --slot: {}", crate::run::slots::unknown(&name, &ctx.cfg.slots)));
+        }
+        if slots.contains(&name) {
+            return die(format!("job run: --slot {name} is given twice; a job holds one slot of a name"));
+        }
+        slots.push(name);
+    }
     let mem = p.val("mem").map(String::from);
     if let Some(m) = mem.as_deref().filter(|m| !m.is_empty()) {
         if let Err(e) = JobMem::parse(m) {
@@ -805,6 +815,9 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }))?;
     stamp(&mut rec, be); // which implementation's units run this job; only that one may mark or stop it
     rec.set("step", step.id);
+    if !slots.is_empty() {
+        rec.set(crate::run::slots::ASK_KEY, slots);
+    }
     code.write(&mut rec);
     if let Some(tree) = step.tree {
         rec.set("step_tree", tree);

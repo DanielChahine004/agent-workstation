@@ -2469,12 +2469,14 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (run && p) { bar = `<div class="bar"><i style="width:${(p.frac * 100).toFixed(1)}%;background:var(--jc)"></i></div>`; stat = `${Math.round(p.frac * 100)}%${p.left ? " · " + left(p.left) + " left" : ""}`; }
     else if (run) { bar = `<div class="sweep" aria-hidden="true"><i></i></div>`; stat = `Running for ${span(j.elapsed)}`; }
     else if (j.state === "paused") { bar = `<div class="bar"><i style="width:${p ? (p.frac * 100).toFixed(1) : 0}%;background:var(--jc);opacity:.5"></i></div>`; stat = `${j.auto_paused ? "Paused by memory guard" : "Paused"}${p ? " at " + Math.round(p.frac * 100) + "%" : ""}${j.wait_note ? " · " + esc(j.wait_note) : ""}`; }
+    else if (j.slot_wait) stat = `Waiting: ${j.slot_wait}`;
     else if (j.mem_wait) stat = `Waiting for memory: ${j.mem_wait}`;
     else if (j.disk_wait) stat = `Waiting for disk space: ${j.disk_wait}`;
     else if (j.after_wait) stat = sentence(j.after_wait);
     else if (j.state === "waiting") stat = "Waiting for another job";
     else if (j.state === "queued") stat = j.gpu ? (qpos > 1 ? `Waiting for the GPU (${qpos - 1} ahead)` : "Waiting for the GPU") : "Queued";
     else stat = "Starting…";
+    if (run && j.idle_note) stat += " · " + j.idle_note;   // the runner's idle mark: a fact, no warning colour
     if (run && j.long_unreviewed && !jobExp.has(j.id)) stat = "Over 2 h, no review";
     if (run && j.stall_note && !jobExp.has(j.id)) stat = j.stall_note;   // collapsed phone card; the opened one shows it in the details
     return `<div class="jp" role="button" tabindex="0" aria-expanded="${jobExp.has(j.id)}" aria-label="${esc(nice(j.name))}, ${esc(stat)}. Show details"><div class="jp1"><span class="jpn">${esc(nice(j.name))}</span>${scoreTag(j)}<span class="jproj">${esc(j.project_label || plabel(j.project))}</span></div>${bar}<div class="jp2">${esc(stat)}</div>${j.why ? `<div class="jp3">${esc(j.why)}</div>` : ""}</div>`;
@@ -6370,7 +6372,9 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
             : `<button type="button" data-act="pause" data-id="${esc(j.id)}"${pend ? " disabled" : ""}>Pause…</button>`}
           <button type="button" class="danger" data-act="stop" data-id="${esc(j.id)}"${pend ? " disabled" : ""}>Stop…</button></div>` : "";
       const pendLine = pend ? `<div class="pendline">${esc(pend.text)}</div>` : "";
-      const waitTxt = j.mem_wait ? `<div class="hint">Waiting for memory: ${esc(j.mem_wait)}.</div>`
+      const waitTxt = j.slot_wait ? `<div class="hint">Waiting: ${esc(j.slot_wait)}.</div>`
+        : j.idle_note && j.state === "running" ? `<div class="hint">${esc(sentence(j.idle_note))}.</div>`
+        : j.mem_wait ? `<div class="hint">Waiting for memory: ${esc(j.mem_wait)}.</div>`
         : j.disk_wait ? `<div class="hint">Waiting for disk space: ${esc(j.disk_wait)}.</div>`
         : j.after_wait ? `<div class="hint">${esc(sentence(j.after_wait))}.</div>`
         : j.state === "waiting" && (j.after || []).length ? `<div class="hint">Waiting for ${(j.after || []).map((id) => esc(jobRefs(id))).join(", ")} to finish.</div>`

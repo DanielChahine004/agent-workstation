@@ -20,7 +20,7 @@ signal-hook = "0.3"
 flate2 = "1"
 sha1 = "0.10"
 libc = "0.2"
-rustix = { version = "1", features = ["fs", "thread", "rand", "std", "process", "param"] }
+rustix = { version = "1", features = ["fs", "thread", "rand", "std", "process", "param", "time"] }
 tar = "0.4"
 ureq = "2"
 # Web Push (RFC 8291 / 8292): ECDH, HKDF, AES-128-GCM and ES256 for the push add-on. ring is already in the lock (ureq's TLS); no new crate

@@ -217,6 +217,7 @@ impl JobRecord {
     pub(crate) fn before_write(&mut self) {
         if self.state() != "running" {
             self.0.shift_remove("stalled");
+            self.0.shift_remove("idle");
         }
     }
 }

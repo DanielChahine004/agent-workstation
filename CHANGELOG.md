@@ -3,6 +3,8 @@
 ## Unreleased
 
 - The phone is told once when a disk has less than `disk_warn` free (default `55G`, `0` off; above `disk_floor`): for the drive holding the WSL disk file, with that file's size. `job top` shows the line.
+- `job run --slot NAME` (repeatable): the job waits in the queue until one of the slots of NAME (`[slots.NAME]`: `count`, optional `paths`) is free, reserving no memory, and reads `waiting: NAME slot, used by ...`. The command gets `JOB_SLOT_<NAME>` and `JOB_SLOT_<NAME>_PATH`.
+- A running job whose processes used under 1 % of one core for 3 minutes reads `idle 3 min: <what it waits on>` (lock file, child wait, network, sleep, unknown).
 - A job is refused, with the disk and its free space, while a disk it would fill has less than `disk_floor` free (default `15G`, `0` off); a waiting job waits and says why. `--force-disk` lets one job through.
 - `job run --score` now needs `--sealed DIR` (scores it) or `--sealed-make DIR` (generates it) and gives the command `JOB_SCORE=1`; a run that ends done records itself in `SEALED_STATUS.json` beside the folder. `job sealed status DIR` reads it; `job sealed generated DIR --job ID` records a generation after the fact.
 - `--disk` and the config's `mem_cap` refuse a number with no unit under 16 MB, as `--mem` does.

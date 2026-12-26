@@ -129,6 +129,23 @@ pub fn after_note(j: &JobRecord) -> Option<&str> {
     j.str("after_wait").filter(|w| !w.is_empty() && j.is_live())
 }
 
+/// What `job ls` puts beside a job that waits for a slot, or that is marked idle.
+pub fn queue_notes(j: &JobRecord, now: f64) -> String {
+    // fallback: a job that waits for no slot has no note
+    let slot = j.str("slot_wait").filter(|w| !w.is_empty() && j.is_live()).map(|w| format!("[waiting: {w}] ")).unwrap_or_default();
+    // fallback: a job not marked idle has no note
+    let idle = idle_note(j, now).map(|n| format!("[{n}] ")).unwrap_or_default();
+    format!("{slot}{idle}")
+}
+
+/// `idle N min: <what>` of a running job with the runner's idle mark; None otherwise.
+pub fn idle_note(j: &JobRecord, now: f64) -> Option<String> {
+    let mark = j.get(crate::run::quiet::IDLE_KEY).filter(|_| j.state() == "running")?;
+    let since = mark["since"].as_f64()?;
+    let on = crate::run::quiet::WaitsOn::parse(mark["waits_on"].as_str()?)?;
+    Some(format!("idle {} min: {}", ((now - since) / 60.0).floor() as i64, on.text()))
+}
+
 /// The state as `job ls` prints it: a record from before the `check-no` state, failed by a check's no, reads
 /// `check-no` too.
 pub fn state_word(j: &JobRecord) -> String {
@@ -201,6 +218,7 @@ pub fn print_jobs(ctx: &Ctx, jobs: &[JobRecord]) -> Res<()> {
         if let Some(n) = warn_note(j, now) {
             notes += &format!("[{n}] ");
         }
+        notes += &queue_notes(j, now);
         if let Some(m) = j.str("mem_wait").filter(|m| !m.is_empty()) {
             notes += &format!("[Waiting for memory: {m}] ");
         }
@@ -254,7 +272,7 @@ pub fn ls_row(ctx: &Ctx, j: &JobRecord) -> Value {
     }
     // an --on job also shows where it ran, which commit and which files came back, a --score job its flag, a job registered with
     // --step its step and that step's label, a --after job what it waits for; other rows keep their keys
-    for k in ["on", "code", "fetched", "score", "step", "step_short", "after_wait", "disk_wait", crate::run::diskfloor::FORCE_KEY, crate::run::review::UNREVIEWED] {
+    for k in ["on", "code", "fetched", "score", "step", "step_short", "after_wait", "disk_wait", "slot_ask", "slot_held", "slot_wait", "idle", crate::run::diskfloor::FORCE_KEY, crate::run::review::UNREVIEWED] {
         if let Some(v) = j.get(k) {
             m.insert(k.to_string(), v.clone());
         }
@@ -288,6 +306,16 @@ mod tests {
         let v = json!({"a": [1, 2.5, null, true], "b": {"c": "é\u{1f600}\"x"}, "e": [], "f": {}});
         assert_eq!(py_json(&v, None), "{\"a\": [1, 2.5, null, true], \"b\": {\"c\": \"\\u00e9\\ud83d\\ude00\\\"x\"}, \"e\": [], \"f\": {}}");
         assert_eq!(py_json(&json!({"a": [1, {"b": 2}], "c": []}), Some(1)), "{\n \"a\": [\n  1,\n  {\n   \"b\": 2\n  }\n ],\n \"c\": []\n}");
+    }
+
+    #[test]
+    fn the_idle_note_counts_minutes_from_the_mark_and_only_on_a_running_job() {
+        let j = |state: &str| JobRecord::parse(&format!(r#"{{"id":"a","state":"{state}","idle":{{"since":1000.0,"waits_on":"lock"}}}}"#)).unwrap();
+        // 185 s after: 3 whole minutes
+        assert_eq!(idle_note(&j("running"), 1185.0).as_deref(), Some("idle 3 min: lock file"));
+        assert_eq!(idle_note(&j("paused"), 1185.0), None);
+        assert_eq!(idle_note(&j("done"), 1185.0), None);
+        assert_eq!(queue_notes(&JobRecord::parse(r#"{"id":"a","state":"waiting","slot_wait":"build slot, used by x (y)"}"#).unwrap(), 0.0), "[waiting: build slot, used by x (y)] ");
     }
 
     #[test]

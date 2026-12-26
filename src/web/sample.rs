@@ -145,6 +145,12 @@ impl Sampler {
                     j.remove("stalled"); // a stale or leftover mark is not shown
                 }
             }
+            match crate::cli::out::idle_note(j, now) {
+                Some(n) => j.set("idle_note", n),
+                None => {
+                    j.remove("idle_note");
+                }
+            }
             // fallback: a job with no session name shows null
             let by = j.get("by").cloned().unwrap_or(Value::Null); // no session list yet: the name typed at submit time
             j.set("by_now", by);
