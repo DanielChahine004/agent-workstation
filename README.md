@@ -63,7 +63,11 @@ A `--check` job that exits non-zero reads `check-no` (the check said no). It rea
 
 **Waiting on you.** One list on the dashboard holds what needs you: open questions, tree steps that ask, plans to approve, then reviews, replies and fetches that a session adds with `job wait-item add --kind review --title "..." --url https://...` (kept in the project's `plan/waiting.jsonl`; `job wait-item --help`). One button approves the plans a session marked `job step --in-repo` (they only read and write inside their own repo); approving takes a one-use token the dashboard page asks for. A plan without the mark, or that names a merge, deletion, force-push, message or post to someone, spending, sealed or held-out data or the objective, or is marked `--reaches-others`, is approved on its own.
 
-A step's `--wait` and `job wait-item add` record the session that filed them (`filed_by`), so the list names it. The server keeps that list in the status key `waiting` (with the command cards, which have their own button on the page), so every reader sees the same items. Each new one is pushed to the phone once, under "An agent needs me", and written in the chat; one already older than 30 minutes when first seen is not. Open questions, low disk and the VPN keep their own alerts.
+A step's `--wait` and `job wait-item add` record the session that filed them (`filed_by`), so the list names it. The server keeps that list in the status key `waiting` (with the command cards, which have their own button on the page), so every reader sees the same items; each record has a `kind` (`question`, `step`, `plan`, `wait_item`, `wait_error`, `command`, `item` for `correspondence.md`, `disk`, `vpn`), and `agents[].user_waits` lists the ids each session filed. The status key `wait_pill` is always `false`: it only keeps the count of this list out of the number on the tab title and app icon (open questions still count). Each new one is pushed to the phone once, under "An agent needs me", and written in the chat; one already older than 30 minutes when first seen is not. Open questions, low disk and the VPN keep their own alerts.
+
+**Command cards.** A delete (`rm`, `find`, `git clean`) filed with `job command propose` in a folder whose name ends in `frozen` (not `unfrozen`) is a FROZEN card: it lists each such folder with its size and file count, takes two taps (the second within 10 minutes of the first) and never runs by itself (no `--when`, not in Run all). Sealed folders stay refused.
+
+**Overview.** A project with `plan/overview.html` has an **Overview** button on its project section and page. The page is shown sandboxed (no script, nothing from the web; inline styles and `data:` pictures only). Refused, with the cause: a link (the file or `plan/`), anything but a plain file, more than 5,000,000 bytes, or a file that holds a private or secret key.
 
 A job shows live on its dashboard card by printing lines to its log: `PROGRESS 60/300 loss 0.31 acc 0.87` draws a progress bar and one curve per name-number pair (a new pass starts where the step count goes back), and `VIEW plan/preds.png` shows that picture or `.html` page, reloaded each time the job rewrites it (the file must be inside a project folder the dashboard shows).
 
@@ -93,9 +97,11 @@ The state folder carries a format number (`format` in it). A version that reads 
 3. Others add your fork with `job version fork add you/repo` (or the box on the Versions page). Your release then hangs below the main release it is based on: the highest main tag that your tag starts with, else the tag your notes name (`Based on v0.3.0`), else it is listed at the bottom as "base unknown".
 4. A fresh install of your fork: `curl -fsSL https://github.com/you/repo/releases/latest/download/install.sh | sh`; any install takes `--version TAG` and `--repo OWNER/REPO` (`... | sh -s -- --version v0.3.0 --repo you/repo`).
 
-Voice actions: when "Voice may act" is on, the phone connector may ask the dashboard (`POST /api/connector/run`) to press a button; a light button runs at once, a weighty one runs at once too (the voice server reads it back and waits for your spoken yes), and anything `never` in `/api/routes` is refused. Approving a phone sign-in is never voice's, and a Claude sign-in, adding the phone or a machine, and using another release or fork or changing the update mode (`"tap": true` in `/api/routes`) waits 5 minutes for your tap on the Map card. If the dashboard restarts while an act runs, the act reads "refused" although it may have run: look at what it acts on (the job list, the versions page) or the Map's "Voice:" line.
+Voice actions: when "Voice may act" is on, the phone connector may ask the dashboard (`POST /api/connector/run`) to press a button; a light button runs at once, a weighty one runs at once too (the voice server reads it back and waits for your spoken yes), and anything `never` in `/api/routes` is refused. Stopping a job is weighty. Approving a phone sign-in is never voice's, and a Claude sign-in, adding the phone or a machine, and using another release or fork or changing the update mode (`"tap": true` in `/api/routes`) waits 5 minutes for your tap on the Map card. If the dashboard restarts while an act runs, the act reads "refused" although it may have run: look at what it acts on (the job list, the versions page) or the Map's "Voice:" line.
 
-Answer by voice: with that switch on (beside "Voice may act"; on until you turn it off), and a call that hears questions or a phone-connector request in the last 5 minutes, a session's selector question is held up to 2 minutes (`POST /api/voice-question/ask`, from a `PreToolUse` hook of `AskUserQuestion` on this PC), listed in `questions.open` with `id` and `voice_until`, and answered by `POST /api/voice-question/<id>/answer`.
+Switches: "Voice may act", "Answer by voice" and "Answer by tap" are on unless stored off (`<state>/connector/act.json`, `voiceq.json`, `tapq.json`; deleting the file turns it on again). There are no switch rows; the voice card names any that is stored off.
+
+Answer by voice and by tap: a session's selector question (`POST /api/voice-question/ask`, from a `PreToolUse` hook of `AskUserQuestion` on this PC) is held, listed in `questions.open` with `id` and `voice_until`, and answered by `POST /api/voice-question/<id>/answer`. With "Answer by tap" on it is held for `tap_hold` (`JOB_TAP_HOLD`; default `10m`; the hook's own time limits must be longer), no call needed, and its card has the options as buttons and "Show it there now". With it off, it is held up to 2 minutes, and only with "Answer by voice" on and a call that hears questions or a phone-connector request in the last 5 minutes. `GET /api/voice-question/next?wait=0..50&after=T` answers `{"open": [...]}` as soon as a held question was asked after `T` (seconds since 1970), else 204 after `wait` seconds.
 
 A helper session a session asks for (`job session propose`) is started by the dashboard by itself. The Go card stays for one that could not start (the card says why) and for one proposed before this rule.
 
@@ -130,7 +136,74 @@ rm ~/.local/bin/job
 cargo build --release --locked      # target/release/job
 target/release/job install          # same as the installer, with this binary
 ```
-Settings: `~/.config/job/config.toml`; each key also has a `JOB_*` environment variable.
+Settings: `~/.config/job/config.toml` (or the file `JOB_CONFIG` names). Each key below also has an environment variable, which wins. An unknown key is an error. Lists are comma separated in the environment (folder lists: `:`).
+
+<details><summary>All keys and tables</summary>
+
+| Key | Environment | Default | Effect |
+|---|---|---|---|
+| `state_dir` | `JOBS_STATE` | `$XDG_STATE_HOME/job`, else `~/.local/state/job` | Where job records and dashboard state live. |
+| `host` | `JOB_HOST` | `127.0.0.1` | The dashboard's address. |
+| `port` | `JOB_PORT` | `8765` | The dashboard's port. |
+| `reserve_threads` | `JOB_RESERVE` | `2` | Threads left free when a job's thread count is worked out. |
+| `mem_cap` | `JOBS_MEM_CAP` | 75 % of RAM | Memory all jobs together may use. |
+| `disk_floor` | `JOB_DISK_FLOOR` | `15G` | No job starts below this much free disk; `0` off. |
+| `disk_warn` | `JOB_DISK_WARN` | `55G` | One low-disk notice below this; `0` off. |
+| `vpn_warn_before` | `JOB_VPN_WARN_BEFORE` | `30m` | Warning before the `[vpn] limit`. |
+| `gpu_idle_after` | `JOB_GPU_IDLE_AFTER` | `10m` | How long a `--gpu` job may be idle while another waits. |
+| `gpu_idle_under_pct` | `JOB_GPU_IDLE_UNDER_PCT` | `10` | GPU use under this percentage counts as idle. |
+| `tap_hold` | `JOB_TAP_HOLD` | `10m` | How long a question is held for a tap. |
+| `project_roots` | `JOB_PROJECT_ROOTS` | `~/Code` | Folders that hold your projects. |
+| `opt_root` | `JOBS_OPT` | `~/opt` | A second folder of projects (tools). |
+| `win_code` | `JOBS_WIN_CODE` | none | A projects folder on the Windows side. |
+| `claude_homes` | `JOB_CLAUDE_HOMES` | `~/.claude` | Claude folders whose sessions are shown. |
+| `desktop_sessions` | `JOB_DESKTOP_SESSIONS` | none | The Claude desktop app's session folder. |
+| `roster` | `JOB_ROSTER` | `~/.claude/roster.md` | The list of who does what. |
+| `away_file` | `JOB_AWAY_FILE` | `~/.claude/away-mode.md` | Away mode's file. |
+| `away_log` | `JOB_AWAY_LOG` | `~/.claude/away-log.md` | Away mode's log. |
+| `claude_cmd` | `JOBS_CLAUDE_WSL` | `claude` | The Claude Code program. |
+| `claude_win_exe` | `JOBS_CLAUDE_EXE` | none | The Windows `claude.exe`. |
+| `claude_win_cwd` | `JOB_CLAUDE_WIN_CWD` | none | The Windows folder it runs in; required with `claude_win_exe`. |
+| `nudge_win_cwd` | `JOB_NUDGE_WIN_CWD` | none | The Windows folder nudges and deliveries run in. |
+| `bugs_ledger_cmd` | `JOB_BUGS_LEDGER` | none | Your bug-ledger command, for Bugs & PRs. |
+| `python_cli` | `JOB_PYTHON_CLI` | none | A Python CLI that runs the commands not built into `job`. |
+| `testproof_cmd` | `JOB_TESTPROOF_CMD` | Cargo's test command | See `job testproof`. |
+| `upstream_owner` | `JOB_UPSTREAM_OWNER` | `Upstream manager` | The session told of failing CI. |
+| `github_owner` | `JOB_GITHUB_OWNER` | none | The GitHub user whose repositories are listed. |
+| `upstream_wake_session` | `JOB_UPSTREAM_WAKE_SESSION` | none | The session woken for upstream news. |
+| `exp_build_file` | `JOB_EXP_BUILD_FILE` | none | The file that describes your experimental build. |
+| `correspondence_check_cmd` | `CORRESPONDENCE_HOOKS_DIR` | none | The folder of the `correspondence.md` picture check. |
+| `win_python` | `JOB_WIN_PYTHON` | the first found | The Windows Python for drive and VPN readings. |
+| `wsl_vhdx` | `JOB_WSL_VHDX` | found by itself | The WSL disk file. |
+| `backups_dir` | `JOB_BACKUPS` | `~/.local/state/job-backups` | Where state backups go. |
+| `backups_keep` | `JOB_BACKUPS_KEEP` | `14` | How many backups are kept. |
+| `machines_file` | `JOB_MACHINES` | `~/.config/jobs/machines.toml` | The machines of `job run --on`. |
+| `update_repo` | `JOB_UPDATE_REPO` | `DanielChahine004/agent-workstation` | Whose releases are the main line. |
+| `forks` | `JOB_FORKS` | none | Forks shown on the Versions page. |
+| `update` | `JOB_UPDATE` | `stay` | `auto` or `stay`; a new install writes `auto`. |
+| `versions_dir` | `JOB_VERSIONS_DIR` | `~/.local/share/job/versions` | Where downloaded releases are kept. |
+| `apps_dir` | `JOB_APPS_DIR` | `~/.local/share/job-rs/apps` | System apps. |
+| `apps_json` | `JOB_APPS_JSON` | none | Link tiles. |
+| `app_previews_dir` | `JOB_APP_PREVIEWS_DIR` | `<state_dir>/app-previews` | Tile preview pictures. |
+| `app_previews_cmd` | `JOB_APP_PREVIEWS_CMD` | none | The command that makes them. |
+| `cluster_nodes` | `JOB_CLUSTER_NODES` | none | Machines drawn on the Map. |
+| `cluster_label` | `JOB_CLUSTER_LABEL` | `CLUSTER` | The cluster view's name. |
+| `coordinator_session` | `JOB_COORDINATOR_SESSION` | `Coordinator` | The session never nudged. |
+| `never_on` | `JOB_NEVER_ON` | none | Machines `--on` refuses. |
+| `command_never` | `JOB_COMMAND_NEVER` | none | Addresses no command card pushes to. |
+| `scratch_roots` | `JOB_SCRATCH_ROOTS` | none | Sessions' scratch folders. |
+| `sealed_rule` | `JOB_SEALED_RULE` | none | Which folders are sealed. |
+| `voice_call_url` | `JOB_VOICE_CALL_URL` | none | Says whether a voice call is live. |
+| `backfill` | `JOB_BACKFILL` | `true` | A short job may pass a waiting one. |
+| `reserve_from_history` | `JOB_RESERVE_FROM_HISTORY` | `true` | A job is sized from its past runs. |
+| `voice_acts_need_tap` | `JOB_VOICE_ACTS_NEED_TAP` | `false` | Weighty voice acts wait for your tap. |
+| `session_needs_go` | `JOB_SESSION_NEEDS_GO` | `false` | A proposed session waits for Go. |
+| `session_auto_per_hour` | `JOB_SESSION_AUTO_PER_HOUR` | `4` | Sessions started by themselves per hour. |
+
+Tables: `[vpn]`, `[slots.NAME]` and `[autoon]` (all below), `[loop]` (see Loop), `[project_labels]` (project name = label shown) and `[project_aliases]` (old folder name = current name).
+
+</details>
+
 
 A job is refused, and a waiting one is not started, while a disk it would fill has less than `disk_floor` free (`JOB_DISK_FLOOR`; default `15G`; `0` turns it off): the disk of the job's folder, of the state folder and, under WSL, the Windows drive holding the WSL disk file. `--force-disk` lets one job through and is noted on it. A `job run --on` job is not held to it (only its log is written here); the machine's own limit is `min_free_gb`.
 
@@ -143,6 +216,10 @@ count = 3
 # paths = ["~/b1", "~/b2", "~/b3"]   # optional: one folder per slot
 ```
 A running job whose processes used under 1 % of one core for 3 minutes reads `idle 3 min: <what its lowest process waits on>`. Nothing is stopped by it.
+
+A `--gpu` job that keeps the whole GPU under `gpu_idle_under_pct` busy (`JOB_GPU_IDLE_UNDER_PCT`; default `10`; 1 to 100) for `gpu_idle_after` (`JOB_GPU_IDLE_AFTER`; default `10m`) while another job waits for the GPU is named in its session's job news. Nothing is stopped.
+
+Each job's record holds the bytes its processes read from and wrote to disk (`read_bytes`, `written_bytes`, with `io_source`): `job show ID` prints them and `job top` has a `WRITTEN` column. Where they cannot be measured (macOS, `--on`, the posix back-end), it says why.
 
 Jobs waiting for memory start first come, first served, with one exception (`backfill`, `JOB_BACKFILL`; default `true`): while the first of them cannot start, a later job that fits now and whose `--eta` ends before the first one's expected start (reckoned from the running jobs' etas, and never moved later once reckoned) starts ahead of it. Nothing passes while a job holding memory has no eta, is past it, is paused or cannot be read, and a `--gpu` job does not pass while the GPU is in use. `backfill = false` keeps strict order.
 
@@ -160,8 +237,13 @@ VPN uptime (WSL, optional): when your other machines need a VPN that runs as a W
 process = "myvpn-tunnel"    # a Windows process that starts when the VPN connects: its start time is the connection's
 # interface = "*My VPN*"    # or/and: a network interface (name or description, * and ?) connected only while the VPN is up
 # limit = "12h"             # your provider's session limit, if you know it, with a unit ("11h30m"): shows the time left
+# signin_url = "https://vpn.example.org"     # where to sign in again (JOB_VPN_SIGNIN_URL): linked from the VPN notices
+# reconnect_cmd = "~/bin/vpn-helper"         # a helper program, full path, no arguments (JOB_VPN_RECONNECT_CMD): adds a Reconnect button
+# reconnect_token_file = "~/.cache/vpn-token" # required with reconnect_cmd: where each start's one-use token is written
 ```
-The server reads Windows once a minute through the Windows Python (`win_python`, else the first found), changes nothing there, and keeps the last 50 sessions in its state folder (`vpn.json`). Set at least one of `process` and `interface`; with `interface` alone, a session already up when the server starts shows as "at least" that long.
+The server reads Windows once a minute through the Windows Python (`win_python`, else the first found), changes nothing there, and keeps the last 50 sessions in its state folder (`vpn.json`). Set at least one of `process` and `interface`; with `interface` alone, a session already up when the server starts shows as "at least" that long. All `[vpn]` keys are unset by default.
+
+With `limit`, you are warned (chat and push) once per connection when `vpn_warn_before` is left (a top-level key, not in `[vpn]`; `JOB_VPN_WARN_BEFORE`; default `30m`), if the start was seen. A drop is told the same way, and while the VPN is down and cluster jobs wait, "Waiting on you" has one item. The Reconnect button shows when the VPN is down or within `vpn_warn_before` of its limit. Only your tap starts it, never voice: the helper is run as `vpn start --token TOKEN`, then `vpn status`, and answers each with one JSON line. A missing helper file hides the button and is named.
 
 </details>
 
@@ -270,20 +352,20 @@ inject = "inject.js"                 # a script the dashboard page loads after s
 service_worker = "worker.js"         # served at /apps/<name>/sw.js (register it from the inject script)
 ```
 - Every answer under `/apps/<name>/` (page, any file, the command's proxied answers) carries `Content-Security-Policy: sandbox` (no same-origin), and the viewer frames a folder app without `allow-same-origin`: a page, an SVG it navigates to or an answer of its command cannot read the dashboard's storage or call its `/api/*`. Only the `inject` script and the service worker (`.js` files) run in the dashboard's origin. The server adds a script at the start of the page that puts the app's token on its `fetch` and XMLHttpRequest calls to `api/...`; calls without the token from another origin get 403. The `inject` script runs in the dashboard page itself, with its rights.
-- The command is a systemd user unit named `jobapp-<id>-<name>` (`<id>`: a hash of this server's state folder, so a server stops only the units it started; no slice: not a job, not counted against the jobs' memory cap), or a child process when the back-end is `posix` (it ends with the server). A command that stops is started again after 30 s at the earliest; a failed start, or an exit with its last output line, shows in the app's tile (`addon.error` in `/api/apps`; an app with no page then shows as an error tile). A change to `command` or the folder in `app.toml` restarts it. The core sends each call to the command with `X-Job-App-Secret` (the command's `$JOB_APP_SECRET`, new at each start): the command refuses a call without it, so only this server reaches it.
+- The command is a systemd user unit named `jobapp-<id>-<name>` (`<id>`: a hash of this server's state folder, so a server stops only the units it started; no slice: not a job, not counted against the jobs' memory cap), or a child process when the back-end is `posix` (it ends with the server). A command that stops is started again after 30 s at the earliest; a failed start, or an exit with its last output line, shows in the app's tile (`addon.error` in `/api/apps`; an app with no page then shows as an error tile). A change to `command` or the folder in `app.toml` restarts it. The core sends each call to the command with `X-Job-App-Secret` (the command's `$JOB_APP_SECRET`, new at each start): the command refuses a call without it, so only this server reaches it. It inherits only the three standard descriptors (stdin, stdout, stderr), none of the server's.
 - On macOS (no systemd, no `/proc`, no cgroups): the command runs as a child process under `job _supervise`, which watches the server's pid (`ps`) and kills the command's process group when the server is gone. Two Linux-only guarantees are missing: the command gets no parent-death signal (if the supervisor is killed with SIGKILL, the command keeps running), and there is no subreaper (a process the command orphans or moves to another group is not found and not killed).
 - Other macOS limits: jobs run under the Posix back-end only (no cgroups: no `oom_score_adj` for the command, memory is the resident size, no per-process I/O); the machine panel lists every heavy process as unmanaged; a Claude Code session on this machine counts as alive while its pid runs (a reused pid is not told apart); the switch of the installed dashboard to another version (`job use`) has not been run on macOS.
 - Code runs only from system apps: a project app (`<project>/apps/<name>/`, which a `git pull` can change) can only show a page, and a project `app.toml` that names `command`, `api`, `inject` or `service_worker` is an error tile ("copy it in with `job app install PATH`"). `job app install PATH` makes a snapshot copy in your apps folder and prints the command it will run; a later change in the source changes nothing until you install again. There is no `job app trust`. On the posix back-end each command runs under `job _supervise` in its own process group: stop, and a dead server, end the command and every process it started (a systemd unit ends its cgroup). The supervisor is a child subreaper: a child that left the group with `setsid`, and everything a command that exits by itself leaves behind, is ended too. A systemd unit runs the command the same way (under `job _supervise --watch SERVER_PID`), so it too ends when the server stops or dies.
 - The sample is `tests/data/apps/sample/` (page, command, api, inject, service worker); `tests/apps.rs` tests each part.
 
 ### Voice call add-on (`apps/voice/`)
-The header's call button (with the answering-model button), the call bar with its transcript, and the voice connector card on the Map (approve, refuse, disconnect, "Voice may act", "Answer by voice") are an add-on, not core code: look and behaviour are Python's (its CSS, markup and call code, copied). It adds nothing to a dashboard that does not install it.
+The header's call button (with the answering-model button), the call bar with its transcript, and the voice connector card on the Map (approve, refuse, disconnect, and a line naming a voice switch that is stored off) are an add-on, not core code: look and behaviour are Python's (its CSS, markup and call code, copied). It adds nothing to a dashboard that does not install it.
 ```
 job app install apps/voice        # copies the folder to <apps_dir>/voice and writes .job.json {"state_dir": ...}; refused if "voice" exists
 rm -r <apps_dir>/voice            # removes it: within about 20 s the open page reloads without the button and the card
 ```
 1. Flow: the page loads `inject.js` (listed by `/api/addons`) -> it adds the button, bar and card, and every 4 s asks `/apps/voice/api/state` -> `server.py` (the app's `command`, `run = "always"`, `api = true`: a port the core picks) reads `<state>/voice.json` (the voice server's address, as Python) and `<state>/connector/*.json` -> the button shows when `voice.json` exists; the card shows a pending request or a connection.
-2. A call goes straight from the page to the voice server (token, then WebSocket); `voice_audio.js` (Python's stamped copy) is served from the app folder. Approve, Refuse, Disconnect and the switch post to the core's `/api/connector/*` routes.
+2. A call goes straight from the page to the voice server (token, then WebSocket); `voice_audio.js` (Python's stamped copy) is served from the app folder. Approve, Refuse and Disconnect post to the core's `/api/connector/*` routes.
 3. A fault shows where it belongs: a bad `voice.json` or an unreadable connector file gives an error on the button's tap or on the card; a server that does not answer gives the same on the button.
 4. Not in the add-on: the voice server and the connector service are untouched. A `#connect=CODE` link works (the code is read from the address the page was opened with).
 Tests: `tests/voice_app.rs` (install, the two blocks, served files) and the page smoke (`compat/page/page_smoke.py`: button, card, a call that stops at the microphone, all gone with the folder).

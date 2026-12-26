@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A project with `plan/overview.html` has an Overview button: the page is shown sandboxed, up to 5,000,000 bytes; links, other than plain files and files holding a key are refused.
+- "Voice may act", "Answer by voice" and "Answer by tap" are on unless stored off; their switch rows are gone, and the voice card names one that is off.
+- "Answer by tap": a session's selector question is held for `tap_hold` (default `10m`, `JOB_TAP_HOLD`) and answered by a button on the dashboard, with no call.
+- `GET /api/voice-question/next?wait=0..50&after=T` waits for the next held question.
+- Stopping a job by voice is weighty.
+- With `[vpn]`, you are warned (chat and push) `vpn_warn_before` (default `30m`) ahead of `limit` and at a drop, and a Waiting item stands while cluster jobs wait; `signin_url` links to the sign-in; `reconnect_cmd` with `reconnect_token_file` adds a Reconnect button that only your tap runs.
+- A `--gpu` job under `gpu_idle_under_pct` (default 10) GPU use for `gpu_idle_after` (default `10m`) while another waits for the GPU is named in its session's job news.
+- A job record holds the bytes the job read and wrote (`read_bytes`, `written_bytes`, `io_source`); `job show` prints them and `job top` has a `WRITTEN` column.
+- A command card that deletes in a frozen folder is a FROZEN card: it lists the folders with their sizes and takes two taps.
+- An add-on app's command inherits only the three standard descriptors, none of the server's.
 - Waiting items name the session that filed them: `job step --wait` and `job wait-item add` record `filed_by`, the status `waiting` record has its `session` and name, and `agents[].user_waits` lists each session's open ones. Items filed before stay unnamed. An older `job` cannot read a `plan/waiting.jsonl` line with `filed_by`.
 - The status `waiting` list holds everything that waits on you, each record with a `kind` (also open questions, tree steps, plans, `waiting.jsonl` items and command cards); the page counts from it, so voice and alerts see what the page sees. The phone is told once per new item ("Waiting on you: PROJECT", under "An agent needs me"), with a chat line.
 - The phone is told once when a disk has less than `disk_warn` free (default `55G`, `0` off; above `disk_floor`): for the drive holding the WSL disk file, with that file's size. `job top` shows the line.
