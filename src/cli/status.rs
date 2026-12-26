@@ -612,6 +612,7 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: &mut GpuCache) -> Res<S
         let fk = fail_kind(j.state(), j.str("note"), j.get("exit"), j.str("cmd"), j.bool("check") == Some(true));
         // fallback: an unmeasured value is shown as null, as Python None
         j.set("fail_kind", fk.map(Value::from).unwrap_or(Value::Null));
+        j.set("has_ended", j.has_ended_value());
         if matches!(j.state(), "running" | "paused") {
             if let Some(log) = j.str("log").filter(|l| !l.is_empty()).map(String::from) {
                 if let Some(pr) = log_progress(&log) {

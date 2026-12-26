@@ -269,6 +269,7 @@ pub fn ls_row(ctx: &Ctx, j: &JobRecord) -> Value {
     let fk = fail_kind(j.state(), j.str("note"), j.get("exit"), j.str("cmd"), j.bool("check") == Some(true));
     // fallback: an absent key or reading shows as JSON null, as Python dict.get returns None
     m.insert("fail_kind".into(), fk.map(Value::from).unwrap_or(Value::Null));
+    m.insert("has_ended".into(), j.has_ended_value());
     let get = disk_getter(ctx);
     let blocked = if j.state() == "held" { held_blocked(j, &get) } else { None };
     // fallback: an absent key or reading shows as JSON null, as Python dict.get returns None

@@ -456,3 +456,33 @@ fn a_disk_size_without_a_unit_is_refused_and_no_job_is_made() {
     assert_eq!((o.status.code(), text(&o.stderr)), (Some(1), "job run: --disk 4 is 4 bytes; write a unit, for example --disk 4G\n".to_string()), "{}", text(&o.stdout));
     assert_eq!(text(&fx.job(&["ls", "--json"]).stdout).trim(), "[]");
 }
+
+/// Each state a record can hold, and whether such a job has ended: `job ls --json` and the status data say it in `has_ended`,
+/// so a reader keeps no list of end states of its own. `ended` stays the time it ended.
+#[test]
+fn ls_json_and_the_status_say_whether_each_job_has_ended() {
+    let table = [
+        ("held", false), ("starting", false), ("waiting", false), ("queued", false), ("running", false), ("paused", false),
+        ("done", true), ("check-no", true), ("badsetup", true), ("failed", true), ("stopped", true), ("lost", true), ("skipped", true), ("cancelled", true),
+    ];
+    let fx = Fx::new("has_ended", &[("JOB_BACKEND", "posix")]);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let id = |i: usize| format!("1226-000000-{i:04x}");
+    for (i, (state, ended)) in table.iter().enumerate() {
+        // started now: a live record this young is not yet checked for a lost process
+        let end = if *ended { format!(r#","ended":{now}"#) } else { String::new() };
+        fx.write_record(&id(i), &format!(r#"{{"id":"{}","name":"{state}","state":"{state}","cmd":"sleep 1","cwd":"/tmp","submitted":{now},"started":{now},"after":[]{end}}}"#, id(i)));
+    }
+    let json = |args: &[&str]| -> serde_json::Value {
+        let o = fx.job(args);
+        serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{args:?}: {e}: {}{}", text(&o.stdout), text(&o.stderr)))
+    };
+    let (ls, status) = (json(&["ls", "--json"]), json(&["json"]));
+    for (what, rows) in [("ls --json", &ls), ("json", &status["jobs"])] {
+        for (i, (state, ended)) in table.iter().enumerate() {
+            let r = rows.as_array().unwrap().iter().find(|r| r["id"] == id(i).as_str()).unwrap_or_else(|| panic!("{what}: no {state} row in {rows}"));
+            assert_eq!((r["state"].as_str(), r["has_ended"].as_bool()), (Some(*state), Some(*ended)), "{what}: {r}");
+            assert_eq!(r["ended"].as_u64(), ended.then_some(now), "{what}: {r}");
+        }
+    }
+}

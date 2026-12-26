@@ -59,6 +59,14 @@ impl JobState {
         JobState::ALL.into_iter().find(|s| s.as_str() == word)
     }
 
+    /// True when a job in this state will not run again. No wildcard arm: a new state does not compile until it chooses.
+    pub const fn has_ended(self) -> bool {
+        match self {
+            JobState::Held | JobState::Starting | JobState::Waiting | JobState::Queued | JobState::Running | JobState::Paused => false,
+            JobState::Done | JobState::CheckNo | JobState::BadSetup | JobState::Failed | JobState::Stopped | JobState::Lost | JobState::Skipped | JobState::Cancelled => true,
+        }
+    }
+
     /// The command ran to an end that was not success: a fault, a check's no, or a broken setup. All three stop a chain.
     pub fn ended_nonzero(word: &str) -> bool {
         matches!(JobState::parse(word), Some(JobState::Failed | JobState::CheckNo | JobState::BadSetup))
@@ -138,6 +146,12 @@ impl JobRecord {
     pub fn submitted(&self) -> f64 {
         // fallback: a record with no submit time counts as 0, as Python
         self.f64("submitted").unwrap_or(0.0)
+    }
+
+    /// `has_ended` as `job ls --json` and the status data show it: null for a state word this build does not know, never a guess.
+    pub fn has_ended_value(&self) -> Value {
+        // fallback: a state word of another build has no answer and shows as null, which a reader sees is neither true nor false
+        JobState::parse(self.state()).map_or(Value::Null, |s| Value::Bool(s.has_ended()))
     }
 
     pub fn is_live(&self) -> bool {
@@ -299,6 +313,18 @@ mod tests {
         for s in ["1217-110000-AB05", "1217-11000-ab05", "1217-110000-ab0", "x217-110000-ab05", "1217_110000-ab05"] {
             assert!(!is_job_id(s), "{s}");
         }
+    }
+
+    #[test]
+    fn every_state_says_whether_it_has_ended_and_the_end_list_agrees() {
+        // the end states by name, written out here: the states a job does not leave
+        let over = ["done", "check-no", "badsetup", "failed", "stopped", "lost", "skipped", "cancelled"];
+        for s in JobState::ALL {
+            assert_eq!(s.has_ended(), over.contains(&s.as_str()), "{s:?}");
+            assert_eq!(s.has_ended(), ENDED.contains(&s.as_str()), "{s:?}");
+        }
+        let r = JobRecord::parse(r#"{"id":"a","state":"from-a-newer-build"}"#).unwrap();
+        assert_eq!(r.has_ended_value(), Value::Null);
     }
 
     #[test]

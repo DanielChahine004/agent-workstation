@@ -59,6 +59,8 @@ NESTED_NOT_YET = set()
 EXTRA_OK = {"jobs[].unit_prefix", "jobs[].project_label", "vpn", "nudge.parking", "headers.vary", "machine.disks.floor", "machine.disks.warn", "machine.disks.warned"}  # plan/scope.md rows 17 and 15
 # the code a job ran (src/run/commit.rs): the Python build never recorded it
 EXTRA_OK |= {"jobs[].commit", "jobs[].dirty", "jobs[].commit_why", "jobs[].commit_read", "jobs[].commit_submitted", "jobs[].dirty_submitted"}
+# whether the job's state is an end state, so a reader keeps no list of its own
+EXTRA_OK |= {"jobs[].has_ended"}
 # the slow parts the Rust server builds so far: `slow_keys` lists these and no others (the golden lists the later stages' too)
 SLOW_BUILT = {"auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth"}
 DROPPED_STATUS = {"approvals", "approvals_skipped", "calendar", "scheduled", "workflows", "connector", "voice"}
