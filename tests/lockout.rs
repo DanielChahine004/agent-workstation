@@ -141,12 +141,13 @@ fn an_unset_rule_is_silent_and_hides_nothing() {
 #[test]
 fn a_missing_or_broken_rule_file_stops_job_run_naming_it() {
     let mut fx = Fx::new("badrule", "posix");
+    let sealed = fx.truth(&named("data")).display().to_string();
     for (text_of_file, name) in [(None, "gone.json"), (Some("{oops"), "broken.json")] {
         fx.rule = fx.dir.join(name);
         if let Some(t) = text_of_file {
             std::fs::write(&fx.rule, t).unwrap();
         }
-        for extra in [&[][..], &["--score"][..]] {
+        for extra in [&[][..], &["--score", "--sealed", &sealed][..]] {
             let (o, _) = fx.run(extra, &["echo", "x"]);
             assert_eq!(o.status.code(), Some(1), "{}", text(&o.stderr));
             assert!(text(&o.stderr).contains(name), "{}", text(&o.stderr));
@@ -181,7 +182,7 @@ fn posix_refuses_lets_through_with_the_override_and_leaves_score_alone() {
     assert!(err.contains("job run: warning: ") && err.contains(&data.display().to_string()), "{err}");
     let r = fx.show(&id);
     assert_eq!((&r["allow_sealed_readable"], &r["sealed_hidden"]), (&Value::Bool(true), &paths(&[&data])));
-    let (o, id) = fx.run(&["--wait", "--score"], &["echo", "x"]);
+    let (o, id) = fx.run(&["--wait", "--score", "--sealed", &data.display().to_string()], &["echo", "x"]);
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert_eq!(fx.show(&id).get("sealed_hidden"), None);
 }
@@ -195,7 +196,8 @@ fn a_score_run_may_not_start_inside_another_job() {
     assert_eq!(text(&o.stderr), format!("job run: a scoring run may not start inside another job (JOB_ID {outer}): start it at top level\n"));
     assert_eq!(fx.records(), 0);
     // nor by way of a held scoring job, registered at top level
-    let (o, id) = fx.run(&["--hold", "--score"], &["echo", "x"]);
+    let data = fx.truth(&named("data")).display().to_string();
+    let (o, id) = fx.run(&["--hold", "--score", "--sealed", &data], &["echo", "x"]);
     assert!(o.status.success(), "{}", text(&o.stderr));
     let o = fx.cmd(&["start", &id]).env("JOB_ID", outer).output().unwrap();
     assert_eq!(o.status.code(), Some(1), "{}", text(&o.stdout));
@@ -254,7 +256,7 @@ fn a_real_unit_cannot_read_the_folder_unless_it_scores() {
     println!("a job inside a locked job:\n{log}");
     assert!(log.contains("failed exit=1\nfailed: cat: ") && log.contains("Permission denied"), "{log}");
     assert!(!log.contains("the-held-out-truth"), "{log}");
-    let (o, id) = fx.run(&["--wait", "--score"], &["cat", &file]);
+    let (o, id) = fx.run(&["--wait", "--score", "--sealed", &data.display().to_string()], &["cat", &file]);
     let log = text(&fx.job(&["logs", &id]).stdout);
     println!("with --score: exit {:?}\n{log}", o.status.code());
     assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
@@ -365,7 +367,7 @@ fn a_file_git_tracks_in_a_matching_folder_stops_the_run() {
     let err = text(&o.stderr);
     assert_eq!(o.status.code(), Some(1), "{}{err}", text(&o.stdout));
     assert!(err.contains("job run: refused: git tracks") && err.contains(&data.join("truth.txt").display().to_string()), "{err}");
-    let (o, _) = fx.run(&["--wait", "--score"], &["echo", "x"]);
+    let (o, _) = fx.run(&["--wait", "--score", "--sealed", &data.display().to_string()], &["echo", "x"]);
     assert!(o.status.success(), "{}", text(&o.stderr));
 }
 
@@ -393,7 +395,7 @@ fn a_real_after_job_cannot_read_a_folder_made_while_it_waited() {
     let later = fx.work.join(format!("a b/{}", named("later")));
     let (later_file, again_file) = (later.join("truth.txt").display().to_string(), again.join("truth.txt").display().to_string());
     let make = format!("sleep 3; rm -r '{}'; for d in '{}' '{}'; do mkdir -p \"$d\"; echo the-held-out-truth > \"$d/truth.txt\"; done", again.display(), again.display(), later.display());
-    let (o, a) = fx.run(&["--score"], &["sh", "-c", &make]);
+    let (o, a) = fx.run(&["--score", "--sealed", &again.display().to_string()], &["sh", "-c", &make]);
     assert!(o.status.success(), "{}", text(&o.stderr));
     // the plain read, then the ways a job might take the cover off again
     let read = format!(
@@ -418,10 +420,11 @@ fn a_real_job_cannot_reach_a_score_run_by_dropping_job_id() {
     let data = fx.truth(&named("data"));
     let file = data.join("truth.txt").display().to_string();
     let job = common::job_path();
-    let (o, held) = fx.run(&["--hold", "--score"], &["cat", &file]);
+    let sealed = data.display().to_string();
+    let (o, held) = fx.run(&["--hold", "--score", "--sealed", &data.display().to_string()], &["cat", &file]);
     assert!(o.status.success(), "{}", text(&o.stderr));
     let inner = format!(
-        "j='env -u JOB_ID {job}'; $j run --why inner --step none --eta 1m --mem 1G --score --wait -- cat '{file}'; echo run=$?; $j start {held}; echo start=$?; $j hold-ok {held}; echo ok=$?; $j again {held}; echo again=$?"
+        "j='env -u JOB_ID {job}'; $j run --why inner --step none --eta 1m --mem 1G --score --sealed '{sealed}' --wait -- cat '{file}'; echo run=$?; $j start {held}; echo start=$?; $j hold-ok {held}; echo ok=$?; $j again {held}; echo again=$?"
     );
     let (_, id) = fx.run(&["--wait"], &["sh", "-c", &inner]);
     let log = text(&fx.job(&["logs", &id]).stdout);

@@ -13,6 +13,7 @@ pub mod install;
 pub mod loops;
 pub mod out;
 pub mod register;
+pub mod sealed;
 pub mod status;
 pub mod step;
 pub mod tell;
@@ -146,6 +147,10 @@ fn run(args: &[String]) -> Res<i32> {
     }
     if cmd == "wait-item" {
         return waititem::cmd_wait_item(&args[1..]);
+    }
+    // needs no config: it reads only the status file beside the folder
+    if cmd == "sealed" {
+        return sealed::cmd_sealed(&args[1..]);
     }
     // before anything slow: the hooks of a loop run at every turn end and question
     if cmd == "loop" {

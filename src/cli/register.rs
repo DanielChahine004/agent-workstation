@@ -20,6 +20,7 @@ use crate::run::platform;
 use crate::run::progcheck;
 use crate::run::review;
 use crate::run::reason::{failure_reason, record_commands, tail_text};
+use crate::run::sealstat::{self, SealedDir};
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 
@@ -318,6 +319,18 @@ pub fn lockout_of(ctx: &Ctx, cwd: &Path, score: bool, allowed: bool) -> Res<Resu
     Ok(Ok(Some(found)))
 }
 
+/// The folder `--sealed` names, seen from `cwd`: it must be there and end in `sealed`.
+pub fn sealed_dir(cwd: &Path, given: &str) -> Result<SealedDir, String> {
+    if given.is_empty() {
+        return Err("an empty name is no folder".into());
+    }
+    let path = resolve(&cwd.join(given)).map_err(|e| match e {
+        Fail::Msg(m) => m,
+        other => format!("{other:?}"),
+    })?;
+    SealedDir::existing(path)
+}
+
 /// Check `--step id` against the tree [`find_tree`] gives for `cwd`.
 fn served_step(id: &str, cwd: &Path) -> Res<ServedStep> {
     if id == NO_STEP {
@@ -499,6 +512,13 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             return die(format!("job run: {why}"));
         }
     }
+    let sealed_given = p.all("sealed");
+    if p.flag("score") && sealed_given.is_empty() {
+        return die("job run: --score needs --sealed DIR (repeatable): the held-out folder it scores against");
+    }
+    if !p.flag("score") && !sealed_given.is_empty() {
+        return die("job run: --sealed only goes with --score");
+    }
     let why = p.val("why").map(str::trim).filter(|w| !w.is_empty()).map(String::from);
     let Some(why) = why else { return die("job run: --why \"what this run is for\" is required") };
     let bad = plain_problems(&why);
@@ -596,6 +616,14 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     let cwd = resolve_cwd(ctx, Path::new(&cwd_arg))?;
     if !cwd.is_dir() {
         return die(format!("job run: no such directory {}", cwd.display()));
+    }
+    let mut sealed_dirs: Vec<String> = Vec::new();
+    for given in &sealed_given {
+        let dir = sealed_dir(&cwd, given).map_err(|e| Fail::Msg(format!("job run: --sealed {e}")))?;
+        let dir = dir.path().display().to_string();
+        if !sealed_dirs.contains(&dir) {
+            sealed_dirs.push(dir);
+        }
     }
     let force_disk = p.flag("force_disk");
     if !force_disk && on_name.is_none() {
@@ -795,6 +823,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     if p.flag("score") {
         rec.set("score", true);
+        rec.set(sealstat::DIRS_KEY, json!(sealed_dirs));
     }
     if let Some(found) = sealed {
         rec.set(lockout::HIDDEN, json!(found.folders));

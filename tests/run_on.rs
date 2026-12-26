@@ -233,12 +233,22 @@ fn run_help_lists_the_on_options() {
 // Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
 #[cfg(target_os = "linux")]
 #[test]
-fn a_score_run_on_a_machine_gets_job_score() {
+fn a_score_run_on_a_machine_gets_job_score_and_leaves_the_status_here() {
     let mut fx = Fx::new("onscore");
-    let (o, id) = fx.run(&["--on", "node1", "--project", "proj", "--score", "--wait"], &["echo score=${JOB_SCORE-unset}"]);
+    // under the temp folder, not target/: a machine's sealed_rule would hide a folder of this name from later jobs
+    let beside = std::env::temp_dir().join(format!("job-tests-{}", std::env::var("USER").unwrap_or_default())).join("run_on").join(format!("onscore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&beside);
+    let dir = beside.join(format!("data_{}", "sealed"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(&dir).unwrap().display().to_string();
+    let (o, id) = fx.run(&["--on", "node1", "--project", "proj", "--score", "--sealed", &dir, "--wait"], &["echo score=${JOB_SCORE-unset}"]);
     assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
     let log = text(&fx.job(&["logs", &id]).stdout);
     assert!(log.contains("\nscore=1\n"), "{log}");
+    let file = std::fs::read_to_string(Path::new(&dir).parent().unwrap().join("SEALED_STATUS.json")).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&file).unwrap();
+    let e = &file[format!("data_{}", "sealed")];
+    assert_eq!((e["job"].as_str(), e["commit"].as_str()), (Some(id.as_str()), Some(fx.pushed.as_str())), "{file}");
 }
 
 // Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)

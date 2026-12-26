@@ -10,7 +10,7 @@ use super::backend::UNIT_PREFIX_KEY;
 use super::choose::{runner_kind, Kind};
 use super::posix::{Posix, MEMORY_MAX_ENV};
 use super::systemd::{jobs_slice_of, Systemd};
-use super::{cgroup, commit::{self, CodeState}, diskfloor, env, memcheck, preflight, reason, review, survivors};
+use super::{cgroup, commit::{self, CodeState}, diskfloor, env, memcheck, preflight, reason, review, sealstat, survivors};
 use crate::core::config::{config_path, Config};
 use crate::core::record::{JobRecord, JobState, LIVE, SCORE_ENV, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
 use crate::core::state::{create_dir_all, open_append, remove_file, write_atomic, FileLock, Mode, State};
@@ -897,6 +897,24 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         (Some(a), Some(b)) => Some(format!("{a}; {b}")),
         (a, b) => a.or(b),
     };
+    // a scoring run that ended `done` says so beside its folders; if it cannot, the job fails with the cause
+    let (end_state, note) = if end_state == JobState::Done.as_str() && cur.scoring() {
+        match mark_scored(state, &cur) {
+            Ok(line) => {
+                append_log(state, id, &line)?;
+                (end_state, note)
+            }
+            Err(e) => {
+                let fault = format!("the run scored, but {} was not written: {e}", sealstat::FILE);
+                (JobState::Failed.as_str().to_string(), Some(match note {
+                    Some(n) => format!("{n}; {fault}"),
+                    None => fault,
+                }))
+            }
+        }
+    } else {
+        (end_state, note)
+    };
     {
         use std::io::Write;
         let footer = format!(
@@ -960,6 +978,16 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     remove_file(&state.env_path(id))?;
     drop(gpu_lock);
     Ok(())
+}
+
+/// Write the status beside the folders of a scoring run that ended `done`; returns the line for its log.
+fn mark_scored(state: &State, rec: &JobRecord) -> Result<String> {
+    let dirs = sealstat::dirs_of(rec)?;
+    if dirs.is_empty() {
+        return Ok(format!("this record names no --sealed folder (registered before --sealed): no {} written", sealstat::FILE));
+    }
+    sealstat::mark(state, rec, &dirs, when::now())?;
+    Ok(format!("{} written beside: {}", sealstat::FILE, dirs.iter().map(|d| d.path().display().to_string()).collect::<Vec<_>>().join(", ")))
 }
 
 /// Why a `--after` job still waits, from its dependencies in the order given: the first unfinished one, when it ends if

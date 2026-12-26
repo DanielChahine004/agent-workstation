@@ -1,0 +1,11 @@
+usage: job sealed status DIR
+
+Say whether a scoring run has scored against the held-out folder DIR (its name ends in `sealed`):
+`unopened`, or `scored by JOB at TIME, commit C`. Read from SEALED_STATUS.json beside the folder,
+which `job run --score --sealed DIR` writes when the run ends done. The folder is not opened.
+
+positional arguments:
+  status  DIR
+
+options:
+  -h, --help  show this help message and exit

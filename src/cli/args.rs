@@ -218,6 +218,7 @@ pub static RUN: Spec = Spec {
         o(&["--queue"], "queue", Kind::Flag),
         o(&["--check"], "check", Kind::Flag),
         o(&["--score"], "score", Kind::Flag),
+        o(&["--sealed"], "sealed", Kind::Append),
         o(&["--allow-sealed-readable"], "allow_sealed_readable", Kind::Flag),
         o(&["--nice"], "nice", Kind::Int),
         o(&["--retry"], "retry", Kind::Flag),
@@ -229,6 +230,8 @@ pub static RUN: Spec = Spec {
     optional_pos: 1,
     remainder: true,
 };
+
+pub static SEALED_STATUS: Spec = Spec { cmd: "sealed status", opts: &[HELP], pos: &["dir"], optional_pos: 0, remainder: false };
 
 pub static LS: Spec = Spec {
     cmd: "ls",

@@ -17,8 +17,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// What `job again` copies from an ended job: the request, never the outcome.
-const AGAIN_KEYS: [&str; 34] = [
-    crate::cmdcard::desk::KEY, "cmd", "cwd", "project", "name", "name_set", "why", "step", "step_short", "step_from", "step_tree", "by", "session", "eta", "gpu", "on_gpu", "threads", "out", "disk", "mem_limit", "nice", "needs_ok", "review", "review_gate", "check", "score", "allow_sealed_readable", "on", "code", "code_dir", "share", "fetch", "fetch_to", "run_cmd",
+const AGAIN_KEYS: [&str; 35] = [
+    crate::cmdcard::desk::KEY, "cmd", "cwd", "project", "name", "name_set", "why", "step", "step_short", "step_from", "step_tree", "by", "session", "eta", "gpu", "on_gpu", "threads", "out", "disk", "mem_limit", "nice", "needs_ok", "review", "review_gate", "check", "score", "sealed_dirs", "allow_sealed_readable", "on", "code", "code_dir", "share", "fetch", "fetch_to", "run_cmd",
 ];
 
 pub fn purpose(rec: &JobRecord) -> String {

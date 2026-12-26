@@ -212,6 +212,7 @@ The pattern is searched for in each folder's own name (Rust `regex` syntax); oth
 - With systemd, the command cannot open those folders. They are searched again when it starts, after any wait (`--after`, `--queue`, the GPU, `--hold`).
 - A job without `--score` is refused when git tracks a file in such a folder.
 - `--score` jobs can read them. They may not be started, rerun or let start by themselves from inside a job, even with `JOB_ID` unset. The command gets `JOB_SCORE=1`.
+- `--score` needs `--sealed DIR` (repeatable; the name ends in `sealed`): a run that ends `done` writes `SEALED_STATUS.json` beside each (state, job, time, commit), and a run that fails writes nothing. `job sealed status DIR` prints `unopened` or `scored by ...`. The folder is not opened.
 - Without systemd (macOS, plain Linux) folders cannot be hidden: a job without `--score` in a project that has them is refused, unless `--allow-sealed-readable`.
 
 What it does not stop (it guards against a script reading the truth, not against one written to get round it):

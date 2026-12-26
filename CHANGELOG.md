@@ -4,6 +4,7 @@
 
 - The phone is told once when a disk has less than `disk_warn` free (default `55G`, `0` off; above `disk_floor`): for the drive holding the WSL disk file, with that file's size. `job top` shows the line.
 - A job is refused, with the disk and its free space, while a disk it would fill has less than `disk_floor` free (default `15G`, `0` off); a waiting job waits and says why. `--force-disk` lets one job through.
+- `job run --score` now needs `--sealed DIR` and gives the command `JOB_SCORE=1`; a run that ends done writes `SEALED_STATUS.json` beside each folder, which `job sealed status DIR` reads.
 - `--disk` and the config's `mem_cap` refuse a number with no unit under 16 MB, as `--mem` does.
 - `job ls --json` and the status data say `has_ended` (true or false) for each job; `ended` is still the time it ended.
 - `job run --options-json` lists every option of `job run`, with whether it takes a value and may be repeated.

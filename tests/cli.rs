@@ -482,7 +482,10 @@ fn a_scoring_run_is_recorded_listed_and_kept_by_again() {
         return;
     }
     let mut fx = Fx::new("score");
-    let (o, s) = fx.run(&["--hold", "--score"], &["echo", "scored"]);
+    // under the temp folder, not target/: a machine's sealed_rule would hide a folder of this name from later jobs
+    let data = std::env::temp_dir().join(format!("job-tests-{}", std::env::var("USER").unwrap_or_default())).join("cli").join(format!("score-{}", std::process::id())).join(format!("data_{}", "sealed"));
+    std::fs::create_dir_all(&data).unwrap();
+    let (o, s) = fx.run(&["--hold", "--score", "--sealed", &data.display().to_string()], &["echo", "scored"]);
     assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
     let (_, p) = fx.run(&["--hold"], &["echo", "plain"]);
     let show = |id: &str| -> serde_json::Value { serde_json::from_slice(&fx.job(&["show", id]).stdout).unwrap() };
