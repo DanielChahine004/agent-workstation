@@ -128,7 +128,7 @@ pub fn service_text(desc: &str, exe: &Path, sub: &str, path_env: &str, cfg: &Pat
         None => String::new(),
     };
     Ok(format!(
-        "[Unit]\nDescription={desc}\n\n[Service]\nExecStart={exe_q} {sub}\nEnvironment={path_q}\nEnvironment={cfg_q}\nRestart=always\nRestartSec={restart_sec}\nTimeoutStopSec=15\n{nice}\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription={desc}\n\n[Service]\nExecStart={exe_q} {sub}\nEnvironment={path_q}\nEnvironment={cfg_q}\nRestart=always\nRestartSec={restart_sec}\nTimeoutStopSec=30\n{nice}\n[Install]\nWantedBy=default.target\n"
     ))
 }
 
@@ -142,7 +142,7 @@ pub fn plist_text(label: &str, exe: &Path, sub: &str, path_env: &str, cfg: &Path
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
          <plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>{}</string>\n  <key>ProgramArguments</key>\n  <array><string>{}</string><string>{sub}</string></array>\n\
          \x20 <key>EnvironmentVariables</key>\n  <dict><key>PATH</key><string>{}</string><key>JOB_CONFIG</key><string>{}</string></dict>\n\
-         \x20 <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>\n  <key>StandardOutPath</key><string>{}</string>\n  <key>StandardErrorPath</key><string>{}</string>\n</dict>\n</plist>\n",
+         \x20 <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>\n  <key>ExitTimeOut</key><integer>30</integer>\n  <key>StandardOutPath</key><string>{}</string>\n  <key>StandardErrorPath</key><string>{}</string>\n</dict>\n</plist>\n",
         xml(label),
         xml(&exe.display().to_string()),
         xml(path_env),
@@ -709,8 +709,10 @@ pub fn stop_detached(dry: bool, name: &str, pidfile: &Path) -> Res<()> {
     stop_detached_as(dry, name, pidfile, false)
 }
 
-/// How long a process has to end after SIGTERM before it gets SIGKILL.
-const TERM_GRACE_S: u64 = 10;
+/// How long a process has to end after SIGTERM before it gets SIGKILL: longer than the dashboard's longest `stop_grace`.
+const TERM_GRACE_S: u64 = 30;
+/// The same for the rollback of a failed start, which stops a dashboard that never answered and so holds no request.
+const TERM_GRACE_FORCED_S: u64 = 10;
 
 /// Stop the process of `pidfile`: SIGTERM, then SIGKILL after [`TERM_GRACE_S`] seconds. A pid whose command line is not `job serve` or
 /// `job memguard` is left alone, unless `force` (the rollback of a failed start kills what it recorded, whatever it became).
@@ -741,14 +743,15 @@ pub fn stop_detached_as(dry: bool, name: &str, pidfile: &Path, force: bool) -> R
     // the process is gone (its port free) before this returns: a restart starts the new one on the same port
     let t0 = std::time::Instant::now();
     let mut killed = false;
+    let grace = if force { TERM_GRACE_FORCED_S } else { TERM_GRACE_S };
     while alive(pid.as_raw_nonzero().get())? {
-        if !killed && t0.elapsed() > Duration::from_secs(TERM_GRACE_S) {
-            eprintln!("job: `job {name}` (pid {}) ignored SIGTERM for {TERM_GRACE_S} s; sending SIGKILL", pid.as_raw_nonzero());
+        if !killed && t0.elapsed() > Duration::from_secs(grace) {
+            eprintln!("job: `job {name}` (pid {}) ignored SIGTERM for {grace} s; sending SIGKILL", pid.as_raw_nonzero());
             rustix::process::kill_process(pid, rustix::process::Signal::KILL).map_err(|e| Error::Other(format!("cannot kill `job {name}` (pid {}): {e}", pid.as_raw_nonzero())))?;
             killed = true;
         }
-        if t0.elapsed() > Duration::from_secs(TERM_GRACE_S + 10) {
-            return Err(Fail::Msg(format!("`job {name}` (pid {}) did not stop within {} s, even after SIGKILL", pid.as_raw_nonzero(), TERM_GRACE_S + 10)));
+        if t0.elapsed() > Duration::from_secs(grace + 10) {
+            return Err(Fail::Msg(format!("`job {name}` (pid {}) did not stop within {} s, even after SIGKILL", pid.as_raw_nonzero(), grace + 10)));
         }
         std::thread::sleep(Duration::from_millis(100));
     }

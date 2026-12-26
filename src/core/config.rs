@@ -109,6 +109,9 @@ pub struct Config {
     /// How long a session's selector question is held for a tap with "Answer by tap" on (`tap_hold`, a time such as "10m";
     /// default 10 minutes). The question hook's own limits must be longer.
     pub tap_hold: std::time::Duration,
+    /// How long `job serve` lets the requests in flight finish after SIGTERM (`stop_grace`, default 20 s, at most 25 s: the
+    /// service manager kills the process at 30 s).
+    pub stop_grace: std::time::Duration,
     /// A `--gpu` job under this share of GPU use for this long, while another waits for the GPU, is named in its session's job
     /// news (`gpu_idle_after`, a time such as "10m"; `gpu_idle_under_pct`; `run::gpuidle`).
     pub gpu_idle: GpuIdleRule,
@@ -265,12 +268,16 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("sealed_rule", "JOB_SEALED_RULE", Kind::Path),
     ("voice_call_url", "JOB_VOICE_CALL_URL", Kind::Str),
     ("tap_hold", "JOB_TAP_HOLD", Kind::Str),
+    ("stop_grace", "JOB_STOP_GRACE", Kind::Str),
     ("backfill", "JOB_BACKFILL", Kind::Bool),
     ("reserve_from_history", "JOB_RESERVE_FROM_HISTORY", Kind::Bool),
     ("voice_acts_need_tap", "JOB_VOICE_ACTS_NEED_TAP", Kind::Bool),
     ("session_needs_go", "JOB_SESSION_NEEDS_GO", Kind::Bool),
     ("session_auto_per_hour", "JOB_SESSION_AUTO_PER_HOUR", Kind::U32),
 ];
+
+/// The longest `stop_grace`: the installed services give the process 30 s before SIGKILL.
+const STOP_GRACE_MAX_S: f64 = 25.0;
 
 /// A value from the file or the environment, before it is typed.
 enum Raw {
@@ -501,6 +508,14 @@ impl Config {
                     .ok_or_else(|| Error::Config(format!("key `tap_hold`: expected a time above 0 such as \"10m\", got {s:?}")))?,
                 // fallback: optional config key: absent means its documented default
                 None => std::time::Duration::from_secs(600),
+            },
+            stop_grace: match t.str("stop_grace")? {
+                Some(s) => crate::core::when::eta_seconds(&s)
+                    .filter(|x| *x > 0.0 && *x <= STOP_GRACE_MAX_S)
+                    .map(std::time::Duration::from_secs_f64)
+                    .ok_or_else(|| Error::Config(format!("key `stop_grace`: expected a time above 0 and at most {STOP_GRACE_MAX_S} s, such as \"20s\", got {s:?}")))?,
+                // fallback: optional config key: absent means its documented default
+                None => std::time::Duration::from_secs(20),
             },
             vpn: vpn_table(&table, file_name, &home, env)?,
             vpn_warn_before: match t.str("vpn_warn_before")? {
@@ -1052,12 +1067,18 @@ mod tests {
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
                     backups_dir=\"/bd\"\nbackups_keep=3\nmachines_file=\"/m.toml\"\n\
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
-                    apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\ntap_hold=\"7m\"\nbackfill=false\nreserve_from_history=false\n\
+                    apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\ntap_hold=\"7m\"\nstop_grace=\"5s\"\nbackfill=false\nreserve_from_history=false\n\
                     voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\nscratch_roots=[\"/sc\"]\n";
-        assert_eq!(KEYS.len(), 57);
+        assert_eq!(KEYS.len(), 58);
         assert_eq!(cfg(Some(file), &[HOME]).unwrap().tap_hold.as_secs(), 420);
         assert_eq!(cfg(None, &[HOME]).unwrap().tap_hold.as_secs(), 600);
         assert!(cfg(Some("tap_hold = \"0m\""), &[HOME]).unwrap_err().to_string().contains("tap_hold"));
+        assert_eq!(cfg(Some(file), &[HOME]).unwrap().stop_grace.as_secs(), 5);
+        assert_eq!(cfg(None, &[HOME]).unwrap().stop_grace.as_secs(), 20);
+        assert_eq!(cfg(None, &[HOME, ("JOB_STOP_GRACE", "3s")]).unwrap().stop_grace.as_secs(), 3);
+        for bad in ["0s", "26s", "soon"] {
+            assert!(cfg(None, &[HOME, ("JOB_STOP_GRACE", bad)]).unwrap_err().to_string().contains("stop_grace"), "{bad}");
+        }
         assert_eq!(cfg(Some(file), &[HOME]).unwrap().scratch_roots, vec![PathBuf::from("/sc")]);
         for (k, _, _) in KEYS {
             assert!(file.contains(&format!("\n{k}=")) || file.starts_with(&format!("{k}=")), "the file string lacks the key {k}");

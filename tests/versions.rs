@@ -855,7 +855,7 @@ fn the_systemd_install_switches_rolls_back_and_kills_a_hung_dashboard() {
     assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
     assert!(answers(port, |d| d["current"]["tag"] == json!("v0.2.0")));
     // the unit has a stop timeout (so a hung process is killed), and the page can ask to switch through a transient unit
-    assert!(text(&sctl(&["show", "-p", "TimeoutStopUSec", &sd.dash]).stdout).contains("15s"));
+    assert!(text(&sctl(&["show", "-p", "TimeoutStopUSec", &sd.dash]).stdout).contains("30s"));
     // a hung dashboard: rolled back after the answer check fails; systemd kills the hung unit after its stop timeout
     let t0 = Instant::now();
     let (code, body) = http(port, "POST", "/api/versions/use", &[("X-Requested-By", "jobs-dashboard")], r#"{"tag":"v0.3.0"}"#);
@@ -864,7 +864,7 @@ fn the_systemd_install_switches_rolls_back_and_kills_a_hung_dashboard() {
     let rolled = t0.elapsed();
     wait_until("the unit to answer as v0.2.0 again", 180, || answers(port, |d| d["current"]["tag"] == json!("v0.2.0")));
     let took = t0.elapsed();
-    eprintln!("ROLLBACK_SECONDS systemd hung dashboard: link and units rolled back after {:.1} s, old dashboard answering again after {:.1} s (verify wait 10 s, stop timeout 15 s; a debug build needs about 15 to 60 s to start)", rolled.as_secs_f64(), took.as_secs_f64());
+    eprintln!("ROLLBACK_SECONDS systemd hung dashboard: link and units rolled back after {:.1} s, old dashboard answering again after {:.1} s (verify wait 10 s, stop timeout 30 s; a debug build needs about 15 to 60 s to start)", rolled.as_secs_f64(), took.as_secs_f64());
     assert!(rolled < Duration::from_secs(60), "{rolled:?}");
     assert!(sctl(&["is-active", &sd.dash]).status.success());
     // the failed version is remembered so the automatic update does not try it every day

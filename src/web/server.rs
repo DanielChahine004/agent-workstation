@@ -7,6 +7,7 @@ use super::http::{finish, Out, Req, Resp};
 use super::pyurl::{normalise_target, py_int, py_repr, reason};
 use super::routes::{handle, is_hook_ask, is_next_wait, wants_body};
 use super::sample::{Sample, Sampler};
+use super::stop::Registered;
 use super::timers::{Schedule, Timer, Timers, TICK_S};
 use super::App;
 use crate::cli::ctx::{describe, Ctx, Fail, Res};
@@ -195,7 +196,7 @@ fn read_head(rd: &mut Rd) -> std::io::Result<Head> {
     Ok(Head::Request { req, close, expect_continue })
 }
 
-fn write_resp(w: &mut impl Write, r: &Resp, close: bool) -> std::io::Result<()> {
+pub(super) fn write_resp(w: &mut impl Write, r: &Resp, close: bool) -> std::io::Result<()> {
     // fallback: a reply with no text uses the standard phrase
     let text = r.text.as_deref().unwrap_or_else(|| reason(r.code));
     let mut head = format!("HTTP/1.1 {} {}\r\nServer: job\r\nDate: {}\r\n", r.code, text, jiff::Timestamp::now().strftime("%a, %d %b %Y %H:%M:%S GMT"));
@@ -221,8 +222,16 @@ fn refuse(w: &mut impl Write, code: u16, message: &str) -> std::io::Result<()> {
     write_resp(w, &finish(Out::error_page(code, message), &probe), true)
 }
 
+/// Writes one answer, unless the stopping server has already answered "restarting".
+fn send(conn: &Registered, w: &mut impl Write, r: &Resp, close: bool) -> std::io::Result<()> {
+    conn.claim()?;
+    write_resp(w, r, close)?;
+    conn.answered();
+    Ok(())
+}
+
 /// Serve one connection until it closes: a request, its answer, repeat while the client keeps the connection.
-fn serve_conn(app: &Arc<App>, stream: TcpStream) -> std::io::Result<()> {
+fn serve_conn(app: &Arc<App>, stream: TcpStream, conn: &Registered) -> std::io::Result<()> {
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(Duration::from_secs(WRITE_S)))?;
     let mut w = stream.try_clone()?;
@@ -234,9 +243,20 @@ fn serve_conn(app: &Arc<App>, stream: TcpStream) -> std::io::Result<()> {
     };
     let mut rd: Rd = BufReader::new(Timed { s: stream, deadline: None });
     loop {
+        // wait here for the first byte, so that a stop tells an idle connection from one with a request on the way
+        rd.get_mut().deadline = None;
+        if rd.fill_buf()?.is_empty() {
+            return Ok(());
+        }
+        conn.begin();
         let (mut req, mut close, expect_continue) = match read_head(&mut rd)? {
             Head::Closed => return Ok(()),
-            Head::Refused(code, message) => return refuse(&mut w, code, &message),
+            Head::Refused(code, message) => {
+                conn.claim()?;
+                refuse(&mut w, code, &message)?;
+                conn.answered();
+                return Ok(());
+            }
             Head::Request { req, close, expect_continue } => (req, close, expect_continue),
         };
         req.peer = peer;
@@ -259,14 +279,14 @@ fn serve_conn(app: &Arc<App>, stream: TcpStream) -> std::io::Result<()> {
         }
         // the hook's ask is held for minutes and must know whether its caller is still there: it writes its own reply
         if is_hook_ask(&req) {
-            let mut caller = SocketCaller { s: &mut w, req: &req };
+            let mut caller = SocketCaller { s: &mut w, req: &req, conn };
             return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::voice_question::ask(app, &req, &mut caller)))
                 // fallback: a panicking handler closes the connection; the panic message is logged and the hook shows the selector
                 .unwrap_or_else(|_| Err(std::io::Error::other("the ask handler panicked")));
         }
         // so is the wait for the next held question: a caller that goes away must free its place
         if is_next_wait(&req) {
-            let mut caller = SocketCaller { s: &mut w, req: &req };
+            let mut caller = SocketCaller { s: &mut w, req: &req, conn };
             return std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| super::voice_question::next(app, &req, &mut caller)))
                 // fallback: a panicking handler closes the connection; the panic message is logged
                 .unwrap_or_else(|_| Err(std::io::Error::other("the next-question handler panicked")));
@@ -275,9 +295,10 @@ fn serve_conn(app: &Arc<App>, stream: TcpStream) -> std::io::Result<()> {
             // fallback: a panicking handler answers 500 naming the cause; the panic message is logged
             .unwrap_or_else(|_| Out::text(500, "internal error: the handler panicked (see the server's log)"));
         let resp = finish(out, &req);
-        close |= resp.close;
-        write_resp(&mut w, &resp, close)?;
-        if close {
+        close |= resp.close || app.stop.stopping();
+        send(conn, &mut w, &resp, close)?;
+        // a stop that began while this was written has passed this connection by, so it closes itself
+        if close || app.stop.stopping() {
             return Ok(());
         }
     }
@@ -287,6 +308,7 @@ fn serve_conn(app: &Arc<App>, stream: TcpStream) -> std::io::Result<()> {
 struct SocketCaller<'a> {
     s: &'a mut TcpStream,
     req: &'a Req,
+    conn: &'a Registered,
 }
 
 impl super::voice_question::Caller for SocketCaller<'_> {
@@ -303,7 +325,7 @@ impl super::voice_question::Caller for SocketCaller<'_> {
         }
     }
     fn deliver(&mut self, out: Out) -> std::io::Result<()> {
-        write_resp(self.s, &finish(out, self.req), true)
+        send(self.conn, self.s, &finish(out, self.req), true)
     }
 }
 
@@ -327,6 +349,9 @@ fn accept_loop(listener: TcpListener, app: Arc<App>) {
                 continue;
             }
         };
+        if app.stop.stopping() {
+            return; // the listener closes with this loop
+        }
         if live.fetch_add(1, Ordering::SeqCst) >= MAX_CONNS {
             live.fetch_sub(1, Ordering::SeqCst);
             eprintln!("job serve: {MAX_CONNS} connections open: refusing one");
@@ -338,8 +363,18 @@ fn accept_loop(listener: TcpListener, app: Arc<App>) {
             continue;
         }
         let (slot, app) = (Slot(Arc::clone(&live)), Arc::clone(&app));
+        let conn = match app.stop.register(&stream) {
+            Ok(Some(c)) => c,
+            Ok(None) => return,
+            Err(e) => {
+                live.fetch_sub(1, Ordering::SeqCst);
+                eprintln!("job serve: cannot keep track of a connection: {e}");
+                continue;
+            }
+        };
         let spawned = std::thread::Builder::new().name("http-conn".into()).spawn(move || {
-            let served = serve_conn(&app, stream);
+            let served = serve_conn(&app, stream, &conn);
+            drop(conn);
             drop(slot); // the connection stops counting when its thread is done
             if let Err(e) = served {
                 use std::io::ErrorKind::*;
@@ -363,6 +398,22 @@ fn refuse_busy(w: &mut impl Write) -> std::io::Result<()> {
     write_resp(w, &r, true)
 }
 
+/// Waits for SIGTERM, then stops softly (`stop`) and ends the process.
+fn stop_on_sigterm(app: Arc<App>, addr: std::net::SocketAddr) -> Res<()> {
+    let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM]).map_err(|e| Fail::Msg(format!("job serve: cannot watch for SIGTERM: {e}")))?;
+    let wait = move || {
+        signals.forever().next();
+        let report = app.stop.drain(app.ctx.cfg.stop_grace, addr, || app.voice_q.wake(), |s, out| {
+            let probe = Req { method: "GET".into(), target: "/".into(), headers: vec![], body: vec![], content_length: None, peer: None };
+            write_resp(s, &finish(out, &probe), true)
+        });
+        eprintln!("job serve: {report}");
+        std::process::exit(0);
+    };
+    std::thread::Builder::new().name("stop".into()).spawn(wait).map_err(|e| Fail::Msg(format!("job serve: cannot start a thread: {e}")))?;
+    Ok(())
+}
+
 fn sampler_loop(app: Arc<App>, mut sampler: Sampler) {
     let (done_tx, done_rx) = mpsc::channel::<f64>();
     loop {
@@ -372,7 +423,8 @@ fn sampler_loop(app: Arc<App>, mut sampler: Sampler) {
         }
         if let Some(s) = sample_once(&app, &mut sampler) {
             // the preview server shows what the idle runner would decide and acts on none of it, and parks nothing
-            if !crate::core::state::is_shadow() {
+            // a stopping server starts nothing: its end would cut it off
+            if !crate::core::state::is_shadow() && !app.stop.stopping() {
                 act_on(&app, &s, &done_tx);
                 super::commands::tick(&app);
                 // the agents list decides which nudged sessions are parked
@@ -465,8 +517,8 @@ fn timer_table(app: &Arc<App>) -> Vec<Timer> {
     table
 }
 
-fn timers_loop(timers: Timers) {
-    loop {
+fn timers_loop(timers: Timers, app: Arc<App>) {
+    while !app.stop.stopping() {
         if let Err(e) = timers.tick(when::now()) {
             eprintln!("job serve: timers: {e}");
         }
@@ -525,6 +577,10 @@ pub fn serve(mut ctx: Ctx, host: &str, port: u16) -> Res<i32> {
     sample_once(&app, &mut sampler);
     super::upstream::handlers::start_threads(&app).map_err(|e| Fail::Msg(format!("job serve: cannot start a thread: {e}")))?;
     let addr = listener.local_addr().map_err(|e| Fail::Msg(format!("job serve: the server has no address: {e}")))?;
+    if !crate::core::state::is_shadow() {
+        app.voice_q.load(app.ctx.state.dir()).map_err(|e| Fail::Msg(format!("job serve: {e}")))?;
+    }
+    stop_on_sigterm(Arc::clone(&app), addr)?;
     println!("serving on http://{addr}");
     {
         let app = Arc::clone(&app);
@@ -548,7 +604,8 @@ pub fn serve(mut ctx: Ctx, host: &str, port: u16) -> Res<i32> {
         let mut table = timer_table(&app);
         table.extend(super::upstream::handlers::timers(&app));
         let timers = Timers::new(app.ctx.state.dir(), table);
-        std::thread::Builder::new().name("timers".into()).spawn(move || timers_loop(timers)).map_err(|e| Fail::Msg(format!("job serve: cannot start a thread: {e}")))?;
+        let stopping = Arc::clone(&app);
+        std::thread::Builder::new().name("timers".into()).spawn(move || timers_loop(timers, stopping)).map_err(|e| Fail::Msg(format!("job serve: cannot start a thread: {e}")))?;
     }
     sampler_loop(app, sampler);
     Ok(0)

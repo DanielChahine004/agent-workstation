@@ -205,6 +205,8 @@ Tables: `[vpn]`, `[slots.NAME]` and `[autoon]` (all below), `[loop]` (see Loop),
 </details>
 
 
+When the dashboard is stopped or restarted (SIGTERM), it takes no new connection and lets the requests in flight finish for at most `stop_grace` (`JOB_STOP_GRACE`; default `20s`; at most `25s`; the installed services kill at 30 s). What is still open then is answered 503 `{"ok": false, "state": "restarting", "why": "restarting: ask again", "id": null}` with `Retry-After`. A held selector question is answered so at once, with its `id`: the new server holds it until its old end, the same `tool_use_id` asking again gets it back, and an answer given before that is recorded (202) rather than sent.
+
 A job is refused, and a waiting one is not started, while a disk it would fill has less than `disk_floor` free (`JOB_DISK_FLOOR`; default `15G`; `0` turns it off): the disk of the job's folder, of the state folder and, under WSL, the Windows drive holding the WSL disk file. `--force-disk` lets one job through and is noted on it. A `job run --on` job is not held to it (only its log is written here); the machine's own limit is `min_free_gb`.
 
 Under `disk_warn` free (`JOB_DISK_WARN`; default `55G`; `0` turns it off; must be above `disk_floor`) on the state folder's disk or the Windows drive holding the WSL disk file, the dashboard server raises one notice, which the push alerts send to the phone. It is raised again only after that disk has had more than the line plus 5 GB free, and it clears itself; nothing dismisses it.
