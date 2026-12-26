@@ -2101,6 +2101,9 @@
   .cl-rib { fill: none; opacity: .38; }
   .cl-line { stroke: var(--line); stroke-width: 2; fill: none; } .cl-vpn { stroke: var(--faint); stroke-width: 2; stroke-dasharray: 2 4; stroke-linecap: round; }
   .cl-off { text-align: center; color: var(--muted); font-size: 11px; padding: 10px 0 2px; }
+  .cl-vpnt { font-weight: 700; } #cl-map g.cl-vpnt[aria-expanded] { cursor: pointer; outline: none; } #cl-map g.cl-vpnt:focus-visible .hit { stroke: var(--accent); stroke-width: 2; }
+  .cl-off button.cl-vpnt { font: inherit; font-weight: 700; color: inherit; background: none; border: 0; padding: 8px 4px; margin: -8px -4px; cursor: pointer; }
+  #cl-map .cl-vpn.warn { stroke: var(--queue); } #cl-map g.cl-vpnt.warn > text { fill: var(--queue); } #cl-map .cl-off .cl-vpnt.warn { color: var(--queue); }
   #node-body { padding: 2px 2px 0; }`;
   document.head.appendChild(css);
   const host = document.createElement("div"), det = document.getElementById("node-body");   // det: the machine page, in the bottom sheet (index.html)
@@ -2218,21 +2221,42 @@
 
   // a job's own tap target: opens that job's sheet, as a job on the PC's map does (the user, 18 Dec 2026)
   const jobG = (j, inner) => `<g class="cl-job" data-jid="${esc(j.id)}" tabindex="0" role="button" aria-label="${esc(j.label || j.name || j.id)}: open this job">${inner}</g>`;
-  // The VPN's time, on the link to the cluster (status key `vpn`, only with `[vpn]` in the config; the words are index.html's vpnWords).
-  // Amber only when the VPN is down and a cluster job waits or runs.
-  const VPN_PX = 11.5, VPN_ROOM = 390 - 204 - 4;   // the label starts at x=204 of the 390-wide drawing
-  const vpnAmber = (st) => !!st.vpn && st.vpn.state === "down" && st.jobs.some((j) => j.node && ["waiting", "queued", "running", "paused"].includes(j.state));
-  const pen = document.createElement("canvas").getContext("2d");
-  const textW = (t) => {
-    pen.font = `700 ${VPN_PX}px ${getComputedStyle(document.body).getPropertyValue("--f-body")}`;
-    if (!pen.font.includes(`${VPN_PX}px`)) throw new Error("cluster Map: cannot measure the VPN label");
-    return pen.measureText(t).width;
+  // The VPN, on the link to the cluster (status key `vpn`, only with `[vpn]` in the config): the time left under the set limit,
+  // else how long it has been up. A tap shows when it ends and when it began. `warn`: it ends within VPN_SOON_S or has passed its
+  // limit, or it is off while a cluster job waits or runs.
+  const VPN_SOON_S = 1800;
+  let vpnOpen = false;   // the tapped lines are shown; kept here so a redraw keeps them
+  const vpnSpan = (s) => { const m = Math.floor(s / 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`; };
+  const vpnRead = (st) => {
+    const v = st.vpn;
+    if (!v) return null;
+    if (v.state === "unknown") return { words: "VPN unknown", detail: null, warn: false };   // the reason is on Machine -> Setup
+    if (v.state === "down") return { words: "VPN off", detail: [`${v.exact ? "since" : "seen since"} ${window.vpnAt(v.since)}`], warn: st.jobs.some((j) => j.node && ["waiting", "queued", "running", "paused"].includes(j.state)) };
+    if (v.state !== "up") throw new Error(`cluster Map: unknown VPN state ${v.state}`);
+    // `exact` false: the start is only when the server first saw it up, so the time up is a floor and the time left a ceiling
+    const began = `${v.exact ? "began" : "seen since"} ${window.vpnAt(v.since)}`;
+    if (v.limit_s == null) return { words: `VPN up ${v.exact ? "" : "at least "}${vpnSpan(v.up_s)}`, detail: [began], warn: false };
+    const left = v.limit_s - v.up_s, end = window.vpnAt(v.since + v.limit_s);
+    // a limit with minutes in it does not fit beside the link: only whole hours are named
+    if (left <= 0) return { words: v.limit_s % 3600 ? "VPN past its limit" : `VPN past its ${v.limit_s / 3600} h limit`, detail: [`limit ended ${v.exact ? "" : "by "}${end}`, began], warn: true };
+    return { words: `VPN ${v.exact ? "" : "at most "}${vpnSpan(left)} left`, detail: [`ends ${v.exact ? "" : "by "}${end}`, began], warn: left <= VPN_SOON_S };
   };
-  const vpnLabel = (st) => {
-    if (!st.vpn) return T(204, 17, "VPN", 10.5, 700, "cl-m");
-    const w = window.vpnWords(st.vpn), more = w.head + w.extra;
-    const text = esc(w.extra && textW(more) <= VPN_ROOM ? more : w.head);
-    return `<text x="204" y="17" font-size="${VPN_PX}" font-weight="700" class="cl-m"${vpnAmber(st) ? ' style="fill:var(--queue)"' : ""}>${text}</text>`;
+  // The link and its words, in the drawing. The tapped lines sit in the free space under them, so nothing moves. Left of the link
+  // stays empty: room for one button.
+  const vpnLink = (v) => {
+    const warn = v && v.warn ? " warn" : "", open = vpnOpen && v && v.detail;
+    const link = `<path class="cl-vpn${warn}" d="M195,0 v26"/>`;
+    if (!v) return link + T(204, 17, "VPN", 10.5, 700, "cl-m");
+    const tap = v.detail ? ` role="button" tabindex="0" aria-expanded="${!!open}"` : "";
+    return `${link}<g class="cl-vpnt${warn}"${tap}>` + (v.detail ? `<rect class="hit" x="199" y="0" width="187" height="${open ? 50 : 34}"/>` : "") + T(204, 17, esc(v.words), 11.5, 700, "cl-m") +
+      (open ? `<g class="cl-vpnd">${v.detail.map((t, i) => T(204, 32 + i * 13, esc(t), 11, 500, "cl-m")).join("")}</g>` : "") + `</g>`;
+  };
+  // The same words where no link is drawn (the cluster does not answer): before the not-reachable line.
+  const vpnOff = (v, rest) => {
+    if (!v) return `<div class="cl-off">${rest}</div>`;
+    const warn = v.warn ? " warn" : "", open = vpnOpen && v.detail;
+    const words = v.detail ? `<button type="button" class="cl-vpnt${warn}" aria-expanded="${!!open}">${esc(v.words)}</button>` : `<span class="cl-vpnt${warn}">${esc(v.words)}</span>`;
+    return `<div class="cl-off">${words} · ${rest}${open ? `<div class="cl-vpnd">${v.detail.map((t) => `<div>${esc(t)}</div>`).join("")}</div>` : ""}</div>`;
   };
   function clusterSvg(st, by, nodes) {
     const ok = NODES.filter((n) => nodes[n] && nodes[n].ok);
@@ -2243,7 +2267,7 @@
     const cw = 88, gap = 6, x0 = 8, qTop = 62, base = qTop + 26 + qn * 28, jy = base + 8;
     const R = Math.min(2, Math.max(0, ...NODES.map((n) => by[n].run.length)));
     const my = R ? jy + (R - 1) * 54 + 96 : base + 30;
-    let s = `<path class="cl-vpn" d="M195,0 v26"${vpnAmber(st) ? ' style="stroke:var(--queue)"' : ""}/>` + vpnLabel(st) + T(12, 48, esc(LABEL), 11.5, 800, "cl-cap"), maxH = 0;
+    let s = vpnLink(vpnRead(st)) + T(12, 48, esc(LABEL), 11.5, 800, "cl-cap"), maxH = 0;
     NODES.forEach((n, ci) => {
       const x = x0 + ci * (cw + gap), nd = nodes[n], nj = by[n], cx = x + cw / 2, runs = nj.run.slice(0, R);
       let rb = "", g = `<g class="cln" data-node="${n}" tabindex="0" role="button" aria-label="${esc(n)}: open this machine">`, hitAt = g.length;
@@ -2344,8 +2368,7 @@
     else if (doc && !NODES.length) { html = ""; }   // no cluster configured: nothing to draw
     else if (!reach) {
       const seen = nodes ? Math.max(0, ...NODES.map((n) => (nodes[n] && nodes[n].last_seen) || 0)) : 0;
-      const vpnDown = st.vpn && st.vpn.state === "down" ? `<b${vpnAmber(st) ? ' style="color:var(--queue)"' : ""}>VPN down</b> · ` : "";
-      html = `<div class="cl-off">${vpnDown}cluster not reachable${seen ? " · last seen " + hm(seen * 1000) : ""}</div>`;
+      html = vpnOff(vpnRead(st), `cluster not reachable${seen ? " · last seen " + hm(seen * 1000) : ""}`);
     } else { const r = clusterSvg(st, by, nodes); h = r.H; html = `<svg viewBox="0 0 390 ${h}" role="group" aria-label="The cluster's machines: their queues, running jobs and load">${r.html}</svg>`; }
     if (html !== sig) { sig = html; host.innerHTML = html; }
     const sh = window.sheetSel && window.sheetSel(), openNode = sh && sh.k === "node" ? sh.name : null;   // the machine page is the sheet's body
@@ -2365,13 +2388,17 @@
   window.nodeSheetDraw = draw;   // index.html: the sheet just opened on a machine
   const openSheetOn = (n) => window.openSheet({ t: "node", name: n });
   const openJob = (id) => window.openSheet({ t: "job", id });
+  const vpnTap = () => { vpnOpen = !vpnOpen; draw(); };
   host.addEventListener("click", (ev) => {
+    if (ev.target.closest && ev.target.closest(".cl-vpnt[aria-expanded]")) { vpnTap(); return; }
     const jb = ev.target.closest && ev.target.closest(".cl-job");
     if (jb) { openJob(jb.dataset.jid); return; }
     const g = ev.target.closest && ev.target.closest(".cln"); if (g) openSheetOn(g.dataset.node);
   });
   host.addEventListener("keydown", (ev) => {
     if (ev.key !== "Enter" && ev.key !== " ") return;
+    // the drawing's own tap target; the HTML button clicks itself
+    if (ev.target.matches("g.cl-vpnt[aria-expanded]")) { ev.preventDefault(); vpnTap(); host.querySelector(".cl-vpnt").focus(); return; }
     const jb = ev.target.closest && ev.target.closest(".cl-job");
     if (jb && ev.target === jb) { ev.preventDefault(); openJob(jb.dataset.jid); return; }
     const g = ev.target.closest && ev.target.closest(".cln"); if (g && ev.target === g) { ev.preventDefault(); openSheetOn(g.dataset.node); }

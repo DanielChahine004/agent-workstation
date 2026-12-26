@@ -62,41 +62,70 @@ def nodes_answer(reachable):
     return handle
 
 
-# what the Map's cluster block shows: the label on the link to the cluster, or the not-reachable line, and whether either is amber
+# what the Map's cluster block shows: the VPN words (label on the link, or before the not-reachable line), the tapped detail,
+# whether the words are in the warning colour, and whether a 90 px button fits left of the link without moving anything
 MAP_JS = """(() => {
   const host = document.getElementById('cl-map'), svg = host && host.querySelector('svg'), off = host && host.querySelector('.cl-off');
   const i = document.createElement('i'); i.style.color = 'var(--queue)'; document.body.appendChild(i); const amber = getComputedStyle(i).color; i.remove();
-  const label = svg && [...svg.querySelectorAll(':scope > text')].find((t) => t.getAttribute('y') === '17');
-  const head = off && off.querySelector('b');
-  return { label: label ? label.textContent : null, off: off ? off.textContent : null, viewBox: svg ? svg.getAttribute('viewBox') : null,
-    right: label ? label.getBBox().x + label.getBBox().width : 0,
-    amber: (!!label && getComputedStyle(label).fill === amber) || (!!head && getComputedStyle(head).color === amber),
+  const word = host && host.querySelector('.cl-vpnt'), det = host && host.querySelector('.cl-vpnd');
+  const shown = word ? word.querySelector('text') || word : svg && svg.querySelector(':scope > text[y="17.0"]');   // without [vpn]: the bare word
+  let line = null;
+  if (off) { const c = off.cloneNode(true); c.querySelectorAll('.cl-vpnd').forEach((e) => e.remove()); line = c.textContent; }
+  let room = null;
+  if (svg) {
+    const m = svg.getScreenCTM(), link = svg.querySelector('.cl-vpn').getBoundingClientRect();
+    const b = { left: link.left - 98, right: link.left - 8, top: m.f, bottom: m.f + 30 * m.d };
+    room = b.left >= svg.getBoundingClientRect().left && ![...svg.querySelectorAll('text, rect, path, circle, line')].some((e) => {
+      const r = e.getBoundingClientRect(); return r.width && r.right > b.left && r.left < b.right && r.bottom > b.top && r.top < b.bottom; });
+  }
+  return { label: svg && shown ? shown.textContent : null, off: line, detail: det ? [...(det.querySelectorAll('text').length ? det.querySelectorAll('text') : det.children)].map((e) => e.textContent) : null,
+    viewBox: svg ? svg.getAttribute('viewBox') : null, right: shown && svg ? shown.getBoundingClientRect().right : 0, room,
+    amber: !!shown && (svg ? getComputedStyle(shown).fill : getComputedStyle(shown).color) === amber,
     wide: document.documentElement.scrollWidth - innerWidth };
 })()"""
 
 
-def map_checks(br, job, tmp, errors):
-    """The Map's cluster block: the VPN's time on the link to the cluster, `VPN down` before the not-reachable line."""
-    now = int(time.time())
-    up = json.dumps({"process_start": now - 22320 - 5})
-    short = json.dumps({"process_start": now - 300})
-    down = json.dumps({"process_start": None})
+def clock(t):
+    """The page's words for a time (UTC here): `HH:MM`, with the weekday when not today."""
+    g, now = time.gmtime(t), time.gmtime()
+    hm = time.strftime("%H:%M", g)
+    return hm if g[:3] == now[:3] else time.strftime("%a ", g) + hm
+
+
+def map_checks(br, job, tmp, errors, shots):
+    """The Map's cluster block: the VPN's time left on the link to the cluster, a tap for its end and start, amber when it
+    ends within 30 min, has passed its limit, or is down while a cluster job waits."""
     VPN = '[vpn]\nprocess = "tunnel"\n'
     gone = r"cluster not reachable · last seen \d\d:\d\d"
-    # name, [vpn] config, reader's answer, waiting job, nodes reachable, label, not-reachable line, amber
-    cases = [
-        ("up", VPN, up, False, True, r"VPN up 6 h 12 min", None, False),
-        ("limit_no_room", VPN + 'limit = "12h"\n', up, False, True, r"VPN up 6 h 12 min", None, False),
-        ("limit_fits", VPN + 'limit = "1h"\n', short, False, True, r"VPN up 5 min, about 5[345] min left", None, False),
-        ("down", VPN, down, False, False, None, "VPN down · " + gone, False),
-        ("down_job", VPN, down, True, False, None, "VPN down · " + gone, True),
-        ("down_reachable_job", VPN, down, True, True, r"VPN down", None, True),
-        ("unknown", VPN, "FAIL access is denied", True, True, r"VPN unknown", None, False),
-        ("absent", "", up, True, True, r"VPN", None, False),
-        ("absent_gone", "", up, True, False, None, gone, False),
-    ]
+    cases = []
+
+    def case(name, limit=None, ago=22325, down=False, fail=False, novpn=False, onjob=False, reachable=True, label=None, off=None, amber=False, detail=None):
+        # `ago`: how long the fake tunnel process has run; `detail(start)`: the tapped lines, worked out here from start and limit
+        cases.append((name, limit, ago, down, fail, novpn, onjob, reachable, label, off, amber, detail))
+
+    began = lambda t: f"began {re.escape(clock(t))}"
+    ends = lambda n: (lambda t: [f"ends {re.escape(clock(t + n))}", began(t)])
+    seen = lambda t: [r"seen since (\w{3} )?\d\d:\d\d"]
+    case("up", label=r"VPN up 6 h 12 min", detail=lambda t: [began(t)])
+    # 15 h 15 min less 6 h 12 min 5 s is 9 h 2 min 55 s
+    case("left", limit="15h15m", label=r"VPN 9 h 0[12] min left", detail=ends(54900))
+    case("left_32", limit="12h", ago=43200 - 1920 - 30, label=r"VPN (32|31) min left", detail=ends(43200))
+    case("last_30", limit="12h", ago=43200 - 1755, label=r"VPN 2[6-9] min left", amber=True, detail=ends(43200))
+    case("ended", limit="6h", label=r"VPN past its 6 h limit", amber=True, detail=lambda t: [f"limit ended {re.escape(clock(t + 21600))}", began(t)])
+    case("down", down=True, reachable=False, off="VPN off · " + gone, detail=seen)
+    case("down_job", down=True, onjob=True, reachable=False, off="VPN off · " + gone, amber=True, detail=seen)
+    case("down_reachable", down=True, label=r"VPN off", detail=seen)
+    case("down_reachable_job", down=True, onjob=True, label=r"VPN off", amber=True, detail=seen)
+    case("up_gone", limit="15h15m", reachable=False, off=r"VPN 9 h 0[12] min left · " + gone, detail=ends(54900))
+    case("unknown", fail=True, onjob=True, label=r"VPN unknown")
+    case("absent", novpn=True, onjob=True, label=r"VPN")
+    case("absent_nojob", novpn=True, label=r"VPN")
+    case("absent_gone", novpn=True, onjob=True, reachable=False, off=gone)
     bad, boxes = [], {}
-    for name, vpn, answer, onjob, reachable, label, off, amber in cases:
+    for name, limit, ago, down, fail, novpn, onjob, reachable, label, off, amber, detail in cases:
+        start = int(time.time()) - ago
+        answer = "FAIL access is denied" if fail else json.dumps({"process_start": None if down else start})
+        vpn = "" if novpn else VPN + (f'limit = "{limit}"\n' if limit else "")
         srv, base = server(job, tmp, "map_" + name, 'cluster_nodes = ["node1", "node2"]\n' + vpn, answer)
         try:
             for width in (375, 390):
@@ -109,37 +138,69 @@ def map_checks(br, job, tmp, errors):
                 pg.goto(base + "/#map", wait_until="load")
                 pg.wait_for_selector("#cl-map svg, #cl-map .cl-off", timeout=60000)
 
-                def right(got):
+                def fits(got, opened):
                     text = got["off"] if off else got["label"]
-                    return text is not None and re.fullmatch(off or label, text) and got["amber"] == amber and (got["off"] is None) == (off is None)
-                t0 = time.time()
-                while not right(got := pg.evaluate(MAP_JS)) and time.time() - t0 < 30:
-                    pg.wait_for_timeout(200)
-                if not right(got):
-                    bad.append(f"map {name} {width}: {got}, want label {label!r} or line {off!r}, amber {amber}")
-                else:
-                    with pg.expect_response(re.compile(r"/api/status"), timeout=30000):
-                        pass
+                    if text is None or not re.fullmatch(off or label, text) or got["amber"] != amber or (got["off"] is None) != (off is None):
+                        return False
+                    if not opened:
+                        return got["detail"] is None
+                    want = detail(start)
+                    return got["detail"] is not None and len(got["detail"]) == len(want) and all(re.fullmatch(w, g) for w, g in zip(want, got["detail"]))
+
+                def settle(opened, what):
+                    t0 = time.time()
+                    while not fits(got := pg.evaluate(MAP_JS), opened) and time.time() - t0 < 15:
+                        pg.wait_for_timeout(200)
+                    if not fits(got, opened):
+                        bad.append(f"map {name} {width} {what}: {got}, want {off or label!r}, amber {amber}, detail {detail and opened and detail(start)}")
+                    if got["wide"] > 1 or got["right"] > width:
+                        bad.append(f"map {name} {width} {what}: too wide {got}")
+                    return got
+
+                def poll():   # the status and the node sample arrive again, and the block is drawn from them
+                    for url in (r"/api/status", r"/api/cluster/nodes"):
+                        with pg.expect_response(re.compile(url), timeout=30000):
+                            pass
                     pg.wait_for_timeout(300)
-                    if not right(again := pg.evaluate(MAP_JS)):
-                        bad.append(f"map {name} {width}: after a poll {again}")
-                if got["wide"] > 1 or got["right"] > 390:
-                    bad.append(f"map {name} {width}: too wide {got}")
+
+                got = settle(False, "shown")
                 boxes[name, width] = got["viewBox"]
+                if got["room"] is False:
+                    bad.append(f"map {name} {width}: no room for a 90 px button left of the link")
+                if detail and pg.query_selector("#cl-map .cl-vpnt"):
+                    pg.click("#cl-map .cl-vpnt", timeout=10000)
+                    opened = settle(True, "tapped")
+                    if opened["viewBox"] != got["viewBox"]:
+                        bad.append(f"map {name} {width}: the tap changed the drawing size")
+                    poll()
+                    settle(True, "after a poll")
+                    if shots and width == 390 and name == "left":
+                        pg.locator("#cl-map").screenshot(path=str(Path(shots) / "vpnup_tapped_390.png"))
+                    pg.click("#cl-map .cl-vpnt", timeout=10000)
+                    settle(False, "tapped again")
+                    pg.focus("#cl-map .cl-vpnt")
+                    pg.keyboard.press("Enter")
+                    settle(True, "opened by key")
+                elif detail:
+                    bad.append(f"map {name} {width}: nothing to tap")
+                else:
+                    poll()
+                    settle(False, "after a poll")
                 ctx.close()
         finally:
             srv.kill()
             srv.wait()
     for width in (375, 390):   # the VPN words move nothing: the same drawing size as without [vpn]
-        if boxes.get(("absent", width)) is None or boxes.get(("down_reachable_job", width)) != boxes.get(("absent", width)):
-            bad.append(f"map {width}: the drawing changed size: {boxes}")
+        for name, without in (("left", "absent_nojob"), ("down_reachable_job", "absent")):   # alike but for [vpn]
+            if boxes.get((without, width)) is None or boxes.get((name, width)) != boxes.get((without, width)):
+                bad.append(f"map {width} {name}: the drawing changed size: {boxes}")
     return bad, [c[0] for c in cases]
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--job", required=True)
-    ap.add_argument("--shots", help="save vpnup_390.png and vpnup_down_390.png (the cluster section) here")
+    ap.add_argument("--shots", help="save vpnup_390.png, vpnup_down_390.png (Setup) and vpnup_tapped_390.png (the Map's cluster section, tapped) here")
     a = ap.parse_args()
     from playwright.sync_api import sync_playwright
     tmp = Path(tempfile.mkdtemp(prefix="vpn_smoke_"))
@@ -205,7 +266,7 @@ def main():
                 finally:
                     srv.kill()
                     srv.wait()
-            map_bad, map_cases = map_checks(br, a.job, tmp, errors)
+            map_bad, map_cases = map_checks(br, a.job, tmp, errors, a.shots)
             bad += map_bad
             br.close()
     finally:

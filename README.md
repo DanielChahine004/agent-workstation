@@ -136,12 +136,12 @@ Jobs waiting for memory start first come, first served, with one exception (`bac
 
 A waiting or just-started job is counted at 1.25 x the most memory (anon + shmem) its last 5 finished runs held: at least 256 MB, never above `--mem`, which stays the kill limit (`reserve_from_history`, `JOB_RESERVE_FROM_HISTORY`; default `true`). Runs match by command and folder (a git worktree under `.worktrees/REPO/NAME` counts as `REPO`), else by project and job name. A job with no such runs is counted as before; the memory guard is what records the figure.
 
-VPN uptime (WSL, optional): when your other machines need a VPN that runs as a Windows program, the dashboard can show how long it has been up (`Machine → Setup → Other machines`, and on the Map on the link to the cluster). Without this table nothing is read or shown.
+VPN uptime (WSL, optional): when your other machines need a VPN that runs as a Windows program, the dashboard can show how long it has been up (`Machine → Setup → Other machines`, and on the Map on the link to the cluster, where a tap shows when the session ends and began). Without this table nothing is read or shown.
 ```
 [vpn]
 process = "myvpn-tunnel"    # a Windows process that starts when the VPN connects: its start time is the connection's
 # interface = "*My VPN*"    # or/and: a network interface (name or description, * and ?) connected only while the VPN is up
-# limit = "12h"             # your provider's session limit, if you know it: shows the time left
+# limit = "12h"             # your provider's session limit, if you know it, with a unit ("11h30m"): shows the time left
 ```
 The server reads Windows once a minute through the Windows Python (`win_python`, else the first found), changes nothing there, and keeps the last 50 sessions in its state folder (`vpn.json`). Set at least one of `process` and `interface`; with `interface` alone, a session already up when the server starts shows as "at least" that long.
 

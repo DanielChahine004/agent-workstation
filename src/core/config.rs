@@ -898,7 +898,8 @@ mod tests {
         // 11 h 30 min = 41400 s
         let v = cfg(Some("[vpn]\nprocess = \"tunnel\"\nlimit = \"11h30m\"\n"), &[HOME]).unwrap().vpn.unwrap();
         assert_eq!((v.process.as_deref(), v.interface, v.limit_s), (Some("tunnel"), None, Some(41400.0)));
-        for bad in ["[vpn]\nlimit = \"1h\"", "[vpn]\nprocess = \"a\"\nlimit = \"soon\"", "[vpn]\nprocess = 3", "[vpn]\nprocess = \"a\"\nhost = \"b\""] {
+        // a limit without a unit is refused, as `mem_cap`'s bare number is
+        for bad in ["[vpn]\nprocess = \"a\"\nlimit = \"10\"", "[vpn]\nprocess = \"a\"\nlimit = 36000", "[vpn]\nlimit = \"1h\"", "[vpn]\nprocess = \"a\"\nlimit = \"soon\"", "[vpn]\nprocess = 3", "[vpn]\nprocess = \"a\"\nhost = \"b\""] {
             assert!(cfg(Some(bad), &[HOME]).unwrap_err().to_string().contains("[vpn]"), "{bad}");
         }
     }
