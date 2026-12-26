@@ -3,8 +3,8 @@
 use super::ctx::{Ctx, Res};
 use super::held::{held_blocked, disk_getter};
 use super::status::{fmt_g, project_now, warn_note};
-use super::text::{fail_kind, show_on};
-use crate::core::record::JobRecord;
+use super::text::{fail_kind, show_on, CHECK_SAID_NO, PASSED_UNEXPECTEDLY, SAID_NO_AS_EXPECTED, SETUP_BROKEN};
+use crate::core::record::{JobRecord, JobState, EXPECTED_NO_KEY, EXPECT_FAIL_KEY};
 use crate::core::units::{fmt_bytes, fmt_dur};
 use crate::core::when;
 use serde_json::Value;
@@ -146,17 +146,28 @@ pub fn idle_note(j: &JobRecord, now: f64) -> Option<String> {
     Some(format!("idle {} min: {}", ((now - since) / 60.0).floor() as i64, on.text()))
 }
 
-/// The state as `job ls` prints it: a record from before the `check-no` state, failed by a check's no, reads
-/// `check-no` too.
+/// What a `--expect-fail` job's end means, when it is one of the two answers to the expectation.
+pub fn expect_note(j: &JobRecord) -> Option<&'static str> {
+    if j.bool(EXPECTED_NO_KEY) == Some(true) {
+        Some(SAID_NO_AS_EXPECTED)
+    } else if j.bool(EXPECT_FAIL_KEY) == Some(true) && j.state() == JobState::CheckNo.as_str() && j.i64("exit") == Some(0) {
+        Some(PASSED_UNEXPECTEDLY)
+    } else {
+        None
+    }
+}
+
+/// The state as `job ls` prints it: a check's no and a broken setup in words (a record from before the `check-no`
+/// state, failed by a check's no, too). A check that passed against `--expect-fail` keeps `check-no`: it did not say no.
 pub fn state_word(j: &JobRecord) -> String {
     let kind = match j.get("fail_kind") {
         Some(v) => v.as_str().map(String::from),
         None => fail_kind(j.state(), j.str("note"), j.get("exit"), j.str("cmd"), j.bool("check") == Some(true)).map(String::from),
     };
-    if kind.as_deref() == Some("check") {
-        "check-no".into()
-    } else {
-        j.state().to_string()
+    match kind.as_deref() {
+        Some("check") if expect_note(j) != Some(PASSED_UNEXPECTEDLY) => CHECK_SAID_NO.into(),
+        Some("setup") => SETUP_BROKEN.into(),
+        _ => j.state().to_string(),
     }
 }
 
@@ -186,9 +197,12 @@ fn fmt_progress(pr: Option<&Value>) -> String {
     format!("[{:.0}%{n}{left}] ", (frac * 100.0))
 }
 
+/// The STATE column holds its longest words, `check said no`.
+const STATE_WIDTH: usize = CHECK_SAID_NO.len();
+
 /// The job table of `job ls` and `job top`.
 pub fn print_jobs(ctx: &Ctx, jobs: &[JobRecord]) -> Res<()> {
-    println!("{} {} {} {} {} {} {} {} GPU  WHY", pad("ID", 17), pad("PROJECT", 18), pad("BY", 20), pad("STATE", 8), rpad("TIME", 7), rpad("CORES", 5), rpad("MEM", 6), rpad("THR", 3));
+    println!("{} {} {} {} {} {} {} {} GPU  WHY", pad("ID", 17), pad("PROJECT", 18), pad("BY", 20), pad("STATE", STATE_WIDTH), rpad("TIME", 7), rpad("CORES", 5), rpad("MEM", 6), rpad("THR", 3));
     let now = when::now();
     let get = disk_getter(ctx);
     for j in jobs {
@@ -211,6 +225,9 @@ pub fn print_jobs(ctx: &Ctx, jobs: &[JobRecord]) -> Res<()> {
             Some(v) => v.as_i64().map(|n| n.to_string()).unwrap_or_else(|| v.to_string()),
         };
         let mut notes = score_note(j).to_string();
+        if let Some(n) = expect_note(j) {
+            notes += &format!("[{n}] ");
+        }
         if j.bool("oversub") == Some(true) {
             // fallback: an unknown runnable count shows None, as Python
             notes += &format!("[OVERSUBSCRIBED {} threads] ", j.i64("runnable").map(|n| n.to_string()).unwrap_or_else(|| "None".into()));
@@ -242,7 +259,7 @@ pub fn print_jobs(ctx: &Ctx, jobs: &[JobRecord]) -> Res<()> {
             // fallback: a record with no project shows an empty project, as Python
             pad(&clip(j.str("project").unwrap_or(""), 18), 18),
             pad(&clip(by, 20), 20),
-            pad(&state, 8),
+            pad(&state, STATE_WIDTH),
             rpad(&fmt_dur(j.f64("elapsed")), 7),
             rpad(&cores, 5),
             rpad(&fmt_bytes(j.f64("mem_now")), 6),
@@ -275,7 +292,7 @@ pub fn ls_row(ctx: &Ctx, j: &JobRecord) -> Value {
     }
     // an --on job also shows where it ran, which commit and which files came back, a --score job its flag, a job registered with
     // --step its step and that step's label, a --after job what it waits for; other rows keep their keys
-    for k in ["on", "code", "fetched", "score", "step", "step_short", "after_wait", "disk_wait", crate::run::notmoved::KEY, "slot_ask", "slot_held", "slot_wait", "idle", crate::run::diskfloor::FORCE_KEY, crate::run::review::UNREVIEWED] {
+    for k in ["on", "code", "fetched", "score", EXPECT_FAIL_KEY, EXPECTED_NO_KEY, "step", "step_short", "after_wait", "disk_wait", crate::run::notmoved::KEY, "slot_ask", "slot_held", "slot_wait", "idle", crate::run::diskfloor::FORCE_KEY, crate::run::review::UNREVIEWED] {
         if let Some(v) = j.get(k) {
             m.insert(k.to_string(), v.clone());
         }

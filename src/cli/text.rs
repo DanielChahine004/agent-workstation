@@ -619,6 +619,47 @@ pub fn exit_state(rc: i64, cmd: Option<&str>, check: bool) -> JobState {
     }
 }
 
+/// What a check was registered to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expect {
+    Pass,
+    /// `--expect-fail`: the check is meant to say no.
+    Fail,
+}
+
+/// How a command that ran to its own end is judged, once what was expected of it is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    Plain(JobState),
+    SaidNoAsExpected,
+    PassedUnexpectedly,
+}
+
+impl Ending {
+    pub fn state(self) -> JobState {
+        match self {
+            Ending::Plain(s) => s,
+            Ending::SaidNoAsExpected => JobState::Done,
+            Ending::PassedUnexpectedly => JobState::CheckNo,
+        }
+    }
+}
+
+pub const CHECK_SAID_NO: &str = "check said no";
+pub const SETUP_BROKEN: &str = "setup broken";
+pub const SAID_NO_AS_EXPECTED: &str = "said no, as expected";
+pub const PASSED_UNEXPECTEDLY: &str = "passed unexpectedly";
+
+/// `exit_state`, turned round for a check meant to say no: its no ends well and its success is a no. A broken setup and
+/// a fault are no answer, so they stay.
+pub fn ending(rc: i64, cmd: Option<&str>, check: bool, expect: Expect) -> Ending {
+    match (expect, exit_state(rc, cmd, check)) {
+        (Expect::Fail, JobState::CheckNo) => Ending::SaidNoAsExpected,
+        (Expect::Fail, JobState::Done) => Ending::PassedUnexpectedly,
+        (_, state) => Ending::Plain(state),
+    }
+}
+
 /// `"broke"`, `"check"` or `"setup"` for a record that ended badly or was lost; None for any other state. Python's `fail_kind`,
 /// which still labels the records written before `check-no` and `badsetup` had states of their own.
 pub fn fail_kind(state: &str, note: Option<&str>, exit: Option<&serde_json::Value>, cmd: Option<&str>, check: bool) -> Option<&'static str> {
@@ -812,6 +853,13 @@ mod tests {
             assert_eq!(exit_state(rc, Some(cmd), false), want, "{rc} {cmd}");
         }
         assert_eq!(exit_state(125, Some("sh -c x"), true), Failed);
+        // --expect-fail (plan/specs/expectfail.md): only a no and a success change
+        for (rc, expect, want) in [
+            (1, Expect::Fail, Ending::SaidNoAsExpected), (0, Expect::Fail, Ending::PassedUnexpectedly), (78, Expect::Fail, Ending::Plain(BadSetup)),
+            (139, Expect::Fail, Ending::Plain(Failed)), (1, Expect::Pass, Ending::Plain(CheckNo)), (0, Expect::Pass, Ending::Plain(Done)),
+        ] {
+            assert_eq!(ending(rc, Some("sh -c x"), true, expect), want, "{rc} {expect:?}");
+        }
         assert_eq!(fail_kind("failed", None, Some(&json!(125)), None, true), Some("broke"));
         let k = |s| fail_kind(s, None, Some(&json!(1)), None, false);
         assert_eq!((k("check-no"), k("badsetup"), k("failed")), (Some("check"), Some("setup"), Some("broke")));

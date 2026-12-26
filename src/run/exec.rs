@@ -2,7 +2,7 @@
 //! with its output in the log, and writes the end state (job.py:13429 `cmd_exec`).
 
 use super::lockout;
-use crate::cli::text::on_view;
+use crate::cli::text::{ending, on_view, Ending, Expect, PASSED_UNEXPECTEDLY};
 use super::backend::{Backend, OomSnapshot};
 use super::gpu::{wait_for_gpu, GpuProbe, NvidiaSmi, Turn};
 use super::on;
@@ -12,7 +12,7 @@ use super::posix::{Posix, MEMORY_MAX_ENV};
 use super::systemd::{jobs_slice_of, Systemd};
 use super::{cgroup, commit::{self, CodeState}, diskfloor, env, memcheck, notmoved, preflight, quiet, reason, review, sealstat, slots, survivors};
 use crate::core::config::{config_path, Config};
-use crate::core::record::{JobRecord, JobState, LIVE, SCORE_ENV, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
+use crate::core::record::{JobRecord, JobState, EXPECTED_NO_KEY, EXPECT_FAIL_KEY, LIVE, SCORE_ENV, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
 use crate::core::state::{create_dir_all, open_append, remove_file, write_atomic, FileLock, Mode, State};
 use crate::core::units::fmt_dur;
 use crate::core::{when, Error, Result};
@@ -971,13 +971,17 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         crate::core::fallback::used("end-of-run readings", format!("no cgroup readings for {id}"), "cpu_sec and mem_peak null");
     }
     let oom_note = ctx.be.oom_note(&cur, &cg, &oom0);
+    let mut judged: Option<Ending> = None; // set only when the command ran to its own end
     let (mut end_state, mut note): (&str, Option<String>) = if let Some(n) = oom_note {
         ("failed", Some(n))
     } else if stop.is_set() {
         let by = cur.str("stopped_by").filter(|b| !b.is_empty()).is_some();
         ("stopped", if by { Some(stop_note(state, id, "")?) } else { None })
     } else {
-        (crate::cli::text::exit_state(rc, rec.str("cmd"), rec.bool("check") == Some(true)).as_str(), None)
+        let expect = if rec.bool(EXPECT_FAIL_KEY) == Some(true) { Expect::Fail } else { Expect::Pass };
+        let e = ending(rc, rec.str("cmd"), rec.bool("check") == Some(true), expect);
+        judged = Some(e);
+        (e.state().as_str(), None)
     };
     // a run not known to have ended on its machine is not `stopped`: the job failed, and says what is left
     if let Some(fault) = remote_stop_failed {
@@ -1030,7 +1034,14 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         // the command has ended, so no one else writes the log now
         open_append(&state.log_path(id))?.write_all(footer.as_bytes()).map_err(|e| Error::io("write", &state.log_path(id), e))?;
     }
+    // a later fault (a remote run not stopped, a failed fetch) makes the job `failed`: what was expected no longer counts
+    let expected_no = judged == Some(Ending::SaidNoAsExpected) && end_state == JobState::Done.as_str();
+    let passed_unwanted = judged == Some(Ending::PassedUnexpectedly) && end_state == JobState::CheckNo.as_str();
     let why_failed = JobState::ended_nonzero(&end_state).then(|| {
+        // a command that succeeded has no error line to look for
+        if passed_unwanted {
+            return (PASSED_UNEXPECTEDLY.to_string(), None);
+        }
         // once, from the log's tail (the footer line is already in it)
         // fallback: logged each time by fallback::used
         let cap = ctx.be.jobs_cap_text().unwrap_or_else(|e| {
@@ -1056,6 +1067,9 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             r.set("fetched", files.clone());
         }
         r.set("exit", rc);
+        if expected_no {
+            r.set(EXPECTED_NO_KEY, true);
+        }
         r.set("ended", when::now());
         // fallback: an unmeasured value is stored as null
         r.set("note", note.clone().map(Value::String).unwrap_or(Value::Null));

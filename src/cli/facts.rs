@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The order the counts are given in; a state not listed here follows, by name.
-const ORDER: [&str; 14] = ["running", "paused", "starting", "queued", "waiting", "held", "done", "check-no", "badsetup", "failed", "stopped", "lost", "skipped", "cancelled"];
+const ORDER: [&str; 15] = ["running", "paused", "starting", "queued", "waiting", "held", "done", "check said no", "check-no", "setup broken", "failed", "stopped", "lost", "skipped", "cancelled"];
 
 /// Seconds since 1970.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]

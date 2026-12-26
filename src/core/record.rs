@@ -73,6 +73,11 @@ impl JobState {
     }
 }
 
+/// The record key of `job run --check --expect-fail`: the check is meant to say no (a test shown failing on old code).
+pub const EXPECT_FAIL_KEY: &str = "expect_fail";
+/// The record key of a job that ended `done` because its check said no, as it was meant to.
+pub const EXPECTED_NO_KEY: &str = "expected_no";
+
 /// The exit code by which a `--check` command says "my setup is broken" (`EX_CONFIG` of sysexits.h).
 pub const SETUP_BROKEN_EXIT: i64 = 78;
 /// The variable that gives a job that code.

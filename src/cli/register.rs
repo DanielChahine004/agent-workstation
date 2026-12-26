@@ -4,7 +4,7 @@ use super::args::Parsed;
 use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res, test_prefix, TEST_PREFIX};
 use super::text::{job_name, plain_problems, shlex_join, shlex_split};
 use crate::agents::project::Places;
-use crate::core::record::{JobRecord, JobState, is_job_id};
+use crate::core::record::{JobRecord, JobState, is_job_id, EXPECT_FAIL_KEY};
 use crate::core::tree::{self, TreeError};
 use crate::core::units::{typed_size, JobMem};
 use crate::core::when::{self, eta_seconds};
@@ -507,6 +507,9 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     if words.is_empty() {
         return die("job run: no command (put it after --)");
     }
+    if p.flag("expect_fail") && !p.flag("check") {
+        return die("job run: --expect-fail needs --check (only a check can say no)");
+    }
     if p.flag("score") {
         if let Some(why) = scoring_inside_job(ctx)? {
             return die(format!("job run: {why}"));
@@ -845,6 +848,9 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     if p.flag("check") {
         rec.set("check", true);
+    }
+    if p.flag("expect_fail") {
+        rec.set(EXPECT_FAIL_KEY, true);
     }
     if p.flag("score") {
         rec.set("score", true);

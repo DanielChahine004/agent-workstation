@@ -4,10 +4,10 @@
 use super::args::Parsed;
 use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res};
 use super::held::{self, after_of};
-use super::out::{after_note, ls_row, paused_note, print_jobs, py_json, queue_notes, score_note, state_word, unreviewed_note};
+use super::out::{after_note, expect_note, ls_row, paused_note, print_jobs, py_json, queue_notes, score_note, state_word, unreviewed_note};
 use super::register::{failure_of, mem_submit_hint, register};
 use super::status::{project_now, record_value, stall_note, status, to_json};
-use super::text::show_on;
+use super::text::{show_on, CHECK_SAID_NO, PASSED_UNEXPECTEDLY, SAID_NO_AS_EXPECTED, SETUP_BROKEN};
 use crate::core::record::{JobRecord, JobState};
 use crate::core::state::remove_file;
 use crate::core::units::fmt_bytes;
@@ -189,8 +189,10 @@ pub fn cmd_ls(ctx: &Ctx, p: &Parsed) -> Res<i32> {
                 let paused = paused_note(&r).map(|n| format!("[{n}] ")).unwrap_or_default();
                 // fallback: absent optional note reads as empty text
                 let blk = blocked.map(|b| format!("[Blocked: {b}] ")).unwrap_or_default();
+                // fallback: a job with nothing expected of it has no such note
+                let expected = expect_note(&r).map(|n| format!("[{n}] ")).unwrap_or_default();
                 println!(
-                    "{}  {word:<9} [{}] {}  {}{queue}{mem_wait}{disk_wait}{after}{paused}{blk}{}{}",
+                    "{}  {word:<9} [{}] {}  {}{expected}{queue}{mem_wait}{disk_wait}{after}{paused}{blk}{}{}",
                     r.id(),
                     // fallback: a job with no project shows nothing
                     r.str("project").unwrap_or(""),
@@ -449,16 +451,19 @@ fn report_end(ctx: &Ctx, j: &JobRecord) -> Res<i32> {
     // fallback: absent optional note reads as empty text
     let note = j.str("note").filter(|n| !n.is_empty()).map(|n| format!("  ({n})")).unwrap_or_default();
     println!("{} {} exit={}{note}", j.id(), j.state(), pystr(j.get("exit")));
+    if expect_note(j) == Some(SAID_NO_AS_EXPECTED) {
+        println!("{SAID_NO_AS_EXPECTED}");
+    }
     if JobState::ended_nonzero(j.state()) {
         let (reason, hint) = failure_of(ctx, j)?;
         if !reason.is_empty() {
             let label = match JobState::parse(j.state()) {
-                Some(JobState::CheckNo) => "check said no",
-                Some(JobState::BadSetup) => "setup broken",
+                Some(JobState::CheckNo) => CHECK_SAID_NO,
+                Some(JobState::BadSetup) => SETUP_BROKEN,
                 _ => "failed",
             };
             // a reason that already starts with the words is not given them twice
-            if reason.starts_with(label) {
+            if reason.starts_with(label) || reason == PASSED_UNEXPECTEDLY {
                 println!("{reason}");
             } else {
                 println!("{label}: {reason}");

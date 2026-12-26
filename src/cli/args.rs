@@ -218,6 +218,7 @@ pub static RUN: Spec = Spec {
         o(&["--force-disk"], "force_disk", Kind::Flag),
         o(&["--queue"], "queue", Kind::Flag),
         o(&["--check"], "check", Kind::Flag),
+        o(&["--expect-fail"], "expect_fail", Kind::Flag),
         o(&["--score"], "score", Kind::Flag),
         o(&["--sealed"], "sealed", Kind::Append),
         o(&["--sealed-make"], "sealed_make", Kind::Append),

@@ -3,8 +3,8 @@ usage: job run [-h] [--why WHY] [--step ID] [--by BY] [--name NAME] [--project P
                [--share] [--eta ETA] [--review AGENT_ID] [--threads THREADS] [--after ID] [--hold]
                [--desk --does TEXT --risk TEXT] [--auto-ok] [--slot NAME]
                [--out PATH] [--disk SIZE] [--mem MEM] [--force-mem] [--force-disk] [--queue]
-               [--check] [--score] [--sealed DIR] [--sealed-make DIR] [--here]
-               [--timing] [--allow-sealed-readable]
+               [--check] [--expect-fail] [--score] [--sealed DIR] [--sealed-make DIR]
+               [--here] [--timing] [--allow-sealed-readable]
                [--nice NICE] [--retry] [--options-json] [--follow | --wait]
                ...
 
@@ -85,6 +85,9 @@ options:
                      job reads check-no, not a fault. $JOB_SETUP_BROKEN_EXIT (78), 126 or 127 reads
                      badsetup: the check could not run. A signal, time limit or memory kill reads
                      failed. A recognised check (pytest, ...) reads the same without the flag
+  --expect-fail      with --check: the check is meant to say no (a test shown failing on old
+                     code). Its no ends the job done, "said no, as expected"; exit 0 ends it
+                     check-no, "passed unexpectedly"
   --score            this run scores against held-out truth: it alone may read the project's sealed
                      folders (config key sealed_rule); refused inside another job; the command gets
                      JOB_SCORE=1; needs --sealed or --sealed-make

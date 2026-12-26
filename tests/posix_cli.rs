@@ -350,7 +350,9 @@ fn a_gate_that_says_no_and_a_gate_with_a_broken_setup_read_apart() {
     let stale = "echo 'setup broken: stale page reference web/index.html'; exit \"${JOB_SETUP_BROKEN_EXIT:-78}\"";
     let (bad, bad_id) = fx.run(&["--wait", "--check"], &["sh", "-c", stale]);
     assert_eq!((state_of(&fx, &no_id).0, state_of(&fx, &bad_id).0), ("check-no".into(), "badsetup".into()));
-    assert!(state_of(&fx, &no_id).1.contains("check-no") && state_of(&fx, &bad_id).1.contains("badsetup"));
+    // `job ls` says both in words
+    assert!(state_of(&fx, &no_id).1.contains(" check said no "), "{}", state_of(&fx, &no_id).1);
+    assert!(state_of(&fx, &bad_id).1.contains(" setup broken "), "{}", state_of(&fx, &bad_id).1);
     assert_eq!((no.status.code(), bad.status.code()), (Some(1), Some(78)), "job wait stays non-zero");
     assert!(text(&no.stdout).contains("check said no: "), "{}", text(&no.stdout));
     assert!(text(&bad.stdout).contains("\nsetup broken: stale page reference web/index.html\n"), "{}", text(&bad.stdout));
@@ -388,6 +390,65 @@ fn a_job_after_a_said_no_or_broken_one_is_skipped() {
         assert_eq!(state_of(&fx, &next).0, "skipped", "{code}: {}", text(&o.stdout));
         assert!(!o.status.success(), "{code}");
     }
+}
+
+// The expected states and words are the spec's (plan/specs/expectfail.md), one case per outcome.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_check_expected_to_fail_that_says_no_ends_done() {
+    let mut fx = Fx::new("expno", &[("JOB_BACKEND", "posix")]);
+    let (o, id) = fx.run(&["--wait", "--check", "--expect-fail"], &["sh", "-c", "echo 'GATE FAILED'; exit 1"]);
+    let out = text(&o.stdout);
+    assert_eq!(o.status.code(), Some(0), "{out}{}", text(&o.stderr));
+    assert!(out.contains("\nsaid no, as expected\n"), "{out}");
+    let r: serde_json::Value = serde_json::from_str(&fx.read_record(&id)).unwrap();
+    assert_eq!((r["state"].as_str(), r["exit"].as_i64(), r["expect_fail"].as_bool(), r["expected_no"].as_bool()), (Some("done"), Some(1), Some(true), Some(true)), "{r}");
+    let row = state_of(&fx, &id).1;
+    assert!(row.contains(" done ") && row.contains("[said no, as expected] "), "{row}");
+    let rows: serde_json::Value = serde_json::from_str(&text(&fx.job(&["ls", "--json"]).stdout)).unwrap();
+    assert_eq!(rows[0]["expected_no"].as_bool(), Some(true), "{rows}");
+    // done: a job after it runs
+    let (o, next) = fx.run(&["--wait", "--after", &id], &["echo", "deployed"]);
+    assert_eq!(state_of(&fx, &next).0, "done", "{}", text(&o.stdout));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_check_expected_to_fail_that_passes_is_a_no() {
+    let mut fx = Fx::new("exppass", &[("JOB_BACKEND", "posix")]);
+    let (o, id) = fx.run(&["--wait", "--check", "--expect-fail"], &["echo", "all fine"]);
+    let out = text(&o.stdout);
+    assert_eq!(o.status.code(), Some(1), "{out}{}", text(&o.stderr));
+    assert!(out.contains("\npassed unexpectedly\n"), "{out}");
+    let r: serde_json::Value = serde_json::from_str(&fx.read_record(&id)).unwrap();
+    assert_eq!((r["state"].as_str(), r["exit"].as_i64(), r.get("expected_no")), (Some("check-no"), Some(0), None), "{r}");
+    assert_eq!(r["reason"].as_str(), Some("passed unexpectedly"), "{r}");
+    let row = state_of(&fx, &id).1;
+    assert!(row.contains("[passed unexpectedly] ") && !row.contains("check said no"), "{row}");
+    let (o, next) = fx.run(&["--wait", "--after", &id], &["echo", "deployed"]);
+    assert_eq!(state_of(&fx, &next).0, "skipped", "{}", text(&o.stdout));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_check_expected_to_fail_keeps_a_broken_setup_and_a_fault() {
+    let mut fx = Fx::new("expbad", &[("JOB_BACKEND", "posix")]);
+    for (cmd, want) in [("exit 78", "badsetup"), ("exit 126", "badsetup"), ("exit 127", "badsetup"), ("kill -SEGV $$", "failed")] {
+        let (o, id) = fx.run(&["--wait", "--check", "--expect-fail"], &["bash", "-c", cmd]);
+        assert!(!o.status.success(), "{cmd}");
+        let r: serde_json::Value = serde_json::from_str(&fx.read_record(&id)).unwrap();
+        assert_eq!((r["state"].as_str(), r.get("expected_no")), (Some(want), None), "{cmd}: {}", text(&o.stdout));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn expect_fail_is_refused_without_check() {
+    let fx = Fx::new("expref", &[("JOB_BACKEND", "posix")]);
+    let o = fx.job(&["run", "--why", "cli test", "--step", "none", "--eta", "1m", "--mem", "1G", "--expect-fail", "--", "false"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o.stdout));
+    assert!(text(&o.stderr).contains("--expect-fail needs --check"), "{}", text(&o.stderr));
+    assert!(!fx.state.join("jobs").read_dir().is_ok_and(|mut d| d.next().is_some()), "a refused run leaves no record");
 }
 
 /// A fixture whose disk floor is `floor` and whose disks report what the returned file says is free.

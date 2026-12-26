@@ -99,7 +99,7 @@ fn run_wait_in_a_real_unit_then_show_logs_and_ls() {
     assert_eq!((show["state"].as_str(), show["exit"].as_i64(), show["project"].as_str()), (Some("done"), Some(0), Some(PROJ)));
     assert!(show["cpu_sec"].is_number() && show["mem_peak"].is_number(), "{show}");
     let ls = text(&fx.job(&["ls", "-a"]).stdout);
-    assert!(ls.lines().next().unwrap().starts_with("ID                PROJECT            BY                   STATE       TIME CORES    MEM THR GPU  WHY"), "{ls}");
+    assert!(ls.lines().next().unwrap().starts_with("ID                PROJECT            BY                   STATE            TIME CORES    MEM THR GPU  WHY"), "{ls}");
     assert!(ls.contains(&format!("{id}  {PROJ:<18} cli-test             done ")), "{ls}");
     let row = text(&fx.job(&["ls", "--by", "cli-test"]).stdout);
     assert_eq!(row, format!("{id}  done      [{PROJ}] echo  cli test\n"));
@@ -148,7 +148,7 @@ fn a_failing_check_exits_with_its_code_and_says_why() {
     let out = text(&o.stdout);
     assert!(out.contains(&format!("{id} check-no exit=3\ncheck said no: error: bad\n")), "{out}");
     let ls = text(&fx.job(&["ls", "-a"]).stdout);
-    assert!(ls.contains("check-no"), "a check that said no reads check-no: {ls}");
+    assert!(ls.contains(" check said no "), "a check that said no reads so: {ls}");
     // exit 97 of the job itself is not the stall code
     let (o, _) = fx.run(&["--wait", "--check"], &["sh", "-c", "exit 97"]);
     assert_eq!(o.status.code(), Some(1));
