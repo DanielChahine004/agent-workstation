@@ -2463,6 +2463,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   // What a phone shows of a live job: name, project, a bar, and the time left. Ids and numbers stay in the opened card.
   // the small tag beside the title of a `job run --score` job
   const scoreTag = (j) => j.score ? `<span class="jchip scoretag">scoring</span>` : "";
+  // why a job waiting on this PC would not move to the cluster (the server's own line)
+  const stayLine = (j) => j.not_moved && ((j.state === "waiting" && j.mem_wait) || (j.state === "queued" && j.gpu)) ? j.not_moved.line : "";
   const jobSummary = (j, qpos) => {
     const p = j.progress, run = j.state === "running";
     let bar = "", stat = "";
@@ -2479,7 +2481,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     if (run && j.idle_note) stat += " · " + j.idle_note;   // the runner's idle mark: a fact, no warning colour
     if (run && j.long_unreviewed && !jobExp.has(j.id)) stat = "Over 2 h, no review";
     if (run && j.stall_note && !jobExp.has(j.id)) stat = j.stall_note;   // collapsed phone card; the opened one shows it in the details
-    return `<div class="jp" role="button" tabindex="0" aria-expanded="${jobExp.has(j.id)}" aria-label="${esc(nice(j.name))}, ${esc(stat)}. Show details"><div class="jp1"><span class="jpn">${esc(nice(j.name))}</span>${scoreTag(j)}<span class="jproj">${esc(j.project_label || plabel(j.project))}</span></div>${bar}<div class="jp2">${esc(stat)}</div>${j.why ? `<div class="jp3">${esc(j.why)}</div>` : ""}</div>`;
+    return `<div class="jp" role="button" tabindex="0" aria-expanded="${jobExp.has(j.id)}" aria-label="${esc(nice(j.name))}, ${esc(stat)}. Show details"><div class="jp1"><span class="jpn">${esc(nice(j.name))}</span>${scoreTag(j)}<span class="jproj">${esc(j.project_label || plabel(j.project))}</span></div>${bar}<div class="jp2">${esc(stat)}</div>${stayLine(j) ? `<div class="jp2">${esc(stayLine(j))}</div>` : ""}${j.why ? `<div class="jp3">${esc(j.why)}</div>` : ""}</div>`;
   };
   const bytes = (b) => {
     if (b == null) return "–";
@@ -6384,7 +6386,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       const stallTxt = j.stall_note && j.state === "running" ? `<div class="hint warn">${esc(j.stall_note)}. The job is still running; check the job's log.</div>` : "";
       return `<article class="job${j.state === "paused" ? " is-paused" : ""}${jobExp.has(j.id) ? " exp" : ""}" id="job-${esc(j.id)}" style="--jc:${jobColor(j)}">
         ${jobSummary(j, qpos)}<div class="jd"><div class="jhead"><span class="sw jsw"></span><span class="jname">${esc(j.name)}</span>${scoreTag(j)}<span class="sp"></span><span class="pill s-${esc(j.state)}">${esc(j.state)}${qpos ? " #" + qpos : ""}</span></div>
-        <div class="why">${esc(j.why)}</div>${waitTxt}${overTxt}${stallTxt}${reviewTxt}
+        <div class="why">${esc(j.why)}</div>${waitTxt}${stayLine(j) ? `<div class="hint">${esc(stayLine(j))}</div>` : ""}${overTxt}${stallTxt}${reviewTxt}
         <div class="chips">${chip(j.project)}<span>${jobDot(j)}by ${esc(j.by_now || j.by)}</span>${jobClaude(j)}${j.gpu ? "<span>GPU</span>" : ""}</div>
         <div class="stats">
           <div class="stat"><span class="k">Cores</span><span class="v">${running ? `${cores(now)} <small>/ ${thr}</small>` : `– <small>/ ${thr}</small>`}</span>
