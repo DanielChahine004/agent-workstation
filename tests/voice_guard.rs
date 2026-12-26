@@ -25,9 +25,8 @@ fn call(extra: Value) -> Value {
     json!({"tool_name": "SendMessage", "tool_input": i})
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("voice_guard").join(name);
-    let _ = std::fs::remove_dir_all(&d);
+fn scratch(name: &str) -> common::Tmp {
+    let d = common::tmp(format!("voice_guard/{name}"));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -64,14 +63,16 @@ fn the_hook_decides_as_pythons_voice_guard() {
         ("not a call", "not a call".into(), 2, Some((Value::Null, "only the approved SendMessage call may run".into(), "altered"))),
     ];
     for (name, text, code, den) in cases {
-        let d = job::web::voice_guard::guard_dir(&scratch(name), &[TO.to_string()], MSG).unwrap();
+        let base = scratch(name);
+        let d = job::web::voice_guard::guard_dir(&base, &[TO.to_string()], MSG).unwrap();
         assert_eq!(hook(&d, &text), code, "{name}");
         let line = std::fs::read_to_string(d.join("denied.jsonl")).ok().map(|t| serde_json::from_str::<Value>(t.trim()).unwrap());
         assert_eq!(line, den.map(|(t, w, k)| json!({"tool": t, "why": w, "kind": k})), "{name}");
         assert_eq!(d.join("allowed").exists(), code == 0 && name != "toolsearch", "{name}: only an approved send leaves the marker");
     }
     // a second approved send is denied; no expected values or a broken folder denies
-    let d = job::web::voice_guard::guard_dir(&scratch("twice"), &[TO.to_string()], MSG).unwrap();
+    let base = scratch("twice");
+    let d = job::web::voice_guard::guard_dir(&base, &[TO.to_string()], MSG).unwrap();
     assert_eq!((hook(&d, &call(json!({})).to_string()), hook(&d, &call(json!({})).to_string())), (0, 2));
     assert_eq!(hook(&scratch("missing").join("nope"), &call(json!({})).to_string()), 2, "an error denies");
 }
@@ -83,7 +84,8 @@ fn guarded(run: &str) -> String {
 
 #[test]
 fn the_folder_is_private_and_the_settings_name_the_hook() {
-    let d = job::web::voice_guard::guard_dir(&scratch("modes"), &[TO.to_string()], MSG).unwrap();
+    let base = scratch("modes");
+    let d = job::web::voice_guard::guard_dir(&base, &[TO.to_string()], MSG).unwrap();
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(std::fs::metadata(d.join("expected.json")).unwrap().permissions().mode() & 0o777, 0o600);
@@ -139,7 +141,7 @@ fn run_voice(mode: &str) -> (Value, Value) {
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\nclaude_cmd = \"{1}\"\n", dir.display(), claude.display());
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.clone())));
+    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.to_path_buf())));
     app.docs.load().unwrap();
     let mut h = Headless::from_ctx(&app.ctx);
     h.guard_exe = PathBuf::from(common::job_path());
@@ -181,7 +183,8 @@ fn a_delivery_run_does_not_inherit_the_variables_that_switch_hooks_off() {
 #[test]
 fn a_list_of_titles_gets_the_text_once_each_and_nobody_else() {
     let to = ["A".to_string(), "B".to_string(), "C".to_string()];
-    let d = job::web::voice_guard::guard_dir(&scratch("many"), &to, MSG).unwrap();
+    let base = scratch("many");
+    let d = job::web::voice_guard::guard_dir(&base, &to, MSG).unwrap();
     let send = |t: &str, m: &str| job::web::voice_guard::decide(&d, &serde_json::json!({"tool_name": "SendMessage", "tool_input": {"to": t, "message": m, "recipient": t}})).unwrap().0;
     assert!(send("B", MSG) && send("A", MSG));
     assert!(!send("B", MSG), "once each");
@@ -208,13 +211,13 @@ impl Deliver for Tidies {
     }
 }
 
-fn tidy_app(name: &str) -> (Arc<App>, PathBuf) {
+fn tidy_app(name: &str) -> (Arc<App>, common::Tmp) {
     let dir = scratch(name);
     std::fs::create_dir_all(dir.join("state")).unwrap();
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}\"]\n", dir.display());
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.clone())));
+    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.to_path_buf())));
     app.docs.load().unwrap();
     app.nudge.set_deliver(Arc::new(Tidies));
     (app, dir)
@@ -231,7 +234,7 @@ fn outer_whitespace_and_crlf_do_not_block_a_message() {
         let last: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state/message_all.json")).unwrap()).unwrap();
         assert_eq!((last["sent"].clone(), last["failed"].clone()), (json!(["Alpha"]), json!([])), "{typed:?}");
 
-        let (app, _) = tidy_app(&format!("tidy_say_{i}"));
+        let (app, _dir) = tidy_app(&format!("tidy_say_{i}"));
         assert_eq!(voice_deliver(&app, &agents, "s1", typed), json!({"delivered": true, "why": ""}), "{typed:?}");
     }
 }
@@ -240,7 +243,8 @@ fn outer_whitespace_and_crlf_do_not_block_a_message() {
 fn a_title_that_got_the_approved_text_after_a_denied_try_reads_sent() {
     // 25 Dec 2026: runs were denied, resent the exact text, were allowed, and the result still said nobody was reached
     let to = ["A".to_string(), "B".to_string()];
-    let d = job::web::voice_guard::guard_dir(&scratch("resend"), &to, MSG).unwrap();
+    let base = scratch("resend");
+    let d = job::web::voice_guard::guard_dir(&base, &to, MSG).unwrap();
     let send = |t: &str, m: &str| {
         let call = json!({"tool_name": "SendMessage", "tool_input": {"to": t, "message": m}}).to_string();
         job::web::voice_guard::hook_main(&d, &mut call.as_bytes()) == 0

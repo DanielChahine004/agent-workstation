@@ -14,8 +14,7 @@ use std::time::Duration;
 
 #[test]
 fn posix_in_shadow_mode_starts_nothing_and_writes_nothing() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("posix-shadow-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp(format!("posix-shadow-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let state_dir = dir.display().to_string();
     let cfg = Config::parse(None, "t", &|n| match n {

@@ -27,13 +27,12 @@ struct Fx {
     be: Systemd,
     ids: Vec<String>,
     guard: Option<std::process::Child>,
-    dir: PathBuf,
+    dir: common::Tmp,
 }
 
 impl Fx {
     fn new(name: &str) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e-memguard").join(name);
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("e2e-memguard/{name}"));
         std::fs::create_dir_all(&dir).unwrap();
         let home = std::env::var("HOME").unwrap();
         let state_dir = dir.join("state");

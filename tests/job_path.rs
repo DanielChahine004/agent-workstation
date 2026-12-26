@@ -8,7 +8,7 @@ use std::process::Output;
 mod common;
 
 struct Fx {
-    dir: PathBuf,
+    dir: common::Tmp,
     state: PathBuf,
     work: PathBuf,
     bin: PathBuf,
@@ -21,8 +21,7 @@ fn script(p: &std::path::Path, text: &str, mode: u32) {
 
 impl Fx {
     fn new(name: &str) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("job_path").join(format!("{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("job_path/{name}-{}", std::process::id()));
         let (state, work, bin) = (dir.join("state"), dir.join("work"), dir.join("bin"));
         for d in [&state, &work, &bin] {
             std::fs::create_dir_all(d).unwrap();

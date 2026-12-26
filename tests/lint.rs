@@ -1,4 +1,6 @@
 //! The fallback lint runs with `cargo test`, so it cannot be skipped (plan/fault_log.md, "Rust core substituted defaults on errors").
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -275,4 +277,99 @@ fn a_file_that_is_run_is_written_by_write_exe() {
         }
     }
     assert!(bad.is_empty(), "use core::exe::write_exe for a file that is then run: {bad:#?}");
+}
+
+/// A folder a test makes under the build folder's tmp stays there unless something removes it (26 Dec: 8 GB of them), so the
+/// folder is had only through `common::tmp`, whose guard removes it.
+#[test]
+fn test_folders_under_the_build_tmp_are_had_only_through_the_guard() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let needle = concat!("CARGO_TARGET", "_TMPDIR"); // split so this file does not match itself
+    let mut bad: Vec<String> = std::fs::read_dir(&tests)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "rs") && std::fs::read_to_string(p).unwrap().contains(needle))
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    bad.sort();
+    assert!(bad.is_empty(), "{} test files use {needle} themselves (use common::tmp, which removes the folder): {bad:?}", bad.len());
+}
+
+#[test]
+fn a_test_folder_goes_with_its_guard_and_stays_when_the_test_fails() {
+    let a = common::tmp("lint-guard/a");
+    let path = a.to_path_buf();
+    std::fs::create_dir_all(path.join("deep/er")).unwrap();
+    std::fs::write(path.join("deep/er/file"), "x").unwrap();
+    drop(a);
+    assert!(!path.exists() && !path.parent().unwrap().exists(), "{} and its emptied group folder are gone", path.display());
+    let failed = std::panic::catch_unwind(|| {
+        let _b = common::tmp("lint-guard-failed/b");
+        panic!("a failing test");
+    });
+    assert!(failed.is_err());
+    let kept = path.parent().unwrap().with_file_name("lint-guard-failed").join("b");
+    assert!(kept.is_dir(), "a failing test keeps its folder");
+    drop(common::tmp("lint-guard-failed/b"));
+    assert!(!kept.exists());
+}
+
+#[test]
+fn one_shared_test_folder_lasts_until_its_last_user_drops_it() {
+    static SLOT: std::sync::Mutex<std::sync::Weak<common::Tmp>> = std::sync::Mutex::new(std::sync::Weak::new());
+    let fill = |d: &Path| std::fs::write(d.join("made"), "x").unwrap();
+    let one = common::shared_tmp(&SLOT, "lint-shared", fill);
+    let two = common::shared_tmp(&SLOT, "lint-shared", |_| panic!("filled twice"));
+    let first = one.to_path_buf();
+    assert_eq!(first, two.to_path_buf());
+    drop(one);
+    assert!(first.join("made").is_file());
+    drop(two);
+    assert!(!first.exists());
+    assert!(common::shared_tmp(&SLOT, "lint-shared", fill).join("made").is_file());
+}
+
+/// The parts of a tuple's inside, split at the commas that are not within brackets.
+fn top_level(inside: &str) -> Vec<&str> {
+    let (mut depth, mut from, mut parts) = (0i32, 0, vec![]);
+    for (i, c) in inside.char_indices() {
+        match c {
+            '(' | '<' | '[' => depth += 1,
+            ')' | '>' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(inside[from..i].trim());
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(inside[from..].trim());
+    parts
+}
+
+/// `let (app, _) = f()` drops the guard `f` returned at the end of that line, and the folder goes while `app` still uses it
+/// (26 Dec: voice_guard made its folders again after they were removed, and left them).
+#[test]
+fn a_test_folder_guard_is_not_thrown_away_by_a_tuple_pattern() {
+    let mut bad = vec![];
+    for p in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "rs")) {
+        let text = std::fs::read_to_string(&p).unwrap();
+        // each function that returns a tuple with a guard: its call, and the guard's place in the tuple
+        let guarded: Vec<(String, usize)> = text
+            .lines()
+            .filter(|l| l.trim_start().starts_with("fn "))
+            .filter_map(|l| {
+                let (head, ret) = l.split_once("-> (")?;
+                let at = top_level(ret.strip_suffix(") {")?).iter().position(|t| *t == "common::Tmp")?;
+                Some((format!("= {}(", head.trim_start()[3..].split('(').next()?), at))
+            })
+            .collect();
+        for (n, l) in text.lines().enumerate() {
+            let Some((pattern, call)) = l.trim_start().strip_prefix("let (").and_then(|r| r.split_once(") ")) else { continue }; // fallback: not a tuple binding
+            if guarded.iter().any(|(g, at)| call.starts_with(g.as_str()) && top_level(pattern).get(*at).is_none_or(|x| *x == "_" || *x == "..")) {
+                bad.push(format!("{}:{}: {}", p.display(), n + 1, l.trim()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "name the guard (`_dir`, not `_`): {bad:#?}");
 }

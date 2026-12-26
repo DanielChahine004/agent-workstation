@@ -34,7 +34,7 @@ fn go(step: &str, script: &str) -> String {
 }
 
 struct Fx {
-    dir: PathBuf,
+    dir: common::Tmp,
 }
 
 fn text(b: &[u8]) -> String {
@@ -44,8 +44,7 @@ fn text(b: &[u8]) -> String {
 impl Fx {
     fn new(name: &str) -> Fx {
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("review_gate").join(format!("{name}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("review_gate/{name}-{}-{n}", std::process::id()));
         for d in ["state", "home", "code/proj/plan"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }

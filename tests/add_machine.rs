@@ -35,14 +35,13 @@ exit 0
 struct Fx {
     server: Child,
     port: u16,
-    dir: PathBuf,
+    dir: common::Tmp,
     stderr: PathBuf,
 }
 
 impl Fx {
     fn new(name: &str, extra_config: &str, machines: Option<&str>) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("add_machine").join(name);
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("add_machine/{name}"));
         let (bin, home, standin) = (dir.join("bin"), dir.join("home"), dir.join("standin"));
         for d in [&bin, &home, &standin, &dir.join("state")] {
             std::fs::create_dir_all(d).unwrap();

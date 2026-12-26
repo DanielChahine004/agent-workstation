@@ -30,7 +30,7 @@ impl Deliver for Sent {
 }
 
 struct Fx {
-    dir: PathBuf,
+    dir: common::Tmp,
 }
 
 fn step(id: &str, extra: Value) -> Value {
@@ -51,8 +51,7 @@ fn until(d: &str) -> Value {
 
 /// A project "alpha" with a root, steps and items, whose heading names session s1.
 fn fx(name: &str, steps: &[Value], items: &[Value]) -> Fx {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("aside").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp(format!("aside/{name}"));
     std::fs::create_dir_all(dir.join("state")).unwrap();
     std::fs::create_dir_all(dir.join("code/alpha/plan")).unwrap();
     std::fs::write(dir.join("code/alpha/correspondence.md"), "# Alpha\n\n## Work\n<!-- session: s1 -->\nNow: made-up work.\n").unwrap();
@@ -85,7 +84,7 @@ impl Fx {
         let text = std::fs::read_to_string(self.dir.join("config.toml")).unwrap();
         let home = self.dir.display().to_string();
         let cfg = Config::parse(Some(&text), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-        let app = Arc::new(App::new(Ctx::with_config(cfg, self.dir.clone())));
+        let app = Arc::new(App::new(Ctx::with_config(cfg, self.dir.to_path_buf())));
         app.docs.load().unwrap();
         let sent = Arc::new(Sent(Mutex::new(vec![])));
         app.nudge.set_deliver(sent.clone());

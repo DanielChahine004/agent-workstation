@@ -25,16 +25,18 @@ struct Fx {
     /// Outside every repository (the crate's own target folder lies inside one).
     work: PathBuf,
     ids: Vec<String>,
+    _dir: common::Tmp,
 }
 
 impl Fx {
     fn new(name: &str) -> Fx {
         let tag = format!("{name}-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst));
-        let state = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("job_commit").join(&tag).join("state");
+        let dir = common::tmp(format!("job_commit/{tag}"));
+        let state = dir.join("state");
         let work = std::env::temp_dir().join(format!("job-commit-{tag}"));
         std::fs::create_dir_all(&state).unwrap();
         std::fs::create_dir_all(&work).unwrap();
-        Fx { state, work, ids: vec![] }
+        Fx { state, work, ids: vec![], _dir: dir }
     }
 
     /// A repository with one commit of one tracked file; returns HEAD.

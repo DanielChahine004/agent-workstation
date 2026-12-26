@@ -2,6 +2,8 @@
 //! answer the same 20 inputs equally. The path of `away.py` comes from `JOB_AWAY_PY`; without the variable the test skips and prints
 //! why (a skip is not a pass), so plain `cargo test` is clean on any machine. A variable that names a missing file fails the test.
 
+mod common;
+
 use job::core::away::{away_on, away_return};
 use jiff::civil::DateTime;
 use serde_json::{json, Value};
@@ -77,8 +79,7 @@ fn the_machines_away_py_and_the_rust_rule_answer_20_inputs_equally() {
         eprintln!("SKIPPED the_machines_away_py_and_the_rust_rule_answer_20_inputs_equally: JOB_AWAY_PY is not set (set it to the machine's hooks/away.py)");
         return;
     };
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("away_rule");
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp("away_rule");
     std::fs::create_dir_all(&dir).unwrap();
     let ins = inputs();
     assert_eq!(ins.len(), 20);

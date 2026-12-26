@@ -2,6 +2,8 @@
 //! config key `voice_acts_need_tap` (default false), and what still stays with the tap. The answers of the routes that run are
 //! those `tests/voice_act.rs`, `tests/voice_question.rs` and the page's own tap give for the same routes.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::gocard::Hooks;
@@ -22,7 +24,7 @@ const NEED_TAP: &str = "voice_acts_need_tap = true\n";
 
 struct Fx {
     app: Arc<App>,
-    dir: PathBuf,
+    dir: common::Tmp,
 }
 
 /// `extra` is added to the config file.
@@ -32,8 +34,7 @@ fn fx(name: &str, extra: &str) -> Fx {
 
 /// `launch` runs while a session is started (`/api/session/new`), in place of the real launcher.
 fn fx_launch(name: &str, extra: &str, launch: fn(&std::path::Path)) -> Fx {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("voice_all").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp(format!("voice_all/{name}"));
     std::fs::create_dir_all(dir.join("state/jobs")).unwrap();
     std::fs::create_dir_all(dir.join("state/connector")).unwrap();
     std::fs::create_dir_all(dir.join("Code/demo/plan")).unwrap();
@@ -55,9 +56,9 @@ fn fx_launch(name: &str, extra: &str, launch: fn(&std::path::Path)) -> Fx {
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\nvoice_call_url = \"{url}\"\n{extra}", dir.display());
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-    let mut app = App::new(Ctx::with_config(cfg, dir.clone()));
+    let mut app = App::new(Ctx::with_config(cfg, dir.to_path_buf()));
     app.voice_q.wait = Duration::from_secs(60);
-    let d = dir.clone();
+    let d = dir.to_path_buf();
     app.go_hooks = Hooks { launch: Box::new(move |_| { launch(&d); Ok(json!({})) }), watch: Box::new(|_| {}) }; // no session starts in a test
     // the status route answers from the latest sample: one with no sessions
     let app = Arc::new(app);

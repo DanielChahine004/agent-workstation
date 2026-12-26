@@ -1,6 +1,8 @@
 //! `GET /api/skills` on a made-up Claude home: what each skill holds, how often it was loaded in 7 days, who preloads it.
 //! Every expected number follows from the sizes written here (tokens = characters / 4).
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::web::http::Req;
@@ -13,9 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("skills").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
+fn scratch(name: &str) -> common::Tmp {
+    let dir = common::tmp(format!("skills/{name}"));
     std::fs::create_dir_all(dir.join("state")).unwrap();
     dir
 }
@@ -104,7 +105,7 @@ fn the_route_sizes_and_counts_the_skills_of_a_made_up_home() {
 fn a_second_count_reads_only_what_was_added_and_waits_for_a_whole_line() {
     let dir = scratch("warm");
     let home = made_up_home(&dir);
-    let src = Sources { claude_homes: vec![home.clone()], session_homes: vec![home.clone()], user_home: dir.clone() };
+    let src = Sources { claude_homes: vec![home.clone()], session_homes: vec![home.clone()], user_home: dir.to_path_buf() };
     let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
     let mut c = Counter::default();
     let loads = |r: &job::web::skills::Report| r.skills.iter().find(|s| s.name == "beta").unwrap().loads;
@@ -129,7 +130,7 @@ fn what_cannot_be_read_is_named() {
     let home = made_up_home(&dir);
     put(&home.join("skills/broken/SKILL.md"), "no front matter\n");
     put(&home.join("projects/p/torn.jsonl"), "{\"name\": \"Skill\" torn\n");
-    let src = Sources { claude_homes: vec![home.clone(), dir.join("absent")], session_homes: vec![home], user_home: dir.clone() };
+    let src = Sources { claude_homes: vec![home.clone(), dir.join("absent")], session_homes: vec![home], user_home: dir.to_path_buf() };
     let r = Counter::default().count(&src, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64());
     let all = r.problems.join("\n");
     for want in ["broken/SKILL.md", "~/absent", "1 transcript line"] {

@@ -5,14 +5,14 @@ mod common;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 struct Fx {
     server: Child,
     port: u16,
-    dir: PathBuf,
+    dir: common::Tmp,
     env: Vec<(String, String)>,
 }
 
@@ -41,8 +41,7 @@ impl Fx {
     }
 
     fn with_backend(name: &str, backend: &str, setup: impl FnOnce(&Path, &Path)) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("apps_fix").join(name);
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("apps_fix/{name}"));
         std::fs::create_dir_all(dir.join("state")).unwrap();
         setup(&dir.join("apps"), &dir.join("Code"));
         std::fs::create_dir_all(dir.join("apps")).unwrap();

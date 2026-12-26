@@ -121,14 +121,13 @@ impl Device {
 struct Fx {
     server: Child,
     port: u16,
-    dir: PathBuf,
+    dir: common::Tmp,
     env: Vec<(String, String)>,
 }
 
 impl Fx {
     fn new(name: &str, setup: impl FnOnce(&Path, &PathBuf)) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("push").join(name);
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("push/{name}"));
         std::fs::create_dir_all(dir.join("state")).unwrap();
         std::fs::create_dir_all(dir.join("apps")).unwrap();
         let app_port = free_port();
@@ -145,7 +144,7 @@ impl Fx {
         } else {
             assert!(t.lines().any(|l| l == "api = true") && !t.lines().any(|l| l.trim_start().starts_with("port")), "the app names no port: the core picks it");
         }
-        setup(&app, &dir);
+        setup(&app, &dir.to_path_buf());
         let env: Vec<(String, String)> = [("JOBS_STATE", dir.join("state")), ("JOB_CONFIG", dir.join("config.toml")), ("JOB_APPS_DIR", dir.join("apps")), ("JOB_PROJECT_ROOTS", dir.join("Code")), ("JOB_BACKUPS", dir.join("backups"))]
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.display().to_string()))
@@ -208,8 +207,7 @@ fn subscribe_test_push_and_an_event_push_reach_a_stand_in_endpoint() {
     let stand = StandIn::start();
     let mut phone = Device::new(); // subscribed in Python's file already
     let mut tablet = Device::new(); // subscribes through the page's API
-    let py = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("push/python_webpush");
-    let _ = std::fs::remove_dir_all(&py);
+    let py = common::tmp("push/python_webpush");
     std::fs::create_dir_all(&py).unwrap();
     std::fs::write(py.join("vapid.json"), vapid_fixture().to_string()).unwrap();
     let mut seeded = phone.sub(&stand.url("/phone"));
@@ -306,8 +304,7 @@ fn the_app_is_listed_as_an_add_on_with_its_parts_and_its_files_are_served() {
 
 #[test]
 fn install_sh_copies_the_app_and_python_state_and_refuses_a_second_install() {
-    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("push/install");
-    let _ = std::fs::remove_dir_all(&base);
+    let base = common::tmp("push/install");
     let py = base.join("py");
     std::fs::create_dir_all(&py).unwrap();
     std::fs::write(py.join("vapid.json"), vapid_fixture().to_string()).unwrap();
@@ -334,8 +331,7 @@ fn install_sh_copies_the_app_and_python_state_and_refuses_a_second_install() {
 /// Security finding 2: the add-on's own port answers only the core (its secret) and only JSON posts.
 #[test]
 fn the_add_on_refuses_calls_without_the_core_secret_and_posts_that_are_not_json() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("push/secret");
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp("push/secret");
     std::fs::create_dir_all(&dir).unwrap();
     let o = common::job(&dir).args(["_push", "init", "--state"]).arg(dir.join(".state")).args(["--sub", "https://dash.example.ts.net"]).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));

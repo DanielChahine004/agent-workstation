@@ -28,6 +28,7 @@ struct Fx {
     state: State,
     be: Systemd,
     ids: Vec<String>,
+    _dir: common::Tmp,
 }
 
 static SEQ: AtomicU32 = AtomicU32::new(0);
@@ -39,8 +40,7 @@ impl Fx {
 
     /// `cap`: the `MemoryMax` of every unit, in place of the record's.
     fn capped(name: &str, cap: Option<&str>) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e").join(name);
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("e2e/{name}"));
         std::fs::create_dir_all(&dir).unwrap();
         let home = std::env::var("HOME").unwrap();
         let state_dir = dir.join("state");
@@ -62,7 +62,7 @@ impl Fx {
             Some(m) => be.with_memory_max(m),
             None => be,
         };
-        Fx { state, be, ids: vec![] }
+        Fx { state, be, ids: vec![], _dir: dir }
     }
 
     /// A new job record and env file, as `job run` writes them (state `starting`), not launched yet.

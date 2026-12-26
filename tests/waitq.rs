@@ -14,13 +14,12 @@ use std::sync::Arc;
 
 struct Fx {
     app: Arc<App>,
-    dir: PathBuf,
+    dir: common::Tmp,
 }
 
 impl Fx {
     fn new(name: &str) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("waitq").join(name);
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("waitq/{name}"));
         std::fs::create_dir_all(dir.join("state/jobs")).unwrap();
         for p in ["alpha", "beta"] {
             std::fs::create_dir_all(dir.join("code").join(p).join("plan")).unwrap();
@@ -29,7 +28,7 @@ impl Fx {
         let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/code\"]\n", dir.display());
         let home = dir.display().to_string();
         let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-        let app = Arc::new(App::new(Ctx::with_config(cfg, dir.clone())));
+        let app = Arc::new(App::new(Ctx::with_config(cfg, dir.to_path_buf())));
         app.docs.load().unwrap();
         Fx { app, dir }
     }

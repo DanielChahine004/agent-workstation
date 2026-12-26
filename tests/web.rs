@@ -17,6 +17,9 @@ struct Fx {
     port: u16,
     env: Vec<(String, String)>,
     jobs: Vec<String>,
+    dir: common::Tmp,
+    /// Other test folders the server uses (its HOME, a stand-in tool): they last as long as it does.
+    extra: Vec<common::Tmp>,
 }
 
 impl Fx {
@@ -31,8 +34,7 @@ impl Fx {
 
     /// `extra` replaces or adds environment variables of the server.
     fn with_env(name: &str, before: impl FnOnce(&std::path::Path), extra: &[(&str, &str)]) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("web").join(name);
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("web/{name}"));
         std::fs::create_dir_all(dir.join("state")).unwrap();
         before(&dir.join("state"));
         let env: Vec<(String, String)> = vec![
@@ -54,11 +56,11 @@ impl Fx {
         BufReader::new(server.stdout.take().unwrap()).read_line(&mut first).expect("the server prints its address");
         let port: u16 = first.trim().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("no port in {first:?}"));
         assert_ne!(port, 8765, "never the live dashboard's port");
-        Fx { server, port, env, jobs: vec![] }
+        Fx { server, port, env, jobs: vec![], dir, extra: vec![] }
     }
 
     fn job(&self, args: &[&str]) -> String {
-        let o = common::job(std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))).args(args).envs(self.env.clone()).output().expect("run job");
+        let o = common::job(&self.dir).args(args).envs(self.env.clone()).output().expect("run job");
         assert!(o.status.success(), "job {args:?}: {}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8_lossy(&o.stdout).into_owned()
     }
@@ -120,7 +122,7 @@ impl Fx {
 impl Drop for Fx {
     fn drop(&mut self) {
         for id in &self.jobs {
-            let _ = common::job(std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))).args(["stop", id]).envs(self.env.clone()).output();
+            let _ = common::job(&self.dir).args(["stop", id]).envs(self.env.clone()).output();
         }
         let _ = self.server.kill();
         let _ = self.server.wait();
@@ -222,10 +224,9 @@ fn the_nightly_backup_runs_late_when_it_was_missed_and_is_stamped() {
         std::fs::write(state.join("timers.json"), r#"{"backup": {"last": 1.0}}"#).unwrap(); // last ran in 1970
         std::fs::write(state.join("marker.json"), r#"{"x": 1}"#).unwrap();
     });
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("web").join("backup");
     let t0 = Instant::now();
     let archive = loop {
-        let found = std::fs::read_dir(dir.join("backups")).ok().and_then(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "gz")));
+        let found = std::fs::read_dir(fx.dir.join("backups")).ok().and_then(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "gz")));
         if let Some(a) = found {
             break a;
         }
@@ -234,7 +235,7 @@ fn the_nightly_backup_runs_late_when_it_was_missed_and_is_stamped() {
     };
     let list = Command::new("tar").args(["tzf"]).arg(&archive).output().unwrap();
     assert!(String::from_utf8_lossy(&list.stdout).lines().any(|l| l == "state/marker.json"), "{}", String::from_utf8_lossy(&list.stdout));
-    let stamped: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state/timers.json")).unwrap()).unwrap();
+    let stamped: Value = serde_json::from_str(&std::fs::read_to_string(fx.dir.join("state/timers.json")).unwrap()).unwrap();
     assert!(stamped["backup"]["last"].as_f64().unwrap() > 1.7e9, "{stamped}");
     drop(fx);
 }
@@ -545,7 +546,7 @@ fn stop_tells_the_caller_what_happened() {
     assert_eq!(code, 409, "{body}");
     assert!(body.contains("was started by another implementation") && body.contains("jobrs-test-"), "{body}");
     // failed: a job of this build whose stop cannot run (systemd forced, no systemctl on the server's PATH) is a 500 that names the cause
-    let empty = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("web").join("empty-path");
+    let empty = common::tmp("web/empty-path");
     std::fs::create_dir_all(&empty).unwrap();
     let fx = Fx::with_env(
         "stop-failed",
@@ -717,15 +718,16 @@ fn request_line_and_header_limits_are_pythons() {
 
 /// A server whose HOME is a scratch folder and whose Claude Code installer is a stub script (the real installer never runs here).
 fn setup_fx(name: &str, installer_body: &str) -> (Fx, PathBuf, String) {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("web").join(format!("{name}-home"));
-    let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("web/{name}-home"));
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("installer.sh");
     std::fs::write(&script, format!("#!/bin/sh\n{installer_body}\n")).unwrap();
     let url = format!("file://{}", script.display());
     let home = dir.display().to_string();
-    let fx = Fx::with_env(name, |_| {}, &[("HOME", home.as_str()), ("PATH", "/usr/bin:/bin"), ("JOB_SETUP_INSTALLER_URL", url.as_str())]);
-    (fx, dir, url)
+    let mut fx = Fx::with_env(name, |_| {}, &[("HOME", home.as_str()), ("PATH", "/usr/bin:/bin"), ("JOB_SETUP_INSTALLER_URL", url.as_str())]);
+    let path = dir.to_path_buf();
+    fx.extra.push(dir);
+    (fx, path, url)
 }
 
 fn setup_post(fx: &Fx, host: Option<&str>, origin: Option<&str>, requested_by: bool, body: &str) -> (u16, String) {
@@ -822,9 +824,8 @@ fn a_failed_setup_install_shows_the_last_line_of_its_log() {
 
 /// A fake `nvidia-smi` first on the server's PATH. It answers from the file `mode`: `good` prints one GPU, anything else
 /// sleeps 6 s, longer than the 4 s a reading may take.
-fn fake_smi(name: &str, mode: &str) -> (PathBuf, String) {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("web-smi").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
+fn fake_smi(name: &str, mode: &str) -> (common::Tmp, String) {
+    let dir = common::tmp(format!("web-smi/{name}"));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("mode"), mode).unwrap();
     let smi = dir.join("nvidia-smi");
@@ -839,7 +840,7 @@ fn fake_smi(name: &str, mode: &str) -> (PathBuf, String) {
 
 #[test]
 fn a_slow_nvidia_smi_leaves_the_status_up_and_names_the_cause() {
-    let (_, path) = fake_smi("slow", "slow");
+    let (_smi, path) = fake_smi("slow", "slow");
     let fx = Fx::with_env("smi_slow", |_| {}, &[("PATH", path.as_str())]);
     let st = fx.status(); // asserts 200
     assert_eq!(st["machine"]["gpu"], Value::Null, "{}", st["machine"]);
@@ -851,7 +852,8 @@ fn a_slow_nvidia_smi_leaves_the_status_up_and_names_the_cause() {
 
 #[test]
 fn the_status_holds_one_disk_warning_while_a_disk_is_under_the_line() {
-    let free = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("disk_warn_free");
+    let dir = common::tmp("web/disk_warn_line");
+    let free = dir.join("free");
     std::fs::write(&free, "54G").unwrap();
     let path = free.display().to_string();
     let fx = Fx::with_env("disk_warn", |_| {}, &[("JOB_DISK_WARN", "55G"), ("JOBRS_TEST_FREE", path.as_str())]);
@@ -871,7 +873,8 @@ fn the_status_holds_one_disk_warning_while_a_disk_is_under_the_line() {
 
 #[test]
 fn a_disk_warning_is_one_waiting_item_that_no_route_dismisses() {
-    let free = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("disk_item_free");
+    let dir = common::tmp("web/disk_item_line");
+    let free = dir.join("free");
     std::fs::write(&free, "54G").unwrap();
     let path = free.display().to_string();
     let fx = Fx::with_env("disk_item", |_| {}, &[("JOB_DISK_WARN", "55G"), ("JOBRS_TEST_FREE", path.as_str())]);

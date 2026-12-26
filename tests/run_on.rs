@@ -82,11 +82,9 @@ esac
 "#;
 
 /// The stand-in `ssh` and the machine's `pixi`, written once per test process.
-fn shared_bin() -> PathBuf {
-    static BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    BIN.get_or_init(|| {
-        let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("run_on").join(format!("bin-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+fn shared_bin() -> std::sync::Arc<common::Tmp> {
+    static BIN: std::sync::Mutex<std::sync::Weak<common::Tmp>> = std::sync::Mutex::new(std::sync::Weak::new());
+    common::shared_tmp(&BIN, "run_on-bin", |d| {
         let files = [
             ("ssh", "#!/bin/bash\nwhile [ \"$1\" = -o ]; do shift 2; done\nexport HOME=\"$(cat \"$(dirname \"$0\")/homes/$1\")\"; shift\n[ ! -e \"$HOME/no_link\" ] || { echo 'ssh: connect to host: No route to host' >&2; exit 255; }\nif [ -e \"$HOME/unkillable\" ]; then kill() { :; }; export -f kill; fi\nexec bash -c \"$*\"\n"),
             ("pixi", PIXI),
@@ -94,9 +92,7 @@ fn shared_bin() -> PathBuf {
         for (name, body) in files {
             job::core::exe::write_exe(&d.join(name), body, 0o755).unwrap();
         }
-        d
     })
-    .clone()
 }
 
 struct Fx {
@@ -110,13 +106,14 @@ struct Fx {
     ids: Vec<String>,
     /// Variables set on every command of this fixture, over the common ones.
     env: Vec<(&'static str, String)>,
+    _dir: common::Tmp,
+    _shared: std::sync::Arc<common::Tmp>,
 }
 
 impl Fx {
     fn new(name: &str) -> Fx {
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("run_on").join(format!("{name}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("run_on/{name}-{}-{n}", std::process::id()));
         let (state, repo, remote, out, bare) = (dir.join("state"), dir.join("proj"), dir.join("remote"), dir.join("out"), dir.join("bare.git"));
         for d in [&state, &remote] {
             std::fs::create_dir_all(d).unwrap();
@@ -130,7 +127,7 @@ impl Fx {
         std::fs::write(shared.join("homes").join(&alias), remote.display().to_string()).unwrap();
         std::fs::create_dir_all(remote.join(".pixi/bin")).unwrap();
         std::os::unix::fs::symlink(shared.join("pixi"), remote.join(".pixi/bin/pixi")).unwrap();
-        let bin = shared;
+        let bin = shared.to_path_buf();
         // the project repo with one pushed commit, and the machine's first code folder at that commit
         sh(&dir, "git", &["init", "-q", "--bare", bare.to_str().unwrap()]);
         sh(&dir, "git", &["init", "-q", "-b", "main", repo.to_str().unwrap()]);
@@ -157,7 +154,7 @@ impl Fx {
         let cfg = dir.join("machines.toml");
         // the waits of an environment's install, short for the tests
         std::fs::write(&cfg, format!("[node1]\nssh = \"{alias}\"\nroot = \"~/w\"\nenv = {{ JOB_ENV_BEAT = \"1\", JOB_ENV_POLL = \"1\", JOB_ENV_STALE = \"4\" }}\n")).unwrap();
-        Fx { state, repo, remote, out, bin, cfg, pushed, ids: vec![], env: vec![] }
+        Fx { state, repo, remote, out, bin, cfg, pushed, ids: vec![], env: vec![], _dir: dir, _shared: shared }
     }
 
     fn cmd(&self, args: &[&str]) -> Command {

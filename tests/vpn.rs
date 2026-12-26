@@ -25,9 +25,8 @@ fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64()
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("vpn").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
+fn scratch(name: &str) -> common::Tmp {
+    let dir = common::tmp(format!("vpn/{name}"));
     std::fs::create_dir_all(dir.join("state")).unwrap();
     dir
 }

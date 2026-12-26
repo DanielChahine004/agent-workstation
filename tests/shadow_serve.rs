@@ -22,9 +22,8 @@ const HELD: &str = "0101-000001-aaaa";
 const RUNNING: &str = "0101-000002-bbbb";
 const DONE: &str = "0101-000003-cccc";
 
-fn scratch(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("shadow_serve").join(name);
-    let _ = std::fs::remove_dir_all(&d);
+fn scratch(name: &str) -> common::Tmp {
+    let d = common::tmp(format!("shadow_serve/{name}"));
     std::fs::create_dir_all(&d).unwrap();
     d
 }

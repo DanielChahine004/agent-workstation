@@ -1,6 +1,8 @@
 //! The files the gauges write (`plan_usage.json`, its history, `token_ledger.json`, `usage.json`) are the
 //! files Python writes: compat/state/check_state.py validates each against the schema recorded from Python's own files.
 
+mod common;
+
 use job::web::plan::claude::{Claude, Login};
 use job::web::plan::ledger::Ledger;
 use job::web::plan::poll::PlanUsage;
@@ -30,8 +32,7 @@ impl Claude for Fake {
 
 #[test]
 fn every_file_the_gauges_write_validates_against_pythons_schemas() {
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("plan-state-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = common::tmp(format!("plan-state-{}", std::process::id()));
     let st = root.join("state");
     std::fs::create_dir_all(&st).unwrap();
     let now = job::core::when::now();

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 struct Fx {
     server: Child,
     port: u16,
-    dir: PathBuf,
+    dir: common::Tmp,
 }
 
 fn voice_src() -> PathBuf {
@@ -22,7 +22,7 @@ fn voice_src() -> PathBuf {
 }
 
 fn run_job(env: &[(String, String)], args: &[&str]) -> (bool, String, String) {
-    let o = common::job(std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))).args(args).envs(env.to_vec()).output().expect("run job");
+    let o = common::job(std::path::Path::new("/named-by-env")).args(args).envs(env.to_vec()).output().expect("run job");
     (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
 }
 
@@ -35,9 +35,8 @@ impl Fx {
             .collect()
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("voiceapp").join(name);
-        let _ = std::fs::remove_dir_all(&dir);
+    fn scratch(name: &str) -> common::Tmp {
+        let dir = common::tmp(format!("voiceapp/{name}"));
         std::fs::create_dir_all(dir.join("state")).unwrap();
         dir
     }

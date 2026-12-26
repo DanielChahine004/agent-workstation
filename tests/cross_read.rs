@@ -3,19 +3,19 @@
 //! Ignored by default because it needs Python's `job.py`: run with
 //! `JOB_PY=<path to job.py> cargo test --test cross_read -- --ignored`.
 
+mod common;
+
 use job::core::record::JobRecord;
 use job::core::state::{self, State};
 use job::core::when;
-use std::path::PathBuf;
 use std::process::Command;
 
 fn job_py() -> String {
     std::env::var("JOB_PY").expect("set JOB_PY to the path of Python's job.py to run the cross-read tests")
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
+fn scratch(name: &str) -> common::Tmp {
+    let d = common::tmp(format!("{name}-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }

@@ -16,16 +16,16 @@ fn job_py() -> String {
 struct Fx {
     state: PathBuf,
     work: PathBuf,
+    _dir: common::Tmp,
 }
 
 impl Fx {
     fn new(name: &str) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli_cross").join(format!("{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("cli_cross/{name}-{}", std::process::id()));
         let (state, work) = (dir.join("state"), dir.join("work"));
         std::fs::create_dir_all(&state).unwrap();
         std::fs::create_dir_all(&work).unwrap();
-        Fx { state, work }
+        Fx { state, work, _dir: dir }
     }
 
     fn env(&self, c: &mut Command) {

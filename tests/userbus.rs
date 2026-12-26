@@ -8,12 +8,12 @@ use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 struct Fx {
-    dir: PathBuf,
+    dir: common::Tmp,
 }
 
 impl Fx {
     fn new(name: &str) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("userbus").join(format!("{name}-{}", std::process::id()));
+        let dir = common::tmp(format!("userbus/{name}-{}", std::process::id()));
         if dir.exists() {
             std::fs::remove_dir_all(&dir).unwrap();
         }

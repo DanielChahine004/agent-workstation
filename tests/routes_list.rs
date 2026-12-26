@@ -2,6 +2,8 @@
 //! example with something other than the router's own "no such route" answer; (2) every path the router's source names is in
 //! the table. A dropped route or an unlisted new route fails here.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::web::http::Req;
@@ -16,9 +18,8 @@ use std::sync::Arc;
 const UNPROBED: [&str; 1] = ["/api/shot/<session>/<image>"];
 const JOB: &str = "0101-100000-aaa1";
 
-fn app(name: &str) -> Arc<App> {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("routes_list").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
+fn app(name: &str) -> (Arc<App>, common::Tmp) {
+    let dir = common::tmp(format!("routes_list/{name}"));
     std::fs::create_dir_all(dir.join("state/jobs")).unwrap();
     // one finished job, so the job buttons reach their handler (an unknown job answers like an unrouted path)
     let rec = serde_json::json!({"id": JOB, "state": "done", "submitted": 1.0, "name": "fixture", "cmd": "true", "project": "p"});
@@ -31,9 +32,9 @@ fn app(name: &str) -> Arc<App> {
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}\"]\n", dir.display());
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-    let app = Arc::new(App::new(Ctx::with_config(cfg, dir)));
+    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.to_path_buf())));
     app.docs.load().unwrap(); // `serve` loads the project docs before it answers
-    app
+    (app, dir)
 }
 
 fn ask(app: &Arc<App>, method: &str, target: &str, body: &str) -> (u16, String) {
@@ -54,7 +55,7 @@ fn unrouted(method: &str, code: u16, body: &str) -> bool {
 
 #[test]
 fn every_listed_route_is_served() {
-    let a = app("served");
+    let (a, _dir) = app("served");
     let mut missing = vec![];
     for r in ROUTES.iter().filter(|r| !UNPROBED.contains(&r.path)) {
         let (code, body) = ask(&a, r.method, r.example, r.probe);
@@ -67,7 +68,7 @@ fn every_listed_route_is_served() {
 
 #[test]
 fn the_unrouted_answer_is_what_the_check_looks_for() {
-    let a = app("unrouted");
+    let (a, _dir) = app("unrouted");
     for (m, t) in [("GET", "/api/no-such-route"), ("POST", "/api/no-such-route")] {
         let (c, b) = ask(&a, m, t, "");
         assert!(unrouted(m, c, &b), "{m} {t}: {c} {b}");
@@ -113,7 +114,7 @@ fn every_path_the_router_names_is_listed() {
 
 #[test]
 fn the_endpoint_answers_the_table() {
-    let a = app("endpoint");
+    let (a, _dir) = app("endpoint");
     let (c, b) = ask(&a, "GET", "/api/routes", "");
     assert_eq!(c, 200, "{b}");
     let v: Value = serde_json::from_str(&b).unwrap();

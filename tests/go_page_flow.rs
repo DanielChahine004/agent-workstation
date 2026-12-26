@@ -3,6 +3,8 @@
 //! `X-Page-Token`, `Sec-Fetch-Site: same-origin` and the hash of what the card showed), press New, and a replay is refused. The
 //! launcher is a recorder: no Claude, tmux or cmd.exe starts.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::gocard::{shown_hash, Hooks, Store};
@@ -15,16 +17,16 @@ use std::sync::{Arc, Mutex};
 struct Flow {
     app: Arc<App>,
     launched: Arc<Mutex<Vec<Value>>>,
+    _dir: common::Tmp,
 }
 
 fn flow(name: &str) -> Flow {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("go_page_flow").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp(format!("go_page_flow/{name}"));
     std::fs::create_dir_all(dir.join("state")).unwrap();
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}\"]\n", dir.display());
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-    let mut app = App::new(Ctx::with_config(cfg, dir.clone()));
+    let mut app = App::new(Ctx::with_config(cfg, dir.to_path_buf()));
     let launched: Arc<Mutex<Vec<Value>>> = Arc::default();
     let l = Arc::clone(&launched);
     app.go_hooks = Hooks {
@@ -34,7 +36,7 @@ fn flow(name: &str) -> Flow {
         }),
         watch: Box::new(|_| {}),
     };
-    Flow { app: Arc::new(app), launched }
+    Flow { app: Arc::new(app), launched, _dir: dir }
 }
 
 impl Flow {

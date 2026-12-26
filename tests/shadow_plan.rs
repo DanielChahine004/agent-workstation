@@ -1,6 +1,8 @@
 //! Shadow mode and the Claude plan gauges (stage 5, part F): with the process-wide shadow flag set, the gauges write nothing, start no
 //! `claude -p /usage` and no sign-in, and read the files Python's live server writes. One test in its own process: the flag cannot be cleared.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::state;
 use job::web::http::Req;
@@ -40,8 +42,7 @@ fn json_of(o: &job::web::http::Out) -> Value {
 
 #[test]
 fn the_gauges_write_nothing_and_run_no_command_that_changes_state_in_shadow_mode() {
-    let root: PathBuf = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("shadow-plan-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = common::tmp(format!("shadow-plan-{}", std::process::id()));
     let (st, bin) = (root.join("state"), root.join("bin"));
     for d in [st.join("plan-usage"), bin.clone(), root.join("claude/projects"), root.join("Code"), root.join("opt")] {
         std::fs::create_dir_all(d).unwrap();

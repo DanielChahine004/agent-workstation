@@ -15,9 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
 
-fn scratch(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("tree").join(name);
-    let _ = std::fs::remove_dir_all(&d);
+fn scratch(name: &str) -> common::Tmp {
+    let d = common::tmp(format!("tree/{name}"));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -143,7 +142,7 @@ fn refused(dir: &Path, args: &[&str], want: &str) {
     assert_eq!(std::fs::read(&path).ok(), before, "{args:?} changed the file");
 }
 
-fn repo(name: &str) -> PathBuf {
+fn repo(name: &str) -> common::Tmp {
     let d = scratch(name);
     assert!(Command::new("git").args(["init", "-q"]).current_dir(&d).status().unwrap().success());
     std::fs::create_dir_all(d.join("sub")).unwrap();
@@ -329,7 +328,7 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// `<home>/Code` with: a (repo: tree, Objective), a-wt (worktree of a), b (tree, no Objective), c (no tree, Objective), a hidden
 /// folder and a plain file.
-fn projects(name: &str) -> PathBuf {
+fn projects(name: &str) -> common::Tmp {
     let home = scratch(name);
     let code = home.join("Code");
     for p in ["a", "b", "c", ".hidden"] {
@@ -463,7 +462,7 @@ fn answered(extra: &[&'static str]) -> Vec<&'static str> {
 }
 
 /// A repo with an open step `c`, one commit and the records of a done, a failed and a held job; gives the commit.
-fn evidence_repo(name: &str) -> (PathBuf, String) {
+fn evidence_repo(name: &str) -> (common::Tmp, String) {
     let d = repo(name);
     put_tree(&d, &[root(), child(json!({}))]);
     git(&d, &["init", "-q"]);
@@ -538,7 +537,7 @@ fn an_old_tree_lists_and_names_the_answers_with_no_evidence() {
 
 #[test]
 fn the_tree_api_adds_each_steps_facts() {
-    let (a, demo) = app("routes-facts");
+    let (a, demo, _dir) = app("routes-facts");
     record(&demo.parent().unwrap().join("state"), DONE, json!({"state": "done", "step": "c", "project": "demo", "cwd": demo.display().to_string(), "ended": 1_790_003_600.0}));
     let (code, b) = ask(&a, "GET", "/api/tree/demo", "");
     assert_eq!(code, 200, "{b}");
@@ -632,7 +631,7 @@ fn only_an_answer_to_the_steps_question_is_evidence() {
 
 #[test]
 fn an_unproven_answer_is_named_everywhere_and_may_still_be_edited() {
-    let (a, demo) = app("routes-unproven");
+    let (a, demo, _dir) = app("routes-unproven");
     std::fs::write(demo.join("plan/tree.jsonl"), file(&[root(), child(json!({"state": "dead", "runs": ["gone"], "wait": "Which?"}))])).unwrap();
     let (code, b) = ask(&a, "GET", "/api/tree/demo", "");
     assert_eq!(code, 200, "{b}");
@@ -649,7 +648,7 @@ fn an_unproven_answer_is_named_everywhere_and_may_still_be_edited() {
 
 #[test]
 fn a_record_that_cannot_be_read_or_dated_is_named() {
-    let (a, demo) = app("routes-bad-record");
+    let (a, demo, _dir) = app("routes-bad-record");
     let state = demo.parent().unwrap().join("state");
     record(&state, DONE, json!({"state": "done", "step": "c", "cwd": demo.display().to_string(), "submitted": 1e18}));
     std::fs::write(state.join("jobs/0101-100000-bbbb.json"), "{bad").unwrap();
@@ -666,7 +665,7 @@ fn a_record_that_cannot_be_read_or_dated_is_named() {
 
 #[test]
 fn a_running_job_is_active_now() {
-    let (a, demo) = app("routes-running");
+    let (a, demo, _dir) = app("routes-running");
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
     record(&demo.parent().unwrap().join("state"), DONE, json!({"state": "running", "step": "c", "cwd": demo.display().to_string(), "submitted": now - 7200.0, "started": now - 7200.0}));
     let (_, b) = ask(&a, "GET", "/api/tree/demo", "");
@@ -699,7 +698,8 @@ fn a_reason_stored_as_a_plain_string_still_loads() {
 
 // ---------- routes
 
-fn app(name: &str) -> (Arc<App>, PathBuf) {
+/// The third value is the folder the demo project lies in.
+fn app(name: &str) -> (Arc<App>, PathBuf, common::Tmp) {
     let dir = scratch(name);
     let demo = dir.join("demo");
     std::fs::create_dir_all(demo.join("plan")).unwrap();
@@ -708,9 +708,9 @@ fn app(name: &str) -> (Arc<App>, PathBuf) {
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}\"]\n", dir.display());
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-    let app = Arc::new(App::new(Ctx::with_config(cfg, dir)));
+    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.to_path_buf())));
     app.docs.load().unwrap();
-    (app, demo)
+    (app, demo, dir)
 }
 
 fn ask_as(app: &Arc<App>, method: &str, target: &str, body: &str, from_page: bool) -> (u16, String) {
@@ -739,7 +739,7 @@ fn ask(app: &Arc<App>, method: &str, target: &str, body: &str) -> (u16, String) 
 
 #[test]
 fn routes_read() {
-    let (a, demo) = app("routes-read");
+    let (a, demo, _dir) = app("routes-read");
     let (c, b) = ask(&a, "GET", "/api/tree/demo", "");
     assert_eq!(c, 200, "{b}");
     let v: Value = serde_json::from_str(&b).unwrap();
@@ -762,7 +762,7 @@ fn routes_read() {
 
 #[test]
 fn routes_approve_and_answer() {
-    let (a, demo) = app("routes-write");
+    let (a, demo, _dir) = app("routes-write");
     let before = lines(&demo);
     // not the page: refused, nothing written
     assert_eq!(ask_as(&a, "POST", "/api/tree/demo/step/p/approve", "", false).0, 403);
@@ -794,7 +794,7 @@ fn routes_approve_and_answer() {
 
 #[test]
 fn an_approve_keeps_a_change_made_while_it_waited_for_the_lock() {
-    let (a, demo) = app("routes-lock");
+    let (a, demo, _dir) = app("routes-lock");
     let lock = FileLock::acquire_dir(&demo.join("plan")).unwrap();
     let t = std::thread::spawn(move || ask(&a, "POST", "/api/tree/demo/step/p/approve", "").0);
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -810,7 +810,7 @@ fn an_approve_keeps_a_change_made_while_it_waited_for_the_lock() {
 
 #[test]
 fn a_write_leaves_no_lock_file_in_plan() {
-    let (a, demo) = app("routes-nolock");
+    let (a, demo, _dir) = app("routes-nolock");
     assert_eq!(ask(&a, "POST", "/api/tree/demo/step/p/approve", "").0, 200);
     let names: Vec<String> = std::fs::read_dir(demo.join("plan")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(names, vec!["tree.jsonl".to_string()], "only the tree file is in plan/");
@@ -964,7 +964,7 @@ fn revises_names_a_step_and_shows_both_ways() {
 
 #[test]
 fn the_tree_api_says_who_revised_a_step() {
-    let (a, demo) = app("routes-revised");
+    let (a, demo, _dir) = app("routes-revised");
     std::fs::write(demo.join("plan/tree.jsonl"), file(&[root(), child(json!({"revises": ["r"]}))])).unwrap();
     let (c, b) = ask(&a, "GET", "/api/tree/demo/step/r", "");
     assert_eq!(c, 200, "{b}");

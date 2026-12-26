@@ -17,7 +17,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 // ------------------------------------------------------------------------------------------------ the stub GitHub
@@ -106,15 +106,11 @@ fn script(name: &str, format: &str) -> Vec<u8> {
 // ------------------------------------------------------------------------------------------------ scratch machines
 
 /// This build without its debug information (a debug build is 190 MB, and several tests hold copies in memory): made once.
-fn lean_build() -> &'static Path {
-    static P: OnceLock<PathBuf> = OnceLock::new();
-    P.get_or_init(|| {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("versions-lean");
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join(format!("job-{}", std::process::id()));
-        let o = Command::new("strip").arg("-o").arg(&p).arg(common::job_path()).output().expect("strip (binutils) is needed to make the small copy of the build");
+fn lean_build() -> Arc<common::Tmp> {
+    static P: Mutex<Weak<common::Tmp>> = Mutex::new(Weak::new());
+    common::shared_tmp(&P, "versions-lean", |dir| {
+        let o = Command::new("strip").arg("-o").arg(dir.join("job")).arg(common::job_path()).output().expect("strip (binutils) is needed to make the small copy of the build");
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-        p
     })
 }
 
@@ -123,25 +119,26 @@ static SEQ: AtomicU32 = AtomicU32::new(0);
 /// A scratch HOME with a copy of this build installed as `~/.local/bin/job` (as install.sh leaves it) and `job install --dry-run
 /// --kind posix` run from that copy, so `install.json` names the copy. Commands run with the build under test (`common::job_path`).
 struct Machine {
-    dir: PathBuf,
+    dir: common::Tmp,
     home: PathBuf,
     repo: String,
+    /// Held so that the small copy is made once for the machines alive together.
+    lean: Arc<common::Tmp>,
 }
 
 impl Machine {
     fn new(name: &str) -> Machine {
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("versions").join(format!("{name}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("versions/{name}-{}-{n}", std::process::id()));
         let home = dir.join("home");
         std::fs::create_dir_all(home.join(".local/bin")).unwrap();
         stub();
-        Machine { dir, home, repo: format!("{name}{n}/main") }
+        Machine { dir, home, repo: format!("{name}{n}/main"), lean: lean_build() }
     }
 
     fn install_copy(&self) -> PathBuf {
         let p = self.home.join(".local/bin/job");
-        job::core::exe::write_exe(&p, std::fs::read(lean_build()).unwrap(), 0o755).unwrap();
+        job::core::exe::write_exe(&p, std::fs::read(self.lean.join("job")).unwrap(), 0o755).unwrap();
         p
     }
 
@@ -200,7 +197,6 @@ impl Drop for Machine {
         for (pid, _) in &left {
             unsafe { libc::kill(*pid, libc::SIGKILL) };
         }
-        let _ = std::fs::remove_dir_all(&self.dir);
         if !left.is_empty() && !std::thread::panicking() {
             panic!("still running after the test: {left:?}");
         }
@@ -591,7 +587,7 @@ fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
 fn an_installed_dashboard_switches_to_another_version_and_back_and_answers_with_it() {
     let m = Machine::new("e2e");
     // the "release" is this build itself, so the new dashboard really runs
-    let build = std::fs::read(lean_build()).unwrap();
+    let build = std::fs::read(lean_build().join("job")).unwrap();
     m.publish(&[("v0.1.0", "2026-01-01", "First", &build), ("v0.2.0", "2026-02-01", "Second", &build)]);
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let copy = m.install_copy();
@@ -846,7 +842,7 @@ fn the_systemd_install_switches_rolls_back_and_kills_a_hung_dashboard() {
         return;
     }
     let m = Machine::new("systemd");
-    let build = std::fs::read(lean_build()).unwrap();
+    let build = std::fs::read(lean_build().join("job")).unwrap();
     // v0.3.0 starts, then ignores SIGTERM and never answers: systemd must wait its stop timeout, then SIGKILL
     let hung = b"#!/bin/sh\ncase \"$1\" in --version) echo job 9 ;; --state-format) echo 1 ;; use) echo 'usage: job use' ;; *) trap '' TERM; while :; do sleep 1; done ;; esac\n";
     m.publish(&[("v0.2.0", "2026-02-01", "good", &build), ("v0.3.0", "2026-03-01", "hangs", hung)]);
@@ -895,14 +891,14 @@ fn a_dashboard_that_ignores_sigterm_is_killed_and_the_rollback_still_starts_the_
 #[test]
 fn a_switch_whose_process_died_is_rolled_back_by_the_next_switch_and_not_called_restarting() {
     let m = Machine::new("deadpending");
-    let build = std::fs::read(lean_build()).unwrap();
+    let build = std::fs::read(lean_build().join("job")).unwrap();
     m.publish(&[("v0.2.0", "2026-02-01", "good", &build)]);
     let (port, guard) = install_posix(&m, &[]);
     let vd = m.versions();
     // a switch that wrote its record, moved the link to a binary that was never checked, and was killed
     let from = vd.join("_local/source/old-00000000/job");
     std::fs::create_dir_all(from.parent().unwrap()).unwrap();
-    job::core::exe::write_exe(&from, std::fs::read(lean_build()).unwrap(), 0o755).unwrap();
+    job::core::exe::write_exe(&from, std::fs::read(lean_build().join("job")).unwrap(), 0o755).unwrap();
     let to = vd.join("x/y/v9.9.9/job");
     std::fs::create_dir_all(to.parent().unwrap()).unwrap();
     job::core::exe::write_exe(&to, script("v9.9.9", "1"), 0o755).unwrap();
@@ -935,7 +931,7 @@ fn a_pending_switch_to_the_running_binary_is_cleared_at_start_of_the_server() {
 #[test]
 fn a_request_waits_a_few_seconds_for_another_switch_and_then_says_so() {
     let m = Machine::new("lockwait");
-    let build = std::fs::read(lean_build()).unwrap();
+    let build = std::fs::read(lean_build().join("job")).unwrap();
     m.publish(&[("v0.2.0", "2026-02-01", "good", &build)]);
     let (port, guard) = install_posix(&m, &[]);
     std::fs::create_dir_all(m.versions()).unwrap();
@@ -953,7 +949,7 @@ fn a_request_waits_a_few_seconds_for_another_switch_and_then_says_so() {
 #[test]
 fn a_relative_link_with_dotdot_switches_and_previous_is_not_rolled_back() {
     let m = Machine::new("dotdot");
-    let build = std::fs::read(lean_build()).unwrap();
+    let build = std::fs::read(lean_build().join("job")).unwrap();
     m.publish(&[("v0.2.0", "2026-02-01", "good", &build)]);
     let (port, guard) = install_posix(&m, &[("JOB_VERIFY_S", "20")]);
     let real = m.home.join(".local/real/job");

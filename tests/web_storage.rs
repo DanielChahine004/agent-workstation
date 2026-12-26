@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 struct Server {
     child: Child,
     port: u16,
+    _dir: common::Tmp,
 }
 
 impl Server {
     fn start(name: &str) -> (Server, PathBuf) {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("web-storage").join(name);
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("web-storage/{name}"));
         for d in ["state/jobs", "state/logs", "state/env", "state/progress", "Code/alpha", "Code/.hidden", "opt/geant4/install/lib/cmake/Geant4"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
@@ -41,7 +41,8 @@ impl Server {
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut first).expect("the server prints its address");
         let port: u16 = first.trim().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("no port in {first:?}"));
         assert_ne!(port, 8765);
-        (Server { child, port }, dir)
+        let path = dir.to_path_buf();
+        (Server { child, port, _dir: dir }, path)
     }
 
     fn call(&self, method: &str, path: &str) -> (u16, String) {

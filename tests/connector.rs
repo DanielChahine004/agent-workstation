@@ -3,6 +3,8 @@
 //! (compat/http/golden/dropped/093-125, recorded from Python main 5223754, and `connector.py` read by hand); `compat/http/rust_compare.py`
 //! compares the same routes against those files byte for byte, these tests pin the rules one by one.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::web::connector::{file_get, file_list, transcript_reply, FileOut};
@@ -36,20 +38,19 @@ impl Deliver for Rec {
 
 struct Fx {
     app: Arc<App>,
-    dir: PathBuf,
+    dir: common::Tmp,
     rec: Arc<Rec>,
 }
 
 fn fx(name: &str) -> Fx {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("connector").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp(format!("connector/{name}"));
     std::fs::create_dir_all(dir.join("state")).unwrap();
     std::fs::create_dir_all(dir.join("Code")).unwrap();
     std::fs::write(dir.join("roster.md"), "| Session title | Responsible | Message when |\n|---|---|---|\n| Alpha | a | b |\n").unwrap();
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\n", dir.display());
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.clone())));
+    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.to_path_buf())));
     let rec = Arc::new(Rec(Mutex::new(vec![])));
     app.docs.load().unwrap(); // `serve` loads the project docs before it answers; the chat path reads them
     app.nudge.set_deliver(rec.clone());
@@ -427,10 +428,9 @@ fn b64_len(bytes: usize) -> usize {
 #[test]
 fn a_plan_picture_over_the_limit_is_scaled_down_to_a_jpeg_that_fits() {
     // a made-up noise picture (noise does not compress): over the limit as a PNG and wider than 1000 px, so the scaler must act
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("connector").join("picture_scaling");
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp("connector/picture_scaling");
     std::fs::create_dir_all(&dir).unwrap();
-    let root = dir.as_path();
+    let root = &*dir;
     let (w, h) = (1100u32, 300u32);
     let mut x: u32 = 12345;
     let noise: Vec<u8> = (0..w * h * 3).map(|_| { x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (x >> 24) as u8 }).collect();

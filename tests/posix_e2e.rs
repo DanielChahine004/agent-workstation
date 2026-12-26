@@ -31,15 +31,14 @@ struct Fx {
     state: State,
     be: Posix,
     ids: Vec<String>,
+    dir: common::Tmp,
 }
 
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
 impl Fx {
     fn new(name: &str) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e-posix").join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = common::tmp(format!("e2e-posix/{name}"));
         let home = std::env::var("HOME").unwrap();
         let state_dir = dir.join("state");
         let cfg_file = dir.join("config.toml"); // not written: a missing file means defaults
@@ -56,7 +55,7 @@ impl Fx {
         let state = cfg.state();
         state.ensure_dirs().unwrap();
         let be = Posix::new(cfg, cfg_file, PathBuf::from(common::job_path()), PREFIX);
-        Fx { state, be, ids: vec![] }
+        Fx { state, be, ids: vec![], dir }
     }
 
     /// A new job record and env file, as `job run` writes them (state `starting`), not launched yet.
@@ -217,7 +216,7 @@ fn stop_while_waiting_for_a_dependency() {
 fn a_pause_that_comes_before_the_command_exists_still_stops_it() {
     let mut fx = Fx::new("pause_early");
     let r = fx.submit("sleep 300", json!({}));
-    let shim = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e-posix/pause_early/shim");
+    let shim = fx.dir.join("shim");
     std::fs::create_dir_all(&shim).unwrap();
     job::core::exe::write_exe(&shim.join("git"), "#!/bin/sh\nsleep 2\nexit 1\n", 0o755).unwrap();
     let hook = ensure_pyhook(&fx.state).unwrap();
@@ -350,7 +349,7 @@ fn a_missing_working_directory_is_a_refused_start() {
 fn a_runner_that_ends_at_once_is_an_error_and_the_record_does_not_stay_live() {
     let mut fx = Fx::new("not_taken");
     // `true _exec ID` exits at once, so no runner ever takes over the record
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e-posix").join("not_taken");
+    let dir = &fx.dir;
     let cfg = Config::parse(None, "t", &|n| match n {
         "HOME" => Some(std::env::var("HOME").unwrap()),
         "JOBS_STATE" => Some(dir.join("state").display().to_string()),
@@ -409,7 +408,7 @@ fn readings_of_a_running_job_and_of_the_jobs_slice() {
 #[test]
 fn processes_the_command_orphans_stay_in_the_tree_and_die_with_the_job() {
     let mut fx = Fx::new("orphans");
-    let pidfile = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e-posix").join("orphans").join("orphan.pid");
+    let pidfile = fx.dir.join("orphan.pid");
     // setsid: the orphan leaves the command's process group, so only the runner's cleanup can end it
     let cmd = format!("(setsid sleep 300 & echo $! > {}); echo made; sleep 1; echo end", pidfile.display());
     let id = fx.start(&cmd, json!({}));
@@ -514,7 +513,7 @@ fn finding_2_memory_shared_after_a_fork_counts_once() {
     let mut fx = Fx::new("pss");
     // the parent holds 400 MB; 4 children share it copy-on-write; --mem 1G. Per-process anon memory adds up to 2 GB.
     let script = "import os, time\nb = b'x' * (400 * 1024 * 1024)\nkids = []\nfor _ in range(4):\n    pid = os.fork()\n    if pid == 0:\n        time.sleep(4)\n        os._exit(0)\n    kids.append(pid)\nfor k in kids:\n    os.waitpid(k, 0)\n";
-    let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e-posix").join("pss").join("fork.py");
+    let file = fx.dir.join("fork.py");
     std::fs::write(&file, script).unwrap();
     let id = fx.start(&format!("python3 {}", file.display()), json!({"mem_limit": "1G"}));
     let r = fx.ended(&id);

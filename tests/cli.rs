@@ -20,6 +20,7 @@ struct Fx {
     /// This fixture's own unit names: job ids are unique within one state folder only, the user's unit names across all.
     prefix: String,
     ids: Vec<String>,
+    _dir: common::Tmp,
 }
 
 fn text(b: &[u8]) -> String {
@@ -29,14 +30,13 @@ fn text(b: &[u8]) -> String {
 impl Fx {
     fn new(name: &str) -> Fx {
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli").join(format!("{name}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("cli/{name}-{}-{n}", std::process::id()));
         // the project label comes from the folder below a project root, so the fixture owns its root and project, whatever the checkout is called
         let (state, work) = (dir.join("state"), dir.join("code").join(PROJ));
         std::fs::create_dir_all(&state).unwrap();
         std::fs::create_dir_all(&work).unwrap();
         let prefix = format!("jobrs-test-cli-{}-{n}-", std::process::id());
-        Fx { state, work, prefix, ids: vec![] }
+        Fx { state, work, prefix, ids: vec![], _dir: dir }
     }
 
     fn cmd(&self, args: &[&str]) -> Command {

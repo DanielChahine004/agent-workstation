@@ -5,7 +5,6 @@ mod common;
 
 use serde_json::{json, Value};
 use std::io::Write;
-use std::path::PathBuf;
 use std::process::{Output, Stdio};
 
 const SID: &str = "11111111-2222-4333-8444-555555555555";
@@ -31,13 +30,12 @@ print(json.dumps({"type": "result", "is_error": False, "total_cost_usd": 0.25, "
 "#;
 
 struct Fx {
-    dir: PathBuf,
+    dir: common::Tmp,
 }
 
 impl Fx {
     fn new(name: &str) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("loops").join(name);
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("loops/{name}"));
         for d in ["bin", "state", "Code/alpha/plan", "Code/beta"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }

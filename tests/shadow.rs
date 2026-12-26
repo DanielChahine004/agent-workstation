@@ -1,10 +1,11 @@
 //! The shadow write ban. One test in its own process: the flag is process-wide and cannot be cleared.
 
+mod common;
+
 use job::core::record::JobRecord;
 use job::core::state::{self, FileLock, Mode, State};
 use job::core::{Error, Result};
 use std::fs;
-use std::path::PathBuf;
 
 fn rec(id: &str) -> JobRecord {
     JobRecord::parse(&format!(r#"{{"id":"{id}","state":"done","submitted":1.0}}"#)).unwrap()
@@ -12,8 +13,7 @@ fn rec(id: &str) -> JobRecord {
 
 #[test]
 fn shadow_refuses_every_writer_and_changes_nothing() {
-    let dir: PathBuf = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("shadow-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = common::tmp(format!("shadow-{}", std::process::id()));
     let st = State::new(&dir);
     st.ensure_dirs().unwrap();
     let id = "0101-000000-0001";

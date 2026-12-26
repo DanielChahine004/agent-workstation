@@ -1,6 +1,9 @@
 //! The made-up Claude home of `tests/data/agents/`, copied into `/dev/shm` (a path with no tmp, plan or scratch part, which the
 //! Python rules would read as notes), with registry files named by the pids of `sleep` processes this test starts.
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
+
+mod tmp;
+pub use tmp::{shared_tmp, tmp, Tmp};
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};

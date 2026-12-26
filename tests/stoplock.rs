@@ -31,7 +31,7 @@ const STRAYS: usize = 8;
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
 struct Fx {
-    dir: PathBuf,
+    dir: common::Tmp,
     state: State,
     be: Box<dyn Backend>,
     ids: Vec<String>,
@@ -39,7 +39,7 @@ struct Fx {
 
 impl Fx {
     fn new(name: &str, posix: bool) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("stoplock").join(format!("{name}-{}", if posix { "posix" } else { "systemd" }));
+        let dir = common::tmp(format!("stoplock/{name}-{}", if posix { "posix" } else { "systemd" }));
         if dir.exists() {
             std::fs::remove_dir_all(&dir).unwrap();
         }

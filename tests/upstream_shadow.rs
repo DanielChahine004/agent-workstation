@@ -1,6 +1,8 @@
 //! Shadow mode (design section 4) for the upstream watch: nothing writes, nothing is sent. One test in its own process, because the
 //! flag is process-wide and cannot be cleared.
 
+mod common;
+
 use job::web::upstream::ci::{CiJob, CiTriage};
 use job::web::upstream::courier::{Delivery, Unwired};
 use job::web::upstream::ghcli::GhApi;
@@ -39,8 +41,7 @@ fn snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
 
 #[test]
 fn in_shadow_mode_the_upstream_watch_writes_nothing() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("upstream_shadow-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp(format!("upstream_shadow-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("upstream_watch.json"), r#"{"last": null, "items": {}, "news": [{"id": "0123456789ab", "t": 1, "read": false}]}"#).unwrap();
     std::fs::write(dir.join("github.json"), r#"{"needs": [], "waiting": [], "recent": [], "ci": [], "login": "me", "counts": {"needs": 0, "open": {}}}"#).unwrap();

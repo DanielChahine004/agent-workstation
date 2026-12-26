@@ -3,6 +3,8 @@
 //! `~/opt/jobs/tests/test_ci_triage.py` on the logs fetched from GitHub on 17 Dec 2026 (`tests/fixtures/ci/`). No test calls GitHub,
 //! Bugzilla, a ledger or a session: every fetcher is injected.
 
+mod common;
+
 use job::web::upstream::ci::{self, CiJob, CiTriage, LogErr};
 use job::web::upstream::courier::{Courier, Delivery};
 use job::web::upstream::ghcli::GhApi;
@@ -11,12 +13,10 @@ use job::web::upstream::ledger::exp_build_view;
 use job::web::upstream::pr;
 use job::web::upstream::watch::{self, HttpGet, UpstreamWatch};
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-fn scratch(name: &str) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("upstream").join(format!("{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
+fn scratch(name: &str) -> common::Tmp {
+    let d = common::tmp(format!("upstream/{name}-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -101,7 +101,7 @@ type Status = Arc<Mutex<(Delivery, String)>>;
 type HttpFn = Box<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
 struct Rig {
-    dir: PathBuf,
+    dir: common::Tmp,
     jobs: Jobs,
     logs: Logs,
     sent: Arc<Mutex<Vec<String>>>,
@@ -581,7 +581,8 @@ fn a_failed_poll_keeps_the_last_good_state_and_says_why() {
     assert_eq!(st["needs"], good["needs"]);
     assert_eq!(st["ok_at"], good["ok_at"]);
     // no state at all, and the login read fails: the empty state with the error
-    let g3 = GitHub::new(&scratch("poll_fail_empty"), Arc::new(FakeGh::none()), None);
+    let empty = scratch("poll_fail_empty");
+    let g3 = GitHub::new(&empty, Arc::new(FakeGh::none()), None);
     assert!(!g3.poll(now));
     let st = g3.snapshot().1.unwrap();
     assert!(st["error"].as_str().unwrap().contains("unexpected GraphQL call"), "{st}");
@@ -627,7 +628,7 @@ fn pictures_are_fetched_per_stamp_with_a_back_off_and_equal_python() {
     let mut bad = FakeGh::none();
     bad.graphql = Box::new(|_| Err("boom\nsecond line".into()));
     let g = GitHub::new(&dir, Arc::new(bad), None);
-    let mut dir2 = scratch("views_fail");
+    let dir2 = scratch("views_fail");
     std::fs::copy(dir.join("github.json"), dir2.join("github.json")).unwrap();
     let mut bad2 = FakeGh::none();
     bad2.graphql = Box::new(|_| Err("boom\nsecond line".into()));
@@ -639,7 +640,6 @@ fn pictures_are_fetched_per_stamp_with_a_back_off_and_equal_python() {
         assert_eq!(got["error"], want["me/own#2"]["error"], "error at cycle {k}");
         assert_eq!(got["retry_at"], want["me/own#2"]["retry_at"], "retry_at at cycle {k}");
     }
-    dir2.push("x");
 }
 
 // ------------------------------------------------------------------------------------------------ the upstream watch
@@ -750,7 +750,8 @@ fn a_bugzilla_error_names_the_host_in_lower_case_and_keeps_the_reason_not_the_ur
     // connection is '[Errno 111] Connection refused' (both run with python3), where ureq's text starts with the whole request URL
     let list = vec![json!({"kind": "bugzilla", "repo": "b", "number": 5, "url": "https://User@BugZilla.Example.ORG:8080/show_bug.cgi?id=5", "slugs": ["s"]})];
     let down = Arc::new(Http(Box::new(|_| Err("HTTP 500".into())), Mutex::default()));
-    let w = watcher(&scratch("bz-host"), list, FakeGh::none(), down, Arc::new(Courier1(Mutex::default())), None);
+    let host = scratch("bz-host");
+    let w = watcher(&host, list, FakeGh::none(), down, Arc::new(Courier1(Mutex::default())), None);
     let (_, _, errors, _) = w.poll(1_700_000_000.0, &[]).unwrap();
     assert_eq!(errors, ["bugzilla.example.org: HTTP 500"]);
     // a real connection to a port nothing listens on (the port is free: it was bound a moment ago)

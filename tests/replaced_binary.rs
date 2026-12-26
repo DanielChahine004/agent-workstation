@@ -16,14 +16,13 @@ const CONFIG: &str = "mem_cap = \"12G\"\n";
 
 struct Fx {
     backend: &'static str,
-    dir: PathBuf,
+    dir: common::Tmp,
     installed: PathBuf,
 }
 
 impl Fx {
     fn new(name: &str) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("replaced_binary").join(format!("{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("replaced_binary/{name}-{}", std::process::id()));
         for d in ["install", "state", "work"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }

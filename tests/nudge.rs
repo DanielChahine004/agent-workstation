@@ -1,6 +1,8 @@
 //! Nudges, chat replies, parking, the away switch and the status blocks, with the delivery run injected: no test messages a live
 //! session, starts Claude, or touches a state folder other than its own scratch folder under `target/`.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::web::http::Req;
@@ -39,7 +41,7 @@ impl Deliver for Rec {
 
 struct Fx {
     app: Arc<App>,
-    dir: PathBuf,
+    dir: common::Tmp,
     rec: Arc<Rec>,
 }
 
@@ -48,8 +50,7 @@ fn sent_all(_: Side, titles: &[String]) -> Run {
 }
 
 fn fx(name: &str, roster: &str) -> Fx {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("nudge").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp(format!("nudge/{name}"));
     std::fs::create_dir_all(dir.join("state")).unwrap();
     std::fs::write(dir.join("roster.md"), roster).unwrap();
     let toml = format!(
@@ -58,7 +59,7 @@ fn fx(name: &str, roster: &str) -> Fx {
     );
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.clone())));
+    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.to_path_buf())));
     app.docs.load().unwrap(); // `serve` loads the project docs before it answers; the parking reads them
     let rec = Arc::new(Rec { calls: Mutex::new(vec![]), answer: Mutex::new(Box::new(sent_all)) });
     app.nudge.set_deliver(rec.clone());
@@ -710,8 +711,7 @@ fn headless(dir: &Path, exe: &Path, kill_s: f64) -> Headless {
 
 #[test]
 fn the_real_runner_passes_the_prompt_as_one_argument_and_records_the_run() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("nudge").join("runner");
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp("nudge/runner");
     std::fs::create_dir_all(&dir).unwrap();
     let exe = script(&dir, "printf '%s\\n' \"$@\" > \"$0.args\"; pwd > \"$0.cwd\"; echo 'SENT Alpha'; echo oops >&2");
     let h = headless(&dir, &exe, 20.0);
@@ -733,8 +733,7 @@ fn the_real_runner_passes_the_prompt_as_one_argument_and_records_the_run() {
 
 #[test]
 fn the_real_runner_reports_a_nonzero_exit_a_hang_a_missing_program_and_an_unsendable_text() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("nudge").join("runner_fail");
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp("nudge/runner_fail");
     std::fs::create_dir_all(&dir).unwrap();
     let h = headless(&dir, &script(&dir, "echo bad; exit 3"), 20.0);
     assert_eq!(h.run(Side::Wsl, "x", None), Run::Done(3, "bad\n".into()));
@@ -781,8 +780,7 @@ fn the_timer_action_reports_a_nudge_a_skip_and_a_failure() {
 
 #[test]
 fn the_windows_runs_use_nudge_win_cwd_and_fail_naming_it_when_it_is_unset() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("nudge").join("winrun");
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp("nudge/winrun");
     std::fs::create_dir_all(&dir).unwrap();
     let exe = script(&dir, "pwd > \"$0.cwd\"; echo 'SENT Alpha'");
     let mut h = headless(&dir, &exe, 20.0);
@@ -802,8 +800,7 @@ fn the_windows_runs_use_nudge_win_cwd_and_fail_naming_it_when_it_is_unset() {
 
 #[test]
 fn headless_takes_its_windows_folder_from_nudge_win_cwd_not_claude_win_cwd() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("nudge").join("winctx");
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp("nudge/winctx");
     std::fs::create_dir_all(&dir).unwrap();
     let home = dir.display().to_string();
     let env = move |k: &str| match k {
@@ -814,7 +811,7 @@ fn headless_takes_its_windows_folder_from_nudge_win_cwd_not_claude_win_cwd() {
     };
     let cfg = Config::parse(None, "t", &env).unwrap();
     assert_eq!((cfg.claude_win_cwd.as_deref(), cfg.nudge_win_cwd.as_deref()), (Some("/mnt/c/gauges"), Some("/mnt/c/nudges")));
-    let ctx = Ctx::with_config(cfg, dir.clone());
+    let ctx = Ctx::with_config(cfg, dir.to_path_buf());
     assert_eq!(Headless::from_ctx(&ctx).win_cwd.as_deref(), Some("/mnt/c/nudges"));
 }
 

@@ -20,7 +20,7 @@ const ITEM_TASK: &str = "a53add28db7e";
 struct Fx {
     server: Child,
     port: u16,
-    dir: PathBuf,
+    dir: common::Tmp,
 }
 
 impl Fx {
@@ -30,8 +30,7 @@ impl Fx {
 
     /// `setup` runs on the fixture folder before the server starts; the variables it returns replace the fixture's own.
     fn with(name: &str, setup: impl FnOnce(&Path) -> Vec<(&'static str, String)>) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("docs").join(name);
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("docs/{name}"));
         let a = dir.join("code/alpha");
         std::fs::create_dir_all(a.join("plan")).unwrap();
         std::fs::create_dir_all(a.join(".workstation")).unwrap();
@@ -390,8 +389,7 @@ fn a_plan_that_cannot_be_read_is_a_row_with_its_error() {
 #[ignore = "needs the state folder of a Python workstation"]
 fn the_state_files_python_wrote_load() {
     let src = std::env::var("JOBS_STATE_PYTHON").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").expect("HOME is set")).join("opt/jobs/state"));
-    let dst = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("docs").join("pystate");
-    let _ = std::fs::remove_dir_all(&dst);
+    let dst = common::tmp("docs/pystate");
     std::fs::create_dir_all(&dst).unwrap();
     for f in ["doc_track.json", "chat.jsonl", "chat_facts.json", "waiting_done.json"] {
         std::fs::copy(src.join(f), dst.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));

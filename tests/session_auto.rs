@@ -11,25 +11,23 @@ use job::gocard::{shown_hash, Hooks, SgError, Store};
 use job::web::agents_api::auto_sessions;
 use job::web::App;
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 struct Fx {
     app: Arc<App>,
-    dir: PathBuf,
+    dir: common::Tmp,
     launched: Arc<Mutex<Vec<Value>>>,
 }
 
 /// `extra` is added to the config file; `fail` is the launcher's error, if it is to fail.
 fn fx(name: &str, extra: &str, fail: Option<&'static str>) -> Fx {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("session_auto").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp(format!("session_auto/{name}"));
     std::fs::create_dir_all(dir.join("state")).unwrap();
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}\"]\n{extra}", dir.display());
     std::fs::write(dir.join("config.toml"), &toml).unwrap();
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-    let mut app = App::new(Ctx::with_config(cfg, dir.clone()));
+    let mut app = App::new(Ctx::with_config(cfg, dir.to_path_buf()));
     let launched: Arc<Mutex<Vec<Value>>> = Arc::default();
     let l = Arc::clone(&launched);
     app.go_hooks = Hooks {

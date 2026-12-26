@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 static SEQ: AtomicU32 = AtomicU32::new(0);
 
 struct Fx {
-    dir: PathBuf,
+    dir: common::Tmp,
     home: PathBuf,
 }
 
@@ -41,8 +41,7 @@ fn snapshot(root: &Path) -> BTreeMap<String, String> {
 impl Fx {
     fn new(name: &str) -> Fx {
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("install").join(format!("{name}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("install/{name}-{}-{n}", std::process::id()));
         let home = dir.join("home");
         std::fs::create_dir_all(&home).unwrap();
         Fx { dir, home }
@@ -540,7 +539,7 @@ sys.exit(os.waitstatus_to_exitcode(st))
 
 #[test]
 fn version_flag_prints_the_version() {
-    let o = common::job_in_home(Path::new(env!("CARGO_TARGET_TMPDIR"))).arg("--version").output().unwrap();
+    let o = common::job_in_home(&common::tmp("install/version")).arg("--version").output().unwrap();
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert_eq!(text(&o.stdout).trim(), format!("job {}", env!("CARGO_PKG_VERSION")));
 }

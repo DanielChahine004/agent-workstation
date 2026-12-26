@@ -1,13 +1,15 @@
 //! Shadow mode and the storage views (stage 5, part G). One test in its own process: the shadow flag is process-wide and cannot be
 //! cleared. In shadow mode the part reads what Python wrote, writes nothing and runs no scan.
 
+mod common;
+
 use job::core::config::Config;
 use job::core::state::{self, State};
 use job::core::{Error, Result};
 use job::web::machine::{Scanner, Storage};
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -36,8 +38,7 @@ fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 #[test]
 fn shadow_reads_the_scans_python_wrote_and_runs_and_writes_nothing() {
     job::web::labels::set_main_project(Arc::new(|n| n.to_string())); // no App here: no worktree is mapped to a main project
-    let dir: PathBuf = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("shadow-storage-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp(format!("shadow-storage-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("state")).unwrap();
     std::fs::create_dir_all(dir.join("Code/alpha")).unwrap();
     // what the Python server wrote
@@ -47,7 +48,7 @@ fn shadow_reads_the_scans_python_wrote_and_runs_and_writes_nothing() {
     let env = |k: &str| (k == "HOME").then(|| dir.display().to_string());
     let cfg = Config::parse(None, "test", &env).unwrap();
     let ran = Arc::new(AtomicU64::new(0));
-    let s = Arc::new(Storage::new(cfg, State::new(dir.join("state")), dir.clone(), Box::new(ReadOnly(Arc::clone(&ran)))));
+    let s = Arc::new(Storage::new(cfg, State::new(dir.join("state")), dir.to_path_buf(), Box::new(ReadOnly(Arc::clone(&ran)))));
 
     state::set_shadow();
     assert!(state::is_shadow());

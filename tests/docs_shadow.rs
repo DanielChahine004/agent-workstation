@@ -1,12 +1,14 @@
 //! Shadow mode (design section 4): the docs part writes nothing and runs no command that changes state. One test in its own process:
 //! the shadow flag is process-wide and cannot be cleared.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::state;
 use job::web::http::Req;
 use job::web::routes::handle;
 use job::web::App;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 fn tree(dir: &Path) -> Vec<(String, u64, std::time::SystemTime)> {
@@ -33,8 +35,7 @@ fn req(method: &str, target: &str, body: &str) -> Req {
 
 #[test]
 fn in_shadow_mode_the_docs_part_changes_no_file_and_runs_no_check() {
-    let root: PathBuf = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("docs-shadow-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = common::tmp(format!("docs-shadow-{}", std::process::id()));
     let (state_dir, code) = (root.join("state"), root.join("code"));
     let a = code.join("alpha");
     std::fs::create_dir_all(a.join("plan")).unwrap();

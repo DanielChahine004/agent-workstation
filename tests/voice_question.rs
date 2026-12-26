@@ -3,6 +3,8 @@
 //! `questions.open`, the Map line, and the step answer route now open to voice. Expected values come from the spec
 //! (`plan/specs/voice_question_routes.md`).
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::web::http::{Peer, Req};
@@ -22,7 +24,7 @@ const SID: &str = "aaaabbbb-1111-2222-3333-444455556666";
 
 struct Fx {
     app: Arc<App>,
-    dir: PathBuf,
+    dir: common::Tmp,
 }
 
 /// A voice server of the test's own that answers every GET with `body`.
@@ -47,8 +49,7 @@ fn fx(name: &str, wait: Duration) -> Fx {
 
 /// `url` is the config key `voice_call_url`.
 fn fx_url(name: &str, wait: Duration, url: Option<String>) -> Fx {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("voice_question").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = common::tmp(format!("voice_question/{name}"));
     std::fs::create_dir_all(dir.join("state/connector")).unwrap();
     std::fs::create_dir_all(dir.join("Code/demo/plan")).unwrap();
     std::fs::write(dir.join("Code/demo/correspondence.md"), "# Demo\n").unwrap();
@@ -59,7 +60,7 @@ fn fx_url(name: &str, wait: Duration, url: Option<String>) -> Fx {
     };
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-    let mut app = App::new(Ctx::with_config(cfg, dir.clone()));
+    let mut app = App::new(Ctx::with_config(cfg, dir.to_path_buf()));
     app.voice_q.wait = wait;
     let app = Arc::new(app);
     app.docs.load().unwrap();

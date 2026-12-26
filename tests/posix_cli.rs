@@ -16,6 +16,7 @@ struct Fx {
     bin: PathBuf,
     env: Vec<(&'static str, String)>,
     ids: Vec<String>,
+    _dir: common::Tmp,
 }
 
 fn text(b: &[u8]) -> String {
@@ -25,8 +26,7 @@ fn text(b: &[u8]) -> String {
 impl Fx {
     fn new(name: &str, env: &[(&'static str, &str)]) -> Fx {
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("posix_cli").join(format!("{name}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("posix_cli/{name}-{}-{n}", std::process::id()));
         let (state, work, bin) = (dir.join("state"), dir.join("work"), dir.join("bin"));
         for d in [&state, &work, &bin] {
             std::fs::create_dir_all(d).unwrap();
@@ -39,7 +39,7 @@ impl Fx {
             let real = ["/usr/bin", "/bin"].iter().map(|d| PathBuf::from(d).join(tool)).find(|p| p.exists()).unwrap_or_else(|| panic!("{tool} not found"));
             std::os::unix::fs::symlink(real, bin.join(tool)).unwrap();
         }
-        Fx { state, work, bin, env: env.iter().map(|(k, v)| (*k, v.to_string())).collect(), ids: vec![] }
+        Fx { state, work, bin, env: env.iter().map(|(k, v)| (*k, v.to_string())).collect(), ids: vec![], _dir: dir }
     }
 
     fn cmd(&self, args: &[&str]) -> Command {

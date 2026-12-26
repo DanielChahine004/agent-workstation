@@ -2,6 +2,8 @@
 //! skips the router's refusal of every POST still changes nothing. One test in its own process: the flag is process-wide and cannot be
 //! cleared. The backup, the timers' file, the nudge sender, the Go launcher and the open-session opener each refuse on their own.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::core::state;
@@ -10,7 +12,6 @@ use job::web::nudge::{say_request, Deliver, Run, Side};
 use job::web::timers::Timers;
 use job::web::App;
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 struct Rec(Mutex<Vec<String>>);
@@ -24,15 +25,14 @@ impl Deliver for Rec {
 
 #[test]
 fn in_shadow_mode_each_writer_and_actor_refuses_on_its_own() {
-    let root: PathBuf = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("shadow-guards-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = common::tmp(format!("shadow-guards-{}", std::process::id()));
     let st = root.join("state");
     std::fs::create_dir_all(&st).unwrap();
     std::fs::write(st.join("timers.json"), "{ not json").unwrap(); // a timers file a live server would move aside
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}\"]\n", root.display());
     let home = root.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-    let app = Arc::new(App::new(Ctx::with_config(cfg, root.clone())));
+    let app = Arc::new(App::new(Ctx::with_config(cfg, root.to_path_buf())));
     let rec = Arc::new(Rec(Mutex::default()));
     app.nudge.set_deliver(rec.clone());
     let before = |dir: &std::path::Path| -> Vec<String> {

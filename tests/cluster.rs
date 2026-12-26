@@ -2,28 +2,28 @@
 //! status, MIME types and headers of `cluster_response` (job.py 7933-7946, ~/opt/jobs commit 8a4e653), the 404 text "no sample yet",
 //! and the mark file name `state/doc_views/jobs__cluster_status.html` that `tools/cluster_status.py` watches.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::web::http::{Out, Req};
 use job::web::routes::handle;
 use job::web::App;
-use std::path::PathBuf;
 use std::sync::Arc;
 
-fn fx(name: &str) -> (Arc<App>, PathBuf) {
+fn fx(name: &str) -> (Arc<App>, common::Tmp) {
     fx_with(name, "")
 }
 
-fn fx_with(name: &str, extra: &str) -> (Arc<App>, PathBuf) {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cluster").join(name);
-    let _ = std::fs::remove_dir_all(&dir);
+fn fx_with(name: &str, extra: &str) -> (Arc<App>, common::Tmp) {
+    let dir = common::tmp(format!("cluster/{name}"));
     std::fs::create_dir_all(dir.join("state")).unwrap();
     std::fs::create_dir_all(dir.join("Code/alpha/plan")).unwrap();
     std::fs::write(dir.join("Code/alpha/correspondence.md"), "# Alpha\n").unwrap();
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\n{1}", dir.display(), extra);
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.clone())));
+    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.to_path_buf())));
     app.docs.load().unwrap();
     (app, dir)
 }

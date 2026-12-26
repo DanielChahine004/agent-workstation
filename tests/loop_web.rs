@@ -17,6 +17,7 @@ const SID: &str = "11111111-2222-4333-8444-555555555555";
 struct Fx {
     dir: PathBuf,
     app: Arc<App>,
+    _tmp: common::Tmp,
 }
 
 fn now() -> f64 {
@@ -30,21 +31,21 @@ impl Fx {
     }
 
     fn with(name: &str, extra: &str) -> Fx {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("loop_web").join(name);
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = common::tmp(format!("loop_web/{name}"));
         for d in ["state/jobs", "Code/alpha", "Code/bare"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
-        let dir = std::fs::canonicalize(dir).unwrap();
+        let guard = dir;
+        let dir = std::fs::canonicalize(&guard).unwrap();
         std::fs::write(dir.join("Code/alpha/correspondence.md"), "# Alpha\n").unwrap();
         std::fs::write(dir.join("Code/alpha/CLAUDE.md"), "## Objective\nObjective: a.\nConstraints: b.\nMeasures: c.\n").unwrap();
         std::fs::write(dir.join("Code/bare/correspondence.md"), "# Bare\n").unwrap();
         let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}/Code\"]\nopt_root = \"{0}/opt\"\n{extra}", dir.display());
         let home = dir.display().to_string();
         let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-        let app = Arc::new(App::new(Ctx::with_config(cfg, dir.clone())));
+        let app = Arc::new(App::new(Ctx::with_config(cfg, dir.to_path_buf())));
         app.docs.load().unwrap();
-        Fx { dir, app }
+        Fx { dir, app, _tmp: guard }
     }
 
     fn ask(&self, method: &str, target: &str, body: &str) -> (u16, Value) {
