@@ -150,6 +150,9 @@ Settings: `~/.config/job/config.toml` (or the file `JOB_CONFIG` names). Each key
 | `disk_floor` | `JOB_DISK_FLOOR` | `15G` | No job starts below this much free disk; `0` off. |
 | `disk_warn` | `JOB_DISK_WARN` | `55G` | One low-disk notice below this; `0` off. |
 | `vpn_warn_before` | `JOB_VPN_WARN_BEFORE` | `30m` | Warning before the `[vpn] limit`. |
+| `link_lost_for` | `JOB_LINK_LOST_FOR` | `12h` | How long a `link-lost` cluster job is retried before it fails. |
+| `ssh_alive_interval` | `JOB_SSH_ALIVE_INTERVAL` | `15` | Seconds of silence before an `--on` run's ssh probes the link. |
+| `ssh_alive_count` | `JOB_SSH_ALIVE_COUNT` | `8` | Unanswered probes before ssh gives the link up. |
 | `gpu_idle_after` | `JOB_GPU_IDLE_AFTER` | `10m` | How long a `--gpu` job may be idle while another waits. |
 | `gpu_idle_under_pct` | `JOB_GPU_IDLE_UNDER_PCT` | `10` | GPU use under this percentage counts as idle. |
 | `tap_hold` | `JOB_TAP_HOLD` | `10m` | How long a question is held for a tap. |
