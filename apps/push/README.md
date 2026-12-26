@@ -21,7 +21,7 @@ this add-on's bell subscribes a device again under `/apps/push/`.
 
 Events (as Python's `Notifier`): an agent finishes after 30 s or more of work; an agent needs you; a job fails, stops, cannot start or a long one
 (5 min or more) ends; the memory guard pauses or resumes a job; memory runs out; the PC is idle 10 min; agents edit the same project; a question
-selector is open 60 s; a scheduled task fails; a session reaches 10 or 12 compactions; upstream news; pull request changes and failing CI.
+selector is open 60 s; a scheduled task fails; a session reaches 10 or 12 compactions; upstream news; pull request changes and failing CI; a disk crosses under `disk_warn` free (once per crossing, to devices that want "job").
 
 Not done: `waiting` alerts (Python has them switched off), the `project` kind (no counterpart in the Rust core), the CI triage class in a
 "CI failed" text, project labels from `[project_labels]` and worktree names in a job's text (the add-on is a separate process; it uses the
