@@ -1,5 +1,5 @@
 usage: job step add  --id ID --parent P --state S --short SHORT --title TITLE [field ...]
-       job step set  ID [field ...] [--clear-wait] [--clear-reply]
+       job step set  ID [field ...] [--clear-wait] [--clear-reply] [--clear-revises]
        job step set  ID --aside-until DATE | --aside-when TEXT [--watch session] | --watch WHO | --aside-back REASON
        job step list [--planned] [--waiting] [--answered] [--json]
        job step list --ready [--all] [--json]
@@ -33,6 +33,7 @@ fields:
   --file PATH         a file of the project that shows the answer; repeatable
   --commit ID         a commit of the project that shows the answer, 7 to 40 hex digits; repeatable
   --after ID          a step of this tree that must be kept before this one starts; repeatable
+  --revises ID        a step of this tree whose answer this one changed; repeatable
   --note PATH         a longer note
   --date YYYY-MM-DD
   --project DIR       the project folder
@@ -48,8 +49,9 @@ list and show give each step's jobs by state and its last activity, read from th
 
 A run that ended otherwise than done stays on its step: --run cannot drop it.
 
-In set, --option, --fig, --run, --file, --commit and --after replace the whole list; --clear-after removes after. A step that leaves planned loses plan and
-decides; to become kept or dead it needs --result. A changed plan or decides removes ok. --wait on a
+In set, --option, --fig, --run, --file, --commit, --after and --revises replace the whole list; --clear-after removes after, --clear-revises removes revises. A step that leaves planned loses plan and
+decides; to become kept or dead it needs --result. A changed plan or decides removes ok, and so does a new --reaches-others.
+set on a kept or dead step that changes --result or --found keeps the old pair, dated, in was. --wait on a
 step with a reply needs --clear-reply. Write a value that starts with - as --result=-3%.
 
 aside (alone in a set): an item the user put aside; it leaves "Waiting on you" until then.
@@ -79,6 +81,9 @@ schema: the fields of a step (one JSON object a line). "session" writes through 
   plan     string <=160    session  planned only: what it would run
   decides  string <=120    session  planned only: the decision its result settles
   after    list of ids     session  steps that must be kept before this one starts
+  revises  list of ids     session  steps whose answer this one changed; show gives them revised_by
+  was      [{result,found,until}] code  a kept or dead step's old answers, oldest first
+  replied_at list of times  code     the times of replies --clear-reply removed
   wait     string <=200    session  what it needs from the user; unanswered = waiting
   options  1-3 strings     session  answer buttons of wait, each <=24
   ok       {"at", "by"}    user     the Approve tap and its ISO time; "by": "stand-in" when the

@@ -1530,10 +1530,13 @@ button.aw-go { background: var(--accent); color: #fff; border-color: var(--accen
 .trsb { font-weight: 600; border: 1.5px solid var(--c); border-radius: 8px; padding: 0 6px; color: var(--ink); } .trsb.trd, .trsb.trp { border-style: dashed; color: var(--muted); }
 .trnode .trl { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); margin-top: 4px; }
 .trnode .trtx { font-size: 0.95rem; line-height: 1.35; } .trnode .trans { font-weight: 700; color: var(--accent); }
-.trnode .trcap { font-size: 0.8rem; color: var(--muted); } .trnode .trnp { font-size: 0.8rem; color: var(--faint); font-style: italic; }
+.trnode .trcap, .trnode .trby, .trnode .trun { font-size: 0.8rem; color: var(--muted); } .trnode .trnp { font-size: 0.8rem; color: var(--faint); font-style: italic; }
 .trnode .trfd { display: flex; justify-content: center; gap: 4px; } .trfd button { width: 32px; height: 32px; border: 0; background: none; padding: 0; display: grid; place-items: center; }
 .trfd button::after { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--muted); } .trfd button[aria-pressed="true"]::after { background: var(--accent); border-color: var(--accent); }
 .trev rect { fill: var(--accent); }
+.trnode .trwas summary { cursor: pointer; min-height: 32px; display: list-item; align-content: center; color: var(--muted); font-size: 0.85rem; }
+.trnode .trwas div { border-left: 2px solid var(--line); padding-left: 8px; margin: 4px 0; overflow-wrap: anywhere; }
+.trrv { font-size: 16px; font-weight: 700; fill: var(--ink); paint-order: stroke; stroke: var(--bg); stroke-width: 2; }
 .trnode img { max-width: 100%; max-height: 34vh; background: #fff; object-fit: contain; border-radius: 6px; cursor: zoom-in; justify-self: start; }
 .trnode a { color: var(--accent); } .trnode .trqh { display: flex; align-items: flex-start; gap: 8px; } .trnode .trqh h3 { flex: 1; } .trnode .trcp { flex: none; min-height: 32px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--ink); padding: 0 12px; font: inherit; font-size: 0.85rem; } .trnode .trx { justify-self: end; min-height: 32px; border: 1px solid var(--line); border-radius: 999px; background: var(--soft); color: var(--ink); padding: 0 12px; font: inherit; font-size: 0.85rem; }
 .trhint { flex: none; padding: 8px 14px; padding-bottom: max(8px, env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--line); color: var(--muted); font-size: 0.8rem; }
@@ -7308,7 +7311,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   const trWaits = (n) => !n.reply && !trAside(n) && (!!n.wait || (n.state === "planned" && !n.ok));   // a step that needs the user, an answer or a word on its plan (Approve or a comment): amber until then (the same rule as `tree_waits` on the server)
   const trCls = (n) => (trWaits(n) ? "trw" : TR_CLS[n.state]);
   const TR_COLW = 430, TR_ROW = 100, TR_NW = 380, TR_NH = 84, TR_LOD = 11 / 14;   // cards once the smallest card text (14 px) is at least 11 px on screen
-  const tr = { label: "", pj: "", has: false, text: null, err: "", nodes: null, pos: null, root: null, open: false, view: null, sel: "", mode: "", facts: new Map(), factsErr: "", factsSig: "", after: null, timer: 0, ptr: new Map(), busy: false };
+  const tr = { label: "", pj: "", has: false, text: null, err: "", nodes: null, pos: null, root: null, open: false, view: null, sel: "", mode: "", facts: new Map(), factsErr: "", factsSig: "", after: null, timer: 0, ptr: new Map(), wasOpen: new Set(), busy: false };
   function trParse(text) {   // -> { nodes: [..in file order], root } or throws Error("plan/tree.jsonl line N: what is wrong")
     const nodes = [], byId = new Map();
     const bad = (n, m) => { throw new Error(`${TR_FILE} line ${n}: ${m}`); };
@@ -7331,6 +7334,9 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         bad(n, `"figs" must be a list of {"path": ..., "caption": ...} with captions of at most 140 characters`);
       if (o.runs !== undefined && (!Array.isArray(o.runs) || o.runs.some((x) => typeof x !== "string" || !x))) bad(n, `"runs" must be a list of job ids`);
       if (o.date !== undefined && !/^\d{4}-\d\d-\d\d$/.test(o.date)) bad(n, `"date" must be YYYY-MM-DD`);
+      if (o.revises !== undefined && (!Array.isArray(o.revises) || o.revises.some((x) => typeof x !== "string" || !x))) bad(n, `"revises" must be a list of step ids`);
+      if (o.was !== undefined && (!Array.isArray(o.was) || o.was.some((w) => !w || !/^\d{4}-\d\d-\d\d$/.test(w.until) || (w.result === undefined && w.found === undefined) || [w.result, w.found].some((x) => x !== undefined && typeof x !== "string"))))
+        bad(n, `"was" must be a list of old answers: {"result", "found", "until": YYYY-MM-DD}`);
       for (const [k, lim] of [["plan", 160], ["decides", 120]]) {
         if (o.state === "planned" && (typeof o[k] !== "string" || !o[k] || [...o[k]].length > lim)) bad(n, `a planned step needs "${k}" in at most ${lim} characters`);
         if (o.state !== "planned" && o[k] !== undefined) bad(n, `"${k}" belongs to planned steps only`);
@@ -7358,6 +7364,11 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     while (walk.length) { const x = walk.pop(); seen.add(x.id); walk.push(...x.kids); }
     const lost = nodes.find((x) => !seen.has(x.id));
     if (lost) bad(lost.line, `"${lost.id}" is in a cycle and never reaches the root`);
+    for (const x of nodes) for (const id of x.revises || []) {
+      if (!byId.has(id)) bad(x.line, `revises "${id}" is not an id in the file`);
+      if (id === x.id) bad(x.line, `"${x.id}" cannot revise itself`);
+      (byId.get(id).by = byId.get(id).by || []).push(x);   // the steps that changed this one's answer
+    }
     return { nodes, root: roots[0] };
   }
   function trLayout(root, row) {   // leaves take rows (row tree units apart) in file order; a parent sits at the middle of its children
@@ -7486,14 +7497,21 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       const [x, y] = tr.pos.get(n.id), sel = n.id === tr.sel ? " trsel" : "";
       if (cards) o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}" transform="translate(${x} ${y - TR_NH / 2})"><rect class="trcard" width="${TR_NW}" height="${TR_NH}" rx="10"/>`
         + `<text class="trti" x="12" y="25">${trLines(trQ(n)).map((l, i) => `<tspan x="12" dy="${i ? 19 : 0}">${esc(l)}</tspan>`).join("")}</text><text class="trre" x="12" y="${TR_NH - 15}">${esc(n.wait && !n.reply ? "needs you" : n.result || (n.ok ? (n.ok.by === "stand-in" ? "approved by stand-in" : "planned · approved") : "planned · waits for Approve"))}</text>`
+        + (trRevised(n) ? `<text class="trrv" x="${TR_NW - 12}" y="${TR_NH - 13}" text-anchor="end" aria-label="answer changed">↺</text>` : "")
         + (n.figs && n.figs.length ? `<g class="trev" transform="translate(${TR_NW - 30} 12)" aria-label="has a picture"><rect x="0" y="10" width="4" height="8"/><rect x="6" y="4" width="4" height="14"/><rect x="12" y="7" width="4" height="11"/></g>` : "") + `</g>`);
       else o.push(`<g class="trn ${col(n)}${sel}" data-n="${esc(n.id)}">${trWaits(n) ? `<circle class="trhalo" cx="${x}" cy="${y}" r="${(10 * u).toFixed(2)}"/>` : ""}<circle class="trhit" cx="${x}" cy="${y}" r="${Math.min(16 * u, TR_ROW / 2).toFixed(2)}"/>`
         + `<circle class="trdot" cx="${x}" cy="${y}" r="${(5 * u).toFixed(2)}" style="stroke-width:${((sel ? 4 : 2) * u).toFixed(2)};stroke-dasharray:${n.state === "dead" ? `${(2.5 * u).toFixed(2)} ${(2 * u).toFixed(2)}` : "none"}"/>`
+        + (trRevised(n) ? `<text class="trrv" x="${x}" y="${y + 17 * u}" text-anchor="middle" style="font-size:${(13 * u).toFixed(2)}px" aria-label="answer changed">↺</text>` : "")
         + (shown.has(n.id) ? `<text class="trsh" x="${n.kids.length ? x - 4 * u : x + 9 * u}" y="${n.kids.length ? y - 10 * u : y + 4 * u}" style="font-size:${(12 * u).toFixed(2)}px;stroke-width:${(3 * u).toFixed(2)}">${esc(n.short)}</text>` : "") + `</g>`);
     }
     svg.innerHTML = `<g id="tr-g" transform="translate(${tr.view.x.toFixed(2)} ${tr.view.y.toFixed(2)}) scale(${tr.view.k.toFixed(5)})">${o.join("")}</g>`;
     trNodeDraw();
   }
+  const trRevised = (n) => !!(n.was && n.was.length) || !!n.by;
+  // a step's old answers, newest first, folded under the current one
+  const trOld = (n) => (n.by ? `<p class="trby">Changed by: ${n.by.map((x) => esc(x.short)).join(", ")}</p>` : "")
+    + (n.was && n.was.length ? `<details class="trwas"><summary>${n.was.length} old answer${n.was.length > 1 ? "s" : ""}</summary>`
+      + [...n.was].reverse().map((w) => `<div><p class="trun">until ${esc(ppDate(w.until) || w.until)}</p>${w.result ? `<p class="trtx"><b>${esc(w.result)}</b></p>` : ""}${w.found ? `<p class="trtx">${esc(w.found)}</p>` : ""}</div>`).join("") + `</details>` : "");
   const trQ = (n) => n.question || n.title;   // a step's label: its question; trees written before questions keep their title
   function trLines(t) {   // the card label in at most two lines of about 40 characters (15 px bold on a 380 card), cut with … past that
     const out = [""];
@@ -7511,6 +7529,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       if (box.dataset.sig !== h) {
         const old = $("tr-ans"), kept = old && box.dataset.step === tr.sel ? { v: old.value, on: document.activeElement === old, a: old.selectionStart, b: old.selectionEnd } : null;
         box.innerHTML = h; box.dataset.sig = h; box.dataset.step = tr.sel;
+        const was = box.querySelector("details.trwas");   // a rewrite keeps the fold as the user left it
+        if (was) { was.dataset.k = `${tr.pj}/${tr.sel}`; was.open = tr.wasOpen.has(was.dataset.k); }
         const now = $("tr-ans");
         if (kept && now) { now.value = kept.v; if (kept.on) { now.focus(); now.setSelectionRange(kept.a, kept.b); } }
       }
@@ -7543,6 +7563,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
               : `<p class="trl">Or write a comment</p><textarea class="trtxt" id="tr-ans" maxlength="500" aria-label="Your comment on this plan" placeholder="What to change, a question, or why not"></textarea><div class="trbt"><button type="button" data-tr="ans">Send comment</button></div>`)) : "")
       + (tr.msg && tr.msg.id === n.id ? `<p class="trer">${esc(tr.msg.text)}</p>` : "")
       + (n.result ? `<p class="trl">Answer</p><p class="trtx trans">${esc(n.result)}</p>` : "")
+      + trOld(n)
       + (f ? figHtml(tr.pj, f, `data-tr="fig"`)
         + (figs.length > 1 ? `<p class="trfd">${figs.map((_, i) => `<button type="button" data-tr="fi" data-i="${i}" aria-label="picture ${i + 1} of ${figs.length}" aria-pressed="${i === fi}"></button>`).join("")}</p>` : "")
         : `<p class="trnp">No picture for this step yet.</p>`)
@@ -7632,6 +7653,10 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   };
   $("tr-svg").addEventListener("pointerup", trUp);
   $("tr-svg").addEventListener("pointercancel", trUp);
+  $("tr-node").addEventListener("toggle", (ev) => {   // toggle does not bubble: caught on the way down
+    const k = ev.target.dataset.k;
+    if (k && ev.target.isConnected) { if (ev.target.open) tr.wasOpen.add(k); else tr.wasOpen.delete(k); }
+  }, true);
   $("tr-node").addEventListener("click", (ev) => {
     const t = ev.target.closest("[data-tr], [data-tr-run]");
     if (!t) return;

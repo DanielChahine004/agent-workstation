@@ -1,6 +1,8 @@
 //! The dashboard's loop routes (plan of the loop page): switch a loop on and off, list what was decided, overrule, and the
 //! overrule reaching the session through its hook. Expected values are the spec's; the records are written by hand.
 
+mod common;
+
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::web::http::Req;
@@ -250,4 +252,26 @@ fn a_named_picture_that_no_step_has_is_said_to_be_missing() {
 fn a_question_that_names_no_file_has_no_pictures() {
     let f = Fx::new("pictures_none");
     assert_eq!(pictures_of(&f, "Ship before the check? (version 1.2, not one.pngs)"), json!([]));
+}
+
+#[test]
+fn a_cleared_reply_keeps_the_time_that_answered_a_parked_question() {
+    let f = Fx::new("cleared");
+    let mut rec = parked("Blue or green?");
+    rec["time"] = json!(now() - 5.0);
+    f.record(rec);
+    let dir = f.dir.join("Code/alpha");
+    std::fs::create_dir_all(dir.join("plan")).unwrap();
+    std::fs::write(dir.join("plan/tree.jsonl"), concat!(r#"{"id":"r","parent":null,"state":"open","short":"Which colour?","title":"Root","result":"asked","wait":"Blue or green?"}"#, "\n")).unwrap();
+    let listed = || f.ask("GET", "/api/loop/alpha/decisions", "").1["records"].as_array().unwrap().len();
+    assert_eq!(listed(), 1);
+    assert_eq!(f.ask("POST", "/api/tree/alpha/step/r/answer", &json!({"text": "blue"}).to_string()).0, 200);
+    assert_eq!(listed(), 0);
+    let step = || -> Value { serde_json::from_str(std::fs::read_to_string(dir.join("plan/tree.jsonl")).unwrap().trim()).unwrap() };
+    let at = step()["reply"]["at"].clone();
+    let o = common::job_in_home(&f.dir).env("JOBS_STATE", f.dir.join("state")).args(["step", "set", "r", "--clear-reply", "--project"]).arg(&dir).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(step().get("reply").is_none());
+    assert_eq!(step()["replied_at"], json!([at]));
+    assert_eq!(listed(), 0, "the question the user answered is back");
 }

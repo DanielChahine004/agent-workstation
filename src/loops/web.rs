@@ -81,13 +81,16 @@ fn tree_of(dir: &Path) -> Result<Option<tree::Tree>, String> {
     tree::load(dir).map(Some).map_err(|e| e.to_string())
 }
 
-/// The times of the user's replies on the steps of the project's tree.
+/// The times of the user's replies on the steps of the project's tree, cleared ones (`replied_at`) included.
 fn reply_times(t: Option<&tree::Tree>) -> Result<Vec<f64>, String> {
     t.into_iter()
         .flat_map(|t| &t.steps)
-        .filter_map(|s| s.obj.get("reply"))
-        .map(|r| {
-            let at = r["at"].as_str().ok_or("a reply in the tree has no time")?;
+        .flat_map(|s| {
+            let cleared = s.obj.get("replied_at").and_then(|v| v.as_array()).into_iter().flatten(); // fallback: a step with no cleared reply adds no time
+            s.obj.get("reply").map(|r| &r["at"]).into_iter().chain(cleared)
+        })
+        .map(|at| {
+            let at = at.as_str().ok_or("a reply in the tree has no time")?;
             let t: jiff::Timestamp = at.parse().map_err(|e| format!("bad reply time {at:?} in the tree: {e}"))?;
             Ok(t.as_millisecond() as f64 / 1000.0)
         })

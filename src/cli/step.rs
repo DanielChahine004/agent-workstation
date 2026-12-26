@@ -120,6 +120,9 @@ fn fields(p: &Parsed) -> Res<Map<String, Value>> {
     if !p.all("after").is_empty() {
         o.insert("after".into(), json!(p.all("after")));
     }
+    if !p.all("revises").is_empty() {
+        o.insert("revises".into(), json!(p.all("revises")));
+    }
     for (opt, key) in [("run", "runs"), ("file", "files"), ("commit", "commits")] {
         if !p.all(opt).is_empty() {
             o.insert(key.into(), json!(p.all(opt)));
@@ -209,15 +212,19 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     if clear_after && new.contains_key("after") {
         return Err(fail("--after replaces the list and --clear-after removes it: give one"));
     }
+    let clear_revises = p.flag("clear_revises");
+    if clear_revises && new.contains_key("revises") {
+        return Err(fail("--revises replaces the list and --clear-revises removes it: give one"));
+    }
     if let Some(change) = aside_change(p).map_err(fail)? {
-        if !new.is_empty() || clear_wait || clear_reply || clear_after {
+        if !new.is_empty() || clear_wait || clear_reply || clear_after || clear_revises {
             return Err(fail("give the aside options on their own"));
         }
         let a = tree::set_aside(dir, id, change, crate::core::when::now()).map_err(fail)?;
         println!("{}", aside_said(id, &a));
         return Ok(0);
     }
-    if new.is_empty() && !clear_wait && !clear_reply && !clear_after {
+    if new.is_empty() && !clear_wait && !clear_reply && !clear_after && !clear_revises {
         return Err(fail("nothing to change"));
     }
     let notes = take_notes(&mut new);
@@ -237,8 +244,9 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
         if was_planned && matches!(state, Some("kept" | "dead")) && !new.contains_key("result") {
             return Err(TreeError::Refused("a planned step that becomes kept or dead needs --result".into()));
         }
-        // an approval is of the plan the user read
-        if ["title", "short", "question", "note", "plan", "decides", "reaches_others"].iter().any(|k| new.get(*k).is_some_and(|v| o.get(*k) != Some(v))) {
+        // an approval is of the plan the user read and of what it decides; a plan newly said to reach others is approved again
+        let newly_reaches = new.get("reaches_others") == Some(&Value::Bool(true)) && o.get("reaches_others") != Some(&Value::Bool(true));
+        if newly_reaches || ["plan", "decides"].iter().any(|k| new.get(*k).is_some_and(|v| o.get(*k) != Some(v))) {
             drop_key(o, "ok");
         }
         // `in_repo` is said of one plan: a new plan needs the flag again
@@ -250,10 +258,14 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
             drop_key(o, "decides");
         }
         if clear_reply {
+            tree::keep_reply_time(o);
             drop_key(o, "reply");
         }
         if clear_after {
             drop_key(o, "after");
+        }
+        if clear_revises {
+            drop_key(o, "revises");
         }
         if clear_wait {
             // an answer recorded before replies named their question keeps naming it
@@ -271,6 +283,7 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
         if new.contains_key("wait") && o.contains_key("reply") {
             return Err(TreeError::Refused("this step holds the user's reply, which would hide a new question: read it, then add --clear-reply".into()));
         }
+        tree::keep_old_answer(o, &new)?;
         o.extend(new.clone());
         if new.contains_key("runs") {
             let found = Ctx::load().and_then(|ctx| records(&ctx)).map_err(|f| TreeError::Refused(super::ctx::describe(&f)))?;
@@ -399,14 +412,19 @@ fn facts_tail(facts: Option<&StepFacts>) -> Res<String> {
     Ok(tail)
 }
 
-/// The step's object with its `facts` and, for an answer that shows nothing, `unproven`: why.
-fn with_facts(s: &Step, facts: &HashMap<String, StepFacts>, unproven: &Unproven) -> Value {
+/// The step's object with its `facts`, `revised_by` (the steps that changed its answer) and, for an answer that shows nothing,
+/// `unproven`: why.
+fn with_facts(tree: &Tree, s: &Step, facts: &HashMap<String, StepFacts>, unproven: &Unproven) -> Value {
     let mut o = s.obj.clone();
     if let Some(f) = facts.get(s.id()) {
         o.insert("facts".into(), f.json());
     }
     if let Some(why) = unproven.get(s.id()) {
         o.insert("unproven".into(), json!(why));
+    }
+    let by: Vec<&str> = tree.revised_by(s.id()).collect();
+    if !by.is_empty() {
+        o.insert("revised_by".into(), json!(by));
     }
     Value::Object(o)
 }
@@ -489,7 +507,7 @@ fn list(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     let bad = unproven(&ctx, dir, &shown, &found)?;
     if p.flag("json") {
         found.warnings().iter().for_each(|w| eprintln!("job step: {w}"));
-        println!("{}", Value::Array(shown.iter().map(|s| with_facts(s, &facts, &bad)).collect()));
+        println!("{}", Value::Array(shown.iter().map(|s| with_facts(&tree, s, &facts, &bad)).collect()));
         return Ok(0);
     }
     for s in &shown {
@@ -595,7 +613,7 @@ fn list_all(p: &Parsed) -> Res<i32> {
                 let bad = unproven(&ctx, dir, &every, &job_records)?;
                 o.insert("kept".into(), json!(count("kept")));
                 o.insert("dead".into(), json!(count("dead")));
-                o.insert("steps".into(), shown.iter().map(|s| with_facts(s, &facts, &bad)).collect());
+                o.insert("steps".into(), shown.iter().map(|s| with_facts(tree, s, &facts, &bad)).collect());
                 if !json {
                     println!("{name}  (kept {}, dead {})", count("kept"), count("dead"));
                     for s in &shown {
@@ -627,7 +645,7 @@ fn show(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     let bad = unproven(&ctx, dir, &[s], &found)?;
     if p.flag("json") {
         found.warnings().iter().for_each(|w| eprintln!("job step: {w}"));
-        println!("{}", with_facts(s, &facts, &bad));
+        println!("{}", with_facts(&tree, s, &facts, &bad));
         return Ok(0);
     }
     for (k, v) in &s.obj {
@@ -635,6 +653,10 @@ fn show(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
             Value::String(t) => println!("{k}: {t}"),
             other => println!("{k}: {other}"),
         }
+    }
+    let by: Vec<&str> = tree.revised_by(s.id()).collect();
+    if !by.is_empty() {
+        println!("revised_by: {}", json!(by));
     }
     if let Some(f) = facts.get(s.id()) {
         if !f.counts().is_empty() {

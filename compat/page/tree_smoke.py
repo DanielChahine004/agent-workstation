@@ -56,7 +56,11 @@ def lines(steps):
             o.update(wait="Say whether to send the made-up app to the made-up collaborator.", options=["Yes, send it", "Not now"])
         if id == "f2":
             o.update(question="Does the fit find a 2 mm shift of the made-up beam better than the plan alone?", note="notes/delivery.md#Result", tried="Shift the made-up beam by 2 mm and refit.", found="The fit finds the shift to 0.3 mm against 2.3 mm for the plan alone; kept.",
-                     figs=[{"path": "plan/widget.png", "caption": "First made-up picture."}, {"path": "plan/widget.png", "caption": "Second made-up picture."}], runs=["2026-01-01-000000-abcd"], date="2026-12-01")
+                     figs=[{"path": "plan/widget.png", "caption": "First made-up picture."}, {"path": "plan/widget.png", "caption": "Second made-up picture."}], runs=["2026-01-01-000000-abcd"], date="2026-12-01",
+                     was=[{"result": "1.1 against 2.3 mm", "found": "The first made-up fit found the shift to 1.1 mm.", "until": "2026-11-02"},
+                          {"result": "0.6 against 2.3 mm", "found": "Averylongunbrokenmadeupwordthatmustwrapinsteadofscrollingsidewaysonaphonescreen, then more.", "until": "2026-11-20"}])
+        if id == "f5":
+            o["revises"] = ["f2"]
         out.append(json.dumps(o))
     return "\n".join(out) + "\n"
 
@@ -66,6 +70,7 @@ def main():
     ap.add_argument("--job", required=True)
     ap.add_argument("--shot-out", help="save the zoomed-out 390 px screenshot here")
     ap.add_argument("--shot-in", help="save the zoomed-in 390 px screenshot here")
+    ap.add_argument("--shot-was", help="save the 390 px screenshot of a revised step with its old answers opened here")
     a = ap.parse_args()
     from playwright.sync_api import sync_playwright
     tmp = Path(tempfile.mkdtemp(prefix="tree_smoke_"))
@@ -234,6 +239,17 @@ def main():
             rep["sheet_note_link"] = pg.eval_on_selector("#tr-node a.flink", "e => e.dataset.fp")
             rep["sheet_run_link"] = pg.eval_on_selector("#tr-node a[data-tr-run]", "e => e.dataset.trRun")
             rep["selected"] = pg.eval_on_selector_all("#tr-svg .trsel", "els => els.length")
+            # a revised step: one small mark on its node, its old answers in a fold closed at first, newest first, under the current one
+            rep["revised_marks"] = pg.eval_on_selector_all("#tr-svg .trrv", "els => els.map((e) => e.closest('[data-n]').dataset.n)")
+            rep["changed_by"] = pg.eval_on_selector_all("#tr-node .trby", "els => els.map((e) => e.textContent)")
+            rep["old_closed"] = pg.eval_on_selector_all("#tr-node details.trwas:not([open])", "els => els.length")
+            pg.click("#tr-node details.trwas summary")
+            rep["old_text"] = " | ".join(x for x in pg.inner_text("#tr-node details.trwas").split("\n") if x.strip())
+            rep["old_under_answer"] = pg.evaluate("() => { const a = document.querySelector('#tr-node .trans').getBoundingClientRect(), w = document.querySelector('#tr-node details.trwas').getBoundingClientRect(); return w.top >= a.bottom - 1; }")
+            rep["no_sideways"] = pg.evaluate("() => { const n = document.getElementById('tr-node'); return n.scrollWidth <= n.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1; }")
+            if a.shot_was:
+                pg.evaluate("document.querySelector('#tr-node details.trwas').scrollIntoView({block: 'end'})")
+                pg.screenshot(path=a.shot_was)
             # the page redraws every second: view and open node stay (3 s covers three redraws and a 5 s refetch is not needed)
             before = [pg.evaluate("document.getElementById('tr-g').getAttribute('transform')"), pg.inner_text("#tr-node")]
             pg.wait_for_timeout(6500)
@@ -249,6 +265,13 @@ def main():
             pg.wait_for_function("!document.getElementById('filedlg').open", timeout=5000)
             rep["tree_still_open"] = pg.eval_on_selector("#tree", "e => !e.hidden")
             # close the sheet by a tap on empty canvas, then Back closes the tree and returns to the page sheet
+            # the 5 s refetch rewrites the open sheet when the file changed: the fold stays open and the sheet stays scrolled
+            scroll_was = pg.eval_on_selector("#tr-node", "e => { e.scrollTop = 90; return e.scrollTop; }")
+            tree_file = alpha / "plan/tree.jsonl"
+            tree_file.write_text(tree_file.read_text().replace("the plan alone; kept.", "the plan alone; still kept."))
+            pg.wait_for_function("document.getElementById('tr-node').innerText.includes('still kept')", timeout=9000)
+            rep["old_stays_open"] = pg.eval_on_selector_all("#tr-node details.trwas[open]", "els => els.length") == 1
+            rep["scroll_kept"] = scroll_was > 0 and pg.eval_on_selector("#tr-node", "e => e.scrollTop") == scroll_was
             pg.click("#tr-node .trx")
             rep["sheet_closed"] = pg.eval_on_selector("#tr-node", "e => e.hidden")
             # the facts are loaded (the sheet had them) and no card carries a job count, an end state or an age
@@ -352,6 +375,9 @@ def main():
               and rep["note_opened"] and rep["tree_still_open"] and rep["sheet_closed"] and rep["back_closed"] and rep.get("notes_opened") and rep["no_tree_opens"] and rep["page_cut"]
               and rep["error"] == "The tree file is not valid. plan/tree.jsonl line 3: parent \"nowhere\" is not an id in the file" and rep["error_hides_canvas"]
               and rep["wait_first"] and rep["viz_curves"] == ["nll, change from each pass's start", "rO", "Live picture"] and rep["viz_passes"] == 4 and rep["viz_kept"] and rep["card_button"] == "Decision tree ›" and rep["card_no_page_button"]
+              and rep["revised_marks"] == ["f2"] and rep["changed_by"] == ["Changed by: Is there count bias?"] and rep["old_closed"] == 1 and rep["old_under_answer"] and rep["no_sideways"]
+              and rep["old_text"] == "2 old answers | until 20 Nov | 0.6 against 2.3 mm | Averylongunbrokenmadeupwordthatmustwrapinsteadofscrollingsidewaysonaphonescreen, then more. | until 2 Nov | 1.1 against 2.3 mm | The first made-up fit found the shift to 1.1 mm."
+              and rep["old_stays_open"] and rep["scroll_kept"]
               and rep["sheet_facts"] == "1 done · 1 failed · last 2 h ago" and rep["cards_with_facts_loaded"] == 1 and rep["card_job_counts"] == [])
         rep["js_errors"] = errors
         print(json.dumps(rep, indent=1))

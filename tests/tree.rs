@@ -881,3 +881,109 @@ fn cli_list_ready_leaves_out_a_step_with_a_run() {
     assert_eq!(ids("not_ready"), ["live", "auto", "wt"]);
     assert_eq!(json["not_ready"][0]["run"], json!({"id": live, "state": "running"}));
 }
+
+// ---------- old answers (`was`), `revises` and the approval mark
+
+fn today() -> String {
+    String::from_utf8(Command::new("date").arg("+%F").output().unwrap().stdout).unwrap().trim().to_string()
+}
+
+fn step<'a>(all: &'a [Value], id: &str) -> &'a Value {
+    all.iter().find(|s| s["id"] == id).unwrap()
+}
+
+#[test]
+fn a_changed_answer_keeps_the_old_one() {
+    let d = repo("was");
+    good(&d, &ROOT);
+    good(&d, &["step", "set", "r", "--found", "first finding"]);
+    let before = today();
+    // the first `found` of a kept step is a change too: the pair it replaces had none
+    let was = lines(&d)[0]["was"].clone();
+    assert_eq!(was.as_array().unwrap().len(), 1, "{was}");
+    assert_eq!((was[0]["result"].clone(), was[0].get("found")), (json!("works"), None));
+    good(&d, &["step", "set", "r", "--result", "works less"]);
+    let was = lines(&d)[0]["was"].clone();
+    assert_eq!((was[1]["result"].clone(), was[1]["found"].clone()), (json!("works"), json!("first finding")), "{was}");
+    assert!([before, today()].iter().any(|t| was[1]["until"] == t.as_str()), "{was}");
+    // an edit of something else, or the same words again, adds nothing
+    good(&d, &["step", "set", "r", "--title", "Another title", "--result", "works less"]);
+    assert_eq!(lines(&d)[0]["was"], was);
+    // a dead step keeps its answers as well, and the list survives the state change
+    good(&d, &["step", "set", "r", "--state", "dead"]);
+    good(&d, &["step", "set", "r", "--result", "no", "--found", "second finding"]);
+    let was = lines(&d)[0]["was"].clone();
+    assert_eq!(was.as_array().unwrap().len(), 3, "{was}");
+    assert_eq!((was[2]["result"].clone(), was[2]["found"].clone()), (json!("works less"), json!("first finding")));
+    assert!(good(&d, &["step", "show", "r"]).contains("works less"));
+    // an open step has no answer to keep
+    good(&d, &["step", "add", "--id", "o", "--parent", "r", "--state", "open", "--short", "open?", "--title", "Open", "--result", "running"]);
+    good(&d, &["step", "set", "o", "--result", "still running"]);
+    assert!(lines(&d)[1].get("was").is_none());
+}
+
+#[test]
+fn a_bad_was_list_is_refused_by_line() {
+    for bad in [json!("old"), json!([{"result": "x"}]), json!([{"until": "2026-12-01"}]), json!([{"result": "x", "until": "yesterday"}]), json!([{"result": "x", "until": "2026-12-01", "extra": 1}])] {
+        let e = tree::parse(&file(&[root(), child(json!({"was": bad.clone()}))])).err().unwrap_or_else(|| panic!("accepted {bad}"));
+        assert!(e.starts_with("plan/tree.jsonl line 2: ") && e.contains("\"was\""), "{e}");
+    }
+    assert!(tree::parse(&file(&[root(), child(json!({"was": [{"result": "x", "until": "2026-12-01"}]}))])).is_ok());
+}
+
+#[test]
+fn replied_at_is_a_list_of_times() {
+    for bad in [json!("2026-12-24T10:00:00Z"), json!(["today"])] {
+        let e = tree::parse(&file(&[root(), child(json!({"replied_at": bad.clone()}))])).err().unwrap_or_else(|| panic!("accepted {bad}"));
+        assert!(e.contains("\"replied_at\""), "{e}");
+    }
+}
+
+#[test]
+fn revises_names_a_step_and_shows_both_ways() {
+    let d = repo("revises");
+    good(&d, &ROOT);
+    let add = ["step", "add", "--id", "f", "--parent", "r", "--state", "open", "--short", "fix?", "--title", "A fix", "--result", "running"];
+    refused(&d, &[&add[..], &["--revises", "zz"]].concat(), r#"revises "zz" is not an id in the file"#);
+    refused(&d, &[&add[..], &["--revises", "f"]].concat(), "cannot revise itself");
+    good(&d, &[&add[..], &["--revises", "r"]].concat());
+    let shown = |id: &str| -> Value { serde_json::from_str(&good(&d, &["step", "show", id, "--json"])).unwrap() };
+    assert_eq!(shown("f")["revises"], json!(["r"]));
+    assert_eq!(shown("r")["revised_by"], json!(["f"]));
+    assert!(good(&d, &["step", "show", "r"]).contains(r#"revised_by: ["f"]"#));
+    assert!(good(&d, &["step", "show", "f"]).contains(r#"revises: ["r"]"#));
+    let all: Value = serde_json::from_str(&good(&d, &["step", "list", "--json"])).unwrap();
+    assert_eq!(step(all.as_array().unwrap(), "r")["revised_by"], json!(["f"]));
+    // computed when read: the file holds one side only
+    assert!(lines(&d)[0].get("revised_by").is_none());
+    good(&d, &["step", "set", "f", "--clear-revises"]);
+    assert!(lines(&d)[1].get("revises").is_none() && shown("r").get("revised_by").is_none());
+    good(&d, &["step", "set", "f", "--revises", "r"]);
+    assert_eq!(lines(&d)[1]["revises"], json!(["r"]));
+}
+
+#[test]
+fn the_tree_api_says_who_revised_a_step() {
+    let (a, demo) = app("routes-revised");
+    std::fs::write(demo.join("plan/tree.jsonl"), file(&[root(), child(json!({"revises": ["r"]}))])).unwrap();
+    let (c, b) = ask(&a, "GET", "/api/tree/demo/step/r", "");
+    assert_eq!(c, 200, "{b}");
+    assert_eq!(serde_json::from_str::<Value>(&b).unwrap()["revised_by"], json!(["c"]));
+}
+
+#[test]
+fn only_a_new_plan_or_decision_drops_the_approval() {
+    let d = repo("okmark");
+    std::fs::create_dir_all(d.join("plan")).unwrap();
+    let approved = || std::fs::write(d.join("plan/tree.jsonl"), file(&[root(), planned(json!({"ok": {"at": "2026-12-24T10:00:00Z"}}))])).unwrap();
+    for edit in [["--title", "Other"], ["--short", "other?"], ["--question", "Other?"], ["--note", "n.md"], ["--tried", "a try"], ["--plan", "run it"], ["--decides", "keep or drop"]] {
+        approved();
+        let out = good(&d, &["step", "set", "p", edit[0], edit[1]]);
+        assert!(!out.contains("removed") && lines(&d)[1].get("ok").is_some(), "{edit:?}: {out}");
+    }
+    for edit in [&["--plan", "other"][..], &["--decides", "other"], &["--reaches-others"]] {
+        approved();
+        let out = good(&d, &[&["step", "set", "p"][..], edit].concat());
+        assert!(out.contains("removed ok") && lines(&d)[1].get("ok").is_none(), "{edit:?}: {out}");
+    }
+}

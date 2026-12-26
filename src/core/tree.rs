@@ -2,12 +2,13 @@
 //! `trParse` (web/index.html) plus the fields `plan`, `decides`, `ok`, `wait`, `options`, `reply` and `after` (which the page
 //! ignores); the error wording is the page's. Every write holds a lock on the `plan/` folder itself (no lock file is left), checks the whole file as it would be, and replaces it by rename.
 
-use super::aside::{self, Aside};
+use super::aside::{self, Aside, AsideDate};
 use super::batch::{self, Rev};
 use super::state::{create_dir_all, write_atomic, FileLock, Mode};
 use super::tap_only::{self, By};
 use super::when;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -16,6 +17,39 @@ pub const FILE: &str = "plan/tree.jsonl";
 pub const STATES: [&str; 4] = ["kept", "dead", "open", "planned"];
 /// The most characters of a user's answer.
 pub const REPLY_MAX: usize = 500;
+
+/// An answer a kept or dead step had before `job step set` changed it (`was`, oldest first). One of the two is there.
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Was {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub found: Option<String>,
+    /// The day it was replaced.
+    pub until: AsideDate,
+}
+
+/// Before a step's `reply` is removed, keep its time in `replied_at`: a parked question of the loop stays answered by it
+/// (`loops::web`).
+pub fn keep_reply_time(o: &mut Map<String, Value>) {
+    let Some(at) = o.get("reply").map(|r| r["at"].clone()) else { return };
+    let list = o.entry("replied_at").or_insert_with(|| Value::Array(vec![]));
+    list.as_array_mut().expect("a parsed step's replied_at is a list").push(at);
+}
+
+/// Before `new` is laid over a step `o`: a kept or dead step whose `result` or `found` changes keeps the old pair in `was`.
+pub fn keep_old_answer(o: &mut Map<String, Value>, new: &Map<String, Value>) -> Result<(), TreeError> {
+    let answered = matches!(o.get("state").and_then(Value::as_str), Some("kept" | "dead"));
+    if !answered || !["result", "found"].iter().any(|k| new.get(*k).is_some_and(|v| o.get(*k) != Some(v))) {
+        return Ok(());
+    }
+    let text = |k: &str| o.get(k).and_then(Value::as_str).map(String::from);
+    let old = Was { result: text("result"), found: text("found"), until: aside::clock(when::now()).map_err(TreeError::Invalid)?.0 };
+    let list = o.entry("was").or_insert_with(|| Value::Array(vec![]));
+    list.as_array_mut().expect("a parsed step's was is a list").push(json!(old));
+    Ok(())
+}
 
 #[derive(Debug)]
 pub struct Step {
@@ -44,6 +78,11 @@ impl Step {
         self.obj.get("aside").map(|v| aside::from_value(v).expect("a parsed step has a valid aside"))
     }
 
+    /// The ids of the steps whose answer this one changed; empty when it names none.
+    pub fn revises(&self) -> impl Iterator<Item = &str> {
+        self.obj.get("revises").and_then(Value::as_array).into_iter().flatten().map(|v| v.as_str().expect("a parsed step's revises holds ids"))   // fallback: a step with no revises names none
+    }
+
     /// Needs the user: a `wait` that no `reply` has answered.
     pub fn waiting(&self) -> bool {
         self.obj.contains_key("wait") && !self.obj.contains_key("reply")
@@ -69,6 +108,11 @@ pub struct Tree {
 impl Tree {
     pub fn step(&self, id: &str) -> Option<&Step> {
         self.steps.iter().find(|s| s.id() == id)
+    }
+
+    /// The ids of the steps that say they changed `id`'s answer, in file order.
+    pub fn revised_by<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
+        self.steps.iter().filter(move |s| s.revises().any(|r| r == id)).map(Step::id)
     }
 
     /// The steps `step` comes after that are not kept, in the order it names them; empty when it may start.
@@ -147,6 +191,18 @@ fn check(o: &Map<String, Value>) -> Result<(), String> {
     }
     if o.get("after").is_some_and(|v| !v.as_array().is_some_and(|a| a.iter().all(|x| short_text(x, usize::MAX)))) {
         return Err("\"after\" must be a list of step ids".into());
+    }
+    if o.get("revises").is_some_and(|v| !v.as_array().is_some_and(|a| a.iter().all(|x| short_text(x, usize::MAX)))) {
+        return Err("\"revises\" must be a list of step ids".into());
+    }
+    if o.get("replied_at").is_some_and(|v| !v.as_array().is_some_and(|a| a.iter().all(|x| iso_time(Some(x))))) {
+        return Err("\"replied_at\" must be a list of ISO times".into());
+    }
+    if let Some(v) = o.get("was") {
+        let list = Vec::<Was>::deserialize(v).map_err(|e| format!("\"was\": {e}"))?;
+        if list.iter().any(|w| w.result.is_none() && w.found.is_none()) {
+            return Err("\"was\" holds an old answer with neither \"result\" nor \"found\"".into());
+        }
     }
     if o.get("date").is_some_and(|v| !v.as_str().is_some_and(|d| Regex::new(r"^\d{4}-\d\d-\d\d$").expect("fixed pattern").is_match(d))) {
         return Err("\"date\" must be YYYY-MM-DD".into());
@@ -236,6 +292,12 @@ pub fn parse(text: &str) -> Result<Tree, String> {
     for s in &steps {
         if let Some(a) = s.after().find(|a| !at.contains_key(*a)) {
             return Err(bad(s.line, format!("after \"{a}\" is not an id in the file")));
+        }
+        if let Some(r) = s.revises().find(|r| !at.contains_key(*r)) {
+            return Err(bad(s.line, format!("revises \"{r}\" is not an id in the file")));
+        }
+        if s.revises().any(|r| r == s.id()) {
+            return Err(bad(s.line, format!("\"{}\" cannot revise itself", s.id())));
         }
     }
     let mut done = HashSet::new();

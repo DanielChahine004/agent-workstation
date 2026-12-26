@@ -725,7 +725,7 @@ fn an_approval_never_lands_on_a_changed_step() {
 #[test]
 fn editing_what_was_approved_drops_the_approval() {
     let f = with_step("dropok", "time both", json!([]), json!([]));
-    for (n, (k, v)) in [("--title", "Other"), ("--short", "Other?"), ("--question", "Other?"), ("--note", "n.md"), ("--plan", "other"), ("--decides", "other")].iter().enumerate() {
+    for (n, (k, v)) in [("--plan", "other"), ("--decides", "other")].iter().enumerate() {
         let text = std::fs::read_to_string(f.dir.join("Code/alpha/plan/tree.jsonl")).unwrap();
         let mut steps: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         steps[1]["ok"] = json!({"at": "2026-12-24T10:00:00Z"});

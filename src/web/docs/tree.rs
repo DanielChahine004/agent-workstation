@@ -100,6 +100,10 @@ pub fn get(ctx: &Ctx, docs: &Docs, path: &str) -> Out {
     let id = unquote_strict(id);
     let Some(step) = id.as_deref().and_then(|i| t.step(i)) else { return Out::text(404, "no such step") };
     let mut v = with_facts(step);
+    let by: Vec<&str> = t.revised_by(step.id()).collect();
+    if !by.is_empty() {
+        v.insert("revised_by".into(), json!(by));
+    }
     if let Some(bad) = found.json() {
         v.insert("bad_records".into(), bad);
     }
