@@ -17,6 +17,7 @@ pub mod exec;
 pub mod gpu;
 pub mod gpuidle;
 pub mod launch;
+pub mod linklost;
 pub mod lockout;
 pub mod memcheck;
 pub mod memguard;

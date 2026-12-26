@@ -1199,13 +1199,15 @@ pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, 
     let (setup, checks) = limit_lines(m, asks, &overridden, nice);
     let run = if checks.is_empty() { run } else { format!("if {}; then {run}; else c={JOB_FAULT_EXIT}; fi", checks.join(" && ")) };
     let runner = format!("{setup}{run}; echo $c > \"$1/exit.part\" && mv \"$1/exit.part\" \"$1/exit\"");
+    // the `### job-link` lines are what `run::linklost` believes of this script
     let script = format!(
         "set -e; [ -n \"$J\" ] || {{ echo 'job run --on: no job ID for the run folder' >&2; exit {JOB_FAULT_EXIT}; }}; {}; mkdir -p \"$W\" && cd \"$W\" || exit {JOB_FAULT_EXIT}; export JOB_CODE={}; export {}; \
-         if [ ! -f \"$D/pid\" ]; then mkdir -p \"$D\"; {RUN_MARK}=\"$J\" setsid nohup bash -c {} job-run \"$D\" > \"$D/log\" 2>&1 < /dev/null & echo $! > \"$D/pid\"; \
-         else echo \"### following the run already started in $D\"; fi; \
+         echo \"### job-link $J reached\" >&2; \
+         if [ ! -f \"$D/pid\" ]; then [ -z \"${{JOB_FOLLOW_ONLY-}}\" ] || {{ echo \"### job-link $J not-found\" >&2; exit {JOB_FAULT_EXIT}; }}; mkdir -p \"$D\"; {RUN_MARK}=\"$J\" setsid nohup bash -c {} job-run \"$D\" > \"$D/log\" 2>&1 < /dev/null & echo $! > \"$D/pid\"; \
+         else echo \"### following the run already started in $D\"; [ -f \"$D/exit\" ] || echo \"### job-link $J running\" >&2; fi; \
          tail -n +1 -F --pid=\"$(cat \"$D/pid\")\" \"$D/log\" 2>/dev/null || true; \
-         if [ -f \"$D/exit\" ]; then exit \"$(cat \"$D/exit\")\"; fi; \
-         echo \"### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted\" >&2; exit {JOB_FAULT_EXIT}",
+         if [ -f \"$D/exit\" ]; then c=\"$(cat \"$D/exit\")\"; echo \"### job-link $J exit $c\" >&2; exit \"$c\"; fi; \
+         echo \"### job-link $J lost\" >&2; echo \"### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted\" >&2; exit {JOB_FAULT_EXIT}",
         run_dir_lines(m, project),
         remote_path(code_dir),
         vars.join(" "),
@@ -1236,6 +1238,11 @@ pub fn reattach_command(cmd: &str, run_id: &str) -> Result<String> {
         return err(format!("job reattach: {run_id} was started before cluster runs were detached (job 0.1.3), so its run on the machine cannot be followed"));
     }
     Ok(cmd.replacen(RUN_ID_PART, &format!("'J={run_id}; '"), 1))
+}
+
+/// [`reattach_command`] that only follows: where the machine has no run of `run_id`, it starts none and says so.
+pub fn follow_command(cmd: &str, run_id: &str) -> Result<String> {
+    Ok(reattach_command(cmd, run_id)?.replacen(&format!("'J={run_id}; '"), &format!("'J={run_id}; JOB_FOLLOW_ONLY=1; '"), 1))
 }
 
 /// The environment variable that marks every process of a run on a machine with its job's ID: the runner is started with it, so
@@ -1356,7 +1363,7 @@ pub fn stop_remote(ssh: &[&str], m: &Machine, project: &str, run_id: &str) -> Re
 pub fn queue_state(jobs: &[JobRecord], me: &JobRecord) -> (bool, Option<String>) {
     let on = me.str("on").expect("the runner asks for an --on job, whose record has `on`");
     let mine: Vec<&JobRecord> = jobs.iter().filter(|j| j.str("on") == Some(on) && j.id() != me.id()).collect();
-    let busy: Vec<&str> = mine.iter().filter(|j| matches!(j.state(), "running" | "paused")).map(|j| j.id()).collect();
+    let busy: Vec<&str> = mine.iter().filter(|j| matches!(j.state(), "running" | "paused" | "link-lost")).map(|j| j.id()).collect();
     // (time it joined the queue, id) of every exclusive job in line, `me` included
     let mut line: Vec<(f64, &str)> = Vec::new();
     for j in mine.iter().copied().chain(std::iter::once(me)) {
@@ -2190,7 +2197,7 @@ mod tests {
     fn a_machine_without_limit_keys_gives_the_same_command_as_before() {
         let m = Machine { name: "node1".into(), ssh: "node1".into(), root: "~/w".into(), pixi: "~/.pixi/bin/pixi".into(), env_files: vec![], env_build: None, env: vec![("Q".into(), "a$HOME".into())], limits: Limits::default() };
         let got = remote_command(&m, "~/w/h_abc", "proj", 4, &["python".into(), "run.py".into()], 5, &Asks { disk: Some(1 << 40), ..Asks::default() });
-        assert_eq!(got, r####"ssh -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none node1 "J=$JOB_ID; " 'set -e; [ -n "$J" ] || { echo '"'"'job run --on: no job ID for the run folder'"'"' >&2; exit 125; }; R="$HOME/w"; W="$R/proj"; D="$W/.job/$J"; mkdir -p "$W" && cd "$W" || exit 125; export JOB_CODE="$HOME/w/h_abc"; export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=4 NUMBA_NUM_THREADS=4 POLARS_MAX_THREADS=4 JOB_THREADS=4 JOB_SETUP_BROKEN_EXIT=78 Q="a$HOME"; if [ ! -f "$D/pid" ]; then mkdir -p "$D"; JOB_RUN_ID="$J" setsid nohup bash -c '"'"'nice -n 5 "$HOME/.pixi/bin/pixi" run --frozen --no-install --manifest-path "$JOB_CODE/pixi.toml" python run.py; c=$?; echo $c > "$1/exit.part" && mv "$1/exit.part" "$1/exit"'"'"' job-run "$D" > "$D/log" 2>&1 < /dev/null & echo $! > "$D/pid"; else echo "### following the run already started in $D"; fi; tail -n +1 -F --pid="$(cat "$D/pid")" "$D/log" 2>/dev/null || true; if [ -f "$D/exit" ]; then exit "$(cat "$D/exit")"; fi; echo "### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted" >&2; exit 125'"####);
+        assert_eq!(got, r####"ssh -o BatchMode=yes -o ConnectTimeout=8 -o ControlMaster=no -o ControlPath=none node1 "J=$JOB_ID; " 'set -e; [ -n "$J" ] || { echo '"'"'job run --on: no job ID for the run folder'"'"' >&2; exit 125; }; R="$HOME/w"; W="$R/proj"; D="$W/.job/$J"; mkdir -p "$W" && cd "$W" || exit 125; export JOB_CODE="$HOME/w/h_abc"; export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 RAYON_NUM_THREADS=4 NUMBA_NUM_THREADS=4 POLARS_MAX_THREADS=4 JOB_THREADS=4 JOB_SETUP_BROKEN_EXIT=78 Q="a$HOME"; echo "### job-link $J reached" >&2; if [ ! -f "$D/pid" ]; then [ -z "${JOB_FOLLOW_ONLY-}" ] || { echo "### job-link $J not-found" >&2; exit 125; }; mkdir -p "$D"; JOB_RUN_ID="$J" setsid nohup bash -c '"'"'nice -n 5 "$HOME/.pixi/bin/pixi" run --frozen --no-install --manifest-path "$JOB_CODE/pixi.toml" python run.py; c=$?; echo $c > "$1/exit.part" && mv "$1/exit.part" "$1/exit"'"'"' job-run "$D" > "$D/log" 2>&1 < /dev/null & echo $! > "$D/pid"; else echo "### following the run already started in $D"; [ -f "$D/exit" ] || echo "### job-link $J running" >&2; fi; tail -n +1 -F --pid="$(cat "$D/pid")" "$D/log" 2>/dev/null || true; if [ -f "$D/exit" ]; then c="$(cat "$D/exit")"; echo "### job-link $J exit $c" >&2; exit "$c"; fi; echo "### job-link $J lost" >&2; echo "### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted" >&2; exit 125'"####);
     }
 
     fn all_limits() -> Limits {

@@ -15,7 +15,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-const LIVE: [&str; 5] = ["starting", "waiting", "queued", "running", "paused"];
+use crate::core::record::LIVE;
 const QA_PUSH_AFTER_S: f64 = 60.0;
 /// A VPN notice older than this is not pushed.
 const VPN_NEWS_S: f64 = 1800.0;

@@ -135,7 +135,16 @@ pub fn queue_notes(j: &JobRecord, now: f64) -> String {
     let slot = j.str("slot_wait").filter(|w| !w.is_empty() && j.is_live()).map(|w| format!("[waiting: {w}] ")).unwrap_or_default();
     // fallback: a job not marked idle has no note
     let idle = idle_note(j, now).map(|n| format!("[{n}] ")).unwrap_or_default();
-    format!("{slot}{idle}")
+    format!("{slot}{idle}{}", link_note(j))
+}
+
+/// `[link lost since HH:MM, N attempts] ` beside a `link-lost` job (local time).
+fn link_note(j: &JobRecord) -> String {
+    let Some(link) = j.get(crate::run::linklost::KEY).filter(|_| j.state() == JobState::LinkLost.as_str()) else { return String::new() }; // fallback: no other job has a note
+    let at = link["dropped_at"].as_f64().and_then(|t| jiff::Timestamp::from_second(t as i64).ok()); // fallback: an unreadable time shows as `?`
+    // fallback: an unreadable time shows as `?`
+    let at = at.map_or("?".into(), |t| t.to_zoned(crate::core::when::local_zone()).strftime("%H:%M").to_string());
+    format!("[link lost since {at}, {} attempts] ", link["attempts"])
 }
 
 /// `idle N min: <what>` of a running job with the runner's idle mark; None otherwise.

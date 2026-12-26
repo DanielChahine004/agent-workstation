@@ -635,7 +635,7 @@ pub fn job_by_ref<'a>(r: &str, jobs: &'a [Value]) -> Option<&'a Value> {
     hit.first().copied()
 }
 
-pub const LIVE: &[&str] = &["starting", "waiting", "queued", "running", "paused"];
+pub const LIVE: &[&str] = &crate::core::record::LIVE;
 
 pub fn is_live(j: &Value) -> bool {
     j.get("state").and_then(Value::as_str).is_some_and(|s| LIVE.contains(&s))

@@ -1062,3 +1062,172 @@ fn an_on_job_passes_this_pcs_disk_floor_and_a_local_job_does_not() {
     assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
     fx.wait_state(&again, "done");
 }
+
+// ---------------------------------------------------------------- a dropped link (27 Dec 2026: 21 cluster records failed with exit 255)
+
+/// A stand-in `ssh` whose link can drop: while `$HOME/no_link` exists every call, the one that is open too, ends with 255 as ssh
+/// does (the detached run on the machine goes on); while `$HOME/refuse_run` exists the call that would start the run ends with 255
+/// before the machine sees it.
+#[cfg(target_os = "linux")]
+const DROPPABLE_SSH: &str = r#"#!/bin/bash
+while [ "$1" = -o ]; do shift 2; done
+export HOME="$(cat "$(dirname "$0")/homes/$1")"; shift
+lost() { echo 'ssh: connect to host: No route to host' >&2; exit 255; }
+[ ! -e "$HOME/no_link" ] || lost
+case "$*" in *"setsid nohup"*) [ ! -e "$HOME/refuse_run" ] || lost ;; *) exec bash -c "$*" ;; esac
+setsid bash -c "$*" & p=$!
+trap 'kill -KILL -- -$p 2>/dev/null; exit 143' TERM INT
+while kill -0 $p 2>/dev/null; do
+    [ ! -e "$HOME/no_link" ] || { kill -KILL -- -$p; lost; }
+    sleep 0.05
+done
+wait $p
+"#;
+
+#[cfg(target_os = "linux")]
+impl Fx {
+    /// A fixture with [`DROPPABLE_SSH`], an attempt to reattach every 0.3 s and the given `link_lost_for`.
+    fn droppable(name: &str, lost_for: &str) -> Fx {
+        let mut fx = Fx::new(name);
+        let bin = fx.state.parent().unwrap().join("droppable");
+        std::fs::create_dir_all(bin.join("homes")).unwrap();
+        for h in std::fs::read_dir(fx.bin.join("homes")).unwrap() {
+            let h = h.unwrap();
+            std::fs::copy(h.path(), bin.join("homes").join(h.file_name())).unwrap();
+        }
+        job::core::exe::write_exe(&bin.join("ssh"), DROPPABLE_SSH, 0o755).unwrap();
+        fx.bin = bin;
+        fx.env = vec![("JOBRS_TEST_LINK_RETRY", "0.3".into()), ("JOB_LINK_LOST_FOR", lost_for.into())];
+        fx
+    }
+
+    fn logs(&self, id: &str) -> String {
+        text(&self.job(&["logs", id]).stdout)
+    }
+
+    /// An `--on` job that says `up`, waits for `$HOME/go` on the machine, then runs `rest`; returns once `up` is in its log here.
+    fn held_run(&mut self, extra: &[&str], rest: &str) -> String {
+        let script = format!("echo $$ > \"$HOME/run_pid\"; echo up; until [ -e \"$HOME/go\" ]; do sleep 0.05; done; {rest}");
+        let mut a = vec!["--on", "node1", "--project", "proj"];
+        a.extend_from_slice(extra);
+        let (o, id) = self.run(&a, &[&script]);
+        assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+        self.wait_log(&id, "\nup\n");
+        id
+    }
+
+    fn touch(&self, name: &str) {
+        std::fs::write(self.remote.join(name), "").unwrap();
+    }
+
+    fn link_up(&self) {
+        std::fs::remove_file(self.remote.join("no_link")).unwrap();
+    }
+
+    fn finish_unseen(&self, id: &str) {
+        self.touch("go");
+        self.wait_file(&self.remote.join("w/proj/.job").join(id).join("exit"));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn events(s: &serde_json::Value) -> Vec<&str> {
+    s["link"]["events"].as_array().map(|a| a.iter().filter_map(|e| e["what"].as_str()).collect()).unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dropped_link_reads_link_lost_holds_dependants_and_reattaches_to_the_exit_code() {
+    let mut fx = Fx::droppable("linklost", "1h");
+    let id = fx.held_run(&[], "echo second; exit 3");
+    let (o, dep) = fx.run(&["--after", &id], &["true"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let (o, queued) = fx.run(&["--on", "node1", "--project", "proj"], &["true"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    fx.touch("no_link");
+    let s = fx.wait_state(&id, "link-lost");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let s2 = fx.show(&id);
+    assert_eq!(s2["state"], "link-lost", "{s2}");
+    assert!(s["link"]["dropped_at"].as_f64().unwrap() > 1.7e9, "{s}");
+    assert!(s2["link"]["attempts"].as_u64().unwrap() >= 2, "{s2}");
+    assert_eq!(fx.show(&dep)["state"], "waiting", "the dependant waits");
+    assert_eq!(fx.show(&queued)["state"], "waiting", "the machine is still taken");
+    let ls = text(&fx.job(&["ls"]).stdout);
+    let line = ls.lines().find(|l| l.contains(&id)).unwrap();
+    assert!(line.contains("link-lost") && line.contains("[link lost since "), "{ls}");
+    let listed: serde_json::Value = serde_json::from_slice(&fx.job(&["ls", "--json"]).stdout).unwrap();
+    let row = listed.as_array().unwrap().iter().find(|r| r["id"] == id.as_str()).unwrap();
+    assert_eq!((row["state"].as_str(), row["has_ended"].as_bool()), (Some("link-lost"), Some(false)), "{row}");
+    fx.link_up();
+    fx.wait_state(&id, "running");
+    fx.touch("go");
+    let s = fx.wait_state(&id, "failed");
+    assert_eq!(s["exit"], 3, "{s}");
+    assert_eq!(events(&s), ["dropped", "reattached", "ended"], "{s}");
+    let log = fx.logs(&id);
+    assert!(log.contains("following the run already started") && log.contains("up\nsecond\n"), "{log}");
+    assert!(log.contains("reattach attempt 1 to node1: no answer"), "{log}");
+    fx.wait_state(&dep, "skipped");
+    fx.wait_state(&queued, "done");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_that_ended_while_the_link_was_down_ends_done_with_its_log_and_files() {
+    let mut fx = Fx::droppable("linkended", "1h");
+    let out = fx.out.display().to_string();
+    let id = fx.held_run(&["--fetch", "r*.txt", "--fetch-to", &out], "mkdir -p \"$JOB_CODE/results\"; echo ok > \"$JOB_CODE/results/r1.txt\"; echo finished");
+    fx.touch("no_link");
+    fx.wait_state(&id, "link-lost");
+    fx.finish_unseen(&id);
+    assert!(!fx.logs(&id).contains("\nfinished\n"));
+    fx.link_up();
+    let s = fx.wait_state(&id, "done");
+    assert_eq!((s["exit"].as_i64(), s["fetched"].clone()), (Some(0), serde_json::json!(["r1.txt"])), "{s}");
+    assert_eq!(events(&s), ["dropped", "ended"], "{s}");
+    assert!(fx.logs(&id).contains("\nfinished\n"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn after_a_link_drop_a_run_gone_from_the_machine_fails_as_not_found_and_is_not_started_again() {
+    let mut fx = Fx::droppable("linkgone", "1h");
+    let id = fx.held_run(&[], "echo again >> \"$HOME/ran\"");
+    fx.touch("no_link");
+    fx.wait_state(&id, "link-lost");
+    let pid = std::fs::read_to_string(fx.remote.join("run_pid")).unwrap().trim().to_string();
+    Command::new("kill").args(["-KILL", &pid]).output().unwrap();
+    std::fs::remove_dir_all(fx.remote.join("w/proj/.job").join(&id)).unwrap();
+    fx.touch("go");
+    fx.link_up();
+    let s = fx.wait_state(&id, "failed");
+    assert!(s["note"].as_str().unwrap().contains("remote run not found after the link dropped"), "{s}");
+    assert_eq!(events(&s), ["dropped", "not-found"], "{s}");
+    assert!(!fx.remote.join("ran").exists() && !fx.remote.join("w/proj/.job").join(&id).exists(), "no second run");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_that_stays_down_past_link_lost_for_fails_with_that_cause() {
+    let mut fx = Fx::droppable("linkcap", "2s");
+    let id = fx.held_run(&[], "true");
+    fx.touch("no_link");
+    let s = fx.wait_state(&id, "failed");
+    assert!(s["note"].as_str().unwrap().contains("link lost for 2s"), "{s}");
+    assert_eq!(events(&s), ["dropped", "gave-up"], "{s}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_255_before_the_run_started_or_from_the_run_itself_fails_as_before() {
+    let mut fx = Fx::droppable("linknot", "1h");
+    fx.touch("refuse_run");
+    let (_, id) = fx.run(&["--on", "node1", "--project", "proj", "--wait"], &["true"]);
+    let s = fx.show(&id);
+    assert_eq!((s["state"].as_str(), s["exit"].as_i64(), s.get("link")), (Some("failed"), Some(255), None), "{s}");
+    std::fs::remove_file(fx.remote.join("refuse_run")).unwrap();
+    let (_, id) = fx.run(&["--on", "node1", "--project", "proj", "--wait"], &["exit 255"]);
+    let s = fx.show(&id);
+    assert_eq!((s["state"].as_str(), s["exit"].as_i64(), s.get("link")), (Some("failed"), Some(255), None), "{s}");
+}

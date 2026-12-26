@@ -226,7 +226,7 @@ impl Docs {
     fn vpn_item(v: &Map<String, Value>) -> Option<Value> {
         let vpn = v.get("vpn").filter(|x| x["state"] == "down")?;
         let n = v.get("jobs").and_then(Value::as_array)?.iter().filter(|j| {
-            j["on"].as_str().is_some_and(|o| !o.is_empty()) && matches!(j["state"].as_str(), Some("starting" | "waiting" | "queued" | "running" | "paused"))
+            j["on"].as_str().is_some_and(|o| !o.is_empty()) && matches!(j["state"].as_str(), Some("starting" | "waiting" | "queued" | "running" | "link-lost" | "paused"))
         }).count();
         let jobs = match n {
             0 => return None,

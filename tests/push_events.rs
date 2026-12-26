@@ -103,6 +103,18 @@ fn a_disk_warning_nobody_could_get_is_tried_again() {
     assert_eq!(n.out.len(), 1);
 }
 
+#[test]
+fn a_link_lost_job_is_not_told_as_ended_and_its_real_end_is() {
+    let (s, _dir) = store("link_lost");
+    let job = |state: &str, fail_kind: Value, ended: Value| serde_json::json!({"jobs": [{"id": "1221-173917-5e74", "state": state, "name": "fit.py", "fail_kind": fail_kind, "ended": ended, "elapsed": 8000}]});
+    let mut n = Notifier::new(s);
+    n.step(&job("running", Value::Null, Value::Null), 1000.0);
+    n.step(&job("link-lost", Value::Null, Value::Null), 1010.0);
+    assert!(n.out.is_empty(), "a dropped link is no end");
+    n.step(&job("failed", serde_json::json!("broke"), serde_json::json!(5000.0)), 5000.0);
+    assert_eq!(n.out.len(), 1, "the end that follows is told");
+}
+
 /// A status sample with the VPN's notices.
 fn vpn(notices: serde_json::Value) -> serde_json::Value {
     serde_json::json!({"vpn": {"state": "down", "signin_url": "https://vpn.example.org/signin", "notices": notices}})

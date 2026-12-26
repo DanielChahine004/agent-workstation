@@ -1,6 +1,7 @@
 //! The runner (`job _exec ID`): runs inside the job's unit. It waits for `--after` jobs, memory and the GPU, runs the command
 //! with its output in the log, and writes the end state (job.py:13429 `cmd_exec`).
 
+use super::linklost;
 use super::lockout;
 use crate::cli::text::{ending, on_view, Ending, Expect, PASSED_UNEXPECTEDLY};
 use super::backend::{Backend, OomSnapshot};
@@ -90,6 +91,15 @@ impl Stop {
         self.flag.load(Ordering::SeqCst)
     }
 
+    /// The process group a stop signals from now on (a group leader's pid).
+    pub(crate) fn watch_child(&self, pid: u32) {
+        self.child_pgid.store(pid as i32, Ordering::SeqCst);
+    }
+
+    pub(crate) fn kill_child(&self) {
+        self.signal(Signal::KILL);
+    }
+
     /// Record the request (the first one's time) and send SIGTERM to the command's process group.
     pub fn request(&self) {
         if !self.flag.swap(true, Ordering::SeqCst) {
@@ -98,7 +108,7 @@ impl Stop {
         self.signal(Signal::TERM);
     }
 
-    fn since(&self) -> Option<Duration> {
+    pub(crate) fn since(&self) -> Option<Duration> {
         self.at.lock().expect("stop lock").map(|t| t.elapsed())
     }
 
@@ -249,7 +259,7 @@ fn stop_note(state: &State, id: &str, place: &str) -> Result<String> {
     Ok(["stopped".to_string(), by.map(|b| format!("from {b}")).unwrap_or_default(), place.to_string()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" "))
 }
 
-fn rc_of(s: std::process::ExitStatus) -> i64 {
+pub(crate) fn rc_of(s: std::process::ExitStatus) -> i64 {
     // fallback: a status with neither code nor signal cannot occur; 0 for the signal
     s.code().map(i64::from).unwrap_or_else(|| -(s.signal().unwrap_or(0) as i64))
 }
@@ -987,7 +997,17 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         }
         std::thread::sleep(ctx.timing.child_poll);
     };
-    let rc = rc_of(status);
+    let mut rc = rc_of(status);
+    // ssh's own error after the run reached the machine: the run is detached and may go on, so the job follows it again
+    let mut link_fault = None;
+    if is_on && rc == linklost::SSH_ERROR && !stop.is_set() {
+        // fallback: a job that follows no other run has its own
+        let run_id = rec.str("reattach_of").unwrap_or(id);
+        if linklost::run_may_go_on(&state.log_path(id), run_id)? {
+            let followed = linklost::follow(ctx, id, run_id, &rec, &envmap, stop)?;
+            (rc, link_fault) = (followed.rc, followed.fault);
+        }
+    }
     watch_long(ctx, id, started, &mut long, true);
     let ran_until = when::now();
     // a stopped --on job also stops its run on the machine, which a lost link would have left going (it runs detached)
@@ -1034,6 +1054,9 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         judged = Some(e);
         (e.state().as_str(), None)
     };
+    if let (Some(fault), false) = (link_fault, stop.is_set()) {
+        (end_state, note, judged) = ("failed", Some(fault), None);
+    }
     // a run not known to have ended on its machine is not `stopped`: the job failed, and says what is left
     if let Some(fault) = remote_stop_failed {
         end_state = "failed";
@@ -1184,6 +1207,7 @@ fn after_wait(deps: &[JobRecord], now: f64) -> Option<String> {
             }
         }
         "held" => text += "; that job is held, not started yet",
+        "link-lost" => text += "; the link to its machine dropped, it is being reattached",
         "paused" => text += "; that job is paused",
         _ => text += "; that job is queued itself",
     }

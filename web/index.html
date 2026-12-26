@@ -331,7 +331,7 @@ article.job { border-left: 4px solid var(--jc, var(--line)); }
 .jname { font-family: var(--f-mono); font-weight: 500; font-size: 0.92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .jhead .sp { flex: 1; }
 .pill { flex: none; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
-.s-running { color: var(--run); } .s-queued, .s-starting, .s-waiting { color: var(--queue); } .s-done { color: var(--ok); }
+.s-running { color: var(--run); } .s-queued, .s-starting, .s-waiting, .s-link-lost { color: var(--queue); } .s-done { color: var(--ok); }
 .s-failed, .s-lost { color: var(--bad); } .s-check { color: var(--muted); } .s-setup { color: var(--stop); } .s-stopped, .s-paused, .s-skipped, .s-cancelled { color: var(--stop); }
 .s-held { color: var(--queue); }
 #sec-held.noheld { display: none !important; }
@@ -2305,7 +2305,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   // A `job run --check --expect-fail` job's two answers in words (src/cli/text.rs says the same); null for any other job.
   const expectWords = (j) => j.expected_no === true ? "said no, as expected" : j.expect_fail === true && j.state === "check-no" && j.exit === 0 ? "passed unexpectedly" : null;
   window.expectWords = expectWords;   // the Map (map.js) says the same
-  const LIVE = new Set(["starting", "waiting", "queued", "running", "paused"]);
+  const LIVE = new Set(["starting", "waiting", "queued", "running", "link-lost", "paused"]);
   const pending = new Map(); // job id -> {text, until}: an action sent, waiting for the state to change
   const WINDOW = 60; // seconds shown in the gauges
 
@@ -2332,7 +2332,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   window.wsColors = (() => {
     const HUE_KEY = "map-project-hues", HUE_ORDER = [1, 3, 7, 5, 6, 2, 4, 8], STALE_S = 86400, FAIL_KEEP_S = 3600;
     const SH = [null, [58, "ink"], [60, "panel"], [38, "ink"], [40, "panel"], [26, "ink"]];
-    const LIVE_ST = new Set(["starting", "waiting", "queued", "running", "paused"]);
+    const LIVE_ST = new Set(["starting", "waiting", "queued", "running", "link-lost", "paused"]);
     const GREY = "var(--faint)";
     const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
     const pl = (p) => { const s = String(p || "").split(/[\\/]/).pop().replace(/[_-]+/g, " ").trim(); return s ? s[0].toUpperCase() + s.slice(1) : ""; };
@@ -2480,12 +2480,14 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   const scoreTag = (j) => j.score ? `<span class="jchip scoretag">scoring</span>` : "";
   // why a job waiting on this PC would not move to the cluster (the server's own line)
   const stayLine = (j) => j.not_moved && ((j.state === "waiting" && j.mem_wait) || (j.state === "queued" && j.gpu)) ? j.not_moved.line : "";
+  const linkLine = (j) => j.state === "link-lost" && j.link ? `Link lost since ${sgHM(j.link.dropped_at)}, reattaching` : "";
   const jobSummary = (j, qpos) => {
     const p = j.progress, run = j.state === "running";
     let bar = "", stat = "";
     if (run && p) { bar = `<div class="bar"><i style="width:${(p.frac * 100).toFixed(1)}%;background:var(--jc)"></i></div>`; stat = `${Math.round(p.frac * 100)}%${p.left ? " · " + left(p.left) + " left" : ""}`; }
     else if (run) { bar = `<div class="sweep" aria-hidden="true"><i></i></div>`; stat = `Running for ${span(j.elapsed)}`; }
     else if (j.state === "paused") { bar = `<div class="bar"><i style="width:${p ? (p.frac * 100).toFixed(1) : 0}%;background:var(--jc);opacity:.5"></i></div>`; stat = `${j.auto_paused ? "Paused by memory guard" : "Paused"}${p ? " at " + Math.round(p.frac * 100) + "%" : ""}${j.wait_note ? " · " + esc(j.wait_note) : ""}`; }
+    else if (j.state === "link-lost") stat = linkLine(j);
     else if (j.slot_wait) stat = `Waiting: ${j.slot_wait}`;
     else if (j.mem_wait) stat = `Waiting for memory: ${j.mem_wait}`;
     else if (j.disk_wait) stat = `Waiting for disk space: ${j.disk_wait}`;
@@ -3308,7 +3310,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     el.hidden = !v;
     el.textContent = v ? vpnText(v) : "";
     // down matters when a job needs a cluster machine
-    el.classList.toggle("warn", !!v && v.state === "down" && st.jobs.some((j) => j.on && ["waiting", "queued", "running", "paused"].includes(j.state)));
+    el.classList.toggle("warn", !!v && v.state === "down" && st.jobs.some((j) => j.on && ["waiting", "queued", "running", "link-lost", "paused"].includes(j.state)));
   }
   window.addEventListener("status", vpnPaint);
   // Your phone: the address Tailscale serves this page at (tailnet only), as a link and a QR code; one button adds it when port 443 is free.
@@ -6478,7 +6480,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     }).join("") : `<span class="hint">Nothing is using the CPU right now.</span>`);
 
     // Live jobs
-    const order = { running: 0, paused: 1, starting: 2, queued: 3, waiting: 4 };
+    const order = { running: 0, "link-lost": 0, paused: 1, starting: 2, queued: 3, waiting: 4 };
     live.sort((a, b) => order[a.state] - order[b.state] || a.submitted - b.submitted);
     setText("gpuq", st.gpu_queue.length ? `${st.gpu_queue.length} ${st.gpu_queue.length === 1 ? "job" : "jobs"} waiting for the GPU` : "");
     const open = new Set([...document.querySelectorAll("#jobs details[open]")].map((d) => d.dataset.id));
@@ -6499,7 +6501,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
             : `<button type="button" data-act="pause" data-id="${esc(j.id)}"${pend ? " disabled" : ""}>Pause…</button>`}
           <button type="button" class="danger" data-act="stop" data-id="${esc(j.id)}"${pend ? " disabled" : ""}>Stop…</button></div>` : "";
       const pendLine = pend ? `<div class="pendline">${esc(pend.text)}</div>` : "";
-      const waitTxt = j.slot_wait ? `<div class="hint">Waiting: ${esc(j.slot_wait)}.</div>`
+      const waitTxt = j.state === "link-lost" ? `<div class="hint">${esc(linkLine(j))}.</div>`
+        : j.slot_wait ? `<div class="hint">Waiting: ${esc(j.slot_wait)}.</div>`
         : j.idle_note && j.state === "running" ? `<div class="hint">${esc(sentence(j.idle_note))}.</div>`
         : j.mem_wait ? `<div class="hint">Waiting for memory: ${esc(j.mem_wait)}.</div>`
         : j.disk_wait ? `<div class="hint">Waiting for disk space: ${esc(j.disk_wait)}.</div>`
@@ -6517,7 +6520,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
           <div class="stat"><span class="k">Cores</span><span class="v">${running ? `${cores(now)} <small>/ ${thr}</small>` : `– <small>/ ${thr}</small>`}</span>
             <div class="bar"><i style="width:${pct}%;background:var(--jc)"></i></div></div>
           <div class="stat"><span class="k">Memory</span><span class="v">${running ? bytes(j.mem_now) + " <small>now</small>" : "–"}</span><span class="v"><small>peak ${bytes(j.mem_peak)}</small></span>${mBar != null ? `<div class="bar thin${mBar >= 85 ? " over" : ""}" aria-hidden="true" title="${mBar.toFixed(0)}% of this job's --mem limit of ${bytes(mLim)}"><i style="width:${mBar.toFixed(1)}%;background:var(--jc)"></i></div>` : ""}</div>
-          <div class="stat"><span class="k">${j.state === "paused" ? "Ran for (paused)" : j.state === "running" ? "Running for" : j.state === "queued" ? "Queued for" : j.state === "starting" ? "Starting for" : "Waiting for"}</span><span class="v">${dur(j.elapsed)}</span><span class="v"><small>${j.eta ? "expected total ~" + esc(j.eta) : "no estimate"}</small></span>${tBar != null ? `<div class="bar thin${j.elapsed > etaS ? " over" : ""}" aria-hidden="true" title="${j.elapsed > etaS ? "Past the expected time" : tBar.toFixed(0) + "% of the expected time"}"><i style="width:${tBar.toFixed(1)}%;background:var(--jc)"></i></div>` : ""}</div>
+          <div class="stat"><span class="k">${j.state === "paused" ? "Ran for (paused)" : j.state === "running" ? "Running for" : j.state === "link-lost" ? "Started" : j.state === "queued" ? "Queued for" : j.state === "starting" ? "Starting for" : "Waiting for"}</span><span class="v">${dur(j.elapsed)}${j.state === "link-lost" ? " ago" : ""}</span><span class="v"><small>${j.eta ? "expected total ~" + esc(j.eta) : "no estimate"}</small></span>${tBar != null ? `<div class="bar thin${j.elapsed > etaS ? " over" : ""}" aria-hidden="true" title="${j.elapsed > etaS ? "Past the expected time" : tBar.toFixed(0) + "% of the expected time"}"><i style="width:${tBar.toFixed(1)}%;background:var(--jc)"></i></div>` : ""}</div>
           ${running ? `<div class="stat"><span class="k">Disk I/O</span>${(j.io_read || 0) < 1e5 && (j.io_write || 0) < 1e5 ? `<span class="v"><small>idle right now</small></span>` : `<span class="v">${rate(j.io_read)} <small>reading</small></span><span class="v"><small>${rate(j.io_write)} writing</small></span>`}</div>` : ""}
           ${j.gpu_open ? `<div class="stat"><span class="k">GPU</span><span class="v">${j.gpu_sharers > 1 ? "shared" : m.gpu ? m.gpu.util + "<small>%</small>" : "in use"}</span><span class="v"><small>${j.gpu_sharers > 1 ? `with ${j.gpu_sharers - 1} other` : m.gpu ? "VRAM " + (m.gpu.mem_used / GB).toFixed(1) + " GB" : ""}</small></span></div>` : ""}
           <div class="stat"><span class="k">Started</span><span class="v">${clock(j.started || j.submitted)}</span><span class="v"><small class="mono">${esc(j.id)}</small></span></div>

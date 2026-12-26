@@ -613,7 +613,7 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: &mut GpuCache) -> Res<S
         // fallback: an unmeasured value is shown as null, as Python None
         j.set("fail_kind", fk.map(Value::from).unwrap_or(Value::Null));
         j.set("has_ended", j.has_ended_value());
-        if matches!(j.state(), "running" | "paused") {
+        if matches!(j.state(), "running" | "paused" | "link-lost") {
             if let Some(log) = j.str("log").filter(|l| !l.is_empty()).map(String::from) {
                 if let Some(pr) = log_progress(&log) {
                     let steps = steps_of(ctx, j, &pr)?;
@@ -726,7 +726,7 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: &mut GpuCache) -> Res<S
         // fallback: an absent text reads as empty, as Python
         let i = row(j.str("project").unwrap_or(""), &mut projects);
         let p = &mut projects[i];
-        p.jobs += (j.state() == "running") as u64;
+        p.jobs += matches!(j.state(), "running" | "link-lost") as u64;
         p.paused += (j.state() == "paused") as u64;
         p.queued += matches!(j.state(), "queued" | "starting" | "waiting") as u64;
         // fallback: an absent figure counts as 0, as Python

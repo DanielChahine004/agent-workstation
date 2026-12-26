@@ -15,6 +15,8 @@ pub enum JobState {
     Waiting,
     Queued,
     Running,
+    /// An `--on` run whose ssh link dropped: it may go on at the machine, and the runner follows it again (`run::linklost`).
+    LinkLost,
     Paused,
     Done,
     /// The command ran as a check and said no.
@@ -30,8 +32,8 @@ pub enum JobState {
 }
 
 impl JobState {
-    pub const ALL: [JobState; 14] = [
-        JobState::Held, JobState::Starting, JobState::Waiting, JobState::Queued, JobState::Running, JobState::Paused, JobState::Done,
+    pub const ALL: [JobState; 15] = [
+        JobState::Held, JobState::Starting, JobState::Waiting, JobState::Queued, JobState::Running, JobState::LinkLost, JobState::Paused, JobState::Done,
         JobState::CheckNo, JobState::BadSetup, JobState::Failed, JobState::Stopped, JobState::Lost, JobState::Skipped, JobState::Cancelled,
     ];
 
@@ -43,6 +45,7 @@ impl JobState {
             JobState::Waiting => "waiting",
             JobState::Queued => "queued",
             JobState::Running => "running",
+            JobState::LinkLost => "link-lost",
             JobState::Paused => "paused",
             JobState::Done => "done",
             JobState::CheckNo => "check-no",
@@ -62,7 +65,7 @@ impl JobState {
     /// True when a job in this state will not run again. No wildcard arm: a new state does not compile until it chooses.
     pub const fn has_ended(self) -> bool {
         match self {
-            JobState::Held | JobState::Starting | JobState::Waiting | JobState::Queued | JobState::Running | JobState::Paused => false,
+            JobState::Held | JobState::Starting | JobState::Waiting | JobState::Queued | JobState::Running | JobState::LinkLost | JobState::Paused => false,
             JobState::Done | JobState::CheckNo | JobState::BadSetup | JobState::Failed | JobState::Stopped | JobState::Lost | JobState::Skipped | JobState::Cancelled => true,
         }
     }
@@ -89,8 +92,9 @@ pub const SCORE_ENV: &str = "JOB_SCORE";
 pub const JOB_FAULT_EXIT: i64 = 125;
 
 /// States a job counts as live in (`job.py` LIVE).
-pub const LIVE: [&str; 5] = [
+pub const LIVE: [&str; 6] = [
     JobState::Starting.as_str(), JobState::Waiting.as_str(), JobState::Queued.as_str(), JobState::Running.as_str(), JobState::Paused.as_str(),
+    JobState::LinkLost.as_str(),
 ];
 /// States of an ended job.
 pub const ENDED: [&str; 8] = [

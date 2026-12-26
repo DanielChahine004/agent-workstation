@@ -121,6 +121,11 @@ pub struct Config {
     pub vpn: Option<VpnConfig>,
     /// With `[vpn] limit`: the user is told when this long is left of a connection (`vpn_warn_before`).
     pub vpn_warn_before: std::time::Duration,
+    /// How long an `--on` job whose ssh link dropped is followed again before it fails (`link_lost_for`; `run::linklost`).
+    pub link_lost_for: LinkLostFor,
+    /// Between attempts to follow it again: the VPN check's own period. Tests only may shorten it (`JOBRS_TEST_LINK_RETRY`, seconds,
+    /// read where `JOBRS_TEST_UNITS` is set).
+    pub link_retry: std::time::Duration,
     /// Each job waiting on this PC records why it would not move to the cluster (`[autoon] reasons`, default true;
     /// `run::notmoved`).
     pub autoon_reasons: bool,
@@ -198,6 +203,13 @@ impl UpdateMode {
     }
 }
 
+/// `link_lost_for`: the time, and the words that set it (they name it in a job's cause).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinkLostFor {
+    pub limit: std::time::Duration,
+    pub text: String,
+}
+
 /// The main line unless the config names another.
 pub const DEFAULT_UPDATE_REPO: &str = "DanielChahine004/agent-workstation";
 
@@ -224,6 +236,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("disk_floor", "JOB_DISK_FLOOR", Kind::Size),
     ("disk_warn", "JOB_DISK_WARN", Kind::Size),
     ("vpn_warn_before", "JOB_VPN_WARN_BEFORE", Kind::Str),
+    ("link_lost_for", "JOB_LINK_LOST_FOR", Kind::Str),
     ("gpu_idle_after", "JOB_GPU_IDLE_AFTER", Kind::Str),
     ("gpu_idle_under_pct", "JOB_GPU_IDLE_UNDER_PCT", Kind::U32),
     ("project_roots", "JOB_PROJECT_ROOTS", Kind::PathList),
@@ -521,6 +534,19 @@ impl Config {
                 None => std::time::Duration::from_secs(STOP_GRACE_DEFAULT_S),
             },
             vpn: vpn_table(&table, file_name, &home, env)?,
+            link_lost_for: match t.str("link_lost_for")? {
+                Some(s) => crate::core::when::eta_seconds(&s)
+                    .filter(|x| *x > 0.0)
+                    .map(|x| LinkLostFor { limit: std::time::Duration::from_secs_f64(x), text: s.clone() })
+                    .ok_or_else(|| Error::Config(format!("key `link_lost_for`: expected a time above 0 such as \"12h\", got {s:?}")))?,
+                // fallback: optional config key: absent means its documented default
+                None => LinkLostFor { limit: std::time::Duration::from_secs(12 * 3600), text: "12h".into() },
+            },
+            link_retry: match env_nonempty(env, "JOBRS_TEST_UNITS").and_then(|_| env_nonempty(env, "JOBRS_TEST_LINK_RETRY")) {
+                Some(s) => s.parse().ok().and_then(|x| std::time::Duration::try_from_secs_f64(x).ok()).ok_or_else(|| Error::Config(format!("JOBRS_TEST_LINK_RETRY: not a number of seconds: {s:?}")))?, // fallback: an unreadable number is the error
+                // fallback: the VPN check's period unless a test shortens it
+                None => std::time::Duration::from_secs_f64(crate::web::vpn::EVERY_S),
+            },
             vpn_warn_before: match t.str("vpn_warn_before")? {
                 Some(s) => crate::core::when::eta_seconds(&s)
                     .filter(|x| *x > 0.0)
@@ -1064,7 +1090,7 @@ mod tests {
     #[test]
     fn every_key_is_in_the_table_and_the_struct_default_parses() {
         // Each key of the design table can be set from the file with a value of its kind.
-        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\nvpn_warn_before=\"20m\"\ngpu_idle_after=\"5m\"\ngpu_idle_under_pct=20\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
+        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\nvpn_warn_before=\"20m\"\nlink_lost_for=\"6h\"\ngpu_idle_after=\"5m\"\ngpu_idle_under_pct=20\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
                     win_code=\"/w\"\nclaude_homes=[\"/c\"]\ndesktop_sessions=\"/d\"\nroster=\"/r\"\naway_file=\"/af\"\naway_log=\"/al\"\n\
                     claude_cmd=\"cc\"\nclaude_win_exe=\"e\"\nclaude_win_cwd=\"w\"\nnudge_win_cwd=\"nw\"\nbugs_ledger_cmd=\"b\"\npython_cli=\"p q\"\ntestproof_cmd=\"t {name}\"\nupstream_owner=\"u\"\ngithub_owner=\"go\"\n\
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\

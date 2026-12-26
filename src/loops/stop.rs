@@ -13,7 +13,7 @@ use std::path::Path;
 const QUICK_S: f64 = 60.0;
 const QUICK_MAX: u32 = 3;
 /// States of a job whose end wakes the session.
-const WAKES: [&str; 4] = ["starting", "waiting", "queued", "running"];
+const WAKES: [&str; 5] = ["starting", "waiting", "queued", "running", "link-lost"];
 
 /// True when the transcript holds a message the user typed after `after`.
 fn user_wrote_since(transcript: &Path, after: f64) -> Result<bool, String> {
