@@ -1,11 +1,11 @@
-//! The record of actions and events: one line per entry in `record.tsv` in the helper's data folder (`time<TAB>kind<TAB>detail`), shown on
-//! the page. Taps are actions; the rest are what the helper saw.
+//! The record of requests and events: one line per entry in `record.tsv` in the helper's data folder (`time<TAB>kind<TAB>detail`). The
+//! page shows the last entries and links to the whole record (/winhelp/record).
 
 use crate::UnixSecs;
 use std::io::Write as _;
 use std::path::PathBuf;
 
-/// The kinds of entry. A tap is `StartTapped`; nothing else is an action, and the page lists every one.
+/// The kinds of entry. The one action is `StartRequested`; the rest are what the helper saw or did by itself (`SignInStart`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// The helper started (detail: its version).
@@ -14,8 +14,8 @@ pub enum Kind {
     SignInStart,
     /// Linux stopped (the helper did not stop it).
     LinuxStopped,
-    /// A tap on Start Linux (detail: where the tap came from).
-    StartTapped,
+    /// A Start Linux request (detail: the address it came through: this PC or the private network; nothing tells a tap from a program).
+    StartRequested,
     /// Linux runs again after a tap or the sign-in start.
     LinuxUp,
     /// Linux came up with no tap here (detail: the program that started it, when known).
@@ -31,7 +31,7 @@ impl Kind {
         Kind::HelperStarted,
         Kind::SignInStart,
         Kind::LinuxStopped,
-        Kind::StartTapped,
+        Kind::StartRequested,
         Kind::LinuxUp,
         Kind::StartedElsewhere,
         Kind::StartFailed,
@@ -43,7 +43,7 @@ impl Kind {
             Kind::HelperStarted => "helper-started",
             Kind::SignInStart => "sign-in-start",
             Kind::LinuxStopped => "linux-stopped",
-            Kind::StartTapped => "start-tapped",
+            Kind::StartRequested => "start-requested",
             Kind::LinuxUp => "linux-up",
             Kind::StartedElsewhere => "started-elsewhere",
             Kind::StartFailed => "start-failed",
@@ -71,7 +71,7 @@ impl Entry {
             Kind::HelperStarted => format!("Helper {d} started"),
             Kind::SignInStart => "Linux started at sign-in, to keep it running".into(),
             Kind::LinuxStopped => "Linux stopped".into(),
-            Kind::StartTapped => format!("Start Linux tapped {d}"),
+            Kind::StartRequested => format!("Start Linux requested {d}"),
             Kind::LinuxUp => "Linux is running again".into(),
             Kind::StartedElsewhere if d.is_empty() => "Linux was started by another program (not known which)".into(),
             Kind::StartedElsewhere => format!("Linux was started by {d}, not from this page"),
@@ -147,6 +147,11 @@ impl Record {
         Ok(())
     }
 
+    /// Every entry kept, oldest first.
+    pub fn all(&self) -> &[Entry] {
+        &self.entries
+    }
+
     /// The last `n` entries, oldest first.
     pub fn last(&self, n: usize) -> &[Entry] {
         &self.entries[self.entries.len().saturating_sub(n)..]
@@ -171,7 +176,7 @@ mod tests {
         let p = dir.join("record.tsv");
         std::fs::remove_file(&p).ok();
         let mut r = Record::open(p.clone()).unwrap();
-        r.add(10, Kind::StartTapped, "on\tthis PC\n").unwrap();
+        r.add(10, Kind::StartRequested, "on\tthis PC\n").unwrap();
         r.add(11, Kind::LinuxUp, "").unwrap();
         let r2 = Record::open(p.clone()).unwrap();
         assert_eq!(r2.last(5).len(), 2);

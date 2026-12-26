@@ -47,3 +47,44 @@ pub trait Platform {
     /// without a tap: each as "Parent.exe" or "Grandparent.exe > Parent.exe".
     fn recent_starters(&mut self) -> Vec<String>;
 }
+
+/// Whether the Linux virtual machine runs, from the names of the running processes (no `wsl.exe` call; review A7). Two signs:
+/// - `vmmemWSL`: the WSL virtual machine's memory process in WSL 2.x (the Store WSL); seen on this project's PC.
+/// - `vmmem` with a WSL process beside it (`wslrelay` or `wslhost`): the name older, inbox WSL gave the same process. Windows Sandbox
+///   and other Hyper-V machines also show `vmmem`, so that name alone is not taken as Linux.
+///
+/// The machine's own list (Host Compute Service, `HcsEnumerateComputeSystems`) would be exact, but it needs administrator rights:
+/// without them it answers 0x8037011B (access denied), tested 26 Dec 2026. A wrong "down" does no harm beyond a recorded problem:
+/// while Linux runs, WSL holds the dashboard port, so the helper cannot take it.
+pub fn linux_from_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Linux {
+    let (mut wsl_vm, mut vm, mut wsl) = (false, false, false);
+    for n in names {
+        let n = n.trim_end_matches(".exe").to_ascii_lowercase();
+        match n.as_str() {
+            "vmmemwsl" => wsl_vm = true,
+            "vmmem" => vm = true,
+            "wslrelay" | "wslhost" => wsl = true,
+            _ => {}
+        }
+    }
+    if wsl_vm || (vm && wsl) {
+        Linux::Up
+    } else {
+        Linux::Down
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_detection_by_names() {
+        assert_eq!(linux_from_names(["System", "vmmemWSL", "wslservice"]), Linux::Up, "WSL 2.x");
+        assert_eq!(linux_from_names(["vmmem.exe", "wslhost.exe"]), Linux::Up, "older WSL, with its process names as a snapshot gives them");
+        assert_eq!(linux_from_names(["vmmem", "wslrelay"]), Linux::Up);
+        assert_eq!(linux_from_names(["vmmem", "vmcompute", "WindowsSandbox"]), Linux::Down, "a Sandbox or Hyper-V VM alone is not Linux");
+        assert_eq!(linux_from_names(["wslservice", "wslhost", "wsl"]), Linux::Down, "WSL's service and tools stay after the VM stops");
+        assert_eq!(linux_from_names([]), Linux::Down);
+    }
+}

@@ -113,10 +113,10 @@ impl<P: Platform> Helper<P> {
     }
 
     /// Runs an action. The serving loop has closed the port before this.
-    pub fn act(&mut self, now: UnixSecs, a: Action, device: &str) -> Resp {
+    pub fn act(&mut self, now: UnixSecs, a: Action, via: &str) -> Resp {
         match a {
             Action::StartLinux => {
-                self.note(now, Kind::StartTapped, device);
+                self.note(now, Kind::StartRequested, via);
                 match self.platform.start_linux() {
                     Ok(()) => {
                         self.starting_until = Some(now + START_WAIT);
@@ -131,7 +131,7 @@ impl<P: Platform> Helper<P> {
         }
     }
 
-    /// Answers a request, or names the action a valid tap asks for.
+    /// Answers a request, or names the action a valid Start request asks for.
     pub fn answer(&mut self, now: UnixSecs, req: &Req) -> Outcome {
         // fallback: no Host header gives an empty one, which the Host check refuses
         let host = req.header("Host").unwrap_or_default().to_string();
@@ -140,26 +140,29 @@ impl<P: Platform> Helper<P> {
         }
         let view = page::View { since: self.since, starting: self.starting_until.is_some(), port: self.port, entries: self.record.last(8) };
         match (req.method.as_str(), req.route()) {
-            ("GET", "/winhelp/" | "/winhelp") => match self.tokens.issue(now) {
-                Ok(t) => Outcome::Answer(Resp::new(200, "text/html; charset=utf-8", page::render(&view, &t))),
-                Err(e) => Outcome::Answer(Resp::text(500, format!("workstation-helper: no token: {e}"))),
-            },
+            ("GET", "/winhelp/" | "/winhelp") => Outcome::Answer(Resp::new(200, "text/html; charset=utf-8", page::render(&view))),
             ("GET", "/winhelp/state") => Outcome::Answer(Resp::new(200, "application/json", page::state_json(&view))),
+            ("GET", "/winhelp/record") => Outcome::Answer(Resp::text(200, page::record_text(self.record.all()))),
+            // a token only for the page's own script, asked at the moment of the tap (review A3, A4): no other answer issues one
+            ("GET", "/winhelp/token") => match http::same_page(req) {
+                Err(why) => Outcome::Answer(Resp::text(403, format!("workstation-helper: refused: {why}"))),
+                Ok(()) => match self.tokens.issue(now) {
+                    Ok(t) => Outcome::Answer(Resp::new(200, "application/json", format!(r#"{{"token":{}}}"#, page::json_str(&t)))),
+                    Err(e) => Outcome::Answer(Resp::text(500, format!("workstation-helper: no token: {e}"))),
+                },
+            },
             ("POST", "/winhelp/start") => {
                 if let Err(why) = http::action_ok(req) {
                     return Outcome::Answer(Resp::text(403, format!("workstation-helper: refused: {why}")));
                 }
                 match req.form("token") {
-                    Some(t) if self.tokens.take(t, now) => Outcome::Act(Action::StartLinux, http::device(&host)),
-                    _ => Outcome::Answer(Resp::text(403, "workstation-helper: refused: the page's token is missing, used or old; reload the page")),
+                    Some(t) if self.tokens.take(t, now) => Outcome::Act(Action::StartLinux, http::via(&host)),
+                    _ => Outcome::Answer(Resp::text(403, "workstation-helper: refused: the token is missing, used or old; tap again")),
                 }
             }
             (_, r) if r.starts_with("/winhelp/") => Outcome::Answer(Resp::text(404, "workstation-helper: no such page")),
             // every other address of the dashboard: 503 (never 2xx, so the dashboard's offline copy never stores this answer)
-            ("GET", _) => match self.tokens.issue(now) {
-                Ok(t) => Outcome::Answer(Resp::new(503, "text/html; charset=utf-8", page::render(&view, &t))),
-                Err(e) => Outcome::Answer(Resp::text(500, format!("workstation-helper: no token: {e}"))),
-            },
+            ("GET", _) => Outcome::Answer(Resp::new(503, "text/html; charset=utf-8", page::render(&view))),
             _ => Outcome::Answer(Resp::text(503, "workstation-helper: Linux is stopped; the dashboard is not running")),
         }
     }
@@ -203,53 +206,74 @@ pub mod tests {
         Req { method: "GET".into(), path: path.into(), headers: vec![("Host".into(), host.into())], body: String::new() }
     }
 
-    fn tap(token: &str) -> Req {
+    /// What the page's script sends for a token: Host, the custom header and same-origin.
+    fn token_req(host: &str) -> Req {
+        let mut r = get("/winhelp/token", host);
+        r.headers.push(("X-Requested-By".into(), "workstation-helper".into()));
+        r.headers.push(("Sec-Fetch-Site".into(), "same-origin".into()));
+        r
+    }
+
+    fn token<P: Platform>(h: &mut Helper<P>, now: UnixSecs) -> String {
+        let Outcome::Answer(r) = h.answer(now, &token_req("localhost:8765")) else { panic!() };
+        assert_eq!(r.status, 200, "{}", r.body);
+        let i = r.body.find(":\"").expect("a token answer") + 2;
+        r.body[i..i + 32].to_string()
+    }
+
+    fn tap_on(token: &str, host: &str) -> Req {
         Req {
             method: "POST".into(),
             path: "/winhelp/start".into(),
-            headers: vec![
-                ("Host".into(), "localhost:8765".into()),
-                ("Origin".into(), "http://localhost:8765".into()),
-                ("X-Requested-By".into(), "workstation-helper".into()),
-            ],
+            headers: vec![("Host".into(), host.into()), ("Origin".into(), format!("http://{host}")), ("X-Requested-By".into(), "workstation-helper".into())],
             body: format!("token={token}"),
         }
     }
 
-    fn token_of(r: &Resp) -> String {
-        let i = r.body.find("name=\"token\" value=\"").expect("page has a token") + 20;
-        r.body[i..i + 32].to_string()
+    fn tap(token: &str) -> Req {
+        tap_on(token, "localhost:8765")
     }
 
     #[test]
-    fn sign_in_start_then_stop_then_tap() {
+    fn sign_in_start_then_stop_then_request() {
         let mut h = Helper::new(Fake { start_works: true, ..Fake::default() }, Record::memory(), 8765);
         h.begin(0).unwrap();
         assert_eq!(h.platform.starts, 1, "sign-in starts Linux, as the old Startup entry did");
         assert!(!h.tick(1), "Linux up: port free");
         h.platform.up = false;
         assert!(h.tick(2), "Linux stopped: hold the port");
-        assert_eq!(h.platform.starts, 1, "a stop is never followed by a start without a tap");
+        assert_eq!(h.platform.starts, 1, "a stop is never followed by a start without a request");
         assert!(h.tick(100));
         assert_eq!(h.platform.starts, 1);
-        let Outcome::Answer(page) = h.answer(3, &get("/winhelp/", "localhost:8765")) else { panic!() };
-        assert_eq!(page.status, 200);
-        let Outcome::Act(a, dev) = h.answer(4, &tap(&token_of(&page))) else { panic!("a good tap acts") };
-        assert_eq!(dev, "on this PC");
-        let r = h.act(4, a, dev);
+        let t = token(&mut h, 3);
+        let Outcome::Act(a, via) = h.answer(4, &tap(&t)) else { panic!("a good request acts") };
+        assert_eq!(via, "from this PC");
+        let r = h.act(4, a, via);
         assert_eq!(r.status, 200);
         assert_eq!(h.platform.starts, 2);
         assert!(!h.tick(5));
         let kinds: Vec<Kind> = h.record.last(10).iter().map(|e| e.kind).collect();
-        assert_eq!(kinds, [Kind::HelperStarted, Kind::SignInStart, Kind::LinuxUp, Kind::LinuxStopped, Kind::StartTapped, Kind::LinuxUp]);
+        assert_eq!(kinds, [Kind::HelperStarted, Kind::SignInStart, Kind::LinuxUp, Kind::LinuxStopped, Kind::StartRequested, Kind::LinuxUp]);
+    }
+
+    /// Review A1: the record says what is known (requested, and through which address), never that a person tapped.
+    #[test]
+    fn the_record_says_requested_and_the_address_never_tapped() {
+        let mut h = Helper::new(Fake::default(), Record::memory(), 8765);
+        h.tick(0);
+        let t = token(&mut h, 0);
+        let Outcome::Act(a, via) = h.answer(0, &tap_on(&t, "pc.example.ts.net:8443")) else { panic!() };
+        h.act(0, a, via);
+        let text = h.record.last(1)[0].text();
+        assert_eq!(text, "Start Linux requested over the private network (Tailscale)");
+        assert!(!text.contains("tap") && !text.contains("phone"), "{text}");
     }
 
     #[test]
     fn token_is_one_use_and_checks_hold() {
         let mut h = Helper::new(Fake::default(), Record::memory(), 8765);
         h.tick(0);
-        let Outcome::Answer(page) = h.answer(0, &get("/winhelp/", "localhost:8765")) else { panic!() };
-        let t = token_of(&page);
+        let t = token(&mut h, 0);
         assert!(matches!(h.answer(1, &tap(&t)), Outcome::Act(..)));
         let Outcome::Answer(r) = h.answer(1, &tap(&t)) else { panic!("a used token must not act") };
         assert_eq!(r.status, 403);
@@ -258,6 +282,52 @@ pub mod tests {
         assert!(matches!(h.answer(1, &bad), Outcome::Answer(Resp { status: 403, .. })));
         assert!(matches!(h.answer(1, &get("/", "evil.example:8765")), Outcome::Answer(Resp { status: 421, .. })));
         assert_eq!(h.platform.starts, 0, "no request starts Linux without the serving loop running the action");
+    }
+
+    /// Review A3: a page open for an hour still starts Linux at the first tap, because the token is fetched at the tap.
+    #[test]
+    fn a_page_open_for_an_hour_still_works() {
+        let mut h = Helper::new(Fake::default(), Record::memory(), 8765);
+        h.tick(0);
+        let Outcome::Answer(page) = h.answer(0, &get("/winhelp/", "localhost:8765")) else { panic!() };
+        assert!(!page.body.contains("name=\"token\""), "the page itself carries no token");
+        let t = token(&mut h, 3600);
+        assert!(matches!(h.answer(3601, &tap(&t)), Outcome::Act(..)));
+    }
+
+    /// Review A4: ordinary GETs (any page, any picture, from any site) issue no token, so they cannot push out a tap's token.
+    #[test]
+    fn ordinary_gets_issue_no_token_and_cannot_evict_one() {
+        let mut h = Helper::new(Fake::default(), Record::memory(), 8765);
+        h.tick(0);
+        let t = token(&mut h, 0);
+        for i in 0..200 {
+            h.answer(0, &get(if i % 2 == 0 { "/x.png" } else { "/winhelp/" }, "localhost:8765"));
+        }
+        let mut cross = token_req("localhost:8765");
+        cross.headers[2].1 = "cross-site".into();
+        for _ in 0..200 {
+            assert!(matches!(h.answer(0, &cross), Outcome::Answer(Resp { status: 403, .. })), "a cross-site request gets no token");
+        }
+        let mut bare = get("/winhelp/token", "localhost:8765");
+        bare.headers.push(("Sec-Fetch-Site".into(), "same-origin".into()));
+        assert!(matches!(h.answer(0, &bare), Outcome::Answer(Resp { status: 403, .. })), "no custom header, no token");
+        assert!(matches!(h.answer(1, &tap(&t)), Outcome::Act(..)), "the tap's token survived");
+    }
+
+    /// Review A6: the page links to the whole record, and the record route lists more than the page's last 8.
+    #[test]
+    fn the_whole_record_is_readable() {
+        let mut h = Helper::new(Fake::default(), Record::memory(), 8765);
+        for i in 0..20 {
+            h.problem(i, format!("problem {i}"));
+        }
+        h.tick(30);
+        let Outcome::Answer(r) = h.answer(30, &get("/winhelp/record", "localhost:8765")) else { panic!() };
+        assert_eq!(r.status, 200);
+        assert!(r.body.contains("problem 0") && r.body.contains("problem 19"), "{}", r.body);
+        let Outcome::Answer(p) = h.answer(30, &get("/winhelp/", "localhost:8765")) else { panic!() };
+        assert!(p.body.contains("href=\"/winhelp/record\""));
     }
 
     #[test]
@@ -286,7 +356,7 @@ pub mod tests {
     fn failed_start_is_recorded_and_port_taken_back() {
         let mut h = Helper::new(Fake::default(), Record::memory(), 8765);
         assert!(h.tick(0));
-        h.act(1, Action::StartLinux, "on this PC");
+        h.act(1, Action::StartLinux, "from this PC");
         assert!(!h.tick(2), "port free while Linux starts");
         assert!(h.tick(1 + START_WAIT), "after the wait, the page again");
         assert_eq!(h.record.last(1)[0].kind, Kind::StartFailed);

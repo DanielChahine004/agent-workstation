@@ -1,5 +1,5 @@
-//! Windows: whether the Linux virtual machine runs (its `vmmemWSL` process, read from a process snapshot, so `wsl.exe` is never called to
-//! ask), starting the hidden `wsl.exe` that keeps Linux running, which programs started `wsl.exe`, and random bytes. Win32 by a few
+//! Windows: whether the Linux virtual machine runs (its memory process, read from a process snapshot: `crate::linux_from_names`; so
+//! `wsl.exe` is never called to ask), starting the hidden `wsl.exe` that keeps Linux running, which programs started `wsl.exe`, and random bytes. Win32 by a few
 //! extern declarations: no crates.
 
 use crate::{Linux, Platform};
@@ -134,8 +134,7 @@ impl Platform for Windows {
         }
         let alive: Vec<u32> = ps.iter().map(|p| p.pid).collect();
         self.seen.retain(|pid, (first, _)| alive.contains(pid) || now.duration_since(*first) < STARTER_WINDOW);
-        let up = ps.iter().any(|p| p.name.eq_ignore_ascii_case("vmmemWSL"));
-        Ok(if up { Linux::Up } else { Linux::Down })
+        Ok(crate::linux_from_names(ps.iter().map(|p| p.name.as_str())))
     }
 
     fn start_linux(&mut self) -> Result<(), String> {

@@ -1,8 +1,10 @@
 //! `workstation-helper [--port N] [--data DIR]`: the Windows helper (lib.rs). The Startup shortcut runs it at sign-in. It takes no
-//! action from its command line: every action is a tap on its page.
+//! action from its command line: the one action, Start Linux, is a request from its page (README, "Actions").
 //!
 //! Exit codes: 0 once the `wsl.exe` that keeps Linux running is started (whatever happens later), or when another helper already runs;
-//! 2 bad arguments, or not Windows; 3 that `wsl.exe` could not be started. The Startup shortcut runs the old keeper on any code but 0.
+//! 2 bad arguments, or not Windows; 3 it could not set up or start that `wsl.exe`. The Startup shortcut starts the old keeper on none
+//! of these, only when the helper could not be started at all (install.ps1, Get-HelperArgs): so these codes must stay clear of 5, 193,
+//! 216, 225, 1260, 4551 and 9009.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 const USAGE: &str = "usage: workstation-helper [--port N] [--data DIR] | --version";

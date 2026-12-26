@@ -1,12 +1,16 @@
-//! The little HTTP the helper speaks: one request per connection (no keep-alive), a small body, and the Host and origin checks the
-//! dashboard's command cards use (src/web/http.rs in the `job` crate: `host_ok`, `csrf_ok`).
+//! The little HTTP the helper speaks: one request per connection (no keep-alive), a bounded head and body read within one deadline, and
+//! the Host and origin checks the dashboard's command cards use (src/web/http.rs in the `job` crate: `host_ok`, `csrf_ok`).
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::net::TcpStream;
+use std::time::{Duration, Instant};
 
-/// Request bodies over this size are refused (a Start tap sends a token of 32 characters).
+/// Request bodies over this size are refused (a Start request sends a token of 32 characters).
 pub const MAX_BODY: usize = 4096;
-const MAX_HEAD: usize = 16 * 1024;
+/// The request line and headers together.
+pub const MAX_HEAD: usize = 16 * 1024;
+/// The whole request must arrive within this time, however slowly its bytes come.
+pub const DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Req {
@@ -32,25 +36,45 @@ impl Req {
     }
 }
 
-pub fn read(stream: &mut TcpStream) -> Result<Req, String> {
-    let mut r = BufReader::new(stream);
-    let mut line = String::new();
+/// A stream whose every read waits only for what is left of one deadline.
+struct Timed<'a> {
+    s: &'a TcpStream,
+    end: Instant,
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the request did not arrive within its deadline"));
+        }
+        self.s.set_read_timeout(Some(left))?;
+        let mut s = self.s;
+        s.read(buf)
+    }
+}
+
+/// Reads one request: at most `MAX_HEAD + MAX_BODY` bytes, all within `deadline`.
+pub fn read(stream: &TcpStream, deadline: Duration) -> Result<Req, String> {
+    let mut r = BufReader::new(Timed { s: stream, end: Instant::now() + deadline }.take((MAX_HEAD + MAX_BODY) as u64));
     let mut head = 0usize;
-    r.read_line(&mut line).map_err(|e| format!("reading the request line: {e}"))?;
-    head += line.len();
-    let mut parts = line.split_whitespace();
+    let mut line = || -> Result<String, String> {
+        let mut l = String::new();
+        r.read_line(&mut l).map_err(|e| format!("reading the request head: {e}"))?;
+        head += l.len();
+        if !l.ends_with('\n') || head > MAX_HEAD {
+            return Err("the request head is cut short or over its limit".into());
+        }
+        Ok(l.trim_end_matches(['\r', '\n']).to_string())
+    };
+    let first = line()?;
+    let mut parts = first.split_whitespace();
     let (Some(method), Some(path)) = (parts.next(), parts.next()) else {
-        return Err(format!("bad request line {line:?}"));
+        return Err(format!("bad request line {first:?}"));
     };
     let mut req = Req { method: method.to_string(), path: path.to_string(), ..Req::default() };
     loop {
-        let mut h = String::new();
-        let n = r.read_line(&mut h).map_err(|e| format!("reading a header: {e}"))?;
-        head += n;
-        if n == 0 || head > MAX_HEAD {
-            return Err("the request head is cut short or too long".into());
-        }
-        let h = h.trim_end_matches(['\r', '\n']);
+        let h = line()?;
         if h.is_empty() {
             break;
         }
@@ -142,28 +166,26 @@ pub fn netloc(url: &str) -> &str {
     }
 }
 
-/// Where a tap came from, for the record: the Tailscale name means another device (the phone), a loopback name this PC.
-pub fn device(host: &str) -> &'static str {
+/// Which address a request came through, for the record: all that is known. A loopback name is this PC; a Tailscale name is the
+/// private network (the phone, another device, or this PC through its Tailscale name). It says nothing about who or what asked.
+pub fn via(host: &str) -> &'static str {
     if host_name(host).ends_with(".ts.net") {
-        "through Tailscale (phone or another device)"
+        "over the private network (Tailscale)"
     } else {
-        "on this PC"
+        "from this PC"
     }
 }
 
-/// The checks every action passes, before its token is looked at. Err names the failed check.
-pub fn action_ok(req: &Req) -> Result<(), &'static str> {
+/// The checks before a token is issued or taken: this PC's or its Tailscale name, the custom header (a page of another site cannot
+/// send it without a CORS preflight, which the helper never grants), and same-origin when the browser says where a request is from.
+/// They keep other websites out; they cannot tell a person's tap from a program on this PC (README, "Actions").
+pub fn same_page(req: &Req) -> Result<(), &'static str> {
     let host = req.header("Host").ok_or("no Host header")?;
     if !host_ok(host) {
         return Err("Host is not this PC or its Tailscale name");
     }
-    // a custom header: a page of another site cannot send it without a CORS preflight, which the helper never grants
     if req.header("X-Requested-By") != Some("workstation-helper") {
         return Err("the X-Requested-By header is missing");
-    }
-    let origin = req.header("Origin").ok_or("no Origin header")?;
-    if !netloc(origin).eq_ignore_ascii_case(host) {
-        return Err("Origin is not this page's own address");
     }
     match req.header("Sec-Fetch-Site") {
         Some(s) if !s.eq_ignore_ascii_case("same-origin") => Err("Sec-Fetch-Site is not same-origin"),
@@ -171,9 +193,21 @@ pub fn action_ok(req: &Req) -> Result<(), &'static str> {
     }
 }
 
+/// `same_page`, and an Origin equal to the Host (a POST always carries one from a browser).
+pub fn action_ok(req: &Req) -> Result<(), &'static str> {
+    same_page(req)?;
+    let host = req.header("Host").expect("same_page checked the Host header");
+    let origin = req.header("Origin").ok_or("no Origin header")?;
+    if !netloc(origin).eq_ignore_ascii_case(host) {
+        return Err("Origin is not this page's own address");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{TcpListener, TcpStream};
 
     fn req(h: &[(&str, &str)]) -> Req {
         Req { method: "POST".into(), path: "/winhelp/start".into(), headers: h.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), body: String::new() }
@@ -187,8 +221,8 @@ mod tests {
         assert!(host_ok("pc.example.ts.net:8443"));
         assert!(!host_ok("evil.example:8765"));
         assert!(!host_ok("ts.net.evil.example"));
-        assert_eq!(device("pc.example.ts.net:8443"), "through Tailscale (phone or another device)");
-        assert_eq!(device("localhost:8765"), "on this PC");
+        assert_eq!(via("pc.example.ts.net:8443"), "over the private network (Tailscale)");
+        assert_eq!(via("localhost:8765"), "from this PC");
     }
 
     #[test]
@@ -201,6 +235,7 @@ mod tests {
         let mut r = req(&good);
         r.headers.remove(2);
         assert!(action_ok(&r).is_err(), "no custom header");
+        assert!(same_page(&r).is_err(), "no custom header, no token either");
         let mut r = req(&good);
         r.headers[0].1 = "evil.example:8765".into();
         r.headers[1].1 = "http://evil.example:8765".into();
@@ -211,6 +246,7 @@ mod tests {
         let mut r = req(&good);
         r.headers[3].1 = "cross-site".into();
         assert!(action_ok(&r).is_err(), "cross-site fetch");
+        assert!(same_page(&r).is_err(), "cross-site fetch gets no token");
     }
 
     #[test]
@@ -219,5 +255,74 @@ mod tests {
         assert_eq!(r.route(), "/winhelp/state");
         assert_eq!(r.form("token"), Some("abc"));
         assert_eq!(r.form("b"), None);
+    }
+
+    /// A connected pair: the client end and the server end.
+    fn pair() -> (TcpStream, TcpStream) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let (s, _) = l.accept().unwrap();
+        (c, s)
+    }
+
+    #[test]
+    fn a_head_with_no_line_end_stops_at_the_limit() {
+        let (mut c, s) = pair();
+        // 64 MB with no line end: the reader must stop near its limit, not take it all in (review A5: 200 MB took 208 MB)
+        let t = std::thread::spawn(move || {
+            let chunk = vec![b'a'; 64 * 1024];
+            let mut sent = 0usize;
+            for _ in 0..1024 {
+                if c.write_all(&chunk).is_err() {
+                    break;
+                }
+                sent += chunk.len();
+            }
+            sent
+        });
+        assert!(read(&s, Duration::from_secs(5)).is_err());
+        drop(s);
+        let sent = t.join().unwrap();
+        assert!(sent < 32 << 20, "the reader took {sent} bytes in");
+    }
+
+    #[test]
+    fn many_short_headers_past_the_limit_are_refused() {
+        let (mut c, s) = pair();
+        let mut raw = String::from("GET / HTTP/1.1\r\n");
+        while raw.len() <= MAX_HEAD {
+            raw.push_str("X-A: b\r\n");
+        }
+        raw.push_str("\r\n");
+        c.write_all(raw.as_bytes()).unwrap();
+        assert!(read(&s, Duration::from_secs(5)).is_err());
+    }
+
+    #[test]
+    fn a_slow_drip_ends_at_the_deadline() {
+        let (mut c, s) = pair();
+        // one byte every 50 ms never trips a per-read timeout; the whole-request deadline (here 300 ms) must end it
+        let t = std::thread::spawn(move || {
+            for b in b"GET /winhelp/ HTTP/1.1\r\nHost: localhost\r\n".iter().cycle().take(200) {
+                if c.write_all(&[*b]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let at = std::time::Instant::now();
+        let e = read(&s, Duration::from_millis(300)).unwrap_err();
+        assert!(at.elapsed() < Duration::from_secs(3), "the deadline ends the request: {:?}", at.elapsed());
+        assert!(e.contains("deadline") || e.contains("timed out") || e.contains("os error"), "{e}");
+        drop(s);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn a_whole_request_reads() {
+        let (mut c, s) = pair();
+        c.write_all(b"POST /winhelp/start HTTP/1.1\r\nHost: localhost:8765\r\nContent-Length: 7\r\n\r\ntoken=x").unwrap();
+        let r = read(&s, Duration::from_secs(5)).unwrap();
+        assert_eq!((r.method.as_str(), r.route(), r.form("token")), ("POST", "/winhelp/start", Some("x")));
     }
 }
