@@ -60,6 +60,16 @@ fn the_helper_part_never_touches_the_keeper_or_wsl() {
     }
 }
 
+/// The helper part uses no cmdlet that lives in a script module Windows PowerShell must load: on CI (PowerShell 7 installed beside
+/// it) `Get-FileHash` was "not recognized" (run 51930012880). .NET does the hashing instead.
+#[test]
+fn the_helper_part_needs_no_script_module_cmdlet() {
+    let t = install_ps1();
+    for bad in ["Get-FileHash", "Expand-Archive", "Compress-Archive"] {
+        assert!(!helper_part(&t).contains(bad), "the helper part calls {bad}");
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use super::install_ps1;
