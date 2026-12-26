@@ -124,3 +124,17 @@ fn a_vpn_notice_is_pushed_once_with_the_signin_link_also_past_a_restart_of_the_a
     assert_eq!(n.out.len(), 1, "only the drop is new");
     assert_eq!(n.out[0].payload["body"].as_str(), drop_["text"].as_str());
 }
+
+#[test]
+fn with_reconnect_set_up_a_vpn_push_opens_the_dashboard_at_the_button() {
+    let (s, _dir) = store("vpn_button");
+    let note = serde_json::json!({"kind": "started", "t": 1000.0, "text": "VPN sign-in started at 10:00. Approve on your phone only if you asked for it."});
+    let mut st = vpn(serde_json::json!([note]));
+    st["vpn"]["reconnect"] = serde_json::json!({"due": true, "last": null});
+    let mut n = Notifier::new(s);
+    n.step(&st, 1001.0);
+    n.step(&st, 1002.0);
+    assert_eq!(n.out.len(), 1);
+    let p = &n.out[0].payload;
+    assert_eq!((p["body"].as_str(), p["url"].as_str(), p["open_url"].as_str(), p["kind"].as_str()), (note["text"].as_str(), Some("/#vpn"), None, Some("vpn")));
+}

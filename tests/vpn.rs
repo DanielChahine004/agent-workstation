@@ -338,3 +338,315 @@ fn a_signin_address_that_is_not_http_is_refused_with_its_key() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("signin_url") && err.contains("http"), "{err}");
 }
+
+// ---------------- Reconnect: the two routes that ask the Windows helper, over a fake helper script ----------------
+
+/// The helper's stand-in: it records its arguments, keeps the token it was given, waits `sleep` seconds if that file is there, prints
+/// the file `start` or `status` and exits with the number in `start.rc` or `status.rc`.
+fn fake_helper(dir: &Path) -> PathBuf {
+    let exe = dir.join("helper.exe");
+    let body = format!(
+        "#!/bin/sh\nd='{}'\necho \"$*\" >> \"$d/calls\"\n[ \"$3\" = --token ] && cp \"$d/token\" \"$d/token.seen\"\n[ -f \"$d/sleep\" ] && sleep \"$(cat \"$d/sleep\")\"\ncat \"$d/$2\"\nif [ -f \"$d/$2.rc\" ]; then exit \"$(cat \"$d/$2.rc\")\"; fi\n",
+        dir.display()
+    );
+    job::core::exe::write_exe(&exe, body, 0o755).unwrap();
+    exe
+}
+
+/// One helper line, every field present.
+fn line(state: &str, step: Value, run: u64) -> Value {
+    json!({"state": state, "step": step, "since": 1000.0, "handed_over_at": null, "ends_at": null, "error": null, "do": null, "run": run})
+}
+
+fn helper_config(dir: &Path, extra: &str) -> String {
+    let py = fake_python(dir, r#"{"process_start": null}"#, None);
+    let helper = fake_helper(dir);
+    config(&py, &format!("[vpn]\nprocess = \"tunnel\"\nreconnect_cmd = \"{}\"\nreconnect_token_file = \"{}\"\n{extra}", helper.display(), dir.join("token").display()))
+}
+
+fn says(dir: &Path, what: &str, text: &str, rc: Option<i32>) {
+    std::fs::write(dir.join(what), format!("{text}\n")).unwrap();
+    let f = dir.join(format!("{what}.rc"));
+    std::fs::write(f, rc.unwrap_or(0).to_string()).unwrap();
+}
+
+fn calls(dir: &Path, cmd: &str) -> Vec<String> {
+    let all = std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
+    all.lines().filter(|l| l.starts_with(&format!("vpn {cmd}"))).map(String::from).collect()
+}
+
+fn http(s: &Server, method: &str, path: &str, headers: &[(&str, &str)]) -> (u16, String) {
+    let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let extra: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+    write!(c, "{method} {path} HTTP/1.1\r\nConnection: close\r\nHost: 127.0.0.1:{}\r\nContent-Length: 0\r\n{extra}\r\n", s.port).unwrap();
+    let mut raw = Vec::new();
+    c.read_to_end(&mut raw).unwrap();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").expect("headers");
+    (head.split_whitespace().nth(1).unwrap().parse().unwrap(), body.to_string())
+}
+
+const PAGE: &[(&str, &str)] = &[("X-Requested-By", "jobs-dashboard")];
+const WAY: &str = "/api/vpn/reconnect";
+
+fn tap(s: &Server) -> (u16, Value) {
+    let (c, b) = http(s, "POST", WAY, PAGE);
+    (c, serde_json::from_str(&b).unwrap_or_else(|_| json!(b)))
+}
+
+fn ask(s: &Server) -> (u16, Value) {
+    let (c, b) = http(s, "GET", WAY, &[]);
+    (c, serde_json::from_str(&b).unwrap_or_else(|_| json!(b)))
+}
+
+#[test]
+fn without_reconnect_cmd_there_is_no_reconnect_and_the_routes_say_not_set_up() {
+    for (name, table) in [("unset", "[vpn]\nprocess = \"tunnel\"\n"), ("unset_no_table", "")] {
+        let dir = scratch(name);
+        let py = fake_python(&dir, r#"{"process_start": null}"#, None);
+        let t = now();
+        let s = start(&dir, &config(&py, table));
+        for (c, v) in [ask(&s), tap(&s)] {
+            assert_eq!((c, v["error"].as_str()), (404, Some("not set up: [vpn] reconnect_cmd is not set")), "{name}: {v}");
+        }
+        if !table.is_empty() {
+            assert!(read_new(&s, &dir, t).get("reconnect").is_none());
+        }
+    }
+}
+
+#[test]
+fn start_and_status_pass_the_helpers_line_through_and_a_token_goes_with_each_start() {
+    let dir = scratch("pass");
+    let conf = helper_config(&dir, "");
+    let mut answer = line("running", json!("okta"), 7);
+    answer["do"] = json!("Approve on your phone");
+    says(&dir, "start", &answer.to_string(), None);
+    says(&dir, "status", &answer.to_string(), None);
+    let s = start(&dir, &conf);
+    let mut tokens = vec![];
+    for n in 1..=2 {
+        assert_eq!(tap(&s), (200, answer.clone()));
+        let started = calls(&dir, "start");
+        assert_eq!(started.len(), n, "{started:?}");
+        let token = started[n - 1].strip_prefix("vpn start --token ").unwrap_or_else(|| panic!("{started:?}")).to_string();
+        assert!(token.len() == 64 && token.bytes().all(|c| c.is_ascii_hexdigit()), "32 bytes as hex: {token}");
+        assert_eq!(std::fs::read_to_string(dir.join("token.seen")).unwrap(), token, "the file held it when the helper ran");
+        let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join("token")).unwrap().permissions());
+        assert_eq!(mode & 0o777, 0o600);
+        tokens.push(token);
+    }
+    assert_ne!(tokens[0], tokens[1]);
+    assert_eq!(ask(&s), (200, answer));
+    assert_eq!(calls(&dir, "status")[0], "vpn status");
+}
+
+#[test]
+fn each_kind_of_bad_answer_is_an_error_that_names_it() {
+    let dir = scratch("bad");
+    let conf = helper_config(&dir, "");
+    let s = start(&dir, &conf);
+    let mut no_field = line("idle", Value::Null, 1);
+    no_field.as_object_mut().unwrap().remove("ends_at");
+    let mut failed = line("failed", json!("tunnel"), 2);
+    failed["error"] = json!("the client would not start");
+    let good = line("idle", Value::Null, 1).to_string();
+    // what `status` prints, its exit code, and what the error must say
+    let mut old_name = line("idle", Value::Null, 1);
+    old_name.as_object_mut().unwrap().remove("handed_over_at");
+    old_name["connected_at"] = Value::Null;
+    let status_cases: [(String, i32, &str); 11] = [
+        (old_name.to_string(), 0, "handed_over_at"),
+        (line("connected", Value::Null, 1).to_string(), 0, "connected"),
+        (line("refused", Value::Null, 1).to_string(), 0, "refused"),
+        ("not json".into(), 0, "not the expected JSON"),
+        (format!("{good}\n{good}"), 0, "2 lines"),
+        ("".into(), 0, "printed nothing"),
+        (no_field.to_string(), 0, "ends_at"),
+        (line("dancing", Value::Null, 1).to_string(), 0, "dancing"),
+        (line("running", json!("jump"), 1).to_string(), 0, "jump"),
+        (good.clone(), 1, "exit 1"),
+        (failed.to_string(), 2, "exit 2"),
+    ];
+    for (out, rc, want) in status_cases {
+        says(&dir, "status", &out, Some(rc));
+        // the last answer is cached 2 s: ask until this one is read
+        let t0 = Instant::now();
+        loop {
+            let (c, v) = ask(&s);
+            if c == 502 && v["error"].as_str().is_some_and(|e| e.contains(want)) {
+                break;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(30), "want {want:?}: {c} {v}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    says(&dir, "start", &failed.to_string(), Some(2));
+    let (c, v) = tap(&s);
+    let e = v["error"].as_str().unwrap();
+    assert!(c == 502 && e.contains("exit 2") && e.contains("the client would not start"), "{c} {v}");
+    let mut refused = line("idle", Value::Null, 2);
+    refused["error"] = json!("the token is too old");
+    says(&dir, "start", &refused.to_string(), Some(3));
+    assert_eq!(tap(&s), (409, json!({"error": "The helper refused the start: the token is too old", "refused": true})));
+    says(&dir, "start", &line("handed_over", Value::Null, 3).to_string(), None);
+    assert_eq!(tap(&s).1["state"], json!("handed_over"));
+}
+
+#[test]
+fn the_token_is_in_no_error_text() {
+    let dir = scratch("scrub");
+    let conf = helper_config(&dir, "");
+    // a helper that echoes its arguments, on both streams
+    job::core::exe::write_exe(&dir.join("helper.exe"), format!("#!/bin/sh\necho \"$*\" >> '{}'\necho \"$*\"\necho \"$*\" >&2\nexit 9\n", dir.join("calls").display()), 0o755).unwrap();
+    let s = start(&dir, &conf);
+    let (c, v) = tap(&s);
+    let token = calls(&dir, "start")[0].split(' ').nth(3).unwrap().to_string();
+    let e = v["error"].as_str().unwrap();
+    assert!(c == 502 && e.contains("exit 9") && !e.contains(&token), "{c} {e}");
+}
+
+#[test]
+fn a_helper_that_hangs_is_a_timeout_error() {
+    let dir = scratch("hang");
+    let conf = helper_config(&dir, "");
+    says(&dir, "status", &line("idle", Value::Null, 1).to_string(), None);
+    says(&dir, "start", &line("idle", Value::Null, 1).to_string(), None);
+    std::fs::write(dir.join("sleep"), "40").unwrap();
+    let s = start(&dir, &conf);
+    for (c, v) in [ask(&s), tap(&s)] {
+        assert!(c == 502 && v["error"].as_str().is_some_and(|e| e.contains("timed out")), "{c} {v}");
+    }
+}
+
+#[test]
+fn askers_at_once_share_one_status_process() {
+    let dir = scratch("one");
+    let conf = helper_config(&dir, "");
+    let answer = line("idle", Value::Null, 1);
+    says(&dir, "status", &answer.to_string(), None);
+    std::fs::write(dir.join("sleep"), "1").unwrap();
+    let s = start(&dir, &conf);
+    // the server's own reading thread asks once at its start, then not for a minute: let that answer grow too old to be reused
+    let t0 = Instant::now();
+    while calls(&dir, "status").is_empty() {
+        assert!(t0.elapsed() < Duration::from_secs(90), "the server never asked");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(3500));
+    std::thread::scope(|sc| {
+        let asks: Vec<_> = (0..4).map(|_| sc.spawn(|| ask(&s))).collect();
+        for a in asks {
+            assert_eq!(a.join().unwrap(), (200, answer.clone()));
+        }
+    });
+    assert!(calls(&dir, "status").len() <= 2, "four askers ran more than one process: {:?}", calls(&dir, "status"));
+}
+
+#[test]
+fn a_post_from_another_site_runs_nothing() {
+    let dir = scratch("cross");
+    let conf = helper_config(&dir, "");
+    says(&dir, "start", &line("running", json!("open"), 1).to_string(), None);
+    let s = start(&dir, &conf);
+    for headers in [&[][..], &[("X-Requested-By", "jobs-dashboard"), ("Origin", "https://evil.example")][..]] {
+        assert_eq!(http(&s, "POST", WAY, headers).0, 403);
+    }
+    assert_eq!(calls(&dir, "start"), Vec::<String>::new());
+    assert!(!dir.join("token").exists());
+}
+
+#[test]
+fn a_new_run_number_is_said_once_also_past_a_restart() {
+    let dir = scratch("newrun");
+    let conf = helper_config(&dir, "");
+    says(&dir, "status", &line("idle", Value::Null, 4).to_string(), None);
+    let t = now();
+    let s = start(&dir, &conf);
+    read_new(&s, &dir, t);
+    assert_eq!(ask(&s).0, 200);
+    let notices = |s: &Server| status(s)["vpn"]["notices"].as_array().cloned().unwrap_or_default();
+    assert_eq!(notices(&s), Vec::<Value>::new(), "the first number seen, of no running run, is where it starts");
+    let mut run = line("running", json!("okta"), 5);
+    run["since"] = json!(now().floor() - 30.0);
+    says(&dir, "status", &run.to_string(), None);
+    let t0 = Instant::now();
+    while ask(&s).1["run"] != json!(5) {
+        assert!(t0.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let hm = job::core::when::format_in(run["since"].as_f64().unwrap(), &job::core::when::local_zone(), "%H:%M").unwrap();
+    let text = format!("VPN sign-in started at {hm}. Approve on your phone only if you asked for it.");
+    let t0 = Instant::now();
+    while notices(&s).len() != 1 {
+        assert!(t0.elapsed() < Duration::from_secs(30), "{:?}", notices(&s));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!((notices(&s)[0]["kind"].clone(), notices(&s)[0]["text"].clone()), (json!("started"), json!(text)));
+    assert!(status(&s)["vpn"]["reconnect"]["last"]["run"] == json!(5));
+    drop(s);
+    let t = now();
+    let s = start(&dir, &conf);
+    read_new(&s, &dir, t);
+    assert_eq!(ask(&s).1["run"], json!(5));
+    assert_eq!(notices(&s).len(), 1, "the same run is said once");
+}
+
+#[test]
+fn the_button_is_due_while_down_or_near_the_limit_and_the_news_and_item_point_to_it() {
+    // 10 h limit, told of 30 min before: (seconds up, or down, due)
+    for (name, up, due) in [("due_far", Some(30000.0), false), ("due_near", Some(34500.0), true), ("due_down", None, true)] {
+        let dir = scratch(name);
+        let conf = helper_config(&dir, "limit = \"10h\"\n");
+        says(&dir, "status", &line("idle", Value::Null, 1).to_string(), None);
+        if let Some(up) = up {
+            let since = saved_up(&dir, up);
+            fake_python(&dir, &format!(r#"{{"process_start": {since}}}"#), None);
+        } else {
+            saved_up(&dir, 34000.0);
+            cluster_job(&dir, "0101-000001-bbbb", json!({"on": "node1"}));
+        }
+        let t = now();
+        let s = start(&dir, &conf);
+        let v = read_new(&s, &dir, t);
+        assert_eq!(v["reconnect"]["due"], json!(due), "{name}: {v}");
+        if due {
+            let chat = chat_vpn(&s, 1);
+            assert_eq!(chat[0]["button"], json!(true), "{name}: {chat:?}");
+        }
+        if up.is_none() {
+            let t0 = Instant::now();
+            while vpn_items(&status(&s)).is_empty() {
+                assert!(t0.elapsed() < Duration::from_secs(60));
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            assert_eq!(vpn_items(&status(&s))[0]["text"], "The cluster VPN is down: 1 cluster job waits.");
+        }
+    }
+}
+
+#[test]
+fn a_reconnect_cmd_that_is_not_just_an_existing_file_is_refused_with_its_key() {
+    let dir = scratch("badcmd");
+    let exe = fake_helper(&dir);
+    let exe = exe.display();
+    let token = format!("reconnect_token_file = \"{}\"", dir.join("token").display());
+    for (table, key) in [
+        (format!("reconnect_cmd = \"{exe} vpn start\"\n{token}"), "reconnect_cmd"),
+        (format!("reconnect_cmd = \"{}\"\n{token}", dir.join("absent.exe").display()), "reconnect_cmd"),
+        (format!("reconnect_cmd = \"helper.exe\"\n{token}"), "reconnect_cmd"),
+        (format!("reconnect_cmd = \"{}\"\n{token}", dir.display()), "reconnect_cmd"),
+        (format!("reconnect_cmd = \"{exe}\""), "reconnect_token_file"),
+        (token.clone(), "reconnect_cmd"),
+    ] {
+        std::fs::write(dir.join("config.toml"), format!("[vpn]\nprocess = \"a\"\n{table}\n")).unwrap();
+        let out = common::job(&dir).args(["ls"]).env("JOBS_STATE", dir.join("state")).env("JOB_CONFIG", dir.join("config.toml")).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(key) && !err.contains("unknown key"), "{table}: {err}");
+    }
+    // the variable names the helper too
+    std::fs::write(dir.join("config.toml"), format!("[vpn]\nprocess = \"a\"\n{token}\n")).unwrap();
+    let out = common::job(&dir).args(["ls"]).env("JOBS_STATE", dir.join("state")).env("JOB_CONFIG", dir.join("config.toml")).env("JOB_VPN_RECONNECT_CMD", format!("{exe}")).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}

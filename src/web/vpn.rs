@@ -8,8 +8,12 @@
 //! A reading also gives the notices (`vpn.notices` of the status): one when `vpn_warn_before` is left to `[vpn] limit`, once per
 //! connection, and one when the VPN goes from up to down. The chat shows them (`web::docs::chat`) and the push add-on sends each once
 //! (`push::notify`). While it is down and cluster jobs wait, the status `waiting` list holds one item (`web::docs`).
+//!
+//! With `[vpn] reconnect_cmd` the status holds `reconnect` (whether the button is due, and the helper's last line), the same thread
+//! asks the helper for its status once a minute, and a run number that grew is one more notice (`web::vpn_reconnect`).
 
 use super::machine::SystemScanner;
+use super::vpn_reconnect::{Failure, Reconnect, RunState, RunStatus};
 use crate::core::config::{Config, VpnConfig};
 use crate::core::state::{write_atomic, Mode};
 use crate::core::when::{format_in, local_zone};
@@ -86,6 +90,8 @@ pub enum NoticeKind {
     Warn,
     /// It went from up to down.
     Drop,
+    /// The helper counts a new sign-in run.
+    Started,
 }
 
 /// One line for the user, made at `t`.
@@ -140,9 +146,40 @@ pub struct Record {
     history: Vec<Finished>,
     #[serde(default)]
     notices: Vec<Notice>,
+    /// The helper's run number last seen.
+    #[serde(default)]
+    run: Option<u64>,
 }
 
 impl Record {
+    /// Take in the helper's line read at `now`; true when the run number changed. A number that grew is told of once; the first one
+    /// ever seen only when its run is still going.
+    pub fn take_run(&mut self, st: &RunStatus, now: f64) -> bool {
+        let prev = self.run;
+        if prev == Some(st.run) {
+            return false;
+        }
+        let running = st.state == RunState::Running;
+        // fallback: with no number seen before, only a run still going is news
+        if prev.map_or(running, |p| st.run > p) {
+            // while it runs the helper's `since` is when it began; after, only the time it was seen is left
+            let began = if running { st.since } else { now };
+            // fallback: a start time the helper gave that is no date is logged and counted, and the time of reading shown
+            let hm = format_in(began, &local_zone(), "%H:%M").unwrap_or_else(|e| {
+                crate::core::fallback::used("vpn start time", format!("since={began}: {e}"), "the time it was read");
+                format_in(now, &local_zone(), "%H:%M").expect("the clock is in range")
+            });
+            let text = format!("VPN sign-in started at {hm}. Approve on your phone only if you asked for it.");
+            self.notices.push(Notice { kind: NoticeKind::Started, t: now, text });
+            let over = self.notices.len().saturating_sub(KEEP_NOTICES);
+            self.notices.drain(..over);
+        } else if prev.is_some_and(|p| st.run < p) {
+            eprintln!("job serve: vpn: the helper's run number went back to {}; counting from there", st.run);
+        }
+        self.run = Some(st.run);
+        true
+    }
+
     /// Take in a good reading made at `now`. A session enters the history only when both its start and its end were seen.
     pub fn take(&mut self, seen: Seen, now: f64, rules: Rules) {
         let prev = self.session.take();
@@ -232,6 +269,10 @@ struct Held {
     last: Option<(f64, std::result::Result<(), String>)>,
     /// Why `vpn.json` cannot be used; nothing is written over it.
     broken: Option<String>,
+    /// The helper's last good line.
+    run_last: Option<RunStatus>,
+    /// Why the helper's status could not be read, so that each new reason is logged once.
+    run_error: Option<Failure>,
 }
 
 pub struct Vpn {
@@ -240,6 +281,7 @@ pub struct Vpn {
     windows: SystemScanner,
     file: PathBuf,
     held: Mutex<Held>,
+    reconnect: Option<Reconnect>,
 }
 
 impl Vpn {
@@ -260,7 +302,55 @@ impl Vpn {
             eprintln!("job serve: vpn: {e}");
         }
         let rules = Rules { limit_s: vpn.limit_s, warn_before_s: cfg.vpn_warn_before.as_secs_f64() };
-        Some(Vpn { rules, cfg: vpn, windows: SystemScanner::new(cfg), file, held: Mutex::new(held) })
+        let reconnect = vpn.reconnect.clone().map(Reconnect::new);
+        Some(Vpn { rules, cfg: vpn, windows: SystemScanner::new(cfg), file, held: Mutex::new(held), reconnect })
+    }
+
+    fn save(&self, record: &Record) {
+        let saved = serde_json::to_vec(record).map_err(|e| Error::Other(e.to_string())).and_then(|b| write_atomic(&self.file, &b, Mode::Default));
+        if let Err(e) = saved {
+            eprintln!("job serve: vpn: the history is not saved: {e}");
+        }
+    }
+
+    /// Keep a line the helper gave.
+    fn keep_run(&self, st: &RunStatus, now: f64) {
+        let mut h = self.held.lock().expect("vpn lock");
+        h.run_last = Some(st.clone());
+        h.run_error = None;
+        if h.broken.is_none() && h.record.take_run(st, now) {
+            self.save(&h.record);
+        }
+    }
+
+    /// `vpn start`; none without `reconnect_cmd`. Only for a tap.
+    pub fn reconnect_start(&self, now: f64) -> Option<std::result::Result<RunStatus, Failure>> {
+        let answer = self.reconnect.as_ref()?.start();
+        // fallback: a failed start has no line to keep; the answer carries its cause
+        if let Ok(st) = &answer {
+            self.keep_run(st, now);
+        }
+        Some(answer)
+    }
+
+    /// `vpn status`, at most 2 s old; none without `reconnect_cmd`.
+    pub fn reconnect_status(&self, now: f64) -> Option<std::result::Result<RunStatus, Failure>> {
+        let (answer, fresh) = self.reconnect.as_ref()?.status();
+        // fallback: a failed or cached answer has no new line to keep; the answer carries its cause
+        if let Some(st) = answer.as_ref().ok().filter(|_| fresh) {
+            self.keep_run(st, now);
+        }
+        Some(answer)
+    }
+
+    /// The minute's look at the helper, so that a run is told of with no page open.
+    pub fn watch_reconnect(&self, now: f64) {
+        let Some(Err(e)) = self.reconnect_status(now) else { return };
+        let mut h = self.held.lock().expect("vpn lock");
+        if h.run_error.as_ref() != Some(&e) {
+            eprintln!("job serve: vpn reconnect status: {e}");
+            h.run_error = Some(e);
+        }
     }
 
     fn read(&self) -> Result<Seen> {
@@ -285,10 +375,7 @@ impl Vpn {
             Ok(seen) => {
                 h.record.take(seen, now, self.rules);
                 h.last = Some((now, Ok(())));
-                let saved = serde_json::to_vec(&h.record).map_err(|e| Error::Other(e.to_string())).and_then(|b| write_atomic(&self.file, &b, Mode::Default));
-                if let Err(e) = saved {
-                    eprintln!("job serve: vpn: the history is not saved: {e}");
-                }
+                self.save(&h.record);
             }
             Err(e) => {
                 let why = e.to_string();
@@ -331,6 +418,11 @@ impl Vpn {
         if let Some(url) = &self.cfg.signin_url {
             v["signin_url"] = json!(url.as_str());
         }
+        if self.reconnect.is_some() {
+            // due: down, or the limit is within `vpn_warn_before`; an unknown state is not
+            let due = s.is_some_and(|s| !s.up || self.cfg.limit_s.is_some_and(|l| s.since + l - now <= self.rules.warn_before_s));
+            v["reconnect"] = json!({"due": due, "last": h.run_last});
+        }
         if !h.record.notices.is_empty() {
             v["notices"] = json!(h.record.notices);
         }
@@ -343,7 +435,7 @@ mod tests {
     use super::*;
 
     fn cfg(process: bool, interface: bool) -> VpnConfig {
-        VpnConfig { process: process.then(|| "tunnel".into()), interface: interface.then(|| "*vpn*".into()), limit_s: None, signin_url: None }
+        VpnConfig { process: process.then(|| "tunnel".into()), interface: interface.then(|| "*vpn*".into()), limit_s: None, signin_url: None, reconnect: None }
     }
 
     const NO_LIMIT: Rules = Rules { limit_s: None, warn_before_s: 1800.0 };
@@ -451,7 +543,7 @@ mod tests {
 
     #[test]
     fn an_old_or_missing_reading_is_unknown() {
-        let vpn = Vpn { cfg: cfg(true, false), rules: NO_LIMIT, windows: SystemScanner::new(&Config::parse(None, "none", &|k| (k == "HOME").then(|| "/home/u".into())).unwrap()), file: PathBuf::new(), held: Mutex::default() };
+        let vpn = Vpn { cfg: cfg(true, false), rules: NO_LIMIT, windows: SystemScanner::new(&Config::parse(None, "none", &|k| (k == "HOME").then(|| "/home/u".into())).unwrap()), file: PathBuf::new(), held: Mutex::default(), reconnect: None };
         assert_eq!(vpn.status(0.0)["reason"], json!("not read yet"));
         {
             let mut h = vpn.held.lock().unwrap();

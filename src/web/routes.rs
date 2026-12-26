@@ -185,6 +185,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         "/api/usage" => Out::json(200, &app.plan.spend.report(30)).header("Cache-Control", "no-cache"),
         "/api/tokens" => gauge_tokens(app),
         "/api/usage-breakdown" => gauge_breakdown(app, req),
+        "/api/vpn/reconnect" => super::vpn_reconnect::get(app),
         "/api/workspaces" => workspaces(app),
         "/api/claude-files" => match app.claude_files.get(app) {
             Ok(v) => Out::json(200, &v).header("Cache-Control", "no-cache"),
@@ -584,6 +585,9 @@ fn post(app: &Arc<App>, req: &Req) -> Out {
     }
     if path == "/api/du/rescan" {
         return du_rescan(app, req);
+    }
+    if path == "/api/vpn/reconnect" {
+        return super::vpn_reconnect::post(app);
     }
     let Some((action, id)) = job_action(&path) else { return Out::text(404, "no such job") };
     if !app.ctx.state.job_path(id).exists() {

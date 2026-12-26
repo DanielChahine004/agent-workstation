@@ -1171,6 +1171,9 @@ button.wm { min-height: 44px; border: 0; padding: 0; background: none; color: va
 .wrow { display: flex; align-items: center; gap: 10px; padding: 0; border-top: 1px solid var(--line); font-size: 0.9rem; min-width: 0; color: var(--ink); text-decoration: none; }
 .wproj + .wproj { margin-top: 10px; }
 a.signin { color: var(--accent); font-weight: 600; white-space: nowrap; }
+.vpnre { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 12px; margin: 6px 0; min-width: 0; overflow-wrap: anywhere; color: var(--ink); font-size: 0.9rem; }
+.vpnre-t { font-weight: 600; }
+.wrow .vpnre { justify-content: flex-start; }
 .wrow .wt { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 6px 0; }
 .wrow .wa { flex: none; font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .wrow .wdone { flex: none; min-width: 44px; min-height: 44px; margin: 0 -6px 0 0; padding: 0 8px; background: none; border: 0; font: inherit; font-size: 0.82rem; font-weight: 600; color: var(--accent); cursor: pointer; }
@@ -3481,8 +3484,16 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   // #job-<id>&log=1 also opens its log. The card may not be rendered yet: retry on each render for 15 s.
   const DEEP = /^(agent|job|q|chat|tree)-([0-9A-Za-z_.%-]+)(?:&(.*))?$/;   // #tree-<project> opens that project's map
   let deep = null;
+  // #vpn (a VPN push or news line): the Map, at the Reconnect button once it is drawn. Opening it starts nothing.
+  const vpnShow = (left = 75) => {
+    if (window.mapSessions && window.mapSessions.on()) window.mapSessions.toggle();   // the session view hides the cluster block
+    const el = document.querySelector("#cl-map [data-vpnre]");
+    if (el && el.getClientRects().length) { el.scrollIntoView({ block: "center" }); return; }
+    if (left > 0) setTimeout(() => vpnShow(left - 1), 200);
+  };
   const route = () => {
     const h = location.hash.slice(1), m = DEEP.exec(h);
+    if (h === "vpn") { history.replaceState(null, "", "#map"); setTab("map", true); vpnShow(); return; }
     if (!m) { if (!deep) setTab(h); return; }
     deep = { id: m[1] + "-" + m[2], log: new URLSearchParams(m[3] || "").get("log") === "1" };
     history.replaceState(null, "", "#map");
@@ -3546,7 +3557,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     }, { passive: true });
   })();
   window.addEventListener("hashchange", route);
-  if (DEEP.test(location.hash.slice(1)) || /^connect=/.test(location.hash.slice(1))) route();
+  if (DEEP.test(location.hash.slice(1)) || /^connect=/.test(location.hash.slice(1)) || location.hash === "#vpn") route();
   else {   // the Map is the landing page; a #tab link (or a reload) opens that tab, with the Map one Back step behind it
     const t0 = location.hash.slice(1) || "map";
     if (t0 !== "map" && TABS.includes(t0) && !(history.state && history.state.tab)) { history.replaceState(null, "", "#map"); history.pushState({ tab: 1 }, "", "#" + t0); }
@@ -5355,11 +5366,71 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   const asideBlock = (rows) => rows.length ? `<button type="button" class="pa" data-apa aria-expanded="${asideOpen}">Put aside (${rows.length})<span aria-hidden="true">${asideOpen ? "\u2304" : "\u203a"}</span></button>${asideOpen ? `<section class="wg">${rows.map(asideRow).join("")}</section>` : ""}` : "";
   // the VPN sign-in page (config `[vpn] signin_url`), on its Waiting item and chat lines
   const signinA = (u) => /^https?:\/\//.test(u || "") ? ` <a class="signin" href="${esc(u)}" target="_blank" rel="noopener">Sign in to the VPN</a>` : "";
+  // ---------- Reconnect the VPN (config `[vpn] reconnect_cmd`; status `vpn.reconnect`): a tap asks the Windows helper to open the
+  // sign-in page, and the button's place then says where the run stands. `vr` outlives every redraw; polled only while running.
+  const vr = { run: null, err: null, refused: false, posting: false, timer: 0 };
+  const vrRunning = () => !!vr.run && vr.run.state === "running";
+  const vrPaint = () => { window.dispatchEvent(new Event("vpnre")); wRedraw(); };
+  async function vrAsk(method) {
+    const r = await fetch("/api/vpn/reconnect", method === "POST" ? { method, headers: { "X-Requested-By": "jobs-dashboard" } } : { cache: "no-store" });
+    const t = await r.text();
+    let v;
+    try { v = JSON.parse(t); } catch (e) { throw new Error(`${r.status} ${t.slice(0, 120)}`); }
+    if (!r.ok) throw Object.assign(new Error(v.error || r.status), { refused: v.refused === true });
+    return v;
+  }
+  const vrPoll = () => {
+    clearTimeout(vr.timer);
+    if (vrRunning()) vr.timer = setTimeout(async () => {
+      try { vr.run = await vrAsk("GET"); vr.err = null; } catch (e) { vr.err = e.message; }
+      vrPaint(); vrPoll();
+    }, 3000);
+  };
+  async function vrTap() {
+    if (vr.posting || vrRunning()) return;
+    Object.assign(vr, { posting: true, err: null, refused: false, run: null });
+    vrPaint();
+    try { vr.run = await vrAsk("POST"); } catch (e) { vr.err = e.message; vr.refused = e.refused === true; }
+    vr.posting = false;
+    vrPaint(); vrPoll();
+  }
+  window.addEventListener("status", (ev) => {   // a run going on, also one this page did not start
+    const rc = ev.detail.vpn && ev.detail.vpn.reconnect, last = rc && rc.last;
+    if (last && last.state === "running" && !vr.posting && (!vr.run || last.run > vr.run.run)) { vr.run = last; vr.err = null; vrPoll(); }
+  });
+  // The button's place, here and on the Map (map.js): empty, the button, or where the run stands. `link`: the sign-in link beside it.
+  window.vpnReHtml = (link) => {
+    const st = window.__lastStatus, v = st && st.vpn, rc = v && v.reconnect;
+    if (!rc) return "";
+    const r = vr.run, moot = v.state === "up" && !rc.due;   // nothing left to reconnect
+    let text = "", button = rc.due;
+    if (vr.posting) { text = "Connecting"; button = false; }
+    else if (vrRunning()) { text = vr.err ? `Cannot read the run: ${vr.err}` : r.step === "okta" ? "Approve the sign-in on your phone" : "Connecting"; button = false; }
+    else if (vr.err) { if (!moot) text = vr.refused ? vr.err : `Failed: ${vr.err}`; }
+    else if (r && r.state === "handed_over") {
+      // the client has the link; whether the VPN is up only the dashboard's own check says, on the VPN line. Said until that
+      // check shows it up, or shows later (it is up to a minute behind) that it is still not
+      const at = r.handed_over_at ?? r.since, over = rc.due && (Date.now() / 1000 - at > 120 || (v.state === "down" && v.since > at));
+      if (!over && !moot) { text = "VPN client started"; button = false; }
+    } else if (r && !moot) {
+      if (r.state === "sign_in_needed") text = `Sign in at the PC: ${r.do || r.error || "the helper gave no instruction"}`;
+      else if (r.state === "failed") text = `Failed: ${r.error || r.do || "the helper gave no reason"}`;
+      else text = "The helper has no run going";
+    }
+    if (!text && !button) return "";
+    return `<span class="vpnre" data-vpnre>${text ? `<span class="vpnre-t">${esc(text)}</span>` : ""}${button ? `<button type="button" class="su-btn pri" data-vpnre-go>Reconnect</button>${link ? signinA(v.signin_url) : ""}` : ""}</span>`;
+  };
+  // the news lines' link to the button
+  const vpnGoA = ' <a class="signin" href="#vpn" data-vpngo>Reconnect</a>';
+  document.addEventListener("click", (ev) => {
+    if (ev.target.closest("[data-vpnre-go]")) { vrTap(); return; }
+    if (ev.target.closest("a[data-vpngo]")) { ev.preventDefault(); window.closeSheet(() => { location.hash = "vpn"; }); }
+  });
   function renderWait(st) {
     const T = st.t, ok = (u) => /^https:\/\//.test(u || "");
     const html = waitModel(st).map((p) => `<article class="wproj"><h3 class="wph">${esc(p.label)}<span>${p.n}</span></h3>${p.ses.map((se) =>
       (se.name ? `<div class="wses"><span class="wsn">${esc(se.name)}</span>${ok(se.open_url) ? `<a class="aopen" href="${esc(se.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(se.name)} in Claude" title="Open in Claude"><span class="aoi">${SPARK}<span class="aol">Open in Claude</span></span></a>` : ""}</div>` : "") +
-      se.rows.map((r) => `<div class="wrow"><span class="wt">${r.fixed ? esc(r.text) + signinA(r.url) : fileInline(r.md || r.text, { proj: r.pj })}</span><span class="wa">${esc(wAge(T - r.t))}</span>${r.fixed ? "" : `<button type="button" class="wdone" data-wdone="${esc(r.id)}">Done</button>`}</div>`).join("")).join("")}</article>`).join("");
+      se.rows.map((r) => `<div class="wrow"><span class="wt">${r.fixed ? esc(r.text) + signinA(r.url) + (r.id === "vpn:down" ? window.vpnReHtml(false) : "") : fileInline(r.md || r.text, { proj: r.pj })}</span><span class="wa">${esc(wAge(T - r.t))}</span>${r.fixed ? "" : `<button type="button" class="wdone" data-wdone="${esc(r.id)}">Done</button>`}</div>`).join("")).join("")}</article>`).join("");
     const g = waitGroups(st), n = waitCount(st), nb = g.approve.filter((r) => r.batch).length;
     const groups = wGroup("Answer", g.answer) + wGroup("Approve a plan", g.approve, nb >= 2 ? `<button type="button" class="wbatch" data-wbatch>Approve the ${nb} in-repo plans</button>` : "")
       + wGroup("Review", g.review) + wGroup("Reply or fetch", g.reply)
@@ -7299,7 +7370,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     }
     const cls = m.kind === "wait" ? (m.needs ? " needs" : " done") : m.kind === "job" && m.fail ? " fail" : "";
     const tag = m.kind === "wait" ? (m.needs ? "Needs you" : "Done") : m.kind === "job" ? chatRun(m) : "";
-    return `<div class="chb${cls}" data-chat-id="${esc(m.id)}"><p>${tag ? `<b>${esc(tag)}</b> · ` : ""}${m.kind === "vpn" ? esc(m.text) + signinA(m.url) : m.project ? fileInline(m.text, { proj: m.project }) : esc(m.text)}</p>${tm}</div>`;
+    return `<div class="chb${cls}" data-chat-id="${esc(m.id)}"><p>${tag ? `<b>${esc(tag)}</b> · ` : ""}${m.kind === "vpn" ? esc(m.text) + signinA(m.url) + (m.button ? vpnGoA : "") : m.project ? fileInline(m.text, { proj: m.project }) : esc(m.text)}</p>${tm}</div>`;
   }
   function chatThreadHTML(ms, th) {
     let h = `<button type="button" class="chback" data-chat-t=""><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>All chats</button>`;

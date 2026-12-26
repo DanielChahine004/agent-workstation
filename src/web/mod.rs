@@ -42,6 +42,7 @@ pub mod voice_act;
 pub mod voice_question;
 pub mod voice_guard;
 pub mod vpn;
+pub mod vpn_reconnect;
 pub mod waiting;
 pub mod winscan;
 pub mod workspaces;

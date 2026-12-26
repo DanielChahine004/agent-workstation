@@ -147,6 +147,17 @@ pub struct VpnConfig {
     pub limit_s: Option<f64>,
     /// Where to sign in again (`signin_url`, `JOB_VPN_SIGNIN_URL`): the VPN's notices and Waiting item link to it.
     pub signin_url: Option<SigninUrl>,
+    /// The Windows helper that reconnects it (`reconnect_cmd` with `reconnect_token_file`); none means no Reconnect button.
+    pub reconnect: Option<ReconnectConfig>,
+}
+
+/// `[vpn] reconnect_cmd` and `reconnect_token_file`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReconnectConfig {
+    /// The helper program (`reconnect_cmd`, `JOB_VPN_RECONNECT_CMD`): an existing file, run with fixed arguments and no shell.
+    pub cmd: PathBuf,
+    /// Where each start's one-use token is written for the helper to read.
+    pub token_file: PathBuf,
 }
 
 /// An `http` or `https` address.
@@ -490,7 +501,7 @@ impl Config {
                 // fallback: optional config key: absent means its documented default
                 None => std::time::Duration::from_secs(600),
             },
-            vpn: vpn_table(&table, file_name, env)?,
+            vpn: vpn_table(&table, file_name, &home, env)?,
             vpn_warn_before: match t.str("vpn_warn_before")? {
                 Some(s) => crate::core::when::eta_seconds(&s)
                     .filter(|x| *x > 0.0)
@@ -592,13 +603,15 @@ fn loop_table(table: &toml::Table, home: &Path, file_name: &str) -> Result<LoopT
     Ok(t)
 }
 
-/// `[vpn]`: `process`, `interface`, `limit`, `signin_url` (or `JOB_VPN_SIGNIN_URL`, which wins); any other key, a value of the wrong
-/// kind, or neither of the first two, is an error.
-fn vpn_table(table: &toml::Table, file_name: &str, env: EnvFn) -> Result<Option<VpnConfig>> {
+/// `[vpn]`: `process`, `interface`, `limit`, `signin_url` (or `JOB_VPN_SIGNIN_URL`, which wins), `reconnect_cmd` (or
+/// `JOB_VPN_RECONNECT_CMD`, which wins) with `reconnect_token_file`; any other key, a value of the wrong kind, or neither of the
+/// first two, is an error.
+fn vpn_table(table: &toml::Table, file_name: &str, home: &Path, env: EnvFn) -> Result<Option<VpnConfig>> {
     let bad = |m: &str| Error::Config(format!("[vpn] in {file_name}: {m}"));
     let from_env = env_nonempty(env, "JOB_VPN_SIGNIN_URL").map(|s| SigninUrl::parse(&s, "env JOB_VPN_SIGNIN_URL")).transpose()?;
     let Some(v) = table.get("vpn") else { return Ok(None) };
-    let mut c = VpnConfig { process: None, interface: None, limit_s: None, signin_url: None };
+    let mut c = VpnConfig { process: None, interface: None, limit_s: None, signin_url: None, reconnect: None };
+    let (mut cmd, mut token_file) = (None, None);
     for (k, v) in v.as_table().ok_or_else(|| bad("must be a table"))? {
         // fallback: a value that is no text, or an empty one, is refused with its key
         let text = v.as_str().filter(|s| !s.is_empty()).ok_or_else(|| bad(&format!("`{k}` must be a non-empty text")));
@@ -607,14 +620,41 @@ fn vpn_table(table: &toml::Table, file_name: &str, env: EnvFn) -> Result<Option<
             "interface" => c.interface = Some(text?.to_string()),
             "limit" => c.limit_s = Some(crate::core::when::eta_seconds(text?).filter(|s| *s > 0.0).ok_or_else(|| bad("`limit` must be a time such as \"12h\" or \"11h30m\""))?),
             "signin_url" => c.signin_url = Some(SigninUrl::parse(text?, file_name)?),
+            "reconnect_cmd" => cmd = Some((text?.to_string(), file_name)),
+            "reconnect_token_file" => token_file = Some(text?.to_string()),
             other => return Err(bad(&format!("unknown key `{other}`"))),
         }
     }
     c.signin_url = from_env.or(c.signin_url);
+    if let Some(s) = env_nonempty(env, "JOB_VPN_RECONNECT_CMD") {
+        cmd = Some((s, "env JOB_VPN_RECONNECT_CMD"));
+    }
+    c.reconnect = match (cmd, token_file) {
+        (None, None) => None,
+        (Some((cmd, source)), Some(token)) => Some(reconnect_keys(&cmd, source, &token, file_name, home)?),
+        (Some(_), None) => return Err(bad("`reconnect_cmd` needs `reconnect_token_file`")),
+        (None, Some(_)) => return Err(bad("`reconnect_token_file` is set but `reconnect_cmd` is not")),
+    };
     if c.process.is_none() && c.interface.is_none() {
         return Err(bad("needs `process` or `interface`"));
     }
     Ok(Some(c))
+}
+
+/// The helper's path and the token file: both absolute (`~` is the home folder), the helper an existing file. The whole value
+/// is the path, so one with arguments names no file and is refused.
+fn reconnect_keys(cmd: &str, source: &str, token_file: &str, file_name: &str, home: &Path) -> Result<ReconnectConfig> {
+    let what = format!("[vpn] reconnect_cmd ({source})");
+    let exe = expand(cmd, home, &what)?;
+    if !exe.is_absolute() || !exe.is_file() {
+        return Err(Error::Config(format!("{what} must be the full path of an existing program, with no arguments, got {cmd:?}")));
+    }
+    let what = format!("[vpn] reconnect_token_file ({file_name})");
+    let token = expand(token_file, home, &what)?;
+    if !token.is_absolute() {
+        return Err(Error::Config(format!("{what} must be a full path, got {token_file:?}")));
+    }
+    Ok(ReconnectConfig { cmd: exe, token_file: token })
 }
 
 /// `[slots.NAME]`: `count` (1 or more) and optionally `paths`, that many folders. Anything else is an error naming it.

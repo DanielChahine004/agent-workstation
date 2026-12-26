@@ -517,6 +517,7 @@ pub fn serve(mut ctx: Ctx, host: &str, port: u16) -> Res<i32> {
         sampler.vpn = Some(Arc::clone(&vpn));
         std::thread::Builder::new().name("vpn".into()).spawn(move || loop {
             vpn.tick(when::now());
+            vpn.watch_reconnect(when::now());
             std::thread::sleep(Duration::from_secs_f64(super::vpn::EVERY_S));
         }).map_err(|e| Fail::Msg(format!("job serve: cannot start a thread: {e}")))?;
     }

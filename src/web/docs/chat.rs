@@ -347,6 +347,10 @@ impl Chat {
             if let Some(url) = vpn.get("signin_url") {
                 fields.push(("url", url.clone()));
             }
+            // the warning and the drop link to the Reconnect button, where there is one
+            if vpn.get("reconnect").is_some() && kind != "started" {
+                fields.push(("button", json!(true)));
+            }
             self.add(&mut g, &format!("vpn:{kind}:{t}"), fields)?;
         }
         Ok(())

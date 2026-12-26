@@ -606,3 +606,14 @@ fn sign_in_approval_is_never_by_voice() {
     assert_eq!(ROUTES.iter().find(|r| r.path == "/api/start/<job>").unwrap().weight, "light");
     assert_eq!(ROUTES.iter().find(|r| r.path == "/api/resume/<job>").unwrap().weight, "light");
 }
+
+#[test]
+fn the_vpn_reconnect_is_no_voice_action_and_only_a_tap() {
+    let f = fx("vpn_reconnect");
+    let (c, v) = f.run("POST", "/api/vpn/reconnect", json!({}));
+    assert_eq!((c, v["state"].clone()), (200, json!("refused")), "{v}");
+    assert!(v["why"].as_str().unwrap().contains("weight never"), "{v}");
+    let routes = f.send("GET", "/api/routes", None, vec![("Host", format!("127.0.0.1:{PORT}"))], None).1;
+    let r = routes["routes"].as_array().unwrap().iter().find(|r| r["method"] == "POST" && r["path"] == "/api/vpn/reconnect").expect("listed");
+    assert_eq!((r["weight"].clone(), r["tap"].clone()), (json!("never"), json!(true)), "{r}");
+}

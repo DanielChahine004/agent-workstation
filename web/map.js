@@ -2252,11 +2252,11 @@
       (open ? `<g class="cl-vpnd">${v.detail.map((t, i) => T(204, 32 + i * 13, esc(t), 11, 500, "cl-m")).join("")}</g>` : "") + `</g>`;
   };
   // The same words where no link is drawn (the cluster does not answer): before the not-reachable line.
-  const vpnOff = (v, rest) => {
+  const vpnOff = (v, rest, button) => {
     if (!v) return `<div class="cl-off">${rest}</div>`;
     const warn = v.warn ? " warn" : "", open = vpnOpen && v.detail;
     const words = v.detail ? `<button type="button" class="cl-vpnt${warn}" aria-expanded="${!!open}">${esc(v.words)}</button>` : `<span class="cl-vpnt${warn}">${esc(v.words)}</span>`;
-    return `<div class="cl-off">${words} · ${rest}${open ? `<div class="cl-vpnd">${v.detail.map((t) => `<div>${esc(t)}</div>`).join("")}</div>` : ""}</div>`;
+    return `<div class="cl-off">${words} · ${rest}${open ? `<div class="cl-vpnd">${v.detail.map((t) => `<div>${esc(t)}</div>`).join("")}</div>` : ""}${button}</div>`;
   };
   function clusterSvg(st, by, nodes) {
     const ok = NODES.filter((n) => nodes[n] && nodes[n].ok);
@@ -2364,12 +2364,13 @@
     if (!st || !Array.isArray(st.jobs)) return;
     const by = jobsOf(st), fresh = doc && Date.now() / 1000 - doc.t < STALE_S, reach = fresh && !fetchErr && nodes && NODES.some((n) => nodes[n] && nodes[n].ok);
     let html, h = null;
+    const button = window.vpnReHtml ? window.vpnReHtml(true) : "";   // Reconnect, on the VPN line (index.html)
     if (!doc && !fetchErr) { html = ""; }
     else if (doc && !NODES.length) { html = ""; }   // no cluster configured: nothing to draw
     else if (!reach) {
       const seen = nodes ? Math.max(0, ...NODES.map((n) => (nodes[n] && nodes[n].last_seen) || 0)) : 0;
-      html = vpnOff(vpnRead(st), `cluster not reachable${seen ? " · last seen " + hm(seen * 1000) : ""}`);
-    } else { const r = clusterSvg(st, by, nodes); h = r.H; html = `<svg viewBox="0 0 390 ${h}" role="group" aria-label="The cluster's machines: their queues, running jobs and load">${r.html}</svg>`; }
+      html = vpnOff(vpnRead(st), `cluster not reachable${seen ? " · last seen " + hm(seen * 1000) : ""}`, button);
+    } else { const r = clusterSvg(st, by, nodes); h = r.H; html = `${button}<svg viewBox="0 0 390 ${h}" role="group" aria-label="The cluster's machines: their queues, running jobs and load">${r.html}</svg>`; }
     if (html !== sig) { sig = html; host.innerHTML = html; }
     const sh = window.sheetSel && window.sheetSel(), openNode = sh && sh.k === "node" ? sh.name : null;   // the machine page is the sheet's body
     if (openNode) {
@@ -2426,6 +2427,7 @@
     draw();
   }
   window.addEventListener("status", (ev) => { snap = ev.detail || snap; draw(); });
+  window.addEventListener("vpnre", () => draw());   // the Reconnect button's place changed
   // no cluster configured: the first answer says so and the polling stops (a reload picks up a cluster added later)
   const pollT = setInterval(() => { if (doc && Array.isArray(doc.cluster_nodes) && !doc.cluster_nodes.length) { clearInterval(pollT); return; } poll(); }, POLL_MS);
   poll();

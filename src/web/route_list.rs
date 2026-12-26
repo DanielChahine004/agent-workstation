@@ -50,6 +50,8 @@ const fn gn(path: &'static str, purpose: &'static str, example: &'static str) ->
 /// Voice may ask, but the act runs only on the user's tap: sign-in and new devices (voice cannot prove who spoke), another machine's
 /// key on this PC, another release or fork, and the update mode (the binary that replaces this one need keep none of these rules).
 pub const TAP_ALWAYS: [&str; 7] = ["/api/cli-auth/start", "/api/cli-auth/code", "/api/setup/phone", "/api/setup/machine", "/api/versions/use", "/api/versions/fork", "/api/versions/mode"];
+/// Run only on the user's own tap and never asked by voice (a sign-in push would follow): `tap` reads true beside weight `never`.
+const TAP_ONLY: [&str; 1] = ["/api/vpn/reconnect"];
 /// Open to voice unless `voice_acts_need_tap` is on, which makes them `never`.
 const NEVER_WITH_TAP: [&str; 4] = ["/api/tree/<project>/step/<id>/approve", "/api/tree/approve-batch", "/api/wait-item/<project>/<id>/done", "/api/connector/answer-by-voice"];
 
@@ -113,6 +115,8 @@ pub static ROUTES: &[Route] = &[
     g("/api/pr-view", "view", "One pull request's view (query).", "/api/pr-view"),
     g("/api/usage", "view", "Claude usage spend, last 30 days.", "/api/usage"),
     g("/api/tokens", "view", "Token gauge of the Claude sessions.", "/api/tokens"),
+    g("/api/vpn/reconnect", "view", "Where a VPN reconnect stands (the helper's `vpn status`); only with `[vpn] reconnect_cmd`.", "/api/vpn/reconnect"),
+    p("/api/vpn/reconnect", "never", "The user's Reconnect tap: the helper opens the VPN sign-in page and the user approves on the phone (only with `[vpn] reconnect_cmd`).", &[], "/api/vpn/reconnect", ""),
     g("/api/usage-breakdown", "view", "Usage broken down by project or session.", "/api/usage-breakdown"),
     g("/api/workspaces", "view", "The workspaces list.", "/api/workspaces"),
     g("/api/claude-files", "view", "The Claude configuration files, by side.", "/api/claude-files"),
@@ -201,6 +205,9 @@ pub fn to_json_for(need_tap: bool) -> Value {
             }
             if r.method == "POST" {
                 v["tap"] = json!(waits_for_tap(r, need_tap));
+                if TAP_ONLY.contains(&r.path) {
+                    v["tap"] = json!(true);
+                }
                 v["body"] = r.body.iter().map(|(n, t, req)| json!({"name": n, "type": t, "required": req})).collect();
             }
             v

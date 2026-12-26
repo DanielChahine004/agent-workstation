@@ -150,7 +150,7 @@ fn a_project_with_no_eligibility_record_or_a_broken_one() {
 fn vpn_down_or_unknown_when_a_vpn_is_configured() {
     let mut f = fx("vpn");
     f.eligible("up");
-    f.cfg.vpn = Some(crate::core::config::VpnConfig { process: Some("t".into()), interface: None, limit_s: None, signin_url: None });
+    f.cfg.vpn = Some(crate::core::config::VpnConfig { process: Some("t".into()), interface: None, limit_s: None, signin_url: None, reconnect: None });
     assert!(matches!(f.stays(json!({})), NotMoved::VpnDown { why: Some(_) }), "no reading is not up");
     let seen = |up: bool| std::fs::write(f.cfg.state_dir.join("vpn.json"), json!({"session": {"up": up, "since": 900.0, "exact": true, "seen": 990.0}, "history": []}).to_string()).unwrap();
     seen(false);
