@@ -760,6 +760,7 @@ dialog.filedlg::backdrop { background: rgba(5, 8, 12, 0.6); }
 .fvbody > pre { margin: 0; font-family: var(--f-mono); font-size: 0.8rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fvbody > img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 .fvbody > iframe { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
+.fvbody.ovbody { padding: 0; overflow: hidden; }   /* a project's overview page: edge to edge, the frame does the scrolling */
 .fvbody .fvwhy { color: var(--bad); font-size: 0.95rem; overflow-wrap: anywhere; }
 .atext.md.pdview.fvmd > h3:first-child { display: block; font-size: 1.15rem; font-weight: 600; color: var(--ink); text-transform: none; letter-spacing: 0; margin: 0 0 8px; }
 .alist .rep { color: var(--faint); font-size: max(11px, 0.85em); }
@@ -1590,6 +1591,7 @@ button.aw-go { background: var(--accent); color: #fff; border-color: var(--accen
 #pp-body button.ppf[aria-expanded="true"] { color: var(--accent); font-weight: 600; }
 button.ppgo { display: block; width: calc(100% - 24px); min-height: 36px; margin: 0 12px 10px; padding: 0 12px; font-size: 0.85rem; font-weight: 600; color: var(--accent); text-align: left; }
 button.ppgo[hidden] { display: none; }
+.ovt { margin-left: 8px; font-size: 0.75rem; font-weight: 400; color: var(--muted); white-space: nowrap; }
 /* Where the Claude plan went (tap the plan gauges): plan % over 7 days, then this PC's estimated use by project and session */
 .sh[data-k="plan"] #sec-plan { display: grid; gap: 10px; }
 #sec-plan .panel { min-width: 0; }
@@ -6667,6 +6669,25 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   // (state.fv = how deep), so Back (the button or the phone's) goes to the file before, then to where you were.
   const FV_TEXT_MAX = 1000000;   // characters; a longer text is offered as a download
   const fv = { stack: [], seq: 0, text: "" };
+  // A project's overview page (plan/overview.html): other sessions' output, so its frame has an empty sandbox (no script, no access to
+  // the dashboard) and the server's headers hold it too. No Download: a saved copy would open unsandboxed.
+  const OV_PATH = "plan/overview.html";
+  const ovWhen = (t) => { if (typeof t !== "number") return ""; const d = new Date(t * 1000);
+    return `updated ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}, ${d.getDate()} ${PP_MON[d.getMonth()]}`; };
+  const ovDraw = async (it, seq) => {
+    const body = $("fv-body"), url = `/api/plan-doc/${encodeURIComponent(it.pj)}/overview`, when = ovWhen(it.ov.t);
+    $("fv-name").textContent = when ? `Overview · ${when}` : "Overview";
+    const why = (t) => { body.innerHTML = `<p class="fvwhy">${esc(t)}</p>`; };
+    let r;
+    try {
+      r = await fetch(url, { cache: "no-store" });
+      if (!r.ok) { const t = await r.text(); if (seq === fv.seq) why(t || `The PC answered ${r.status}.`); return; }
+      if (r.body) r.body.cancel();   // the frame reads it: only a refusal is read here, to name its cause
+    } catch (e) { if (seq === fv.seq) why("Couldn't reach the PC, so the overview was not read."); return; }
+    if (seq !== fv.seq) return;
+    body.className = "fvbody ovbody";
+    body.innerHTML = `<iframe sandbox="" referrerpolicy="no-referrer" title="Overview" src="${esc(url)}"></iframe>`;
+  };
   const fvDraw = async () => {
     const it = fv.stack[fv.stack.length - 1], seq = ++fv.seq, body = $("fv-body"), url = fileUrl(it.pj, it.path);
     fv.text = "";
@@ -6674,6 +6695,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     for (const id of ["fv-copy", "fv-open", "fv-dl"]) $(id).hidden = true;
     $("fv-copy").textContent = "Copy text";
     body.className = "fvbody"; body.innerHTML = `<p class="hint">Reading…</p>`;
+    if (it.ov) return ovDraw(it, seq);
     const why = (t) => { body.innerHTML = `<p class="fvwhy">${esc(t)}</p>`; };
     let r, type, text;
     try {
@@ -6714,10 +6736,10 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     } else body.innerHTML = `<p class="hint">This kind of file is not shown here (${bytes(+r.headers.get("Content-Length"))}): use Download.</p>`;
     body.scrollTop = it.y || 0;
   };
-  const fileOpen = (pj, path, sec) => {
+  const fileOpen = (pj, path, sec, ov) => {
     const d = $("filedlg"), top = fv.stack[fv.stack.length - 1];
     if (top) top.y = $("fv-body").scrollTop;
-    fv.stack.push({ pj, path, sec: sec || "" });
+    fv.stack.push({ pj, path, sec: sec || "", ov: ov || null });
     history.pushState(Object.assign({}, history.state, { fv: fv.stack.length }), "", location.href);
     if (!d.open) d.showModal();
     fvDraw();
@@ -6943,9 +6965,10 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       <div class="lp" hidden></div>
       <button type="button" class="ppgo" hidden>Project page ›</button>
       <button type="button" class="ppgo pptr" hidden>Decision tree ›</button>
+      <button type="button" class="ppgo ppov" hidden>Overview ›<span class="ovt"></span></button>
       <div class="pdview atext md" hidden></div>`;
     const q = (x) => c.querySelector(x);
-    c._pd = { head: q(".plhead"), name: q(".plname"), count: q(".plcount"), nnew: q(".plnew"), wait: q(".plwait"), chgd: q(".plchgd"), line: q(".plline"), view: q(".pdview"), pgo: q(".ppgo:not(.pptr)"), tgo: q(".pptr"), loop: q(".lp"), light: q(".pllp") };
+    c._pd = { head: q(".plhead"), name: q(".plname"), count: q(".plcount"), nnew: q(".plnew"), wait: q(".plwait"), chgd: q(".plchgd"), line: q(".plline"), view: q(".pdview"), pgo: q(".ppgo:not(.pptr)"), tgo: q(".pptr"), ogo: q(".ppov"), ovt: q(".ovt"), loop: q(".lp"), light: q(".pllp") };
     c._pd.view.addEventListener("toggle", (ev) => pdToggle(c, ev), true);
     pdCards.set(name, c);
     return c;
@@ -6973,6 +6996,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     setText(p.line, line); setHide(p.line, !line);
     setHide(p.pgo, !(open && doc && doc.page));   // a project with a page file gets the "Project page" button while its card is open
     setHide(p.tgo, !(open && doc && doc.tree));   // and one with a tree file the "Decision tree" button
+    setHide(p.ogo, !(open && doc && doc.overview));   // and one with an overview page "Overview", with when it was written
+    setText(p.ovt, ovWhen(doc && doc.overview && doc.overview.t));
     if (p.head.getAttribute("aria-expanded") !== String(open)) p.head.setAttribute("aria-expanded", String(open));
     setHide(p.view, !open);
     if (open) pdPatch(p.view, !doc ? "" : v ? v.html : `<p class="hint warn">${esc(doc.error || "correspondence.md can't be shown")}</p>`, name);
@@ -7424,6 +7449,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     const foot = [side.length ? `<button type="button" class="ppf" data-pp="side" aria-expanded="${pp.view === "side"}">${side.length} side result${side.length === 1 ? "" : "s"}</button>` : "",
       `<button type="button" class="ppf" data-pp="corr">Working notes</button>`,
       tr.has && tr.pj === pp.name ? `<button type="button" class="ppf" data-pp="tree">Decision tree</button>` : "",
+      d.overview ? `<button type="button" class="ppf" data-pp="ov">Overview</button>` : "",
       pr.length ? `<button type="button" class="ppf" data-pp="prob" aria-expanded="${pp.view === "prob"}">${pr.length} page-file problem${pr.length === 1 ? "" : "s"}</button>` : ""]
       .filter(Boolean).join(`<span aria-hidden="true">·</span>`);
     const mid = oOpen ? `<div class="ppdl">${parts.map((x) => `<div><b>${x[0]}</b>${x[1]}</div>`).join("")}</div>`
@@ -7444,6 +7470,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     if (ws) { const { wtree, step } = ws.dataset, doc = pdDoc(wtree); tr.label = (doc && doc.label) || wtree; trProbe(wtree).then(() => { trOpen(); if (tr.nodes && tr.nodes.some((x) => x.id === step)) { tr.sel = step; trDraw(); } }); return; }
     const tg = ev.target.closest && ev.target.closest(".pptr");
     if (tg) { const c = tg.closest("article[data-doc]"), doc = c && pdDoc(c.dataset.doc); if (doc) { tr.label = doc.label || doc.name; trProbe(doc.name).then(trOpen); } return; }
+    const ov = ev.target.closest && ev.target.closest(".ppov");
+    if (ov) { const c = ov.closest("article[data-doc]"), doc = c && pdDoc(c.dataset.doc); if (doc && doc.overview) fileOpen(doc.name, OV_PATH, "", doc.overview); return; }
     const go = ev.target.closest && ev.target.closest(".ppgo");
     if (go) { const c = go.closest("article[data-doc]"), doc = c && pdDoc(c.dataset.doc); if (doc) openSheet({ t: "page", name: doc.name, label: doc.label }); return; }
     const b = ev.target.closest && ev.target.closest("#pp-body [data-pp]");
@@ -7455,6 +7483,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     else if (k === "fig") { $("sd-img").src = b.dataset.src; $("sd-cap").textContent = b.dataset.cap; $("sd-prev").disabled = true; $("sd-next").disabled = true; $("shotdlg").showModal(); return; }
     else if (k === "tree") { trOpen(); return; }
     else if (k === "corr") { openNotes(pp.name); return; }
+    else if (k === "ov") { if (pp.data && pp.data.overview) fileOpen(pp.name, OV_PATH, "", pp.data.overview); return; }
     ppDraw();
   });
 

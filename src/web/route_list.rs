@@ -93,6 +93,7 @@ pub static ROUTES: &[Route] = &[
     g("/api/cluster/live", "view", "Live numbers of the cluster machines.", "/api/cluster/live"),
     g("/api/cluster/nodes", "view", "The cluster machine list.", "/api/cluster/nodes"),
     g("/api/plan-doc/<project>/file", "view", "A file of a project's plan folder (query `path`).", "/api/plan-doc/demo/file?path=plan/x.md"),
+    g("/api/plan-doc/<project>/overview", "view", "A project's `plan/overview.html`, sandboxed: no script, nothing from the web.", "/api/plan-doc/demo/overview"),
     g("/api/plan-doc/<project>/plan/<file>", "view", "One photo of a project's plan folder.", "/api/plan-doc/demo/plan/x.png"),
     g("/api/tree/<project>", "view", "A project's decision tree: its steps.", "/api/tree/demo"),
     g("/api/tree/<project>/step/<id>", "view", "One step of a decision tree.", "/api/tree/demo/step/root"),

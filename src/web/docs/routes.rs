@@ -1,4 +1,4 @@
-//! The routes of the docs part: `GET /api/plan-doc/<p>/file`, `GET /api/plan-doc/<p>/plan/<file>`, `GET /api/project-page`,
+//! The routes of the docs part: `GET /api/plan-doc/<p>/file`, `GET /api/plan-doc/<p>/plan/<file>`, `GET /api/plan-doc/<p>/overview`, `GET /api/project-page`,
 //! `GET /api/chat`, `POST /api/plan-doc/<p>/seen`, `POST /api/waiting/<id>/done`, `POST /api/aside[/back]`, `POST /api/projects/<name>/run`, the `/api/tree` routes (`tree.rs`, (job.py `H.do_GET`
 //! and `H.post`). The caller has already checked Host and CSRF.
 
@@ -91,6 +91,13 @@ pub fn get(app: &Arc<App>, req: &Req) -> Out {
                     }
                     out
                 }
+            };
+        }
+        if let Some(m) = rx!(r"^/api/plan-doc/([^/]+)/overview$").captures(&path) {
+            return match unquote_strict(&m[1]).map(|n| docs.roots.doc_dir(&n)).transpose() {
+                Ok(Some(Some(d))) => super::overview::serve(&d),
+                Ok(_) => Out::new(404, "There is no such project.", "text/plain; charset=utf-8"),
+                Err(e) => fail("overview page", e),
             };
         }
         let Some(m) = rx!(r"^/api/plan-doc/([^/]+)/plan/([^/]+)$").captures(&path) else { return not_found() };

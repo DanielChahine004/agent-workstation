@@ -22,6 +22,7 @@ macro_rules! rx_bytes {
 
 pub mod chat;
 pub mod files;
+pub mod overview;
 pub mod page;
 pub mod routes;
 pub mod specs;

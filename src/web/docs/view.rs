@@ -394,6 +394,15 @@ pub fn snapshot(st: &mut ViewState, env: &ViewEnv) -> Result<(String, Vec<Value>
                 m.remove("tree");
             }
         }
+        // a project's overview page: its card gets the "Overview" button, with the file's time
+        match super::overview::listing(&d) {
+            Some(o) => {
+                m.insert("overview".into(), o);
+            }
+            None => {
+                m.remove("overview");
+            }
+        }
         // the tree's steps that wait on the user (an unanswered `wait`, a plan not yet approved): the card's "waiting" pill counts them with the file's items
         // what the user put aside is left out of both lists and listed under `aside`; a date that has come needs no write
         let today = AsideDate::on(env.now, &crate::core::when::local_zone()).map_err(Error::Parse)?;

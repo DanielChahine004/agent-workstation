@@ -388,14 +388,18 @@ pub fn page_view(name: &str, d: &Path, row: Option<&Value>, heads: &[Heading], a
     }
     // fallback: a project with no label shows its name, as Python
     let label = crate::web::labels::project_label(Some(name)).unwrap_or_else(|| name.to_string());
-    Ok(json!({
+    let mut out = json!({
         "project": name, "label": label, "has_page": pg.has_page, "t": pg.t, "large": pg.large,
         // fallback: no objective is shown as null, as Python
         "objective": obj.map_or(Value::Null, Value::Object), "measures": ms,
         // fallback: no names given means names made from the measures, as Python
         "measure_names": pg.measure_names.unwrap_or_else(|| ms.iter().map(|m| page_measure_name(m)).collect()),
         "now": now, "waiting": waiting, "roadmap": pg.roadmap, "results": results, "side": side, "problems": pg.problems,
-    }))
+    });
+    if let Some(o) = super::overview::listing(d) {
+        out["overview"] = o;
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
