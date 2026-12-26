@@ -25,7 +25,7 @@ class Web(BaseHTTPRequestHandler):   # "the web": whatever asks it is a leak
 
 
 CHART = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='120'%3E%3Crect width='320' height='120' fill='%23eef'/%3E"
-         "%3Cpolyline points='10,100 80,70 150,78 220,40 310,20' fill='none' stroke='%23246' stroke-width='4'/%3E%3C/svg%3E")
+         "%3Cpolyline points='10,20 80,58 150,52 220,88 310,100' fill='none' stroke='%23246' stroke-width='4'/%3E%3C/svg%3E")
 
 
 def overview(web):
@@ -63,13 +63,17 @@ def main():
         (t / "home").mkdir()
         (t / "config.toml").write_text(f'state_dir = "{t}/state"\nproject_roots = ["{t}/code"]\n')
         tree = json.dumps({"id": "r", "parent": None, "state": "kept", "short": "Can samples predict error?", "title": "Samples to error", "result": "error table"}) + "\n"
-        for name in ("alpha", "beta"):
+        for name in ("alpha", "beta", "gamma"):
             (t / "code" / name / "plan").mkdir(parents=True)
             (t / "code" / name / "correspondence.md").write_text(f"# {name.title()} project\n\n## Widget session\nNow: checking the made-up widget against its reference.\n")
-            (t / "code" / name / "plan/tree.jsonl").write_text(tree)
+            if name != "gamma":
+                (t / "code" / name / "plan/tree.jsonl").write_text(tree)
+        (t / "code/gamma/plan/page.json").write_text("{}\n")
         (t / "code/alpha/plan/overview.html").write_text(overview(web))
         stamp = time.mktime((2026, 12, 26, 14, 5, 0, 0, 0, -1))
-        os.utime(t / "code/alpha/plan/overview.html", (stamp, stamp))
+        (t / "code/gamma/plan/overview.html").write_text(overview(web))
+        for name in ("alpha", "gamma"):
+            os.utime(t / "code" / name / "plan/overview.html", (stamp, stamp))
         env = {k: v for k, v in os.environ.items() if not k.startswith(("JOB_", "JOBS_", "CLAUDE"))}
         env.update(JOBS_STATE=str(t / "state"), JOB_CONFIG=str(t / "config.toml"), HOME=str(t / "home"), JOBRS_TEST_UNITS="1")
         srv = subprocess.Popen([a.job, "serve", "--port", "0"], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -111,7 +115,7 @@ def main():
                 want(ob["y"] >= tb["y"] + tb["height"] and ob["y"] - tb["y"] - tb["height"] < 16, "Overview sits directly under Decision tree")
                 want(abs(ob["height"] - tb["height"]) < 0.5 and abs(ob["width"] - tb["width"]) < 0.5, f"same size as Decision tree ({ob['height']} / {tb['height']} px)")
                 text = " ".join(pg.inner_text(btn).split())
-                want(text == "Overview › updated 14:05, 26 Dec", f"the button reads {text!r}")
+                want(text.replace("›", "› ").split() == "Overview › updated 14:05, 26 Dec".split(), f"the button reads {text!r}")
                 if a.shots:
                     pg.locator(f"{alpha}").evaluate("e => window.scrollTo(0, e.getBoundingClientRect().top + window.scrollY - 70)")
                     pg.wait_for_timeout(300)
@@ -151,8 +155,11 @@ def main():
                     pg.screenshot(path=str(Path(a.shots) / "overview_open_390.png"))
                 back("the project section", btn)
 
-                # the project page's quiet line has it too, beside "Decision tree" (this project has no page file, so its sheet is opened by hand)
-                pg.evaluate("(() => { const b = document.createElement('button'); b.className = 'ppgo'; document.querySelector('article[data-doc=\"alpha\"]').append(b); b.click(); b.remove(); })()")
+                # the project page's quiet line has it too (gamma has a page file and no tree: a tree project's page button opens its map)
+                pg.goto(base + "/#activity", wait_until="load")
+                pg.wait_for_selector('article[data-doc="gamma"] .plhead', timeout=15000)
+                pg.click('article[data-doc="gamma"] .plhead')
+                pg.click('article[data-doc="gamma"] button.ppgo:not(.pptr):not(.ppov)', timeout=15000)
                 pg.wait_for_selector('#pp-body .ppf[data-pp="ov"]', timeout=10000)
                 want(pg.inner_text('#pp-body .ppf[data-pp="ov"]') == "Overview", "the project page has the entry")
                 pg.click('#pp-body .ppf[data-pp="ov"]')
