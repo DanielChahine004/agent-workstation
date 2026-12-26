@@ -32,6 +32,65 @@ pub fn now() -> UnixSecs {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("the clock is after 1970").as_secs() as i64
 }
 
+/// A moment on the monotonic clock, as whole seconds after the helper's own origin. Only `Mono::since` (from a `std::time::Instant`)
+/// and tests make one, so a wall-clock time cannot be passed where a duration is measured: every wait and limit of the helper (the
+/// first minute, the start wait, a token's life) is on this clock, and a change of the PC's clock moves none of them (review 4, 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Mono(u64);
+
+impl Mono {
+    pub fn since(origin: std::time::Instant) -> Mono {
+        Mono(origin.elapsed().as_secs())
+    }
+    /// Seconds from `earlier` to this moment; 0 if `earlier` is later.
+    pub fn secs_after(self, earlier: Mono) -> u64 {
+        self.0.saturating_sub(earlier.0)
+    }
+    pub fn plus(self, secs: u64) -> Mono {
+        Mono(self.0.saturating_add(secs))
+    }
+    #[cfg(test)]
+    pub fn at(secs: u64) -> Mono {
+        Mono(secs)
+    }
+}
+
+/// One moment on both clocks: `wall` for the record and the page only, `mono` for every duration.
+#[derive(Clone, Copy, Debug)]
+pub struct Now {
+    pub wall: UnixSecs,
+    pub mono: Mono,
+}
+
+/// Win32's ERROR_NO_MORE_FILES: the only way a process list ends complete.
+pub const ERROR_NO_MORE_FILES: i32 = 18;
+
+/// Whether a process list that stopped with this last error is whole (review 4, 1): only ERROR_NO_MORE_FILES ends it; any other stop
+/// is an error, which counts as up.
+pub fn list_complete(last_error: Option<i32>) -> Result<(), String> {
+    match last_error {
+        Some(ERROR_NO_MORE_FILES) => Ok(()),
+        Some(c) => Err(format!("the process list stopped early (Windows error {c})")),
+        None => Err("the process list stopped early, with no Windows error".into()),
+    }
+}
+
+/// The helper holds the port only for WSL 2 (review 4, 8): a WSL 1 distribution runs with no machine process, so it would read as
+/// down while it runs. Ok only when a distribution is registered and every one is version 2; otherwise the reason not to hold.
+pub fn all_wsl2(ds: &[(String, Option<u32>)]) -> Result<(), String> {
+    if ds.is_empty() {
+        return Err("no WSL distribution is registered".into());
+    }
+    for (name, v) in ds {
+        match v {
+            Some(2) => {}
+            Some(v) => return Err(format!("{name} is WSL {v}, which runs with no machine process, so the helper cannot tell whether it runs")),
+            None => return Err(format!("the WSL version of {name} cannot be read")),
+        }
+    }
+    Ok(())
+}
+
 /// Whether Linux runs, as far as the helper can prove it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Linux {
@@ -43,8 +102,9 @@ pub enum Linux {
 pub trait Platform {
     /// Whether Linux runs (`linux_from_processes`); an error counts as up.
     fn linux(&mut self) -> Result<Linux, String>;
-    /// Start a hidden `wsl.exe --exec sleep infinity` of the helper's own (which starts Linux and keeps it running).
-    fn start_linux(&mut self) -> Result<(), String>;
+    /// Start a hidden `wsl.exe --exec sleep infinity` of the helper's own (which starts Linux and keeps it running). `Some` is a fact
+    /// about the start for the record (an earlier one of its own still hanging).
+    fn start_linux(&mut self) -> Result<Option<String>, String>;
     /// The programs that started `wsl.exe` in the last few seconds (not the helper's own), for the record when Linux came up
     /// without a request: each as "Parent.exe" or "Grandparent.exe > Parent.exe".
     fn recent_starters(&mut self) -> Vec<String>;
@@ -77,5 +137,24 @@ mod tests {
         assert_eq!(linux_from_processes(["vmmem.exe"]), Linux::Up, "a Sandbox's machine counts as up: no page rather than a wrong one");
         assert_eq!(linux_from_processes(["VMMEMWSL"]), Linux::Up);
         assert_eq!(linux_from_processes(["wslservice", "wslhost", "wslrelay", "wsl", "System"]), Linux::Down, "WSL's service and tools are no running machine");
+    }
+
+    /// Review 4, 1: a list cut short (any error but its end) is no proof.
+    #[test]
+    fn only_the_lists_end_completes_it() {
+        assert_eq!(list_complete(Some(ERROR_NO_MORE_FILES)), Ok(()));
+        assert!(list_complete(Some(24)).is_err(), "ERROR_BAD_LENGTH");
+        assert!(list_complete(Some(5)).is_err());
+        assert!(list_complete(None).is_err());
+    }
+
+    /// Review 4, 8: only WSL 2 everywhere lets "no machine process" mean down.
+    #[test]
+    fn wsl1_or_unknown_never_lets_the_port_be_held() {
+        let d = |n: &str, v| (n.to_string(), v);
+        assert_eq!(all_wsl2(&[d("Ubuntu", Some(2)), d("Debian", Some(2))]), Ok(()));
+        assert!(all_wsl2(&[d("Ubuntu", Some(2)), d("Old", Some(1))]).unwrap_err().contains("Old is WSL 1"));
+        assert!(all_wsl2(&[d("Ubuntu", None)]).is_err());
+        assert!(all_wsl2(&[]).is_err());
     }
 }

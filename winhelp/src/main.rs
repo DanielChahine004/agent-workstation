@@ -1,20 +1,22 @@
-//! `workstation-helper [--port N] [--data DIR]`: the Windows helper (lib.rs). Its own Startup shortcut runs it at
+//! `workstation-helper [--port N] [--data DIR]`: the Windows helper (lib.rs). `--wsl-check` says whether it can work here (every WSL
+//! distribution is WSL 2) and exits; the install asks it before it starts the helper. Its own Startup shortcut runs it at
 //! sign-in, beside the one that keeps WSL running, which it never touches. It takes no action from its command line: the one action,
 //! Start Linux, is a request from its page (README, "Actions").
 //!
 //! Exit codes: 0 when it ends, or when another helper already runs; 2 bad arguments, or not Windows; 3 it could not set up (its data
-//! folder or lock). None of them changes anything for Linux: the helper is not in the path that keeps it running.
+//! folder or lock); 4 `--wsl-check` found a reason the helper cannot tell whether Linux runs. None of them changes anything for Linux: the helper is not in the path that keeps it running.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-const USAGE: &str = "usage: workstation-helper [--port N] [--data DIR] | --version";
+const USAGE: &str = "usage: workstation-helper [--port N] [--data DIR] | --version | --wsl-check";
 
 struct Args {
     port: u16,
     data: Option<std::path::PathBuf>,
+    wsl_check: bool,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
-    let mut a = Args { port: 8765, data: None };
+    let mut a = Args { port: 8765, data: None, wsl_check: false };
     while let Some(x) = it.next() {
         match x.as_str() {
             "--version" => {
@@ -25,6 +27,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
                 let v = it.next().ok_or("--port needs a number")?;
                 a.port = v.parse().map_err(|e| format!("--port {v:?}: {e}"))?;
             }
+            "--wsl-check" => a.wsl_check = true,
             "--data" => a.data = Some(it.next().ok_or("--data needs a folder")?.into()),
             _ => return Err(format!("unknown argument {x:?}\n{USAGE}")),
         }
@@ -41,7 +44,28 @@ fn main() {
             std::process::exit(2);
         }
     };
-    std::process::exit(run(a));
+    std::process::exit(if a.wsl_check { wsl_check() } else { run(a) });
+}
+
+#[cfg(not(windows))]
+fn wsl_check() -> i32 {
+    println!("runs on Windows only");
+    2
+}
+
+/// Prints whether the helper can work here, on stdout (the program has no console; the install reads its output).
+#[cfg(windows)]
+fn wsl_check() -> i32 {
+    match workstation_helper::win::wsl2_check() {
+        Ok(()) => {
+            println!("ok: every WSL distribution is WSL 2");
+            0
+        }
+        Err(e) => {
+            println!("{e}");
+            4
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -82,7 +106,8 @@ fn run(a: Args) -> i32 {
     // a record that cannot be kept is no reason to stop: the helper runs with one in memory and says so on the page (review 3)
     let (record, aside) = Record::open_or_memory(data.join("record.tsv"), now());
     let mut h = Helper::new(Windows::new(), record, a.port);
-    h.begin(now());
+    let n = h.now();
+    h.begin(n);
     if let Some(why) = aside {
         h.problem(now(), why);
     }

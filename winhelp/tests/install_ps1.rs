@@ -105,7 +105,8 @@ mod windows {
         (root, local, startup)
     }
 
-    /// PowerShell with install.ps1's functions defined from the file itself, then `script`.
+    /// PowerShell with install.ps1's functions defined from the file itself, then `script`; a test's WSL list (`vars_wsl`) is
+    /// removed at the end. Commands come on stdin, where a block spanning lines runs only after a blank line.
     fn ps(vars: &str, script: &str) -> Output {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("install.ps1");
         let prelude = format!(
@@ -121,7 +122,8 @@ mod windows {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        c.stdin.take().unwrap().write_all(format!("{prelude}{vars}\n{script}\n").as_bytes()).unwrap();
+        let script = format!("try {{\n{script}\n}} finally {{ if ($lxssTest) {{ Remove-Item -Recurse -Force \"HKCU:\\$lxssTest\" -ErrorAction SilentlyContinue }} }}");
+        c.stdin.take().unwrap().write_all(format!("{prelude}$lxssTest = $null\n{vars}\n{script}\n\n").as_bytes()).unwrap();
         c.wait_with_output().unwrap()
     }
 
@@ -130,11 +132,21 @@ mod windows {
     }
 
     /// The variables the helper part reads, all in scratch: its folder, a Startup folder, a registry key of the test's own, and
-    /// LOCALAPPDATA (so a helper started here keeps its data in scratch).
+    /// LOCALAPPDATA (so a helper started here keeps its data in scratch); WSL's list of distributions is one of the test's own, with
+    /// one WSL 2 distribution.
     fn vars(local: &Path, startup: &Path, base: &str, key: &str) -> String {
+        vars_wsl(local, startup, base, key, 2)
+    }
+
+    /// As `vars`, with the test's one distribution on WSL `version` (the helper reads that list through WORKSTATION_HELPER_LXSS).
+    fn vars_wsl(local: &Path, startup: &Path, base: &str, key: &str, version: u32) -> String {
         let dir = local.join("agent-workstation");
         format!(
-            "$base = '{base}'\n$helperDir = '{}'\n$helperExe = '{}'\n$helperLnk = '{}'\n$uninstallKey = 'HKCU:\\Software\\{key}'\n$env:LOCALAPPDATA = '{}'\n",
+            "$base = '{base}'\n$helperDir = '{}'\n$helperExe = '{}'\n$helperLnk = '{}'\n$uninstallKey = 'HKCU:\\Software\\{key}'\n$env:LOCALAPPDATA = '{}'\n\
+             $lxssTest = 'Software\\{key}Lxss'\n$env:WORKSTATION_HELPER_LXSS = $lxssTest\n\
+             $d = New-Item -Force \"HKCU:\\$lxssTest\\{{00000000-0000-0000-0000-000000000001}}\"\n\
+             New-ItemProperty -Force -Path $d.PSPath -Name DistributionName -Value 'TestLinux' | Out-Null\n\
+             New-ItemProperty -Force -Path $d.PSPath -Name Version -PropertyType DWord -Value {version} | Out-Null\n",
             dir.display(),
             dir.join("workstation-helper.exe").display(),
             startup.join("Agent workstation (Windows helper).lnk").display(),
@@ -278,7 +290,7 @@ mod windows {
         let text = out(&o);
         let un = exe.with_file_name("uninstall-helper.ps1");
         let u = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&un).arg("-Startup").arg(&startup).output();
-        assert!(o.status.success() && text.contains("the one already installed stays") && text.contains("runs: while Linux is stopped"), "{text}");
+        assert!(o.status.success() && text.contains("the one already installed is kept and restarted") && text.contains("runs: while Linux is stopped"), "{text}");
         assert_eq!(std::fs::read(&exe).ok(), None, "the uninstaller removed the program ({} bytes before)", before.len());
         let u = u.unwrap();
         assert!(u.status.success(), "{}", out(&u));
@@ -300,6 +312,26 @@ mod windows {
         let text = out(&o);
         assert!(o.status.success() && text.contains("WHY=it ended at once with exit"), "{text}");
         assert!(wait(&mut old, Duration::from_secs(5)), "the older one was stopped first");
+    }
+
+    /// Review 4, 8: with a WSL 1 distribution the helper cannot tell whether Linux runs: nothing is installed, and a helper already
+    /// there is stopped and loses its shortcut (it stays on disk, removable from Installed apps).
+    #[test]
+    fn a_wsl1_distribution_gets_no_helper() {
+        let (_root, local, startup) = fresh("install_wsl1");
+        let key = "AgentWorkstationHelperTestWsl1";
+        let o = ps(&vars_wsl(&local, &startup, &release(std::fs::read(HELPER).unwrap()), key, 1), &format!("Install-WindowsHelper {}; \"KEY=$(Test-Path 'HKCU:\\Software\\{key}')\"", spare_port()));
+        let text = out(&o);
+        assert!(o.status.success() && text.contains("was not installed") && text.contains("TestLinux is WSL 1") && text.contains("KEY=False"), "{text}");
+        assert!(names(&startup).is_empty(), "no shortcut");
+        assert!(!local.join("agent-workstation").join("workstation-helper.exe").exists(), "no program");
+        let exe = app(&local).join("workstation-helper.exe");
+        std::fs::copy(HELPER, &exe).unwrap();
+        std::fs::write(startup.join("Agent workstation (Windows helper).lnk"), "an earlier shortcut").unwrap();
+        let o = ps(&vars_wsl(&local, &startup, &format!("http://127.0.0.1:{}", spare_port()), key, 1), &format!("Install-WindowsHelper {}", spare_port()));
+        let text = out(&o);
+        assert!(o.status.success() && text.contains("is not started (TestLinux is WSL 1"), "{text}");
+        assert!(names(&startup).is_empty(), "the earlier shortcut is gone");
     }
 
     /// The shortcut the helper part writes runs the helper itself: no cmd line, no keeper.

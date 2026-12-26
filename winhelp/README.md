@@ -27,7 +27,10 @@ sign-in ─► "keeps WSL running" shortcut ─► hidden wsl.exe sleep infinity
   (`vmmemWSL`, or `vmmem` on older WSL) on two reads in a row, and never in its first 60 s, so at sign-in WSL takes the port first.
   Anything else counts as up and leaves the port to the dashboard: a machine process, a read that fails. The accepted cost: if
   another distribution (or Windows Sandbox) keeps a machine running while the dashboard's distribution is stopped, there is no page.
-  `linux_from_processes` in `src/lib.rs`, the proof in `Helper::tick`.
+  A process list cut short is a failed read, and a WSL 1 distribution anywhere means no page (it runs with no machine process). After a
+  Start that did not bring Linux up within 60 s, the same proof again: a minute, then two reads. Every wait is on the monotonic clock,
+  so changing the PC's clock moves none of them. When the port goes, every open connection is closed with it, and a Start that
+  arrives while the port is not held does nothing (409). `linux_from_processes` in `src/lib.rs`, the proof in `Helper::tick`.
 
 ## Actions
 One: **Start Linux**. At the tap the page asks for a one-use token (`/winhelp/token`, good for 60 s) and sends it back with the
@@ -61,8 +64,13 @@ it, the helper: it downloads `workstation-helper.new.exe` and its `.sha256`, che
 `--version`, and only then stops the running helper, waits for it to exit and puts the new one in place. It writes the helper's own
 shortcut, `Agent workstation (Windows helper).lnk` in the Startup folder (`workstation-helper.exe --port 8765`), restarts the helper
 with those arguments, and says whether the process it started is still running three seconds later. The helper is installed even when the install cannot
-read the dashboard address (port 8765 then). If a download fails or does not run, a helper already installed stays as it was; with
-none, nothing is installed and the PC works as before.
+read the dashboard address (port 8765 then). If a download fails or does not run, a helper already installed is kept: it is restarted,
+and its shortcut and uninstaller are written again; with none, nothing is installed and the PC works as before.
+
+WSL 2 only: a WSL 1 distribution runs with no machine process, so the helper could not tell that it runs. The install asks the helper
+(`workstation-helper.exe --wsl-check`, which reads WSL's list of distributions in the registry) and installs or starts it only when
+every distribution is WSL 2; a helper already there is then stopped and loses its shortcut. The running helper checks the same before
+each hold.
 
 Uninstall: Settings > Apps > Installed apps > "Agent workstation (Windows helper)". It stops the helper and removes its shortcut (found in the Startup
 folder when it runs), files and entry, and nothing else. The C runtime is built in (`.cargo/config.toml`), so no Visual C++ runtime is needed; no administrator
