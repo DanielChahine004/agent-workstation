@@ -79,8 +79,11 @@ function Install-Helper {
     New-Item -ItemType Directory -Force $helperDir | Out-Null
     $new = "$helperExe.new"
     Invoke-WebRequest -UseBasicParsing -Uri "$base/workstation-helper.exe" -OutFile $new
-    $want = ((Invoke-WebRequest -UseBasicParsing -Uri "$base/workstation-helper.exe.sha256").Content -split '\s+')[0].ToLower()
-    $got = (Get-FileHash -Algorithm SHA256 $new).Hash.ToLower()
+    # to a file: a release serves .sha256 as binary, and Windows PowerShell then gives its Content as bytes, not text
+    Invoke-WebRequest -UseBasicParsing -Uri "$base/workstation-helper.exe.sha256" -OutFile "$new.sha256"
+    $want = ((Get-Content -Raw "$new.sha256").Trim() -split '\s+')[0].ToLower()
+    Remove-Item "$new.sha256"
+    if ($want -notmatch '^[0-9a-f]{64}$') { Remove-Item $new; throw "workstation-helper.exe.sha256 holds no SHA-256 ($want)" }    $got = (Get-FileHash -Algorithm SHA256 $new).Hash.ToLower()
     if ($want -ne $got) { Remove-Item $new; throw "workstation-helper.exe has checksum $got, the release says $want" }
     Stop-Helper
     Move-Item -Force $new $helperExe
