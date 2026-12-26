@@ -148,9 +148,13 @@ impl Held {
         self.waiters.load(Ordering::SeqCst)
     }
 
-    /// A place among the waiting requests, or None when all [`WAITERS_MAX`] are taken.
+    /// A place among the waiting requests, or None when all [`WAITERS_MAX`] are taken. Called with the `asks` lock held, so no
+    /// two requests take the last place.
     fn place(&self) -> Option<Place<'_>> {
-        self.waiters.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < WAITERS_MAX).then_some(n + 1)).ok()?; // fallback: no free place is None, which `next` refuses with 429
+        if self.waiters.load(Ordering::SeqCst) >= WAITERS_MAX {
+            return None;
+        }
+        self.waiters.fetch_add(1, Ordering::SeqCst);
         Some(Place(&self.waiters))
     }
 }
