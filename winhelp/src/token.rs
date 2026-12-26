@@ -1,7 +1,7 @@
 //! One-use tokens: the page asks for one at the moment of the tap (GET /winhelp/token, `http::same_page`) and returns it with the Start
 //! request. A token is good once, for `LIFE` seconds, so an open page holds none that can go stale. A new token never pushes out a
-//! live one (review 2, R9): with `MAX` open, the next request is refused until one is used or expires. A program on this PC that
-//! asks for many can so delay a tap by up to `LIFE` seconds; it cannot make a tap's token fail, and it can do no more than that.
+//! live one: with `MAX` open, the next request is refused until one is used or expires. A program on this PC that keeps asking can
+//! so keep Start from working as long as it goes on; that is not defended (review 3).
 
 use crate::UnixSecs;
 

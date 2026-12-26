@@ -99,6 +99,8 @@ function Register-Helper([string]$ver) {
     $un = Join-Path $helperDir 'uninstall-helper.ps1'
     $text = @'
 # Removes the Windows helper: its Startup shortcut, its program and data, and its Installed apps entry. Nothing else is changed.
+# The shortcut's folder is found when this runs, so this file holds no user folder (-Startup is for tests).
+param([string]$Startup = [Environment]::GetFolderPath('Startup'))
 $ErrorActionPreference = 'Stop'
 $dir = Split-Path -Parent $PSCommandPath
 $exe = Join-Path $dir 'workstation-helper.exe'
@@ -107,14 +109,14 @@ if ($ids.Count -gt 0) {
     Stop-Process -Id $ids -Force
     Wait-Process -Id $ids -Timeout 20 -ErrorAction SilentlyContinue
 }
-foreach ($p in 'HELPER_LNK', $exe, (Join-Path $dir 'helper')) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } }
+foreach ($p in (Join-Path $Startup 'Agent workstation (Windows helper).lnk'), $exe, (Join-Path $dir 'helper')) { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } }
 $key = 'UNINSTALL_KEY'
 if (Test-Path $key) { Remove-Item -Force $key }
 Remove-Item -Force $PSCommandPath
 if (-not (Get-ChildItem $dir -Force)) { Remove-Item $dir }
 Write-Host 'The Windows helper is removed.'
 '@
-    Set-Content -Encoding utf8 -Path $un -Value $text.Replace('HELPER_LNK', $helperLnk.Replace("'", "''")).Replace('UNINSTALL_KEY', $uninstallKey)
+    Set-Content -Encoding ascii -Path $un -Value $text.Replace('UNINSTALL_KEY', $uninstallKey)
     New-Item -Force $uninstallKey | Out-Null
     foreach ($kv in @(
         @('DisplayName', 'Agent workstation (Windows helper)'), @('DisplayVersion', $ver), @('Publisher', 'Agent workstation'),
@@ -123,23 +125,25 @@ Write-Host 'The Windows helper is removed.'
     }
     foreach ($n in 'NoModify', 'NoRepair') { New-ItemProperty -Force -Path $uninstallKey -Name $n -PropertyType DWord -Value 1 | Out-Null }
 }
-# Writes the helper's own Startup shortcut, starts the helper, and returns whether it is running a few seconds later (review 2, R2: the
-# install says so when it is not). A second helper exits at once, so a re-run never runs two.
-function Start-Helper([int]$port, [string]$distro) {
+# Writes the helper's own Startup shortcut, restarts the helper with the shortcut's arguments, and returns '' if that process still
+# runs three seconds later, else why not (review 2, R2). The running helper is stopped first, so the check is of the process just
+# started, never of an older one (review 3, N5).
+function Start-Helper([int]$port) {
     $a = "--port $port"
-    if ($distro) { $a += " --distro `"$distro`"" }
     $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($helperLnk)
     $lnk.TargetPath = $helperExe
     $lnk.Arguments = $a
     $lnk.WorkingDirectory = $helperDir
     $lnk.Description = 'Shows a Start Linux page at the workstation dashboard address while Linux is stopped.'
     $lnk.Save()
-    Start-Process -FilePath $helperExe -ArgumentList $a -WorkingDirectory $helperDir
+    Stop-Helper
+    $p = Start-Process -FilePath $helperExe -ArgumentList $a -WorkingDirectory $helperDir -PassThru
     Start-Sleep -Seconds 3
-    @(Get-CimInstance Win32_Process -Filter "Name='workstation-helper.exe'" | Where-Object { $_.ExecutablePath -eq $helperExe }).Count -gt 0
+    if (-not $p.HasExited) { return '' }
+    "it ended at once with exit $($p.ExitCode)"
 }
 # The whole helper part. Any failure leaves the PC as it is without the helper, and says so; it never stops the install.
-function Install-WindowsHelper([int]$port, [string]$distro) {
+function Install-WindowsHelper([int]$port) {
     try {
         try { $ver = Install-HelperFile } catch {
             if (-not (Test-Path $helperExe)) {
@@ -152,10 +156,11 @@ function Install-WindowsHelper([int]$port, [string]$distro) {
             $ver = Get-HelperVersion $helperExe
         }
         Register-Helper $ver
-        if (Start-Helper $port $distro) {
+        $why = Start-Helper $port
+        if (-not $why) {
             Write-Host "The Windows helper $ver runs: while Linux is stopped, the dashboard address shows a Start Linux page (remove it in Settings > Apps > Installed apps)."
         } else {
-            Write-Host "install.ps1: the Windows helper $ver was installed but is not running (its record: $helperDir\helper\record.tsv); WSL keeps running as before, without the Start Linux page."
+            Write-Host "install.ps1: the Windows helper $ver was installed but is not running ($why; its record: $helperDir\helper\record.tsv); WSL keeps running as before, without the Start Linux page."
         }
     } catch {
         Write-Host "install.ps1: the Windows helper part failed ($($_.Exception.Message)); WSL keeps running as before."
@@ -186,7 +191,7 @@ $url = $printed | ForEach-Object { [regex]::Matches($_, 'https?://[^\s]+') | For
 # the helper comes before the address check, so it is installed even when the address cannot be read (review B2)
 $port = 8765
 if ($url) { $port = ([uri]$url).Port }
-Install-WindowsHelper $port $distros[0]
+Install-WindowsHelper $port
 if (-not $url) { Write-Host 'install.ps1: the install printed no dashboard address; open http://localhost:8765 yourself.'; exit 1 }
 $url = $url.TrimEnd('/') + '/#setup'
 Write-Host "Opening $url"

@@ -1,5 +1,5 @@
-//! Windows: whether the dashboard's distribution runs (a process snapshot first: with no WSL machine, `wsl.exe` is never called; with
-//! one, `wsl.exe --list --running`), starting the helper's own hidden `wsl.exe`, which programs started `wsl.exe`, and random bytes.
+//! Windows: whether a WSL machine runs (a process snapshot; `wsl.exe` is never asked), starting the helper's own hidden `wsl.exe`,
+//! which programs started `wsl.exe`, and random bytes.
 //! Win32 by a few extern declarations: no crates.
 use crate::{Linux, Platform};
 use std::collections::HashMap;
@@ -86,59 +86,28 @@ pub fn processes() -> Result<Vec<Proc>, String> {
 
 /// How far back a `wsl.exe` counts as the one that started Linux.
 const STARTER_WINDOW: Duration = Duration::from_secs(15);
-/// While the machine runs, `wsl.exe --list --running` is asked at most this often.
-const LIST_EVERY: Duration = Duration::from_secs(3);
-/// `wsl.exe --list --running` must answer within this time.
-const LIST_WITHIN: Duration = Duration::from_secs(10);
 
 pub struct Windows {
-    /// The dashboard's distribution (`--distro`); `None`: any distribution counts.
-    distro: Option<String>,
     /// The `wsl.exe` this helper started on a Start request. Never the sign-in keeper, which the helper does not touch.
     own: Option<std::process::Child>,
-    /// The last answer of `wsl.exe --list --running`, and when.
-    listed: Option<(Instant, Linux)>,
     /// `wsl.exe` processes seen, by process id: when first seen and who started them.
     seen: HashMap<u32, (Instant, String)>,
 }
 
+impl Default for Windows {
+    fn default() -> Windows {
+        Windows::new()
+    }
+}
+
 impl Windows {
-    pub fn new(distro: Option<String>) -> Windows {
-        Windows { distro, own: None, listed: None, seen: HashMap::new() }
+    pub fn new() -> Windows {
+        Windows { own: None, seen: HashMap::new() }
     }
 
     fn wsl() -> Result<PathBuf, String> {
         let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?;
         Ok(PathBuf::from(root).join("System32").join("wsl.exe"))
-    }
-
-    /// `wsl.exe --list --running --quiet`, called only while a WSL machine may run (so it starts nothing).
-    fn list_running(&self) -> Result<Linux, String> {
-        let wsl = Self::wsl()?;
-        let mut c = std::process::Command::new(&wsl)
-            .args(["--list", "--running", "--quiet"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("cannot run {} --list --running: {e}", wsl.display()))?;
-        let end = Instant::now() + LIST_WITHIN;
-        loop {
-            match c.try_wait().map_err(|e| format!("waiting for wsl.exe --list --running: {e}"))? {
-                Some(_) => break,
-                None if Instant::now() >= end => {
-                    // fallback: a hung query is ended and reported; it is the helper's own child, nothing else
-                    let _ = c.kill();
-                    return Err(format!("wsl.exe --list --running gave no answer within {} s", LIST_WITHIN.as_secs()));
-                }
-                None => std::thread::sleep(Duration::from_millis(20)),
-            }
-        }
-        let mut out = Vec::new();
-        use std::io::Read as _;
-        c.stdout.take().expect("stdout was piped").read_to_end(&mut out).map_err(|e| format!("reading wsl.exe --list --running: {e}"))?;
-        Ok(if crate::distro_running(&out, self.distro.as_deref())? { Linux::Up } else { Linux::Down })
     }
 }
 
@@ -152,7 +121,7 @@ impl Platform for Windows {
         let now = Instant::now();
         let me = std::process::id();
         let own = self.own.as_ref().map(|c| c.id());
-        // the helper's own wsl.exe processes (its keeper, its list queries) are not starters
+        // the helper's own wsl.exe (started on a request) is not a starter
         for p in ps.iter().filter(|p| p.name.eq_ignore_ascii_case("wsl") && p.ppid != me && Some(p.pid) != own) {
             self.seen.entry(p.pid).or_insert_with(|| {
                 let chain = match name_of(&ps, p.ppid) {
@@ -167,18 +136,7 @@ impl Platform for Windows {
         }
         let alive: Vec<u32> = ps.iter().map(|p| p.pid).collect();
         self.seen.retain(|pid, (first, _)| alive.contains(pid) || now.duration_since(*first) < STARTER_WINDOW);
-        if !crate::vm_may_run(ps.iter().map(|p| p.name.as_str())) {
-            self.listed = None;
-            return Ok(Linux::Down);
-        }
-        match self.listed {
-            Some((at, l)) if now.duration_since(at) < LIST_EVERY => Ok(l),
-            _ => {
-                let l = self.list_running()?;
-                self.listed = Some((now, l));
-                Ok(l)
-            }
-        }
+        Ok(crate::linux_from_processes(ps.iter().map(|p| p.name.as_str())))
     }
 
     fn start_linux(&mut self) -> Result<(), String> {
@@ -188,11 +146,7 @@ impl Platform for Windows {
             }
         }
         let wsl = Self::wsl()?;
-        let mut cmd = std::process::Command::new(&wsl);
-        if let Some(d) = &self.distro {
-            cmd.args(["-d", d]);
-        }
-        let child = cmd
+        let child = std::process::Command::new(&wsl)
             .args(["--exec", "sleep", "infinity"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -201,7 +155,6 @@ impl Platform for Windows {
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", wsl.display()))?;
         self.own = Some(child);
-        self.listed = None;
         Ok(())
     }
 
