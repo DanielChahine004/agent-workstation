@@ -57,6 +57,14 @@ fn other_session_msg(j: &JobRecord, verb: &str, force: bool) -> Option<String> {
 // ---------------------------------------------------------------- run
 
 pub fn cmd_run(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    if p.flag("options_json") {
+        if !p.only_flag("options_json") {
+            return Err(Fail::Msg("job run: --options-json only lists the options and runs nothing: give it alone".into()));
+        }
+        let rows = super::args::option_rows(&super::args::RUN);
+        println!("{}", serde_json::to_string(&rows).expect("strings and booleans always serialise"));
+        return Ok(0);
+    }
     let (rec, how) = register(ctx, p)?;
     // fallback: a job with no project shows nothing
     let (id, project) = (rec.id().to_string(), rec.str("project").unwrap_or("").to_string());

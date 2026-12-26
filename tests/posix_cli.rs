@@ -486,3 +486,35 @@ fn ls_json_and_the_status_say_whether_each_job_has_ended() {
         }
     }
 }
+
+/// `job run --options-json`: every option of `job run` with whether it takes a value, so a guard outside this program keeps
+/// no list of its own. The expected values are written from what each option means.
+#[test]
+fn run_options_json_lists_each_option_and_runs_nothing() {
+    let fx = Fx::new("options_json", &[("JOB_BACKEND", "posix")]);
+    let o = fx.job(&["run", "--options-json"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&o.stdout).unwrap();
+    let of = |name: &str| {
+        let r = rows.iter().find(|r| r["name"] == name).unwrap_or_else(|| panic!("no {name} in {rows:?}"));
+        (r["takes_value"].as_bool().unwrap(), r["repeatable"].as_bool().unwrap(), r.as_object().unwrap().len())
+    };
+    for (name, takes_value, repeatable) in [("--step", true, false), ("--threads", true, false), ("--after", true, true), ("--fetch", true, true), ("--gpu", false, false), ("-f", false, false), ("--follow", false, false), ("--options-json", false, false)] {
+        assert_eq!(of(name), (takes_value, repeatable, 3), "{name}");
+    }
+    // every long option the help names is listed
+    let help = text(&fx.job(&["run", "--help"]).stdout);
+    for line in help.lines().filter(|l| l.starts_with("  -")) {
+        for name in line[2..].split("  ").next().unwrap().split(", ").map(|n| n.split(' ').next().unwrap()) {
+            of(name);
+        }
+    }
+    assert!(help.contains("--options-json"), "{help}");
+    // with a command or another option it is refused, not silently left unrun
+    for extra in [&["--", "echo", "x"][..], &["--gpu"][..]] {
+        let o = fx.job(&[&["run", "--options-json"][..], extra].concat());
+        assert_eq!(o.status.code(), Some(1), "{extra:?}: {}", text(&o.stdout));
+        assert!(text(&o.stderr).contains("--options-json"), "{}", text(&o.stderr));
+    }
+    assert!(!fx.state.join("jobs").exists() || std::fs::read_dir(fx.state.join("jobs")).unwrap().next().is_none(), "nothing registered");
+}

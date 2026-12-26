@@ -6,6 +6,7 @@
 - A job is refused, with the disk and its free space, while a disk it would fill has less than `disk_floor` free (default `15G`, `0` off); a waiting job waits and says why. `--force-disk` lets one job through.
 - `--disk` and the config's `mem_cap` refuse a number with no unit under 16 MB, as `--mem` does.
 - `job ls --json` and the status data say `has_ended` (true or false) for each job; `ended` is still the time it ended.
+- `job run --options-json` lists every option of `job run`, with whether it takes a value and may be repeated.
 
 ## 0.1.4 (26 Dec 2026)
 

@@ -218,6 +218,7 @@ pub static RUN: Spec = Spec {
         o(&["--allow-sealed-readable"], "allow_sealed_readable", Kind::Flag),
         o(&["--nice"], "nice", Kind::Int),
         o(&["--retry"], "retry", Kind::Flag),
+        o(&["--options-json"], "options_json", Kind::Flag),
         g(&["--follow", "-f"], "follow", Kind::Flag, 1),
         g(&["--wait"], "wait", Kind::Flag, 1),
     ],
@@ -345,6 +346,30 @@ pub static VERSION: Spec = Spec { cmd: "version", opts: &[HELP], pos: &["words"]
 pub static RESTART: Spec = Spec { cmd: "_restart", opts: &[HELP, o(&["--verify"], "verify", Kind::Flag)], pos: &[], optional_pos: 0, remainder: false };
 pub static EXEC: Spec = Spec { cmd: "_exec", opts: &[HELP], pos: &["id"], optional_pos: 0, remainder: false };
 
+/// One spelling of an option, as `job run --options-json` prints it for a program that reads command lines.
+#[derive(Debug, serde::Serialize)]
+pub struct OptionRow {
+    pub name: &'static str,
+    pub takes_value: bool,
+    /// Each use adds a value; of any other option the last use wins.
+    pub repeatable: bool,
+}
+
+/// Every spelling of every option of `spec`, from the table the parser reads.
+pub fn option_rows(spec: &Spec) -> Vec<OptionRow> {
+    spec.opts
+        .iter()
+        .flat_map(|op| {
+            let (takes_value, repeatable) = match op.kind {
+                Kind::Flag => (false, false),
+                Kind::Value | Kind::Int => (true, false),
+                Kind::Append => (true, true),
+            };
+            op.names.iter().map(move |&name| OptionRow { name, takes_value, repeatable })
+        })
+        .collect()
+}
+
 /// The commands of this stage with their specs. `list` is an alias of `ls`.
 pub fn spec_of(cmd: &str) -> Option<&'static Spec> {
     Some(match cmd {
@@ -424,6 +449,10 @@ impl Parsed {
     pub fn flag(&self, dest: &str) -> bool {
         // fallback: a flag that was not given is false
         self.flags.get(dest).copied().unwrap_or(false)
+    }
+    /// True when the flag `dest` is all the command line holds.
+    pub fn only_flag(&self, dest: &str) -> bool {
+        self.flag(dest) && self.flags.len() == 1 && self.vals.is_empty() && self.pos.is_empty()
     }
     pub fn val(&self, dest: &str) -> Option<&str> {
         self.vals.get(dest).and_then(|v| v.last()).map(String::as_str)
@@ -638,6 +667,17 @@ mod tests {
             Err(Stop::Usage(t)) => t,
             Err(Stop::Help(t)) => t,
             Ok(_) => panic!("parsed"),
+        }
+    }
+
+    #[test]
+    fn every_option_of_the_run_parser_is_in_its_option_rows() {
+        let rows = option_rows(&RUN);
+        for op in RUN.opts {
+            for name in op.names {
+                let row = rows.iter().find(|r| r.name == *name).unwrap_or_else(|| panic!("{name} is not listed"));
+                assert_eq!(row.takes_value, op.kind != Kind::Flag, "{name}");
+            }
         }
     }
 

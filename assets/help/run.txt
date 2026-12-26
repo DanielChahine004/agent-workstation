@@ -4,7 +4,7 @@ usage: job run [-h] [--why WHY] [--step ID] [--by BY] [--name NAME] [--project P
                [--auto-ok]
                [--out PATH] [--disk SIZE] [--mem MEM] [--force-mem] [--force-disk] [--queue]
                [--check] [--score] [--allow-sealed-readable]
-               [--nice NICE] [--retry] [--follow | --wait]
+               [--nice NICE] [--retry] [--options-json] [--follow | --wait]
                ...
 
 positional arguments:
@@ -78,6 +78,8 @@ options:
   --nice NICE
   --retry            run even if this exact command failed within a minute 3 times in the last
                      hour
+  --options-json     print every option of `job run` as JSON [{name, takes_value, repeatable}],
+                     one per spelling, and run nothing; for programs that read command lines
   --follow, -f       stream the log until the job ends
   --wait             block until done; exit status mirrors the job (exit 97 = STILL RUNNING and
                      may be stuck, as for `job wait`; carry on with `job wait ID --through-stall`)
