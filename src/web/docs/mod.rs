@@ -217,6 +217,22 @@ impl Docs {
             "session": null, "agent": null, "open_url": null, "text": w.notice, "t": w.warned_at})
     }
 
+    /// The VPN down while cluster jobs (`--on`) are queued or running: one Waiting item, `fixed` as the disk one, gone as soon as
+    /// the VPN is up or no such job remains. An unknown state is no item.
+    fn vpn_item(v: &Map<String, Value>) -> Option<Value> {
+        let vpn = v.get("vpn").filter(|x| x["state"] == "down")?;
+        let n = v.get("jobs").and_then(Value::as_array)?.iter().filter(|j| {
+            j["on"].as_str().is_some_and(|o| !o.is_empty()) && matches!(j["state"].as_str(), Some("starting" | "waiting" | "queued" | "running" | "paused"))
+        }).count();
+        let jobs = match n {
+            0 => return None,
+            1 => "1 cluster job waits".to_string(),
+            n => format!("{n} cluster jobs wait"),
+        };
+        Some(json!({"id": "vpn:down", "kind": "vpn", "fixed": true, "project": "", "project_label": "Cluster VPN", "session": null, "agent": null,
+            "open_url": null, "url": vpn.get("signin_url"), "text": format!("The cluster VPN is down: {jobs}. Reconnect it on the PC."), "t": vpn["since"]}))
+    }
+
     /// `{session id: sorted ids of its Waiting items}` (job.py `park_waits`).
     pub fn waiting_by_session(items: &[Value]) -> BTreeMap<String, Vec<String>> {
         let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -311,6 +327,9 @@ impl Docs {
                     String::new()
                 }
             };
+            if let Some(vpn) = v.get("vpn") {
+                l.chat.vpn_notices(vpn, now)?;
+            }
             l.chat.step(&StepIn { rows: &rows, agents, jobs, now, replaced: v.get("replaced"), track: &l.track, job_project: &jp })?;
             match first_err.into_inner().expect("error lock") {
                 Some(e) => Err(e),
@@ -323,13 +342,14 @@ impl Docs {
     }
 
     /// The status keys of the docs part, added to the status answer: `plan_docs_ver`, `plan_docs` (unless the page holds this version,
-    /// `pdv`), `wait_pill`, `waiting` (the low-disk warnings `disks` first, so a list cut short at the end keeps them), `spec_projects_ver`,
+    /// `pdv`), `wait_pill`, `waiting` (the low-disk warnings `disks` and the VPN item first, so a list cut short at the end keeps them), `spec_projects_ver`,
     /// `spec_projects` (unless `phave` is this version), `chat`.
     pub fn add_status(&self, v: &mut Map<String, Value>, disks: &[Raised], pdv: Option<&str>, phave: Option<&str>) -> Result<(), Error> {
         let (dver, rows) = self.snapshot()?;
         let empty = vec![];
         let agents = v.get("agents").and_then(Value::as_array).unwrap_or(&empty).clone(); // fallback: a sample with no agents list has none
         let mut waiting: Vec<Value> = disks.iter().map(Self::disk_item).collect();
+        waiting.extend(Self::vpn_item(v));
         waiting.extend(Self::waiting_items(&rows, &agents, v.get("replaced")));
         v.insert("plan_docs_ver".into(), json!(dver));
         v.insert("wait_pill".into(), json!(false)); // the push for a new Waiting item is switched off, as Python (WAITING_ALERTS)

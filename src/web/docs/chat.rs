@@ -330,6 +330,28 @@ impl Chat {
         Ok(())
     }
 
+    /// The VPN's notices (status `vpn.notices`) as messages of the thread `VPN`, each once, with the sign-in link when one is set.
+    pub fn vpn_notices(&self, vpn: &Value, now: f64) -> Result<(), Error> {
+        let Some(notices) = vpn.get("notices").and_then(Value::as_array) else { return Ok(()) };
+        let mut g = self.inner.lock().expect("chat lock");
+        // fallback: before the first step there is no floor, and only the age counts
+        let floor = g.floor.unwrap_or(0.0).max(now - KEEP.0);
+        for n in notices {
+            let (Some(kind), Some(t), Some(text)) = (n.get("kind").and_then(Value::as_str), n.get("t").and_then(Value::as_f64), n.get("text").and_then(Value::as_str)) else {
+                return Err(Error::Other(format!("a VPN notice has no kind, t or text: {n}")));
+            };
+            if t <= floor {
+                continue;
+            }
+            let mut fields = vec![("t", json!(t)), ("project", json!("VPN")), ("sid", json!("")), ("who", json!("Cluster VPN")), ("kind", json!("vpn")), ("text", json!(text))];
+            if let Some(url) = vpn.get("signin_url") {
+                fields.push(("url", url.clone()));
+            }
+            self.add(&mut g, &format!("vpn:{kind}:{t}"), fields)?;
+        }
+        Ok(())
+    }
+
     pub fn step(&self, a: &StepIn) -> Result<(), Error> {
         let now = a.now;
         let mut g = self.inner.lock().expect("chat lock");

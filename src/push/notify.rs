@@ -16,6 +16,8 @@ use std::sync::Arc;
 
 const LIVE: [&str; 5] = ["starting", "waiting", "queued", "running", "paused"];
 const QA_PUSH_AFTER_S: f64 = 60.0;
+/// A VPN notice older than this is not pushed.
+const VPN_NEWS_S: f64 = 1800.0;
 const COMPACT_AT: [usize; 2] = [10, 12];
 const MEM_ALERT_SWAP_FREE: f64 = (1u64 << 30) as f64;
 const MEM_ALERT_PSI: f64 = 25.0;
@@ -197,6 +199,7 @@ impl Notifier {
         self.step_memory(&st["machine"], now);
         self.step_memguard(list(st, "jobs"), now);
         self.step_disks(list(&st["machine"]["disks"], "warned"), now);
+        self.step_vpn(st.get("vpn").unwrap_or(&Value::Null), now);   // fallback: no vpn block means no `[vpn]` table, so no notices
         self.step_questions(list(st, "agents"), st.get("t").and_then(Value::as_f64).unwrap_or(now), now);   // fallback: a sample with no time is stamped with the clock
         self.step_sched(list(st, "scheduled"), now);
         self.step_compactions(list(st, "agents"), now);
@@ -371,6 +374,30 @@ impl Notifier {
             self.out.push(Msg { subs, payload, urgency: "normal" });
             if let Err(e) = self.store.mark_disk_sent(disk, at) {
                 eprintln!("push: {e}: the disk notice may be sent again after a restart");
+            }
+        }
+    }
+
+    /// The notices of `vpn.notices` (`web::vpn`), each pushed once, with the sign-in link to open on a tap. As the disk notices: no
+    /// priming, the mark on disk says what went out, and with nobody to tell it is tried again, until the line is too old to be news.
+    fn step_vpn(&mut self, vpn: &Value, now: f64) {
+        for n in list(vpn, "notices") {
+            let (kind, Some(at), body) = (text(n, "kind"), n.get("t").and_then(Value::as_f64), text(n, "text")) else {
+                eprintln!("push: a VPN notice with no time, not sent: {n}");
+                continue;
+            };
+            let mark = format!("vpn-{kind}");
+            if now - at > VPN_NEWS_S || self.store.disk_sent(&mark).is_some_and(|sent| sent >= at) {
+                continue;
+            }
+            let subs = self.store.targets("job", now);
+            if subs.is_empty() {
+                continue;
+            }
+            let payload = make_payload("Cluster VPN", body, &mark, "vpn", "/", vpn.get("signin_url").and_then(Value::as_str), None);
+            self.out.push(Msg { subs, payload, urgency: "normal" });
+            if let Err(e) = self.store.mark_disk_sent(&mark, at) {
+                eprintln!("push: {e}: the VPN notice may be sent again after a restart");
             }
         }
     }

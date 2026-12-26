@@ -116,6 +116,8 @@ pub struct Config {
     pub slots: Slots,
     /// The VPN whose uptime the dashboard shows (`[vpn]`); none means nothing is read and nothing is shown.
     pub vpn: Option<VpnConfig>,
+    /// With `[vpn] limit`: the user is told when this long is left of a connection (`vpn_warn_before`).
+    pub vpn_warn_before: std::time::Duration,
     /// Each job waiting on this PC records why it would not move to the cluster (`[autoon] reasons`, default true;
     /// `run::notmoved`).
     pub autoon_reasons: bool,
@@ -143,6 +145,26 @@ pub struct VpnConfig {
     pub interface: Option<String>,
     /// The provider's limit on one session, in seconds (`limit = "12h"`).
     pub limit_s: Option<f64>,
+    /// Where to sign in again (`signin_url`, `JOB_VPN_SIGNIN_URL`): the VPN's notices and Waiting item link to it.
+    pub signin_url: Option<SigninUrl>,
+}
+
+/// An `http` or `https` address.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SigninUrl(String);
+
+impl SigninUrl {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn parse(s: &str, source: &str) -> Result<SigninUrl> {
+        let rest = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://"));
+        match rest {
+            Some(r) if !r.is_empty() && !r.starts_with('/') && !s.chars().any(|c| c.is_whitespace() || c.is_control()) => Ok(SigninUrl(s.to_string())),
+            _ => Err(Error::Config(format!("[vpn] signin_url ({source}) must be an http or https address, got {s:?}"))),
+        }
+    }
 }
 
 /// The `update` key.
@@ -186,6 +208,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("mem_cap", "JOBS_MEM_CAP", Kind::Size),
     ("disk_floor", "JOB_DISK_FLOOR", Kind::Size),
     ("disk_warn", "JOB_DISK_WARN", Kind::Size),
+    ("vpn_warn_before", "JOB_VPN_WARN_BEFORE", Kind::Str),
     ("gpu_idle_after", "JOB_GPU_IDLE_AFTER", Kind::Str),
     ("gpu_idle_under_pct", "JOB_GPU_IDLE_UNDER_PCT", Kind::U32),
     ("project_roots", "JOB_PROJECT_ROOTS", Kind::PathList),
@@ -467,7 +490,15 @@ impl Config {
                 // fallback: optional config key: absent means its documented default
                 None => std::time::Duration::from_secs(600),
             },
-            vpn: vpn_table(&table, file_name)?,
+            vpn: vpn_table(&table, file_name, env)?,
+            vpn_warn_before: match t.str("vpn_warn_before")? {
+                Some(s) => crate::core::when::eta_seconds(&s)
+                    .filter(|x| *x > 0.0)
+                    .map(std::time::Duration::from_secs_f64)
+                    .ok_or_else(|| Error::Config(format!("key `vpn_warn_before`: expected a time above 0 such as \"30m\", got {s:?}")))?,
+                // fallback: optional config key: absent means its documented default
+                None => std::time::Duration::from_secs(1800),
+            },
             gpu_idle: GpuIdleRule {
                 after: match t.str("gpu_idle_after")? {
                     Some(s) => crate::core::when::eta_seconds(&s)
@@ -561,11 +592,13 @@ fn loop_table(table: &toml::Table, home: &Path, file_name: &str) -> Result<LoopT
     Ok(t)
 }
 
-/// `[vpn]`: `process`, `interface`, `limit`; any other key, a value of the wrong kind, or neither of the first two, is an error.
-fn vpn_table(table: &toml::Table, file_name: &str) -> Result<Option<VpnConfig>> {
+/// `[vpn]`: `process`, `interface`, `limit`, `signin_url` (or `JOB_VPN_SIGNIN_URL`, which wins); any other key, a value of the wrong
+/// kind, or neither of the first two, is an error.
+fn vpn_table(table: &toml::Table, file_name: &str, env: EnvFn) -> Result<Option<VpnConfig>> {
     let bad = |m: &str| Error::Config(format!("[vpn] in {file_name}: {m}"));
+    let from_env = env_nonempty(env, "JOB_VPN_SIGNIN_URL").map(|s| SigninUrl::parse(&s, "env JOB_VPN_SIGNIN_URL")).transpose()?;
     let Some(v) = table.get("vpn") else { return Ok(None) };
-    let mut c = VpnConfig { process: None, interface: None, limit_s: None };
+    let mut c = VpnConfig { process: None, interface: None, limit_s: None, signin_url: None };
     for (k, v) in v.as_table().ok_or_else(|| bad("must be a table"))? {
         // fallback: a value that is no text, or an empty one, is refused with its key
         let text = v.as_str().filter(|s| !s.is_empty()).ok_or_else(|| bad(&format!("`{k}` must be a non-empty text")));
@@ -573,9 +606,11 @@ fn vpn_table(table: &toml::Table, file_name: &str) -> Result<Option<VpnConfig>> 
             "process" => c.process = Some(text?.to_string()),
             "interface" => c.interface = Some(text?.to_string()),
             "limit" => c.limit_s = Some(crate::core::when::eta_seconds(text?).filter(|s| *s > 0.0).ok_or_else(|| bad("`limit` must be a time such as \"12h\" or \"11h30m\""))?),
+            "signin_url" => c.signin_url = Some(SigninUrl::parse(text?, file_name)?),
             other => return Err(bad(&format!("unknown key `{other}`"))),
         }
     }
+    c.signin_url = from_env.or(c.signin_url);
     if c.process.is_none() && c.interface.is_none() {
         return Err(bad("needs `process` or `interface`"));
     }
@@ -960,7 +995,7 @@ mod tests {
     #[test]
     fn every_key_is_in_the_table_and_the_struct_default_parses() {
         // Each key of the design table can be set from the file with a value of its kind.
-        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\ngpu_idle_after=\"5m\"\ngpu_idle_under_pct=20\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
+        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\nvpn_warn_before=\"20m\"\ngpu_idle_after=\"5m\"\ngpu_idle_under_pct=20\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
                     win_code=\"/w\"\nclaude_homes=[\"/c\"]\ndesktop_sessions=\"/d\"\nroster=\"/r\"\naway_file=\"/af\"\naway_log=\"/al\"\n\
                     claude_cmd=\"cc\"\nclaude_win_exe=\"e\"\nclaude_win_cwd=\"w\"\nnudge_win_cwd=\"nw\"\nbugs_ledger_cmd=\"b\"\npython_cli=\"p q\"\ntestproof_cmd=\"t {name}\"\nupstream_owner=\"u\"\ngithub_owner=\"go\"\n\
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
@@ -968,7 +1003,7 @@ mod tests {
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
                     apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\ntap_hold=\"7m\"\nbackfill=false\nreserve_from_history=false\n\
                     voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\nscratch_roots=[\"/sc\"]\n";
-        assert_eq!(KEYS.len(), 56);
+        assert_eq!(KEYS.len(), 57);
         assert_eq!(cfg(Some(file), &[HOME]).unwrap().tap_hold.as_secs(), 420);
         assert_eq!(cfg(None, &[HOME]).unwrap().tap_hold.as_secs(), 600);
         assert!(cfg(Some("tap_hold = \"0m\""), &[HOME]).unwrap_err().to_string().contains("tap_hold"));
@@ -1020,6 +1055,16 @@ mod tests {
 
     #[test]
     fn the_vpn_table_needs_a_way_to_see_it_and_a_readable_limit() {
+        let t = "[vpn]\nprocess = \"a\"\nsignin_url = \"http://vpn.example.org\"\n";
+        let url = |c: Config| c.vpn.unwrap().signin_url.unwrap().as_str().to_string();
+        assert_eq!(url(cfg(Some(t), &[HOME]).unwrap()), "http://vpn.example.org");
+        assert_eq!(url(cfg(Some(t), &[HOME, ("JOB_VPN_SIGNIN_URL", "https://vpn.example.org/a")]).unwrap()), "https://vpn.example.org/a");
+        for bad in ["vpn.example.org", "javascript:alert(1)", "https://", "https://a b"] {
+            assert!(cfg(None, &[HOME, ("JOB_VPN_SIGNIN_URL", bad)]).unwrap_err().to_string().contains("signin_url"), "{bad}");
+        }
+        assert_eq!(cfg(None, &[HOME]).unwrap().vpn_warn_before.as_secs(), 1800);
+        assert_eq!(cfg(None, &[HOME, ("JOB_VPN_WARN_BEFORE", "45m")]).unwrap().vpn_warn_before.as_secs(), 2700);
+        assert!(cfg(Some("vpn_warn_before = \"30\""), &[HOME]).unwrap_err().to_string().contains("vpn_warn_before"));
         assert!(cfg(None, &[HOME]).unwrap().vpn.is_none());
         // 11 h 30 min = 41400 s
         let v = cfg(Some("[vpn]\nprocess = \"tunnel\"\nlimit = \"11h30m\"\n"), &[HOME]).unwrap().vpn.unwrap();

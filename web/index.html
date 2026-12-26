@@ -1169,6 +1169,7 @@ button.wm { min-height: 44px; border: 0; padding: 0; background: none; color: va
 .wses .aopen { margin: -6px -6px -6px 0; }
 .wrow { display: flex; align-items: center; gap: 10px; padding: 0; border-top: 1px solid var(--line); font-size: 0.9rem; min-width: 0; color: var(--ink); text-decoration: none; }
 .wproj + .wproj { margin-top: 10px; }
+a.signin { color: var(--accent); font-weight: 600; white-space: nowrap; }
 .wrow .wt { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 6px 0; }
 .wrow .wa { flex: none; font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .wrow .wdone { flex: none; min-width: 44px; min-height: 44px; margin: 0 -6px 0 0; padding: 0 8px; background: none; border: 0; font: inherit; font-size: 0.82rem; font-weight: 600; color: var(--accent); cursor: pointer; }
@@ -5323,7 +5324,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     };
     for (const w of waitList(st)) {
       const p = slot(w.project_label || w.project, w.session, w.agent, w.open_url);
-      p.ses.get(w.session || "").rows.push({ id: w.id, text: w.text, t: w.t, pj: w.project, md: w.md, fixed: w.fixed === true }); p.n++;
+      p.ses.get(w.session || "").rows.push({ id: w.id, text: w.text, t: w.t, pj: w.project, md: w.md, fixed: w.fixed === true, url: w.url }); p.n++;
     }
     const oldest = (r) => Math.min(...r.map((y) => y.t || 0));
     return [...projs.values()].map((p) => ({ label: p.label, n: p.n, ses: [...p.ses.values()].map((se) => ({ ...se, rows: se.rows.sort((a, b) => a.t - b.t) })).sort((a, b) => oldest(a.rows) - oldest(b.rows)) }))
@@ -5351,11 +5352,13 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     a.until ? "" : `<button type="button" class="wb" data-aback="you said it happened" data-kind="${a.t}" data-pj="${esc(a.pj)}" data-id="${esc(a.id)}">It has happened</button>`
   }<button type="button" class="wb" data-aback="brought back" data-kind="${a.t}" data-pj="${esc(a.pj)}" data-id="${esc(a.id)}">Bring back</button></div></div>`;
   const asideBlock = (rows) => rows.length ? `<button type="button" class="pa" data-apa aria-expanded="${asideOpen}">Put aside (${rows.length})<span aria-hidden="true">${asideOpen ? "\u2304" : "\u203a"}</span></button>${asideOpen ? `<section class="wg">${rows.map(asideRow).join("")}</section>` : ""}` : "";
+  // the VPN sign-in page (config `[vpn] signin_url`), on its Waiting item and chat lines
+  const signinA = (u) => /^https?:\/\//.test(u || "") ? ` <a class="signin" href="${esc(u)}" target="_blank" rel="noopener">Sign in to the VPN</a>` : "";
   function renderWait(st) {
     const T = st.t, ok = (u) => /^https:\/\//.test(u || "");
     const html = waitModel(st).map((p) => `<article class="wproj"><h3 class="wph">${esc(p.label)}<span>${p.n}</span></h3>${p.ses.map((se) =>
       (se.name ? `<div class="wses"><span class="wsn">${esc(se.name)}</span>${ok(se.open_url) ? `<a class="aopen" href="${esc(se.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(se.name)} in Claude" title="Open in Claude"><span class="aoi">${SPARK}<span class="aol">Open in Claude</span></span></a>` : ""}</div>` : "") +
-      se.rows.map((r) => `<div class="wrow"><span class="wt">${r.fixed ? esc(r.text) : fileInline(r.md || r.text, { proj: r.pj })}</span><span class="wa">${esc(wAge(T - r.t))}</span>${r.fixed ? "" : `<button type="button" class="wdone" data-wdone="${esc(r.id)}">Done</button>`}</div>`).join("")).join("")}</article>`).join("");
+      se.rows.map((r) => `<div class="wrow"><span class="wt">${r.fixed ? esc(r.text) + signinA(r.url) : fileInline(r.md || r.text, { proj: r.pj })}</span><span class="wa">${esc(wAge(T - r.t))}</span>${r.fixed ? "" : `<button type="button" class="wdone" data-wdone="${esc(r.id)}">Done</button>`}</div>`).join("")).join("")}</article>`).join("");
     const g = waitGroups(st), n = waitCount(st), nb = g.approve.filter((r) => r.batch).length;
     const groups = wGroup("Answer", g.answer) + wGroup("Approve a plan", g.approve, nb >= 2 ? `<button type="button" class="wbatch" data-wbatch>Approve the ${nb} in-repo plans</button>` : "")
       + wGroup("Review", g.review) + wGroup("Reply or fetch", g.reply)
@@ -7272,7 +7275,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     }
     const cls = m.kind === "wait" ? (m.needs ? " needs" : " done") : m.kind === "job" && m.fail ? " fail" : "";
     const tag = m.kind === "wait" ? (m.needs ? "Needs you" : "Done") : m.kind === "job" ? chatRun(m) : "";
-    return `<div class="chb${cls}" data-chat-id="${esc(m.id)}"><p>${tag ? `<b>${esc(tag)}</b> · ` : ""}${m.project ? fileInline(m.text, { proj: m.project }) : esc(m.text)}</p>${tm}</div>`;
+    return `<div class="chb${cls}" data-chat-id="${esc(m.id)}"><p>${tag ? `<b>${esc(tag)}</b> · ` : ""}${m.kind === "vpn" ? esc(m.text) + signinA(m.url) : m.project ? fileInline(m.text, { proj: m.project }) : esc(m.text)}</p>${tm}</div>`;
   }
   function chatThreadHTML(ms, th) {
     let h = `<button type="button" class="chback" data-chat-t=""><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>All chats</button>`;

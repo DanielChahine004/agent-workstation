@@ -102,3 +102,25 @@ fn a_disk_warning_nobody_could_get_is_tried_again() {
     n.step(&one, 600.0);
     assert_eq!(n.out.len(), 1);
 }
+
+/// A status sample with the VPN's notices.
+fn vpn(notices: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"vpn": {"state": "down", "signin_url": "https://vpn.example.org/signin", "notices": notices}})
+}
+
+#[test]
+fn a_vpn_notice_is_pushed_once_with_the_signin_link_also_past_a_restart_of_the_add_on() {
+    let (s, _dir) = store("vpn_notice");
+    let warn = serde_json::json!({"kind": "warn", "t": 1000.0, "text": "The cluster VPN is cut in about 30 min (up 9 h 30 of 10 h)."});
+    let drop_ = serde_json::json!({"kind": "drop", "t": 2800.0, "text": "The cluster VPN dropped at 10:00 after 10 h."});
+    let mut n = Notifier::new(s.clone());
+    n.step(&vpn(serde_json::json!([warn])), 1001.0);
+    n.step(&vpn(serde_json::json!([warn])), 1002.0);
+    assert_eq!(n.out.len(), 1);
+    assert_eq!((n.out[0].payload["body"].as_str(), n.out[0].payload["open_url"].as_str(), n.out[0].payload["kind"].as_str()), (warn["text"].as_str(), Some("https://vpn.example.org/signin"), Some("vpn")));
+    let mut n = Notifier::new(s);
+    n.step(&vpn(serde_json::json!([warn, drop_])), 2801.0);
+    n.step(&vpn(serde_json::json!([warn, drop_])), 2802.0);
+    assert_eq!(n.out.len(), 1, "only the drop is new");
+    assert_eq!(n.out[0].payload["body"].as_str(), drop_["text"].as_str());
+}

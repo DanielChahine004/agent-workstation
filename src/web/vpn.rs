@@ -4,10 +4,15 @@
 //! tunnel program and/or whether its interface is connected (`assets/vpnprobe.py`, read only), and keeps the current session and
 //! the last 50 finished ones in `<state>/vpn.json`. A status request only reads what the thread last saw. A reading that failed or
 //! grew old is `unknown` with its reason, never "up".
+//!
+//! A reading also gives the notices (`vpn.notices` of the status): one when `vpn_warn_before` is left to `[vpn] limit`, once per
+//! connection, and one when the VPN goes from up to down. The chat shows them (`web::docs::chat`) and the push add-on sends each once
+//! (`push::notify`). While it is down and cluster jobs wait, the status `waiting` list holds one item (`web::docs`).
 
 use super::machine::SystemScanner;
 use crate::core::config::{Config, VpnConfig};
 use crate::core::state::{write_atomic, Mode};
+use crate::core::when::{format_in, local_zone};
 use crate::core::{Error, Result};
 use crate::run::proc;
 use serde::{Deserialize, Serialize};
@@ -23,6 +28,8 @@ pub const EVERY_S: f64 = 60.0;
 pub const STALE_S: f64 = 180.0;
 /// Finished sessions kept.
 const KEEP: usize = 50;
+/// Notices kept.
+const KEEP_NOTICES: usize = 10;
 const LIMIT: Duration = Duration::from_secs(30);
 const SCRIPT: &str = include_str!("../../assets/vpnprobe.py");
 
@@ -67,6 +74,57 @@ pub struct Session {
     exact: bool,
     /// The last good reading.
     seen: f64,
+    /// The warning before the cut was given for this connection.
+    #[serde(default)]
+    warned: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeKind {
+    /// The limit is near.
+    Warn,
+    /// It went from up to down.
+    Drop,
+}
+
+/// One line for the user, made at `t`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Notice {
+    pub kind: NoticeKind,
+    pub t: f64,
+    pub text: String,
+}
+
+/// What the notices are judged by.
+#[derive(Debug, Clone, Copy)]
+pub struct Rules {
+    pub limit_s: Option<f64>,
+    pub warn_before_s: f64,
+}
+
+/// Whole minutes as the notices write them: `45 min`, `10 h`, `9 h 05`.
+fn hm(min: i64) -> String {
+    match (min / 60, min % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m:02}"),
+    }
+}
+
+fn minutes(s: f64) -> i64 {
+    (s / 60.0).round() as i64
+}
+
+/// The line for a connection `p` that is found down at `now`.
+fn dropped(p: &Session, now: f64) -> String {
+    let clock = |t: f64| format_in(t, &local_zone(), "%H:%M").expect("the time of a reading is in range");
+    if now - p.seen > STALE_S {
+        // the drop itself was not seen
+        return format!("The cluster VPN is down; it was last seen up at {}.", clock(p.seen));
+    }
+    let at_least = if p.exact { "" } else { "at least " };
+    format!("The cluster VPN dropped at {} after {at_least}{}.", clock(now), hm(minutes(now - p.since)))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,11 +138,13 @@ pub struct Finished {
 pub struct Record {
     session: Option<Session>,
     history: Vec<Finished>,
+    #[serde(default)]
+    notices: Vec<Notice>,
 }
 
 impl Record {
     /// Take in a good reading made at `now`. A session enters the history only when both its start and its end were seen.
-    pub fn take(&mut self, seen: Seen, now: f64) {
+    pub fn take(&mut self, seen: Seen, now: f64, rules: Rules) {
         let prev = self.session.take();
         let fresh = prev.as_ref().is_some_and(|p| now - p.seen <= STALE_S);
         let up = matches!(seen, Seen::Up { .. });
@@ -112,7 +172,23 @@ impl Record {
                 eprintln!("job serve: vpn: the session up since {:.0} ended at a time or after a start not seen; not put in the history", p.since);
             }
         }
-        self.session = Some(Session { up, since, exact, seen: now });
+        let mut warned = same.is_some_and(|p| p.warned);
+        if let Some(p) = prev.as_ref().filter(|p| p.up && !up) {
+            self.notices.push(Notice { kind: NoticeKind::Drop, t: now, text: dropped(p, now) });
+        }
+        // a start that was not seen gives no time to the cut
+        if let Some(limit) = rules.limit_s.filter(|_| up && exact && !warned) {
+            let left = since + limit - now;
+            if left > 0.0 && left <= rules.warn_before_s {
+                let (ran, all) = (minutes(now - since), minutes(limit));
+                let text = format!("The cluster VPN is cut in about {} (up {} of {}).", hm((all - ran).max(1)), hm(ran), hm(all));
+                self.notices.push(Notice { kind: NoticeKind::Warn, t: now, text });
+                warned = true;
+            }
+        }
+        let over = self.notices.len().saturating_sub(KEEP_NOTICES);
+        self.notices.drain(..over);
+        self.session = Some(Session { up, since, exact, seen: now, warned });
     }
 }
 
@@ -160,6 +236,7 @@ struct Held {
 
 pub struct Vpn {
     cfg: VpnConfig,
+    rules: Rules,
     windows: SystemScanner,
     file: PathBuf,
     held: Mutex<Held>,
@@ -182,7 +259,8 @@ impl Vpn {
         if let Some(e) = &held.broken {
             eprintln!("job serve: vpn: {e}");
         }
-        Some(Vpn { cfg: vpn, windows: SystemScanner::new(cfg), file, held: Mutex::new(held) })
+        let rules = Rules { limit_s: vpn.limit_s, warn_before_s: cfg.vpn_warn_before.as_secs_f64() };
+        Some(Vpn { rules, cfg: vpn, windows: SystemScanner::new(cfg), file, held: Mutex::new(held) })
     }
 
     fn read(&self) -> Result<Seen> {
@@ -205,7 +283,7 @@ impl Vpn {
         }
         match got {
             Ok(seen) => {
-                h.record.take(seen, now);
+                h.record.take(seen, now, self.rules);
                 h.last = Some((now, Ok(())));
                 let saved = serde_json::to_vec(&h.record).map_err(|e| Error::Other(e.to_string())).and_then(|b| write_atomic(&self.file, &b, Mode::Default));
                 if let Err(e) = saved {
@@ -250,6 +328,12 @@ impl Vpn {
         if let Some(why) = why {
             v["reason"] = json!(why);
         }
+        if let Some(url) = &self.cfg.signin_url {
+            v["signin_url"] = json!(url.as_str());
+        }
+        if !h.record.notices.is_empty() {
+            v["notices"] = json!(h.record.notices);
+        }
         v
     }
 }
@@ -259,7 +343,56 @@ mod tests {
     use super::*;
 
     fn cfg(process: bool, interface: bool) -> VpnConfig {
-        VpnConfig { process: process.then(|| "tunnel".into()), interface: interface.then(|| "*vpn*".into()), limit_s: None }
+        VpnConfig { process: process.then(|| "tunnel".into()), interface: interface.then(|| "*vpn*".into()), limit_s: None, signin_url: None }
+    }
+
+    const NO_LIMIT: Rules = Rules { limit_s: None, warn_before_s: 1800.0 };
+    /// A 10 h limit, told of 30 min before.
+    const TEN_H: Rules = Rules { limit_s: Some(36000.0), warn_before_s: 1800.0 };
+
+    fn texts(r: &Record) -> Vec<(NoticeKind, &str)> {
+        r.notices.iter().map(|n| (n.kind, n.text.as_str())).collect()
+    }
+
+    #[test]
+    fn the_warning_comes_at_the_threshold_once_per_connection() {
+        let mut r = Record::default();
+        let up = Seen::Up { start: Some(1000.0) };
+        r.take(up, 1000.0 + 34140.0, TEN_H); // 31 min left
+        assert_eq!(texts(&r), []);
+        r.take(up, 1000.0 + 34200.0, TEN_H); // 30 min left
+        r.take(up, 1000.0 + 34260.0, TEN_H);
+        let first = (NoticeKind::Warn, "The cluster VPN is cut in about 30 min (up 9 h 30 of 10 h).");
+        assert_eq!(texts(&r), [first]);
+        // a new connection is warned of anew
+        let again = Seen::Up { start: Some(50000.0) };
+        r.take(again, 50000.0 + 35700.0, TEN_H);
+        assert_eq!(texts(&r), [first, (NoticeKind::Warn, "The cluster VPN is cut in about 5 min (up 9 h 55 of 10 h).")]);
+    }
+
+    #[test]
+    fn no_warning_without_a_limit_or_a_seen_start() {
+        let mut r = Record::default();
+        r.take(Seen::Up { start: Some(1000.0) }, 1000.0 + 35000.0, NO_LIMIT);
+        let mut s = Record::default();
+        s.take(Seen::Up { start: None }, 1000.0, Rules { limit_s: Some(60.0), warn_before_s: 1800.0 });
+        assert_eq!((texts(&r), texts(&s)), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_drop_is_one_line_and_an_unseen_one_says_so() {
+        let clock = |t: i64| jiff::Timestamp::from_second(t).unwrap().to_zoned(jiff::tz::TimeZone::system()).strftime("%H:%M").to_string();
+        let mut r = Record::default();
+        r.take(Seen::Down, 900.0, TEN_H);
+        assert_eq!(texts(&r), [], "down at a start, never seen up");
+        r.take(Seen::Up { start: Some(1000.0) }, 1000.0, NO_LIMIT);
+        r.take(Seen::Up { start: Some(1000.0) }, 36700.0, NO_LIMIT);
+        r.take(Seen::Down, 36760.0, NO_LIMIT); // 35760 s = 596 min
+        r.take(Seen::Down, 36820.0, NO_LIMIT);
+        assert_eq!(texts(&r), [(NoticeKind::Drop, format!("The cluster VPN dropped at {} after 9 h 56.", clock(36760)).as_str())]);
+        r.take(Seen::Up { start: Some(40000.0) }, 40000.0, NO_LIMIT);
+        r.take(Seen::Down, 50000.0, NO_LIMIT);
+        assert_eq!(r.notices[1].text, format!("The cluster VPN is down; it was last seen up at {}.", clock(40000)));
     }
 
     #[test]
@@ -276,16 +409,16 @@ mod tests {
     #[test]
     fn a_down_up_change_is_kept_as_one_finished_session() {
         let mut r = Record::default();
-        r.take(Seen::Up { start: Some(100.0) }, 1000.0);
-        r.take(Seen::Up { start: Some(100.0) }, 1060.0);
-        r.take(Seen::Down, 1120.0); // up from 100 to 1120: 1020 s
+        r.take(Seen::Up { start: Some(100.0) }, 1000.0, NO_LIMIT);
+        r.take(Seen::Up { start: Some(100.0) }, 1060.0, NO_LIMIT);
+        r.take(Seen::Down, 1120.0, NO_LIMIT); // up from 100 to 1120: 1020 s
         let down = r.session.clone().unwrap();
         assert_eq!((down.up, down.since, down.exact), (false, 1120.0, true));
-        r.take(Seen::Down, 1180.0);
+        r.take(Seen::Down, 1180.0, NO_LIMIT);
         assert_eq!(r.session.as_ref().unwrap().since, 1120.0);
-        r.take(Seen::Up { start: Some(1200.0) }, 1240.0);
+        r.take(Seen::Up { start: Some(1200.0) }, 1240.0, NO_LIMIT);
         // reconnected between two readings: the old session ends where the new one starts, 50 s long
-        r.take(Seen::Up { start: Some(1250.0) }, 1300.0);
+        r.take(Seen::Up { start: Some(1250.0) }, 1300.0, NO_LIMIT);
         let got: Vec<(f64, f64, f64)> = r.history.iter().map(|f| (f.start, f.end, f.length_s)).collect();
         assert_eq!(got, [(100.0, 1120.0, 1020.0), (1200.0, 1250.0, 50.0)]);
     }
@@ -294,13 +427,13 @@ mod tests {
     fn times_the_server_did_not_see_are_not_made_up() {
         let mut r = Record::default();
         // interface only: already up at the first look, so its start is not known
-        r.take(Seen::Up { start: None }, 1000.0);
-        r.take(Seen::Down, 1060.0);
+        r.take(Seen::Up { start: None }, 1000.0, NO_LIMIT);
+        r.take(Seen::Down, 1060.0, NO_LIMIT);
         assert!(r.history.is_empty(), "no length for a session whose start was not seen");
-        r.take(Seen::Up { start: None }, 1120.0);
+        r.take(Seen::Up { start: None }, 1120.0, NO_LIMIT);
         assert!(r.session.as_ref().unwrap().exact, "it came up between two readings");
         // the server was off for an hour: the end of that session was not seen
-        r.take(Seen::Down, 4720.0);
+        r.take(Seen::Down, 4720.0, NO_LIMIT);
         assert!(r.history.is_empty());
         assert!(!r.session.as_ref().unwrap().exact);
     }
@@ -310,19 +443,19 @@ mod tests {
         let mut r = Record::default();
         for i in 0..60 {
             let t = 1000.0 + 120.0 * i as f64;
-            r.take(Seen::Up { start: Some(t) }, t);
-            r.take(Seen::Down, t + 60.0);
+            r.take(Seen::Up { start: Some(t) }, t, NO_LIMIT);
+            r.take(Seen::Down, t + 60.0, NO_LIMIT);
         }
         assert_eq!((r.history.len(), r.history[0].start), (50, 1000.0 + 120.0 * 10.0));
     }
 
     #[test]
     fn an_old_or_missing_reading_is_unknown() {
-        let vpn = Vpn { cfg: cfg(true, false), windows: SystemScanner::new(&Config::parse(None, "none", &|k| (k == "HOME").then(|| "/home/u".into())).unwrap()), file: PathBuf::new(), held: Mutex::default() };
+        let vpn = Vpn { cfg: cfg(true, false), rules: NO_LIMIT, windows: SystemScanner::new(&Config::parse(None, "none", &|k| (k == "HOME").then(|| "/home/u".into())).unwrap()), file: PathBuf::new(), held: Mutex::default() };
         assert_eq!(vpn.status(0.0)["reason"], json!("not read yet"));
         {
             let mut h = vpn.held.lock().unwrap();
-            h.record.take(Seen::Up { start: Some(100.0) }, 1000.0);
+            h.record.take(Seen::Up { start: Some(100.0) }, 1000.0, NO_LIMIT);
             h.last = Some((1000.0, Ok(())));
         }
         assert_eq!(vpn.status(1000.0)["state"], json!("up"));

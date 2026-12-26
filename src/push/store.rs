@@ -13,7 +13,8 @@ pub const KINDS: [&str; 11] = ["finished", "needs_you", "job", "idle", "collisio
 pub struct Store {
     pub dir: PathBuf,
     subs: Mutex<Vec<Value>>,
-    /// Disk -> the `warned_at` of the low-disk notice last pushed for it (`disk_sent.json`), so a restart repeats none.
+    /// Disk -> the `warned_at` of the low-disk notice last pushed for it (`disk_sent.json`), so a restart repeats none. The VPN
+    /// notices keep their marks here too, as `vpn-warn` and `vpn-drop` (no disk has such a name).
     disk_sent: Mutex<BTreeMap<String, f64>>,
 }
 

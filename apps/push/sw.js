@@ -33,6 +33,8 @@ self.addEventListener("notificationclick", (e) => {
     if (e.action === "claude" && p.open_url) return self.clients.openWindow(p.open_url);
     // a pull-request notification goes to the PR itself (opens the GitHub app on Android when installed)
     if (p.kind === "pr" && p.open_url && e.action !== "snooze") return self.clients.openWindow(p.open_url);
+    // a VPN notification goes to the sign-in page, when one is configured
+    if (p.kind === "vpn" && p.open_url && e.action !== "snooze") return self.clients.openWindow(p.open_url);
     // a question notification goes to the agent's session (answer in its session); "Show on dashboard" goes to the panel
     if (p.kind === "question" && p.open_url && e.action !== "snooze" && e.action !== "dash") return self.clients.openWindow(p.open_url);
     if (e.action === "snooze") {
