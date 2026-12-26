@@ -118,6 +118,8 @@ pub static ROUTES: &[Route] = &[
     g("/api/job-viz/<job>", "view", "One job's live curves (PROGRESS pairs) and picture (VIEW line).", "/api/job-viz/0101-100000-aaa1"),
     p("/api/agent-event", "never", "A Claude hook reports a session event (any JSON object; this PC only).", &[], "/api/agent-event", "{}"),
     p("/api/open-session/<id>", "light", "Open a session's Claude link in the browser on this PC.", &[], "/api/open-session/none", ""),
+    p("/api/command/arm", "never", "The user's first tap on a card that deletes in a frozen folder; it runs nothing (the page only; needs a page token).", &[("id", "string", true), ("shown", "string", true)], "/api/command/arm", "{}"),
+    p("/api/command/delete-frozen", "never", "The user's second tap on an armed card: delete from the frozen folder (the page only; needs a page token).", &[("id", "string", true), ("shown", "string", true)], "/api/command/delete-frozen", "{}"),
     p("/api/command/run", "never", "The user's Run tap on a command card (the page only; needs a page token).", &[("id", "string", true), ("shown", "string", true)], "/api/command/run", "{}"),
     p("/api/command/run-all", "never", "The user's Run all tap: the ready command cards in order, stopping at the first failure (the page only; needs a page token).", &[("cards", "array", true)], "/api/command/run-all", "{}"),
     p("/api/command/ran", "never", "The user's \"I ran it\" on a paste-only card (the page only; needs a page token).", &[("id", "string", true)], "/api/command/ran", "{}"),

@@ -15,7 +15,7 @@ pub const BODY_MAX: usize = 16 * 1024;
 /// The most of a card's output the page gets.
 const OUTPUT_MAX: u64 = 1_048_576;
 /// The paths [`post`] serves.
-pub const POSTS: [&str; 7] = ["/api/command/run", "/api/command/run-all", "/api/command/ran", "/api/command/start", "/api/command/wait-off", "/api/command/dismiss", "/api/command/job-dismiss"];
+pub const POSTS: [&str; 9] = ["/api/command/arm", "/api/command/delete-frozen", "/api/command/run", "/api/command/run-all", "/api/command/ran", "/api/command/start", "/api/command/wait-off", "/api/command/dismiss", "/api/command/job-dismiss"];
 
 fn out(r: Result<Value, CardError>) -> Out {
     match r {
@@ -119,6 +119,16 @@ pub fn post(app: &Arc<App>, req: &Req, path: &str) -> Out {
             start_desk(app, id, shown)
         }),
         "/api/command/run-all" => tapped().and_then(|()| run_all(app, &store, &body, now)),
+        // a delete in a frozen folder: two taps on two routes, each with its own one-use token
+        "/api/command/arm" | "/api/command/delete-frozen" => tapped().and_then(|()| {
+            let (Some(id), Some(shown)) = (word("id"), word("shown")) else { return Err(CardError::new(400, "id and shown must be text")) };
+            if path == "/api/command/arm" {
+                return store.arm_frozen(id, shown, now);
+            }
+            let (rec, job) = store.claim_frozen(id, shown, now)?;
+            start(app, store.clone(), id.to_string(), job)?;
+            Ok(rec)
+        }),
         _ => tapped().and_then(|()| {
             let (Some(id), Some(shown)) = (word("id"), word("shown")) else { return Err(CardError::new(400, "id and shown must be text")) };
             // a card that waits for a condition which does not hold takes the tap and runs later, if it is then still what was shown
@@ -211,6 +221,9 @@ fn run_all(app: &Arc<App>, store: &Store, body: &serde_json::Map<String, Value>,
         let title = r["title"].as_str().unwrap_or(id); // fallback: a card without a title goes by its id
         if r["kind"] == "paste" {
             return Err(CardError::new(400, format!("Nothing ran: \"{title}\" is paste-only, and Run all never includes one.")));
+        }
+        if r["frozen"] == true {
+            return Err(CardError::new(409, format!("Nothing ran: \"{title}\" deletes in a frozen folder, and Run all never includes one.")));
         }
         if r["status"] != "ready" || r["armed"].is_object() {
             return Err(CardError::new(409, format!("Nothing ran: \"{title}\" is not ready to run.")));

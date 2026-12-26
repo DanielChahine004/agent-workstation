@@ -417,7 +417,8 @@ fn an_age_based_delete_takes_one_spelling_and_keeps_every_refusal() {
     // what an rm card may not touch, this one may not either
     put(&f.work.join("results_frozen/one.bin"), "data");
     aged(&f.work.join("results_frozen/one.bin"), 30);
-    assert!(f.file("find results_frozen -type f -mtime +7 -delete").unwrap_err().msg.contains("frozen"));
+    let r = f.file("find results_frozen -type f -mtime +7 -delete").unwrap();
+    assert_eq!(r["frozen"], true, "filed as a frozen card: two taps");
     put(&f.work.join("tree/.git/config"), "x");
     put(&f.work.join("tree/one.bin"), "data");
     aged(&f.work.join("tree/one.bin"), 30);
@@ -481,7 +482,7 @@ fn below_a_scratch_root_rm_may_delete_fixture_folders_and_nowhere_else() {
     assert!(f.work.join("copy/bins/job").exists());
     assert!(file("rm -r out/").is_err());
     put(&f.dir.join("scratch/s/123/held_frozen/x"), "x");
-    assert!(file("rm -r s/123").unwrap_err().msg.contains("frozen"));
+    assert_eq!(file("rm -r s/123").unwrap()["frozen"], true, "a frozen folder in scratch is still frozen");
     // a scratch root that is a link, or that holds the home folder or a project root, allows nothing
     let other = fx("scratch_link");
     std::fs::remove_dir(other.dir.join("scratch")).unwrap();

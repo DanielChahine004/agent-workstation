@@ -238,8 +238,6 @@ fn a_card_takes_only_its_short_list_and_nothing_protected() {
         ("rm -rf .".into(), "git's own data"),
         (format!("rm -r {}", f.repo.display()), "git's own data"),
         (format!("rm -r {d}/store.git"), "git repository"),
-        (format!("rm -r {d}/frozen"), "frozen folder"),
-        (format!("rm -r {d}/deep"), "frozen folder"),
         (format!("rm -r {d}/held_out-sealed"), "sealed folder"),
         (format!("rm -r {d}/datasealed"), "sealed folder"),
         (format!("rm {d}/x/.claude/hooks/a.py"), "Claude's own"),
@@ -248,7 +246,6 @@ fn a_card_takes_only_its_short_list_and_nothing_protected() {
         (format!("rm -r {d}/projects"), "whole"),
         (format!("rm -r {d}"), "whole"),
         ("rm -rf /usr/share/doc".into(), "system folder"),
-        ("rm link/a.o".into(), "frozen folder"),
         ("rm -r homelink/".into(), "is a link"),
         ("rm -r link/../out".into(), "without .."),
         ("rm -rf /proc/self/cwd/out".into(), "/proc"),
@@ -274,6 +271,12 @@ fn a_card_takes_only_its_short_list_and_nothing_protected() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert!(f.store().records(0.0).unwrap().is_empty(), "a refused card is not stored");
+    // a deletion in a frozen folder is no longer refused: it is filed as a frozen card, which tests/frozen_cards.rs covers
+    for cmd in [format!("rm {d}/frozen/a.o"), format!("rm -r {d}/deep"), "rm link/a.o".into()] {
+        assert_eq!(f.file(&cmd).unwrap()["frozen"], true, "{cmd}");
+    }
+    // the frozen folder holds a repository: git's data stays refused there
+    assert!(f.file(&format!("rm -r {d}/frozen")).unwrap_err().msg.contains("git repository"));
 }
 
 #[test]

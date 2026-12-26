@@ -5036,23 +5036,23 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     return [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, "0")).join("");
   };
   // sha256 of the fields drawn on the card: the server runs nothing else
-  const ccShown = (r) => ccSha([r.title, r.why, r.back, r.by, r.dir, r.text, r.to, r.does.join("\n"), r.effect ? r.effect.hash : "", r.risk || "", r.when || "", r.kind || "", r.place || ""].join("\0"));
+  const ccShown = (r) => ccSha([r.title, r.why, r.back, r.by, r.dir, r.text, r.to, r.does.join("\n"), r.effect ? r.effect.hash : "", r.risk || "", r.when || "", r.kind || "", r.place || "", ...(r.frozen ? r.folders.map((f) => `${f.path}\t${f.bytes}\t${f.files}`) : [])].join("\0"));
   // the same for a desk job: each script's hash is taken from the text the card drew
   const ccJobShown = async (j) => ccSha([j.id, j.by, j.dir, j.text, j.does, j.risk, j.program, j.env, ...(await Promise.all(j.scripts.map(async (x) => `${x.path}\n${x.text == null ? x.sha : await ccSha(x.text)}`)))].join("\0"));
   const ccWho = (r) => r.session_name && r.session_name !== r.by ? `${r.by} (session ${r.session_name})` : r.by;
   const ccCond = (r) => r.when === "no-jobs" ? "no job runs" : `no ${String(r.when).replace(/^no-jobs-of /, "")} job runs`;
   const ccPlace = (r) => r.place === "windows-admin" ? "A Windows terminal opened as administrator." : "A WSL terminal; it asks for your password.";
   const ccWaits = (r) => r.status === "ready" && !r.kind && r.waits_on && r.waits_on.length > 0;
-  const ccAll = () => cc.cards.filter((r) => r.status === "ready" && !r.kind && !r.armed && !ccWaits(r));   // what Run all takes: never a paste-only card
+  const ccAll = () => cc.cards.filter((r) => r.status === "ready" && !r.kind && !r.frozen && !r.armed && !ccWaits(r));   // what Run all takes: never a paste-only or a frozen card
   const ccItems = () => [...cc.cards.filter((r) => r.status !== "dismissed"), ...cc.jobs];
   const ccDl = (rows) => `<dl class="ccd">${rows.filter(([, v]) => v).map(([k, v, c]) => `<dt>${k}</dt><dd${c ? ` class="${c}"` : ""}>${esc(v)}</dd>`).join("")}</dl>`;
   function ccRow(r) {
     const e = r.effect, open = cc.sel === r.id, job = r.kind === "job", paste = r.kind === "paste";
     let pill, cls = "", sub;
     if (r.status === "ready") {
-      pill = paste ? "paste" : job ? "job" : r.armed ? "waiting" : e ? ccSize(e.bytes) : "git";
-      cls = paste || job ? "p" : r.armed || ccWaits(r) ? "w" : "";
-      sub = `${r.session_name || r.by} \u00b7 ${paste ? (r.place === "windows-admin" ? "Windows admin: you paste it" : "needs sudo: you paste it") : job ? (r.error ? "cannot be started" : "a held job") : r.armed ? `runs when ${ccCond(r)}` : ccWaits(r) ? `waits: ${r.waits_on.length} job${r.waits_on.length === 1 ? "" : "s"} running` : r.back}`;
+      pill = paste ? "paste" : job ? "job" : r.frozen ? "FROZEN" : r.armed ? "waiting" : e ? ccSize(e.bytes) : "git";
+      cls = r.frozen ? "bad" : paste || job ? "p" : r.armed || ccWaits(r) ? "w" : "";
+      sub = `${r.session_name || r.by} \u00b7 ${r.frozen ? (r.frozen_armed ? `armed until ${sgHM(r.frozen_armed.until)}` : `deletes in a frozen folder`) : paste ? (r.place === "windows-admin" ? "Windows admin: you paste it" : "needs sudo: you paste it") : job ? (r.error ? "cannot be started" : "a held job") : r.armed ? `runs when ${ccCond(r)}` : ccWaits(r) ? `waits: ${r.waits_on.length} job${r.waits_on.length === 1 ? "" : "s"} running` : r.back}`;
     } else if (r.status === "running") { pill = "running"; cls = "w"; sub = `${r.session_name || r.by} \u00b7 since ${sgHM(job ? r.created : r.claimed_t)}`; }
     else { const ok = r.status === "done"; pill = ok ? "done" : "failed"; cls = ok ? "ok" : "bad"; sub = `${ok ? "Done" : "Failed"} ${r.done_t ? sgHM(r.done_t) : ""} \u00b7 ${job ? r.first || r.note || "" : r.result || ""}`; }
     return `<button type="button" class="ccr" data-cc-row="${esc(r.id)}" aria-expanded="${open}"><span class="cct">${esc(r.title)}</span><span class="cck ${cls}">${esc(pill)}</span><span class="ccc" aria-hidden="true">${open ? "\u2303" : "\u203a"}</span><span class="ccs">${esc(sub)}</span></button>`
@@ -5070,12 +5070,18 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
           + `<button type="button" class="sgr" data-cc-files="${id}">${files ? "Hide the list" : `See all: ${ccWhat(e)}`}</button>`
           + (files ? `<pre class="sgp open ccf">${esc(files)}</pre>` : "");
       } else h += r.does.map((d) => `<div class="sgw">${esc(d)}</div>`).join("");
+      if (r.frozen) h += `<div class="sgs bad"><span>FROZEN</span></div>` + r.folders.map((f) => `<div class="sgw">${esc(f.path)} &middot; ${ccSize(f.bytes)} in ${ccN(f.files)}</div>`).join("");
       if (r.note) h += `<div class="sgs warn"><span>${esc(r.note)}</span></div>`;
-      if (ccWaits(r) || r.armed) {
+      if (!r.frozen && (ccWaits(r) || r.armed)) {
         const n = (r.waits_on || []).length;
         h += `<div class="ccw"><b>${n ? `${n} job${n === 1 ? " is" : "s are"} running now` : "No job is running now"}</b>${(r.waits_on || []).map((j) => `<span>${esc(j.session_name || j.by || j.id)} &middot; ${esc(j.what || j.id)}</span>`).join("")}</div>`;
       }
       if (paste) h += `<div class="sgact"><button type="button" class="sgo" data-cc-copy="${id}">${cc.copied === r.id ? "Copied" : "Copy"}</button><button type="button" class="sgd" data-cc-ran="${id}"${busy ? " disabled" : ""}>I ran it</button><button type="button" class="sgd" data-cc-dismiss="${id}"${busy ? " disabled" : ""}>Dismiss</button></div>`;
+      else if (r.frozen && r.frozen_armed) h += `<div class="sgs warn"><span>&#9679; Armed at ${sgHM(r.frozen_armed.t)}: nothing is deleted until you tap below; at ${sgHM(r.frozen_armed.until)} it goes back to waiting.</span></div>`
+        + `<div class="sgact"><button type="button" class="sgd" data-cc-unwait="${id}"${busy ? " disabled" : ""}>Disarm</button><button type="button" class="sgd" data-cc-dismiss="${id}"${busy ? " disabled" : ""}>Dismiss</button></div>`
+        + `<div class="sgact"><button type="button" class="sgo" data-cc-frozen="${id}"${busy ? " disabled" : ""}>${busy ? "Checking\u2026" : "Delete from frozen folder"}</button></div>`;
+      else if (r.frozen) h += `<div class="sgact"><button type="button" class="sgo" data-cc-arm="${id}"${busy ? " disabled" : ""}>${busy ? "Checking\u2026" : "Arm for deletion"}</button>`
+        + `<button type="button" class="sgd" data-cc-dismiss="${id}"${busy ? " disabled" : ""}>Dismiss</button></div>`;
       else if (r.armed) h += `<div class="sgs warn"><span>&#9679; You tapped at ${sgHM(r.armed.t)}: it runs by itself when ${esc(ccCond(r))}, if it is still what this card shows.</span></div>`
         + `<div class="sgact"><button type="button" class="sgd" data-cc-unwait="${id}"${busy ? " disabled" : ""}>Take the tap back</button><button type="button" class="sgd" data-cc-dismiss="${id}"${busy ? " disabled" : ""}>Dismiss</button></div>`;
       else h += `<div class="sgact"><button type="button" class="sgo${ccWaits(r) ? " soft" : ""}" data-cc-run="${id}"${busy ? " disabled" : ""}>${busy ? "Checking\u2026" : ccWaits(r) ? `Run when ${esc(ccCond(r))}` : "Run\u2026"}</button>`
@@ -5135,7 +5141,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     ccDraw();
   }
   document.addEventListener("click", async (ev) => {
-    const t = ev.target.closest("[data-cc-row], [data-cc-run], [data-cc-dismiss], [data-cc-files], [data-cc-out], [data-cc-copy], [data-cc-ran], [data-cc-unwait], [data-cc-start], [data-cc-jobdismiss], #cc-all");
+    const t = ev.target.closest("[data-cc-row], [data-cc-run], [data-cc-dismiss], [data-cc-files], [data-cc-out], [data-cc-copy], [data-cc-ran], [data-cc-unwait], [data-cc-start], [data-cc-jobdismiss], [data-cc-arm], [data-cc-frozen], #cc-all");
     if (!t) return;
     const d = t.dataset;
     if (d.ccRow) { cc.sel = cc.sel === d.ccRow ? null : d.ccRow; cc.copied = null; ccDraw(); return; }
@@ -5150,7 +5156,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       cc.busy.delete("all");
       await ccLoad(); return;
     }
-    const id = d.ccRun || d.ccDismiss || d.ccFiles || d.ccOut || d.ccCopy || d.ccRan || d.ccUnwait || d.ccStart || d.ccJobdismiss, r = ccItems().find((x) => x.id === id);
+    const id = d.ccRun || d.ccDismiss || d.ccFiles || d.ccOut || d.ccCopy || d.ccRan || d.ccUnwait || d.ccStart || d.ccJobdismiss || d.ccArm || d.ccFrozen, r = ccItems().find((x) => x.id === id);
     if (!r || cc.busy.has(id)) return;
     if (d.ccOut) { if (cc.out.has(id)) cc.out.delete(id); else cc.out.add(id); ccDraw(); return; }
     if (d.ccFiles && cc.open.has(id)) { cc.open.delete(id); ccDraw(); return; }
@@ -5166,7 +5172,11 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
         cc.open.set(id, (f.same ? "" : "These files changed since the card was made.\n") + f.files.map(([p, b]) => `${b == null ? "empty folder" : ccSize(b)}  ${p}`).join("\n") + (f.more ? `\n${f.more.toLocaleString("en")} more, not listed here` : ""));
         ccDraw(); return;
       }
-      if (d.ccRun) {
+      if (d.ccArm || d.ccFrozen) {   // the two taps of a delete in a frozen folder; the second button exists only on an armed card
+        const shown = await ccShown(r);
+        cc.busy.add(id); ccDraw();
+        await sgPost(d.ccArm ? "/api/command/arm" : "/api/command/delete-frozen", { id, shown }, true);
+      } else if (d.ccRun) {
         const e = r.effect, wait = ccWaits(r), shown = await ccShown(r);   // what the card shows now, before the question: a change while it is open is refused
         const what = e ? `${ccSize(e.bytes)} in ${e.base}. This can't be undone.` : `${r.text}\nin ${r.dir}${r.to ? `\nto ${r.to}` : ""}\n${r.does.join("\n")}`;
         if (!(await ask(wait ? `Run it when ${ccCond(r)}?` : e ? `Delete ${ccWhat(e)}?` : "Run this command?", wait ? `It then runs by itself, without another tap, if it is still what this card shows.\n${e ? `Deletes ${ccWhat(e)}: ` : ""}${what}` : what, wait ? "Run when free" : e ? "Delete files" : "Run", true))) return;

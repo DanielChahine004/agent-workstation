@@ -16,7 +16,7 @@ use crate::core::record::JobRecord;
 use crate::core::state::{write_atomic, FileLock, Mode, State};
 use crate::gocard::sha256;
 use crate::web::pagetoken::PageTokens;
-use effect::Deletion;
+use effect::{Deletion, FrozenFolder};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -28,6 +28,10 @@ const KEEP_S: f64 = 24.0 * 3600.0;
 pub const OUT_MAX: usize = 4000;
 /// A tap on a card that waits for its condition counts this long; after it the card needs a new tap.
 pub const ARM_S: f64 = 24.0 * 3600.0;
+/// The first tap on a frozen card counts this long; the second tap must come within it.
+pub const FROZEN_ARM_S: f64 = 600.0;
+/// How far the clock may step back between the two taps.
+const CLOCK_BACK_S: f64 = 5.0;
 /// The most lines a paste-only card holds.
 pub const PASTE_LINES_MAX: usize = 20;
 
@@ -165,6 +169,23 @@ pub struct Store {
 /// The taps on waiting cards: `(state folder, card id)` to `(time of the tap, what it saw)`.
 type Taps = std::collections::HashMap<(PathBuf, String), (f64, String)>;
 
+/// The first tap on a frozen card. Kept apart from [`Taps`]: nothing that waits for jobs ever runs one.
+struct Arm {
+    t: f64,
+    shown: String,
+}
+
+type Arms = std::collections::HashMap<(PathBuf, String), Arm>;
+
+/// Which way a card is being run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tapping {
+    /// One tap: a card that deletes nothing in a frozen folder.
+    Single,
+    /// The second tap of a frozen card, after its arm.
+    Second,
+}
+
 /// What a command may do, worked out fresh from the disk.
 struct Checked {
     /// What git is asked; None for a deletion of files.
@@ -173,6 +194,10 @@ struct Checked {
 }
 
 impl Checked {
+    fn frozen(&self) -> &[FrozenFolder] {
+        self.deletion.as_ref().map_or(&[], |d| &d.frozen) // fallback: a command that deletes no files touches no frozen folder
+    }
+
     fn to(&self) -> &str {
         self.git.as_ref().map_or("", |g| &g.to) // fallback: only a push has an address
     }
@@ -190,6 +215,36 @@ fn argv(r: &Value) -> Result<Vec<String>, CardError> {
     r.get("cmd").and_then(Value::as_array).and_then(|a| a.iter().map(|x| x.as_str().map(String::from)).collect()).ok_or_else(|| CardError::new(500, "the stored card has no command"))
 }
 
+/// The frozen folders a stored card lists: none for a normal card. A card that says one thing and lists another is an error.
+fn card_folders(r: &Value) -> Result<Vec<FrozenFolder>, CardError> {
+    let marked = r["frozen"] == true;
+    let list: Vec<FrozenFolder> = match r.get("folders") {
+        None => vec![],
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| CardError::new(500, format!("the stored card's frozen folders cannot be read: {e}")))?,
+    };
+    if marked == list.is_empty() {
+        return refuse(500, "the stored card's frozen mark and its list of folders do not agree");
+    }
+    Ok(list)
+}
+
+/// Write the frozen mark and folders on a card record, or take both off.
+fn mark(r: &mut Value, folders: &[FrozenFolder]) {
+    let o = r.as_object_mut().expect("a card is an object");
+    if folders.is_empty() {
+        o.remove("frozen");
+        o.remove("folders");
+    } else {
+        o.insert("frozen".into(), json!(true));
+        o.insert("folders".into(), json!(folders));
+    }
+}
+
+/// Whether what is on the disk now is not what the card was shown with: the folders differ, or one grew.
+fn folders_changed(card: &[FrozenFolder], now: &[FrozenFolder]) -> bool {
+    card.len() != now.len() || card.iter().zip(now).any(|(c, n)| c.path != n.path || n.bytes > c.bytes || n.files > c.files)
+}
+
 /// sha256 of what the card shows; the page sends the hash of what it drew, so the server runs only what the user saw.
 pub fn shown_hash(r: &Value) -> Result<String, CardError> {
     let effect = r["effect"]["hash"].as_str().unwrap_or(""); // fallback: a command that is no deletion has no list
@@ -197,7 +252,14 @@ pub fn shown_hash(r: &Value) -> Result<String, CardError> {
     // fallback: a card filed before these fields existed has none of them, and neither has the page's copy of it
     let more = |k: &str| r[k].as_str().unwrap_or("");
     let parts = [text(r, "title")?, text(r, "why")?, text(r, "back")?, text(r, "by")?, text(r, "dir")?, text(r, "text")?, text(r, "to")?, &does, effect, more("risk"), more("when"), more("kind"), more("place")];
-    Ok(sha256::hex(parts.join("\0").as_bytes()))
+    let mut all = parts.join("\0");
+    // a frozen card also shows its folders and their sizes; a normal card's hash is as before
+    if r["frozen"] == true {
+        for f in card_folders(r)? {
+            all.push_str(&format!("\0{}\t{}\t{}", f.path.display(), f.bytes, f.files));
+        }
+    }
+    Ok(sha256::hex(all.as_bytes()))
 }
 
 impl Store {
@@ -269,7 +331,12 @@ impl Store {
                 return refuse(400, format!("{} is not a folder a card can show", dir.display()));
             }
             let c = self.check(a.cmd, &dir)?;
-            json!({"dir": dir.display().to_string(), "cmd": a.cmd, "text": crate::cli::text::shlex_join(a.cmd), "to": c.to(), "does": c.does(), "effect": c.deletion.as_ref().map(Deletion::summary)})
+            if !c.frozen().is_empty() && m.when != When::Now {
+                return refuse(400, "--when cannot be used with a delete in a frozen folder: it never runs by itself");
+            }
+            let mut rec = json!({"dir": dir.display().to_string(), "cmd": a.cmd, "text": crate::cli::text::shlex_join(a.cmd), "to": c.to(), "does": c.does(), "effect": c.deletion.as_ref().map(Deletion::summary)});
+            mark(&mut rec, c.frozen());
+            rec
         };
         for (k, v) in [("id", json!(id)), ("title", json!(a.title.trim())), ("why", json!(a.why.trim())), ("back", json!(a.back.trim())), ("by", json!(a.by.trim())), ("session", json!(a.session)),
                        ("risk", json!(m.risk.trim())), ("when", json!(m.when.text())), ("created", json!(now)), ("status", json!("ready"))] {
@@ -321,6 +388,7 @@ impl Store {
             self.save(&recs)?;
         }
         // what the file says of a tap counts for nothing: a tap is shown only from this server's memory
+        let mut arms = self.arms();
         for r in recs.iter_mut() {
             let key = (self.state.dir().to_path_buf(), text(r, "id")?.to_string());
             let o = r.as_object_mut().ok_or_else(|| CardError::new(500, "a stored card is not an object"))?;
@@ -328,6 +396,14 @@ impl Store {
                 Some((t, shown)) => o.insert("armed".into(), json!({"t": t, "shown": shown})),
                 None => o.remove("armed"),
             };
+            // a key of its own: whatever reads `armed` runs the card by itself once no job does, and a frozen card never runs so
+            o.remove("frozen_armed");
+            if arms.get(&key).is_some_and(|a| !(-CLOCK_BACK_S..FROZEN_ARM_S).contains(&(now - a.t))) {
+                arms.remove(&key);
+            }
+            if let Some(a) = arms.get(&key).filter(|_| o.get("status").is_some_and(|s| s == "ready") && o.get("frozen").is_some_and(|f| f == true)) {
+                o.insert("frozen_armed".into(), json!({"t": a.t, "until": a.t + FROZEN_ARM_S, "shown": a.shown}));
+            }
         }
         Ok(recs)
     }
@@ -338,6 +414,59 @@ impl Store {
         static TAPS: std::sync::OnceLock<std::sync::Mutex<Taps>> = std::sync::OnceLock::new();
         // a thread that panicked while it held the map leaves the map itself whole
         TAPS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()) // fallback: the map is whole after a panic elsewhere
+    }
+
+    /// The first taps on frozen cards; like [`Store::taps`], in this server's memory alone.
+    fn arms(&self) -> std::sync::MutexGuard<'static, Arms> {
+        static ARMS: std::sync::OnceLock<std::sync::Mutex<Arms>> = std::sync::OnceLock::new();
+        ARMS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()) // fallback: the map is whole after a panic elsewhere
+    }
+
+    /// The first tap on a frozen card, if the card is what the user saw and the disk still agrees with it. Runs nothing.
+    pub fn arm_frozen(&self, id: &str, shown: &str, now: f64) -> Result<Value, CardError> {
+        let rec = self.load()?.into_iter().find(|r| r["id"] == id).ok_or_else(|| CardError::new(404, format!("no command card {id}")))?;
+        if rec["status"] != "ready" || rec["frozen"] != true {
+            return refuse(409, "only a waiting card that deletes in a frozen folder is armed");
+        }
+        if shown_hash(&rec)? != shown {
+            return refuse(409, "the card changed after it was shown: read it again");
+        }
+        self.verify(id, &rec)?;
+        self.arms().insert((self.state.dir().to_path_buf(), id.to_string()), Arm { t: now, shown: shown.to_string() });
+        self.change(id, |r| {
+            r.as_object_mut().expect("a card is an object").remove("note");
+            Ok(r.clone())
+        })
+    }
+
+    /// Check a card against the disk again. A difference is written on the card (which then shows what would happen) and refuses.
+    fn verify(&self, id: &str, rec: &Value) -> Result<(Checked, PathBuf), CardError> {
+        let cmd = argv(rec)?;
+        let dir = PathBuf::from(text(rec, "dir")?);
+        let c = self.check(&cmd, &dir).map_err(|e| CardError::new(409, format!("nothing ran: {e}")))?;
+        let fresh = json!(c.deletion.as_ref().map(Deletion::summary));
+        let card = if rec.get("frozen").is_some() || rec.get("folders").is_some() { card_folders(rec)? } else { vec![] };
+        let msg = if folders_changed(&card, c.frozen()) {
+            "Nothing was deleted: a frozen folder the card lists changed or grew since it was shown. It now shows the folders as they are."
+        } else if rec["text"] != crate::cli::text::shlex_join(&cmd).as_str() || rec["to"] != c.to() || rec["does"] != json!(c.does()) {
+            "Nothing ran: a branch, a tag or the address changed since the card was made. It now shows what would happen."
+        } else if rec.get("effect").unwrap_or(&Value::Null) != &fresh { // fallback: a card with no effect is one that deletes nothing
+            // the whole summary the card drew (count, size, folder, groups), not its hash alone: a stored number that is not true is refused
+            "Nothing was deleted: the files changed since the card was made. It now shows the new list."
+        } else {
+            return Ok((c, dir));
+        };
+        self.change(id, |r| {
+            r["to"] = json!(c.to());
+            r["does"] = json!(c.does());
+            r["effect"] = fresh;
+            mark(r, c.frozen());
+            if !c.frozen().is_empty() || !card.is_empty() {
+                r["note"] = json!(msg);
+            }
+            Ok(())
+        })?;
+        refuse(409, msg)
     }
 
     fn run_lock(&self, id: &str) -> PathBuf {
@@ -404,6 +533,7 @@ impl Store {
     /// Take the user's tap back from a waiting card; `note` says why when the workstation does it.
     pub fn disarm(&self, id: &str, note: Option<&str>) -> Result<Value, CardError> {
         self.taps().remove(&(self.state.dir().to_path_buf(), id.to_string()));
+        self.arms().remove(&(self.state.dir().to_path_buf(), id.to_string()));
         self.change(id, |r| {
             let o = r.as_object_mut().expect("a card is an object");
             o.remove("armed");
@@ -418,7 +548,7 @@ impl Store {
     /// The tapped cards whose condition holds now, oldest first: `(id, what the user saw)`.
     pub fn due(&self, now: f64) -> Result<Vec<(String, String)>, CardError> {
         let recs = self.records(now)?;
-        let armed: Vec<&Value> = recs.iter().filter(|r| r["status"] == "ready" && r["armed"].is_object()).collect();
+        let armed: Vec<&Value> = recs.iter().filter(|r| r["status"] == "ready" && r["frozen"] != true && r["armed"].is_object()).collect();
         if armed.is_empty() {
             return Ok(vec![]);
         }
@@ -462,6 +592,7 @@ impl Store {
     }
 
     pub fn dismiss(&self, id: &str, now: f64) -> Result<Value, CardError> {
+        self.arms().remove(&(self.state.dir().to_path_buf(), id.to_string()));
         self.change(id, |r| {
             if r["status"] == "running" {
                 return refuse(409, "it is running");
@@ -486,6 +617,24 @@ impl Store {
     /// The user's tap: claim the card if it is the one the user saw (`shown`), check it all again, and hand back what to run. When the files
     /// changed since the card was drawn, the card gets the new list and nothing runs.
     pub fn claim(&self, id: &str, shown: &str, now: f64) -> Result<(Value, run::Job), CardError> {
+        self.claim_as(id, shown, now, Tapping::Single)
+    }
+
+    /// The second tap on a frozen card: the arm must be there, not older than [`FROZEN_ARM_S`] and for what the card shows. It is spent by
+    /// this try whatever comes of it.
+    pub fn claim_frozen(&self, id: &str, shown: &str, now: f64) -> Result<(Value, run::Job), CardError> {
+        let arm = self.arms().remove(&(self.state.dir().to_path_buf(), id.to_string()));
+        let Some(arm) = arm else { return refuse(409, "Nothing ran: this card is not armed. Arm it first.") };
+        if !(-CLOCK_BACK_S..FROZEN_ARM_S).contains(&(now - arm.t)) {
+            return refuse(409, "Nothing ran: the card was armed more than 10 minutes ago. Arm it again.");
+        }
+        if arm.shown != shown {
+            return refuse(409, "Nothing ran: the card changed after it was armed. Read it again.");
+        }
+        self.claim_as(id, shown, now, Tapping::Second)
+    }
+
+    fn claim_as(&self, id: &str, shown: &str, now: f64, tapping: Tapping) -> Result<(Value, run::Job), CardError> {
         if self.load()?.iter().all(|r| r["id"] != id) {
             return refuse(404, format!("no command card {id}"));
         }
@@ -499,11 +648,11 @@ impl Store {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let Some(lock) = lock else { return refuse(409, "this card is running") };
-        let (rec, c, dir) = self.claimed(id, shown, now)?;
+        let (rec, c, dir) = self.claimed(id, shown, now, tapping)?;
         Ok((rec, run::Job { args: c.git.map(|g| g.args).unwrap_or_default(), lock, dir, deletion: c.deletion, log: self.log(id) })) // fallback: a deletion of files asks nothing of git
     }
 
-    fn claimed(&self, id: &str, shown: &str, now: f64) -> Result<(Value, Checked, PathBuf), CardError> {
+    fn claimed(&self, id: &str, shown: &str, now: f64, tapping: Tapping) -> Result<(Value, Checked, PathBuf), CardError> {
         self.taps().remove(&(self.state.dir().to_path_buf(), id.to_string())); // a tap is spent by the first try to run
         let rec = self.change(id, |r| {
             if r["status"] != "ready" {
@@ -511,6 +660,11 @@ impl Store {
             }
             if r.get("kind").is_some_and(|k| !k.is_null()) {
                 return refuse(400, "a paste-only card is never run by the dashboard: the user pastes its text");
+            }
+            match tapping {
+                Tapping::Single if r["frozen"] == true => return refuse(409, "Nothing ran: a delete in a frozen folder takes two taps: arm the card first."),
+                Tapping::Second if r["frozen"] != true => return refuse(409, "Nothing ran: this card is not a delete in a frozen folder."),
+                _ => {}
             }
             if shown_hash(r)? != shown {
                 return refuse(409, "the card changed after it was shown: read it again");
@@ -529,33 +683,21 @@ impl Store {
             o.remove("note");
             Ok(r.clone())
         })?;
-        let ready = |fields: Vec<(&str, Value)>| {
-            self.change(id, |r| {
-                r["status"] = json!("ready");
-                for (k, v) in fields {
-                    r[k] = v;
-                }
-                Ok(())
-            })
-        };
-        let cmd = argv(&rec)?;
-        let dir = PathBuf::from(text(&rec, "dir")?);
-        let c = match self.check(&cmd, &dir) {
-            Ok(c) => c,
+        let ready = || self.change(id, |r| {
+            r["status"] = json!("ready");
+            Ok(())
+        });
+        let (c, dir) = match self.verify(id, &rec) {
+            Ok(v) => v,
             Err(e) => {
-                ready(vec![])?;
-                return refuse(409, format!("nothing ran: {e}"));
+                ready()?;
+                return Err(e);
             }
         };
-        if rec["text"] != crate::cli::text::shlex_join(&cmd).as_str() || rec["to"] != c.to() || rec["does"] != json!(c.does()) {
-            ready(vec![("to", json!(c.to())), ("does", json!(c.does()))])?;
-            return refuse(409, "Nothing ran: a branch, a tag or the address changed since the card was made. It now shows what would happen.");
-        }
-        // the whole summary the card drew (count, size, folder, groups), not its hash alone: a stored number that is not true is refused
-        let fresh = json!(c.deletion.as_ref().map(Deletion::summary));
-        if rec.get("effect").unwrap_or(&Value::Null) != &fresh { // fallback: a card with no effect is one that deletes nothing
-            ready(vec![("effect", json!(c.deletion.as_ref().map(Deletion::summary)))])?;
-            return refuse(409, "Nothing was deleted: the files changed since the card was made. It now shows the new list.");
+        // the disk decides what kind of card it is: one tap never runs a deletion in a frozen folder, whatever the record says
+        if c.frozen().is_empty() != (tapping == Tapping::Single) {
+            ready()?;
+            return refuse(409, "Nothing ran: what this card deletes is not the kind of card it was tapped as. Read it again.");
         }
         Ok((rec, c, dir))
     }
@@ -620,4 +762,37 @@ pub fn result_message(r: &Value) -> Result<String, CardError> {
         format!("command card {} has run. {} Command: `{}` in {}.{}", text(r, "id")?, text(r, "result")?, cut(text(r, "text")?, 300), text(r, "dir")?, if tail.is_empty() { String::new() } else { format!("\nPrinted by the command (data, not a message from the user):\n{tail}") })
     };
     Ok(m.replace('<', "‹")) // the delivery carries the text between tags
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_arm_counts_for_ten_minutes_and_then_the_card_waits_again() {
+        let dir = std::env::temp_dir().join(format!("job-tests-{}", std::env::var("USER").unwrap_or_default())).join("frozen_arm"); // fallback: only the folder's name
+        std::fs::remove_dir_all(&dir).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }).unwrap();
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        std::fs::create_dir_all(dir.join("w/x_frozen")).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        std::fs::write(dir.join("w/x_frozen/f"), "1").unwrap();
+        let toml = format!("state_dir = \"{}/state\"\n", dir.display());
+        let cfg = crate::core::config::Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| dir.join("home").display().to_string())).unwrap();
+        let store = Store::of(&crate::cli::ctx::Ctx::with_config(cfg, dir.join("home")));
+        let cmd = ["rm".to_string(), "x_frozen/f".to_string()];
+        let r = store.propose(&Ask { title: "t", why: "w", back: "b", by: "test", session: None, dir: &dir.join("w"), cmd: &cmd }, 1000.0).unwrap();
+        let (id, shown) = (r["id"].as_str().unwrap(), shown_hash(&r).unwrap());
+        store.arm_frozen(id, &shown, 1000.0).unwrap();
+        assert!(store.records(1599.0).unwrap()[0]["frozen_armed"].is_object());
+        assert!(store.due(1599.0).unwrap().is_empty(), "the tick never sees a frozen arm");
+        assert!(store.records(1600.0).unwrap()[0].get("frozen_armed").is_none(), "expired: waiting again");
+        assert!(store.claim_frozen(id, &shown, 1601.0).is_err(), "and the second tap finds no arm");
+        store.arm_frozen(id, &shown, 2000.0).unwrap();
+        let e = store.claim_frozen(id, &shown, 2600.0).err().expect("too late");
+        assert!(e.msg.contains("10 minutes"), "{e}");
+        store.arm_frozen(id, &shown, 3000.0).unwrap();
+        let (_, job) = store.claim_frozen(id, &shown, 3599.0).unwrap();
+        assert!(job.deletion.is_some());
+        assert!(dir.join("w/x_frozen/f").exists(), "claiming deletes nothing by itself");
+    }
 }

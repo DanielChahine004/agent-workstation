@@ -105,18 +105,39 @@ pub enum Fixtures {
     InScratch,
 }
 
+/// What stands against a path.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Guard {
+    Clear,
+    /// Only this: it lies in the frozen folder named (the outermost one). A deletion there takes a card of its own kind, run by two taps.
+    Frozen(PathBuf),
+    /// No card touches it; the reason.
+    Refused(String),
+}
+
 /// [`protected`]; with [`Fixtures::InScratch`] a folder named `.git` or `.claude` is no reason. Every other reason stays.
 pub fn protected_but(p: &Path, own: &[PathBuf], fixtures: Fixtures) -> Option<String> {
+    match guard(p, own, fixtures) {
+        Guard::Clear => None,
+        Guard::Frozen(_) => Some(format!("{} is in a frozen folder", p.display())),
+        Guard::Refused(w) => Some(w),
+    }
+}
+
+/// Every part of the path is looked at: a frozen folder never hides a reason that refuses.
+pub fn guard(p: &Path, own: &[PathBuf], fixtures: Fixtures) -> Guard {
     if let Some(o) = own.iter().find(|o| p.starts_with(o) || o.starts_with(p)) {
-        return Some(format!("{} holds the workstation's own records or settings ({})", p.display(), o.display()));
+        return Guard::Refused(format!("{} holds the workstation's own records or settings ({})", p.display(), o.display()));
     }
     static SHORT: OnceLock<Regex> = OnceLock::new();
     let short = SHORT.get_or_init(|| Regex::new(r"~\d").expect("fixed pattern"));
     let parts: Vec<String> = p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+    let mut frozen = None;
     for (i, c) in parts.iter().enumerate() {
         let next = parts.get(i + 1).map(String::as_str);
         let what = if c.ends_with("frozen") && !c.ends_with("unfrozen") {
-            "is in a frozen folder"
+            frozen.get_or_insert_with(|| p.components().take(i + 1).collect::<PathBuf>());
+            continue;
         } else if c.ends_with("sealed") && !c.ends_with("unsealed") {
             "is in a sealed folder"
         } else if c == ".git" && fixtures == Fixtures::Refused {
@@ -128,9 +149,9 @@ pub fn protected_but(p: &Path, own: &[PathBuf], fixtures: Fixtures) -> Option<St
         } else {
             continue;
         };
-        return Some(format!("{} {what}", p.display()));
+        return Guard::Refused(format!("{} {what}", p.display()));
     }
-    None
+    frozen.map_or(Guard::Clear, Guard::Frozen) // fallback: no frozen part means nothing stands against it
 }
 
 /// How long a question to git or ssh may take.
@@ -370,10 +391,15 @@ pub fn check(cmd: &[String], dir: &Path, never: &[String], own: &[PathBuf]) -> R
         return refuse(400, w);
     }
     // the folder itself may hold the workstation's records (a home folder); what a deletion removes is judged file by file
-    if let Some(w) = protected(dir, &[]).or_else(|| own.iter().find(|o| dir.starts_with(o)).map(|o| format!("{} holds the workstation's own records", o.display()))) {
+    let words: Vec<&str> = cmd.iter().map(String::as_str).collect();
+    // a deletion of files may be filed from inside a frozen folder (its card takes two taps); no git command may
+    let why = match guard(dir, &[], Fixtures::Refused) {
+        Guard::Frozen(_) if matches!(words.as_slice(), ["rm", ..] | ["find", ..] | ["git", "clean", ..]) => None,
+        _ => protected(dir, &[]),
+    };
+    if let Some(w) = why.or_else(|| own.iter().find(|o| dir.starts_with(o)).map(|o| format!("{} holds the workstation's own records", o.display()))) {
         return refuse(400, w);
     }
-    let words: Vec<&str> = cmd.iter().map(String::as_str).collect();
     let (form, rest) = match words.as_slice() {
         ["rm", rest @ ..] => ("rm", rest),
         ["find", rest @ ..] => return aged(rest),

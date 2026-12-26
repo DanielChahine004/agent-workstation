@@ -1,7 +1,7 @@
 //! What a deletion deletes: listed from the disk, never from the agent's words, and then deleted from that list by the workstation itself.
 //! Neither `rm` nor `git clean` runs, so nothing can go that the card did not list, however those programs would read the command.
 
-use super::rules::{git, hidden_text, protected_but, Age, Fixtures, Form};
+use super::rules::{git, guard, hidden_text, Age, Fixtures, Form, Guard};
 use super::{refuse, CardError};
 use crate::gocard::sha256;
 use serde_json::{json, Value};
@@ -56,6 +56,42 @@ impl Entry {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Deletion {
     pub entries: Vec<Entry>,
+    /// The frozen folders that hold a listed entry, in path order; empty for a normal deletion.
+    pub frozen: Vec<FrozenFolder>,
+}
+
+/// A frozen folder a deletion touches, measured whole (not only what goes).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FrozenFolder {
+    pub path: PathBuf,
+    /// The sum of the lengths of everything in it that is not a folder.
+    pub bytes: u64,
+    pub files: u64,
+}
+
+impl FrozenFolder {
+    fn measure(root: &Path) -> Result<FrozenFolder, CardError> {
+        let mut out = FrozenFolder { path: root.into(), bytes: 0, files: 0 };
+        let mut todo = vec![root.to_path_buf()];
+        let mut looked = 0usize;
+        while let Some(p) = todo.pop() {
+            let bad = |e: std::io::Error| CardError::new(400, format!("cannot measure the frozen folder {}: {}: {e}", root.display(), p.display()));
+            looked += 1;
+            if looked + todo.len() > LOOKED_MAX {
+                return refuse(400, format!("the frozen folder {} holds more than {LOOKED_MAX} files and folders, too many to measure", root.display()));
+            }
+            let m = p.symlink_metadata().map_err(bad)?;
+            if m.is_dir() {
+                for n in std::fs::read_dir(&p).map_err(bad)? {
+                    todo.push(n.map_err(bad)?.path());
+                }
+            } else {
+                out.files += 1;
+                out.bytes += m.len();
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// How a deletion went.
@@ -178,7 +214,7 @@ fn walk(root: &Path, own: &[PathBuf], take: Take, out: &mut Vec<Entry>) -> Resul
         if take.older.is_some() && looked + todo.len() > LOOKED_MAX {
             return refuse(400, format!("the folder holds more than {LOOKED_MAX} files and folders: name a smaller one"));
         }
-        if let Some(w) = protected_but(&p, own, take.fixtures) {
+        if let Guard::Refused(w) = guard(&p, own, take.fixtures) {
             return refuse(400, format!("nothing may be deleted there: {w}"));
         }
         if p.to_str().is_none_or(hidden_text) {
@@ -304,7 +340,13 @@ pub fn of(form: &Form, dir: &Path, keep: &[PathBuf], own: &[PathBuf], scratch: &
             e.bytes = 0;
         }
     }
-    Ok(Some(Deletion { entries }))
+    // the rules, not the filer, decide that a deletion is a frozen one: from the paths that go
+    let roots: std::collections::BTreeSet<PathBuf> = entries.iter().filter_map(|e| match guard(&e.path, own, Fixtures::InScratch) {
+        Guard::Frozen(f) => Some(f),
+        _ => None,
+    }).collect();
+    let frozen = roots.iter().map(|r| FrozenFolder::measure(r)).collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(Deletion { entries, frozen }))
 }
 
 fn rm_roots(paths: &[String], deep: bool, dir: &Path) -> Result<Vec<PathBuf>, CardError> {

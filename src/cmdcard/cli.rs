@@ -31,7 +31,8 @@ fn line(r: &Value) -> String {
     let end = if s("result").is_empty() { String::new() } else { format!("  {}", s("result")) };
     let kind = if r["kind"] == "paste" { format!("paste in {}", s("place")) } else { s("dir").to_string() };
     let wait = if s("when").is_empty() { String::new() } else { format!("  (waits for {}{})", s("when"), if r["armed"].is_object() { ", tapped" } else { "" }) };
-    format!("{}  {:9} {}  [{kind}] {}{wait}{end}", s("id"), s("status"), s("title"), s("text").replace('\n', " ; "))
+    let frozen = if r["frozen"] == true { if r["frozen_armed"].is_object() { "  FROZEN, armed" } else { "  FROZEN" } } else { "" };
+    format!("{}  {:9} {}  [{kind}] {}{frozen}{wait}{end}", s("id"), s("status"), s("title"), s("text").replace('\n', " ; "))
 }
 
 pub fn cmd_command(ctx: &Ctx, args: &[String]) -> Res<i32> {
@@ -77,6 +78,14 @@ pub fn cmd_command(ctx: &Ctx, args: &[String]) -> Res<i32> {
                         println!("  {}", d.as_str().expect("each line is text"));
                     }
                 }
+            }
+            if r["frozen"] == true {
+                // fallback: a frozen card always lists its folders; an empty list prints no lines
+                for f in r["folders"].as_array().into_iter().flatten() {
+                    println!("FROZEN folder {}: {} files, {}", f["path"].as_str().expect("a folder has a path"), f["files"], super::run::size(f["bytes"].as_u64().expect("a folder has a size")));
+                }
+                println!("Nothing has run. The user arms it, then taps \"Delete from frozen folder\" on the dashboard's At the desk view; you then get its result.");
+                return Ok(0);
             }
             if r["when"].as_str().is_some_and(|w| !w.is_empty()) {
                 println!("It waits for {}: the user's tap while jobs run makes it run by itself once none does.", r["when"].as_str().expect("checked"));
