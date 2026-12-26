@@ -850,6 +850,26 @@ fn a_slow_nvidia_smi_leaves_the_status_up_and_names_the_cause() {
 }
 
 #[test]
+fn the_status_holds_one_disk_warning_while_a_disk_is_under_the_line() {
+    let free = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("disk_warn_free");
+    std::fs::write(&free, "54G").unwrap();
+    let path = free.display().to_string();
+    let fx = Fx::with_env("disk_warn", |_| {}, &[("JOB_DISK_WARN", "55G"), ("JOBRS_TEST_FREE", path.as_str())]);
+    let st = fx.status_until("the warning", |st| st["machine"]["disks"]["warned"].is_array());
+    let disks = &st["machine"]["disks"];
+    assert_eq!(disks["warn"], 59_055_800_320u64);
+    assert_eq!(disks["warned"].as_array().unwrap().len(), 1, "{disks}");
+    assert_eq!(disks["warned"][0]["notice"], "The test disk has 54.0 GB free (line 55 GB). Free some space.");
+    let at = disks["warned"][0]["warned_at"].as_f64().unwrap();
+    // above the line: gone by itself; back under before line + 5 GB: the same crossing
+    std::fs::write(&free, "56G").unwrap();
+    fx.status_until("cleared", |st| st["machine"]["disks"].get("warned").is_none());
+    std::fs::write(&free, "53G").unwrap();
+    let st = fx.status_until("shown again", |st| st["machine"]["disks"]["warned"].is_array());
+    assert_eq!(st["machine"]["disks"]["warned"][0]["warned_at"].as_f64().unwrap(), at);
+}
+
+#[test]
 fn a_good_gpu_reading_is_reused_while_nvidia_smi_is_slow() {
     let (dir, path) = fake_smi("stale", "good");
     let fx = Fx::with_env("smi_stale", |_| {}, &[("PATH", path.as_str())]);

@@ -13,9 +13,38 @@ use std::path::{Component, Path};
 /// The record key of `--force-disk`.
 pub const FORCE_KEY: &str = "force_disk";
 
+/// Which disk a reading is of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// A Windows drive under `<mnt>`, by its upper-case letter.
+    Drive(char),
+    /// The WSL virtual disk (`/`).
+    Wsl,
+    /// The file system holding the named thing.
+    Holding(&'static str),
+    /// The free space a test states.
+    Test,
+}
+
+impl Place {
+    pub fn name(&self) -> String {
+        match self {
+            Place::Drive(l) => format!("drive {l}:"),
+            Place::Wsl => "the WSL disk".into(),
+            Place::Holding(what) => format!("the disk holding {what}"),
+            Place::Test => "the test disk".into(),
+        }
+    }
+
+    fn free(self, free: u64) -> Free {
+        Free { name: self.name(), at: self, free }
+    }
+}
+
 /// One disk's free space in bytes, under the name a refusal gives it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Free {
+    pub at: Place,
     pub name: String,
     pub free: u64,
 }
@@ -57,7 +86,7 @@ pub fn low(cfg: &Config, job_dir: &Path) -> Result<Option<Low>> {
     let disks = match &cfg.test_free {
         Some(file) => {
             let text = std::fs::read_to_string(file).map_err(|e| Error::io("read", file, e))?;
-            vec![Free { name: "the test disk".into(), free: parse_size(&text)? }]
+            vec![Place::Test.free(parse_size(&text)?)]
         }
         None => read(cfg, job_dir, under_wsl()?, Path::new("/mnt"))?,
     };
@@ -79,7 +108,7 @@ pub fn on_machine(rec: &JobRecord) -> bool {
     rec.str("on").is_some_and(|o| !o.is_empty())
 }
 
-fn under_wsl() -> Result<bool> {
+pub(crate) fn under_wsl() -> Result<bool> {
     let p = Path::new("/proc/sys/kernel/osrelease");
     match std::fs::read_to_string(p) {
         Ok(t) => Ok(t.to_ascii_lowercase().contains("microsoft")),
@@ -89,17 +118,17 @@ fn under_wsl() -> Result<bool> {
     }
 }
 
-/// `drive X:` for a path on the Windows drive mounted at `<mnt>/x`.
-fn drive_name(path: &Path, mnt: &Path) -> Option<String> {
+/// The drive letter of a path on the Windows drive mounted at `<mnt>/x`.
+pub(crate) fn drive_letter(path: &Path, mnt: &Path) -> Option<char> {
     // fallback: a path that is not under `mnt` is on no Windows drive
     match path.strip_prefix(mnt).ok()?.components().next()? {
-        Component::Normal(n) if n.len() == 1 => Some(format!("drive {}:", n.to_string_lossy().to_uppercase())),
+        Component::Normal(n) if n.len() == 1 => n.to_string_lossy().chars().next().map(|c| c.to_ascii_uppercase()),
         _ => None,
     }
 }
 
 /// The free space of the disk holding `path`, or, where `path` does not exist yet, its nearest existing parent.
-fn disk_of(path: &Path, holding: &str, wsl: bool, mnt: &Path) -> Result<Free> {
+pub(crate) fn disk_of(path: &Path, holding: &'static str, wsl: bool, mnt: &Path) -> Result<Free> {
     let mut at = path;
     let stat = loop {
         match rustix::fs::statvfs(at) {
@@ -108,14 +137,14 @@ fn disk_of(path: &Path, holding: &str, wsl: bool, mnt: &Path) -> Result<Free> {
             Err(e) => return Err(Error::io("statvfs", at, e.into())),
         }
     };
-    let on_drive = if wsl { drive_name(at, mnt) } else { None };
+    let on_drive = if wsl { drive_letter(at, mnt) } else { None };
     let dev = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).map_err(|e| Error::io("stat", p, e));
-    let name = match on_drive {
-        Some(d) => d,
-        None if wsl && dev(at)? == dev(Path::new("/"))? => "the WSL disk".into(),
-        None => format!("the disk holding {holding}"),
+    let place = match on_drive {
+        Some(letter) => Place::Drive(letter),
+        None if wsl && dev(at)? == dev(Path::new("/"))? => Place::Wsl,
+        None => Place::Holding(holding),
     };
-    Ok(Free { name, free: stat.f_bavail * stat.f_frsize })
+    Ok(place.free(stat.f_bavail * stat.f_frsize))
 }
 
 /// The disks a job in `job_dir` would fill. An empty `job_dir` names no folder.
@@ -130,9 +159,10 @@ fn read(cfg: &Config, job_dir: &Path, wsl: bool, mnt: &Path) -> Result<Vec<Free>
     }
     match wsl_image(cfg, mnt) {
         (Some((image, _)), _) => {
-            let mut d = disk_of(&image, "the WSL disk file", wsl, mnt)?;
-            d.name = drive_name(&image, mnt).unwrap_or_else(|| "the disk holding the WSL disk file".into()); // fallback: a configured image outside /mnt has no drive letter
-            disks.push(d);
+            let d = disk_of(&image, "the WSL disk file", wsl, mnt)?;
+            // fallback: a configured image outside /mnt has no drive letter
+            let place = drive_letter(&image, mnt).map_or(Place::Holding("the WSL disk file"), Place::Drive);
+            disks.push(place.free(d.free));
         }
         (None, problems) => {
             let mut cause = "cannot find the WSL disk file, so its Windows drive is not checked (set `wsl_vhdx`)".to_string();
@@ -159,7 +189,7 @@ mod tests {
     }
 
     fn free(name: &str, gib: u64) -> Free {
-        Free { name: name.into(), free: gib << 30 }
+        Free { at: Place::Test, name: name.into(), free: gib << 30 }
     }
 
     #[test]

@@ -204,7 +204,12 @@ impl Sampler {
         m.insert("jobs_mem".into(), jobs_mem);
         m.insert("jobs_cap".into(), json!(jobs_cap));
         m.insert("psi_full".into(), psi_full()?);
-        m.insert("disks".into(), self.storage.disks_block(&disks)?);
+        let mut block = self.storage.disks_block(&disks)?;
+        let warned = self.storage.disk_warnings(&disks, now)?;
+        if !warned.is_empty() {
+            block["warned"] = json!(warned);
+        }
+        m.insert("disks".into(), block);
         v.insert("gpu_users".into(), Value::Array(gpu_users.iter().map(GpuUser::to_json).collect()));
         if let Some(e) = gpu_users_error {
             v.insert("gpu_users_error".into(), json!(e)); // not in Python's status: present only while `nvidia-smi` fails

@@ -1,0 +1,275 @@
+//! The disk warning (`disk_warn`): when the free space of a disk crosses under the line the user is told once, then not again until
+//! that disk has had more than the line plus [`REARM_GAP`] free. The disks are the floor's (`run::diskfloor`) less a job's folder:
+//! the one holding the state folder and, under WSL, the Windows drive holding the WSL disk file.
+//!
+//! Flow: the dashboard server's sample -> [`watched`] (from its disks reading) -> [`step`] against `disk_warn.json` of the state
+//! folder -> `machine.disks.warned` of the status -> the push add-on sends each once (`push::notify`). Nothing dismisses a warning:
+//! it leaves the list when the disk is back above the line.
+
+use super::diskfloor::{disk_of, drive_letter, under_wsl, Place};
+use super::preflight::Disks;
+use crate::core::config::Config;
+use crate::core::state::{is_shadow, write_atomic, Mode};
+use crate::core::units::parse_size;
+use crate::core::{fallback, Error, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Above the line by more than this, a disk is warned of anew at its next crossing.
+pub const REARM_GAP: u64 = 5 << 30;
+/// In the state folder.
+pub const FILE: &str = "disk_warn.json";
+
+/// The WSL disk file on the watched drive.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image {
+    pub bytes: u64,
+    pub path: PathBuf,
+}
+
+/// One watched disk as last read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Watched {
+    pub at: Place,
+    pub free: u64,
+    pub image: Option<Image>,
+}
+
+/// A warning given: when the disk crossed the line, and the words.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Given {
+    pub warned_at: f64,
+    pub notice: String,
+}
+
+/// A warning that stands: its disk is not back above the line.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Raised {
+    pub disk: String,
+    pub warned_at: f64,
+    pub notice: String,
+}
+
+/// The disks warned of and not yet armed again, by [`key`].
+pub type Book = BTreeMap<String, Given>;
+
+/// `C:` as the status volumes name a drive.
+fn key(at: &Place) -> String {
+    match at {
+        Place::Drive(l) => format!("{l}:"),
+        other => other.name(),
+    }
+}
+
+/// Bytes as GB of 2^30 with one decimal, rounded down so that a disk under the line never reads as the line.
+fn gb(b: u64) -> String {
+    format!("{:.1}", ((b as f64 / (1u64 << 30) as f64) * 10.0).floor() / 10.0)
+}
+
+fn notice(line: u64, d: &Watched) -> String {
+    let name = key(&d.at);
+    let mut chars = name.chars();
+    let name: String = chars.next().into_iter().flat_map(char::to_uppercase).chain(chars).collect();
+    let line = gb(line);
+    let head = format!("{name} has {} GB free (line {} GB).", gb(d.free), line.strip_suffix(".0").unwrap_or(&line)); // fallback: a line that is no whole number keeps its decimal
+    match &d.image {
+        Some(i) => format!("{head} The Linux disk file is {:.0} GB. Pick a time to compact it.\n{}", i.bytes as f64 / (1u64 << 30) as f64, i.path.display()),
+        None => format!("{head} Free some space."),
+    }
+}
+
+/// One look at `disks`: the crossings are written into `book` and re-armed disks leave it. Returns the warnings that stand, and
+/// whether `book` changed. A disk that is not in `disks` (it could not be read) keeps its state.
+pub fn step(line: u64, book: &mut Book, disks: &[Watched], now: f64) -> (Vec<Raised>, bool) {
+    let mut changed = false;
+    for d in disks {
+        let k = key(&d.at);
+        if d.free > line.saturating_add(REARM_GAP) {
+            changed |= book.remove(&k).is_some();
+        } else if d.free < line && !book.contains_key(&k) {
+            book.insert(k, Given { warned_at: now, notice: notice(line, d) });
+            changed = true;
+        }
+    }
+    let above = |k: &str| disks.iter().any(|d| key(&d.at) == k && d.free >= line);
+    let standing = book.iter().filter(|(k, _)| !above(k)).map(|(k, g)| Raised { disk: k.clone(), warned_at: g.warned_at, notice: g.notice.clone() }).collect();
+    (standing, changed)
+}
+
+/// The watched disks, from the server's reading of them (no second search for the disk file, no second look at its drive).
+fn watched_in(cfg: &Config, disks: &Disks, wsl: bool, mnt: &Path) -> Result<Vec<Watched>> {
+    let state = disk_of(&cfg.state_dir, "the state folder", wsl, mnt)?;
+    let mut out = vec![Watched { at: state.at, free: state.free, image: None }];
+    if !wsl {
+        return Ok(out);
+    }
+    let (Some(path), Some(bytes)) = (&disks.wsl.image_path, disks.wsl.image) else {
+        let cause = "cannot find the WSL disk file, so its Windows drive is not watched (set `wsl_vhdx`)";
+        fallback::used_once(&mnt.display().to_string(), "disk warning", cause, "the state folder's disk only");
+        return Ok(out);
+    };
+    let (at, free) = match drive_letter(path, mnt) {
+        // a drive that could not be read is in the reading's `unreadable`, and keeps its state
+        Some(l) => match disks.volumes.iter().find(|v| v.name == format!("{l}:")) {
+            Some(v) => (Place::Drive(l), v.free),
+            None => return Ok(out),
+        },
+        None => (Place::Holding("the WSL disk file"), disk_of(path, "the WSL disk file", wsl, mnt)?.free),
+    };
+    out.retain(|d| d.at != at);
+    out.push(Watched { at, free, image: Some(Image { bytes, path: path.clone() }) });
+    Ok(out)
+}
+
+fn watched(cfg: &Config, disks: &Disks) -> Result<Vec<Watched>> {
+    if let Some(file) = &cfg.test_free {
+        let text = std::fs::read_to_string(file).map_err(|e| Error::io("read", file, e))?;
+        return Ok(vec![Watched { at: Place::Test, free: parse_size(&text)?, image: None }]);
+    }
+    watched_in(cfg, disks, under_wsl()?, Path::new("/mnt"))
+}
+
+fn load(path: &Path) -> Result<Book> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Book::new()),
+        Err(e) => return Err(Error::io("read", path, e)),
+    };
+    serde_json::from_str(&text).map_err(|e| Error::Other(format!("{}: {e} (remove the file to start again)", path.display())))
+}
+
+/// The warnings that stand now, with the crossings recorded. A line of 0 reads and writes nothing; a shadow server writes nothing.
+pub fn check(cfg: &Config, disks: &Disks, now: f64) -> Result<Vec<Raised>> {
+    let line = cfg.disk_warn.bytes();
+    if line == 0 {
+        return Ok(Vec::new());
+    }
+    let path = cfg.state_dir.join(FILE);
+    let mut book = load(&path)?;
+    let (standing, changed) = step(line, &mut book, &watched(cfg, disks)?, now);
+    if changed && !is_shadow() {
+        write_atomic(&path, serde_json::to_string(&book).expect("JSON serialises").as_bytes(), Mode::Default)?;
+    }
+    Ok(standing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::testutil::scratch;
+    use crate::run::preflight::{Volume, Wsl};
+
+    const G: u64 = 1 << 30;
+    const LINE: u64 = 55 * G;
+
+    fn drive_c(free: u64) -> Vec<Watched> {
+        vec![Watched { at: Place::Drive('C'), free, image: Some(Image { bytes: 566 * G, path: "/mnt/c/Users/u/ext4.vhdx".into() }) }]
+    }
+
+    const TEXT: &str = "C: has 54.2 GB free (line 55 GB). The Linux disk file is 566 GB. Pick a time to compact it.\n/mnt/c/Users/u/ext4.vhdx";
+
+    // 54.2 GB
+    const LOW: u64 = 58_197_000_000;
+
+    #[test]
+    fn a_crossing_raises_one_notice_and_ten_looks_under_the_line_no_more() {
+        let mut book = Book::new();
+        assert_eq!(step(LINE, &mut book, &drive_c(100 * G), 1.0), (vec![], false));
+        assert_eq!(step(LINE, &mut book, &drive_c(LINE), 2.0), (vec![], false), "at the line is not below it");
+        let (standing, changed) = step(LINE, &mut book, &drive_c(LOW), 3.0);
+        assert!(changed);
+        assert_eq!(standing, [Raised { disk: "C:".into(), warned_at: 3.0, notice: TEXT.into() }]);
+        for i in 0..10 {
+            let (again, changed) = step(LINE, &mut book, &drive_c(LOW - u64::from(i as u32) * G), 4.0 + f64::from(i));
+            assert_eq!((again, changed), (standing.clone(), false), "look {i}");
+        }
+        assert_eq!(step(LINE, &mut book, &[], 20.0), (standing, false), "a disk that cannot be read keeps its warning");
+    }
+
+    #[test]
+    fn it_clears_above_the_line_and_is_armed_again_only_above_the_line_plus_5g() {
+        let mut book = Book::new();
+        step(LINE, &mut book, &drive_c(LOW), 1.0);
+        assert_eq!(step(LINE, &mut book, &drive_c(60 * G), 2.0), (vec![], false), "line + 5 GB exactly does not arm");
+        assert_eq!(step(LINE, &mut book, &drive_c(LOW), 3.0).0[0].warned_at, 1.0, "the same crossing");
+        assert_eq!(step(LINE, &mut book, &drive_c(60 * G + 1), 4.0), (vec![], true));
+        assert_eq!(step(LINE, &mut book, &drive_c(LOW), 5.0).0[0].warned_at, 5.0, "a second notice");
+    }
+
+    #[test]
+    fn a_disk_with_no_disk_file_is_told_to_free_space() {
+        let d = [Watched { at: Place::Wsl, free: 3 * G + G / 2, image: None }];
+        assert_eq!(step(LINE, &mut Book::new(), &d, 1.0).0[0].notice, "The WSL disk has 3.5 GB free (line 55 GB). Free some space.");
+    }
+
+    fn cfg(dir: &Path, extra: &[(&str, &str)]) -> Config {
+        Config::parse(None, "test", &|k| match k {
+            "HOME" => Some(dir.display().to_string()),
+            "JOBS_STATE" => Some(dir.join("state").display().to_string()),
+            _ => extra.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()),
+        })
+        .unwrap()
+    }
+
+    fn no_disks() -> Disks {
+        Disks { volumes: vec![], unreadable: vec![], image_problems: vec![], wsl: Wsl { used: 0, total: 0, free: 0, image: None, image_drive: None, image_path: None } }
+    }
+
+    #[test]
+    fn a_restart_between_looks_does_not_repeat_the_notice() {
+        let d = scratch("warn_restart");
+        std::fs::create_dir_all(d.join("state")).unwrap();
+        let free = d.join("free");
+        std::fs::write(&free, "54G").unwrap();
+        let env = [("JOBRS_TEST_UNITS", "1"), ("JOBRS_TEST_FREE", free.to_str().unwrap())];
+        let first = check(&cfg(&d, &env), &no_disks(), 10.0).unwrap();
+        assert_eq!(first.len(), 1);
+        // a new config and no memory of the first look: only the state file
+        assert_eq!(check(&cfg(&d, &env), &no_disks(), 99.0).unwrap(), first);
+        std::fs::write(d.join("state").join(FILE), "nonsense").unwrap();
+        let e = check(&cfg(&d, &env), &no_disks(), 100.0).unwrap_err().to_string();
+        assert!(e.contains(FILE), "{e}");
+    }
+
+    #[test]
+    fn a_line_of_0_reads_and_writes_nothing() {
+        let d = scratch("warn_off");
+        let c = cfg(&d, &[("JOB_DISK_WARN", "0"), ("JOBRS_TEST_UNITS", "1"), ("JOBRS_TEST_FREE", "/no/such/file")]);
+        assert_eq!(check(&c, &no_disks(), 1.0).unwrap(), vec![]);
+        assert!(!d.join("state").join(FILE).exists());
+    }
+
+    #[test]
+    fn under_wsl_the_drive_of_the_disk_file_is_watched_with_the_volumes_free_space() {
+        let d = scratch("warn_image");
+        let path = d.join("mnt/q/x/ext4.vhdx");
+        let mut disks = no_disks();
+        disks.volumes = vec![Volume { name: "Q:".into(), total: 900 * G, free: 41 * G }];
+        disks.wsl.image = Some(566 * G);
+        disks.wsl.image_path = Some(path.clone());
+        let got = watched_in(&cfg(&d, &[]), &disks, true, &d.join("mnt")).unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[1], Watched { at: Place::Drive('Q'), free: 41 * G, image: Some(Image { bytes: 566 * G, path }) });
+        assert_eq!(watched_in(&cfg(&d, &[]), &disks, false, &d.join("mnt")).unwrap().len(), 1);
+    }
+
+    /// The dry run against this machine's disks: prints, sends nothing, writes nothing.
+    /// `cargo test --lib -- --ignored --nocapture dry_run_on_this_machine`
+    #[test]
+    #[ignore = "reads the real disks; run by hand"]
+    fn dry_run_on_this_machine() {
+        let cfg = Config::load().unwrap();
+        let disks = crate::run::preflight::read_disks(&cfg).unwrap();
+        let seen = watched(&cfg, &disks).unwrap();
+        let line = cfg.disk_warn.bytes();
+        for d in &seen {
+            println!("watched: {} free {} GB, image {:?}", key(&d.at), gb(d.free), d.image);
+        }
+        println!("line {} GB; would send now: {:#?}", gb(line), step(line, &mut Book::new(), &seen, 0.0).0);
+        for d in seen.iter().filter(|d| d.image.is_some()) {
+            println!("text at today's numbers if the line were crossed: {}", notice(line, d));
+        }
+    }
+}

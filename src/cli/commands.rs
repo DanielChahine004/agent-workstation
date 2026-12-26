@@ -253,6 +253,11 @@ pub fn cmd_top(ctx: &Ctx) -> Res<i32> {
     if let Some(e) = &m.gpu_error {
         println!("GPU not read: {e}");
     }
+    let (floor, warn) = (ctx.cfg.disk_floor.bytes(), ctx.cfg.disk_warn.bytes());
+    if floor != 0 || warn != 0 {
+        let size = |n: u64| if n == 0 { "off".to_string() } else { fmt_bytes(Some(n as f64)) };
+        println!("Disk floor {}, warning line {} (free space)", size(floor), size(warn));
+    }
     println!("\n{:<24} {:>7} {:>6} {:>6} {:>6} {:>7} {:>9}", "PROJECT", "RUNNING", "QUEUED", "PAUSED", "CORES", "MEM", "UNMANAGED");
     for p in &st.projects {
         println!(

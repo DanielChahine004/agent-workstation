@@ -160,7 +160,7 @@ def clean_env(state):
                                                          or k.startswith("COMPAT_") or k == "CLAUDE_CODE_SESSION_ID")}
     # the owner's own config (a lockout key, say) must not change what is compared: a config file that does not exist
     env.update(JOBS_STATE=str(state), JOB_CONFIG=str(state / "no-config.toml"), JOB_BY="compat", PYTHONWARNINGS="ignore", TZ="UTC", LC_ALL="C.UTF-8",
-               COLUMNS="100", JOB_DISK_FLOOR="0")  # a full disk here must not change what is compared
+               COLUMNS="100", JOB_DISK_FLOOR="0", JOB_DISK_WARN="0")  # a full disk here must not change what is compared
     return env
 
 

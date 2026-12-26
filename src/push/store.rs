@@ -4,6 +4,7 @@
 
 use super::crypto::{self, Vapid};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -12,6 +13,8 @@ pub const KINDS: [&str; 11] = ["finished", "needs_you", "job", "idle", "collisio
 pub struct Store {
     pub dir: PathBuf,
     subs: Mutex<Vec<Value>>,
+    /// Disk -> the `warned_at` of the low-disk notice last pushed for it (`disk_sent.json`), so a restart repeats none.
+    disk_sent: Mutex<BTreeMap<String, f64>>,
 }
 
 fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
@@ -122,7 +125,9 @@ impl Store {
                 return Err(format!("{}: a subscription has no endpoint or keys: {s}", dir.join("subs.json").display()));
             }
         }
-        Ok(Store { dir: dir.to_path_buf(), subs: Mutex::new(subs) })
+        let path = dir.join("disk_sent.json");
+        let disk_sent = if path.exists() { serde_json::from_value(read_json(&path)?).map_err(|e| format!("{}: {e}", path.display()))? } else { BTreeMap::new() };
+        Ok(Store { dir: dir.to_path_buf(), subs: Mutex::new(subs), disk_sent: Mutex::new(disk_sent) })
     }
 
     pub fn vapid(&self) -> Result<Vapid, String> {
@@ -146,6 +151,17 @@ impl Store {
 
     pub fn get(&self, endpoint: &str) -> Option<Value> {
         self.lock().iter().find(|s| s["endpoint"] == endpoint).cloned()
+    }
+
+    pub fn disk_sent(&self, disk: &str) -> Option<f64> {
+        self.disk_sent.lock().expect("disk marks lock").get(disk).copied()
+    }
+
+    /// Kept in memory even when the file cannot be written, so this process still repeats nothing.
+    pub fn mark_disk_sent(&self, disk: &str, warned_at: f64) -> Result<(), String> {
+        let mut m = self.disk_sent.lock().expect("disk marks lock");
+        m.insert(disk.to_string(), warned_at);
+        write_atomic(&self.dir.join("disk_sent.json"), &serde_json::to_string(&*m).expect("JSON serialises"))
     }
 
     pub fn count(&self) -> usize {

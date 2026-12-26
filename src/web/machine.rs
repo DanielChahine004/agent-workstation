@@ -15,6 +15,7 @@ use crate::core::config::Config;
 use crate::core::fallback;
 use crate::core::state::{is_shadow, write_atomic, Mode, State};
 use crate::core::{when, Error, Result};
+use crate::run::diskwarn;
 use crate::run::preflight::{read_disks, Disks};
 use crate::run::proc;
 use serde_json::{json, Map, Value};
@@ -430,6 +431,7 @@ impl Storage {
             "breakdown": null,
             "scans": self.windu_status()?,
             "floor": self.cfg.disk_floor.bytes(),
+            "warn": self.cfg.disk_warn.bytes(),
         });
         // what could not be read is named, as Python has no such keys they appear only when there is something to say
         if !d.unreadable.is_empty() {
@@ -448,6 +450,11 @@ impl Storage {
             }
         }
         Ok(block)
+    }
+
+    /// The raised low-disk notices (`run::diskwarn`): each disk's crossing is recorded in the state folder, once.
+    pub fn disk_warnings(&self, d: &Disks, now: f64) -> Result<Vec<diskwarn::Raised>> {
+        diskwarn::check(&self.cfg, d, now)
     }
 
     // ------------------------------------------------------------ du
@@ -1145,7 +1152,7 @@ mod tests {
             b,
             json!({"volumes": [{"name": "C:", "total": 500 * GIB, "free": 100 * GIB}],
                    "wsl": {"used": 100 * GIB, "total": 300 * GIB, "free": 200 * GIB, "image": 400, "image_drive": "C:", "image_path": "/mnt/c/Users/u/ext4.vhdx"},
-                   "breakdown": null, "scans": {}, "floor": 16_106_127_360u64})
+                   "breakdown": null, "scans": {}, "floor": 16_106_127_360u64, "warn": 59_055_800_320u64})
         );
         let mut d = (*disks(1)).clone();
         d.wsl.image = None;

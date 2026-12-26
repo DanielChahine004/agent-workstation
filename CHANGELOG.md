@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The phone is told once when a disk has less than `disk_warn` free (default `55G`, `0` off; above `disk_floor`): for the drive holding the WSL disk file, with that file's size. `job top` shows the line.
 - A job is refused, with the disk and its free space, while a disk it would fill has less than `disk_floor` free (default `15G`, `0` off); a waiting job waits and says why. `--force-disk` lets one job through.
 - `--disk` and the config's `mem_cap` refuse a number with no unit under 16 MB, as `--mem` does.
 

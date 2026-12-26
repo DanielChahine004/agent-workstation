@@ -196,6 +196,7 @@ impl Notifier {
         self.step_core(st, now);
         self.step_memory(&st["machine"], now);
         self.step_memguard(list(st, "jobs"), now);
+        self.step_disks(list(&st["machine"]["disks"], "warned"), now);
         self.step_questions(list(st, "agents"), st.get("t").and_then(Value::as_f64).unwrap_or(now), now);   // fallback: a sample with no time is stamped with the clock
         self.step_sched(list(st, "scheduled"), now);
         self.step_compactions(list(st, "agents"), now);
@@ -347,6 +348,31 @@ impl Notifier {
             }
         }
         self.mg_primed = true;
+    }
+
+    /// The low-disk notices of `machine.disks.warned` (`run::diskwarn`), one push per crossing. No priming and no rate limit: the
+    /// server raises each once, and the mark on disk says which went out; with nobody to tell (none subscribed, all snoozed) it
+    /// is tried again at the next sample.
+    fn step_disks(&mut self, warned: &[Value], now: f64) {
+        for w in warned {
+            let (disk, Some(at), body) = (text(w, "disk"), w.get("warned_at").and_then(Value::as_f64), text(w, "notice")) else {
+                eprintln!("push: a disk warning with no warned_at, not sent: {w}");
+                continue;
+            };
+            if self.store.disk_sent(disk) == Some(at) {
+                continue;
+            }
+            // the kind "job", as the memory alert: every subscribed device has it
+            let subs = self.store.targets("job", now);
+            if subs.is_empty() {
+                continue;
+            }
+            let payload = make_payload("Disk space low", body, &format!("disk-{disk}"), "disk", "/", None, None);
+            self.out.push(Msg { subs, payload, urgency: "normal" });
+            if let Err(e) = self.store.mark_disk_sent(disk, at) {
+                eprintln!("push: {e}: the disk notice may be sent again after a restart");
+            }
+        }
     }
 
     fn step_questions(&mut self, agents: &[Value], t: f64, now: f64) {

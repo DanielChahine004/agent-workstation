@@ -4,7 +4,7 @@
 //! defaults; an unknown key or a bad value is an error that names the key. An empty environment variable counts as unset.
 
 use super::state::State;
-use super::units::{parse_size, typed_size, DiskFloor};
+use super::units::{fmt_bytes, parse_size, typed_size, DiskFloor, DiskWarn};
 use super::{Error, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,8 @@ pub struct Config {
     pub mem_cap_set: Option<u64>,
     /// No job is accepted or started while a disk it would fill has less free than this (`disk_floor`; `run::diskfloor`).
     pub disk_floor: DiskFloor,
+    /// Under this much free the user is told once (`disk_warn`; `run::diskwarn`); 0 = off, else above `disk_floor`.
+    pub disk_warn: DiskWarn,
     /// Tests only (`JOBRS_TEST_FREE`, read where `JOBRS_TEST_UNITS` is set): a file that says what the disk floor finds free.
     pub test_free: Option<PathBuf>,
     pub project_roots: Vec<PathBuf>,
@@ -168,6 +170,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("reserve_threads", "JOB_RESERVE", Kind::U32),
     ("mem_cap", "JOBS_MEM_CAP", Kind::Size),
     ("disk_floor", "JOB_DISK_FLOOR", Kind::Size),
+    ("disk_warn", "JOB_DISK_WARN", Kind::Size),
     ("project_roots", "JOB_PROJECT_ROOTS", Kind::PathList),
     ("opt_root", "JOBS_OPT", Kind::Path),
     ("win_code", "JOBS_WIN_CODE", Kind::Path),
@@ -356,6 +359,14 @@ impl Config {
         let t = Typed { raw, home: &home };
         let LoopTable { models: loop_models, challenger: loop_challenger, concerns: loop_concerns, deny_read: loop_deny_read } = loop_table(&table, &home, file_name)?;
 
+        // fallback: optional config key: absent means its documented default (15G)
+        let disk_floor = t.floor("disk_floor")?.unwrap_or(DiskFloor::DEFAULT);
+        // fallback: optional config key: absent means its documented default (55G)
+        let disk_warn = t.warn("disk_warn")?.unwrap_or(DiskWarn::DEFAULT);
+        if disk_warn.bytes() != 0 && disk_warn.bytes() <= disk_floor.bytes() {
+            let size = |n: u64| fmt_bytes(Some(n as f64));
+            return Err(Error::Config(format!("disk_warn {} is not above disk_floor {}: raise disk_warn, or set it to 0 to turn the warning off", size(disk_warn.bytes()), size(disk_floor.bytes()))));
+        }
         // fallback: optional config key: absent means its documented default
         let xdg_state = env_nonempty(env, "XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/state"));
         let claude = home.join(".claude");
@@ -374,8 +385,8 @@ impl Config {
             // fallback: optional config key: absent means its documented default
             reserve_threads: t.u32("reserve_threads", 0, u32::MAX)?.unwrap_or(2),
             mem_cap_set: t.size("mem_cap")?,
-            // fallback: optional config key: absent means its documented default (15G)
-            disk_floor: t.floor("disk_floor")?.unwrap_or(DiskFloor::DEFAULT),
+            disk_floor,
+            disk_warn,
             test_free: env_nonempty(env, "JOBRS_TEST_UNITS").and_then(|_| env_nonempty(env, "JOBRS_TEST_FREE")).map(PathBuf::from),
             // fallback: optional config key: absent means its documented default
             project_roots: t.paths("project_roots")?.unwrap_or_else(|| vec![home.join("Code")]),
@@ -674,6 +685,11 @@ impl Typed<'_> {
         let Some((s, src)) = self.size_text(key)? else { return Ok(None) };
         DiskFloor::parse(&s).map(Some).map_err(|e| Self::bad_size(key, src, &s, e))
     }
+
+    fn warn(&self, key: &str) -> Result<Option<DiskWarn>> {
+        let Some((s, src)) = self.size_text(key)? else { return Ok(None) };
+        DiskWarn::parse(&s).map(Some).map_err(|e| Self::bad_size(key, src, &s, e))
+    }
 }
 
 #[cfg(test)]
@@ -686,6 +702,20 @@ mod tests {
     }
 
     const HOME: (&str, &str) = ("HOME", "/h");
+
+    #[test]
+    fn the_disk_warning_line_is_55g_unless_set_and_must_be_above_the_floor() {
+        assert_eq!(cfg(None, &[HOME]).unwrap().disk_warn.bytes(), 59_055_800_320);
+        assert_eq!(cfg(Some("disk_warn = \"0\""), &[HOME]).unwrap().disk_warn.bytes(), 0);
+        assert_eq!(cfg(Some("disk_warn = \"20G\""), &[HOME]).unwrap().disk_warn.bytes(), 21_474_836_480);
+        let e = cfg(Some("disk_warn = 55"), &[HOME]).unwrap_err().to_string();
+        assert!(e.contains("key `disk_warn` (test.toml): disk_warn 55 is 55 bytes; write a unit, for example disk_warn 55G"), "{e}");
+        for (file, warn, floor) in [("disk_warn = \"10G\"", "10.0G", "15.0G"), ("disk_warn = \"15G\"", "15.0G", "15.0G"), ("disk_floor = \"60G\"", "55.0G", "60.0G")] {
+            let e = cfg(Some(file), &[HOME]).unwrap_err().to_string();
+            assert!(e.contains(&format!("disk_warn {warn} is not above disk_floor {floor}")), "{file}: {e}");
+        }
+        assert!(cfg(Some("disk_floor = \"60G\"\ndisk_warn = \"0\""), &[HOME]).is_ok());
+    }
 
     #[test]
     fn a_relative_state_dir_becomes_absolute() {
@@ -841,7 +871,7 @@ mod tests {
     #[test]
     fn every_key_is_in_the_table_and_the_struct_default_parses() {
         // Each key of the design table can be set from the file with a value of its kind.
-        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
+        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
                     win_code=\"/w\"\nclaude_homes=[\"/c\"]\ndesktop_sessions=\"/d\"\nroster=\"/r\"\naway_file=\"/af\"\naway_log=\"/al\"\n\
                     claude_cmd=\"cc\"\nclaude_win_exe=\"e\"\nclaude_win_cwd=\"w\"\nnudge_win_cwd=\"nw\"\nbugs_ledger_cmd=\"b\"\npython_cli=\"p q\"\ntestproof_cmd=\"t {name}\"\nupstream_owner=\"u\"\ngithub_owner=\"go\"\n\
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\

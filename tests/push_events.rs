@@ -62,3 +62,41 @@ fn nothing_goes_out_when_nobody_is_subscribed_or_everybody_snoozes() {
     }
     assert!(n.out.is_empty(), "a device that did not choose `job` is not pushed a job");
 }
+
+/// A status sample with the low-disk notices `warned`.
+fn warned(list: Value) -> Value {
+    serde_json::json!({"machine": {"disks": {"warned": list}}})
+}
+
+#[test]
+fn a_disk_warning_is_pushed_once_per_crossing_also_past_a_restart_of_the_add_on() {
+    let s = store("disk_warn");
+    let text = "C: has 54.2 GB free (line 55 GB). The Linux disk file is 566 GB. Pick a time to compact it.";
+    let one = warned(serde_json::json!([{"disk": "C:", "warned_at": 100.0, "notice": text}]));
+    let mut n = Notifier::new(Arc::clone(&s));
+    n.step(&one, 100.0); // the first sample: this notice does not wait for priming
+    assert_eq!(n.out.len(), 1);
+    assert_eq!((n.out[0].payload["title"].as_str(), n.out[0].payload["body"].as_str(), n.out[0].payload["tag"].as_str()), (Some("Disk space low"), Some(text), Some("disk-C:")));
+    n.out.clear();
+    for i in 0..10 {
+        n.step(&one, 101.0 + f64::from(i));
+    }
+    assert!(n.out.is_empty());
+    let mut n = Notifier::new(Arc::new(Store::open(&s.dir).unwrap()));
+    n.step(&one, 200.0);
+    assert!(n.out.is_empty(), "a restart repeats nothing");
+    n.step(&warned(serde_json::json!([{"disk": "C:", "warned_at": 900.0, "notice": text}])), 900.0);
+    assert_eq!(n.out.len(), 1, "a second crossing is told");
+}
+
+#[test]
+fn a_disk_warning_nobody_could_get_is_tried_again() {
+    let s = store("disk_warn_snoozed");
+    s.update("https://push.example/one", serde_json::json!({"snooze_until": 500}).as_object().unwrap()).unwrap();
+    let one = warned(serde_json::json!([{"disk": "C:", "warned_at": 100.0, "notice": "x"}]));
+    let mut n = Notifier::new(s);
+    n.step(&one, 100.0);
+    assert!(n.out.is_empty());
+    n.step(&one, 600.0);
+    assert_eq!(n.out.len(), 1);
+}

@@ -80,6 +80,27 @@ impl DiskFloor {
     }
 }
 
+/// The `disk_warn` setting in bytes: under this much free the user is told once (`run::diskwarn`); 0 turns it off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskWarn(u64);
+
+impl DiskWarn {
+    pub const DEFAULT: DiskWarn = DiskWarn(55 << 30);
+
+    /// A size with a unit, or `0`.
+    pub fn parse(s: &str) -> Result<DiskWarn> {
+        let n = parse_size(s)?;
+        if n != 0 && !has_unit(s) {
+            return Err(no_unit("disk_warn", s, n));
+        }
+        Ok(DiskWarn(n))
+    }
+
+    pub fn bytes(self) -> u64 {
+        self.0
+    }
+}
+
 /// A job's `--mem`, checked: a size of at least [`JOB_MEM_MIN`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobMem(u64);
