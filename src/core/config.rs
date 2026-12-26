@@ -879,7 +879,7 @@ mod tests {
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
                     apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\nbackfill=false\nreserve_from_history=false\n\
                     voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\n";
-        assert_eq!(KEYS.len(), 51);
+        assert_eq!(KEYS.len(), 52);
         assert!(!cfg(Some(file), &[HOME]).unwrap().reserve_from_history && cfg(None, &[HOME]).unwrap().reserve_from_history);
         assert!(!cfg(Some(file), &[HOME]).unwrap().backfill);
         assert!(cfg(None, &[HOME]).unwrap().backfill);
