@@ -15,6 +15,14 @@ echo "== no machine path in the page (item 10)"
 ! grep -rnE '/home/[h]|Users.{0,4}[h]' "$d/../../web" "$d/../../src" "$d/../../assets"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/run_smoke.XXXX")
 n=0
+# No smoke server may read this machine's disks (a nearly full drive adds a "Disk space low" item and the counts come out one
+# high), as in tests/common. Several scripts drop every JOB_ variable before starting their server, so the setting travels with
+# the job they are given: a wrapper that pins both lines unless the script sets its own (a disk-warning smoke does that).
+export JOB_DISK_WARN=0 JOB_DISK_FLOOR=0
+real=$(cd "$(dirname "$job")" && pwd)/$(basename "$job")
+job=$tmp/job
+printf '#!/bin/sh\nexport JOB_DISK_WARN="${JOB_DISK_WARN-0}" JOB_DISK_FLOOR="${JOB_DISK_FLOOR-0}"\nexec "%s" "$@"\n' "$real" > "$job"
+chmod +x "$job"
 step() {   # step TITLE COMMAND...: run one script, in the background unless SMOKE_SERIAL is set
   n=$((n + 1)); f="$tmp/$(printf %02d $n)"; printf "%s\n" "$1" > "$f.title"; shift
   if [ -n "${SMOKE_SERIAL:-}" ]; then one "$f" "$@"; else one "$f" "$@" & fi
@@ -28,7 +36,7 @@ step "== the edited page against the reference answers of every block (stub serv
 step "== the same, desktop size" "$py" "$d/page_smoke.py" --stub-page "$web" --viewport desktop
 step "== the offline copy: server stopped after one visit, the page opens and lists the apps" "$py" "$d/offline_check.py" "$job"
 step "== the Setup page at 390 px: rows drawn, no JavaScript error, the Install button runs a stub installer" "$py" "$d/setup_smoke.py" --job "$job" ${SETUP_SHOT:+--shot "$SETUP_SHOT"}
-step "== the Versions page at 390 px: lineage, forks, mode switch, scroll kept across the refresh, no JavaScript error" "$py" "$d/versions_smoke.py" --job "$job" ${VERSIONS_SHOT:+--shot "$VERSIONS_SHOT"}
+step "== the Versions page at 390 px: lineage, forks, mode switch, scroll kept across the refresh, no JavaScript error" "$py" "$d/versions_smoke.py" --job "$real" ${VERSIONS_SHOT:+--shot "$VERSIONS_SHOT"}
 step "== the voice-act card at 390 px: a waiting act shows under the pills, survives redraws, Approve runs it, no JavaScript error" "$py" "$d/voice_act_smoke.py" --job "$job" ${VOICE_ACT_SHOT:+--shot "$VOICE_ACT_SHOT"} ${VOICE_MAP_SHOT:+--shot-line "$VOICE_MAP_SHOT"}
 step "== an --on job at 390 px: the command as given, the generated script in a closed fold that stays open across redraws" "$py" "$d/oncmd_smoke.py" --job "$job" ${ONCMD_SHOTS:+--shots "$ONCMD_SHOTS"}
 step "== the scoring tag at 390 px: beside the title of a --score job on its live, held and finished cards, no JavaScript error" "$py" "$d/score_tag_smoke.py" --job "$job" ${SCORE_SHOT:+--shot "$SCORE_SHOT"}
