@@ -5398,11 +5398,13 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const rc = ev.detail.vpn && ev.detail.vpn.reconnect, last = rc && rc.last;
     if (last && last.state === "running" && !vr.posting && (!vr.run || last.run > vr.run.run)) { vr.run = last; vr.err = null; vrPoll(); }
   });
-  // The button's place, here and on the Map (map.js): empty, the button, or where the run stands. `link`: the sign-in link beside it.
+  // The button's place, here and on the Map (map.js): empty, the button, or where the run stands. `link`: with the sign-in link, beside the button, and also without one while the VPN is down.
   window.vpnReHtml = (link) => {
     const st = window.__lastStatus, v = st && st.vpn, rc = v && v.reconnect;
-    if (!rc) return "";
-    if (rc.missing) return rc.due ? `<span class="vpnre" data-vpnre>Reconnect helper not found: ${esc(rc.missing)}</span>` : "";
+    const away = link && v && v.state === "down" ? signinA(v.signin_url) : "";   // the link's own reason to be there: no button needed
+    const alone = away ? `<span class="vpnre" data-vpnre>${away}</span>` : "";
+    if (!rc) return alone;
+    if (rc.missing) return rc.due ? `<span class="vpnre" data-vpnre>Reconnect helper not found: ${esc(rc.missing)}${away}</span>` : alone;
     const r = vr.run, moot = v.state === "up" && !rc.due;   // nothing left to reconnect
     let text = "", button = rc.due;
     if (vr.posting) { text = "Connecting"; button = false; }
@@ -5418,8 +5420,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       else if (r.state === "failed") text = `Failed: ${r.error || r.do || "the helper gave no reason"}`;
       else text = "The helper has no run going";
     }
-    if (!text && !button) return "";
-    return `<span class="vpnre" data-vpnre>${text ? `<span class="vpnre-t">${esc(text)}</span>` : ""}${button ? `<button type="button" class="su-btn pri" data-vpnre-go>Reconnect</button>${link ? signinA(v.signin_url) : ""}` : ""}</span>`;
+    if (!text && !button) return alone;
+    return `<span class="vpnre" data-vpnre>${text ? `<span class="vpnre-t">${esc(text)}</span>` : ""}${button ? `<button type="button" class="su-btn pri" data-vpnre-go>Reconnect</button>` : ""}${away || (button && link ? signinA(v.signin_url) : "")}</span>`;
   };
   // the news lines' link to the button
   const vpnGoA = ' <a class="signin" href="#vpn" data-vpngo>Reconnect</a>';

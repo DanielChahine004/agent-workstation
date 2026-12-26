@@ -101,9 +101,14 @@ class Page:
         self.pg.route("**/api/cluster/nodes*", nodes(reachable))
         self.pg.goto(srv.base + at, wait_until="load")
 
+    def links(self, where="#cl-map"):
+        """How many links to the configured sign-in page are shown there."""
+        return self.pg.evaluate("(s) => [...document.querySelectorAll(s + ' a[href=\\'https://vpn.example.org/signin\\']')].filter((a) => a.getClientRects().length).length", where)
+
     def text(self, where="#cl-map"):
-        """The words in the button's place, or None when there is no such place."""
-        return self.pg.evaluate("(s) => { const e = document.querySelector(s + ' [data-vpnre]'); return e ? e.innerText.replace(/\\s+/g, ' ').trim() : null; }", where)
+        """The words in the button's place (the sign-in link's apart), or None when there is no such place."""
+        t = self.pg.evaluate("(s) => { const e = document.querySelector(s + ' [data-vpnre]'); return e ? e.innerText.replace(/\\s+/g, ' ').trim() : null; }", where)
+        return None if t is None else t.replace("Sign in to the VPN", "").strip()
 
     def button(self, where="#cl-map"):
         """The Reconnect button there, if any."""
@@ -154,8 +159,8 @@ def down_checks(br, job, tmp, errors, shots):
         p = Page(br, s, errors)
         if not p.until(lambda: p.button(), "down: button on the Map's VPN line", bad):
             return bad
-        if "Sign in to the VPN" not in (p.text() or ""):
-            bad.append(f"down: the sign-in link is not beside the button: {p.text()!r}")
+        if p.links() != 1:
+            bad.append(f"down: {p.links()} sign-in links beside the button, not 1")
         if not p.pg.evaluate("!!document.querySelector('#cl-map .cl-off [data-vpnre]')"):
             bad.append("down: the button is not on the VPN line of the not-reachable block")
         p.fits("down", bad)
@@ -177,6 +182,8 @@ def down_checks(br, job, tmp, errors, shots):
             bad.append("running: a button is still there to tap")
         if p.pg.query_selector("#cl-map [data-vpnre]"):
             p.pg.click("#cl-map [data-vpnre]")   # a second tap on the button's place
+        if p.links() != 1:
+            bad.append(f"running, VPN down: {p.links()} sign-in links on the Map, not 1")
         for _ in range(2):
             p.next_status()
             if p.text() != want:
@@ -214,7 +221,7 @@ def down_checks(br, job, tmp, errors, shots):
             route.fulfill(response=r, json=st)
 
         p.pg.route("**/api/status*", own_check_up)
-        p.until(lambda: p.text() is None and "VPN up" in p.pg.inner_text("#cl-map"), "own check up: the line says it and the handover words go", bad)
+        p.until(lambda: p.links() == 0 and p.text() is None and "VPN up" in p.pg.inner_text("#cl-map"), "own check up: the line says it and the handover words go", bad)
         p.ctx.close()
     finally:
         s.stop()
@@ -300,18 +307,42 @@ def link_checks(br, job, tmp, errors):
         p.next_status()
         p.pg.click('.mpill[data-sh="wait"]')
         p.pg.wait_for_selector("#wait-body .wrow", timeout=20000)
-        if p.pg.query_selector("[data-vpnre-go], [data-vpnre], [data-vpngo]") or p.sent:
-            bad.append("without reconnect_cmd: a button, a link or a request")
+        if p.pg.query_selector("[data-vpnre-go], [data-vpngo], #wait-body [data-vpnre]") or p.sent:
+            bad.append("without reconnect_cmd: a button, a Reconnect link or a request")
         p.ctx.close()
     finally:
         s.stop()
     return bad
 
 
+def signin_checks(br, job, tmp, errors, shots):
+    """No reconnect_cmd and no cluster job waiting: the sign-in link alone on the Map's VPN line while down, none while up."""
+    bad = []
+    for name, start, reachable, want in [("link_down", None, False, 1), ("link_down_reachable", None, True, 1), ("link_up", time.time() - 3600, False, 0), ("link_up_reachable", time.time() - 3600, True, 0)]:
+        s = Server(job, tmp, name, reconnect=False, process_start=start, jobs=False)
+        try:
+            p = Page(br, s, errors, reachable=reachable)
+            p.pg.wait_for_selector("#cl-map svg" if reachable else "#cl-map .cl-off", timeout=60000)
+            p.next_status()
+            p.until(lambda: p.links() == want, f"{name}: {want} sign-in link", bad)
+            if p.button() or p.sent:
+                bad.append(f"{name}: a button or a request")
+            if want and not reachable:
+                if not p.pg.evaluate("!!document.querySelector('#cl-map .cl-off a.signin')"):
+                    bad.append(f"{name}: the link is not on the VPN line")
+                if shots:
+                    p.pg.locator("#cl-map").screenshot(path=str(Path(shots) / "vpnlink_390.png"))
+            p.fits(name, bad)
+            p.ctx.close()
+        finally:
+            s.stop()
+    return bad
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--job", required=True)
-    ap.add_argument("--shots", help="save vpnbtn_down_390.png, vpnbtn_running_390.png and vpnbtn_connected_390.png here")
+    ap.add_argument("--shots", help="save vpnbtn_down_390.png, vpnbtn_running_390.png, vpnbtn_connected_390.png and vpnlink_390.png here")
     a = ap.parse_args()
     from playwright.sync_api import sync_playwright
     tmp = Path(tempfile.mkdtemp(prefix="vpnbtn_smoke_"))
@@ -319,7 +350,7 @@ def main():
     try:
         with sync_playwright() as p:
             br = p.chromium.launch()
-            for name, check in [("down", lambda: down_checks(br, a.job, tmp, errors, a.shots)), ("states", lambda: state_checks(br, a.job, tmp, errors)), ("links", lambda: link_checks(br, a.job, tmp, errors))]:
+            for name, check in [("down", lambda: down_checks(br, a.job, tmp, errors, a.shots)), ("states", lambda: state_checks(br, a.job, tmp, errors)), ("links", lambda: link_checks(br, a.job, tmp, errors)), ("signin", lambda: signin_checks(br, a.job, tmp, errors, a.shots))]:
                 try:
                     bad += check()
                 except Exception as e:   # a missing element is a failure of that part, named; the others still run
