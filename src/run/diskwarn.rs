@@ -14,6 +14,7 @@ use crate::core::state::{is_shadow, write_atomic, Mode};
 use crate::core::units::parse_size;
 use crate::core::{fallback, Error, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -79,6 +80,15 @@ fn notice(line: u64, d: &Watched) -> String {
     match &d.image {
         Some(i) => format!("{head} The Linux disk file is {:.0} GB. Pick a time to compact it.\n{}", i.bytes as f64 / (1u64 << 30) as f64, i.path.display()),
         None => format!("{head} Free some space."),
+    }
+}
+
+/// The warnings held by a status's `machine.disks`. The `warned` key is there only while some disk is warned of, so no key is no
+/// warning; a `warned` that is there and is not a list of warnings is an error.
+pub fn raised_in(disks: Option<&Value>) -> Result<Vec<Raised>> {
+    match disks.and_then(|d| d.get("warned")) {
+        None => Ok(Vec::new()), // fallback: none, the status format leaves `warned` out while no disk is warned
+        Some(w) => Vec::<Raised>::deserialize(w).map_err(|e| Error::Other(format!("the status's disk warnings cannot be read: {e}"))),
     }
 }
 
@@ -233,6 +243,19 @@ mod tests {
         std::fs::write(d.join("state").join(FILE), "nonsense").unwrap();
         let e = check(&cfg(&d, &env), &no_disks(), 100.0).unwrap_err().to_string();
         assert!(e.contains(FILE), "{e}");
+    }
+
+    #[test]
+    fn no_warned_key_is_no_warning_and_a_malformed_one_is_an_error() {
+        use serde_json::json;
+        assert_eq!(raised_in(None).unwrap(), vec![]);
+        assert_eq!(raised_in(Some(&json!({"warn": 1}))).unwrap(), vec![]);
+        let ok = json!({"warned": [{"disk": "C:", "warned_at": 3.0, "notice": "n"}]});
+        assert_eq!(raised_in(Some(&ok)).unwrap(), [Raised { disk: "C:".into(), warned_at: 3.0, notice: "n".into() }]);
+        for bad in [json!({"warned": null}), json!({"warned": {}}), json!({"warned": [{"disk": "C:"}]})] {
+            let e = raised_in(Some(&bad)).unwrap_err().to_string();
+            assert!(e.contains("disk warnings cannot be read"), "{bad}: {e}");
+        }
     }
 
     #[test]
