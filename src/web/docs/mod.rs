@@ -36,6 +36,7 @@ use crate::core::state::is_shadow;
 use crate::core::{fallback, Error};
 use chat::{session_name, Chat, StepIn};
 use page::Heading;
+use crate::run::diskwarn::Raised;
 use serde_json::{json, Map, Value};
 use specs::Specs;
 use std::collections::{BTreeMap, HashMap};
@@ -209,6 +210,13 @@ impl Docs {
         out.into_iter().map(Value::Object).collect()
     }
 
+    /// A standing low-disk warning (`run::diskwarn`) as a Waiting item. No session or project owns it, and `fixed`: the page gives
+    /// it no button, its id is not of the form `POST /api/waiting/<id>/done` takes, and it leaves when the warning does.
+    fn disk_item(w: &Raised) -> Value {
+        json!({"id": format!("disk:{}", w.disk), "kind": "disk", "fixed": true, "project": "", "project_label": "Disk space low",
+            "session": null, "agent": null, "open_url": null, "text": w.notice, "t": w.warned_at})
+    }
+
     /// `{session id: sorted ids of its Waiting items}` (job.py `park_waits`).
     pub fn waiting_by_session(items: &[Value]) -> BTreeMap<String, Vec<String>> {
         let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -315,12 +323,14 @@ impl Docs {
     }
 
     /// The status keys of the docs part, added to the status answer: `plan_docs_ver`, `plan_docs` (unless the page holds this version,
-    /// `pdv`), `wait_pill`, `waiting`, `spec_projects_ver`, `spec_projects` (unless `phave` is this version), `chat`.
-    pub fn add_status(&self, v: &mut Map<String, Value>, pdv: Option<&str>, phave: Option<&str>) -> Result<(), Error> {
+    /// `pdv`), `wait_pill`, `waiting` (the low-disk warnings `disks` first, so a list cut short at the end keeps them), `spec_projects_ver`,
+    /// `spec_projects` (unless `phave` is this version), `chat`.
+    pub fn add_status(&self, v: &mut Map<String, Value>, disks: &[Raised], pdv: Option<&str>, phave: Option<&str>) -> Result<(), Error> {
         let (dver, rows) = self.snapshot()?;
         let empty = vec![];
         let agents = v.get("agents").and_then(Value::as_array).unwrap_or(&empty).clone(); // fallback: a sample with no agents list has none
-        let waiting = Self::waiting_items(&rows, &agents, v.get("replaced"));
+        let mut waiting: Vec<Value> = disks.iter().map(Self::disk_item).collect();
+        waiting.extend(Self::waiting_items(&rows, &agents, v.get("replaced")));
         v.insert("plan_docs_ver".into(), json!(dver));
         v.insert("wait_pill".into(), json!(false)); // the push for a new Waiting item is switched off, as Python (WAITING_ALERTS)
         v.insert("waiting".into(), json!(waiting));

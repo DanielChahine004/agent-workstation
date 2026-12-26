@@ -3,8 +3,9 @@
 //! the one holding the state folder and, under WSL, the Windows drive holding the WSL disk file.
 //!
 //! Flow: the dashboard server's sample -> [`watched`] (from its disks reading) -> [`step`] against `disk_warn.json` of the state
-//! folder -> `machine.disks.warned` of the status -> the push add-on sends each once (`push::notify`). Nothing dismisses a warning:
-//! it leaves the list when the disk is back above the line.
+//! folder -> `machine.disks.warned` of the status -> the push add-on sends each once (`push::notify`), and each is one item of the
+//! status `waiting` list (`web::docs`; the page's Waiting on you, the phone connector). Nothing dismisses a warning: it leaves both
+//! lists when the disk is back above the line.
 
 use super::diskfloor::{disk_of, drive_letter, under_wsl, Place};
 use super::preflight::Disks;
@@ -45,7 +46,8 @@ pub struct Given {
 }
 
 /// A warning that stands: its disk is not back above the line.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Raised {
     pub disk: String,
     pub warned_at: f64,

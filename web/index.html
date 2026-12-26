@@ -5178,7 +5178,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     };
     for (const w of waitList(st)) {
       const p = slot(w.project_label || w.project, w.session, w.agent, w.open_url);
-      p.ses.get(w.session || "").rows.push({ id: w.id, text: w.text, t: w.t, pj: w.project, md: w.md }); p.n++;
+      p.ses.get(w.session || "").rows.push({ id: w.id, text: w.text, t: w.t, pj: w.project, md: w.md, fixed: w.fixed === true }); p.n++;
     }
     const oldest = (r) => Math.min(...r.map((y) => y.t || 0));
     return [...projs.values()].map((p) => ({ label: p.label, n: p.n, ses: [...p.ses.values()].map((se) => ({ ...se, rows: se.rows.sort((a, b) => a.t - b.t) })).sort((a, b) => oldest(a.rows) - oldest(b.rows)) }))
@@ -5210,7 +5210,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     const T = st.t, ok = (u) => /^https:\/\//.test(u || "");
     const html = waitModel(st).map((p) => `<article class="wproj"><h3 class="wph">${esc(p.label)}<span>${p.n}</span></h3>${p.ses.map((se) =>
       (se.name ? `<div class="wses"><span class="wsn">${esc(se.name)}</span>${ok(se.open_url) ? `<a class="aopen" href="${esc(se.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(se.name)} in Claude" title="Open in Claude"><span class="aoi">${SPARK}<span class="aol">Open in Claude</span></span></a>` : ""}</div>` : "") +
-      se.rows.map((r) => `<div class="wrow"><span class="wt">${fileInline(r.md || r.text, { proj: r.pj })}</span><span class="wa">${esc(wAge(T - r.t))}</span><button type="button" class="wdone" data-wdone="${esc(r.id)}">Done</button></div>`).join("")).join("")}</article>`).join("");
+      se.rows.map((r) => `<div class="wrow"><span class="wt">${r.fixed ? esc(r.text) : fileInline(r.md || r.text, { proj: r.pj })}</span><span class="wa">${esc(wAge(T - r.t))}</span>${r.fixed ? "" : `<button type="button" class="wdone" data-wdone="${esc(r.id)}">Done</button>`}</div>`).join("")).join("")}</article>`).join("");
     const g = waitGroups(st), n = waitCount(st), nb = g.approve.filter((r) => r.batch).length;
     const groups = wGroup("Answer", g.answer) + wGroup("Approve a plan", g.approve, nb >= 2 ? `<button type="button" class="wbatch" data-wbatch>Approve the ${nb} in-repo plans</button>` : "")
       + wGroup("Review", g.review) + wGroup("Reply or fetch", g.reply)

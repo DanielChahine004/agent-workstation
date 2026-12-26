@@ -870,6 +870,46 @@ fn the_status_holds_one_disk_warning_while_a_disk_is_under_the_line() {
 }
 
 #[test]
+fn a_disk_warning_is_one_waiting_item_that_no_route_dismisses() {
+    let free = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("disk_item_free");
+    std::fs::write(&free, "54G").unwrap();
+    let path = free.display().to_string();
+    let fx = Fx::with_env("disk_item", |_| {}, &[("JOB_DISK_WARN", "55G"), ("JOBRS_TEST_FREE", path.as_str())]);
+    let st = fx.status_until("the item", |st| st["waiting"].as_array().is_some_and(|w| !w.is_empty()));
+    // the words of the warning (the line and the free space as set above); the rest as `a waiting item` of a project's notes
+    let want = serde_json::json!([{
+        "id": "disk:the test disk", "kind": "disk", "fixed": true,
+        "project": "", "project_label": "Disk space low", "session": null, "agent": null, "open_url": null,
+        "text": "The test disk has 54.0 GB free (line 55 GB). Free some space.",
+        "t": st["machine"]["disks"]["warned"][0]["warned_at"],
+    }]);
+    assert_eq!(st["waiting"], want);
+    let held = st["static"].as_str().unwrap().to_string();
+    for i in 0..10 {
+        assert_eq!(fx.status()["waiting"], want, "poll {i}");
+    }
+    // a page that holds the disks block gets none, and still gets the item
+    let (code, body) = fx.http("GET", &format!("/api/status?have={held}"), &[]);
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["waiting"], want);
+    // every route that ticks off, answers or puts aside a waiting thing refuses it (a session, the stand-in and voice use these)
+    for (route, sent) in [
+        ("/api/waiting/disk:the%20test%20disk/done", "{}"),
+        ("/api/wait-item/disk/disk:the%20test%20disk/done", "{}"),
+        ("/api/aside", r#"{"project":"","kind":"item","id":"disk:the test disk","until":"2099-01-01"}"#),
+        ("/api/tree//step/disk:the%20test%20disk/answer", r#"{"text":"ok"}"#),
+    ] {
+        let (code, body) = fx.post_json(route, sent);
+        assert!(code >= 400, "{route}: {code} {body}");
+    }
+    // a ticked-off id of the notes' form changes nothing for it
+    assert_eq!(fx.post_json("/api/waiting/000000000000/done", "{}").0, 200);
+    assert_eq!(fx.status()["waiting"], want);
+    std::fs::write(&free, "56G").unwrap();
+    fx.status_until("the item gone", |st| st["waiting"].as_array().is_some_and(Vec::is_empty));
+}
+
+#[test]
 fn a_good_gpu_reading_is_reused_while_nvidia_smi_is_slow() {
     let (dir, path) = fake_smi("stale", "good");
     let fx = Fx::with_env("smi_stale", |_| {}, &[("PATH", path.as_str())]);

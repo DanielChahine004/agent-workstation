@@ -6,6 +6,7 @@ use super::http::{asset_reply, csrf_ok, host_ok, Out, Req};
 use super::pyurl::{py_float, py_int, py_repr, split_target};
 use super::{assets::sha1_hex, App};
 use crate::cli::ctx::{describe, Fail};
+use crate::run::diskwarn::Raised;
 use crate::cli::held::{again_job, auto_held_get, auto_held_set, auto_held_set_rush, cancel_job, Again, Force, set_needs_ok, start_job_for};
 use crate::agents::status::{agents_ver, open_questions};
 use crate::cli::status::log_progress;
@@ -203,6 +204,12 @@ fn status(app: &Arc<App>, req: &Req) -> Out {
         None => return Out::text(503, "no sample yet"),
     };
     let mut v = sample.v.clone();
+    // the low-disk warnings, read before `machine.disks` may be left out below: they are items of the `waiting` list
+    let disk_warned: Vec<Raised> = match v["machine"].get("disks").and_then(|d| d.get("warned")).map(|w| serde_json::from_value(w.clone())) {
+        Some(Ok(w)) => w,
+        Some(Err(e)) => return Out::text(500, &format!("the sample's disk warnings cannot be read: {e}")),
+        None => Vec::new(),
+    };
     // away mode and the nudge: read now, so the wait seconds and the parked ages are current
     // fallback: no agents block yet means no sessions, as Python
     let agents: Vec<Value> = v.get("agents").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -243,7 +250,7 @@ fn status(app: &Arc<App>, req: &Req) -> Out {
     v.insert("server_started".into(), json!(app.started));
     // the project docs: plans, Waiting items, spec checklists, chat (each left out when the page holds its version); read the agents
     // before the page's `ahave` leaves them out
-    if let Err(e) = app.docs.add_status(&mut v, req.param("pdv").as_deref(), req.param("phave").as_deref()) {
+    if let Err(e) = app.docs.add_status(&mut v, &disk_warned, req.param("pdv").as_deref(), req.param("phave").as_deref()) {
         return fail("status", crate::cli::ctx::Fail::Core(e));
     }
     // the agents: the open selector questions are made per request; the list is left out when the page holds this version (?ahave=)
