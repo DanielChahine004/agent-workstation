@@ -77,6 +77,52 @@ Uninstall: Settings > Apps > Installed apps > "Agent workstation (Windows helper
 folder when it runs), files and entry, and nothing else. The C runtime is built in (`.cargo/config.toml`), so no Visual C++ runtime is needed; no administrator
 right and no code signing.
 
+## VPN reconnect (`workstation-helper vpn ...`)
+**Okta is the real gate.** Everything below only opens the VPN page and presses two buttons; the user still approves the sign-in in
+Okta on the phone, and nothing here can do that for them. The helper never types into a field and never reads one's value; if the page
+shows a password field it stops and says "sign in at the PC". Passwords and cookies stay in Chrome's own profile.
+
+```
+phone / dashboard tap ─► dashboard (WSL) writes vpn-token, runs  workstation-helper.exe vpn start --token HEX      (returns in about 1 s)
+                                         └► detached  vpn run:  Chrome (own profile, DevTools over a pipe, no port)
+                                              open ─► okta (wait for button 1) ─► tunnel (press 1) ─► start (press 2)
+                                              ─► client (the VPN client's link goes to Windows) ─► check (a stub: "not checked")
+```
+- `vpn start --token HEX`: starts a run, or says one is going. Exit 0 started or already running; 3 token refused; 4 too soon; 5 failed.
+- `vpn status`: one JSON line from `vpn-state.json`; every field always present: `state` (`idle|running|connected|failed|sign_in_needed|refused`),
+  `step` (`open|okta|tunnel|start|client|check|null`), `since`, `connected_at`, `ends_at` (`connected_at` + 36000), `error`, `do`, `run`.
+  Exit 0, or 1 only if the file exists and cannot be read. It touches nothing else.
+- **The token.** The dashboard writes a random token to `vpn-token` just before `vpn start --token HEX`. `start` accepts it only if it equals the
+  file's content and the file is under 30 s old; the file is deleted when read, so a token is good once. A wrong, missing or stale token
+  gives exit 3 and state `refused`, with the reason in `error`. The token is never written to the record, the state file or stdout.
+- **The gap.** At most one run at a time (the named mutex `Local\AgentWorkstationVpn`; a second start prints the state, as `running`, and
+  changes nothing), and at least 10 minutes between starts (exit 4, "next start allowed in N s"; state unchanged), except that a last run
+  which failed before the Okta step leaves no wait. The wait is kept across processes as the last start's wall time and process id
+  (`vpn-last-start`), because a monotonic clock does not survive a process. A clock set back restarts the 10 minutes from the time seen;
+  a clock set forward ends the wait early. In plain words: **any program running as the user can write the token file and start one run per
+  10 min; Okta still asks.**
+- **The record.** `helper\record.tsv` (the helper's record) gets one line per step and result, such as "VPN sign-in started (run 3)". The
+  VPN client's link may hold a secret: it goes to Windows and is never recorded. The helper that serves the page reads the record only
+  when it starts, so VPN lines appear on its page after its next restart.
+- **Sign-in needed.** If the page asks for a password the run stops, state `sign_in_needed`, and Chrome is left open (Chrome ends when its
+  pipe closes, so the worker stays until the user closes Chrome; a start meanwhile answers with that state).
+- **Config**, `%LOCALAPPDATA%\agent-workstation\vpn.toml` (nothing of the university is in this repo; these are placeholders):
+```toml
+chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+start_url = "https://vpn.example.invalid/portal"
+button1 = "Name of the first button"      # the visible text, matched exactly
+button2 = "Name of the second button"
+# optional:
+handoff_scheme = "f5-vpn"                  # the scheme of the VPN client's link (default f5-vpn)
+headless = false                           # default false: Chrome is visible at the PC
+```
+- Files, in `%LOCALAPPDATA%\agent-workstation\`: `vpn.toml`, `vpn-token`, `vpn-state.json`, `vpn-last-start`, `vpn-profile\` (Chrome's profile for
+  this alone, never the normal one). Tests name another folder with `WORKSTATION_HELPER_VPN_DIR` and another lock with
+  `WORKSTATION_HELPER_VPN_MUTEX`, and touch nothing real.
+- Test: `cargo test` covers every rule with fakes. `cargo test --test vpn_chrome -- --ignored` (Windows, needs Chrome; set
+  `WORKSTATION_HELPER_TEST_CHROME` for another path) drives real Chrome against local stand-in pages (`tests/vpn_pages/`) with a stand-in link
+  scheme, `f5-vpn-test`, registered under HKCU for the test and removed after.
+
 ## Build and test
 `cargo test` (any system: the Windows calls are behind the `Platform` trait, in `src/win.rs`; `tests/install_ps1.rs` runs install.ps1's
 helper part on Windows in a scratch folder); `cargo build --release` on Windows. `cargo run --example page > page.html` prints the page

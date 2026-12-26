@@ -13,15 +13,20 @@
 //!
 //! Windows calls live only in `win.rs`; everything else runs (and is tested) on any system through the `Platform` trait.
 
+pub mod cdp;
 pub mod clock;
 pub mod helper;
 pub mod http;
+pub mod json;
 pub mod page;
 pub mod record;
 pub mod serve;
 pub mod token;
+pub mod vpn;
 #[cfg(windows)]
 pub mod win;
+#[cfg(windows)]
+pub mod winvpn;
 
 /// This build's version: the same as the `job` binary it ships with (tests/version.rs).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -26,10 +26,12 @@ pub enum Kind {
     StartFailed,
     /// Something the helper could not do (detail: what and why).
     Problem,
+    /// A step of the VPN reconnect (detail: the whole line; never a token or a link).
+    Vpn,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 9] = [
         Kind::HelperStarted,
         Kind::SignInStart,
         Kind::LinuxStopped,
@@ -38,6 +40,7 @@ impl Kind {
         Kind::StartedElsewhere,
         Kind::StartFailed,
         Kind::Problem,
+        Kind::Vpn,
     ];
 
     pub fn name(self) -> &'static str {
@@ -50,6 +53,7 @@ impl Kind {
             Kind::StartedElsewhere => "started-elsewhere",
             Kind::StartFailed => "start-failed",
             Kind::Problem => "problem",
+            Kind::Vpn => "vpn",
         }
     }
 
@@ -83,7 +87,7 @@ impl Entry {
             Kind::StartedElsewhere if d.is_empty() => "A virtual machine process appeared, not from this page (no program is known to have started wsl.exe)".into(),
             Kind::StartedElsewhere => format!("A virtual machine came up after {d} started wsl.exe, not from this page"),
             Kind::StartFailed => format!("Linux did not start within {d} s; try Start Linux again"),
-            Kind::Problem => d.clone(),
+            Kind::Problem | Kind::Vpn => d.clone(),
         }
     }
 }

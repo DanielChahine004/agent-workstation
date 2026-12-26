@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Test VPN portal</title></head>
+<body>
+<h1>Test VPN portal (local stand-in)</h1>
+<p id="step">Choose a resource.</p>
+<button id="t" onclick="tunnel()">Student VPN Tunnel</button>
+<div id="start" hidden><button onclick="go()">Start</button></div>
+<script>
+function tunnel() { document.getElementById('step').textContent = 'Tunnel chosen.'; setTimeout(() => document.getElementById('start').hidden = false, 800); }
+// A real portal hands off to the VPN client by a link like this one; the stand-in's scheme is the test's own.
+function go() { document.getElementById('step').textContent = 'Starting.'; location.href = 'f5-vpn-test://example.invalid/?server=test&token=abc'; }
+</script>
+</body></html>

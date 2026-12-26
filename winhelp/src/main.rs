@@ -7,7 +7,7 @@
 //! folder or lock); 4 `--wsl-check` found a reason the helper cannot tell whether Linux runs. None of them changes anything for Linux: the helper is not in the path that keeps it running.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-const USAGE: &str = "usage: workstation-helper [--port N] [--data DIR] | --version | --wsl-check";
+const USAGE: &str = "usage: workstation-helper [--port N] [--data DIR] | --version | --wsl-check | vpn start --token HEX | vpn status";
 
 struct Args {
     port: u16,
@@ -36,6 +36,10 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("vpn") {
+        std::process::exit(vpn_main(&args[1..]));
+    }
     let a = match parse(std::env::args().skip(1)) {
         Ok(Some(a)) => a,
         Ok(None) => return,
@@ -118,6 +122,75 @@ fn run(a: Args) -> i32 {
         h.problem(now(), format!("the helper stopped after an internal error ({why}); sign out and in to restart it"));
     }
     0
+}
+
+/// `vpn start --token HEX | status | run`: the VPN reconnect (vpn.rs; README, "VPN reconnect"). Prints one status line.
+/// Exit codes: 0 done (also a run already going); 1 `status` cannot read the state file; 2 bad arguments, or not Windows; 3 the token was
+/// refused; 4 too soon after the last start; 5 any other failure. `run` is the detached worker `start` begins; it is not for typing.
+fn vpn_main(args: &[String]) -> i32 {
+    use workstation_helper::vpn;
+    let usage = "usage: workstation-helper vpn start --token HEX | vpn status";
+    let dirs = match vpn::Dirs::from_env() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("workstation-helper vpn: {e}");
+            return 5;
+        }
+    };
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["status"] => match vpn::status(&dirs) {
+            Ok(s) => {
+                println!("{}", s.line());
+                0
+            }
+            Err(e) => {
+                eprintln!("workstation-helper vpn: {e}");
+                1
+            }
+        },
+        ["start", "--token", t] => vpn_start(&dirs, t),
+        ["run"] => vpn_run(&dirs),
+        _ => {
+            eprintln!("workstation-helper vpn: {usage}");
+            2
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn vpn_start(_: &workstation_helper::vpn::Dirs, _: &str) -> i32 {
+    eprintln!("workstation-helper vpn: start runs on Windows only");
+    2
+}
+
+#[cfg(not(windows))]
+fn vpn_run(_: &workstation_helper::vpn::Dirs) -> i32 {
+    eprintln!("workstation-helper vpn: run runs on Windows only");
+    2
+}
+
+#[cfg(windows)]
+fn vpn_start(dirs: &workstation_helper::vpn::Dirs, token: &str) -> i32 {
+    use workstation_helper::{vpn, winvpn::WinVpn};
+    let o = vpn::start(&mut WinVpn::new(), dirs, token);
+    println!("{}", o.status.line());
+    o.code
+}
+
+#[cfg(windows)]
+fn vpn_run(dirs: &workstation_helper::vpn::Dirs) -> i32 {
+    use workstation_helper::{now, vpn, winvpn::WinVpn};
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vpn::worker(&mut WinVpn::new(), dirs)));
+    match ran {
+        Ok(c) => c,
+        Err(p) => {
+            let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "unknown".into()); // fallback: a panic payload that is not text is named unknown
+            if let Err(e) = vpn::record_panic(dirs, now(), &why) {
+                eprintln!("workstation-helper vpn run: {e}");
+            }
+            5
+        }
+    }
 }
 
 #[cfg(test)]

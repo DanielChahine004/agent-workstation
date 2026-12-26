@@ -1,0 +1,378 @@
+//! Windows side of the VPN reconnect (`vpn.rs`): the run lock (a named mutex), the detached worker, Chrome with its DevTools pipe on fds 3
+//! and 4, ShellExecute. Win32 by extern declarations, no crates, as in `win.rs`.
+//!
+//! Chrome's `--remote-debugging-pipe` reads its commands from C runtime file descriptor 3 and writes its answers to 4. Windows passes
+//! descriptors to a child in `STARTUPINFO.lpReserved2` (a count, one flag byte per descriptor, then one handle per descriptor), which
+//! `Command` cannot set, so Chrome is started with `CreateProcessW` here.
+use crate::cdp::{Cdp, CdpBrowser, ChromeProc};
+use crate::vpn::{Checked, Config, VpnPlatform};
+use crate::{Mono, UnixSecs};
+use std::os::windows::io::FromRawHandle as _;
+use std::os::windows::process::CommandExt as _;
+use std::path::Path;
+use std::time::Instant;
+
+type Handle = isize;
+const HANDLE_FLAG_INHERIT: u32 = 0x1;
+const ERROR_ALREADY_EXISTS: i32 = 183;
+const WAIT_OBJECT_0: u32 = 0;
+const WAIT_ABANDONED_0: u32 = 0x80;
+const WAIT_TIMEOUT: u32 = 0x102;
+const WAIT_FAILED: u32 = 0xFFFF_FFFF;
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+const STARTF_USESTDHANDLES: u32 = 0x100;
+const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+/// C runtime descriptor flags (`FOPEN`, `FPIPE`, `FDEV`).
+const FOPEN: u8 = 0x01;
+const FPIPE: u8 = 0x08;
+const FDEV: u8 = 0x40;
+const SW_SHOWNORMAL: i32 = 1;
+
+/// The name of the run lock. `WORKSTATION_HELPER_VPN_MUTEX` names another, for tests only, so a test never meets a real run.
+pub const MUTEX_NAME: &str = r"Local\AgentWorkstationVpn";
+
+#[repr(C)]
+struct SecurityAttributes {
+    n_length: u32,
+    lp_security_descriptor: *mut core::ffi::c_void,
+    b_inherit_handle: i32,
+}
+
+#[repr(C)]
+struct StartupInfoW {
+    cb: u32,
+    lp_reserved: *mut u16,
+    lp_desktop: *mut u16,
+    lp_title: *mut u16,
+    dw_x: u32,
+    dw_y: u32,
+    dw_x_size: u32,
+    dw_y_size: u32,
+    dw_x_count_chars: u32,
+    dw_y_count_chars: u32,
+    dw_fill_attribute: u32,
+    dw_flags: u32,
+    w_show_window: u16,
+    cb_reserved2: u16,
+    lp_reserved2: *mut u8,
+    h_std_input: Handle,
+    h_std_output: Handle,
+    h_std_error: Handle,
+}
+
+#[repr(C)]
+struct ProcessInformation {
+    h_process: Handle,
+    h_thread: Handle,
+    dw_process_id: u32,
+    dw_thread_id: u32,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateMutexW(attrs: *const SecurityAttributes, initial_owner: i32, name: *const u16) -> Handle;
+    fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
+    fn CloseHandle(h: Handle) -> i32;
+    fn SetHandleInformation(h: Handle, mask: u32, flags: u32) -> i32;
+    fn GetStdHandle(which: u32) -> Handle;
+    fn CreatePipe(read: *mut Handle, write: *mut Handle, attrs: *const SecurityAttributes, size: u32) -> i32;
+    fn CreateProcessW(app: *const u16, cmd: *mut u16, pa: *const SecurityAttributes, ta: *const SecurityAttributes, inherit: i32, flags: u32, env: *const core::ffi::c_void, cwd: *const u16, si: *mut StartupInfoW, pi: *mut ProcessInformation) -> i32;
+    fn TerminateProcess(h: Handle, code: u32) -> i32;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn ShellExecuteW(hwnd: Handle, verb: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// A handle closed when dropped.
+struct Owned(Handle);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: a handle this program opened and has not closed
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// The Chrome process this helper started: ended only through its own handle.
+pub struct WinChild {
+    h: Owned,
+    pid: u32,
+}
+
+impl ChromeProc for WinChild {
+    fn alive(&mut self) -> Result<bool, String> {
+        // SAFETY: the handle is a process handle this program holds
+        match unsafe { WaitForSingleObject(self.h.0, 0) } {
+            WAIT_TIMEOUT => Ok(true),
+            WAIT_OBJECT_0 => Ok(false),
+            WAIT_FAILED => Err(format!("cannot ask whether Chrome (process {}) runs: {}", self.pid, std::io::Error::last_os_error())),
+            r => Err(format!("unexpected wait result {r:#x} for Chrome (process {})", self.pid)),
+        }
+    }
+    fn terminate(&mut self) -> Result<(), String> {
+        // SAFETY: as above; the process is the one this program started
+        if unsafe { TerminateProcess(self.h.0, 1) } == 0 {
+            return Err(format!("cannot end Chrome (process {}): {}", self.pid, std::io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+    fn pid(&self) -> u32 {
+        self.pid
+    }
+}
+
+/// Stops the handle of this process's standard input, output or error from being inherited by a program started later (so the
+/// worker holds nothing of the dashboard's pipe). A missing handle is nothing to do.
+fn no_inherit_std(which: u32) -> Result<(), String> {
+    // SAFETY: GetStdHandle only reads this process's table; SetHandleInformation acts on a handle of this process
+    unsafe {
+        let h = GetStdHandle(which);
+        if h == 0 || h == -1 {
+            return Ok(());
+        }
+        if SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) == 0 {
+            return Err(format!("cannot make a standard handle non-inheritable: {}", std::io::Error::last_os_error()));
+        }
+    }
+    Ok(())
+}
+
+fn pipe(inheritable: &SecurityAttributes) -> Result<(Owned, Owned), String> {
+    let (mut r, mut w): (Handle, Handle) = (0, 0);
+    // SAFETY: two writable handle slots; the attributes outlive the call
+    if unsafe { CreatePipe(&mut r, &mut w, inheritable, 0) } == 0 {
+        return Err(format!("CreatePipe failed: {}", std::io::Error::last_os_error()));
+    }
+    Ok((Owned(r), Owned(w)))
+}
+
+fn keep_here(h: &Owned) -> Result<(), String> {
+    // SAFETY: a handle this program owns
+    if unsafe { SetHandleInformation(h.0, HANDLE_FLAG_INHERIT, 0) } == 0 {
+        return Err(format!("cannot make a pipe end non-inheritable: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// One argument as the command line wants it.
+fn quote(a: &str) -> Result<String, String> {
+    if a.contains('"') {
+        return Err(format!("an argument has a quote mark in it: {a}"));
+    }
+    if a.is_empty() || a.contains(' ') || a.contains('\t') {
+        // a trailing backslash would escape the closing quote
+        let a = if a.ends_with('\\') { format!("{a}\\") } else { a.to_string() };
+        return Ok(format!("\"{a}\""));
+    }
+    Ok(a.to_string())
+}
+
+/// `lpReserved2` for a child that gets NUL as descriptors 0 to 2 and the two pipe ends as 3 and 4.
+fn reserved2(nul: Handle, fd3: Handle, fd4: Handle) -> Vec<u8> {
+    let table = [(FOPEN | FDEV, nul), (FOPEN | FDEV, nul), (FOPEN | FDEV, nul), (FOPEN | FPIPE, fd3), (FOPEN | FPIPE, fd4)];
+    let mut b = Vec::new();
+    b.extend_from_slice(&(table.len() as i32).to_le_bytes());
+    b.extend(table.iter().map(|(f, _)| *f));
+    for (_, h) in table {
+        b.extend_from_slice(&(h as i64).to_le_bytes());
+    }
+    b
+}
+
+pub struct WinVpn {
+    origin: Instant,
+    lock: Option<Owned>,
+    mutex_name: String,
+}
+
+impl Default for WinVpn {
+    fn default() -> WinVpn {
+        WinVpn::new()
+    }
+}
+
+impl WinVpn {
+    pub fn new() -> WinVpn {
+        let mutex_name = std::env::var("WORKSTATION_HELPER_VPN_MUTEX").unwrap_or_else(|_| MUTEX_NAME.into()); // fallback: the variable is for tests; without it, the real lock's name
+        WinVpn { origin: Instant::now(), lock: None, mutex_name }
+    }
+
+    fn mutex(&self, owner: bool) -> Result<(Owned, bool), String> {
+        let name = wide(&self.mutex_name);
+        // SAFETY: a NUL-ended name; no security attributes, so the handle is not inherited
+        let h = unsafe { CreateMutexW(std::ptr::null(), i32::from(owner), name.as_ptr()) };
+        let err = std::io::Error::last_os_error();
+        if h == 0 {
+            return Err(format!("cannot create the run lock {}: {err}", self.mutex_name));
+        }
+        Ok((Owned(h), err.raw_os_error() == Some(ERROR_ALREADY_EXISTS)))
+    }
+}
+
+impl VpnPlatform for WinVpn {
+    type B = CdpBrowser<WinChild>;
+
+    fn wall(&self) -> UnixSecs {
+        crate::now()
+    }
+
+    fn mono(&self) -> Mono {
+        Mono::since(self.origin)
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+
+    fn pid(&self) -> u32 {
+        std::process::id()
+    }
+
+    fn try_run_lock(&mut self) -> Result<bool, String> {
+        let (h, existed) = self.mutex(true)?;
+        if existed {
+            return Ok(false); // the handle is closed here; the run that holds the lock is not disturbed
+        }
+        self.lock = Some(h);
+        Ok(true)
+    }
+
+    fn wait_run_lock(&mut self, secs: u64) -> Result<(), String> {
+        let (h, _) = self.mutex(false)?;
+        // SAFETY: the handle is the mutex just opened
+        match unsafe { WaitForSingleObject(h.0, (secs * 1000) as u32) } {
+            // the one that started this worker ends and leaves the lock abandoned: the worker then owns it, which is the point
+            WAIT_OBJECT_0 | WAIT_ABANDONED_0 => {
+                self.lock = Some(h);
+                Ok(())
+            }
+            WAIT_TIMEOUT => Err(format!("the run lock was not free within {secs} s")),
+            r => Err(format!("waiting for the run lock failed ({r:#x}): {}", std::io::Error::last_os_error())),
+        }
+    }
+
+    fn spawn_worker(&mut self) -> Result<u32, String> {
+        let exe = std::env::current_exe().map_err(|e| format!("cannot find the helper's own file: {e}"))?;
+        // the worker must hold nothing of the caller's pipe, or the dashboard would wait for it to end
+        for w in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            no_inherit_std(w)?;
+        }
+        let child = std::process::Command::new(&exe)
+            .args(["vpn", "run"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+            .spawn()
+            .map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
+        Ok(child.id())
+    }
+
+    fn launch_chrome(&mut self, cfg: &Config, profile: &Path) -> Result<(Self::B, u32), String> {
+        std::fs::create_dir_all(profile).map_err(|e| format!("cannot make {}: {e}", profile.display()))?;
+        let mut args = vec![quote(&cfg.chrome)?, quote(&format!("--user-data-dir={}", profile.display()))?, "--remote-debugging-pipe".into(), "--no-first-run".into(), "--no-default-browser-check".into()];
+        if cfg.headless {
+            args.push("--headless=new".into());
+        }
+        args.push("about:blank".into());
+        let mut cmd = wide(&args.join(" "));
+
+        let sa = SecurityAttributes { n_length: std::mem::size_of::<SecurityAttributes>() as u32, lp_security_descriptor: std::ptr::null_mut(), b_inherit_handle: 1 };
+        let (to_chrome_r, to_chrome_w) = pipe(&sa)?; // Chrome's descriptor 3 reads; this program writes
+        let (from_chrome_r, from_chrome_w) = pipe(&sa)?; // Chrome's descriptor 4 writes; this program reads
+        keep_here(&to_chrome_w)?;
+        keep_here(&from_chrome_r)?;
+        let nul = std::fs::OpenOptions::new().read(true).write(true).open("NUL").map_err(|e| format!("cannot open NUL: {e}"))?;
+        let nul = Owned({
+            use std::os::windows::io::IntoRawHandle as _;
+            nul.into_raw_handle() as Handle
+        });
+        // SAFETY: NUL's handle is this program's own
+        if unsafe { SetHandleInformation(nul.0, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+            return Err(format!("cannot make NUL inheritable: {}", std::io::Error::last_os_error()));
+        }
+        let mut table = reserved2(nul.0, to_chrome_r.0, from_chrome_w.0);
+        // SAFETY: all-zero is a valid StartupInfoW; the fields set below are the ones CreateProcessW reads
+        let mut si: StartupInfoW = unsafe { std::mem::zeroed() };
+        si.cb = std::mem::size_of::<StartupInfoW>() as u32;
+        si.dw_flags = STARTF_USESTDHANDLES;
+        si.h_std_input = nul.0;
+        si.h_std_output = nul.0;
+        si.h_std_error = nul.0;
+        si.cb_reserved2 = table.len() as u16;
+        si.lp_reserved2 = table.as_mut_ptr();
+        // SAFETY: as above
+        let mut pi: ProcessInformation = unsafe { std::mem::zeroed() };
+        let app = wide(&cfg.chrome);
+        // SAFETY: NUL-ended strings, a writable command line, structures that live through the call; only the pipe ends and NUL in
+        // the table are inheritable, so Chrome gets those and nothing else of this program's
+        let ok = unsafe { CreateProcessW(app.as_ptr(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1, 0, std::ptr::null(), std::ptr::null(), &mut si, &mut pi) };
+        if ok == 0 {
+            return Err(format!("CreateProcessW {}: {}", cfg.chrome, std::io::Error::last_os_error()));
+        }
+        let thread = Owned(pi.h_thread);
+        drop(thread);
+        let proc = WinChild { h: Owned(pi.h_process), pid: pi.dw_process_id };
+        // the child's ends are Chrome's now; these copies close here so that Chrome ending shows as the pipe ending
+        drop((to_chrome_r, from_chrome_w, nul));
+        // SAFETY: the two ends are handles this program owns; the File takes them over
+        let out = unsafe { std::fs::File::from_raw_handle(to_chrome_w.0 as *mut core::ffi::c_void) };
+        std::mem::forget(to_chrome_w);
+        // SAFETY: as above
+        let input = unsafe { std::fs::File::from_raw_handle(from_chrome_r.0 as *mut core::ffi::c_void) };
+        std::mem::forget(from_chrome_r);
+        let pid = proc.pid;
+        let browser = CdpBrowser::connect(Cdp::new(input, out), proc)?;
+        Ok((browser, pid))
+    }
+
+    fn open_handoff(&mut self, url: &str) -> Result<(), String> {
+        // SAFETY: NUL-ended strings; no window handle
+        let r = unsafe { ShellExecuteW(0, wide("open").as_ptr(), wide(url).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+        if r <= 32 {
+            return Err(format!("ShellExecute could not open the VPN client's link (code {r})")); // the link itself is not named: it may hold a secret
+        }
+        Ok(())
+    }
+
+    fn check_cluster(&mut self) -> Result<Checked, String> {
+        Ok(Checked::NotChecked)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_run_lock_is_held_by_one_at_a_time() {
+        std::env::set_var("WORKSTATION_HELPER_VPN_MUTEX", format!(r"Local\AgentWorkstationVpnTest{}", std::process::id()));
+        let mut a = WinVpn::new();
+        let mut b = WinVpn::new();
+        assert!(a.try_run_lock().unwrap());
+        assert!(!b.try_run_lock().unwrap(), "a second start finds it taken");
+        drop(a);
+        assert!(b.try_run_lock().unwrap(), "free again once the first ends");
+    }
+
+    #[test]
+    fn quoting_and_the_descriptor_table() {
+        assert_eq!(quote(r"C:\Program Files\x.exe").unwrap(), "\"C:\\Program Files\\x.exe\"");
+        assert_eq!(quote("--a").unwrap(), "--a");
+        assert!(quote("a\"b").is_err());
+        let t = reserved2(1, 2, 3);
+        assert_eq!(i32::from_le_bytes(t[..4].try_into().unwrap()), 5);
+        assert_eq!(&t[4..9], &[FOPEN | FDEV, FOPEN | FDEV, FOPEN | FDEV, FOPEN | FPIPE, FOPEN | FPIPE]);
+        assert_eq!(t.len(), 4 + 5 + 5 * 8);
+        assert_eq!(i64::from_le_bytes(t[9 + 3 * 8..9 + 4 * 8].try_into().unwrap()), 2);
+    }
+}
