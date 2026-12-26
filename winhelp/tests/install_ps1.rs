@@ -1,21 +1,63 @@
-//! install.ps1's Windows helper part, run from the file itself: the Startup line (review A2, B1), the order of the install's last steps
-//! (B2), a re-run whose download fails (B3), and replacing a running helper (B5). Tests that run PowerShell or cmd are Windows only.
+//! install.ps1's Windows helper part, read and run from the file itself. Review 2's design: the shortcut that keeps WSL running is
+//! master's, unchanged, and the helper part never touches it; a download that does not run never replaces a working helper (R4); the
+//! install says truthfully whether the helper runs (R2); the uninstaller removes the helper's things only. Tests that run PowerShell are
+//! Windows only and work in a scratch folder, a scratch Startup folder, a scratch registry key and spare ports.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-fn install_ps1() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("install.ps1")
+fn install_ps1() -> String {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("install.ps1");
+    std::fs::read_to_string(p).unwrap().replace("\r\n", "\n") // a Windows checkout may give CRLF (review 2, R1)
 }
 
-/// Review B2: the Startup entry is written before the install can stop for want of a dashboard address.
+/// master's lines that keep WSL running from each sign-in, which this branch must leave exactly as they are.
+const KEEPER: [&str; 2] = [
+    "# WSL stops a distribution once no Windows program is attached to it, which would stop the dashboard with it; a hidden
+# `sleep infinity` started now and at each sign-in (a shortcut in the Startup folder) keeps it running
+$keep = Join-Path ([Environment]::GetFolderPath('Startup')) 'Agent workstation (keeps WSL running).lnk'
+$conhost = Join-Path $env:SystemRoot 'System32\\conhost.exe'
+$keepArgs = '--headless wsl.exe --exec sleep infinity'
+",
+    "$ws = New-Object -ComObject WScript.Shell
+$lnk = $ws.CreateShortcut($keep)
+$lnk.TargetPath = $conhost
+$lnk.Arguments = $keepArgs
+$lnk.Description = 'Keeps WSL running while you are signed in, so the workstation dashboard stays up.'
+$lnk.Save()
+$running = @(Get-CimInstance Win32_Process -Filter \"Name='wsl.exe'\" | Where-Object { $_.CommandLine -like '*--exec sleep infinity*' })
+if ($running.Count -eq 0) { Start-Process -FilePath $conhost -ArgumentList $keepArgs -WindowStyle Hidden }
+Write-Host \"WSL keeps running while you are signed in (remove the shortcut '$keep' to stop that).\"
+",
+];
+
+fn helper_part(t: &str) -> &str {
+    let a = t.find("# ---- The Windows helper (winhelp/) ----").expect("the helper part's start marker");
+    let b = t.find("# ---- end of the Windows helper ----").expect("the helper part's end marker");
+    &t[a..b]
+}
+
+/// Review 2: the keeper is master's, unchanged, and is written before the helper part runs.
 #[test]
-fn the_startup_entry_comes_before_the_address_check() {
-    let t = std::fs::read_to_string(install_ps1()).unwrap();
+fn the_keeper_is_masters_and_comes_first() {
+    let t = install_ps1();
+    for k in KEEPER {
+        assert_eq!(t.matches(k).count(), 1, "master's keeper lines, unchanged:\n{k}");
+    }
     let body = &t[t.find("$printed = New-Object").expect("the main body")..];
-    let set = body.find("Set-Startup (Get-StartupArgs $port)").expect("the Startup entry is written");
+    let kept = body.find("WSL keeps running while you are signed in").unwrap();
+    let helper = body.find("Install-WindowsHelper $port $distros[0]").expect("the helper part is called");
     let check = body.find("if (-not $url)").expect("the address check");
-    assert!(set < check, "the Startup entry must come first");
-    assert!(body.contains("$port = $defaultPort") && t.contains("$defaultPort = 8765"), "the port defaults to 8765");
+    assert!(kept < helper && helper < check, "keeper, then the helper (review B2: before the address check)");
+}
+
+/// Review 2: nothing in the helper part (its uninstaller included) names the keeper, stops WSL, or starts Linux.
+#[test]
+fn the_helper_part_never_touches_the_keeper_or_wsl() {
+    let t = install_ps1();
+    let h = helper_part(&t);
+    for bad in ["$keep", "$conhost", "keeps WSL running", "sleep infinity", "wsl.exe", "--shutdown", "--terminate"] {
+        assert!(!h.contains(bad), "the helper part holds {bad:?}");
+    }
 }
 
 #[cfg(windows)]
@@ -23,32 +65,32 @@ mod windows {
     use super::install_ps1;
     use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
-    use std::os::windows::process::CommandExt as _;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Output, Stdio};
     use std::time::{Duration, Instant};
 
     const HELPER: &str = env!("CARGO_BIN_EXE_workstation-helper");
 
-    /// A fresh folder for one test, with a profile folder whose name has a space (review B1).
-    fn fresh(name: &str) -> (PathBuf, PathBuf) {
+    /// A fresh folder for one test, with a profile folder whose name has a space, and a Startup folder.
+    fn fresh(name: &str) -> (PathBuf, PathBuf, PathBuf) {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
         if root.exists() {
             std::fs::remove_dir_all(&root).unwrap();
         }
-        let local = root.join("local app data");
+        let (local, startup) = (root.join("local app data"), root.join("start up"));
         std::fs::create_dir_all(&local).unwrap();
-        (root, local)
+        std::fs::create_dir_all(&startup).unwrap();
+        (root, local, startup)
     }
 
-    /// PowerShell with install.ps1's functions and `$keepArgs` defined from the file itself, then `script`.
+    /// PowerShell with install.ps1's functions defined from the file itself, then `script`.
     fn ps(vars: &str, script: &str) -> Output {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("install.ps1");
         let prelude = format!(
             "$ErrorActionPreference = 'Stop'\n\
              $ast = [Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$null)\n\
-             foreach ($d in $ast.FindAll({{ param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] }}, $false)) {{ . ([scriptblock]::Create($d.Extent.Text)) }}\n\
-             foreach ($a in $ast.FindAll({{ param($a) $a -is [Management.Automation.Language.AssignmentStatementAst] -and $a.Left.Extent.Text -eq '$keepArgs' }}, $false)) {{ . ([scriptblock]::Create($a.Extent.Text)) }}\n",
-            install_ps1().display()
+             foreach ($d in $ast.FindAll({{ param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] }}, $false)) {{ . ([scriptblock]::Create($d.Extent.Text)) }}\n",
+            file.display()
         );
         let mut c = Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "-"])
@@ -65,22 +107,23 @@ mod windows {
         format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
     }
 
-    fn helper_args(port: u16) -> String {
-        let o = ps("", &format!("Get-HelperArgs {port}"));
-        assert!(o.status.success(), "{}", out(&o));
-        String::from_utf8(o.stdout).unwrap().trim().to_string()
+    /// The variables the helper part reads, all in scratch: its folder, a Startup folder, a registry key of the test's own, and
+    /// LOCALAPPDATA (so a helper started here keeps its data in scratch).
+    fn vars(local: &Path, startup: &Path, base: &str, key: &str) -> String {
+        let dir = local.join("agent-workstation");
+        format!(
+            "$base = '{base}'\n$helperDir = '{}'\n$helperExe = '{}'\n$helperLnk = '{}'\n$uninstallKey = 'HKCU:\\Software\\{key}'\n$env:LOCALAPPDATA = '{}'\n",
+            dir.display(),
+            dir.join("workstation-helper.exe").display(),
+            startup.join("Agent workstation (Windows helper).lnk").display(),
+            local.display()
+        )
     }
 
-    /// Starts the Startup line (without conhost) with LOCALAPPDATA set to `local`; the old keeper is replaced by writing a marker.
-    fn start_line(root: &Path, local: &Path, stdin: Stdio) -> (Child, PathBuf) {
-        let marker = root.join("fallback.txt");
-        assert!(!marker.display().to_string().contains(' '), "the marker path is used unquoted");
-        let args = helper_args(8765);
-        let cmd = args.strip_prefix("--headless cmd.exe ").expect("the line runs cmd.exe under conhost");
-        assert_eq!(cmd.matches("wsl.exe --exec sleep infinity").count(), 1);
-        let cmd = cmd.replace("wsl.exe --exec sleep infinity", &format!("echo fallback> {}", marker.display()));
-        let c = Command::new("cmd.exe").raw_arg(cmd).env("LOCALAPPDATA", local).current_dir(root).stdin(stdin).spawn().unwrap();
-        (c, marker)
+    fn app(local: &Path) -> PathBuf {
+        let d = local.join("agent-workstation");
+        std::fs::create_dir_all(&d).unwrap();
+        d
     }
 
     fn wait(c: &mut Child, within: Duration) -> bool {
@@ -94,139 +137,9 @@ mod windows {
         false
     }
 
-    /// Runs the line to its end; whether it started the old keeper.
-    fn keeper_started(root: &Path, local: &Path) -> bool {
-        let (mut c, marker) = start_line(root, local, Stdio::null());
-        assert!(wait(&mut c, Duration::from_secs(30)), "the line ends");
-        marker.exists()
-    }
-
-    fn app(local: &Path) -> PathBuf {
-        let d = local.join("agent-workstation");
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    #[test]
-    fn a_missing_folder_runs_the_old_keeper() {
-        let (root, local) = fresh("line_no_folder");
-        assert!(keeper_started(&root, &local));
-    }
-
-    #[test]
-    fn a_missing_program_runs_the_old_keeper() {
-        let (root, local) = fresh("line_no_program");
-        app(&local);
-        assert!(keeper_started(&root, &local));
-    }
-
-    #[test]
-    fn a_file_that_is_not_a_program_runs_the_old_keeper() {
-        let (root, local) = fresh("line_not_a_program");
-        std::fs::write(app(&local).join("workstation-helper.exe"), "not a program").unwrap();
-        assert!(keeper_started(&root, &local));
-    }
-
-    /// Execution denied (as a block by policy does): cmd gives 5.
-    #[test]
-    fn a_blocked_program_runs_the_old_keeper() {
-        let (root, local) = fresh("line_blocked");
-        let exe = app(&local).join("workstation-helper.exe");
-        std::fs::copy(HELPER, &exe).unwrap();
-        let user = std::env::var("USERNAME").unwrap();
-        let st = Command::new("icacls").arg(&exe).args(["/deny", &format!("{user}:(X)")]).stdout(Stdio::null()).status().unwrap();
-        assert!(st.success());
-        let started = keeper_started(&root, &local);
-        Command::new("icacls").arg(&exe).args(["/remove:d", &user]).stdout(Stdio::null()).status().unwrap();
-        assert!(started);
-    }
-
-    /// Exit 0: another helper runs (its lock is held here).
-    #[test]
-    fn a_second_helper_starts_nothing() {
-        let (root, local) = fresh("line_second");
-        let dir = app(&local);
-        std::fs::copy(HELPER, dir.join("workstation-helper.exe")).unwrap();
-        std::fs::create_dir_all(dir.join("helper")).unwrap();
-        use std::os::windows::fs::OpenOptionsExt as _;
-        let _lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(dir.join("helper").join("helper.lock")).unwrap();
-        assert!(!keeper_started(&root, &local));
-    }
-
-    /// Exit 3: the helper cannot set up (its data folder is a file).
-    #[test]
-    fn a_helper_that_cannot_set_up_starts_nothing() {
-        let (root, local) = fresh("line_exit3");
-        let dir = app(&local);
-        std::fs::copy(HELPER, dir.join("workstation-helper.exe")).unwrap();
-        std::fs::write(dir.join("helper"), "a file, not a folder").unwrap();
-        let o = Command::new(dir.join("workstation-helper.exe")).env("LOCALAPPDATA", &local).status().unwrap();
-        assert_eq!(o.code(), Some(3));
-        assert!(!keeper_started(&root, &local));
-    }
-
-    /// A helper killed while it runs (here a stand-in that waits on its input, killed as Task Manager kills: exit 1).
-    #[test]
-    fn a_killed_helper_starts_nothing() {
-        let (root, local) = fresh("line_killed");
-        let exe = app(&local).join("workstation-helper.exe");
-        std::fs::copy(Path::new(&std::env::var("SystemRoot").unwrap()).join("System32").join("cmd.exe"), &exe).unwrap();
-        let (mut c, marker) = start_line(&root, &local, Stdio::piped());
-        let pid = find_pid(&exe).expect("the stand-in runs");
-        let st = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).stdout(Stdio::null()).status().unwrap();
-        assert!(st.success());
-        assert!(wait(&mut c, Duration::from_secs(30)));
-        assert!(!marker.exists());
-    }
-
-    /// The pid of the process running `exe`, polled for up to 10 s.
-    fn find_pid(exe: &Path) -> Option<u32> {
-        let end = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < end {
-            let o = ps("", &format!("@(Get-CimInstance Win32_Process -Filter \"Name='workstation-helper.exe'\" | Where-Object {{ $_.ExecutablePath -eq '{}' }})[0].ProcessId", exe.display()));
-            if let Ok(p) = String::from_utf8_lossy(&o.stdout).trim().parse() {
-                return Some(p);
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        None
-    }
-
-    /// The variables install.ps1's functions read, pointing into `local`; a registry key of this test's own.
-    fn vars(local: &Path, base: &str, key: &str) -> String {
-        let dir = local.join("agent-workstation");
-        format!(
-            "$base = '{base}'\n$helperDir = '{}'\n$helperExe = '{}'\n$uninstallKey = 'HKCU:\\Software\\{key}'\n",
-            dir.display(),
-            dir.join("workstation-helper.exe").display()
-        )
-    }
-
-    /// Review B3: a re-run whose download fails leaves the installed helper, and keeps the helper's Startup line.
-    #[test]
-    fn a_failed_download_keeps_the_installed_helper() {
-        let (_root, local) = fresh("install_keep");
-        let exe = app(&local).join("workstation-helper.exe");
-        std::fs::copy(HELPER, &exe).unwrap();
-        let before = std::fs::read(&exe).unwrap();
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(); // closed again: the download is refused
-        let o = ps(&vars(&local, &format!("http://127.0.0.1:{port}"), "AgentWorkstationHelperTestKeep"), "$a = Get-StartupArgs 8765; \"ARGS=$a\"");
-        let text = out(&o);
-        assert!(o.status.success(), "{text}");
-        assert!(text.contains(&format!("ARGS={}", helper_args(8765))), "{text}");
-        assert!(text.contains("the one already installed stays"), "{text}");
-        assert_eq!(std::fs::read(&exe).unwrap(), before);
-        let left: Vec<_> = std::fs::read_dir(exe.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(left, ["workstation-helper.exe"], "no partial download is left");
-    }
-
-    #[test]
-    fn without_a_helper_a_failed_download_gives_the_old_keeper() {
-        let (_root, local) = fresh("install_none");
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let o = ps(&vars(&local, &format!("http://127.0.0.1:{port}"), "AgentWorkstationHelperTestNone"), "$a = Get-StartupArgs 8765; \"ARGS=$a\"");
-        let text = out(&o);
-        assert!(text.contains("ARGS=--headless wsl.exe --exec sleep infinity"), "{text}");
+    /// A port nothing listens on.
+    fn spare_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
     }
 
     /// Serves `files` (path, bytes) over HTTP on a free port until the test ends.
@@ -254,40 +167,165 @@ mod windows {
         base
     }
 
-    fn sha256_hex(path: &Path) -> String {
-        let o = ps("", &format!("(Get-FileHash -Algorithm SHA256 '{}').Hash.ToLower()", path.display()));
-        String::from_utf8(o.stdout).unwrap().trim().to_string()
+    /// A release folder serving `program` with its true checksum.
+    fn release(program: Vec<u8>) -> String {
+        let sum = crate::sha256_hex(&program);
+        serve(vec![("/workstation-helper.exe", program), ("/workstation-helper.exe.sha256", format!("{sum}  workstation-helper.exe\n").into_bytes())])
+    }
+
+    /// A stand-in for a running helper at `exe`: a copy of ping that runs for a minute, holding its file open as a running program does.
+    fn running_stand_in(exe: &Path) -> Child {
+        std::fs::copy(Path::new(&std::env::var("SystemRoot").unwrap()).join("System32").join("PING.EXE"), exe).unwrap();
+        Command::new(exe).args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap()
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
     }
 
     /// Review B5: an install over a running helper stops it, waits for it to exit, and replaces the file.
     #[test]
     fn an_install_replaces_a_running_helper() {
-        let (root, local) = fresh("install_running");
+        let (_root, local, startup) = fresh("install_running");
         let exe = app(&local).join("workstation-helper.exe");
-        // the running "helper": a copy of ping that runs for a minute, holding its file open as a running program does
-        std::fs::copy(Path::new(&std::env::var("SystemRoot").unwrap()).join("System32").join("PING.EXE"), &exe).unwrap();
-        let mut running = Command::new(&exe).args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
-        let fresh_bin = root.join("new.exe");
-        std::fs::copy(HELPER, &fresh_bin).unwrap();
-        let sum = sha256_hex(&fresh_bin);
-        let base = serve(vec![("/workstation-helper.exe", std::fs::read(&fresh_bin).unwrap()), ("/workstation-helper.exe.sha256", format!("{sum}  workstation-helper.exe\n").into_bytes())]);
-        let key = "AgentWorkstationHelperTestRunning";
-        let o = ps(&vars(&local, &base, key), &format!("Install-Helper; 'INSTALLED'; Remove-Item -Force 'HKCU:\\Software\\{key}'"));
+        let mut running = running_stand_in(&exe);
+        let new = std::fs::read(HELPER).unwrap();
+        let o = ps(&vars(&local, &startup, &release(new.clone()), "AgentWorkstationHelperTestRunning"), "$v = Install-HelperFile; \"VERSION=$v\"");
         let text = out(&o);
-        assert!(o.status.success() && text.contains("INSTALLED"), "{text}");
+        assert!(o.status.success() && text.contains(&format!("VERSION={}", env!("CARGO_PKG_VERSION"))), "{text}");
         assert!(wait(&mut running, Duration::from_secs(5)), "the running helper was stopped");
-        assert_eq!(sha256_hex(&exe), sum, "the new helper is in place");
-        assert!(exe.with_file_name("uninstall-helper.ps1").exists());
+        assert_eq!(std::fs::read(&exe).unwrap(), new, "the new helper is in place");
+        assert_eq!(names(exe.parent().unwrap()), ["workstation-helper.exe"], "no download is left beside it");
     }
 
-    /// Review B1 at the source: the line holds no quotes inside its command, so a space in the profile folder cannot split it.
+    /// Review 2, R4: a download with a good checksum that is not a working helper leaves the installed one running and unchanged.
     #[test]
-    fn the_line_holds_no_user_folder_and_no_inner_quotes() {
-        let a = helper_args(8765);
-        let inner = a.split_once("/c \"").unwrap().1.strip_suffix('"').unwrap();
-        assert!(!inner.contains('"'), "{inner}");
-        assert!(inner.contains("cd /d %LOCALAPPDATA%\\agent-workstation") && inner.contains("--port 8765"));
-        let readme = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("README.md")).unwrap();
-        assert!(readme.contains(&format!("conhost.exe {a}\n")), "README shows the line install.ps1 writes");
+    fn a_download_that_does_not_run_leaves_the_installed_helper() {
+        let (_root, local, startup) = fresh("install_not_a_program");
+        let exe = app(&local).join("workstation-helper.exe");
+        let mut running = running_stand_in(&exe);
+        let before = std::fs::read(&exe).unwrap();
+        let o = ps(&vars(&local, &startup, &release(b"not a program".to_vec()), "AgentWorkstationHelperTestBad"), "Install-HelperFile");
+        let text = out(&o);
+        assert!(!o.status.success() && text.contains("does not run"), "{text}");
+        assert!(running.try_wait().unwrap().is_none(), "the installed helper still runs");
+        assert_eq!(std::fs::read(&exe).unwrap(), before);
+        assert_eq!(names(exe.parent().unwrap()), ["workstation-helper.exe"]);
+        running.kill().unwrap();
     }
+
+    /// With no helper and a failed download, nothing is installed and the install says so (the keeper works as before).
+    #[test]
+    fn without_a_helper_a_failed_download_installs_nothing() {
+        let (_root, local, startup) = fresh("install_none");
+        let key = "AgentWorkstationHelperTestNone";
+        let o = ps(&vars(&local, &startup, &format!("http://127.0.0.1:{}", spare_port()), key), &format!("Install-WindowsHelper {} 'NoSuchDistro'; \"KEY=$(Test-Path 'HKCU:\\Software\\{key}')\"", spare_port()));
+        let text = out(&o);
+        assert!(o.status.success() && text.contains("WSL keeps running as before, without the Start Linux page") && text.contains("KEY=False"), "{text}");
+        assert!(names(&startup).is_empty(), "no shortcut is written");
+    }
+
+    /// Review 2, R2: the install says so when the helper it started does not keep running (here it cannot set up: exit 3).
+    #[test]
+    fn the_install_says_when_the_helper_does_not_run() {
+        let (_root, local, startup) = fresh("install_exits");
+        let dir = app(&local);
+        std::fs::write(dir.join("helper"), "a file, not a folder").unwrap();
+        let key = "AgentWorkstationHelperTestExits";
+        let o = ps(&vars(&local, &startup, &release(std::fs::read(HELPER).unwrap()), key), &format!("Install-WindowsHelper {} 'NoSuchDistro'; Remove-Item -Force 'HKCU:\\Software\\{key}'", spare_port()));
+        let text = out(&o);
+        assert!(o.status.success() && text.contains("was installed but is not running"), "{text}");
+    }
+
+    /// Review B3 and review 2: a re-run whose download fails keeps the installed helper, starts it from its own shortcut, and the
+    /// uninstaller then removes the helper's things and leaves the keeper's shortcut.
+    #[test]
+    fn a_failed_download_keeps_the_helper_and_uninstall_leaves_the_keeper() {
+        let (_root, local, startup) = fresh("install_keep");
+        let exe = app(&local).join("workstation-helper.exe");
+        std::fs::copy(HELPER, &exe).unwrap();
+        let before = std::fs::read(&exe).unwrap();
+        let keeper = startup.join("Agent workstation (keeps WSL running).lnk");
+        std::fs::write(&keeper, "the keeper's shortcut").unwrap();
+        let key = "AgentWorkstationHelperTestKeep";
+        let port = spare_port();
+        let v = vars(&local, &startup, &format!("http://127.0.0.1:{}", spare_port()), key);
+        let o = ps(&v, &format!("Install-WindowsHelper {port} 'NoSuchDistro'"));
+        let text = out(&o);
+        let served = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(); // the distribution is not running: the page is up
+        let un = exe.with_file_name("uninstall-helper.ps1");
+        let u = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&un).output();
+        assert!(o.status.success() && text.contains("the one already installed stays") && text.contains("runs: while Linux is stopped"), "{text}");
+        assert!(served, "the started helper serves its page on port {port}");
+        assert_eq!(std::fs::read(&exe).ok(), None, "the uninstaller removed the program ({} bytes before)", before.len());
+        let u = u.unwrap();
+        assert!(u.status.success(), "{}", out(&u));
+        assert_eq!(names(&startup), ["Agent workstation (keeps WSL running).lnk"], "only the helper's shortcut is gone");
+        assert_eq!(std::fs::read_to_string(&keeper).unwrap(), "the keeper's shortcut");
+        assert!(!local.join("agent-workstation").exists(), "the helper's folder is gone");
+        let k = ps("", &format!("Test-Path 'HKCU:\\Software\\{key}'"));
+        assert_eq!(String::from_utf8_lossy(&k.stdout).trim(), "False", "its Installed apps entry is gone");
+    }
+
+    /// The shortcut the helper part writes runs the helper itself: no cmd line, no keeper.
+    #[test]
+    fn the_helpers_shortcut_runs_the_helper_only() {
+        let t = install_ps1();
+        let h = super::helper_part(&t);
+        assert!(h.contains("$lnk.TargetPath = $helperExe") && h.contains("$a = \"--port $port\""), "{h}");
+        assert!(!h.contains("cmd.exe"));
+    }
+}
+
+/// SHA-256 (FIPS 180-4), so the tests need no outside program to check a download (review 2, R1: PowerShell's gave nothing on CI).
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let mut m = data.to_vec();
+    m.push(0x80);
+    while m.len() % 64 != 56 {
+        m.push(0);
+    }
+    m.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+    for block in m.chunks(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([block[4 * i], block[4 * i + 1], block[4 * i + 2], block[4 * i + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let mut v = h;
+        for i in 0..64 {
+            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+            let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
+            let t1 = v[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            let t2 = s0.wrapping_add(maj);
+            v = [t1.wrapping_add(t2), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
+        }
+        for i in 0..8 {
+            h[i] = h[i].wrapping_add(v[i]);
+        }
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
+}
+
+#[test]
+fn sha256_matches_known_values() {
+    assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    // 56 bytes: the padding needs a second block
+    assert_eq!(sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
 }

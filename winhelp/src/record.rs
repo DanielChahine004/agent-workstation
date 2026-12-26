@@ -1,22 +1,24 @@
 //! The record of requests and events: one line per entry in `record.tsv` in the helper's data folder (`time<TAB>kind<TAB>detail`). The
-//! page shows the last entries and links to the whole record (/winhelp/record).
+//! page shows the last entries and links to the kept record (/winhelp/record: the last `KEEP` to `2 * KEEP` entries; the file is cut
+//! to the same, so it never grows without limit). A file that cannot be read is set aside, not fatal (`Record::open_or_set_aside`).
 
 use crate::UnixSecs;
 use std::io::Write as _;
 use std::path::PathBuf;
 
-/// The kinds of entry. The one action is `StartRequested`; the rest are what the helper saw or did by itself (`SignInStart`).
+/// The kinds of entry. The one action is `StartRequested`; the rest are what the helper saw. `SignInStart` is read from records of
+/// earlier builds only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// The helper started (detail: its version).
     HelperStarted,
-    /// The helper started Linux at its own start, as the old Startup entry did at each sign-in.
+    /// An earlier build started Linux at its own start (sign-in); this build never does.
     SignInStart,
     /// Linux stopped (the helper did not stop it).
     LinuxStopped,
     /// A Start Linux request (detail: the address it came through: this PC or the private network; nothing tells a tap from a program).
     StartRequested,
-    /// Linux runs again after a tap or the sign-in start.
+    /// Linux runs again after a Start request.
     LinuxUp,
     /// Linux came up with no tap here (detail: the program that started it, when known).
     StartedElsewhere,
@@ -51,8 +53,12 @@ impl Kind {
         }
     }
 
+    /// A kind's name; also the names earlier builds wrote (`start-tapped`, before 0.1.4's review fixes).
     pub fn parse(s: &str) -> Option<Kind> {
-        Kind::ALL.into_iter().find(|k| k.name() == s)
+        match s {
+            "start-tapped" => Some(Kind::StartRequested),
+            _ => Kind::ALL.into_iter().find(|k| k.name() == s),
+        }
     }
 }
 
@@ -69,13 +75,13 @@ impl Entry {
         let d = &self.detail;
         match self.kind {
             Kind::HelperStarted => format!("Helper {d} started"),
-            Kind::SignInStart => "Linux started at sign-in, to keep it running".into(),
+            Kind::SignInStart => "Linux started at sign-in (an earlier helper)".into(),
             Kind::LinuxStopped => "Linux stopped".into(),
             Kind::StartRequested => format!("Start Linux requested {d}"),
             Kind::LinuxUp => "Linux is running again".into(),
             Kind::StartedElsewhere if d.is_empty() => "Linux was started by another program (not known which)".into(),
             Kind::StartedElsewhere => format!("Linux was started by {d}, not from this page"),
-            Kind::StartFailed => format!("Linux did not start within {d} s; tap Start Linux again"),
+            Kind::StartFailed => format!("Linux did not start within {d} s; try Start Linux again"),
             Kind::Problem => d.clone(),
         }
     }
@@ -108,6 +114,20 @@ impl Record {
     /// In memory only (tests).
     pub fn memory() -> Record {
         Record { path: None, entries: Vec::new() }
+    }
+
+    /// Reads the file; if it cannot be read (a damaged line, an unknown kind), moves it aside to `record.tsv.damaged-TIME` and starts
+    /// an empty record, so one bad file never stops the helper (review 2, R3). The second value says what was set aside, for the record.
+    pub fn open_or_set_aside(path: PathBuf, now: UnixSecs) -> Result<(Record, Option<String>), String> {
+        match Record::open(path.clone()) {
+            Ok(r) => Ok((r, None)),
+            Err(why) => {
+                let aside = path.with_extension(format!("tsv.damaged-{now}"));
+                std::fs::rename(&path, &aside).map_err(|e| format!("{why}; and it could not be moved aside to {}: {e}", aside.display()))?;
+                let r = Record::open(path)?;
+                Ok((r, Some(format!("the record could not be read ({why}); it was moved aside to {} and a new one started", aside.display()))))
+            }
+        }
     }
 
     /// Reads the file (a missing file is an empty record; a damaged line is an error naming it).
@@ -143,6 +163,7 @@ impl Record {
         self.entries.push(e);
         if self.entries.len() > 2 * KEEP {
             self.entries.drain(..self.entries.len() - KEEP);
+            self.rewrite()?; // the file is cut too (review 2, R11), by a whole new file put in place in one rename
         }
         Ok(())
     }
@@ -182,6 +203,49 @@ mod tests {
         assert_eq!(r2.last(5).len(), 2);
         assert_eq!(r2.last(5)[0].detail, "on this PC ");
         assert_eq!(r2.last(1)[0].kind, Kind::LinuxUp);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("winhelp-rec-{name}-{}", std::process::id()));
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Review 2, R3: a damaged file, or an earlier build's kind, does not stop the helper.
+    #[test]
+    fn a_damaged_record_is_set_aside_and_old_kinds_are_read() {
+        let dir = scratch("aside");
+        let p = dir.join("record.tsv");
+        std::fs::write(&p, "10\tstart-tapped\ton this PC\n11\tsign-in-start\t\n").unwrap();
+        let (r, note) = Record::open_or_set_aside(p.clone(), 20).unwrap();
+        assert_eq!(note, None);
+        assert_eq!(r.all()[0].kind, Kind::StartRequested, "the previous build's kind");
+        std::fs::write(&p, "10\tlinux-up\t\n12\tno-such-kind\tx\n").unwrap();
+        let (mut r, note) = Record::open_or_set_aside(p.clone(), 30).unwrap();
+        assert!(note.unwrap().contains("moved aside"));
+        assert!(r.all().is_empty());
+        assert!(dir.join("record.tsv.damaged-30").exists());
+        r.add(31, Kind::LinuxUp, "").unwrap();
+        assert_eq!(Record::open(p).unwrap().all().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Review 2, R11: the file is cut as the memory is, so it never grows without limit.
+    #[test]
+    fn the_file_is_cut_with_the_record() {
+        let dir = scratch("cut");
+        let p = dir.join("record.tsv");
+        let mut r = Record::open(p.clone()).unwrap();
+        for i in 0..5000 {
+            r.add(i, Kind::Problem, "x").unwrap();
+        }
+        let lines = std::fs::read_to_string(&p).unwrap().lines().count();
+        assert!(lines <= 2 * KEEP, "{lines} lines on disk");
+        assert_eq!(Record::open(p).unwrap().all().len(), r.all().len());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

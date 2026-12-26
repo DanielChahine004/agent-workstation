@@ -5,7 +5,7 @@ use crate::record::{Kind, Record};
 use crate::token::Tokens;
 use crate::{page, Linux, Platform, UnixSecs};
 
-/// How long after a tap (or the sign-in start) Linux has to come up before the helper says it did not; the port stays free meanwhile.
+/// How long after a Start request Linux has to come up before the helper says it did not; the port stays free meanwhile.
 pub const START_WAIT: UnixSecs = 60;
 
 /// What a tap asks for. The only action of this version.
@@ -29,7 +29,7 @@ pub struct Helper<P: Platform> {
     linux: Option<Linux>,
     /// When Linux was last seen to stop.
     since: Option<UnixSecs>,
-    /// Set by a tap or the sign-in start: until then the port stays free and a coming-up is ours.
+    /// Set by a Start request: until then the port stays free and a coming-up is ours.
     starting_until: Option<UnixSecs>,
     /// The last problem recorded, so a lasting one is recorded once.
     last_problem: Option<String>,
@@ -60,18 +60,10 @@ impl<P: Platform> Helper<P> {
         self.last_problem = None;
     }
 
-    /// At the helper's start: start Linux if it is down (what the old Startup entry did at each sign-in), and keep the
-    /// helper's `wsl.exe` running if it is up. Err: the keeper could not be started (the Startup entry then falls back to the old one).
-    pub fn begin(&mut self, now: UnixSecs) -> Result<(), String> {
+    /// At the helper's start: record it, and nothing else. Starting Linux at sign-in is the job of the Startup entry that keeps WSL
+    /// running, which the helper never touches (review 2); the first `tick` reads where Linux stands.
+    pub fn begin(&mut self, now: UnixSecs) {
         self.note(now, Kind::HelperStarted, crate::VERSION);
-        let l = self.platform.linux()?;
-        self.platform.start_linux()?;
-        if l == Linux::Down {
-            self.note(now, Kind::SignInStart, "");
-            self.starting_until = Some(now + START_WAIT);
-        }
-        self.linux = Some(l);
-        Ok(())
     }
 
     /// Reads whether Linux runs and records any change. Returns whether the helper should hold the port now.
@@ -148,7 +140,7 @@ impl<P: Platform> Helper<P> {
                 Err(why) => Outcome::Answer(Resp::text(403, format!("workstation-helper: refused: {why}"))),
                 Ok(()) => match self.tokens.issue(now) {
                     Ok(t) => Outcome::Answer(Resp::new(200, "application/json", format!(r#"{{"token":{}}}"#, page::json_str(&t)))),
-                    Err(e) => Outcome::Answer(Resp::text(500, format!("workstation-helper: no token: {e}"))),
+                    Err(e) => Outcome::Answer(Resp::text(503, format!("workstation-helper: {e}"))),
                 },
             },
             ("POST", "/winhelp/start") => {
@@ -234,26 +226,39 @@ pub mod tests {
         tap_on(token, "localhost:8765")
     }
 
+    /// Review 2: the helper starts nothing at its own start, even with Linux down; only a request starts Linux.
     #[test]
-    fn sign_in_start_then_stop_then_request() {
+    fn the_helper_starts_nothing_by_itself() {
         let mut h = Helper::new(Fake { start_works: true, ..Fake::default() }, Record::memory(), 8765);
-        h.begin(0).unwrap();
-        assert_eq!(h.platform.starts, 1, "sign-in starts Linux, as the old Startup entry did");
+        h.begin(0);
+        assert!(h.tick(1), "Linux down at the helper's start: hold the port");
+        assert!(h.tick(100));
+        assert_eq!(h.platform.starts, 0, "neither the start nor time starts Linux");
+        let t = token(&mut h, 101);
+        let Outcome::Act(a, via) = h.answer(101, &tap(&t)) else { panic!("a good request acts") };
+        assert_eq!(h.act(101, a, via).status, 200);
+        assert_eq!(h.platform.starts, 1);
+        assert!(!h.tick(102));
+        let kinds: Vec<Kind> = h.record.last(10).iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, [Kind::HelperStarted, Kind::StartRequested, Kind::LinuxUp]);
+    }
+
+    #[test]
+    fn stop_then_request() {
+        let mut h = Helper::new(Fake { up: true, start_works: true, ..Fake::default() }, Record::memory(), 8765);
+        h.begin(0);
         assert!(!h.tick(1), "Linux up: port free");
         h.platform.up = false;
         assert!(h.tick(2), "Linux stopped: hold the port");
-        assert_eq!(h.platform.starts, 1, "a stop is never followed by a start without a request");
-        assert!(h.tick(100));
-        assert_eq!(h.platform.starts, 1);
+        assert_eq!(h.platform.starts, 0, "a stop is never followed by a start without a request");
         let t = token(&mut h, 3);
         let Outcome::Act(a, via) = h.answer(4, &tap(&t)) else { panic!("a good request acts") };
         assert_eq!(via, "from this PC");
-        let r = h.act(4, a, via);
-        assert_eq!(r.status, 200);
-        assert_eq!(h.platform.starts, 2);
+        assert_eq!(h.act(4, a, via).status, 200);
+        assert_eq!(h.platform.starts, 1);
         assert!(!h.tick(5));
         let kinds: Vec<Kind> = h.record.last(10).iter().map(|e| e.kind).collect();
-        assert_eq!(kinds, [Kind::HelperStarted, Kind::SignInStart, Kind::LinuxUp, Kind::LinuxStopped, Kind::StartRequested, Kind::LinuxUp]);
+        assert_eq!(kinds, [Kind::HelperStarted, Kind::LinuxStopped, Kind::StartRequested, Kind::LinuxUp]);
     }
 
     /// Review A1: the record says what is known (requested, and through which address), never that a person tapped.
@@ -315,7 +320,7 @@ pub mod tests {
         assert!(matches!(h.answer(1, &tap(&t)), Outcome::Act(..)), "the tap's token survived");
     }
 
-    /// Review A6: the page links to the whole record, and the record route lists more than the page's last 8.
+    /// Review A6: the page links to the kept record, and the record route lists more than the page's last 8.
     #[test]
     fn the_whole_record_is_readable() {
         let mut h = Helper::new(Fake::default(), Record::memory(), 8765);

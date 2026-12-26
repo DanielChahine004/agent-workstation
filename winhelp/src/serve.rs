@@ -5,22 +5,49 @@ use crate::helper::{Helper, Outcome};
 use crate::http::{self, Req, Resp};
 use crate::{now, Platform};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const TICK: Duration = Duration::from_millis(500);
 const NAP: Duration = Duration::from_millis(30);
-/// Connections read at once; one past this is closed at once, so a flood cannot grow threads or memory (review A5).
+/// Connections read at once. At the cap, the oldest that has sent nothing is closed to make room (review 2, R8), so idle sockets
+/// cannot keep a Start request out; when all have sent something, the new one is closed.
 pub const MAX_CONN: usize = 16;
 
-/// Counts a connection thread while it lives.
-struct Slot(Arc<AtomicUsize>);
+/// A connection being read: a handle to close it, whether it has sent a byte, whether its thread is done.
+struct Conn {
+    at: Instant,
+    sock: TcpStream,
+    sent: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+}
+
+/// Marks its connection done when the thread ends.
+struct Slot(Arc<AtomicBool>);
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Makes room for one more connection: true when there is room.
+fn make_room(conns: &mut Vec<Conn>) -> bool {
+    conns.retain(|c| !c.done.load(Ordering::SeqCst));
+    if conns.len() < MAX_CONN {
+        return true;
+    }
+    let idle = conns.iter().enumerate().filter(|(_, c)| !c.sent.load(Ordering::SeqCst)).min_by_key(|(_, c)| c.at).map(|(i, _)| i);
+    match idle {
+        Some(i) => {
+            let c = conns.remove(i);
+            // fallback: a socket that is already closed needs no closing; its thread ends on its own
+            let _ = c.sock.shutdown(std::net::Shutdown::Both);
+            true
+        }
+        None => false,
     }
 }
 
@@ -30,12 +57,12 @@ struct Job {
     back: Sender<Resp>,
 }
 
-fn handle(mut s: TcpStream, to_loop: Sender<Job>, _slot: Slot) {
+fn handle(mut s: TcpStream, to_loop: Sender<Job>, sent: Arc<AtomicBool>, _slot: Slot) {
     if let Err(e) = s.set_write_timeout(Some(http::DEADLINE)) {
         eprintln!("workstation-helper: a connection refused its write timeout: {e}");
         return;
     }
-    let resp = match http::read(&s, http::DEADLINE) {
+    let resp = match http::read_marking(&s, http::DEADLINE, &sent) {
         Ok(req) => {
             let (back, answer) = channel();
             // fallback: the serving loop has ended, so nobody is left to answer this request
@@ -52,13 +79,16 @@ fn handle(mut s: TcpStream, to_loop: Sender<Job>, _slot: Slot) {
     if let Err(e) = http::write(&mut s, &resp) {
         eprintln!("workstation-helper: writing an answer: {e}");
     }
+    // the loop holds a clone of this socket (to close it at the cap), so dropping this one would not end the connection
+    // fallback: a socket the client has closed already needs no closing
+    let _ = s.shutdown(std::net::Shutdown::Both);
 }
 
 /// Runs until `stop` returns true (tests) or forever. `bind` is the address to listen on while Linux is down.
 pub fn run<P: Platform>(h: &mut Helper<P>, bind: &str, stop: &dyn Fn() -> bool) {
     let (to_loop, jobs): (Sender<Job>, Receiver<Job>) = channel();
     let mut listener: Option<TcpListener> = None;
-    let live = Arc::new(AtomicUsize::new(0));
+    let mut conns: Vec<Conn> = Vec::new();
     let mut next_tick = Instant::now();
     while !stop() {
         if Instant::now() >= next_tick {
@@ -85,13 +115,21 @@ pub fn run<P: Platform>(h: &mut Helper<P>, bind: &str, stop: &dyn Fn() -> bool) 
                             eprintln!("workstation-helper: a connection could not be set to blocking: {e}");
                             continue;
                         }
-                        if live.load(Ordering::SeqCst) >= MAX_CONN {
-                            drop(s); // over the cap: closed unread
+                        if !make_room(&mut conns) {
+                            drop(s); // every connection at the cap is sending a request: this one is closed unread
                             continue;
                         }
-                        live.fetch_add(1, Ordering::SeqCst);
-                        let (tx, slot) = (to_loop.clone(), Slot(live.clone()));
-                        std::thread::spawn(move || handle(s, tx, slot));
+                        let sock = match s.try_clone() {
+                            Ok(c) => c,
+                            Err(e) => {
+                                eprintln!("workstation-helper: a connection could not be kept track of: {e}");
+                                continue;
+                            }
+                        };
+                        let (sent, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+                        conns.push(Conn { at: Instant::now(), sock, sent: sent.clone(), done: done.clone() });
+                        let tx = to_loop.clone();
+                        std::thread::spawn(move || handle(s, tx, sent, Slot(done)));
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                     Err(e) => {
@@ -199,9 +237,9 @@ mod tests {
         assert!(kinds.contains(&Kind::StartRequested), "{kinds:?}"); // Linux coming up after the tap: helper::tests
     }
 
-    /// Review A5: idle connections past the cap are closed at once, and the page still answers once they go.
+    /// Review A5 and review 2, R8: idle connections up to and past the cap cannot keep a real request out.
     #[test]
-    fn connections_past_the_cap_are_closed() {
+    fn idle_connections_cannot_keep_a_request_out() {
         let port = free_port();
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
@@ -210,18 +248,19 @@ mod tests {
             crate::serve::run(&mut helper, &format!("127.0.0.1:{port}"), &|| stop2.load(Ordering::SeqCst));
         });
         assert!(wait_for(|| TcpStream::connect(("127.0.0.1", port)).is_ok()));
-        // let the probe connection's thread end (it sent nothing: closed by the peer, read ends at once)
         let idle: Vec<TcpStream> = (0..crate::serve::MAX_CONN + 8).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
-        // one of the extra connections must be closed by the helper without an answer (read gives 0 bytes), well before the deadline
-        let mut extra = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        extra.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        let mut b = [0u8; 16];
-        let n = extra.read(&mut b);
-        assert!(matches!(n, Ok(0)) || n.is_err() && n.as_ref().unwrap_err().kind() != std::io::ErrorKind::WouldBlock && n.as_ref().unwrap_err().kind() != std::io::ErrorKind::TimedOut, "an extra connection is closed at once: {n:?}");
-        drop(idle);
+        // no wait needed: connections are accepted in the order they were made, so the idle ones are all in before each request
         let host = format!("127.0.0.1:{port}");
-        assert!(wait_for(|| send(port, &format!("GET /winhelp/state HTTP/1.1\r\nHost: {host}\r\n\r\n")).map(|r| r.starts_with("HTTP/1.1 200")).unwrap_or(false)));
+        let mut served = 0;
+        for _ in 0..5 {
+            if send(port, &format!("GET /winhelp/state HTTP/1.1\r\nHost: {host}\r\n\r\n")).map(|r| r.starts_with("HTTP/1.1 200")).unwrap_or(false) {
+                served += 1;
+            }
+        }
+        assert_eq!(served, 5, "every real request is served while {} idle connections stay open", idle.len());
+        drop(idle);
         stop.store(true, Ordering::SeqCst);
         t.join().unwrap();
     }
+
 }
