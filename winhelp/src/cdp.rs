@@ -104,6 +104,32 @@ pub const FAULT_FRAMES: &str = "too many frames from another site on the VPN pag
 pub const FAULT_MULTI: &str = "more than one link to the VPN client was asked for";
 pub const FAULT_CHAIN: &str = "the link came through a redirect that left the VPN site";
 pub const FAULT_FOREIGN: &str = "a frame from another site was on the VPN page when the link came";
+/// Said when an event the rules depend on was too large to read (a redirect chain not seen whole is not clean).
+pub const EVENT_TOO_BIG: &str = "Chrome sent an event too large to check (over 256 KB); the run was stopped";
+
+/// The kinds of event the rules depend on: one of them dropped unread would let a fault pass, so one too large fails the run.
+const RULE_EVENTS: [&str; 6] = ["Network.requestWillBeSent", "Page.frameRequestedNavigation", "Page.frameDetached", "Target.targetCreated", "Target.targetDestroyed", "Target.targetInfoChanged"];
+
+/// What a frame's origin is, to the run: shapes only, never a host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameKind {
+    /// The portal's own origin.
+    Same,
+    /// One of the named sign-in origins.
+    SignIn,
+    /// Any other.
+    Other,
+}
+
+impl FrameKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            FrameKind::Same => "same-origin",
+            FrameKind::SignIn => "signin",
+            FrameKind::Other => "<other>",
+        }
+    }
+}
 
 /// The origin of an address (`scheme://host[:port]`, lower case, no port that is the scheme's own), as Chrome writes a security origin.
 pub fn origin_of(url: &str) -> String {
@@ -140,6 +166,16 @@ pub struct Watch {
     iframe_targets: Vec<String>,
     /// The main frame's document requests: the request id and whether its redirect chain has left the portal.
     chains: VecDeque<(String, bool)>,
+    /// A frame from another origin has been in the current main document at any moment since it committed; only the next main-frame
+    /// commit clears it. A link while it is set is refused.
+    foreign_seen: bool,
+    /// Every child frame of the current main document (frames and `iframe` targets), by id, with its kind (up to `MAX_LINKS`).
+    frames_now: Vec<(String, FrameKind)>,
+    /// The portal's own frames beyond the cap of `frames_now`, only counted.
+    same_over: usize,
+    /// The frames of each earlier main document since button 1 (for `vpn inspect`).
+    frame_log: Vec<Vec<FrameKind>>,
+    logging: bool,
     /// More than one different link was asked for since the links were last dropped.
     multi: bool,
     pub links: VecDeque<Link>,
@@ -162,6 +198,11 @@ impl Watch {
             fault: None,
             foreign_frames: Vec::new(),
             iframe_targets: Vec::new(),
+            foreign_seen: false,
+            frames_now: Vec::new(),
+            same_over: 0,
+            frame_log: Vec::new(),
+            logging: false,
             chains: VecDeque::new(),
             multi: false,
             links: VecDeque::new(),
@@ -179,6 +220,49 @@ impl Watch {
     /// From now on a main-frame commit off the known origins is a fault.
     pub fn arm(&mut self) {
         self.armed = true;
+        self.logging = true;
+    }
+
+    /// A foreign frame was in the current main document at some point.
+    pub fn foreign_seen(&self) -> bool {
+        self.foreign_seen
+    }
+
+    /// The frames of each main document from button 1 on, the current one last.
+    pub fn frame_report(&self) -> Vec<Vec<FrameKind>> {
+        let mut v = self.frame_log.clone();
+        let mut now: Vec<FrameKind> = self.frames_now.iter().map(|f| f.1).collect();
+        now.extend(std::iter::repeat_n(FrameKind::Same, self.same_over));
+        v.push(now);
+        v
+    }
+
+    fn kind_of(&self, origin: &str) -> FrameKind {
+        if origin == self.portal {
+            FrameKind::Same
+        } else if self.allowed.iter().any(|o| o == origin) {
+            FrameKind::SignIn
+        } else {
+            FrameKind::Other
+        }
+    }
+
+    /// A frame (or `iframe` target) of the current document: kept by id; one from another origin sets `foreign_seen`.
+    fn frame_seen(&mut self, id: &str, kind: FrameKind) {
+        self.frames_now.retain(|f| f.0 != id);
+        if self.frames_now.len() >= MAX_LINKS {
+            // the portal's own frames past the cap cost nothing (they are only counted); another site's are a fault
+            if kind == FrameKind::Same {
+                self.same_over += 1;
+            } else {
+                self.fail(FAULT_FRAMES);
+            }
+        } else {
+            self.frames_now.push((id.to_string(), kind));
+        }
+        if kind != FrameKind::Same {
+            self.foreign_seen = true;
+        }
     }
 
     /// The run's link was taken: what the page does next no longer matters.
@@ -208,7 +292,7 @@ impl Watch {
         if self.links.front().is_some_and(|l| l.url != url) {
             self.multi = true;
         }
-        let foreign = !self.foreign_frames.is_empty() || !self.iframe_targets.is_empty();
+        let foreign = self.foreign_seen || !self.foreign_frames.is_empty() || !self.iframe_targets.is_empty();
         if self.links.len() >= MAX_LINKS {
             self.links.pop_front();
         }
@@ -229,6 +313,21 @@ impl Watch {
                         if self.armed && (!self.allowed.contains(&origin) || ["about:", "blob:", "data:", "javascript:"].iter().any(|s| url.starts_with(s))) {
                             self.fail(FAULT_COMMIT);
                         }
+                        // a new main document: the frames of the old one went with it (a page kept for the back button does not count)
+                        if self.logging && self.seen_nav {
+                            if self.frame_log.len() >= MAX_LINKS {
+                                self.fail(FAULT_FRAMES);
+                            } else {
+                                let mut done: Vec<FrameKind> = self.frames_now.iter().map(|f| f.1).collect();
+                                done.extend(std::iter::repeat_n(FrameKind::Same, self.same_over));
+                                self.frame_log.push(done);
+                            }
+                        }
+                        self.frames_now.clear();
+                        self.same_over = 0;
+                        self.foreign_frames.clear();
+                        self.iframe_targets.clear();
+                        self.foreign_seen = false;
                         self.main_frame = id;
                         self.doc_origin = origin;
                         self.seen_nav = true;
@@ -236,6 +335,8 @@ impl Watch {
                 } else if let (Some(id), Some(origin)) = (id, origin) {
                     // a child frame: only the ones from another origin than the portal's are kept, so a flood of frames costs nothing
                     self.foreign_frames.retain(|x| *x != id);
+                    let kind = self.kind_of(&origin);
+                    self.frame_seen(&id, kind);
                     if !self.portal.is_empty() && origin != self.portal {
                         if self.foreign_frames.len() >= MAX_LINKS {
                             self.fail(FAULT_FRAMES);
@@ -248,6 +349,7 @@ impl Watch {
             "Page.frameDetached" => {
                 if let Some(id) = text(p, "frameId") {
                     self.foreign_frames.retain(|x| *x != id);
+                    self.frames_now.retain(|f| f.0 != id);
                 }
             }
             "Page.frameRequestedNavigation" => {
@@ -281,12 +383,15 @@ impl Watch {
             "Target.targetDestroyed" => {
                 if let Some(id) = text(p, "targetId") {
                     self.iframe_targets.retain(|x| *x != id);
+                    self.frames_now.retain(|f| f.0 != id);
                 }
             }
             "Target.targetCreated" | "Target.targetInfoChanged" => {
                 let ti = p.and_then(|p| p.get("targetInfo"));
                 if text(ti, "type").as_deref() == Some("iframe") {
                     if let Some(id) = text(ti, "targetId") {
+                        let kind = self.kind_of(&origin_of(&text(ti, "url").unwrap_or_default())); // fallback: a target with no url is another site's
+                        self.frame_seen(&id, if kind == FrameKind::Same { FrameKind::Other } else { kind });
                         if !self.iframe_targets.contains(&id) {
                             if self.iframe_targets.len() >= MAX_LINKS {
                                 self.fail(FAULT_FRAMES);
@@ -353,6 +458,12 @@ impl Cdp {
                     // a main-frame navigation is never dropped nor skipped, however large: it tells where the main frame is, and a stale answer
                     // would let a link from another origin count as the portal's
                     let nav = has_method(msg, "Page.frameNavigated");
+                    if !response && !nav && msg.len() > MAX_EVENT && RULE_EVENTS.iter().any(|m| has_method(msg, m)) {
+                        // an event the rules depend on that cannot be read whole: dropping it could let a fault pass
+                        // fallback: the receiver may be gone at the end; the error is sent when it is not
+                        let _ = tx.send(Err(EVENT_TOO_BIG.to_string()));
+                        return;
+                    }
                     if !response && !nav && (msg.len() > MAX_EVENT || !wanted_event(msg, &want)) {
                         continue; // an event nobody reads: dropped unparsed
                     }
@@ -447,9 +558,17 @@ impl Cdp {
         }
     }
 
-    /// Blocks until the pipe ends (Chrome exited, or closed it).
-    pub fn wait_end(&mut self) {
-        while self.rx.recv().is_ok_and(|m| m.is_ok()) {} // fallback: any end of the pipe, error or not, is the end this waits for
+    /// Blocks until the pipe ends (Chrome exited, or closed it) or `limit` passes; true if it ended.
+    pub fn wait_end(&mut self, limit: Duration) -> bool {
+        let end = Instant::now() + limit;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(Ok(_)) => {}
+                Ok(Err(_)) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return true, // fallback: any end of the pipe, error or not, is the end this waits for
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return false,
+            }
+        }
     }
 }
 
@@ -531,7 +650,7 @@ impl<P: ChromeProc> CdpBrowser<P> {
     /// Whether any frame in the page's frame tree now has an origin other than `origin`, or Chrome holds a frame of the page in another
     /// process (the tree does not show those).
     fn foreign_frame_now(&mut self, origin: &str) -> Result<bool, String> {
-        if !self.cdp.watch.iframe_targets.is_empty() {
+        if self.cdp.watch.foreign_seen() || !self.cdp.watch.iframe_targets.is_empty() {
             return Ok(true);
         }
         let r = self.call("Page.getFrameTree", Json::Obj(vec![]))?;
@@ -728,6 +847,11 @@ impl<P: ChromeProc> Browser for CdpBrowser<P> {
         Ok(Some(taken))
     }
 
+    fn frame_report(&mut self) -> Result<Vec<Vec<FrameKind>>, String> {
+        self.digest()?;
+        Ok(self.cdp.watch.frame_report())
+    }
+
     fn security_fault(&mut self) -> Result<bool, String> {
         self.digest()?;
         Ok(self.cdp.watch.cert_error)
@@ -759,8 +883,12 @@ impl<P: ChromeProc> Browser for CdpBrowser<P> {
         }
     }
 
-    fn wait_closed(&mut self) {
-        self.cdp.wait_end();
+    fn wait_closed(&mut self, secs: u64) -> bool {
+        self.cdp.wait_end(Duration::from_secs(secs))
+    }
+
+    fn ended(&mut self) -> Result<bool, String> {
+        Ok(!self.proc.alive()?)
     }
 }
 
@@ -1291,9 +1419,10 @@ pub mod tests {
         let (mut b, _, _, _) = guarded(vec![iframe("O1"), requested(LINK, "MAIN")]);
         after_press(&mut b);
         assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_FOREIGN);
+        // review 4 (4b.2): it stays a fault after the target goes, until the next main-frame commit
         let (mut b, _, _, _) = guarded(vec![iframe("O1"), destroyed("O1"), requested(LINK, "MAIN")]);
         after_press(&mut b);
-        assert!(b.handoff_url(ORIGIN).unwrap().is_some());
+        assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_FOREIGN);
         // an iframe target is not a second window
         assert_eq!(b.stray().unwrap(), None);
     }
@@ -1305,13 +1434,13 @@ pub mod tests {
         let (mut b, _, _, _) = guarded(vec![child_navigated("C1", "https://evil.test"), requested(LINK, "MAIN")]);
         after_press(&mut b);
         assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_FOREIGN);
-        // the frame has gone by the time the link comes: fine; or has moved to the portal
+        // the frame has gone by the time the link comes, or has moved to the portal: still refused (4b.2: the flag is per document)
         let (mut b, _, _, _) = guarded(vec![child_navigated("C1", "https://evil.test"), detached("C1"), requested(LINK, "MAIN")]);
         after_press(&mut b);
-        assert!(b.handoff_url(ORIGIN).unwrap().is_some());
+        assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_FOREIGN);
         let (mut b, _, _, _) = guarded(vec![child_navigated("C1", "https://evil.test"), child_navigated("C1", ORIGIN), requested(LINK, "MAIN")]);
         after_press(&mut b);
-        assert!(b.handoff_url(ORIGIN).unwrap().is_some());
+        assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_FOREIGN);
         // a child from the portal's own origin (a frame of about:blank, srcdoc) is fine; 3000 of them cost nothing
         let kids: Vec<Json> = (0..3000).map(|i| child_navigated(&format!("K{i}"), ORIGIN)).chain([requested(LINK, "MAIN")]).collect();
         let (mut b, _, _, _) = guarded(kids);

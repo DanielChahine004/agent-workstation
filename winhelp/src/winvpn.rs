@@ -5,7 +5,7 @@
 //! descriptors to a child in `STARTUPINFO.lpReserved2` (a count, one flag byte per descriptor, then one handle per descriptor), which
 //! `Command` cannot set, so Chrome is started with `CreateProcessW` here.
 use crate::cdp::{Cdp, CdpBrowser, ChromeProc};
-use crate::vpn::{Checked, Config, Mode, Opener, VpnPlatform};
+use crate::vpn::{Checked, Config, Found, Mode, Opener, VpnPlatform};
 use crate::{Mono, UnixSecs};
 use std::os::windows::io::FromRawHandle as _;
 use std::os::windows::process::CommandExt as _;
@@ -90,10 +90,103 @@ extern "system" {
     fn RegOpenKeyExW(key: Handle, sub: *const u16, options: u32, sam: u32, out: *mut Handle) -> i32;
     fn RegQueryValueExW(key: Handle, name: *const u16, reserved: *mut u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32;
     fn RegCloseKey(key: Handle) -> i32;
+    fn RegEnumValueW(key: Handle, index: u32, name: *mut u16, name_len: *mut u32, reserved: *mut u32, kind: *mut u32, data: *mut u8, data_len: *mut u32) -> i32;
 }
 
 /// HKEY_CLASSES_ROOT, sign-extended as Windows defines it.
 const HKEY_CLASSES_ROOT: Handle = 0x8000_0000u32 as i32 as Handle;
+const HKEY_CURRENT_USER: Handle = 0x8000_0001u32 as i32 as Handle;
+const HKEY_LOCAL_MACHINE: Handle = 0x8000_0002u32 as i32 as Handle;
+const ERROR_NO_MORE_ITEMS: i32 = 259;
+const REG_SZ: u32 = 1;
+
+fn utf16_text(buf: &[u8]) -> Option<String> {
+    let units: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+    String::from_utf16(&units).ok() // fallback: text that is not UTF-16 is reported by the caller as not text
+}
+
+/// One string value of a registry key (the key's default value if `name` is None), read only. None if the key or value is not there.
+fn reg_string(root: Handle, sub: &str, name: Option<&str>) -> Result<Option<String>, String> {
+    let mut key: Handle = 0;
+    // SAFETY: NUL-ended name, a writable handle slot, closed below
+    let rc = unsafe { RegOpenKeyExW(root, wide(sub).as_ptr(), 0, KEY_READ, &mut key) };
+    if rc == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if rc != 0 {
+        return Err(format!("cannot read the registry key {sub} (Windows error {rc})"));
+    }
+    let wname = name.map(wide);
+    let np = wname.as_ref().map_or(std::ptr::null(), |w| w.as_ptr()); // fallback: no name is the key's default value, as the registry means it
+    let mut len = 0u32;
+    // SAFETY: the key just opened; only the size is asked
+    let rc = unsafe { RegQueryValueExW(key, np, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut len) };
+    let result = if rc == ERROR_FILE_NOT_FOUND {
+        Ok(None)
+    } else if rc != 0 {
+        Err(format!("cannot read a value of {sub} (Windows error {rc})"))
+    } else {
+        let mut buf = vec![0u8; len as usize];
+        // SAFETY: a buffer of the size just asked for
+        let rc = unsafe { RegQueryValueExW(key, np, std::ptr::null_mut(), std::ptr::null_mut(), buf.as_mut_ptr(), &mut len) };
+        if rc != 0 {
+            Err(format!("cannot read a value of {sub} (Windows error {rc})"))
+        } else {
+            utf16_text(&buf[..len as usize]).map(Some).ok_or_else(|| format!("a value of {sub} is not text"))
+        }
+    };
+    // SAFETY: the key opened above
+    unsafe { RegCloseKey(key) };
+    result
+}
+
+/// Every string value's data under one registry key, read only; a key that is not there gives none.
+fn reg_strings(root: Handle, sub: &str) -> Result<Vec<String>, String> {
+    let mut key: Handle = 0;
+    // SAFETY: NUL-ended name, a writable handle slot, closed below
+    let rc = unsafe { RegOpenKeyExW(root, wide(sub).as_ptr(), 0, KEY_READ, &mut key) };
+    if rc == ERROR_FILE_NOT_FOUND {
+        return Ok(Vec::new());
+    }
+    if rc != 0 {
+        return Err(format!("cannot read the registry key {sub} (Windows error {rc})"));
+    }
+    let mut out = Vec::new();
+    let mut err = None;
+    let mut i = 0u32;
+    loop {
+        let mut name = vec![0u16; 16384];
+        let mut nlen = name.len() as u32;
+        let mut data = vec![0u8; 65536];
+        let mut dlen = data.len() as u32;
+        let mut kind = 0u32;
+        // SAFETY: buffers of the sizes given; the key opened above
+        let rc = unsafe { RegEnumValueW(key, i, name.as_mut_ptr(), &mut nlen, std::ptr::null_mut(), &mut kind, data.as_mut_ptr(), &mut dlen) };
+        if rc == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if rc != 0 {
+            err = Some(format!("cannot list the values of {sub} (Windows error {rc})"));
+            break;
+        }
+        if kind == REG_SZ {
+            match utf16_text(&data[..dlen as usize]) {
+                Some(t) => out.push(t),
+                None => {
+                    err = Some(format!("a value of {sub} is not text"));
+                    break;
+                }
+            }
+        }
+        i += 1;
+    }
+    // SAFETY: the key opened above
+    unsafe { RegCloseKey(key) };
+    match err {
+        Some(e) => Err(e),
+        None => Ok(out),
+    }
+}
 const KEY_READ: u32 = 0x2_0019;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const STILL_ACTIVE: u32 = 259;
@@ -325,39 +418,32 @@ impl VpnPlatform for WinVpn {
         }
     }
 
-    fn scheme_command(&mut self, scheme: &str) -> Result<Option<String>, String> {
-        // the default value of HKCR\<scheme>\shell\open\command, read only
-        let mut key: Handle = 0;
-        let sub = format!("{scheme}\\shell\\open\\command");
-        // SAFETY: NUL-ended name, a writable handle slot, closed below
-        let rc = unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, wide(&sub).as_ptr(), 0, KEY_READ, &mut key) };
-        if rc == ERROR_FILE_NOT_FOUND {
-            return Ok(None);
-        }
-        if rc != 0 {
-            return Err(format!("cannot read the registry for the handler of {scheme} (Windows error {rc})"));
-        }
-        let mut len = 0u32;
-        // SAFETY: the key just opened; a null name is the key's default value; only its size is asked
-        let rc = unsafe { RegQueryValueExW(key, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut len) };
-        let result = if rc == ERROR_FILE_NOT_FOUND {
-            Ok(None)
-        } else if rc != 0 {
-            Err(format!("cannot read the handler of {scheme} (Windows error {rc})"))
-        } else {
-            let mut buf = vec![0u8; len as usize];
-            // SAFETY: a buffer of the size just asked for
-            let rc = unsafe { RegQueryValueExW(key, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), buf.as_mut_ptr(), &mut len) };
-            if rc != 0 {
-                Err(format!("cannot read the handler of {scheme} (Windows error {rc})"))
-            } else {
-                let units: Vec<u16> = buf[..len as usize].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
-                String::from_utf16(&units).map(Some).map_err(|_| format!("the handler of {scheme} is not text"))
+    fn scheme_command(&mut self, scheme: &str) -> Result<Option<Found>, String> {
+        // the handler Windows uses: the user's choice (UserChoice's ProgId), else HKCU\Software\Classes, else HKCR; all read only
+        let uc = format!("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\{scheme}\\UserChoice");
+        if let Some(prog) = reg_string(HKEY_CURRENT_USER, &uc, Some("ProgId"))? {
+            if let Some(command) = reg_string(HKEY_CLASSES_ROOT, &format!("{prog}\\shell\\open\\command"), None)? {
+                return Ok(Some(Found { command, source: "UserChoice" }));
             }
-        };
-        // SAFETY: the key opened above
-        unsafe { RegCloseKey(key) };
-        result
+        }
+        if let Some(command) = reg_string(HKEY_CURRENT_USER, &format!("Software\\Classes\\{scheme}\\shell\\open\\command"), None)? {
+            return Ok(Some(Found { command, source: "HKCU" }));
+        }
+        Ok(reg_string(HKEY_CLASSES_ROOT, &format!("{scheme}\\shell\\open\\command"), None)?.map(|command| Found { command, source: "HKCR" }))
+    }
+
+    fn policy_names_scheme(&mut self, scheme: &str) -> Result<bool, String> {
+        let want = scheme.to_ascii_lowercase();
+        for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+            for key in ["AutoLaunchProtocolsFromOrigins", "URLAllowlist"] {
+                for v in reg_strings(root, &format!("Software\\Policies\\Google\\Chrome\\{key}"))? {
+                    if v.to_ascii_lowercase().contains(&want) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
     }
 
     fn spawn_worker(&mut self, mode: Mode) -> Result<u32, String> {
@@ -380,6 +466,10 @@ impl VpnPlatform for WinVpn {
     fn launch_chrome(&mut self, cfg: &Config, profile: &Path, left_secs: u64) -> Result<(Self::B, u32), String> {
         std::fs::create_dir_all(profile).map_err(|e| format!("cannot make {}: {e}", profile.display()))?;
         let mut args = vec![quote(&cfg.chrome)?, quote(&format!("--user-data-dir={}", profile.display()))?, "--remote-debugging-pipe".into(), "--no-first-run".into(), "--no-default-browser-check".into()];
+        // no cache of any size, and no page kept for the back button (an old page's frames would count as the current page's)
+        args.push("--disk-cache-size=1".into());
+        args.push("--media-cache-size=1".into());
+        args.push("--disable-features=BackForwardCache".into());
         if cfg.headless {
             args.push("--headless=new".into());
         }
@@ -445,10 +535,10 @@ impl VpnPlatform for WinVpn {
 }
 
 impl Opener for WinVpn {
-    fn open_handoff(&mut self, url: &str) -> Result<(), String> {
+    fn open_handoff(&mut self, url: &str, limit: Duration) -> Result<(), String> {
         // ShellExecute may wait on the handler (a dialog, a hung program): it runs on a thread, and its time is limited
         let url = url.to_string();
-        let r = crate::vpn::within(crate::vpn::OPEN_LIMIT, move || {
+        let r = crate::vpn::within(limit, move || {
             // SAFETY: NUL-ended strings; no window handle
             unsafe { ShellExecuteW(0, wide("open").as_ptr(), wide(&url).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) }
         });

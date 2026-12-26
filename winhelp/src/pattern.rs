@@ -148,8 +148,9 @@ impl Pattern {
         s
     }
 
-    /// Whether the link is this pattern, whole. The reasons are fixed texts (never the link's own).
-    pub fn check(&self, url: &str) -> Result<(), &'static str> {
+    /// Whether the link is this pattern, whole; the link to hand over is returned: the same link with its host (and each `@host` value)
+    /// in lower case, the form the check was made on. The reasons are fixed texts (never the link's own).
+    pub fn check(&self, url: &str) -> Result<String, &'static str> {
         if url.len() > MAX_LINK {
             return Err("the link is longer than 2048 bytes");
         }
@@ -172,6 +173,7 @@ impl Pattern {
         if path != self.path {
             return Err("the link's path is not the pattern's");
         }
+        let mut out = format!("{prefix}{}{path}", host.to_ascii_lowercase());
         let got: Vec<&str> = match query {
             Some(q) => q.split('&').collect(),
             None => Vec::new(), // fallback: a link with no query has no keys
@@ -179,21 +181,30 @@ impl Pattern {
         if got.len() != self.query.len() {
             return Err("the link's keys are not the pattern's keys");
         }
-        for (part, (k, v)) in got.iter().zip(&self.query) {
+        for (i, (part, (k, v))) in got.iter().zip(&self.query).enumerate() {
             let Some((gk, gv)) = part.split_once('=') else { return Err("the link's keys are not the pattern's keys") };
             if gk != k {
                 return Err("the link's keys are not the pattern's keys");
             }
+            // a value that starts with `-` could be read as an option by the program that gets the link: refused in every class
             let ok = match v {
-                Value::Literal(l) => gv == l,
-                Value::Host(h) => gv.eq_ignore_ascii_case(h) && gv.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b)),
-                Value::Chars { class, min, max } => (*min..=*max).contains(&gv.len()) && gv.bytes().all(|b| class.has(b)),
+                Value::Literal(l) => gv == l && !gv.starts_with('-'),
+                Value::Host(h) => gv.eq_ignore_ascii_case(h) && gv.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b)) && !gv.starts_with('-'),
+                Value::Chars { class, min, max } => (*min..=*max).contains(&gv.len()) && gv.bytes().all(|b| class.has(b)) && !gv.starts_with('-'),
             };
             if !ok {
                 return Err("a value of the link is not the pattern's");
             }
+            out.push(if i == 0 { '?' } else { '&' });
+            out.push_str(gk);
+            out.push('=');
+            if matches!(v, Value::Host(_)) {
+                out.push_str(&gv.to_ascii_lowercase());
+            } else {
+                out.push_str(gv);
+            }
         }
-        Ok(())
+        Ok(out)
     }
 }
 
@@ -240,8 +251,30 @@ mod tests {
     #[test]
     fn the_matching_link_is_accepted_and_host_case_does_not_matter() {
         let p = pat();
-        assert_eq!(p.check("f5-vpn-test://vpn.test/connect/start?server=vpn.test&sid=0123abcd&n=42&mode=plain&t=a_b-1"), Ok(()));
-        assert_eq!(p.check("f5-vpn-test://VPN.Test/connect/start?server=VPN.TEST&sid=0123abcd&n=42&mode=plain&t=a_b-1"), Ok(()));
+        let low = "f5-vpn-test://vpn.test/connect/start?server=vpn.test&sid=0123abcd&n=42&mode=plain&t=a_b-1";
+        assert_eq!(p.check(low).as_deref(), Ok(low));
+        // the link handed over is the lower-cased one: the form that was checked (the other values keep their case)
+        let up = "f5-vpn-test://VPN.Test/connect/start?server=VPN.TEST&sid=0123abcd&n=42&mode=plain&t=A_b-1";
+        assert_eq!(p.check(up).as_deref(), Ok("f5-vpn-test://vpn.test/connect/start?server=vpn.test&sid=0123abcd&n=42&mode=plain&t=A_b-1"));
+    }
+
+    /// Review 4: a value that starts with `-` could be read as an option by the program that gets the link: refused in every class.
+    #[test]
+    fn a_value_with_a_leading_dash_is_refused_in_every_class() {
+        let p = Pattern::parse("f5-vpn-test://vpn.test/a?k=[token:1-8]&h=@vpn.test&l=-x", "f5-vpn-test");
+        assert!(p.is_err() || p.unwrap().check("f5-vpn-test://vpn.test/a?k=-abc&h=vpn.test&l=-x").is_err());
+        for (pat, link) in [
+            ("f5-vpn-test://vpn.test/a?k=[token:1-8]", "f5-vpn-test://vpn.test/a?k=-abc"),
+            ("f5-vpn-test://vpn.test/a?k=[alnum:1-8]", "f5-vpn-test://vpn.test/a?k=-abc"),
+            ("f5-vpn-test://vpn.test/a?k=@-vpn.test", "f5-vpn-test://vpn.test/a?k=-vpn.test"),
+        ] {
+            if let Ok(p) = Pattern::parse(pat, "f5-vpn-test") {
+                assert_eq!(p.check(link), Err("a value of the link is not the pattern's"), "{link}");
+            }
+        }
+        let t = Pattern::parse("f5-vpn-test://vpn.test/a?k=[token:1-8]", "f5-vpn-test").unwrap();
+        assert!(t.check("f5-vpn-test://vpn.test/a?k=a-bc").is_ok(), "a dash inside is fine");
+        assert!(t.check("f5-vpn-test://vpn.test/a?k=-abc").is_err());
     }
 
     /// Each probe is one way a link can differ; every one is refused with a fixed text that holds nothing of the link.
@@ -249,7 +282,7 @@ mod tests {
     fn every_difference_is_refused() {
         let p = pat();
         let ok = "f5-vpn-test://vpn.test/connect/start?server=vpn.test&sid=0123abcd&n=42&mode=plain&t=a_b-1";
-        assert_eq!(p.check(ok), Ok(()));
+        assert_eq!(p.check(ok).as_deref(), Ok(ok));
         let long = format!("{ok}&x={}", "a".repeat(MAX_LINK));
         for bad in [
             "f5-vpn://vpn.test/connect/start?server=vpn.test&sid=0123abcd&n=42&mode=plain&t=a_b-1",

@@ -2,11 +2,11 @@
 //! filled in (the host, the path's words, the query keys' names and what kind of value each takes), without the link's secrets. The
 //! link comes in as `&str` and goes out as a `Shape` that holds no value: a value is a kind and a length. Nothing here writes a file.
 //!
-//! What may stay literal, because a secret could be one of them (a 32-character code in the path or in a key name must not be kept):
-//! the scheme, the host (it names the VPN server), a path segment or a key name only if it looks like a word (see `wordlike`), and a
-//! value only if it is a host name equal to the portal's or the link's own.
+//! What may stay literal (spec_vpn_fix4.md, 4a.3 and 4a.5): the scheme; the host only if it is the portal's host or a host the config
+//! names; a port only if it is digits; a path segment or key name only if the config's `inspect_words` lists it. Every other text is
+//! `<kind,len>`, and every value is `<kind,len>`. A word list is the user's: the shape is for the user to read before it is shared.
 //!
-//! Also here: the Windows handler's command line (`%1` must be in double quotes, or a link could add arguments to it).
+//! Also here: the Windows handler of the scheme (only its program's file name, and whether `%1` is in double quotes).
 
 use crate::json::Json;
 use crate::pattern::{Class, Pattern};
@@ -90,6 +90,8 @@ impl Text {
 pub struct Shape {
     pub scheme: Text,
     pub host: Text,
+    /// Digits only, or `<kind,len>`.
+    pub port: Option<Text>,
     pub path: Vec<Text>,
     /// In the order they came; a key that repeats is listed each time.
     pub query: Vec<(Text, Text)>,
@@ -122,34 +124,27 @@ pub fn kind_of(s: &str) -> Kind {
     Kind::Other
 }
 
-/// Whether a path segment or key name may be written as it is: in `[A-Za-z0-9._-]{1,32}` (a key name: `[A-Za-z0-9_]{1,32}`), not all
-/// digits or hex when it is 8 characters or more, with at most 2 digits, and not a mix of upper case, lower case and digits. So a code such as `SECRETx7Q9...` is
-/// written as `<kind,len>`, which the spec's plain charset rule would have kept (a stricter rule than the spec's, on purpose).
-fn wordlike(s: &str, key: bool) -> bool {
-    let b = s.as_bytes();
-    let charset = |c: &u8| c.is_ascii_alphanumeric() || if key { *c == b'_' } else { b"._-".contains(c) };
-    if b.is_empty() || b.len() > 32 || !b.iter().all(charset) {
-        return false;
-    }
-    let digits = b.iter().filter(|c| c.is_ascii_digit()).count();
-    let (upper, lower) = (b.iter().any(u8::is_ascii_uppercase), b.iter().any(u8::is_ascii_lowercase));
-    // a short digit or hex word (`a`, `b2`) is a plain key; from 8 characters it could be a code
-    !(b.len() >= 8 && matches!(kind_of(s), Kind::Digits | Kind::Hex)) && digits <= 2 && !(upper && lower && digits > 0)
-}
-
-fn name_text(s: &str, key: bool) -> Text {
-    if wordlike(s, key) {
+fn name_text(s: &str, words: &[String]) -> Text {
+    if words.iter().any(|w| w == s) {
         Text::Lit(s.to_string())
     } else {
         Text::Kind(kind_of(s), s.len())
     }
 }
 
-fn host_text(s: &str) -> Text {
-    if !s.is_empty() && s.len() <= 253 && s.bytes().all(|c| c.is_ascii_alphanumeric() || b".-:".contains(&c)) {
-        Text::Lit(s.to_ascii_lowercase())
+/// The host and the port of a link's authority. The host is literal (lower case) only if it is one of `known_hosts` (lower case, no
+/// port); the port only if it is digits. A link with no `//`, or a user part (`@`), has no literal host.
+fn host_port(auth: &str, slashes: bool, known_hosts: &[String]) -> (Text, Option<Text>) {
+    let (h, port) = match auth.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.len() <= 5 && p.bytes().all(|c| c.is_ascii_digit()) => (h, Some(Text::Lit(p.to_string()))),
+        Some((h, p)) => (h, Some(Text::Kind(kind_of(p), p.len()))),
+        None => (auth, None),
+    };
+    let low = h.to_ascii_lowercase();
+    if slashes && !auth.contains('@') && known_hosts.contains(&low) {
+        (Text::Lit(low), port)
     } else {
-        Text::Kind(kind_of(s), s.len())
+        (Text::Kind(kind_of(h), h.len()), port)
     }
 }
 
@@ -168,11 +163,15 @@ pub fn host_of_origin(origin: &str) -> &str {
     }
 }
 
-/// The shape of `url`. `portal_host`: a value equal to it (or to the link's own host), if it is a host name, is kept as it is.
-pub fn shape_of(url: &str, portal_host: &str, arrival: Arrival) -> Shape {
-    let (scheme, rest) = match url.split_once("://") {
-        Some(p) => p,
-        None => url.split_once(':').unwrap_or(("", "")), // fallback: no scheme at all is written as an empty scheme
+/// The shape of `url`. `known_hosts`: the portal's host and the hosts the config names (lower case, no port): only these are written as
+/// hosts. `words`: the config's `inspect_words`: only these are written as path segments or key names.
+pub fn shape_of(url: &str, known_hosts: &[String], words: &[String], arrival: Arrival) -> Shape {
+    let (scheme, rest, slashes) = match url.split_once("://") {
+        Some((a, b)) => (a, b, true),
+        None => {
+            let (a, b) = url.split_once(':').unwrap_or(("", "")); // fallback: no scheme at all is written as an empty scheme
+            (a, b, false)
+        }
     };
     let scheme = if !scheme.is_empty() && scheme.len() <= 32 && scheme.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"+.-".contains(&c)) { Text::Lit(scheme.to_string()) } else { Text::Kind(kind_of(scheme), scheme.len()) };
     let (rest, fragment) = match rest.split_once('#') {
@@ -183,12 +182,12 @@ pub fn shape_of(url: &str, portal_host: &str, arrival: Arrival) -> Shape {
         Some((a, q)) => (a, Some(q)),
         None => (rest, None),
     };
-    let (host, path) = match before.find('/') {
+    let (auth, path) = match before.find('/') {
         Some(i) => before.split_at(i),
         None => (before, ""),
     };
-    let own_host = strip_port(host).to_ascii_lowercase();
-    let segs: Vec<Text> = if path.len() > 1 { path[1..].split('/').map(|s| name_text(s, false)).collect() } else { Vec::new() };
+    let (host, port) = host_port(auth, slashes, known_hosts);
+    let segs: Vec<Text> = if path.len() > 1 { path[1..].split('/').map(|s| name_text(s, words)).collect() } else { Vec::new() };
     let mut pairs = Vec::new();
     let mut shapes: Vec<Result<String, &'static str>> = Vec::new();
     if let Some(q) = query.filter(|q| !q.is_empty()) {
@@ -197,23 +196,17 @@ pub fn shape_of(url: &str, portal_host: &str, arrival: Arrival) -> Shape {
                 Some(p) => p,
                 None => (part, ""), // fallback: a part with no `=` is a key with an empty value
             };
-            let same = v.eq_ignore_ascii_case(portal_host) || v.eq_ignore_ascii_case(&own_host) || v.eq_ignore_ascii_case(host);
-            let val = if kind_of(v) == Kind::Hostname && same { Text::Lit(v.to_ascii_lowercase()) } else { Text::Kind(kind_of(v), v.len()) };
-            // the pattern's value: the host itself, or the narrowest class with a length range around the one seen
-            let pv = if matches!(val, Text::Lit(_)) && host_ok_for_pattern(v) {
-                Ok(format!("@{}", v.to_ascii_lowercase()))
-            } else {
-                match Class::of(v) {
-                    Some(c) => Ok(format!("[{}:{}-{}]", class_name(c), (v.len() * 3 / 4).max(1), (v.len() * 5 / 4 + 1).min(512))),
-                    None => Err("a value is empty or has a character that a pattern cannot hold"),
-                }
+            // a value is never written: its kind and length. The pattern's value is the narrowest class with a range around that length.
+            let pv = match Class::of(v) {
+                Some(c) if !v.starts_with('-') => Ok(format!("[{}:{}-{}]", class_name(c), (v.len() * 3 / 4).max(1), (v.len() * 5 / 4 + 1).min(512))),
+                _ => Err("a value is empty, starts with -, or has a character that a pattern cannot hold"),
             };
             shapes.push(pv);
-            pairs.push((name_text(k, true), val));
+            pairs.push((name_text(k, words), Text::Kind(kind_of(v), v.len())));
         }
     }
-    let pattern = suggest(url, &scheme, &host_text(host), &segs, path, &pairs, &shapes, fragment.is_some());
-    Shape { scheme, host: host_text(host), path: segs, query: pairs, fragment, arrival, pattern }
+    let pattern = suggest(url, &scheme, &host, port.as_ref(), &segs, path, &pairs, &shapes, fragment.is_some());
+    Shape { scheme, host, port, path: segs, query: pairs, fragment, arrival, pattern }
 }
 
 fn class_name(c: Class) -> &'static str {
@@ -225,15 +218,11 @@ fn class_name(c: Class) -> &'static str {
     }
 }
 
-fn host_ok_for_pattern(v: &str) -> bool {
-    !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b))
-}
-
 /// The pattern for this link, made only of what the shape already keeps (the scheme, the host, path words and key names that are plain
 /// words) and, for each value, a class and a length range: never a value. It is checked against the link itself before it is offered.
 #[allow(clippy::too_many_arguments)]
-fn suggest(url: &str, scheme: &Text, host: &Text, segs: &[Text], path: &str, pairs: &[(Text, Text)], shapes: &[Result<String, &'static str>], fragment: bool) -> Result<String, &'static str> {
-    let (Text::Lit(scheme), Text::Lit(host)) = (scheme, host) else { return Err("the scheme or the host is not plain text") };
+fn suggest(url: &str, scheme: &Text, host: &Text, port: Option<&Text>, segs: &[Text], path: &str, pairs: &[(Text, Text)], shapes: &[Result<String, &'static str>], fragment: bool) -> Result<String, &'static str> {
+    let (Text::Lit(scheme), Text::Lit(host)) = (scheme, host) else { return Err("the scheme or the host is not one the config names") };
     if fragment {
         return Err("the link has a fragment");
     }
@@ -241,33 +230,38 @@ fn suggest(url: &str, scheme: &Text, host: &Text, segs: &[Text], path: &str, pai
         return Err("the link's path is empty or ends in /");
     }
     let mut out = format!("{scheme}://{host}");
+    match port {
+        None => {}
+        Some(Text::Lit(p)) => out.push_str(&format!(":{p}")),
+        Some(_) => return Err("the port is not digits"),
+    }
     if path == "/" {
         out.push('/');
     }
     for seg in segs {
-        let Text::Lit(l) = seg else { return Err("a path segment is not a plain word") };
+        let Text::Lit(l) = seg else { return Err("a path segment is not in inspect_words") };
         out.push('/');
         out.push_str(l);
     }
     for (i, ((k, _), v)) in pairs.iter().zip(shapes).enumerate() {
-        let Text::Lit(k) = k else { return Err("a key name is not a plain word") };
+        let Text::Lit(k) = k else { return Err("a key name is not in inspect_words") };
         out.push(if i == 0 { '?' } else { '&' });
         out.push_str(k);
         out.push('=');
         out.push_str(v.as_ref().map_err(|e| *e)?);
     }
     let parsed = Pattern::parse(&out, scheme).map_err(|_| "the link does not fit the pattern format")?;
-    parsed.check(url).map_err(|_| "the link does not fit the pattern format")?;
+    parsed.check(url).map(|_| ()).map_err(|_| "the link does not fit the pattern format")?;
     Ok(out)
 }
 
-/// The Windows handler of the link's scheme: `HKCR\<scheme>\shell\open\command`, default value.
+/// The Windows handler of the link's scheme, as the file shows it: the program's file name (not its folder) and whether `%1` is in double
+/// quotes. The path and the command line are not kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handler {
     pub exe: String,
     /// Every `%1` is inside double quotes.
     pub quoted: bool,
-    pub command: String,
 }
 
 /// Reads a handler command line. Its executable is the quoted first word or the text up to the first space. `%1` must be there and
@@ -286,23 +280,28 @@ pub fn parse_handler(command: &str) -> Result<Handler, &'static str> {
         return Err("the handler's command line has no %1");
     }
     let quoted = places.iter().all(|&i| c[..i].bytes().filter(|&b| b == b'"').count() % 2 == 1 && c[i + 2..].starts_with('"'));
-    Ok(Handler { exe: exe.to_string(), quoted, command: command.to_string() })
+    let file = exe.rsplit(['\\', '/']).next().unwrap_or(exe); // fallback: split always gives a last part
+    Ok(Handler { exe: file.to_string(), quoted })
 }
 
 /// The refusal text before a hand-over when the handler does not quote `%1`.
 pub const HANDLER_UNQUOTED: &str = "the VPN client's handler does not put %1 in double quotes";
 
 impl Shape {
-    /// The shape file's text: one JSON object, written once. `handler`: what the registry holds for the scheme (None: nothing).
-    pub fn to_json(&self, handler: Option<&Handler>) -> String {
+    /// The shape file's text: one JSON object, written once. `handler`: what Windows will use for the scheme (None: nothing) and where it
+    /// was found. `frames`: for each main document from button 1 on, the frames' kinds.
+    pub fn to_json(&self, handler: Option<(&Handler, &str)>, frames: &[Vec<crate::cdp::FrameKind>]) -> String {
         let t = |x: &Text| Json::str(&x.show());
         let h = match handler {
-            Some(h) => Json::Obj(vec![("exe".into(), Json::str(&h.exe)), ("percent1_quoted".into(), Json::Bool(h.quoted)), ("command".into(), Json::str(&h.command))]),
+            Some((h, source)) => Json::Obj(vec![("exe".into(), Json::str(&h.exe)), ("percent1_quoted".into(), Json::Bool(h.quoted)), ("found_in".into(), Json::str(source))]),
             None => Json::Null, // fallback: no handler is registered for the scheme; the file says null
         };
+        let fr = frames.iter().map(|d| Json::Obj(vec![("frames".into(), Json::int(d.len() as i64)), ("origins".into(), Json::Arr(d.iter().map(|k| Json::str(k.name())).collect()))])).collect();
         Json::Obj(vec![
+            ("read_before_sharing".into(), Json::str(READ_FIRST)),
             ("scheme".into(), t(&self.scheme)),
             ("host".into(), t(&self.host)),
+            ("port".into(), self.port.as_ref().map_or(Json::Null, t)), // fallback: no port is null
             ("path".into(), Json::Arr(self.path.iter().map(t).collect())),
             ("query".into(), Json::Arr(self.query.iter().map(|(k, v)| Json::Obj(vec![("key".into(), t(k)), ("value".into(), t(v))])).collect())),
             ("fragment".into(), self.fragment.as_ref().map_or(Json::Null, t)), // fallback: no fragment is null
@@ -316,6 +315,7 @@ impl Shape {
                 Err(why) => Json::str(why),
             }),
             ("handler".into(), h),
+            ("documents".into(), Json::Arr(fr)),
         ])
         .write()
     }
@@ -326,55 +326,103 @@ impl Shape {
     }
 }
 
+/// Written first in the shape file, and in the status line's `do`: the words in `inspect_words` are written as they are.
+pub const READ_FIRST: &str = "read this file before you share it: the words listed in inspect_words are written as they are";
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn known() -> Vec<String> {
+        vec!["portal.example".into(), "vpn.example".into()]
+    }
+    fn words() -> Vec<String> {
+        ["connect", "start", "server", "mode"].map(String::from).to_vec()
+    }
     fn sh(u: &str) -> Shape {
-        shape_of(u, "portal.example", Arrival::Direct)
+        shape_of(u, &known(), &words(), Arrival::Direct)
     }
 
     #[test]
-    fn a_typical_link_keeps_words_and_hosts_and_drops_every_value() {
-        let s = sh("f5-vpn://vpn.example/connect/start?server=vpn.example&sid=0123456789abcdef0123&n=42&r=portal.example&x=other.example&p=/a/b");
+    fn only_listed_words_and_known_hosts_stay_and_every_value_is_a_kind() {
+        let s = sh("f5-vpn://vpn.example/connect/start?server=vpn.example&sid=0123456789abcdef0123&n=42&mode=plain&p=/a/b");
         assert_eq!(s.scheme.show(), "f5-vpn");
         assert_eq!(s.host.show(), "vpn.example");
         assert_eq!(s.path.iter().map(Text::show).collect::<Vec<_>>(), ["connect", "start"]);
         let q: Vec<(String, String)> = s.query.iter().map(|(k, v)| (k.show(), v.show())).collect();
-        let want = [("server", "vpn.example"), ("sid", "<hex,20>"), ("n", "<digits,2>"), ("r", "portal.example"), ("x", "<hostname,13>"), ("p", "<path,4>")];
-        assert_eq!(q, want.map(|(a, b)| (a.to_string(), b.to_string())));
-        assert_eq!(s.arrival, Arrival::Direct);
+        assert_eq!(q[0], ("server".to_string(), "<hostname,11>".to_string()), "a value is never written, even the portal's own host");
+        assert_eq!(q[1], ("<other,3>".to_string(), "<hex,20>".to_string()), "an unlisted key name");
+        assert_eq!(q[2], ("<other,1>".to_string(), "<digits,2>".to_string()));
+        assert_eq!(q[3], ("mode".to_string(), "<other,5>".to_string()));
+        assert_eq!(q[4], ("<other,1>".to_string(), "<path,4>".to_string()));
     }
 
-    /// The suggested pattern: plain words stay, a value becomes a class and a length range, the host value becomes `@host`; it matches the
-    /// link it came from, and holds none of its values.
+    /// 4a.5: a word is written only if the config lists it; the guard is the list, not a guess about what looks like a word.
+    #[test]
+    fn a_word_that_looks_harmless_but_is_not_listed_is_not_written() {
+        // a 12-character lower-case secret that a word heuristic would keep
+        let s = sh("f5-vpn://vpn.example/connect/hunterlonger/start?server=1&hunterlonger=2");
+        let j = s.to_json(None, &[]);
+        assert!(!j.contains("hunter"), "{j}");
+        assert_eq!(s.path[1].show(), "<base64ish,12>");
+        assert_eq!(s.query[1].0.show(), "<base64ish,12>");
+        // and the same word, listed, is written
+        let w = vec!["hunterlonger".to_string()];
+        let j = shape_of("f5-vpn://vpn.example/hunterlonger/x", &known(), &w, Arrival::Direct).to_json(None, &[]);
+        assert!(j.contains("hunterlonger"), "{j}");
+    }
+
+    /// 4a.3: the host is written only if the portal's or one the config names; a port only as digits; no `//`, no literal host.
+    #[test]
+    fn the_host_is_literal_only_when_known_the_port_only_as_digits() {
+        let host = |u: &str| {
+            let s = sh(u);
+            (s.host.show(), s.port.map(|p| p.show()))
+        };
+        assert_eq!(host("f5://Vpn.Example/a"), ("vpn.example".into(), None));
+        assert_eq!(host("f5://vpn.example:8443/a"), ("vpn.example".into(), Some("8443".into())));
+        assert_eq!(host("f5://vpn.example:84a3/a").1, Some("<hex,4>".into()), "a port that is not digits is a kind");
+        // a host that is not known, as a secret in the host position
+        let secret = "SECRETx7Q9abcdefghijklmnopqrstuZ.example";
+        let (h, _) = host(&format!("f5://{secret}/a"));
+        assert!(h.starts_with("<hostname,") && !h.contains("SECRET"), "{h}");
+        let s = sh(&format!("f5://{secret}:443/a?k=1"));
+        assert!(!s.to_json(None, &[]).contains("SECRET"));
+        // no `//`: the text after the scheme is not a host
+        let s = sh("f5:vpn.example/a");
+        assert!(s.host.show().starts_with('<'), "{}", s.host.show());
+        // a user part is never a host
+        assert!(sh("f5://user@vpn.example/a").host.show().starts_with('<'));
+    }
+
+    /// The suggested pattern: listed words stay, a value becomes a class and a length range; it matches the link it came from and holds no
+    /// value.
     #[test]
     fn the_suggested_pattern_matches_its_link_and_holds_no_value() {
-        let link = "f5-vpn://vpn.example/connect/start?server=vpn.example&sid=0123456789abcdef0123&n=42&mode=Abc9";
+        let link = "f5-vpn://vpn.example/connect/start?server=abc123&mode=Abc9";
         let s = sh(link);
-        let want = "f5-vpn://vpn.example/connect/start?server=@vpn.example&sid=[hex:15-26]&n=[digits:1-3]&mode=[alnum:3-6]";
+        let want = "f5-vpn://vpn.example/connect/start?server=[hex:4-8]&mode=[alnum:3-6]";
         assert_eq!(s.pattern.as_deref(), Ok(want));
         assert!(Pattern::parse(want, "f5-vpn").unwrap().check(link).is_ok());
-        let j = s.to_json(None);
+        let j = s.to_json(None, &[]);
         assert!(j.contains(&format!("\"pattern\":\"{want}\"")) && j.contains("\"pattern_note\":null"), "{j}");
-        assert!(!j.contains("0123456789") && !j.contains("Abc9"), "{j}");
+        assert!(!j.contains("abc123") && !j.contains("Abc9"), "{j}");
+        let with_port = sh("f5-vpn://vpn.example:8443/connect?mode=1");
+        assert_eq!(with_port.pattern.as_deref(), Ok("f5-vpn://vpn.example:8443/connect?mode=[digits:1-2]"));
         for (u, why) in [
-            ("f5-vpn://vpn.example/SECRETx7Q9abcdefghijklmnopqrstuZ?a=1", "a path segment is not a plain word"),
-            ("f5-vpn://vpn.example/a?SECRETx7Q9abcdefghijklmnopqrstuZ=1", "a key name is not a plain word"),
-            ("f5-vpn://vpn.example/a?k=a+b", "a pattern cannot hold"),
-            ("f5-vpn://vpn.example/a?k=", "a pattern cannot hold"),
-            ("f5-vpn://vpn.example/a?k=1&k=2", "does not fit"),
-            ("f5-vpn://vpn.example/a/?k=1", "ends in /"),
-            ("f5-vpn://vpn.example/a?k=1#f", "fragment"),
-            ("f5-vpn://vpn.example?k=1", "empty"),
-            ("f5-vpn://Vpn.Example/a?k=1", "plain"),
+            ("f5-vpn://vpn.example/SECRETx7Q9abcdefghijklmnopqrstuZ?mode=1", "not in inspect_words"),
+            ("f5-vpn://vpn.example/connect?SECRETx7Q9abcdefghijklmnopqrstuZ=1", "not in inspect_words"),
+            ("f5-vpn://vpn.example/connect?mode=a+b", "a pattern cannot hold"),
+            ("f5-vpn://vpn.example/connect?mode=", "a pattern cannot hold"),
+            ("f5-vpn://vpn.example/connect?mode=-x", "starts with -"),
+            ("f5-vpn://vpn.example/connect?mode=1&mode=2", "does not fit"),
+            ("f5-vpn://vpn.example/connect/?mode=1", "ends in /"),
+            ("f5-vpn://vpn.example/connect?mode=1#f", "fragment"),
+            ("f5-vpn://vpn.example?mode=1", "empty"),
+            ("f5-vpn://other.example/connect?mode=1", "not one the config names"),
         ] {
             let p = sh(u).pattern;
-            if u.contains("Vpn.Example") {
-                assert!(p.is_ok(), "a host is lower-cased: {p:?}");
-            } else {
-                assert!(p.clone().unwrap_err().contains(why), "{u}: {p:?}");
-            }
+            assert!(p.clone().unwrap_err().contains(why), "{u}: {p:?}");
         }
     }
 
@@ -390,11 +438,11 @@ mod tests {
     fn a_32_character_code_in_the_path_a_key_or_a_value_is_dropped() {
         let secret = "SECRETx7Q9abcdefghijklmnopqrstuZ";
         assert_eq!(secret.len(), 32);
-        let s = sh(&format!("f5-vpn://vpn.example/{secret}/go?{secret}=1&k={secret}"));
-        let j = s.to_json(None);
+        let s = sh(&format!("f5-vpn://vpn.example/{secret}/start?{secret}=1&mode={secret}"));
+        let j = s.to_json(None, &[]);
         assert!(!j.contains("SECRET") && !j.contains("x7Q9"), "{j}");
         assert_eq!(s.path[0].show(), "<base64ish,32>");
-        assert_eq!(s.path[1].show(), "go");
+        assert_eq!(s.path[1].show(), "start");
         assert_eq!(s.query[0].0.show(), "<base64ish,32>");
         assert_eq!(s.query[1].1.show(), "<base64ish,32>");
     }
@@ -414,7 +462,7 @@ mod tests {
             "f5://h:99/..//./x?a=b=c".to_string(),
             "f5://us\u{e9}r@h/\u{1f600}?\u{e9}=\u{e9}".to_string(),
         ] {
-            let j = sh(&u).to_json(None);
+            let j = sh(&u).to_json(None, &[]);
             for bad in ["\\\"", "%22", "%00", "%24", "injected", "arg two", "AAAAA", "\u{e9}", "\u{1f600}"] {
                 assert!(!j.contains(bad), "{bad:?} in {j} for {u:?}");
             }
@@ -425,19 +473,13 @@ mod tests {
 
     #[test]
     fn odd_keys_repeated_keys_and_order() {
-        let s = sh("f5://h/?b=1&a=2&b=3&n%20x=4&k");
+        let w = ["b", "a", "k"].map(String::from).to_vec();
+        let s = shape_of("f5://h/?b=1&a=2&b=3&n%20x=4&k", &known(), &w, Arrival::Direct);
         let keys: Vec<String> = s.query.iter().map(|(k, _)| k.show()).collect();
         assert_eq!(keys, ["b", "a", "b", "<other,5>", "k"]);
         assert_eq!(s.query[4].1.show(), "<other,0>");
         assert_eq!(s.fragment, None);
         assert_eq!(sh("f5://h/#abcdef12").fragment.unwrap().show(), "<hex,8>");
-    }
-
-    #[test]
-    fn a_host_value_is_literal_only_when_it_is_the_portals_or_the_links_own() {
-        let s = sh("f5://Own.example:8443/?a=own.example&b=PORTAL.example&c=own.example:8443&d=third.example");
-        let v: Vec<String> = s.query.iter().map(|(_, v)| v.show()).collect();
-        assert_eq!(v, ["own.example", "portal.example", "<other,16>", "<hostname,13>"]);
         assert_eq!(host_of_origin("https://Portal.example:8443"), "Portal.example");
         assert_eq!(host_of_origin("http://127.0.0.1:9"), "127.0.0.1");
     }
@@ -445,15 +487,30 @@ mod tests {
     #[test]
     fn arrival_is_kept() {
         for a in [Arrival::Direct, Arrival::Redirect, Arrival::NewTarget] {
-            assert!(shape_of("f5://h/", "p", a).to_json(None).contains(&format!("\"arrival\":\"{}\"", a.name())));
+            assert!(shape_of("f5://h/", &[], &[], a).to_json(None, &[]).contains(&format!("\"arrival\":\"{}\"", a.name())));
         }
+    }
+
+    /// The handler is recorded as its file name and a flag: no folder, no command line. The documents list the frames of each page.
+    #[test]
+    fn the_handler_and_the_frames_are_recorded_as_shapes() {
+        let ok = |c: &str| parse_handler(c).unwrap();
+        let h = ok(r#""C:\Users\someone\Program Files\F5\f5vpn.exe" "%1" --secret-flag"#);
+        assert_eq!((h.exe.as_str(), h.quoted), ("f5vpn.exe", true));
+        let frames = vec![vec![], vec![crate::cdp::FrameKind::Same, crate::cdp::FrameKind::SignIn, crate::cdp::FrameKind::Other]];
+        let j = sh("f5://h/").to_json(Some((&h, "UserChoice")), &frames);
+        assert!(!j.contains("someone") && !j.contains("Program Files") && !j.contains("secret-flag") && !j.contains("C:"), "{j}");
+        let v = crate::json::parse(&j).unwrap();
+        assert_eq!(v.get("handler").unwrap().get("exe").unwrap().as_str(), Some("f5vpn.exe"));
+        assert_eq!(v.get("handler").unwrap().get("found_in").unwrap().as_str(), Some("UserChoice"));
+        let docs = v.get("documents").unwrap().write();
+        assert_eq!(docs, r#"[{"frames":0,"origins":[]},{"frames":3,"origins":["same-origin","signin","<other>"]}]"#);
+        assert!(v.get("read_before_sharing").unwrap().as_str().unwrap().contains("inspect_words"));
     }
 
     #[test]
     fn the_handler_must_quote_percent_1() {
         let ok = |c: &str| parse_handler(c).unwrap();
-        let h = ok(r#""C:\Program Files\F5\f5vpn.exe" "%1""#);
-        assert_eq!((h.exe.as_str(), h.quoted), (r"C:\Program Files\F5\f5vpn.exe", true));
         assert!(ok(r#"C:\f5\f5vpn.exe "%1""#).quoted);
         assert!(ok(r#""C:\f5\f5vpn.exe" --url="%1" --x"#).quoted);
         assert!(!ok(r#""C:\f5\f5vpn.exe" %1"#).quoted);
@@ -461,11 +518,10 @@ mod tests {
         assert!(!ok(r#""C:\f5\f5vpn.exe" "%1" %1"#).quoted, "one unquoted among the quoted");
         assert!(!ok(r#""C:\f5\f5vpn.exe" "a" %1 "b""#).quoted, "quotes elsewhere do not count");
         assert!(!ok(r#""C:\f5\f5vpn.exe" "%1"%1"#).quoted);
-        assert_eq!(ok(r#""C:\a b\x.exe" %1"#).command, r#""C:\a b\x.exe" %1"#);
         assert!(parse_handler(r#""C:\f5\f5vpn.exe""#).is_err());
         assert!(parse_handler("").is_err());
         assert!(parse_handler(r#""C:\f5\f5vpn.exe %1"#).is_err(), "an unterminated quote");
-        let j = sh("f5://h/").to_json(Some(&ok(r#""C:\f5\f5vpn.exe" %1"#)));
+        let j = sh("f5://h/").to_json(Some((&ok(r#""C:\f5\f5vpn.exe" %1"#), "HKCR")), &[]);
         assert!(j.contains("\"percent1_quoted\":false") && j.contains("f5vpn.exe"), "{j}");
     }
 }

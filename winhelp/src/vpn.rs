@@ -13,9 +13,11 @@
 //! `cdp.rs`), so every rule is tested on Linux with fakes. Durations on the monotonic clock (`Mono`) inside one process; across
 //! processes only wall times can be kept, see `gap_verdict`.
 
+use crate::cdp::FrameKind;
 use crate::json::{self, Json};
 use crate::record::{Kind, Record};
 use crate::pattern::Pattern;
+use crate::profile;
 use crate::shape::{self, Caught};
 use crate::{Mono, UnixSecs};
 use std::path::{Path, PathBuf};
@@ -34,7 +36,11 @@ const LOCK_RETRY_STEP_MS: u64 = 100;
 /// How long ShellExecute may take before the hand-over fails.
 pub const OPEN_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// The text of that failure.
-pub const OPEN_TIMEOUT: &str = "Windows did not finish opening the VPN client's link within 10 s";
+pub const OPEN_TIMEOUT: &str = "Windows did not finish opening the VPN client's link in time";
+/// The state's error after `OPEN_TIMEOUT`: the link was given to Windows, so the client may have been opened; the state is handed_over.
+pub const MAYBE_OPENED: &str = "the VPN client may have been opened";
+/// Said when the link was handed over but the state could not be written (3 tries).
+pub const STATE_NOT_WRITTEN: &str = "the link was handed to Windows, but the state could not be written";
 
 /// Runs `f` on a thread and waits at most `limit` for its answer; None when it does not come (the thread is left to finish by itself).
 pub fn within<T: Send + 'static>(limit: std::time::Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
@@ -48,6 +54,8 @@ pub fn within<T: Send + 'static>(limit: std::time::Duration, f: impl FnOnce() ->
 
 /// Seconds the whole run has, from the worker's start.
 pub const RUN_LIMIT: u64 = 300;
+/// The same for `vpn inspect`: the user is at the PC, so it gets longer (spec_vpn_fix4.md).
+pub const INSPECT_LIMIT: u64 = 600;
 /// Lost script contexts (the page navigated under a look or a press) a run may have; more ends it as failed.
 pub const MAX_LOST: u32 = 20;
 /// How long a hand-over lasts, from `handed_over_at`.
@@ -272,6 +280,9 @@ pub struct Config {
     pub signin_origins: Vec<String>,
     /// No window; for tests. By default the user can see Chrome at the PC.
     pub headless: bool,
+    /// Path segments and key names that `vpn inspect` may write as they are: the ones F5's public documentation names. Every other one is
+    /// written as its kind and length.
+    pub inspect_words: Vec<String>,
 }
 
 /// Where the main frame is, as far as the worker cares.
@@ -424,7 +435,7 @@ pub fn parse_config_with(text: &str, local_ok: bool) -> Result<Config, String> {
         if m[..i].iter().any(|(x, _)| x == k) {
             return Err(format!("vpn.toml: duplicate key {k:?}"));
         }
-        if !["chrome", "start_url", "button1", "button2", "handoff_scheme", "handoff_pattern", "portal_origin", "signin_origins", "headless"].contains(&k.as_str()) {
+        if !["chrome", "start_url", "button1", "button2", "handoff_scheme", "handoff_pattern", "portal_origin", "signin_origins", "headless", "inspect_words"].contains(&k.as_str()) {
             return Err(format!("vpn.toml: unknown key {k:?}"));
         }
     }
@@ -462,12 +473,23 @@ pub fn parse_config_with(text: &str, local_ok: bool) -> Result<Config, String> {
         Some(l) => l.iter().map(|o| check_origin(o, local_ok)).collect::<Result<Vec<_>, _>>().map_err(|e| format!("vpn.toml: signin_origins: {e}"))?,
         None => Vec::new(), // fallback: no separate sign-in origins are named; the README says what that means
     };
+    let inspect_words = match list_of("inspect_words")? {
+        Some(l) => {
+            for w in &l {
+                if w.is_empty() || w.len() > 32 || !w.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+                    return Err("vpn.toml: inspect_words: a word is 1 to 32 characters of letters, digits . _ -".into());
+                }
+            }
+            l
+        }
+        None => Vec::new(), // fallback: no word is named, so inspect writes every path segment and key name as its kind and length
+    };
     // no pattern: every link is refused when it comes (spec_vpn_fix3.md); `vpn inspect` prints one for the user to review
     let handoff_pattern = match text_of("handoff_pattern")? {
         Some(t) => Some(Pattern::parse(&t, &handoff_scheme).map_err(|e| format!("vpn.toml: {e}"))?),
         None => None,
     };
-    Ok(Config { chrome: need("chrome")?, start_url, button1: need("button1")?, button2: need("button2")?, handoff_scheme, handoff_pattern, portal_origin, signin_origins, headless })
+    Ok(Config { chrome: need("chrome")?, start_url, button1: need("button1")?, button2: need("button2")?, handoff_scheme, handoff_pattern, portal_origin, signin_origins, headless, inspect_words })
 }
 
 /// Chrome's page, as the worker needs it. Nothing here types into a field or reads one's value. Every error text is fixed or made of
@@ -501,12 +523,16 @@ pub trait Browser {
     /// committed document was on `origin`: judged by that document at the time of the link in Chrome's event stream, not by where the page
     /// is now. Taken once. Chrome's own navigation to it is cancelled.
     fn handoff_url(&mut self, origin: &str) -> Result<Option<Caught>, String>;
+    /// For each main document from button 1 on (the current one last), the kind of each of its frames.
+    fn frame_report(&mut self) -> Result<Vec<Vec<FrameKind>>, String>;
     /// Whether a certificate error was seen on any load.
     fn security_fault(&mut self) -> Result<bool, String>;
     /// Closes Chrome, waits for it to end, ends the process the helper started if it does not (also when `Browser.close` is not answered).
     fn close(&mut self) -> Result<(), String>;
-    /// Blocks until Chrome has ended (the user closed it).
-    fn wait_closed(&mut self);
+    /// Blocks until Chrome has ended (the user closed it) or `secs` pass; true if it ended.
+    fn wait_closed(&mut self, secs: u64) -> bool;
+    /// Whether the Chrome process the helper started has ended (asked of its handle).
+    fn ended(&mut self) -> Result<bool, String>;
 }
 
 /// What a press found.
@@ -524,6 +550,17 @@ pub enum Press {
 pub enum Checked {
     NotChecked,
 }
+
+/// A scheme's handler as Windows will use it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub command: String,
+    /// `UserChoice`, `HKCU` or `HKCR`: where the command was found.
+    pub source: &'static str,
+}
+
+/// Said when a Chrome policy lets pages start the VPN client.
+pub const POLICY_REFUSED: &str = "a Chrome policy lets pages start the VPN client without the helper; the run was not started";
 
 /// What the VPN logic needs from the system. The Windows one is `winvpn::WinVpn`; tests use a fake.
 pub trait VpnPlatform {
@@ -548,8 +585,12 @@ pub trait VpnPlatform {
     /// Starts Chrome on the profile folder; returns the page and Chrome's process id. `left_secs` is what is left of the run's time: the
     /// launch and every later call of the page wait no longer than that.
     fn launch_chrome(&mut self, cfg: &Config, profile: &Path, left_secs: u64) -> Result<(Self::B, u32), String>;
-    /// The default value of `HKCR\<scheme>\shell\open\command` (read only), or None if there is none.
-    fn scheme_command(&mut self, scheme: &str) -> Result<Option<String>, String>;
+    /// The command of the handler Windows will use for the scheme (read only): the user's choice, else `HKCU\Software\Classes`, else
+    /// `HKCR`; None if there is none.
+    fn scheme_command(&mut self, scheme: &str) -> Result<Option<Found>, String>;
+    /// Whether a Chrome policy (`AutoLaunchProtocolsFromOrigins` or `URLAllowlist`, under HKLM or HKCU `Software\Policies\Google\Chrome`,
+    /// read only) names the scheme: then Chrome would launch the VPN client without the helper.
+    fn policy_names_scheme(&mut self, scheme: &str) -> Result<bool, String>;
     /// Whether a cluster machine answers. A stub: "not checked".
     fn check_cluster(&mut self) -> Result<Checked, String>;
 }
@@ -557,7 +598,8 @@ pub trait VpnPlatform {
 /// Hands a link to Windows (ShellExecute). A separate trait, so that code that needs only `VpnPlatform` (`vpn inspect`) cannot reach it:
 /// the call does not exist there, by type, not by a flag.
 pub trait Opener: VpnPlatform {
-    fn open_handoff(&mut self, url: &str) -> Result<(), String>;
+    /// Gives the link to Windows; ShellExecute gets `limit` at most. A call that does not return in time is `OPEN_TIMEOUT`.
+    fn open_handoff(&mut self, url: &str, limit: std::time::Duration) -> Result<(), String>;
 }
 
 /// What a worker is for.
@@ -915,8 +957,12 @@ struct Run<'a, V: VpnPlatform> {
     rec: Record,
     run: u64,
     step: Step,
-    /// When the worker started: the run's 300 s count from here.
+    /// When the worker started: the run's time (`limit`) counts from here.
     began: Mono,
+    /// The run's time in seconds: `RUN_LIMIT` for a start, `INSPECT_LIMIT` for an inspect.
+    limit: u64,
+    /// A password field was seen at some point (on a sign-in origin the run waits; anywhere else it stops).
+    seen_password: bool,
     /// Button 1 has been pressed: from now on the page may not leave `portal_origin` except for a sign-in origin.
     after_button1: bool,
     /// Presses repeated after a lost context (each is recorded as a count only).
@@ -943,10 +989,28 @@ impl<V: VpnPlatform> Run<'_, V> {
 
     /// What is left of the run's 300 s, in whole seconds.
     fn left_secs(&self) -> u64 {
-        RUN_LIMIT.saturating_sub(self.v.mono().secs_after(self.began))
+        self.limit.saturating_sub(self.v.mono().secs_after(self.began))
     }
 
     /// The counts of lost contexts and repeated presses, for a record line; nothing of the page.
+    /// After Chrome has ended (asked of its handle): the profile is wiped (spec_vpn_fix4.md). A Chrome still running, or a name that could
+    /// not be deleted, is an error in the state and the record; the run's own result is kept.
+    fn wipe<B: Browser>(&mut self, b: &mut B) -> Result<(), String> {
+        let problem = match b.ended() {
+            Ok(true) => profile::wipe(&self.dirs.profile()).err(),
+            Ok(false) => Some("Chrome was still running, so the profile was not wiped".to_string()),
+            Err(e) => Some(format!("the profile was not wiped: {e}")),
+        };
+        let Some(p) = problem else { return Ok(()) };
+        let w = self.v.wall();
+        note_problem(&mut self.rec, w, &format!("VPN profile: {p}"))?;
+        let mut s = read_state(self.dirs)?.ok_or("no state file after the run")?;
+        s.error = Some(cap(&match s.error.take() {
+            Some(e) => format!("{e}; {p}"),
+            None => p,
+        }));
+        write_state(self.dirs, &s)
+    }
     fn tally(&self, lost: u32) -> String {
         if lost == 0 && self.repeats == 0 {
             return String::new();
@@ -987,18 +1051,28 @@ impl<V: VpnPlatform> Run<'_, V> {
                 }
                 return Err(Fail::at(step, "the page left the VPN site"));
             }
-            if place != Place::Other && b.password_visible().map_err(fail)? {
-                return Ok(Wait::SignIn);
+            if b.password_visible().map_err(fail)? {
+                if place != Place::SignIn {
+                    self.seen_password = true;
+                    return Ok(Wait::SignIn);
+                }
+                // a sign-in origin: the user types the password at the PC; nothing is pressed or typed here, and the run goes on watching
+                if !self.seen_password {
+                    self.seen_password = true;
+                    self.put(State::SignInNeeded, Some(step), None, Some(SIGN_IN_DO.into()), None).map_err(fail)?;
+                    self.say("VPN sign-in needed at the PC: a sign-in site asked for a password; the run waits for it").map_err(fail)?;
+                }
             }
             if place == Place::Portal && ready(b, &origin).map_err(fail)? {
                 return Ok(Wait::Ready);
             }
             self.check_lost(b)?;
-            if self.v.mono().secs_after(began) >= limit {
+            // once a password was asked for, only the run's own time limits the wait (the user may take the whole of it)
+            if !self.seen_password && self.v.mono().secs_after(began) >= limit {
                 return Err(Fail::at(step, format!("timed out after {limit} s waiting for {what}")));
             }
             if self.left_secs() == 0 {
-                return Err(Fail::at(step, format!("the whole run took longer than {RUN_LIMIT} s")));
+                return Err(Fail::at(step, format!("the whole run took longer than {} s", self.limit)));
             }
             self.v.sleep_ms(POLL_MS);
         }
@@ -1083,13 +1157,13 @@ impl<V: VpnPlatform> Run<'_, V> {
         Ok(Reached::Link(caught))
     }
 
-    /// The scheme's handler, read from the registry, and whether it quotes `%1`.
-    fn handler(&mut self) -> Result<Option<shape::Handler>, Fail> {
+    /// The handler Windows will use for the scheme (read from the registry), where it was found, and whether it quotes `%1`.
+    fn handler(&mut self) -> Result<Option<(shape::Handler, &'static str)>, Fail> {
         let scheme = self.cfg.handoff_scheme.clone();
         match self.v.scheme_command(&scheme).map_err(|e| Fail::at(Step::Client, e))? {
             None => Ok(None),
-            Some(c) => match shape::parse_handler(&c) {
-                Ok(h) => Ok(Some(h)),
+            Some(c) => match shape::parse_handler(&c.command) {
+                Ok(h) => Ok(Some((h, c.source))),
                 Err(why) => Err(Fail::at(Step::Client, why)),
             },
         }
@@ -1099,20 +1173,24 @@ impl<V: VpnPlatform> Run<'_, V> {
     /// handed over: this type has no `open_handoff` to call.
     fn record_shape<B: Browser>(&mut self, b: &mut B, caught: Caught) -> Result<(), Fail> {
         let io = |e: String| Fail::at(Step::Client, e);
-        let portal_host = shape::host_of_origin(&self.cfg.portal_origin).to_string();
-        let sh = shape::shape_of(&caught.url, &portal_host, caught.how);
+        // the hosts the config names: the portal's, the sign-in origins' and the start page's
+        let mut known: Vec<String> = vec![shape::host_of_origin(&self.cfg.portal_origin).to_ascii_lowercase()];
+        known.extend(self.cfg.signin_origins.iter().map(|o| shape::host_of_origin(o).to_ascii_lowercase()));
+        known.push(shape::host_of_origin(&self.cfg.start_url).to_ascii_lowercase());
+        let sh = shape::shape_of(&caught.url, &known, &self.cfg.inspect_words, caught.how);
         drop(caught);
         let handler = match self.handler() {
             Ok(h) => h,
-            // fallback: a handler with no %1 or no program is written as it is, unparsed, so the file shows what is there
+            // fallback: a handler with no %1 or no program is written as unquoted with no program, so the file shows that it is wrong
             Err(_) => {
                 let scheme = self.cfg.handoff_scheme.clone();
-                self.v.scheme_command(&scheme).map_err(io)?.map(|c| shape::Handler { exe: String::new(), quoted: false, command: c })
+                self.v.scheme_command(&scheme).map_err(io)?.map(|c| (shape::Handler { exe: String::new(), quoted: false }, c.source))
             }
         };
-        write_atomic(&self.dirs.shape(), &format!("{}\n", sh.to_json(handler.as_ref()))).map_err(io)?;
+        let frames = b.frame_report().map_err(io)?;
+        write_atomic(&self.dirs.shape(), &format!("{}\n", sh.to_json(handler.as_ref().map(|(h, s)| (h, *s)), &frames))).map_err(io)?;
         let tally = self.tally(b.lost_contexts());
-        self.put(State::Inspected, None, None, Some(cap(&format!("shape written to {}", self.dirs.shape().display()))), None).map_err(io)?;
+        self.put(State::Inspected, None, None, Some(cap(&format!("shape written to {}: {}", self.dirs.shape().display(), shape::READ_FIRST))), None).map_err(io)?;
         self.say(&format!("VPN link shape written ({}){tally}", sh.counts())).map_err(io)?;
         Ok(())
     }
@@ -1126,20 +1204,47 @@ impl<V: Opener> Run<'_, V> {
         let url = caught.url;
         // the link goes to Windows only after it matches the whole pattern; nothing of it but its host (the pattern's) is kept
         let Some(pattern) = &cfg.handoff_pattern else { return Err(Fail::at(Step::Client, "no handoff_pattern is set, so no link is accepted")) };
-        pattern.check(&url).map_err(|why| Fail::at(Step::Client, format!("the VPN client's link was not accepted: {why}")))?;
+        let url = pattern.check(&url).map_err(|why| Fail::at(Step::Client, format!("the VPN client's link was not accepted: {why}")))?;
         let host = pattern.host.clone();
         // the handler must put %1 in double quotes, or a link could add arguments to the VPN client's command line
-        match self.handler()? {
+        match self.handler()?.map(|h| h.0) {
             Some(h) if h.quoted => {}
             Some(_) => return Err(Fail::at(Step::Client, shape::HANDLER_UNQUOTED)),
             None => return Err(Fail::at(Step::Client, "the VPN client's handler has no command line")),
         }
-        self.v.open_handoff(&url).map_err(io(Step::Client))?;
+        // ShellExecute's time is part of the run's: it gets 10 s at most, and no more than is left of the run's own
+        let left = self.left_secs();
+        if left == 0 {
+            return Err(Fail::at(Step::Client, format!("the whole run took longer than {} s", self.limit)));
+        }
+        let at_open = self.v.wall();
+        match self.v.open_handoff(&url, OPEN_LIMIT.min(std::time::Duration::from_secs(left))) {
+            Ok(()) => {}
+            Err(e) if e == OPEN_TIMEOUT => {
+                // Windows may have opened the client after the call gave up: the link is handed over as far as anyone can tell
+                self.put(State::HandedOver, None, Some(MAYBE_OPENED.into()), None, Some(at_open)).map_err(io(Step::Client))?;
+                self.say_or(&format!("VPN client link ({}://{host}) handed to Windows; Windows did not answer in time, so the client may have been opened", cfg.handoff_scheme));
+                return Ok(());
+            }
+            Err(e) => return Err(Fail::at(Step::Client, e)),
+        }
 
-        // From here Windows has the link. The state says so first; whatever goes wrong after (the record, the check) is a note on a
-        // handed_over state, never a failure of it.
+        // From here Windows has the link. The state says so first (three tries); whatever goes wrong after (the record, the check) is a
+        // note on a handed_over state, never a failure of it.
         let at = self.v.wall();
-        self.put(State::HandedOver, None, None, None, Some(at)).map_err(io(Step::Client))?;
+        let mut tries = 0;
+        let wrote = loop {
+            tries += 1;
+            match self.put(State::HandedOver, None, None, None, Some(at)) {
+                Ok(()) => break Ok(()),
+                Err(e) if tries >= 3 => break Err(e),
+                Err(_) => self.v.sleep_ms(200), // fallback: the write is tried again; the third failure is reported
+            }
+        };
+        if let Err(e) = wrote {
+            self.say_or(&format!("{STATE_NOT_WRITTEN}: {e}"));
+            return Err(Fail::at(Step::Client, STATE_NOT_WRITTEN));
+        }
         let tally = self.tally(b.lost_contexts());
         let mut problem: Option<&str> = None;
         if !self.say_or(&format!("VPN client link ({}://{host}) handed to Windows{tally}", cfg.handoff_scheme)) {
@@ -1193,7 +1298,7 @@ pub fn worker<V: Opener>(v: &mut V, dirs: &Dirs) -> i32 {
 /// ```compile_fail,E0599
 /// use workstation_helper::vpn::VpnPlatform;
 /// fn reach<V: VpnPlatform>(v: &mut V) {
-///     let _ = v.open_handoff("f5-vpn://x/");
+///     let _ = v.open_handoff("f5-vpn://x/", std::time::Duration::from_secs(1));
 /// }
 /// ```
 ///
@@ -1214,7 +1319,7 @@ pub fn worker<V: Opener>(v: &mut V, dirs: &Dirs) -> i32 {
 ///     worker(v, d)
 /// }
 /// fn reach<V: Opener>(v: &mut V) {
-///     let _ = v.open_handoff("f5-vpn://x/");
+///     let _ = v.open_handoff("f5-vpn://x/", std::time::Duration::from_secs(1));
 /// }
 /// ```
 pub fn worker_inspect<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> i32 {
@@ -1247,8 +1352,9 @@ where
         Ok(t) => parse_config(&t),
         Err(e) => Err(format!("cannot read {}: {e}", dirs.config().display())),
     };
-    let placeholder = Config { chrome: String::new(), start_url: String::new(), button1: String::new(), button2: String::new(), handoff_scheme: String::new(), handoff_pattern: None, portal_origin: String::new(), signin_origins: Vec::new(), headless: false };
-    let mut run = Run { v, dirs, cfg: placeholder, rec, run: prior.run, step: Step::Open, began, after_button1: false, repeats: 0 };
+    let placeholder = Config { chrome: String::new(), start_url: String::new(), button1: String::new(), button2: String::new(), handoff_scheme: String::new(), handoff_pattern: None, portal_origin: String::new(), signin_origins: Vec::new(), headless: false, inspect_words: Vec::new() };
+    let limit = if mode == Mode::Inspect { INSPECT_LIMIT } else { RUN_LIMIT };
+    let mut run = Run { v, dirs, cfg: placeholder, rec, run: prior.run, step: Step::Open, began, limit, seen_password: false, after_button1: false, repeats: 0 };
     let cfg = match cfg {
         Ok(c) => c,
         Err(e) => return finish_failed(&mut run, Fail::at(Step::Open, e), None::<&mut V::B>),
@@ -1262,6 +1368,14 @@ where
         }
     }
     run.cfg = cfg.clone();
+    match run.v.policy_names_scheme(&cfg.handoff_scheme) {
+        Ok(false) => {}
+        Ok(true) => return finish_failed(&mut run, Fail::at(Step::Open, POLICY_REFUSED), None::<&mut V::B>),
+        Err(e) => return finish_failed(&mut run, Fail::at(Step::Open, e), None::<&mut V::B>),
+    }
+    if let Err(e) = profile::prepare(&dirs.profile(), &cfg.handoff_scheme) {
+        return finish_failed(&mut run, Fail::at(Step::Open, format!("cannot prepare the profile: {e}")), None::<&mut V::B>);
+    }
     run.enter(Step::Open, "starting Chrome")?;
     let left = run.left_secs();
     let (mut browser, pid) = match run.v.launch_chrome(&cfg, &dirs.profile(), left) {
@@ -1276,6 +1390,7 @@ where
                     let w = run.v.wall();
                     note_problem(&mut run.rec, w, &format!("VPN Chrome: {e}"))?;
                 }
+                run.wipe(&mut browser)?;
                 Ok(0)
             }
             Err(f) => finish_failed(&mut run, f, Some(&mut browser)),
@@ -1283,9 +1398,17 @@ where
         Ok(Reached::SignIn(step)) => {
             run.put(State::SignInNeeded, Some(step), None, Some(SIGN_IN_DO.into()), None)?;
             let tally = run.tally(browser.lost_contexts());
-            run.say(&format!("VPN sign-in needed at the PC: the VPN page asked for a password{tally}; Chrome is left open"))?;
-            // Chrome ends when its pipe closes, so the worker stays until the user closes Chrome
-            browser.wait_closed();
+            run.say(&format!("VPN sign-in needed at the PC: the VPN page asked for a password{tally}; Chrome is left open until the run's time ends"))?;
+            // Chrome ends when its pipe closes: the worker stays until the user closes Chrome, or the run's time ends (then Chrome is closed)
+            let left = run.left_secs();
+            if !browser.wait_closed(left) {
+                run.say("VPN sign-in: the run's time ended; Chrome is closed")?;
+                if let Err(e) = browser.close() {
+                    let w = run.v.wall();
+                    note_problem(&mut run.rec, w, &format!("VPN Chrome: {e}"))?;
+                }
+            }
+            run.wipe(&mut browser)?;
             Ok(0)
         }
         Err(f) => finish_failed(&mut run, f, Some(&mut browser)),
@@ -1297,7 +1420,12 @@ fn finish_failed<V: VpnPlatform>(run: &mut Run<'_, V>, f: Fail, browser: Option<
         Some(b) => run.tally(b.lost_contexts()),
         None => String::new(), // fallback: Chrome never started, so nothing was lost under it
     };
-    run.put(State::Failed, Some(f.step), Some(f.error.clone()), None, None)?;
+    if run.seen_password {
+        // a password was asked for: the state says so, whatever ended the run
+        run.put(State::SignInNeeded, Some(f.step), Some(f.error.clone()), Some(SIGN_IN_DO.into()), None)?;
+    } else {
+        run.put(State::Failed, Some(f.step), Some(f.error.clone()), None, None)?;
+    }
     if f.clears_wait {
         if let Some(g) = read_gap(run.dirs)? {
             write_gap(run.dirs, &Gap { reached_okta: false, ..g })?;
@@ -1309,6 +1437,7 @@ fn finish_failed<V: VpnPlatform>(run: &mut Run<'_, V>, f: Fail, browser: Option<
             let w = run.v.wall();
             note_problem(&mut run.rec, w, &format!("VPN Chrome: {e}"))?;
         }
+        run.wipe(b)?;
     }
     Ok(5)
 }
@@ -1338,6 +1467,10 @@ mod tests {
         link: String,
         arrival: Arrival,
         origin: String,
+        /// Chrome does not end (the handle still shows it running).
+        chrome_stays: bool,
+        /// What `frame_report` gives.
+        frames: Vec<Vec<FrameKind>>,
         /// The main frame is on this origin from this second.
         moves_to: Option<(u64, String)>,
         cert_error_at: Option<u64>,
@@ -1386,6 +1519,8 @@ mod tests {
                 closed: false,
                 waited_closed: false,
                 navigated: Vec::new(),
+                frames: Vec::new(),
+                chrome_stays: false,
             }
         }
     }
@@ -1496,8 +1631,15 @@ mod tests {
             self.page.borrow_mut().closed = true;
             Ok(())
         }
-        fn wait_closed(&mut self) {
+        fn wait_closed(&mut self, _: u64) -> bool {
             self.page.borrow_mut().waited_closed = true;
+            true
+        }
+        fn ended(&mut self) -> Result<bool, String> {
+            Ok(!self.page.borrow().chrome_stays && (self.page.borrow().closed || self.page.borrow().waited_closed))
+        }
+        fn frame_report(&mut self) -> Result<Vec<Vec<FrameKind>>, String> {
+            Ok(self.page.borrow().frames.clone())
         }
     }
 
@@ -1522,6 +1664,14 @@ mod tests {
         break_record: Option<PathBuf>,
         /// The handler's command line in the registry.
         command: Option<String>,
+        /// The limit each `open_handoff` was given.
+        open_limits: Vec<std::time::Duration>,
+        /// `open_handoff` fails with this text.
+        open_error: Option<String>,
+        /// When the link is handed over, this state file is replaced by a folder, so that every write of the state fails.
+        break_state: Option<PathBuf>,
+        /// A Chrome policy names the scheme.
+        policy: bool,
         /// The mode of each worker started.
         modes: Vec<Mode>,
     }
@@ -1545,6 +1695,10 @@ mod tests {
                 ms: 0,
                 break_record: None,
                 command: Some(r#""C:\f5\f5vpn.exe" "%1""#.into()),
+                policy: false,
+                open_limits: Vec::new(),
+                open_error: None,
+                break_state: None,
                 modes: Vec::new(),
             }
         }
@@ -1600,8 +1754,11 @@ mod tests {
             self.page.borrow_mut().launched_with = Some(left_secs);
             Ok((FakeB { page: self.page.clone(), t: self.t.clone(), seen_link: false }, 1234))
         }
-        fn scheme_command(&mut self, _: &str) -> Result<Option<String>, String> {
-            Ok(self.command.clone())
+        fn scheme_command(&mut self, _: &str) -> Result<Option<Found>, String> {
+            Ok(self.command.clone().map(|command| Found { command, source: "HKCR" }))
+        }
+        fn policy_names_scheme(&mut self, _: &str) -> Result<bool, String> {
+            Ok(self.policy)
         }
         fn check_cluster(&mut self) -> Result<Checked, String> {
             Ok(Checked::NotChecked)
@@ -1609,7 +1766,15 @@ mod tests {
     }
 
     impl Opener for Fake {
-        fn open_handoff(&mut self, url: &str) -> Result<(), String> {
+        fn open_handoff(&mut self, url: &str, limit: std::time::Duration) -> Result<(), String> {
+            self.open_limits.push(limit);
+            if let Some(e) = &self.open_error {
+                return Err(e.clone());
+            }
+            if let Some(p) = &self.break_state {
+                std::fs::remove_file(p).unwrap();
+                std::fs::create_dir(p).unwrap();
+            }
             if let Some(p) = &self.break_record {
                 std::fs::remove_file(p).unwrap();
                 std::fs::create_dir(p).unwrap();
@@ -2158,10 +2323,13 @@ mod tests {
         assert_eq!((code, s.state), (5, State::Failed));
         assert!(s.error.unwrap().contains("timed out"), "waited the step out");
         assert_eq!((pressed, calls), (vec!["Tunnel".to_string()], 1), "nothing pressed there");
-        // a password field on the sign-in origin: the sign-in stop
-        let (code, s, _, calls, _) = go("signin-pw", SIGNIN, &|p| p.password_at = Some(3));
-        assert_eq!((code, s.state), (0, State::SignInNeeded));
+        // a password field on the sign-in origin: waited on, nothing pressed, for the run's whole 300 s (spec_vpn_fix4.md 4a.2); the state
+        // says sign_in_needed because a password was seen
+        let (code, s, _, calls, t) = go("signin-pw", SIGNIN, &|p| p.password_at = Some(3));
+        assert_eq!((code, s.state), (5, State::SignInNeeded));
+        assert!(s.error.unwrap().contains("took longer than 300 s"));
         assert_eq!(calls, 1);
+        assert!(t >= 300, "waited past the step's 60 s limit: {t}");
         // before button 1 an unknown origin is only waited out (the start page may pass through others)
         let d = scratch("before");
         let mut f = Fake::new();
@@ -2431,7 +2599,7 @@ mod tests {
         assert_eq!(within(Duration::from_millis(100), || std::thread::sleep(Duration::from_secs(3))), None);
         assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
         assert_eq!(within(Duration::from_millis(100), || -> u8 { panic!("a thread that dies") }), None);
-        assert!(OPEN_TIMEOUT.contains("10 s") && OPEN_LIMIT.as_secs() == 10);
+        assert_eq!(OPEN_LIMIT.as_secs(), 10);
     }
 
     // ---- spec_vpn_inspect.md ----
@@ -2466,7 +2634,7 @@ mod tests {
         let shape = std::fs::read_to_string(d.shape()).unwrap();
         assert_eq!(
             shape.trim(),
-            r#"{"scheme":"f5-vpn-test","host":"vpn.test","path":["<base64ish,32>","go"],"query":[{"key":"<base64ish,32>","value":"<digits,1>"},{"key":"session","value":"<base64ish,32>"},{"key":"server","value":"vpn.test"},{"key":"n","value":"<digits,2>"}],"fragment":null,"arrival":"redirect","pattern":null,"pattern_note":"a path segment is not a plain word","handler":{"exe":"C:\\f5\\f5vpn.exe","percent1_quoted":true,"command":"\"C:\\f5\\f5vpn.exe\" \"%1\""}}"#
+            r#"{"read_before_sharing":"read this file before you share it: the words listed in inspect_words are written as they are","scheme":"f5-vpn-test","host":"<hostname,8>","port":null,"path":["<base64ish,32>","<other,2>"],"query":[{"key":"<base64ish,32>","value":"<digits,1>"},{"key":"<other,7>","value":"<base64ish,32>"},{"key":"<other,6>","value":"<hostname,8>"},{"key":"<other,1>","value":"<digits,2>"}],"fragment":null,"arrival":"redirect","pattern":null,"pattern_note":"the scheme or the host is not one the config names","handler":{"exe":"f5vpn.exe","percent1_quoted":true,"found_in":"HKCR"},"documents":[]}"#
         );
         let all = all_text(&d);
         assert!(!all.contains("SECRET") && !all.contains("x7Q9") && !all.contains("session=") && !all.contains("n=42"), "the link is nowhere: {all}");
@@ -2579,7 +2747,7 @@ mod tests {
     }
 
     #[test]
-    fn a_password_field_on_a_sign_in_origin_is_a_sign_in_stop_but_on_an_unknown_one_it_is_ignored() {
+    fn a_password_field_on_a_sign_in_origin_is_waited_on_and_on_any_other_origin_it_is_a_stop() {
         let d = scratch("pw-signin");
         let mut f = Fake::new();
         {
@@ -2588,9 +2756,11 @@ mod tests {
             p.password_at = Some(2);
         }
         assert_eq!(do_start(&mut f, &d).code, 0);
-        assert_eq!(worker(&mut f, &d), 0);
-        assert_eq!(read_state(&d).unwrap().unwrap().state, State::SignInNeeded);
-        assert!(f.page.borrow().pressed.is_empty());
+        assert_eq!(worker(&mut f, &d), 5, "the run's time ended with Chrome still waiting");
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!(s.state, State::SignInNeeded, "a password was seen, so not failed");
+        assert!(s.error.unwrap().contains("took longer than 300 s"));
+        assert!(f.page.borrow().pressed.is_empty() && f.page.borrow().closed, "nothing pressed; Chrome closed at the limit");
         let d = scratch("pw-other");
         let mut f = Fake::new();
         {
@@ -2599,7 +2769,9 @@ mod tests {
             p.password_at = Some(0);
         }
         assert_eq!(do_start(&mut f, &d).code, 0);
-        assert_eq!(worker(&mut f, &d), 5, "an unknown origin is only waited out");
+        assert_eq!(worker(&mut f, &d), 0, "a password on an unknown origin is a stop");
+        assert_eq!(read_state(&d).unwrap().unwrap().state, State::SignInNeeded);
+        assert!(f.page.borrow().pressed.is_empty());
     }
 
     /// Fault 3: the page's data stays out of the files.
@@ -2745,5 +2917,207 @@ mod tests {
         assert!(parse_config("chrome = \"C:\\x\"\n").unwrap_err().contains("escape"));
         assert!(parse_config(&CFG.replace("chrome = 'C:\\x\\chrome.exe'", "chrome = \"\"")).unwrap_err().contains("non-empty"));
         assert!(parse_config("chrome\n").unwrap_err().contains("line 1"));
+    }
+
+    // ---- spec_vpn_fix4.md ----
+
+    /// Writes the files a Chrome profile holds into the run's profile folder, as a real run would leave them.
+    fn fill_profile(d: &Dirs) {
+        let p = d.profile();
+        for rel in ["Default/History", "Default/Visited Links", "Default/Top Sites", "Default/Sessions/Session_1", "Default/Cache/Cache_Data/data_2", "Default/Code Cache/js/x", "Default/Service Worker/CacheStorage/y", "Default/Network/Network Persistent State", "Default/Network/Cookies", "Local State", "Default/Login Data"] {
+            let f = rel.split('/').fold(p.clone(), |a, s| a.join(s));
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "x").unwrap();
+        }
+    }
+
+    /// 4a.4 and the user's decision: after a run Chrome has ended and the wipe has run; the sign-in stays. Fails on d95e9ab: nothing wipes.
+    #[test]
+    fn after_a_run_the_profile_is_wiped_except_the_sign_in_and_preferences_block_the_scheme() {
+        for inspect_mode in [false, true] {
+            let d = scratch(if inspect_mode { "wipe-inspect" } else { "wipe-start" });
+            if inspect_mode {
+                std::fs::write(d.config(), INSPECT_CFG).unwrap();
+            }
+            fill_profile(&d);
+            let mut f = Fake::new();
+            if inspect_mode {
+                assert_eq!(inspect_start(&mut f, &d).code, 0);
+                assert_eq!(worker_inspect(&mut f, &d), 0);
+            } else {
+                assert_eq!(do_start(&mut f, &d).code, 0);
+                assert_eq!(worker(&mut f, &d), 0);
+            }
+            let p = d.profile();
+            for gone in ["Default/History", "Default/Visited Links", "Default/Top Sites", "Default/Sessions", "Default/Cache", "Default/Code Cache", "Default/Service Worker", "Default/Network/Network Persistent State"] {
+                assert!(!gone.split('/').fold(p.clone(), |a, s| a.join(s)).exists(), "{gone} is still there");
+            }
+            for kept in ["Default/Network/Cookies", "Local State", "Default/Login Data", "Default/Preferences"] {
+                assert!(kept.split('/').fold(p.clone(), |a, s| a.join(s)).exists(), "{kept} was deleted");
+            }
+            let pref = std::fs::read_to_string(p.join("Default").join("Preferences")).unwrap();
+            assert!(pref.contains("\"f5-vpn-test\":true") && pref.contains("\"credentials_enable_service\":false"), "{pref}");
+        }
+    }
+
+    /// The wipe waits for Chrome to have ended, by its handle: while it runs nothing is deleted and the state and record say so.
+    #[test]
+    fn a_chrome_that_has_not_ended_is_not_wiped_and_the_state_says_so() {
+        let d = scratch("wipe-alive");
+        fill_profile(&d);
+        let mut f = Fake::new();
+        f.page.borrow_mut().chrome_stays = true;
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        worker(&mut f, &d);
+        assert!(d.profile().join("Default").join("History").exists());
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!(s.state, State::HandedOver, "the hand-over stands");
+        assert!(s.error.unwrap().contains("still running"));
+        let rec = Record::open(d.record()).unwrap();
+        assert!(rec.all().iter().any(|e| e.text().contains("VPN profile:")), "{:?}", rec.all());
+    }
+
+    /// A wipe that fails is an error in the state and the record (a folder that cannot be deleted).
+    #[cfg(unix)]
+    #[test]
+    fn a_wipe_that_fails_is_an_error_in_the_state_and_the_record() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = scratch("wipe-fail");
+        fill_profile(&d);
+        let hist = d.profile().join("Default").join("Sessions");
+        std::fs::set_permissions(&hist, std::fs::Permissions::from_mode(0o500)).unwrap();
+        if std::fs::remove_file(hist.join("Session_1")).is_ok() {
+            return; // running as root: the case cannot be made
+        }
+        let mut f = Fake::new();
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        worker(&mut f, &d);
+        std::fs::set_permissions(&hist, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let s = read_state(&d).unwrap().unwrap();
+        assert!(s.error.unwrap().contains("could not be wiped"));
+        let rec = Record::open(d.record()).unwrap();
+        assert!(rec.all().iter().any(|e| e.text().contains("could not be wiped")));
+    }
+
+    /// 4a.1: a Chrome policy that names the scheme refuses the run, in both modes, before Chrome starts.
+    #[test]
+    fn a_chrome_policy_naming_the_scheme_refuses_the_run_before_chrome_starts() {
+        let d = scratch("policy");
+        let mut f = Fake::new();
+        f.policy = true;
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 5);
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!((s.state, s.error.as_deref()), (State::Failed, Some(POLICY_REFUSED)));
+        assert!(f.page.borrow().launched_with.is_none(), "Chrome was not started");
+        let d = scratch("policy-inspect");
+        std::fs::write(d.config(), INSPECT_CFG).unwrap();
+        let mut f = Fake::new();
+        f.policy = true;
+        assert_eq!(inspect_start(&mut f, &d).code, 0);
+        assert_eq!(worker_inspect(&mut f, &d), 5);
+        assert_eq!(read_state(&d).unwrap().unwrap().error.as_deref(), Some(POLICY_REFUSED));
+        assert!(f.page.borrow().launched_with.is_none());
+    }
+
+    /// 4a.2: inspect has 600 s, a run 300 s (on the monotonic clock); a password on a sign-in origin waits, with nothing pressed, and the
+    /// state is sign_in_needed because a password was seen; at the limit Chrome is closed.
+    #[test]
+    fn inspect_waits_600_s_on_a_sign_in_origin_a_run_300_s_and_chrome_is_closed_at_the_limit() {
+        for (inspect_mode, secs) in [(false, 300u64), (true, 600)] {
+            let d = scratch("signin-limit");
+            if inspect_mode {
+                std::fs::write(d.config(), INSPECT_CFG).unwrap();
+            }
+            let mut f = Fake::new();
+            {
+                let mut p = f.page.borrow_mut();
+                p.origin = SIGNIN.into();
+                p.password_at = Some(2);
+            }
+            if inspect_mode {
+                assert_eq!(inspect_start(&mut f, &d).code, 0);
+                assert_eq!(worker_inspect(&mut f, &d), 5);
+            } else {
+                assert_eq!(do_start(&mut f, &d).code, 0);
+                assert_eq!(worker(&mut f, &d), 5);
+            }
+            let s = read_state(&d).unwrap().unwrap();
+            assert_eq!(s.state, State::SignInNeeded);
+            assert!(s.error.unwrap().contains(&format!("took longer than {secs} s")));
+            assert!(f.t.get() >= secs && f.t.get() < secs + 5, "{} s for a limit of {secs}", f.t.get());
+            assert!(f.page.borrow().closed && f.page.borrow().pressed.is_empty());
+            assert_eq!(f.page.borrow().launched_with, Some(secs), "Chrome's own deadline is the same limit");
+        }
+        // no password ever seen: failed, not sign_in_needed
+        let d = scratch("signin-nopw");
+        let mut f = Fake::new();
+        f.page.borrow_mut().origin = SIGNIN.into();
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 5);
+        assert_eq!(read_state(&d).unwrap().unwrap().state, State::Failed);
+    }
+
+    /// 4b.4: ShellExecute that does not answer leaves handed_over with the error; one that cannot start the state is a failure of the state.
+    #[test]
+    fn a_shell_execute_that_times_out_is_handed_over_with_an_error_and_its_time_is_the_runs() {
+        let d = scratch("open-timeout");
+        let mut f = Fake::new();
+        f.open_error = Some(OPEN_TIMEOUT.into());
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!((s.state, s.error.as_deref()), (State::HandedOver, Some(MAYBE_OPENED)));
+        assert!(s.handed_over_at.is_some() && s.ends_at.is_some());
+        // another error is a failure
+        let d = scratch("open-fails");
+        let mut f = Fake::new();
+        f.open_error = Some("ShellExecute could not open the VPN client's link (code 31)".into());
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 5);
+        assert_eq!(read_state(&d).unwrap().unwrap().state, State::Failed);
+        // the call's limit: 10 s, and no more than the run has left
+        let d = scratch("open-limit");
+        let mut f = Fake::new();
+        {
+            let mut p = f.page.borrow_mut();
+            p.button1_at = Some(292);
+            p.button2_at = Some(293);
+            p.link_at = Some(294);
+        }
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        let lim = f.open_limits.clone();
+        assert_eq!(lim.len(), 1);
+        assert!(lim[0] <= std::time::Duration::from_secs(8) && lim[0] > std::time::Duration::ZERO, "{lim:?}");
+        // a run with time to spare: the call gets its 10 s
+        let d = scratch("open-limit-10");
+        let mut f = Fake::new();
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        assert_eq!(f.open_limits, [OPEN_LIMIT]);
+    }
+
+    /// 4b.4: a state that cannot be written after the hand-over is tried three times, then said as what it is.
+    #[test]
+    fn a_state_that_cannot_be_written_after_the_hand_over_is_said_not_hidden() {
+        let d = scratch("state-broken");
+        let mut f = Fake::new();
+        f.break_state = Some(d.state());
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        worker(&mut f, &d);
+        assert_eq!(f.opened.borrow().len(), 1, "the link was handed over once");
+        let rec = Record::open(d.record()).unwrap();
+        assert!(rec.all().iter().any(|e| e.text().contains(STATE_NOT_WRITTEN)), "{:?}", rec.all());
+    }
+
+    /// Minor: a config with inspect_words reads them; a word with a character outside the set is an error.
+    #[test]
+    fn inspect_words_are_read_and_checked() {
+        let c = parse_config(&format!("{CFG}inspect_words = [\"connect\", \"x-1.2\"]\n")).unwrap();
+        assert_eq!(c.inspect_words, ["connect", "x-1.2"]);
+        assert!(cfg().inspect_words.is_empty());
+        assert!(parse_config(&format!("{CFG}inspect_words = [\"a b\"]\n")).unwrap_err().contains("inspect_words"));
+        assert!(parse_config(&format!("{CFG}inspect_words = \"a\"\n")).is_err());
     }
 }
