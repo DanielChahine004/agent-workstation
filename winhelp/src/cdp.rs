@@ -68,9 +68,17 @@ fn wanted_event(msg: &[u8], scheme: &str) -> bool {
     if has_method(msg, "Page.frameNavigated") || has_method(msg, "Network.loadingFailed") {
         return true;
     }
-    let linkish = ["Page.frameRequestedNavigation", "Network.requestWillBeSent", "Target.targetCreated", "Target.targetInfoChanged"].iter().any(|m| has_method(msg, m));
-    let needle = format!("{scheme}:");
-    linkish && msg.windows(needle.len()).any(|w| w == needle.as_bytes())
+    // every new window or tab, and every frame that goes, is wanted: they are how a second target and a foreign frame are seen
+    if has_method(msg, "Target.targetCreated") || has_method(msg, "Target.targetDestroyed") || has_method(msg, "Page.frameDetached") {
+        return true;
+    }
+    let has = |needle: &str| msg.windows(needle.len()).any(|w| w == needle.as_bytes());
+    // a main-frame document request is wanted whatever its address: its redirect chain must be seen
+    if has_method(msg, "Network.requestWillBeSent") && has("\"type\":\"Document\"") {
+        return true;
+    }
+    let linkish = ["Page.frameRequestedNavigation", "Network.requestWillBeSent", "Target.targetInfoChanged"].iter().any(|m| has_method(msg, m));
+    linkish && has(&format!("{scheme}:"))
 }
 
 /// A navigation to the hand-off scheme that Chrome was asked for, with the main-frame document that was committed when it was asked.
@@ -83,6 +91,31 @@ pub struct Link {
     pub main: bool,
     /// How it reached Chrome: a navigation, a redirect of the main frame's request, or a new window.
     pub via: Arrival,
+    /// The redirect chain that led to it stayed on the portal (true for a link that was not a redirect).
+    pub chain_ok: bool,
+    /// A frame from another origin than the portal's was in the page when it came.
+    pub foreign: bool,
+}
+
+/// The fixed texts of the faults the event stream shows (spec_vpn_fix3.md, rule 1). None holds anything of a page.
+pub const FAULT_TARGET: &str = "a second window or tab was opened";
+pub const FAULT_COMMIT: &str = "the VPN page moved to a page that is not on the VPN site or a sign-in site";
+pub const FAULT_FRAMES: &str = "too many frames from another site on the VPN page";
+pub const FAULT_MULTI: &str = "more than one link to the VPN client was asked for";
+pub const FAULT_CHAIN: &str = "the link came through a redirect that left the VPN site";
+pub const FAULT_FOREIGN: &str = "a frame from another site was on the VPN page when the link came";
+
+/// The origin of an address (`scheme://host[:port]`, lower case, no port that is the scheme's own), as Chrome writes a security origin.
+pub fn origin_of(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else { return String::new() }; // fallback: an address with no scheme has no origin, which matches no allowed one
+    let auth = rest.split(['/', '?', '#']).next().unwrap_or(""); // fallback: split always gives a first part
+    let host = auth.rsplit_once('@').map_or(auth, |p| p.1); // fallback: no user part means the whole authority is the host
+    let host = host.to_ascii_lowercase();
+    let host = match (scheme, host.strip_suffix(":443"), host.strip_suffix(":80")) {
+        ("https", Some(h), _) | ("http", _, Some(h)) => h.to_string(),
+        _ => host,
+    };
+    format!("{}://{host}", scheme.to_ascii_lowercase())
 }
 
 /// What Chrome's events say, kept in the order they came and in constant memory.
@@ -93,6 +126,22 @@ pub struct Watch {
     main_frame: String,
     main_target: String,
     seen_nav: bool,
+    /// The portal's origin and the ones the main frame may be on after button 1 (the portal's and the sign-in ones).
+    portal: String,
+    allowed: Vec<String>,
+    /// From button 1: a main-frame commit off `allowed`, or on `about:`, `blob:` or `data:`, is a fault.
+    armed: bool,
+    /// The first fault the stream showed (a fixed text); it stays.
+    pub fault: Option<&'static str>,
+    /// Child frames whose document is not from the portal's origin, by frame id (removed when they leave or move to the portal).
+    foreign_frames: Vec<String>,
+    /// Frames Chrome keeps in another process (`iframe` targets): a page's frame tree does not show them, and one is another site's by
+    /// construction. By target id, removed when the target goes.
+    iframe_targets: Vec<String>,
+    /// The main frame's document requests: the request id and whether its redirect chain has left the portal.
+    chains: VecDeque<(String, bool)>,
+    /// More than one different link was asked for since the links were last dropped.
+    multi: bool,
     pub links: VecDeque<Link>,
     /// New windows whose address is the link: closed by the browser, so Chrome never acts on them.
     popups: Vec<String>,
@@ -101,17 +150,69 @@ pub struct Watch {
 
 impl Watch {
     pub fn new(scheme: &str) -> Watch {
-        Watch { prefix: format!("{scheme}:"), doc_origin: String::new(), main_frame: String::new(), main_target: String::new(), seen_nav: false, links: VecDeque::new(), popups: Vec::new(), cert_error: false }
+        Watch {
+            prefix: format!("{scheme}:"),
+            doc_origin: String::new(),
+            main_frame: String::new(),
+            main_target: String::new(),
+            seen_nav: false,
+            portal: String::new(),
+            allowed: Vec::new(),
+            armed: false,
+            fault: None,
+            foreign_frames: Vec::new(),
+            iframe_targets: Vec::new(),
+            chains: VecDeque::new(),
+            multi: false,
+            links: VecDeque::new(),
+            popups: Vec::new(),
+            cert_error: false,
+        }
     }
 
-    fn link(&mut self, url: &str, main: bool, via: Arrival) {
+    /// The origins the run knows: the portal's, and the ones the main frame may be on besides it.
+    pub fn know_origins(&mut self, portal: &str, allowed: &[String]) {
+        self.portal = portal.to_string();
+        self.allowed = allowed.to_vec();
+    }
+
+    /// From now on a main-frame commit off the known origins is a fault.
+    pub fn arm(&mut self) {
+        self.armed = true;
+    }
+
+    /// The run's link was taken: what the page does next no longer matters.
+    pub fn disarm(&mut self) {
+        self.armed = false;
+    }
+
+    /// Drops the links seen so far.
+    pub fn forget_links(&mut self) {
+        self.links.clear();
+        self.multi = false;
+    }
+
+    pub fn multi(&self) -> bool {
+        self.multi
+    }
+
+    fn fail(&mut self, why: &'static str) {
+        self.fault.get_or_insert(why);
+    }
+
+    fn link(&mut self, url: &str, main: bool, via: Arrival, chain_ok: bool) {
         if !url.starts_with(&self.prefix) {
             return;
         }
+        let url: String = url.chars().take(MAX_LINK).collect();
+        if self.links.front().is_some_and(|l| l.url != url) {
+            self.multi = true;
+        }
+        let foreign = !self.foreign_frames.is_empty() || !self.iframe_targets.is_empty();
         if self.links.len() >= MAX_LINKS {
             self.links.pop_front();
         }
-        self.links.push_back(Link { url: url.chars().take(MAX_LINK).collect(), origin: self.doc_origin.clone(), main, via });
+        self.links.push_back(Link { url, origin: self.doc_origin.clone(), main, via, chain_ok, foreign });
     }
 
     /// Takes one event, in arrival order.
@@ -122,36 +223,88 @@ impl Watch {
         match method {
             "Page.frameNavigated" => {
                 let f = p.and_then(|p| p.get("frame"));
+                let (id, origin, url) = (text(f, "id"), text(f, "securityOrigin"), text(f, "url").unwrap_or_default()); // fallback: a frame with no url is judged by its origin alone
                 if f.is_some_and(|f| f.get("parentId").is_none()) {
-                    if let (Some(id), Some(origin)) = (text(f, "id"), text(f, "securityOrigin")) {
+                    if let (Some(id), Some(origin)) = (id, origin) {
+                        if self.armed && (!self.allowed.contains(&origin) || ["about:", "blob:", "data:", "javascript:"].iter().any(|s| url.starts_with(s))) {
+                            self.fail(FAULT_COMMIT);
+                        }
                         self.main_frame = id;
                         self.doc_origin = origin;
                         self.seen_nav = true;
                     }
+                } else if let (Some(id), Some(origin)) = (id, origin) {
+                    // a child frame: only the ones from another origin than the portal's are kept, so a flood of frames costs nothing
+                    self.foreign_frames.retain(|x| *x != id);
+                    if !self.portal.is_empty() && origin != self.portal {
+                        if self.foreign_frames.len() >= MAX_LINKS {
+                            self.fail(FAULT_FRAMES);
+                        } else {
+                            self.foreign_frames.push(id);
+                        }
+                    }
+                }
+            }
+            "Page.frameDetached" => {
+                if let Some(id) = text(p, "frameId") {
+                    self.foreign_frames.retain(|x| *x != id);
                 }
             }
             "Page.frameRequestedNavigation" => {
                 if let (Some(frame), Some(url)) = (text(p, "frameId"), text(p, "url")) {
                     let main = frame == self.main_frame;
-                    self.link(&url, main, Arrival::Direct);
+                    self.link(&url, main, Arrival::Direct, true);
                 }
             }
             "Network.requestWillBeSent" => {
                 if let Some(url) = text(p.and_then(|p| p.get("request")), "url") {
                     let main = text(p, "frameId").is_some_and(|f| f == self.main_frame);
                     let via = if p.is_some_and(|p| p.get("redirectResponse").is_some()) { Arrival::Redirect } else { Arrival::Direct };
-                    self.link(&url, main, via);
+                    // the main frame's document requests: a chain is clean while each of its hops is on the portal
+                    let mut chain_ok = true;
+                    if main && !self.portal.is_empty() && (text(p, "type").as_deref() == Some("Document") || url.starts_with(&self.prefix)) {
+                        let id = text(p, "requestId").unwrap_or_default(); // fallback: a request with no id is its own chain
+                        let prev = self.chains.iter().find(|c| c.0 == id).is_none_or(|c| c.1);
+                        let own = url.starts_with(&self.prefix) || origin_of(&url) == self.portal;
+                        chain_ok = prev && own;
+                        if !url.starts_with(&self.prefix) {
+                            self.chains.retain(|c| c.0 != id);
+                            if self.chains.len() >= MAX_LINKS {
+                                self.chains.pop_front();
+                            }
+                            self.chains.push_back((id, chain_ok));
+                        }
+                    }
+                    self.link(&url, main, via, chain_ok);
+                }
+            }
+            "Target.targetDestroyed" => {
+                if let Some(id) = text(p, "targetId") {
+                    self.iframe_targets.retain(|x| *x != id);
                 }
             }
             "Target.targetCreated" | "Target.targetInfoChanged" => {
                 let ti = p.and_then(|p| p.get("targetInfo"));
+                if text(ti, "type").as_deref() == Some("iframe") {
+                    if let Some(id) = text(ti, "targetId") {
+                        if !self.iframe_targets.contains(&id) {
+                            if self.iframe_targets.len() >= MAX_LINKS {
+                                self.fail(FAULT_FRAMES);
+                            } else {
+                                self.iframe_targets.push(id);
+                            }
+                        }
+                    }
+                }
                 if let (Some(url), Some(id)) = (text(ti, "url"), text(ti, "targetId")) {
-                    if id != self.main_target && text(ti, "type").is_some_and(|t| t == "page") && url.starts_with(&self.prefix) {
-                        let main = text(ti, "openerFrameId").is_some_and(|f| f == self.main_frame);
-                        self.link(&url, main, Arrival::NewTarget);
-                        if self.popups.len() < MAX_LINKS {
+                    if id != self.main_target && !self.main_target.is_empty() && text(ti, "type").is_some_and(|t| t == "page") {
+                        // any page but the one tab: the run fails (and the window is closed, so Chrome never acts on what is in it)
+                        self.fail(FAULT_TARGET);
+                        if self.popups.len() < MAX_LINKS && !self.popups.contains(&id) {
                             self.popups.push(id);
                         }
+                        let main = text(ti, "openerFrameId").is_some_and(|f| f == self.main_frame);
+                        self.link(&url, main, Arrival::NewTarget, true);
                     }
                 }
             }
@@ -375,6 +528,27 @@ impl<P: ChromeProc> CdpBrowser<P> {
         Ok(b)
     }
 
+    /// Whether any frame in the page's frame tree now has an origin other than `origin`, or Chrome holds a frame of the page in another
+    /// process (the tree does not show those).
+    fn foreign_frame_now(&mut self, origin: &str) -> Result<bool, String> {
+        if !self.cdp.watch.iframe_targets.is_empty() {
+            return Ok(true);
+        }
+        let r = self.call("Page.getFrameTree", Json::Obj(vec![]))?;
+        fn walk(node: &Json, origin: &str, top: bool) -> bool {
+            let own = node.get("frame").and_then(|f| f.get("securityOrigin")).and_then(Json::as_str);
+            if !top && own != Some(origin) {
+                return true;
+            }
+            match node.get("childFrames") {
+                Some(Json::Arr(kids)) => kids.iter().any(|k| walk(k, origin, false)),
+                _ => false,
+            }
+        }
+        let tree = r.get("frameTree").ok_or("Page.getFrameTree: the answer has no frame tree")?;
+        Ok(walk(tree, origin, true))
+    }
+
     /// What is left of the run's time; an error when none is.
     fn left(&self) -> Result<Duration, String> {
         let d = self.deadline.saturating_duration_since(Instant::now());
@@ -491,28 +665,67 @@ impl<P: ChromeProc> Browser for CdpBrowser<P> {
         self.lost
     }
 
+    fn know_origins(&mut self, portal: &str, allowed: &[String]) -> Result<(), String> {
+        self.digest()?;
+        self.cdp.watch.know_origins(portal, allowed);
+        Ok(())
+    }
+
+    fn guard_navigation(&mut self) -> Result<(), String> {
+        self.digest()?;
+        self.cdp.watch.arm();
+        Ok(())
+    }
+
+    fn stray(&mut self) -> Result<Option<String>, String> {
+        self.digest()?;
+        Ok(self.cdp.watch.fault.map(str::to_string))
+    }
+
     fn forget_navigations(&mut self) -> Result<(), String> {
         self.digest()?;
-        self.cdp.watch.links.clear();
+        self.cdp.watch.forget_links();
         Ok(())
     }
 
     fn handoff_url(&mut self, origin: &str) -> Result<Option<Caught>, String> {
         self.digest()?;
-        // a window opened with the link is closed whatever happens to the link, so that Chrome never acts on it
+        // a window opened by the page is closed whatever happens to its link, so that Chrome never acts on it
         let popups = std::mem::take(&mut self.cdp.watch.popups);
         for id in popups {
-            // fallback: the window may be gone already; the link in it is judged all the same
+            // fallback: the window may be gone already; the fault it caused stays
             let _ = self.call_browser("Target.closeTarget", Json::Obj(vec![("targetId".into(), Json::str(&id))]));
         }
+        if let Some(why) = self.cdp.watch.fault {
+            return Err(why.to_string());
+        }
         // each link is judged by the main-frame document committed before it in the event stream, never by where the page is now
-        let taken = self.cdp.watch.links.iter().find(|l| l.main && l.origin == origin).map(|l| Caught { url: l.url.clone(), how: l.via });
-        self.cdp.watch.links.clear();
-        let Some(url) = taken else { return Ok(None) };
+        let Some(l) = self.cdp.watch.links.iter().find(|l| l.main && l.origin == origin).cloned() else { return Ok(None) };
+        if self.cdp.watch.multi() {
+            return Err(FAULT_MULTI.to_string());
+        }
+        if !l.chain_ok {
+            return Err(FAULT_CHAIN.to_string());
+        }
+        // no frame from another origin may be in the page when the link arrives: from the event stream at the link, and from the page now
+        if l.foreign || self.foreign_frame_now(origin)? {
+            return Err(FAULT_FOREIGN.to_string());
+        }
+        let taken = Caught { url: l.url, how: l.via };
+        self.cdp.watch.forget_links();
         // Chrome's own navigation to the link is cancelled, so that only the helper hands it over
+        self.cdp.watch.disarm();
         self.call("Page.stopLoading", Json::Obj(vec![])).map_err(|_| "Chrome's own navigation to the link could not be stopped".to_string())?;
         self.call("Page.navigate", Json::Obj(vec![("url".into(), Json::str("about:blank"))])).map_err(|_| "Chrome's own navigation to the link could not be cancelled".to_string())?;
-        Ok(Some(url))
+        // exactly one link: a different one that came with it, or right after, fails the run
+        self.digest()?;
+        if self.cdp.watch.links.iter().any(|x| x.url != taken.url) || self.cdp.watch.multi() {
+            return Err(FAULT_MULTI.to_string());
+        }
+        if let Some(why) = self.cdp.watch.fault.filter(|w| *w != FAULT_COMMIT) {
+            return Err(why.to_string());
+        }
+        Ok(Some(taken))
     }
 
     fn security_fault(&mut self) -> Result<bool, String> {
@@ -523,9 +736,10 @@ impl<P: ChromeProc> Browser for CdpBrowser<P> {
     fn close(&mut self) -> Result<(), String> {
         // Browser.close answers, then Chrome exits. Whatever goes wrong, a Chrome that is still there is ended by its own handle. It gets
         // what is left of the run's time, and at least a short grace, so that the run's end does not leave Chrome behind.
+        // The ask and the wait for the process share one limit: the run's end plus `CLOSE_GRACE` at most, never the two added.
         let wait = self.close_wait.min(self.deadline.saturating_duration_since(Instant::now()).max(CLOSE_GRACE));
-        let asked = self.cdp.call_within("Browser.close", Json::Obj(vec![]), None, wait).map(|_| ());
         let start = Instant::now();
+        let asked = self.cdp.call_within("Browser.close", Json::Obj(vec![]), None, wait).map(|_| ());
         let ended = loop {
             if !self.proc.alive()? {
                 break true;
@@ -619,11 +833,15 @@ pub mod tests {
         pub navigate_delay: Duration,
         /// The next this many `Runtime.evaluate` calls find the page changed (Chrome's -32000).
         pub lose_evals: u32,
+        /// Origins of child frames the page holds (shown by `Page.getFrameTree`).
+        pub child_origins: Vec<String>,
+        /// Events sent when the browser is told to navigate (the helper's own `about:blank` after taking a link), before the answer.
+        pub navigate_events: Vec<Json>,
     }
 
     impl FakePage {
         pub fn new(pw: bool, buttons: &[&str]) -> FakePage {
-            FakePage { password: pw, buttons: buttons.iter().map(|s| s.to_string()).collect(), origin: "https://portal.test".into(), main_frame: "MAIN".into(), nav_frame: "MAIN".into(), exception: None, mute_close: false, flood: 0, nav_url: "f5-vpn-test://h/?x".into(), press_events: Vec::new(), navigate_delay: Duration::ZERO, lose_evals: 0 }
+            FakePage { password: pw, buttons: buttons.iter().map(|s| s.to_string()).collect(), origin: "https://portal.test".into(), main_frame: "MAIN".into(), nav_frame: "MAIN".into(), exception: None, mute_close: false, flood: 0, nav_url: "f5-vpn-test://h/?x".into(), press_events: Vec::new(), navigate_delay: Duration::ZERO, lose_evals: 0, child_origins: Vec::new(), navigate_events: Vec::new() }
         }
     }
 
@@ -674,6 +892,9 @@ pub mod tests {
                     }
                     if method == "Page.navigate" {
                         std::thread::sleep(pg.navigate_delay);
+                        for ev in &pg.navigate_events {
+                            send(ev.clone());
+                        }
                     }
                     if method == "Runtime.evaluate" && pg.lose_evals > 0 {
                         page.lock().unwrap().lose_evals -= 1;
@@ -683,7 +904,10 @@ pub mod tests {
                     let result = match method.as_str() {
                         "Target.getTargets" => Json::Obj(vec![("targetInfos".into(), Json::Arr(vec![Json::Obj(vec![("type".into(), Json::str("page")), ("targetId".into(), Json::str("T1"))])]))]),
                         "Target.attachToTarget" => Json::Obj(vec![("sessionId".into(), Json::str("S1"))]),
-                        "Page.getFrameTree" => Json::Obj(vec![("frameTree".into(), Json::Obj(vec![("frame".into(), Json::Obj(vec![("id".into(), Json::str(&pg.main_frame)), ("securityOrigin".into(), Json::str(&pg.origin))]))]))]),
+                        "Page.getFrameTree" => {
+                            let kids: Vec<Json> = pg.child_origins.iter().enumerate().map(|(i, o)| Json::Obj(vec![("frame".into(), Json::Obj(vec![("id".into(), Json::str(&format!("K{i}"))), ("securityOrigin".into(), Json::str(o))]))])).collect();
+                            Json::Obj(vec![("frameTree".into(), Json::Obj(vec![("frame".into(), Json::Obj(vec![("id".into(), Json::str(&pg.main_frame)), ("securityOrigin".into(), Json::str(&pg.origin))])), ("childFrames".into(), Json::Arr(kids))]))])
+                        }
                         "Page.createIsolatedWorld" => Json::Obj(vec![("executionContextId".into(), Json::int(7))]),
                         "Runtime.evaluate" => {
                             let e = params.get("expression").unwrap().as_str().unwrap().to_string();
@@ -916,6 +1140,34 @@ pub mod tests {
         ev("Network.requestWillBeSent", Json::Obj(vec![("requestId".into(), Json::str("R1")), ("frameId".into(), Json::str(frame)), ("request".into(), Json::Obj(vec![("url".into(), Json::str(url))])), ("redirectResponse".into(), Json::Obj(vec![("status".into(), Json::int(302))]))]))
     }
 
+    fn target(id: &str, kind: &str, url: &str) -> Json {
+        Json::Obj(vec![
+            ("method".into(), Json::str("Target.targetCreated")),
+            ("params".into(), Json::Obj(vec![("targetInfo".into(), Json::Obj(vec![("targetId".into(), Json::str(id)), ("type".into(), Json::str(kind)), ("url".into(), Json::str(url))]))])),
+        ])
+    }
+
+    fn navigated_url(origin: &str, url: &str) -> Json {
+        ev("Page.frameNavigated", Json::Obj(vec![("frame".into(), Json::Obj(vec![("id".into(), Json::str("MAIN")), ("securityOrigin".into(), Json::str(origin)), ("url".into(), Json::str(url))]))]))
+    }
+
+    fn child_navigated(id: &str, origin: &str) -> Json {
+        ev("Page.frameNavigated", Json::Obj(vec![("frame".into(), Json::Obj(vec![("id".into(), Json::str(id)), ("parentId".into(), Json::str("MAIN")), ("securityOrigin".into(), Json::str(origin)), ("url".into(), Json::str("about:blank"))]))]))
+    }
+
+    fn detached(id: &str) -> Json {
+        ev("Page.frameDetached", Json::Obj(vec![("frameId".into(), Json::str(id)), ("reason".into(), Json::str("remove"))]))
+    }
+
+    /// A main-frame document request; `prev` is the address it was redirected from.
+    fn doc_request(id: &str, url: &str, prev: Option<&str>) -> Json {
+        let mut p = vec![("requestId".into(), Json::str(id)), ("frameId".into(), Json::str("MAIN")), ("type".into(), Json::str("Document")), ("request".into(), Json::Obj(vec![("url".into(), Json::str(url))]))];
+        if let Some(prev) = prev {
+            p.push(("redirectResponse".into(), Json::Obj(vec![("url".into(), Json::str(prev)), ("status".into(), Json::int(302))])));
+        }
+        ev("Network.requestWillBeSent", Json::Obj(p))
+    }
+
     fn window(id: &str, url: &str, opener: &str) -> Json {
         Json::Obj(vec![
             ("method".into(), Json::str("Target.targetCreated")),
@@ -929,6 +1181,157 @@ pub mod tests {
         p.press_events = events;
         rig(p)
     }
+
+    const SIGNIN: &str = "https://signin.test";
+
+    /// A rig that knows the portal and one sign-in origin and has been told that button 1 is pressed.
+    fn guarded(events: Vec<Json>) -> Rig {
+        let mut r = rig_with(events);
+        r.0.know_origins(ORIGIN, &[ORIGIN.to_string(), SIGNIN.to_string()]).unwrap();
+        r.0.guard_navigation().unwrap();
+        r
+    }
+
+    fn after_press(b: &mut CdpBrowser<FakeProc>) {
+        assert_eq!(b.press("Start", ORIGIN).unwrap(), Press::Pressed);
+        std::thread::sleep(Duration::from_millis(150));
+    }
+
+    /// Rule 1 (4): from button 1 the main frame commits only the portal's and the sign-in origins, judged from the ordered events.
+    #[test]
+    fn a_commit_off_the_portal_and_the_sign_in_origins_is_a_fault_as_soon_as_it_is_read() {
+        // ok: the sign-in origin and back
+        let (mut b, _, _, _) = guarded(vec![navigated_url(SIGNIN, "https://signin.test/login"), navigated_url(ORIGIN, "https://portal.test/x")]);
+        after_press(&mut b);
+        assert_eq!(b.stray().unwrap(), None);
+        // a quick round trip through another origin leaves the fault, though the page is back on the portal
+        let (mut b, _, _, _) = guarded(vec![navigated_url("https://evil.test", "https://evil.test/"), navigated_url(ORIGIN, "https://portal.test/")]);
+        after_press(&mut b);
+        assert_eq!(b.stray().unwrap().as_deref(), Some(FAULT_COMMIT));
+        assert_eq!(b.main_origin().unwrap(), ORIGIN);
+        // about:blank (an opaque origin), blob: and data: documents, even with the portal's own origin
+        for (origin, url) in [("://", "about:blank"), (ORIGIN, "blob:https://portal.test/6f1c"), (ORIGIN, "data:text/html,x"), ("https://portal.test:8443", "https://portal.test:8443/")] {
+            let (mut b, _, _, _) = guarded(vec![navigated_url(origin, url)]);
+            after_press(&mut b);
+            assert_eq!(b.stray().unwrap().as_deref(), Some(FAULT_COMMIT), "{url}");
+        }
+        // before button 1 nothing is judged; the first fault stays
+        let (mut b, _, _, _) = rig_with(vec![navigated_url("https://evil.test", "https://evil.test/")]);
+        b.know_origins(ORIGIN, &[ORIGIN.to_string()]).unwrap();
+        after_press(&mut b);
+        assert_eq!(b.stray().unwrap(), None);
+        let (mut b, _, _, _) = guarded(vec![navigated_url("https://evil.test", "https://evil.test/"), window("P1", LINK, "MAIN")]);
+        after_press(&mut b);
+        assert_eq!(b.stray().unwrap().as_deref(), Some(FAULT_COMMIT));
+        assert_eq!(b.stray().unwrap().as_deref(), Some(FAULT_COMMIT), "the first fault stays");
+        // the helper's own about:blank after taking the link is not a fault
+        let (mut b, _, _, _) = guarded(vec![requested(LINK, "MAIN")]);
+        after_press(&mut b);
+        assert!(b.handoff_url(ORIGIN).unwrap().is_some());
+        assert_eq!(b.stray().unwrap(), None);
+    }
+
+    /// Rule 1 (4): a redirect chain toward the link with any hop off the portal is refused.
+    #[test]
+    fn a_redirect_chain_with_a_hop_off_the_portal_is_refused() {
+        let (p, e) = ("https://portal.test/a", "https://evil.test/hop");
+        let chain = |hops: Vec<Json>| {
+            let (mut b, _, _, _) = guarded(hops);
+            after_press(&mut b);
+            b.handoff_url(ORIGIN)
+        };
+        // portal, portal, link
+        assert_eq!(chain(vec![doc_request("R1", p, None), doc_request("R1", LINK, Some(p))]).unwrap().map(|c| c.url).as_deref(), Some(LINK));
+        // portal, evil, link
+        assert_eq!(chain(vec![doc_request("R1", p, None), doc_request("R1", e, Some(p)), doc_request("R1", LINK, Some(e))]).unwrap_err(), FAULT_CHAIN);
+        // evil, portal, link (the first hop is off the portal)
+        assert_eq!(chain(vec![doc_request("R1", e, None), doc_request("R1", p, Some(e)), doc_request("R1", LINK, Some(p))]).unwrap_err(), FAULT_CHAIN);
+        // portal, evil, portal, link: back on the portal at the end, still refused
+        assert_eq!(chain(vec![doc_request("R1", p, None), doc_request("R1", e, Some(p)), doc_request("R1", p, Some(e)), doc_request("R1", LINK, Some(p))]).unwrap_err(), FAULT_CHAIN);
+        // another request's chain does not count against this one
+        assert!(chain(vec![doc_request("R9", e, None), doc_request("R1", p, None), doc_request("R1", LINK, Some(p))]).unwrap().is_some());
+        // a default port is the same origin
+        assert!(chain(vec![doc_request("R1", "https://PORTAL.test:443/a", None), doc_request("R1", LINK, Some("https://portal.test/a"))]).unwrap().is_some());
+        assert_eq!(origin_of("http://User@Host.test:80/x?y#z"), "http://host.test");
+        assert_eq!(origin_of("https://h.test:8443"), "https://h.test:8443");
+    }
+
+    /// Rule 1: exactly one link is accepted; a different one before, with or after it fails the run. The same link twice is one.
+    #[test]
+    fn a_second_different_link_fails_the_run_and_the_same_link_twice_is_one() {
+        let other = "f5-vpn-test://vpn.test/?server=vpn.test&session=OTHER";
+        let (mut b, _, _, _) = guarded(vec![requested(LINK, "MAIN"), request_sent(LINK, "MAIN")]);
+        after_press(&mut b);
+        assert!(b.handoff_url(ORIGIN).unwrap().is_some());
+        let (mut b, _, _, _) = guarded(vec![requested(LINK, "MAIN"), requested(other, "MAIN")]);
+        after_press(&mut b);
+        assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_MULTI);
+        // a flood: 1 ms apart, 2000 different links
+        let flood: Vec<Json> = (0..2000).map(|i| requested(&format!("f5-vpn-test://vpn.test/?server=vpn.test&session=F{i}"), "MAIN")).collect();
+        let (mut b, asked, _, _) = guarded(flood);
+        after_press(&mut b);
+        assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_MULTI);
+        assert!(!asked.lock().unwrap().iter().any(|a| a.starts_with("Page.stopLoading")), "none of the flood was taken");
+        // a different link that arrives after the first was taken (while Chrome is told to leave it)
+        let mut p = FakePage::new(false, &["Start"]);
+        p.press_events = vec![requested(LINK, "MAIN")];
+        p.navigate_events = vec![requested(other, "MAIN")];
+        let (mut b, _, _, _) = rig(p);
+        b.know_origins(ORIGIN, &[ORIGIN.to_string()]).unwrap();
+        b.guard_navigation().unwrap();
+        after_press(&mut b);
+        assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_MULTI);
+    }
+
+    /// Rule 2: a frame Chrome keeps in another process shows only as an `iframe` target, not in the frame tree.
+    #[test]
+    fn a_frame_in_another_process_is_a_foreign_frame_until_its_target_goes() {
+        let iframe = |id: &str| target(id, "iframe", "");
+        let destroyed = |id: &str| Json::Obj(vec![("method".into(), Json::str("Target.targetDestroyed")), ("params".into(), Json::Obj(vec![("targetId".into(), Json::str(id))]))]);
+        let (mut b, _, _, _) = guarded(vec![iframe("O1"), requested(LINK, "MAIN")]);
+        after_press(&mut b);
+        assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_FOREIGN);
+        let (mut b, _, _, _) = guarded(vec![iframe("O1"), destroyed("O1"), requested(LINK, "MAIN")]);
+        after_press(&mut b);
+        assert!(b.handoff_url(ORIGIN).unwrap().is_some());
+        // an iframe target is not a second window
+        assert_eq!(b.stray().unwrap(), None);
+    }
+
+    /// Rule 2: no frame from another origin may be in the portal page when the link comes (from the events, and from the frame tree).
+    #[test]
+    fn a_link_with_a_frame_from_another_origin_in_the_page_is_refused() {
+        // an iframe from another origin, then the link by the main frame
+        let (mut b, _, _, _) = guarded(vec![child_navigated("C1", "https://evil.test"), requested(LINK, "MAIN")]);
+        after_press(&mut b);
+        assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_FOREIGN);
+        // the frame has gone by the time the link comes: fine; or has moved to the portal
+        let (mut b, _, _, _) = guarded(vec![child_navigated("C1", "https://evil.test"), detached("C1"), requested(LINK, "MAIN")]);
+        after_press(&mut b);
+        assert!(b.handoff_url(ORIGIN).unwrap().is_some());
+        let (mut b, _, _, _) = guarded(vec![child_navigated("C1", "https://evil.test"), child_navigated("C1", ORIGIN), requested(LINK, "MAIN")]);
+        after_press(&mut b);
+        assert!(b.handoff_url(ORIGIN).unwrap().is_some());
+        // a child from the portal's own origin (a frame of about:blank, srcdoc) is fine; 3000 of them cost nothing
+        let kids: Vec<Json> = (0..3000).map(|i| child_navigated(&format!("K{i}"), ORIGIN)).chain([requested(LINK, "MAIN")]).collect();
+        let (mut b, _, _, _) = guarded(kids);
+        after_press(&mut b);
+        assert!(b.handoff_url(ORIGIN).unwrap().is_some());
+        // a frame the events did not show but the tree does
+        let mut p = FakePage::new(false, &["Start"]);
+        p.press_events = vec![requested(LINK, "MAIN")];
+        p.child_origins = vec![ORIGIN.to_string(), "https://evil.test".to_string()];
+        let (mut b, asked, _, _) = rig(p);
+        after_press(&mut b);
+        assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_FOREIGN);
+        assert!(!asked.lock().unwrap().iter().any(|a| a.starts_with("Page.stopLoading")));
+        // a flood of foreign frames is a fault, not a growing list
+        let kids: Vec<Json> = (0..200).map(|i| child_navigated(&format!("K{i}"), "https://evil.test")).collect();
+        let (mut b, _, _, _) = guarded(kids);
+        after_press(&mut b);
+        assert_eq!(b.stray().unwrap().as_deref(), Some(FAULT_FRAMES));
+    }
+
 
     fn press_and_poll(b: &mut CdpBrowser<FakeProc>) -> Option<String> {
         assert_eq!(b.press("Start", ORIGIN).unwrap(), Press::Pressed);
@@ -960,20 +1363,30 @@ pub mod tests {
         assert_eq!(press_and_poll(&mut b), None, "a request of a child frame");
     }
 
-    /// Fault 9: a link that arrives in a new window the main frame opened is judged the same way, and the window is closed either way.
+    /// Review 3, rule 1: any window or tab but the one is a fault at once, whatever it holds and whoever opened it; it is closed.
     #[test]
-    fn a_link_in_a_new_window_is_judged_like_any_link_and_the_window_is_closed() {
-        let (mut b, asked, _, _) = rig_with(vec![window("P1", LINK, "MAIN")]);
-        assert_eq!(press_and_poll(&mut b).as_deref(), Some(LINK));
-        assert!(asked.lock().unwrap().iter().any(|a| a.starts_with("Target.closeTarget") && a.contains("P1")), "the window is closed");
-        let (mut b, asked, _, _) = rig_with(vec![navigated("https://evil.test"), window("P2", LINK, "MAIN"), navigated(ORIGIN)]);
-        assert_eq!(press_and_poll(&mut b), None, "opened from another origin");
-        assert!(asked.lock().unwrap().iter().any(|a| a.starts_with("Target.closeTarget") && a.contains("P2")), "closed all the same");
-        let (mut b, _, _, _) = rig_with(vec![window("P3", LINK, "CHILD")]);
-        assert_eq!(press_and_poll(&mut b), None, "opened by a child frame");
-        let (mut b, asked, _, _) = rig_with(vec![window("P4", "about:blank", "MAIN")]);
-        assert_eq!(press_and_poll(&mut b), None);
-        assert!(!asked.lock().unwrap().iter().any(|a| a.starts_with("Target.closeTarget")), "a window with another address is left alone");
+    fn any_second_page_target_fails_the_run_and_is_closed() {
+        for (i, ev) in [window("P1", LINK, "MAIN"), window("P2", "about:blank", "MAIN"), window("P3", "https://portal.test/x", "CHILD"), window("P4", LINK, "NOBODY")].into_iter().enumerate() {
+            let (mut b, asked, _, _) = rig_with(vec![ev]);
+            assert_eq!(b.press("Start", ORIGIN).unwrap(), Press::Pressed);
+            let t = Instant::now();
+            let why = loop {
+                if let Some(w) = b.stray().unwrap() {
+                    break w;
+                }
+                assert!(t.elapsed() < Duration::from_secs(5), "no fault for case {i}");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(why, FAULT_TARGET);
+            assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_TARGET, "no link is taken once a second target has been opened");
+            assert!(asked.lock().unwrap().iter().any(|a| a.starts_with("Target.closeTarget") && a.contains(&format!("P{}", i + 1))), "closed");
+            assert!(!asked.lock().unwrap().iter().any(|a| a.starts_with("Page.stopLoading")), "nothing was taken");
+        }
+        // a target of another type (a worker, say) is not a window
+        let (mut b, _, _, _) = rig_with(vec![target("W1", "service_worker", "https://portal.test/sw.js")]);
+        assert_eq!(b.press("Start", ORIGIN).unwrap(), Press::Pressed);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(b.stray().unwrap(), None);
     }
 
     /// Fault 1: a main-frame navigation that cannot be read, or is huge, is never skipped (a stale origin would let a link through).
@@ -1006,6 +1419,22 @@ pub mod tests {
             std::thread::sleep(Duration::from_millis(10));
         };
         assert!(!e.is_empty());
+    }
+
+    /// Review 3: `close` keeps within the run's end plus the stated grace (`CLOSE_GRACE`): the unanswered ask and the wait for the process
+    /// together, not each.
+    #[test]
+    fn close_keeps_within_the_runs_end_plus_the_grace() {
+        let mut p = FakePage::new(false, &[]);
+        p.mute_close = true;
+        let (mut b, _, alive, _) = rig(p);
+        b.deadline = Instant::now() - Duration::from_secs(1); // the run's time is used up
+        let t = Instant::now();
+        let e = b.close().unwrap_err();
+        let took = t.elapsed();
+        assert!(e.contains("did not close") && !*alive.lock().unwrap(), "{e}");
+        assert!(took < CLOSE_GRACE + Duration::from_millis(700), "{took:?} is more than the grace {CLOSE_GRACE:?}");
+        assert!(took >= CLOSE_GRACE - Duration::from_millis(200), "{took:?}");
     }
 
     /// Fault 3: a page that changed under a script is counted and looked at again, never an error and never a blind repeat.
@@ -1096,7 +1525,7 @@ pub mod tests {
     /// spec_vpn_inspect.md: how the link arrived is kept (`direct`, `redirect`, `new_target`).
     #[test]
     fn how_the_link_arrived_is_told() {
-        for (events, how) in [(vec![requested(LINK, "MAIN")], Arrival::Direct), (vec![request_sent(LINK, "MAIN")], Arrival::Redirect), (vec![window("P1", LINK, "MAIN")], Arrival::NewTarget)] {
+        for (events, how) in [(vec![requested(LINK, "MAIN")], Arrival::Direct), (vec![request_sent(LINK, "MAIN")], Arrival::Redirect)] {
             let (mut b, _, _, _) = rig_with(events);
             assert_eq!(b.press("Start", ORIGIN).unwrap(), Press::Pressed);
             std::thread::sleep(Duration::from_millis(150));
@@ -1104,5 +1533,10 @@ pub mod tests {
             assert_eq!(c.how, how);
             assert!(!format!("{c:?}").contains("vpn.test"), "Debug shows no text of the link");
         }
+        // a link in a new window is no longer taken (review 3): the window is a fault
+        let (mut b, _, _, _) = rig_with(vec![window("P1", LINK, "MAIN")]);
+        assert_eq!(b.press("Start", ORIGIN).unwrap(), Press::Pressed);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_TARGET);
     }
 }

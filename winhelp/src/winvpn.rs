@@ -383,6 +383,10 @@ impl VpnPlatform for WinVpn {
         if cfg.headless {
             args.push("--headless=new".into());
         }
+        // for the tests of review 3 only: Chrome's pop-up blocker would stop a page's `window.open`, which the run must be seen to refuse
+        if cfg!(feature = "test-pages") && std::env::var_os("WORKSTATION_HELPER_TEST_ALLOW_POPUPS").is_some() {
+            args.push("--disable-popup-blocking".into());
+        }
         args.push("about:blank".into());
         let mut cmd = wide(&args.join(" "));
 
@@ -442,12 +446,17 @@ impl VpnPlatform for WinVpn {
 
 impl Opener for WinVpn {
     fn open_handoff(&mut self, url: &str) -> Result<(), String> {
-        // SAFETY: NUL-ended strings; no window handle
-        let r = unsafe { ShellExecuteW(0, wide("open").as_ptr(), wide(url).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
-        if r <= 32 {
-            return Err(format!("ShellExecute could not open the VPN client's link (code {r})")); // the link itself is not named: it may hold a secret
+        // ShellExecute may wait on the handler (a dialog, a hung program): it runs on a thread, and its time is limited
+        let url = url.to_string();
+        let r = crate::vpn::within(crate::vpn::OPEN_LIMIT, move || {
+            // SAFETY: NUL-ended strings; no window handle
+            unsafe { ShellExecuteW(0, wide("open").as_ptr(), wide(&url).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) }
+        });
+        match r {
+            None => Err(crate::vpn::OPEN_TIMEOUT.to_string()),
+            Some(r) if r <= 32 => Err(format!("ShellExecute could not open the VPN client's link (code {r})")), // the link itself is not named: it may hold a secret
+            Some(_) => Ok(()),
         }
-        Ok(())
     }
 }
 

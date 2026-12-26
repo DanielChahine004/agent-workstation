@@ -124,8 +124,8 @@ fn run(a: Args) -> i32 {
     0
 }
 
-/// `vpn start --token HEX | status | run`: the VPN reconnect (vpn.rs; README, "VPN reconnect"). Prints one status line.
-/// Exit codes: 0 done (also a run already going); 1 `status` cannot read the state file; 2 bad arguments, or not Windows; 3 the token was
+/// `vpn start --token HEX | inspect --token HEX | status | run | run-inspect`: the VPN reconnect (vpn.rs; README, "VPN reconnect"). Prints one status line.
+/// Exit codes: 0 done (also a run already going); 1 `status` cannot read the state or last-start file, open the record, check the worker or take the lock; 2 bad arguments, or not Windows; 3 the token was
 /// refused; 4 too soon after the last start; 5 any other failure. `run` is the detached worker `start` begins; it is not for typing.
 fn vpn_main(args: &[String]) -> i32 {
     use workstation_helper::vpn;

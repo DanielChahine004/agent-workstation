@@ -11,6 +11,7 @@ const m = location.search.slice(1);
 document.cookie = 'sess=COOKIESECRET';
 if (m === 'leak') Array.prototype.find = function () { throw new Error('PAGETEXT ' + document.cookie + ' f5-vpn-test://vpn.test/?token=LINKSECRET'); };
 if (m === 'flood') setInterval(() => history.pushState(0, '', '?flood#' + Math.random() + 'A'.repeat(1500000)), 50);
+if (m === 'prepop') window.open('http://127.0.0.2:{{PORT}}/popself.html');
 if (m === 'fixedpw') document.body.insertAdjacentHTML('beforeend', '<input type=password style="position:fixed;top:0;left:0">');
 if (m === 'samepw') document.body.insertAdjacentHTML('beforeend', '<iframe srcdoc="<input type=password>"></iframe>');
 if (m === 'upperpw') document.body.insertAdjacentHTML('beforeend', '<input type="PASSWORD">');
@@ -34,6 +35,18 @@ function go() {
   else if (m === 'pathpct') location.href = 'f5-vpn-test://vpn.test/a%20b?server=vpn.test';
   else if (m === 'raceback') location.href = 'http://localhost:{{PORT}}/evilrace.html';
   else if (m === 'r302') location.href = '/to302.html';
+  else if (m === 'popevil') window.open('http://127.0.0.2:{{PORT}}/popself.html');
+  else if (m === 'evilround') location.href = 'http://127.0.0.2:{{PORT}}/rtrip.html';
+  else if (m === 'blank') location.href = 'about:blank';
+  else if (m === 'blob') location.href = URL.createObjectURL(new Blob(['<script>location.href = "f5-vpn-test://vpn.test/?server=vpn.test&token=abc"<\/script>'], { type: 'text/html' }));
+  else if (m === 'chain') location.href = '/chain.html';
+  else if (m === 'xframe' || m === 'sameframe') {
+    const f = document.createElement('iframe');
+    f.src = m === 'xframe' ? 'http://127.0.0.2:{{PORT}}/plain.html' : '/plain.html';
+    document.body.append(f);
+    setTimeout(() => { location.href = 'f5-vpn-test://vpn.test/?server=vpn.test&token=abc'; }, 700);
+  }
+  else if (m === 'flood1ms') { let i = 0; setInterval(() => { const a = document.createElement('a'); a.href = 'f5-vpn-test://vpn.test/?server=vpn.test&token=' + (i++).toString(16); a.click(); }, 1); }
   else if (m === 'secret') { const S = 'SECRETx7Q9' + 'abcdefghijklmnopqrstuZ'; location.href = 'f5-vpn-test://vpn.test/' + S + '/go?' + S + '=1&session=' + S + '&server=vpn.test&n=42'; } // built here so the page's own text does not hold the secret
   else if (m === 'uq') location.href = 'f5-vpn-test-uq://vpn.test/?server=vpn.test&token=abc';
   else if (m === 'popup') window.open('f5-vpn-test://vpn.test/?server=vpn.test&token=popup');

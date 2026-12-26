@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Round trip</title></head>
+<body>
+<script>
+// Another origin's page (127.0.0.2): commits, and sends the main frame back to the portal's linkpage within 50 ms (tests/vpn_chrome.rs).
+setTimeout(() => location.replace('http://127.0.0.1:{{PORT}}/linkpage.html'), 50);
+</script>
+</body></html>

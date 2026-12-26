@@ -9,6 +9,7 @@
 //! Also here: the Windows handler's command line (`%1` must be in double quotes, or a link could add arguments to it).
 
 use crate::json::Json;
+use crate::pattern::{Class, Pattern};
 
 /// How the link reached the helper.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +95,8 @@ pub struct Shape {
     pub query: Vec<(Text, Text)>,
     pub fragment: Option<Text>,
     pub arrival: Arrival,
+    /// A `handoff_pattern` that this very link matches, for the user to review (never taken by itself); or why there is none.
+    pub pattern: Result<String, &'static str>,
 }
 
 /// The kind of a text, by its characters only. Digits, then hex, then a host name (dotted labels), then a path (has `/`), then
@@ -187,6 +190,7 @@ pub fn shape_of(url: &str, portal_host: &str, arrival: Arrival) -> Shape {
     let own_host = strip_port(host).to_ascii_lowercase();
     let segs: Vec<Text> = if path.len() > 1 { path[1..].split('/').map(|s| name_text(s, false)).collect() } else { Vec::new() };
     let mut pairs = Vec::new();
+    let mut shapes: Vec<Result<String, &'static str>> = Vec::new();
     if let Some(q) = query.filter(|q| !q.is_empty()) {
         for part in q.split('&') {
             let (k, v) = match part.split_once('=') {
@@ -195,10 +199,66 @@ pub fn shape_of(url: &str, portal_host: &str, arrival: Arrival) -> Shape {
             };
             let same = v.eq_ignore_ascii_case(portal_host) || v.eq_ignore_ascii_case(&own_host) || v.eq_ignore_ascii_case(host);
             let val = if kind_of(v) == Kind::Hostname && same { Text::Lit(v.to_ascii_lowercase()) } else { Text::Kind(kind_of(v), v.len()) };
+            // the pattern's value: the host itself, or the narrowest class with a length range around the one seen
+            let pv = if matches!(val, Text::Lit(_)) && host_ok_for_pattern(v) {
+                Ok(format!("@{}", v.to_ascii_lowercase()))
+            } else {
+                match Class::of(v) {
+                    Some(c) => Ok(format!("[{}:{}-{}]", class_name(c), (v.len() * 3 / 4).max(1), (v.len() * 5 / 4 + 1).min(512))),
+                    None => Err("a value is empty or has a character that a pattern cannot hold"),
+                }
+            };
+            shapes.push(pv);
             pairs.push((name_text(k, true), val));
         }
     }
-    Shape { scheme, host: host_text(host), path: segs, query: pairs, fragment, arrival }
+    let pattern = suggest(url, &scheme, &host_text(host), &segs, path, &pairs, &shapes, fragment.is_some());
+    Shape { scheme, host: host_text(host), path: segs, query: pairs, fragment, arrival, pattern }
+}
+
+fn class_name(c: Class) -> &'static str {
+    match c {
+        Class::Digits => "digits",
+        Class::Hex => "hex",
+        Class::Alnum => "alnum",
+        Class::Token => "token",
+    }
+}
+
+fn host_ok_for_pattern(v: &str) -> bool {
+    !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b))
+}
+
+/// The pattern for this link, made only of what the shape already keeps (the scheme, the host, path words and key names that are plain
+/// words) and, for each value, a class and a length range: never a value. It is checked against the link itself before it is offered.
+#[allow(clippy::too_many_arguments)]
+fn suggest(url: &str, scheme: &Text, host: &Text, segs: &[Text], path: &str, pairs: &[(Text, Text)], shapes: &[Result<String, &'static str>], fragment: bool) -> Result<String, &'static str> {
+    let (Text::Lit(scheme), Text::Lit(host)) = (scheme, host) else { return Err("the scheme or the host is not plain text") };
+    if fragment {
+        return Err("the link has a fragment");
+    }
+    if !(path == "/" || path.starts_with('/') && !path.ends_with('/')) {
+        return Err("the link's path is empty or ends in /");
+    }
+    let mut out = format!("{scheme}://{host}");
+    if path == "/" {
+        out.push('/');
+    }
+    for seg in segs {
+        let Text::Lit(l) = seg else { return Err("a path segment is not a plain word") };
+        out.push('/');
+        out.push_str(l);
+    }
+    for (i, ((k, _), v)) in pairs.iter().zip(shapes).enumerate() {
+        let Text::Lit(k) = k else { return Err("a key name is not a plain word") };
+        out.push(if i == 0 { '?' } else { '&' });
+        out.push_str(k);
+        out.push('=');
+        out.push_str(v.as_ref().map_err(|e| *e)?);
+    }
+    let parsed = Pattern::parse(&out, scheme).map_err(|_| "the link does not fit the pattern format")?;
+    parsed.check(url).map_err(|_| "the link does not fit the pattern format")?;
+    Ok(out)
 }
 
 /// The Windows handler of the link's scheme: `HKCR\<scheme>\shell\open\command`, default value.
@@ -247,6 +307,14 @@ impl Shape {
             ("query".into(), Json::Arr(self.query.iter().map(|(k, v)| Json::Obj(vec![("key".into(), t(k)), ("value".into(), t(v))])).collect())),
             ("fragment".into(), self.fragment.as_ref().map_or(Json::Null, t)), // fallback: no fragment is null
             ("arrival".into(), Json::str(self.arrival.name())),
+            ("pattern".into(), match &self.pattern {
+                Ok(p) => Json::str(p),
+                Err(_) => Json::Null, // fallback: no pattern could be made; `pattern_note` says why
+            }),
+            ("pattern_note".into(), match &self.pattern {
+                Ok(_) => Json::Null, // fallback: a pattern was made, so there is no note
+                Err(why) => Json::str(why),
+            }),
             ("handler".into(), h),
         ])
         .write()
@@ -276,6 +344,38 @@ mod tests {
         let want = [("server", "vpn.example"), ("sid", "<hex,20>"), ("n", "<digits,2>"), ("r", "portal.example"), ("x", "<hostname,13>"), ("p", "<path,4>")];
         assert_eq!(q, want.map(|(a, b)| (a.to_string(), b.to_string())));
         assert_eq!(s.arrival, Arrival::Direct);
+    }
+
+    /// The suggested pattern: plain words stay, a value becomes a class and a length range, the host value becomes `@host`; it matches the
+    /// link it came from, and holds none of its values.
+    #[test]
+    fn the_suggested_pattern_matches_its_link_and_holds_no_value() {
+        let link = "f5-vpn://vpn.example/connect/start?server=vpn.example&sid=0123456789abcdef0123&n=42&mode=Abc9";
+        let s = sh(link);
+        let want = "f5-vpn://vpn.example/connect/start?server=@vpn.example&sid=[hex:15-26]&n=[digits:1-3]&mode=[alnum:3-6]";
+        assert_eq!(s.pattern.as_deref(), Ok(want));
+        assert!(Pattern::parse(want, "f5-vpn").unwrap().check(link).is_ok());
+        let j = s.to_json(None);
+        assert!(j.contains(&format!("\"pattern\":\"{want}\"")) && j.contains("\"pattern_note\":null"), "{j}");
+        assert!(!j.contains("0123456789") && !j.contains("Abc9"), "{j}");
+        for (u, why) in [
+            ("f5-vpn://vpn.example/SECRETx7Q9abcdefghijklmnopqrstuZ?a=1", "a path segment is not a plain word"),
+            ("f5-vpn://vpn.example/a?SECRETx7Q9abcdefghijklmnopqrstuZ=1", "a key name is not a plain word"),
+            ("f5-vpn://vpn.example/a?k=a+b", "a pattern cannot hold"),
+            ("f5-vpn://vpn.example/a?k=", "a pattern cannot hold"),
+            ("f5-vpn://vpn.example/a?k=1&k=2", "does not fit"),
+            ("f5-vpn://vpn.example/a/?k=1", "ends in /"),
+            ("f5-vpn://vpn.example/a?k=1#f", "fragment"),
+            ("f5-vpn://vpn.example?k=1", "empty"),
+            ("f5-vpn://Vpn.Example/a?k=1", "plain"),
+        ] {
+            let p = sh(u).pattern;
+            if u.contains("Vpn.Example") {
+                assert!(p.is_ok(), "a host is lower-cased: {p:?}");
+            } else {
+                assert!(p.clone().unwrap_err().contains(why), "{u}: {p:?}");
+            }
+        }
     }
 
     #[test]

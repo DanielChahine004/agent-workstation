@@ -18,6 +18,8 @@ const EXE: &str = env!("CARGO_BIN_EXE_workstation-helper");
 const SCHEME: &str = "f5-vpn-test";
 const TOKEN: &str = "00112233445566778899aabbccddeeff";
 // the names the status line uses for a link handed to Windows (an earlier build called them connected / connected_at)
+/// The pattern of the stand-in portal's link (`f5-vpn-test://vpn.test/?server=vpn.test&token=abc`).
+const PATTERN_LINE: &str = "handoff_pattern = 'f5-vpn-test://vpn.test/?server=@vpn.test&token=[token:1-8]'\n";
 const HANDED: &str = "handed_over";
 const AT: &str = "handed_over_at";
 
@@ -35,11 +37,15 @@ fn pages() -> PathBuf {
 fn serve() -> u16 {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for s in l.incoming().flatten() {
-            std::thread::spawn(move || answer(s, port));
-        }
-    });
+    // 127.0.0.2 is another origin (neither the portal's nor a sign-in one): the stand-in for a foreign site
+    let l2 = TcpListener::bind(("127.0.0.2", port)).unwrap();
+    for l in [l, l2] {
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                std::thread::spawn(move || answer(s, port));
+            }
+        });
+    }
     port
 }
 
@@ -49,6 +55,13 @@ fn answer(mut s: TcpStream, port: u16) {
     let head = String::from_utf8_lossy(&buf[..n]).into_owned();
     let path = head.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap().trim_start_matches('/').to_string();
     let ok = !path.is_empty() && path.bytes().all(|b| b.is_ascii_lowercase() || b == b'.');
+    if path == "chain.html" || path == "chaintwo.html" {
+        // a redirect chain toward the link that goes through another origin (review 3, rule 1)
+        let to = if path == "chain.html" { format!("http://127.0.0.2:{port}/chaintwo.html") } else { format!("{SCHEME}://vpn.test/?server=vpn.test&token=abc") };
+        let r = format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        s.write_all(r.as_bytes()).ok();
+        return;
+    }
     if path == "to302.html" {
         // a redirect to the VPN client's link (review 2, fault 9)
         let r = format!("HTTP/1.1 302 Found\r\nLocation: {SCHEME}://vpn.test/?server=vpn.test&token=r302\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -73,12 +86,14 @@ fn answer(mut s: TcpStream, port: u16) {
 /// The part of vpn.toml the hostile-page rules need (the portal's origin, the sign-in origins, the allowed link hosts, keys and host keys).
 /// `signin` is the list of sign-in origins, as TOML.
 fn extra_config(port: u16, signin: &str) -> String {
-    format!("portal_origin = 'http://127.0.0.1:{port}'\nsignin_origins = {signin}\nhandoff_hosts = ['vpn.test']\nhandoff_keys = ['server', 'token']\nhandoff_host_keys = ['server']\n")
+    format!("portal_origin = 'http://127.0.0.1:{port}'\nsignin_origins = {signin}\n{PATTERN_LINE}")
 }
 
 struct Env {
     dir: PathBuf,
     mutex: String,
+    /// Chrome's pop-up blocker is off (a test-only switch of a `test-pages` build).
+    popups: bool,
 }
 
 impl Env {
@@ -98,12 +113,15 @@ impl Env {
             extra_config(port, signin)
         );
         std::fs::write(dir.join("vpn.toml"), toml).unwrap();
-        Env { dir, mutex: format!(r"Local\AgentWorkstationVpnIt{name}{}", std::process::id()) }
+        Env { dir, mutex: format!(r"Local\AgentWorkstationVpnIt{name}{}", std::process::id()), popups: false }
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new(EXE);
         c.args(args).env("WORKSTATION_HELPER_VPN_DIR", &self.dir).env("WORKSTATION_HELPER_VPN_MUTEX", &self.mutex);
+        if self.popups {
+            c.env("WORKSTATION_HELPER_TEST_ALLOW_POPUPS", "1");
+        }
         c
     }
 
@@ -127,7 +145,7 @@ impl Env {
     fn without_link_rules(&self) {
         let p = self.dir.join("vpn.toml");
         let t = std::fs::read_to_string(&p).unwrap();
-        let kept: Vec<&str> = t.lines().filter(|l| !l.starts_with("handoff_hosts") && !l.starts_with("handoff_keys") && !l.starts_with("handoff_host_keys")).collect();
+        let kept: Vec<&str> = t.lines().filter(|l| !l.starts_with("handoff_pattern")).collect();
         std::fs::write(&p, kept.join("\n") + "\n").unwrap();
     }
 
@@ -136,7 +154,8 @@ impl Env {
         let p = self.dir.join("vpn.toml");
         let t = std::fs::read_to_string(&p).unwrap();
         assert!(t.contains(&format!("handoff_scheme = '{SCHEME}'")));
-        std::fs::write(&p, t.replace(&format!("handoff_scheme = '{SCHEME}'"), &format!("handoff_scheme = '{scheme}'"))).unwrap();
+        let t = t.replace(&format!("handoff_scheme = '{SCHEME}'"), &format!("handoff_scheme = '{scheme}'")).replace(&format!("'{SCHEME}://"), &format!("'{scheme}://"));
+        std::fs::write(&p, t).unwrap();
     }
 
     fn start(&self) -> (i32, String, Duration) {
@@ -500,7 +519,7 @@ fn scenario_left_the_site(c: &Ctx) {
     let (code, out, _) = e.start();
     assert_eq!(code, 0, "{out}");
     let s = e.wait_state(&["failed", HANDED], 60);
-    assert!(s.contains("\"state\":\"failed\"") && s.contains("the page left the VPN site"), "{s}");
+    assert!(s.contains("\"state\":\"failed\"") && s.contains(workstation_helper::cdp::FAULT_COMMIT), "{s}");
     assert_eq!(c.opened(), "");
     wait_gone(e.chrome_pid(), 15);
 }
@@ -654,6 +673,86 @@ fn scenario_unquoted_handler(c: &Ctx) {
     }
 }
 
+/// Review 3: a page behaviour after which the run fails with this fixed text and nothing reaches Windows.
+fn scenario_refused(c: &Ctx, name: &str, m: &str, why: &str, popups: bool) {
+    c.reset_opened();
+    let mut e = Env::new(name, c.port, &c.url("tunnel.html", m));
+    e.popups = popups;
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&["failed", HANDED], 90);
+    println!("STATUS {name} {s}");
+    assert!(s.contains("\"state\":\"failed\"") && s.contains(why), "wanted a failure with {why:?}: {s}\n{}", e.record());
+    assert_eq!(c.opened_after_a_while(), "", "a link reached Windows");
+    wait_no_workers(30);
+}
+
+/// Review 3, rule 1: the same page behaviour, and the run goes on to hand over (the control for the refusals above).
+fn scenario_accepted(c: &Ctx, name: &str, m: &str) {
+    c.reset_opened();
+    let e = Env::new(name, c.port, &c.url("tunnel.html", m));
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&["failed", HANDED], 90);
+    assert!(s.contains(&format!("\"state\":\"{HANDED}\"")), "{s}\n{}", e.record());
+    assert_eq!(c.opened_after_a_while().lines().count(), 1);
+}
+
+/// Review 3, rule 1: links a millisecond apart: at most one is accepted, the rest fail the run.
+fn scenario_flood_1ms(c: &Ctx) {
+    c.reset_opened();
+    let e = Env::new("flood1ms", c.port, &c.url("tunnel.html", "flood1ms"));
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&["failed", HANDED], 90);
+    println!("STATUS flood1ms {s}");
+    let opened = c.opened_after_a_while();
+    assert!(opened.lines().count() <= 1, "more than one link was handed over: {opened}");
+    if s.contains(&format!("\"state\":\"{HANDED}\"")) {
+        assert_eq!(opened.lines().count(), 1, "handed over, so one link: {opened}");
+    } else {
+        assert!(s.contains(workstation_helper::cdp::FAULT_MULTI), "{s}");
+        assert_eq!(opened, "");
+    }
+    wait_no_workers(30);
+}
+
+/// Review 3, fault 3: `vpn status` polled every few ms, before and during a start, never shows a healthy run as failed, and the start
+/// still starts its run.
+fn scenario_status_race(c: &Ctx) {
+    c.reset_opened();
+    let e = Env::new("statusrace", c.port, &c.url("tunnel.html", ""));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let mut polls = Vec::new();
+    for _ in 0..2 {
+        let (stop, seen) = (stop.clone(), seen.clone());
+        let mut cmd = e.cmd(&["vpn", "status"]);
+        polls.push(std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                let o = cmd.output().unwrap();
+                seen.lock().unwrap().push(format!("{} {}", o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).trim()));
+            }
+        }));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&["failed", HANDED], 90);
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    for p in polls {
+        p.join().unwrap();
+    }
+    let seen = seen.lock().unwrap();
+    println!("STATUS race: {} polls; first {:?}; last {:?}", seen.len(), seen.first(), seen.last());
+    assert!(s.contains(&format!("\"state\":\"{HANDED}\"")), "{s}\n{}", e.record());
+    assert!(out.contains("\"run\":1"), "the start ran: {out}");
+    let bad: Vec<&String> = seen.iter().filter(|l| !l.starts_with("0 ") || l.contains("\"state\":\"failed\"") || l.contains("worker ended")).collect();
+    assert!(bad.is_empty(), "status gave a wrong answer {} times, first {:?}\n{}", bad.len(), bad.first(), e.record());
+    assert!(!e.record().contains("worker ended"), "{}", e.record());
+    wait_no_workers(30);
+}
+
 type Scenario = (&'static str, Box<dyn Fn(&Ctx)>);
 
 #[test]
@@ -690,6 +789,16 @@ fn real_chrome_against_hostile_pages() {
         ("review 2 fault 5: a sign-in origin is only waited on", Box::new(scenario_signin_only_waits)),
         ("review 2 fault 9: link by 302", Box::new(|c| scenario_link_by(c, "r302"))),
         ("review 2 fault 9: link in a new window (blocked by Chrome)", Box::new(scenario_popup_blocked)),
+        ("review 3 1a: a window another origin opened after button 1 (pop-up blocker off)", Box::new(|c| scenario_refused(c, "r3-popevil", "popevil", workstation_helper::cdp::FAULT_TARGET, true))),
+        ("review 3 1a: a window opened before button 1 (pop-up blocker off)", Box::new(|c| scenario_refused(c, "r3-prepop", "prepop", workstation_helper::cdp::FAULT_TARGET, true))),
+        ("review 3 1b/4: the main frame goes to another origin and back in 50 ms, then asks for the link", Box::new(|c| scenario_refused(c, "r3-evilround", "evilround", workstation_helper::cdp::FAULT_COMMIT, false))),
+        ("review 3 1b: the main frame commits about:blank", Box::new(|c| scenario_refused(c, "r3-blank", "blank", workstation_helper::cdp::FAULT_COMMIT, false))),
+        ("review 3 1b: the main frame commits a blob: document that asks for the link", Box::new(|c| scenario_refused(c, "r3-blob", "blob", workstation_helper::cdp::FAULT_COMMIT, false))),
+        ("review 3 1b: a redirect chain through another origin ends at the link", Box::new(|c| scenario_refused(c, "r3-chain", "chain", workstation_helper::cdp::FAULT_CHAIN, false))),
+        ("review 3 1c: a frame from another origin is in the page when the link comes", Box::new(|c| scenario_refused(c, "r3-xframe", "xframe", workstation_helper::cdp::FAULT_FOREIGN, false))),
+        ("review 3 1c control: a frame from the portal's own origin is fine", Box::new(|c| scenario_accepted(c, "r3-sameframe", "sameframe"))),
+        ("review 3 rule 3: links 1 ms apart", Box::new(scenario_flood_1ms)),
+        ("review 3 fault 3: status polled while a start runs", Box::new(scenario_status_race)),
         ("inspect: a 32-character secret is nowhere but Chrome's profile", Box::new(scenario_inspect)),
         ("inspect 2b: a handler with an unquoted %1", Box::new(scenario_unquoted_handler)),
     ];
