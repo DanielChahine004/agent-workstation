@@ -108,8 +108,10 @@ impl Env {
         }
         std::fs::create_dir_all(&dir).unwrap();
         let toml = format!(
-            "chrome = '{}'\nstart_url = '{start}'\nbutton1 = 'Student VPN Tunnel'\nbutton2 = 'Start'\nhandoff_scheme = '{SCHEME}'\nheadless = true\n{}",
+            "chrome = '{}'\nstart_url = '{start}'\nbutton1 = 'Student VPN Tunnel'\nbutton2 = 'Start'\nhandoff_scheme = '{SCHEME}'\nheadless = {}\n{}",
             chrome().display(),
+            // WORKSTATION_HELPER_TEST_HEADED: Chrome with a window, as the real run uses it
+            std::env::var_os("WORKSTATION_HELPER_TEST_HEADED").is_none(),
             extra_config(port, signin)
         );
         std::fs::write(dir.join("vpn.toml"), toml).unwrap();
