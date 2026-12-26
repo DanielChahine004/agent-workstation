@@ -69,8 +69,9 @@ and its shortcut and uninstaller are written again; with none, nothing is instal
 
 WSL 2 only: a WSL 1 distribution runs with no machine process, so the helper could not tell that it runs. The install asks the helper
 (`workstation-helper.exe --wsl-check`, which reads WSL's list of distributions in the registry) and installs or starts it only when
-every distribution is WSL 2; a helper already there is then stopped and loses its shortcut. The running helper checks the same before
-each hold.
+every distribution is WSL 2 (the `Flags` bit 0x8 WSL sets for one; `Version` there is the file-system version); a helper already
+there is then stopped and loses its shortcut. The running helper checks the same before each hold. It sees only the distributions of
+the Windows user it runs as: another user's are not seen.
 
 Uninstall: Settings > Apps > Installed apps > "Agent workstation (Windows helper)". It stops the helper and removes its shortcut (found in the Startup
 folder when it runs), files and entry, and nothing else. The C runtime is built in (`.cargo/config.toml`), so no Visual C++ runtime is needed; no administrator

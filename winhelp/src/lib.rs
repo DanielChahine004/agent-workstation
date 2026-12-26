@@ -13,6 +13,7 @@
 //!
 //! Windows calls live only in `win.rs`; everything else runs (and is tested) on any system through the `Platform` trait.
 
+pub mod clock;
 pub mod helper;
 pub mod http;
 pub mod page;
@@ -28,38 +29,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Seconds since 1970 (UTC). The page turns them into local time in the browser, so the helper needs no time-zone data.
 pub type UnixSecs = i64;
 
+pub use clock::{Mono, Now};
+
 pub fn now() -> UnixSecs {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("the clock is after 1970").as_secs() as i64
-}
-
-/// A moment on the monotonic clock, as whole seconds after the helper's own origin. Only `Mono::since` (from a `std::time::Instant`)
-/// and tests make one, so a wall-clock time cannot be passed where a duration is measured: every wait and limit of the helper (the
-/// first minute, the start wait, a token's life) is on this clock, and a change of the PC's clock moves none of them (review 4, 2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Mono(u64);
-
-impl Mono {
-    pub fn since(origin: std::time::Instant) -> Mono {
-        Mono(origin.elapsed().as_secs())
-    }
-    /// Seconds from `earlier` to this moment; 0 if `earlier` is later.
-    pub fn secs_after(self, earlier: Mono) -> u64 {
-        self.0.saturating_sub(earlier.0)
-    }
-    pub fn plus(self, secs: u64) -> Mono {
-        Mono(self.0.saturating_add(secs))
-    }
-    #[cfg(test)]
-    pub fn at(secs: u64) -> Mono {
-        Mono(secs)
-    }
-}
-
-/// One moment on both clocks: `wall` for the record and the page only, `mono` for every duration.
-#[derive(Clone, Copy, Debug)]
-pub struct Now {
-    pub wall: UnixSecs,
-    pub mono: Mono,
 }
 
 /// Win32's ERROR_NO_MORE_FILES: the only way a process list ends complete.
@@ -75,17 +48,22 @@ pub fn list_complete(last_error: Option<i32>) -> Result<(), String> {
     }
 }
 
+/// WSL's flag for a distribution that runs in the machine, i.e. WSL 2 (`LXSS_DISTRO_FLAGS_VM_MODE`, wslservice.idl in
+/// github.com/microsoft/WSL). The registry's `Version` is the file-system version, not the WSL version (review 5, 1).
+pub const VM_MODE: u32 = 0x8;
+
 /// The helper holds the port only for WSL 2 (review 4, 8): a WSL 1 distribution runs with no machine process, so it would read as
-/// down while it runs. Ok only when a distribution is registered and every one is version 2; otherwise the reason not to hold.
+/// down while it runs. Each entry is a distribution's name and its registry `Flags`. Ok only when a distribution is registered and
+/// every one has `VM_MODE`; otherwise (none, unreadable flags, any WSL 1) the reason not to hold.
 pub fn all_wsl2(ds: &[(String, Option<u32>)]) -> Result<(), String> {
     if ds.is_empty() {
         return Err("no WSL distribution is registered".into());
     }
-    for (name, v) in ds {
-        match v {
-            Some(2) => {}
-            Some(v) => return Err(format!("{name} is WSL {v}, which runs with no machine process, so the helper cannot tell whether it runs")),
-            None => return Err(format!("the WSL version of {name} cannot be read")),
+    for (name, flags) in ds {
+        match flags {
+            Some(f) if f & VM_MODE != 0 => {}
+            Some(_) => return Err(format!("{name} is WSL 1, which runs with no machine process, so the helper cannot tell whether it runs")),
+            None => return Err(format!("the WSL mode of {name} cannot be read")),
         }
     }
     Ok(())
@@ -152,8 +130,9 @@ mod tests {
     #[test]
     fn wsl1_or_unknown_never_lets_the_port_be_held() {
         let d = |n: &str, v| (n.to_string(), v);
-        assert_eq!(all_wsl2(&[d("Ubuntu", Some(2)), d("Debian", Some(2))]), Ok(()));
-        assert!(all_wsl2(&[d("Ubuntu", Some(2)), d("Old", Some(1))]).unwrap_err().contains("Old is WSL 1"));
+        // review 5, 1: this PC's Ubuntu (WSL 2) has Flags 0xf; a new WSL 1 distribution gets 0x7, with Version 2 all the same
+        assert_eq!(all_wsl2(&[d("Ubuntu", Some(0xf)), d("Debian", Some(0x8))]), Ok(()));
+        assert!(all_wsl2(&[d("Ubuntu", Some(0xf)), d("Old", Some(0x7))]).unwrap_err().contains("Old is WSL 1"));
         assert!(all_wsl2(&[d("Ubuntu", None)]).is_err());
         assert!(all_wsl2(&[]).is_err());
     }
