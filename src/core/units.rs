@@ -59,6 +59,17 @@ pub fn typed_size(name: &str, s: &str) -> Result<u64> {
     Ok(n)
 }
 
+/// A whole percentage, 1 to 100.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Percent(pub u8);
+
+/// When a `--gpu` job counts as idle: under `under` busy over the last `after` (`gpu_idle_under_pct`, `gpu_idle_after`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuIdleRule {
+    pub after: std::time::Duration,
+    pub under: Percent,
+}
+
 /// The `disk_floor` setting in bytes; 0 turns the floor off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiskFloor(u64);

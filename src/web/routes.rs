@@ -7,6 +7,7 @@ use super::pyurl::{py_float, py_int, py_repr, split_target};
 use super::{assets::sha1_hex, App};
 use crate::cli::ctx::{describe, Fail};
 use crate::run::diskwarn;
+use crate::run::gpuidle;
 use crate::cli::held::{again_job, auto_held_get, auto_held_set, auto_held_set_rush, cancel_job, Again, Force, set_needs_ok, start_job_for};
 use crate::agents::status::{agents_ver, open_questions};
 use crate::cli::status::log_progress;
@@ -371,6 +372,17 @@ fn job_news(app: &Arc<App>, req: &Req) -> Out {
             out.push(json!({"id": r.id(), "name": r.get("name"), "state": "running", "exit": null, "ended": null, "started": started, "log": log,
                             "out": r.get("out"), "out_exists": false,
                             "reason": format!("over {} min with no PROGRESS line in its log, so the dashboard shows no progress bar", NO_PROGRESS_S as i64 / 60)}));
+        }
+        // one line per --gpu job, once, when its runner marked it as holding the GPU unused while another job waited
+        for r in scan.jobs.iter().filter(|r| mine(r) && !truthy(r.get(gpuidle::NOTED_KEY))) {
+            let Some(reason) = gpuidle::news_reason(r)? else { continue };
+            if may_note {
+                app.ctx.state.update_job(r.id(), |x| x.set(gpuidle::NOTED_KEY, now))?;
+            }
+            // a job that has ended reads `ran`: the line is still news to a session that was away
+            let state = if r.is_live() { r.state() } else { "ran" };
+            out.push(json!({"id": r.id(), "name": r.get("name"), "state": state, "exit": null, "ended": r.get("ended"), "started": r.get("started"),
+                            "log": r.get("log"), "out": r.get("out"), "out_exists": false, "reason": reason}));
         }
         Ok(out)
     })();

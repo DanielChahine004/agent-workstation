@@ -5,7 +5,7 @@
 
 use super::slots::{SlotDef, SlotName, Slots};
 use super::state::State;
-use super::units::{fmt_bytes, parse_size, typed_size, DiskFloor, DiskWarn};
+use super::units::{fmt_bytes, parse_size, typed_size, DiskFloor, DiskWarn, GpuIdleRule, Percent};
 use super::{Error, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -106,6 +106,9 @@ pub struct Config {
     /// The voice server's address that says whether a call is live (`voice_call_url`): GET answers `{"live": bool, ...}`.
     /// Unset means no call is ever known to be live.
     pub voice_call_url: Option<String>,
+    /// A `--gpu` job under this share of GPU use for this long, while another waits for the GPU, is named in its session's job
+    /// news (`gpu_idle_after`, a time such as "10m"; `gpu_idle_under_pct`; `run::gpuidle`).
+    pub gpu_idle: GpuIdleRule,
     /// The named slots of `job run --slot` (`[slots.NAME]`: `count`, optional `paths`, one folder per slot).
     pub slots: Slots,
     /// The VPN whose uptime the dashboard shows (`[vpn]`); none means nothing is read and nothing is shown.
@@ -180,6 +183,8 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("mem_cap", "JOBS_MEM_CAP", Kind::Size),
     ("disk_floor", "JOB_DISK_FLOOR", Kind::Size),
     ("disk_warn", "JOB_DISK_WARN", Kind::Size),
+    ("gpu_idle_after", "JOB_GPU_IDLE_AFTER", Kind::Str),
+    ("gpu_idle_under_pct", "JOB_GPU_IDLE_UNDER_PCT", Kind::U32),
     ("project_roots", "JOB_PROJECT_ROOTS", Kind::PathList),
     ("opt_root", "JOBS_OPT", Kind::Path),
     ("win_code", "JOBS_WIN_CODE", Kind::Path),
@@ -451,6 +456,18 @@ impl Config {
             sealed_rule: t.path("sealed_rule")?,
             voice_call_url: t.str("voice_call_url")?,
             vpn: vpn_table(&table, file_name)?,
+            gpu_idle: GpuIdleRule {
+                after: match t.str("gpu_idle_after")? {
+                    Some(s) => crate::core::when::eta_seconds(&s)
+                        .filter(|x| *x > 0.0)
+                        .map(std::time::Duration::from_secs_f64)
+                        .ok_or_else(|| Error::Config(format!("key `gpu_idle_after`: expected a time above 0 such as \"10m\", got {s:?}")))?,
+                    // fallback: optional config key: absent means its documented default
+                    None => std::time::Duration::from_secs(600),
+                },
+                // fallback: optional config key: absent means its documented default
+                under: Percent(t.u32("gpu_idle_under_pct", 1, 100)?.unwrap_or(10) as u8),
+            },
             slots: slots_table(&table, &home, file_name)?,
             autoon_reasons: autoon_table(&table, file_name)?,
             // fallback: optional config key: absent means its documented default (on)
@@ -931,7 +948,7 @@ mod tests {
     #[test]
     fn every_key_is_in_the_table_and_the_struct_default_parses() {
         // Each key of the design table can be set from the file with a value of its kind.
-        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
+        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\ngpu_idle_after=\"5m\"\ngpu_idle_under_pct=20\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
                     win_code=\"/w\"\nclaude_homes=[\"/c\"]\ndesktop_sessions=\"/d\"\nroster=\"/r\"\naway_file=\"/af\"\naway_log=\"/al\"\n\
                     claude_cmd=\"cc\"\nclaude_win_exe=\"e\"\nclaude_win_cwd=\"w\"\nnudge_win_cwd=\"nw\"\nbugs_ledger_cmd=\"b\"\npython_cli=\"p q\"\ntestproof_cmd=\"t {name}\"\nupstream_owner=\"u\"\ngithub_owner=\"go\"\n\
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
@@ -939,7 +956,7 @@ mod tests {
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
                     apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\nbackfill=false\nreserve_from_history=false\n\
                     voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\nscratch_roots=[\"/sc\"]\n";
-        assert_eq!(KEYS.len(), 53);
+        assert_eq!(KEYS.len(), 55);
         assert_eq!(cfg(Some(file), &[HOME]).unwrap().scratch_roots, vec![PathBuf::from("/sc")]);
         for (k, _, _) in KEYS {
             assert!(file.contains(&format!("\n{k}=")) || file.starts_with(&format!("{k}=")), "the file string lacks the key {k}");
@@ -995,6 +1012,18 @@ mod tests {
         // a limit without a unit is refused, as `mem_cap`'s bare number is
         for bad in ["[vpn]\nprocess = \"a\"\nlimit = \"10\"", "[vpn]\nprocess = \"a\"\nlimit = 36000", "[vpn]\nlimit = \"1h\"", "[vpn]\nprocess = \"a\"\nlimit = \"soon\"", "[vpn]\nprocess = 3", "[vpn]\nprocess = \"a\"\nhost = \"b\""] {
             assert!(cfg(Some(bad), &[HOME]).unwrap_err().to_string().contains("[vpn]"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_gpu_job_counts_as_idle_under_10_pct_for_10_min_unless_set() {
+        let rule = |file: Option<&str>| cfg(file, &[HOME]).map(|c| c.gpu_idle);
+        let default = rule(None).unwrap();
+        assert_eq!((default.after.as_secs(), default.under), (600, Percent(10)));
+        let set = rule(Some("gpu_idle_after = \"1h30m\"\ngpu_idle_under_pct = 25")).unwrap();
+        assert_eq!((set.after.as_secs(), set.under), (5400, Percent(25)));
+        for (file, key) in [("gpu_idle_after = \"soon\"", "gpu_idle_after"), ("gpu_idle_after = \"0m\"", "gpu_idle_after"), ("gpu_idle_under_pct = 0", "gpu_idle_under_pct"), ("gpu_idle_under_pct = 101", "gpu_idle_under_pct")] {
+            assert!(rule(Some(file)).unwrap_err().to_string().contains(key), "{file}");
         }
     }
 

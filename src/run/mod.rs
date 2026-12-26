@@ -14,6 +14,7 @@ pub mod env;
 pub(crate) mod fake;
 pub mod exec;
 pub mod gpu;
+pub mod gpuidle;
 pub mod launch;
 pub mod lockout;
 pub mod memcheck;

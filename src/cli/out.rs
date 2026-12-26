@@ -292,7 +292,7 @@ pub fn ls_row(ctx: &Ctx, j: &JobRecord) -> Value {
     }
     // an --on job also shows where it ran, which commit and which files came back, a --score job its flag, a job registered with
     // --step its step and that step's label, a --after job what it waits for; other rows keep their keys
-    for k in ["on", "code", "fetched", "score", EXPECT_FAIL_KEY, EXPECTED_NO_KEY, "step", "step_short", "after_wait", "disk_wait", crate::run::notmoved::KEY, "slot_ask", "slot_held", "slot_wait", "idle", crate::run::diskfloor::FORCE_KEY, crate::run::review::UNREVIEWED] {
+    for k in ["on", "code", "fetched", "score", EXPECT_FAIL_KEY, EXPECTED_NO_KEY, "step", "step_short", "after_wait", "disk_wait", crate::run::notmoved::KEY, "slot_ask", "slot_held", "slot_wait", "idle", crate::run::gpuidle::SHARE_KEY, crate::run::diskfloor::FORCE_KEY, crate::run::review::UNREVIEWED] {
         if let Some(v) = j.get(k) {
             m.insert(k.to_string(), v.clone());
         }

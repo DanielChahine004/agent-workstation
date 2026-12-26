@@ -925,3 +925,28 @@ fn a_good_gpu_reading_is_reused_while_nvidia_smi_is_slow() {
     assert!(st["machine"]["gpu_stale_s"].as_f64().unwrap() <= 30.0);
     assert!(st["machine"].get("gpu_error").is_none(), "{}", st["machine"]);
 }
+
+#[test]
+fn the_job_news_tells_an_idle_gpu_holders_session_once_in_twenty_polls() {
+    if common::skip_without_systemd("the_job_news_tells_an_idle_gpu_holders_session_once_in_twenty_polls") {
+        return;
+    }
+    let fx = Fx::with_state("gpuidlenews", |state| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+        std::fs::create_dir_all(state.join("jobs")).unwrap();
+        // a running job of another implementation (no unit_prefix): the test server never reconciles or stops it
+        let rec = serde_json::json!({"id": "0101-100000-ccc1", "state": "running", "submitted": now, "started": now, "session": "sess-1", "name": "holder",
+                                     "cmd": "sleep 1", "project": "p", "gpu": true,
+                                     "gpu_idle": {"t": now, "busy_pct": 1.5, "over_s": 600.0, "waiting": ["waiter (0101-100000-ccc2, by other)"]}});
+        std::fs::write(state.join("jobs/0101-100000-ccc1.json"), rec.to_string()).unwrap();
+    });
+    let mut lines = vec![];
+    for _ in 0..20 {
+        let (code, body) = fx.http("GET", "/api/job-news?session=sess-1&since=0", &[]);
+        assert_eq!(code, 200, "{body}");
+        lines.extend(serde_json::from_str::<Value>(&body).unwrap()["jobs"].as_array().unwrap().clone());
+    }
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!((&lines[0]["name"], &lines[0]["state"]), (&serde_json::json!("holder"), &serde_json::json!("running")));
+    assert_eq!(lines[0]["reason"].as_str().unwrap(), "GPU-busy share 1.5% over 10 min while waiter (0101-100000-ccc2, by other) waited for the GPU; nothing was stopped");
+}

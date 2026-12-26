@@ -5,6 +5,7 @@ use super::lockout;
 use crate::cli::text::{ending, on_view, Ending, Expect, PASSED_UNEXPECTEDLY};
 use super::backend::{Backend, OomSnapshot};
 use super::gpu::{wait_for_gpu, GpuProbe, NvidiaSmi, Turn};
+use super::gpuidle;
 use super::on;
 use super::backend::UNIT_PREFIX_KEY;
 use super::choose::{runner_kind, Kind};
@@ -13,7 +14,7 @@ use super::systemd::{jobs_slice_of, Systemd};
 use super::{cgroup, commit::{self, CodeState}, diskfloor, env, memcheck, notmoved, preflight, quiet, reason, review, sealstat, slots, survivors};
 use crate::core::config::{config_path, Config};
 use crate::core::record::{JobRecord, JobState, EXPECTED_NO_KEY, EXPECT_FAIL_KEY, LIVE, SCORE_ENV, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
-use crate::core::state::{create_dir_all, open_append, remove_file, write_atomic, FileLock, Mode, State};
+use crate::core::state::{all_jobs, create_dir_all, open_append, remove_file, write_atomic, FileLock, Mode, State};
 use crate::core::units::fmt_dur;
 use crate::core::{when, Error, Result};
 use rustix::process::{kill_process_group, Pid, Signal};
@@ -394,22 +395,59 @@ fn append_log(state: &State, id: &str, line: &str) -> Result<()> {
 }
 
 /// `round(x, 1)` of Python (correctly rounded decimal, half to even on the exact binary value).
-/// Adds utilisation x time since the last reading to a GPU job's busy seconds. A reading that gives nothing (no `nvidia-smi`, or it
-/// failed) adds nothing, logged and counted once, as Python's `gpu_sample` does silently.
-fn gpu_sample(probe: &dyn GpuProbe, busy: &mut Option<(f64, Instant)>) {
-    let Some((b, t)) = busy.as_mut() else { return };
+/// A `--gpu` job's hold on the GPU while its command runs.
+struct GpuHold {
+    /// When the last reading was taken.
+    since: Instant,
+    watch: gpuidle::Watch,
+    /// The record has its idle mark: it is set once.
+    marked: bool,
+}
+
+/// Takes one reading into the job's GPU share, writes the share to the record, and marks the job once when it has been idle
+/// while another waits. A reading that gives nothing (no `nvidia-smi`, or it failed) counts as unread, not as idle.
+fn gpu_sample(ctx: &Ctx, id: &str, hold: &mut Option<GpuHold>) {
+    let Some(h) = hold.as_mut() else { return };
     let now = Instant::now();
-    match probe.util() {
-        Ok(Some(u)) => *b += u / 100.0 * now.duration_since(*t).as_secs_f64(),
-        // fallback: a missing reading adds nothing, as Python
+    let secs = now.duration_since(h.since).as_secs_f64();
+    h.since = now;
+    let util = match ctx.probe.util() {
+        Ok(Some(u)) => Some(u),
+        // fallback: logged and counted once; the time is recorded as unread
         Ok(None) => {
-            crate::core::fallback::used_once("none", "GPU busy reading", "no GPU utilisation to read", "no GPU time added");
+            crate::core::fallback::used_once("none", "GPU busy reading", "no GPU utilisation to read", "time recorded as unread");
+            None
         }
+        // fallback: logged and counted once; the time is recorded as unread
         Err(e) => {
-            crate::core::fallback::used_once("err", "GPU busy reading", e, "no GPU time added");
+            crate::core::fallback::used_once("err", "GPU busy reading", e, "time recorded as unread");
+            None
         }
+    };
+    let idle = h.watch.add(ctx.cfg.gpu_idle, secs, util);
+    if let Err(e) = note_gpu(ctx, id, h, idle) {
+        // fallback: the job runs on; the next reading writes again
+        crate::core::fallback::used_once(id, "GPU share", e, "not written this round");
     }
-    *t = now;
+}
+
+fn note_gpu(ctx: &Ctx, id: &str, h: &mut GpuHold, idle: Option<(f64, f64)>) -> Result<()> {
+    let mark = match idle.filter(|_| !h.marked) {
+        Some(window) => {
+            let waiting = gpuidle::waiters(&all_jobs(ctx.state)?.jobs, id);
+            (!waiting.is_empty()).then(|| gpuidle::idle_value(when::now(), window, &waiting))
+        }
+        None => None,
+    };
+    let share = h.watch.share.to_value();
+    ctx.state.update_job(id, |r| {
+        r.set(gpuidle::SHARE_KEY, share.clone());
+        if let Some(v) = &mark {
+            r.set(gpuidle::IDLE_KEY, v.clone());
+        }
+    })?;
+    h.marked |= mark.is_some();
+    Ok(())
 }
 
 /// Ends what is left of the job and names in its record what SIGKILL did not end, before anything of the job is released.
@@ -901,8 +939,8 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         stop.request();
     }
     let mut watched: Option<Instant> = None;
-    // a --gpu job's GPU busy time: utilisation x time since the last reading (job.py `gpu_sample`)
-    let mut gpu_busy: Option<(f64, Instant)> = (rec.bool("gpu") == Some(true)).then(|| (0.0, Instant::now()));
+    // a --gpu job's GPU use: utilisation x time since the last reading (job.py `gpu_sample`)
+    let mut gpu_hold = (rec.bool("gpu") == Some(true)).then(|| GpuHold { since: Instant::now(), watch: Default::default(), marked: false });
     // watches a job with no review for running too long; None once marked, or with a review
     // an `unchecked` review of a short eta is a string: only a checked one is an object
     let mut long = (!rec.get("review").is_some_and(|v| v.is_object()) && !rec.contains(review::UNREVIEWED)).then_some(LongWatch { next: started + ctx.timing.long_run.as_secs_f64(), tries: 0, sent: None });
@@ -929,8 +967,8 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
                 stop.request();
             }
         }
-        if gpu_busy.as_ref().is_some_and(|(_, t)| t.elapsed() >= ctx.timing.gpu_sample) {
-            gpu_sample(ctx.probe, &mut gpu_busy);
+        if gpu_hold.as_ref().is_some_and(|h| h.since.elapsed() >= ctx.timing.gpu_sample) {
+            gpu_sample(ctx, id, &mut gpu_hold);
         }
         // KillMode=mixed: systemd signals only this runner; escalate ourselves before its 30 s timeout.
         if stop.since().is_some_and(|t| t > ctx.timing.kill_after) {
@@ -959,7 +997,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         // fallback: a job that was not stopped, or not a cluster job, has no run on a machine to stop
         _ => None,
     };
-    gpu_sample(ctx.probe, &mut gpu_busy);
+    gpu_sample(ctx, id, &mut gpu_hold);
     // the shell has ended; what it started (also outside its process group) ends now, before anything of the job is released
     let left_note = end_processes(ctx, id, &cg, on_error.gpu)?;
     on_error.armed = false; // only now: an error above leaves the guard to try again
@@ -1054,7 +1092,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     // CPU pressure: `cpu_wait_sec` = some thread waited for a CPU, `cpu_stall_sec` = all did (null without a reading)
     let psi = |u: Option<u64>| u.map(|u| round1(u as f64 / 1e6));
     let (cpu_wait_sec, cpu_stall_sec) = (s.as_ref().and_then(|s| psi(s.cpu_some_usec)), s.as_ref().and_then(|s| psi(s.cpu_full_usec)));
-    let gpu_busy_sec = gpu_busy.map(|(b, _)| round1(b));
+    let gpu_busy_sec = gpu_hold.map(|h| round1(h.watch.share.busy.0));
     // the samples of a short job miss its peak; the finished command's own accounting does not
     let mem_peak = match (s.as_ref().and_then(|s| s.mem_peak), final_peak) {
         (Some(a), Some(b)) => Some(a.max(b)),
@@ -2154,5 +2192,79 @@ mod tests {
     fn history_does_not_change_when_the_guard_resumes_a_job() {
         assert!(!thawed_after_a_run("exec_thaw_off", "false"), "as before: --mem is what it may come to hold");
         assert!(!thawed_after_a_run("exec_thaw_on", "true"), "the same with history");
+    }
+
+    /// A runner of a `--gpu` job A that runs until `stop` exists, sampling a fake GPU at `util` %, with the idle rule
+    /// "under 10 % for 1 s".
+    fn gpu_holder(name: &str, util: f64) -> (std::sync::Arc<Fx>, std::path::PathBuf, std::thread::JoinHandle<()>) {
+        let f = std::sync::Arc::new(fx_env(name, &[("JOB_GPU_IDLE_AFTER", "1s"), ("JOB_GPU_IDLE_UNDER_PCT", "10")]));
+        *f.probe.2.lock().unwrap() = Some(util);
+        let stop = scratch(&format!("{name}_stop")).join("stop");
+        f.submit(A, &format!("while [ ! -e {} ]; do sleep 0.05; done", stop.display()), json!({"gpu": true}));
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
+        wait_until("A running", || f.rec(A).state() == "running");
+        (f, stop, t)
+    }
+
+    fn end_holder(f: &Fx, stop: &std::path::Path, t: std::thread::JoinHandle<()>) -> JobRecord {
+        std::fs::write(stop, "").unwrap();
+        t.join().unwrap();
+        let r = f.rec(A);
+        assert_eq!(r.state(), "done", "nothing is stopped: {}", r.to_text());
+        r
+    }
+
+    #[test]
+    fn an_idle_gpu_holder_is_marked_once_while_another_job_waits_for_the_gpu() {
+        let (f, stop, t) = gpu_holder("exec_gpu_idle", 0.0);
+        f.submit(B, "true", json!({"gpu": true, "state": "queued", "name": "waiter"}));
+        wait_until("A is marked idle", || f.rec(A).get("gpu_idle").is_some());
+        let first = f.rec(A).get("gpu_idle").unwrap().clone();
+        assert_eq!(first["busy_pct"], json!(0.0), "{first}");
+        assert_eq!(first["waiting"], json!([format!("waiter ({B}, by tester)")]), "{first}");
+        // busy again, then idle again for longer than the window: the mark stays the first one
+        *f.probe.2.lock().unwrap() = Some(100.0);
+        std::thread::sleep(Duration::from_millis(1500));
+        *f.probe.2.lock().unwrap() = Some(0.0);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(f.rec(A).get("gpu_idle"), Some(&first));
+        let r = end_holder(&f, &stop, t);
+        let s = r.get("gpu_share").unwrap();
+        let pct = s["busy_pct"].as_f64().unwrap();
+        assert!(pct > 5.0 && pct < 90.0, "busy for a part of the run: {s}");
+    }
+
+    #[test]
+    fn an_idle_gpu_holder_with_no_job_waiting_for_the_gpu_is_not_marked() {
+        let (f, stop, t) = gpu_holder("exec_gpu_idle_alone", 0.0);
+        // a --gpu job still waiting for memory does not wait for the GPU
+        f.submit(B, "true", json!({"gpu": true, "state": "waiting"}));
+        std::thread::sleep(Duration::from_millis(2000));
+        assert!(f.rec(A).get("gpu_share").is_some(), "the share shows while the job runs: {}", f.rec(A).to_text());
+        let r = end_holder(&f, &stop, t);
+        assert_eq!(r.get("gpu_idle"), None);
+        let s = r.get("gpu_share").unwrap();
+        assert_eq!((&s["busy_pct"], &s["busy_s"], &s["unread_s"]), (&json!(0.0), &json!(0.0), &json!(0.0)), "{s}");
+        assert!(s["held_s"].as_f64().unwrap() >= 1.0, "{s}");
+    }
+
+    #[test]
+    fn a_busy_gpu_holder_is_not_marked_and_neither_is_one_that_cannot_be_read() {
+        let (f, stop, t) = gpu_holder("exec_gpu_busy", 50.0);
+        f.submit(B, "true", json!({"gpu": true, "state": "queued"}));
+        std::thread::sleep(Duration::from_millis(2000));
+        let r = end_holder(&f, &stop, t);
+        assert_eq!(r.get("gpu_idle"), None);
+        assert_eq!(r.get("gpu_share").unwrap()["busy_pct"], json!(50.0), "{}", r.to_text());
+
+        let (f, stop, t) = gpu_holder("exec_gpu_unread", 0.0);
+        *f.probe.1.lock().unwrap() = Some("nvidia-smi failed: driver not loaded".into());
+        f.submit(B, "true", json!({"gpu": true, "state": "queued"}));
+        std::thread::sleep(Duration::from_millis(2000));
+        let r = end_holder(&f, &stop, t);
+        assert_eq!(r.get("gpu_idle"), None);
+        let s = r.get("gpu_share").unwrap();
+        assert!(s["busy_pct"].is_null() && s["unread_s"].as_f64().unwrap() > 0.5, "{s}");
     }
 }

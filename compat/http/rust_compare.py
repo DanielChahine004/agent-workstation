@@ -59,6 +59,8 @@ NESTED_NOT_YET = set()
 EXTRA_OK = {"jobs[].unit_prefix", "jobs[].project_label", "vpn", "nudge.parking", "headers.vary", "machine.disks.floor", "machine.disks.warn", "machine.disks.warned"}  # plan/scope.md rows 17 and 15
 # the code a job ran (src/run/commit.rs): the Python build never recorded it
 EXTRA_OK |= {"jobs[].commit", "jobs[].dirty", "jobs[].commit_why", "jobs[].commit_read", "jobs[].commit_submitted", "jobs[].dirty_submitted"}
+# a --gpu job's GPU-busy share and idle mark (src/run/gpuidle.rs): the Python build keeps only `gpu_busy_sec`
+EXTRA_OK |= {"jobs[].gpu_share", "jobs[].gpu_idle", "jobs[].gpu_idle_noted"}
 # whether the job's state is an end state, so a reader keeps no list of its own
 EXTRA_OK |= {"jobs[].has_ended"}
 # named slots and the idle mark (src/run/slots.rs, src/run/quiet.rs): the Python build had neither
