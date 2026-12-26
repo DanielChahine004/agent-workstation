@@ -81,7 +81,9 @@ function Install-HelperFile {
         Invoke-WebRequest -UseBasicParsing -Uri "$base/workstation-helper.exe.sha256" -OutFile "$new.sha256"
         $want = ((Get-Content -Raw "$new.sha256").Trim() -split '\s+')[0].ToLower()
         if ($want -notmatch '^[0-9a-f]{64}$') { throw "workstation-helper.exe.sha256 holds no SHA-256 ($want)" }
-        $got = (Get-FileHash -Algorithm SHA256 $new).Hash.ToLower()
+        # .NET, not the hashing cmdlet: that one comes from a script module, which Windows PowerShell may fail to load (it did on CI)
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $got = ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($new))) -replace '-', '').ToLower() } finally { $sha.Dispose() }
         if ($want -ne $got) { throw "workstation-helper.exe has checksum $got, the release says $want" }
         $ver = Get-HelperVersion $new
         Stop-Helper
