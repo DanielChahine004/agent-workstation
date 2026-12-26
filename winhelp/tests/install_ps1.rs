@@ -319,7 +319,7 @@ mod windows {
     #[test]
     fn a_wsl1_distribution_gets_no_helper() {
         let (_root, local, startup) = fresh("install_wsl1");
-        let key = "AgentWorkstationHelperTestWsl1";
+        let key = "AgentWorkstationHelperTestWslOne";
         let o = ps(&vars_wsl(&local, &startup, &release(std::fs::read(HELPER).unwrap()), key, 1), &format!("Install-WindowsHelper {}; \"KEY=$(Test-Path 'HKCU:\\Software\\{key}')\"", spare_port()));
         let text = out(&o);
         assert!(o.status.success() && text.contains("was not installed") && text.contains("TestLinux is WSL 1") && text.contains("KEY=False"), "{text}");
