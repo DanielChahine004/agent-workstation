@@ -153,6 +153,7 @@ Settings: `~/.config/job/config.toml` (or the file `JOB_CONFIG` names). Each key
 | `gpu_idle_after` | `JOB_GPU_IDLE_AFTER` | `10m` | How long a `--gpu` job may be idle while another waits. |
 | `gpu_idle_under_pct` | `JOB_GPU_IDLE_UNDER_PCT` | `10` | GPU use under this percentage counts as idle. |
 | `tap_hold` | `JOB_TAP_HOLD` | `10m` | How long a question is held for a tap. |
+| `stop_grace` | `JOB_STOP_GRACE` | `20s` | How long a stopping dashboard lets requests finish; at most `25s`. |
 | `project_roots` | `JOB_PROJECT_ROOTS` | `~/Code` | Folders that hold your projects. |
 | `opt_root` | `JOBS_OPT` | `~/opt` | A second folder of projects (tools). |
 | `win_code` | `JOBS_WIN_CODE` | none | A projects folder on the Windows side. |
