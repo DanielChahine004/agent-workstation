@@ -3,6 +3,11 @@
 measured (7 agents, 5 running jobs) at 390 px with touch:
 
 - fonts: what a sheet draws with is loaded with the page, so no tap on a tile fetches a font.
+- tap: a tap on a tile shows its sheet without restyling the whole page over and over, and without asking the browser for the
+  animations of one redrawn part after another. Both are counts, so a loaded machine does not move them.
+- swipe: the swipe back onto the Map, likewise.
+The times are checked too, with the CPU slowed 4 times, against limits far above the budgets of the spec (200 ms to paint,
+100 ms a frame, on a quiet machine): they catch a return of the old seconds-long stalls and do not flake on a loaded machine.
 
     phone_smoke.py --job JOB [--web DIR]     --web: serve DIR's page files (in the server's frame) in place of the built ones
 """
@@ -62,6 +67,82 @@ def framed(base: str, web: Path) -> Callable[[Route], None]:
     return serve
 
 
+# Before the page's scripts: count the getAnimations calls outside the Map, and time each tap to the frame painted after it.
+COUNTERS = """
+(() => {
+  window.__asked = 0;
+  const real = Element.prototype.getAnimations;
+  Element.prototype.getAnimations = function (o) { if (!this.closest('#sec-map')) window.__asked++; return real.call(this, o); };
+  window.__paint = [];
+  document.addEventListener('click', () => { const t = performance.now(); requestAnimationFrame(() => setTimeout(() => __paint.push(performance.now() - t), 0)); }, true);
+  // Frames are counted only around a gesture: a requestAnimationFrame loop at rest makes the browser restyle every running
+  // animation on the main thread, which would be measured too.
+  window.__countFrames = () => {
+    let last = 0; window.__gaps = []; window.__counting = true;
+    const tick = (t) => { if (!window.__counting) return; if (last) window.__gaps.push(t - last); last = t; requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  };
+})();
+"""
+WHOLE_MAX = 2       # style recalculations of over half the page, per tap or swipe (before the fix: a dozen or more a tap)
+ASKED_MAX = 4       # getAnimations calls outside the Map per tap (before: over a dozen)
+PAINT_MAX_MS = 2000
+GAP_MAX_MS = 700
+
+
+def restyles(br, pg: Page, act: Callable[[], None]) -> int:
+    """How many style recalculations covering over half the page's elements `act` causes."""
+    with tempfile.TemporaryDirectory() as t:
+        path = Path(t) / "trace.json"
+        br.start_tracing(page=pg, path=str(path), categories=["devtools.timeline"])
+        act()
+        br.stop_tracing()
+        events = json.loads(path.read_text())["traceEvents"]
+    half = pg.evaluate("document.querySelectorAll('*').length") / 2
+    counts = [e["args"]["elementCount"] for e in events if e["name"] == "UpdateLayoutTree" and "elementCount" in e.get("args", {})]
+    assert counts, "the trace holds no style recalculation: the count measures nothing"
+    return sum(c > half for c in counts)
+
+
+def taps(br, pg: Page, want: Callable[[bool, str], None]) -> None:
+    """The tap budgets, on an agent's and a job's tile."""
+    for sel in ("g.mn.sh-agent", "g.mn.sh-job"):
+        pg.evaluate("() => { window.__asked = 0; window.__paint = []; }")
+
+        def act() -> None:
+            tap(pg, sel)
+            pg.wait_for_timeout(1500)
+        whole = restyles(br, pg, act)
+        asked, paint = pg.evaluate("[window.__asked, window.__paint[0]]")
+        want(whole <= WHOLE_MAX, f"tap {sel}: {whole} restyles of the whole page (at most {WHOLE_MAX})")
+        want(asked <= ASKED_MAX, f"tap {sel}: {asked} getAnimations calls outside the Map (at most {ASKED_MAX})")
+        want(paint is not None and paint <= PAINT_MAX_MS, f"tap {sel}: painted {paint and round(paint)} ms after the click (at most {PAINT_MAX_MS})")
+        close(pg)
+
+
+def swipe(cdp, pg: Page, dx: int) -> None:
+    """One finger across the Map's middle, `dx` pixels."""
+    x = 300 if dx < 0 else 90
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": 520}]})
+    for i in range(1, 14):
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x + dx * i / 13, "y": 521}]})
+        time.sleep(0.016)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    pg.wait_for_timeout(1200)
+
+
+def swipes(br, cdp, pg: Page, want: Callable[[bool, str], None]) -> None:
+    """The swipe budget, landing back on the Map."""
+    swipe(cdp, pg, -230)
+    want(pg.evaluate("document.getElementById('sec-map').hidden"), "swipe: a swipe left leaves the Map")
+    pg.evaluate("window.__countFrames()")
+    whole = restyles(br, pg, lambda: swipe(cdp, pg, 230))
+    want(not pg.evaluate("document.getElementById('sec-map').hidden"), "swipe: the swipe right lands on the Map")
+    gap = pg.evaluate("(window.__counting = false, Math.max(...window.__gaps))")
+    want(whole <= WHOLE_MAX, f"swipe onto the Map: {whole} restyles of the whole page (at most {WHOLE_MAX})")
+    want(gap <= GAP_MAX_MS, f"swipe onto the Map: longest frame {round(gap)} ms (at most {GAP_MAX_MS})")
+
+
 def fonts(pg: Page, seen: list[str], want: Callable[[bool, str], None]) -> None:
     """A tap on an agent's and a job's tile asks for no font the page had not."""
     for sel in ("g.mn.sh-agent", "g.mn.sh-job"):
@@ -116,7 +197,9 @@ def main() -> None:
             with sync_playwright() as pw:
                 br = pw.chromium.launch()
                 ctx = br.new_context(viewport=VIEW, device_scale_factor=3, has_touch=True, is_mobile=True, service_workers="block")
+                ctx.add_init_script(COUNTERS)
                 pg = ctx.new_page()
+                cdp = ctx.new_cdp_session(pg)
                 errors, seen = [], []
                 pg.on("pageerror", lambda e: errors.append(str(e)))
                 pg.on("request", lambda r: seen.append(r.url[len(base):]))
@@ -129,6 +212,9 @@ def main() -> None:
                 pg.wait_for_timeout(3000)
                 print(f"made-up state: {pg.evaluate('document.querySelectorAll(\"*\").length')} elements")
                 fonts(pg, seen, want)
+                cdp.send("Emulation.setCPUThrottlingRate", {"rate": 4})
+                taps(br, pg, want)
+                swipes(br, cdp, pg, want)
                 want(not errors, f"no JavaScript error: {errors}")
                 pg.unroute_all(behavior="ignoreErrors")
                 ctx.close()

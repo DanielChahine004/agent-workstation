@@ -1648,7 +1648,8 @@ button.aw-go { background: var(--accent); color: #fff; border-color: var(--accen
 .aw-nd button[hidden] { display: none; }
 #nd-edit { display: grid; gap: 8px; }
 #nd-edit[hidden] { display: none; }
-.aw:has(#nd-edit:not([hidden])) > :not(.aw-nd) { display: none; }   /* the open box takes the sheet: more room above the phone keyboard */
+.aw.nd-open > :not(.aw-nd) { display: none; }   /* the open box takes the sheet: more room above the phone keyboard. A class, not :has(): a
+   `:has(…) > :not(…)` rule made every change anywhere in a sheet restyle the whole page (~200 ms on a slowed phone) */
 #nd-text, #ma-text { box-sizing: border-box; width: 100%; min-width: 0; height: calc(7 * 1.35em + 18px); padding: 8px 10px; font: inherit; font-size: 16px; line-height: 1.35; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; resize: none; overflow: auto; }
 .aw-ndst { font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .aw-ndst.warn { color: var(--bad); }
@@ -2846,7 +2847,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   // The page's own renderers keep filling the agent / job / machine / PR / question sections (they live inside the sheet);
   // CSS shows only the picked card, and sheetSync() marks it after every redraw.
   const shEl = $("sh"), shBk = $("shbk"), shBody = $("sh-body"), shGone = $("sh-gone");
-  let shOpen = false, shSel = null, shLog = null, shCb = null, shTimer = 0, shOpener = null;
+  let shOpen = false, shSel = null, shLog = null, shCb = null, shTimer = 0, shOpener = null, shOpening = false;
   // A new build of the page (the server's web_ver changed): reload, but not under the user's hands. Hidden: at once; shown:
   // once no sheet is open and no field has focus (checked on every poll, and when the page comes back into view).
   // The build this page was made from; null where the page carries none (the Artifact), then the first status answer's.
@@ -2919,13 +2920,20 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     if (sel.k === "page") { $("sh-title").textContent = sel.label; ppOpen(sel); }
     if (sel.k === "chat") chatOpen(sel);
     if (sel.k === "node") window.nodeSheetDraw();   // map.js draws the machine page into the sheet (every status and node poll redraws it while open)
-    if (last) renderParts(last);   // the sheet's sections are not drawn while it is closed
+    // the sheet's sections are not drawn while it is closed. Nothing is scrolled yet: reading the place to keep around each
+    // redraw would lay the page out a dozen times before the first frame
+    if (last) {
+      shOpening = true; try { renderParts(last, sel.k); } finally { shOpening = false; }
+      // the sheet's other sections (hidden on this kind of sheet) are drawn after the first frame
+      requestAnimationFrame(() => setTimeout(() => { if (shSel === sel) renderParts(last); }, 0));
+    }
     shBody.scrollTop = 0;
     sheetSync();
     if (!mqWide.matches) shEl.focus({ preventScroll: true });
   }
   // A phone's sheet covers the Map, so the Map's animations stand still under it (a wide screen's side sheet leaves the Map in view).
-  const coverSync = () => { if (window.mapCover) window.mapCover(shOpen && !mqWide.matches); };
+  // After the next paint: pausing them takes long enough to hold back the sheet's first frame.
+  const coverSync = () => { requestAnimationFrame(() => setTimeout(() => { if (window.mapCover) window.mapCover(shOpen && !mqWide.matches); }, 0)); };
   if (mqWide.addEventListener) mqWide.addEventListener("change", coverSync);
   function hideSheet() {
     if (!shOpen) return;
@@ -3779,10 +3787,18 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   const memo = {};
   // Re-rendering restarts CSS animations; pinning looping ones to the document clock keeps them in phase,
   // so a breathing dot or sweep carries on smoothly when its card's text ("26 s ago") changes.
-  const syncAnims = el => { try { for (const an of el.getAnimations({ subtree: true }))
-    if (an.effect && an.effect.getComputedTiming().iterations === Infinity) an.startTime = 0; } catch (e) {} };
+  // Once per frame, before it paints, for everything redrawn since the last one: each getAnimations call costs tens of ms on a
+  // phone, and opening a sheet redraws a dozen parts.
+  const unsynced = new Set();
+  const syncAnims = el => { if (!unsynced.size) requestAnimationFrame(syncNow); unsynced.add(el); };
+  function syncNow() {
+    const els = [...unsynced].filter((el, _, all) => el.isConnected && !all.some((o) => o !== el && o.contains(el)));
+    unsynced.clear();
+    for (const el of els) try { for (const an of el.getAnimations({ subtree: true }))
+      if (an.effect && an.effect.getComputedTiming().iterations === Infinity) an.startTime = 0; } catch (e) {}
+  }
   const setHTML = (id, html) => { if (memo[id] !== html) { memo[id] = html; const el = $(id);
-    const y = shOpen && shBody.contains(el) ? shBody.scrollTop : null;
+    const y = shOpen && !shOpening && shBody.contains(el) ? shBody.scrollTop : null;
     el.innerHTML = html;
     if (y != null) { sheetSync(); if (Math.abs(shBody.scrollTop - y) > 1) shBody.scrollTop = y; }   // mark the sheet's card now, not after a frame
     syncAnims(el); keepScroll(el); } };
@@ -5926,7 +5942,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     const go = $("nd-go");
     setText(go, mins > 0 ? `Nudge again in ${mins} min` : !idle.length ? "No session is idle" : "Nudge idle sessions");
     go.disabled = ndBusy || mins > 0 || !idle.length;
-    go.hidden = ndOpen; $("nd-edit").hidden = !ndOpen;
+    go.hidden = ndOpen; $("nd-edit").hidden = !ndOpen; go.closest(".aw").classList.toggle("nd-open", ndOpen);
     if (shOpen && shSel && shSel.k === "away") $("sh-title").textContent = ndOpen ? "Nudge idle sessions" : SH_TITLE.away;   // the box itself is never rebuilt here: only the Send label and its enabled state change
     setText("nd-send", mins > 0 ? `Nudge again in ${mins} min` : !idle.length ? "No session is idle" : `Send to ${idle.length} idle session${idle.length === 1 ? "" : "s"}`);
     $("nd-send").disabled = ndBusy || mins > 0 || !idle.length;
@@ -6283,25 +6299,27 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   // Everything that is on screen only on one tab, or only inside the open detail sheet, is drawn only then.
   // setTab and openSheet call this again with the last status, so a part that was hidden is fresh the moment it shows.
   // (Not here: the status event, wsColors, the headline, the pills and tab badges, which are always visible or read by other code.)
-  function renderParts(st) {
+  // `only`: the kind of sheet being opened; of the sheet's sections, only those it shows are drawn.
+  function renderParts(st, only) {
+    const shows = (...kinds) => !only || kinds.includes(only);
     const m = st.machine, live = st.jobs.filter((j) => LIVE.has(j.state)), nowMs = Date.now();
     for (const [id, p] of pending) {
       const j = live.find((x) => x.id === id);
       if (p.until < nowMs || !j || (p.act !== "stop" && j.state !== p.from)) pending.delete(id);
     }
     if (shOpen) {   // the sheet holds the machine gauges, agents, PRs, questions, thread strip and live jobs
-      renderMachine(st, m, lastHist);
-      renderAgents(st, live);
+      if (shows("cpu", "mem", "gpu")) renderMachine(st, m, lastHist);
+      if (shows("agent", "project", "job", "jobs")) renderAgents(st, live);
       if (shSel && shSel.k === "bp") renderBP(st);
       if (shSel && shSel.k === "wait") renderWait(st);
       if (shSel && shSel.k === "ws") { loadWs(); renderWs(); }
       if (shSel && shSel.k === "away") { renderAway(st); renderNudge(st); }
       if (shSel && shSel.k === "page") ppSync();
       if (shSel && shSel.k === "chat") { chatSync(st); crSync(); }
-      renderHeld(st);
-      renderQuestions(st);
-      renderThreads(st, m, live);
-      renderJobOne();
+      if (shows("held", "jobs")) renderHeld(st);
+      if (shows("q")) renderQuestions(st);
+      if (shows("cpu", "jobs", "job")) renderThreads(st, m, live);
+      if (shows("job")) renderJobOne();
       drawSaid();
     } else qLight(st);
     if (curTab === "storage") { renderStorage(m); loadSkills(); }
