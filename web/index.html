@@ -6791,7 +6791,10 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     if (j && j.state === "held") h = `<article class="agrp">${heldRow(j, source && source.kind === "local", true)}</article>`;
     else if (j && !LIVE.has(j.state)) {
       const log = logOf(j.id, () => renderJobOne());
-      h = `<article class="agrp">${actRow({ kind: "job", j }, (last && last.t) || Date.now() / 1000, false)}</article><pre class="log" data-job1="${esc(j.id)}">${esc(log == null ? "Reading the log…" : log.trimEnd().split("\n").slice(-30).join("\n"))}</pre>`;
+      // skipped: a job it waited for failed, so it never ran; the same act as on a blocked held job runs both
+      const retry = j.state === "skipped" && deadDeps(j).length && deadDeps(j).every(({ d }) => d) && source.kind === "local"
+        ? `${chainHTML(j)}<div class="ctl"><button type="button" data-act="rerun" data-id="${esc(j.id)}">Run the failed job again, then this</button></div>` : "";
+      h = `<article class="agrp">${actRow({ kind: "job", j }, (last && last.t) || Date.now() / 1000, false)}${retry}</article><pre class="log" data-job1="${esc(j.id)}">${esc(log == null ? "Reading the log…" : log.trimEnd().split("\n").slice(-30).join("\n"))}</pre>`;
     }
     setHTML("job1", h);
   }
@@ -6809,6 +6812,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     if (!j || j.state === "held") return { words: o.msg, bad: o.bad };
     if (LIVE.has(j.state)) return { words: `${o.msg} (now ${j.state === "waiting" ? "waiting for the job before it" : j.state})`, bad: false };
     if (j.state === "done") return { words: "Started, and it has finished", bad: false };
+    if (j.state === "skipped") return { words: "Not run: the job before it failed", bad: true };
     return { words: `Failed${j.exit == null ? `: ${j.note || j.state}` : `, exit ${j.exit}: ${firstLine(id)}`}`, bad: true };
   };
   const saidLine = (id, o) => {
@@ -6881,7 +6885,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         if (!r.ok && r.status !== 409) throw new Error(t || "HTTP " + r.status);
         const d = JSON.parse(t);
         for (const [i, id] of d.reruns.entries()) if (dead[i] && dead[i].d) say({ ...dead[i].d, id }, { msg: d.ok ? "Started again" : "A new copy was made; it has not started", watch: d.ok, bad: !d.ok });
-        say(j, { msg: d.ok || d.msg.startsWith("Not started") ? d.msg : `Refused: ${d.msg}`, bad: !d.ok, watch: d.ok });
+        // a skipped job runs as a new copy: the words follow that one
+        say(d.job === j.id ? j : { ...j, id: d.job }, { msg: d.ok || d.msg.startsWith("Not started") ? d.msg : `Refused: ${d.msg}`, bad: !d.ok, watch: d.ok });
         return;
       }
       if (!r.ok) throw new Error(t || "HTTP " + r.status);

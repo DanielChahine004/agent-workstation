@@ -66,6 +66,10 @@ def main():
         add(AFTER_FLAKY, INDIRECT, "made-up-behind-blocked", after=[AFTER_BROKEN])
         add(BROKEN, ROOT, "made-up-root")
         add(BROKEN, DEEP_FAIL, "made-up-failed-behind-failed", after=[ROOT])
+        # the broken run fails once, then succeeds: the way out after a rerun that failed at once
+        broken = record(BROKEN)
+        broken["cmd"] = f"test -e {fx}/fixed || {{ touch {fx}/fixed; echo made-up fault: no input file; exit 3; }}"
+        (state / "jobs" / f"{BROKEN}.json").write_text(json.dumps(broken))
         for i, jid in enumerate(LINKS):
             add(AFTER_FLAKY, jid, f"made-up-link-{i}", after=LINKS[i + 1:i + 2])
 
@@ -240,8 +244,19 @@ def main():
             fresh(f"/#job-{AFTER_BROKEN}")
             if tap('#job1 [data-act="rerun"]') and tap("#cf-yes"):
                 until("#sh-said", "exit 3: made-up fault: no input file", "a rerun that fails at once is said")
+                until("#sh-said", "Not run: the job before it failed", "and that this job did not run")
                 narrow("rerun failed")
                 shot("chain_built_11_rerun_failed")
+                # not stranded: the skipped job's sheet has the act again, and this time the rerun succeeds
+                if tap(f'#sh-said [data-said="{AFTER_BROKEN}"] [data-jobgo]') and tap('#job1 [data-act="rerun"]'):
+                    shot("chain_built_12_skipped")
+                    tap("#cf-yes")
+                    end = time.monotonic() + 30
+                    copy = None
+                    while time.monotonic() < end and not (copy and copy["state"] == "done"):
+                        copy = next((j for j in status()["jobs"] if j.get("again_of") == AFTER_BROKEN), None)
+                        time.sleep(0.5)
+                    want(copy is not None and copy["state"] == "done", f"the skipped job ran as a new copy: {copy and copy['state']}")
 
             # run without it
             fresh(f"/#job-{BLOCKED}")

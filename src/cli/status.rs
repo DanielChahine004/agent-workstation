@@ -682,7 +682,7 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: &mut GpuCache) -> Res<S
     }
     let mut refs: Vec<JobRecord> = Vec::new();
     let mut seen: std::collections::HashSet<String> = shown.iter().map(|j| j.id().to_string()).collect();
-    let mut todo: Vec<String> = shown.iter().filter(|j| j.is_live() || j.state() == "held").flat_map(super::held::after_of).collect();
+    let mut todo: Vec<String> = shown.iter().filter(|j| j.is_live() || matches!(j.state(), "held" | "skipped")).flat_map(super::held::after_of).collect();
     while let Some(id) = todo.pop() {
         if !seen.insert(id.clone()) {
             continue;

@@ -617,11 +617,11 @@ fn usable_rerun<'a>(all: &'a [JobRecord], id: &str) -> Option<&'a JobRecord> {
         .max_by(|a, b| a.submitted().total_cmp(&b.submitted()))
 }
 
-/// The held job `id` and the direct dependencies that can never finish, or why there is nothing to do.
-fn blocked_job(ctx: &Ctx, id: &str) -> Res<Result<(JobRecord, Vec<DeadDep>), String>> {
+/// The job `id` in one of `states` and the direct dependencies that can never finish, or why there is nothing to do.
+fn blocked_job(ctx: &Ctx, id: &str, states: &[&str]) -> Res<Result<(JobRecord, Vec<DeadDep>), String>> {
     let Some(rec) = ctx.state.read_job_opt(id)? else { return Ok(Err(format!("no such job {id}"))) };
-    if rec.state() != "held" {
-        return Ok(Err(format!("{} is {}, not held", purpose(&rec), rec.state())));
+    if !states.contains(&rec.state()) {
+        return Ok(Err(format!("{} is {}, not {}", purpose(&rec), rec.state(), states.join(" or "))));
     }
     let dead = dead_direct(&rec, &disk_getter(ctx));
     if dead.is_empty() {
@@ -630,29 +630,45 @@ fn blocked_job(ctx: &Ctx, id: &str) -> Res<Result<(JobRecord, Vec<DeadDep>), Str
     Ok(Ok((rec, dead)))
 }
 
-/// Run again each failed run that held job `id` waits for, repoint `id` to the new runs (`job again`, `job repoint`), and start
-/// them all (`job start`). `(ok, message, the ids of the new runs)`. A rerun that already exists is used, never a second copy.
-pub fn rerun_then(ctx: &Ctx, id: &str, by: &str) -> Res<(bool, String, Vec<String>)> {
-    let (rec, dead) = match blocked_job(ctx, id)? {
+/// What [`rerun_then`] did.
+pub struct Rerun {
+    pub ok: bool,
+    pub msg: String,
+    /// The new runs of the failed dependencies, in the order of the job's `--after` list.
+    pub reruns: Vec<String>,
+    /// The job that runs after them: the held job itself, or the new copy of a skipped one.
+    pub job: String,
+}
+
+/// Run again each failed run that job `id` waits for, make `id` wait for the new runs (`job again`, `job repoint`), and start
+/// them all (`job start`). A skipped job (its dependency failed while it waited) is run again too, as a new copy. A rerun that
+/// already exists is used, never a second one.
+pub fn rerun_then(ctx: &Ctx, id: &str, by: &str) -> Res<Rerun> {
+    let no = |msg: String, reruns: Vec<String>| Ok(Rerun { ok: false, msg, reruns, job: id.to_string() });
+    let (rec, dead) = match blocked_job(ctx, id, &["held", "skipped"])? {
         Ok(x) => x,
-        Err(why) => return Ok((false, why, vec![])),
+        Err(why) => return no(why, vec![]),
     };
+    let skipped = rec.state() == "skipped";
     let all = ctx.jobs()?;
+    if let Some(r) = usable_rerun(&all, id).filter(|r| skipped && r.state() != "held") {
+        return no(format!("{} was already run again ({})", purpose(&rec), r.state()), vec![]);
+    }
     let get = disk_getter(ctx);
     // every refusal that can be seen is given before any copy is made
     for (d, dr) in &dead {
-        let Some(dr) = dr else { return Ok((false, format!("the record of run {d} is gone, so it cannot be run again"), vec![])) };
+        let Some(dr) = dr else { return no(format!("the record of run {d} is gone, so it cannot be run again"), vec![]) };
         if usable_rerun(&all, d).is_some() {
             continue;
         }
         if dr.str("note").is_some_and(|n| n.contains(crate::run::linklost::START_NOT_KNOWN)) {
-            return Ok((false, format!("whether {} started on its machine is not known: check there first, a second copy could run twice", purpose(dr)), vec![]));
+            return no(format!("whether {} started on its machine is not known: check there first, a second copy could run twice", purpose(dr)), vec![]);
         }
         if let Some((x, state)) = dead_direct(dr, &get).into_iter().find(|(x, _)| usable_rerun(&all, x).is_none()).map(|(x, r)| match r {
             Some(r) => (purpose(&r), r.state().to_string()),
             None => (x, "gone".into()),
         }) {
-            return Ok((false, format!("{} waits for {x}, which is {state}: run that one again first", purpose(dr)), vec![]));
+            return no(format!("{} waits for {x}, which is {state}: run that one again first", purpose(dr)), vec![]);
         }
     }
     let mut after = after_of(&rec);
@@ -663,7 +679,7 @@ pub fn rerun_then(ctx: &Ctx, id: &str, by: &str) -> Res<(bool, String, Vec<Strin
             None => {
                 let (ok, msg) = again_job(ctx, d, Again::Rerun, &mut notes)?;
                 if !ok {
-                    return Ok((false, msg, reruns));
+                    return no(msg, reruns);
                 }
                 msg
             }
@@ -672,11 +688,26 @@ pub fn rerun_then(ctx: &Ctx, id: &str, by: &str) -> Res<(bool, String, Vec<Strin
         names.push(purpose(dr.as_ref().expect("checked above")));
         reruns.push(new);
     }
-    let (ok, msg) = repoint_job(ctx, id, &after)?;
-    if !ok {
-        return Ok((false, msg, reruns));
-    }
-    let (ok, msg) = start_job_for(ctx, id, by, Force::default(), true)?;
+    // a skipped job's copy takes the new runs up by itself (`job again` follows `again_of`); a held job is repointed
+    let job = if skipped {
+        match usable_rerun(&all, id) {
+            Some(r) => r.id().to_string(),
+            None => {
+                let (ok, msg) = again_job(ctx, id, Again::Rerun, &mut notes)?;
+                if !ok {
+                    return no(msg, reruns);
+                }
+                msg
+            }
+        }
+    } else {
+        let (ok, msg) = repoint_job(ctx, id, &after)?;
+        if !ok {
+            return no(msg, reruns);
+        }
+        id.to_string()
+    };
+    let (ok, msg) = start_job_for(ctx, &job, by, Force::default(), true)?;
     let names = names.join(", ");
     let mut text = if ok {
         format!("Started: {names} is running again, and {} runs after it", purpose(&rec))
@@ -686,12 +717,12 @@ pub fn rerun_then(ctx: &Ctx, id: &str, by: &str) -> Res<(bool, String, Vec<Strin
     for n in notes {
         text.push_str(&format!("; {n}"));
     }
-    Ok((ok, text, reruns))
+    Ok(Rerun { ok, msg: text, reruns, job })
 }
 
 /// Take the runs that can never finish out of held job `id`'s `--after` list (`job repoint`) and start it (`job start`).
 pub fn without_dead(ctx: &Ctx, id: &str, by: &str) -> Res<(bool, String)> {
-    let (rec, dead) = match blocked_job(ctx, id)? {
+    let (rec, dead) = match blocked_job(ctx, id, &["held"])? {
         Ok(x) => x,
         Err(why) => return Ok((false, why)),
     };

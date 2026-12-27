@@ -651,13 +651,13 @@ fn job_button(app: &Arc<App>, req: &Req, action: &str, id: &str) -> Result<Out, 
         }
         // JSON: the page watches the new runs too, so one that fails at once is said
         "rerun-dep" | "without-dep" => {
-            let (ok, msg, reruns) = if action == "rerun-dep" {
+            let d = if action == "rerun-dep" {
                 rerun_then(ctx, id, actor(req))?
             } else {
                 let (ok, msg) = without_dead(ctx, id, actor(req))?;
-                (ok, msg, vec![])
+                crate::cli::held::Rerun { ok, msg, reruns: vec![], job: id.to_string() }
             };
-            return Ok(Out::json(if ok { 200 } else { 409 }, &json!({"ok": ok, "msg": msg, "reruns": reruns})));
+            return Ok(Out::json(if d.ok { 200 } else { 409 }, &json!({"ok": d.ok, "msg": d.msg, "reruns": d.reruns, "job": d.job})));
         }
         "hold-ok" | "needs-ok" => set_needs_ok(ctx, id, action == "needs-ok")?,
         "pause" => pause_job(&ctx.state, be(app)?, id, None)?,
