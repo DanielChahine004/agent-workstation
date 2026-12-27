@@ -46,7 +46,7 @@ button, input { font: inherit; border: 1px solid var(--line); border-radius: 10p
   const drop = () => { $("vv-img").removeAttribute("src"); $("vv-img").hidden = true; $("vv-act").hidden = true; $("vv-text").value = ""; };
   const end = (key) => fetch("/api/vpn/view/close", { method: "POST", keepalive: true, headers: { "X-Requested-By": "jobs-dashboard", "X-View-Key": key } }).catch((e) => console.warn("the view was not closed; it ends by itself", e));
   // close the view this page holds; one still opening is closed when its answer comes
-  const leave = () => { if (vv.key) end(vv.key); vv.key = ""; vv.over = true; drop(); };
+  const leave = () => { const closing = vv.key ? end(vv.key) : Promise.resolve(); vv.key = ""; vv.over = true; drop(); return closing; };
   const ended = (why) => { vv.key = ""; vv.over = true; drop(); say(`Ended: ${why}`); };
   async function open(page) {
     say("Connecting");
@@ -92,10 +92,11 @@ button, input { font: inherit; border: 1px solid var(--line); border-radius: 10p
   $("vv-text").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); type(); } });
   document.querySelectorAll("[data-vv-key]").forEach((b) => b.addEventListener("click", () => send({ key: b.dataset.vvKey })));
   $("vv-close").addEventListener("click", async () => {
-    leave();
-    say("Closing");
+    const closing = leave();
+    say("Closing"); // left before the close is answered, the request can be lost on the way
     // fallback: a refused opening opened nothing, so there is nothing to wait for
     await vv.opening.catch(() => {});
+    await closing;
     location.replace("/#vpn");
   });
   window.addEventListener("pagehide", leave);

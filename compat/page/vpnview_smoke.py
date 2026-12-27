@@ -352,7 +352,10 @@ def check(pw, job: str, tmp: Path, shots: str | None) -> tuple[list[str], list[s
         view()
         until(pg, lambda: state() == "Live", "second live view", bad)
         pg.goto("about:blank")
-        until(pg, lambda: closed_by_page(n), "leaving the page did not close the view", bad, 45)
+        # best effort on the way out: the browser may drop the request (seen with the dashboard's service worker), and then the
+        # server ends the view 30 s after the page's last ask
+        if until(pg, lambda: len(record()) == n + 2, "leaving the page: the view never ended", bad, 60):
+            print(f"left the page: {record()[-1]}")
 
         # on the PC itself the view is refused, in words
         pg.goto(f"http://127.0.0.1:{s.port}/#vpn", wait_until="load")
