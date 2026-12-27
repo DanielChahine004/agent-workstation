@@ -97,7 +97,7 @@ def main():
                 pg.wait_for_timeout(1200)
 
             def narrow(what):
-                want(pg.evaluate("document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('#sh-body *:not(.sweep i)')].every((e) => !e.getClientRects().length || e.getBoundingClientRect().right <= innerWidth + 0.5)"), f"390 px, nothing scrolls sideways: {what}")
+                want(pg.evaluate("document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('#sh-body *')].every((e) => !e.getClientRects().length || e.getBoundingClientRect().right <= innerWidth + 0.5)"), f"390 px, nothing scrolls sideways: {what}")
 
             def tap(sel):
                 if pg.locator(sel).count() and pg.locator(sel).first.is_visible():
