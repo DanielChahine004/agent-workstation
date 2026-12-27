@@ -227,6 +227,7 @@ def main():
                     fresh("/#q-x")
                     c = sheet_of("late")
                     want(c.count() == 1 and c.locator("button.qopt").count() == 6 and "Answer here within 24 hours" in c.inner_text(), f"{name}: one card with its options")
+                    c.locator(".qhold").scroll_into_view_if_needed()   # the photograph shows how long it can be answered
                     narrow(name)
                     shot(name)
                     return c.get_attribute("id"), c.locator(".q1").inner_text().split("\n")[0]
