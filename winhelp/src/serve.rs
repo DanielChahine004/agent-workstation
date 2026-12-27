@@ -7,6 +7,7 @@ use crate::Platform;
 use std::collections::HashMap;
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,8 @@ const NAP: Duration = Duration::from_millis(30);
 /// Connections read at once; one past this is closed at once, so a flood cannot grow threads or memory (review A5). A program on
 /// this PC that keeps 16 open can so keep the page from answering; that is not defended (review 3: it could end the helper too).
 pub const MAX_CONN: usize = 16;
+/// Connections past `MAX_CONN` that are answered 503 at once; one more is closed with no answer.
+pub const MAX_REFUSING: usize = 16;
 
 /// The open connections, by number: a second handle to each, so the loop can close them all when it lets the port go.
 type Conns = Arc<Mutex<HashMap<u64, TcpStream>>>;
@@ -84,12 +87,38 @@ fn handle(mut s: TcpStream, to_loop: Sender<Job>, slot: Slot) {
     };
     if let Err(e) = http::write(&mut s, &resp) {
         eprintln!("workstation-helper: writing an answer: {e}");
+        return;
     }
+    if let Err(e) = http::finish(&mut s) {
+        eprintln!("workstation-helper: ending a connection: {e}");
+    }
+}
+
+/// Past the cap: a short 503, then the same orderly end as any answer, on a thread of its own so the accept loop never waits. At most
+/// `MAX_REFUSING` of these run; a flood past that is closed at once, unanswered.
+fn refuse(mut s: TcpStream, refusing: &Arc<AtomicUsize>) {
+    if refusing.fetch_add(1, Ordering::SeqCst) >= MAX_REFUSING {
+        refusing.fetch_sub(1, Ordering::SeqCst);
+        return; // the flood past the refusal cap: closed unanswered
+    }
+    let refusing = refusing.clone();
+    std::thread::spawn(move || {
+        let r = Resp::text(503, "workstation-helper: too many connections; try again");
+        let sent = s.set_write_timeout(Some(http::DEADLINE)).and_then(|()| http::write(&mut s, &r)).and_then(|()| http::finish(&mut s));
+        if let Err(e) = sent {
+            eprintln!("workstation-helper: refusing a connection: {e}");
+        }
+        refusing.fetch_sub(1, Ordering::SeqCst);
+    });
 }
 
 /// Binds the port, non-blocking and (on Windows) not inherited.
 fn listen(bind: &str) -> Result<TcpListener, String> {
-    let l = TcpListener::bind(bind).map_err(|e| e.to_string())?;
+    ready(TcpListener::bind(bind).map_err(|e| e.to_string())?)
+}
+
+/// Makes a bound listener non-blocking and (on Windows) not inherited.
+fn ready(l: TcpListener) -> Result<TcpListener, String> {
     l.set_nonblocking(true).map_err(|e| e.to_string())?;
     #[cfg(windows)]
     crate::win::no_inherit(&l)?;
@@ -98,10 +127,17 @@ fn listen(bind: &str) -> Result<TcpListener, String> {
 
 /// Runs until `stop` returns true (tests) or forever. `bind` is the address to listen on while Linux is down.
 pub fn run<P: Platform>(h: &mut Helper<P>, bind: &str, stop: &dyn Fn() -> bool) {
+    run_on(h, None, bind, stop)
+}
+
+/// `run`, with a listener that is already bound (tests: a port found free and bound later can be taken in between). The loop takes
+/// it the first time the helper holds the port; later holds bind `bind` again.
+pub fn run_on<P: Platform>(h: &mut Helper<P>, mut first: Option<TcpListener>, bind: &str, stop: &dyn Fn() -> bool) {
     let (to_loop, jobs): (Sender<Job>, Receiver<Job>) = channel();
     let mut listener: Option<TcpListener> = None;
     let conns: Conns = Arc::new(Mutex::new(HashMap::new()));
     let mut next_id: u64 = 0;
+    let refusing = Arc::new(AtomicUsize::new(0));
     let mut next_tick = Instant::now();
     while !stop() {
         if Instant::now() >= next_tick {
@@ -109,7 +145,10 @@ pub fn run<P: Platform>(h: &mut Helper<P>, bind: &str, stop: &dyn Fn() -> bool) 
             let n = h.now();
             let hold = h.tick(n);
             match (hold, listener.is_some()) {
-                (true, false) => match listen(bind) {
+                (true, false) => match match first.take() {
+                    Some(l) => ready(l),
+                    None => listen(bind),
+                } {
                     Ok(l) => {
                         h.clear_problem();
                         listener = Some(l);
@@ -133,7 +172,8 @@ pub fn run<P: Platform>(h: &mut Helper<P>, bind: &str, stop: &dyn Fn() -> bool) 
                         }
                         let mut open = lock(&conns);
                         if open.len() >= MAX_CONN {
-                            drop(s); // over the cap: closed unread
+                            drop(open);
+                            refuse(s, &refusing); // over the cap: a 503, then closed
                             continue;
                         }
                         let second = match s.try_clone() {
@@ -192,8 +232,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    /// A listener bound now and kept: no other test can take its port before the server uses it.
+    fn bound() -> (std::net::TcpListener, u16) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = l.local_addr().unwrap().port();
+        (l, p)
     }
 
     fn send(port: u16, raw: &str) -> Result<String, std::io::Error> {
@@ -230,14 +273,14 @@ mod tests {
 
     #[test]
     fn whole_flow_over_tcp() {
-        let port = free_port();
+        let (l, port) = bound();
         let h = Arc::new(Mutex::new(Some(Helper::new(Fake { start_works: true, ..Fake::default() }, Record::memory(), port))));
         let stop = Arc::new(AtomicBool::new(false));
         let (h2, stop2) = (h.clone(), stop.clone());
         let t = std::thread::spawn(move || {
             let mut helper = h2.lock().unwrap().take().unwrap();
             helper.settle = 0; // the real clock: no minute's wait
-            crate::serve::run(&mut helper, &format!("127.0.0.1:{port}"), &|| stop2.load(Ordering::SeqCst));
+            crate::serve::run_on(&mut helper, Some(l), &format!("127.0.0.1:{port}"), &|| stop2.load(Ordering::SeqCst));
             *h2.lock().unwrap() = Some(helper);
         });
         let host = format!("127.0.0.1:{port}");
@@ -275,14 +318,14 @@ mod tests {
     /// the release, and no Start acted on.
     #[test]
     fn connections_are_closed_with_the_port() {
-        let port = free_port();
+        let (l, port) = bound();
         let up = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let (up2, stop2) = (up.clone(), stop.clone());
         let t = std::thread::spawn(move || {
             let mut helper = Helper::new(Fake { shared_up: Some(up2), ..Fake::default() }, Record::memory(), port);
             helper.settle = 0;
-            crate::serve::run(&mut helper, &format!("127.0.0.1:{port}"), &|| stop2.load(Ordering::SeqCst));
+            crate::serve::run_on(&mut helper, Some(l), &format!("127.0.0.1:{port}"), &|| stop2.load(Ordering::SeqCst));
             helper
         });
         let host = format!("127.0.0.1:{port}");
@@ -300,25 +343,90 @@ mod tests {
     /// Review A5: idle connections past the cap are closed at once, and the page still answers once they go.
     #[test]
     fn connections_past_the_cap_are_closed() {
-        let port = free_port();
+        let (l, port) = bound();
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         let t = std::thread::spawn(move || {
             let mut helper = Helper::new(Fake::default(), Record::memory(), port);
             helper.settle = 0; // the real clock: no minute's wait
-            crate::serve::run(&mut helper, &format!("127.0.0.1:{port}"), &|| stop2.load(Ordering::SeqCst));
+            crate::serve::run_on(&mut helper, Some(l), &format!("127.0.0.1:{port}"), &|| stop2.load(Ordering::SeqCst));
         });
         assert!(wait_for(|| TcpStream::connect(("127.0.0.1", port)).is_ok()));
         // let the probe connection's thread end (it sent nothing: closed by the peer, read ends at once)
         let idle: Vec<TcpStream> = (0..crate::serve::MAX_CONN + 8).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
-        // one of the extra connections must be closed by the helper without an answer (read gives 0 bytes), well before the deadline
+        // an extra connection is answered 503 and closed by the helper
         let mut extra = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        assert_eq!(closed_soon(&mut extra), Ok(()), "an extra connection is closed at once");
+        extra.set_read_timeout(Some(Duration::from_secs(10))).unwrap(); // a bound for a starved loop, not a retry
+        let mut answer = String::new();
+        extra.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 503"), "an extra connection gets a 503 at once: {answer:?}");
         drop(idle);
         let host = format!("127.0.0.1:{port}");
         assert!(wait_for(|| send(port, &format!("GET /winhelp/state HTTP/1.1\r\nHost: {host}\r\n\r\n")).map(|r| r.starts_with("HTTP/1.1 200")).unwrap_or(false)));
         stop.store(true, Ordering::SeqCst);
         t.join().unwrap();
+    }
+
+    /// A helper on a bound listener, serving until the guard drops.
+    struct Served {
+        port: u16,
+        stop: Arc<AtomicBool>,
+        t: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Served {
+        fn start() -> Served {
+            let (l, port) = bound();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop2 = stop.clone();
+            let t = std::thread::spawn(move || {
+                let mut helper = Helper::new(Fake::default(), Record::memory(), port);
+                helper.settle = 0;
+                crate::serve::run_on(&mut helper, Some(l), &format!("127.0.0.1:{port}"), &|| stop2.load(Ordering::SeqCst));
+            });
+            Served { port, stop, t: Some(t) }
+        }
+    }
+
+    impl Drop for Served {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(t) = self.t.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    /// Sends all of `raw` before reading anything, then reads the answer to its end (the client a browser is: it does not read
+    /// while it writes).
+    fn send_then_read(port: u16, raw: &[u8]) -> Result<String, std::io::Error> {
+        let mut s = TcpStream::connect(("127.0.0.1", port))?;
+        s.set_read_timeout(Some(Duration::from_secs(8)))?;
+        s.write_all(raw)?;
+        let mut out = String::new();
+        s.read_to_string(&mut out)?;
+        Ok(out)
+    }
+
+    /// An answer is not turned into a reset by request bytes the server never read: 40 KB follow a complete request, 20 KB past what
+    /// the head reader takes in.
+    #[test]
+    fn an_answer_survives_unread_request_bytes() {
+        let sv = Served::start();
+        let mut raw = format!("GET /winhelp/state HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", sv.port).into_bytes();
+        raw.extend(std::iter::repeat_n(b'x', 40 * 1024));
+        let r = send_then_read(sv.port, &raw).unwrap();
+        assert!(r.starts_with("HTTP/1.1 200"), "{r:?}");
+    }
+
+    /// A request refused for its body (over 4096 bytes) still gets its 400, with the body on its way.
+    #[test]
+    fn a_refused_body_still_gets_its_400() {
+        let sv = Served::start();
+        let mut raw = format!("POST /winhelp/start HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 40000\r\n\r\n", sv.port).into_bytes();
+        raw.extend(std::iter::repeat_n(b'x', 40_000));
+        let r = send_then_read(sv.port, &raw).unwrap();
+        assert!(r.starts_with("HTTP/1.1 400"), "{r:?}");
     }
 
     /// Review 4, 3: an accepted socket is not inherited by a program the helper starts (its wsl.exe).

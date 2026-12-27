@@ -11,6 +11,11 @@ pub const MAX_BODY: usize = 4096;
 pub const MAX_HEAD: usize = 16 * 1024;
 /// The whole request must arrive within this time, however slowly its bytes come.
 pub const DEADLINE: Duration = Duration::from_secs(5);
+/// After an answer is written, at most this many unread request bytes are taken in before the connection closes, so they cannot turn
+/// the answer into a reset (closing a socket with unread bytes sends a reset, which can discard the answer the client has not read).
+pub const LINGER_BYTES: usize = 64 * 1024;
+/// ... and the connection waits at most this long for the client to finish.
+pub const LINGER: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Req {
@@ -141,6 +146,30 @@ pub fn write(stream: &mut TcpStream, r: &Resp) -> std::io::Result<()> {
     stream.write_all(head.as_bytes())?;
     stream.write_all(r.body.as_bytes())?;
     stream.flush()
+}
+
+/// Ends a connection after its answer: closes the write side (the client sees the end of the answer), then reads what the client still
+/// sends until it closes, `LINGER_BYTES` have come or `LINGER` has passed. Ending by the byte or time limit is the design, not a fault.
+pub fn finish(s: &mut TcpStream) -> std::io::Result<()> {
+    s.shutdown(std::net::Shutdown::Write)?;
+    let end = Instant::now() + LINGER;
+    let mut left = LINGER_BYTES;
+    let mut buf = [0u8; 4096];
+    while left > 0 {
+        let wait = end.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            break;
+        }
+        s.set_read_timeout(Some(wait))?;
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => left = left.saturating_sub(n),
+            // fallback: the time limit ends the wait; the answer is already written and the close follows (named in the doc above)
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// Host without its port, lower case, brackets of an IPv6 literal removed.
