@@ -13,6 +13,7 @@ use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static SHADOW: AtomicBool = AtomicBool::new(false);
 
@@ -440,6 +441,20 @@ pub fn all_jobs(state: &State) -> Result<Scan> {
     JobCache::new().scan(state)
 }
 
+/// Identity of a file whose record [`PickCache`] keeps. The change time is in it because a write in place can keep inode, size and
+/// (put back by `cp -p` and the like) modification time; nothing can set the change time back.
+#[derive(Debug, PartialEq, Eq)]
+struct PickKey {
+    ino: u64,
+    mtime_ns: i64,
+    ctime_ns: i64,
+    size: u64,
+}
+
+/// A file changed less than this ago is read again at the next scan: two writes within one tick of the file system's clock can leave
+/// the same [`PickKey`] (the second temp file may get the freed inode). Two seconds covers file systems that keep whole seconds.
+const SETTLE: Duration = Duration::from_secs(2);
+
 /// The records a caller picks, kept parsed from scan to scan: a repeat scan costs one `stat` a file, and only a file that changed is
 /// read and parsed. For a request that wants a few of thousands of records.
 #[derive(Debug)]
@@ -447,13 +462,14 @@ pub struct PickCache {
     pick: fn(&JobRecord) -> bool,
     dir: Option<PathBuf>,
     /// Each file's identity and its record; `None` for one `pick` passed over.
-    files: HashMap<String, (FileKey, Option<JobRecord>)>,
+    files: HashMap<String, (PickKey, Option<JobRecord>)>,
+    settle: Duration,
     reads: u64,
 }
 
 impl PickCache {
     pub fn new(pick: fn(&JobRecord) -> bool) -> Self {
-        PickCache { pick, dir: None, files: HashMap::new(), reads: 0 }
+        PickCache { pick, dir: None, files: HashMap::new(), settle: SETTLE, reads: 0 }
     }
 
     /// How many record files were read so far.
@@ -477,6 +493,9 @@ impl PickCache {
             }
             Err(e) => return Err(Error::io("list", &dir, e)),
         };
+        // taken before the first stat, so an age is never overstated
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| Error::Other(format!("the clock is before 1970: {e}")))?;
+        let settled_before = now.as_nanos() as i64 - self.settle.as_nanos() as i64;
         let mut new = HashMap::with_capacity(self.files.len());
         let mut jobs = Vec::new();
         for e in entries {
@@ -487,7 +506,8 @@ impl PickCache {
             }
             // fallback: a file gone since the listing is no record, as in `all_jobs`
             let Ok(md) = e.metadata() else { continue };
-            let key = (md.ino(), md.mtime() * 1_000_000_000 + md.mtime_nsec(), md.len());
+            let key = PickKey { ino: md.ino(), mtime_ns: md.mtime() * 1_000_000_000 + md.mtime_nsec(), ctime_ns: md.ctime() * 1_000_000_000 + md.ctime_nsec(), size: md.len() };
+            let settled = key.ctime_ns <= settled_before;
             let rec = match self.files.remove(&name) {
                 Some((k, rec)) if k == key => rec,
                 _ => {
@@ -500,7 +520,9 @@ impl PickCache {
                 }
             };
             jobs.extend(rec.clone());
-            new.insert(name, (key, rec));
+            if settled {
+                new.insert(name, (key, rec));
+            }
         }
         self.files = new;
         jobs.sort_by(|a, b| a.submitted().total_cmp(&b.submitted()));
@@ -553,6 +575,7 @@ mod tests {
         put(&rec("c", "done", 3.0));
         fs::write(st.job_path("bad"), "{").unwrap();
         let mut cache = PickCache::new(JobRecord::is_live);
+        cache.settle = Duration::ZERO;
         let ids = |v: Vec<JobRecord>| v.iter().map(|j| j.id().to_string()).collect::<Vec<_>>();
         assert_eq!(ids(cache.scan(&st).unwrap()), ["a", "b"]);
         assert_eq!(cache.reads(), 4);
@@ -563,6 +586,48 @@ mod tests {
         fs::remove_file(st.job_path("a")).unwrap();
         assert_eq!(ids(cache.scan(&st).unwrap()), ["b", "c"]);
         assert_eq!(cache.reads(), 7);
+    }
+
+    #[test]
+    fn a_pick_cache_sees_a_rewrite_that_keeps_inode_size_and_mtime() {
+        let st = State::new(scratch("pick_inplace"));
+        st.ensure_dirs().unwrap();
+        let path = st.job_path("a");
+        fs::write(&path, r#"{"id":"a","state":"running","submitted":1}"#).unwrap();
+        let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+        let mut cache = PickCache::new(JobRecord::is_live);
+        cache.settle = Duration::ZERO;
+        assert_eq!(cache.scan(&st).unwrap()[0].state(), "running");
+        std::thread::sleep(Duration::from_millis(50)); // past one tick of the file system's clock
+        fs::write(&path, r#"{"id":"a","state":"queued_","submitted":1}"#).unwrap();
+        File::options().write(true).open(&path).unwrap().set_times(fs::FileTimes::new().set_modified(mtime)).unwrap();
+        assert_eq!(cache.scan(&st).unwrap().iter().map(|j| j.state().to_string()).collect::<Vec<_>>(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_pick_cache_reads_a_file_changed_just_now_again() {
+        let st = State::new(scratch("pick_fresh"));
+        st.ensure_dirs().unwrap();
+        fs::write(st.job_path("a"), r#"{"id":"a","state":"running","submitted":1}"#).unwrap();
+        let mut cache = PickCache::new(JobRecord::is_live);
+        cache.scan(&st).unwrap();
+        cache.scan(&st).unwrap();
+        assert_eq!(cache.reads(), 2);
+    }
+
+    #[test]
+    fn a_pick_cache_shared_by_threads_gives_each_the_whole_list() {
+        let st = State::new(scratch("pick_threads"));
+        st.ensure_dirs().unwrap();
+        for i in 0..200 {
+            fs::write(st.job_path(&format!("j{i}")), format!(r#"{{"id":"j{i}","state":"running","submitted":{i}}}"#)).unwrap();
+        }
+        let cache = std::sync::Mutex::new(PickCache::new(JobRecord::is_live));
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| assert_eq!(cache.lock().unwrap().scan(&st).unwrap().len(), 200));
+            }
+        });
     }
 
     #[test]
