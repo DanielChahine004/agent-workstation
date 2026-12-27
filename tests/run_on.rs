@@ -1079,6 +1079,8 @@ dropped() { echo 'client_loop: send disconnect: Broken pipe' >&2; exit 255; }
 # what a call that follows the run may meet, and what the call that starts it may meet
 id=$(printf %s "$*" | sed -n 's/^J=\([0-9a-f-]*\); JOB_FOLLOW_ONLY=1;.*/\1/p')
 if [ -n "$id" ]; then
+    # a machine that is slow to answer a follower
+    [ ! -e "$HOME/slow_reach" ] || sleep 4
     [ ! -e "$HOME/drop_reached" ] || { echo "### job-link $id reached" >&2; exit 255; }
     [ ! -e "$HOME/hang_reached" ] || { echo "### job-link $id reached" >&2; exec sleep 1000; }
     # ssh has ended and its output is still coming, for longer than the 5 s a silent pipe is given
@@ -1290,6 +1292,7 @@ fn an_attempt_that_never_answers_is_ended_and_the_next_one_reattaches() {
 #[test]
 fn an_attempt_that_never_answers_does_not_outlast_link_lost_for() {
     let mut fx = Fx::droppable("linkhangcap", "3s");
+    fx.env.push(("JOBRS_TEST_LINK_REACH", "1".into()));
     let id = fx.held_run(&[], "true");
     fx.touch("no_link");
     fx.wait_state(&id, "link-lost");
@@ -1501,6 +1504,10 @@ fn a_start_that_is_never_answered_fails_after_the_short_bound_with_sshs_own_word
     let note = s["note"].as_str().unwrap();
     assert!(note.contains("Broken pipe") && note.contains("not known"), "{s}");
     assert_eq!((s["exit"].as_i64(), events(&s)), (Some(255), vec!["dropped", "gave-up"]), "{s}");
+    let o = fx.job(&["again", &id]);
+    let said = text(&o.stdout);
+    assert!(o.status.success() && said.contains(&format!("grep -lzsxF JOB_RUN_ID={id} /proc/[0-9]*/environ")), "{said}{}", text(&o.stderr));
+    fx.ids.push(said.split_whitespace().next().unwrap().to_string());
 }
 
 /// ssh that never connected started nothing: the job fails at once.
@@ -1538,6 +1545,96 @@ fn a_run_seen_going_after_an_unanswered_start_is_waited_for_past_the_short_bound
     std::thread::sleep(std::time::Duration::from_secs(5));
     assert_eq!(fx.show(&id)["state"], "link-lost");
     fx.link_up();
+    fx.touch("go");
+    fx.wait_state(&id, "done");
+}
+
+/// A job registered before the script said where it is: its follower has only the exit code, which is believed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reattach_of_a_job_from_before_the_marker_lines_is_trusted_by_its_exit_code() {
+    let mut fx = Fx::droppable("oldform", "2s");
+    fx.env.push(("JOBRS_TEST_LINK_START", "2".into()));
+    let id = fx.held_run(&[], "true");
+    fx.touch("no_link");
+    fx.wait_state(&id, "failed");
+    fx.link_up();
+    // On a real machine the run goes on. Here the job's end killed it with the job's other processes, so the test, which is
+    // outside the job, stands one up in its place.
+    let dir = fx.remote.join("w/proj/.job").join(&id);
+    let go = fx.remote.join("go_old");
+    let log = std::fs::File::create(dir.join("log")).unwrap();
+    let script = "echo up; until [ -e \"$1\" ]; do sleep 0.05; done; echo 0 > \"$2\"";
+    let mut run = Command::new("bash").args(["-c", script, "run"]).arg(&go).arg(dir.join("exit")).env("JOB_RUN_ID", &id).stdout(log).spawn().unwrap();
+    std::fs::write(dir.join("pid"), format!("{}\n", run.id())).unwrap();
+    // the stored command as it was before (the script of that time from its `else` on)
+    let file = fx.state.join("jobs").join(format!("{id}.json"));
+    let mut rec: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let cmd = rec["cmd"].as_str().unwrap();
+    let head = &cmd[..cmd.find(r#"P="$(cat "$D/pid")"; else"#).unwrap()];
+    let guard = &head[head.find(r#"[ -z "${JOB_FOLLOW_ONLY-}" ]"#).unwrap()..head.find(r#"mkdir -p "$D"; JOB_RUN_ID"#).unwrap()];
+    let head = head.replace(guard, "").replace(r####"echo "### job-link $J reached" >&2; "####, "");
+    let old = head + r####"else echo "### following the run already started in $D"; fi; tail -n +1 -F --pid="$(cat "$D/pid")" "$D/log" 2>/dev/null || true; if [ -f "$D/exit" ]; then exit "$(cat "$D/exit")"; fi; echo "### the run on this machine ended without writing its exit code ($D/exit): it was killed, or the machine restarted" >&2; exit 125'"####;
+    assert!(!old.contains("job-link"), "{old}");
+    rec["cmd"] = old.into();
+    std::fs::write(&file, serde_json::to_vec(&rec).unwrap()).unwrap();
+    fx.env.retain(|(k, _)| *k != "JOB_LINK_LOST_FOR");
+    fx.env.push(("JOB_LINK_LOST_FOR", "1h".into()));
+    let o = fx.job(&["reattach", &id]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let new = text(&o.stdout).split_whitespace().next().unwrap().to_string();
+    fx.ids.push(new.clone());
+    fx.wait_log(&new, "\nup\n");
+    fx.touch("no_link");
+    fx.wait_state(&new, "link-lost");
+    fx.link_up();
+    // longer than the short bound of an unanswered start
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    std::fs::write(&go, "").unwrap();
+    run.wait().unwrap();
+    let s = fx.wait_state(&new, "done");
+    assert_eq!(s["exit"], 0, "{s}");
+}
+
+/// A sign-in that takes longer than the short bound must not record a run that may be going as failed.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unanswered_start_is_not_timed_out_while_the_vpn_is_down() {
+    let mut fx = Fx::droppable("startvpn", "1h");
+    fx.env.push(("JOBRS_TEST_LINK_START", "2".into()));
+    fx.touch("drop_start");
+    let (o, id) = fx.run(&["--on", "node1", "--project", "proj"], &["until [ -e \"$HOME/go\" ]; do sleep 0.05; done"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let vpn = fx.state.join("vpn.json");
+    let down = || {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+        std::fs::write(&vpn, serde_json::json!({"session": {"up": false, "since": now, "exact": false, "seen": now}, "history": []}).to_string()).unwrap();
+    };
+    down();
+    // the run has started there; only then is the link down for the calls that ask after it
+    fx.wait_file(&fx.remote.join("w/proj/.job").join(&id).join("pid"));
+    fx.touch("no_link");
+    fx.wait_state(&id, "link-lost");
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    down();
+    assert_eq!(fx.show(&id)["state"], "link-lost", "{}", fx.show(&id));
+    fx.link_up();
+    std::fs::remove_file(&vpn).unwrap();
+    fx.touch("go");
+    fx.wait_state(&id, "done");
+}
+
+/// An attempt that starts inside `link_lost_for` has its whole own limit, not what is left of the window.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_last_attempt_inside_the_window_is_not_cut_short() {
+    let mut fx = Fx::droppable("lastfull", "3s");
+    let id = fx.held_run(&[], "true");
+    fx.touch("no_link");
+    fx.wait_state(&id, "link-lost");
+    fx.touch("slow_reach");
+    fx.link_up();
+    fx.wait_state(&id, "running");
     fx.touch("go");
     fx.wait_state(&id, "done");
 }

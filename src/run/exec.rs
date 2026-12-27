@@ -1005,10 +1005,11 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         let run_id = rec.str("reattach_of").unwrap_or(id);
         match linklost::logged(&state.log_path(id), run_id)? {
             linklost::Logged::Not => {}
-            // a command from before the script said where it is never says `reached`: its 255 stands
-            linklost::Logged::Unknown if !rec.str("cmd").is_some_and(|c| c.contains("### job-link")) => {}
+            // a command from before the script said where it is never says `reached`: its 255 stands, unless it is a follower
+            linklost::Logged::Unknown if !rec.str("cmd").is_some_and(on::says_where_it_is) && rec.str("reattach_of").is_none() => {}
             logged @ (linklost::Logged::MayGoOn | linklost::Logged::Unknown) => {
-                let start = if logged == linklost::Logged::Unknown { linklost::Start::Unknown } else { linklost::Start::Seen };
+                // without marker lines nothing can be said of the start: never the short bound of an unanswered one
+                let start = if logged == linklost::Logged::Unknown && rec.str("cmd").is_some_and(on::says_where_it_is) { linklost::Start::Unknown } else { linklost::Start::Seen };
                 let followed = linklost::follow(ctx, id, run_id, &rec, start, &envmap, stop)?;
                 (rc, link_fault) = (followed.rc, followed.fault);
             }

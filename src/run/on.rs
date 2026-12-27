@@ -1298,6 +1298,11 @@ pub fn unfollow(cmd: &str, run_id: &str) -> Option<String> {
     }
 }
 
+/// Whether the script in `cmd` says where it is in `### job-link` lines: one registered before it did has only its exit code.
+pub fn says_where_it_is(cmd: &str) -> bool {
+    cmd.contains(r####"echo "### job-link $J reached""####)
+}
+
 /// A [`follow_command`] that asks for the run's log from byte `from` on.
 pub fn follow_from(cmd: &str, from: u64) -> String {
     cmd.replacen("JOB_FOLLOW_ONLY=1; '", &format!("JOB_FOLLOW_ONLY=1; {LOG_FROM}={from}; '"), 1)

@@ -25,6 +25,8 @@ pub const SSH_ERROR: i64 = 255;
 /// How long a start that got no answer is asked about before the job fails: ssh broke off before the machine's first line, so
 /// the run may or may not have started. `link_lost_for` counts only once the run has been seen started or going.
 pub const START_UNKNOWN_FOR: Duration = Duration::from_secs(180);
+/// What a job's note says when it gave up on a start that got no answer (`job again` looks for it).
+pub const START_NOT_KNOWN: &str = "whether the run started there is not known";
 /// Events kept in a record.
 const KEEP_EVENTS: usize = 50;
 
@@ -267,8 +269,6 @@ struct Follow<'a, 'c> {
     run_id: &'a str,
     on: &'a str,
     link: LinkRecord,
-    /// Seconds after `link.dropped_at` at which the job gives up.
-    give_up_s: f64,
 }
 
 impl Follow<'_, '_> {
@@ -330,10 +330,11 @@ impl Follow<'_, '_> {
         let (mut early_out, mut early_err) = (Vec::new(), Vec::new());
         let (mut line, mut end, mut running) = (Vec::new(), None, false);
         let mut exited: Option<(i64, Instant)> = None;
-        // until the machine answers, the attempt has `link_reach`, and no longer than is left before the job gives up
+        // until the machine answers, the attempt has `link_reach`, however little is left of the window it started in
         let started = Instant::now();
-        let left = self.give_up_s - (when::now() - self.link.dropped_at);
-        let limit = if left > 0.0 { self.ctx.cfg.link_reach.min(Duration::from_secs_f64(left)) } else { self.ctx.cfg.link_reach };
+        let limit = self.ctx.cfg.link_reach;
+        // a script without marker lines answers by its output, and says how the run ended by its exit code
+        let marks = on::says_where_it_is(cmd);
         let (mut heard, mut timed_out) = (Instant::now(), false);
         loop {
             let got = rx.recv_timeout(self.ctx.timing.child_poll);
@@ -361,12 +362,19 @@ impl Follow<'_, '_> {
                     (None, Pipe::Out) => early_out.extend_from_slice(chunk),
                     (None, Pipe::Err) => early_err.extend_from_slice(chunk),
                 }
+                if !marks && sink.is_none() && (*pipe == Pipe::Out || news.contains(&Said::NotFound)) {
+                    answered = true;
+                }
                 if answered && sink.is_none() {
                     self.line(&format!("reattach attempt {n} to {} reached it; the run's log follows from where it stopped", self.on))?;
                     let mut s = Sink { path: log_path.clone(), file: open_append(&log_path)?, same: 0, tail: Vec::new() };
                     s.put(&early_err)?;
                     s.run_bytes(seam, &early_out)?;
                     sink = Some(s);
+                }
+                if !marks && *pipe == Pipe::Out && !running {
+                    running = true;
+                    self.mark(Some(What::Reattached), Some(JobState::Running))?;
                 }
                 for s in news {
                     match s {
@@ -404,6 +412,8 @@ impl Follow<'_, '_> {
                         Attempt::Stopped
                     } else if let Some(end) = end {
                         end
+                    } else if !marks && sink.is_some() && rc != SSH_ERROR && !timed_out {
+                        Attempt::Ended(rc)
                     } else {
                         let text = String::from_utf8_lossy(&early_err);
                         // fallback: a command that printed nothing is named by its exit code alone
@@ -458,12 +468,11 @@ pub fn follow(ctx: &Ctx, id: &str, run_id: &str, rec: &JobRecord, start: Start, 
     let mut start = start;
     // what ssh said as it broke off, for a job that ends without ever hearing from the machine
     let said_by_ssh = last_words(&ctx.state.log_path(id))?;
+    // an unanswered start has this many attempts with the link not down: the time the VPN is down does not count
     let short = ctx.cfg.link_start.min(lost_for.limit);
-    let give_up = |start: Start| match start {
-        Start::Seen => lost_for.limit,
-        Start::Unknown => short,
-    };
-    let mut f = Follow { ctx, id, run_id, on: on_name, link: LinkRecord::default(), give_up_s: give_up(start).as_secs_f64() };
+    let most = (short.as_secs_f64() / ctx.cfg.link_retry.as_secs_f64()).ceil().max(1.0) as u32;
+    let mut tried = 0;
+    let mut f = Follow { ctx, id, run_id, on: on_name, link: LinkRecord::default() };
     f.drop_now(match start {
         Start::Seen => "the run there goes on and will be followed again",
         Start::Unknown => "before the machine answered: it will be asked whether the run started",
@@ -474,8 +483,7 @@ pub fn follow(ctx: &Ctx, id: &str, run_id: &str, rec: &JobRecord, start: Start, 
         if stop.is_set() {
             return Ok(Followed { rc: SSH_ERROR, fault: None });
         }
-        f.give_up_s = give_up(start).as_secs_f64();
-        let over = when::now() - f.link.dropped_at > f.give_up_s;
+        let over = when::now() - f.link.dropped_at > lost_for.limit.as_secs_f64();
         // the machine is asked once more before giving up, whatever the VPN reading says
         if Instant::now() < next && !over {
             std::thread::sleep(ctx.timing.child_poll);
@@ -490,11 +498,11 @@ pub fn follow(ctx: &Ctx, id: &str, run_id: &str, rec: &JobRecord, start: Start, 
             continue;
         }
         vpn_down = false;
+        tried += u32::from(link_at(ctx.state.dir(), when::now()) != Link::Down);
         let fault = |why: String| Followed { rc: crate::core::record::JOB_FAULT_EXIT, fault: Some(why) };
         let (came, running) = f.attempt(&cmd, cwd, env, &mut seam, stop)?;
         if running {
             start = Start::Seen;
-            f.give_up_s = give_up(start).as_secs_f64();
         }
         match came {
             Attempt::Open(why) => {
@@ -502,11 +510,11 @@ pub fn follow(ctx: &Ctx, id: &str, run_id: &str, rec: &JobRecord, start: Start, 
                 // the clock starts again only from a time the run was seen going
                 if running {
                     f.drop_now("the run there goes on and will be followed again")?;
-                } else if over || when::now() - f.link.dropped_at >= f.give_up_s {
+                } else if over || when::now() - f.link.dropped_at >= lost_for.limit.as_secs_f64() || (start == Start::Unknown && tried >= most) {
                     f.mark(Some(What::GaveUp), None)?;
                     let why = match start {
                         Start::Seen => format!("link lost for {}; the run may still be going on {on_name}: job reattach {id}", lost_for.text),
-                        Start::Unknown => format!("{said_by_ssh}; no answer from {on_name} in {:.0} s, so whether the run started there is not known: job reattach {id}", short.as_secs_f64()),
+                        Start::Unknown => format!("{said_by_ssh}; no answer from {on_name} in {tried} attempts, so {START_NOT_KNOWN}: job reattach {id}"),
                     };
                     return Ok(Followed { rc: SSH_ERROR, fault: Some(why) });
                 }
@@ -571,7 +579,7 @@ pub fn fetch(ctx: &Ctx, id: &str, rec: &JobRecord, exit: i64, state: &str, note:
                 // fallback: a job whose link never dropped before has no link record yet
                 let link = LinkRecord::of(&ctx.state.read_job(id)?)?.unwrap_or_default();
                 let on_name = rec.str("on").ok_or_else(|| Error::Record(format!("{id}: record has no `on`")))?;
-                let mut f = Follow { ctx, id, run_id: id, on: on_name, link, give_up_s: lost_for.limit.as_secs_f64() };
+                let mut f = Follow { ctx, id, run_id: id, on: on_name, link };
                 f.link.run_exit = Some(exit);
                 f.drop_now(&format!("the run ended with exit {exit}; its files will be fetched once the link is back"))?;
                 f

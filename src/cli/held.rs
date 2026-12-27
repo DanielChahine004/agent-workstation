@@ -480,6 +480,12 @@ pub fn again_job(ctx: &Ctx, id: &str, again: Again, notes: &mut Vec<String>) -> 
     if src.is_live() {
         return Ok((false, format!("{id} is still {}", src.state())));
     }
+    // a second copy beside a run that did start would be two runs: say how to look, and go on
+    if again == Again::Rerun && src.str("note").is_some_and(|n| n.contains(crate::run::linklost::START_NOT_KNOWN)) {
+        // fallback: a follower's run has the ID of the job it followed; a cluster job's record has `on`
+        let (run, on) = (src.str("reattach_of").unwrap_or(id), src.str("on").unwrap_or("?"));
+        notes.push(format!("warning: whether {id} started on {on} is not known; check there first: grep -lzsxF JOB_RUN_ID={run} /proc/[0-9]*/environ (a line: it is still running; job reattach {id} follows it)"));
+    }
     if src.bool("score") == Some(true) {
         if let Some(why) = scoring_inside_job(ctx)? {
             return Ok((false, why));
