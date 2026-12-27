@@ -111,6 +111,17 @@ pub struct Record {
     entries: Vec<Entry>,
 }
 
+/// A line an earlier build wrote with the system's own error text (`Start Linux failed: ...` with more than a reason class, or any text
+/// holding "(os error") as the line a client may be served: its reason class (`other error` when none matches). None: the line is fine.
+fn without_os_text(detail: &str) -> Option<String> {
+    const CLASSES: [&str; 4] = ["Windows refused the start", "wsl.exe not found", "timed out", "other error"];
+    const START: &str = "Start Linux failed: ";
+    if let Some(rest) = detail.strip_prefix(START) {
+        return (!CLASSES.contains(&rest)).then(|| format!("{START}{}", crate::helper::reason_class(rest)));
+    }
+    detail.contains("(os error").then(|| crate::helper::reason_class(detail).to_string())
+}
+
 impl Record {
     /// In memory only (tests).
     pub fn memory() -> Record {
@@ -149,13 +160,24 @@ impl Record {
             Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
         };
         let mut r = Record { path: Some(path), entries };
+        let mut changed = false;
+        for e in &mut r.entries {
+            if let Some(d) = without_os_text(&e.detail) {
+                e.detail = d;
+                changed = true;
+            }
+        }
         if r.entries.len() > 2 * KEEP {
             r.entries.drain(..r.entries.len() - KEEP);
+            changed = true;
+        }
+        if changed {
             r.rewrite()?;
         }
         Ok(r)
     }
 
+    /// Writes the whole record to a new file and renames it over the old.
     fn rewrite(&self) -> Result<(), String> {
         let Some(path) = &self.path else { return Ok(()) };
         let text: String = self.entries.iter().map(|e| format!("{}\t{}\t{}\n", e.at, e.kind.name(), e.detail)).collect();
@@ -242,6 +264,33 @@ mod tests {
         assert!(dir.join("record.tsv.damaged-30").exists());
         r.add(31, Kind::LinuxUp, "").unwrap();
         assert_eq!(Record::open(p).unwrap().all().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Confirming pass 2: lines an earlier build wrote with OS error text are cut to their reason class when the file is read, and the
+    /// file is rewritten, so no served line holds OS text.
+    #[test]
+    fn old_lines_with_os_text_are_cut_to_their_class_at_start() {
+        let dir = scratch("oldtext");
+        let p = dir.join("record.tsv");
+        std::fs::write(
+            &p,
+            "10\tproblem\tStart Linux failed: cannot start C:\\WINDOWS\\System32\\wsl.exe: Access is denied. (os error 5)\n\
+             11\tproblem\tStart Linux failed: wsl.exe cannot be started (test)\n\
+             12\tproblem\tStart Linux failed: timed out\n\
+             13\tproblem\tcannot tell whether Linux runs (Access is denied. (os error 5)); the page is not shown\n\
+             14\tlinux-up\t\n",
+        )
+        .unwrap();
+        let r = Record::open(p.clone()).unwrap();
+        let t: Vec<String> = r.all().iter().map(|e| e.text()).collect();
+        assert_eq!(t[0], "Start Linux failed: Windows refused the start");
+        assert_eq!(t[1], "Start Linux failed: other error");
+        assert_eq!(t[2], "Start Linux failed: timed out", "a bare class stays");
+        assert_eq!(t[3], "Windows refused the start", "any other line with OS text becomes its class");
+        let file = std::fs::read_to_string(&p).unwrap();
+        assert!(!file.contains("os error") && !file.contains("System32"), "the file itself is rewritten: {file}");
+        assert!(!dir.join("record.tsv.new").exists(), "written atomically, nothing left beside");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

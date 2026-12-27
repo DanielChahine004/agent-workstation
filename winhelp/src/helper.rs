@@ -482,7 +482,7 @@ pub mod tests {
         };
         assert_eq!(ask("100.64.1.2", true), "Start asked from 100.64.1.2 (as the request claimed)");
         assert_eq!(ask("100.64.1.2", false), "Start asked over the private network (Tailscale)", "not from loopback: not read");
-        assert_eq!(ask("<b>x</b>", true), "Start asked over the private network (Tailscale)", "not an IP address: not recorded");
+        assert_eq!(ask("<b>x</b>", true), "Start asked through a Tailscale name (as the request claimed)", "not an IP address: not recorded");
     }
 
     /// Page fix 1: Linux seen up and then down gives "stopped at" the first Down read; Linux down at the helper's first proof gives "before".
@@ -522,7 +522,7 @@ pub mod tests {
         h.problem(951_782_400, "a <problem>", "full text");
         let Outcome::Answer(r) = h.answer(at(30), &get("/winhelp/record", "localhost:8765")) else { panic!() };
         assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"));
-        assert!(r.body.contains(r#"href="/winhelp/""#) && r.body.contains("a &lt;problem&gt;"), "{}", r.body);
+        assert!(r.body.contains(r#"href="/" class="back""#) && r.body.contains("a &lt;problem&gt;"), "{}", r.body);
         assert!(!r.body.contains("951782400\t"), "{}", r.body);
     }
 

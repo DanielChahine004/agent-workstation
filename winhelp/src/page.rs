@@ -300,7 +300,7 @@ pub fn record_page(entries: &[Entry]) -> String {
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Record · Workstation</title><style>{STYLE}</style></head>
 <body><main>
-<a href="/winhelp/" class="back">← Back</a>
+<a href="/" class="back">← Back</a>
 <h1>Record</h1>
 <p class="sub">Windows helper {ver}. Newest entry last; older ones are dropped. Times are your local time.</p>
 <section class="card"><ul class="rec">{rows}</ul></section>
@@ -484,8 +484,9 @@ mod tests {
         let p = record_page(&es);
         assert!(p.contains(r#"<meta name="viewport" content="width=device-width,initial-scale=1">"#), "{p}");
         assert!(p.contains("prefers-color-scheme:dark") && p.contains("overflow-wrap:anywhere"), "{p}");
-        let back = p.find(r#"href="/winhelp/""#).expect("a Back link");
-        assert!(p[back..].starts_with(r#"href="/winhelp/" class="back">"#) && back < p.find("<li").unwrap(), "{p}");
+        let back = p.find(r#"href="/""#).expect("a Back link to /, which is the dashboard once Linux is up");
+        assert!(!p.contains(r#"href="/winhelp/""#), "no link to a page that is gone once Linux is up: {p}");
+        assert!(p[back..].starts_with(r#"href="/" class="back">"#) && back < p.find("<li").unwrap(), "{p}");
         assert!(p.contains(r#"data-t="951782400""#), "times are formatted in the browser");
         assert!(p.contains("2000-02-29 00:00 UTC"), "the no-script text is UTC date and time, not seconds: {p}");
         assert!(!p.contains(">951782400<"), "no epoch seconds on show: {p}");

@@ -557,7 +557,7 @@ mod tests {
         let mut got = String::new();
         s.read_to_string(&mut got).unwrap();
         assert!(got.starts_with("HTTP/1.1 400"), "{got:?}");
-        assert!(got.contains("Back to the start page") && got.contains(r#"href="/winhelp/""#), "{got:?}");
+        assert!(got.contains("Back to the start page") && got.contains(r#"href="/""#) && !got.contains(r#"href="/winhelp/""#), "{got:?}");
         for bad in ["os error", "workstation-helper:", "reading the request", "timed out", "deadline", "10060"] {
             assert!(!got.contains(bad), "{bad:?} reached the client: {got:?}");
         }

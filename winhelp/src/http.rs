@@ -99,7 +99,7 @@ impl std::fmt::Display for ReadErr {
 
 /// The answer to a request that cannot be served: short, plain, no internal text, a way back.
 pub const BAD_PAGE: &str = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Workstation</title></head>\
-<body style=\"font:16px system-ui,sans-serif;padding:24px\"><p>That request could not be read.</p><p><a href=\"/winhelp/\" style=\"display:inline-block;padding:12px 0\">Back to the start page</a></p></body></html>";
+<body style=\"font:16px system-ui,sans-serif;padding:24px\"><p>That request could not be read.</p><p><a href=\"/\" style=\"display:inline-block;padding:12px 0\">Back to the start page</a></p></body></html>";
 
 /// Reads one request: at most `MAX_HEAD + MAX_BODY` bytes, all within `request` of the first byte; `IDLE` is waited for that byte.
 pub fn read(stream: &TcpStream, request: Duration) -> Result<Req, ReadErr> {
@@ -259,7 +259,9 @@ pub fn via(req: &Req) -> String {
     }
     match claimed_address(req) {
         Some(ip) => format!("from {ip} (as the request claimed)"),
-        // fallback: no usable client address came with the request; the record names the network only
+        // fallback: no usable client address came with the request; the record names the Host the request claimed
+        None if req.peer_loopback => "through a Tailscale name (as the request claimed)".into(),
+        // fallback: a peer that is not local; nothing in the request is trusted, the record names the network only
         None => "over the private network (Tailscale)".into(),
     }
 }
@@ -347,7 +349,8 @@ mod tests {
         assert_eq!(ask(ts, &["fd7a:115c::1"], true), "from fd7a:115c::1 (as the request claimed)", "a real v6 stays");
         assert_eq!(ask("localhost:8765", &["100.64.1.2"], true), "from this PC", "Host localhost: ignored");
         assert_eq!(ask(ts, &["100.64.1.2"], false), "over the private network (Tailscale)", "not a loopback peer");
-        assert_eq!(ask(ts, &["100.64.1.2, <b>x</b>"], true), "over the private network (Tailscale)", "last value not an address");
+        assert_eq!(ask(ts, &["100.64.1.2, <b>x</b>"], true), "through a Tailscale name (as the request claimed)", "last value not an address");
+        assert_eq!(ask(ts, &[], true), "through a Tailscale name (as the request claimed)", "no header at all");
     }
 
     #[test]
