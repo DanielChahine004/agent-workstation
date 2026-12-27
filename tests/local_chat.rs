@@ -204,6 +204,12 @@ fn the_state_and_last_sign_come_from_the_agents_process() {
     assert_eq!(c["silent"], false);
     std::fs::write(&beat, format!("{}", now() - 100.0)).unwrap();
     assert_eq!(fx.chat()["silent"], true);
+    // the card and the Map tile read the same silence from the status sample
+    let t0 = Instant::now();
+    while !fx.get("/api/status").1["agents"].as_array().unwrap().iter().any(|a| a["id"] == ME && a["silent"] == true) {
+        assert!(t0.elapsed() < Duration::from_secs(30), "the status never says the session is silent");
+        std::thread::sleep(Duration::from_millis(200));
+    }
     std::fs::remove_file(&beat).unwrap();
     let c = fx.chat();
     assert_eq!((c["sign_s"].clone(), c["silent"].clone()), (Value::Null, json!(false)), "no record is not silence: {c}");
@@ -218,14 +224,16 @@ fn a_question_is_listed_with_its_options_and_a_tapped_answer_reads_as_queued() {
         return;
     }
     let fx = Fx::new("lc_question", "waiting");
-    let ask = call("q1", "AskUserQuestion", json!({"questions": [{"question": "Which file?", "header": "", "multiSelect": false, "options": [{"label": "a.py"}, {"label": "b.py"}]}]}));
+    // longer than the 400 characters the card keeps of a question: the chat shows it whole and must still be able to answer it
+    let long = format!("Which file? {}", "The two limits differ. ".repeat(30));
+    let ask = call("q1", "AskUserQuestion", json!({"questions": [{"question": long, "header": "", "multiSelect": false, "options": [{"label": "a.py"}, {"label": "b.py"}]}]}));
     let p = fx.local.join(format!("projects/-srv-demo/{ME}.jsonl"));
     // the dashboard lists only a question asked since the session's process started
     std::fs::write(&p, format!("{}{}", transcript(), line("assistant", &jiff::Timestamp::now().to_string(), ask))).unwrap();
     let c = fx.chat();
     assert_eq!(c["state"], "waiting");
     let q = c["items"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!((q["kind"].as_str(), q["id"].as_str(), q["text"].as_str()), (Some("question"), Some("q1"), Some("Which file?")), "{c}");
+    assert_eq!((q["kind"].as_str(), q["id"].as_str(), q["text"].as_str()), (Some("question"), Some("q1"), Some(long.as_str())), "{c}");
     assert_eq!(q["options"], json!(["a.py", "b.py"]));
     assert_eq!(q["answer"], Value::Null);
     // the answer route knows a question once the dashboard's sample lists it: until then the page must not offer the tap
@@ -234,7 +242,9 @@ fn a_question_is_listed_with_its_options_and_a_tapped_answer_reads_as_queued() {
         assert!(t0.elapsed() < Duration::from_secs(30), "never answerable");
         std::thread::sleep(Duration::from_millis(200));
     }
-    let (code, v) = fx.post("/api/voice-question/q1/answer", &json!({"session": ME, "answers": {"Which file?": "a.py"}}).to_string());
+    // the page names the question by the key the chat gives with it
+    let key = fx.chat()["items"].as_array().unwrap().last().unwrap()["key"].as_str().unwrap_or(&long).to_string();
+    let (code, v) = fx.post("/api/voice-question/q1/answer", &json!({"session": ME, "answers": {key: "a.py"}}).to_string());
     assert_eq!(code, 200, "offered means it is taken: {v}");
     let c = fx.chat();
     assert_eq!(c["items"].as_array().unwrap().last().unwrap()["answer"], json!({"text": "a.py", "taken": false}), "{c}");

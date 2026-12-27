@@ -109,6 +109,20 @@ pub(crate) fn from_peer(text: &str) -> Option<(&str, &str)> {
     Some((from, rest.split_once('\n')?.1))
 }
 
+/// A sign of life older than this is silence: the agent writes one every `local_agent::BEAT`.
+pub(crate) const SILENT_S: f64 = 30.0;
+
+/// When the local session `sid` last gave a sign of life; none when it records none.
+pub(crate) fn last_sign(home: &Path, sid: &str) -> Result<Option<f64>> {
+    let p = home.join("alive").join(sid);
+    match std::fs::read_to_string(&p) {
+        // fallback: a sign caught half-written is none for one poll
+        Ok(t) => Ok(t.trim().parse().ok()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None), // an agent from before signs were written
+        Err(e) => Err(Error::Other(format!("cannot read {}: {e}", p.display()))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

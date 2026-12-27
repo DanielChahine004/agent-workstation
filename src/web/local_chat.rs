@@ -13,8 +13,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// A sign of life older than this is silence: the agent writes one every [`local_agent::BEAT`].
-const SILENT_S: f64 = 30.0;
 /// A tool's input or result longer than this is cut, and says by how much.
 const CLIP: usize = 4000;
 /// How long `end` waits to see the process gone.
@@ -316,9 +314,14 @@ fn chat(app: &Arc<App>, home: &Path, sid: &str) -> Result<Value> {
     let mut read = items(&lines(&path)?, &path, &agents)?;
     let queued = inbox(home, sid, &mut read, &agents)?;
     // the answer route takes only a question the dashboard's sample lists, which can lag this transcript by a few seconds
-    let listed: Vec<&str> = agents.iter().filter(|a| a["id"] == sid).flat_map(|a| a["asks"].as_array().into_iter().flatten()).filter_map(|x| x["id"].as_str()).collect(); // fallback: a session the sample does not list asks nothing
+    // (`key`: the question as the sample holds it, cut when long; the route knows it by that text, not by the whole one)
+    let asks: Vec<&Value> = agents.iter().filter(|a| a["id"] == sid).flat_map(|a| a["asks"].as_array().into_iter().flatten()).collect(); // fallback: a session the sample does not list asks nothing
     for q in read.items.iter_mut().filter(|i| i["kind"] == "question") {
-        q["answerable"] = json!(q["id"].as_str().is_some_and(|id| listed.contains(&id)));
+        let listed = asks.iter().find(|x| q["id"].is_string() && x["id"] == q["id"]);
+        q["answerable"] = json!(listed.is_some());
+        if let Some(x) = listed {
+            q["key"] = x["questions"][0]["question"].clone();
+        }
     }
     let reg = registry(home, sid)?;
     let now = crate::core::when::now();
@@ -333,18 +336,12 @@ fn chat(app: &Arc<App>, home: &Path, sid: &str) -> Result<Value> {
     };
     let name = reg.as_ref().and_then(|r| r["name"].as_str()).map(String::from).or_else(|| agents.iter().find(|a| a["id"] == sid).and_then(|a| a["name"].as_str()).map(String::from));
     let model = reg.as_ref().and_then(|r| r["model"].as_str()).map(String::from).or_else(|| read.model.clone());
-    let beat_path = home.join("alive").join(sid);
-    let beat: Option<f64> = match std::fs::read_to_string(&beat_path) {
-        // fallback: a sign caught half-written is none for one poll
-        Ok(t) => t.trim().parse().ok(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None, // an agent from before signs were written
-        Err(e) => return Err(Error::Other(format!("cannot read {}: {e}", beat_path.display()))),
-    };
+    let beat = provider::last_sign(home, sid)?;
     let sign = beat.filter(|_| state != State::Ended).map(|b| (now - b).max(0.0));
     let since = reg.as_ref().and_then(|r| r["statusUpdatedAt"].as_f64()).map(|ms| ms / 1000.0);
     let working = (state == State::Working).then(|| (now - since.into_iter().chain(read.last_t).fold(0.0, f64::max)).max(0.0));
     Ok(json!({"sid": sid, "name": name, "model": model.map(|m| model_name(&m)), "state": state.word(),
-              "working_s": working.map(|s| s as u64), "sign_s": sign.map(|s| s as u64), "silent": sign.is_some_and(|s| s > SILENT_S),
+              "working_s": working.map(|s| s as u64), "sign_s": sign.map(|s| s as u64), "silent": sign.is_some_and(|s| s > provider::SILENT_S),
               "items": read.items, "queued": queued}))
 }
 

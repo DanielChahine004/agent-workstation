@@ -1314,6 +1314,19 @@ impl Agents {
                 r["asked_from"] = json!(name);
             }
         }
+        // a local agent that has stopped giving signs of life says so wherever its state is shown
+        let home = super::provider::local_home(self.state.dir());
+        for r in all.iter_mut().filter(|r| r["entrypoint"] == "local-agent" && r["closed"] != true) {
+            let sid = r["id"].as_str().unwrap_or(""); // fallback: a record with no id has no sign file
+            match super::provider::last_sign(&home, sid) {
+                Ok(t) => {
+                    if t.is_some_and(|t| now - t > super::provider::SILENT_S) {
+                        r["silent"] = json!(true);
+                    }
+                }
+                Err(e) => r["error"] = json!(e.to_string()),
+            }
+        }
         g.out = Some((all, coll));
         self.meta.lock().expect("meta lock").known = g.sess.iter().map(|(k, _)| k.clone()).collect();
         g.repl_pub = Self::resolve_repl(g);
