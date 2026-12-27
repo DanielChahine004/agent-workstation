@@ -9,6 +9,11 @@ use std::time::Instant;
 /// How long after a Start request Linux has to come up before the helper says it did not; the port stays free meanwhile.
 pub const START_WAIT: u64 = 60;
 
+/// After Linux comes up following a Start request, the helper keeps the port this many seconds, answering "handing over", before it
+/// frees it: more than two polls of the page, so the page sees the word before the address changes hands. The dashboard needs far
+/// longer than this to start, so WSL's forwarding still gets the port first.
+pub const HANDOVER: u64 = 4;
+
 /// For this long after the helper starts, and after a failed Start, it never holds the port, so WSL takes it first (reviews 3, 4).
 pub const SETTLE: u64 = 60;
 
@@ -21,7 +26,7 @@ pub enum Action {
 /// What the serving loop must do with a request: answer it now, or first close the port and then run the action.
 pub enum Outcome {
     Answer(Resp),
-    Act(Action, &'static str),
+    Act(Action, String),
 }
 
 pub struct Helper<P: Platform> {
@@ -37,8 +42,10 @@ pub struct Helper<P: Platform> {
     since_before: bool,
     /// The wall time of the first Down read in the present run of them.
     first_down: Option<UnixSecs>,
-    /// Set by a Start request: until then the port stays free and a coming-up is ours.
+    /// Set by a Start request: until then a coming-up is ours. The port stays held while it runs.
     starting_until: Option<Mono>,
+    /// Set when Linux comes up after a Start request: until then the helper answers "handing over", then frees the port.
+    handover_until: Option<Mono>,
     /// The last problem recorded, so a lasting one is recorded once.
     last_problem: Option<String>,
     /// When the settling time began: the helper's start (`begin`, or the first `tick`), or the last failed Start.
@@ -65,6 +72,7 @@ impl<P: Platform> Helper<P> {
             since_before: false,
             first_down: None,
             starting_until: None,
+            handover_until: None,
             last_problem: None,
             settle_from: None,
             down_reads: 0,
@@ -149,6 +157,7 @@ impl<P: Platform> Helper<P> {
             (Some(Linux::Down), Linux::Up) => {
                 if self.starting_until.take().is_some() {
                     self.note(now.wall, Kind::LinuxUp, "");
+                    self.handover_until = Some(now.mono.plus(HANDOVER));
                 } else {
                     let who = self.platform.recent_starters().join(", ");
                     self.note(now.wall, Kind::StartedElsewhere, &who);
@@ -168,15 +177,21 @@ impl<P: Platform> Helper<P> {
                 return false;
             }
         }
-        l == Linux::Down && self.starting_until.is_none()
+        // Down: held, for the page and while a Start runs. Up: held only through the hand-over after a Start (then freed).
+        l == Linux::Down || self.handing_over(now.mono)
+    }
+
+    /// Linux is up after a Start request and the port is about to be freed.
+    pub fn handing_over(&self, mono: Mono) -> bool {
+        self.handover_until.is_some_and(|u| mono < u)
     }
 
     /// Runs an action. The serving loop has closed the port and the other connections before this.
-    pub fn act(&mut self, now: Now, a: Action, via: &str) -> Resp {
+    pub fn act(&mut self, now: Now, a: Action, via: impl AsRef<str>) -> Resp {
+        let via = via.as_ref();
         match a {
             Action::StartLinux => {
                 self.note(now.wall, Kind::StartRequested, via);
-                self.held = false;
                 match self.platform.start_linux() {
                     Ok(said) => {
                         if let Some(s) = said {
@@ -189,11 +204,14 @@ impl<P: Platform> Helper<P> {
                     }
                     Err(e) => {
                         self.note(now.wall, Kind::Problem, &format!("Start Linux failed: {e}"));
+                        self.held = false;
+                        eprintln!("workstation-helper: Start Linux failed: {e}");
                         // review 5, 2: as after a start that did not bring Linux up, the page returns only on fresh proof
                         self.settle_from = Some(now.mono);
                         self.down_reads = 0;
                         self.first_down = None;
-                        Resp::new(500, "application/json", format!(r#"{{"ok":false,"error":{}}}"#, page::json_str(&e)))
+                        // the reason is in the record and the log; the client gets no internal text
+                        Resp::new(500, "application/json", format!(r#"{{"ok":false,"error":{}}}"#, page::json_str("Linux could not be started; the reason is in the record")))
                     }
                 }
             }
@@ -207,7 +225,14 @@ impl<P: Platform> Helper<P> {
         if !http::host_ok(&host) {
             return Outcome::Answer(Resp::text(421, "workstation-helper: this address is not this PC's"));
         }
-        let view = page::View { since: self.since, since_before: self.since_before, starting: self.starting_until.is_some(), port: self.port, entries: self.record.last(8) };
+        let view = page::View {
+            since: self.since,
+            since_before: self.since_before,
+            starting: self.starting_until.is_some(),
+            handing_over: self.handing_over(now.mono),
+            port: self.port,
+            entries: self.record.last(8),
+        };
         match (req.method.as_str(), req.route()) {
             ("GET", "/winhelp/" | "/winhelp") => Outcome::Answer(Resp::new(200, "text/html; charset=utf-8", page::render(&view))),
             ("GET", "/winhelp/state") => Outcome::Answer(Resp::new(200, "application/json", page::state_json(&view))),
@@ -224,12 +249,12 @@ impl<P: Platform> Helper<P> {
                 if let Err(why) = http::action_ok(req) {
                     return Outcome::Answer(Resp::text(403, format!("workstation-helper: refused: {why}")));
                 }
-                if !self.held {
-                    // review 4, 3: a request that reaches the helper after it let the port go (Linux up, or a start under way) does nothing
+                if !self.held || self.starting_until.is_some() || self.handing_over(now.mono) {
+                    // review 4, 3: a request that reaches the helper when Linux is not stopped (it runs, or a start is under way) does nothing
                     return Outcome::Answer(Resp::text(409, "workstation-helper: refused: Linux is not stopped (it runs, or a start is under way); nothing was done"));
                 }
                 match req.form("token") {
-                    Some(t) if self.tokens.take(t, now.mono) => Outcome::Act(Action::StartLinux, http::via(&host)),
+                    Some(t) if self.tokens.take(t, now.mono) => Outcome::Act(Action::StartLinux, http::via(req)),
                     _ => Outcome::Answer(Resp::text(403, "workstation-helper: refused: the token is missing, used or old; tap again")),
                 }
             }
@@ -350,7 +375,8 @@ pub mod tests {
         let Outcome::Act(a, via) = h.answer(at(T + 101), &tap(&t)) else { panic!("a good request acts") };
         assert_eq!(h.act(at(T + 101), a, via).status, 200);
         assert_eq!(h.platform.starts, 1);
-        assert!(!h.tick(at(T + 102)));
+        assert!(h.tick(at(T + 102)), "Linux is up: the port is held through the hand-over");
+        assert!(!h.tick(at(T + 102 + HANDOVER)));
         let kinds: Vec<Kind> = h.record.last(10).iter().map(|e| e.kind).collect();
         assert_eq!(kinds, [Kind::HelperStarted, Kind::StartRequested, Kind::LinuxUp]);
     }
@@ -370,7 +396,8 @@ pub mod tests {
         assert_eq!(via, "from this PC");
         assert_eq!(h.act(at(T + 4), a, via).status, 200);
         assert_eq!(h.platform.starts, 1);
-        assert!(!h.tick(at(T + 5)));
+        assert!(h.tick(at(T + 5)), "held through the hand-over");
+        assert!(!h.tick(at(T + 5 + HANDOVER)));
         let kinds: Vec<Kind> = h.record.last(10).iter().map(|e| e.kind).collect();
         assert_eq!(kinds, [Kind::HelperStarted, Kind::LinuxStopped, Kind::StartRequested, Kind::LinuxUp]);
     }
@@ -409,7 +436,7 @@ pub mod tests {
         assert!(h.tick(Now { wall: 10_000 - hour, mono: Mono::at(SETTLE) }), "clock -1 h: held after a minute all the same");
         h.held = true;
         h.act(Now { wall: 10_000 - hour, mono: Mono::at(SETTLE + 1) }, Action::StartLinux, "from this PC");
-        assert!(!h.tick(Now { wall: 10_000 - 2 * hour, mono: Mono::at(SETTLE + START_WAIT) }), "start still under way");
+        assert!(h.tick(Now { wall: 10_000 - 2 * hour, mono: Mono::at(SETTLE + START_WAIT) }), "start still under way: the port stays held");
         assert!(!h.tick(Now { wall: 10_000 - 2 * hour, mono: Mono::at(SETTLE + 1 + START_WAIT) }), "start failed: settling again");
         assert_eq!(h.record.last(1)[0].kind, Kind::StartFailed, "the start wait ended on time though the clock went back");
         let back = 2 * SETTLE + 1 + START_WAIT;
@@ -438,6 +465,53 @@ pub mod tests {
         let text = h.record.last(1)[0].text();
         assert_eq!(text, "Start asked over the private network (Tailscale)");
         assert!(!text.contains("tap") && !text.contains("phone"), "{text}");
+    }
+
+    /// Round 3, 2: while a Start runs the helper answers "starting"; when Linux is up it answers "handing over" for `HANDOVER` s, holding the
+    /// port, and only then lets it go. Before that no answer says "handing over".
+    #[test]
+    fn the_hand_over_is_said_by_the_helper_before_the_port_goes() {
+        let mut h = Helper::new(Fake::default(), Record::memory(), 8765);
+        h.begin(at(0));
+        h.tick(at(SETTLE));
+        h.tick(at(SETTLE + 1));
+        assert!(h.tick(at(T)));
+        h.act(at(T + 1), Action::StartLinux, "from this PC");
+        let state = |h: &mut Helper<Fake>, s: u64| {
+            let Outcome::Answer(r) = h.answer(at(s), &get("/winhelp/state", "localhost:8765")) else { panic!() };
+            r.body
+        };
+        assert!(h.tick(at(T + 2)));
+        let b = state(&mut h, T + 2);
+        assert!(b.contains(r#""state":"starting""#) && b.contains(r#""handing_over":false"#), "{b}");
+        h.platform.up = true;
+        assert!(h.tick(at(T + 3)), "Linux is up: the port is held for the hand-over");
+        let b = state(&mut h, T + 3);
+        assert!(b.contains(r#""state":"handing-over""#) && b.contains(r#""handing_over":true"#), "{b}");
+        assert!(h.tick(at(T + 3 + HANDOVER - 1)));
+        assert!(!h.tick(at(T + 3 + HANDOVER)), "then the port goes");
+        let b = state(&mut h, T + 3 + HANDOVER);
+        assert!(b.contains(r#""handing_over":false"#), "{b}");
+    }
+
+    /// Round 3, 6: a request over Tailscale names the device's Tailscale address when the proxy sent it; this PC's own request says so.
+    #[test]
+    fn the_record_line_names_the_tailscale_address() {
+        let mut h = holding();
+        let t = token(&mut h, T);
+        let mut r = tap_on(&t, "pc.example.ts.net:8443");
+        r.headers.push(("X-Forwarded-For".into(), "100.64.1.2".into()));
+        let Outcome::Act(a, via) = h.answer(at(T), &r) else { panic!() };
+        let resp = h.act(at(T), a, via);
+        assert!(resp.body.contains(r#""line":"Start asked from 100.64.1.2 (Tailscale)""#), "{}", resp.body);
+        assert_eq!(h.record.last(1)[0].text(), "Start asked from 100.64.1.2 (Tailscale)");
+        // an address that is not an IP is not recorded
+        let mut h = holding();
+        let t = token(&mut h, T);
+        let mut r = tap_on(&t, "pc.example.ts.net:8443");
+        r.headers.push(("X-Forwarded-For".into(), "<b>x</b>".into()));
+        let Outcome::Act(_, via) = h.answer(at(T), &r) else { panic!() };
+        assert_eq!(via, "over the private network (Tailscale)");
     }
 
     /// Page fix 1: Linux seen up and then down gives "stopped at" the first Down read; Linux down at the helper's first proof gives "before".
@@ -599,7 +673,7 @@ pub mod tests {
     fn failed_start_is_recorded_and_the_page_returns_on_fresh_proof() {
         let mut h = holding();
         h.act(at(T + 1), Action::StartLinux, "from this PC");
-        assert!(!h.tick(at(T + 2)), "port free while Linux starts");
+        assert!(h.tick(at(T + 2)), "the port stays held while Linux starts (the page is told)");
         assert!(!h.tick(at(T + 1 + START_WAIT)), "the start failed: no page yet");
         assert_eq!(h.record.last(1)[0].kind, Kind::StartFailed);
         let failed = T + 1 + START_WAIT;

@@ -41,11 +41,10 @@ impl Drop for Slot {
     }
 }
 
-/// A request read by a connection thread, with the way back to it and its connection's number.
+/// A request read by a connection thread, with the way back to it.
 struct Job {
     req: Req,
     back: Sender<Resp>,
-    conn: u64,
 }
 
 /// Readies an accepted socket: blocking (it may inherit the listener's non-blocking mode) and, on Windows, not inherited by any
@@ -71,7 +70,7 @@ fn close_all(conns: &Conns, refused: &Conns, keep: Option<u64>) {
     }
 }
 
-fn handle(mut s: TcpStream, to_loop: Sender<Job>, slot: Slot) {
+fn handle(mut s: TcpStream, to_loop: Sender<Job>, _slot: Slot) { // the slot is held until the connection ends (its Drop untracks it)
     if let Err(e) = s.set_write_timeout(Some(http::DEADLINE)) {
         eprintln!("workstation-helper: a connection refused its write timeout: {e}");
         return;
@@ -80,15 +79,24 @@ fn handle(mut s: TcpStream, to_loop: Sender<Job>, slot: Slot) {
         Ok(req) => {
             let (back, answer) = channel();
             // fallback: the serving loop has ended, so nobody is left to answer this request
-            if to_loop.send(Job { req, back, conn: slot.id }).is_err() {
+            if to_loop.send(Job { req, back }).is_err() {
                 return;
             }
             match answer.recv_timeout(Duration::from_secs(10)) {
                 Ok(r) => r,
-                Err(e) => Resp::text(500, format!("workstation-helper: no answer from the serving loop: {e}")),
+                Err(e) => {
+                    eprintln!("workstation-helper: no answer from the serving loop: {e}");
+                    Resp::text(500, "workstation-helper: the helper is busy; try again")
+                }
             }
         }
-        Err(e) => Resp::text(400, format!("workstation-helper: {e}")),
+        // nothing came on the connection (a browser's idle preconnect): closed with no answer
+        Err(http::ReadErr::Idle) => return,
+        // part of a request came: a short plain page with a way back; the reason stays in the helper's own log
+        Err(http::ReadErr::Bad(why)) => {
+            eprintln!("workstation-helper: a request was refused: {why}");
+            Resp::new(400, "text/html; charset=utf-8", http::BAD_PAGE)
+        }
     };
     if let Err(e) = http::write(&mut s, &resp) {
         eprintln!("workstation-helper: writing an answer: {e}");
@@ -249,12 +257,10 @@ pub fn run_on<P: Platform>(h: &mut Helper<P>, mut first: Option<TcpListener>, bi
             let resp = match h.answer(n, &job.req) {
                 Outcome::Answer(r) => r,
                 Outcome::Act(a, via) => {
-                    // the port and every other connection go first, so WSL's forwarding can take the port as Linux comes up; the
-                    // answer travels on this request's own connection
-                    listener = None;
-                    close_all(&conns, &refused, Some(job.conn));
+                    // the port stays held while Linux starts and for `HANDOVER` seconds after it is up, serving "starting" and then
+                    // "handing over" (the page says so only on that word); the next tick lets it go when the helper says (`Helper::tick`)
                     let r = h.act(n, a, via);
-                    next_tick = Instant::now() + TICK;
+                    next_tick = Instant::now();
                     r
                 }
             };
@@ -414,6 +420,34 @@ mod tests {
         assert!(wait_for(|| send(port, &format!("GET /winhelp/state HTTP/1.1\r\nHost: {host}\r\n\r\n")).map(|r| r.starts_with("HTTP/1.1 200")).unwrap_or(false)));
         stop.store(true, Ordering::SeqCst);
         t.join().unwrap();
+    }
+
+    /// Round 3, 1: a connection that sends nothing (a browser's idle preconnect) is closed at the idle limit with no answer: 0 bytes.
+    #[test]
+    fn an_idle_connection_is_closed_with_no_answer() {
+        let sv = Served::start();
+        let mut s = TcpStream::connect(("127.0.0.1", sv.port)).unwrap();
+        s.set_read_timeout(Some(crate::http::DEADLINE + Duration::from_secs(5))).unwrap(); // a bound past the idle limit, not a retry
+        let mut got = Vec::new();
+        let r = s.read_to_end(&mut got);
+        assert!(got.is_empty(), "an idle connection got {:?}", String::from_utf8_lossy(&got));
+        assert!(r.is_ok() || r.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset), "closed by the helper, not left open");
+    }
+
+    /// Round 3, 1: a partial head that times out gets a short plain 400 page with a way back and no internal or OS error text.
+    #[test]
+    fn a_partial_request_gets_a_plain_400_without_error_text() {
+        let sv = Served::start();
+        let mut s = TcpStream::connect(("127.0.0.1", sv.port)).unwrap();
+        s.set_read_timeout(Some(crate::http::DEADLINE + Duration::from_secs(5))).unwrap();
+        s.write_all(b"GET /winhelp/ HTT").unwrap(); // no line end: the head never completes
+        let mut got = String::new();
+        s.read_to_string(&mut got).unwrap();
+        assert!(got.starts_with("HTTP/1.1 400"), "{got:?}");
+        assert!(got.contains("Back to the start page") && got.contains(r#"href="/winhelp/""#), "{got:?}");
+        for bad in ["os error", "workstation-helper:", "reading the request", "timed out", "deadline", "10060"] {
+            assert!(!got.contains(bad), "{bad:?} reached the client: {got:?}");
+        }
     }
 
     /// A helper on a bound listener, serving until the guard drops.

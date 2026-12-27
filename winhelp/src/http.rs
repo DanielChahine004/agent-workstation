@@ -1,7 +1,9 @@
 //! The little HTTP the helper speaks: one request per connection (no keep-alive), a bounded head and body read within one deadline, and
 //! the Host and origin checks the dashboard's command cards use (src/web/http.rs in the `job` crate: `host_ok`, `csrf_ok`).
 
+use std::cell::Cell;
 use std::io::{BufRead as _, BufReader, Read, Write as _};
+use std::rc::Rc;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
@@ -45,6 +47,8 @@ impl Req {
 struct Timed<'a> {
     s: &'a TcpStream,
     end: Instant,
+    /// Bytes taken in so far, shared with `read`: a failure with none is an idle connection, not a bad request.
+    got: Rc<Cell<usize>>,
 }
 
 impl Read for Timed<'_> {
@@ -55,27 +59,54 @@ impl Read for Timed<'_> {
         }
         self.s.set_read_timeout(Some(left))?;
         let mut s = self.s;
-        s.read(buf)
+        let n = s.read(buf)?;
+        self.got.set(self.got.get() + n);
+        Ok(n)
     }
 }
 
+/// Why a request was not read. The text of `Bad` is for the helper's own log; no client ever gets it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadErr {
+    /// Nothing at all came before the connection failed, timed out or closed (a browser's idle preconnect): closed with no answer.
+    Idle,
+    /// Part of a request came, or a request that cannot be served.
+    Bad(String),
+}
+
+impl std::fmt::Display for ReadErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ReadErr::Idle => write!(f, "no request came on the connection"),
+            ReadErr::Bad(s) => write!(f, "{s}"),
+        }
+    }
+}
+
+/// The answer to a request that cannot be served: short, plain, no internal text, a way back.
+pub const BAD_PAGE: &str = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Workstation</title></head>\
+<body style=\"font:16px system-ui,sans-serif;padding:24px\"><p>That request could not be read.</p><p><a href=\"/winhelp/\" style=\"display:inline-block;padding:12px 0\">Back to the start page</a></p></body></html>";
+
 /// Reads one request: at most `MAX_HEAD + MAX_BODY` bytes, all within `deadline`.
-pub fn read(stream: &TcpStream, deadline: Duration) -> Result<Req, String> {
-    let mut r = BufReader::new(Timed { s: stream, end: Instant::now() + deadline }.take((MAX_HEAD + MAX_BODY) as u64));
+pub fn read(stream: &TcpStream, deadline: Duration) -> Result<Req, ReadErr> {
+    let got = Rc::new(Cell::new(0usize));
+    let mut r = BufReader::new(Timed { s: stream, end: Instant::now() + deadline, got: got.clone() }.take((MAX_HEAD + MAX_BODY) as u64));
     let mut head = 0usize;
-    let mut line = || -> Result<String, String> {
+    // a failure before any byte came is an idle connection; after some bytes it is a bad request
+    let fail = |why: String| if got.get() == 0 { ReadErr::Idle } else { ReadErr::Bad(why) };
+    let mut line = || -> Result<String, ReadErr> {
         let mut l = String::new();
-        r.read_line(&mut l).map_err(|e| format!("reading the request head: {e}"))?;
+        r.read_line(&mut l).map_err(|e| fail(format!("reading the request head: {e}")))?;
         head += l.len();
         if !l.ends_with('\n') || head > MAX_HEAD {
-            return Err("the request head is cut short or over its limit".into());
+            return Err(fail("the request head is cut short or over its limit".into()));
         }
         Ok(l.trim_end_matches(['\r', '\n']).to_string())
     };
     let first = line()?;
     let mut parts = first.split_whitespace();
     let (Some(method), Some(path)) = (parts.next(), parts.next()) else {
-        return Err(format!("bad request line {first:?}"));
+        return Err(ReadErr::Bad(format!("bad request line {first:?}")));
     };
     let mut req = Req { method: method.to_string(), path: path.to_string(), ..Req::default() };
     loop {
@@ -83,19 +114,19 @@ pub fn read(stream: &TcpStream, deadline: Duration) -> Result<Req, String> {
         if h.is_empty() {
             break;
         }
-        let (k, v) = h.split_once(':').ok_or_else(|| format!("bad header line {h:?}"))?;
+        let (k, v) = h.split_once(':').ok_or_else(|| ReadErr::Bad(format!("bad header line {h:?}")))?;
         req.headers.push((k.trim().to_string(), v.trim().to_string()));
     }
     let len = match req.header("Content-Length") {
-        Some(v) => v.parse::<usize>().map_err(|e| format!("Content-Length {v:?}: {e}"))?,
+        Some(v) => v.parse::<usize>().map_err(|e| ReadErr::Bad(format!("Content-Length {v:?}: {e}")))?,
         None => 0, // fallback: no Content-Length means no body, as HTTP says
     };
     if len > MAX_BODY {
-        return Err(format!("a body of {len} bytes is over the limit of {MAX_BODY}"));
+        return Err(ReadErr::Bad(format!("a body of {len} bytes is over the limit of {MAX_BODY}")));
     }
     let mut body = vec![0u8; len];
-    r.read_exact(&mut body).map_err(|e| format!("reading the body: {e}"))?;
-    req.body = String::from_utf8(body).map_err(|e| format!("the body is not UTF-8: {e}"))?;
+    r.read_exact(&mut body).map_err(|e| ReadErr::Bad(format!("reading the body: {e}")))?;
+    req.body = String::from_utf8(body).map_err(|e| ReadErr::Bad(format!("the body is not UTF-8: {e}")))?;
     Ok(req)
 }
 
@@ -196,12 +227,18 @@ pub fn netloc(url: &str) -> &str {
 }
 
 /// Which address a request came through, for the record: all that is known. A loopback name is this PC; a Tailscale name is the
-/// private network (the phone, another device, or this PC through its Tailscale name). It says nothing about who or what asked.
-pub fn via(host: &str) -> &'static str {
-    if host_name(host).ends_with(".ts.net") {
-        "over the private network (Tailscale)"
-    } else {
-        "from this PC"
+/// private network, and with it the device's Tailscale address when the Tailscale proxy sent one (`X-Forwarded-For`). It says nothing
+/// about who or what asked.
+pub fn via(req: &Req) -> String {
+    let host = req.header("Host").unwrap_or_default(); // fallback: no Host gives "", which is not a Tailscale name: this PC (the Host check refuses it before any Start)
+    if !host_name(host).ends_with(".ts.net") {
+        return "from this PC".into();
+    }
+    // fallback: a client address that is missing or not an IP address is dropped, and the match below says so
+    match req.header("X-Forwarded-For").and_then(|v| v.split(',').next()).and_then(|a| a.trim().parse::<std::net::IpAddr>().ok()) {
+        Some(ip) => format!("from {ip} (Tailscale)"),
+        // fallback: no usable client address came with the request; the record names the network only
+        None => "over the private network (Tailscale)".into(),
     }
 }
 
@@ -250,8 +287,9 @@ mod tests {
         assert!(host_ok("pc.example.ts.net:8443"));
         assert!(!host_ok("evil.example:8765"));
         assert!(!host_ok("ts.net.evil.example"));
-        assert_eq!(via("pc.example.ts.net:8443"), "over the private network (Tailscale)");
-        assert_eq!(via("localhost:8765"), "from this PC");
+        let with = |host: &str| Req { headers: vec![("Host".into(), host.into())], ..Req::default() };
+        assert_eq!(via(&with("pc.example.ts.net:8443")), "over the private network (Tailscale)");
+        assert_eq!(via(&with("localhost:8765")), "from this PC");
     }
 
     #[test]
@@ -340,7 +378,7 @@ mod tests {
             }
         });
         let at = std::time::Instant::now();
-        let e = read(&s, Duration::from_millis(300)).unwrap_err();
+        let e = read(&s, Duration::from_millis(300)).unwrap_err().to_string();
         assert!(at.elapsed() < Duration::from_secs(3), "the deadline ends the request: {:?}", at.elapsed());
         assert!(e.contains("deadline") || e.contains("timed out") || e.contains("os error"), "{e}");
         drop(s);
