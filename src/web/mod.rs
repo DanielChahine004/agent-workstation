@@ -8,6 +8,7 @@
 
 pub mod agents_api;
 pub mod apps;
+pub mod away_wake;
 pub mod assets;
 pub mod add_machine;
 pub mod backup;

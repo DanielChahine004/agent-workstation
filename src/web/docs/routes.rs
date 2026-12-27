@@ -242,13 +242,13 @@ fn loop_post(app: &Arc<App>, req: &Req, part: &str, overrule: bool) -> Out {
 }
 
 /// The sessions the loop will hold: those that this project alone names (one that two projects name gets no loop).
-fn own_sessions(app: &Arc<App>, name: &str, dir: &std::path::Path) -> Vec<String> {
+pub(crate) fn own_sessions(app: &Arc<App>, name: &str, dir: &std::path::Path) -> Vec<String> {
     let claims = crate::loops::claims(&app.ctx.cfg, &app.ctx.home, &[(name, dir)], crate::core::when::now());
     claims.into_iter().filter(|(_, by)| by.len() == 1 && by.contains(name)).map(|(s, _)| s).collect()
 }
 
 /// The sessions among `sessions` that are open and between turns, by the agents list.
-fn idle_of<'a>(agents: &[Value], sessions: &'a [String]) -> Vec<&'a String> {
+pub(crate) fn idle_of<'a>(agents: &[Value], sessions: &'a [String]) -> Vec<&'a String> {
     sessions.iter().filter(|s| agents.iter().any(|a| a["id"] == s.as_str() && a["status"] == "idle" && a["closed"] != true)).collect()
 }
 

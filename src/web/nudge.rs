@@ -1440,7 +1440,14 @@ pub fn post(app: &Arc<App>, req: &Req, path: &str) -> Option<Out> {
 
 fn away_route(app: &Arc<App>, req: &Req, now: f64) -> Out {
     let (code, msg) = match read_body(req, 4096) {
-        Ok(p) => away::away_set(&app.ctx.cfg.away_file, &p, now),
+        Ok(p) => match away::away_set(&app.ctx.cfg.away_file, &p, now) {
+            // away off from the page or by voice ends the span of `job away on` too: its loops would else run on
+            (200, ok) if p.get("on") == Some(&Value::Bool(false)) => match crate::loops::away::switch_off(&app.ctx.cfg, now) {
+                Ok(_) => (200, ok),
+                Err(e) => (500, format!("away mode is off, but its loops could not be switched off: {e}")),
+            },
+            said => said,
+        },
         Err((c, t)) => (c, t.to_string()),
     };
     if code == 200 {

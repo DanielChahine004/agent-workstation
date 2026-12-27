@@ -215,7 +215,7 @@ pub fn project_of(cfg: &Config, home: &Path, loops: &Loops, session: &str, cwd: 
 }
 
 /// A folder inside a Git worktree -> the main checkout; any other folder unchanged.
-fn main_checkout(cwd: &Path) -> Result<PathBuf, String> {
+pub fn main_checkout(cwd: &Path) -> Result<PathBuf, String> {
     for top in cwd.ancestors() {
         let git = top.join(".git");
         if git.is_dir() {
@@ -238,7 +238,12 @@ fn decisions_file(cfg: &Config, project: &str) -> PathBuf {
 
 /// Append one decision record.
 pub fn record(cfg: &Config, project: &str, rec: &Value) -> Result<(), String> {
-    let path = decisions_file(cfg, project);
+    record_in(&cfg.state_dir, project, rec)
+}
+
+/// [`record`] when only the state folder is known.
+pub fn record_in(state_dir: &Path, project: &str, rec: &Value) -> Result<(), String> {
+    let path = state_dir.join("loop_decisions").join(format!("{project}.jsonl"));
     create_dir_all(path.parent().expect("the file is in a folder")).map_err(|e| e.to_string())?;
     crate::core::state::append(&path, format!("{rec}\n").as_bytes()).map_err(|e| e.to_string())
 }

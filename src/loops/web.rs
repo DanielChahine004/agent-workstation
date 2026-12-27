@@ -147,13 +147,18 @@ fn pictures(t: Option<&tree::Tree>, question: &str) -> Vec<Picture> {
 /// stand-in decided, newest first. A parked question counts as answered once the user answered it here, or replied on a step of
 /// the tree after it was parked (no record names its step).
 pub fn decisions(cfg: &Config, project: &str, dir: &Path) -> Result<Vec<Value>, String> {
+    decisions_of(cfg, project, dir, &records(cfg, project)?)
+}
+
+/// [`decisions`] of records already read; a null stands for a line that could not be read.
+pub fn decisions_of(cfg: &Config, project: &str, dir: &Path, recs: &[Value]) -> Result<Vec<Value>, String> {
     let all = overrules(cfg)?.remove(project).unwrap_or_default(); // fallback: a project with no overrules has none
     let tree = tree_of(dir)?;
     let replies = reply_times(tree.as_ref())?;
     let mut seen = std::collections::HashSet::new();
     let (mut parked, mut decided) = (vec![], vec![]);
-    for (i, r) in records(cfg, project)?.iter().enumerate().rev() {
-        if r["outcome"] == UNCLEAR || r["kind"] == super::away::KIND {
+    for (i, r) in recs.iter().enumerate().rev() {
+        if r.is_null() || r["outcome"] == UNCLEAR || r["kind"] == super::away::KIND {
             continue; // sent back to be asked in full, or the end of an away span: nothing was decided
         }
         let time = r["time"].as_f64().ok_or("a loop record has no time")?;

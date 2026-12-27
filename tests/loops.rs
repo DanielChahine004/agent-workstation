@@ -1234,8 +1234,8 @@ fn away_report() {
     let out = String::from_utf8(f.cmd(&["away", "report", "--since", "2026-12-29"], &env, "").stdout).unwrap();
     assert!(out.contains("TOTAL: 1 decisions, 1 parked") && !out.contains("2026-12-28:"), "{out}");
     f.write("state/loop_decisions/alpha.jsonl", &format!("{text}{{half\n"));
-    let o = f.cmd(&["away", "report"], &env, "");
-    assert!(!o.status.success() && err(&o).contains("alpha.jsonl line 4"), "{}", err(&o));
+    let out = String::from_utf8(f.cmd(&["away", "report"], &env, "").stdout).unwrap();
+    assert!(out.contains("alpha.jsonl line 4") && out.contains("1 records unreadable") && out.contains("Send it?"), "{out}");
 }
 
 // ---- while away is on, the ask hook never prints nothing ----
@@ -1371,5 +1371,135 @@ fn the_report_says_when_nothing_ran() {
     assert!(o.status.success());
     let out = String::from_utf8(o.stdout).unwrap();
     assert_eq!(out.matches("Nothing ran from").count(), 1, "{out}");
-    assert!(out.contains("Nothing ran from Sun 20 Dec 04:00 to Sun 20 Dec 13:00 (9 h): no session was active; this is not 'nothing needed deciding'"), "{out}");
+    assert!(out.contains("Nothing ran from Sun 20 Dec 04:00 to Sun 20 Dec 13:00 (9 h): no hook ran; this is not 'nothing needed deciding'"), "{out}");
+}
+
+// ---- the fix round: outward words, who may switch, worktrees, damaged lines, wording ----
+
+fn ask_one(f: &Fx, text: &str) -> Option<Value> {
+    f.ask(json!([{"question": text, "header": "h", "options": [{"label": "Lines"}, {"label": "Bars"}]}]))
+}
+
+#[test]
+fn outward_and_destructive_wordings_park_with_no_model_call() {
+    let f = on("outward2", json!([]), json!([]));
+    let mut through = vec![];
+    for text in [
+        "Ship it to Dr X?", "Put it on the shared project?", "File an issue on Geant4?", "Run gh pr create?", "Run rm runs/old/*.root now?", "Run git branch -D old?",
+        "Run git checkout -- . first?", "Forward the PDF?", "Share with collaborators?", "Notify the authors?", "Put the paper on arXiv?", "Resubmit it?", "Repost it?",
+        "Respond to the reviewer?", "Get rid of the old data?", "Land the branch on master?",
+    ] {
+        match ask_one(&f, text) {
+            Some(v) if v["hookSpecificOutput"]["permissionDecisionReason"].as_str().is_some_and(|w| w.contains("needs the user's own tap")) => {}
+            _ => through.push(text),
+        }
+    }
+    assert!(through.is_empty(), "not parked: {through:?}");
+    assert!(f.calls().is_empty(), "no model is asked");
+}
+
+#[test]
+fn harmless_questions_are_still_answered() {
+    let texts = [
+        "Which colour map for figure 3?", "Run the 40-minute scan now?", "Use 22 threads?", "Fit with a Gaussian or a Voigt profile?", "Bin the energies at 1 keV or 5 keV?",
+        "Is the forward model fast enough to keep?", "Cache the lookup table on disk?", "Start with the coarse mesh?", "Plot the residuals on a log scale?", "Keep the float64 kernel?",
+    ];
+    let f = on("harmless", json!(vec![decision("Lines"); texts.len()]), json!(vec![holds(); texts.len()]));
+    let parked: Vec<&str> = texts.into_iter().filter(|t| !allowed(&ask_one(&f, t))).collect();
+    assert!(parked.is_empty(), "parked {} of 10: {parked:?}", parked.len());
+}
+
+/// `job ARGS` run by a shell that is named `claude`, with no session variable in its environment.
+fn under_claude(f: &Fx, args: &str) -> Output {
+    let dir = f.dir.join("fake");
+    std::fs::create_dir_all(&dir).unwrap();
+    if !dir.join("claude").exists() {
+        std::os::unix::fs::symlink("/bin/sh", dir.join("claude")).unwrap();
+    }
+    let job = common::job(&f.dir).get_program().to_string_lossy().into_owned();
+    std::process::Command::new(dir.join("claude"))
+        .args(["-c", &format!("'{job}' {args}; exit $?")])
+        .env_clear()
+        .current_dir(&*f.dir)
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &*f.dir)
+        .env("JOB_CONFIG", f.dir.join("config.toml"))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_stripped_environment_does_not_make_a_session_the_user() {
+    let f = away_fx("ancestor");
+    for args in ["away on --for 4d", "away off", "loop on alpha"] {
+        let o = under_claude(&f, args);
+        assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("claude"), "{args}: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
+    assert!(!f.dir.join(AWAY_FILE).exists() && !f.dir.join("state/loops.json").exists());
+}
+
+#[test]
+fn away_on_skips_worktrees() {
+    let f = away_fx("worktree");
+    std::fs::create_dir_all(f.dir.join("Code/alpha-wt")).unwrap();
+    f.write("Code/alpha-wt/.git", &format!("gitdir: {}/Code/alpha/.git/worktrees/alpha-wt\n", f.dir.display()));
+    f.write("Code/alpha-wt/CLAUDE.md", "## Objective\nObjective: a\nConstraints: b\nMeasures: c\n");
+    let out = f.ok(&["away", "on", "--for", "1d"]);
+    assert!(out.contains("skipped: alpha-wt: a worktree of ") && out.contains("Code/alpha\n"), "{out}");
+    assert!(f.loops()["projects"]["alpha-wt"].is_null());
+}
+
+#[test]
+fn a_damaged_line_or_tree_does_not_abort_the_report() {
+    let f = away_fx("damaged");
+    std::fs::create_dir_all(f.dir.join("state/loop_decisions")).unwrap();
+    let rec = |q: &str, extra: Value| {
+        let mut r = json!({"time": 1797724800.0, "project": "alpha", "session": SID, "outcome": "approved", "question": q, "choice": ["Approve"], "why": "w", "step": "r"});
+        for (k, v) in extra.as_object().unwrap() {
+            r[k] = v.clone();
+        }
+        format!("{r}\n")
+    };
+    f.write("state/loop_decisions/alpha.jsonl", &format!("{}{{half\n{}{}", rec("Q-ONE?", json!({})), rec("Q-TWO?", json!({"outcome": "parked"})), rec("Q-BACK?", json!({"outcome": "unclear", "step": null}))));
+    f.write("Code/alpha/plan/tree.jsonl", "{broken\n");
+    f.write("state/loop_activity.jsonl", "{half\n");
+    let o = f.cmd(&["away", "report"], &[("TZ", "UTC")], "");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = String::from_utf8(o.stdout).unwrap();
+    for t in ["alpha.jsonl line 2", "loop_activity.jsonl line 1", "tree.jsonl", "2 records unreadable", "Q-ONE?", "Q-TWO?", "Q-BACK?", "1 sent back unclear"] {
+        assert!(out.contains(t), "{t} missing:\n{out}");
+    }
+}
+
+#[test]
+fn a_lost_call_count_is_said_and_rebuilt_from_the_records() {
+    let f = away_fx("lostcalls");
+    let d = f.dir.display().to_string();
+    f.write("config.toml", &format!("state_dir = \"{d}/state\"\nproject_roots = [\"{d}/Code\"]\nopt_root = \"{d}/opt\"\n[loop]\nconcerns = \"{d}/concerns.md\"\nday_calls = 4\n"));
+    f.ok(&["away", "on", "--for", "1d"]);
+    f.script(json!({"decider": [decision("Lines"), decision("Lines"), decision("Lines")], "challenger": [holds(), holds(), holds()]}));
+    assert!(allowed(&f.ask(question())));
+    std::fs::rename(f.dir.join("state/loop_calls.json"), f.dir.join("lost")).unwrap();
+    for c in ["status", "report"] {
+        assert!(f.ok(&["away", c]).contains("loop_calls.json is missing"), "{c}");
+    }
+    // 2 calls are in the records: 2 more fit under 4
+    assert!(allowed(&f.ask(question())));
+    assert!(denied(&f.ask(question())).contains("budget"));
+    assert!(f.ok(&["away", "status"]).contains("calls today: 4 of 4"));
+}
+
+#[test]
+fn a_park_with_an_unreadable_config_is_recorded_where_the_state_folder_is_known() {
+    let f = Fx::new("badconfig");
+    set_away(&f, LATER);
+    let d = f.dir.display().to_string();
+    f.write("config.toml", &format!("state_dir = \"{d}/state\"\nno_such_key = 1\n"));
+    parked_for(&f, &f.ask(question()), "_no_project", "stand-in failed: ");
+}
+
+#[test]
+fn job_help_lists_away() {
+    let f = Fx::new("helpaway");
+    assert!(f.ok(&["--help"]).contains("\n    away "));
 }

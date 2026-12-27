@@ -1,9 +1,10 @@
 //! `job loop on|off|status|log|rest|hook`: the user's switch for loops, and the two Claude Code hooks (`src/loops`).
 
 use super::ctx::{Fail, Res};
-use crate::core::config::{real_env, Config};
-use crate::core::when;
+use crate::core::config::{real_env, state_dir_of_unreadable, Config};
+use crate::core::{fallback, when};
 use crate::loops::{self, Loop, Rest};
+use crate::run::ptable;
 use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -67,6 +68,26 @@ fn resolve(cfg: &Config, p: &str) -> Res<(String, PathBuf)> {
     Ok((name, dir))
 }
 
+/// A Claude program by its command line: its own name, its versioned binary, or the script node runs.
+fn is_claude(args: &[String]) -> bool {
+    let program = args.first().is_some_and(|a| a.rsplit('/').next() == Some("claude") || a.contains("/ccd-cli/") || a.contains("/claude/versions/"));
+    program || args.iter().take(3).any(|a| a.contains("/claude-code/"))
+}
+
+/// True when a process above this one is Claude: an emptied environment does not make a session the user.
+pub(super) fn claude_above() -> Res<bool> {
+    let all = ptable::snapshot()?;
+    let mut pid = i32::try_from(std::process::id()).map_err(|e| fail(format!("process id: {e}")))?;
+    for _ in 0..all.len() {
+        let Some(parent) = all.iter().find(|p| p.pid == pid).map(|p| p.ppid).filter(|p| *p > 1) else { return Ok(false) };
+        pid = parent;
+        if ptable::cmdline(pid)?.is_some_and(|a| is_claude(&a)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The last part of a project word: the name a loop is stored under.
 fn name_of(word: &str) -> Res<String> {
     Path::new(word).file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| fail(format!("bad project {word:?}")))
@@ -112,6 +133,9 @@ fn on(cfg: &Config, args: &[String]) -> Res<i32> {
     // a Claude session may switch a loop on only for a project that is not its own and has none on: it extends nothing
     let session = real_env("CLAUDE_CODE_SESSION_ID").filter(|s| !s.is_empty());
     let by = session.clone().or_else(|| real_env("CLAUDECODE").map(|_| "a session".to_string()));
+    if session.is_none() && claude_above()? {
+        return Err(fail("refused: a claude process is above this command and the environment names no session; only the user can"));
+    }
     if by.is_some() {
         let here = std::env::current_dir().map_err(|e| fail(format!("cannot read the current folder: {e}")))?;
         let dirs: Vec<(&str, &Path)> = chosen.iter().map(|(n, d)| (n.as_str(), d.as_path())).collect();
@@ -422,18 +446,26 @@ fn ask_hook() -> Res<Option<Value>> {
         Some(t) => t.parse().map_err(|_| fail(format!("JOB_LOOP_ASK_DEADLINE_S {t:?}: whole seconds")))?,
         None => ASK_DEADLINE_S,
     };
+    let state = match &cfg {
+        Ok(c) => Some(c.state_dir.clone()),
+        // fallback: with a config that cannot be read the park goes to the state folder it still names
+        Err(e) => {
+            fallback::used("state folder", e.to_string(), "the state folder the unreadable config still names");
+            state_dir_of_unreadable(&real_env)
+        }
+    };
     let (send, recv) = std::sync::mpsc::channel();
     let given = input.clone();
     std::thread::spawn(move || send.send(ask_once(&given)));
     let why = match recv.recv_timeout(std::time::Duration::from_secs(deadline)) {
         // nothing to say is right only where no selector waits: it has its answers already
         Ok(Ok(out)) if out.is_some() || input.as_ref().is_ok_and(|i| i["agent_id"].is_null()) => return Ok(out),
-        Ok(Ok(_)) => return Ok(Some(loops::ask::park_away(cfg.ok().as_ref(), &input, "no loop for this session"))),
+        Ok(Ok(_)) => return Ok(Some(loops::ask::park_away(state.as_deref(), &input, "no loop for this session"))),
         Ok(Err(why)) => why,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => format!("no answer within {deadline} s"),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => "the hook crashed (see its error output)".into(),
     };
-    Ok(Some(loops::ask::park_away(cfg.ok().as_ref(), &input, &format!("stand-in failed: {why}"))))
+    Ok(Some(loops::ask::park_away(state.as_deref(), &input, &format!("stand-in failed: {why}"))))
 }
 
 pub fn cmd_loop(args: &[String]) -> Res<i32> {

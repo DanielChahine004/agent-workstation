@@ -25,6 +25,41 @@ pub struct Span {
     pub switched: Vec<String>,
     /// The end is in each of their records.
     pub ended: bool,
+    /// By session id: when the dashboard last woke it.
+    #[serde(default)]
+    pub woken: BTreeMap<String, Woken>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Woken {
+    /// The local day of the wake.
+    pub day: String,
+    /// Sends of that day that failed; a day with a failure is tried again, three times at most.
+    pub failed: u8,
+}
+
+/// End the span now and switch off the loops it switched on; their names. No span: nothing to do. The caller removes the away
+/// file.
+pub fn switch_off(cfg: &Config, now: f64) -> Result<Vec<String>, String> {
+    end_due(cfg, now)?;
+    if load(cfg)?.away.is_none() {
+        return Ok(vec![]);
+    }
+    change(cfg, |l| {
+        let mut off = vec![];
+        let Some(span) = l.away.as_mut() else { return Ok(off) };
+        for name in &span.switched {
+            // a loop the user has switched on anew since (`job loop on`) has no day, and stays
+            if let Some(x) = l.projects.get_mut(name).filter(|x| x.on && x.day.is_some()) {
+                x.on = false;
+                off.push(name.clone());
+            }
+        }
+        if !span.ended {
+            end(cfg, span, now)?;
+        }
+        Ok(off)
+    })
 }
 
 /// The local day of a time, `YYYY-MM-DD`: a day ends at local midnight.
@@ -58,7 +93,7 @@ pub fn end_due(cfg: &Config, now: f64) -> Result<(), String> {
     })
 }
 
-/// The stand-in's model calls by local day.
+/// The stand-in's model calls by local day, as the file has them.
 pub fn calls(cfg: &Config) -> Result<BTreeMap<String, u32>, String> {
     let path = cfg.state_dir.join("loop_calls.json");
     match std::fs::read_to_string(&path) {
@@ -68,19 +103,80 @@ pub fn calls(cfg: &Config) -> Result<BTreeMap<String, u32>, String> {
     }
 }
 
-/// Count one model call against today's ceiling; false when the ceiling is reached.
-pub fn take_call(cfg: &Config) -> Result<bool, String> {
+fn calls_file(cfg: &Config) -> PathBuf {
+    cfg.state_dir.join("loop_calls.json")
+}
+
+/// The model calls of `day` as the decision records show them: the least there can have been.
+fn recorded_calls(cfg: &Config, day: &str) -> Result<u32, String> {
+    let folder = cfg.state_dir.join("loop_decisions");
+    let cannot = |e: std::io::Error| format!("cannot read {}: {e}", folder.display());
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(cannot(e)),
+    };
+    // the questions of one ruling share its calls
+    let mut rulings = BTreeMap::new();
+    for entry in entries {
+        let text = std::fs::read_to_string(entry.map_err(cannot)?.path()).map_err(cannot)?;
+        // fallback: a damaged line cannot be counted here; `job away report` names it
+        for r in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+            let Some(t) = r["time"].as_f64() else { continue };
+            if day_of(t)? != day {
+                continue;
+            }
+            let len = |k: &str| r[k].as_array().map_or(0, Vec::len); // fallback: a record without the list made no such call
+            let challenged = len("challenger");
+            let n = len("fallbacks") + challenged + challenged.max(usize::from(r["decider"].is_string()));
+            rulings.insert((t.to_bits(), r["session"].to_string()), u32::try_from(n).map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(rulings.values().sum())
+}
+
+/// The calls by day, and what to say when the file is lost while a span runs: today's count is then the records'.
+pub fn calls_now(cfg: &Config, now: f64) -> Result<(BTreeMap<String, u32>, Option<String>), String> {
+    let mut all = calls(cfg)?;
+    let running = load(cfg)?.away.is_some_and(|s| !s.ended && now < s.until);
+    if !running || calls_file(cfg).exists() {
+        return Ok((all, None));
+    }
+    let today = day_of(now)?;
+    let n = recorded_calls(cfg, &today)?;
+    all.insert(today, n);
+    Ok((all, Some(format!("ERROR: loop_calls.json is missing while away is on; today's count is rebuilt from the decision records: {n}"))))
+}
+
+fn write_calls(cfg: &Config, change: impl FnOnce(&mut BTreeMap<String, u32>) -> bool) -> Result<bool, String> {
     create_dir_all(&cfg.state_dir).map_err(|e| e.to_string())?;
     let _lock = FileLock::acquire(&cfg.state_dir.join("loop_calls.lock")).map_err(|e| e.to_string())?;
-    let mut all = calls(cfg)?;
-    let today = all.entry(day_of(when::now())?).or_default();
-    if *today >= cfg.loop_day_calls {
-        return Ok(false);
+    let (mut all, lost) = calls_now(cfg, when::now())?;
+    if let Some(lost) = lost {
+        eprintln!("job loop: {lost}");
     }
-    *today += 1;
+    let out = change(&mut all);
     let text = serde_json::to_string(&all).map_err(|e| format!("cannot write the call counts: {e}"))?;
-    write_atomic(&cfg.state_dir.join("loop_calls.json"), text.as_bytes(), Mode::Default).map_err(|e| e.to_string())?;
-    Ok(true)
+    write_atomic(&calls_file(cfg), text.as_bytes(), Mode::Default).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// The file of counts exists from the start of a span, so that a missing one is a loss.
+pub fn start_calls(cfg: &Config) -> Result<(), String> {
+    write_calls(cfg, |_| true).map(|_| ())
+}
+
+/// Count one model call against today's ceiling; false when the ceiling is reached.
+pub fn take_call(cfg: &Config) -> Result<bool, String> {
+    let today = day_of(when::now())?;
+    write_calls(cfg, |all| {
+        let n = all.entry(today).or_default();
+        let room = *n < cfg.loop_day_calls;
+        if room {
+            *n += 1;
+        }
+        room
+    })
 }
 
 /// Why a text that needs a cluster machine is parked, by the last reading of the cluster sampler (`cluster_nodes.json`): it

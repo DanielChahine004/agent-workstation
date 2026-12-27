@@ -106,7 +106,20 @@ pub fn irreversible(text: &str) -> bool {
         r"(?:discard|truncat)\w*(?:\W+\w+){0,3}\W+(?:data\w*|tables?|runs?|files?|recordings?|results?|logs?|commits?|branch\w*)|(?:(?:to|and|then|i|we|should)\s+|^\W*)messag(?:e|ing)\s+\w+|",
         r"restart\w*[^.?]{0,20}\b(?:wsl|workstation|machine|computer|pc)|(?:open|creat|rais|submit|fil)\w*\s+(?:\w+[\s-]+){0,3}(?:prs?|pull requests?))\b",
     );
-    needs_tap(&[&t]) || regex(&MORE, more).is_match(&t)
+    // outward and destructive wordings that need their own boundaries (a path, a `--`)
+    static OUT: OnceLock<Regex> = OnceLock::new();
+    let out = concat!(
+        r"\b(?:re-?)?(?:send(?:s|ing)?|sent|submit\w*|submission\w*|post(?:s|ed|ing)?|publish\w*)\b|",
+        r"\b(?:ship(?:s|ped|ping)?|notify|notif(?:ies|ied|ying)|respond(?:s|ed|ing)?|arxiv|journals?|reviewers?|referees?|collaborators?|authors?|prs?|",
+        r"releas(?:e|es|ed|ing)|(?:re)?tag(?:s|ged|ging)?|overwr(?:ite|ites|iting|ote|itten)|(?:get|gets|getting|got) rid of)\b|",
+        r"\bshar(?:e|es|ed|ing)\s+(?:\w+\s+){0,2}(?:with|on|to)\b|\bshared\s+(?:project|drive|folder|repo\w*|doc(?:ument)?s?)\b|",
+        r"\bforward(?:s|ed|ing)?\s+(?:it|them)\b|",
+        r"\bforward(?:s|ed|ing)?\s+(?:(?:the|this|that|these|a|my|your)\s+)?(?:pdf|paper|draft|e?mail|message|report|files?|results?|figures?|slides|manuscript)\b|",
+        r"\b(?:fil(?:e|es|ed|ing)|open\w*|rais\w*|creat\w*|comment\w*)\s+(?:\w+\s+){0,3}issues?\b|\bissues?\s+on\b|\bgh\s+(?:pr|issue|release)\b|",
+        r"\brm\s+(?:-\S+\s+)*\S*[/.*]\S*|\brm\s+-\w|\bgit\s+branch\s+(?:-d\b|--delete)|\bgit\s+checkout\s+(?:\S+\s+)?--(?:\s|$)|\bgit\s+(?:reset|clean|restore)\b|",
+        r"\bland(?:s|ed|ing)?\b[^.?]{0,60}\b(?:master|main)\b",
+    );
+    needs_tap(&[&t]) || regex(&MORE, more).is_match(&t) || regex(&OUT, out).is_match(&t)
 }
 
 /// True when a question points at something said elsewhere, so the words to check are not all in it.

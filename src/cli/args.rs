@@ -440,7 +440,7 @@ pub const NOT_BUILT: &[&str] = &["connector", "upstream", "approval", "workflows
 /// The names the top-level usage lists.
 pub const CHOICES: &[&str] = &[
     "run", "_exec", "ls", "list", "top", "start", "hold-ok", "needs-ok", "auto-held", "repoint", "again", "reattach", "show", "stop", "pause", "resume", "wait", "logs", "json", "du", "serve",
-    "use", "update", "version", "mcp", "connector", "who", "upstream", "approval", "workflows", "plan", "page", "nudge", "memguard", "watchdog", "backup", "prune", "loop", "agent", "tell", "testproof",
+    "use", "update", "version", "mcp", "connector", "who", "upstream", "approval", "workflows", "plan", "page", "nudge", "memguard", "watchdog", "backup", "prune", "loop", "away", "agent", "tell", "testproof",
 ];
 
 /// Whether the commands in [`NOT_BUILT`] are listed: only where `python_cli` is configured, since elsewhere they cannot run.

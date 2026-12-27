@@ -413,6 +413,17 @@ fn expand(s: &str, home: &Path, what: &str) -> Result<PathBuf> {
     }
 }
 
+/// The state folder as far as a config that does not load still names it: `JOBS_STATE`, else the file's `state_dir`.
+pub fn state_dir_of_unreadable(env: EnvFn) -> Option<PathBuf> {
+    if let Some(dir) = env_nonempty(env, "JOBS_STATE") {
+        return Some(PathBuf::from(dir));
+    }
+    // fallback: a file that cannot be read names no folder; the caller says what it could not record
+    let table: toml::Table = std::fs::read_to_string(config_path(env).ok()?).ok()?.parse().ok()?;
+    let named = expand(table.get("state_dir")?.as_str()?, &home(env).ok()?, "state_dir").ok(); // fallback: a path that cannot be expanded is no folder
+    named.filter(|p| p.is_absolute())
+}
+
 impl Config {
     /// Load from the real environment and the config file.
     pub fn load() -> Result<Config> {
@@ -673,6 +684,7 @@ fn loop_table(table: &toml::Table, home: &Path, file_name: &str) -> Result<LoopT
         match k.as_str() {
             "models" => t.models = list()?,
             "deny_read" => t.deny_read = list()?,
+            // fallback: a value that is no whole number is an error here
             "day_calls" => t.day_calls = v.as_integer().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad("`day_calls` must be a whole number, 0 or more"))?,
             "challenger" => t.challenger = v.as_str().ok_or_else(|| bad("`challenger` must be a model name"))?.to_string(),
             "concerns" => t.concerns = Some(absolute(expand(v.as_str().ok_or_else(|| bad("`concerns` must be a path"))?, home, "loop.concerns")?, "loop.concerns")?),

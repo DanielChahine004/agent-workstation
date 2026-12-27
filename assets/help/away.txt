@@ -14,7 +14,10 @@ is parked with the reason "day's stand-in budget used".
 While away is on (the away file's Return has not passed) no question is left open: one the stand-in cannot be asked (no loop
 for the session, a live voice call, a failure) is parked and recorded.
 
-`off` switches off the loops `on` switched and removes the away file. A span that runs out is recorded as ended by the next
+The dashboard wakes each project's idle sessions after `on`, and once after each local midnight (or at its start if it
+missed one); it also renews the passes then. None are woken while it is not running.
+
+`off` (also away off in the page or by voice) switches off the loops `on` switched and removes the away file. A span that runs out is recorded as ended by the next
 loop hook or `job away` command.
 
 `report` prints the stand-in's decisions and parked items by project and local day, from the start of the last away span, or

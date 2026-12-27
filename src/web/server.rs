@@ -434,6 +434,7 @@ fn sampler_loop(app: Arc<App>, mut sampler: Sampler) {
                 // the agents list decides which nudged sessions are parked
                 let agents = s.v.get("agents").and_then(|a| a.as_array()).cloned().unwrap_or_default(); // fallback: a sample without an agents block has no sessions
                 super::nudge::park_run(&app, &agents, when::now());
+                super::away_wake::maybe_tick(&app, &agents, when::now());
             }
         }
     }
