@@ -37,7 +37,7 @@ fn header<'a>(o: &'a Out, k: &str) -> Option<&'a str> {
     o.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str())
 }
 
-const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'";
+const CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'";
 
 #[test]
 fn the_page_and_the_live_numbers_are_served_as_python_serves_them_and_each_marks_a_view() {
@@ -52,7 +52,8 @@ fn the_page_and_the_live_numbers_are_served_as_python_serves_them_and_each_marks
     std::fs::create_dir_all(dir.join("opt/jobs/plan")).unwrap();
     std::fs::write(dir.join("opt/jobs/plan/cluster_status.html"), "<html>cluster</html>").unwrap();
     let o = get(&app, "/api/cluster");
-    assert_eq!((o.code, o.body.clone(), o.ctype.clone().unwrap(), o.gz), (200, b"<html>cluster</html>".to_vec(), "text/html; charset=utf-8".into(), true));
+    assert_eq!((o.code, o.ctype.clone().unwrap(), o.gz), (200, "text/html; charset=utf-8".into(), true));
+    assert!(o.body.ends_with(b"<html>cluster</html>"), "the sampler's page, after the line that names its numbers' key");
     assert_eq!(header(&o, "Cache-Control"), Some("no-store"));
     assert_eq!(header(&o, "X-Content-Type-Options"), Some("nosniff"));
     assert_eq!(header(&o, "Content-Security-Policy"), Some(CSP));
@@ -123,4 +124,26 @@ fn with_no_cluster_configured_the_nodes_route_answers_an_empty_list_and_wakes_no
     let v: serde_json::Value = serde_json::from_slice(&o.body).unwrap();
     assert_eq!(v["cluster_nodes"], serde_json::json!([]));
     assert!(!dir.join("state/doc_views/jobs__cluster_status.html").exists(), "no sampler is woken");
+}
+
+/// The page is written by a program of this user and runs script: it gets an origin of its own (no `allow-same-origin`), so it can
+/// call nothing of the dashboard's, and reads its live numbers as that origin by a key only the page is given.
+#[test]
+fn the_cluster_page_is_sandboxed_and_still_reads_its_numbers() {
+    let (app, dir) = fx("sandbox");
+    std::fs::create_dir_all(dir.join("opt/jobs/plan")).unwrap();
+    std::fs::write(dir.join("opt/jobs/plan/cluster_status.html"), "<!DOCTYPE html>\n<script>1</script>").unwrap();
+    std::fs::write(dir.join("state/cluster_live.json"), r#"{"t": 5, "html": "x"}"#).unwrap();
+    let o = get(&app, "/api/cluster");
+    let csp = header(&o, "Content-Security-Policy").unwrap();
+    assert!(csp.starts_with("sandbox allow-scripts;") && !csp.contains("allow-same-origin"), "{csp}");
+    let html = String::from_utf8(o.body.clone()).unwrap();
+    assert!(html.starts_with("<!DOCTYPE html><script>"), "the doctype stays first: {html}");
+    let key = html.split_once("?k=").expect("the page is given the key").1.split('\'').next().unwrap().to_string();
+    assert_eq!(key.len(), 64);
+    assert_eq!(header(&get(&app, &format!("/api/cluster/live?k={key}")), "Access-Control-Allow-Origin"), Some("null"));
+    for path in ["/api/cluster/live".to_string(), "/api/cluster/live?k=".to_string(), format!("/api/cluster/live?k={key}0")] {
+        assert_eq!(header(&get(&app, &path), "Access-Control-Allow-Origin"), None, "{path}");
+    }
+    assert_eq!(header(&get(&app, &format!("/api/cluster/nodes?k={key}")), "Access-Control-Allow-Origin"), None);
 }

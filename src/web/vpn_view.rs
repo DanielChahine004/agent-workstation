@@ -5,12 +5,17 @@
 //! started when this server is gone (macOS keeps what left the helper's process tree; a Windows program started from WSL is told only
 //! by `close` and the end of its stdin). Each opening is told to the phone. No view opens while an add-on has a script or a worker
 //! that is not byte for byte one this program ships (`apps::shipped`): those run with the dashboard's rights. Its stdout lines are frames or one last
-//! `{"closed": ...}` ([`Line`]); its stdin takes the user's taps, text and keys ([`Input`]). The opener gets a random key that every
+//! `{"closed": ...}` ([`Line`]); its stdin takes the user's taps, text and keys ([`Input`]). Both are stream sockets, not pipes: a pipe
+//! can be reopened through `/proc/<pid>/fd` by any program of this user, and read with `tee`. The opener gets a random key that every
 //! later request carries, so one viewer has the view. It ends on the helper's word, on "Close view", when nobody asks for frames,
 //! when the run ends, at the time limit and when the server stops; the helper is then killed with everything it started.
 //!
 //! What is typed and what is shown stay in memory: no log, record, status, error text or panic message holds a part of them. The
-//! record (`<state>/vpn-view.log`) says only when a view opened and closed, and why.
+//! record (`<state>/vpn-view.log`) says only when a view opened and closed, and why. While a request or a thread holds such bytes
+//! ([`Hold`]) this user's other programs may not read the server's memory, and every freed block is wiped ([`crate::core::wipe`]).
+//!
+//! The view's page is `GET /vpn-view` ([`page`]), a document of its own with a policy that runs its one script and no add-on's. It
+//! carries the one-use value a view is opened with, given only to a navigation, which a script in another page cannot read.
 //!
 //! The routes answer only over the private network ([`private_way`]), to the login `view_login` on a device in `view_devices`. This is
 //! no defence against a program that runs as this user on this PC: it can write that request's headers itself (loopback TCP, the Host,
@@ -25,13 +30,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::IpAddr;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once};
 use std::time::{Duration, Instant};
 
 pub const PATH: &str = "/api/vpn/view";
+/// The view's own page.
+pub const PAGE_PATH: &str = "/vpn-view";
+const PAGE: &str = include_str!("../../web/vpnview.html");
 const INPUT_PATH: &str = "/api/vpn/view/input";
 const CLOSE_PATH: &str = "/api/vpn/view/close";
 /// The largest body of an input.
@@ -194,6 +204,8 @@ fn wait_for(child: &mut Child, limit: Duration) -> Option<Option<i32>> {
 struct Proc {
     child: Child,
     reaped: Option<Option<i32>>,
+    /// Released once the helper is gone.
+    hold: Option<Hold>,
 }
 
 /// What an open view's run is found to be.
@@ -209,7 +221,7 @@ struct Session {
     key: String,
     shared: Mutex<Shared>,
     changed: Condvar,
-    stdin: Mutex<Option<ChildStdin>>,
+    stdin: Mutex<Option<UnixStream>>,
     proc: Mutex<Proc>,
     record: Arc<Record>,
 }
@@ -224,8 +236,34 @@ impl Record {
     }
 }
 
-/// Views open now; a panic then says where, never what.
-static OPEN: AtomicUsize = AtomicUsize::new(0);
+/// Requests and threads that hold typed text or frames; a panic then says where, never what.
+static HELD: AtomicUsize = AtomicUsize::new(0);
+/// Orders the count with the flag it drives.
+static FLIP: Mutex<()> = Mutex::new(());
+
+/// Kept by whatever has typed text or a frame in memory: the session, its reader and each request of a view route. Drop it only
+/// after those bytes are freed, since the last one lets this user's programs read the memory again.
+pub(crate) struct Hold(());
+
+impl Hold {
+    pub(crate) fn new() -> Hold {
+        let _flip = FLIP.lock().expect("dumpable lock");
+        crate::core::wipe::on();
+        if HELD.fetch_add(1, Ordering::SeqCst) == 0 {
+            set_dumpable(false);
+        }
+        Hold(())
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let _flip = FLIP.lock().expect("dumpable lock");
+        if HELD.fetch_sub(1, Ordering::SeqCst) == 1 {
+            set_dumpable(true);
+        }
+    }
+}
 
 /// While this user's other programs may not read the server's memory and no core dump is written (Linux).
 fn set_dumpable(on: bool) {
@@ -251,7 +289,7 @@ fn guard_panics() {
     ONCE.call_once(|| {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            if OPEN.load(Ordering::SeqCst) == 0 {
+            if HELD.load(Ordering::SeqCst) == 0 {
                 prev(info);
             } else {
                 eprintln!("{}", withheld(info.location()));
@@ -288,7 +326,7 @@ impl Session {
         if let Some(code) = p.reaped {
             return code;
         }
-        // a writer stuck on a full pipe holds the lock: then the signal below frees it
+        // a writer stuck on a full socket holds the lock: then the signal below frees it
         // fallback: a held lock is a stuck writer; the signal below ends it
         if let Ok(mut stdin) = self.stdin.try_lock() {
             if let Some(mut pipe) = stdin.take() {
@@ -315,13 +353,12 @@ impl Session {
         // fallback: no code is known for a helper that had to be killed
         let code = code.flatten();
         p.reaped = Some(code);
-        OPEN.fetch_sub(1, Ordering::SeqCst);
-        set_dumpable(true);
+        p.hold = None;
         code
     }
 
     /// The helper's stdout, to its end.
-    fn read(&self, out: ChildStdout) {
+    fn read(&self, out: UnixStream) {
         let mut rd = BufReader::new(out);
         loop {
             let mut line = Vec::new();
@@ -436,6 +473,8 @@ pub struct Views {
     cfg: ViewConfig,
     record: Arc<Record>,
     current: Mutex<Option<Arc<Session>>>,
+    /// The value of the page loaded last, until it opens a view.
+    page: Mutex<Option<String>>,
     stopping: AtomicBool,
 }
 
@@ -448,7 +487,7 @@ fn secret() -> Result<String, String> {
 impl Views {
     pub fn new(cfg: ViewConfig, state_dir: &std::path::Path) -> Views {
         guard_panics();
-        Views { cfg, record: Arc::new(Record(state_dir.join("vpn-view.log"))), current: Mutex::default(), stopping: AtomicBool::new(false) }
+        Views { cfg, record: Arc::new(Record(state_dir.join("vpn-view.log"))), current: Mutex::default(), page: Mutex::default(), stopping: AtomicBool::new(false) }
     }
 
     /// The helper's path when no file is there.
@@ -479,16 +518,15 @@ impl Views {
         let token = secret().map_err(Refused::Failed)?;
         let key = secret().map_err(Refused::Failed)?;
         super::vpn_reconnect::write_token(&self.cfg.token_file, &token).map_err(Refused::Failed)?;
+        let socket = || UnixStream::pair().map_err(|e| Refused::Failed(format!("cannot make a socket for the helper: {e}")));
+        let ((stdin, their_in), (stdout, their_out)) = (socket()?, socket()?);
         self.record.add("view opened").map_err(|e| Refused::Failed(format!("the record cannot be written: {e}")))?;
-        set_dumpable(false);
-        OPEN.fetch_add(1, Ordering::SeqCst);
+        let (hold, reading) = (Hold::new(), Hold::new());
         // stderr is dropped: the helper could repeat there what it was sent
-        let spawned = Command::new(job).args(["_supervise", "--watch", &std::process::id().to_string(), "--stdin-first", "--"]).arg(&self.cfg.cmd).args(["vpn", "view", "--token", &token]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn();
-        let mut child = match spawned {
+        let spawned = Command::new(job).args(["_supervise", "--watch", &std::process::id().to_string(), "--stdin-first", "--"]).arg(&self.cfg.cmd).args(["vpn", "view", "--token", &token]).stdin(Stdio::from(OwnedFd::from(their_in))).stdout(Stdio::from(OwnedFd::from(their_out))).stderr(Stdio::null()).process_group(0).spawn();
+        let child = match spawned {
             Ok(c) => c,
             Err(e) => {
-                OPEN.fetch_sub(1, Ordering::SeqCst);
-                set_dumpable(true);
                 let why = format!("the helper did not start: {e}");
                 if let Err(e) = self.record.add("view closed (the helper did not start)") {
                     eprintln!("job serve: vpn view: the record is not written: {e}");
@@ -496,13 +534,12 @@ impl Views {
                 return Err(Refused::Failed(why));
             }
         };
-        let (stdin, stdout) = (child.stdin.take(), child.stdout.take().expect("piped"));
         let session = Arc::new(Session {
             key: key.clone(),
             shared: Mutex::new(Shared { seq: 0, frame: None, end: None, asked: Instant::now(), asking: 0 }),
             changed: Condvar::new(),
-            stdin: Mutex::new(stdin),
-            proc: Mutex::new(Proc { child, reaped: None }),
+            stdin: Mutex::new(Some(stdin)),
+            proc: Mutex::new(Proc { child, reaped: None, hold: Some(hold) }),
             record: Arc::clone(&self.record),
         });
         *current = Some(Arc::clone(&session));
@@ -510,7 +547,11 @@ impl Views {
         let (a, b) = (Arc::clone(&session), Arc::clone(&session));
         let started = std::thread::Builder::new()
             .name("vpn-view-read".into())
-            .spawn(move || a.read(stdout))
+            .spawn(move || {
+                // fallback: not a discarded result: a guard, dropped last, after the reader's buffers
+                let _reading = reading;
+                a.read(stdout)
+            })
             .and_then(|_| std::thread::Builder::new().name("vpn-view-watch".into()).spawn(move || b.watch(limit, idle, run)));
         if let Err(e) = started {
             session.end(End::HelperGone(None));
@@ -570,25 +611,62 @@ fn refused(code: u16, why: &str) -> Out {
     answer(code, json!({"error": why}))
 }
 
-/// The view set-up of this server and the device that asks, when the request came the right way from a listed device.
-fn gate<'a>(app: &'a Arc<App>, req: &Req) -> Result<(&'a Views, IpAddr), Out> {
+/// The view set-up of this server and the device that asks, when the request came the right way from a listed device; else the
+/// code and the words of the refusal.
+fn gate<'a>(app: &'a Arc<App>, req: &Req) -> Result<(&'a Views, IpAddr), (u16, String)> {
     if crate::core::state::is_shadow() {
-        return Err(refused(409, "shadow mode: use the live dashboard"));
+        return Err((409, "shadow mode: use the live dashboard".into()));
     }
-    let Some(views) = app.vpn.as_ref().and_then(|v| v.views()) else { return Err(refused(404, "not set up: [vpn] view_cmd is not set")) };
+    let Some(views) = app.vpn.as_ref().and_then(|v| v.views()) else { return Err((404, "not set up: [vpn] view_cmd is not set".into())) };
     if !private_way(req, &views.cfg.host, &views.cfg.login) {
-        return Err(refused(403, "The sign-in page opens only at the dashboard's private network address."));
+        return Err((403, "The sign-in page opens only at the dashboard's private network address.".into()));
     }
     let device = client_addr(req);
     // fallback: only the wording of the refusal
     let this = device.map_or_else(|| "not named".to_string(), |a| a.to_string());
     if views.cfg.devices.is_empty() {
-        return Err(refused(409, &format!("To use the sign-in view, set [vpn] view_devices in config.toml to the private-network address of each device that may view (this one is {this}).")));
+        return Err((409, format!("To use the sign-in view, set [vpn] view_devices in config.toml to the private-network address of each device that may view (this one is {this}).")));
     }
     match device.filter(|a| views.cfg.devices.contains(a)) {
         Some(a) => Ok((views, a)),
-        None => Err(refused(403, &format!("This device (address {this}) may not view the sign-in page: it is not in [vpn] view_devices."))),
+        None => Err((403, format!("This device (address {this}) may not view the sign-in page: it is not in [vpn] view_devices."))),
     }
+}
+
+/// Whether the browser says this request loads a page of its own, asked by this site or by the user: not a script's fetch, a frame
+/// or another site. A script cannot set these headers.
+fn navigated(req: &Req) -> bool {
+    req.header("Sec-Fetch-Dest") == Some("document") && req.header("Sec-Fetch-Mode") == Some("navigate") && matches!(req.header("Sec-Fetch-Site"), Some("same-origin" | "none"))
+}
+
+fn escaped(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// `GET /vpn-view`: the view's page, with a new one-use value for a navigation; a refusal is the same page saying why.
+pub(crate) fn page(app: &Arc<App>, req: &Req) -> Out {
+    let (script, value) = match (secret(), secret()) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(why), _) | (_, Err(why)) => return refused(502, &why),
+    };
+    let (code, value, why) = match gate(app, req) {
+        Ok((views, _)) if navigated(req) => {
+            *views.page.lock().expect("view page lock") = Some(value.clone());
+            (200, value, String::new())
+        }
+        Ok(_) => (200, String::new(), String::new()),
+        Err((code, why)) => (code, String::new(), why),
+    };
+    // the two values before the words, which could hold a placeholder's name
+    let html = PAGE.replace("{{SCRIPT}}", &script).replace("{{PAGE}}", &value).replace("{{WHY}}", &escaped(&why));
+    let csp = format!("default-src 'none'; script-src 'nonce-{script}'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
+    Out::new(code, html.into_bytes(), "text/html; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .header("Content-Security-Policy", &csp)
+        // a page that opens this one, or that this one came from, holds no handle on it
+        .header("Cross-Origin-Opener-Policy", "same-origin")
+        .header("X-Frame-Options", "DENY")
+        .header("Referrer-Policy", "no-referrer")
 }
 
 /// `GET /api/vpn/view?after=N` with the view's key. The router has checked the Host; the page's header is asked here too.
@@ -598,7 +676,7 @@ pub(crate) fn get(app: &Arc<App>, req: &Req) -> Out {
     }
     let views = match gate(app, req) {
         Ok((v, _)) => v,
-        Err(o) => return o,
+        Err((code, why)) => return refused(code, &why),
     };
     let Some(session) = views.find(req.header("X-View-Key")) else { return refused(404, "no such view") };
     // fallback: no or an unreadable `after` asks for the newest frame there is
@@ -612,7 +690,7 @@ pub(crate) fn post(app: &Arc<App>, req: &Req, path: &str) -> Option<Out> {
         return None;
     }
     Some(match gate(app, req) {
-        Ok((views, device)) if path == PATH => open(app, views, device),
+        Ok((views, device)) if path == PATH => open(app, req, views, device),
         Ok((views, _)) => match views.find(req.header("X-View-Key")) {
             None => refused(404, "no such view"),
             Some(s) if path == CLOSE_PATH => {
@@ -621,11 +699,15 @@ pub(crate) fn post(app: &Arc<App>, req: &Req, path: &str) -> Option<Out> {
             }
             Some(s) => input(app, req, &s),
         },
-        Err(o) => o,
+        Err((code, why)) => refused(code, &why),
     })
 }
 
-fn open(app: &Arc<App>, views: &Views, device: IpAddr) -> Out {
+fn open(app: &Arc<App>, req: &Req, views: &Views, device: IpAddr) -> Out {
+    let value = req.header("X-View-Page").filter(|v| !v.is_empty());
+    if value.is_none() || views.page.lock().expect("view page lock").as_deref() != value {
+        return refused(403, "Open the view from its own page: tap \"Show the sign-in page\" on the dashboard.");
+    }
     let unfit: Vec<String> = app.apps.unfit_for_view().iter().map(ToString::to_string).collect();
     if !unfit.is_empty() {
         return refused(409, &format!("Remove or turn off {} to use the sign-in view", unfit.join(", ")));
@@ -636,6 +718,9 @@ fn open(app: &Arc<App>, views: &Views, device: IpAddr) -> Out {
         Some(Err(e)) => return refused(502, &e.to_string()),
         Some(Ok(_)) | None => return refused(409, "no VPN sign-in run is going: tap Reconnect first"),
     };
+    if let Err(why) = app.apps.can_alert(app.ctx.state.dir(), when::now()) {
+        return refused(409, &format!("No view opens, as the phone cannot be sent an alert of it: {why}."));
+    }
     let shared = Arc::clone(app);
     let check = move || match shared.vpn.as_ref().and_then(|v| v.reconnect_status_now(when::now())) {
         Some(Ok(st)) if st.state.is_live() && st.run == run => Run::Live,
@@ -648,6 +733,7 @@ fn open(app: &Arc<App>, views: &Views, device: IpAddr) -> Out {
     match views.open(check) {
         Ok(key) => match vpn.viewed(device, when::now()) {
             Ok(()) => {
+                views.page.lock().expect("view page lock").take(); // good once
                 app.wake(); // the phone is told at once
                 answer(200, json!({"key": key}))
             }

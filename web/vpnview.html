@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VPN sign-in page</title>
+<style>
+:root { color-scheme: light dark; --bg: #fff; --ink: #1c1c1e; --line: #c9c9ce; --panel: #f2f2f5; }
+@media (prefers-color-scheme: dark) { :root { --bg: #111114; --ink: #f2f2f5; --line: #3a3a40; --panel: #1d1d22; } }
+body { margin: 0 auto; max-width: 640px; padding: 12px; background: var(--bg); color: var(--ink); font: 16px/1.4 system-ui, sans-serif; }
+h1 { font-size: 1.15rem; margin: 0 0 6px; }
+#vv-state { margin: 0 0 10px; overflow-wrap: anywhere; }
+#vv-img { display: block; margin: 0 auto; width: min(100%, calc(58vh * var(--vv-ar, 1))); height: auto; aspect-ratio: var(--vv-ar, 1); cursor: pointer; border: 0; outline: 1px solid var(--line); touch-action: manipulation; }
+#vv-img[hidden], #vv-act[hidden] { display: none; }
+.row { display: flex; gap: 8px; margin-top: 10px; }
+.row > * { flex: 1 1 0; min-width: 0; min-height: 44px; }
+button, input { font: inherit; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); }
+#vv-text { flex: 3 1 0; padding: 0 10px; }
+</style>
+</head>
+<body data-page="{{PAGE}}" data-refused="{{WHY}}">
+<h1>VPN sign-in page</h1>
+<p id="vv-state" role="status"></p>
+<img id="vv-img" alt="The sign-in page: tap it to click there" hidden>
+<div id="vv-act" hidden>
+  <div class="row"><input id="vv-text" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Type on the sign-in page" placeholder="Type here"><button type="button" id="vv-send">Send</button></div>
+  <div class="row"><button type="button" data-vv-key="Enter">Enter</button><button type="button" data-vv-key="Tab">Tab</button><button type="button" data-vv-key="Backspace">Backspace</button></div>
+</div>
+<div class="row"><button type="button" id="vv-close">Close view</button></div>
+<script nonce="{{SCRIPT}}">
+"use strict";
+// This page is the whole of the live view, and runs nothing but this: no add-on's script. What is typed goes once in a POST body and
+// is kept nowhere; only the picture now shown is held. Nothing here logs or stores any of it.
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const vv = { key: "", over: false, seq: 0, w: 0, h: 0, sent: Promise.resolve() };
+  async function ask(method, path, headers, body) {
+    const r = await fetch(path, { method, body, cache: "no-store", headers: { "X-Requested-By": "jobs-dashboard", ...headers } });
+    const t = await r.text();
+    let v;
+    try { v = JSON.parse(t); } catch (e) { throw Object.assign(new Error(`${r.status}: not a dashboard answer`), { status: r.status }); }
+    if (!r.ok) throw Object.assign(new Error(v.error || r.status), { status: r.status });
+    return v;
+  }
+  const say = (text) => { $("vv-state").textContent = text; };
+  const drop = () => { $("vv-img").removeAttribute("src"); $("vv-img").hidden = true; $("vv-act").hidden = true; $("vv-text").value = ""; };
+  const end = (key) => fetch("/api/vpn/view/close", { method: "POST", keepalive: true, headers: { "X-Requested-By": "jobs-dashboard", "X-View-Key": key } }).catch((e) => console.warn("the view was not closed; it ends by itself", e));
+  // close the view this page holds; one still opening is closed when its answer comes
+  const leave = () => { if (vv.key) end(vv.key); vv.key = ""; vv.over = true; drop(); };
+  const ended = (why) => { vv.key = ""; vv.over = true; drop(); say(`Ended: ${why}`); };
+  async function open(page) {
+    say("Connecting");
+    let key;
+    try { key = (await ask("POST", "/api/vpn/view", { "X-View-Page": page })).key; } catch (e) { say(e.message); return; }
+    if (vv.over) { end(key); return; }
+    vv.key = key;
+    while (vv.key) {
+      let v;
+      try { v = await ask("GET", `/api/vpn/view?after=${vv.seq}`, { "X-View-Key": key }); } catch (e) {
+        if (vv.over) return;
+        if (e.status) { ended(e.message); return; }
+        say(`Connection lost: ${e.message}`);
+        await new Promise((ok) => setTimeout(ok, 1000));
+        continue;
+      }
+      if (vv.over) return;
+      if (v.state === "ended") { ended(v.why); return; }
+      if (v.frame) {
+        Object.assign(vv, { seq: v.seq, w: v.w, h: v.h });
+        const img = $("vv-img");
+        img.style.setProperty("--vv-ar", v.w / v.h);
+        img.src = "data:image/jpeg;base64," + v.frame;
+        img.hidden = false; $("vv-act").hidden = false;
+      }
+      say(v.state === "live" ? "Live" : "Connecting");
+    }
+  }
+  // one after another, so that a tap arrives before the text typed after it
+  const send = (input) => {
+    const key = vv.key;
+    if (!key) return;
+    vv.sent = vv.sent.then(() => ask("POST", "/api/vpn/view/input", { "X-View-Key": key }, JSON.stringify(input))).then(() => {}, (e) => { if (!vv.over) say(`Not sent: ${e.message}`); });
+  };
+  const type = () => { const el = $("vv-text"), text = el.value; el.value = ""; if (text) send({ text }); };
+  $("vv-img").addEventListener("click", (ev) => {
+    const r = ev.target.getBoundingClientRect(), at = (p, size, n) => Math.max(0, Math.min(n, Math.round((p * n) / size)));
+    send({ tap: [at(ev.clientX - r.left, r.width, vv.w), at(ev.clientY - r.top, r.height, vv.h)] });
+  });
+  $("vv-send").addEventListener("click", type);
+  $("vv-text").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); type(); } });
+  document.querySelectorAll("[data-vv-key]").forEach((b) => b.addEventListener("click", () => send({ key: b.dataset.vvKey })));
+  $("vv-close").addEventListener("click", () => { leave(); location.replace("/#vpn"); });
+  window.addEventListener("pagehide", leave);
+  window.addEventListener("pageshow", (ev) => { if (ev.persisted) location.reload(); });
+  const { page, refused } = document.body.dataset;
+  if (refused) say(refused);
+  else if (page) open(page);
+  else say("Open this view with the button on the dashboard.");
+})();
+</script>
+</body>
+</html>

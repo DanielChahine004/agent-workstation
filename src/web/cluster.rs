@@ -9,8 +9,28 @@ use super::App;
 use crate::core::state::is_shadow;
 use std::path::Path;
 
-/// The page may fetch its live numbers from this server; nothing else is allowed.
-const CLUSTER_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'";
+/// The page is a file a program of this user writes, and it runs script: without `allow-same-origin` it has an origin of its own,
+/// so it can call nothing of the dashboard's. It may fetch its live numbers, as that origin, by the key [`keyed`] gives it.
+const CLUSTER_CSP: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'";
+
+/// The key of this process by which the sandboxed page reads the live numbers.
+fn numbers_key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let mut b = [0u8; 32];
+        crate::core::random::fill(&mut b).expect("the system gives random bytes");
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    })
+}
+
+/// The page with a first script, after its doctype, that adds the key to its fetch of the live numbers.
+fn keyed(page: Vec<u8>) -> Vec<u8> {
+    let doctype = page.get(..9).is_some_and(|s| s.eq_ignore_ascii_case(b"<!doctype"));
+    // fallback: a page with no doctype takes the script first
+    let at = if doctype { page.iter().position(|&c| c == b'>').map_or(0, |i| i + 1) } else { 0 };
+    let script = format!("<script>(function(){{var f=window.fetch;window.fetch=function(u,o){{return f.call(window,u==='/api/cluster/live'?u+'?k={}':u,o)}}}})()</script>", numbers_key());
+    [&page[..at], script.as_bytes(), &page[at..]].concat()
+}
 
 pub fn owns_get(path: &str) -> bool {
     matches!(path, "/api/cluster" | "/api/cluster/live" | "/api/cluster/nodes")
@@ -42,7 +62,7 @@ fn with_config(sample: &[u8], nodes: &[String], cfg: &crate::core::config::Confi
 
 /// `GET /api/cluster` (the page), `GET /api/cluster/live` (the latest sample as cards in JSON) and `GET /api/cluster/nodes` (the same
 /// sample as numbers per node): 404 "no sample yet" while the sampler has written nothing.
-pub fn get(app: &App, path: &str) -> Out {
+pub fn get(app: &App, path: &str, key: Option<&str>) -> Out {
     let page = path == "/api/cluster";
     let nodes = app.nodes.read().expect("the nodes list lock").clone(); // live: a machine added on the Setup page shows without a restart
     let (file, mime) = match path {
@@ -76,12 +96,17 @@ pub fn get(app: &App, path: &str) -> Out {
                 return Out::text(500, &format!("the cluster sample is not a JSON object: {e}"));
             }
         }
+    } else if page {
+        keyed(body)
     } else {
         body
     };
     let mut out = Out::new(200, body, mime).gz().header("Cache-Control", "no-store").header("X-Content-Type-Options", "nosniff");
     if page {
         out = out.header("Content-Security-Policy", CLUSTER_CSP).header("Referrer-Policy", "no-referrer");
+    }
+    if path == "/api/cluster/live" && key == Some(numbers_key()) {
+        out = out.header("Access-Control-Allow-Origin", "null");
     }
     out
 }

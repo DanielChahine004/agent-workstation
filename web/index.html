@@ -1201,14 +1201,6 @@ a.signin { color: var(--accent); font-weight: 600; white-space: nowrap; }
 .vpnre { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 12px; margin: 6px 0; min-width: 0; overflow-wrap: anywhere; color: var(--ink); font-size: 0.9rem; }
 .vpnre-t { font-weight: 600; }
 .wrow .vpnre { justify-content: flex-start; }
-/* the live view of the VPN sign-in page */
-dialog.confirm.vpnview { width: min(640px, calc(100vw - 16px)); max-height: 94vh; overflow: auto; }
-#vv-state { overflow-wrap: anywhere; }
-#vv-img { display: block; margin: 0 auto; width: min(100%, calc(48vh * var(--vv-ar, 1))); height: auto; aspect-ratio: var(--vv-ar, 1); cursor: pointer; border: 0; outline: 1px solid var(--line); touch-action: manipulation; }
-#vv-img[hidden], #vv-act[hidden] { display: none; }
-.vv-row { display: flex; gap: 8px; margin-top: 10px; }
-.vv-row > * { flex: 1 1 0; min-width: 0; min-height: 44px; }
-#vv-text { flex: 3 1 0; font-size: 16px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); }
 .wrow .wt { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 6px 0; }
 .wrow .wa { flex: none; font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .wrow .wdone { flex: none; min-width: 44px; min-height: 44px; margin: 0 -6px 0 0; padding: 0 8px; background: none; border: 0; font: inherit; font-size: 0.82rem; font-weight: 600; color: var(--accent); cursor: pointer; }
@@ -2153,16 +2145,6 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     <p id="cf-body" style="white-space:pre-line;overflow-wrap:anywhere"></p>
     <div class="row2"><button type="button" id="cf-no" autofocus>Cancel</button><button type="button" id="cf-yes"></button></div>
   </dialog>
-  <dialog class="confirm vpnview" id="vpnview" aria-labelledby="vv-title">
-    <h3 id="vv-title">VPN sign-in page</h3>
-    <p id="vv-state" role="status"></p>
-    <img id="vv-img" alt="The sign-in page: tap it to click there" hidden>
-    <div id="vv-act" hidden>
-      <div class="vv-row"><input id="vv-text" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Type on the sign-in page" placeholder="Type here"><button type="button" id="vv-send">Send</button></div>
-      <div class="vv-row"><button type="button" data-vv-key="Enter">Enter</button><button type="button" data-vv-key="Tab">Tab</button><button type="button" data-vv-key="Backspace">Backspace</button></div>
-    </div>
-    <div class="row2"><button type="button" id="vv-close" autofocus>Close view</button></div>
-  </dialog>
 </main>
 <div class="trv" id="lpv" hidden role="dialog" aria-label="Decisions"></div>
 <div class="trv" id="tree" hidden role="dialog" aria-label="Decision tree">
@@ -2901,7 +2883,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   }
   shBk.addEventListener("click", () => closeSheet());
   $("sh-x").addEventListener("click", () => closeSheet());
-  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && shOpen && !$("logdlg").open && !$("shotdlg").open && !$("filedlg").open && !$("vpnview").open) { ev.preventDefault(); closeSheet(); } });
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && shOpen && !$("logdlg").open && !$("shotdlg").open && !$("filedlg").open) { ev.preventDefault(); closeSheet(); } });
   // The sheet's cards stay open (a folded card would vanish from a one-card view), and the Load / mini gauges don't toggle there.
   shBody.addEventListener("click", (ev) => {
     const sm = ev.target.closest(".agent > summary");
@@ -5542,82 +5524,13 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     const view = vrRunning() && !vr.posting && rc.view && !rc.view.missing ? `<button type="button" class="su-btn pri" data-vpnview>Show the sign-in page</button>` : "";
     return `<span class="vpnre" data-vpnre>${text ? `<span class="vpnre-t">${esc(text)}</span>` : ""}${view}${button ? `<button type="button" class="su-btn pri" data-vpnre-go>Reconnect</button>` : ""}${away || (button && link ? signinA(v.signin_url) : "")}</span>`;
   };
-  // ---------- The live view of the sign-in page (config `[vpn] view_cmd`). Opened only by a tap on its button. What is typed goes
-  // once in a POST body and is kept nowhere; only the picture now shown is held. Nothing here logs or stores any of it.
-  const vv = { key: "", gen: 0, seq: 0, w: 0, h: 0, sent: Promise.resolve() };
-  async function vvAsk(method, path, key, body) {
-    const r = await fetch(path, { method, body, cache: "no-store", headers: { "X-Requested-By": "jobs-dashboard", "X-View-Key": key } });
-    const t = await r.text();
-    let v;
-    try { v = JSON.parse(t); } catch (e) { throw Object.assign(new Error(`${r.status}: not a dashboard answer`), { status: r.status }); }
-    if (!r.ok) throw Object.assign(new Error(v.error || r.status), { status: r.status });
-    return v;
-  }
-  const vvSay = (text) => { $("vv-state").textContent = text; };
-  const vvDrop = () => { $("vv-img").removeAttribute("src"); $("vv-img").hidden = true; $("vv-act").hidden = true; $("vv-text").value = ""; };
-  const vvOver = (why) => { vv.key = ""; vvDrop(); vvSay(`Ended: ${why}`); };
-  async function vvOpen() {
-    if ($("vpnview").open) return;
-    const gen = ++vv.gen;
-    Object.assign(vv, { key: "", seq: 0, sent: Promise.resolve() });
-    vvDrop(); vvSay("Connecting"); $("vpnview").showModal();
-    let key;
-    // an add-on's script runs with this page's rights and could read what is typed: only the ones shipped with the program may
-    // be here (the browser holds each to its hash). The server refuses while another is installed; this page may still hold one
-    // that was removed or repaired since it loaded
-    if (document.querySelector("script[data-addon]:not([integrity])")) { vvSay("Reload the page to use the sign-in view: it still holds an add-on's script."); return; }
-    try { key = (await vvAsk("POST", "/api/vpn/view", "")).key; } catch (e) { if (gen === vv.gen) vvSay(e.message); return; }
-    if (gen !== vv.gen) { vvEnd(key); return; }   // closed while it was opening
-    vv.key = key;
-    while (gen === vv.gen && vv.key) {
-      let v;
-      try { v = await vvAsk("GET", `/api/vpn/view?after=${vv.seq}`, key); } catch (e) {
-        if (gen !== vv.gen) return;
-        if (e.status) { vvOver(e.message); return; }
-        vvSay(`Connection lost: ${e.message}`);
-        await new Promise((ok) => setTimeout(ok, 1000));
-        continue;
-      }
-      if (gen !== vv.gen) return;
-      if (v.state === "ended") { vvOver(v.why); return; }
-      if (v.frame) {
-        Object.assign(vv, { seq: v.seq, w: v.w, h: v.h });
-        const img = $("vv-img");
-        img.style.setProperty("--vv-ar", v.w / v.h);
-        img.src = "data:image/jpeg;base64," + v.frame;
-        img.hidden = false; $("vv-act").hidden = false;
-      }
-      vvSay(v.state === "live" ? "Live" : "Connecting");
-    }
-  }
-  const vvEnd = (key) => fetch("/api/vpn/view/close", { method: "POST", keepalive: true, headers: { "X-Requested-By": "jobs-dashboard", "X-View-Key": key } }).catch((e) => console.warn("the view was not closed; it ends by itself", e));
-  function vvClose() {
-    if (!$("vpnview").open) return;
-    if (vv.key) vvEnd(vv.key);
-    vv.gen++; vv.key = ""; vvDrop(); $("vpnview").close();
-  }
-  // one after another, so that a tap arrives before the text typed after it
-  const vvSend = (input) => {
-    const key = vv.key, gen = vv.gen;
-    if (!key) return;
-    vv.sent = vv.sent.then(() => vvAsk("POST", "/api/vpn/view/input", key, JSON.stringify(input))).then(() => {}, (e) => { if (gen === vv.gen) vvSay(`Not sent: ${e.message}`); });
-  };
-  const vvType = () => { const el = $("vv-text"), text = el.value; el.value = ""; if (text) vvSend({ text }); };
-  $("vv-img").addEventListener("click", (ev) => {
-    const r = ev.target.getBoundingClientRect(), at = (p, size, n) => Math.max(0, Math.min(n, Math.round((p * n) / size)));
-    vvSend({ tap: [at(ev.clientX - r.left, r.width, vv.w), at(ev.clientY - r.top, r.height, vv.h)] });
-  });
-  $("vv-send").addEventListener("click", vvType);
-  $("vv-text").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); vvType(); } });
-  $("vpnview").querySelectorAll("[data-vv-key]").forEach((b) => b.addEventListener("click", () => vvSend({ key: b.dataset.vvKey })));
-  $("vv-close").addEventListener("click", vvClose);
-  $("vpnview").addEventListener("cancel", (ev) => { ev.preventDefault(); vvClose(); });
-  window.addEventListener("pagehide", vvClose);
+  // ---------- The live view of the sign-in page (config `[vpn] view_cmd`) is a page of its own, /vpn-view: this page runs add-ons'
+  // scripts, so it never holds the view's key, its pictures or what is typed there.
   // the news lines' link to the button
   const vpnGoA = ' <a class="signin" href="#vpn" data-vpngo>Reconnect</a>';
   document.addEventListener("click", (ev) => {
     if (ev.target.closest("[data-vpnre-go]")) { vrTap(); return; }
-    if (ev.target.closest("[data-vpnview]")) { vvOpen(); return; }
+    if (ev.target.closest("[data-vpnview]")) { location.assign("/vpn-view"); return; }
     if (ev.target.closest("a[data-vpngo]")) { ev.preventDefault(); window.closeSheet(() => { location.hash = "vpn"; }); }
   });
   function renderWait(st) {
@@ -6636,9 +6549,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   { let loaded = null;
     const addons = () => fetch("/api/addons", { cache: "no-store" }).then((r) => r.ok ? r.json() : Promise.reject(new Error("addons " + r.status)))
       .then((list) => {
-        if ($("vpnview").open) return;   // no add-on's script enters the page while the sign-in view is up; the next round looks again
         const key = JSON.stringify(list);
-        if (loaded === null) { loaded = key; for (const x of list) { if (!x.inject) continue; const s = document.createElement("script"); s.src = x.inject; s.dataset.addon = x.name; if (x.integrity) s.integrity = x.integrity; document.body.append(s); }
+        if (loaded === null) { loaded = key; for (const x of list) { if (!x.inject) continue; const s = document.createElement("script"); s.src = x.inject; s.dataset.addon = x.name; document.body.append(s); }
           // a worker under /apps/ that no add-on names any more (its app was removed, or lost its consent) would go on running: remove it
           const keep = list.filter((x) => x.worker).map((x) => x.worker);
           if (navigator.serviceWorker) navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => { const p = new URL(r.scope).pathname; if (p.startsWith("/apps/") && !keep.includes(p)) r.unregister(); })).catch((e) => console.error("add-on service workers not checked", e)); }

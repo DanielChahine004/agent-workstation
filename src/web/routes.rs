@@ -162,6 +162,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
     }
     match path.as_str() {
         "/" | "/index.html" => asset_reply(req, &a.index.body, &a.index.etag, "text/html; charset=utf-8", "no-cache", true, &[]),
+        super::vpn_view::PAGE_PATH => super::vpn_view::page(app, req),
         "/manifest.webmanifest" => Out::new(200, a.manifest.clone(), "application/manifest+json"),
         "/map.js" => asset_reply(req, &a.map_js.body, &a.map_js.etag, "text/javascript; charset=utf-8", "no-cache", true, &[]),
         "/sw.js" => asset_reply(req, &a.sw_js.body, &a.sw_js.etag, "text/javascript; charset=utf-8", "no-cache", true, &[("Service-Worker-Allowed", "/")]),
@@ -186,7 +187,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         "/api/away/report" => super::nudge::report_route(app),
         "/api/job-news" => job_news(app, req),
         p if p.starts_with("/api/shot/") => super::agents_api::shot(app, p),
-        p if super::cluster::owns_get(p) => super::cluster::get(app, p), // the cluster status page and its live numbers
+        p if super::cluster::owns_get(p) => super::cluster::get(app, p, req.param("k").as_deref()), // the cluster status page and its live numbers
         p if super::docs::routes::owns_get(p) => super::docs::routes::get(app, req),
         p if super::jobviz::owns_get(p) => super::jobviz::get(app, req), // an opened job card's live curves and picture
         "/api/bugs" => super::upstream::handlers::bugs(app, req),

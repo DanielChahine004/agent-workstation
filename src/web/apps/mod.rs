@@ -458,11 +458,7 @@ impl Apps {
                     None => None,
                 };
                 let worker = m.service_worker.as_ref().map(|_| format!("/apps/{}/", f.name));
-                let mut v = json!({"name": f.name, "inject": inject, "worker": worker});
-                if let Some(hash) = shipped::integrity(f, m) {
-                    v["integrity"] = json!(hash);
-                }
-                Some(v)
+                Some(json!({"name": f.name, "inject": inject, "worker": worker}))
             })
             .collect()
     }
@@ -472,6 +468,28 @@ impl Apps {
         self.rescan();
         // fallback: an app with a broken app.toml has no code served (`serve::app_of` refuses it)
         self.folders().iter().filter_map(|f| shipped::unfit(f, f.manifest.as_ref().ok()?)).collect()
+    }
+
+    /// Whether a device can be told now that a sign-in view opened: the push add-on as shipped, answering, and a subscription that
+    /// is not snoozed. The error says which of these is not so. `state_dir` holds the add-on's subscriptions.
+    pub fn can_alert(&self, state_dir: &Path, now: f64) -> Result<(), String> {
+        let Some(app) = self.find("push").filter(|f| f.project.is_none()) else { return Err("the push add-on is not installed".into()) };
+        if let Some(why) = shipped::differs(&app) {
+            return Err(format!("the push add-on is not the shipped one: {why}"));
+        }
+        // fallback: no port to connect to is an add-on that is not running, which refuses the view
+        let listening = self.run.endpoint("push").is_some_and(|(port, _)| std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), std::time::Duration::from_secs(2)).is_ok());
+        if !self.run.is_running("push") || !listening {
+            return Err("the push add-on is not running".into());
+        }
+        let store = crate::push::store::Store::open(&state_dir.join("apps-data").join("push")).map_err(|e| format!("the push add-on's subscriptions cannot be read: {e}"))?;
+        if store.count() == 0 {
+            return Err("no device is subscribed to alerts".into());
+        }
+        if store.targets("job", now).is_empty() {
+            return Err("every subscribed device has its alerts snoozed or job alerts off".into());
+        }
+        Ok(())
     }
 
     /// The preview picture of a link tile (a known slug only).

@@ -58,7 +58,12 @@ fn start_logging(dir: &Path, config: &str, log: Stdio) -> Server {
 /// [`start_logging`] with more environment variables.
 fn start_env(dir: &Path, config: &str, log: Stdio, envs: &[(&str, &str)]) -> Server {
     std::fs::write(dir.join("config.toml"), config).unwrap();
-    let mut child = common::job(dir)
+    let mut command = common::job(dir);
+    // a folder with add-ons: they run, so the push add-on can alert
+    if dir.join("apps").is_dir() {
+        command.env("JOB_APPS_DIR", dir.join("apps")).env("JOB_BACKEND", "posix").env("JOB_PUSH_ALLOW_LOCAL", "1");
+    }
+    let mut child = command
         .envs(envs.iter().copied())
         .args(["serve", "--port", "0"])
         .env("JOBS_STATE", dir.join("state"))
@@ -717,6 +722,7 @@ fn view_config(dir: &Path, state: &str) -> String {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vpn_view_standin.py");
     job::core::exe::write_exe(&exe, format!("#!/bin/sh\nexec python3 '{}' '{}' \"$@\"\n", script.display(), dir.display()), 0o755).unwrap();
     says(dir, "status", &line(state, Value::Null, 1).to_string(), None);
+    alertable(dir);
     helper_config(dir, &format!("view_cmd = \"{}\"\nview_host = \"{PRIVATE}\"\n{WHO}", exe.display()))
 }
 
@@ -750,8 +756,51 @@ fn page(s: &Server, method: &str, path: &str, key: &str, body: &str) -> (u16, Va
     (a.code, a.body)
 }
 
+/// The push add-on as shipped, with one subscription (a closed local port: an alert goes nowhere).
+fn alertable(dir: &Path) {
+    install_shipped(dir, "push");
+    let data = dir.join("state/apps-data/push");
+    job::push::store::init(&data, None, "https://dash.example.ts.net").unwrap();
+    let key = job::push::crypto::b64u(&[&[4u8][..], &[1u8; 64][..]].concat());
+    let store = job::push::store::Store::open(&data).unwrap();
+    store.upsert("http://127.0.0.1:9/none", &key, &job::push::crypto::b64u(&[2u8; 16]), "test", None, None).unwrap();
+}
+
+/// What a browser says of a navigation to a page of the same site.
+const NAVIGATE: [(&str, &str); 3] = [("Sec-Fetch-Dest", "document"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Site", "same-origin")];
+
+/// The view's own page, asked for with these headers beside the private network's.
+fn view_page(s: &Server, extra: &[(&str, &str)]) -> Answered {
+    let mut headers = vec![("Host", PRIVATE), TAILNET, PHONE];
+    headers.extend_from_slice(extra);
+    raw(s, "GET", "/vpn-view", &headers, "")
+}
+
+/// The one-use value the view's page carries.
+fn nonce(a: &Answered) -> Option<String> {
+    let html = a.body.as_str()?;
+    let rest = html.split_once("data-page=\"")?.1;
+    Some(rest.split_once('"')?.0.to_string()).filter(|n| !n.is_empty())
+}
+
+fn open_with(s: &Server, page_value: &str) -> (u16, Value) {
+    let a = raw(s, "POST", VIEW, &[("Host", PRIVATE), TAILNET, PHONE, ("X-Requested-By", "jobs-dashboard"), ("X-View-Page", page_value)], "");
+    assert!(a.head.to_lowercase().contains("\r\ncache-control: no-store"), "{}", a.head);
+    (a.code, a.body)
+}
+
+/// As the view's page does it: loaded by a navigation, then the POST with its value. Waits while the push add-on is starting.
 fn open(s: &Server) -> (u16, Value) {
-    page(s, "POST", VIEW, "", "")
+    let t0 = Instant::now();
+    loop {
+        let value = nonce(&view_page(s, &NAVIGATE)).unwrap_or_default();
+        let (c, v) = open_with(s, &value);
+        let starting = c == 409 && v["error"].as_str().is_some_and(|e| e.contains("push add-on is not running"));
+        if !starting || t0.elapsed() > Duration::from_secs(20) {
+            return (c, v);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn opened(s: &Server) -> String {
@@ -930,6 +979,10 @@ fn the_view_answers_only_over_the_private_network() {
     let k = opened(&s);
     live(&s, &k);
     for (name, mut headers) in ways {
+        let mut asked = headers.clone();
+        asked.extend_from_slice(&NAVIGATE);
+        let a = raw(&s, "GET", "/vpn-view", &asked, "");
+        assert!(a.code == 403 && nonce(&a).is_none(), "{name}: the view's page: {} {}", a.code, a.body);
         headers.push(("X-View-Key", &k));
         for (method, path, body) in [("POST", VIEW.to_string(), ""), ("GET", format!("{VIEW}?after=0"), ""), ("POST", format!("{VIEW}/input"), r#"{"key":"Tab"}"#), ("POST", format!("{VIEW}/close"), "")] {
             let a = raw(&s, method, &path, &headers, body);
@@ -999,7 +1052,7 @@ fn close_and_the_soft_stop_leave_no_process() {
             assert!(s.child.wait().unwrap().success());
         } else {
             assert_eq!(close(&s, &k).0, 200);
-            assert!(std::fs::read_link(&exe).is_ok(), "and again after");
+            until("and again after", || std::fs::read_link(&exe).ok());
         }
         until("no process is left", || pids.iter().all(|p| gone(*p)).then_some(()));
     }
@@ -1136,35 +1189,13 @@ fn install_shipped(dir: &Path, name: &str) -> PathBuf {
     app
 }
 
-/// Change one byte of a file, keeping its length.
-fn flip(file: &Path) {
-    let mut b = std::fs::read(file).unwrap();
-    let i = b.len() / 2;
-    b[i] ^= 1;
-    std::fs::write(file, b).unwrap();
-}
-
-/// A view server whose apps folder is `<dir>/apps`; `command` lines are taken out of the add-ons first, so none runs.
-fn with_apps(dir: &Path, conf: &str) -> Server {
-    for e in std::fs::read_dir(dir.join("apps")).unwrap() {
-        let toml = e.unwrap().path().join("app.toml");
-        let t = std::fs::read_to_string(&toml).unwrap();
-        let kept: String = t.lines().filter(|l| !["command", "run =", "api ="].iter().any(|k| l.starts_with(k))).map(|l| format!("{l}\n")).collect();
-        std::fs::write(&toml, kept).unwrap();
-    }
-    let apps = dir.join("apps");
-    start_env(dir, conf, Stdio::inherit(), &[("JOB_APPS_DIR", apps.to_str().unwrap())])
-}
-
 /// The push add-on delivers the alert of a view, and has a script and a worker: as shipped it does not stop the view.
 #[test]
 fn the_shipped_push_add_on_lets_a_view_open_and_sends_its_alert() {
     use push_stand::{Device, StandIn};
     let dir = scratch("view_push");
     let conf = view_config(&dir, "running");
-    install_shipped(&dir, "push");
     let data = dir.join("state/apps-data/push");
-    job::push::store::init(&data, None, "https://dash.example.ts.net").unwrap();
     let stand = StandIn::start();
     let mut phone = Device::new();
     let sub = phone.sub(&stand.url("/phone"));
@@ -1173,8 +1204,7 @@ fn the_shipped_push_add_on_lets_a_view_open_and_sends_its_alert() {
     store.upsert(&stand.url("/phone"), &key("p256dh"), &key("auth"), "phone", None, None).unwrap();
     // the news that the run started is marked as told: a browser's key here reads one message, and it is to be the view's
     store.mark_disk_sent("vpn-started", now() + 1e6).unwrap();
-    let apps = dir.join("apps");
-    let s = start_env(&dir, &conf, Stdio::inherit(), &[("JOB_APPS_DIR", apps.to_str().unwrap()), ("JOB_BACKEND", "posix"), ("JOB_PUSH_ALLOW_LOCAL", "1")]);
+    let s = start(&dir, &conf);
     let k = opened(&s);
     let hit = stand.take("/phone", 60);
     let alert = phone.read(&hit);
@@ -1186,47 +1216,39 @@ fn the_shipped_push_add_on_lets_a_view_open_and_sends_its_alert() {
 
 #[test]
 fn a_shipped_add_on_that_was_edited_stops_the_view_and_is_named_so() {
-    for (name, file) in [("push", "inject.js"), ("push", "sw.js"), ("voice", "inject.js"), ("voice", "voice_audio.js")] {
+    for (name, file) in [("push", "inject.js"), ("push", "sw.js"), ("push", "serve.sh"), ("push", "app.toml"), ("voice", "inject.js"), ("voice", "voice_audio.js"), ("voice", "app.toml"), ("voice", "server.py")] {
         let dir = scratch(&format!("view_edited_{name}_{}", file.replace('.', "_")));
         let conf = view_config(&dir, "running");
-        let app = install_shipped(&dir, name);
-        flip(&app.join(file));
-        let s = with_apps(&dir, &conf);
+        let app = if name == "push" { dir.join("apps/push") } else { install_shipped(&dir, name) };
+        // a change that keeps the file's meaning: one more line
+        let mut text = std::fs::read(app.join(file)).unwrap();
+        text.extend_from_slice(if file.ends_with(".js") { b"//x\n" } else { b"#x\n" });
+        std::fs::write(app.join(file), text).unwrap();
+        let s = start(&dir, &conf);
         assert_eq!(open(&s), (409, json!({"error": format!("Remove or turn off {name} (changed since install) to use the sign-in view")})), "{name}/{file}");
         assert!(!dir.join("view_pid").exists(), "nothing started");
     }
     // the manifest naming another file than the shipped one
     let dir = scratch("view_edited_manifest");
     let conf = view_config(&dir, "running");
-    let app = install_shipped(&dir, "push");
+    let app = dir.join("apps/push");
     std::fs::write(app.join("other.js"), "1").unwrap();
     let t = std::fs::read_to_string(app.join("app.toml")).unwrap();
     std::fs::write(app.join("app.toml"), t.replace("inject.js\"", "other.js\"")).unwrap();
-    let s = with_apps(&dir, &conf);
+    let s = start(&dir, &conf);
     assert_eq!(open(&s).0, 409);
 }
 
 #[test]
-fn both_shipped_add_ons_unchanged_let_a_view_open_and_their_scripts_are_listed_with_their_hash() {
+fn both_shipped_add_ons_unchanged_let_a_view_open() {
     let dir = scratch("view_shipped");
     let conf = view_config(&dir, "running");
-    install_shipped(&dir, "push");
     install_shipped(&dir, "voice");
-    let s = with_apps(&dir, &conf);
+    let s = start(&dir, &conf);
     let k = opened(&s);
     close(&s, &k);
-    let list = get(&s, "/api/addons");
-    for a in list.as_array().unwrap() {
-        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("apps").join(a["name"].as_str().unwrap()).join("inject.js");
-        let digest = ring::digest::digest(&ring::digest::SHA256, &std::fs::read(file).unwrap());
-        let out = std::process::Command::new("python3").args(["-c", "import base64,sys; print(base64.b64encode(bytes.fromhex(sys.argv[1])).decode())"]).arg(digest.as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>()).output().unwrap();
-        assert_eq!(a["integrity"], json!(format!("sha256-{}", String::from_utf8(out.stdout).unwrap().trim())), "{a}");
-    }
-    assert_eq!(list.as_array().unwrap().len(), 2, "{list}");
-    // an edited one is listed with no hash, so the page does not count it as shipped
-    flip(&dir.join("apps/push/inject.js"));
-    let list = until("the change is seen", || Some(get(&s, "/api/addons")).filter(|l| l.to_string().matches("integrity").count() == 1));
-    assert!(list.as_array().unwrap().iter().any(|a| a["name"] == "push" && a.get("integrity").is_none()), "{list}");
+    drop(s);
+    common::kill_processes_in(&dir);
 }
 
 /// A helper told only by the end of its input (a Windows program started from WSL) has time to act on it after a SIGKILL of the server.
@@ -1381,4 +1403,142 @@ fn each_open_view_alerts_the_phone_once_and_a_refused_one_does_not() {
     let second = until("the second alert", || Some(alerts(&s, &mut n)).filter(|a| !a.is_empty()));
     assert!(second.len() == 1 && second[0]["tag"] != first[0]["tag"], "{second:?}");
     close(&s, &k);
+}
+
+/// R1: another program of this user cannot reopen what carries the typed text and the frames (a pipe it could, and copy with tee).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_helpers_input_and_output_cannot_be_reopened_through_proc() {
+    let dir = scratch("view_reopen");
+    let conf = view_config(&dir, "running");
+    let s = start(&dir, &conf);
+    let k = opened(&s);
+    live(&s, &k);
+    let helper = pids(&dir)[0];
+    let stat = std::fs::read_to_string(format!("/proc/{helper}/stat")).unwrap();
+    let supervisor: u32 = stat.rsplit_once(')').unwrap().1.split_whitespace().nth(1).unwrap().parse().unwrap();
+    for pid in [helper, supervisor] {
+        for fd in [0, 1] {
+            let path = format!("/proc/{pid}/fd/{fd}");
+            for write in [false, true] {
+                let got = std::fs::OpenOptions::new().read(!write).write(write).open(&path);
+                assert_eq!(got.err().and_then(|e| e.raw_os_error()), Some(libc::ENXIO), "{path} (write: {write}) opens");
+            }
+        }
+    }
+    for i in 0..20 {
+        assert_eq!(input(&s, &k, &format!(r#"{{"text":"word {i}"}}"#)).0, 200);
+    }
+    until("every text arrives", || (received(&dir).len() == 20).then_some(()));
+    assert_eq!(received(&dir)[19], json!({"text": "word 19"}));
+    close(&s, &k);
+}
+
+/// How many times `needle` is in the memory of the process `pid` (a child of this test, so it may be read while dumpable).
+#[cfg(target_os = "linux")]
+fn in_memory(pid: u32, needle: &[u8]) -> usize {
+    use std::os::unix::fs::FileExt;
+    let mem = std::fs::File::open(format!("/proc/{pid}/mem")).unwrap();
+    let mut found = 0;
+    for map in std::fs::read_to_string(format!("/proc/{pid}/maps")).unwrap().lines() {
+        let mut words = map.split_whitespace();
+        let (range, perm) = (words.next().unwrap(), words.next().unwrap());
+        if !perm.starts_with('r') || map.contains("[v") {
+            continue;
+        }
+        let (lo, hi) = range.split_once('-').unwrap();
+        let (lo, hi) = (u64::from_str_radix(lo, 16).unwrap(), u64::from_str_radix(hi, 16).unwrap());
+        let mut bytes = vec![0u8; (hi - lo) as usize];
+        // a mapping that went away meanwhile reads as an error
+        if mem.read_exact_at(&mut bytes, lo).is_ok() {
+            found += bytes.windows(needle.len()).filter(|w| *w == needle).count();
+        }
+    }
+    found
+}
+
+/// R5: once the view is closed and this user's programs may read the server's memory again, nothing typed or shown is in it.
+#[cfg(target_os = "linux")]
+#[test]
+fn after_close_no_copy_of_the_typed_text_or_a_frame_is_in_the_servers_memory() {
+    const MARK: &str = "zqMEMORY5521zq";
+    const PIC: &str = "/9j/FRAMEmemory6630";
+    let dir = scratch("view_memory");
+    let conf = view_config(&dir, "running");
+    std::fs::write(dir.join("frame.b64"), PIC).unwrap();
+    let s = start(&dir, &conf);
+    let k = opened(&s);
+    live(&s, &k);
+    for _ in 0..20 {
+        assert_eq!(input(&s, &k, &format!(r#"{{"text":"{MARK}"}}"#)).0, 200);
+    }
+    until("every text arrives", || (received(&dir).len() == 20).then_some(()));
+    assert_eq!(close(&s, &k).0, 200);
+    let exe = format!("/proc/{}/exe", s.child.id());
+    until("memory is readable again", || std::fs::read_link(&exe).ok());
+    let (text, frame) = (in_memory(s.child.id(), MARK.as_bytes()), in_memory(s.child.id(), PIC.as_bytes()));
+    assert_eq!((text, frame), (0, 0), "copies of (the typed text, the frame) left in memory");
+}
+
+/// R2: a view is opened only by its own page, loaded by a navigation; a script in another page cannot get what that takes.
+#[test]
+fn only_a_navigation_to_the_views_own_page_can_open_a_view() {
+    let dir = scratch("view_own_page");
+    let conf = view_config(&dir, "running");
+    let s = start(&dir, &conf);
+    let by_fetch: [&[(&str, &str)]; 4] = [
+        &[],
+        &[("Sec-Fetch-Dest", "empty"), ("Sec-Fetch-Mode", "cors"), ("Sec-Fetch-Site", "same-origin")],
+        &[("Sec-Fetch-Dest", "iframe"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Site", "same-origin")],
+        &[("Sec-Fetch-Dest", "document"), ("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Site", "cross-site")],
+    ];
+    for headers in by_fetch {
+        let a = view_page(&s, headers);
+        assert!(a.code == 200 && nonce(&a).is_none(), "{headers:?}: {} {}", a.code, a.body);
+    }
+    for value in ["", "0000000000000000000000000000000000000000000000000000000000000000"] {
+        let (c, v) = open_with(&s, value);
+        assert!(c == 403 && v["error"].as_str().unwrap().contains("own page"), "{c} {v}");
+    }
+    assert!(!dir.join("view_pid").exists(), "nothing started");
+    let a = view_page(&s, &NAVIGATE);
+    let head = a.head.to_lowercase();
+    for must in ["cache-control: no-store", "cross-origin-opener-policy: same-origin", "x-frame-options: deny", "default-src 'none'", "script-src 'nonce-", "frame-ancestors 'none'"] {
+        assert!(head.contains(must), "{must}: {}", a.head);
+    }
+    let html = a.body.as_str().unwrap();
+    assert!(!html.contains("<script src") && !html.contains("/apps/") && !html.contains("/api/addons"), "the page loads nothing of an add-on");
+    let value = nonce(&a).unwrap();
+    let k = until("the view opens", || Some(open_with(&s, &value)).filter(|(c, _)| *c == 200)).1["key"].as_str().unwrap().to_string();
+    close(&s, &k);
+    assert_eq!(open_with(&s, &value).0, 403, "the value is good once");
+    let dashboard = raw(&s, "GET", "/", &[("Host", PRIVATE)], "").body;
+    assert!(!dashboard.as_str().unwrap().contains("vv-text"), "the dashboard page holds no field for the typed text");
+}
+
+/// R4: no view opens unless the phone can be told of it.
+#[test]
+fn there_is_no_view_when_no_device_can_be_alerted() {
+    for (name, why) in [("no_push", "not installed"), ("no_subscription", "no device is subscribed"), ("snoozed", "snoozed"), ("not_running", "not running")] {
+        let dir = scratch(&format!("view_alertless_{name}"));
+        let conf = view_config(&dir, "running");
+        let data = dir.join("state/apps-data/push");
+        match name {
+            "no_push" => std::fs::remove_dir_all(dir.join("apps/push")).unwrap(),
+            "no_subscription" => std::fs::write(data.join("subs.json"), "[]").unwrap(),
+            "snoozed" => {
+                let store = job::push::store::Store::open(&data).unwrap();
+                store.update("http://127.0.0.1:9/none", json!({"snooze_until": now() + 3600.0}).as_object().unwrap()).unwrap();
+            }
+            // the add-on's command ends at once: its key file is not one
+            _ => std::fs::write(data.join("vapid.json"), "not json").unwrap(),
+        }
+        let s = start(&dir, &conf);
+        let (c, v) = open(&s);
+        let said = v["error"].as_str().unwrap_or_default();
+        assert!(c == 409 && said.contains("alert") && said.contains(why), "{name}: {c} {v}");
+        assert!(!dir.join("view_pid").exists() && !dir.join("vpn-view-token").exists(), "{name}: nothing started");
+        drop(s);
+        common::kill_processes_in(&dir);
+    }
 }

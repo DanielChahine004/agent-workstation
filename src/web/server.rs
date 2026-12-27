@@ -238,6 +238,8 @@ fn send(conn: &Registered, w: &mut impl Write, r: &Resp, close: bool) -> std::io
 
 /// Serve one connection until it closes: a request, its answer, repeat while the client keeps the connection.
 fn serve_conn(app: &Arc<App>, stream: TcpStream, conn: &Registered) -> std::io::Result<()> {
+    // before the reader, so dropped after it: a view request's bytes are freed before the memory may be read again
+    let mut _hold = None;
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(Duration::from_secs(WRITE_S)))?;
     let mut w = stream.try_clone()?;
@@ -267,6 +269,10 @@ fn serve_conn(app: &Arc<App>, stream: TcpStream, conn: &Registered) -> std::io::
             Head::Request { req, close, expect_continue } => (req, close, expect_continue),
         };
         req.peer = peer;
+        if view {
+            _hold = Some(super::vpn_view::Hold::new());
+            close = true; // the reader and what it buffered go with this request
+        }
         if expect_continue {
             w.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
         }

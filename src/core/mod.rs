@@ -21,6 +21,7 @@ pub mod userbus;
 pub mod versions;
 pub mod waititem;
 pub mod when;
+pub mod wipe;
 
 #[cfg(test)]
 pub(crate) mod testutil;

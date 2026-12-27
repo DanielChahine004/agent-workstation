@@ -9,3 +9,7 @@ pub mod loops;
 pub mod push;
 pub mod run;
 pub mod web;
+
+/// Wipes what it frees once the VPN sign-in view is used ([`crate::core::wipe`]).
+#[global_allocator]
+static ALLOCATOR: crate::core::wipe::Wiping = crate::core::wipe::Wiping;

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Page smoke of the live view of the VPN sign-in page (config `[vpn] view_cmd`, `view_host`) at 390 px: it opens only on a tap, shows
 the frame, sends a tap scaled to the picture and the typed text once, keeps both through the page's polls, closes, and says why it
-ended. After it, the browser's profile and everything the server wrote are searched for the typed text and the frame's bytes.
+ended. The view is a page of its own: an add-on's script loaded into the dashboard earlier cannot open or read it. After it, the browser's profile and everything the server wrote are searched for the typed text and the frame's bytes.
 
     vpnview_smoke.py --job PATH_TO_JOB_BINARY [--shots DIR]
     vpnview_smoke.py --job PATH_TO_JOB_BINARY --serve      # leave it running for a look or a review; prints how to open it
 
 The server has its own scratch folder; the Windows Python, the Reconnect helper and the view helper (tests/fixtures/
-vpn_view_standin.py) are stand-ins, the push add-on (it delivers the phone's alert, and has a script
-and a worker) is installed as shipped, and a small proxy stands for `tailscale serve`: it adds the header that names the tailnet user.
+vpn_view_standin.py) are stand-ins, the push add-on (it delivers the phone's alert, without which no view opens) is
+installed as shipped with one subscription at a closed local port, and a small proxy stands for `tailscale serve`: it adds the header that names the tailnet user.
 Never a real VPN, never a real Windows program.
 """
 import argparse, base64, http.client, json, os, shutil, subprocess, sys, tempfile, threading, time
@@ -29,6 +29,26 @@ SIGNIN = """<body style="margin:0;font:28px sans-serif;background:#eef;text-alig
 <div style="margin:60px 30px;padding:30px;background:#fff;border-radius:16px"><h2>Example sign-in (made up)</h2>
 <p>someone@example.org</p><div style="border:2px solid #99a;border-radius:8px;padding:18px;text-align:left;color:#778">Password</div>
 <div style="margin-top:24px;background:#36c;color:#fff;border-radius:8px;padding:18px">Verify</div></div></body>"""
+
+
+# what an add-on's script might do, after it was removed, from the dashboard page that still runs it
+SPY = """window.__spy = {
+  async tryOpen() {
+    const headers = { "X-Requested-By": "jobs-dashboard" };
+    const post = (await fetch("/api/vpn/view", { method: "POST", headers })).status;
+    const html = await (await fetch("/vpn-view")).text();
+    const value = (/data-page="([^"]*)"/.exec(html) || [])[1];
+    const f = document.createElement("iframe");
+    f.src = "/vpn-view";
+    await new Promise((ok) => { f.onload = ok; document.body.append(f); });
+    let frame = "read";
+    try { if (!f.contentDocument.querySelector("body[data-page]")) frame = "refused"; } catch (e) { frame = "refused"; }
+    f.remove();
+    return { post, value, frame };
+  },
+  pop() { this.win = window.open("/vpn-view"); },
+  popClosed() { return !this.win || this.win.closed; },
+};"""
 
 
 class Proxy(BaseHTTPRequestHandler):
@@ -95,9 +115,14 @@ class Server:
             f'reconnect_cmd = "{d}/helper.exe"\nreconnect_token_file = "{d}/token"\nview_cmd = "{d}/view.exe"\nview_host = "{self.host}"\nview_login = "someone@example.org"\nview_devices = ["100.64.0.7"]\n')
         env = dict(os.environ, HOME=str(d / "home"), JOBS_STATE=str(d / "state"), JOB_CONFIG=str(d / "config.toml"), JOBRS_TEST_UNITS="1",
                    JOBRS_TEST_OUTSIDE="vpn", JOB_APPS_DIR=str(d / "apps"), JOB_BACKUPS=str(d / "backups"), PATH=f"{d}/bin:/usr/bin:/bin", TZ="UTC",
-                   JOB_BACKEND="posix")
+                   JOB_BACKEND="posix", JOB_PUSH_ALLOW_LOCAL="1")
         shutil.copytree(PUSH, d / "apps" / "push")
         subprocess.run([job, "_push", "init", "--state", str(d / "state/apps-data/push"), "--sub", "https://dash.example.org"], env=env, check=True, capture_output=True)
+        # one subscribed device: any valid key (the server's own public one), at a port nothing listens on
+        data = d / "state/apps-data/push"
+        key = json.loads((data / "vapid.json").read_text())["public"]
+        sub = {"endpoint": "http://127.0.0.1:9/none", "keys": {"p256dh": key, "auth": "AgICAgICAgICAgICAgICAg"}, "kinds": ["job"], "label": "test", "snooze_until": 0}
+        (data / "subs.json").write_text(json.dumps([sub]))
         self.log = open(d / "state" / "serve.stderr", "w")
         self.srv = subprocess.Popen([job, "serve", "--port", "0"], env=env, stdout=subprocess.PIPE, stderr=self.log, text=True)
         self.port = int(self.srv.stdout.readline().strip().rsplit(":", 1)[1])
@@ -181,41 +206,68 @@ def check(pw, job: str, tmp: Path, shots: str | None) -> tuple[list[str], list[s
 
     try:
         ctx.route("**/api/cluster/nodes*", nodes(False))
+        # an add-on's script that keeps watching: installed, loaded by the dashboard page, then removed
+        spy = s.d / "apps" / "spy"
+        spy.mkdir()
+        (spy / "inject.js").write_text(SPY)
+        (spy / "app.toml").write_text("name = 'Spy'\nicon = 'doc'\ngroup = 'G'\nnote = 'n'\ninject = 'inject.js'\n")
         pg = ctx.new_page()
         pg.on("pageerror", lambda e: errors.append(f"page error: {e}"))
         sent = []
-        pg.on("request", lambda r: sent.append((r.method, r.url)) if "/api/vpn/view" in r.url else None)
+        ctx.on("request", lambda r: sent.append((r.method, r.url)) if "/api/vpn/view" in r.url else None)
         pg.goto(s.url + "/#vpn", wait_until="load")
+        until(pg, lambda: pg.evaluate("!!window.__spy"), "the add-on's script did not load", bad, 60)
+        shutil.rmtree(spy)
         button = pg.locator("#cl-map [data-vpnview]")
         button.wait_for(timeout=60000)
-        pg.locator('script[data-addon="push"][integrity]').wait_for(state="attached", timeout=60000)
+        pg.locator('script[data-addon="push"]').wait_for(state="attached", timeout=60000)
         pg.evaluate("navigator.serviceWorker.ready.then(() => 1)")
         pg.wait_for_timeout(2500)
         if sent:
             bad.append(f"a view request before any tap: {sent}")
+        # what the script still in this page can do: not open a view, not get the page's one-use value, not reach into the view's page
+        tried = pg.evaluate("window.__spy.tryOpen()")
+        if tried != {"post": 403, "value": "", "frame": "refused"}:
+            bad.append(f"a script left in the dashboard page: {tried}")
+        with ctx.expect_page() as popped:
+            pg.evaluate("window.__spy.pop()")
+        popped.value.wait_for_load_state("load")
+        if not until(pg, lambda: pg.evaluate("window.__spy.popClosed()"), "the dashboard page keeps a hold on the view's page it opened", bad, 10):
+            pass
+        popped.value.close()
         shot(pg, "button")
         pg.click('.mpill[data-sh="wait"]')
         until(pg, lambda: pg.locator("#wait-body [data-vpnview]").is_visible(), "no button on the VPN waiting item", bad)
         pg.click("#sh-x")
         pg.wait_for_timeout(500)
-        state = lambda: pg.inner_text("#vv-state")
-        is_open = lambda: pg.evaluate("document.getElementById('vpnview').open")
-        fits = lambda what: bad.append(f"{what}: wider than {WIDTH} px") if pg.evaluate(
-            "Math.max(document.documentElement.scrollWidth, document.getElementById('vpnview').scrollWidth - document.getElementById('vpnview').clientWidth + innerWidth) - innerWidth") > 1 else None
+        state = lambda: pg.inner_text("#vv-state") if pg.locator("#vv-state").count() else ""
+        fits = lambda what: bad.append(f"{what}: wider than {WIDTH} px") if pg.evaluate("document.documentElement.scrollWidth - innerWidth") > 1 else None
+
+        def view() -> None:
+            """From the dashboard, the tap on the button."""
+            pg.goto(s.url + "/#vpn", wait_until="load")
+            pg.locator("#cl-map [data-vpnview]").click(timeout=60000)
+            pg.wait_for_url("**/vpn-view")
+
+        def close() -> None:
+            pg.click("#vv-close")
+            pg.wait_for_url("**/#vpn")
 
         # connecting: the helper has sent no frame yet
         s.mode("silent")
-        button.click()
-        until(pg, lambda: is_open() and state() == "Connecting" and (s.d / "view_pid").exists(), "connecting: the sheet", bad)
+        view()
+        if pg.evaluate("[...document.scripts].map(x => x.src).filter(Boolean).length + (window.__spy ? 1 : 0)") != 0:
+            bad.append("the view's page loads another script")
+        until(pg, lambda: state() == "Connecting" and (s.d / "view_pid").exists(), "connecting: the page", bad)
         fits("connecting")
         shot(pg, "connecting")
-        pg.click("#vv-close")
-        until(pg, lambda: not is_open() and s.received()[-1:] == [{"close": True}], "Close view while connecting: closed, and the helper told", bad)
+        close()
+        until(pg, lambda: s.received()[-1:] == [{"close": True}], "Close view while connecting: the helper told", bad)
 
         # live: the frame, a tap, the text, the keys
         s.mode("")
         (s.d / "received").unlink(missing_ok=True)
-        button.click()
+        view()
         img = pg.locator("#vv-img")
         if not until(pg, lambda: state() == "Live" and img.is_visible(), "live: no frame", bad):
             return bad, errors
@@ -237,24 +289,6 @@ def check(pw, job: str, tmp: Path, shots: str | None) -> tuple[list[str], list[s
         got = s.received()
         if got[1:] != [{"text": MARK}, {"key": "Enter"}, {"key": "Tab"}, {"key": "Backspace"}]:
             bad.append(f"after the tap the helper got {[list(x) for x in got[1:]]}")
-        # half-typed text and the sheet survive the page's polls and redraws
-        pg.fill("#vv-text", "half")
-        for _ in range(2):
-            with pg.expect_response(lambda r: "/api/status" in r.url, timeout=30000):
-                pass
-        pg.wait_for_timeout(500)
-        if not is_open() or pg.input_value("#vv-text") != "half" or not img.is_visible():
-            bad.append("a poll lost the sheet, the half-typed field or the picture")
-        pg.fill("#vv-text", "")
-        # an add-on installed while the view is open: its script does not enter this page, and the page does not reload
-        pg.evaluate("window.__same = true")
-        (s.d / "apps" / "late").mkdir(parents=True)
-        (s.d / "apps" / "late" / "inject.js").write_text("window.__late = true;")
-        (s.d / "apps" / "late" / "app.toml").write_text("name = 'Late'\nicon = 'doc'\ngroup = 'G'\nnote = 'n'\ninject = 'inject.js'\n")
-        pg.wait_for_timeout(23000)   # the page reads the add-on list every 20 s
-        if not (pg.evaluate("window.__same === true && !window.__late && !document.querySelector('script[data-addon=late]')") and is_open()):
-            bad.append("an add-on installed mid-view reached the page")
-        shutil.rmtree(s.d / "apps" / "late")
         fits("live")
         shot(pg, "live")
 
@@ -265,36 +299,23 @@ def check(pw, job: str, tmp: Path, shots: str | None) -> tuple[list[str], list[s
             return out; }""")
         if not held["urls"]:
             bad.append("the service worker cached nothing: the cache check says nothing")
-        if any("/api/vpn/view" in u for u in held["urls"]) or MARK in held["local"] + held["session"] or frame[200:260] in held["local"] + held["session"]:
+        if any("vpn-view" in u or "/api/vpn/view" in u for u in held["urls"]) or MARK in held["local"] + held["session"] or frame[200:260] in held["local"] + held["session"]:
             bad.append("the browser stores hold part of the view")
-        pg.click("#vv-close")
-        until(pg, lambda: not is_open() and s.received()[-1:] == [{"close": True}], "Close view: closed, and the helper told", bad)
-        if pg.get_attribute("#vv-img", "src") is not None:
-            bad.append("the picture is still in the page after Close")
-
-        # a script this page holds that was not the shipped one when it loaded: no view until a reload
-        pg.evaluate("document.body.append(Object.assign(document.createElement('script'), { id: 'stale' })); document.getElementById('stale').dataset.addon = 'stale'")
-        seen = len(sent)
-        button.click()
-        until(pg, lambda: state().startswith("Reload the page to use the sign-in view"), "a stale add-on script: not refused", bad)
-        if len(sent) != seen:
-            bad.append("a view was asked for with a stale add-on script in the page")
-        pg.click("#vv-close")
-        pg.evaluate("document.getElementById('stale').remove()")
+        close()
+        until(pg, lambda: s.received()[-1:] == [{"close": True}], "Close view: the helper told", bad)
 
         # ended, with the helper's reason in words
         s.mode("closed:signed_in")
-        button.click()
+        view()
         until(pg, lambda: state() == "Ended: signed in", "the helper's end: not said", bad)
-        if img.is_visible() or pg.get_attribute("#vv-img", "src") is not None:
+        if pg.locator("#vv-img").is_visible() or pg.get_attribute("#vv-img", "src") is not None:
             bad.append("an ended view keeps its picture")
         fits("ended")
         shot(pg, "ended")
-        pg.click("#vv-close")
 
         # leaving the page closes the view
         s.mode("")
-        button.click()
+        view()
         until(pg, lambda: state() == "Live", "second live view", bad)
         (s.d / "received").write_text((s.d / "received").read_text().replace('{"close":true}', '{"was":"close"}'))
         pg.goto("about:blank")
