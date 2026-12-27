@@ -59,7 +59,7 @@ def show(br: Browser, base: str, width: int, state: str, errors: list[str]) -> P
         held = time.time() + (-10 if state == "stale" else 3600)
 
         def status(route: Route) -> None:
-            r = route.fetch()
+            r = route.fetch(headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"})
             body = r.json()
             body["t"] = held
             body["history"] = []

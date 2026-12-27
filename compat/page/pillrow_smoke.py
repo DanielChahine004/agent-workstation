@@ -25,7 +25,7 @@ NAMES = {"q": "3 questions waiting for you", "wait": "14 waiting on you", "bp": 
 
 def status(route: Route) -> None:
     """Answer /api/status with the made-up content that makes every pill show."""
-    r = route.fetch()
+    r = route.fetch(headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"})
     body = r.json()
     now = body["t"]
     body["questions"] = {"open": [{"id": "q1", "session": "s1", "agent": "Gamma manager", "open_url": None, "t": now,

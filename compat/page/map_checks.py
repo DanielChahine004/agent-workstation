@@ -28,7 +28,7 @@ def _polls(v, n):
 def _status_patch(v, patch):
     def status(route):
         try:
-            d = route.fetch().json()
+            d = route.fetch(headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"}).json()
             patch(d)
             route.fulfill(status=200, body=json.dumps(d), content_type="application/json")
         except Exception:

@@ -44,7 +44,7 @@ cat '{d}/answer'
 def add_cluster_job(pg):
     """The status answer the page gets, with one waiting `--on` job added (the server's own jobs are not touched)."""
     def handle(route):
-        r = route.fetch(url=route.request.url.split("?")[0])
+        r = route.fetch(url=route.request.url.split("?")[0], headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"})
         st = r.json()
         st["jobs"].append({"id": "j1", "name": "demo", "state": "waiting", "on": "node1", "node": "node1", "node_place": 1, "project": "demo", "cmd": "true", "cwd": "/tmp", "queued_at": time.time()})
         route.fulfill(response=r, json=st)

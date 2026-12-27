@@ -47,7 +47,7 @@ def job(i: int, now: float) -> dict:
 
 def status(route: Route) -> None:
     """Answer /api/status with the made-up sessions and jobs."""
-    r = route.fetch()
+    r = route.fetch(headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"})   # a rewritten answer needs the whole one, not a 304
     body = r.json()
     now = body["t"]
     body["agents"] = [agent(i, now) for i in range(len(NAMES))]

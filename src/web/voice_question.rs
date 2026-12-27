@@ -387,6 +387,21 @@ impl Held {
         past.insert((ask.session.clone(), ask.tool_use_id.clone()), (now, what));
     }
 
+    /// Differs whenever the held questions of the status may: an ask or what became of one came, moved on or went. A build of the
+    /// status is not reused across a change of it.
+    pub fn stamp(&self) -> u64 {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let h = BuildHasherDefault::<DefaultHasher>::default();
+        let mut asks = self.asks.lock().expect("voice question lock");
+        self.purge(&mut asks, (self.clock)());
+        // the hook's requests are counted so that an ask that came and went leaves another stamp than before it
+        let requests = self.requests.load(Ordering::SeqCst);
+        // summed, so the order a map lists its entries in does not count
+        let held = asks.iter().fold(h.hash_one(requests), |n, (id, a)| n.wrapping_add(h.hash_one((id, a.until.to_bits(), std::mem::discriminant(&a.phase), std::mem::discriminant(&a.request)))));
+        let past = self.past.lock().expect("past lock");
+        past.iter().fold(held, |n, (key, (at, what))| n.wrapping_add(h.hash_one((key, at.to_bits(), std::mem::discriminant(what)))))
+    }
+
     /// How many [`next`] requests now wait.
     pub fn waiting(&self) -> usize {
         self.waiters.load(Ordering::SeqCst)

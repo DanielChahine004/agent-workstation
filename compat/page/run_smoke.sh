@@ -87,6 +87,7 @@ step "== what a person met in round 1, at 390 px on the test copy: answered here
 step "== answering where the question is listed, at 390 px: a two-question ask with a typed Other in the sheet and on the agent's card, answered after a reload, a lapsed hold listed with one line and no options" "$py" "$d/cardq_smoke.py" --job "$job" ${CARDQ_SHOTS:+--shots "$CARDQ_SHOTS"}
 step "== getting a blocked job going at 390 px on the test copy: the chain as rows, every row and after chip opens its job, the blocked job's two buttons, each act said in words also when it fails at once" "$py" "$d/chain_smoke.py" --job "$job" ${CHAIN_SHOTS:+--shots "$CHAIN_SHOTS"}
 step "== smooth on a phone, at 390 px on a made-up state of the measured size: a sheet fetches no font on a tap, a tap and a swipe onto the Map do not restyle the whole page over and over" "$py" "$d/phone_smoke.py" --job "$job"
+step "== the status poll at 390 px: a 304 redraws nothing and keeps scroll, sheet and typed text, one poll in flight when it hangs" "$py" "$d/poll_smoke.py" --job "$job"
 wait
 bad=0 failed=0 names=
 for f in "$tmp"/*.title; do

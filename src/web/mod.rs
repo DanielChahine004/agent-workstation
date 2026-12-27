@@ -36,6 +36,7 @@ pub mod sample;
 pub mod server;
 pub mod setup;
 pub mod skills;
+pub mod status;
 pub mod stop;
 pub mod tell;
 pub mod timers;
@@ -93,6 +94,8 @@ pub struct App {
     /// The Map's cluster machines: `cluster_nodes` of the config at start, plus each machine added from the Setup page since.
     pub nodes: std::sync::RwLock<Vec<String>>,
     latest: Mutex<Option<Result<Arc<Sample>, String>>>,
+    /// The built answer of `/api/status`, shared by every client.
+    pub status: status::StatusCache,
     viewed: Mutex<f64>,
     wake: (Mutex<bool>, Condvar),
     /// The upstream watch: GitHub poll, bug ledger, experimental build, CI triage (stage 5, part E).
@@ -127,7 +130,7 @@ impl App {
             let places = places.clone();
             labels::set_main_project(Arc::new(move |n| places.main_project(n)));
         }
-        App { stop: Default::default(), nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), skills: skills::Skills::new(ctx.state.dir()), apps: apps::Apps::new(&ctx.cfg), voice_q: voice_question::Held::new(ctx.cfg.tap_hold), voice_unsaved: Default::default(), away_sending: Default::default(), vpn: vpn::Vpn::new(&ctx.cfg).map(Arc::new), nodes: std::sync::RwLock::new(ctx.cfg.cluster_nodes.clone()), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), wake: (Mutex::new(false), Condvar::new()) }
+        App { status: Default::default(), stop: Default::default(), nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), skills: skills::Skills::new(ctx.state.dir()), apps: apps::Apps::new(&ctx.cfg), voice_q: voice_question::Held::new(ctx.cfg.tap_hold), voice_unsaved: Default::default(), away_sending: Default::default(), vpn: vpn::Vpn::new(&ctx.cfg).map(Arc::new), nodes: std::sync::RwLock::new(ctx.cfg.cluster_nodes.clone()), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), wake: (Mutex::new(false), Condvar::new()) }
     }
 
     /// Plugs the parts that need the whole app into each other: the upstream part sends its messages (CI triage, the wake-up, the Tell

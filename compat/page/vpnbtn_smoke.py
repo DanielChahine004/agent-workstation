@@ -269,7 +269,7 @@ def down_checks(br, job, tmp, errors, shots):
 
         def own_check_up(route):
             """The dashboard's own reading now shows the VPN up."""
-            r = route.fetch(url=route.request.url.split("?")[0])
+            r = route.fetch(url=route.request.url.split("?")[0], headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"})
             st = r.json()
             st["vpn"].update(state="up", since=time.time(), exact=True, up_s=5)
             st["vpn"]["reconnect"]["due"] = False

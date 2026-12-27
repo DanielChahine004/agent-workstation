@@ -62,7 +62,7 @@ def main():
 
             def status(route):
                 u = urlsplit(route.request.url)
-                r = route.fetch(url=f"{u.scheme}://{u.netloc}{u.path}")   # no query: the full answer every poll
+                r = route.fetch(url=f"{u.scheme}://{u.netloc}{u.path}", headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"})   # no query: the full answer every poll
                 route.fulfill(response=r, body=json.dumps(made_up(r.json())))
 
             with sync_playwright() as p:

@@ -8695,7 +8695,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch((e) => console.error("offline copy not set up", e));
   // ---------- data sources
   async function localSource() {
-    let busy = false, timer = null, hist = [], keep = null, ghKeep = null, pKeep = null, pdKeep = null, aKeep = null, sKeep = null, periodMs = 1000;
+    let busy = false, timer = null, hist = [], keep = null, ghKeep = null, pKeep = null, pdKeep = null, aKeep = null, sKeep = null, periodMs = 1000, etag = null;   // etag: names the answer now drawn
     const POLL_FAST = 1000, POLL_SLOW = 5000, rts = [];
     const log = async (id) => (await fetch(`/api/log/${encodeURIComponent(id)}?n=200`, { cache: "no-store" })).text();
     const pull = async () => {
@@ -8715,11 +8715,21 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         let r, st;
         const t0 = performance.now();
         try {
-          r = await fetch(`/api/status${q}`, { cache: "no-store", signal: AbortSignal.timeout(15000) });
+          r = await fetch(`/api/status${q}`, { cache: "no-store", signal: AbortSignal.timeout(15000), headers: etag ? { "If-None-Match": etag } : {} });
           // Linux is stopped and the Windows helper holds this address (winhelp/): its page, outside this page's offline copy, has Start Linux
           if (r.headers.get("X-Workstation-Helper")) { location.replace("/winhelp/"); return; }
           if (r.ok) st = await r.json();
         } catch (e) { reached = e instanceof SyntaxError; throw e; }   // a garbled answer is still an answer
+        // The server says how often to poll: 1 s on the home network, 5 s away from it (a Tailscale address).
+        // The page times its own polls: 1 s while the median of the last 5 round trips is under 300 ms, 5 s once it is over; back to
+        // 1 s only when it is under 150 ms again (the gap between the two keeps the rate from flapping).
+        rts.push(performance.now() - t0); if (rts.length > 5) rts.shift();
+        if (rts.length === 5) {
+          const m = [...rts].sort((a, b) => a - b)[2], want = periodMs === POLL_FAST ? (m > 300 ? POLL_SLOW : POLL_FAST) : (m < 150 ? POLL_FAST : POLL_SLOW);
+          if (want !== periodMs) { periodMs = want; if (timer) { clearInterval(timer); timer = setInterval(pull, periodMs); } }
+        }
+        // 304: the server holds nothing newer than what is drawn. Nothing is redrawn; the age mark still counts from the data's own time.
+        if (r.status === 304) { notice(null); reach(true); tick(false); return; }
         if (!r.ok) { reached = ![502, 503, 504].includes(r.status); throw new Error("HTTP " + r.status); }
         // Finished jobs and disks come only when they change; otherwise reuse the last copy.
         if (st.static_same && keep) {
@@ -8748,20 +8758,14 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
           Object.assign(st, sKeep.block);
         } else if (st.slow_ver) sKeep = { ver: st.slow_ver, block: Object.fromEntries(st.slow_keys.map((k) => [k, st[k]])) };
         else sKeep = null;
-        // The server says how often to poll: 1 s on the home network, 5 s away from it (a Tailscale address).
-        // The page times its own polls: 1 s while the median of the last 5 round trips is under 300 ms, 5 s once it is over; back to
-        // 1 s only when it is under 150 ms again (the gap between the two keeps the rate from flapping).
-        rts.push(performance.now() - t0); if (rts.length > 5) rts.shift();
-        if (rts.length === 5) {
-          const m = [...rts].sort((a, b) => a - b)[2], want = periodMs === POLL_FAST ? (m > 300 ? POLL_SLOW : POLL_FAST) : (m < 150 ? POLL_FAST : POLL_SLOW);
-          if (want !== periodMs) { periodMs = want; if (timer) { clearInterval(timer); timer = setInterval(pull, periodMs); } }
-        }
         // The server sends the full 2-minute history once, then only the new points.
         hist = st.history_since ? hist.concat(st.history) : st.history;
         hist = hist.filter((h) => h.t > st.t - 120);
         st.history = hist;
         renderLive(st); notice(null); reach(true);
+        etag = r.headers.get("ETag");
       } catch (e) {
+        etag = null;   // the next answer is sent and drawn whole
         console.error("status pull failed", e);
         setLive("down", "Not answering");
         reach(reached);

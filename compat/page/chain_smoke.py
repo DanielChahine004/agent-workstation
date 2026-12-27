@@ -226,6 +226,8 @@ def main():
                 until("#sh-said", "A new held copy was made; it has not started", "Run again says what came of it")
                 shot("chain_built_8_again")
                 if tap("#sh-said [data-jobgo]"):
+                    # the copy comes with a later status poll: the sheet fills then
+                    pg.locator('#job1 [data-act="start"]').first.wait_for(state="attached", timeout=15000)
                     want(pg.locator('#job1 [data-act="start"]').count() == 1, f"the copy's sheet has Start: {text('#job1')[:160]!r}")
 
             # run the failed job again, then this: it works

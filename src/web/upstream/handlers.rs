@@ -75,13 +75,11 @@ pub fn pr_view(app: &Arc<App>, req: &Req) -> Out {
     }
 }
 
-/// The `github`, `github_ver` and `upstream` keys of `/api/status`: the github block only when it differs from the page's copy (`ghave`).
-pub fn status_blocks(app: &Arc<App>, req: &Req, v: &mut Map<String, Value>) {
+/// The `github`, `github_ver` and `upstream` keys of `/api/status` (`status::get` leaves the github block out for a page that holds it).
+pub fn status_blocks(app: &Arc<App>, v: &mut Map<String, Value>) {
     let (ver, blk) = app.upstream.gh.snapshot();
     if let (Some(b), Some(ver)) = (blk, ver) {
-        if req.param("ghave").as_deref() != Some(ver.as_str()) {
-            v.insert("github".into(), b);
-        }
+        v.insert("github".into(), b);
         v.insert("github_ver".into(), json!(ver));
     }
     v.insert("upstream".into(), upstream_block(&app.upstream.watch));

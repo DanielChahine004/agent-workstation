@@ -63,6 +63,7 @@ EXTRA_OK |= {"jobs[].commit", "jobs[].dirty", "jobs[].commit_why", "jobs[].commi
 EXTRA_OK |= {"jobs[].gpu_share", "jobs[].gpu_idle", "jobs[].gpu_idle_noted"}
 # whether the job's state is an end state, so a reader keeps no list of its own
 EXTRA_OK |= {"jobs[].has_ended"}
+EXTRA_OK |= {"headers.etag"}  # plan/specs/pollcost.md: the status names its build, and a client that holds it gets a 304
 # the runs a chain reaches that `jobs` no longer lists: the Python build sent none
 EXTRA_OK |= {"refs"}
 # named slots and the idle mark (src/run/slots.rs, src/run/quiet.rs): the Python build had neither

@@ -76,7 +76,7 @@ def main():
                 pg.on("pageerror", lambda e: errors.append(str(e)))
                 if past_hold:   # the hold's end passed (a page that has not heard from the PC since)
                     def passed(route):
-                        v = route.fetch().json()
+                        v = route.fetch(headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"}).json()
                         for q in v["questions"]["open"]:
                             q["voice_until"] = time.time() - 120
                         route.fulfill(json=v)

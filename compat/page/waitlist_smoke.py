@@ -62,7 +62,7 @@ def main():
             errors, served = [], []
 
             def add(route):
-                r = route.fetch()
+                r = route.fetch(headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"})
                 body = r.json()
                 body["questions"] = QUESTION
                 if "waiting" in body:   # a slow part: left out when the page holds it

@@ -613,6 +613,10 @@ pub fn serve(mut ctx: Ctx, host: &str, port: u16) -> Res<i32> {
         std::thread::Builder::new().name("spec-checks".into()).spawn(move || app.docs.run_specs()).map_err(|e| Fail::Msg(format!("job serve: cannot start a thread: {e}")))?;
     }
     super::plan::start_threads(&app).map_err(Fail::Msg)?;
+    {
+        let app = Arc::clone(&app);
+        std::thread::Builder::new().name("status".into()).spawn(move || super::status::refresh_loop(app)).map_err(|e| Fail::Msg(format!("job serve: cannot start a thread: {e}")))?;
+    }
     if crate::core::state::is_shadow() {
         eprintln!("job serve: shadow mode (read only): no idle runner, no timers, no unit actions, no add-on commands");
     } else {

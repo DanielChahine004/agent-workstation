@@ -4,14 +4,12 @@
 
 use super::http::{asset_reply, csrf_ok, host_ok, Out, Req};
 use super::pyurl::{py_float, py_int, py_repr, split_target};
-use super::{assets::sha1_hex, App};
+use super::App;
 use crate::cli::ctx::{describe, Fail};
-use crate::run::diskwarn;
 use crate::run::gpuidle;
 use crate::cli::held::{again_job, auto_held_get, auto_held_set, auto_held_set_rush, cancel_job, Again, Force, rerun_then, set_needs_ok, start_job_for, without_dead};
-use crate::agents::status::{agents_ver, open_questions};
 use crate::cli::status::log_progress;
-use crate::core::record::{is_job_id, JobRecord, LIVE};
+use crate::core::record::{is_job_id, JobRecord};
 use crate::core::state::all_jobs;
 use crate::core::when;
 use crate::run::control::{not_ours, pause_job, resume_job, stop_job};
@@ -22,8 +20,6 @@ use std::sync::Arc;
 const RUSH_S: f64 = 12.0 * 3600.0;
 /// A running job this old with no PROGRESS or tqdm line in its log gets one line in the job news.
 const NO_PROGRESS_S: f64 = 600.0;
-/// Parts of the status that change rarely: the page sends the version it holds (`shave`) and gets them only when they differ.
-const SLOW_KEYS: [&str; 9] = ["replaced", "auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth"];
 
 /// The header a route run by voice carries; only `voice_act` sets it, and a request from outside that has it is refused.
 pub const VOICE_HEADER: &str = "X-Voice-Run";
@@ -166,7 +162,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         "/manifest.webmanifest" => Out::new(200, a.manifest.clone(), "application/manifest+json"),
         "/map.js" => asset_reply(req, &a.map_js.body, &a.map_js.etag, "text/javascript; charset=utf-8", "no-cache", true, &[]),
         "/sw.js" => asset_reply(req, &a.sw_js.body, &a.sw_js.etag, "text/javascript; charset=utf-8", "no-cache", true, &[("Service-Worker-Allowed", "/")]),
-        "/api/status" => status(app, req),
+        "/api/status" => super::status::get(app, req),
         super::voice_question::NEXT_PATH => {
             let mut caller = super::voice_question::Captured::default();
             match super::voice_question::next(app, req, &mut caller) {
@@ -224,127 +220,6 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
 /// `/fonts/[a-z0-9-]+\.woff2`
 fn font_name(p: &str) -> bool {
     p.strip_prefix("/fonts/").and_then(|n| n.strip_suffix(".woff2")).is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
-}
-
-fn status(app: &Arc<App>, req: &Req) -> Out {
-    // an add-on that only reads the status (push alerts) says so: it is not someone looking, so it must not keep the sampler fast
-    if req.header("X-Not-A-Viewer").is_none() && app.viewer_seen(when::now()) {
-        app.wake();
-        app.upstream.wake_gh();
-    }
-    let sample = match app.latest() {
-        Some(Ok(s)) => s,
-        Some(Err(e)) => return Out::text(500, &format!("the latest sample failed: {e}")),
-        None => return Out::text(503, "no sample yet"),
-    };
-    let mut v = sample.v.clone();
-    // the low-disk warnings, read before `machine.disks` may be left out below: they are items of the `waiting` list
-    let disk_warned = match diskwarn::raised_in(v["machine"].get("disks")) {
-        Ok(w) => w,
-        Err(e) => return Out::text(500, &e.to_string()),
-    };
-    // away mode and the nudge: read now, so the wait seconds and the parked ages are current
-    // fallback: no agents block yet means no sessions, as Python
-    let agents: Vec<Value> = v.get("agents").and_then(Value::as_array).cloned().unwrap_or_default();
-    let (away, nudge) = super::nudge::status_blocks(app, &agents, when::now());
-    v.insert("away".into(), away);
-    v.insert("nudge".into(), nudge);
-    app.plan.status_parts(&mut v); // `cli_auth` and `plan_usage` (stage 5, part F)
-    // Python: `float(...)`, and a ValueError means 0 (no filter); `nan` is no filter either; `inf` filters out every sample
-    // fallback: a bad `since` means no filter, as Python (item 4 of plan/specs/stage3_fix.md)
-    let since = req.param("since").and_then(|s| py_float(&s)).unwrap_or(0.0);
-    if since > 0.0 {
-        // the page keeps its own history; send only what is new
-        // fallback: a history point with no time falls outside the window
-        let h: Vec<Value> = v["history"].as_array().expect("history is a list").iter().filter(|h| h["t"].as_f64().unwrap_or(0.0) > since).cloned().collect();
-        v.insert("history".into(), Value::Array(h));
-        v.insert("history_since".into(), json!(since)); // an infinite `since` is null here; the body below says `Infinity`, as Python's `json.dumps`
-    }
-    // Finished jobs and disks rarely change: send them only when they differ from what the page has.
-    let jobs = v["jobs"].as_array().expect("jobs is a list").clone();
-    // fallback: a record with no state is not live
-    let live = |j: &Value| LIVE.contains(&j["state"].as_str().unwrap_or(""));
-    let done: Vec<&Value> = jobs.iter().filter(|j| !live(j)).collect();
-    // fallback: an absent key or reading shows as JSON null, as Python dict.get returns None
-    let disks = v["machine"].get("disks").cloned().unwrap_or(Value::Null);
-    let key = sha1_hex(&[serde_json::to_string(&json!([done, disks])).expect("JSON serialises").as_bytes()])[..12].to_string();
-    if req.param("have").as_deref() == Some(key.as_str()) {
-        v.insert("jobs".into(), Value::Array(jobs.iter().filter(|j| live(j)).cloned().collect()));
-        if let Some(m) = v.get_mut("machine").and_then(Value::as_object_mut) {
-            if m.contains_key("disks") {
-                m.insert("disks".into(), Value::Null);
-            }
-        }
-        v.insert("static_same".into(), json!(true));
-    }
-    v.insert("static".into(), json!(key));
-    super::upstream::handlers::status_blocks(app, req, &mut v);
-    v.insert("web_ver".into(), json!(app.assets.web_ver));
-    v.insert("server_started".into(), json!(app.started));
-    // the project docs: plans, Waiting items, spec checklists, chat (each left out when the page holds its version); read the agents
-    // before the page's `ahave` leaves them out
-    if let Err(e) = app.docs.add_status(&mut v, req.param("pdv").as_deref(), req.param("phave").as_deref()) {
-        return fail("status", crate::cli::ctx::Fail::Core(e));
-    }
-    // the agents: the open selector questions are made per request; the list is left out when the page holds this version (?ahave=)
-    let agents: Vec<Value> = v.get("agents").and_then(Value::as_array).cloned().unwrap_or_default(); // fallback: a sample with no agent list has none
-    let mut open = open_questions(&agents);
-    let answered = super::voice_question::add_open(app, &mut open, &agents);
-    // a session whose tapped answer is on its way no longer needs the user: its card and the headline's counts say so
-    if let Some(list) = v.get_mut("agents").and_then(Value::as_array_mut) {
-        let n = super::voice_question::mark_answered(app, list) as i64;
-        if n > 0 {
-            let head = &mut v["headline"];
-            let (Some(needs), Some(working)) = (head["needs_you"].as_i64(), head["working"].as_i64()) else { return Out::text(500, "the sample's headline has no needs_you and working counts") };
-            head["needs_you"] = json!(needs - n);
-            head["working"] = json!(working + n);
-        }
-    }
-    // the one list of what waits on the user, and each session's share of it
-    let waiting = match app.docs.waiting_list(&app.ctx, &v, &disk_warned, &open) {
-        Ok(w) => w,
-        Err(e) => return fail("status", crate::cli::ctx::Fail::Core(e)),
-    };
-    if let Some(list) = v.get_mut("agents").and_then(Value::as_array_mut) {
-        super::waiting::mark_agents(list, &waiting);
-    }
-    v.insert("waiting".into(), Value::Array(waiting));
-    let mut questions = json!({"open": open});
-    if !answered.is_empty() {
-        questions["answered"] = Value::Array(answered);
-    }
-    v.insert("questions".into(), questions);
-    if v.get("agents").is_some_and(Value::is_array) {
-        let av = agents_ver(v["agents"].as_array().expect("agents is a list"));
-        v.insert("agents_ver".into(), json!(av));
-        if req.param("ahave").as_deref() == Some(av.as_str()) {
-            v.remove("agents");
-        }
-    }
-    // the slow parts: left out when the page already holds them
-    let slow: Map<String, Value> = SLOW_KEYS.iter().filter_map(|k| v.get(*k).map(|x| (k.to_string(), x.clone()))).collect();
-    let sv = sha1_hex(&[serde_json::to_string(&slow).expect("JSON serialises").as_bytes()])[..12].to_string();
-    let mut keys: Vec<&String> = slow.keys().collect();
-    keys.sort();
-    v.insert("slow_keys".into(), json!(keys));
-    v.insert("slow_ver".into(), json!(sv));
-    if req.param("shave").as_deref() == Some(sv.as_str()) {
-        for k in slow.keys() {
-            v.remove(k);
-        }
-    }
-    let mut out = Out::json(200, &Value::Object(v)).gz();
-    if since == f64::INFINITY {
-        out.body = replace_once(&out.body, b"\"history_since\":null", b"\"history_since\":Infinity");
-    }
-    out
-}
-
-/// `body` with the one `from` replaced by `to`; a body without exactly one `from` is a bug.
-fn replace_once(body: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
-    let at: Vec<usize> = (0..=body.len().saturating_sub(from.len())).filter(|&i| body[i..].starts_with(from)).collect();
-    assert_eq!(at.len(), 1, "expected one {:?} in the status body", String::from_utf8_lossy(from));
-    [&body[..at[0]], to, &body[at[0] + from.len()..]].concat()
 }
 
 fn log(app: &Arc<App>, req: &Req) -> Out {
@@ -548,6 +423,14 @@ fn post(app: &Arc<App>, req: &Req) -> Out {
     if let Some(o) = bad_target(req) {
         return o;
     }
+    let out = act(app, req);
+    // whatever the page or voice did shows in the status from the first poll after it
+    app.status.changed();
+    out
+}
+
+/// A POST of the page or of voice, past the Host and CSRF rules.
+fn act(app: &Arc<App>, req: &Req) -> Out {
     let path = req.path();
     // first, so that no other module sees a body with what the user typed
     if let Some(o) = super::vpn_view::post(app, req, &path) {
@@ -803,12 +686,6 @@ mod tests {
         assert!(!wants_body(&req("127.0.0.1:1", Some("jobs-dashboard"), Some(4097), "/api/auto-held"))); // over the limit: 413 without reading
         assert!(!wants_body(&req("127.0.0.1:1", Some("jobs-dashboard"), None, "/api/auto-held")));
         assert!(!wants_body(&req("127.0.0.1:1", Some("jobs-dashboard"), Some(10), "/api/stop/0101-100000-aaa1"))); // no route reads a body here
-    }
-
-    #[test]
-    fn one_replacement_exactly() {
-        assert_eq!(replace_once(b"{\"a\":null,\"b\":1}", b"\"a\":null", b"\"a\":Infinity"), b"{\"a\":Infinity,\"b\":1}");
-        assert!(std::panic::catch_unwind(|| replace_once(b"{}", b"\"a\":null", b"x")).is_err());
     }
 
     #[test]
