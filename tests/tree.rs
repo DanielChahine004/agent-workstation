@@ -1071,3 +1071,33 @@ fn a_reply_from_before_the_history_is_kept_when_cleared() {
     good(&d, &["step", "set", "c", "--clear-reply"]);
     assert_eq!(lines(&d)[1]["asked"], json!([{"question": "Old one?", "options": ["yes"], "text": "yes", "at": at, "by": "tap"}]));
 }
+
+// ---------- the uncommitted tree is named
+
+/// git in `dir` with an identity of its own (the test's HOME holds none).
+fn git_as(dir: &Path, args: &[&str]) {
+    let mut a = vec!["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    a.extend(args);
+    git(dir, &a);
+}
+
+#[test]
+fn a_tracked_tree_that_differs_from_head_names_the_commit() {
+    let d = repo("commit hint");
+    let o = job(&d, &ROOT);
+    assert!(o.status.success() && !said(&o).contains("git -C"), "untracked: {}", said(&o));
+    git_as(&d, &["add", "plan/tree.jsonl"]);
+    git_as(&d, &["commit", "-qm", "tree"]);
+    let o = job(&d, &["step", "set", "r", "--title", "New title"]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "set r\n", "stdout is what scripts read");
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    let hints: Vec<&str> = err.lines().filter(|l| l.contains("git -C")).collect();
+    assert_eq!(hints.len(), 1, "{err}");
+    // the line holds the command itself: run it, and the tree is committed
+    let command = &hints[0][hints[0].find("git -C").unwrap()..];
+    assert!(Command::new("sh").args(["-c", command]).current_dir("/").env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+        .env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@example.invalid").status().unwrap().success(), "{command}");
+    let status = Command::new("git").args(["status", "--porcelain", "--", "plan/tree.jsonl"]).current_dir(&d).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&status.stdout), "");
+}

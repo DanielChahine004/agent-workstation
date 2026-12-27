@@ -11,7 +11,8 @@ The project's decision tree, plan/tree.jsonl: one step a line. The project is th
 the current folder, or --project DIR. A write that would break the file is refused and changes
 nothing; the refusal lists every rule it breaks, one a line. --dry-run checks and prints the step
 as it would be written, and writes nothing. ok and reply are the user's: only a tap on the
-project's map sets them.
+project's map sets them. After a write of a tree file that git tracks and that differs from HEAD,
+one line on stderr gives the command that commits it; job step commits nothing itself.
 
 fields:
   --parent P          the step this one branches from; none for the first step

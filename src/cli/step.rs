@@ -167,6 +167,43 @@ fn would_write(line: &str) {
     println!("{line}");
 }
 
+/// `dir` as one word of a shell command.
+fn shell_word(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// The line that names the commit, when git tracks the tree file and it differs from HEAD; None when it is untracked, ignored,
+/// clean or in no repository. `Err`: git could not tell.
+fn commit_hint(dir: &Path) -> Result<Option<String>, String> {
+    let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    let o = std::process::Command::new("git").arg("-C").arg(&dir).args(["--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--", tree::FILE])
+        .env_remove("GIT_DIR").env_remove("GIT_COMMON_DIR").env_remove("GIT_WORK_TREE").env("LC_ALL", "C").output().map_err(|e| format!("cannot run git: {e}"))?;
+    if !o.status.success() {
+        let why = String::from_utf8_lossy(&o.stderr).trim().to_string();
+        return if why.contains("not a git repository") { Ok(None) } else { Err(why) };
+    }
+    let status = String::from_utf8_lossy(&o.stdout);
+    if status.is_empty() || status.starts_with("??") {
+        return Ok(None);
+    }
+    let d = shell_word(dir.to_str().ok_or_else(|| format!("{} is not UTF-8", dir.display()))?);
+    let f = tree::FILE;
+    Ok(Some(format!("job step: {f} is not committed: git -C {d} add {f} && git -C {d} commit -m 'plan: update the tree' {f}")))
+}
+
+/// Said once after a write, on stderr: stdout is what scripts read. The write is done, so git's failure is told, not returned.
+fn name_the_commit(dir: &Path) {
+    match commit_hint(dir) {
+        Ok(Some(line)) => eprintln!("{line}"),
+        Ok(None) => {}
+        Err(why) => eprintln!("job step: written, but whether {} is committed cannot be told: {why}", tree::FILE),
+    }
+}
+
 fn add(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     let (Some(id), Some(_)) = (p.val("id"), p.val("parent")) else { return Err(fail("add needs --id and --parent (the first step takes --parent none)")) };
     let mut o = Map::new();
@@ -192,6 +229,7 @@ fn add(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
         would_write(&line);
     } else {
         println!("added {id}");
+        name_the_commit(dir);
     }
     Ok(0)
 }
@@ -270,6 +308,7 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
             would_write(&line);
         } else {
             println!("{}", aside_said(id, &a));
+            name_the_commit(dir);
         }
         return Ok(0);
     }
@@ -378,6 +417,7 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
         println!("set {id}; removed {}", removed.join(", "));
     }
     held_on.iter().for_each(|k| println!("{k}"));
+    name_the_commit(dir);
     Ok(0)
 }
 
@@ -740,4 +780,24 @@ fn show(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     }
     found.warnings().iter().for_each(|w| println!("{w}"));
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clean_tree_and_a_folder_with_no_repository_name_no_commit() {
+        let d = crate::core::testutil::scratch("step-commit-hint");
+        std::fs::create_dir_all(d.join("plan")).unwrap();
+        std::fs::write(d.join(tree::FILE), "a\n").unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&d).args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"]).args(args).status().unwrap().success(), "{args:?}");
+        git(&["init", "-q"]);
+        assert_eq!(commit_hint(&d), Ok(None), "untracked");
+        git(&["add", tree::FILE]);
+        git(&["commit", "-qm", "tree"]);
+        assert_eq!(commit_hint(&d), Ok(None), "clean");
+        std::fs::write(d.join(tree::FILE), "b\n").unwrap();
+        assert!(commit_hint(&d).unwrap().is_some(), "changed");
+    }
 }
