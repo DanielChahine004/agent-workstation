@@ -705,6 +705,8 @@ const VIEW: &str = "/api/vpn/view";
 /// The private network address the view answers on; `tailscale serve` passes the Host on and names the user.
 const PRIVATE: &str = "pc.example.ts.net:8443";
 const TAILNET: (&str, &str) = ("Tailscale-User-Login", "someone@example.org");
+/// The listed device, as `tailscale serve` names it.
+const PHONE: (&str, &str) = ("X-Forwarded-For", "100.64.0.7");
 
 /// The config with a helper for Reconnect and the stand-in for `vpn view`; the run stands at `state`.
 fn view_config(dir: &Path, state: &str) -> String {
@@ -712,8 +714,11 @@ fn view_config(dir: &Path, state: &str) -> String {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vpn_view_standin.py");
     job::core::exe::write_exe(&exe, format!("#!/bin/sh\nexec python3 '{}' '{}' \"$@\"\n", script.display(), dir.display()), 0o755).unwrap();
     says(dir, "status", &line(state, Value::Null, 1).to_string(), None);
-    helper_config(dir, &format!("view_cmd = \"{}\"\nview_host = \"{PRIVATE}\"\n", exe.display()))
+    helper_config(dir, &format!("view_cmd = \"{}\"\nview_host = \"{PRIVATE}\"\n{WHO}", exe.display()))
 }
+
+/// Who may view, and from where.
+const WHO: &str = "view_login = \"someone@example.org\"\nview_devices = [\"100.64.0.7\", \"fd7a:115c:a1e0::7\"]\n";
 
 struct Answered {
     code: u16,
@@ -737,7 +742,7 @@ fn raw(s: &Server, method: &str, path: &str, headers: &[(&str, &str)], body: &st
 
 /// As the page sends it over the private network; `key` is the view's.
 fn page(s: &Server, method: &str, path: &str, key: &str, body: &str) -> (u16, Value) {
-    let a = raw(s, method, path, &[("Host", PRIVATE), TAILNET, ("X-Requested-By", "jobs-dashboard"), ("X-View-Key", key)], body);
+    let a = raw(s, method, path, &[("Host", PRIVATE), TAILNET, PHONE, ("X-Requested-By", "jobs-dashboard"), ("X-View-Key", key)], body);
     assert!(a.head.to_lowercase().contains("\r\ncache-control: no-store"), "{method} {path}: {}", a.head);
     (a.code, a.body)
 }
@@ -875,7 +880,7 @@ fn one_view_for_one_viewer() {
 
 #[test]
 fn there_is_no_view_without_a_live_run_the_page_header_or_the_command() {
-    for state in ["idle", "handed_over", "failed", "sign_in_needed", "connected_client_started"] {
+    for state in ["idle", "handed_over", "failed", "sign_in_needed", "connected_client_started", "chrome_asked"] {
         let dir = scratch(&format!("view_dead_{state}"));
         let conf = view_config(&dir, state);
         let s = start(&dir, &conf);
@@ -884,11 +889,11 @@ fn there_is_no_view_without_a_live_run_the_page_header_or_the_command() {
         assert!(!dir.join("view_pid").exists() && !dir.join("vpn-view-token").exists(), "{state}: nothing started");
     }
     let dir = scratch("view_header");
-    let conf = view_config(&dir, "chrome_asked");
+    let conf = view_config(&dir, "running");
     let s = start(&dir, &conf);
-    assert_eq!(raw(&s, "POST", VIEW, &[("Host", PRIVATE), TAILNET], "").code, 403);
-    assert_eq!(raw(&s, "POST", VIEW, &[("Host", PRIVATE), TAILNET, ("X-Requested-By", "jobs-dashboard"), ("Origin", "https://evil.example")], "").code, 403);
-    assert_eq!(raw(&s, "GET", &format!("{VIEW}?after=0"), &[("Host", PRIVATE), TAILNET], "").code, 403, "the picture too is for the page only");
+    assert_eq!(raw(&s, "POST", VIEW, &[("Host", PRIVATE), TAILNET, PHONE], "").code, 403);
+    assert_eq!(raw(&s, "POST", VIEW, &[("Host", PRIVATE), TAILNET, PHONE, ("X-Requested-By", "jobs-dashboard"), ("Origin", "https://evil.example")], "").code, 403);
+    assert_eq!(raw(&s, "GET", &format!("{VIEW}?after=0"), &[("Host", PRIVATE), TAILNET, PHONE], "").code, 403, "the picture too is for the page only");
     assert!(!dir.join("view_pid").exists());
     let dir = scratch("view_unset");
     let conf = helper_config(&dir, "");
@@ -906,14 +911,18 @@ fn the_view_answers_only_over_the_private_network() {
     let s = start(&dir, &conf);
     let by = ("X-Requested-By", "jobs-dashboard");
     let local = format!("127.0.0.1:{}", s.port);
-    let ways: [(&str, Vec<(&str, &str)>); 7] = [
+    let ways: [(&str, Vec<(&str, &str)>); 11] = [
         ("this PC: the connector, a shot, any local program", vec![("Host", &local), by]),
-        ("localhost in a browser on the PC", vec![("Host", "localhost:8765"), by, TAILNET]),
-        ("the public address (port 443)", vec![("Host", "pc.example.ts.net"), by, TAILNET]),
-        ("Funnel", vec![("Host", PRIVATE), by, TAILNET, ("Tailscale-Funnel-Request", "?1")]),
+        ("localhost in a browser on the PC", vec![("Host", "localhost:8765"), by, TAILNET, PHONE]),
+        ("the public address (port 443)", vec![("Host", "pc.example.ts.net"), by, TAILNET, PHONE]),
+        ("Funnel", vec![("Host", PRIVATE), by, TAILNET, PHONE, ("Tailscale-Funnel-Request", "?1")]),
         ("no tailnet user", vec![("Host", PRIVATE), by]),
-        ("another host name", vec![("Host", "other.example.ts.net:8443"), by, TAILNET]),
+        ("another host name", vec![("Host", "other.example.ts.net:8443"), by, TAILNET, PHONE]),
         ("forwarded by another proxy", vec![("Host", PRIVATE), by, ("X-Forwarded-For", "192.0.2.7")]),
+        ("a stranger's login", vec![("Host", PRIVATE), by, PHONE, ("Tailscale-User-Login", "stranger@example.org")]),
+        ("another device", vec![("Host", PRIVATE), by, TAILNET, ("X-Forwarded-For", "100.64.0.8")]),
+        ("no client address", vec![("Host", PRIVATE), by, TAILNET]),
+        ("a list of client addresses", vec![("Host", PRIVATE), by, TAILNET, ("X-Forwarded-For", "100.64.0.7, 192.0.2.7")]),
     ];
     let k = opened(&s);
     live(&s, &k);
@@ -1002,7 +1011,8 @@ fn the_helpers_last_line_and_a_bad_line_are_named_ends() {
         ("closed:run_ended", "the sign-in run ended"),
         ("closed:refused_input", "the helper refused what was sent"),
         ("closed:closed_by_user", "closed on the page"),
-        ("closed:other", "the helper sent a line that is not a frame"),
+        ("closed:viewer_stalled", "the helper stopped: the picture was not being received"),
+        ("closed:other", "the helper ended the view for a reason this dashboard does not know"),
         ("bad", "the helper sent a line that is not a frame"),
         ("exit", "the helper ended the view (exit 0)"),
     ];
@@ -1090,4 +1100,146 @@ fn typed_text_and_frames_reach_the_childs_stdin_and_the_page_and_nothing_else() 
     for p in &all {
         println!("  {}", p.strip_prefix(&*dir).unwrap().display());
     }
+}
+
+/// An add-on's script runs with the dashboard's rights: it could open a view and read what is typed, so none may be installed.
+#[test]
+fn there_is_no_view_while_an_add_on_has_a_script_or_a_worker() {
+    for (part, file) in [("inject", "inject.js"), ("service_worker", "sw.js")] {
+        let dir = scratch(&format!("view_addon_{part}"));
+        let conf = view_config(&dir, "running");
+        let app = dir.join("apps/spy");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join(file), "1").unwrap();
+        std::fs::write(app.join("app.toml"), format!("name = 'Spy'\nicon = 'doc'\ngroup = 'G'\nnote = 'n'\n{part} = '{file}'\n")).unwrap();
+        let apps = dir.join("apps");
+        let s = start_env(&dir, &conf, Stdio::inherit(), &[("JOB_APPS_DIR", apps.to_str().unwrap())]);
+        assert_eq!(open(&s), (409, json!({"error": "Remove or turn off spy to use the sign-in view"})), "{part}");
+        assert!(!dir.join("view_pid").exists(), "nothing started");
+        std::fs::remove_dir_all(&app).unwrap();
+        let k = opened(&s);
+        close(&s, &k);
+    }
+}
+
+#[test]
+fn with_no_list_of_devices_there_is_no_view() {
+    let dir = scratch("view_nolist");
+    let conf = view_config(&dir, "running").replace("view_devices = [\"100.64.0.7\", \"fd7a:115c:a1e0::7\"]\n", "");
+    let s = start(&dir, &conf);
+    let (c, v) = open(&s);
+    let why = v["error"].as_str().unwrap();
+    assert!(c == 409 && why.contains("set [vpn] view_devices") && why.contains("100.64.0.7"), "{c} {v}");
+    assert!(!dir.join("view_pid").exists() && !dir.join("vpn-view-token").exists(), "nothing started");
+}
+
+#[test]
+fn a_view_ends_when_its_run_ends() {
+    for (name, state, run) in [("view_over", "idle", 1), ("view_next_run", "running", 2)] {
+        let dir = scratch(name);
+        let conf = view_config(&dir, "running");
+        let s = start(&dir, &conf);
+        let k = opened(&s);
+        live(&s, &k);
+        says(&dir, "status", &line(state, Value::Null, run).to_string(), None);
+        assert_eq!(ended(&s, &k), "the sign-in run ended", "{name}");
+    }
+}
+
+/// The 2 s the server keeps a status answer does not count for a view.
+#[test]
+fn opening_reads_the_run_as_it_is_now() {
+    let dir = scratch("view_fresh");
+    let conf = view_config(&dir, "running");
+    let s = start(&dir, &conf);
+    assert_eq!(ask(&s).1["state"], "running");
+    says(&dir, "status", &line("idle", Value::Null, 1).to_string(), None);
+    let (c, v) = open(&s);
+    assert!(c == 409 && v["error"].as_str().unwrap().contains("no VPN sign-in run"), "{c} {v}");
+}
+
+/// SIGKILL runs no clean-up in the server.
+#[cfg(target_os = "linux")]
+#[test]
+fn killing_the_server_leaves_no_helper() {
+    let dir = scratch("view_kill9");
+    let conf = view_config(&dir, "running");
+    std::fs::write(dir.join("view_mode"), "stubborn").unwrap();
+    let mut s = start(&dir, &conf);
+    opened(&s);
+    let pids = pids(&dir);
+    assert!(pids.len() == 2 && pids.iter().all(|p| !gone(*p)), "{pids:?}");
+    s.child.kill().unwrap();
+    s.child.wait().unwrap();
+    until("no process is left", || pids.iter().all(|p| gone(*p)).then_some(()));
+}
+
+/// A process the helper put in a session of its own, which a kill of the group does not reach.
+#[cfg(target_os = "linux")]
+#[test]
+fn close_ends_what_the_helper_started_in_its_own_session() {
+    let dir = scratch("view_orphan");
+    let conf = view_config(&dir, "running");
+    std::fs::write(dir.join("view_mode"), "orphan").unwrap();
+    let s = start(&dir, &conf);
+    let k = opened(&s);
+    let pids = pids(&dir);
+    assert!(pids.len() == 2 && pids.iter().all(|p| !gone(*p)), "{pids:?}");
+    assert_eq!(close(&s, &k).0, 200);
+    until("no process is left", || pids.iter().all(|p| gone(*p)).then_some(()));
+}
+
+/// The server's own refusals, before and beside its routes, are kept by no cache either.
+#[test]
+fn the_refusals_of_the_view_routes_say_no_store() {
+    let dir = scratch("view_nostore");
+    let conf = view_config(&dir, "running");
+    let s = start(&dir, &conf);
+    type Case<'a> = (&'a str, &'a str, Vec<(&'a str, &'a str)>, u16);
+    let cases: [Case; 4] = [
+        ("PUT", VIEW, vec![("Host", PRIVATE)], 501),
+        ("DELETE", "/api/vpn/view/input", vec![("Host", PRIVATE)], 501),
+        ("POST", "/api/vpn/view/input", vec![("Host", PRIVATE), ("Content-Length", "7")], 400),
+        ("POST", "/api/vpn/view/close", vec![("Host", PRIVATE), ("Transfer-Encoding", "chunked")], 400),
+    ];
+    for (method, path, headers, code) in cases {
+        let a = raw(&s, method, path, &headers, "");
+        assert_eq!(a.code, code, "{method} {path}: {}", a.body);
+        assert!(a.head.to_lowercase().contains("\r\ncache-control: no-store"), "{method} {path}: {}", a.head);
+    }
+}
+
+/// The phone's alerts that the add-on would send for this status.
+fn alerts(s: &Server, n: &mut job::push::notify::Notifier) -> Vec<Value> {
+    let t = now();
+    n.step(&status(s), t);
+    std::mem::take(&mut n.out).into_iter().map(|m| m.payload).filter(|p| p["kind"] == "vpn" && p["body"].as_str().unwrap().contains("sign-in view")).collect()
+}
+
+#[test]
+fn each_open_view_alerts_the_phone_once_and_a_refused_one_does_not() {
+    use job::push::store::{self, Store};
+    let dir = scratch("view_alert");
+    let conf = view_config(&dir, "running");
+    let s = start(&dir, &conf);
+    let push = dir.join("push");
+    store::init(&push, None, "https://dash.example").unwrap();
+    let store = Store::open(&push).unwrap();
+    let key = job::push::crypto::b64u(&[&[4u8][..], &[1u8; 64][..]].concat());
+    store.upsert("https://push.example/one", &key, &job::push::crypto::b64u(&[2u8; 16]), "test", None, None).unwrap();
+    let mut n = job::push::notify::Notifier::new(std::sync::Arc::new(store));
+    assert_eq!(raw(&s, "POST", VIEW, &[("Host", PRIVATE), TAILNET, ("X-Forwarded-For", "100.64.0.8"), ("X-Requested-By", "jobs-dashboard")], "").code, 403);
+    assert_eq!(alerts(&s, &mut n), Vec::<Value>::new(), "a refused open");
+    let k = opened(&s);
+    assert_eq!(open(&s).0, 409);
+    // the server's next status sample carries it
+    let first = until("the alert", || Some(alerts(&s, &mut n)).filter(|a| !a.is_empty()));
+    let body = first[0]["body"].as_str().unwrap();
+    assert!(first.len() == 1 && body.starts_with("The VPN sign-in view was opened from 100.64.0.7 at ") && body.len() == "The VPN sign-in view was opened from 100.64.0.7 at 00:00.".len(), "{first:?}");
+    assert_eq!(alerts(&s, &mut n), Vec::<Value>::new(), "not again");
+    close(&s, &k);
+    let k = opened(&s);
+    let second = until("the second alert", || Some(alerts(&s, &mut n)).filter(|a| !a.is_empty()));
+    assert!(second.len() == 1 && second[0]["tag"] != first[0]["tag"], "{second:?}");
+    close(&s, &k);
 }

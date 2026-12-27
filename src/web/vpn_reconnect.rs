@@ -40,13 +40,14 @@ pub enum RunState {
     PasswordNeeded,
     WaitingForApproval,
     ConnectedClientStarted,
+    /// The run is over: Chrome asked to open the client and was closed. `do` says what the user does now.
     ChromeAsked,
 }
 
 impl RunState {
     /// A run that goes on: its page is asked again, and its sign-in page may be viewed.
     pub fn is_live(self) -> bool {
-        matches!(self, RunState::Running | RunState::PasswordNeeded | RunState::WaitingForApproval | RunState::ChromeAsked)
+        matches!(self, RunState::Running | RunState::PasswordNeeded | RunState::WaitingForApproval)
     }
 }
 
@@ -260,6 +261,14 @@ impl Reconnect {
         let answer = self.call(Verb::Status, None);
         *cache = Some((Instant::now(), answer.clone()));
         (answer, true)
+    }
+
+    /// `vpn status` run now, whatever was read before.
+    pub fn status_now(&self) -> Answer {
+        let mut cache = self.cache.lock().expect("vpn status lock");
+        let answer = self.call(Verb::Status, None);
+        *cache = Some((Instant::now(), answer.clone()));
+        answer
     }
 }
 

@@ -189,12 +189,13 @@ pub fn gzip(b: &[u8], level: u32) -> Vec<u8> {
 /// Add what every answer carries (job.py `ServeMixin.send`, `security_headers`).
 pub fn finish(mut o: Out, req: &Req) -> Resp {
     if let Some(text) = o.bare.take() {
-        let h = vec![
+        let mut h = vec![
             ("Connection".to_string(), "close".to_string()),
             // fallback: a reply with no content type sends none
             ("Content-Type".into(), o.ctype.unwrap_or_default()),
             ("Content-Length".into(), o.body.len().to_string()),
         ];
+        h.extend(o.headers);
         let body = if req.method == "HEAD" { vec![] } else { o.body };
         return Resp { code: o.code, text: Some(text), headers: h, body, close: true };
     }

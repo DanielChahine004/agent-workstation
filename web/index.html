@@ -5481,7 +5481,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   // ---------- Reconnect the VPN (config `[vpn] reconnect_cmd`; status `vpn.reconnect`): a tap asks the Windows helper to open the
   // sign-in page, and the button's place then says where the run stands. `vr` outlives every redraw; polled only while running.
   const vr = { run: null, err: null, refused: false, posting: false, timer: 0 };
-  const vrLive = (s) => ["running", "password_needed", "waiting_for_approval", "chrome_asked"].includes(s);
+  const vrLive = (s) => ["running", "password_needed", "waiting_for_approval"].includes(s);
   const vrRunning = () => !!vr.run && vrLive(vr.run.state);
   const vrPaint = () => { window.dispatchEvent(new Event("vpnre")); wRedraw(); };
   async function vrAsk(method) {
@@ -5509,7 +5509,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   }
   window.addEventListener("status", (ev) => {   // a run going on, also one this page did not start
     const rc = ev.detail.vpn && ev.detail.vpn.reconnect, last = rc && rc.last;
-    if (last && vrLive(last.state) && !vr.posting && (!vr.run || last.run > vr.run.run)) { vr.run = last; vr.err = null; vrPoll(); }
+    if (last && (vrLive(last.state) || last.state === "chrome_asked") && !vr.posting && (!vr.run || last.run > vr.run.run)) { vr.run = last; vr.err = null; vrPoll(); }
   });
   // The button's place, here and on the Map (map.js): empty, the button, or where the run stands. `link`: with the sign-in link, beside the button, and also without one while the VPN is down.
   window.vpnReHtml = (link) => {
@@ -5522,7 +5522,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     let text = "", button = rc.due;
     if (vr.posting) { text = "Connecting"; button = false; }
     else if (vrRunning()) {
-      text = vr.err ? `Cannot read the run: ${vr.err}` : r.state === "password_needed" ? "The sign-in page asks for a password" : r.state === "chrome_asked" ? r.do || "Chrome asks to open the VPN client" : r.state === "waiting_for_approval" || r.step === "okta" ? "Approve the sign-in on your phone" : "Connecting";
+      text = vr.err ? `Cannot read the run: ${vr.err}` : r.state === "password_needed" ? "The sign-in page asks for a password" : r.state === "waiting_for_approval" || r.step === "okta" ? "Approve the sign-in on your phone" : "Connecting";
       if (rc.view && rc.view.missing) text += ` · Sign-in view helper not found: ${rc.view.missing}`;
       button = false;
     }
@@ -5533,7 +5533,8 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       const at = r.handed_over_at ?? r.since, over = rc.due && (Date.now() / 1000 - at > 120 || (v.state === "down" && v.since > at));
       if (!over && !moot) { text = "VPN client started"; button = false; }
     } else if (r && !moot) {
-      if (r.state === "sign_in_needed") text = `Sign in at the PC: ${r.do || r.error || "the helper gave no instruction"}`;
+      if (r.state === "chrome_asked") text = r.do || "Chrome asked to open the VPN client";   // the run is over: Chrome was closed
+      else if (r.state === "sign_in_needed") text = `Sign in at the PC: ${r.do || r.error || "the helper gave no instruction"}`;
       else if (r.state === "failed") text = `Failed: ${r.error || r.do || "the helper gave no reason"}`;
       else text = "The helper has no run going";
     }
@@ -5561,7 +5562,10 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     Object.assign(vv, { key: "", seq: 0, sent: Promise.resolve() });
     vvDrop(); vvSay("Connecting"); $("vpnview").showModal();
     let key;
-    try { key = (await vvAsk("POST", "/api/vpn/view", "")).key; } catch (e) { if (gen === vv.gen) vvOver(e.message); return; }
+    // an add-on's script runs with this page's rights and could read what is typed: none may be here (the server refuses
+    // while one is installed; this page may still hold one that was removed since it loaded)
+    if (document.querySelector("script[data-addon]")) { vvSay("Reload the page to use the sign-in view: it still holds an add-on's script."); return; }
+    try { key = (await vvAsk("POST", "/api/vpn/view", "")).key; } catch (e) { if (gen === vv.gen) vvSay(e.message); return; }
     if (gen !== vv.gen) { vvEnd(key); return; }   // closed while it was opening
     vv.key = key;
     while (gen === vv.gen && vv.key) {
@@ -6631,6 +6635,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   { let loaded = null;
     const addons = () => fetch("/api/addons", { cache: "no-store" }).then((r) => r.ok ? r.json() : Promise.reject(new Error("addons " + r.status)))
       .then((list) => {
+        if ($("vpnview").open) return;   // no add-on's script enters the page while the sign-in view is up; the next round looks again
         const key = JSON.stringify(list);
         if (loaded === null) { loaded = key; for (const x of list) { if (!x.inject) continue; const s = document.createElement("script"); s.src = x.inject; s.dataset.addon = x.name; document.body.append(s); }
           // a worker under /apps/ that no add-on names any more (its app was removed, or lost its consent) would go on running: remove it

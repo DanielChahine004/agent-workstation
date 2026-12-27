@@ -42,8 +42,9 @@ class Proxy(BaseHTTPRequestHandler):
     def pass_on(self) -> None:
         """One request to the dashboard and its answer back."""
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        headers = {k: v for k, v in self.headers.items() if not k.lower().startswith("tailscale-") and k.lower() != "connection"}
+        headers = {k: v for k, v in self.headers.items() if not k.lower().startswith("tailscale-") and k.lower() not in ("connection", "x-forwarded-for")}
         headers["Tailscale-User-Login"] = "someone@example.org"
+        headers["X-Forwarded-For"] = "100.64.0.7"
         c = http.client.HTTPConnection("127.0.0.1", self.target, timeout=60)
         try:
             c.request(self.command, self.path, body=body or None, headers=headers)
@@ -88,9 +89,9 @@ class Server:
         (d / "machines.toml").write_text('[node1]\nssh = "node1"\nroot = "~/work"\n')
         (d / "config.toml").write_text(
             f'win_python = "{d}/python.exe"\nmachines_file = "{d}/machines.toml"\ncluster_nodes = ["node1"]\n[vpn]\nprocess = "tunnel"\n'
-            f'reconnect_cmd = "{d}/helper.exe"\nreconnect_token_file = "{d}/token"\nview_cmd = "{d}/view.exe"\nview_host = "{self.host}"\n')
+            f'reconnect_cmd = "{d}/helper.exe"\nreconnect_token_file = "{d}/token"\nview_cmd = "{d}/view.exe"\nview_host = "{self.host}"\nview_login = "someone@example.org"\nview_devices = ["100.64.0.7"]\n')
         env = dict(os.environ, HOME=str(d / "home"), JOBS_STATE=str(d / "state"), JOB_CONFIG=str(d / "config.toml"), JOBRS_TEST_UNITS="1",
-                   JOBRS_TEST_OUTSIDE="vpn", JOB_BACKUPS=str(d / "backups"), PATH=f"{d}/bin:/usr/bin:/bin", TZ="UTC")
+                   JOBRS_TEST_OUTSIDE="vpn", JOB_APPS_DIR=str(d / "apps"), JOB_BACKUPS=str(d / "backups"), PATH=f"{d}/bin:/usr/bin:/bin", TZ="UTC")
         self.log = open(d / "state" / "serve.stderr", "w")
         self.srv = subprocess.Popen([job, "serve", "--port", "0"], env=env, stdout=subprocess.PIPE, stderr=self.log, text=True)
         self.port = int(self.srv.stdout.readline().strip().rsplit(":", 1)[1])
@@ -238,6 +239,15 @@ def check(pw, job: str, tmp: Path, shots: str | None) -> tuple[list[str], list[s
         if not is_open() or pg.input_value("#vv-text") != "half" or not img.is_visible():
             bad.append("a poll lost the sheet, the half-typed field or the picture")
         pg.fill("#vv-text", "")
+        # an add-on installed while the view is open: its script does not enter this page, and the page does not reload
+        pg.evaluate("window.__same = true")
+        (s.d / "apps" / "late").mkdir(parents=True)
+        (s.d / "apps" / "late" / "inject.js").write_text("window.__late = true;")
+        (s.d / "apps" / "late" / "app.toml").write_text("name = 'Late'\nicon = 'doc'\ngroup = 'G'\nnote = 'n'\ninject = 'inject.js'\n")
+        pg.wait_for_timeout(23000)   # the page reads the add-on list every 20 s
+        if not (pg.evaluate("window.__same === true && !window.__late && !document.querySelector('script[data-addon]')") and is_open()):
+            bad.append("an add-on installed mid-view reached the page")
+        shutil.rmtree(s.d / "apps" / "late")
         fits("live")
         shot(pg, "live")
 
@@ -273,10 +283,18 @@ def check(pw, job: str, tmp: Path, shots: str | None) -> tuple[list[str], list[s
         pg.goto("about:blank")
         until(pg, lambda: s.received()[-1:] == [{"close": True}], "leaving the page did not close the view", bad, 10)
 
+        # Chrome asked to open the client: the run is over, its words are shown and no view is offered
+        pg.goto(s.url + "/#vpn", wait_until="load")
+        button.wait_for(timeout=60000)
+        run = json.loads((s.d / "status").read_text())
+        (s.d / "status").write_text(json.dumps(dict(run, state="chrome_asked", step=None, do="Open the VPN client on the PC")) + "\n")
+        until(pg, lambda: "Open the VPN client on the PC" in pg.locator("#cl-map").inner_text() and pg.locator("[data-vpnview]").count() == 0, "an ended run: its words and no view button", bad)
+        (s.d / "status").write_text(json.dumps(run) + "\n")
+
         # on the PC itself the view is refused, in words
         pg.goto(f"http://127.0.0.1:{s.port}/#vpn", wait_until="load")
         pg.locator("#cl-map [data-vpnview]").click(timeout=60000)
-        until(pg, lambda: state() == "Ended: The sign-in page opens only at the dashboard's private network address.", "localhost: not refused in words", bad)
+        until(pg, lambda: state() == "The sign-in page opens only at the dashboard's private network address.", "localhost: not refused in words", bad)
     finally:
         ctx.close()
         s.stop()

@@ -81,8 +81,9 @@ fn read_line(rd: &mut Rd) -> std::io::Result<Option<Vec<u8>>> {
     Ok(Some(line))
 }
 
-/// `http.server`'s `parse_request` for the request line and headers.
-fn read_head(rd: &mut Rd) -> std::io::Result<Head> {
+/// `http.server`'s `parse_request` for the request line and headers. `view` is set when the line names a route of the sign-in view,
+/// whose refusals no cache may keep.
+fn read_head(rd: &mut Rd, view: &mut bool) -> std::io::Result<Head> {
     rd.get_mut().deadline = None;
     if rd.fill_buf()?.is_empty() {
         return Ok(Head::Closed);
@@ -96,6 +97,7 @@ fn read_head(rd: &mut Rd) -> std::io::Result<Head> {
     if words.is_empty() {
         return Ok(Head::Closed);
     }
+    *view = words.get(1).is_some_and(|t| t.starts_with(super::vpn_view::PATH));
     let mut close = true;
     let mut http11 = false;
     if words.len() >= 3 {
@@ -217,9 +219,13 @@ pub(super) fn write_resp(w: &mut impl Write, r: &Resp, close: bool) -> std::io::
 }
 
 /// An answer for a request that never became a `Req`.
-fn refuse(w: &mut impl Write, code: u16, message: &str) -> std::io::Result<()> {
+fn refuse(w: &mut impl Write, code: u16, message: &str, view: bool) -> std::io::Result<()> {
     let probe = Req { method: "GET".into(), target: "/".into(), headers: vec![], body: vec![], content_length: None, peer: None };
-    write_resp(w, &finish(Out::error_page(code, message), &probe), true)
+    let mut out = Out::error_page(code, message);
+    if view {
+        out = out.header("Cache-Control", "no-store");
+    }
+    write_resp(w, &finish(out, &probe), true)
 }
 
 /// Writes one answer, unless the stopping server has already answered "restarting".
@@ -249,11 +255,12 @@ fn serve_conn(app: &Arc<App>, stream: TcpStream, conn: &Registered) -> std::io::
             return Ok(());
         }
         conn.begin();
-        let (mut req, mut close, expect_continue) = match read_head(&mut rd)? {
+        let mut view = false;
+        let (mut req, mut close, expect_continue) = match read_head(&mut rd, &mut view)? {
             Head::Closed => return Ok(()),
             Head::Refused(code, message) => {
                 conn.claim()?;
-                refuse(&mut w, code, &message)?;
+                refuse(&mut w, code, &message, view)?;
                 conn.answered();
                 return Ok(());
             }

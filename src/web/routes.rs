@@ -55,7 +55,14 @@ fn dispatch(app: &Arc<App>, req: &Req) -> Out {
         // the preflight of an app page's POST to its own add-on API: the only OPTIONS the server answers
         "OPTIONS" if split_target(&req.target).is_ok_and(|(p, _)| p.starts_with("/apps/")) => super::apps::serve::post(app, req),
         // Python has no `do_<METHOD>` for the rest: `send_error(501)` comes before the Host check and any route
-        other => Out::error_page(501, &format!("Unsupported method ({})", py_repr(other))),
+        other => {
+            let out = Out::error_page(501, &format!("Unsupported method ({})", py_repr(other)));
+            if req.target.starts_with(super::vpn_view::PATH) {
+                out.header("Cache-Control", "no-store")
+            } else {
+                out
+            }
+        }
     }
 }
 

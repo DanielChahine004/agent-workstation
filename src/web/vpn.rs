@@ -93,6 +93,8 @@ pub enum NoticeKind {
     Drop,
     /// The helper counts a new sign-in run.
     Started,
+    /// The live view of the sign-in page was opened.
+    View,
 }
 
 /// One line for the user, made at `t`.
@@ -179,6 +181,14 @@ impl Record {
         }
         self.run = Some(st.run);
         true
+    }
+
+    /// A view of the sign-in page was opened by `device` at `now`: told of once, with no frame and no text.
+    fn take_view(&mut self, device: std::net::IpAddr, now: f64) {
+        let hm = format_in(now, &local_zone(), "%H:%M").expect("the clock is in range");
+        self.notices.push(Notice { kind: NoticeKind::View, t: now, text: format!("The VPN sign-in view was opened from {device} at {hm}.") });
+        let over = self.notices.len().saturating_sub(KEEP_NOTICES);
+        self.notices.drain(..over);
     }
 
     /// Take in a good reading made at `now`. A session enters the history only when both its start and its end were seen.
@@ -354,6 +364,27 @@ impl Vpn {
             self.keep_run(st, now);
         }
         Some(answer)
+    }
+
+    /// `vpn status` run now; none without `reconnect_cmd`.
+    pub fn reconnect_status_now(&self, now: f64) -> Option<std::result::Result<RunStatus, Failure>> {
+        let answer = self.reconnect.as_ref()?.status_now();
+        // fallback: a failed answer has no new line to keep; the answer carries its cause
+        if let Ok(st) = &answer {
+            self.keep_run(st, now);
+        }
+        Some(answer)
+    }
+
+    /// Keep the notice that a view was opened, for the phone's alert; an error when the history cannot hold it.
+    pub fn viewed(&self, device: std::net::IpAddr, now: f64) -> std::result::Result<(), String> {
+        let mut h = self.held.lock().expect("vpn lock");
+        if let Some(why) = &h.broken {
+            return Err(why.clone());
+        }
+        h.record.take_view(device, now);
+        self.save(&h.record);
+        Ok(())
     }
 
     /// The minute's look at the helper, so that a run is told of with no page open.

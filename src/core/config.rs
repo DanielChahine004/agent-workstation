@@ -171,7 +171,7 @@ pub struct VpnConfig {
     pub view: Option<ViewConfig>,
 }
 
-/// `[vpn] view_cmd` and `view_host`. The view needs `reconnect_cmd`: it is open only during its runs, and its one-use token is
+/// `[vpn] view_cmd`, `view_host`, `view_login` and `view_devices`. The view needs `reconnect_cmd`: it is open only during its runs, and its one-use token is
 /// written beside `reconnect_token_file`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewConfig {
@@ -181,6 +181,10 @@ pub struct ViewConfig {
     pub token_file: PathBuf,
     /// The private network address the view answers on, as the Host header names it (`view_host`).
     pub host: String,
+    /// The private network login that may view (`view_login`), compared exactly.
+    pub login: String,
+    /// The private network addresses of the devices that may view (`view_devices`); with none no view opens.
+    pub devices: Vec<std::net::IpAddr>,
     /// The view ends after this long; 10 minutes (`JOBRS_TEST_VIEW_LIMIT_S` in a test).
     pub limit: std::time::Duration,
     /// The view ends when no page asked for a frame for this long; 30 s (`JOBRS_TEST_VIEW_IDLE_S` in a test).
@@ -712,8 +716,17 @@ fn loop_table(table: &toml::Table, home: &Path, file_name: &str) -> Result<LoopT
     Ok(t)
 }
 
+/// `view_devices`: a list of IP addresses.
+fn device_list(v: &toml::Value) -> std::result::Result<Vec<std::net::IpAddr>, String> {
+    let wrong = || format!("`view_devices` must be a list of IP addresses, such as [\"100.64.0.7\"], got {v}");
+    let list = v.as_array().ok_or_else(wrong)?;
+    // fallback: an entry that is no text or no address refuses the whole list
+    list.iter().map(|a| a.as_str().and_then(|a| a.parse::<std::net::IpAddr>().ok()).map(|a| a.to_canonical()).ok_or_else(wrong)).collect()
+}
+
 /// `[vpn]`: `process`, `interface`, `limit`, `signin_url` (or `JOB_VPN_SIGNIN_URL`, which wins), `reconnect_cmd` (or
-/// `JOB_VPN_RECONNECT_CMD`, which wins) with `reconnect_token_file`, `view_cmd` with `view_host`; any other key, a value of the
+/// `JOB_VPN_RECONNECT_CMD`, which wins) with `reconnect_token_file`, `view_cmd` with `view_host`, `view_login` and
+/// `view_devices`; any other key, a value of the
 /// wrong kind, or neither of the first two, is an error.
 fn vpn_table(table: &toml::Table, file_name: &str, home: &Path, env: EnvFn) -> Result<Option<VpnConfig>> {
     let bad = |m: &str| Error::Config(format!("[vpn] in {file_name}: {m}"));
@@ -721,8 +734,12 @@ fn vpn_table(table: &toml::Table, file_name: &str, home: &Path, env: EnvFn) -> R
     let Some(v) = table.get("vpn") else { return Ok(None) };
     let mut c = VpnConfig { process: None, interface: None, limit_s: None, signin_url: None, reconnect: None, view: None };
     let (mut cmd, mut token_file) = (None, None);
-    let (mut view_cmd, mut view_host) = (None, None);
+    let (mut view_cmd, mut view_host, mut view_login, mut view_devices) = (None, None, None, None);
     for (k, v) in v.as_table().ok_or_else(|| bad("must be a table"))? {
+        if k == "view_devices" {
+            view_devices = Some(device_list(v).map_err(|m| bad(&m))?);
+            continue;
+        }
         // fallback: a value that is no text, or an empty one, is refused with its key
         let text = v.as_str().filter(|s| !s.is_empty()).ok_or_else(|| bad(&format!("`{k}` must be a non-empty text")));
         match k.as_str() {
@@ -734,6 +751,7 @@ fn vpn_table(table: &toml::Table, file_name: &str, home: &Path, env: EnvFn) -> R
             "reconnect_token_file" => token_file = Some(text?.to_string()),
             "view_cmd" => view_cmd = Some(text?.to_string()),
             "view_host" => view_host = Some(text?.to_string()),
+            "view_login" => view_login = Some(text?.to_string()),
             other => return Err(bad(&format!("unknown key `{other}`"))),
         }
     }
@@ -748,8 +766,14 @@ fn vpn_table(table: &toml::Table, file_name: &str, home: &Path, env: EnvFn) -> R
         (None, Some(_)) => return Err(bad("`reconnect_token_file` is set but `reconnect_cmd` is not")),
     };
     c.view = match (view_cmd, view_host) {
-        (None, None) => None,
-        (Some(cmd), Some(host)) => Some(view_keys(&cmd, &host, c.reconnect.as_ref(), file_name, home, env)?),
+        (None, None) if view_login.is_none() && view_devices.is_none() => None,
+        (None, None) => return Err(bad("`view_login` or `view_devices` is set but `view_cmd` is not")),
+        (Some(cmd), Some(host)) => {
+            let login = view_login.ok_or_else(|| bad("`view_cmd` needs `view_login`, your login on the private network"))?;
+            // fallback: no list is kept as an empty one, which refuses every view and says so
+            let who = (login, view_devices.unwrap_or_default());
+            Some(view_keys(&cmd, &host, who, c.reconnect.as_ref(), file_name, home, env)?)
+        }
         (Some(_), None) => return Err(bad("`view_cmd` needs `view_host`, the private network address of the dashboard")),
         (None, Some(_)) => return Err(bad("`view_host` is set but `view_cmd` is not")),
     };
@@ -785,7 +809,7 @@ fn reconnect_keys(cmd: &str, source: &str, token_file: &str, file_name: &str, ho
     Ok(ReconnectConfig { cmd: exe, token_file: token })
 }
 
-fn view_keys(cmd: &str, host: &str, reconnect: Option<&ReconnectConfig>, file_name: &str, home: &Path, env: EnvFn) -> Result<ViewConfig> {
+fn view_keys(cmd: &str, host: &str, (login, devices): (String, Vec<std::net::IpAddr>), reconnect: Option<&ReconnectConfig>, file_name: &str, home: &Path, env: EnvFn) -> Result<ViewConfig> {
     let bad = |m: String| Error::Config(format!("[vpn] in {file_name}: {m}"));
     let reconnect = reconnect.ok_or_else(|| bad("`view_cmd` needs `reconnect_cmd`: a view is open only during a run it started".into()))?;
     let what = format!("[vpn] view_cmd ({file_name})");
@@ -803,7 +827,7 @@ fn view_keys(cmd: &str, host: &str, reconnect: Option<&ReconnectConfig>, file_na
         None => Ok(std::time::Duration::from_secs(default)),
     };
     let dir = reconnect.token_file.parent().ok_or_else(|| bad("`reconnect_token_file` has no folder".into()))?;
-    Ok(ViewConfig { cmd: exe, token_file: dir.join("vpn-view-token"), host: host.to_string(), limit: limit("JOBRS_TEST_VIEW_LIMIT_S", 600)?, idle: limit("JOBRS_TEST_VIEW_IDLE_S", 30)? })
+    Ok(ViewConfig { cmd: exe, token_file: dir.join("vpn-view-token"), host: host.to_string(), login, devices, limit: limit("JOBRS_TEST_VIEW_LIMIT_S", 600)?, idle: limit("JOBRS_TEST_VIEW_IDLE_S", 30)? })
 }
 
 /// `[slots.NAME]`: `count` (1 or more) and optionally `paths`, that many folders. Anything else is an error naming it.

@@ -392,6 +392,8 @@ impl Notifier {
                 continue;
             };
             let mark = format!("vpn-{kind}");
+            // each opening of the sign-in view is its own notification: a later one must not replace an earlier one on the phone
+            let tag = if kind == "view" { format!("{mark}-{at}") } else { mark.clone() };
             if now - at > VPN_NEWS_S || self.store.disk_sent(&mark).is_some_and(|sent| sent >= at) {
                 continue;
             }
@@ -399,8 +401,8 @@ impl Notifier {
             if subs.is_empty() {
                 continue;
             }
-            let payload = make_payload("Cluster VPN", body, &mark, "vpn", "/#vpn", None, None);
-            self.out.push(Msg { subs, payload, urgency: "normal" });
+            let payload = make_payload("Cluster VPN", body, &tag, "vpn", "/#vpn", None, None);
+            self.out.push(Msg { subs, payload, urgency: if kind == "view" { "high" } else { "normal" } });
             if let Err(e) = self.store.mark_disk_sent(&mark, at) {
                 eprintln!("push: {e}: the VPN notice may be sent again after a restart");
             }

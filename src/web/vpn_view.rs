@@ -1,16 +1,20 @@
 //! The live view of the VPN sign-in page (config `[vpn] view_cmd` with `view_host`): `/api/vpn/view`, `/input`, `/close`.
 //!
 //! Flow: the user's tap sends `POST /api/vpn/view` while a reconnect run is live; a fresh one-use token goes into `vpn-view-token`
-//! beside the Reconnect token and the helper runs as `vpn view --token <token>`. Its stdout lines are frames or one last
+//! beside the Reconnect token and the helper runs as `vpn view --token <token>` under `job _supervise`, which ends it and everything it
+//! started when this server is gone (macOS keeps what left the helper's process tree; a Windows program started from WSL is told only
+//! by `close` and the end of its stdin). Each opening is told to the phone. No view opens while an add-on has a script or a worker:
+//! those run with the dashboard's rights. Its stdout lines are frames or one last
 //! `{"closed": ...}` ([`Line`]); its stdin takes the user's taps, text and keys ([`Input`]). The opener gets a random key that every
 //! later request carries, so one viewer has the view. It ends on the helper's word, on "Close view", when nobody asks for frames,
-//! at the time limit and when the server stops; the helper is then killed with everything it started.
+//! when the run ends, at the time limit and when the server stops; the helper is then killed with everything it started.
 //!
 //! What is typed and what is shown stay in memory: no log, record, status, error text or panic message holds a part of them. The
 //! record (`<state>/vpn-view.log`) says only when a view opened and closed, and why.
 //!
-//! The routes answer only over the private network ([`private_way`]). This is no defence against a program that runs as this user on
-//! this PC: it can write that request's headers itself, or run the helper without this server.
+//! The routes answer only over the private network ([`private_way`]), to the login `view_login` on a device in `view_devices`. This is
+//! no defence against a program that runs as this user on this PC: it can write that request's headers itself (loopback TCP, the Host,
+//! a login, a client address and the page header; no secret), or run the helper without this server.
 
 use super::http::{csrf_ok, Out, Req};
 use super::App;
@@ -20,6 +24,7 @@ use crate::core::when;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::IpAddr;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -39,10 +44,14 @@ const LINE_MAX: u64 = 4 << 20;
 const HOLD: Duration = Duration::from_secs(2);
 /// How long the helper has to end after `close` before it is killed.
 const GRACE: Duration = Duration::from_secs(1);
+/// How long the supervisor has to end the helper's processes after SIGTERM (it gives them 3 s itself).
+const KILL_WAIT: Duration = Duration::from_secs(10);
+/// How often an open view asks whether its run goes on.
+const RUN_CHECK: Duration = Duration::from_secs(1);
 
 /// Why the helper says it ended the view (its last line).
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(from = "String")]
 pub enum Closed {
     SignedIn,
     LeftSite,
@@ -50,6 +59,25 @@ pub enum Closed {
     RunEnded,
     RefusedInput,
     ClosedByUser,
+    ViewerStalled,
+    /// A reason this dashboard does not know; the helper's word is not quoted (it is the helper's free text).
+    Unknown,
+}
+
+impl From<String> for Closed {
+    fn from(word: String) -> Closed {
+        match word.as_str() {
+            "signed_in" => Closed::SignedIn,
+            "left_site" => Closed::LeftSite,
+            "timeout" => Closed::Timeout,
+            "run_ended" => Closed::RunEnded,
+            "refused_input" => Closed::RefusedInput,
+            "closed_by_user" => Closed::ClosedByUser,
+            "viewer_stalled" => Closed::ViewerStalled,
+            // fallback: a newer helper's reason is still an end of the view, named as unknown
+            _ => Closed::Unknown,
+        }
+    }
 }
 
 /// Why a view is over.
@@ -60,6 +88,8 @@ enum End {
     TimeUp,
     PageGone,
     Restarting,
+    /// The run could not be read, so it cannot be said to go on.
+    RunUnread,
     /// The helper ended with no last line.
     HelperGone(Option<i32>),
     BadLine,
@@ -73,6 +103,9 @@ impl std::fmt::Display for End {
             End::Helper(Closed::LeftSite) => "the window left the sign-in site",
             End::Helper(Closed::Timeout) | End::TimeUp => "the 10 minutes are over",
             End::Helper(Closed::RunEnded) => "the sign-in run ended",
+            End::Helper(Closed::ViewerStalled) => "the helper stopped: the picture was not being received",
+            End::Helper(Closed::Unknown) => "the helper ended the view for a reason this dashboard does not know",
+            End::RunUnread => "the sign-in run could not be read",
             End::Helper(Closed::RefusedInput) => "the helper refused what was sent",
             End::Helper(Closed::ClosedByUser) | End::ByPage => "closed on the page",
             End::PageGone => "the page went away",
@@ -142,9 +175,33 @@ struct Shared {
     asking: usize,
 }
 
+/// Wait up to `limit`; the exit code (none for a signal) once the child has ended, else none.
+fn wait_for(child: &mut Child, limit: Duration) -> Option<Option<i32>> {
+    let t0 = Instant::now();
+    while t0.elapsed() < limit {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status.code()),
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => {
+                eprintln!("job serve: vpn view: cannot wait for the helper: {e}");
+                break;
+            }
+        }
+    }
+    None
+}
+
 struct Proc {
     child: Child,
     reaped: Option<Option<i32>>,
+}
+
+/// What an open view's run is found to be.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Run {
+    Live,
+    Over,
+    Unread,
 }
 
 /// One view and its helper process.
@@ -224,41 +281,39 @@ impl Session {
         self.reap();
     }
 
-    /// Asks the helper to close, waits `GRACE`, then kills its process group. One caller at a time; later ones find it done.
+    /// Asks the helper to close and waits `GRACE`; then SIGTERM to its supervisor, which ends every process the helper started.
+    /// One caller at a time; later ones find it done.
     fn reap(&self) -> Option<i32> {
         let mut p = self.proc.lock().expect("view process lock");
         if let Some(code) = p.reaped {
             return code;
         }
-        // a writer stuck on a full pipe holds the lock: then the kill below frees it
-        // fallback: a held lock is a stuck writer; the kill below ends it
+        // a writer stuck on a full pipe holds the lock: then the signal below frees it
+        // fallback: a held lock is a stuck writer; the signal below ends it
         if let Ok(mut stdin) = self.stdin.try_lock() {
             if let Some(mut pipe) = stdin.take() {
                 // fallback: a helper that has ended takes no close; it is reaped below
                 let _ = pipe.write_all(CLOSE_LINE);
             }
         }
-        let t0 = Instant::now();
-        let mut code = None;
-        while t0.elapsed() < GRACE {
-            match p.child.try_wait() {
-                Ok(Some(status)) => {
-                    code = status.code();
-                    break;
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-                Err(e) => {
-                    eprintln!("job serve: vpn view: cannot wait for the helper: {e}");
-                    break;
+        let pid = p.child.id() as libc::pid_t;
+        let mut code = wait_for(&mut p.child, GRACE);
+        if code.is_none() {
+            // SAFETY: the pid of a child not yet waited for
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+            code = wait_for(&mut p.child, KILL_WAIT);
+            if code.is_none() {
+                eprintln!("job serve: vpn view: the helper's processes did not end; its supervisor is killed");
+                if let Err(e) = p.child.kill() {
+                    eprintln!("job serve: vpn view: cannot kill the supervisor: {e}");
                 }
             }
         }
-        // the whole group, also when the helper itself has ended: what it started must not stay
-        // SAFETY: the child leads its own group (`process_group(0)`); a group that is gone answers ESRCH
-        unsafe { libc::killpg(p.child.id() as libc::pid_t, libc::SIGKILL) };
         if let Err(e) = p.child.wait() {
             eprintln!("job serve: vpn view: cannot wait for the helper: {e}");
         }
+        // fallback: no code is known for a helper that had to be killed
+        let code = code.flatten();
         p.reaped = Some(code);
         OPEN.fetch_sub(1, Ordering::SeqCst);
         set_dumpable(true);
@@ -310,9 +365,10 @@ impl Session {
         self.end(End::HelperGone(code));
     }
 
-    /// The time limit, and the page that stopped asking.
-    fn watch(&self, limit: Duration, idle: Duration) {
+    /// The time limit, the page that stopped asking, and the run that ended.
+    fn watch(&self, limit: Duration, idle: Duration, run: impl Fn() -> Run) {
         let opened = Instant::now();
+        let mut checked = Instant::now();
         let mut s = self.shared.lock().expect("view lock");
         let why = loop {
             if s.end.is_some() {
@@ -323,6 +379,17 @@ impl Session {
             }
             if s.asking == 0 && s.asked.elapsed() >= idle {
                 break End::PageGone;
+            }
+            if checked.elapsed() >= RUN_CHECK {
+                drop(s); // the helper takes its time: no lock is held meanwhile
+                match run() {
+                    Run::Live => {}
+                    Run::Over => return self.end(End::Helper(Closed::RunEnded)),
+                    Run::Unread => return self.end(End::RunUnread),
+                }
+                checked = Instant::now();
+                s = self.shared.lock().expect("view lock");
+                continue;
             }
             s = self.changed.wait_timeout(s, Duration::from_millis(100)).expect("view lock").0;
         };
@@ -389,8 +456,8 @@ impl Views {
         (!self.cfg.cmd.is_file()).then(|| self.cfg.cmd.display().to_string())
     }
 
-    /// Write a new token, start the helper, and give the opener the view's key.
-    fn open(&self) -> Result<String, Refused> {
+    /// Write a new token, start the helper, and give the opener the view's key; `run` says whether the run goes on.
+    fn open(&self, run: impl Fn() -> Run + Send + 'static) -> Result<String, Refused> {
         let mut current = self.current.lock().expect("views lock");
         if self.stopping.load(Ordering::SeqCst) {
             return Err(Refused::Stopping);
@@ -407,6 +474,8 @@ impl Views {
         if self.missing().is_some() {
             return Err(Refused::Missing);
         }
+        // the supervisor: it ends the helper and all it started when this server is gone, however it went
+        let job = crate::core::exe::to_run().map_err(|e| Refused::Failed(format!("cannot name this program: {e}")))?;
         let token = secret().map_err(Refused::Failed)?;
         let key = secret().map_err(Refused::Failed)?;
         super::vpn_reconnect::write_token(&self.cfg.token_file, &token).map_err(Refused::Failed)?;
@@ -414,7 +483,7 @@ impl Views {
         set_dumpable(false);
         OPEN.fetch_add(1, Ordering::SeqCst);
         // stderr is dropped: the helper could repeat there what it was sent
-        let spawned = Command::new(&self.cfg.cmd).args(["vpn", "view", "--token", &token]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn();
+        let spawned = Command::new(job).args(["_supervise", "--watch", &std::process::id().to_string(), "--"]).arg(&self.cfg.cmd).args(["vpn", "view", "--token", &token]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn();
         let mut child = match spawned {
             Ok(c) => c,
             Err(e) => {
@@ -442,12 +511,19 @@ impl Views {
         let started = std::thread::Builder::new()
             .name("vpn-view-read".into())
             .spawn(move || a.read(stdout))
-            .and_then(|_| std::thread::Builder::new().name("vpn-view-watch".into()).spawn(move || b.watch(limit, idle)));
+            .and_then(|_| std::thread::Builder::new().name("vpn-view-watch".into()).spawn(move || b.watch(limit, idle, run)));
         if let Err(e) = started {
             session.end(End::HelperGone(None));
             return Err(Refused::Failed(format!("cannot start a thread: {e}")));
         }
         Ok(key)
+    }
+
+    /// End the view just opened because of `why`.
+    fn abandon(&self, key: &str) {
+        if let Some(s) = self.find(Some(key)) {
+            s.end(End::ByPage);
+        }
     }
 
     /// The view whose key this is.
@@ -469,17 +545,20 @@ impl Views {
     }
 }
 
-/// Did this request come over the private network to `host`? `tailscale serve` (tailnet only) passes it on from this PC with the
+/// The address of the client, as `tailscale serve` names it: it sets `X-Forwarded-For` to the one address, replacing what was sent.
+fn client_addr(req: &Req) -> Option<IpAddr> {
+    // fallback: no header, a list or a word that is no address names no client, which is refused
+    req.header("X-Forwarded-For")?.trim().parse::<IpAddr>().ok().map(|a| a.to_canonical())
+}
+
+/// Did this request come over the private network to `host`, from the user `login`? `tailscale serve` (tailnet only) passes it on from this PC with the
 /// Host the browser asked for and names the tailnet user; it removes such headers a client sends. A public (Funnel) request names no
 /// user and says it is one; the connector and every other program on this PC ask under a local name.
-pub fn private_way(req: &Req, host: &str) -> bool {
-    let loopback = req.peer.is_some_and(|p| match p.addr {
-        std::net::IpAddr::V4(a) => a.is_loopback(),
-        std::net::IpAddr::V6(a) => a.is_loopback() || a.to_ipv4_mapped().is_some_and(|a| a.is_loopback()),
-    });
+pub fn private_way(req: &Req, host: &str, login: &str) -> bool {
+    let loopback = req.peer.is_some_and(|p| p.addr.to_canonical().is_loopback());
     loopback
         && req.header("Host").is_some_and(|h| h.eq_ignore_ascii_case(host))
-        && req.header("Tailscale-User-Login").is_some_and(|u| !u.is_empty())
+        && req.header("Tailscale-User-Login") == Some(login)
         && req.header("Tailscale-Funnel-Request").is_none()
 }
 
@@ -491,16 +570,25 @@ fn refused(code: u16, why: &str) -> Out {
     answer(code, json!({"error": why}))
 }
 
-/// The view set-up of this server, when the request came the right way.
-fn gate<'a>(app: &'a Arc<App>, req: &Req) -> Result<&'a Views, Out> {
+/// The view set-up of this server and the device that asks, when the request came the right way from a listed device.
+fn gate<'a>(app: &'a Arc<App>, req: &Req) -> Result<(&'a Views, IpAddr), Out> {
     if crate::core::state::is_shadow() {
         return Err(refused(409, "shadow mode: use the live dashboard"));
     }
     let Some(views) = app.vpn.as_ref().and_then(|v| v.views()) else { return Err(refused(404, "not set up: [vpn] view_cmd is not set")) };
-    if !private_way(req, &views.cfg.host) {
+    if !private_way(req, &views.cfg.host, &views.cfg.login) {
         return Err(refused(403, "The sign-in page opens only at the dashboard's private network address."));
     }
-    Ok(views)
+    let device = client_addr(req);
+    // fallback: only the wording of the refusal
+    let this = device.map_or_else(|| "not named".to_string(), |a| a.to_string());
+    if views.cfg.devices.is_empty() {
+        return Err(refused(409, &format!("To use the sign-in view, set [vpn] view_devices in config.toml to the private-network address of each device that may view (this one is {this}).")));
+    }
+    match device.filter(|a| views.cfg.devices.contains(a)) {
+        Some(a) => Ok((views, a)),
+        None => Err(refused(403, &format!("This device (address {this}) may not view the sign-in page: it is not in [vpn] view_devices."))),
+    }
 }
 
 /// `GET /api/vpn/view?after=N` with the view's key. The router has checked the Host; the page's header is asked here too.
@@ -509,7 +597,7 @@ pub(crate) fn get(app: &Arc<App>, req: &Req) -> Out {
         return refused(403, "forbidden");
     }
     let views = match gate(app, req) {
-        Ok(v) => v,
+        Ok((v, _)) => v,
         Err(o) => return o,
     };
     let Some(session) = views.find(req.header("X-View-Key")) else { return refused(404, "no such view") };
@@ -524,8 +612,8 @@ pub(crate) fn post(app: &Arc<App>, req: &Req, path: &str) -> Option<Out> {
         return None;
     }
     Some(match gate(app, req) {
-        Ok(views) if path == PATH => open(app, views),
-        Ok(views) => match views.find(req.header("X-View-Key")) {
+        Ok((views, device)) if path == PATH => open(app, views, device),
+        Ok((views, _)) => match views.find(req.header("X-View-Key")) {
             None => refused(404, "no such view"),
             Some(s) if path == CLOSE_PATH => {
                 s.end(End::ByPage);
@@ -537,17 +625,38 @@ pub(crate) fn post(app: &Arc<App>, req: &Req, path: &str) -> Option<Out> {
     })
 }
 
-fn open(app: &Arc<App>, views: &Views) -> Out {
-    let live = match app.vpn.as_ref().and_then(|v| v.reconnect_status(when::now())) {
-        Some(Ok(st)) => st.state.is_live(),
-        Some(Err(e)) => return refused(502, &e.to_string()),
-        None => false,
-    };
-    if !live {
-        return refused(409, "no VPN sign-in run is going: tap Reconnect first");
+fn open(app: &Arc<App>, views: &Views, device: IpAddr) -> Out {
+    app.apps.rescan();
+    let scripted: Vec<String> = app.apps.addons().iter().map(|a| a["name"].as_str().expect("an add-on has a name").to_string()).collect();
+    if !scripted.is_empty() {
+        return refused(409, &format!("Remove or turn off {} to use the sign-in view", scripted.join(", ")));
     }
-    match views.open() {
-        Ok(key) => answer(200, json!({"key": key})),
+    let Some(vpn) = app.vpn.as_ref() else { return refused(404, "not set up: [vpn] view_cmd is not set") };
+    let run = match vpn.reconnect_status_now(when::now()) {
+        Some(Ok(st)) if st.state.is_live() => st.run,
+        Some(Err(e)) => return refused(502, &e.to_string()),
+        Some(Ok(_)) | None => return refused(409, "no VPN sign-in run is going: tap Reconnect first"),
+    };
+    let shared = Arc::clone(app);
+    let check = move || match shared.vpn.as_ref().and_then(|v| v.reconnect_status_now(when::now())) {
+        Some(Ok(st)) if st.state.is_live() && st.run == run => Run::Live,
+        Some(Ok(_)) | None => Run::Over,
+        Some(Err(e)) => {
+            eprintln!("job serve: vpn view: the run is not read: {e}");
+            Run::Unread
+        }
+    };
+    match views.open(check) {
+        Ok(key) => match vpn.viewed(device, when::now()) {
+            Ok(()) => {
+                app.wake(); // the phone is told at once
+                answer(200, json!({"key": key}))
+            }
+            Err(why) => {
+                views.abandon(&key);
+                refused(502, &format!("the phone cannot be told of the view, so none is opened: {why}"))
+            }
+        },
         Err(Refused::AlreadyOpen) => refused(409, "a view is already open; it closes within a minute once nobody watches it"),
         Err(Refused::Stopping) => refused(409, "the dashboard is restarting"),
         Err(Refused::Missing) => refused(502, "the view helper is not found"),
@@ -608,9 +717,10 @@ mod tests {
             content_length: None,
             peer: Some(Peer { addr: addr.parse().unwrap(), server_port: 1 }),
         };
-        let ok = |a: &str| private_way(&req(a), "pc.example.ts.net:8443");
+        let ok = |a: &str| private_way(&req(a), "pc.example.ts.net:8443", "someone@example.org");
         assert!(ok("127.0.0.1") && ok("::1"));
         assert!(!ok("192.0.2.7") && !ok("100.64.0.7"));
-        assert!(!private_way(&Req { peer: None, ..req("127.0.0.1") }, "pc.example.ts.net:8443"));
+        assert!(!private_way(&Req { peer: None, ..req("127.0.0.1") }, "pc.example.ts.net:8443", "someone@example.org"));
+        assert!(!private_way(&req("127.0.0.1"), "pc.example.ts.net:8443", "Someone@example.org"));
     }
 }
