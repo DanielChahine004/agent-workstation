@@ -178,11 +178,13 @@ fn set_dumpable(on: bool) {
         eprintln!("job serve: vpn view: cannot set the dumpable flag: {}", std::io::Error::last_os_error());
     }
     #[cfg(not(target_os = "linux"))]
+    // fallback: only Linux has the flag
     let _ = on;
 }
 
 /// What a panic prints while a view is open: the place, not the message.
 fn withheld(location: Option<&std::panic::Location<'_>>) -> String {
+    // fallback: only the wording of the panic line
     let at = location.map_or_else(|| "an unknown place".to_string(), ToString::to_string);
     format!("job serve: panic at {at} (the message is withheld while a sign-in view is open)")
 }
@@ -229,6 +231,7 @@ impl Session {
             return code;
         }
         // a writer stuck on a full pipe holds the lock: then the kill below frees it
+        // fallback: a held lock is a stuck writer; the kill below ends it
         if let Ok(mut stdin) = self.stdin.try_lock() {
             if let Some(mut pipe) = stdin.take() {
                 // fallback: a helper that has ended takes no close; it is reaped below
@@ -283,6 +286,7 @@ impl Session {
                         }
                     }
                     Ok(Line::Closed(c)) => return self.end(End::Helper(c.closed)),
+                    // fallback: the parse error could quote the line; the end names the kind
                     Err(_) => return self.end(End::BadLine),
                 },
                 Ok(_) => return self.end(End::BadLine),
@@ -557,6 +561,7 @@ fn open(app: &Arc<App>, views: &Views) -> Out {
 /// One tap, text or key. Nothing of the body is in any answer.
 fn input(app: &Arc<App>, req: &Req, s: &Session) -> Out {
     const WHAT: &str = "not a tap, text or key";
+    // fallback: the parse error could quote the typed text; the fixed answer names the kind
     let Ok(input) = serde_json::from_slice::<Input>(&req.body) else { return refused(400, WHAT) };
     if s.ended() {
         return refused(409, "the view has ended");
@@ -574,6 +579,7 @@ fn input(app: &Arc<App>, req: &Req, s: &Session) -> Out {
     app.wake();
     match s.send(&input) {
         Ok(()) => answer(200, json!({"ok": true})),
+        // fallback: a failed write ends the view, named
         Err(_) => {
             s.end(End::InputLost);
             refused(409, "the view has ended")

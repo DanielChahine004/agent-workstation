@@ -798,6 +798,7 @@ fn view_keys(cmd: &str, host: &str, reconnect: Option<&ReconnectConfig>, file_na
         return Err(bad(format!("`view_host` must be the dashboard's name on the private network (NAME.ts.net[:PORT]), got {host:?}")));
     }
     let limit = |key: &str, default: u64| match env_nonempty(env, "JOBRS_TEST_UNITS").and_then(|_| env_nonempty(env, key)) {
+        // fallback: an unreadable number is the error
         Some(s) => s.parse().ok().and_then(|x| std::time::Duration::try_from_secs_f64(x).ok()).ok_or_else(|| Error::Config(format!("{key}: not a number of seconds: {s:?}"))),
         None => Ok(std::time::Duration::from_secs(default)),
     };
