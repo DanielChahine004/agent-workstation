@@ -1,5 +1,6 @@
 usage: job step add  --id ID --parent P --state S --short SHORT --title TITLE [field ...]
        job step set  ID [field ...] [--clear-wait] [--clear-reply] [--clear-revises]
+       job step add|set ... --dry-run
        job step set  ID --aside-until DATE | --aside-when TEXT [--watch session] | --watch WHO | --aside-back REASON
        job step list [--planned] [--waiting] [--answered] [--json]
        job step list --ready [--all] [--json]
@@ -8,7 +9,9 @@ usage: job step add  --id ID --parent P --state S --short SHORT --title TITLE [f
 
 The project's decision tree, plan/tree.jsonl: one step a line. The project is the git top level of
 the current folder, or --project DIR. A write that would break the file is refused and changes
-nothing. ok and reply are the user's: only a tap on the project's map sets them.
+nothing; the refusal lists every rule it breaks, one a line. --dry-run checks and prints the step
+as it would be written, and writes nothing. ok and reply are the user's: only a tap on the
+project's map sets them.
 
 fields:
   --parent P          the step this one branches from; none for the first step
@@ -37,6 +40,7 @@ fields:
   --note PATH         a longer note
   --date YYYY-MM-DD
   --project DIR       the project folder
+  --dry-run           check and print the step; write nothing
 
 A step is answered when it is kept or dead. Writing an answered step needs evidence that exists:
 a --run in the job records (of this step and project), a --file or --fig in the project (not empty,

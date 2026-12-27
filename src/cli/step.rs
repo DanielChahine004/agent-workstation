@@ -15,7 +15,7 @@ use crate::core::when;
 use crate::run::control::reconcile;
 use crate::core::aside::{self, Change, Condition, Watch};
 use crate::core::config::Config;
-use crate::core::tree::{self, Step, Tree, TreeError};
+use crate::core::tree::{self, Save, Step, Tree, TreeError};
 use crate::web::workspaces::project_objective;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -88,14 +88,15 @@ pub(crate) fn project(p: &Parsed) -> Res<PathBuf> {
     Ok(PathBuf::from(top.trim_end_matches('\n')))
 }
 
-/// The fields the options name, in the order they are written to a new line.
-fn fields(p: &Parsed) -> Res<Map<String, Value>> {
+/// The fields the options name, in the order they are written to a new line, and every rule the options break.
+fn fields(p: &Parsed) -> Res<(Map<String, Value>, Vec<String>)> {
     let mut o = Map::new();
+    let mut bad: Vec<String> = vec![];
     if let Some(parent) = p.val("parent") {
         o.insert("parent".into(), if parent == "none" { Value::Null } else { json!(parent) });
     }
     if p.val("short").is_some_and(|v| !v.trim_end().ends_with('?')) {   // the map's labels read as questions (the user, 24 Dec 2026)
-        return Err(fail("--short is the map's label: write it as a short question ending in \"?\", e.g. \"Can we fix the edge error?\""));
+        bad.push("\"short\" is the map's label: write it as a short question ending in \"?\", e.g. \"Can we fix the edge error?\"".into());
     }
     for k in TEXTS {
         if let Some(v) = p.val(k) {
@@ -113,7 +114,7 @@ fn fields(p: &Parsed) -> Res<Map<String, Value>> {
     }
     let (figs, captions) = (p.all("fig"), p.all("caption"));
     if figs.len() != captions.len() {
-        return Err(fail(format!("each --fig takes one --caption: got {} --fig and {} --caption", figs.len(), captions.len())));
+        bad.push(format!("each --fig takes one --caption: got {} --fig and {} --caption", figs.len(), captions.len()));
     }
     if !figs.is_empty() {
         o.insert("figs".into(), figs.iter().zip(&captions).map(|(path, caption)| json!({"path": path, "caption": caption})).collect());
@@ -132,7 +133,8 @@ fn fields(p: &Parsed) -> Res<Map<String, Value>> {
     let mut notes = Map::new();
     for n in p.all("run_note") {
         let Some((id, why)) = n.split_once('=').filter(|(id, why)| !id.is_empty() && evidence::says_something(why)) else {
-            return Err(fail(format!("--run-note takes ID=WHY with a reason in words, got {n:?}")));
+            bad.push(format!("--run-note takes ID=WHY with a reason in words, got {n:?}"));
+            continue;
         };
         notes.insert(id.into(), json!({"why": why, "at": tree::now_iso().map_err(fail)?}));
     }
@@ -142,22 +144,55 @@ fn fields(p: &Parsed) -> Res<Map<String, Value>> {
     if let Some(d) = p.val("date") {
         o.insert("date".into(), json!(d));
     }
-    Ok(o)
+    Ok((o, bad))
+}
+
+/// The refusal of a write: one line for each rule broken.
+fn refusal(id: &str, step: &Map<String, Value>, bad: &[String]) -> TreeError {
+    let what = if evidence::answered(step) { "answered" } else { "written" };
+    TreeError::Refused(format!("step \"{id}\" is not {what}:\n  {}", bad.join("\n  ")))
+}
+
+fn save(p: &Parsed) -> Save {
+    if p.flag("dry_run") {
+        Save::DryRun
+    } else {
+        Save::Write
+    }
+}
+
+/// The dry run's report: the line on stdout, as it would stand in the file.
+fn would_write(line: &str) {
+    eprintln!("job step: dry run, nothing is written; the step would be:");
+    println!("{line}");
 }
 
 fn add(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     let (Some(id), Some(_)) = (p.val("id"), p.val("parent")) else { return Err(fail("add needs --id and --parent (the first step takes --parent none)")) };
     let mut o = Map::new();
     o.insert("id".into(), json!(id));
-    o.extend(fields(p)?);
+    let (new, mut bad) = fields(p)?;
+    o.extend(new);
     let given = take_notes(&mut o);
     if o.contains_key("wait") {
         set_filer(&mut o);
     }
-    evidence::settle_notes(&mut o, given).map_err(fail)?;
-    may_write(dir, id, &o).map_err(fail)?;
-    tree::add(dir, o).map_err(fail)?;
-    println!("added {id}");
+    let save = save(p);
+    let line = tree::add_as(dir, save, |tree| {
+        bad.extend(evidence::settle_notes(&mut o, given).err());
+        bad.extend(tree::violations(tree, &o, true));
+        bad.extend(unshown(dir, &o).map_err(|f| TreeError::Refused(super::ctx::describe(&f)))?);
+        if !bad.is_empty() {
+            return Err(refusal(id, &o, &bad));
+        }
+        Ok(o)
+    })
+    .map_err(fail)?;
+    if save == Save::DryRun {
+        would_write(&line);
+    } else {
+        println!("added {id}");
+    }
     Ok(0)
 }
 
@@ -209,21 +244,15 @@ fn gaps_now(dir: &Path, step: &Map<String, Value>) -> Res<Vec<Gap>> {
     evidence::gaps(dir, step, &found, &mut Project::of(&ctx, dir)?)
 }
 
-/// The rules of `cli::evidence` on the step as it is about to be written; `Err` names every gap.
-fn may_write(dir: &Path, id: &str, step: &Map<String, Value>) -> Result<(), String> {
-    let cause = |f: Fail| super::ctx::describe(&f);
-    let gaps = gaps_now(dir, step).map_err(cause)?;
-    if gaps.is_empty() {
-        return Ok(());
-    }
-    let why: Vec<String> = gaps.iter().map(Gap::to_string).collect();
-    let what = if evidence::answered(step) { "answered" } else { "written" };
-    Err(format!("step \"{id}\" is not {what}: {}", why.join("; ")))
+/// The rules of `cli::evidence` on the step as it is about to be written: every gap, each as a line.
+fn unshown(dir: &Path, step: &Map<String, Value>) -> Res<Vec<String>> {
+    Ok(gaps_now(dir, step)?.iter().map(Gap::to_string).collect())
 }
 
 fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     let id = p.id();
-    let mut new = fields(p)?;
+    let (mut new, mut bad) = fields(p)?;
+    let save = save(p);
     let (clear_wait, clear_reply, clear_after) = (p.flag("clear_wait"), p.flag("clear_reply"), p.flag("clear_after"));
     if clear_after && new.contains_key("after") {
         return Err(fail("--after replaces the list and --clear-after removes it: give one"));
@@ -233,20 +262,24 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
         return Err(fail("--revises replaces the list and --clear-revises removes it: give one"));
     }
     if let Some(change) = aside_change(p).map_err(fail)? {
-        if !new.is_empty() || clear_wait || clear_reply || clear_after || clear_revises {
+        if !new.is_empty() || !bad.is_empty() || clear_wait || clear_reply || clear_after || clear_revises {
             return Err(fail("give the aside options on their own"));
         }
-        let a = tree::set_aside(dir, id, change, crate::core::when::now()).map_err(fail)?;
-        println!("{}", aside_said(id, &a));
+        let (a, line) = tree::set_aside_as(dir, id, change, crate::core::when::now(), save).map_err(fail)?;
+        if save == Save::DryRun {
+            would_write(&line);
+        } else {
+            println!("{}", aside_said(id, &a));
+        }
         return Ok(0);
     }
-    if new.is_empty() && !clear_wait && !clear_reply && !clear_after && !clear_revises {
+    if new.is_empty() && bad.is_empty() && !clear_wait && !clear_reply && !clear_after && !clear_revises {
         return Err(fail("nothing to change"));
     }
     let notes = take_notes(&mut new);
     let mut removed: Vec<&str> = vec![];
     let mut held_on: Vec<String> = vec![];
-    tree::update(dir, id, |o| {
+    let line = tree::update_as(dir, id, save, |tree, o| {
         let mut drop_key = |o: &mut Map<String, Value>, k: &'static str| {
             if o.shift_remove(k).is_some() {
                 removed.push(k);
@@ -258,7 +291,7 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
         let was_planned = o.get("state").and_then(Value::as_str) == Some("planned");
         let state = new.get("state").and_then(Value::as_str);
         if was_planned && matches!(state, Some("kept" | "dead")) && !new.contains_key("result") {
-            return Err(TreeError::Refused("a planned step that becomes kept or dead needs --result".into()));
+            bad.push("a planned step that becomes kept or dead needs --result".into());
         }
         // an approval is of the plan the user read and of what it decides; a plan newly said to reach others is approved again
         let newly_reaches = new.get("reaches_others") == Some(&Value::Bool(true)) && o.get("reaches_others") != Some(&Value::Bool(true));
@@ -297,7 +330,7 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
             drop_key(o, "aside"); // it was said of the question that was there
         }
         if new.contains_key("wait") && o.contains_key("reply") {
-            return Err(TreeError::Refused("this step holds the user's reply, which would hide a new question: read it, then add --clear-reply".into()));
+            bad.push("this step holds the user's reply, which would hide a new question: read it, then add --clear-reply".into());
         }
         tree::keep_old_answer(o, &new)?;
         if new.get("wait").is_some_and(|w| o.get("wait") != Some(w)) {
@@ -314,14 +347,28 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
                 }
             }
         }
-        evidence::settle_notes(o, notes).map_err(TreeError::Refused)?;
+        bad.extend(evidence::settle_notes(o, notes).err());
+        bad.extend(tree::violations(Some(tree), o, false));
         // an old answer that shows nothing may still be edited, as long as the edit does not answer it anew
-        if !answers && evidence::answered(&before) && !gaps_now(dir, &before).map_err(|f| TreeError::Refused(super::ctx::describe(&f)))?.is_empty() {
-            return Ok(());
+        let told = |f: Fail| TreeError::Refused(super::ctx::describe(&f));
+        if answers || !evidence::answered(&before) || gaps_now(dir, &before).map_err(told)?.is_empty() {
+            bad.extend(unshown(dir, o).map_err(told)?);
         }
-        may_write(dir, id, o).map_err(TreeError::Refused)
+        if bad.is_empty() {
+            Ok(())
+        } else {
+            Err(refusal(id, o, &bad))
+        }
     })
     .map_err(fail)?;
+    if save == Save::DryRun {
+        would_write(&line);
+        if !removed.is_empty() {
+            eprintln!("job step: would remove {}", removed.join(", "));
+        }
+        held_on.iter().for_each(|k| eprintln!("job step: {k}"));
+        return Ok(0);
+    }
     if removed.is_empty() {
         println!("set {id}");
     } else {

@@ -211,7 +211,7 @@ fn cli_refusals() {
     refused(&d, &["step", "set", "r", "--reply", "yes"], only);
     refused(&d, &["step", "set", "r", "--reply=yes"], only);
     refused(&d, &["step", "add", "--ok"], only);
-    refused(&d, &["step", "set", "r", "--short", "a name far too long for the map label?"], r#"line 1: "short""#);
+    refused(&d, &["step", "set", "r", "--short", "a name far too long for the map label?"], r#""short" is 38 characters; at most 28"#);
     refused(&d, &["step", "set", "zz", "--result", "x"], "zz");
     refused(&d, &["step", "set", "r"], "nothing to change");
     refused(&d, &["step", "set", "r", "--fig", "a.png"], "--caption");
@@ -986,4 +986,58 @@ fn only_a_new_plan_or_decision_drops_the_approval() {
         let out = good(&d, &[&["step", "set", "p"][..], edit].concat());
         assert!(out.contains("removed ok") && lines(&d)[1].get("ok").is_none(), "{edit:?}: {out}");
     }
+}
+
+// ---------- every violation at once, --dry-run
+
+#[test]
+fn every_violation_is_listed_at_once() {
+    let d = repo("violations");
+    good(&d, &ROOT);
+    let (short, title, found) = (long(30), long(33), long(201));
+    let before = std::fs::read(d.join("plan/tree.jsonl")).unwrap();
+    let o = job(&d, &["step", "set", "r", "--short", &short, "--title", &title, "--found", &found]);
+    let out = said(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    for want in [
+        "\"short\" is the map's label",
+        "\"short\" is 30 characters; at most 28",
+        "\"title\" is 33 characters; at most 32",
+        "\"found\" must be one sentence of at most 200 characters (it is 201)",
+    ] {
+        assert_eq!(out.lines().filter(|l| l.contains(want)).count(), 1, "one line for {want}:\n{out}");
+    }
+    assert_eq!(std::fs::read(d.join("plan/tree.jsonl")).unwrap(), before);
+    // add: a field, a missing link and the evidence rule are told together
+    let out = said(&job(&d, &["step", "add", "--id", "c", "--parent", "nobody", "--state", "kept", "--short", "c?", "--title", &title, "--result", "r"]));
+    for want in ["\"title\" is 33", "parent \"nobody\" is not an id", "no evidence"] {
+        assert!(out.contains(want), "{want}:\n{out}");
+    }
+    assert_eq!(std::fs::read(d.join("plan/tree.jsonl")).unwrap(), before);
+}
+
+#[test]
+fn dry_run_validates_prints_and_writes_nothing() {
+    let d = repo("dry");
+    let mut first: Vec<&str> = ROOT.to_vec();
+    first.push("--dry-run");
+    let o = job(&d, &first);
+    assert!(o.status.success(), "{}", said(&o));
+    let shown: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((shown["id"].as_str(), shown["title"].as_str()), (Some("r"), Some("The root")));
+    assert!(!d.join("plan").exists(), "a dry run made plan/");
+    good(&d, &ROOT);
+    let before = std::fs::read(d.join("plan/tree.jsonl")).unwrap();
+    let o = job(&d, &["step", "set", "r", "--title", "Another", "--dry-run"]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(serde_json::from_slice::<Value>(&o.stdout).unwrap()["title"], "Another");
+    assert_eq!(std::fs::read(d.join("plan/tree.jsonl")).unwrap(), before);
+    refused(&d, &["step", "set", "r", "--title", &long(33), "--dry-run"], "\"title\" is 33");
+    // the aside options too
+    good(&d, &["step", "set", "r", "--wait", "Which?"]);
+    let before = std::fs::read(d.join("plan/tree.jsonl")).unwrap();
+    let o = job(&d, &["step", "set", "r", "--aside-when", "the data arrives", "--dry-run"]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(serde_json::from_slice::<Value>(&o.stdout).unwrap()["aside"]["when"], "the data arrives");
+    assert_eq!(std::fs::read(d.join("plan/tree.jsonl")).unwrap(), before);
 }
