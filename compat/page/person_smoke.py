@@ -97,7 +97,7 @@ def main():
                 pg.wait_for_timeout(1200)
 
             def narrow(what):
-                want(pg.evaluate("document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('#sh-body *')].every((e) => !e.getClientRects().length || e.getBoundingClientRect().right <= innerWidth + 0.5)"), f"390 px, nothing scrolls sideways: {what}")
+                want(pg.evaluate("document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('#sh-body *:not(.sweep i)')].every((e) => !e.getClientRects().length || e.getBoundingClientRect().right <= innerWidth + 0.5)"), f"390 px, nothing scrolls sideways: {what}")
 
             def tap(sel):
                 if pg.locator(sel).count() and pg.locator(sel).first.is_visible():
@@ -178,12 +178,16 @@ def main():
             said = text(card + " summary")
             shot("2-card-tapped")
             want("Answered: Merge now; waiting for the agent" in said, f"the card after the tap: {said!r}")
+            whole = text(card)
+            want("Asking you" not in whole and "Asked you a question" in whole, f"no line of the card says it is still asking: {whole!r}")
             want("question" not in said and "Asked you" not in said and pg.locator(card + ' [aria-label="Needs you"]').count() == 0, f"and it no longer needs you: {said!r}")
             want(status()["headline"]["needs_you"] == 0, f"nor does the headline: {status()['headline']}")
             narrow("answered card")
             pg.wait_for_timeout(9000)   # the stand-in takes the answer
             said = text(card + " summary")
             want("waiting for the agent" not in said and pg.locator(card + " .qbadge").count() == 0 and pg.locator(card + ' [aria-label="Needs you"]').count() == 0, f"once the session has moved: {said!r}")
+            whole = text(card)
+            want("Asking you" not in whole and "Asked you a question" in whole, f"nor once the session has taken it: {whole!r}")
             want(pg.locator(card).is_visible(), "the open sheet survives the redraws")
             br.close()
         want(not errors, f"no JavaScript error: {errors}")

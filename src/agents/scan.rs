@@ -4,7 +4,7 @@
 
 use super::project::{compact_flag, is_note, Places};
 use super::who::{norm, title_match};
-use super::text::{doing_phrase, is_live, plain_needs, plain_summary, truthy};
+use super::text::{doing_phrase, is_live, plain_needs, plain_summary, step_phrase, truthy};
 use super::title::{is_retired, Titles};
 use super::transcript::{ts, Ord, Sess, SubMeta, TxFile, Which, SUB_TAIL, TX_TAIL};
 use super::waits::{first_live_wait, resolve_wait, wait_owners, wait_procs_now, wait_unnamed};
@@ -728,7 +728,7 @@ impl Agents {
         }
         let recent: Vec<Value> = tools.iter().skip(tools.len().saturating_sub(15)).map(|e| {
             let is_p = pend.iter().any(|p| p.id == e.id);
-            json!({"tool": e.tool, "arg": e.arg, "t": e.t, "pending": is_p, "phrase": doing_phrase(&e.tool, e.inp.as_ref().unwrap_or(&Value::Null), jobs)}) // fallback: an event with no kept input (a subagent's) has none; the phrase reads null as empty input
+            json!({"tool": e.tool, "arg": e.arg, "t": e.t, "pending": is_p, "phrase": step_phrase(&e.tool, e.inp.as_ref().unwrap_or(&Value::Null), jobs, is_p)}) // fallback: an event with no kept input (a subagent's) has none; the phrase reads null as empty input
         }).collect();
         let mut pc: Vec<(String, usize)> = vec![];
         for e in s.events.iter().filter(|e| e.t >= now - 1800.0) {
@@ -813,7 +813,7 @@ impl Agents {
         if wj.is_some() && !pend.is_empty() {
             doing = Some(format!("Waiting on {}", nice_job(wj.and_then(|j| j.get("name")).and_then(Value::as_str))));
         } else if let Some(e) = ae {
-            let mut d = doing_phrase(&e.tool, e.inp.as_ref().unwrap_or(&Value::Null), jobs); // fallback: an event with no kept input (a subagent's) has none; the phrase reads null as empty input
+            let mut d = step_phrase(&e.tool, e.inp.as_ref().unwrap_or(&Value::Null), jobs, pend.iter().any(|p| p.id == e.id)); // fallback: an event with no kept input (a subagent's) has none; the phrase reads null as empty input
             if e.tool == "Read" {
                 // several reads in a row
                 // an event that fell out of the 800 kept has no place in the row of reads: its own phrase stands

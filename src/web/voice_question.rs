@@ -34,6 +34,7 @@ use super::voice_act::{id_ok, log_run, new_id};
 use super::{nudge, App};
 use crate::agents::provider;
 use crate::agents::status::{agent_title, open_questions};
+use crate::agents::text::ASKED;
 use crate::core::state::{write_atomic, Mode};
 use crate::core::tap_only::needs_tap;
 use crate::core::when;
@@ -732,6 +733,17 @@ pub fn mark_answered(app: &App, agents: &mut [Value]) -> usize {
         let answers = answers.join("; ");
         for (key, value) in [("answered_tap", json!(answers)), ("needs_you", json!(false)), ("open_questions", json!(0)), ("asks", json!([])), ("status", json!("busy")), ("waiting_for", Value::Null)] {
             agent[key] = value;
+        }
+        // the transcript may not show the answer yet: no step still says it is asking
+        for step in agent.get_mut("recent").and_then(Value::as_array_mut).into_iter().flatten() { // fallback: an agent with no list of recent steps has no step to reword
+            if step["tool"] == "AskUserQuestion" && step["pending"] == true {
+                step["pending"] = json!(false);
+                step["phrase"] = json!(ASKED);
+            }
+        }
+        if agent["activity"]["tool"] == "AskUserQuestion" && agent["activity"]["pending"] == true {
+            agent["activity"]["pending"] = json!(false);
+            agent["doing"] = json!(ASKED);
         }
         marked += 1;
     }

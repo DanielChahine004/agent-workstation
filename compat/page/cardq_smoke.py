@@ -207,6 +207,9 @@ def main():
                     card = f"#agent-{SID['gone']}"
                     said = text(card + " summary")
                     want(pg.locator(card + " summary .qopt").count() == 0 and "Answer on the PC" in said, f"its card keeps the PC wording: {said!r}")
+                    cut = pg.locator(card + " summary .aneed").evaluate("(e) => [e.scrollWidth, e.clientWidth]")
+                    want(cut[0] <= cut[1], f"'Asked you a question' is whole beside the PC wording (its width, the room): {cut}")
+                    shot("unanswerable-card")
 
                 check("two-sheet", two_in_sheet)
                 check("two-card", two_on_card)

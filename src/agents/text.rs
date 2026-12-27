@@ -565,6 +565,17 @@ fn str_of<'a>(inp: &'a Value, k: &str) -> &'a str {
     inp.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
+/// The phrase of a question that was asked and is no longer pending: nothing may read as still asking.
+pub const ASKED: &str = "Asked you a question";
+
+/// [`doing_phrase`] for a step that is `pending` or over.
+pub fn step_phrase(tool: &str, inp: &Value, jobs: &[Value], pending: bool) -> String {
+    if tool == "AskUserQuestion" && !pending {
+        return ASKED.into();
+    }
+    doing_phrase(tool, inp, jobs)
+}
+
 /// What an agent is doing, in plain words, from a tool call. `jobs` resolves job ids/names in `job wait`.
 pub fn doing_phrase(tool: &str, inp: &Value, jobs: &[Value]) -> String {
     let t = tool;

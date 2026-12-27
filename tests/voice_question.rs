@@ -554,7 +554,9 @@ fn with_both_switches_off_nothing_is_held() {
 /// The scanned ask of the same tool use, which stays in the transcript while nobody has answered it.
 fn scanned() -> Value {
     json!({"id": SID, "name": "Alpha", "open_url": null, "needs_you": true, "status": "waiting", "open_questions": 1,
-           "asks": [{"id": "toolu_1", "t": 5.0, "questions": []}]})
+           "asks": [{"id": "toolu_1", "t": 5.0, "questions": []}], "doing": "Asking you a question",
+           "activity": {"tool": "AskUserQuestion", "pending": true},
+           "recent": [{"tool": "Bash", "pending": false, "phrase": "Running tests"}, {"tool": "AskUserQuestion", "pending": true, "phrase": "Asking you a question"}]})
 }
 
 fn tap_fx(name: &str) -> (Fx, Arc<std::sync::Mutex<f64>>) {
@@ -603,6 +605,9 @@ fn a_taken_answer_is_still_told_an_hour_later_while_the_session_has_not_moved() 
     assert_eq!(c, 200, "{v}");
     assert_eq!((v["agents"][0]["answered_tap"].clone(), v["agents"][0]["needs_you"].clone()), (json!("Keep; B, and C, D"), json!(false)), "{v}");
     assert_eq!(v["questions"]["open"], json!([]), "nor is it listed as open again: {v}");
+    let a = &v["agents"][0];
+    assert_eq!((a["recent"][1]["pending"].clone(), a["recent"][1]["phrase"].clone(), a["doing"].clone(), a["activity"]["pending"].clone()), (json!(false), json!("Asked you a question"), json!("Asked you a question"), json!(false)), "no step still says it is asking: {a}");
+    assert_eq!(a["recent"][0]["phrase"], json!("Running tests"), "{a}");
 }
 
 /// Spec `layout1` (cardq): "Other" is a typed answer. Only a hook that says it passes one on (`other`) gets it, and only from the page.
