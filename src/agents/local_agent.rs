@@ -28,6 +28,36 @@ pub struct Args {
     pub max_steps: usize,
 }
 
+/// The variable that holds the endpoint's key. There is no flag for it: flags show in process lists.
+const KEY_VAR: &str = "JOB_AGENT_API_KEY";
+
+/// The endpoint's key. It has no `Debug` or `Display`, so it cannot be printed by mistake.
+pub struct ApiKey(String);
+
+impl ApiKey {
+    /// The key in [`KEY_VAR`]; none when the variable is unset or empty. A value that cannot go in a header is an error that
+    /// does not show it (the HTTP library's own error would).
+    fn from_env() -> Result<Option<ApiKey>> {
+        match std::env::var_os(KEY_VAR) {
+            None => Ok(None),
+            Some(v) if v.is_empty() => Ok(None),
+            Some(v) => match v.to_str() {
+                Some(k) if k.bytes().all(|b| (b' '..=b'~').contains(&b)) => Ok(Some(ApiKey(k.to_string()))),
+                _ => Err(Error::Other(format!("{KEY_VAR} holds a character that cannot go in a header (only printable ASCII can)"))),
+            },
+        }
+    }
+}
+
+/// An endpoint's answer as an error quotes it: the key taken out first, then cut to 300 characters.
+fn quoted(body: &str, key: Option<&ApiKey>) -> String {
+    let clean = match key {
+        Some(k) => body.replace(&k.0, "[key]"),
+        None => body.to_string(),
+    };
+    clean.chars().take(300).collect()
+}
+
 /// One inbox line (`provider::deliver`).
 struct Line {
     from: String,
@@ -225,22 +255,28 @@ fn proc_start(_pid: u32) -> Value {
 }
 
 /// One chat call. Returns the model's message and the usage block.
-pub fn chat(endpoint: &str, model: &str, messages: &[Value]) -> Result<(Value, Value)> {
+pub fn chat(endpoint: &str, key: Option<&ApiKey>, model: &str, messages: &[Value]) -> Result<(Value, Value)> {
     let url = format!("{}/chat/completions", endpoint.trim_end_matches('/'));
     let body = json!({"model": model, "messages": messages, "tools": tools(), "tool_choice": "auto"});
-    let r = ureq::post(&url).timeout(Duration::from_secs(600)).set("Content-Type", "application/json").send_string(&body.to_string());
+    let mut req = ureq::post(&url).timeout(Duration::from_secs(600)).set("Content-Type", "application/json");
+    if let Some(k) = key {
+        req = req.set("Authorization", &format!("Bearer {}", k.0));
+    }
+    let r = req.send_string(&body.to_string());
     let v: Value = match r {
         Ok(r) => {
             let t = r.into_string().map_err(|e| Error::Other(format!("{url}: cannot read the answer: {e}")))?;
             serde_json::from_str(&t).map_err(|e| Error::Other(format!("{url}: the answer is not JSON: {e}")))?
         }
+        // the body of a 401 is left out: endpoints quote parts of the key there
+        Err(ureq::Error::Status(401, _)) => return Err(Error::Other(format!("{url}: HTTP 401: the endpoint refused the key or needs one ({KEY_VAR})"))),
         // fallback: an error answer whose body cannot be read is reported with its status alone
-        Err(ureq::Error::Status(c, r)) => return Err(Error::Other(format!("{url}: HTTP {c}: {}", r.into_string().unwrap_or_default().chars().take(300).collect::<String>()))),
+        Err(ureq::Error::Status(c, r)) => return Err(Error::Other(format!("{url}: HTTP {c}: {}", quoted(&r.into_string().unwrap_or_default(), key)))),
         Err(e) => return Err(Error::Other(format!("{url}: {e}"))),
     };
     let msg = v["choices"][0]["message"].clone();
     if !msg.is_object() {
-        return Err(Error::Other(format!("{url}: the answer has no choices[0].message: {}", v.to_string().chars().take(300).collect::<String>())));
+        return Err(Error::Other(format!("{url}: the answer has no choices[0].message: {}", quoted(&v.to_string(), key))));
     }
     Ok((msg, v["usage"].clone()))
 }
@@ -265,7 +301,7 @@ fn run_tool(s: &mut Session, state: &Path, cwd: &Path, id: &str, name: &str, inp
             Ok(format!("wrote {}", p.display()))
         }
         "Bash" => {
-            let o = crate::run::proc::run(std::process::Command::new("sh").arg("-c").arg(arg("command")?).env("JOB_BY", s.reg["name"].as_str().expect("the session's name")).current_dir(cwd), Some(BASH_LIMIT)).map_err(|e| e.to_string())?;
+            let o = crate::run::proc::run(std::process::Command::new("sh").arg("-c").arg(arg("command")?).env("JOB_BY", s.reg["name"].as_str().expect("the session's name")).env_remove(KEY_VAR).current_dir(cwd), Some(BASH_LIMIT)).map_err(|e| e.to_string())?;
             let out = format!("{}{}", o.stdout, o.stderr);
             if o.succeeded() { Ok(out) } else { Err(format!("the command failed\n{out}")) }
         }
@@ -310,13 +346,13 @@ fn tool_use_block(id: &str, name: &str, input: &Value) -> Value {
 }
 
 /// Runs the model until it answers with no tool call. Returns that answer.
-fn turn(a: &Args, state: &Path, s: &mut Session, messages: &mut Vec<Value>) -> Result<String> {
+fn turn(a: &Args, key: Option<&ApiKey>, state: &Path, s: &mut Session, messages: &mut Vec<Value>) -> Result<String> {
     for _ in 0..a.max_steps {
         for m in s.inbox_new()? {
             s.user_text(&m)?;
             messages.push(json!({"role": "user", "content": m}));
         }
-        let (msg, usage) = chat(&a.endpoint, &a.model, messages)?;
+        let (msg, usage) = chat(&a.endpoint, key, &a.model, messages)?;
         let text = msg["content"].as_str().unwrap_or("").to_string(); // fallback: a message with only tool calls has no text
         let calls: Vec<Value> = msg["tool_calls"].as_array().cloned().unwrap_or_default(); // fallback: no tool_calls key is no call
         let mut content = vec![];
@@ -354,12 +390,13 @@ fn turn(a: &Args, state: &Path, s: &mut Session, messages: &mut Vec<Value>) -> R
 
 /// The loop. Ends after the first answer with `once`, else on SIGTERM (the registry entry then stays until the Map sees the pid gone).
 pub fn run(a: &Args, state: &Path) -> Result<()> {
+    let key = ApiKey::from_env()?;
     let mut s = Session::create(&provider::local_home(state), &a.name, &a.cwd)?;
     eprintln!("job agent: session {} ({}), model {} at {}", s.sid, a.name, a.model, a.endpoint);
     let mut messages = vec![json!({"role": "system", "content": system_prompt(&a.cwd)}), json!({"role": "user", "content": a.task})];
     s.user_text(&a.task)?;
     loop {
-        let r = turn(a, state, &mut s, &mut messages);
+        let r = turn(a, key.as_ref(), state, &mut s, &mut messages);
         if let Err(e) = &r {
             // the failure is the session's last line, so the Map and the next message see it; the session stays for a retry
             eprintln!("job agent: {e}");

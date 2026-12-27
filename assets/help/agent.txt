@@ -6,6 +6,7 @@ The session shows on the Map like a Claude Code session; its questions reach the
 dashboard's messages reach it between turns; its tokens count on the usage gauge at no plan share.
 Only POST /api/voice-question/ID/answer answers its question (the page has no button for it
 yet); messages sent while it waits are read after the answer.
+For an endpoint that needs a key, set JOB_AGENT_API_KEY (sent as a Bearer header; there is no flag).
 Without --once it waits for messages after each answer until it is stopped.
 
 options:
