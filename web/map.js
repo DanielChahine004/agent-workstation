@@ -622,7 +622,8 @@
     return (j) => ids.has(j.id) ? nb(j) : nx(j);
   };
   function agState(a) {
-    if (a.closed && a.entrypoint === "local-agent") return ["idle", "Ended"];
+    const w = window.localWord(a);   // a local session: the same word as its card and chat (index.html)
+    if (w) return [{ ended: "idle", idle: "idle", "needs you": "needs", working: "working", "not responding": "working" }[w], w];
     if (a.answered_tap) return ["working", "Answered"];
     if (a.needs_you || a.status === "waiting") return ["needs", "Needs you"];
     if (a.compacting) return ["working", "Compacting"];
@@ -724,7 +725,7 @@
       // 12+ auto-compactions: due to be replaced by a fresh session (global CLAUDE.md, "Staying replaceable")
       const ncmp = (a.compactions || []).length, cdue = ncmp >= 12 ? ` · ${ncmp} compactions` : "";
       const full = lab + (a.model ? " · " + cap(mnice(a.model)) : "") + cdue;
-      const n = add({ k: "a:" + a.id, layer: 1, shape: "agent", label: a.name, sub: opt.phone ? (cdue ? `Replace (${ncmp})` : lab.replace(/^Waiting on .*/, "Waiting")) : full, tip: opt.phone ? full : undefined, color: W.agent(a), cls, extra: cdue ? "cmpdue" : "", nav: { t: "agent", id: a.id }, open: a.open_url || null, fig: figOf(cls, lab) });
+      const n = add({ k: "a:" + a.id, layer: 1, shape: "agent", label: a.name, sub: opt.phone ? (cdue ? `Replace (${ncmp})` : lab.replace(/^Waiting on .*/, "Waiting")) : full, tip: opt.phone ? full : undefined, color: W.agent(a), cls, extra: lab === "ended" ? "lcended" : cdue ? "cmpdue" : "", nav: { t: "agent", id: a.id }, open: a.open_url || null, fig: figOf(cls, lab) });
       anode.set(a.id, n);
       link(pn, n, { color: n.color, op: cls === "working" || cls === "needs" ? 0.6 : 0.12, flow: cls === "working" });   // the line is the agent's
     }
