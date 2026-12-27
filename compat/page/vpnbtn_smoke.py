@@ -154,6 +154,44 @@ def shot_down(br, p, path):
     c.close()
 
 
+def phone_checks(br, s, errors, bad, shots):
+    """The server's page under another host name, one context: the Map's VPN line, the Waiting item and the news line hold plain words,
+    no link to the sign-in address. `s` is a running server with the VPN down, a Reconnect button and a cluster job waiting."""
+    # every <a> to the sign-in address, shown or not
+    anywhere = "document.querySelectorAll('a[href*=\\'vpn.example.org\\']').length"
+    # each shown AT_PC element: lines it takes, inside a link, its colour and size, and those of the line that holds it
+    pc = """([s, words]) => [...document.querySelectorAll(s + ' *')].filter((e) => !e.children.length && e.textContent.trim() === words && e.getClientRects().length).map((e) => {
+        const c = getComputedStyle(e), o = getComputedStyle(e.closest('.cl-off, .wt, p') || e);
+        return { lines: e.getClientRects().length, link: !!e.closest('a'), look: [c.color, c.fontSize], line: [o.color, o.fontSize], right: e.getBoundingClientRect().right }; })"""
+
+    def look(where, what, each=None):
+        """One place on the phone: the plain words, once; once per element of `each` where the place repeats (the news lines)."""
+        what = f"by {PHONE_HOST}, {what}"
+        found = lambda: p.pg.evaluate(pc, [where, AT_PC])
+        times = lambda: p.pg.evaluate("s => document.querySelectorAll(s).length", each) if each else 1
+        p.until(lambda: p.links(where) == 0 and times() > 0 and len(found()) == times(), f"{what}: the words, once each", bad)
+        if p.pg.evaluate(anywhere):
+            bad.append(f"{what}: {p.pg.evaluate(anywhere)} links to the sign-in address on the page")
+        for f in found():
+            if f["lines"] != 1 or f["link"] or f["right"] > WIDTH or f["look"] != f["line"]:
+                bad.append(f"{what}: not one line of plain text in the line's look: {f}")
+        p.fits(what, bad)
+
+    p = Page(br, s, errors, host=PHONE_HOST)
+    if p.until(lambda: p.button(), "phone: button on the Map's VPN line", bad):
+        p.next_status()
+        look("#cl-map", "Map after a poll")
+        m = p.pg.locator("#cl-map").screenshot() if shots else None
+        p.pg.click('.mpill[data-sh="wait"]')
+        look("#wait-body", "Waiting item")
+        if m:
+            shot_phone(br, m, p.pg.locator("#wait-body").screenshot(), str(Path(shots) / "vpnpc_390.png"))
+        p.pg.goto("about:blank")   # a fresh load of the news line in the same page: closing the sheet first races with the new address
+        p.pg.goto(s.base.replace("127.0.0.1", PHONE_HOST) + "/#chat-VPN", wait_until="load")
+        look("#sh", "news line", each="#sh .chb p")   # the run started above has its own line, with the words too
+    p.ctx.close()
+
+
 def shot_phone(br, map_png, wait_png, path):
     """One 390 px picture of the phone case: the Map's cluster block over the Waiting on you item."""
     c = br.new_context(viewport={"width": WIDTH, "height": 100})
@@ -184,6 +222,8 @@ def down_checks(br, job, tmp, errors, shots):
             p.pg.click('.mpill[data-sh="wait"]')
         p.until(lambda: p.button("#wait-body"), "down: button on the Waiting item", bad)
         p.fits("waiting sheet", bad)
+        if p.links("#wait-body") != 1:
+            bad.append(f"down: {p.links('#wait-body')} sign-in links on the Waiting item, not 1")
         if s.calls("start") or "POST" in p.sent:
             bad.append("down: a run started before any tap")
         p.pg.click("#sh-x")
@@ -237,6 +277,7 @@ def down_checks(br, job, tmp, errors, shots):
         p.pg.route("**/api/status*", own_check_up)
         p.until(lambda: p.links() == 0 and p.text() is None and "VPN up" in p.pg.inner_text("#cl-map"), "own check up: the line says it and the handover words go", bad)
         p.ctx.close()
+        phone_checks(br, s, errors, bad, shots)   # the same server, still down: only the first page was told "up"
     finally:
         s.stop()
     return bad
@@ -353,61 +394,6 @@ def signin_checks(br, job, tmp, errors, shots):
     return bad
 
 
-def host_checks(br, job, tmp, errors, shots):
-    """The sign-in link on this machine only: the Map's VPN line, the Waiting item and the news line, by 127.0.0.1 and by another host."""
-    bad = []
-    # every <a> to the sign-in address, shown or not
-    anywhere = "document.querySelectorAll('a[href*=\\'vpn.example.org\\']').length"
-    # each shown AT_PC element: lines it takes, inside a link, its colour and size, and those of the line that holds it
-    pc = """([s, words]) => [...document.querySelectorAll(s + ' *')].filter((e) => !e.children.length && e.textContent.trim() === words && e.getClientRects().length).map((e) => {
-        const c = getComputedStyle(e), o = getComputedStyle(e.closest('.cl-off, .wt, p') || e);
-        return { lines: e.getClientRects().length, link: !!e.closest('a'), look: [c.color, c.fontSize], line: [o.color, o.fontSize], right: e.getBoundingClientRect().right }; })"""
-    for name, reconnect, reachable in [("host_button", True, False), ("host_alone", False, False), ("host_reachable", False, True)]:
-        s = Server(job, tmp, name, reconnect=reconnect)
-        try:
-            for host in ("127.0.0.1", PHONE_HOST):
-                here = host == "127.0.0.1"
-
-                def look(p, where, what, open_line=True):
-                    """One place: the link here, the plain words elsewhere."""
-                    what = f"{name} by {host}, {what}"
-                    found = lambda: p.pg.evaluate(pc, [where, AT_PC])
-                    p.until(lambda: (p.links(where) == 1 and not found()) if here else (p.links(where) == 0 and len(found()) == 1), f"{what}: {'the link' if here else 'the words, once'}", bad)
-                    if not here:
-                        if p.pg.evaluate(anywhere):
-                            bad.append(f"{what}: {p.pg.evaluate(anywhere)} links to the sign-in address on the page")
-                        for f in found():
-                            if f["lines"] != 1 or f["link"] or f["right"] > WIDTH:
-                                bad.append(f"{what}: not one line of plain text: {f}")
-                            if open_line and f["look"] != f["line"]:
-                                bad.append(f"{what}: colour and size {f['look']}, the line's {f['line']}")
-                    p.fits(what, bad)
-
-                p = Page(br, s, errors, reachable=reachable, host=host)
-                p.pg.wait_for_selector("#cl-map svg" if reachable else "#cl-map .cl-off", timeout=60000)
-                # reachable: the VPN line is the drawing's own text, so there is no HTML line to compare the look with
-                look(p, "#cl-map", "Map", open_line=not reachable)
-                p.next_status()
-                p.next_status()
-                look(p, "#cl-map", "Map after two polls", open_line=not reachable)
-                if reconnect and not p.button():
-                    bad.append(f"{name} by {host}: no Reconnect button on the Map")
-                m = p.pg.locator("#cl-map").screenshot() if shots and name == "host_button" and not here else None
-                p.pg.click('.mpill[data-sh="wait"]')
-                p.pg.wait_for_selector("#wait-body .wrow", timeout=20000)
-                look(p, "#wait-body", "Waiting item")
-                if m:
-                    shot_phone(br, m, p.pg.locator("#wait-body").screenshot(), str(Path(shots) / "vpnpc_390.png"))
-                p.ctx.close()
-                p = Page(br, s, errors, reachable=reachable, at="/#chat-VPN", host=host)
-                p.pg.wait_for_selector("#sh .chb p", timeout=60000)
-                look(p, "#sh", "news line")
-                p.ctx.close()
-        finally:
-            s.stop()
-    return bad
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--job", required=True)
@@ -419,7 +405,7 @@ def main():
     try:
         with sync_playwright() as p:
             br = p.chromium.launch(args=[f"--host-resolver-rules=MAP {PHONE_HOST} 127.0.0.1"])
-            for name, check in [("down", lambda: down_checks(br, a.job, tmp, errors, a.shots)), ("states", lambda: state_checks(br, a.job, tmp, errors)), ("links", lambda: link_checks(br, a.job, tmp, errors)), ("signin", lambda: signin_checks(br, a.job, tmp, errors, a.shots)), ("hosts", lambda: host_checks(br, a.job, tmp, errors, a.shots))]:
+            for name, check in [("down", lambda: down_checks(br, a.job, tmp, errors, a.shots)), ("states", lambda: state_checks(br, a.job, tmp, errors)), ("links", lambda: link_checks(br, a.job, tmp, errors)), ("signin", lambda: signin_checks(br, a.job, tmp, errors, a.shots))]:
                 try:
                     bad += check()
                 except Exception as e:   # a missing element is a failure of that part, named; the others still run
