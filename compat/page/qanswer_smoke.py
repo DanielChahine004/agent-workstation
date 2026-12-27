@@ -10,6 +10,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from fixture_env import session
+
 TYPED = "Zip them first, then delete."
 DRAFT = "a draft not yet sent"
 ASKS = [("Delete the 14 failed runs in runs/old, or keep them?", ["Keep them", "Move to scratch/"]),
@@ -37,24 +40,6 @@ class Model(BaseHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
-
-
-def session(home, sid, pid, name, cwd, entrypoint, model, questions):
-    """The files of a session whose AskUserQuestion is pending: a registry entry and a transcript."""
-    now = time.time()
-    stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now))
-    start = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
-    (home / "sessions").mkdir(parents=True, exist_ok=True)
-    slug = "".join(c if c.isalnum() else "-" for c in str(cwd))
-    (home / "projects" / slug).mkdir(parents=True, exist_ok=True)
-    base = {"parentUuid": None, "isSidechain": False, "sessionId": sid, "timestamp": stamp, "cwd": str(cwd), "entrypoint": entrypoint}
-    lines = [dict(base, type="user", uuid=sid + "u", message={"role": "user", "content": "go"}),
-             dict(base, type="assistant", uuid=sid + "a", requestId="r" + sid, message={"id": "m" + sid, "role": "assistant", "model": model,
-                  "content": [{"type": "tool_use", "id": "toolu_" + sid, "name": "AskUserQuestion", "input": {"questions": questions}}],
-                  "usage": {"input_tokens": 1, "output_tokens": 1, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}})]
-    (home / "projects" / slug / f"{sid}.jsonl").write_text("".join(json.dumps(x, separators=(",", ":")) + "\n" for x in lines))
-    (home / "sessions" / f"{pid}.json").write_text(json.dumps({"sessionId": sid, "pid": pid, "procStart": start, "cwd": str(cwd), "status": "waiting",
-        "statusUpdatedAt": now * 1000, "startedAt": now * 1000, "entrypoint": entrypoint, "kind": "interactive", "name": name}))
 
 
 def main():

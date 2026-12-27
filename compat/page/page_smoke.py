@@ -15,7 +15,8 @@ import argparse, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parent)]
+import fixture_env
 import map_checks
 DROPPED = [r"^/api/push/", r"^/voice_audio\.js", r"^/sysmap\.js", r"^/api/sysmap", r"^/api/claude-files", r"^/api/workflows", r"^/api/analytics", r"^/api/approvals/", r"^/approval/",
            r"^/api/inbox", r"^/api/connector"]
@@ -34,13 +35,11 @@ def main():
     from playwright.sync_api import sync_playwright
     tmp = Path(tempfile.mkdtemp(prefix="page_smoke_"))
     fx = tmp / "fx"
-    subprocess.run([sys.executable, str(HERE.parent / "http" / "make_fixture_state.py"), str(fx)], check=True, stdout=subprocess.DEVNULL)
+    fixture_env.build(fx)
     if a.state_extra:
         for sub, dest in (("state", fx / "state"), ("home", fx / "home")):
             shutil.copytree(Path(a.state_extra) / sub, dest, dirs_exist_ok=True)
-    env = dict(os.environ, HOME=str(fx / "home"), JOBS_STATE=str(fx / "state"), JOB_CONFIG=str(tmp / "none.toml"), JOBRS_TEST_UNITS="1",
-               JOB_BACKUPS=str(tmp / "backups"))
-    env.update({k: v for k, v in json.loads((fx / "env.json").read_text()).items()})
+    env = fixture_env.server_env(os.environ, fx, tmp / "backups", tmp / "none.toml")
     if a.job:   # apps branch: the sample add-on (tests/data/apps/sample) as a system app, its command a child process of the server
         import socket
         sample = tmp / "apps" / "sample"
@@ -84,10 +83,8 @@ def main():
     if bool(a.job) == bool(a.stub_page):
         sys.exit("give exactly one of --job and --stub-page")
     cmd = [a.job, "serve", "--port", "0"] if a.job else [sys.executable, str(HERE / "stub_server.py"), a.stub_page]
-    srv = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    srv, port = fixture_env.start_server(cmd, env, stderr=subprocess.DEVNULL)
     try:
-        port = int(srv.stdout.readline().strip().rsplit(":", 1)[1])
-        assert port != 8765
         base = f"http://127.0.0.1:{port}"
         if a.job:   # stage 4: a session an agent proposed, for the Go card to show
             subprocess.run([a.job, "session", "propose", "--title", "Smoke test session", "--place", "wsl", "--dir", "/tmp", "--model", "claude-opus-5-5",

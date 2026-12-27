@@ -5,14 +5,13 @@ the card then says so, "Show it there now" ends a hold; no JavaScript error. Tes
 
     tapanswer_smoke.py --job PATH_TO_JOB_BINARY [--shot FILE]   (FILE: before and after the tap, side by side in one picture)
 """
-import argparse, base64, json, os, subprocess, sys, tempfile, threading, time, urllib.request
+import argparse, base64, json, os, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
-ONE = [{"question": "The tap-answer branch passes its tests. Merge it into main now?", "header": "Merge", "multiSelect": False, "options": [
-    {"label": "Merge now (Recommended)", "description": "Main gets the change today; the full check runs after."},
-    {"label": "Wait for the full check", "description": "Runs the whole suite first, about 40 minutes."},
-    {"label": "Keep the branch open", "description": "No merge yet; two more changes are coming."}]}]
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from fixture_env import ONE, ask_question
+
 TWO = [{"question": "Which folders?", "header": "Folders", "multiSelect": True, "options": [{"label": "runs/old"}, {"label": "scratch"}]},
        {"question": "When?", "header": "Time", "multiSelect": False, "options": [{"label": "Now"}, {"label": "Tonight"}]}]
 
@@ -44,12 +43,8 @@ def main():
 
             def hook(key, sid, questions):
                 """The question hook: its request stays open until the dashboard answers it."""
-                body = json.dumps({"session_id": sid, "tool_use_id": "toolu_" + key, "questions": questions}).encode()
-                req = urllib.request.Request(base + "/api/voice-question/ask", data=body, headers={"Content-Type": "application/json"})
-
                 def go():
-                    with urllib.request.urlopen(req, timeout=120) as r:
-                        replies[key] = json.load(r)
+                    replies[key] = ask_question(base, sid, "toolu_" + key, questions, timeout=120)
                 th = threading.Thread(target=go, daemon=True)
                 th.start()
                 return th

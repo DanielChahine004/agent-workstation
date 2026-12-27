@@ -9,6 +9,9 @@ import argparse, json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from fixture_env import tree_steps
+
 QUESTION = {"open": [{"id": "q1", "session": "s1", "agent": "Gamma manager", "open_url": None, "t": 0, "questions": [{"question": "Switch the made-up model?", "header": "", "options": []}]}]}
 ADDED = [{"kind": "question", "id": "q1#0", "project": "", "text": "Switch the made-up model?", "agent": "Gamma manager"},
          {"kind": "disk", "id": "disk:C:", "fixed": True, "project": "", "project_label": "Disk space low", "text": "A made-up drive is nearly full.", "t": 1790000000},
@@ -17,16 +20,13 @@ ONCE = {"item", "step", "plan", "wait_item", "wait_error", "command", "question"
 
 
 def seed(t):
-    root = {"id": "r", "parent": None, "state": "kept", "title": "Start", "short": "Start", "result": "ok"}
     (t / "home").mkdir()
     (t / "state").mkdir()
     for name in ("alpha", "beta"):
         (t / "code" / name / "plan").mkdir(parents=True)
     a = t / "code/alpha"
     (a / "correspondence.md").write_text("# alpha\n\n## Waiting on you\n\n- Approve the made-up widget design.\n")
-    steps = [root, {"id": "w", "parent": "r", "state": "open", "title": "Grid", "short": "Which grid?", "result": "built", "wait": "Which made-up grid?"},
-             {"id": "p", "parent": "r", "state": "planned", "title": "A made-up plan", "short": "Finer grid?", "plan": "Rerun the made-up fit.", "decides": "which grid"}]
-    (a / "plan/tree.jsonl").write_text("".join(json.dumps(s) + "\n" for s in steps))
+    (a / "plan/tree.jsonl").write_text("".join(json.dumps(s) + "\n" for s in tree_steps()))
     (a / "plan/waiting.jsonl").write_text(json.dumps({"id": "i", "kind": "review", "title": "Review the made-up draft", "reaches_others": False, "t": 1790000000}) + "\n")
     (t / "code/beta/correspondence.md").write_text("# beta\n")
     (t / "code/beta/plan/waiting.jsonl").write_text("not JSON\n")
