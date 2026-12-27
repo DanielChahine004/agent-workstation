@@ -105,7 +105,7 @@ pub fn stop(cfg: &Config, home: &Path, input: &Value) -> Result<Option<Value>, S
         let done = resting || waiting || l.used >= l.passes;
         if done || quick >= QUICK_MAX {
             if !done {
-                rests.insert(session.to_string(), Rest { at: now, why: format!("spinning: {QUICK_MAX} passes in a row under {QUICK_S:.0} s"), spinning: true });
+                rests.insert(session.to_string(), Rest { at: now, why: format!("spinning: {QUICK_MAX} passes in a row under {QUICK_S:.0} s"), spinning: true, user: false });
             }
             s.last_block = None;
             s.quick = 0;
@@ -121,7 +121,7 @@ pub fn stop(cfg: &Config, home: &Path, input: &Value) -> Result<Option<Value>, S
     let until = when::format_in(until, &when::local_zone(), "%a %H:%M").map_err(|e| e.to_string())?;
     let dir = dir.display();
     let reason = format!(
-        "Loop on for {project} until {until}, pass {used} of {passes}. If the user's last message says stop or wait, run `job loop rest --why \"...\"`. \
+        "Loop on for {project} until {until}, pass {used} of {passes}. If the user's last message says stop or wait, run `job loop rest --user-said --why \"...\"`. \
          Else take the next step that best serves a measure of the objective (`job step list --project {dir}`). Ask decisions with the question selector; a stand-in answers. \
          Approve a planned step with `job loop approve STEP_ID`. Park what only the user may decide (`job step ... --wait`) and take other work. End servers you no longer need. \
          When nothing useful is left: commit, push to your own remote, rewrite your Now: line, then `job loop rest`."

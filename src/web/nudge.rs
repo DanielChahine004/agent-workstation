@@ -1438,23 +1438,97 @@ pub fn post(app: &Arc<App>, req: &Req, path: &str) -> Option<Out> {
     }
 }
 
-fn away_route(app: &Arc<App>, req: &Req, now: f64) -> Out {
-    let (code, msg) = match read_body(req, 4096) {
-        Ok(p) => match away::away_set(&app.ctx.cfg.away_file, &p, now) {
-            // away off from the page or by voice ends the span of `job away on` too: its loops would else run on
-            (200, ok) if p.get("on") == Some(&Value::Bool(false)) => match crate::loops::away::switch_off(&app.ctx.cfg, now) {
-                Ok(_) => (200, ok),
-                Err(e) => (500, format!("away mode is off, but its loops could not be switched off: {e}")),
-            },
-            said => said,
-        },
-        Err((c, t)) => (c, t.to_string()),
-    };
-    if code == 200 {
-        app.wake();
-        Out::json(200, &json!({"ok": true}))
+/// Who switched through a route: what the request says of its sender. No header here proves it was the user's page.
+pub(crate) fn switch_who(req: &Req) -> Value {
+    json!({"how": "route", "by": super::routes::actor(req), "remote": req.peer.map(|p| p.addr.to_string()), "forwarded_for": req.header("X-Forwarded-For"),
+           "host": req.header("Host"), "login": req.header("Tailscale-User-Login"), "agent": req.header("User-Agent")})
+}
+
+/// The page's away switch is `job away`'s: on switches the stand-in on until the return time (or moves the running span's end),
+/// off ends the span. Each is recorded.
+fn away_switch(app: &App, req: &Req, p: &serde_json::Map<String, Value>, now: f64) -> Result<(), (u16, String)> {
+    use crate::loops::away::{self as stand_in, MAX_FOR_S};
+    let cfg = &app.ctx.cfg;
+    let on = p.get("on").and_then(Value::as_bool).ok_or((400, "on must be true or false".to_string()))?;
+    let until = if on {
+        let until = away::return_epoch(p.get("return").and_then(Value::as_str), &cfg.away_file).map_err(|why| (400, why))?;
+        if until <= now {
+            return Err((400, "return time must be in the future".into()));
+        }
+        if until > now + MAX_FOR_S {
+            return Err((400, "return time must be at most 7 days ahead: the stand-in's longest span".into()));
+        }
+        let note = match p.get("note") {
+            None => "",
+            Some(Value::String(s)) => s,
+            Some(_) => return Err((400, "note must be text".into())),
+        };
+        stand_in::end_due(cfg, now).map_err(|e| (500, e))?;
+        if crate::loops::load(cfg).map_err(|e| (500, e))?.away.is_some_and(|s| !s.ended) {
+            stand_in::extend(cfg, until, note, now)?;
+        } else {
+            stand_in::switch_on(cfg, until, note, false, now)?;
+        }
+        Some(until)
     } else {
-        Out::text(code, &msg)
+        let (code, why) = away::away_set(&cfg.away_file, p, now);
+        if code != 200 {
+            return Err((code, why));
+        }
+        // the span's loops would else run on
+        stand_in::switch_off(cfg, now).map_err(|e| (500, format!("away mode is off, but its loops could not be switched off: {e}")))?;
+        None
+    };
+    stand_in::switched(cfg, "away", on, until, &switch_who(req), now).map_err(|e| (500, format!("away mode is switched, but this could not be recorded: {e}")))
+}
+
+fn away_route(app: &Arc<App>, req: &Req, now: f64) -> Out {
+    let said = match read_body(req, 4096) {
+        Ok(p) => away_switch(app, req, &p, now),
+        Err((c, t)) => Err((c, t.to_string())),
+    };
+    match said {
+        Ok(()) => {
+            app.wake();
+            Out::json(200, &json!({"ok": true}))
+        }
+        Err((code, msg)) => Out::text(code, &msg),
+    }
+}
+
+/// `GET /api/away/standin`: what the stand-in is on for now with today's counts, or what a switch on would take.
+pub fn standin_route(app: &App, now: f64) -> Out {
+    use crate::loops::away as stand_in;
+    let cfg = &app.ctx.cfg;
+    let say = || -> Result<Value, String> {
+        stand_in::end_due(cfg, now)?;
+        let span = crate::loops::load(cfg)?.away.filter(|s| stand_in::running(s, now));
+        let (decisions, parked, unreadable) = stand_in::today_counts(cfg, now)?;
+        let calls = stand_in::calls_now(cfg, now)?.0.get(&stand_in::day_of(now)?).copied().unwrap_or(0); // fallback: a day with no entry had no call
+        let (on, until, projects, skipped) = match span {
+            Some(s) => (true, Some(s.until), s.switched, s.skipped),
+            None => {
+                let plan = stand_in::plan(cfg, now)?;
+                (false, None, plan.chosen.into_keys().collect(), plan.skipped)
+            }
+        };
+        let skipped: Vec<Value> = skipped.into_iter().map(|(project, why)| json!({"project": project, "why": why})).collect();
+        Ok(json!({"on": on, "until": until, "projects": projects, "skipped": skipped, "decisions": decisions, "parked": parked,
+                  "unreadable": unreadable, "calls": calls, "ceiling": cfg.loop_day_calls}))
+    };
+    match say() {
+        Ok(v) => Out::json(200, &v).header("Cache-Control", "no-store"),
+        Err(e) => jerr(500, &e),
+    }
+}
+
+/// `GET /api/away/report`: the text of `job away report`.
+pub fn report_route(app: &App) -> Out {
+    match crate::cli::away::report_text(&app.ctx.cfg, &[]) {
+        Ok(t) => Out::text(200, &t).header("Cache-Control", "no-store"),
+        Err(crate::cli::ctx::Fail::Msg(m)) => Out::text(500, &m),
+        Err(crate::cli::ctx::Fail::Code(c)) => Out::text(500, &format!("the away report failed with code {c}")),
+        Err(crate::cli::ctx::Fail::Core(e)) => Out::text(500, &e.to_string()),
     }
 }
 

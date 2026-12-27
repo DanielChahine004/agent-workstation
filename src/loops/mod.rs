@@ -24,6 +24,9 @@ pub struct Rest {
     /// Written by the hook when the passes did nothing; a background task's end also ends it.
     #[serde(default)]
     pub spinning: bool,
+    /// The user told the session to stop or wait: the away wake leaves it.
+    #[serde(default)]
+    pub user: bool,
 }
 
 /// One thing a stopped session waits for, and since when the loop has seen it.

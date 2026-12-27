@@ -97,6 +97,8 @@ pub struct App {
     pub upstream: upstream::Upstream,
     /// The selector questions now held for a voice answer.
     pub voice_q: voice_question::Held,
+    /// The sessions an away wake is being sent to now.
+    pub away_sending: Mutex<std::collections::BTreeSet<String>>,
     /// The `[vpn]` reader; none without that table.
     pub vpn: Option<Arc<vpn::Vpn>>,
     /// The soft stop: every connection of `job serve`, and whether it is stopping.
@@ -123,7 +125,7 @@ impl App {
             let places = places.clone();
             labels::set_main_project(Arc::new(move |n| places.main_project(n)));
         }
-        App { stop: Default::default(), nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), skills: skills::Skills::new(ctx.state.dir()), apps: apps::Apps::new(&ctx.cfg), voice_q: voice_question::Held::new(ctx.cfg.tap_hold), voice_unsaved: Default::default(), vpn: vpn::Vpn::new(&ctx.cfg).map(Arc::new), nodes: std::sync::RwLock::new(ctx.cfg.cluster_nodes.clone()), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), wake: (Mutex::new(false), Condvar::new()) }
+        App { stop: Default::default(), nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), skills: skills::Skills::new(ctx.state.dir()), apps: apps::Apps::new(&ctx.cfg), voice_q: voice_question::Held::new(ctx.cfg.tap_hold), voice_unsaved: Default::default(), away_sending: Default::default(), vpn: vpn::Vpn::new(&ctx.cfg).map(Arc::new), nodes: std::sync::RwLock::new(ctx.cfg.cluster_nodes.clone()), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), wake: (Mutex::new(false), Condvar::new()) }
     }
 
     /// Plugs the parts that need the whole app into each other: the upstream part sends its messages (CI triage, the wake-up, the Tell

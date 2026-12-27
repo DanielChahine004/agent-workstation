@@ -13,7 +13,9 @@ const USAGE: &str = "usage: job loop on PROJECT... [--for 8h] [--passes 40]
        job loop off PROJECT... | --all
        job loop status [--json]
        job loop log PROJECT [-n N] [--json]
-       job loop rest --why TEXT      (run by a session: nothing useful is left)
+       job loop rest [--user-said] --why TEXT
+                                (run by a session: nothing useful is left; --user-said: the user told it to stop
+                                 or wait, and the dashboard does not wake it)
        job loop approve STEP_ID [--project DIR]   (run by a looped session: the stand-in approves a planned step)
        job loop hook stop|ask        (Claude Code hooks, JSON on stdin)
 ";
@@ -75,17 +77,34 @@ fn is_claude(args: &[String]) -> bool {
 }
 
 /// True when a process above this one is Claude: an emptied environment does not make a session the user.
-pub(super) fn claude_above() -> Res<bool> {
+pub(super) fn claude_above() -> Res<Option<(i32, String)>> {
     let all = ptable::snapshot()?;
     let mut pid = i32::try_from(std::process::id()).map_err(|e| fail(format!("process id: {e}")))?;
     for _ in 0..all.len() {
-        let Some(parent) = all.iter().find(|p| p.pid == pid).map(|p| p.ppid).filter(|p| *p > 1) else { return Ok(false) };
+        let Some(parent) = all.iter().find(|p| p.pid == pid).map(|p| p.ppid).filter(|p| *p > 1) else { return Ok(None) };
         pid = parent;
-        if ptable::cmdline(pid)?.is_some_and(|a| is_claude(&a)) {
-            return Ok(true);
+        if let Some(a) = ptable::cmdline(pid)?.filter(|a| is_claude(a)) {
+            return Ok(Some((pid, a.first().cloned().unwrap_or_default()))); // fallback: a claude found by a later argument has a first
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+/// Who switched from the command line: the session id if any and the program above this command.
+pub(super) fn cli_who() -> serde_json::Value {
+    let parent = || -> Result<String, String> {
+        let all = ptable::snapshot().map_err(|e| e.to_string())?;
+        let me = i32::try_from(std::process::id()).map_err(|e| e.to_string())?;
+        let above = all.iter().find(|p| p.pid == me).map(|p| p.ppid).ok_or("this process is not in the process table")?;
+        let line = ptable::cmdline(above).map_err(|e| e.to_string())?.ok_or("the parent has no command line")?;
+        line.first().map(|a| format!("{a} (pid {above})")).ok_or_else(|| "the parent's command line is empty".to_string())
+    };
+    // fallback: the record says the parent is unknown and why; the use is logged
+    let parent = parent().unwrap_or_else(|why| {
+        crate::core::fallback::used("switch parent", &why, "unknown");
+        format!("unknown: {why}")
+    });
+    serde_json::json!({"how": "cli", "session": real_env("CLAUDE_CODE_SESSION_ID"), "parent": parent})
 }
 
 /// The last part of a project word: the name a loop is stored under.
@@ -133,7 +152,7 @@ fn on(cfg: &Config, args: &[String]) -> Res<i32> {
     // a Claude session may switch a loop on only for a project that is not its own and has none on: it extends nothing
     let session = real_env("CLAUDE_CODE_SESSION_ID").filter(|s| !s.is_empty());
     let by = session.clone().or_else(|| real_env("CLAUDECODE").map(|_| "a session".to_string()));
-    if session.is_none() && claude_above()? {
+    if session.is_none() && claude_above()?.is_some() {
         return Err(fail("refused: a claude process is above this command and the environment names no session; only the user can"));
     }
     if by.is_some() {
@@ -160,6 +179,9 @@ fn on(cfg: &Config, args: &[String]) -> Res<i32> {
         Ok(())
     })
     .map_err(fail)?;
+    for (name, _) in &chosen {
+        loops::away::switched(cfg, &format!("loop {name}"), true, Some(now + secs), &cli_who(), now).map_err(fail)?;
+    }
     let until = when::format_in(now + secs, &when::local_zone(), "%a %H:%M")?;
     for (name, _) in &chosen {
         println!("loop on: {name} until {until}, {passes} passes");
@@ -227,6 +249,9 @@ fn off(cfg: &Config, args: &[String]) -> Res<i32> {
         Ok(names)
     })
     .map_err(fail)?;
+    for name in &names {
+        loops::away::switched(cfg, &format!("loop {name}"), false, None, &cli_who(), when::now()).map_err(fail)?;
+    }
     println!("loop off: {}", if names.is_empty() { "nothing was on".to_string() } else { names.join(", ") });
     Ok(0)
 }
@@ -326,7 +351,8 @@ pub fn session_id(what: &str) -> Res<String> {
 }
 
 fn rest(cfg: &Config, args: &[String]) -> Res<i32> {
-    let o = opts(args, &["--why"], &[])?;
+    let o = opts(args, &["--why"], &["--user-said"])?;
+    let user = o.flags.contains(&"--user-said");
     let why = match o.values.get("--why") {
         Some(w) if !w.trim().is_empty() => w.clone(),
         _ => return Err(fail("rest needs --why TEXT")),
@@ -337,7 +363,7 @@ fn rest(cfg: &Config, args: &[String]) -> Res<i32> {
         if !l.projects.values().any(|p| p.active(now)) {
             return Err("no loop is on".into());
         }
-        l.rests.insert(session, Rest { at: now, why, spinning: false });
+        l.rests.insert(session, Rest { at: now, why, spinning: false, user });
         Ok(())
     })
     .map_err(fail)?;

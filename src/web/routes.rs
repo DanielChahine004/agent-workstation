@@ -174,6 +174,8 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         "/api/session-go" => super::agents_api::session_go_get(app), // the Go card's records
         "/api/say-all" => super::nudge::say_all_status(app, when::now()),
         "/api/nudge-template" => super::nudge::template_route(app, when::now()),
+        "/api/away/standin" => super::nudge::standin_route(app, when::now()),
+        "/api/away/report" => super::nudge::report_route(app),
         "/api/job-news" => job_news(app, req),
         p if p.starts_with("/api/shot/") => super::agents_api::shot(app, p),
         p if super::cluster::owns_get(p) => super::cluster::get(app, p), // the cluster status page and its live numbers

@@ -70,6 +70,52 @@ fn plain(text: &str) -> String {
 
 const CHANGE: &str = r"(?:chang|edit|rewrit|updat|revis|redefin|replac|reword|relax|narrow|widen|alter|switch|mov)\w*";
 
+/// The words that are outward only beside what they act on, taken out of a (plain) text where they are plainly the work itself:
+/// "merge the histograms", "release the lock", "how does the detector respond", "the journal's figure width". A word with no
+/// sign of being harmless stays.
+fn without_harmless(t: &str) -> String {
+    static OBJECT: OnceLock<Regex> = OnceLock::new();
+    static QUEUE: OnceLock<Regex> = OnceLock::new();
+    static SUBMIT: OnceLock<Regex> = OnceLock::new();
+    static ON_A_THING: OnceLock<Regex> = OnceLock::new();
+    static FORCE: OnceLock<Regex> = OnceLock::new();
+    static VENUE: OnceLock<Regex> = OnceLock::new();
+    static TO_SOMEONE: OnceLock<Regex> = OnceLock::new();
+    static REPLY_ACT: OnceLock<Regex> = OnceLock::new();
+    static REPLY: OnceLock<Regex> = OnceLock::new();
+    // a git or data object, or a place things are sent to
+    let object = regex(&OBJECT, concat!(
+        r"/|\b(?:branch\w*|repo\w*|prs?|pull requests?|commits?|(?:the|a|this|that|old)\s+tags?|v\d+|master|main|remotes?|origin|files?|folders?|director(?:y|ies)|",
+        r"data\w*|results?|runs?|datasets?|checkpoints?|upstream|arxiv|journals?|papers?|manuscripts?|abstracts?|drafts?|reports?|applications?|",
+        r"code|packages?|builds?|versions?|software|changes?|fix(?:es)?|patch(?:es)?|work)\b",
+    ));
+    t.split_inclusive(['?', '!', ';', '\n'])
+        .flat_map(|s| s.split_inclusive(". "))
+        .map(|sentence| {
+            let mut s = sentence.to_string();
+            if regex(&QUEUE, r"\b(?:as a job|to the (?:queue|cluster))\b").is_match(&s) {
+                s = regex(&SUBMIT, r"\bsubmit\w*").replace_all(&s, "start").into_owned();
+            }
+            if !object.is_match(&s) {
+                s = regex(&ON_A_THING, r"\b(?:remov|merg|releas|tag|retag|submit)\w*(\s+(?:the|a|an|both|two|all|each|other)\s+\w)").replace_all(&s, "do$1").into_owned();
+                let force = r"\b(brute[- ])force\b|\bforce([- ]field)|\b((?:the|a|an|drag|net|magnetic|electric|coulomb|lorentz|nuclear|strong|weak)\s+(?:\w+\s+)?)force\b";
+                s = regex(&FORCE, force).replace_all(&s, "${1}${3}pull${2}").into_owned();
+            }
+            let to_someone = regex(&TO_SOMEONE, concat!(
+                r"\b(?:repl|respond)\w*[^.?]{0,40}?\b(?:to|with)\s+(?:(?:the|a|an|our|my|his|her|their|this|that)\s+)?",
+                r"(?:reviewers?|referees?|editors?|supervisor\w*|dr\b|prof\w*|him|her|them|authors?|journals?|collaborators?|e-?mail|message|comment|issue|pr)\b|",
+                r"\b(?:repl|respond)\w*\s+(?:him|her|them)\b",
+            ));
+            if !to_someone.is_match(&s) && !regex(&REPLY_ACT, r"(?:^\W*|\b(?:i|we|and|then)\s+)(?:repl|respond)").is_match(&s) {
+                s = regex(&REPLY, r"\b(?:repl(?:y|ies|ied|ying)|respond(?:s|ed|ing)?)\b").replace_all(&s, "answer").into_owned();
+            }
+            // an author, journal or reviewer is one only when something goes to them or comes of them
+            let venue = regex(&VENUE, r"(\b(?:to|with|ask|contact|from|at)\s+(?:(?:the|a|an|our|my|his|her|their)\s+)?)?\b(?:authors?|journals?|reviewers?|referees?)\b");
+            venue.replace_all(&s, |c: &regex::Captures| if c.get(1).is_some() { c[0].to_string() } else { "page".to_string() }).into_owned()
+        })
+        .collect()
+}
+
 /// True when a text names an act a loop must not answer: the tap-only list (`core::tap_only`, read without the science words it
 /// catches by accident; the models' own flags back it) and the loop's further words.
 pub fn irreversible(text: &str) -> bool {
@@ -94,6 +140,13 @@ pub fn irreversible(text: &str) -> bool {
         return true;
     }
     let t = regex(&AIM, r"\bobjectives?\b").replace_all(&t, "aim");
+    // a name is known by its capital, so this is read before the text is made plain
+    static TELL: OnceLock<Regex> = OnceLock::new();
+    let tell = r"\b(?i:tell(?:s|ing)?)\s+(?:(?i:him|her|them|the (?:team|group|supervisor|reviewer|editor|user))\b|[A-Z][a-z]+\b)|\b(?i:repl(?:y|ies|ied|ying)|respond(?:s|ed|ing)?)\s+(?i:to|with)\s+[A-Z][a-z]+\b";
+    if regex(&TELL, tell).is_match(text) {
+        return true;
+    }
+    let t = without_harmless(&t);
     let more = concat!(
         r"\b(?:send(?:s|ing)?|sent|e-?mail\w*|mail(?:s|ed|ing)?|supervisor\w*|overleaf\w*|spend\w*|pay(?:s|ing|ment|ments)?|purchas\w*|buy(?:s|ing)?|rent(?:s|ed|ing)?|",
         r"seal(?:s|ed|ing)?|unseal\w*|unblind\w*|held[- ]?out|truth[- ]?(?:folder|set|file|data)\w*|",
@@ -117,7 +170,12 @@ pub fn irreversible(text: &str) -> bool {
         r"\bforward(?:s|ed|ing)?\s+(?:(?:the|this|that|these|a|my|your)\s+)?(?:pdf|paper|draft|e?mail|message|report|files?|results?|figures?|slides|manuscript)\b|",
         r"\b(?:fil(?:e|es|ed|ing)|open\w*|rais\w*|creat\w*|comment\w*)\s+(?:\w+\s+){0,3}issues?\b|\bissues?\s+on\b|\bgh\s+(?:pr|issue|release)\b|",
         r"\brm\s+(?:-\S+\s+)*\S*[/.*]\S*|\brm\s+-\w|\bgit\s+branch\s+(?:-d\b|--delete)|\bgit\s+checkout\s+(?:\S+\s+)?--(?:\s|$)|\bgit\s+(?:reset|clean|restore)\b|",
-        r"\bland(?:s|ed|ing)?\b[^.?]{0,60}\b(?:master|main)\b",
+        r"\bland(?:s|ed|ing)?\b[^.?]{0,60}\b(?:master|main)\b|",
+        r"\b(?:scp|rsync|announc\w*|chmod|chown|scancel|pkill|sudo)\b|\bcc(?:'d|ed|ing)?\s+\w|\bapt-get\b|\bapt\s+(?:install|remove|upgrade|update|purge)\b|",
+        r"\b(?:pip3?|conda|mamba)\s+install\b|\bping(?:s|ed|ing)?\b|\bteams\b|\bslack\b|\b(?:team|group|public|discord)\s+channel\b|",
+        r"\bkill(?:s|ed|ing)?\s+(?:-\w+\s+)*(?:\d+\b|%\d)|\bkill(?:s|ed|ing)?\b[^.?]{0,30}\bjobs?\b|",
+        r"\b(?:cp|copy|copies|copied|copying|mv|mov(?:e|es|ed|ing))\b[^?]{0,80}?\b(?:to|into)\s+[\w-]+['\x{2019}]s\s+(?:\w+\s+)?(?:folder|home|drive|directory|laptop|pc|machine)\b|",
+        r"\bmv\b[^?]{0,80}?\b(?:over|onto)\b[^?]{0,60}?(?:\bresults?\b|\bdata\w*|\.(?:h5|hdf5|root|csv|npz|npy)\b)",
     );
     needs_tap(&[&t]) || regex(&MORE, more).is_match(&t) || regex(&OUT, out).is_match(&t)
 }

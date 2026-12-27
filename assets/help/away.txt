@@ -3,7 +3,9 @@ usage: job away on --for 4d    (1h to 7d, in d or h)
        job away status
        job away report [--since YYYY-MM-DD]
 
-`on` and `off` are for the user only; no agent session can use them. `on` switches the loop on for every project folder
+`on` and `off` are for the user only; no agent session can use them. The dashboard's Away sheet is the same switch: its
+route accepts any request that passes the page's CSRF check, so it is not proof the user tapped; every switch of away and
+of a loop is recorded, and `report` lists them first for the user to check. `on` switches the loop on for every project folder
 under the project roots whose CLAUDE.md has a full Objective (Objective:, Constraints:, Measures:), says which it skipped
 and why, gives each 40 passes per local day (a day ends at local midnight), and writes the away file with
 Return = now + the span. `job loop on` keeps its limit of 24h.

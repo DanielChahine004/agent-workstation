@@ -234,6 +234,17 @@ pub fn away_state(file: &Path, log: &Path, now: f64) -> Value {
     d
 }
 
+/// The time a typed return (`2026-12-09 18:00`, local) stands for, else why it is refused.
+pub fn return_epoch(ret: Option<&str>, file: &Path) -> std::result::Result<f64, String> {
+    let ok_shape = |s: &str| {
+        let b = s.as_bytes();
+        b.len() == 16 && b.iter().enumerate().all(|(i, c)| if [4, 7].contains(&i) { *c == b'-' } else if i == 10 { *c == b' ' } else if i == 13 { *c == b':' } else { c.is_ascii_digit() })
+    };
+    let ret = ret.filter(|s| ok_shape(s)).ok_or("return time must look like 2026-12-09 18:00")?;
+    let parsed = parse_return(format!("Return: {ret}").as_bytes(), file).and_then(|d| local_epoch(d).map_err(|e| AwayFileError(e.to_string())));
+    parsed.map_err(|_| "return time is not a real date".to_string())
+}
+
 /// Apply a `POST /api/away` body: `(200, "ok")` or `(400 or 500, reason)`. Writes or removes only the away file.
 pub fn away_set(file: &Path, p: &serde_json::Map<String, Value>, now: f64) -> (u16, String) {
     let Some(on) = p.get("on").and_then(Value::as_bool) else { return (400, "on must be true or false".into()) };
@@ -244,13 +255,11 @@ pub fn away_set(file: &Path, p: &serde_json::Map<String, Value>, now: f64) -> (u
         };
     }
     let ret = p.get("return").and_then(Value::as_str);
-    let ok_shape = |s: &str| {
-        let b = s.as_bytes();
-        b.len() == 16 && b.iter().enumerate().all(|(i, c)| if [4, 7].contains(&i) { *c == b'-' } else if i == 10 { *c == b' ' } else if i == 13 { *c == b':' } else { c.is_ascii_digit() })
+    let t = match return_epoch(ret, file) {
+        Ok(t) => t,
+        Err(why) => return (400, why),
     };
-    let Some(ret) = ret.filter(|s| ok_shape(s)) else { return (400, "return time must look like 2026-12-09 18:00".into()) };
-    let parsed = parse_return(format!("Return: {ret}").as_bytes(), file).and_then(|d| local_epoch(d).map_err(|e| AwayFileError(e.to_string())));
-    let Ok(t) = parsed else { return (400, "return time is not a real date".into()) }; // fallback: a date that cannot be read answers 400 with the reason
+    let ret = ret.expect("a return time that was read is there");
     if t <= now {
         return (400, "return time must be in the future".into());
     }

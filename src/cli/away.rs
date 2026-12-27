@@ -1,20 +1,18 @@
 //! `job away on|off|status|report`: the user's one switch for loops on every project, and what was decided meanwhile.
 
 use super::ctx::{Fail, Res};
-use super::loops::{block_cap, claude_above};
-use crate::core::away::{away_set, local_civil, local_epoch};
+use super::loops::{block_cap, claude_above, cli_who};
+use crate::core::away::{away_set, local_epoch};
 use crate::core::config::{real_env, Config};
 use crate::core::session::SessionId;
 use crate::core::{tree, when};
-use crate::loops::{self, away, Loop, Loops};
+use crate::loops::{self, away};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const HELP: &str = include_str!("../../assets/help/away.txt");
-const PASSES: u32 = 40;
 const MIN_FOR_S: f64 = 3600.0;
-const MAX_FOR_S: f64 = 7.0 * 86400.0;
 /// The longest silence of an away span that the report passes over.
 const GAP_S: f64 = 3.0 * 3600.0;
 
@@ -36,42 +34,28 @@ fn span(text: &str) -> Res<f64> {
         _ => return Err(bad()),
     };
     let s = num.parse::<f64>().map_err(|_| bad())? * mult;
-    if !(MIN_FOR_S..=MAX_FOR_S).contains(&s) {
+    if !(MIN_FOR_S..=away::MAX_FOR_S).contains(&s) {
         return Err(bad());
     }
     Ok(s)
 }
 
 fn only_the_user() -> Res<()> {
-    if SessionId::calling().is_some() || real_env("CLAUDECODE").is_some() {
-        return Err(fail("refused: this runs inside an agent session; only the user switches away"));
+    let seen = if SessionId::calling().is_some() {
+        Some("this runs inside an agent session: CLAUDE_CODE_SESSION_ID is set".to_string())
+    } else if real_env("CLAUDECODE").is_some() {
+        Some("this runs inside an agent session: CLAUDECODE is set".to_string())
+    } else {
+        claude_above()?.map(|(pid, program)| format!("a claude process is above this command: pid {pid}, {program}"))
+    };
+    match seen {
+        Some(seen) => Err(fail(format!("refused: {seen}; only the user switches away: run it from a plain terminal, or tap the switch on the dashboard"))),
+        None => Ok(()),
     }
-    if claude_above()? {
-        return Err(fail("refused: a claude process is above this command; only the user switches away"));
-    }
-    Ok(())
 }
 
 fn at(t: f64) -> Res<String> {
     Ok(when::format_in(t, &when::local_zone(), "%a %d %b %H:%M")?)
-}
-
-/// The project folders: the direct subfolders of the project roots, hidden and `_` ones left out.
-fn folders(cfg: &Config) -> Res<Vec<(String, PathBuf)>> {
-    let mut out = vec![];
-    for root in &cfg.project_roots {
-        let cannot = |e: std::io::Error| fail(format!("cannot list {}: {e}", root.display()));
-        for entry in std::fs::read_dir(root).map_err(cannot)? {
-            let path = entry.map_err(cannot)?.path();
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| fail(format!("{} has no name", path.display())))?;
-            if path.is_dir() && !name.starts_with(['.', '_']) {
-                let dir = std::fs::canonicalize(&path).map_err(|e| fail(format!("cannot resolve {}: {e}", path.display())))?;
-                out.push((name, dir));
-            }
-        }
-    }
-    out.sort();
-    Ok(out)
 }
 
 fn on(cfg: &Config, args: &[String]) -> Res<i32> {
@@ -80,58 +64,12 @@ fn on(cfg: &Config, args: &[String]) -> Res<i32> {
     if flag != "--for" {
         return usage();
     }
-    let secs = span(value)?;
     let now = when::now();
-    away::end_due(cfg, now).map_err(fail)?;
-    let (mut chosen, mut skipped) = (BTreeMap::new(), vec![]);
-    for (name, dir) in folders(cfg)? {
-        if dir.join(".git").is_file() {
-            let main = loops::main_checkout(&dir).map_err(fail)?;
-            let why = if main == dir { "its .git is a file, so it is part of another repository".to_string() } else { format!("a worktree of {}", main.display()) };
-            skipped.push((name, why));
-            continue;
-        }
-        match loops::objective(&dir) {
-            Err(why) => skipped.push((name, why)),
-            Ok(_) if chosen.contains_key(&name) => skipped.push((name, format!("{} has the name of another project", dir.display()))),
-            Ok(_) => {
-                chosen.insert(name, dir);
-            }
-        }
-    }
-    if chosen.is_empty() {
-        return Err(fail("no project has a full Objective: nothing is switched on"));
-    }
-    let until = now + secs;
-    let day = away::day_of(now).map_err(fail)?;
-    let back = local_civil(until)?.strftime("%Y-%m-%d %H:%M").to_string();
-    let switched = loops::change(cfg, |l: &mut Loops| {
-        if l.away.as_ref().is_some_and(|s| !s.ended) {
-            return Err("away is on already: `job away off` first".into());
-        }
-        let mut switched = vec![];
-        for (name, dir) in &chosen {
-            if let Some(other) = l.projects.get(name).filter(|x| x.active(now) && x.dir != *dir) {
-                skipped.push((name.clone(), format!("a loop of this name is on for {}", other.dir.display())));
-                continue;
-            }
-            let new = Loop { dir: dir.clone(), on: true, since: now, until, passes: PASSES, used: 0, by: None, sessions: Default::default(), day: Some(day.clone()) };
-            l.projects.insert(name.clone(), new);
-            switched.push(name.clone());
-        }
-        // the away file is written last, under the lock: if it cannot be, no loop is saved as on
-        let body = json!({"on": true, "return": back, "note": "job away"});
-        let (code, why) = away_set(&cfg.away_file, body.as_object().expect("built as an object"), now);
-        if code != 200 {
-            return Err(why);
-        }
-        l.away = Some(away::Span { since: now, until, switched: switched.clone(), ended: false, woken: Default::default() });
-        Ok(switched)
-    })
-    .map_err(fail)?;
-    away::start_calls(cfg).map_err(fail)?;
+    let until = now + span(value)?;
+    let away::Switched { on: switched, skipped } = away::switch_on(cfg, until, "job away", true, now).map_err(|(_, why)| fail(why))?;
+    away::switched(cfg, "away", true, Some(until), &cli_who(), now).map_err(fail)?;
     println!("the dashboard wakes each project's idle sessions within a minute; none are woken while it is not running");
-    println!("away until {}; {PASSES} passes per project per day (a day ends at local midnight); at most {} stand-in calls a day", at(until)?, cfg.loop_day_calls);
+    println!("away until {}; {} passes per project per day (a day ends at local midnight); at most {} stand-in calls a day", at(until)?, away::PASSES, cfg.loop_day_calls);
     for name in &switched {
         println!("on: {name}");
     }
@@ -141,7 +79,7 @@ fn on(cfg: &Config, args: &[String]) -> Res<i32> {
     if !cfg.loop_concerns.as_ref().is_some_and(|c| c.is_file()) {
         eprintln!("job away: warning: `loop.concerns` is not set or its file is missing: the stand-in will answer nothing");
     }
-    if let Err(why) = block_cap(PASSES) {
+    if let Err(why) = block_cap(away::PASSES) {
         eprintln!("job away: warning: {why}: Claude Code may end a looped turn before the loop does");
     }
     Ok(0)
@@ -159,6 +97,7 @@ fn off(cfg: &Config) -> Res<i32> {
     if code != 200 {
         return Err(fail(why));
     }
+    away::switched(cfg, "away", false, None, &cli_who(), now).map_err(fail)?;
     println!("away off; away file removed; loops off: {}", if off.is_empty() { "none was on".to_string() } else { off.join(", ") });
     Ok(0)
 }
@@ -281,6 +220,35 @@ fn gaps(mut seen: Vec<f64>, from: f64, to: f64) -> Vec<(f64, f64)> {
 }
 
 fn report(cfg: &Config, args: &[String]) -> Res<i32> {
+    print!("{}", report_text(cfg, args)?);
+    Ok(0)
+}
+
+/// One line for each record of a switch, under the line that asks the user to check them.
+fn switches(recs: &[Value]) -> Res<String> {
+    let mut out = "Switches (check that each is yours)\n".to_string();
+    for r in recs.iter().filter(|r| !r.is_null()) {
+        let t = r["time"].as_f64().expect("checked on reading");
+        out += &format!("  {} {} {}", at(t)?, short(&r["what"], 60), if r["on"] == true { "on" } else { "off" });
+        if let Some(u) = r["until"].as_f64() {
+            out += &format!(" until {}", at(u)?);
+        }
+        out += &format!(", by {}", short(&r["how"], 10));
+        for key in ["by", "session", "parent", "remote", "forwarded_for", "host", "login", "agent"] {
+            if !r[key].is_null() {
+                out += &format!("; {key} {}", short(&r[key], 120));
+            }
+        }
+        out += "\n";
+    }
+    if recs.is_empty() {
+        out += "  none recorded\n";
+    }
+    Ok(out)
+}
+
+/// What `job away report` prints.
+pub fn report_text(cfg: &Config, args: &[String]) -> Res<String> {
     let now = when::now();
     away::end_due(cfg, now).map_err(fail)?;
     let all = loops::load(cfg).map_err(fail)?;
@@ -291,7 +259,7 @@ fn report(cfg: &Config, args: &[String]) -> Res<i32> {
             let d: jiff::civil::Date = date.parse().map_err(|e| fail(format!("--since {date:?}: write YYYY-MM-DD ({e})")))?;
             local_epoch(d.at(0, 0, 0, 0))?
         }
-        _ => return usage(),
+        _ => return Err(Fail::Code(2)),
     };
     let folder = cfg.state_dir.join("loop_decisions");
     let cannot = |e: std::io::Error| fail(format!("cannot list {}: {e}", folder.display()));
@@ -313,8 +281,10 @@ fn report(cfg: &Config, args: &[String]) -> Res<i32> {
     let mut broken = BTreeSet::new();
     let beats = read(&away::activity_file(cfg), &mut bad);
     let (wakes, hooks): (Vec<&Value>, Vec<&Value>) = beats.iter().filter(|b| !b.is_null()).partition(|b| b["wake"].is_string());
+    projects.remove(away::SWITCHES);
+    let switched = read(&folder.join(format!("{}.jsonl", away::SWITCHES)), &mut bad);
     projects.extend(wakes.iter().filter_map(|w| w["project"].as_str().map(String::from)));
-    let known = folders(cfg)?;
+    let known = away::folders(cfg).map_err(fail)?;
     let mut total = Count::default();
     let mut open_total = 0;
     let mut pages = String::new();
@@ -413,7 +383,8 @@ fn report(cfg: &Config, args: &[String]) -> Res<i32> {
         }
     }
     let from = if since > 0.0 { format!("since {}", at(since)?) } else { "of every record".to_string() };
-    println!("Away report {from} (days end at local midnight)");
+    let mut out = format!("Away report {from} (days end at local midnight)\n");
+    out += &switches(&switched)?;
     let mut line = format!("TOTAL: {} decisions, {} parked ({open_total} open), {:.0} model s", total.decisions, total.parked, total.seconds);
     if total.back > 0 {
         line += &format!(", {} sent back unclear", total.back);
@@ -421,32 +392,32 @@ fn report(cfg: &Config, args: &[String]) -> Res<i32> {
     if !bad.is_empty() {
         line += &format!(", {} records unreadable", bad.len());
     }
-    println!("{line}");
+    out += &format!("{line}\n");
     for why in bad.iter().chain(&broken) {
-        println!("unreadable: {why}");
+        out += &format!("unreadable: {why}\n");
     }
     let first = away::day_of(since).map_err(fail)?;
     // fallback: the report says the counts are unreadable and goes on
     let calls = away::calls_now(cfg, now).unwrap_or_else(|e| {
-        println!("unreadable: {e}");
+        out += &format!("unreadable: {e}\n");
         Default::default()
     });
     if let Some(lost) = &calls.1 {
-        println!("{lost}");
+        out += &format!("{lost}\n");
     }
     for (day, n) in calls.0.iter().filter(|(d, _)| **d >= first) {
-        println!("{day}: stand-in calls {n} of {}", cfg.loop_day_calls);
+        out += &format!("{day}: stand-in calls {n} of {}\n", cfg.loop_day_calls);
     }
     if let Some(s) = all.away.as_ref().filter(|s| s.ended) {
-        println!("away ended {}", at(s.until)?);
+        out += &format!("away ended {}\n", at(s.until)?);
     }
     if let Some(s) = &all.away {
         for (a, b) in gaps(seen, s.since.max(since), s.until.min(now)) {
-            println!("Nothing ran from {} to {} ({:.0} h): no hook ran; this is not 'nothing needed deciding'", at(a)?, at(b)?, (b - a) / 3600.0);
+            out += &format!("Nothing ran from {} to {} ({:.0} h): no hook ran; this is not 'nothing needed deciding'\n", at(a)?, at(b)?, (b - a) / 3600.0);
         }
     }
-    print!("{pages}");
-    Ok(0)
+    out += &pages;
+    Ok(out)
 }
 
 pub fn cmd_away(args: &[String]) -> Res<i32> {

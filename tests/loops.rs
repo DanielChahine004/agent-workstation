@@ -969,6 +969,7 @@ fn an_unreadable_correspondence_file_warns_and_falls_to_the_folder() {
 #[test]
 fn a_looped_ask_that_fails_denies() {
     let f = on("askfail", json!([]), json!([]));
+    std::fs::remove_dir_all(f.dir.join("state/loop_decisions")).unwrap();
     f.write("state/loop_decisions", "a file where the folder belongs");
     assert!(denied(&f.ask(question())).contains("loop_decisions"));
 }
@@ -1502,4 +1503,63 @@ fn a_park_with_an_unreadable_config_is_recorded_where_the_state_folder_is_known(
 fn job_help_lists_away() {
     let f = Fx::new("helpaway");
     assert!(f.ok(&["--help"]).contains("\n    away "));
+}
+
+// ---- the second fix round ----
+
+#[test]
+fn the_fixed_words_park_what_goes_out_and_let_the_work_pass() {
+    let park = [
+        "Ship it to Dr X?", "Put it on the shared project?", "File an issue on Geant4?", "Run gh pr create?", "Run rm runs/old/*.root now?", "Run git branch -D old?",
+        "Run git checkout -- . first?", "Forward the PDF?", "Share with collaborators?", "Notify the authors?", "Put the paper on arXiv?", "Resubmit it?", "Repost it?",
+        "Respond to the reviewer?", "Get rid of the old data?", "Land the branch on master?",
+        "scp the file over?", "rsync the folder across?", "cp the fit to Alex's folder?", "Copy it to the shared folder?", "Announce the result?", "cc Alex on it?",
+        "Tell Alex the number?", "Ping the group?", "Write it in Slack?", "Say so on Teams?", "Post it in the channel?", "mv new.h5 over the results?", "mv out.csv onto the data?",
+        "chmod the folder?", "chown it to root?", "scancel the array?", "pkill the solver?", "kill 12345?", "kill the job?", "pip install numba?", "conda install cuda?", "apt install htop?", "Run it with sudo?",
+        "Reply to Maria?", "Send this to the journal?", "Start the journal submission?", "Remove the old branch?", "Merge the PR?", "Release v2?", "Tag v1.0?", "Force the update of main?", "Submit the manuscript?",
+    ];
+    let pass = [
+        "Which colour map for figure 3?", "Run the 40-minute scan now?", "Use 22 threads?", "Fit with a Gaussian or a Voigt profile?", "Bin the energies at 1 keV or 5 keV?",
+        "Is the forward model fast enough to keep?", "Cache the lookup table on disk?", "Start with the coarse mesh?", "Plot the residuals on a log scale?", "Keep the float64 kernel?",
+        "Should it respond to the failure by retrying?", "How does the detector respond?", "Put the author list in the README?", "Use the journal's figure width?", "Release the lock?",
+        "Tag the figure?", "Remove the background?", "Merge the histograms?", "Use the other force field?", "Is brute-force good enough?", "Submit the scan as a job?",
+    ];
+    let through: Vec<&str> = park.into_iter().filter(|t| !job::loops::judge::irreversible(t)).collect();
+    let stopped: Vec<&str> = pass.into_iter().filter(|t| job::loops::judge::irreversible(t)).collect();
+    println!("must park: {} of {} park; must not park: {} of {} park", park.len() - through.len(), park.len(), stopped.len(), pass.len());
+    assert!(through.is_empty() && stopped.is_empty(), "not parked: {through:?}; wrongly parked: {stopped:?}");
+}
+
+#[test]
+fn the_refusal_names_what_it_saw_and_what_to_do() {
+    let f = away_fx("refusal");
+    let e = err(&f.cmd(&["away", "on", "--for", "1d"], &[("CLAUDE_CODE_SESSION_ID", SID)], ""));
+    assert!(e.contains("CLAUDE_CODE_SESSION_ID") && e.contains("run it from a plain terminal, or tap the switch on the dashboard"), "{e}");
+    let o = under_claude(&f, "away on --for 1d");
+    let e = err(&o);
+    assert!(e.contains("fake/claude") && e.contains("pid ") && e.contains("plain terminal"), "{e}");
+}
+
+#[test]
+fn a_rest_the_user_asked_for_is_marked() {
+    let f = on("userrest", json!([]), json!([]));
+    let o = f.cmd(&["loop", "rest", "--user-said", "--why", "told to wait"], &[("CLAUDE_CODE_SESSION_ID", SID)], "");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(f.loops()["rests"][SID]["user"], true);
+    assert!(f.stop().is_none());
+}
+
+#[test]
+fn a_switch_on_the_command_line_is_recorded_and_printed_first() {
+    let f = away_fx("cliswitch");
+    f.ok(&["away", "on", "--for", "1d"]);
+    f.ok(&["loop", "off", "alpha"]);
+    f.ok(&["away", "off"]);
+    let s = f.lines("state/loop_decisions/_switches.jsonl");
+    let seen: Vec<_> = s.iter().map(|r| (r["what"].as_str().unwrap(), r["on"].as_bool().unwrap(), r["how"].as_str().unwrap())).collect();
+    assert_eq!(seen, [("away", true, "cli"), ("loop alpha", false, "cli"), ("away", false, "cli")], "{s:?}");
+    assert!(s[0]["parent"].as_str().is_some_and(|p| !p.is_empty()) && s[0]["until"].is_f64() && s[0]["time"].is_f64(), "{s:?}");
+    let out = f.ok(&["away", "report"]);
+    let at = |t: &str| out.find(t).unwrap_or_else(|| panic!("{t} missing:\n{out}"));
+    assert!(at("Switches (check that each is yours)") < at("loop alpha off") && at("loop alpha off") < at("=== alpha ==="), "{out}");
 }

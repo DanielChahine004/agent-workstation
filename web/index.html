@@ -2009,6 +2009,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     <div class="sechead"><h2>Away mode</h2></div>
     <div class="aw">
       <p class="aw-state" id="aw-state"></p>
+      <details class="aw-what" id="aw-si" hidden><summary id="aw-sisum"></summary><ul id="aw-silist"></ul></details>
+      <p class="aw-what" id="aw-sicount" hidden></p>
       <p class="aw-what">While on, idle agents are told every hour to keep working without asking you.</p>
       <div><label class="aw-lbl" for="aw-when">Return date and time</label><input type="datetime-local" id="aw-when" step="60"></div>
       <div class="aw-quick" id="aw-quick">
@@ -2016,6 +2018,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
         <button type="button" data-aw="3d">In 3 days</button><button type="button" data-aw="1w">In 1 week</button>
       </div>
       <div class="aw-btns"><button type="button" class="aw-go" id="aw-go"></button><button type="button" id="aw-off" hidden>Turn away mode off</button></div>
+      <div class="aw-btns"><button type="button" id="aw-report">Report</button></div>
       <div class="aw-nd" id="nd-box" hidden><button type="button" id="nd-go">Nudge idle sessions</button>
         <p class="aw-ndst" id="nd-state"></p><p class="aw-ndst" id="nd-parked" hidden></p>
         <div id="nd-edit" hidden><label class="aw-lbl" for="nd-text">Message to the idle sessions; your changes apply to this send only</label><textarea id="nd-text" maxlength="4000" spellcheck="false"></textarea>
@@ -5670,7 +5673,29 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   const awayPill = (a) => a.bad ? { warn: true, text: "Away mode file error", short: ["Away error"] } : !a.on ? { warn: false, text: "Away mode off", short: ["Away off"] }
     : { warn: true, text: `Away until ${awayFmt(a.return)}`, short: [`Away to ${awayFmt(a.return).replace(/ \d+ \w+/, "")}`, "Away"] };
   const awayDefault = (a) => { if (a.on && a.return) return a.return.replace(" ", "T"); const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); return awayStr(d, "T"); };
+  // What `job away` is on for (GET /api/away/standin): read when the sheet shows, at most every 10 s, and after a switch.
+  let sd = { t: 0 };
+  async function sdGet() {
+    const r = await fetch("/api/away/standin", { cache: "no-store" });
+    if (!r.ok) throw new Error(await ndWhy(r));
+    return r.json();
+  }
+  const sdN = (n) => `${n} project${n === 1 ? "" : "s"}`;
+  const sdDate = (sec) => awayFmt(awayStr(new Date(sec * 1000), " "));
+  function sdDraw(d) {
+    $("aw-si").hidden = $("aw-sicount").hidden = !d.on;
+    if (!d.on) return;
+    setText("aw-sisum", `Stand-in on for ${sdN(d.projects.length)} until ${sdDate(d.until)}; ${d.skipped.length} skipped`);
+    setHTML("aw-silist", d.projects.map((p) => `<li>${esc(p)}: on</li>`).join("") + d.skipped.map((x) => `<li>${esc(x.project)}: skipped, ${esc(x.why)}</li>`).join(""));
+    setText("aw-sicount", `Today: decisions ${d.decisions}, parked ${d.parked}, calls ${d.calls} of ${d.ceiling}` + (d.unreadable ? `; ${d.unreadable} records unreadable` : ""));
+  }
+  function sdLoad(now) {
+    if (!now && Date.now() - sd.t < 10000) return;
+    sd.t = Date.now();
+    sdGet().then(sdDraw).catch((e) => { $("aw-si").hidden = true; $("aw-sicount").hidden = false; setText("aw-sicount", `The stand-in's state could not be read: ${e.message}`); });
+  }
   function renderAway(st) {
+    sdLoad();
     const a = awayCur(st);
     setText("aw-state", a.bad ? `Away mode is off: ${a.error || "its file has no readable return time"}. Nothing is sent.` : a.passed ? `Away mode is off: the return time (${awayFmt(a.return)}) has passed.` : !a.on ? "Away mode is off." : `Away mode is on until ${awayFmt(a.return)}.`);
     $("aw-state").classList.toggle("on", !!a.on);
@@ -5796,13 +5821,24 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     try {
       const r = await fetch("/api/away", { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-By": "jobs-dashboard" }, body: JSON.stringify(body) });
       if (!r.ok) { const m = (await r.text().catch(() => "")).trim(); throw new Error(m || r.status); }
-      awayDirty = false;
+      awayDirty = false; sdLoad(true);
     } catch (e) {
       awayOpt = { v: null, t: 0 }; redraw();
       toast(e instanceof TypeError ? "Couldn't reach the PC" : `Away mode not changed: ${e.message}`);
     }
   }
-  document.addEventListener("click", (ev) => {
+  document.addEventListener("click", async (ev) => {
+    if (!ev.target.closest("#aw-report")) return;
+    const d = $("logdlg"), pre = $("ld-pre");
+    $("ld-title").textContent = "Away report"; pre.textContent = "Loading\u2026";
+    if (!d.open) d.showModal();
+    try {
+      const r = await fetch("/api/away/report", { cache: "no-store" }), text = await r.text();
+      if (!r.ok) throw new Error(text || r.status);
+      pre.textContent = text;
+    } catch (e) { pre.textContent = `Could not read the report: ${e.message}`; }
+  });
+  document.addEventListener("click", async (ev) => {
     const q = ev.target.closest("[data-aw]"), inp = $("aw-when");
     if (q) {
       const d = new Date(), k = q.dataset.aw;
@@ -5817,6 +5853,9 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       const v = inp.value;
       if (!v) return toast("Pick a return time first");
       const ret = v.replace("T", " "), d = awayParse(ret), old = ((window.__lastStatus || {}).away || {});
+      let plan;
+      try { plan = await sdGet(); } catch (e) { return toast(`Away mode not changed: ${e.message}`); }
+      if (!(await ask("Switch the stand-in on?", `Switch the stand-in on for ${sdN(plan.projects.length)} until ${awayFmt(ret)}? It answers sessions' questions; everything outward is parked.`, "Switch on"))) return;
       awaySend({ on: true, return: ret }, { on: true, return: ret, return_t: d ? d.getTime() / 1000 : null, passed: false, bad: false, note: old.note || "", log: old.log || [] });
     }
   });

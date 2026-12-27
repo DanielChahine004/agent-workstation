@@ -1,6 +1,7 @@
 //! What `job away` adds to the loops: the away span and its end, and the stand-in's ceiling of model calls a day.
 
-use super::{change, load, project_of, record};
+use super::{change, load, main_checkout, objective, project_of, record, Loop, Loops};
+use crate::core::away::{away_set, local_civil};
 use crate::core::config::Config;
 use crate::core::state::{create_dir_all, write_atomic, FileLock, Mode};
 use crate::core::when;
@@ -16,6 +17,13 @@ pub const BUDGET: &str = "day's stand-in budget used";
 pub const KIND: &str = "away";
 pub const ENDED: &str = "away ended";
 
+/// Passes per project per day of a span.
+pub const PASSES: u32 = 40;
+/// The longest span.
+pub const MAX_FOR_S: f64 = 7.0 * 86400.0;
+/// The decision records of every switch on or off, of away and of a project's loop: `loop_decisions/_switches.jsonl`.
+pub const SWITCHES: &str = "_switches";
+
 /// The last `job away on`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Span {
@@ -25,6 +33,9 @@ pub struct Span {
     pub switched: Vec<String>,
     /// The end is in each of their records.
     pub ended: bool,
+    /// The projects it left out, each with why.
+    #[serde(default)]
+    pub skipped: Vec<(String, String)>,
     /// By session id: when the dashboard last woke it.
     #[serde(default)]
     pub woken: BTreeMap<String, Woken>,
@@ -34,8 +45,187 @@ pub struct Span {
 pub struct Woken {
     /// The local day of the wake.
     pub day: String,
-    /// Sends of that day that failed; a day with a failure is tried again, three times at most.
-    pub failed: u8,
+    /// Sends of that day, three at most.
+    pub tries: u8,
+    pub state: Sent,
+    /// When the last send of the day was made.
+    pub at: f64,
+}
+
+/// How the last wake of a session stands.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sent {
+    /// Being sent; with no send in flight, the server restarted and it is sent again.
+    Queued,
+    Sent,
+    Failed,
+}
+
+/// A span that has begun and not ended.
+pub fn running(s: &Span, now: f64) -> bool {
+    !s.ended && now >= s.since && now < s.until
+}
+
+/// The project folders: the direct subfolders of the project roots, hidden and `_` ones left out.
+pub fn folders(cfg: &Config) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut out = vec![];
+    for root in &cfg.project_roots {
+        let cannot = |e: std::io::Error| format!("cannot list {}: {e}", root.display());
+        for entry in std::fs::read_dir(root).map_err(cannot)? {
+            let path = entry.map_err(cannot)?.path();
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| format!("{} has no name", path.display()))?;
+            if path.is_dir() && !name.starts_with(['.', '_']) {
+                let dir = std::fs::canonicalize(&path).map_err(|e| format!("cannot resolve {}: {e}", path.display()))?;
+                out.push((name, dir));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// What a switch on now would take and leave out.
+pub struct Plan {
+    pub chosen: BTreeMap<String, PathBuf>,
+    pub skipped: Vec<(String, String)>,
+}
+
+pub fn plan(cfg: &Config, now: f64) -> Result<Plan, String> {
+    let on = load(cfg)?.projects;
+    let (mut chosen, mut skipped) = (BTreeMap::new(), vec![]);
+    for (name, dir) in folders(cfg)? {
+        if dir.join(".git").is_file() {
+            let main = main_checkout(&dir)?;
+            let why = if main == dir { "its .git is a file, so it is part of another repository".to_string() } else { format!("a worktree of {}", main.display()) };
+            skipped.push((name, why));
+            continue;
+        }
+        match objective(&dir) {
+            Err(why) => skipped.push((name, why)),
+            Ok(_) if chosen.contains_key(&name) => skipped.push((name, format!("{} has the name of another project", dir.display()))),
+            Ok(_) => match on.get(&name).filter(|x| x.active(now) && x.dir != dir) {
+                Some(other) => skipped.push((name, format!("a loop of this name is on for {}", other.dir.display()))),
+                None => {
+                    chosen.insert(name, dir);
+                }
+            },
+        }
+    }
+    Ok(Plan { chosen, skipped })
+}
+
+/// Write the away file with `until` as its return time.
+fn away_file(cfg: &Config, until: f64, note: &str, now: f64) -> Result<(), (u16, String)> {
+    let back = local_civil(until).map_err(|e| (500, e.to_string()))?.strftime("%Y-%m-%d %H:%M").to_string();
+    let body = json!({"on": true, "return": back, "note": note});
+    let (code, why) = away_set(&cfg.away_file, body.as_object().expect("built as an object"), now);
+    if code != 200 {
+        return Err((code, why));
+    }
+    Ok(())
+}
+
+/// The projects a span switched on, and those it left out with why.
+pub struct Switched {
+    pub on: Vec<String>,
+    pub skipped: Vec<(String, String)>,
+}
+
+/// The one switch of `job away on` and the page's: loops on for every project of [`plan`] until `until`. With no such project
+/// `job away on` refuses (`need_project`); the page's switch still turns away mode on, and says it is on for 0 projects. The
+/// error carries the page's HTTP code.
+pub fn switch_on(cfg: &Config, until: f64, note: &str, need_project: bool, now: f64) -> Result<Switched, (u16, String)> {
+    let io = |e: String| (500, e);
+    end_due(cfg, now).map_err(io)?;
+    let Plan { chosen, skipped } = plan(cfg, now).map_err(io)?;
+    if need_project && chosen.is_empty() {
+        return Err((400, "no project has a full Objective: nothing is switched on".into()));
+    }
+    let day = day_of(now).map_err(io)?;
+    let mut code = 500;
+    let switched = change(cfg, |l: &mut Loops| {
+        if l.away.as_ref().is_some_and(|s| !s.ended) {
+            code = 400;
+            return Err("away is on already: `job away off` first".into());
+        }
+        let mut switched = vec![];
+        for (name, dir) in &chosen {
+            let new = Loop { dir: dir.clone(), on: true, since: now, until, passes: PASSES, used: 0, by: None, sessions: Default::default(), day: Some(day.clone()) };
+            l.projects.insert(name.clone(), new);
+            switched.push(name.clone());
+        }
+        // the away file is written last, under the lock: if it cannot be, no loop is saved as on
+        away_file(cfg, until, note, now).map_err(|(c, why)| {
+            code = c;
+            why
+        })?;
+        l.away = Some(Span { since: now, until, switched: switched.clone(), ended: false, skipped: skipped.clone(), woken: Default::default() });
+        Ok(switched)
+    })
+    .map_err(|why| (code, why))?;
+    start_calls(cfg).map_err(io)?;
+    Ok(Switched { on: switched, skipped })
+}
+
+/// A new return time for the running span: the loops it switched on end with it.
+pub fn extend(cfg: &Config, until: f64, note: &str, now: f64) -> Result<(), (u16, String)> {
+    let mut code = 500;
+    change(cfg, |l| {
+        let Some(span) = l.away.as_mut().filter(|s| !s.ended) else { return Err("away is not on".into()) };
+        span.until = until;
+        for name in &span.switched {
+            // a loop the user has switched since (`job loop on`, `off`) has no day or is off, and stays as it is
+            if let Some(x) = l.projects.get_mut(name).filter(|x| x.on && x.day.is_some()) {
+                x.until = until;
+            }
+        }
+        away_file(cfg, until, note, now).map_err(|(c, why)| {
+            code = c;
+            why
+        })
+    })
+    .map_err(|why| (code, why))
+}
+
+/// One record of a switch; `who` says how it was made (`how`: cli or route) and by what.
+pub fn switched(cfg: &Config, what: &str, on: bool, until: Option<f64>, who: &Value, now: f64) -> Result<(), String> {
+    let mut rec = json!({"time": now, "kind": "switch", "what": what, "on": on, "until": until});
+    let fields = rec.as_object_mut().expect("built as an object");
+    fields.extend(who.as_object().ok_or("who switched must be an object")?.clone());
+    record(cfg, SWITCHES, &rec)
+}
+
+/// Today's decisions of every project: (answered, parked, unreadable lines).
+pub fn today_counts(cfg: &Config, now: f64) -> Result<(usize, usize, usize), String> {
+    let today = day_of(now)?;
+    let folder = cfg.state_dir.join("loop_decisions");
+    let cannot = |e: std::io::Error| format!("cannot read {}: {e}", folder.display());
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0, 0)),
+        Err(e) => return Err(cannot(e)),
+    };
+    let (mut decided, mut parked, mut bad) = (0, 0, 0);
+    for entry in entries {
+        let text = std::fs::read_to_string(entry.map_err(cannot)?.path()).map_err(cannot)?;
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            // fallback: a damaged line is counted as unreadable, which the sheet shows
+            let Some((r, t)) = serde_json::from_str::<Value>(line).ok().and_then(|r| r["time"].as_f64().map(|t| (r, t))) else {
+                bad += 1;
+                continue;
+            };
+            if r["kind"] == KIND || r["kind"] == "switch" || r["outcome"] == super::ask::UNCLEAR || day_of(t)? != today {
+                continue;
+            }
+            if matches!(r["outcome"].as_str(), Some("answered" | "approved" | "declined")) {
+                decided += 1;
+            } else {
+                parked += 1;
+            }
+        }
+    }
+    Ok((decided, parked, bad))
 }
 
 /// End the span now and switch off the loops it switched on; their names. No span: nothing to do. The caller removes the away

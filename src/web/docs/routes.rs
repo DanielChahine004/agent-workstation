@@ -212,6 +212,11 @@ fn loop_post(app: &Arc<App>, req: &Req, part: &str, overrule: bool) -> Out {
         let Some(on) = body.get("on").and_then(Value::as_bool) else { return refuse(400, "`on` must be true or false") };
         return match crate::loops::web::set(cfg, &name, &dir, on, body.get("until").and_then(Value::as_f64)) {
             Ok(started) => {
+                let now = crate::core::when::now();
+                let until = body.get("until").and_then(Value::as_f64).filter(|_| on);
+                if let Err(e) = crate::loops::away::switched(cfg, &format!("loop {name}"), on, until, &crate::web::nudge::switch_who(req), now) {
+                    return refuse(500, &format!("the loop is switched, but this could not be recorded: {e}"));
+                }
                 app.wake();
                 if !started {
                     return Out::json(200, &json!({"ok": true}));

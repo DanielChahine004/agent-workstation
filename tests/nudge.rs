@@ -498,7 +498,7 @@ fn the_away_route_switches_and_refuses() {
     assert_eq!(post(json!({"on": "yes"})), (400, "on must be true or false".into()));
     assert_eq!(post(json!({"on": true, "return": "2001-01-01 00:00"})), (400, "return time must be in the future".into()));
     assert_eq!(post(json!({"on": true, "return": "soon"})), (400, "return time must look like 2026-12-09 18:00".into()));
-    assert_eq!(post(json!({"on": true, "return": "2099-01-01 00:00"})).1, "return time must be within 60 days");
+    assert_eq!(post(json!({"on": true, "return": "2099-01-01 00:00"})).1, "return time must be at most 7 days ahead: the stand-in's longest span");
     let soon = job::core::away::local_civil(job::core::when::now() + 2.0 * 86400.0).unwrap().strftime("%Y-%m-%d %H:%M").to_string();
     assert_eq!(post(json!({"on": true, "return": soon, "note": "made up"})), (200, "{\"ok\":true}".into()));
     assert!(std::fs::read_to_string(f.dir.join("away-mode.md")).unwrap().starts_with(&format!("Return: {soon}\n\nmade up\n")));

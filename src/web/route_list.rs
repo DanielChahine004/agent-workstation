@@ -88,6 +88,8 @@ pub static ROUTES: &[Route] = &[
     g("/api/command-output/<id>", "view", "All that a command card's command printed; for a deletion, every path that went.", "/api/command-output/00000000"),
     g("/api/session-go", "view", "The Go card's session records.", "/api/session-go"),
     g("/api/say-all", "view", "Who a message to every session reaches now, and how the last one went: sent, failed, not reachable.", "/api/say-all"),
+    g("/api/away/standin", "view", "What the away stand-in is on for, with today's decisions, parks and model calls; or what a switch on would take.", "/api/away/standin"),
+    g("/api/away/report", "view", "The text of `job away report`: every switch, what was decided and what is parked.", "/api/away/report"),
     g("/api/nudge-template", "view", "The nudge text and a one-use page token.", "/api/nudge-template"),
     g("/api/job-news", "view", "News lines about jobs since a given time.", "/api/job-news"),
     g("/api/shot/<session>/<image>", "view", "One kept session screenshot.", "/api/shot/00000000/0000000000000000"),
