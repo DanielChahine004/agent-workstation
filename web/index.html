@@ -1482,18 +1482,27 @@ button.qbadge { flex: none; min-height: 0; padding: 1px 9px; border-radius: 999p
 #lc .lcpart { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 #lc .lcpart > * { flex: none; min-width: 0; }
 #lc #lc-tail { margin-top: 10px; }
-#lc .chday { align-self: center; margin: 0; }
+#lc .chday { position: sticky; top: 0; z-index: 2; align-self: center; margin: 0; padding: 2px 10px; border-radius: 999px; background: var(--bg); }
 #lc .me { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 #lc .me .chb { justify-self: auto; max-width: 88%; border-radius: 14px 4px 14px 14px; background: var(--accent-soft); border-color: transparent; font-size: 0.95rem; }
 #lc .me .chb p { white-space: pre-wrap; }
 #lc .me .chtm.bad { color: var(--bad); font-weight: 600; }
+#lc .sh-title { white-space: normal; }
+#lc-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.25; }
 #lc .said-m { font-size: 0.95rem; line-height: 1.5; overflow-wrap: anywhere; }
 #lc .atext.md { color: var(--ink); font-size: inherit; word-break: normal; overflow-wrap: anywhere; }
 #lc .atext.md .mdt { overflow-wrap: normal; word-break: normal; }   /* a wide table scrolls instead of splitting short words */
 #lc .atext.md > :last-child { margin-bottom: 0; }
 #lc .atext.md code { font-size: max(12px, 0.9em); }
-#lc .atext.md pre { white-space: pre; max-width: 100%; }
-#lc .atext.md pre code { overflow-wrap: normal; }
+#lc .atext.md pre, #lc .atext.md pre code { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
+#lc .atext.md blockquote { margin: 0 0 8px; padding: 0 10px; border-inline-start: 3px solid var(--line); color: var(--muted); }
+#lc .atext.md hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
+#lc .atext.md li > ol, #lc .atext.md li > ul { margin: 2px 0 0; }
+#lc .mdt.stack table, #lc .mdt.stack tbody, #lc .mdt.stack tr, #lc .mdt.stack td { display: block; width: auto; }
+#lc .mdt.stack thead { display: none; }
+#lc .mdt.stack tr { padding: 4px 0; border-bottom: 1px solid var(--line); }
+#lc .mdt.stack td { border: 0; padding: 2px 0; overflow-wrap: anywhere; white-space: normal; }
+#lc .mdt.stack td::before { content: attr(data-l); display: block; font-size: 12px; font-weight: 600; color: var(--muted); }
 #lc .mt { display: block; font-size: 0.78rem; color: var(--faint); line-height: 1.4; }
 #lc .tool, #lc .step { border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
 #lc .step { border: 0; border-radius: 0; }
@@ -1518,7 +1527,7 @@ button.qbadge { flex: none; min-height: 0; padding: 1px 9px; border-radius: 999p
 #lc .agent-m { align-self: stretch; min-width: 0; border-left: 3px solid var(--muted); border-radius: 4px 10px 10px 4px; background: var(--soft); }
 #lc .agent-m > summary { display: flex; flex-direction: column; align-items: stretch; text-align: left; gap: 4px; min-height: 44px; padding: 8px 12px; color: var(--ink); }
 #lc .ah { display: flex; align-items: center; gap: 6px; font-size: 0.78rem; color: var(--muted); min-width: 0; }
-#lc .ah b { font-weight: 600; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#lc .ah b { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 #lc .bot { width: 16px; height: 16px; flex: none; }
 #lc .at { flex: none; margin-left: 8px; color: var(--faint); }
 #lc .ab { display: block; font-size: 0.95rem; line-height: 1.5; max-height: 6em; overflow: hidden; min-width: 0; }
@@ -1527,15 +1536,28 @@ button.qbadge { flex: none; min-height: 0; padding: 1px 9px; border-radius: 999p
 #lc .agent-m[open] .more { display: none; }
 #lc .ask { border: 1px solid color-mix(in srgb, var(--queue) 55%, var(--line)); background: color-mix(in srgb, var(--queue) 9%, var(--panel)); border-radius: 4px 14px 14px 14px; padding: 8px 12px; font-size: 0.95rem; line-height: 1.5; overflow-wrap: anywhere; }
 #lc .ask b { display: block; font-size: 0.78rem; color: var(--queue); }
+#lc .ask.done { border-color: var(--line); background: var(--panel); }
+#lc .ask.done b { color: var(--muted); }
+#lc .ask .ans { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+#lc .ask .ans p { margin: 0; white-space: pre-wrap; }
 #lc .new { display: flex; align-items: center; gap: 8px; font-size: 0.78rem; font-weight: 600; color: var(--accent); }
 #lc .new::before, #lc .new::after { content: ""; flex: 1; border-top: 1px solid var(--accent); }
 #lc .working { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 28px; font-size: 0.85rem; color: var(--muted); }
 #lc .working .dot { background: var(--run); flex: none; }
 #lc .working.silent { color: var(--bad); }
 #lc .working.silent .dot { background: var(--bad); }
-#lc .lcjump { position: absolute; right: 12px; bottom: 8px; min-height: 44px; display: flex; align-items: center; gap: 6px; padding: 0 14px; border-radius: 999px; background: var(--panel); border: 1px solid var(--accent); box-shadow: 0 4px 16px rgba(0,0,0,.4); }
+#lc .lcjump { flex: none; align-self: flex-end; margin: 4px 12px 6px; min-height: 44px; display: flex; align-items: center; gap: 6px; padding: 0 14px; border-radius: 999px; background: var(--panel); border: 1px solid var(--accent); box-shadow: 0 4px 16px rgba(0,0,0,.4); }
 #lc .lcjump .dir { color: var(--accent); }
-#lc .lcopts { flex: none; display: grid; gap: 6px; max-height: 40vh; overflow-y: auto; padding: 8px 12px; border-top: 1px solid var(--line); }
+#lc .lcpin { flex: 0 1 auto; min-height: 0; max-height: 55%; display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--line); }
+#lc .lcq { flex: 0 1 auto; min-height: 44px; overflow-y: auto; }
+#lc .lcopts { flex: 0 1 auto; min-height: 0; display: grid; gap: 6px; overflow-y: auto; }
+#lc .lcpin.lckb .lcopts, #lc .lcpin:not(.lckb) #lc-mini { display: none; }
+#lc .lcpin.lckb { max-height: none; gap: 4px; padding: 4px 12px; }
+#lc .lcpin.lckb .lcq { flex: none; max-height: 6.5em; }
+#lc .lcpin.lckb ~ .lcnote { padding: 2px 12px; }
+#lc #lc-mini { flex: none; min-height: 44px; color: var(--ink); }
+#lc .lcnote, #lc .lcnet { flex: none; margin: 0; padding: 6px 12px; border-top: 1px solid var(--line); font-size: 0.85rem; color: var(--muted); }
+#lc .lcnet { color: var(--queue); }
 #lc .lcopts .qopt { text-align: left; color: var(--ink); font-size: 0.85rem; line-height: 1.35; overflow-wrap: anywhere; }
 #lc .lcerr { flex: none; margin: 0; padding: 6px 12px; border-top: 1px solid var(--line); font-size: 0.85rem; color: var(--bad); overflow-wrap: anywhere; }
 #lc .lccompose { flex: none; display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); }
@@ -2217,7 +2239,9 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       <div class="lcmenu" id="lc-menu" role="menu" hidden><button type="button" role="menuitem" class="danger" id="lc-end">End session</button></div></header>
     <div class="lcmid"><main class="lclog" id="lc-log"><div class="lcpart" id="lc-items"></div><div class="lcpart" id="lc-tail" aria-live="polite"></div></main>
       <button type="button" class="lcjump" id="lc-jump" hidden><svg class="dir" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16M6 14l6 6 6-6"/></svg>Latest</button></div>
-    <div class="lcopts" id="lc-opts" hidden></div>
+    <div class="lcpin" id="lc-pin" hidden><div class="lcq ask" id="lc-q"></div><button type="button" class="qopt" id="lc-mini"></button><div class="lcopts" id="lc-opts"></div></div>
+    <p class="lcnet" id="lc-net" role="status" hidden>No answer from the dashboard. Reconnecting…</p>
+    <p class="lcnote" id="lc-note" hidden>Your draft is kept; this answers the question</p>
     <p class="lcerr" id="lc-err" role="alert" hidden></p>
     <div class="lccompose"><textarea id="lc-text" rows="1" maxlength="4000" aria-label="Message"></textarea><button type="button" class="qsend" id="lc-send">Send</button></div>
     <dialog id="lc-confirm"><h3 id="lc-ctitle"></h3><p>This stops the agent's job. A reply it is writing is lost, and you cannot send it more messages. You cannot stop only the current reply.</p>
@@ -2310,7 +2334,9 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   };
   // doc (project plans and opened files): { proj, img, n, done, file?, dir? } adds photos, file links, list depth, tasks and heading
   // levels. doc.file: an opened markdown file, shown whole (no outline, no session buttons).
-  const md = (src, doc) => {
+  // chat (a local session's chat view): nested lists, block quotes, rules, a direction per block and column names on table cells.
+  const md = (src, doc, chat) => {
+    const dirA = chat ? ' dir="auto"' : "";
     const inl = !doc ? mdBase : (t) => fileInline(t, doc);
     const out = [], L = String(src || "").replace(/\r/g, "").split("\n");
     let i = 0, para = [], fold = 0, pstart = 0;   // fold: collapsible blocks open at this point (project plans only)
@@ -2322,7 +2348,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     // A block is marked changed when one of its lines (a to b) is a changed line, or a line you have just read that was changed (held).
     const cc = (a, b) => { if (!chg) return ""; const hs = held(curKey);
       for (let k = a; k <= b; k++) if (chg.has(k) || (hs && L[k].trim() && hs.has(L[k].trim()))) return " pdchg"; return ""; };
-    const flush = () => { if (para.length) { const c = cc(pstart, pstart + para.length - 1); out.push(`<p${c ? ` class="${c.trim()}"` : ""}>${para.map(inl).join("<br>")}</p>`); para = []; } };
+    const flush = () => { if (para.length) { const c = cc(pstart, pstart + para.length - 1); out.push(`<p${c ? ` class="${c.trim()}"` : ""}${dirA}>${para.map(inl).join("<br>")}</p>`); para = []; } };
     const closeTo = (lv) => { flush();
       while (stack.length && stack[stack.length - 1].lv >= lv) { const e = stack.pop();
         while (fold > e.fold) { out.push("</details>"); fold--; }
@@ -2347,7 +2373,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       }
       if (/^```/.test(l)) { flush(); const b = [], s0 = i; i++; while (i < L.length && !/^```/.test(L[i])) b.push(L[i++]); i++;
         const c = cc(s0, i - 1);
-        out.push(`<pre${c ? ` class="${c.trim()}"` : ""}><code>${esc(b.join("\n"))}</code></pre>`); continue; }
+        out.push(`<pre${c ? ` class="${c.trim()}"` : ""}${chat ? ' dir="ltr"' : ""}><code>${esc(b.join("\n"))}</code></pre>`); continue; }
       const h = l.match(/^(#{1,6})\s+(.*)/);
       if (h) { flush(); const lv = h[1].length, k = doc ? Math.min(6, lv + 2) : 5, ses = doc && !doc.file && (L[i + 1] || "").match(SES_RE);
         const sec = doc && doc.secs ? doc.secs.get(i) : null, pend = doc && doc.pend;
@@ -2391,7 +2417,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
         const sk = sec ? ` data-sk="${esc(sec.key)}" data-h="${esc(sec.h)}"` : "", sub = doc && lv >= 4, hk = sub ? 6 : k, hc = sub ? " pdsub" : "";
         // A session line under a heading is not shown: it adds that session's Claude button (pdSes gives it its link, or hides it).
         out.push(ses ? `<h${hk} class="hses${hc}"${sk}><span><i class="adot" hidden></i>${inl(h[2])}</span><a class="aopen" data-ses="${ses[1]}" target="_blank" rel="noopener" hidden><span class="aoi">${SPARK}<span class="aol">Open in Claude</span></span></a></h${hk}>`
-          : `<h${hk}${hc ? ` class="pdsub"` : ""}${sk}>${inl(h[2])}</h${hk}>`);
+          : `<h${hk}${hc ? ` class="pdsub"` : ""}${sk}${dirA}>${inl(h[2])}</h${hk}>`);
         i += ses ? 2 : 1;
         if (doc && !doc.file && h[1].length === 1) {   // the text between the title and the first section (the file's rules, for agents) is not shown
           let fence = false;
@@ -2401,9 +2427,27 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
         flush(); const row = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
         const head = row(l), t0 = i; i += 2; const body = [];
         while (i < L.length && /^\s*\|.*\|\s*$/.test(L[i])) body.push(row(L[i++]));
-        out.push(`<div class="mdt${cc(t0, i - 1)}"><table><thead><tr>${head.map((c) => `<th>${inl(c)}</th>`).join("")}</tr></thead><tbody>${
-          body.map((r) => `<tr>${r.map((c) => `<td>${inl(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`); continue; }
+        out.push(`<div class="mdt${cc(t0, i - 1)}"><table><thead><tr>${head.map((c) => `<th${dirA}>${inl(c)}</th>`).join("")}</tr></thead><tbody>${
+          body.map((r) => `<tr>${r.map((c, n) => `<td${chat ? ` data-l="${esc((head[n] || "").replace(/[*`]/g, ""))}"${dirA}` : ""}>${inl(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`); continue; }
+      if (chat && /^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { flush(); out.push("<hr>"); i++; continue; }
+      if (chat && /^\s*>/.test(l)) { flush(); const q = [];
+        while (i < L.length && /^\s*>/.test(L[i])) q.push(L[i++].replace(/^\s*> ?/, ""));
+        out.push(`<blockquote dir="auto">${md(q.join("\n"), doc, chat)}</blockquote>`); continue; }
       const li = l.match(/^\s*([-*]|\d+[.)])\s+(.*)/);
+      if (li && chat) { flush(); const it = [];   // depth from the indent; each list starts at the number written
+        while (i < L.length) { const m = L[i].match(/^(\s*)([-*]|\d+[.)])\s+(.*)/);
+          if (m) { it.push({ d: m[1].replace(/\t/g, "    ").length, ord: /\d/.test(m[2]), n: parseInt(m[2], 10), x: m[3] }); i++; }
+          else if (/^\s{2,}\S/.test(L[i]) && it.length) { it[it.length - 1].x += " " + L[i].trim(); i++; } else break; }
+        let k = 0;
+        const list = () => { const { d, ord, n } = it[k], tag = ord ? "ol" : "ul";
+          let h = `<${tag}${ord && n !== 1 ? ` start="${Math.min(n, 999999)}"` : ""} dir="auto">`;
+          while (k < it.length && it[k].d >= d && !(it[k].d === d && it[k].ord !== ord)) {
+            h += `<li dir="auto">${inl(it[k++].x)}`;
+            while (k < it.length && it[k].d > d) h += list();
+            h += "</li>"; }
+          return h + `</${tag}>`; };
+        while (k < it.length) out.push(list());
+        continue; }
       if (li && doc) { flush(); const items = []; let ord = false;   // one list per run of items; depth from the indent, numbers as written
         while (i < L.length) { const m = L[i].match(/^(\s*)([-*]|\d+[.)])\s+(.*)/);
           if (m) { const num = /\d/.test(m[2]); ord = ord || num;
@@ -3756,7 +3800,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     if (ok) lastOk = Date.now();
     missed = ok ? 0 : missed + 1;
     const down = missed > 1 && Date.now() - lastOk > DOWN_AFTER_MS;
-    if (down && shOpen) $("sh-x").click();
+    if (down && shOpen && $("lc").hidden) $("sh-x").click();   // an open chat stays, and says it is reconnecting (its closing closes the sheet)
     const was = pcDown;
     pcDown = down;
     document.body.classList.toggle("pcdown", down);
@@ -4032,6 +4076,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   let staleOpen = false;
 
   function agentState(a) {
+    if (a.closed && a.entrypoint === "local-agent") return { rank: 3, cls: "idle", label: "Ended" };
     if (a.answered_tap) return { rank: 1, cls: "busy", label: "Answered" };   // a tapped answer the session has not read yet
     if (a.needs_you || a.status === "waiting") return { rank: 0, cls: "needs", label: "Needs you" };
     if (a.compacting) return { rank: 1, cls: "busy", label: "Compacting" };
@@ -4124,6 +4169,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     else if (s.cls === "needs" && !a.open_url) l2 += `<span class="aneed-pc">Answer in the Claude app</span>`;
     else if (a.answered_tap) l2 = `<span class="answered">Answered: ${esc(qShorts(a.answered_tap))}; waiting for the agent</span>`;
     else if (s.cls === "wait") l2 = `<span class="doing">${esc(ds)}</span>${jp && jp.eta_s != null ? `<span class="eta">${esc(left(jp.eta_s))}</span>` : jp && jp.pct != null ? `<span class="eta">${jp.pct}%</span>` : ""}`;
+    else if (s.label === "Ended") l2 = `<span class="doing">Ended${a.summary ? `: ${esc(a.summary)}` : ""}</span>`;   // a local session whose process is gone
     else if (s.rank === 3) l2 = `<span class="doing">${esc(a.summary || ds || "Finished")}</span>`;
     else l2 = `<span class="doing">${esc(ds || "Working")}</span>`;
     const pct = a.ctx != null && a.ctx_limit ? Math.min(100, (a.ctx / a.ctx_limit) * 100) : null;
@@ -4175,7 +4221,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     return `<details class="agent st-${s.cls}${picked ? " picked" : ""}" style="--ac:${wsColors.agent(a)}" id="agent-${esc(a.id)}" data-id="${esc(a.id)}"${picked || openSet.has(a.id) ? " open" : ""}>
       <summary><div class="a1">${indicator(s, a)}${agDot(a)}<span class="aname" title="${esc(a.name)}">${esc(a.name)}</span>${a.open_questions ? `<button type="button" class="qbadge" data-qjump aria-label="${a.open_questions} open question${a.open_questions > 1 ? "s" : ""}. Show them">${a.open_questions} question${a.open_questions > 1 ? "s" : ""}</button>` : ""}${s.rank === 3 ? `<span class="aago">${esc(ago(a.status_since))}</span>` : ""}${cmpBadge(a)}<span class="aproj">${esc(proj)}</span>${openBtn}</div>
         <div class="a2">${l2}</div>${qCardBox(asks)}
-        ${a.asked ? `<div class="a3">You asked: “${esc(a.asked)}”</div>` : ""}
+        ${a.asked ? `<div class="a3">${a.asked_from ? `${esc(a.asked_from)} asked` : "You asked"}: “${esc(a.asked)}”</div>` : ""}
         ${sweep}${mem}
         <div class="a-desk">${detail}</div></summary>${body}</details>`;
   }
@@ -8709,63 +8755,72 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   // ---------- A local-model session's chat (plan/specs/chatpage.md): a full screen over the sheet, read from GET /api/local-chat/<sid>
   // every 2 s while open. It redraws only its own parts, and only when they change, so the scroll position, an opened line, the
   // open menu and the typed text stay. A message goes by POST /api/say, an answer by the question's route, as everywhere else.
-  const LC_POLL_MS = 2000, LC_LOST_MS = 20000, LC_STATE = { working: "working", waiting: "waiting for you", idle: "idle", ended: "ended" };
+  const LC_POLL_MS = 2000, LC_LOST_MS = 20000, LC_WAIT_MS = 8000, LC_SHORT_PX = 600, LC_STATE = { working: "working", waiting: "waiting for you", idle: "idle", ended: "ended" };
   // sid: the open session; d: its last answer; open: the keys of opened lines; seen0: the newest time looked at before this opening;
-  // pending: sent from here and not yet listed by the server; drafts: typed text by session, kept while the page lives
-  const lc = { sid: null, d: null, open: new Set(), items: "", stick: true, seen0: 0, placed: false, pending: [], answered: new Map(), busy: false, timer: 0, run: 0, drafts: new Map(), fail: "" };
+  // pending: sent from here and not yet listed by the server; qid: the open question; draftQ: it, when a draft was in the box as it arrived
+  const lc = { sid: null, d: null, open: new Set(), items: "", stick: true, seen0: 0, placed: false, pending: [], answered: new Map(), busy: false, timer: 0, run: 0, fail: "", qid: null, draftQ: null };
   const lcSvg = (cls, d, label) => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${label ? `role="img" aria-label="${label}"` : `aria-hidden="true"`}><path d="${d}"/></svg>`;
   const LC_CHEV = lcSvg("chev2", "M9 6l6 6-6 6"), LC_OUT = lcSvg("dir", "M4 12h16M14 6l6 6-6 6", "Sent"), LC_IN = lcSvg("dir", "M20 12H4M10 6l-6 6 6 6", "Received");
   const LC_STEP = lcSvg("dir", "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01", "Steps");
   const LC_BOT = `<svg class="bot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Agent"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 14h.01M15 14h.01"/><circle cx="12" cy="3.5" r="1"/></svg>`;
-  const lcDay = (t) => new Date(t * 1000).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+  // 24-hour times and one date form, whatever the device's locale
+  const LC_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"], LC_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const lcClock = (t) => { const d = new Date(t * 1000); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+  const lcDay = (t) => { const d = new Date(t * 1000); return `${LC_DAYS[d.getDay()]} ${d.getDate()} ${LC_MONTHS[d.getMonth()]}`; };
+  // The browser's storage: the draft, the reading place and the newest time looked at, per session. A refusal is logged.
+  const lcGet = (k) => { try { return localStorage.getItem(k); } catch (e) { console.error("cannot read " + k, e); return null; } };
+  const lcPut = (k, v) => { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) { console.error("cannot keep " + k, e); } };
+  const lcKeepDraft = () => { if (lc.sid) lcPut(`lc-draft-${lc.sid}`, $("lc-text").value); };
   const lcErr = (text) => { lc.fail = text; setText("lc-err", text); $("lc-err").hidden = !text; };
   const lcSeenKey = () => `lc-seen-${lc.sid}`;
-  const lcMd = (text) => `<span class="atext md">${md(text)}</span>`;
+  const lcMd = (text) => `<span class="atext md">${md(text, null, true)}</span>`;
   // A tool call's line: what it did in words; `full` adds the suggested name.
   function lcHead(x, full, ended) {
     const s = x.send;
     if (!s) return esc(x.head) + (x.result == null && ended ? ": <em>did not finish</em>" : x.bad ? ": <em>failed</em>" : "");
-    if (s.outcome === "sent") return `Delivered to ${esc(s.to)}${x.done_t ? ` · ${esc(clock(x.done_t))}` : ""}`;
+    if (s.outcome === "sent") return `Delivered to ${esc(s.to)}${x.done_t ? ` · ${lcClock(x.done_t)}` : ""}`;
     if (s.outcome === "pending") return ended ? `<em>Not sent</em> to ${esc(s.to)}: the session ended first` : `Sending to ${esc(s.to)}…`;
     return `<em>${s.outcome === "unconfirmed" ? "Not confirmed" : "Not sent"}</em> to ${esc(s.to)}: ${esc(s.why)}${full && s.hint ? `; did you mean ${esc(s.hint)}` : ""}`;
   }
-  const lcPreview = (t) => t ? `<span class="tp">${esc(String(t).replace(/[.…]+$/, ""))}</span>` : "";
+  // a command keeps its final dot: it is part of the command
+  const lcPreview = (x) => x.preview ? `<span class="tp">${esc(x.name === "Bash" ? x.preview : String(x.preview).replace(/[.…]+$/, ""))}</span>` : "";
   const lcDetail = (x, ended) => x.send ? `<div class="tl"><span>${lcHead(x, true, ended)}</span><span class="full">${esc(x.input)}</span></div>`
     : `<h5>Input</h5><pre>${esc(x.input)}</pre>${x.result == null ? "" : `<h5>Result</h5><pre>${esc(x.result)}</pre>`}`;
   const lcFold = (cls, key, mark, head, preview, body) => `<details class="${cls}" data-k="${key}"><summary>${mark}<span class="tl"><span>${head}</span>${preview}</span>${LC_CHEV}</summary><div class="td">${body}</div></details>`;
   // Consecutive tool calls fold into one line; a single call stays one line.
   function lcCalls(run, ended) {
     const [i, first] = run[0];
-    if (run.length === 1) return lcFold("tool", "g" + i, first.send ? LC_OUT : LC_STEP, lcHead(first, false, ended), lcPreview(first.preview), lcDetail(first, ended));
+    if (run.length === 1) return lcFold("tool", "g" + i, first.send ? LC_OUT : LC_STEP, lcHead(first, false, ended), lcPreview(first), lcDetail(first, ended));
     const sends = run.every(([, x]) => x.send);
     const failed = run.filter(([, x]) => x.send ? x.send.outcome === "not_sent" || x.send.outcome === "unconfirmed" : x.bad).length;
     const head = `${run.length} ${sends ? "messages" : "steps"}${failed ? `, ${failed} <em>${sends ? "not sent" : "failed"}</em>` : ""}`;
     // a message shows whole in the opened line; another step opens to its input and result
-    const body = run.map(([j, x]) => x.send ? `<div class="sub">${LC_OUT}${lcDetail(x, ended)}</div>` : lcFold("step", "s" + j, LC_STEP, lcHead(x, false, ended), lcPreview(x.preview), lcDetail(x, ended))).join("");
-    return lcFold("tool", "g" + i, sends ? LC_OUT : LC_STEP, head, sends ? lcPreview(run[run.length - 1][1].preview) : "", body);
+    const body = run.map(([j, x]) => x.send ? `<div class="sub">${LC_OUT}${lcDetail(x, ended)}</div>` : lcFold("step", "s" + j, LC_STEP, lcHead(x, false, ended), lcPreview(x), lcDetail(x, ended))).join("");
+    return lcFold("tool", "g" + i, sends ? LC_OUT : LC_STEP, head, sends ? lcPreview(run[run.length - 1][1]) : "", body);
   }
-  const lcMine = (text, under, t, bad) => `<div class="me" data-t="${t}"><div class="chb"><p>${esc(text)}</p><span class="chtm${bad ? " bad" : ""}">${under}</span></div></div>`;
+  const lcMine = (text, under, t, bad) => `<div class="me" data-t="${t}"><div class="chb"><p dir="auto">${esc(text)}</p><span class="chtm${bad ? " bad" : ""}">${under}</span></div></div>`;
   const lcPeer = (from, text, when, key, t) => `<details class="agent-m" data-k="${key}" data-t="${t}"><summary><span class="ah">${LC_IN}${LC_BOT}<b>${esc(from)}</b><span class="at">${when}</span></span>` +
     `<span class="ab">${lcMd(text)}</span><span class="more">more</span></summary></details>`;
   function lcItemsHTML(d) {
-    const ended = d.state === "ended", out = [];
+    const ended = d.state === "ended", out = [], open = lcQuestion();
     let day = "", run = [], marked = !lc.seen0;
     const stamp = (t) => {
       const x = lcDay(t);
       if (x !== day) { day = x; out.push(`<div class="chday">${esc(x)}</div>`); }
-      if (!marked && t > lc.seen0) { marked = true; out.push(`<div class="new">New since ${esc(new Date(lc.seen0 * 1000).toLocaleDateString([], { weekday: "short" }))} ${esc(clock(lc.seen0))}</div>`); }
+      if (!marked && t > lc.seen0) { marked = true; out.push(`<div class="new">New since ${LC_DAYS[new Date(lc.seen0 * 1000).getDay()]} ${lcClock(lc.seen0)}</div>`); }
     };
     const flush = () => { if (run.length) { out.push(`<div data-t="${run[run.length - 1][1].t}">${lcCalls(run, ended)}</div>`); run = []; } };
     d.items.forEach((x, i) => {
       if (x.kind === "tool") { if (!run.length) stamp(x.t); run.push([i, x]); return; }
       flush(); stamp(x.t);
-      if (x.kind === "user") out.push(lcMine(x.text, `${x.delivered ? "Delivered · " : ""}${esc(clock(x.t))}`, x.t));
-      else if (x.kind === "peer") out.push(lcPeer(x.from, x.text, esc(clock(x.t)), "p" + i, x.t));
-      else if (x.kind === "said") out.push(`<div class="said-m" data-t="${x.t}">${lcMd(x.text)}<span class="mt">${esc(clock(x.t))}</span></div>`);
+      if (x.kind === "user") out.push(lcMine(x.text, `${x.delivered ? "Delivered · " : ""}${lcClock(x.t)}`, x.t));
+      else if (x.kind === "peer") out.push(lcPeer(x.from, x.text, lcClock(x.t), "p" + i, x.t));
+      else if (x.kind === "said") out.push(`<div class="said-m" data-t="${x.t}">${lcMd(x.text)}<span class="mt">${lcClock(x.t)}</span></div>`);
       else if (x.kind === "question") {
-        const a = x.answer;
-        out.push(`<div class="ask" data-t="${x.t}"><b>${a || ended ? "Question" : "Question for you"} · ${esc(clock(x.t))}</b>${esc(x.text)}</div>`);
-        if (a) out.push(lcMine(a.text, a.taken ? `Delivered · ${esc(clock(a.t))}` : ended ? "Not delivered: the session ended" : "Queued", a.taken ? a.t : x.t, !a.taken && ended));
+        if (open && x.id === open.id) return;   // pinned with its options, above the box
+        const a = x.answer || (lc.answered.has(x.id) ? { text: lc.answered.get(x.id), taken: false, t: x.t } : null);
+        const how = a ? `Your answer · ${a.taken ? `Delivered · ${lcClock(a.t)}` : ended ? "Not delivered: the session ended" : "Queued"}` : ended ? "Not answered: the session ended" : "Not answered";
+        out.push(`<div class="ask done" data-t="${x.t}"><b>Question · ${lcClock(x.t)}</b><span dir="auto">${esc(x.text)}</span><div class="ans"><b>${how}</b>${a ? `<p dir="auto">${esc(a.text)}</p>` : ""}</div></div>`);
       } else throw new Error("the chat has an item this page cannot draw: " + x.kind);
     });
     flush();
@@ -8786,13 +8841,43 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   }
   const lcQuestion = () => lc.d && lc.d.state !== "ended" ? lc.d.items.find((x) => x.kind === "question" && !x.answer && !lc.answered.has(x.id)) : null;
   const lcAtEnd = () => { const l = $("lc-log"); return l.scrollHeight - l.scrollTop - l.clientHeight < 40; };
+  // A table wider than the column is drawn as stacked rows.
+  function lcStack() {
+    for (const m of $("lc-log").querySelectorAll(".mdt")) {
+      m.classList.remove("stack");
+      if (m.clientWidth && m.firstElementChild.scrollWidth > m.clientWidth + 1) m.classList.add("stack");
+    }
+  }
+  // Where you are reading, kept while you are not at the end: the first item on screen and how far it sits below the top.
+  function lcKeepPlace() {
+    if (!lc.sid || !lc.placed) return;
+    const top = $("lc-log").getBoundingClientRect().top;
+    const e = lcAtEnd() ? null : [...$("lc-items").querySelectorAll("[data-t]")].find((x) => x.getBoundingClientRect().bottom > top);
+    lcPut(`lc-place-${lc.sid}`, e ? JSON.stringify({ t: +e.dataset.t, off: e.getBoundingClientRect().top - top }) : "");
+  }
+  // The first draw of an opening: at the kept reading place, else at the "New since" line, else at the end.
+  function lcPlace() {
+    const log = $("lc-log"), top = () => log.getBoundingClientRect().top, kept = lcGet(`lc-place-${lc.sid}`);
+    let p = null;
+    try { p = JSON.parse(kept || "null"); } catch (e) { console.error("the kept reading place cannot be read", e); }
+    const at = p && [...$("lc-items").querySelectorAll("[data-t]")].find((x) => +x.dataset.t >= p.t);
+    const n = log.querySelector(".new"), day = log.querySelector(".chday");
+    if (at) log.scrollTop += at.getBoundingClientRect().top - top() - p.off;
+    else if (n) log.scrollTop += n.getBoundingClientRect().top - top() - 8 - (day ? day.offsetHeight : 0);
+    else log.scrollTop = log.scrollHeight;
+  }
+  // With the keyboard up (the box has focus and little height remains) the options are one line.
+  function lcPinFit() {
+    $("lc-pin").classList.toggle("lckb", document.activeElement === $("lc-text") && $("lc").clientHeight < LC_SHORT_PX && !!(lc.d && lcQuestion() && lcQuestion().options.length));
+    if (lc.placed && lc.stick) $("lc-log").scrollTop = $("lc-log").scrollHeight;
+  }
   // The newest time on screen is remembered per session on this device: the "New since" line of the next opening.
   function lcLooked() {
     if (!lc.sid || !lc.d || document.hidden) return;
     const low = $("lc-log").getBoundingClientRect().bottom;
     let t = 0;
     for (const e of $("lc-log").querySelectorAll("[data-t]")) if (e.getBoundingClientRect().top < low) t = Math.max(t, +e.dataset.t);
-    try { if (t > +(localStorage.getItem(lcSeenKey()) || 0)) localStorage.setItem(lcSeenKey(), String(t)); } catch (e) { console.error("cannot keep where the chat was last read", e); }
+    if (t > +(lcGet(lcSeenKey()) || 0)) lcPut(lcSeenKey(), String(t));
   }
   function lcDraw() {
     const d = lc.d;
@@ -8801,29 +8886,38 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     setText("lc-name", name);
     setText("lc-sub", [d.silent ? "not responding" : LC_STATE[d.state], d.model].filter(Boolean).join(" · "));
     const log = $("lc-log"), y = log.scrollTop;
-    const items = lcItemsHTML(d);
-    if (items !== lc.items) {
+    const items = lcItemsHTML(d), changed = items !== lc.items;
+    if (changed) {
       lc.items = items;
       $("lc-items").innerHTML = items;
     }
     const tail = lcTailHTML(d);
-    if ($("lc-tail").dataset.h !== tail) { $("lc-tail").dataset.h = tail; $("lc-tail").innerHTML = tail; }
-    for (const e of log.querySelectorAll("details[data-k]")) {
-      if (lc.open.has(e.dataset.k) && !e.open) e.open = true;
-      const b = e.classList.contains("agent-m") && e.querySelector(".ab");
-      if (b) e.querySelector(".more").hidden = !e.open && b.scrollHeight <= b.clientHeight + 1;
-    }
+    const tailed = $("lc-tail").dataset.h !== tail;
+    if (tailed) { $("lc-tail").dataset.h = tail; $("lc-tail").innerHTML = tail; }
+    for (const e of log.querySelectorAll("details[data-k]")) if (lc.open.has(e.dataset.k) && !e.open) e.open = true;
     const q = lcQuestion();
     const opts = q ? q.options.map((o) => `<button type="button" class="qopt" data-o="${esc(o)}"${lc.busy || !q.answerable ? " disabled" : ""}>${esc(o)}</button>`).join("") : "";
-    if ($("lc-opts").dataset.h !== opts) { $("lc-opts").dataset.h = opts; $("lc-opts").innerHTML = opts; $("lc-opts").hidden = !opts; }
+    if ($("lc-opts").dataset.h !== opts) { $("lc-opts").dataset.h = opts; $("lc-opts").innerHTML = opts; }
+    const asked = q ? `<b>Question for you · ${lcClock(q.t)}</b><span dir="auto">${esc(q.text)}</span>` : "";
+    if ($("lc-q").dataset.h !== asked) { $("lc-q").dataset.h = asked; $("lc-q").innerHTML = asked; }
+    setText("lc-mini", q ? `Show ${q.options.length} option${q.options.length > 1 ? "s" : ""}` : "");
+    $("lc-mini").hidden = !(q && q.options.length);
+    $("lc-pin").hidden = !q; $("lc-opts").hidden = !q;
     const box = $("lc-text"), ended = d.state === "ended";
-    box.placeholder = ended ? "This session has ended" : q ? "Or type another answer" : `Message ${name}`;
+    // a draft already in the box when a question arrives: the button now answers, so say so
+    if ((q ? q.id : null) !== lc.qid) { lc.qid = q ? q.id : null; lc.draftQ = q && box.value.trim() ? q.id : null; }
+    $("lc-note").hidden = !(q && lc.draftQ === q.id && box.value.trim());
+    box.placeholder = ended ? "This session has ended" : q ? "Or type an answer" : "Message";
+    setText("lc-send", q ? "Answer" : "Send");
     box.disabled = ended; $("lc-send").disabled = ended || lc.busy || !!(q && !q.answerable);
-    $("lc-more").hidden = ended; if (ended) lcMenu(false);
-    if (!lc.placed) {   // the first draw: at the "New since" line if there is one, else at the end
+    $("lc-more").hidden = ended;
+    if (ended && !$("lc-menu").hidden) { lcMenu(false); lcUnlayer(); }
+    lcPinFit();
+    for (const e of log.querySelectorAll("details.agent-m")) e.querySelector(".more").hidden = !e.open && e.querySelector(".ab").scrollHeight <= e.querySelector(".ab").clientHeight + 1;
+    if (changed || tailed) lcStack();
+    if (!lc.placed) {
       lc.placed = true;
-      const n = log.querySelector(".new");
-      log.scrollTop = n ? log.scrollTop + n.getBoundingClientRect().top - log.getBoundingClientRect().top - 8 : log.scrollHeight;
+      lcPlace();
       lc.stick = lcAtEnd();
     } else log.scrollTop = lc.stick ? log.scrollHeight : y;
     $("lc-jump").hidden = lcAtEnd();
@@ -8833,7 +8927,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     const sid = lc.sid, run = ++lc.run;
     clearTimeout(lc.timer);
     try {
-      const r = await fetch(`/api/local-chat/${encodeURIComponent(sid)}`, { cache: "no-store" });
+      const r = await fetch(`/api/local-chat/${encodeURIComponent(sid)}`, { cache: "no-store", signal: AbortSignal.timeout(LC_WAIT_MS) });
+      if ([502, 503, 504].includes(r.status)) throw new TypeError(`HTTP ${r.status}`);   // in front of a stopped service: not reached
       if (!r.ok) throw new Error(await ndWhy(r));
       const d = await r.json();
       if (run !== lc.run || sid !== lc.sid) return;
@@ -8843,45 +8938,51 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         if (lcCount(d, p.text) > p.n) return false;
         if (Date.now() - p.at < LC_LOST_MS) return true;
         lcErr(`Not sent: the message did not reach the agent's inbox within ${LC_LOST_MS / 1000} s`);
-        if (!$("lc-text").value) $("lc-text").value = p.text;
+        if (!$("lc-text").value) { $("lc-text").value = p.text; lcKeepDraft(); }
         return false;
       });
       if (lc.fail.startsWith("Cannot read")) lcErr("");
+      $("lc-net").hidden = true;
       lcDraw();
     } catch (e) {
       if (run !== lc.run || sid !== lc.sid) return;
-      lcErr(`Cannot read the chat: ${e instanceof TypeError ? "couldn't reach the PC" : e.message}`);
+      if (e instanceof TypeError || e.name === "TimeoutError" || e.name === "AbortError") $("lc-net").hidden = false;
+      else lcErr(`Cannot read the chat: ${e.message}`);
     }
     if (run === lc.run && lc.sid) lc.timer = setTimeout(lcLoad, LC_POLL_MS);
   }
   const lcCount = (d, text) => d.items.filter((x) => x.kind === "user" && x.text === text).length + d.queued.filter((x) => !x.from && x.text === text).length;
   function lcMenu(on) { $("lc-menu").hidden = !on; $("lc-more").setAttribute("aria-expanded", String(on)); }
+  function lcLayer() { if (!(history.state && history.state.lcl)) history.pushState(Object.assign({}, history.state, { lcl: 1 }), "", location.href); }
+  function lcUnlayer() { if (history.state && history.state.lcl) history.back(); }
   function lcGrow() { const b = $("lc-text"); b.style.height = "auto"; if (b.value) b.style.height = b.scrollHeight + 2 + "px"; }
   function lcFit() {   // over the on-screen keyboard: the screen's visible part
     const v = window.visualViewport;
     if (!v || $("lc").hidden) return;
     $("lc").style.height = v.height + "px"; $("lc").style.top = v.offsetTop + "px";
-    if (lc.stick) $("lc-log").scrollTop = $("lc-log").scrollHeight;
+    lcPinFit(); lcStack();
   }
   function lcOpen(sid) {
-    lc.sid = sid; lc.d = null; lc.open = new Set(); lc.items = ""; lc.stick = true; lc.placed = false; lc.pending = []; lc.busy = false;
-    try { lc.seen0 = +(localStorage.getItem(lcSeenKey()) || 0); } catch (e) { console.error("cannot read where the chat was last read", e); lc.seen0 = 0; }
-    for (const id of ["lc-items", "lc-tail", "lc-opts"]) { $(id).innerHTML = ""; $(id).dataset.h = ""; }
-    setText("lc-name", ""); setText("lc-sub", "Reading…"); lcErr(""); lcMenu(false); $("lc-opts").hidden = true; $("lc-jump").hidden = true;
-    $("lc-text").value = lc.drafts.get(sid) || "";
+    lc.sid = sid; lc.d = null; lc.open = new Set(); lc.items = ""; lc.stick = true; lc.placed = false; lc.pending = []; lc.busy = false; lc.qid = null; lc.draftQ = null;
+    lc.seen0 = +(lcGet(lcSeenKey()) || 0);
+    for (const id of ["lc-items", "lc-tail", "lc-opts", "lc-q"]) { $(id).innerHTML = ""; $(id).dataset.h = ""; }
+    setText("lc-name", ""); setText("lc-sub", "Reading…"); lcErr(""); lcMenu(false); setText("lc-send", "Send");
+    for (const id of ["lc-pin", "lc-opts", "lc-jump", "lc-net", "lc-note"]) $(id).hidden = true;
+    $("lc-text").value = lcGet(`lc-draft-${sid}`) || "";
     $("lc").hidden = false; lcGrow(); lcFit();
     try { history.pushState(Object.assign({}, history.state, { lc: 1 }), "", location.href); } catch (e) {}
     lcLoad();
   }
   function lcHide() {
     if (!lc.sid) return;
-    lc.drafts.set(lc.sid, $("lc-text").value);
+    lcKeepDraft();
     lc.sid = null; lc.run++; clearTimeout(lc.timer);
     if ($("lc-confirm").open) $("lc-confirm").close();
     $("lc").hidden = true;
+    if (pcDown && shOpen) setTimeout(() => closeSheet(), 0);
     tryReload();
   }
-  const lcClose = () => { if (history.state && history.state.lc) history.back(); else lcHide(); };
+  const lcClose = () => { const s = history.state; if (s && s.lc) history.go(s.lcl ? -2 : -1); else lcHide(); };
   async function lcPost(url, body) {
     const r = await fetch(url, { method: "POST", headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body });
     if (!r.ok) throw new Error(await ndWhy(r));
@@ -8905,7 +9006,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         await lcPost("/api/say", JSON.stringify({ session: sid, message: text, token: (await t.json()).token }));
         lc.pending.push({ text, n, t: Date.now() / 1000, at: Date.now() });
       }
-      if (lc.sid === sid && option == null && $("lc-text").value === typed) { $("lc-text").value = ""; lc.drafts.delete(sid); lcGrow(); }
+      if (lc.sid === sid && option == null && $("lc-text").value === typed) { $("lc-text").value = ""; lcKeepDraft(); lcGrow(); }
       lc.stick = true;
     } catch (e) { lcErr(`Not sent: ${e instanceof TypeError ? "couldn't reach the PC" : e.message}`); }
     lc.busy = false;
@@ -8917,10 +9018,11 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   });
   $("lc").addEventListener("click", async (ev) => {
     const b = ev.target.closest("button");
-    if (!ev.target.closest("#lc-more, #lc-menu")) lcMenu(false);
+    if (!ev.target.closest("#lc-more, #lc-menu") && !$("lc-menu").hidden) { lcMenu(false); if (!(b && b.id === "lc-close")) lcUnlayer(); }
     if (!b) return;
     if (b.id === "lc-close") lcClose();
-    else if (b.id === "lc-more") lcMenu($("lc-menu").hidden);
+    else if (b.id === "lc-more") { const on = $("lc-menu").hidden; lcMenu(on); if (on) lcLayer(); else lcUnlayer(); }
+    else if (b.id === "lc-mini") { $("lc-text").blur(); lcPinFit(); }
     else if (b.id === "lc-end") { lcMenu(false); setText("lc-ctitle", `End ${(lc.d && lc.d.name) || "this session"}?`); $("lc-confirm").showModal(); }
     else if (b.id === "lc-keep") $("lc-confirm").close();
     else if (b.id === "lc-doend") {
@@ -8932,24 +9034,33 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     else if (b.id === "lc-send") lcSend(null);
     else if (b.dataset.o != null) lcSend(b.dataset.o);
   });
-  $("lc-log").addEventListener("scroll", () => { lc.stick = lcAtEnd(); $("lc-jump").hidden = lc.stick; lcLooked(); }, { passive: true });
+  $("lc-confirm").addEventListener("close", () => { if (lc.sid) lcUnlayer(); });
+  $("lc-log").addEventListener("scroll", () => { if (!lc.placed) return; lc.stick = lcAtEnd(); $("lc-jump").hidden = lc.stick; lcKeepPlace(); lcLooked(); }, { passive: true });
+  $("lc-text").addEventListener("focus", lcPinFit);
+  $("lc-text").addEventListener("blur", lcPinFit);
+  window.addEventListener("resize", () => { if (lc.sid) { lcPinFit(); lcStack(); } });
   $("lc-log").addEventListener("toggle", (ev) => {
     const e = ev.target;
     if (!e.dataset || !e.dataset.k) return;
     if (e.open) lc.open.add(e.dataset.k); else lc.open.delete(e.dataset.k);
     const m = e.classList.contains("agent-m") && e.querySelector(".more"), b = m && e.querySelector(".ab");
     if (b) m.hidden = !e.open && b.scrollHeight <= b.clientHeight + 1;
+    lcStack();
     lc.stick = lcAtEnd(); $("lc-jump").hidden = lc.stick;
   }, true);
-  $("lc-text").addEventListener("input", () => { lcGrow(); if (lc.fail && !lc.fail.startsWith("Cannot read")) lcErr(""); });
+  $("lc-text").addEventListener("input", () => { lcGrow(); lcKeepDraft(); if (!$("lc-text").value.trim()) $("lc-note").hidden = true; if (lc.fail && !lc.fail.startsWith("Cannot read")) lcErr(""); });
   // Enter sends with a keyboard and mouse; on a phone it starts a new line and the button sends.
   $("lc-text").addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && window.matchMedia("(pointer: fine)").matches) { ev.preventDefault(); lcSend(null); } });
   document.addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape" || !lc.sid || $("lc-confirm").open) return;
     ev.preventDefault(); ev.stopImmediatePropagation();
-    if (!$("lc-menu").hidden) lcMenu(false); else lcClose();
+    if (!$("lc-menu").hidden) { lcMenu(false); lcUnlayer(); } else lcClose();
   }, true);
-  window.addEventListener("popstate", () => { if (lc.sid && !(history.state && history.state.lc)) lcHide(); });
+  window.addEventListener("popstate", () => {
+    if (!lc.sid) return;
+    if (!(history.state && history.state.lc)) return lcHide();
+    if (!history.state.lcl) { lcMenu(false); if ($("lc-confirm").open) $("lc-confirm").close(); }
+  });
   if (window.visualViewport) { window.visualViewport.addEventListener("resize", lcFit); window.visualViewport.addEventListener("scroll", lcFit); }
 
   // Served by `job serve` (this PC, or the phone through Tailscale): poll the API. Inside a Claude artifact: MCP.

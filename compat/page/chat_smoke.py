@@ -3,20 +3,27 @@
 port. A SendMessage that fails and one that arrives, an incoming agent message shown by name, a message sent while the agent is
 busy (queued, then delivered), a question answered, a failed send said in words, folds, menu and typed text kept across polls, the
 "New since" line, End session through its confirm; no sideways scroll, no text under 12 px, no target under 40 px, no JavaScript error.
+Also: the chat outlives a lost connection, an open question stays pinned above its options (also with the keyboard up), a draft is
+never sent as an answer unannounced, the reading place and draft outlive a reload, nested lists, quotes, right-to-left text, wide
+tables, a long session name, 24-hour times, Back closing one layer at a time and the "Ended" label.
 
     chat_smoke.py --job JOB [--shots DIR]
 """
-import argparse, json, os, subprocess, sys, tempfile, threading, time, uuid
+import argparse, json, os, re, subprocess, sys, tempfile, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
 
 ME, PEER = "Local Qwen 1", "Rust workstation rebuild"
+LONG_NAME = "A very long session name that describes the whole reply timeout investigation in the runner and in the server too"
+ARABIC = "\u0627\u0644\u0627\u062e\u062a\u0628\u0627\u0631\u0627\u062a \u062a\u0646\u062c\u062d \u0627\u0644\u0622\u0646. \u063a\u064a\u0631\u062a \u0627\u0644\u0645\u0647\u0644\u0629 \u0625\u0644\u0649 300 \u062b\u0627\u0646\u064a\u0629."
+ASKED = "Please check the timeout in the runner file now"
 LONG_PATH = "src/" + "a_very_long_folder_name/" * 4 + "runner_with_a_long_name_that_does_not_break.py"
 REPLY = ("2+2 is 4.\nChecked by counting: 1, 2, 3, 4.\nNothing else changed on my side.\nThe rebuild is still running.\n"
          "Ask again if you need another sum.")
 RICH = ("The peer replied **4**. The file is " + LONG_PATH + "\n\n```\nfor attempt in range(5): response = client.post(url, json=payload, timeout=REPLY_TIMEOUT_SECONDS)  # long\n```\n\n"
-        "| step | result | where |\n|---|---|---|\n| read | 60 seconds was the limit before this change | " + LONG_PATH + " |\n")
+        "| step | result | where |\n|---|---|---|\n| read | 60 seconds was the limit before this change | " + LONG_PATH + " |\n\n"
+        "1. first\n2. second\n   1. inner a\n   2. inner b\n3. third\n\n> a quoted line\n\n---\n")
 ASK = "Two files could hold the fix for the reply timeout. Which one should I edit?"
 OPTIONS = ["src/runner.py, where the agent reads the model's reply from the local server",
            "src/serve.py, where the dashboard asks the agent for new messages",
@@ -55,8 +62,9 @@ class Model(BaseHTTPRequestHandler):
         pass
 
 
-# Everything drawn in the chat stays inside the screen; a code block or a table scrolls inside itself.
-SIDEWAYS = """() => { const bad = [...document.querySelectorAll('#lc *')].filter((e) => e.checkVisibility() && !e.closest('pre, .mdt') && e.getBoundingClientRect().right > innerWidth + 0.5);
+# Everything drawn in the chat stays inside the screen, and no block inside it scrolls sideways.
+SIDEWAYS = """() => { const bad = [...document.querySelectorAll('#lc *')].filter((e) => e.checkVisibility() && (e.getBoundingClientRect().right > innerWidth + 0.5
+      || (['auto', 'scroll'].includes(getComputedStyle(e).overflowX) && e.scrollWidth > e.clientWidth + 1)));
   const log = document.getElementById('lc-log');
   return [document.documentElement.scrollWidth <= innerWidth, log.scrollWidth <= log.clientWidth, bad.slice(0, 3).map((e) => e.tagName + '.' + e.className)]; }"""
 SMALL = """() => { const all = [...document.querySelectorAll('#lc *')].filter((e) => e.checkVisibility());
@@ -81,7 +89,9 @@ def main():
     later = threading.Event()
     mine = "Send the session named Rust workstation the message: what is 2+2? Then report its reply."
     theirs = "Wait for messages."
+    other = "Answer in Arabic."
     Model.scripts = {
+        other: [say(ARABIC)],
         theirs: [say("Ready.")],
         mine: [calls(("SendMessage", {"to": "Rust workstation", "text": "what is 2+2?"})),
                calls(("SendMessage", {"to": PEER, "text": "what is 2+2?"})),
@@ -93,7 +103,7 @@ def main():
                calls(("AskUserQuestion", {"question": ASK, "options": OPTIONS})),
                say("I will edit src/runner.py."),
                later,
-               calls(*[("Bash", {"command": "true"})] * 3, ("Bash", {"command": "false"}), *[("Read", {"file_path": "notes.txt"})] * 8),
+               calls(*[("Bash", {"command": "true"})] * 2, ("Bash", {"command": "grep -rn TIMEOUT ."}), ("Bash", {"command": "false"}), *[("Read", {"file_path": "notes.txt"})] * 8),
                say("The runner gave up after 60 seconds. It now waits 300 seconds. One test failed on the first run because it expected the old limit; I updated it and all tests pass.\n\n"
                    + "I committed the change on its own branch. Nothing is pushed or merged.\n\n" * 8 + "Say which you want first.")],
     }
@@ -104,7 +114,7 @@ def main():
         t = Path(t)
         work = t / "code" / "demo"
         work.mkdir(parents=True)
-        (work / "notes.txt").write_text("one\n")
+        (work / "notes.txt").write_text("one TIMEOUT .\n")
         (t / "home").mkdir()
         (t / "config.toml").write_text(f'state_dir = "{t}/state"\nproject_roots = ["{t}/code"]\n')
         env = {k: v for k, v in os.environ.items() if not k.startswith(("JOB_", "JOBS_", "CLAUDE"))}
@@ -142,10 +152,12 @@ def main():
             errors = []
             with sync_playwright() as p:
                 br = p.chromium.launch()
-                ctx = br.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, color_scheme="dark")
+                # a 12-hour locale: the chat's times are 24-hour whatever the device says
+                ctx = br.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, color_scheme="dark", locale="en-US", service_workers="block")
                 pg = ctx.new_page()
                 pg.on("pageerror", lambda e: errors.append(str(e)))
-                pg.on("console", lambda m: m.type == "error" and "Failed to load resource" not in m.text and errors.append(m.text))
+                offline = []   # not empty while the connection is cut: the page logs each failed poll then
+                pg.on("console", lambda m: m.type == "error" and "Failed to load resource" not in m.text and not (offline and "Failed to fetch" in m.text) and errors.append(m.text))
 
                 def has(text: str, timeout: int = 45000) -> None:
                     """Waits until the chat shows `text`; on a timeout prints what it shows."""
@@ -155,15 +167,31 @@ def main():
                         print("the chat shows:", pg.locator("#lc").inner_text()[-1500:])
                         raise
 
-                def open_chat():
+                def open_chat(sid: str = me, name: str = ME):
                     pg.goto(base, wait_until="load")
-                    pg.wait_for_function("(id) => ((window.__lastStatus || {}).agents || []).some((x) => x.id === id)", arg=me, timeout=30000)
-                    pg.evaluate("(id) => openSheet({ t: 'agent', id })", me)
-                    button = pg.locator(f'.sh [data-lc="{me}"]').first
+                    pg.wait_for_function("(id) => ((window.__lastStatus || {}).agents || []).some((x) => x.id === id)", arg=sid, timeout=30000)
+                    pg.evaluate("(id) => openSheet({ t: 'agent', id })", sid)
+                    button = pg.locator(f'.sh [data-lc="{sid}"]').first
                     button.wait_for(timeout=20000)
-                    shot("button")
+                    if sid == me:
+                        shot("button")
                     button.click()
-                    pg.locator("#lc-name", has_text=ME).wait_for(timeout=20000)
+                    pg.locator("#lc-name", has_text=name).wait_for(timeout=20000)
+
+                def soon(js: str, arg: object = None, timeout: int = 10000) -> bool:
+                    """Whether `js` comes true within `timeout`."""
+                    try:
+                        pg.wait_for_function(js, arg=arg, timeout=timeout)
+                        return True
+                    except PlaywrightTimeout:
+                        return False
+
+                def back_in_chat(layer: str, js_gone: str) -> None:
+                    """Back with a layer open closes that layer only."""
+                    pg.go_back()
+                    want(soon(js_gone, timeout=5000) and pg.locator("#lc").is_visible(), f"Back closes the {layer} only")
+                    if not pg.locator("#lc").is_visible():
+                        open_chat()
 
                 def shot(stem):
                     if a.shots:
@@ -190,6 +218,27 @@ def main():
                 want("2 messages, 1 not sent" in items.inner_text(), "two sends in a row fold into one line")
                 want("Qwen3-27B-Q4" in pg.locator("#lc-sub").inner_text() and "idle" in pg.locator("#lc-sub").inner_text(), f"state and model: {pg.locator('#lc-sub').inner_text()}")
                 layout("idle")
+                want(pg.locator("#lc-text").get_attribute("placeholder") == "Message", "the box's placeholder is short enough not to be sliced")
+                times = pg.locator("#lc-items").inner_text()
+                day = pg.locator("#lc .chday").first
+                want(re.search(r"\b\d\d:\d\d\b", times) is not None and not re.search(r"\b[AP]M\b", times), "times are 24-hour")
+                want(re.fullmatch(r"(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)", day.inner_text()) is not None, f"the date reads as Mon 28 Dec: {day.inner_text()!r}")
+                want(day.evaluate("(e) => getComputedStyle(e).position === 'sticky'"), "the date line stays in view")
+
+                # the connection goes: the chat stays and says so, and carries on when it is back
+                offline.append(1)
+                ctx.set_offline(True)
+                pg.wait_for_timeout(17000)
+                want(pg.locator("#lc").is_visible(), "the chat stays open without a connection")
+                want(pg.locator("#lc-net").count() == 1 and pg.locator("#lc-net").is_visible() and "econnecting" in pg.locator("#lc-net").inner_text(), "it says it is reconnecting")
+                shot("offline")
+                ctx.set_offline(False)
+                want(soon("!document.getElementById('lc').hidden && (document.getElementById('lc-net') || {}).hidden === true", timeout=30000), "the line goes when the dashboard answers again")
+                pg.wait_for_timeout(1000)
+                offline.clear()
+                if not pg.locator("#lc").is_visible():
+                    open_chat()
+                    has("Waiting for its reply")
                 pg.locator("#lc-log").evaluate("(e) => e.scrollTop = 0")
                 shot("idle")
 
@@ -209,7 +258,7 @@ def main():
                 poll()
                 want(pg.locator("#lc-menu").is_visible(), "the open menu stays across polls")
                 shot("menu")
-                pg.locator("#lc-more").click()
+                back_in_chat("menu", "document.getElementById('lc-menu').hidden")
 
                 # a send the server refuses is said in words and the text stays
                 pg.route("**/api/say", lambda r: r.fulfill(status=409, content_type="application/json", body='{"ok": false, "why": "made-up refusal"}'))
@@ -232,6 +281,35 @@ def main():
                 poll()
                 want(block.evaluate("(e) => e.open") and not block.locator(".more").is_visible(), "a tap anywhere on the block opens it, and it stays open")
 
+                # nested lists, a quote, a rule, a wide table as stacked rows, long code wrapped
+                rich = pg.locator("#lc .said-m", has_text="The peer replied")
+                want(rich.locator("ol > li > ol > li").count() == 2 and rich.locator(".md > ol > li").count() == 3, "a nested list numbers inside its item")
+                want(rich.locator("blockquote").count() == 1 and rich.locator("hr").count() == 1, "a block quote and a rule are drawn")
+                want(rich.locator("p[dir=auto]").count() >= 1 and rich.locator("li[dir=auto]").count() == 5, "each paragraph and list item has its own direction")
+                want(rich.locator(".mdt.stack").count() == 1, "a table wider than the column is stacked")
+                want(rich.locator(".mdt td").first.evaluate("(e) => getComputedStyle(e, '::before').content") == '"step"', "each cell carries its column's name")
+                rich.locator("pre").evaluate("(e) => e.scrollIntoView({ block: 'start' })")
+                shot("table")
+
+                # the reading place and the draft outlive a close and a reload
+                pg.locator("#lc-text").fill("kept draft")
+                pg.locator("#lc-log").evaluate("(e) => e.scrollTop = 60")
+                pg.wait_for_timeout(500)
+                pg.locator("#lc-close").click()
+                pg.locator(f'.sh [data-lc="{me}"]').first.click()
+                has("The rebuild is still running")
+                pg.wait_for_timeout(500)
+                top = pg.locator("#lc-log").evaluate("(e) => e.scrollTop")
+                want(abs(top - 60) < 6, f"reopened at the same place ({top})")
+                open_chat()
+                has("The rebuild is still running")
+                pg.wait_for_timeout(500)
+                top = pg.locator("#lc-log").evaluate("(e) => e.scrollTop")
+                want(pg.locator("#lc-text").input_value() == "kept draft", "the draft outlives a reload")
+                want(abs(top - 60) < 6, f"the same place after a reload ({top})")
+                pg.locator("#lc-text").fill("")
+                pg.locator("#lc-log").evaluate("(e) => e.scrollTop = e.scrollHeight")
+
                 # busy: a message starts a held model call; a second one is queued, then delivered
                 pg.locator("#lc-text").fill("Read the runner first.")
                 pg.locator("#lc-send").click()
@@ -245,6 +323,7 @@ def main():
                 want(pg.locator("#lc-text").input_value() == "", "the box empties once sent")
                 layout("queued")
                 shot("queued")
+                pg.locator("#lc-text").fill("half a thought")
                 gate.set()
                 pg.wait_for_function("!document.getElementById('lc').innerText.includes('Queued')", timeout=45000)
                 mineb = pg.locator("#lc .me", has_text="And a second message").inner_text()
@@ -253,14 +332,43 @@ def main():
                 # a question: options as buttons above the box, the box takes another answer
                 has("Question for you")
                 want(pg.locator("#lc-opts .qopt").all_inner_texts() == OPTIONS, "a button for each option")
-                want(pg.locator("#lc-text").get_attribute("placeholder") == "Or type another answer", "the box takes another answer")
+                want(pg.locator("#lc-text").get_attribute("placeholder") == "Or type an answer", "the box takes another answer")
+                want(pg.locator("#lc-send").inner_text() == "Answer", "the send button reads Answer while a question is open")
+                want(pg.locator("#lc-text").input_value() == "half a thought" and "Your draft is kept; this answers the question" in pg.locator("#lc").inner_text(), "a draft from before the question is kept, and a line says what the button would do")
                 pg.locator("#lc-log").evaluate("(e) => e.scrollTop = e.scrollHeight")
                 pg.locator("#lc-opts .qopt:not([disabled])").first.wait_for(timeout=30000)   # the dashboard lists the question
                 layout("question")
                 shot("question")
+                pg.locator("#lc-log").evaluate("(e) => e.scrollTop = 0")
+                pg.wait_for_timeout(300)
+                pinned = """() => { const q = document.getElementById('lc-q'), o = document.getElementById('lc-opts');
+                    if (!q || !q.checkVisibility()) return null; const a = q.getBoundingClientRect(), b = o.getBoundingClientRect();
+                    return { text: q.innerText, gap: (o.checkVisibility() ? b.top : document.getElementById('lc-mini').getBoundingClientRect().top) - a.bottom, top: a.top, log: document.getElementById('lc-log').clientHeight }; }"""
+                got = pg.evaluate(pinned)
+                want(bool(got) and ASK in got["text"] and -1 <= got["gap"] <= 24 and got["top"] >= 0, f"scrolled up, the question stays directly above its options {got}")
+                shot("pinned")
+                pg.set_viewport_size({"width": 390, "height": 480})
+                pg.locator("#lc-text").focus()
+                pg.wait_for_timeout(500)
+                got = pg.evaluate(pinned)
+                want(pg.locator("#lc-opts").is_hidden() and pg.locator("#lc-mini").count() == 1 and pg.locator("#lc-mini").is_visible(), "with the keyboard up the options are one line")
+                want(bool(got) and ASK in got["text"] and got["log"] >= 120, f"and the chat keeps room {got}")
+                want(pg.locator("#lc-q").evaluate("(e) => e.scrollHeight <= e.clientHeight + 1"), "a short question shows whole")
+                want(pg.locator("#lc-pin").evaluate("(e) => getComputedStyle(e).borderRadius === '0px' && getComputedStyle(e).display === 'flex'"), "no other part of the page's styles reaches the pinned panel")
+                layout("question, keyboard up")
+                shot("small")
+                if pg.locator("#lc-mini").count() and pg.locator("#lc-mini").is_visible():
+                    pg.locator("#lc-mini").click()
+                want(soon("document.getElementById('lc-opts').checkVisibility()", timeout=5000), "a tap on the line opens the options")
+                pg.set_viewport_size({"width": 390, "height": 844})
                 pg.locator("#lc-opts .qopt").first.click()
                 has("I will edit src/runner.py.")
                 want(pg.locator("#lc-opts").is_hidden(), "the options leave once answered")
+                want(pg.locator("#lc-text").input_value() == "half a thought", "a tapped option leaves the draft")
+                pg.locator("#lc-text").fill("")
+                done = pg.locator("#lc .ask.done")
+                want(done.count() == 1 and ASK in done.inner_text() and OPTIONS[0] in done.inner_text(), "the answered question holds its answer")
+                want(done.count() == 1 and done.locator("b").first.evaluate("(e) => { const p = document.createElement('i'); p.style.color = 'var(--queue)'; e.parentNode.appendChild(p); const q = getComputedStyle(p).color; p.remove(); return getComputedStyle(e).color !== q; }"), "and has lost its amber")
 
                 # end session: menu, confirm, keep
                 pg.locator("#lc-log").evaluate("(e) => e.scrollTop = e.scrollHeight")
@@ -271,15 +379,19 @@ def main():
                 want(pg.locator("#lc-confirm").evaluate("(e) => e.open"), "the confirm stays across polls")
                 layout("confirm")
                 shot("end")
+                back_in_chat("confirm", "!document.getElementById('lc-confirm').open")
+                pg.locator("#lc-more").click()
+                pg.locator("#lc-end").click()
                 pg.locator("#lc-keep").click()
                 want(me_proc.poll() is None and not pg.locator("#lc-confirm").evaluate("(e) => e.open"), "Keep it keeps it")
+                pg.locator("#lc-more").click()
 
                 # away and back: the "New since" line, opened there, with a button to the latest
                 pg.locator("#lc-close").click()
                 want(pg.locator("#lc").is_hidden(), "the X closes the chat")
                 later.set()
                 pg.wait_for_timeout(500)
-                inbox(me, "session-" + peer[:8], "go on")
+                inbox(me, "session-" + peer[:8], ASKED)
                 inbox(me, "session-" + "0" * 8, "who am I")
                 time.sleep(8)
                 open_chat()
@@ -289,6 +401,8 @@ def main():
                 pg.locator("#lc-jump").wait_for(timeout=10000)
                 top = pg.evaluate("document.querySelector('#lc .new').getBoundingClientRect().top - document.getElementById('lc-log').getBoundingClientRect().top")
                 want(0 <= top < 40, f"the chat opens at the New since line ({top} px below the top)")
+                clear = pg.evaluate("document.getElementById('lc-log').getBoundingClientRect().bottom <= document.getElementById('lc-jump').getBoundingClientRect().top + 0.5")
+                want(clear, "the Latest button covers no message text")
                 layout("return")
                 shot("return")
                 pg.locator("#lc-jump").click()
@@ -299,6 +413,7 @@ def main():
                 failed.locator("summary").click()
                 poll()
                 want(failed.evaluate("(e) => e.open") and "the command failed" in failed.inner_text(), "a step opens to its input and result and stays open")
+                want("grep -rn TIMEOUT ." in steps.inner_text(), "a command keeps its final dot")
                 layout("opened steps")
                 shot("steps")
 
@@ -312,6 +427,31 @@ def main():
                 shot("ended")
                 pg.go_back()
                 want(pg.locator("#lc").is_hidden(), "Back closes the chat")
+
+                # the card and the Map say it ended, and the card says who asked
+                want(soon("(id) => ((window.__lastStatus || {}).agents || []).some((x) => x.id === id && x.closed)", arg=me, timeout=30000), "the dashboard lists it as closed")
+                pg.wait_for_timeout(2000)
+                card = pg.locator(f'.sh details[data-id="{me}"]').first
+                want("Ended" in card.inner_text() and "Finished" not in card.inner_text(), f"the card says ended")
+                asked = card.locator(".a3").inner_text()
+                want(PEER in asked and ASKED in asked and "session-" not in asked and "You asked" not in asked, f"the card names who asked: {asked!r}")
+                pg.locator("#sh-x").click()
+                pg.locator('.tab[data-go="map"]').first.click()
+                pg.wait_for_timeout(2500)
+                tiles = pg.evaluate("document.getElementById('map-nodes').textContent")
+                want("Ended" in tiles, f"the Map tile says ended: {tiles[:300]!r}")
+                shot("map")
+
+                # a long name, right-to-left text
+                other_proc, third = agent(LONG_NAME, other)
+                open_chat(third, "A very long session name")
+                has(ARABIC[:8])
+                got = pg.evaluate("""() => { const n = document.getElementById('lc-name'), l = parseFloat(getComputedStyle(n).lineHeight) || parseFloat(getComputedStyle(n).fontSize) * 1.25;
+                    return [Math.round(n.clientHeight / l), n.scrollHeight > n.clientHeight + 1]; }""")
+                want(got == [2, True], f"a long name takes two lines, then an ellipsis {got}")
+                want(pg.locator("#lc .said-m p").first.evaluate("(e) => getComputedStyle(e).direction") == "rtl", "Arabic text runs right to left")
+                layout("long name, Arabic")
+                shot("longname")
                 want(not errors, f"no JavaScript error: {errors}")
                 br.close()
         finally:

@@ -622,6 +622,7 @@
     return (j) => ids.has(j.id) ? nb(j) : nx(j);
   };
   function agState(a) {
+    if (a.closed && a.entrypoint === "local-agent") return ["idle", "Ended"];
     if (a.answered_tap) return ["working", "Answered"];
     if (a.needs_you || a.status === "waiting") return ["needs", "Needs you"];
     if (a.compacting) return ["working", "Compacting"];
