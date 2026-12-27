@@ -39,7 +39,9 @@ const LOCK_RETRY_STEP_MS: u64 = 100;
 
 /// Seconds the whole run has, from the worker's start: the first button, the second, and the watch for the client, with what a person
 /// signing in needs between them.
-pub const RUN_LIMIT: u64 = OKTA_WAIT + 2 * STEP_WAIT + CLIENT_WAIT + 60;
+pub const RUN_LIMIT: u64 = OKTA_WAIT + if MANUAL_WAIT > 2 * STEP_WAIT + CLIENT_WAIT { MANUAL_WAIT } else { 2 * STEP_WAIT + CLIENT_WAIT } + 60;
+/// Seconds, in manual mode (no button names), from the portal's page showing, that the run waits for the user's own taps to start the client.
+pub const MANUAL_WAIT: u64 = 600;
 /// Lost script contexts (the page navigated under a look or a press) a run may have; more ends it as failed.
 pub const MAX_LOST: u32 = 20;
 /// Seconds the worker waits for `vpn start` to let go of the run lock.
@@ -61,6 +63,8 @@ pub const LOCAL_PAGES: bool = cfg!(any(test, feature = "test-pages"));
 
 /// What the state tells the user when a password is asked for.
 pub const PASSWORD_DO: &str = "a password is asked for: open the live view to type it (never typed by the helper)";
+/// What the state tells the user at the portal in manual mode (no button names in `vpn.toml`).
+pub const MANUAL_DO: &str = "Signed in: tap the VPN buttons on the UTS page in the live view";
 /// What the state tells the user while the phone's approval is awaited.
 pub const APPROVAL_DO: &str = "approve the sign-in on your phone";
 
@@ -272,6 +276,7 @@ pub struct Config {
     pub chrome: String,
     /// `https://...` (a test build may also take `http` and `file`): the page Chrome opens.
     pub portal_url: String,
+    /// The two button names; both empty is manual mode (`manual()`): the helper presses nothing, the user taps in the live view.
     pub button1: String,
     pub button2: String,
     /// The scheme of the VPN client's link (`f5-vpn`): the one pair the profile allows, for the portal's origin.
@@ -538,7 +543,19 @@ pub fn parse_config_with(text: &str, local_ok: bool) -> Result<Config, String> {
     if !local_ok {
         check_chrome(&chrome, &chrome_roots()).map_err(|e| format!("vpn.toml: chrome: {e}"))?;
     }
-    Ok(Config { chrome, portal_url, button1: need("button1")?, button2: need("button2")?, scheme, client_exe, portal_origin, signin_origins })
+    let (button1, button2) = match (text_of("button1")?, text_of("button2")?) {
+        (Some(a), Some(b)) => (a, b),
+        (None, None) => (String::new(), String::new()), // fallback: manual mode, named in the README: no button names, the user taps
+        _ => return Err("vpn.toml: button1 and button2 must both be given or both left out".into()),
+    };
+    Ok(Config { chrome, portal_url, button1, button2, scheme, client_exe, portal_origin, signin_origins })
+}
+
+impl Config {
+    /// No button names: the helper presses nothing anywhere.
+    pub fn manual(&self) -> bool {
+        self.button1.is_empty() && self.button2.is_empty()
+    }
 }
 
 /// Chrome's page, as the worker needs it. Nothing here reads a field's value. Every error text is fixed or made of Chrome's own codes:
@@ -1184,6 +1201,7 @@ impl<V: VpnPlatform> Run<'_, V> {
     fn put_base(&mut self) -> Result<(), String> {
         let do_ = match self.base {
             State::WaitingForApproval => Some(APPROVAL_DO.to_string()),
+            State::PasswordNeeded => Some(MANUAL_DO.to_string()),
             _ => None,
         };
         let (base, step) = (self.base, self.step);
@@ -1358,6 +1376,9 @@ impl<V: VpnPlatform> Run<'_, V> {
         write_gap(self.dirs, &Gap { reached_okta: true, ..g }).map_err(io(Step::Open))?;
         b.navigate(&cfg.portal_url).map_err(io(Step::Open))?;
 
+        if cfg.manual() {
+            return self.drive_manual(b);
+        }
         self.enter(Step::Portal, "waiting for the VPN page's first button").map_err(io(Step::Portal))?;
         let b1 = cfg.button1.clone();
         self.wait_for(b, OKTA_WAIT, "the VPN page's first button", |b, o| b.button_visible(&b1, o))?;
@@ -1375,12 +1396,27 @@ impl<V: VpnPlatform> Run<'_, V> {
 
         self.base = State::WaitingForApproval;
         self.enter(Step::Client, "waiting for the VPN client to start").map_err(io(Step::Client))?;
-        self.watch_client(b, pressed_at)
+        self.watch_client(b, pressed_at, CLIENT_WAIT)
+    }
+
+    /// Manual mode: the helper presses nothing. Once the portal's page shows (after any sign-in) the state asks the user to tap the VPN
+    /// buttons in the live view (state `password_needed`, step `portal`, `MANUAL_DO`), the view stays open, and the client's process
+    /// is watched for up to `MANUAL_WAIT` s.
+    fn drive_manual<B: Browser>(&mut self, b: &mut B) -> Result<(), Fail> {
+        let io = |step: Step| move |e: String| Fail::at(step, e);
+        self.enter(Step::Portal, "waiting for the VPN page, to be tapped by the user").map_err(io(Step::Portal))?;
+        self.wait_for(b, OKTA_WAIT, "the VPN page", |b, _| b.page_look().map(|l| !l.password))?;
+        self.base = State::PasswordNeeded;
+        b.forget_asked().map_err(io(Step::Portal))?;
+        let shown_at = self.v.wall();
+        self.put_base().map_err(io(Step::Portal))?;
+        self.say("VPN portal shown: the user taps the buttons in the live view").map_err(io(Step::Portal))?;
+        self.watch_client(b, shown_at, MANUAL_WAIT)
     }
 
     /// From the second button: watches up to `CLIENT_WAIT` s for the client's process (by name, started at or after the button).
     /// A request for the client's scheme with no process after `ASKED_SECS` s is Chrome's own box (state `chrome_asked`).
-    fn watch_client<B: Browser>(&mut self, b: &mut B, pressed_at: UnixSecs) -> Result<(), Fail> {
+    fn watch_client<B: Browser>(&mut self, b: &mut B, pressed_at: UnixSecs, wait: u64) -> Result<(), Fail> {
         let began = self.v.mono();
         let mut first_asked: Option<(Mono, String)> = None;
         loop {
@@ -1400,8 +1436,8 @@ impl<V: VpnPlatform> Run<'_, V> {
                 }
             }
             self.check_lost(b)?;
-            if self.v.mono().secs_after(began) >= CLIENT_WAIT {
-                return Err(Fail::at(Step::Client, format!("the VPN client did not start within {CLIENT_WAIT} s")));
+            if self.v.mono().secs_after(began) >= wait {
+                return Err(Fail::at(Step::Client, format!("the VPN client did not start within {wait} s")));
             }
             if self.left_secs() == 0 {
                 return Err(Fail::at(Step::Client, format!("the whole run took longer than {} s", self.limit)));
@@ -1523,7 +1559,7 @@ impl<V: VpnPlatform> Run<'_, V> {
                 }
             }
             let past_password = self.view.as_ref().is_some_and(|o| o.typed) || self.base == State::WaitingForApproval;
-            if past_password && look.origin == self.cfg.portal_origin && !look.password && !self.signing_in {
+            if !self.cfg.manual() && past_password && look.origin == self.cfg.portal_origin && !look.password && !self.signing_in {
                 return self.end_view(b, link, view::CLOSE_SIGNED_IN);
             }
         }
@@ -2077,6 +2113,8 @@ mod tests {
         /// Every state the state file held at each look for the client, in order, without repeats.
         probe: Option<Dirs>,
         seen_states: Vec<String>,
+        /// The `do` text of every `password_needed` state the probe saw, without repeats.
+        seen_do: Vec<String>,
         /// The viewer's side of the channel for `vpn view`: what the worker sends, and where what the viewer sends goes.
         view_lines_from_worker: Vec<u8>,
         view_to_worker: Arc<Mutex<Vec<u8>>>,
@@ -2109,6 +2147,7 @@ mod tests {
                 client: Some(("f5vpn.exe".into(), 3)),
                 probe: None,
                 seen_states: Vec::new(),
+                seen_do: Vec::new(),
                 view_lines_from_worker: Vec::new(),
                 view_to_worker: Arc::new(Mutex::new(Vec::new())),
                 view_connect_fails: false,
@@ -2189,7 +2228,13 @@ mod tests {
         }
         fn client_started_since(&mut self, exe: &str, since: UnixSecs) -> Result<bool, String> {
             if let Some(d) = &self.probe {
-                let s = read_state(d).unwrap().map(|s| s.state.name().to_string()).unwrap_or_default();
+                let st = read_state(d).unwrap();
+                if let Some(t) = st.as_ref().filter(|t| t.state == State::PasswordNeeded).and_then(|t| t.do_.clone()) {
+                    if self.seen_do.last() != Some(&t) {
+                        self.seen_do.push(t);
+                    }
+                }
+                let s = st.map(|s| s.state.name().to_string()).unwrap_or_default();
                 if self.seen_states.last() != Some(&s) {
                     self.seen_states.push(s);
                 }
@@ -3735,5 +3780,69 @@ mod tests {
     fn a_viewer_that_does_not_read_ends_the_view_as_stalled() {
         let (d, _, _) = view_run("view-v7", 60, vec![tok_line(5)], |f| f.chan.borrow_mut().stalled = true);
         assert!(texts(&d).iter().any(|t| t.starts_with("view closed") && t.ends_with("(viewer_stalled)")), "{:?}", texts(&d));
+    }
+
+    // ---- manual mode: no button names, the user taps in the live view (section 8) ----
+
+    const MANUAL_CFG: &str = "chrome = 'C:\\x\\chrome.exe'\nportal_url = \"https://portal.test/vpn\"\nscheme = \"f5-vpn-test\"\nclient_exe = \"f5vpn.exe\"\nportal_origin = \"https://portal.test\"\nsignin_origins = [\"https://signin.test\"]\n";
+
+    /// Section 8.1: button1 and button2 come both or neither; neither is manual mode.
+    #[test]
+    fn the_two_button_names_come_both_or_neither() {
+        assert!(!cfg().manual());
+        let c = parse_config(MANUAL_CFG).unwrap();
+        assert!(c.manual() && c.button1.is_empty() && c.button2.is_empty());
+        for half in [CFG.replace("button2 = \"Start\"\n", ""), CFG.replace("button1 = \"Tunnel\"\n", "")] {
+            assert!(parse_config(&half).unwrap_err().contains("both be given or both left out"), "{half}");
+        }
+        assert!(parse_config(&CFG.replace("button1 = \"Tunnel\"\n", "button1 = \"\"\n")).unwrap_err().contains("non-empty"));
+    }
+
+    /// A manual run at the portal: nothing is pressed, the state asks the user to tap (password_needed, step portal, the fixed text), the
+    /// view stays open past the sign-in (no `signed_in`), and the client's start ends the run and the view (run_ended).
+    #[test]
+    fn manual_mode_presses_nothing_keeps_the_view_open_and_ends_when_the_client_starts() {
+        let d = scratch("manual");
+        std::fs::write(d.root.join("vpn.toml"), MANUAL_CFG).unwrap();
+        let mut f = Fake::new();
+        {
+            let mut p = f.page.borrow_mut();
+            p.password_at = Some(2);
+            p.password_until = Some(12); // the sign-in, then the portal
+        }
+        f.client = Some(("f5vpn.exe".into(), 120)); // 120 s after the portal showed: the user's taps started it
+        f.chan.borrow_mut().connects = VecDeque::from([5]);
+        f.chan.borrow_mut().incoming = VecDeque::from([tok_line(5), line_at(6, r#"{"text":"pw"}"#), line_at(60, r#"{"tap":[10,20]}"#)]);
+        put_token_at(&d.view_token(), TOKEN, f.wall(), 1);
+        f.probe = Some(d.clone());
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        let sent = f.chan.borrow().sent.clone();
+        assert!(f.page.borrow().press_calls.is_empty(), "the helper presses nothing: {:?}", f.page.borrow().press_calls);
+        assert_eq!(f.page.borrow().taps, [(10, 20)], "the user's tap at the portal reached the page");
+        assert_eq!(closed_reason(&sent).as_deref(), Some("run_ended"), "the view stayed open after the sign-in: {sent:?}");
+        assert!(f.seen_do.iter().any(|t| t == MANUAL_DO), "{:?}", f.seen_do);
+        assert_eq!(read_state(&d).unwrap().unwrap().state, State::ConnectedClientStarted);
+        assert!(texts(&d).iter().any(|t| t.starts_with("VPN portal shown")), "{:?}", texts(&d));
+        assert_eq!(f.page.borrow().released, ["f5vpn.exe"]);
+    }
+
+    /// No client within `MANUAL_WAIT` s of the portal: the run fails at the client step, the view ends run_ended, nothing was pressed.
+    #[test]
+    fn manual_mode_gives_the_user_ten_minutes() {
+        let d = scratch("manual-late");
+        std::fs::write(d.root.join("vpn.toml"), MANUAL_CFG).unwrap();
+        let mut f = Fake::new();
+        f.client = None;
+        f.chan.borrow_mut().connects = VecDeque::from([5]);
+        f.chan.borrow_mut().incoming = VecDeque::from([tok_line(5)]);
+        put_token_at(&d.view_token(), TOKEN, f.wall(), 1);
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 5);
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!(s.state, State::Failed);
+        assert!(s.error.unwrap().contains("within 600 s"));
+        assert!(f.page.borrow().press_calls.is_empty());
+        assert_eq!(closed_reason(&f.chan.borrow().sent).as_deref(), Some("run_ended"));
     }
 }

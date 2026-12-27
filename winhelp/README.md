@@ -155,6 +155,10 @@ scheme = "f5-vpn"                                         # the VPN client's lin
 client_exe = "f5vpn.exe"                                  # the client's program name (default f5vpn.exe), matched by name and start time
 signin_origins = ["https://login.example.invalid"]        # https sign-in pages (Okta, say): a password there waits; nothing is pressed there
 ```
+  `button1` and `button2` come both or neither. With neither, the run is in manual mode: the helper presses nothing anywhere. Once the
+  portal's page shows (after any sign-in) the state is `password_needed`, step `portal`, with the text "Signed in: tap the VPN buttons on the
+  UTS page in the live view"; the view stays open on the portal (it still closes on leaving the portal and sign-in origins, after 10 minutes,
+  or when the user closes it), and the run ends when the client's process starts (the view closes `run_ended`) or after 10 minutes.
 - Files, in `%LOCALAPPDATA%\agent-workstation\`: `vpn.toml`, `vpn-token`, `vpn-view-token`, `vpn-state.json`, `vpn-last-start`,
   `vpn-view-pipe` (while a view's channel exists), `vpn-phone-alerts`, `vpn-chrome-marker` (only while a run's scrub is owed), `vpn-profile\` (Chrome's profile for this alone, never the
   normal one). In a `--features test-pages` build only, tests name another folder with `WORKSTATION_HELPER_VPN_DIR` and another lock (and

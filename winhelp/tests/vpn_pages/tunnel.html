@@ -30,6 +30,12 @@ if (m === 'off') {
   setTimeout(() => { rep('probe=popup'); window.open('ms-settings:network'); }, 6000);
   setTimeout(() => rep('probe=done'), 8000);
 } else {
+  if (m === 'manual') {
+    // the user taps these in the live view: fixed places, css x 10..310, y 150..190 and 210..250
+    document.getElementById('t').style.cssText = 'position:fixed;left:10px;top:150px;width:300px;height:40px;font-size:20px';
+    document.getElementById('start').style.cssText = 'position:fixed;left:10px;top:210px';
+    document.querySelector('#start button').style.cssText = 'width:300px;height:40px;font-size:20px';
+  }
   document.getElementById('t').hidden = false;
 }
 // The password is checked for its shape only; the test never sends its text anywhere.

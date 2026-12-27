@@ -84,13 +84,22 @@ struct Env {
 impl Env {
     /// `portal_url` is the page the run opens; the portal's origin is 127.0.0.1's, the sign-in origin is localhost's.
     fn new(name: &str, port: u16, portal_url: &str) -> Env {
+        Env::with_buttons(name, port, portal_url, "button1 = 'Student VPN Tunnel'\nbutton2 = 'Start'\n")
+    }
+
+    /// As `new`, with no button names: manual mode, the user taps in the live view.
+    fn manual(name: &str, port: u16, portal_url: &str) -> Env {
+        Env::with_buttons(name, port, portal_url, "")
+    }
+
+    fn with_buttons(name: &str, port: u16, portal_url: &str, buttons: &str) -> Env {
         let dir = std::env::temp_dir().join(format!("winhelp-vpn-it-{name}-{}", std::process::id()));
         if dir.exists() {
             std::fs::remove_dir_all(&dir).unwrap();
         }
         std::fs::create_dir_all(&dir).unwrap();
         let toml = format!(
-            "chrome = '{}'\nportal_url = '{portal_url}'\nbutton1 = 'Student VPN Tunnel'\nbutton2 = 'Start'\nscheme = '{SCHEME}'\nclient_exe = '{CLIENT}'\nportal_origin = 'http://127.0.0.1:{port}'\nsignin_origins = ['http://localhost:{port}']\n",
+            "chrome = '{}'\nportal_url = '{portal_url}'\n{buttons}scheme = '{SCHEME}'\nclient_exe = '{CLIENT}'\nportal_origin = 'http://127.0.0.1:{port}'\nsignin_origins = ['http://localhost:{port}']\n",
             chrome().display()
         );
         std::fs::write(dir.join("vpn.toml"), toml).unwrap();
@@ -491,6 +500,48 @@ fn scenario_password_view(port: u16, sc: &Scheme) {
     sc.end_clients();
 }
 
+/// Section 8: no button names. The portal shows, the state asks the user to tap, the view stays open, the user taps both buttons in the
+/// view, and the client starts: connected_client_started, the view closed run_ended, the client alive after the worker.
+fn scenario_manual(port: u16, sc: &Scheme) {
+    sc.reset();
+    reports_clear();
+    let e = Env::manual("manual", port, &format!("http://127.0.0.1:{port}/tunnel.html?manual"));
+    let (code, out) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&["password_needed"], 90);
+    assert!(s.contains("\"live\":true") && s.contains("\"step\":\"portal\"") && s.contains("tap the VPN buttons"), "{s}");
+    let mut v = e.view();
+    let frame = v.first_frame();
+    let vw: f64 = report_value("vw").expect("the page reported its width").parse().unwrap();
+    let scale = f64::from(field(&frame, "w")) / vw;
+    // nothing was pressed by the helper: the page has seen no click before the user's tap
+    assert!(!reports().iter().any(|x| x.starts_with("clicked")), "{:?}", reports());
+    // the buttons are at css x 10..310, y 150..190 (tunnel) and 210..250 (start): the user taps the middle of each
+    v.send(&format!("{{\"tap\":[{},{}]}}", (160.0 * scale) as i64, (170.0 * scale) as i64));
+    let t = Instant::now();
+    while !reports().iter().any(|x| x.starts_with("clicked1")) {
+        assert!(t.elapsed() < Duration::from_secs(20), "the first tap did not click: {:?}", reports());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_millis(1500)); // the second button comes 800 ms after the first
+    v.send(&format!("{{\"tap\":[{},{}]}}", (160.0 * scale) as i64, (230.0 * scale) as i64));
+    let mut kept = None;
+    let reason = v.until_closed(90, &mut kept);
+    assert_eq!(reason, "run_ended", "the view stays open at the portal until the client starts");
+    let s = e.wait_state(&["connected_client_started"], 120);
+    assert!(s.contains("\"live\":false") && s.contains("\"error\":null"), "{s}");
+    assert!(reports().iter().any(|x| x.starts_with("clicked2")), "{:?}", reports());
+    assert!(sc.opened().contains(&format!("{SCHEME}://vpn.test/?from=portal")), "the handler ran: {:?}", sc.opened());
+    wait_no_workers(60);
+    std::thread::sleep(Duration::from_secs(5));
+    let (roots, _, _) = tree(&e);
+    println!("manual: {} stand-in client(s) alive after the worker, {} Chrome process(es)", sc.clients(), roots.len());
+    assert_eq!(sc.clients(), 1, "the client did not outlive the worker");
+    assert!(roots.is_empty(), "Chrome processes of the run are left: {roots:?}");
+    println!("SCENARIO manual: ok ({s})");
+    sc.end_clients();
+}
+
 fn scenario_other_origin(port: u16, sc: &Scheme) {
     sc.reset();
     reports_clear();
@@ -813,7 +864,7 @@ fn real_chrome_headless_plain_flow() {
     let port = serve();
     let key = format!(r"HKCU\Software\Classes\{SCHEME}");
     let sc = Scheme::register(&std::env::temp_dir().join(format!("winhelp-vpn-it-shared-{}", std::process::id())));
-    let all: [(&str, Scenario); 9] = [("full", scenario_full), ("password", scenario_password_view), ("other", scenario_other_origin), ("frame", scenario_frame_launch), ("junction", scenario_junction), ("kill", scenario_kill_worker), ("squat", scenario_squatter), ("probe", scenario_probes), ("nolog", scenario_nolog)];
+    let all: [(&str, Scenario); 10] = [("full", scenario_full), ("manual", scenario_manual), ("password", scenario_password_view), ("other", scenario_other_origin), ("frame", scenario_frame_launch), ("junction", scenario_junction), ("kill", scenario_kill_worker), ("squat", scenario_squatter), ("probe", scenario_probes), ("nolog", scenario_nolog)];
     for (name, f) in all {
         if only.is_empty() || only == name {
             f(port, &sc);
