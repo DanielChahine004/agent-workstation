@@ -920,7 +920,7 @@ pub fn cmd_agent(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     }
     let max_steps = usize::try_from(p.int("max_steps").unwrap_or(30)).map_err(|_| Fail::Msg("job agent: --max-steps must be 0 or more".into()))?; // fallback: 30 model calls per message
     let a = crate::agents::local_agent::Args { name, cwd, endpoint, model, task, once: p.flag("once"), max_steps };
-    crate::agents::local_agent::run(&a, &crate::agents::provider::local_home(ctx.state.dir())).map_err(|e| Fail::Msg(format!("job agent: {e}")))?;
+    crate::agents::local_agent::run(&a, ctx.state.dir()).map_err(|e| Fail::Msg(format!("job agent: {e}")))?;
     Ok(0)
 }
 

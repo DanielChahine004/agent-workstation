@@ -1,7 +1,7 @@
 usage: job agent [-h] --endpoint URL --model NAME [--name NAME] [--cwd DIR] [--once] [--max-steps N] TASK...
 
 Runs an agent on a model behind an OpenAI-style chat endpoint (LM Studio, Ollama, llama.cpp,
-OpenAI, DeepSeek). It has four tools: Read, Write, Bash (2 minute limit) and AskUserQuestion.
+OpenAI, DeepSeek). It has five tools: Read, Write, Bash (2 minute limit), AskUserQuestion and SendMessage (as `job tell`).
 The session shows on the Map like a Claude Code session; its questions reach the phone; the
 dashboard's messages reach it between turns; its tokens count on the usage gauge at no plan share.
 Only POST /api/voice-question/ID/answer answers its question (the page has no button for it

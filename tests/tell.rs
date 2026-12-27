@@ -528,3 +528,110 @@ fn a_tell_reaches_the_exact_title_not_its_retired_namesake() {
     assert!(f.request(&id)["why"].as_str().unwrap().contains("did you mean: Net mender (retired 25 Dec)"), "{}", f.request(&id));
     assert_eq!(f.calls().len(), 1);
 }
+
+/// A chat endpoint that answers each request with the next canned message.
+fn model(answers: Vec<Value>) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for a in answers {
+            let (mut c, _) = l.accept().unwrap();
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let mut len = 0;
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                if h == "\r\n" {
+                    break;
+                }
+                if let Some(v) = h.to_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+            }
+            r.read_exact(&mut vec![0; len]).unwrap();
+            let body = json!({"choices": [{"message": a}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}}).to_string();
+            write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    url
+}
+
+impl Fx {
+    /// `job agent --once` named Scout, its model calling `SendMessage` once per `(to, text)` while a dashboard passes the tells.
+    /// Returns the transcript's tool calls and their results `(text, is_error)`.
+    fn agent_sends(&self, sends: &[(&str, &str)]) -> (Vec<Value>, Vec<(String, bool)>) {
+        let mut answers: Vec<Value> = sends.iter().enumerate().map(|(i, (to, text))| {
+            let args = json!({"to": to, "text": text}).to_string();
+            json!({"role": "assistant", "content": "", "tool_calls": [{"id": format!("s{i}"), "type": "function", "function": {"name": "SendMessage", "arguments": args}}]})
+        }).collect();
+        answers.push(json!({"role": "assistant", "content": "Done."}));
+        let url = model(answers);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let o = std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    if self.dir.join("state/tell").is_dir() {
+                        tell::pass(&self.app, T0).unwrap();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            });
+            let o = self.job(&["agent", "--endpoint", &url, "--model", "lfm", "--name", "Scout", "--once", "send it"], &[("JOB_TELL_WAIT_S", "20")]);
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            o
+        });
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert!(self.app.nudge.wait_sent(20.0), "the send did not end");
+        let projects = self.dir.join("state/agents/local/projects");
+        let folder = std::fs::read_dir(projects).unwrap().next().unwrap().unwrap().path();
+        let file = std::fs::read_dir(folder).unwrap().next().unwrap().unwrap().path();
+        let blocks: Vec<Value> = std::fs::read_to_string(file).unwrap().lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .flat_map(|l| l["message"]["content"].as_array().cloned().unwrap_or_default())
+            .collect();
+        let calls = blocks.iter().filter(|b| b["type"] == "tool_use").cloned().collect();
+        let results = blocks.iter().filter(|b| b["type"] == "tool_result").map(|b| (b["content"].as_str().unwrap().to_string(), b["is_error"].as_bool().unwrap())).collect();
+        (calls, results)
+    }
+}
+
+#[test]
+fn a_local_agents_send_message_tool_delivers_one_tell_under_its_name() {
+    let f = fx("agent_send");
+    let (calls, results) = f.agent_sends(&[("Local", "what is 2+2?")]);
+    let m = f.inbox();
+    assert_eq!(m.len(), 1, "{results:?}");
+    assert_eq!((m[0]["from"].as_str(), m[0]["kind"].as_str(), m[0]["text"].as_str()), (Some("Scout"), Some("tell"), Some("what is 2+2?")));
+    assert_eq!(std::fs::read_dir(f.dir.join("state/tell")).unwrap().count(), 1, "one tell record");
+    assert_eq!(calls, [json!({"type": "tool_use", "id": "s0", "name": "SendMessage", "input": {"to": "Local", "text": "what is 2+2?"}})]);
+    assert_eq!(results, [("sent to Local".to_string(), false)]);
+    assert!(f.calls().is_empty(), "no delivery run for a local session");
+}
+
+#[test]
+fn a_local_agents_send_message_to_a_claude_session_carries_the_from_agent_mark() {
+    let f = fx("agent_claude");
+    let want = "Message from the session \"Scout\" (an agent, not the user), sent with job tell; reply with job tell \"Scout\" TEXT:\nwhat is 2+2?";
+    *f.rec.answer.lock().unwrap() = Box::new(move |g| {
+        assert!(send(g, "Alpha", want), "the guard allows the approved send");
+        Run::Done(0, "SENT Alpha\n".into())
+    });
+    let (_, results) = f.agent_sends(&[("Alpha", "what is 2+2?")]);
+    assert_eq!(results, [("sent to Alpha".to_string(), false)]);
+    assert_eq!(f.calls().len(), 1);
+    assert!(f.calls()[0].1.contains(want), "{}", f.calls()[0].1);
+}
+
+#[test]
+fn a_local_agents_send_message_to_no_one_sends_nothing_and_lists_the_names() {
+    let f = fx("agent_unknown");
+    let long = "a".repeat(NUDGE_TEXT_MAX + 1);
+    let (_, results) = f.agent_sends(&[("Zed", "x"), ("build", "x"), ("Alpha", &long)]);
+    let want = ["open: Alpha, Builder one, Builder two, Local", "did you mean: Builder one, Builder two", "the limit is 4000"];
+    assert_eq!(results.len(), 3, "{results:?}");
+    for ((text, is_error), want) in results.iter().zip(want) {
+        assert!(*is_error && text.contains("not sent") && text.contains(want), "{text}");
+    }
+    assert!(f.calls().is_empty() && f.inbox().is_empty());
+}

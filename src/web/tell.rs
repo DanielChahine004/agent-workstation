@@ -1,5 +1,6 @@
-//! `job tell` on the server side: one request file per message in `state/tell/<id>.json`, `{"id","t","from","to","text","state"}`
-//! with `state` queued -> sending -> sent | failed (`why`). The CLI (`cli::tell`) writes it queued; a thread of the dashboard
+//! `job tell`: one request file per message in `state/tell/<id>.json`, `{"id","t","from","to","text","state"}`
+//! with `state` queued -> sending -> sent | failed (`why`). A sender (`cli::tell`, a local agent's `SendMessage`) writes it with
+//! [`queue`] and reads its fate with [`outcome`]; a thread of the dashboard
 //! claims it, finds the open session `to` names, and delivers: a local-model session through its inbox (`agents::provider`), a
 //! Claude session through one guarded delivery run (`nudge::send_tell`). Finished requests are removed after 7 days, queued ones
 //! expire after 30 minutes. The folder is a file of this account: a process of the same user can forge a request (out of scope).
@@ -7,12 +8,12 @@
 use super::nudge::{self, Side};
 use super::{connector, App};
 use crate::agents::provider;
-use crate::core::state::{is_shadow, remove_file, write_atomic, Mode};
-use crate::core::when;
+use crate::core::state::{create_dir_all, is_shadow, remove_file, write_atomic, Mode};
+use crate::core::{random, when};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PASS_S: f64 = 2.0;
 const KEEP_S: f64 = 7.0 * 86400.0;
@@ -46,6 +47,65 @@ pub fn refusal(from: &str, text: &str) -> Option<String> {
     }
     // the same limits as every other message of the dashboard; the sender goes into the same delivery prompt
     nudge::bad_text(text).or_else(|| nudge::bad_text(from)).map(|(_, v)| v["why"].as_str().expect("a refusal has a reason").to_string())
+}
+
+/// How long a sender waits for the outcome, unless `JOB_TELL_WAIT_S` says otherwise.
+const WAIT_S: u64 = 180;
+
+/// How long this process's senders wait for an outcome.
+pub fn wait() -> Result<Duration, String> {
+    let s = match crate::core::config::real_env("JOB_TELL_WAIT_S") {
+        Some(v) => v.parse::<u64>().map_err(|e| format!("JOB_TELL_WAIT_S={v}: {e}"))?,
+        None => WAIT_S,
+    };
+    Ok(Duration::from_secs(s))
+}
+
+/// Queues one message for the dashboard, or says why it may not be sent. Returns the request's id and file.
+pub fn queue(state_dir: &Path, from: &str, to: &str, text: &str) -> Result<(String, PathBuf), String> {
+    if let Some(why) = refusal(from, text) {
+        return Err(why);
+    }
+    let mut b = [0u8; 6];
+    random::fill(&mut b).map_err(|e| format!("cannot read random bytes: {e}"))?;
+    let id: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let d = dir(state_dir);
+    create_dir_all(&d).map_err(|e| e.to_string())?;
+    let path = d.join(format!("{id}.json"));
+    save(&path, &json!({"id": id, "t": when::now(), "from": from, "to": to, "text": text, "state": "queued"}))?;
+    Ok((id, path))
+}
+
+/// What became of a queued message by the end of the wait.
+pub enum Outcome {
+    /// Delivered; the receiver's title, if the server wrote one.
+    Sent(Option<String>),
+    /// Not delivered, with the reason.
+    Failed(String),
+    /// Not known yet; the line says whether it is still queued or being sent, and where the outcome will be.
+    Pending(String),
+}
+
+/// Waits up to `wait` for the request at `path` to be sent or failed.
+pub fn outcome(path: &Path, wait: Duration) -> Result<Outcome, String> {
+    let t0 = Instant::now();
+    loop {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let r: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        match r["state"].as_str() {
+            Some("sent") => return Ok(Outcome::Sent(r["title"].as_str().map(String::from))),
+            Some("failed") => return Ok(Outcome::Failed(r["why"].as_str().unwrap_or("no reason was recorded").to_string())), // fallback: a failure with no reason says so
+            state if t0.elapsed() >= wait => {
+                let s = wait.as_secs();
+                return Ok(Outcome::Pending(if state == Some("sending") {
+                    format!("the delivery is still running after {s} s; its outcome will be written to {}", path.display())
+                } else {
+                    format!("no dashboard answered in {s} s; the request stays queued at {}", path.display())
+                }));
+            }
+            _ => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
 }
 
 fn save(path: &Path, rec: &Value) -> Result<(), String> {

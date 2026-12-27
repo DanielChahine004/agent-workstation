@@ -3,11 +3,12 @@
 //! an inbox it reads between turns. So the Map shows it, its questions reach the phone, its tokens reach the ledger, and the
 //! dashboard's messages reach it, with the code those use for Claude.
 //!
-//! Flow: task -> model -> tool calls (Read, Write, Bash, AskUserQuestion) -> results -> model ... -> an answer with no tool call ->
+//! Flow: task -> model -> tool calls (Read, Write, Bash, AskUserQuestion, SendMessage) -> results -> model ... -> an answer with no tool call ->
 //! idle until the inbox has a message -> model ...
 
 use super::provider;
 use crate::core::error::{Error, Result};
+use crate::web::tell;
 use serde_json::{json, Value};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -64,11 +65,12 @@ fn tools() -> Value {
         f("Write", "Write a text file, replacing it.", json!({"file_path": {"type": "string"}, "content": {"type": "string"}}), &["file_path", "content"]),
         f("Bash", "Run a shell command in the working folder (2 minute limit); start longer runs with `job run`.", json!({"command": {"type": "string"}}), &["command"]),
         f("AskUserQuestion", "Ask the user one question and wait for the answer.", json!({"question": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}}}), &["question", "options"]),
+        f("SendMessage", "Send a message to another agent session, by its name or id.", json!({"to": {"type": "string"}, "text": {"type": "string"}}), &["to", "text"]),
     ])
 }
 
 fn system_prompt(cwd: &Path) -> String {
-    format!("You are an agent working in the folder {}. Use the tools to do the task. Ask the user only when you cannot go on without an answer. When the task is done, answer in one or two sentences with no tool call. You can message other agents with the shell command `job tell NAME TEXT`; messages to you arrive between turns.", cwd.display())
+    format!("You are an agent working in the folder {}. Use the tools to do the task. Ask the user only when you cannot go on without an answer. When the task is done, answer in one or two sentences with no tool call. To message another agent or session, use the SendMessage tool; messages to you, replies included, arrive between turns.", cwd.display())
 }
 
 fn stamp() -> String {
@@ -249,7 +251,7 @@ fn resolve(cwd: &Path, p: &str) -> PathBuf {
 }
 
 /// Runs one tool. `Ok(text)` is the result; `Err(text)` a result the model is told is an error.
-fn run_tool(s: &mut Session, cwd: &Path, id: &str, name: &str, input: &Value) -> std::result::Result<String, String> {
+fn run_tool(s: &mut Session, state: &Path, cwd: &Path, id: &str, name: &str, input: &Value) -> std::result::Result<String, String> {
     let arg = |k: &str| input[k].as_str().ok_or_else(|| format!("{name}: `{k}` is missing or not text"));
     match name {
         "Read" => {
@@ -280,6 +282,18 @@ fn run_tool(s: &mut Session, cwd: &Path, id: &str, name: &str, input: &Value) ->
             s.set_status("busy").map_err(|e| e.to_string())?;
             Ok(format!("The user answered: {answer}"))
         }
+        "SendMessage" => {
+            // `job tell`'s own queue and wait (`web::tell`), under this session's name
+            let (to, text) = (arg("to")?, arg("text")?);
+            let not_sent = |why: String| format!("SendMessage: not sent: {why}");
+            let wait = tell::wait().map_err(not_sent)?;
+            let (_, path) = tell::queue(state, s.reg["name"].as_str().expect("the session's name"), to, text).map_err(not_sent)?;
+            match tell::outcome(&path, wait).map_err(|e| format!("SendMessage: {e}"))? {
+                tell::Outcome::Sent(title) => Ok(format!("sent to {}", title.as_deref().unwrap_or(to))), // fallback: the name asked for, if the server wrote no title
+                tell::Outcome::Failed(why) => Err(not_sent(why)),
+                tell::Outcome::Pending(line) => Err(format!("SendMessage: not confirmed: {line}")),
+            }
+        }
         _ => Err(format!("there is no tool named {name}")),
     }
 }
@@ -296,7 +310,7 @@ fn tool_use_block(id: &str, name: &str, input: &Value) -> Value {
 }
 
 /// Runs the model until it answers with no tool call. Returns that answer.
-fn turn(a: &Args, s: &mut Session, messages: &mut Vec<Value>) -> Result<String> {
+fn turn(a: &Args, state: &Path, s: &mut Session, messages: &mut Vec<Value>) -> Result<String> {
     for _ in 0..a.max_steps {
         for m in s.inbox_new()? {
             s.user_text(&m)?;
@@ -326,7 +340,7 @@ fn turn(a: &Args, s: &mut Session, messages: &mut Vec<Value>) -> Result<String> 
             return Ok(text);
         }
         for (id, name, input) in parsed {
-            let r = input.and_then(|i| run_tool(s, &a.cwd, &id, &name, &i));
+            let r = input.and_then(|i| run_tool(s, state, &a.cwd, &id, &name, &i));
             let (out, bad) = match r {
                 Ok(t) => (t, false),
                 Err(t) => (t, true),
@@ -339,13 +353,13 @@ fn turn(a: &Args, s: &mut Session, messages: &mut Vec<Value>) -> Result<String> 
 }
 
 /// The loop. Ends after the first answer with `once`, else on SIGTERM (the registry entry then stays until the Map sees the pid gone).
-pub fn run(a: &Args, home: &Path) -> Result<()> {
-    let mut s = Session::create(home, &a.name, &a.cwd)?;
+pub fn run(a: &Args, state: &Path) -> Result<()> {
+    let mut s = Session::create(&provider::local_home(state), &a.name, &a.cwd)?;
     eprintln!("job agent: session {} ({}), model {} at {}", s.sid, a.name, a.model, a.endpoint);
     let mut messages = vec![json!({"role": "system", "content": system_prompt(&a.cwd)}), json!({"role": "user", "content": a.task})];
     s.user_text(&a.task)?;
     loop {
-        let r = turn(a, &mut s, &mut messages);
+        let r = turn(a, state, &mut s, &mut messages);
         if let Err(e) = &r {
             // the failure is the session's last line, so the Map and the next message see it; the session stays for a retry
             eprintln!("job agent: {e}");
@@ -415,7 +429,7 @@ mod tests {
     #[test]
     fn the_agent_edits_a_file_with_tools_and_writes_a_transcript_the_map_and_ledger_read() {
         let d = crate::core::testutil::scratch("local_agent_edit");
-        let (cwd, home) = (d.join("proj"), d.join("home"));
+        let (cwd, home) = (d.join("proj"), provider::local_home(&d));
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::write(cwd.join("notes.txt"), "one\n").unwrap();
         let (url, rx) = stub(vec![
@@ -424,7 +438,7 @@ mod tests {
             json!({"role": "assistant", "content": "Added the line two."}),
         ]);
         let a = Args { name: "notes".into(), cwd: cwd.clone(), endpoint: url, model: "lfm".into(), task: "add a line two to notes.txt".into(), once: true, max_steps: 5 };
-        run(&a, &home).unwrap();
+        run(&a, &d).unwrap();
         assert_eq!(std::fs::read_to_string(cwd.join("notes.txt")).unwrap(), "one\ntwo\n");
         let reqs: Vec<Value> = rx.try_iter().collect();
         assert_eq!(reqs.len(), 3);
@@ -448,14 +462,14 @@ mod tests {
     #[test]
     fn a_question_waits_in_the_waiting_state_until_the_inbox_answers_it() {
         let d = crate::core::testutil::scratch("local_agent_ask");
-        let (cwd, home) = (d.join("proj"), d.join("home"));
+        let (cwd, home) = (d.join("proj"), provider::local_home(&d));
         std::fs::create_dir_all(&cwd).unwrap();
         let (url, rx) = stub(vec![
             json!({"role": "assistant", "content": "", "tool_calls": [call("q1", "AskUserQuestion", json!({"question": "Which colour?", "options": ["red", "blue"]}))]}),
             json!({"role": "assistant", "content": "Blue it is."}),
         ]);
         let a = Args { name: "ask".into(), cwd, endpoint: url, model: "lfm".into(), task: "pick a colour".into(), once: true, max_steps: 5 };
-        let h2 = home.clone();
+        let h2 = d.clone();
         let t = std::thread::spawn(move || run(&a, &h2));
         let reg = home.join("sessions").join(format!("{}.json", std::process::id()));
         let t0 = std::time::Instant::now();
@@ -481,7 +495,7 @@ mod tests {
     #[test]
     fn only_the_answer_to_the_waiting_question_answers_it() {
         let d = crate::core::testutil::scratch("local_agent_tell");
-        let (cwd, home) = (d.join("proj"), d.join("home"));
+        let (cwd, home) = (d.join("proj"), provider::local_home(&d));
         std::fs::create_dir_all(&cwd).unwrap();
         let (url, rx) = stub(vec![
             json!({"role": "assistant", "content": "", "tool_calls": [call("q1", "AskUserQuestion", json!({"question": "Delete it?", "options": ["yes", "no"]}))]}),
@@ -489,7 +503,7 @@ mod tests {
             json!({"role": "assistant", "content": "Kept."}),
         ]);
         let a = Args { name: "worker".into(), cwd, endpoint: url, model: "lfm".into(), task: "tidy".into(), once: true, max_steps: 5 };
-        let h2 = home.clone();
+        let h2 = d.clone();
         let t = std::thread::spawn(move || run(&a, &h2));
         let reg = home.join("sessions").join(format!("{}.json", std::process::id()));
         let t0 = std::time::Instant::now();
@@ -518,16 +532,16 @@ mod tests {
         assert_eq!(tools, ["The user answered: no", "worker"], "and its shell sends under the session's name");
         let users: Vec<&str> = messages.iter().filter(|m| m["role"] == "user").map(|m| m["content"].as_str().unwrap()).collect();
         assert_eq!(users, ["tidy", "Nudge from the user: go on.", "Message from the session \"Alpha\" (an agent, not the user), sent with job tell; reply with job tell \"Alpha\" TEXT:\nyes, delete it", "An answer to an earlier question, not to any now open: yes"]);
-        assert!(system_prompt(&d).contains("job tell NAME TEXT"));
+        assert!(system_prompt(&d).contains("use the SendMessage tool"));
     }
 
     #[test]
     fn an_endpoint_that_fails_is_reported_and_the_session_says_so() {
         let d = crate::core::testutil::scratch("local_agent_fail");
-        let (cwd, home) = (d.join("proj"), d.join("home"));
+        let (cwd, home) = (d.join("proj"), provider::local_home(&d));
         std::fs::create_dir_all(&cwd).unwrap();
         let a = Args { name: "down".into(), cwd, endpoint: "http://127.0.0.1:9/v1".into(), model: "lfm".into(), task: "x".into(), once: true, max_steps: 5 };
-        let e = run(&a, &home).unwrap_err().to_string();
+        let e = run(&a, &d).unwrap_err().to_string();
         assert!(e.contains("127.0.0.1:9/v1/chat/completions"), "{e}");
         let f = std::fs::read_dir(std::fs::read_dir(home.join("projects")).unwrap().next().unwrap().unwrap().path()).unwrap().next().unwrap().unwrap().path();
         assert!(std::fs::read_to_string(f).unwrap().contains("Failed: "));
