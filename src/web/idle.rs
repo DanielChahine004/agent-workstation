@@ -1,9 +1,10 @@
 //! The idle runner's decision and the `auto_held` block of the status (job.py `IdleRunner.step`, 713-880): what the page shows
-//! about held jobs that start when the PC has been idle for an hour. This module only decides and describes; starting the
-//! chosen job belongs to the server loop (`Decision::start`).
+//! about held jobs that start when the PC has been idle for an hour, and this PC's GPU jobs chained after another run, which
+//! start when that run is done. This module only decides and describes; starting the chosen job belongs to the server loop
+//! (`Decision::start`).
 
 use super::labels::nice_job;
-use crate::cli::held::{dead_dep, held_blocked, needs_ok, AutoHeld};
+use crate::cli::held::{chained_gpu, dead_dep, held_blocked, needs_ok, AutoHeld};
 use crate::core::record::JobRecord;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -95,6 +96,17 @@ fn eligible(j: &JobRecord, by: &ById, get: &dyn Fn(&str) -> Option<JobRecord>, t
     true
 }
 
+/// Whether this held job's turn has come: a chained GPU job of this PC that needs no OK, every `--after` job of which is done.
+/// It starts without the idle hour; the GPU lock and the CPU memory limit (`run::gpuauto`) still hold it in the runner.
+fn turn_come(j: &JobRecord, get: &dyn Fn(&str) -> Option<JobRecord>, tried: &HashSet<String>) -> bool {
+    chained_gpu(j)
+        && !needs_ok(j)
+        && !truthy(j.get("blocked"))
+        && !tried.contains(j.id())
+        // fallback: a job with no dependencies or no rush time has none
+        && j.after().unwrap_or_default().iter().all(|d| get(d).is_some_and(|x| x.state() == "done"))
+}
+
 impl IdleRunner {
     pub fn new(now: f64) -> Self {
         IdleRunner { last_busy: now, last_t: None, idle_ok: false, auto_seen: -1e18, tried: HashSet::new(), starting: false, fin: 0.0 }
@@ -121,7 +133,8 @@ impl IdleRunner {
         let mut rush = on && ah.rush_until.unwrap_or(0.0) > now;
         let by: ById = jobs.iter().map(|j| (j.id(), j)).collect();
         let live: Vec<&JobRecord> = jobs.iter().filter(|j| j.is_live()).collect();
-        let mine: Vec<&JobRecord> = live.iter().copied().filter(|j| truthy(j.get("auto_started"))).collect();
+        // a chained GPU job started on its turn, not because the PC was idle: it counts as any other running job
+        let mine: Vec<&JobRecord> = live.iter().copied().filter(|j| truthy(j.get("auto_started")) && !chained_gpu(j)).collect();
         if !mine.is_empty() {
             self.auto_seen = now;
         }
@@ -151,6 +164,7 @@ impl IdleRunner {
         held.sort_by(|a, b| a.submitted().total_cmp(&b.submitted()));
         let lanes: Vec<bool> = mine.iter().map(|x| x.bool("gpu") == Some(true)).collect();
         let cand = held.iter().copied().find(|j| eligible(j, &by, get, &self.tried, &[]) && !lanes.contains(&gpu_chain(j, &by, &[])));
+        let turn = held.iter().copied().find(|j| on && turn_come(j, get, &self.tried));
         let n_ok = held.iter().filter(|j| needs_ok(j)).count();
         let blocked: Vec<&str> = held.iter().filter(|j| held_blocked(j, get).is_some()).map(|j| j.id()).collect();
         let n_bl = blocked.len();
@@ -167,6 +181,8 @@ impl IdleRunner {
             "Off: held jobs only start when you press Start.".to_string()
         } else if self.starting {
             "Starting a held job.".to_string()
+        } else if let Some(t) = turn {
+            format!("Starting {}: the run it waits for is done.", nm(t))
         } else if !mine.is_empty() && (cand.is_none() || wait) {
             format!("Running {}, started because the PC was idle. The next held job waits until it ends.", nm(mine[0]))
         } else if !mine.is_empty() {
@@ -205,16 +221,17 @@ impl IdleRunner {
             "on": on,
             "idle_since": if busy_why.is_some() { Value::Null } else { json!(self.last_busy) },
             "idle_for_s": idle_for.round_ties_even() as i64,
-            "next": cand.map(|c| c.id()),
-            "next_name": cand.map(nm),
+            "next": turn.or(cand).map(|c| c.id()),
+            "next_name": turn.or(cand).map(nm),
             "reason": reason,
             "rush": rush,
             "n_needs_ok": n_ok,
             "n_blocked": n_bl,
             "n_waiting": n_wait,
-            "starts_at": if on && cand.is_some() && busy_why.is_none() && !rush { json!(self.last_busy + IDLE_S) } else { Value::Null },
+            "starts_at": if on && turn.is_none() && cand.is_some() && busy_why.is_none() && !rush { json!(self.last_busy + IDLE_S) } else { Value::Null },
         });
-        let start = cand.filter(|_| on && !wait && !self.starting && now >= self.fin).map(|c| (c.id().to_string(), rush));
+        let after_idle = cand.filter(|_| on && !wait).map(|c| (c.id().to_string(), rush));
+        let start = turn.map(|t| (t.id().to_string(), false)).or(after_idle).filter(|_| !self.starting && now >= self.fin);
         if let Some((id, _)) = &start {
             self.tried.insert(id.clone());
             self.starting = true;
@@ -367,6 +384,68 @@ mod tests {
         let jobs = [rec(r#"{"id":"g","state":"held","submitted":1,"needs_ok":false,"gpu":true}"#)];
         let mut r = IdleRunner::new(0.0);
         assert_eq!(run(&mut r, 5.0, &ah(true, None), &jobs, 0.0).block["next"], "g");
+    }
+
+    fn chained(dep_state: &str, job: &str) -> Vec<JobRecord> {
+        vec![rec(&format!(r#"{{"id":"d","state":"{dep_state}","name":"prep.py","submitted":0}}"#)), rec(job)]
+    }
+
+    const GPU_AFTER: &str = r#"{"id":"g","state":"held","submitted":1,"needs_ok":false,"gpu":true,"after":["d"],"name":"train.py"}"#;
+
+    // Expected from the user's answer: "start when its turn comes" = the predecessor is done, whatever else runs.
+    #[test]
+    fn a_chained_local_gpu_job_starts_at_its_predecessors_end_with_the_pc_busy() {
+        let mut jobs = chained("done", GPU_AFTER);
+        jobs.push(rec(r#"{"id":"u","state":"running","name":"other.py","submitted":0}"#));
+        let mut r = IdleRunner::new(0.0);
+        let d = run(&mut r, 5.0, &ah(true, None), &jobs, 90.0);
+        assert_eq!(d.start, Some(("g".to_string(), false)));
+        assert_eq!(d.block["next"], "g");
+        assert_eq!(d.block["reason"], "Starting train: the run it waits for is done.");
+        assert_eq!(d.block["starts_at"], Value::Null);
+    }
+
+    #[test]
+    fn a_chained_local_gpu_job_does_not_start_before_its_predecessor_ends_or_with_the_switch_off() {
+        let mut r = IdleRunner::new(0.0);
+        assert!(run(&mut r, 5.0, &ah(true, None), &chained("running", GPU_AFTER), 90.0).start.is_none());
+        assert!(run(&mut r, 6.0, &ah(false, None), &chained("done", GPU_AFTER), 90.0).start.is_none());
+    }
+
+    #[test]
+    fn unchained_non_gpu_and_shared_jobs_still_wait_for_the_idle_hour_or_the_ok() {
+        for job in [
+            r#"{"id":"g","state":"held","submitted":1,"needs_ok":false,"gpu":true}"#,
+            r#"{"id":"g","state":"held","submitted":1,"needs_ok":false,"after":["d"]}"#,
+            r#"{"id":"g","state":"held","submitted":1,"needs_ok":false,"gpu":true,"after":["d"],"on":"m"}"#,
+            r#"{"id":"g","state":"held","submitted":1,"needs_ok":true,"gpu":true,"after":["d"]}"#,
+        ] {
+            let mut r = IdleRunner::new(0.0);
+            assert!(run(&mut r, 5.0, &ah(true, None), &chained("done", job), 90.0).start.is_none(), "{job}");
+        }
+    }
+
+    #[test]
+    fn a_chained_gpu_job_whose_predecessor_failed_or_was_stopped_is_blocked() {
+        for dep in ["failed", "stopped"] {
+            let mut r = IdleRunner::new(0.0);
+            let d = run(&mut r, 5.0, &ah(true, None), &chained(dep, GPU_AFTER), 0.0);
+            assert!(d.start.is_none(), "{dep}");
+            assert_eq!(d.block["n_blocked"], 1, "{dep}");
+        }
+    }
+
+    // Its load is a real run's, not the idle runner's: an unchained held job does not count that time as idle.
+    #[test]
+    fn a_running_chained_gpu_job_counts_as_the_pc_being_busy() {
+        let jobs = [
+            rec(r#"{"id":"g","state":"running","submitted":1,"gpu":true,"after":["d"],"auto_started":true}"#),
+            rec(r#"{"id":"h","state":"held","submitted":2,"needs_ok":false}"#),
+        ];
+        let mut r = IdleRunner::new(0.0);
+        let d = run(&mut r, 5.0, &ah(true, None), &jobs, 0.0);
+        assert_eq!(d.block["idle_since"], Value::Null);
+        assert!(d.start.is_none());
     }
 
     #[test]

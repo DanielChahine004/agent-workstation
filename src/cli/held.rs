@@ -37,6 +37,11 @@ fn uses_shared_gpu(rec: &JobRecord) -> bool {
     rec.bool("on_gpu") == Some(true) || (uses_gpu(rec) && rec.str("on").is_some_and(|o| !o.is_empty()))
 }
 
+/// A GPU job of this PC that waits for other runs (`--after`).
+pub fn chained_gpu(rec: &JobRecord) -> bool {
+    rec.bool("gpu") == Some(true) && !uses_shared_gpu(rec) && !after_of(rec).is_empty()
+}
+
 /// A held job needs the user's OK unless its flag says false; a run on a shared machine's GPU always does.
 pub fn needs_ok(rec: &JobRecord) -> bool {
     uses_shared_gpu(rec) || rec.contains(crate::cmdcard::desk::KEY) || rec.get("needs_ok").is_none_or(truthy)
@@ -769,7 +774,8 @@ pub fn set_needs_ok(ctx: &Ctx, id: &str, value: bool) -> Res<(bool, String)> {
     }
     rec.set("needs_ok", value);
     ctx.state.write_job(&g, &mut rec)?;
-    Ok((true, format!("{id} {}", if value { "needs your OK before it starts" } else { "may start by itself when the PC is idle" })))
+    let when = if chained_gpu(&rec) { "when the run it waits for is done" } else { "when the PC is idle" };
+    Ok((true, format!("{id} {}", if value { "needs your OK before it starts".to_string() } else { format!("may start by itself {when}") })))
 }
 
 /// The switch of the idle runner, `state/auto_held.json`.

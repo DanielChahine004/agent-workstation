@@ -2148,6 +2148,34 @@ mod tests {
         assert_eq!(f.rec(A).state(), "done");
     }
 
+    /// The whole path of a held GPU job chained after a run that is done: the idle runner's decision (PC busy), its start, then
+    /// the runner's wait for CPU memory (18 GiB held, the limit is 12) and the run once it drops.
+    #[test]
+    fn gpu_job_after_a_done_run_starts_on_its_turn_and_still_waits_for_cpu_memory() {
+        use crate::web::idle::{IdleRunner, Load};
+        let f = std::sync::Arc::new(fx("exec_gpu_turn_mem"));
+        cpu_job(&f, B, "/cpu/b", 18 << 30);
+        f.submit(C, "true", json!({"state": "done"}));
+        f.submit(A, "echo gpu", json!({"state": "held", "gpu": true, "needs_ok": false, "after": [C]}));
+        let jobs = [f.rec(A), f.rec(B), f.rec(C)];
+        let ah = crate::cli::held::AutoHeld { on: true, by: None, t: None, rush_until: None };
+        let load = Load { cpu_busy: 90.0, gpu_util: None, gpu_unreadable: false };
+        let d = IdleRunner::new(0.0).step(5.0, &ah, &jobs, &load, &|id| f.state.read_job_opt(id).unwrap());
+        assert_eq!(d.start, Some((A.to_string(), false)));
+        // what `start_job_auto` writes on the record it starts (that start needs a real back-end)
+        f.state.update_job(A, |r| {
+            r.set("state", "starting");
+            r.set("auto_started", true);
+        }).unwrap();
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
+        wait_until("A waits or ran", || f.rec(A).str("mem_wait").is_some() || f.rec(A).state() == "done");
+        assert_eq!((f.rec(A).state(), f.rec(A).str("mem_wait")), ("waiting", Some("waits: running jobs hold 18.0 GB, a GPU run starts under 12.0 GB")));
+        f.fake.cg_held.lock().unwrap().insert("/cpu/b".into(), 1 << 30);
+        t.join().unwrap();
+        assert_eq!(f.rec(A).state(), "done");
+    }
+
     #[test]
     fn two_auto_started_gpu_jobs_run_in_turn() {
         let f = std::sync::Arc::new(fx("exec_gpu_auto_turn"));

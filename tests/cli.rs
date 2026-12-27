@@ -596,6 +596,11 @@ fn gpu_auto_ok_and_hold_ok_are_for_this_pcs_gpu_only() {
     assert_eq!(text(&fx.job(&["needs-ok", &a]).stdout), format!("{a} needs your OK before it starts\n"));
     assert_eq!(text(&fx.job(&["hold-ok", &a]).stdout), format!("{a} may start by itself when the PC is idle\n"));
     assert_eq!(record(&fx, &a)["needs_ok"], false);
+    // chained after another run, it says when it will start
+    let (o, b) = fx.run(&["--hold", "--out", "o.txt", "--disk", "1G", "--gpu", "--auto-ok", "--after", &a], &["true"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert_eq!((&record(&fx, &b)["needs_ok"], &record(&fx, &b)["after"]), (&serde_json::json!(false), &serde_json::json!([a])));
+    assert_eq!(text(&fx.job(&["hold-ok", &b]).stdout), format!("{b} may start by itself when the run it waits for is done\n"));
     // the same job on a shared machine: hold-ok is refused, saying why
     let file = fx.state.join("jobs").join(format!("{a}.json"));
     let mut r: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
