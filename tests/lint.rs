@@ -1,4 +1,4 @@
-//! The source lints (silent fallbacks, `:has()` on the page's root) run with `cargo test`, so they cannot be skipped (plan/fault_log.md, "Rust core substituted defaults on errors").
+//! The source lints (silent fallbacks, `:has()` on the page's root, the Map's fade-in rules) run with `cargo test`, so they cannot be skipped (plan/fault_log.md, "Rust core substituted defaults on errors").
 mod common;
 
 use std::path::Path;
@@ -27,6 +27,15 @@ fn winhelp_src_has_no_unannotated_fallback() {
 #[test]
 fn page_css_has_no_has_on_the_root() {
     for script in ["tools/check_root_has.py", "tools/test_check_root_has.py"] {
+        let o = Command::new("python3").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(script)).output().expect("python3 runs");
+        assert!(o.status.success(), "{script}:\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
+}
+
+/// A part inside a Map box or figure with a transition is named in the fade-in rule, and no `.ent *` rule (tools/check_map_fade.py), and the check's own cases.
+#[test]
+fn map_fade_in_rules_cover_every_part() {
+    for script in ["tools/check_map_fade.py", "tools/test_check_map_fade.py"] {
         let o = Command::new("python3").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(script)).output().expect("python3 runs");
         assert!(o.status.success(), "{script}:\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     }

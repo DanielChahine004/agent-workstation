@@ -20,6 +20,7 @@ jobs:
       - run: cargo test --locked --no-fail-fast
       - run: python3 tools/check_fallbacks.py src winhelp/src
       - run: python3 tools/check_root_has.py
+      - run: python3 tools/check_map_fade.py
       - name: the double-click downloads build (Windows .cmd, Mac zip, Linux .deb)
         run: sh installers/build-downloads.sh "${GITHUB_REPOSITORY}" v0.0.0 "$RUNNER_TEMP/downloads"
 
