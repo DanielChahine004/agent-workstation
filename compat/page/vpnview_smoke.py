@@ -20,6 +20,7 @@ from vpnbtn_smoke import exe, nodes
 WIDTH = 390
 HOST = "phone.example.ts.net"
 MARK = "zqTYPED5208zq"          # what the test types
+ASKED = "Chrome asked before opening the VPN client; the link came from https://vpn.example.org. Nothing was opened."
 PIC = b"FRAMEmarker8264"        # a comment inside the picture
 STANDIN = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "vpn_view_standin.py"
 SIGNIN = """<body style="margin:0;font:28px sans-serif;background:#eef;text-align:center">
@@ -283,18 +284,17 @@ def check(pw, job: str, tmp: Path, shots: str | None) -> tuple[list[str], list[s
         pg.goto("about:blank")
         until(pg, lambda: s.received()[-1:] == [{"close": True}], "leaving the page did not close the view", bad, 10)
 
-        # Chrome asked to open the client: the run is over, its words are shown and no view is offered
-        pg.goto(s.url + "/#vpn", wait_until="load")
-        button.wait_for(timeout=60000)
-        run = json.loads((s.d / "status").read_text())
-        (s.d / "status").write_text(json.dumps(dict(run, state="chrome_asked", step=None, do="Open the VPN client on the PC")) + "\n")
-        until(pg, lambda: "Open the VPN client on the PC" in pg.locator("#cl-map").inner_text() and pg.locator("[data-vpnview]").count() == 0, "an ended run: its words and no view button", bad)
-        (s.d / "status").write_text(json.dumps(run) + "\n")
-
         # on the PC itself the view is refused, in words
         pg.goto(f"http://127.0.0.1:{s.port}/#vpn", wait_until="load")
         pg.locator("#cl-map [data-vpnview]").click(timeout=60000)
         until(pg, lambda: state() == "The sign-in page opens only at the dashboard's private network address.", "localhost: not refused in words", bad)
+
+        # Chrome asked to open the client: the run is over, its words are shown and no view is offered
+        pg.goto(s.url + "/#vpn", wait_until="load")
+        button.wait_for(timeout=60000)
+        run = json.loads((s.d / "status").read_text())
+        (s.d / "status").write_text(json.dumps(dict(run, state="chrome_asked", step=None, live=False, do=None, error=ASKED)) + "\n")
+        until(pg, lambda: ASKED in pg.locator("#cl-map").inner_text() and "Failed:" not in pg.locator("#cl-map").inner_text() and pg.locator("[data-vpnview]").count() == 0, "an ended run: its words and no view button", bad)
     finally:
         ctx.close()
         s.stop()

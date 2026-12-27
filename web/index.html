@@ -5533,7 +5533,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       const at = r.handed_over_at ?? r.since, over = rc.due && (Date.now() / 1000 - at > 120 || (v.state === "down" && v.since > at));
       if (!over && !moot) { text = "VPN client started"; button = false; }
     } else if (r && !moot) {
-      if (r.state === "chrome_asked") text = r.do || "Chrome asked to open the VPN client";   // the run is over: Chrome was closed
+      if (r.state === "chrome_asked") text = r.error || r.do || "Chrome asked to open the VPN client";   // the run is over: the helper's words as they are
       else if (r.state === "sign_in_needed") text = `Sign in at the PC: ${r.do || r.error || "the helper gave no instruction"}`;
       else if (r.state === "failed") text = `Failed: ${r.error || r.do || "the helper gave no reason"}`;
       else text = "The helper has no run going";

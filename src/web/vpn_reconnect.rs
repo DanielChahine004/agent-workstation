@@ -40,7 +40,7 @@ pub enum RunState {
     PasswordNeeded,
     WaitingForApproval,
     ConnectedClientStarted,
-    /// The run is over: Chrome asked to open the client and was closed. `do` says what the user does now.
+    /// The run is over: Chrome asked before opening the client, so nothing was opened. `error` says so.
     ChromeAsked,
 }
 

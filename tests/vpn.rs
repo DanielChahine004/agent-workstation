@@ -1011,7 +1011,7 @@ fn the_helpers_last_line_and_a_bad_line_are_named_ends() {
         ("closed:run_ended", "the sign-in run ended"),
         ("closed:refused_input", "the helper refused what was sent"),
         ("closed:closed_by_user", "closed on the page"),
-        ("closed:viewer_stalled", "the helper stopped: the picture was not being received"),
+        ("closed:viewer_stalled", "The view stopped responding and was closed"),
         ("closed:other", "the helper ended the view for a reason this dashboard does not know"),
         ("bad", "the helper sent a line that is not a frame"),
         ("exit", "the helper ended the view (exit 0)"),

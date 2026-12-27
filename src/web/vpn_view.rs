@@ -103,7 +103,7 @@ impl std::fmt::Display for End {
             End::Helper(Closed::LeftSite) => "the window left the sign-in site",
             End::Helper(Closed::Timeout) | End::TimeUp => "the 10 minutes are over",
             End::Helper(Closed::RunEnded) => "the sign-in run ended",
-            End::Helper(Closed::ViewerStalled) => "the helper stopped: the picture was not being received",
+            End::Helper(Closed::ViewerStalled) => "The view stopped responding and was closed",
             End::Helper(Closed::Unknown) => "the helper ended the view for a reason this dashboard does not know",
             End::RunUnread => "the sign-in run could not be read",
             End::Helper(Closed::RefusedInput) => "the helper refused what was sent",
