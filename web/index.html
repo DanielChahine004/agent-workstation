@@ -3308,7 +3308,8 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     if (nw) pill("wait", " warn", 'data-sh="wait"', [`${nw} waiting on you`, `${nw} waiting`, `${nw} you`]);
     else if (na) pill("wait", "", 'data-sh="wait"', [`${na} put aside`, `${na} aside`, `${na} aside`]);   // the way to what was put aside; nothing of it waits
     const cb = $("chatbtn");   // the Activity tab's button: the same words as the Map's pill
-    if (cb) { cb.hidden = !st.chat; if (st.chat) setText(cb, chatLabel(st)); }
+    // setHide: a DOM write on every poll restyles the running animations
+    if (cb) { setHide(cb, !st.chat); if (st.chat) setText(cb, chatLabel(st)); }
     const bm = bpModel(st);   // the user's pull requests and the upstream-bug ledger, one pill
     if (bm.any || upNews(st).length) {
       const nd = bpNeed(st, bm), nn = bpNewsList(st, bm).length;
@@ -3344,12 +3345,16 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   const PILL_STEPS = [["sess", 1], ["bp", 1], ["held", 1], ["away", 1], ["q", 1], ["wait", 1], ["bp", 2], ["bp", 3], ["away", 2], ["held", 2],
     ["bp", 4], ["q", 2], ["wait", 2], ["row", "tight"], ["row", "tighter"], ["bp", 5], ["row", "tightest"]];
   const PILL_OFF = ["Sessions"], PILL_ON = ["Back to map", "Map"];
-  var pillForms = {}, pillFit = { key: "", level: -1 };
+  var pillForms = {}, pillFit = { key: "", level: -1 }, pillStale = true;
   function fitPills() {
     const row = $("mappills");
-    // a hidden row (the Map tab not shown) measures as one line: fit nothing then, the observer below fits it once it has a width
-    if (!row || !row.firstElementChild || !row.offsetWidth) return;
+    if (!row || !row.firstElementChild) { pillStale = true; return; }   // an emptied row: the next pills need fitting even with an old key
     const key = memo["mappills"] + "\n" + JSON.stringify(pillForms) + "\n" + window.innerWidth;
+    // read the row's width only after a new key: a layout read on every poll restyles the running animations
+    if (key !== pillFit.key) pillStale = true;
+    if (!pillStale) return;
+    // a hidden row (the Map tab not shown) measures as one line: fit nothing then, the observer below fits it once it has a width
+    if (!row.offsetWidth) return;   // pillStale stays set, so the next call measures
     const set = (k, list, n) => {
       const el = row.querySelector(`[data-fit="${k}"]`), t = list[Math.min(n, list.length - 1)];
       if (el && el.innerHTML !== t) el.innerHTML = t;
@@ -3361,7 +3366,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       PILL_STEPS.forEach(([k, c], i) => { if (k === "row") row.classList.toggle(c, i < level); });
       return at.sess || 0;
     };
-    if (key === pillFit.key) { apply(pillFit.level); return; }
+    if (key === pillFit.key) { apply(pillFit.level); pillStale = false; return; }
     const one = () => row.lastElementChild.offsetTop === row.firstElementChild.offsetTop;
     const last = PILL_STEPS.length;
     for (let level = 0; level <= last; level++) {
@@ -3374,6 +3379,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       if (fits || level === last) {
         if (!fits) console.error(`pill row: more than one line at ${window.innerWidth} px with every short text`);
         pillFit = { key, level };
+        pillStale = false;
         return;
       }
     }
@@ -3525,8 +3531,9 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   function vpnPaint() {
     const el = $("su-vpn"), st = window.__lastStatus, v = st && st.vpn;
     if (!el) return;
-    el.hidden = !v;
-    el.textContent = v ? vpnText(v) : "";
+    // write only a changed value: a DOM write on every poll restyles the running animations
+    setHide(el, !v);
+    setText(el, v ? vpnText(v) : "");
     // down matters when a job needs a cluster machine
     el.classList.toggle("warn", !!v && v.state === "down" && st.jobs.some((j) => j.on && window.JOB_LIVE.includes(j.state)));
   }
