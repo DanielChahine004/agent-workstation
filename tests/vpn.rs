@@ -850,7 +850,7 @@ fn pids(dir: &Path) -> Vec<u32> {
 
 /// Gone, or a zombie that waits for init.
 fn gone(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.rsplit_once(')').is_some_and(|(_, r)| r.trim_start().starts_with('Z')))
+    !common::pid_alive(i32::try_from(pid).expect("a pid fits an i32"))
 }
 
 fn received(dir: &Path) -> Vec<Value> {
@@ -1043,8 +1043,11 @@ fn close_and_the_soft_stop_leave_no_process() {
         let k = opened(&s);
         let pids = pids(&dir);
         assert!(pids.len() == 2 && pids.iter().all(|p| !gone(*p)), "{pids:?}");
-        // while a view is open this user's other programs may not look into the server (no memory reads, no core dump)
+        // while a view is open this user's other programs may not look into the server (no memory reads, no core dump):
+        // the dumpable flag, which only Linux has
+        #[cfg(target_os = "linux")]
         let exe = format!("/proc/{}/exe", s.child.id());
+        #[cfg(target_os = "linux")]
         assert_eq!(std::fs::read_link(&exe).map_err(|e| e.kind()), Err(std::io::ErrorKind::PermissionDenied));
         if stop {
             // SAFETY: the pid of a child this test started and has not waited for
@@ -1052,6 +1055,7 @@ fn close_and_the_soft_stop_leave_no_process() {
             assert!(s.child.wait().unwrap().success());
         } else {
             assert_eq!(close(&s, &k).0, 200);
+            #[cfg(target_os = "linux")]
             until("and again after", || std::fs::read_link(&exe).ok());
         }
         until("no process is left", || pids.iter().all(|p| gone(*p)).then_some(()));
