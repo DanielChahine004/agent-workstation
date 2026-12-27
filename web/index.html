@@ -6719,7 +6719,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       if (!/^after /.test(c)) return { text: c };
       const id = (j.after || [])[k], d = deps[k++];
       if (!d) return { text: c };
-      if ((names.get(d.name) || 0) < 2) return { text: c, id };
+      if ((names.get(d.name) || 0) < 2) return { text: `after ${nice(d.name)}`, id };   // the name its title shows
       const w = String(d.why || "").trim();
       return { text: `after the ${nice(d.name)} for ${w.length > 40 ? w.slice(0, 39).trimEnd() + "…" : w || d.state}`, id };
     });

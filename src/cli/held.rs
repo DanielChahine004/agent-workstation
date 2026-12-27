@@ -97,7 +97,10 @@ pub fn dead_dep(rec: &JobRecord, get: Getter) -> Option<String> {
     match walk_chain(rec, get).1? {
         Bad::Gone(_) => Some("waits for a run whose record is gone".into()),
         Bad::Cycle(_, dep) => Some(format!("waits in a circle with {}", purpose(&dep))),
-        Bad::State(_, dep) => Some(format!("waits for a run that was {}: {}", dep.state(), purpose(&dep))),
+        Bad::State(_, dep) => {
+            let ended = if dep.state() == "failed" { "failed".to_string() } else { format!("was {}", dep.state()) };
+            Some(format!("waits for a run that {ended}: {}", purpose(&dep)))
+        }
     }
 }
 
@@ -668,7 +671,7 @@ pub fn rerun_then(ctx: &Ctx, id: &str, by: &str) -> Res<Rerun> {
             Some(r) => (purpose(&r), r.state().to_string()),
             None => (x, "gone".into()),
         }) {
-            return no(format!("{} waits for {x}, which is {state}: run that one again first", purpose(dr)), vec![]);
+            return no(format!("{} waits for {x}, which {}: run that one again first", purpose(dr), if state == "failed" { "failed".to_string() } else { format!("is {state}") }), vec![]);
         }
     }
     let mut after = after_of(&rec);
@@ -862,7 +865,7 @@ mod tests {
         let (order, bad) = walk_chain(&get("a").unwrap(), &get);
         assert_eq!(order.iter().map(|r| r.id()).collect::<Vec<_>>(), ["b"]);
         assert!(bad.is_none());
-        assert_eq!(dead_dep(&get("x").unwrap(), &get).unwrap(), "waits for a run that was failed: fit");
+        assert_eq!(dead_dep(&get("x").unwrap(), &get).unwrap(), "waits for a run that failed: fit");
         assert_eq!(dead_dep(&get("y").unwrap(), &get).unwrap(), "waits for a run whose record is gone");
         assert!(dead_dep(&get("p").unwrap(), &get).unwrap().starts_with("waits in a circle with"));
         assert_eq!(held_blocked(&rec(r#"{"id":"z","state":"held","blocked":"no disk"}"#), &get).unwrap(), "no disk");

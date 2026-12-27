@@ -239,7 +239,7 @@
     ],
     "cmd": "echo held",
     "cwd": "<HOME>/Code/alpha",
-    "dead_dep": "waits for a run that was failed: made-up failed run",
+    "dead_dep": "waits for a run that failed: made-up failed run",
     "disk_warn": null,
     "elapsed": null,
     "eta": "",
