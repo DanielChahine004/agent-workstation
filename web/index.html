@@ -765,6 +765,9 @@ dialog.filedlg::backdrop { background: rgba(5, 8, 12, 0.6); }
 .atext.md.pdview.fvmd > h3:first-child { display: block; font-size: 1.15rem; font-weight: 600; color: var(--ink); text-transform: none; letter-spacing: 0; margin: 0 0 8px; }
 .alist .rep { color: var(--faint); font-size: max(11px, 0.85em); }
 .aneed-pc { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+button.ahere { min-height: 32px; padding: 4px 0; border: 0; background: none; font-family: inherit; text-align: left; text-decoration: underline; color: var(--accent); cursor: pointer; }
+.answered { color: var(--muted); overflow-wrap: anywhere; }
+.hint a[data-jump] { color: var(--accent); }
 .agent.st-needs { border-color: var(--queue); background: color-mix(in srgb, var(--queue) 9%, var(--panel)); animation: ring 2.4s ease-out infinite; }
 .agent > summary { display: grid; gap: 3px; list-style: none; min-height: 0; color: var(--ink); font-size: inherit; cursor: pointer; }
 details.agent > summary::before, details.agent[open] > summary::before { content: none; }
@@ -3902,6 +3905,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   let staleOpen = false;
 
   function agentState(a) {
+    if (a.answered_tap) return { rank: 1, cls: "busy", label: "Answered" };   // a tapped answer the session has not read yet
     if (a.needs_you || a.status === "waiting") return { rank: 0, cls: "needs", label: "Needs you" };
     if (a.compacting) return { rank: 1, cls: "busy", label: "Compacting" };
     if (a.status === "busy" && !a.waiting_job) return { rank: 1, cls: "busy", label: "Working" };
@@ -3987,7 +3991,11 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     const proj = a.project_label;
     let l2;
     if (s.cls === "needs") l2 = `<span class="aneed">${esc(a.needs_plain || a.needs_msg || (a.waiting_for ? String(a.waiting_for) : "Waiting for you"))}</span>`
-    if (s.cls === "needs" && !a.open_url) l2 += `<span class="aneed-pc">Answer on the PC: this session can't be opened from the phone</span>`;
+    // a question held for a tap (or a local agent's) is answered on this page, whether or not the session can be opened
+    const here = s.cls === "needs" && (window.__lastStatus?.questions?.open || []).some((q) => q.session === a.id && (q.local || (q.tap && q.voice_until > Date.now() / 1000)));
+    if (here) l2 += `<button type="button" class="aneed-pc ahere" data-qjump>Answer here: tap to open the question</button>`;
+    else if (s.cls === "needs" && !a.open_url) l2 += `<span class="aneed-pc">Answer on the PC: this session can't be opened from the phone</span>`;
+    else if (a.answered_tap) l2 = `<span class="answered">Answered: ${esc(qShorts(a.answered_tap))}; waiting for the agent</span>`;
     else if (s.cls === "wait") l2 = `<span class="doing">${esc(ds)}</span>${jp && jp.eta_s != null ? `<span class="eta">${esc(left(jp.eta_s))}</span>` : jp && jp.pct != null ? `<span class="eta">${jp.pct}%</span>` : ""}`;
     else if (s.rank === 3) l2 = `<span class="doing">${esc(a.summary || ds || "Finished")}</span>`;
     else l2 = `<span class="doing">${esc(ds || "Working")}</span>`;
@@ -4109,12 +4117,24 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     const sm =ev.target.closest("#agents-idle .agent > summary");  // an opened idle agent folds back into its chip
     if (sm && !ev.target.closest("a")) { ev.preventDefault(); shownIdle.delete(sm.parentElement.dataset.id); rerenderAgents(); }
   });
+  // Where a job is shown: a held one in Held jobs, an ended one in Machine -> Finished, any other in its own sheet.
+  const openJob = (id) => {
+    const j = jobById(id);
+    const show = (sel) => { const row = document.querySelector(sel); if (!row) return; row.scrollIntoView({ block: "center" }); row.classList.add("flash"); };
+    if (j && j.state === "held") { openSheet({ t: "held" }); show(`#held [data-hid="${CSS.escape(id)}"]`); return; }
+    if (j && !LIVE.has(j.state)) {
+      const toRow = () => { setTab("storage", "push"); actTog.add("recent"); actOpen.add("fin:" + projLabel(j)); actTogApply(); render(last); setTimeout(() => show(`#recent [data-jrow="${CSS.escape(id)}"]`), 400); };   // after the tab has its place and height
+      if (shOpen) closeSheet(() => setTimeout(toRow, 0)); else toRow();   // after the Back that closes the sheet has put its tab back
+      return;
+    }
+    openSheet({ t: "job", id });
+  };
   document.addEventListener("click", (ev) => {
     const a = ev.target.closest("a[data-jump]");
     if (!a) return;
     ev.preventDefault();
     const el = $(a.dataset.jump);
-    if (/^job-/.test(a.dataset.jump)) { openSheet({ t: "job", id: a.dataset.jump.slice(4) }); return; }
+    if (/^job-/.test(a.dataset.jump)) { openJob(a.dataset.jump.slice(4)); return; }
     if (el) { el.scrollIntoView({ block: "center", behavior: "smooth" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); }
   });
 
@@ -4907,6 +4927,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   // Claude marks its recommended option in the label; the card shows a chip and sends the whole label.
   const QREC = /\s*\(Recommended\)$/i;
   const qShort = (label) => label.replace(QREC, "");
+  const qShorts = (answer) => String(answer).split("; ").map(qShort).join("; ");   // several questions' answers, each without its "(Recommended)"
   const qControls = (x, q, i, s) => `<div class="qbtns">${(q.options || []).map((o, j) => `<button type="button" class="qopt" data-qi="${i}" data-qopt="${j}" aria-pressed="${(s.picked[i] || []).includes(o.label)}"${s.busy ? " disabled" : ""}><b>${esc(qShort(o.label))}${QREC.test(o.label) ? ` <i class="qrec">recommended</i>` : ""}</b>${o.description ? `<span>${esc(o.description)}</span>` : ""}</button>`).join("")}</div>` +
     (q.multi ? `<div class="qh">Pick any, then Send</div>` : "");
   const qInput = (i) => `<input type="text" data-qi="${i}" maxlength="2000" placeholder="Or type an answer" aria-label="Or type an answer" autocomplete="off">`;
@@ -4922,14 +4943,17 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   const qTapBody = (x) => {
     const s = qSt(qKey(x)), qs = x.questions || [], d = x.done;
     const head = (q) => `${q.header ? `<div class="qh">${esc(q.header)}</div>` : ""}<div class="qx">${esc(q.question)}</div>`;
-    const short = (a) => String(a).split("; ").map(qShort).join("; ");
     const sentNote = (via, t) => `<div class="qh">Answered ${via === "voice" ? "by voice" : "on this page"}${t ? ` at ${esc(clock(t))}` : ""}. The session reads it as your selector answer.</div>`;
-    if (d && d.state === "sent") return qs.map(head).join("") + `<div class="qx qsent">Answered: ${esc(short(d.answer))}, sent to the session</div>` + sentNote(d.via, d.t);
-    if (d) return qs.map(head).join("") + (d.answer ? `<div class="qx qlost">${esc(short(d.answer))} reached nobody: the session no longer waits.</div>` : `<div class="qx qlost">The session stopped waiting; no answer can reach it from here.</div>`) + `<div class="qh">Answer in the Claude app.</div>`;
-    if (s.sent) return qs.map(head).join("") + `<div class="qx qsent">Answered: ${esc(short(s.sent))}, sent to the session</div>` + sentNote("page", 0);
+    if (d && d.state === "sent") return qs.map(head).join("") + `<div class="qx qsent">Answered: ${esc(qShorts(d.answer))}, sent to the session</div>` + sentNote(d.via, d.t);
+    if (d) return qs.map(head).join("") + (d.answer ? `<div class="qx qlost">${esc(qShorts(d.answer))} reached nobody: the session no longer waits.</div>` : `<div class="qx qlost">The session stopped waiting; no answer can reach it from here.</div>`) + `<div class="qh">Answer in the Claude app.</div>`;
+    if (s.sent) return qs.map(head).join("") + `<div class="qx qsent">Answered: ${esc(qShorts(s.sent))}, sent to the session</div>` + sentNote("page", 0);
     const one = qs.length === 1 && !qs[0].multi;
+    // the hold's end, with its day when that is not today; past it the server has let go, whatever a page not yet told still lists
+    const now = Math.max(qT, Date.now() / 1000), until = x.voice_until;
+    const at = clock(until) + (new Date(until * 1000).toDateString() === new Date(now * 1000).toDateString() ? "" : ` on ${new Date(until * 1000).toLocaleDateString([], { day: "numeric", month: "short" })}`);
+    if (until <= now) return qs.map(head).join("") + `<div class="qh">The hold ended at ${esc(at)}. The selector now shows in the Claude app${/^https:\/\//.test(x.open_url || "") ? "" : " on the PC"}.</div>`;
     return qs.map((q, i) => head(q) + qControls(x, q, i, s)).join("") + (one ? "" : `<div class="qother qall">${qSendBtn}</div>`) +
-      `<div class="qhold"><span class="qh">${one ? "Tap an option to answer." : "Pick, then Send."} Held here until ${esc(clock(x.voice_until))}, then the selector shows in the Claude app.</span><button type="button" class="qrel">Show it there now</button></div>`;
+      `<div class="qhold"><span class="qh">${one ? "Tap an option to answer." : "Pick, then Send."} Held here until ${esc(at)}, then the selector shows in the Claude app.</span><button type="button" class="qrel">Show it there now</button></div>`;
   };
   const qAge = (x, T) => { const age = Math.max(0, T - x.t), old = age > 1800 && isFinite(age); return { age, old, qage: old ? Math.min(1, 0.2 + 0.8 * Math.log(age / 1800) / Math.log(48)).toFixed(2) : 0 }; };
   const qCard = (x, T) => {
@@ -5022,8 +5046,11 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     const sig = JSON.stringify([shown, [...sgOpen], [...sgBusy], sgErr, sgNewBusy, sgCli, sgNewDir]);
     if (sig === sgSig) return;   // nothing changed: leave the DOM (and a scroll, a tap in progress) alone
     sgSig = sig;
-    const n = shown.filter((r) => r.status === "ready" || r.status === "starting").length;
-    $("sg-list").innerHTML = (shown.length ? `<h2 class="sg-h">Sessions ready to start &middot; ${n}</h2>` + shown.map(sgCard).join("")
+    const count = (...st) => shown.filter((r) => st.includes(r.status)).length;
+    // every card below is counted, each under its own word: ready ones, failed starts, and those that need the PC
+    const n = count("ready", "starting"), nf = count("failed"), nd = count("needs_desk");
+    const rest = (nf ? ` &middot; ${nf} failed` : "") + (nd ? ` &middot; ${nd} at the PC` : "");
+    $("sg-list").innerHTML = (shown.length ? `<h2 class="sg-h">Sessions ready to start &middot; ${n}${rest}</h2>` + shown.map(sgCard).join("")
       + `<p class="sgfoot">Go starts the session on the PC with exactly the prompt shown; it then appears in the Claude app on your phone.</p>` : "")
       + (sgCli.error && shown.some((r) => r.place === "wsl" && r.status === "ready") ? `<p class="sgfoot" role="alert" style="color:var(--bad)">${esc(sgCli.error)}</p>` : "")
       + (sgErr ? `<p class="sgfoot" role="alert" style="color:var(--bad)">${esc(sgErr)}</p>` : "");
@@ -6457,6 +6484,21 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       renderDriveTree(dk, dk.volumes.find((v) => v.name === selDrive));
     }
   }
+  // What a waiting job waits for: each unfinished run by name (a tap opens it) and, when it will not just finish, its state.
+  const waitDeps = (j) => {
+    const open = (j.after || []).map((id) => ({ id, d: jobById(id) })).filter(({ d }) => !d || d.state !== "done");
+    // fallback: a run this page does not have (or none left unfinished) keeps the server's own words
+    if (!open.length || open.some(({ d }) => !d)) return j.after_wait ? esc(sentence(jobRefs(j.after_wait))) + "." : `Waiting for ${(j.after || []).map((id) => esc(jobRefs(id))).join(", ")} to finish.`;
+    return open.map(({ id, d }) => {
+      const name = `<a href="#job-${esc(id)}" data-jump="job-${esc(id)}">“${esc(jlabel(d))}”</a>`;
+      if (d.state === "held") return `Waiting for ${name}, which is held: ${d.dead_dep ? "blocked" : d.needs_ok ? "needs your OK" : "queued to start by itself"}.`;
+      if (!LIVE.has(d.state)) return `Waiting for ${name}, which ${d.state === "failed" ? "failed" : `ended as ${esc(d.state)}`}.`;
+      if (d.state === "link-lost" || d.state === "paused") return `Waiting for ${name}, which ${d.state === "paused" ? "is paused" : "has lost the link to its machine"}.`;
+      const eta = d.state === "running" ? etaSeconds(d.eta) : null;
+      const rest = eta && d.elapsed != null ? (eta > d.elapsed ? `, about ${dur(eta - d.elapsed)} left` : ", past its eta") : "";
+      return `Waiting for ${name} to finish${rest}.`;
+    }).join(" ");
+  };
   function renderThreads(st, m, live) {
     // Thread strip: 24 cells by largest remainder, one segment per running job, then outside work per project.
     const n = m.ncpu, segs = [];
@@ -6513,8 +6555,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         : j.idle_note && j.state === "running" ? `<div class="hint">${esc(sentence(j.idle_note))}.</div>`
         : j.mem_wait ? `<div class="hint">Waiting for memory: ${esc(j.mem_wait)}.</div>`
         : j.disk_wait ? `<div class="hint">Waiting for disk space: ${esc(j.disk_wait)}.</div>`
+        : j.state === "waiting" && (j.after || []).length ? `<div class="hint">${waitDeps(j)}</div>`
         : j.after_wait ? `<div class="hint">${esc(sentence(j.after_wait))}.</div>`
-        : j.state === "waiting" && (j.after || []).length ? `<div class="hint">Waiting for ${(j.after || []).map((id) => esc(jobRefs(id))).join(", ")} to finish.</div>`
         : j.state === "queued" && j.gpu_wait ? `<div class="hint">Held: ${esc(j.gpu_wait)}.</div>` : "";
       const overTxt = j.oversub ? `<div class="hint warn">Oversubscribed: about ${j.runnable} threads ready to run on ${thr} allowed. Usually a process pool whose workers each start a full BLAS/OpenMP pool; give each worker 1 thread.</div>` : "";
       const reviewTxt = j.long_unreviewed ? `<div class="hint warn">Over 2 h, no review.</div>` : "";
@@ -6530,7 +6572,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
           <div class="stat"><span class="k">${j.state === "paused" ? "Ran for (paused)" : j.state === "running" ? "Running for" : j.state === "link-lost" ? "Since start" : j.state === "queued" ? "Queued for" : j.state === "starting" ? "Starting for" : "Waiting for"}</span><span class="v">${dur(j.elapsed)}</span><span class="v"><small>${j.eta ? "expected total ~" + esc(j.eta) : "no estimate"}</small></span>${tBar != null ? `<div class="bar thin${j.elapsed > etaS ? " over" : ""}" aria-hidden="true" title="${j.elapsed > etaS ? "Past the expected time" : tBar.toFixed(0) + "% of the expected time"}"><i style="width:${tBar.toFixed(1)}%;background:var(--jc)"></i></div>` : ""}</div>
           ${running ? `<div class="stat"><span class="k">Disk I/O</span>${(j.io_read || 0) < 1e5 && (j.io_write || 0) < 1e5 ? `<span class="v"><small>idle right now</small></span>` : `<span class="v">${rate(j.io_read)} <small>reading</small></span><span class="v"><small>${rate(j.io_write)} writing</small></span>`}</div>` : ""}
           ${j.gpu_open ? `<div class="stat"><span class="k">GPU</span><span class="v">${j.gpu_sharers > 1 ? "shared" : m.gpu ? m.gpu.util + "<small>%</small>" : "in use"}</span><span class="v"><small>${j.gpu_sharers > 1 ? `with ${j.gpu_sharers - 1} other` : m.gpu ? "VRAM " + (m.gpu.mem_used / GB).toFixed(1) + " GB" : ""}</small></span></div>` : ""}
-          <div class="stat"><span class="k">Started</span><span class="v">${clock(j.started || j.submitted)}</span><span class="v"><small class="mono">${esc(j.id)}</small></span></div>
+          <div class="stat"><span class="k">${j.started ? "Started" : "Queued"}</span><span class="v">${clock(j.started || j.submitted)}</span><span class="v"><small class="mono">${esc(j.id)}</small></span></div>
         </div>
         ${progLine(j)}
         ${local ? `<div class="jviz" data-id="${esc(j.id)}"></div>` : ""}
@@ -6623,10 +6665,10 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     setHTML("held", [...by].map(([k, a]) => `<article class="agrp"><header class="ahead"><span class="apname">${esc(k)}</span><span class="sp"></span><span class="acnt">${a.length}</span></header>${a.map((j) => `<div class="arow held" data-hid="${esc(j.id)}">
       <div class="atop"><span class="aname">${esc(nice(j.name))}</span>${scoreTag(j)}<span class="sp"></span><span class="pill s-held">${j.dead_dep ? "blocked" : "held"}</span></div>
       ${j.why ? `<div class="awhy">${esc(j.why)}</div>` : ""}
-      ${j.dead_dep ? `<div class="hdead">${esc(j.dead_dep)}</div><div class="hfix">its owner can repoint it: job repoint ${esc(j.id)} --after RUN, or --none</div>` : ""}
+      ${j.dead_dep ? `<div class="hdead">${esc(j.dead_dep)}</div><div class="hfix">On the PC, its owner can repoint it: job repoint ${esc(j.id)} --after RUN, or --none. No button on the phone does this.</div>` : ""}
       <div class="hchips">${j.needs_ok ? `<span class="hok">needs your OK</span>` : j.dead_dep ? "" : `<span class="hq">queued to auto-start</span>`}${j.eta ? `<span class="hchip">about ${esc(j.eta)}</span>` : ""}${heldChips(j).map((c) => `<span class="hchip${/^after /.test(c) ? " hdep" : ""}">${esc(c)}</span>`).join("")}</div>
       ${j.disk_warn ? `<div class="hwarn">${esc(j.disk_warn)}</div>` : ""}${j.blocked ? `<div class="hblock">${esc(j.blocked)}</div>` : ""}
-      ${local ? `<div class="ctl"><button type="button" data-act="start" data-id="${esc(j.id)}">Start…</button><button type="button" data-act="${j.needs_ok ? "hold-ok" : "needs-ok"}" data-id="${esc(j.id)}" title="${j.needs_ok ? "Let it start by itself after an idle hour" : "Make it wait for your Start"}">${j.needs_ok ? "Queue" : "Unqueue"}</button><button type="button" class="danger" data-act="cancel" data-id="${esc(j.id)}">Cancel…</button></div>` : ""}</div>`).join("")}</article>`).join(""));
+      ${local ? `<div class="ctl"><button type="button" data-act="start" data-id="${esc(j.id)}">Start…</button><button type="button" data-act="${j.needs_ok ? "hold-ok" : "needs-ok"}" data-id="${esc(j.id)}" title="${j.needs_ok ? "Let it start by itself after an idle hour" : "Make it wait for your Start"}">${j.needs_ok ? "Queue" : "Unqueue"}</button><button type="button" class="danger" data-act="cancel" data-id="${esc(j.id)}">Cancel…</button></div><div class="hfix">${j.dead_dep ? "Until then neither Start nor Queue can run it." : j.needs_ok ? "Start: runs it now. Queue: it starts by itself after an idle hour." : "Start: runs it now. Unqueue: it waits for your Start."}</div>` : ""}</div>`).join("")}</article>`).join(""));
   }
 
   // The idle-start switch: turning it on asks first (local dashboard only).
@@ -6666,7 +6708,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   // Start, Cancel (a held job) and Run again (an ended or lost one): the server answers 200 or 409 with the reason in plain words.
   async function heldAction(act, j) {
     const who = `${j.name} (${wsColors.nameOf(j.project)}, started by ${j.by_now || j.by})`;
-    if (act === "start" && !(await ask("Start this job?", `${who} will start now${(j.after || []).length ? ", together with the held jobs it waits for" : ""}.`, "Start job", false))) return;
+    if (act === "start" && !(await ask("Start this job?", j.dead_dep ? `${who} ${j.dead_dep}, so the PC will refuse to start it.` : `${who} will start now${(j.after || []).length ? ", together with the held jobs it waits for" : ""}.`, "Start job", false))) return;
     if (act === "cancel" && !(await ask("Cancel this held job?", `${who} will never run, and its saved settings are deleted.`, "Cancel job", true))) return;
     const words = { start: "start", cancel: "cancel", again: "run again" };
     try {
@@ -7982,7 +8024,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     const said = expectWords(j);   // an expected no ends done, and says so instead of "Done", in the neutral colour of an answer
     const state = j.expected_no ? `<span class="pill s-check">${esc(said)}</span>` : j.state === "done" ? `<span class="astate ok">${TICK}Done</span>` : `<span class="pill s-${chk ? "check" : set ? "setup" : esc(j.state)}">${esc(chk ? said || "check said no" : set ? "setup broken" : j.state === "lost" && j.reboot ? "stopped by a restart" : j.state)}</span>`;
     const again = source && source.kind === "local" && (j.reboot || ["failed", "check-no", "badsetup", "stopped"].includes(j.state)) ? `<button type="button" class="linkbtn" data-act="again" data-id="${esc(j.id)}">Run again</button>` : "";
-    return `<div class="arow${bad ? " bad" : ""}${chk ? " chk" : ""}${set ? " setup" : ""}${j.state === "stopped" ? " stopped" : ""}">
+    return `<div data-jrow="${esc(j.id)}" class="arow${bad ? " bad" : ""}${chk ? " chk" : ""}${set ? " setup" : ""}${j.state === "stopped" ? " stopped" : ""}">
       <div class="atop"><span class="aname">${esc(nm)}</span>${scoreTag(j)}<span class="sp"></span>${state}</div>
       ${j.why ? `<div class="awhy">${esc(j.why)}</div>` : ""}
       ${withLog ? `<div class="afail"><b>${esc(exitWords(j))}</b>${(j.reason || j.fail_line) && (j.reason || j.fail_line) !== said ? `<span class="aline mono" title="${esc(j.hint || "")}">${esc(j.reason || j.fail_line)}</span>` : ""}</div>` : ""}
@@ -8017,6 +8059,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
 
   function tick(fresh) {
     if (!last) return;
+    if (shOpen && shSel && shSel.k === "q" && qOpen.length) drawQs(qOpen, qT);   // a hold can end while no new status comes
     const age = Date.now() / 1000 - last.t;
     const limit = source && source.kind === "local" ? 8 : 90;
     if (document.hidden && source && source.kind === "local") setLive("stale", "Paused");

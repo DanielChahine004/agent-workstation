@@ -177,7 +177,12 @@ fn the_copy_holds_the_five_things_and_stays_inside_its_folder() {
     let question = open[0]["questions"][0]["question"].as_str().unwrap();
     let (code, got) = copy.tap(&format!("/api/voice-question/{id}/answer"), &json!({"answers": {question: "Keep the branch open"}}));
     assert_eq!(code, 200, "{got}");
-    copy.status_with("the answer", |v| list(&v["questions"]["open"]).iter().all(|q| q["id"] != id));
+    let after = copy.status_with("the answer", |v| list(&v["questions"]["open"]).iter().all(|q| q["id"] != id));
+    // the tap is shown at once, and the stand-in session then takes the answer: the question is gone from its transcript
+    assert_eq!(agent(&after, "Figure work").unwrap()["answered_tap"], "Keep the branch open");
+    let moved = copy.status_with("the stand-in taking the answer", |v| agent(v, "Figure work").is_some_and(|a| a.get("answered_tap").is_none()));
+    let a = agent(&moved, "Figure work").unwrap();
+    assert_eq!((a["needs_you"].clone(), a["open_questions"].clone(), a["status"].clone()), (json!(false), json!(0), json!("busy")), "{a}");
     let (code, got) = copy.tap("/api/stop/0101-100200-aaa3", &json!({}));
     assert_eq!(code, 200, "{got}");
     assert!(std::fs::read_to_string(dir.join("state/jobs/0101-100200-aaa3.json")).unwrap().contains("\"cancelled\""));

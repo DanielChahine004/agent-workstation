@@ -637,6 +637,34 @@ pub fn add_open(app: &App, open: &mut Vec<Value>, agents: &[Value]) -> Vec<Value
     answered
 }
 
+/// Sessions whose every pending question has a tapped answer the session has taken (`sent`) but not yet written into its
+/// transcript: they no longer need the user. Each gets `answered_tap` (the answers) and reads as busy. Returns how many.
+pub fn mark_answered(app: &App, agents: &mut [Value]) -> usize {
+    let asks = app.voice_q.asks.lock().expect("voice question lock");
+    let sent: HashMap<(&str, &str), &str> = asks
+        .values()
+        .filter_map(|a| match &a.phase {
+            Phase::Done { end: End::Sent { answer, .. }, .. } if a.tap => Some(((a.session.as_str(), a.tool_use_id.as_str()), answer.as_str())),
+            _ => None,
+        })
+        .collect();
+    let mut marked = 0;
+    for agent in agents {
+        let Some(session) = agent["id"].as_str() else { continue };
+        let pending: Vec<Option<&str>> = agent["asks"].as_array().into_iter().flatten().map(|x| x["id"].as_str()).collect(); // fallback: an agent with no asks list asks nothing
+        let answers: Vec<&str> = pending.iter().filter_map(|id| sent.get(&(session, (*id)?)).copied()).collect();
+        if answers.is_empty() || answers.len() != pending.len() {
+            continue;
+        }
+        let answers = answers.join("; ");
+        for (key, value) in [("answered_tap", json!(answers)), ("needs_you", json!(false)), ("open_questions", json!(0)), ("asks", json!([])), ("status", json!("busy")), ("waiting_for", Value::Null)] {
+            agent[key] = value;
+        }
+        marked += 1;
+    }
+    marked
+}
+
 /// What the status says of one ask.
 fn entry(id: &str, a: &Ask, agents: &[Value]) -> Value {
     let url = agents.iter().find(|x| x["id"].as_str() == Some(a.session.as_str())).and_then(|x| x.get("open_url")).cloned().unwrap_or(Value::Null); // fallback: a session with no link shows null, as the other entries

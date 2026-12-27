@@ -80,6 +80,7 @@ step "== the live state at 375, 390 and 1280 px: stale, paused and down show the
 step "== Later on the Waiting on you list at 320 to 430 px: put aside until a date or an event and back, the sheet and the opened line kept across redraws, the four pictured states" "$py" "$d/aside_smoke.py" --job "$job" ${ASIDE_SHOTS:+--shots "$ASIDE_SHOTS"}
 step "== a project's overview page at 390 px: the button under Decision tree, opened in a frame that runs no script and loads nothing from the web, Back returns, none without the file" "$py" "$d/overview_smoke.py" --job "$job" ${OVERVIEW_SHOTS:+--shots "$OVERVIEW_SHOTS"}
 step "== a link-lost cluster job at 390 px: one card through link lost and running, on its machine on the Map, its waiting job says so, the VPN warning counts it, no JavaScript error" "$py" "$d/linklost_smoke.py" --job "$job"
+step "== what a person met in round 1, at 390 px on the test copy: answered here not on the PC, a tap shows at once, the sessions heading counts its cards, a hold's end, a waiting job's chain, Queued not Started, held jobs in words" "$py" "$d/person_smoke.py" --job "$job" ${PERSON_SHOTS:+--shots "$PERSON_SHOTS"}
 wait
 bad=0 failed=0 names=
 for f in "$tmp"/*.title; do

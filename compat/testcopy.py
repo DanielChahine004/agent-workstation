@@ -33,6 +33,7 @@ import fixture_env
 LIVE_PORT = 8765
 STUBS = ["claude", "gh", "tailscale", "ssh", "ssh-keygen", "ssh-copy-id", "systemctl", "systemd-run", "journalctl", "tmux"]
 HOLD = "720h"   # how long the question is held before it is asked again
+TAKE_S = 8      # how long the stand-in session is in taking a tapped answer, so the page's state in between can be seen
 TOUCH_S = 300   # a helper counts as running while its transcript changed in the last 30 minutes
 ALPHA_SID = "00000000-0000-4000-8000-0000000000a1"   # the session the fixture's jobs and correspondence.md name
 FIGURE_SID = "00000000-0000-4000-8000-0000000000b2"
@@ -114,19 +115,26 @@ def make_sessions(fx, env, procs):
     fixture_env.session(local, TIDY_SID, pid(), "Data tidy-up", alpha, "local-agent", "local/made-up", status="idle", since=1800)
     (local / "inbox").mkdir()
     (local / "inbox" / f"{TIDY_SID}.jsonl").write_text("")
-    return helper, asking
+    registry = claude / "sessions" / f"{procs[-2].pid}.json"   # Figure work's process is the one before the local agent's
+    return helper, asking, registry
 
 
-def hold_question(base, transcript, failed):
-    """Holds Figure work's question as its hook does, asking again when the hold ends; an answer goes into its transcript."""
+def hold_question(base, transcript, registry, failed):
+    """Holds Figure work's question as its hook does, asking again when the hold ends; the stand-in session then takes the answer:
+    after TAKE_S it goes into the transcript, in the shape Claude writes, and the session is busy again."""
     try:
         while True:
             reply = fixture_env.ask_question(base, FIGURE_SID, "toolu_" + FIGURE_SID, fixture_env.ONE)
             if reply["state"] == "answered":
-                line = {"type": "user", "uuid": "ans", "sessionId": FIGURE_SID, "isSidechain": False, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                time.sleep(TAKE_S)
+                line = {"parentUuid": FIGURE_SID + "a", "type": "user", "uuid": "ans", "sessionId": FIGURE_SID, "isSidechain": False, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
                         "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_" + FIGURE_SID, "content": json.dumps(reply["answers"])}]}}
                 with transcript.open("a") as f:
                     f.write(json.dumps(line, separators=(",", ":")) + "\n")
+                entry = json.loads(registry.read_text())
+                new = registry.with_suffix(".new")
+                new.write_text(json.dumps(dict(entry, status="busy", statusUpdatedAt=time.time() * 1000)))
+                os.replace(new, registry)
                 print(f"test copy: Figure work's question was answered: {reply['answers']}", flush=True)
                 return
             if reply["state"] == "off":   # "Show it there now": the person ended the hold
@@ -165,13 +173,13 @@ def main():
     try:
         make_folder(fx)
         env = fixture_env.server_env(base_env(fx), fx, fx / "backups", fx / "config.toml")
-        helper, asking = make_sessions(fx, env, procs)
+        helper, asking, registry = make_sessions(fx, env, procs)
         log = (fx / "serve.log").open("w")
         srv, port = fixture_env.start_server([job, "serve", "--port", str(a.port)], env, stderr=log, preexec_fn=die_with_parent)
         procs.append(srv)
         base = f"http://127.0.0.1:{port}"
         failed = []
-        threading.Thread(target=hold_question, args=(base, asking, failed), daemon=True).start()
+        threading.Thread(target=hold_question, args=(base, asking, registry, failed), daemon=True).start()
         print(f"test copy ready: {base}  (folder {fx}, binary {job}; Ctrl-C stops it)", flush=True)
         touched = time.monotonic()
         while srv.poll() is None and not failed:

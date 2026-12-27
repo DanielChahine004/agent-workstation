@@ -277,6 +277,16 @@ fn status(app: &Arc<App>, req: &Req) -> Out {
     let agents: Vec<Value> = v.get("agents").and_then(Value::as_array).cloned().unwrap_or_default(); // fallback: a sample with no agent list has none
     let mut open = open_questions(&agents);
     let answered = super::voice_question::add_open(app, &mut open, &agents);
+    // a session whose tapped answer is on its way no longer needs the user: its card and the headline's counts say so
+    if let Some(list) = v.get_mut("agents").and_then(Value::as_array_mut) {
+        let n = super::voice_question::mark_answered(app, list) as i64;
+        if n > 0 {
+            let head = &mut v["headline"];
+            let (Some(needs), Some(working)) = (head["needs_you"].as_i64(), head["working"].as_i64()) else { return Out::text(500, "the sample's headline has no needs_you and working counts") };
+            head["needs_you"] = json!(needs - n);
+            head["working"] = json!(working + n);
+        }
+    }
     // the one list of what waits on the user, and each session's share of it
     let waiting = match app.docs.waiting_list(&app.ctx, &v, &disk_warned, &open) {
         Ok(w) => w,
