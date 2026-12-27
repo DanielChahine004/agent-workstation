@@ -74,7 +74,7 @@ impl Entry {
     pub fn text(&self) -> String {
         let d = &self.detail;
         match self.kind {
-            Kind::HelperStarted => format!("Helper {d} started"),
+            Kind::HelperStarted => "Helper started".into(), // the version is in the record page's header
             Kind::SignInStart => "Linux started at sign-in (an earlier helper)".into(),
             Kind::LinuxStopped => "Linux stopped".into(),
             Kind::StartRequested => format!("Start asked {d}"),

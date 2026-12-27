@@ -88,7 +88,11 @@ h1{font-size:27px;margin:14px 0 4px;letter-spacing:-.01em}
 .mono{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace}
 .when{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}
 .when small{display:block;font-size:13px;color:var(--soft)}
-.when .note{font-family:inherit}
+.when.unk{display:block}
+.when.unk p{margin:0 0 8px;font-size:14px}
+.when.unk #downfor{text-align:left}
+.note{margin:8px 0 0;font-size:13px;color:var(--soft)}
+.handed h1{font-size:21px}
 .when b{font-size:17px}
 .day{display:block;font-size:12px;font-weight:400;color:var(--soft)}
 .rec{list-style:none;margin:0;padding:0}
@@ -109,39 +113,51 @@ footer .ver{font-size:11px;margin-top:6px}
 const TIMES_JS: &str = r##"
 const $=(s)=>document.querySelector(s), body=document.body;
 const hm=(t)=>new Date(t*1000).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", hourCycle:"h23"});
-function stamp(e){ const t=+e.dataset.t; e.textContent=hm(t);
-  if (new Date(t*1000).toDateString() !== new Date().toDateString()) {
-    const d=document.createElement("span"); d.className="day";
-    d.textContent=new Date(t*1000).toLocaleDateString([], {day:"numeric", month:"short"}); e.appendChild(d); } }
-document.querySelectorAll("time[data-t]").forEach(stamp);
+// HH:MM; with the date under it when it is not today. data-when: "today" adds " today" for today; "date" adds nothing; both add " on D Mon" for another day.
+function stamp(e){ const t=+e.dataset.t, d=new Date(t*1000), other=d.toDateString() !== new Date().toDateString();
+  const dm=d.toLocaleDateString([], {day:"numeric", month:"short"});
+  e.textContent=hm(t);
+  if (e.dataset.when) { if (other) e.textContent += " on " + dm; else if (e.dataset.when === "today") e.textContent += " today"; return; }
+  if (other) { const s=document.createElement("span"); s.className="day"; s.textContent=dm; e.appendChild(s); } }
+document.querySelectorAll("[data-t]").forEach(stamp);
 "##;
 
 const SCRIPT: &str = r##"
 const NO_RETURN_S=120;
-function ago(){ const s=+body.dataset.since; if(!s) return; const m=Math.floor(Math.max(0, Date.now()/1000-s)/60);
+// asked: Start was taken; handedAt: the first poll after it that the helper did not answer (it leaves the address once Linux is up).
+let askedAt=0, handedAt=0, heard=Date.now();
+function ago(){ if(handedAt) return; const s=+body.dataset.since; if(!s) return; const m=Math.floor(Math.max(0, Date.now()/1000-s)/60);
   const before = body.dataset.before === "1";
-  // stop time unknown: the time down is only known from the helper's start, so "at least", and nothing while under a minute
+  // stop not seen by the helper: the time down is only known from the helper's start, so "at least", and nothing while under a minute
   $("#downfor").hidden = before && m < 1;
   $("#agol").textContent = before ? "down for at least" : "down for";
   $("#ago").textContent = m < 1 ? "under 1 min" : m < 60 ? m + " min" : Math.floor(m/60) + " h " + (m%60) + " min"; }
 ago(); setInterval(ago, 15000);
-let handed=0, startedAt=0, heard=Date.now(), lost=false;
-function showHeard(){ const h=$("#heard"); h.hidden=false;
-  h.textContent="Last heard from the helper or the dashboard at " + hm(heard/1000) + "."; }
-function starting(at){ if(lost) return; if(!handed){ handed=Date.now(); startedAt=at ? at*1000 : handed; }
-  body.classList.add("starting"); $("h1").textContent="Linux is starting";
-  $(".sub").textContent="The dashboard comes back on this page by itself, in about half a minute.";
+function showHeard(){ const h=$("#heard"); h.hidden=false; h.textContent="Last heard from the helper at " + hm(heard/1000) + "."; }
+function asked(){ if(askedAt) return; askedAt=Date.now(); body.classList.add("starting"); $("h1").textContent="Linux is starting";
+  $(".sub").textContent="This page watches for its dashboard.";
   const b=$("#start"); b.disabled=true; b.textContent="Starting…"; showHeard(); }
-// No answer for NO_RETURN_S after the hand-over: say so, and never say "starting" again.
-function noReturn(){ lost=true; body.classList.remove("starting"); body.classList.add("lost");
-  $("h1").textContent="The dashboard has not come back";
-  $(".sub").textContent="Linux was started at " + hm(startedAt/1000) + " but the dashboard hasn't answered for 2 min. Reload this page; if it still fails, check the PC.";
-  const b=$("#start"); b.disabled=false; b.textContent="Reload this page"; showHeard(); }
+// The helper stopped answering after a start: Linux is up and the helper has left the address. Never "starting" from here; one count, from now.
+function handover(){ if(handedAt) return; asked(); handedAt=Date.now(); body.classList.remove("starting"); body.classList.add("handed"); $("#downfor").hidden=true; }
+function waiting(){
+  const secs=(Date.now()-handedAt)/1000, b=$("#start"), note=$("#note");
+  if (secs < NO_RETURN_S) {
+    $("h1").textContent="Linux is running; waiting for its dashboard (last heard from the helper at " + hm(heard/1000) + ")";
+    $(".sub").textContent="This page opens the dashboard by itself when it answers.";
+    b.disabled=true; b.textContent="Waiting for the dashboard…"; note.hidden=true;
+  } else {
+    body.classList.add("lost");
+    $("h1").textContent="Linux is running but its dashboard hasn't answered for " + Math.floor(secs/60) + " min";
+    $(".sub").textContent="This page won't come back while Linux runs. To check the PC from your phone, open Chrome Remote Desktop.";
+    b.disabled=false; b.textContent="Try the dashboard again";
+    note.hidden=false; note.textContent="If it fails, your browser shows an error; that's expected while the dashboard is down.";
+  }
+  showHeard(); }
 function addLine(at, text){ const li=document.createElement("li"), t=document.createElement("time"), s=document.createElement("span");
   t.className="mono"; t.dataset.t=at; t.textContent=at; s.textContent=text; li.append(t, s); $(".rec").append(li); stamp(t); }
-if (body.dataset.state === "starting") starting(0);
+if (body.dataset.state === "starting") asked();
 $("#start").addEventListener("click", async ()=>{
-  if (lost) { location.reload(); return; }
+  if (handedAt) { location.reload(); return; }
   const b=$("#start"); b.disabled=true; $(".err").textContent="";
   const H={"X-Requested-By":"workstation-helper"};
   try {
@@ -155,21 +171,23 @@ $("#start").addEventListener("click", async ()=>{
     const j = await r.json();
     heard = Date.now();
     if (j.line) addLine(j.at, j.line); // who asked, in the list at once: the helper's own words, as the record keeps them
-    starting(j.at);
+    asked();
   } catch (e) { b.disabled=false; $(".err").textContent = String(e.message || e); }
 });
-// Every 2 s: an answer marked by the helper is its state (a change reloads this page, with its record); no answer is the gap while
-// Linux starts; an unmarked answer under 500 is the dashboard, back at this address. Past NO_RETURN_S with none of these, the page says so.
+// Every 2 s: an answer marked by the helper is its state (a change reloads this page, with its record); an unmarked answer under 500 is
+// the dashboard, back at this address; no answer after a start is the hand-over.
 async function poll(){
+  let answered=false;
   try {
     const r = await fetch("/winhelp/state", {cache:"no-store", signal:AbortSignal.timeout(5000)});
     if (r.headers.get("X-Workstation-Helper")) {
-      heard = Date.now(); if (handed) showHeard();
+      answered=true; heard = Date.now();
       const s = await r.json();
       if (s.mark !== body.dataset.mark || s.state !== body.dataset.state) { location.reload(); return; }
     } else if (r.status < 500) { location.replace("/"); return; }
-  } catch (e) { /* no answer: Linux is starting and nothing holds the port yet */ }
-  if (handed && !lost && Date.now() - Math.max(handed, heard) >= NO_RETURN_S*1000) noReturn();
+  } catch (e) { /* no answer */ }
+  if (!answered && askedAt && !handedAt) handover();
+  if (handedAt) waiting();
   setTimeout(poll, 2000);
 }
 setTimeout(poll, 2000);
@@ -178,26 +196,34 @@ setTimeout(poll, 2000);
 /// The page's footer: only what holds (review A6). Who can ask, what a request can do, and that each is kept in the record.
 pub const FOOTER: &str = "Anyone on your private network (Tailscale) or on this PC can start Linux; nothing else. Each request is kept in the record.";
 
-/// One list row: the time (UTC text until the browser's script shows local time) and the entry's line.
-fn rows(entries: &[Entry]) -> String {
-    entries.iter().map(|e| format!(r#"<li><time class="mono" data-t="{}">{}</time><span>{}</span></li>"#, e.at, utc_text(e.at), esc(&e.text()))).collect()
+/// One list row: the time (UTC text until the browser's script shows local time) and the entry's line. On the page itself the helper's
+/// start reads "Watching for Linux since HH:MM"; the record page keeps the record's own text.
+fn rows(entries: &[Entry], page: bool) -> String {
+    entries
+        .iter()
+        .map(|e| {
+            let utc = utc_text(e.at);
+            if page && e.kind == crate::record::Kind::HelperStarted {
+                format!(r#"<li><time class="mono" data-t="{at}">{utc}</time><span>Watching for Linux since <span data-t="{at}" data-when="date">{utc}</span></span></li>"#, at = e.at)
+            } else {
+                format!(r#"<li><time class="mono" data-t="{}">{}</time><span>{}</span></li>"#, e.at, utc, esc(&e.text()))
+            }
+        })
+        .collect()
 }
 
 pub fn render(v: &View) -> String {
-    let rows = rows(v.entries);
-    // "at" only when the helper saw Linux go down; Linux already down at its start gives a time it cannot go behind
+    let rows = rows(v.entries, true);
+    // "at" only when the helper saw Linux go down; Linux already down at its start gives no stop time, only a time it was before
     let when = match v.since {
-        Some(s) => {
-            let (label, note) = if v.since_before {
-                ("Linux stopped before", r#"<small class="note">(when this helper started)</small>"#)
-            } else {
-                ("Linux stopped at", "")
-            };
-            format!(
-                r#"<div class="when"><div><small class="mono">{label}</small><b class="mono"><time data-t="{s}">{utc}</time></b>{note}</div><div id="downfor" style="text-align:right"><small class="mono" id="agol">down for</small><b class="mono" id="ago"></b></div></div>"#,
-                utc = utc_text(s)
-            )
-        }
+        Some(s) if v.since_before => format!(
+            r#"<div class="when unk"><p class="mono">Linux stopped: time unknown, before <span data-t="{s}" data-when="today">{utc}</span> (when this helper started)</p><div id="downfor"><small class="mono" id="agol">down for at least</small><b class="mono" id="ago"></b></div></div>"#,
+            utc = utc_text(s)
+        ),
+        Some(s) => format!(
+            r#"<div class="when"><div><small class="mono">Linux stopped at</small><b class="mono"><time data-t="{s}">{utc}</time></b></div><div id="downfor" style="text-align:right"><small class="mono" id="agol">down for</small><b class="mono" id="ago"></b></div></div>"#,
+            utc = utc_text(s)
+        ),
         None => String::new(), // fallback: before the first stop is seen there is no time to show
     };
     let mark = v.entries.last().map(|e| format!("{}-{}", e.at, e.kind.name())).unwrap_or_default(); // fallback: an empty record has no mark
@@ -211,7 +237,7 @@ pub fn render(v: &View) -> String {
 <p class="sub">Start it below; the dashboard comes back on this page by itself, in about half a minute.</p>
 <p class="heard" id="heard" role="status" hidden></p>
 <section class="card">{when}<ul class="rec">{rows}</ul>
-<div class="act"><button id="start" type="button">Start Linux now</button></div>
+<div class="act"><button id="start" type="button">Start Linux now</button><p class="note" id="note" hidden></p></div>
 <p class="err" role="alert"></p></section>
 <footer><p>{footer}</p><a class="reclink" href="/winhelp/record">Open the record</a><p class="ver">Helper {ver} · port {port}</p></footer>
 </main><script>{TIMES_JS}{SCRIPT}</script></body></html>
@@ -240,7 +266,7 @@ pub fn record_page(entries: &[Entry]) -> String {
 </main><script>{TIMES_JS}</script></body></html>
 "#,
         ver = esc(crate::VERSION),
-        rows = rows(entries),
+        rows = rows(entries, false),
     )
 }
 
@@ -274,9 +300,9 @@ mod tests {
     fn the_stop_time_says_what_is_known() {
         let at = view(false, &[]);
         assert!(at.contains("Linux stopped at"), "{at}");
-        assert!(!at.contains("stopped before") && !at.contains("when this helper started"), "{at}");
+        assert!(!at.contains("time unknown") && !at.contains("when this helper started"), "{at}");
         let before = view(true, &[]);
-        assert!(before.contains("Linux stopped before") && before.contains("(when this helper started)"), "{before}");
+        assert!(before.contains("(when this helper started)") && !before.contains("Linux stopped before"), "{before}");
         assert!(at.contains("down for under 1 min") || (at.contains("under 1 min") && at.contains("down for")), "{at}");
         assert!(!at.contains("over 0 min"), "{at}");
     }
@@ -293,8 +319,47 @@ mod tests {
     fn no_return_is_a_state_of_its_own() {
         let p = view(false, &[]);
         assert!(p.contains("const NO_RETURN_S=120"), "{p}");
-        assert!(p.contains("the dashboard hasn't answered for 2 min. Reload this page; if it still fails, check the PC."), "{p}");
-        assert!(p.contains("Linux was started at ") && p.contains("Last heard from the helper or the dashboard at "), "{p}");
+        assert!(p.contains("Last heard from the helper at "), "{p}");
+    }
+
+    /// Round 2, 1: the helper not answering after a start is the hand-over: "Linux is running; waiting for its dashboard (last heard ...)",
+    /// never "starting" again, one count from then.
+    #[test]
+    fn a_hand_over_is_said_as_such() {
+        let p = view(false, &[]);
+        assert!(p.contains(r#""Linux is running; waiting for its dashboard (last heard from the helper at ""#), "{p}");
+        assert!(p.contains("if (!answered && askedAt && !handedAt) handover();"), "no answer after a start is the hand-over: {p}");
+        assert!(p.contains("handedAt=Date.now()") && p.contains(r##"$("#downfor").hidden=true"##), "one count: the down-for box goes at the hand-over: {p}");
+    }
+
+    /// Round 2, 2: after 2 min of no dashboard: the count in the headline, Chrome Remote Desktop, "Try the dashboard again"; no "Reload this page".
+    #[test]
+    fn no_return_points_to_remote_desktop_not_reload() {
+        let p = view(false, &[]);
+        assert!(p.contains(r#""Linux is running but its dashboard hasn't answered for ""#) && p.contains("Math.floor(secs/60)"), "{p}");
+        assert!(p.contains("This page won't come back while Linux runs. To check the PC from your phone, open Chrome Remote Desktop."), "{p}");
+        assert!(p.contains("Try the dashboard again") && p.contains("that's expected while the dashboard is down"), "{p}");
+        assert!(!p.contains("Reload this page") && !p.contains("Reload"), "{p}");
+    }
+
+    /// Round 2, 3: the unknown stop time is a sentence, not a label over a time that reads as the stop.
+    #[test]
+    fn an_unknown_stop_time_is_a_sentence() {
+        let p = view(true, &[]);
+        assert!(p.contains(r#"Linux stopped: time unknown, before <span data-t="1000" data-when="today">"#), "{p}");
+        assert!(p.contains("(when this helper started)") && !p.contains("Linux stopped before") && !p.contains("Linux stopped at"), "{p}");
+        assert!(p.contains(r#"e.dataset.when"#) && p.contains(r#"" today""#) && p.contains(r#"" on ""#), "the script adds today, or the date: {p}");
+    }
+
+    /// Round 2, 4: the version only in the footer; the helper's start reads "Watching for Linux since HH:MM"; the record page says "Helper started".
+    #[test]
+    fn the_version_is_not_in_the_event_line() {
+        let es = [Entry { at: 5, kind: Kind::HelperStarted, detail: crate::VERSION.into() }];
+        let p = render(&View { since: Some(5), since_before: true, starting: false, port: 8765, entries: &es });
+        assert!(p.contains("Watching for Linux since ") && !p.contains(&format!("Helper {} started", crate::VERSION)), "{p}");
+        assert_eq!(p.matches(&format!("Helper {}", crate::VERSION)).count(), 1, "the footer only: {p}");
+        let r = record_page(&es);
+        assert!(r.contains("<span>Helper started</span>") && r.contains(&format!("Windows helper {}", crate::VERSION)), "{r}");
     }
 
     /// Page fix 4: the record page is HTML for a phone: viewport, wrapped text, light and dark colours, a Back link first, local times.

@@ -380,7 +380,7 @@ pub mod tests {
     fn a_stop_before_the_helper_is_shown_as_before() {
         let mut h = holding();
         let Outcome::Answer(p) = h.answer(at(T), &get("/winhelp/", "localhost:8765")) else { panic!() };
-        assert!(p.body.contains(&format!(r#"<small class="mono">Linux stopped before</small><b class="mono"><time data-t="{SETTLE}">"#)), "{}", p.body);
+        assert!(p.body.contains(&format!(r#"Linux stopped: time unknown, before <span data-t="{SETTLE}" data-when="today">"#)), "{}", p.body);
         assert!(p.body.contains("(when this helper started)"), "{}", p.body);
     }
 
@@ -450,10 +450,10 @@ pub mod tests {
         assert!(h.tick(at(T + 2)));
         let Outcome::Answer(p) = h.answer(at(T + 3), &get("/winhelp/", "localhost:8765")) else { panic!() };
         assert!(p.body.contains(&format!(r#"<small class="mono">Linux stopped at</small><b class="mono"><time data-t="{}">"#, T + 1)), "{}", p.body);
-        assert!(!p.body.contains("stopped before"), "{}", p.body);
+        assert!(!p.body.contains("time unknown"), "{}", p.body);
         let mut h = holding();
         let Outcome::Answer(p) = h.answer(at(T), &get("/winhelp/", "localhost:8765")) else { panic!() };
-        assert!(p.body.contains("Linux stopped before") && p.body.contains("(when this helper started)"), "{}", p.body);
+        assert!(p.body.contains("Linux stopped: time unknown, before") && p.body.contains("(when this helper started)"), "{}", p.body);
     }
 
     /// Page fix 2: the answer to a Start request carries the line the record writes for it, and when, so the page lists it at once.
