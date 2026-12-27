@@ -148,6 +148,7 @@ impl<P: Platform> Helper<P> {
         let was = self.linux.replace(l);
         match (was, l) {
             (Some(Linux::Up), Linux::Down) | (None, Linux::Down) => {
+                self.handover_until = None;
                 self.since = self.first_down;
                 self.since_before = was.is_none();
                 if was.is_some() {
@@ -178,12 +179,13 @@ impl<P: Platform> Helper<P> {
             }
         }
         // Down: held, for the page and while a Start runs. Up: held only through the hand-over after a Start (then freed).
-        l == Linux::Down || self.handing_over(now.mono)
+        l == Linux::Down || self.handover_until.is_some_and(|u| now.mono < u)
     }
 
-    /// Linux is up after a Start request and the port is about to be freed.
-    pub fn handing_over(&self, mono: Mono) -> bool {
-        self.handover_until.is_some_and(|u| mono < u)
+    /// Linux is up after a Start request: the helper says so from the moment it is up until the port is gone, so no answer in the half
+    /// second between the end of the hold and its release reads as an ordinary "stopped" and reloads the page onto a closed port.
+    pub fn handing_over(&self) -> bool {
+        self.handover_until.is_some() && self.linux == Some(Linux::Up)
     }
 
     /// Runs an action. The serving loop has closed the port and the other connections before this.
@@ -229,7 +231,7 @@ impl<P: Platform> Helper<P> {
             since: self.since,
             since_before: self.since_before,
             starting: self.starting_until.is_some(),
-            handing_over: self.handing_over(now.mono),
+            handing_over: self.handing_over(),
             port: self.port,
             entries: self.record.last(8),
         };
@@ -249,7 +251,7 @@ impl<P: Platform> Helper<P> {
                 if let Err(why) = http::action_ok(req) {
                     return Outcome::Answer(Resp::text(403, format!("workstation-helper: refused: {why}")));
                 }
-                if !self.held || self.starting_until.is_some() || self.handing_over(now.mono) {
+                if !self.held || self.starting_until.is_some() || self.handing_over() {
                     // review 4, 3: a request that reaches the helper when Linux is not stopped (it runs, or a start is under way) does nothing
                     return Outcome::Answer(Resp::text(409, "workstation-helper: refused: Linux is not stopped (it runs, or a start is under way); nothing was done"));
                 }
@@ -491,7 +493,12 @@ pub mod tests {
         assert!(h.tick(at(T + 3 + HANDOVER - 1)));
         assert!(!h.tick(at(T + 3 + HANDOVER)), "then the port goes");
         let b = state(&mut h, T + 3 + HANDOVER);
-        assert!(b.contains(r#""handing_over":false"#), "{b}");
+        assert!(b.contains(r#""handing_over":true"#), "an answer between the end of the hold and the release still says handing over: {b}");
+        h.platform.up = false;
+        h.tick(at(T + 20));
+        h.tick(at(T + 21));
+        let b = state(&mut h, T + 21);
+        assert!(b.contains(r#""handing_over":false"#), "Linux stopped again: {b}");
     }
 
     /// Round 3, 6: a request over Tailscale names the device's Tailscale address when the proxy sent it; this PC's own request says so.
