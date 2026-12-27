@@ -1466,6 +1466,87 @@ button.qbadge { flex: none; min-height: 0; padding: 1px 9px; border-radius: 999p
 
 /* Chat: what changed, as messages per project. Three type sizes: the sheet title, 0.9rem text, 0.78rem meta. */
 .sh[data-k="chat"] #sec-chat { display: block; }
+
+/* A local-model session's chat: a full screen of its own, outside the poll redraw. Text is 12 px or more, tap targets 40 px or more. */
+#lc { position: fixed; left: 0; right: 0; top: 0; height: 100vh; height: 100dvh; z-index: 58; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); max-width: 720px; margin: 0 auto; }
+#lc[hidden] { display: none; }
+#lc .lchead { position: relative; flex: none; display: flex; align-items: center; gap: 8px; padding: calc(8px + env(safe-area-inset-top, 0px)) 12px 8px 6px; border-bottom: 1px solid var(--line); }
+#lc .lchead .sh-x { width: 44px; height: 44px; }
+#lc .lchead .sh-x svg { width: 20px; height: 20px; }
+#lc .lchead .sh-x[aria-expanded="true"] { background: var(--soft); border-color: var(--line); color: var(--ink); }
+#lc .lcmenu { position: absolute; right: 12px; top: calc(100% - 4px); z-index: 5; min-width: 180px; padding: 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: 0 8px 24px rgba(0,0,0,.45); }
+#lc .lcmenu button { width: 100%; min-height: 44px; border: 0; background: transparent; text-align: left; padding: 0 12px; }
+#lc [hidden] { display: none !important; }
+#lc .lcmid { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+#lc .lclog { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 8px 16px 16px; -webkit-user-select: text; user-select: text; }
+#lc .lcpart { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+#lc .lcpart > * { flex: none; min-width: 0; }
+#lc #lc-tail { margin-top: 10px; }
+#lc .chday { align-self: center; margin: 0; }
+#lc .me { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+#lc .me .chb { justify-self: auto; max-width: 88%; border-radius: 14px 4px 14px 14px; background: var(--accent-soft); border-color: transparent; font-size: 0.95rem; }
+#lc .me .chb p { white-space: pre-wrap; }
+#lc .me .chtm.bad { color: var(--bad); font-weight: 600; }
+#lc .said-m { font-size: 0.95rem; line-height: 1.5; overflow-wrap: anywhere; }
+#lc .atext.md { color: var(--ink); font-size: inherit; word-break: normal; overflow-wrap: anywhere; }
+#lc .atext.md .mdt { overflow-wrap: normal; word-break: normal; }   /* a wide table scrolls instead of splitting short words */
+#lc .atext.md > :last-child { margin-bottom: 0; }
+#lc .atext.md code { font-size: max(12px, 0.9em); }
+#lc .atext.md pre { white-space: pre; max-width: 100%; }
+#lc .atext.md pre code { overflow-wrap: normal; }
+#lc .mt { display: block; font-size: 0.78rem; color: var(--faint); line-height: 1.4; }
+#lc .tool, #lc .step { border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+#lc .step { border: 0; border-radius: 0; }
+#lc .step + .step { border-top: 1px solid var(--line); }
+#lc details > summary { list-style: none; cursor: pointer; }
+#lc details > summary::-webkit-details-marker, #lc details > summary::before { display: none; }
+#lc .tool > summary, #lc .step > summary { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 10px; font-size: 0.85rem; color: var(--muted); }
+#lc .step > summary { padding: 0; }
+#lc .sub { display: flex; align-items: center; gap: 8px; }
+#lc .sub + .sub, #lc .sub + .step, #lc .step + .sub { border-top: 1px solid var(--line); }
+#lc .chev2 { width: 14px; height: 14px; flex: none; transform: rotate(90deg); color: var(--faint); }
+#lc details[open] > summary > .chev2 { transform: rotate(-90deg); }
+#lc .dir { width: 16px; height: 16px; flex: none; color: var(--muted); }
+#lc .tl { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 6px 0; text-align: left; overflow-wrap: anywhere; }
+#lc .tl em { font-style: normal; font-weight: 600; color: var(--bad); }
+#lc .tp { color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#lc .td { border-top: 1px solid var(--line); padding: 4px 10px; font-size: 0.85rem; color: var(--muted); min-width: 0; }
+#lc .step > .td { border-top: 0; padding: 0 0 6px 24px; }
+#lc .td h5 { margin: 6px 0 2px; font-size: 12px; }
+#lc .td pre { margin: 0 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; color: var(--ink); max-height: 40vh; overflow-y: auto; }
+#lc .td .full { color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+#lc .agent-m { align-self: stretch; min-width: 0; border-left: 3px solid var(--muted); border-radius: 4px 10px 10px 4px; background: var(--soft); }
+#lc .agent-m > summary { display: flex; flex-direction: column; align-items: stretch; text-align: left; gap: 4px; min-height: 44px; padding: 8px 12px; color: var(--ink); }
+#lc .ah { display: flex; align-items: center; gap: 6px; font-size: 0.78rem; color: var(--muted); min-width: 0; }
+#lc .ah b { font-weight: 600; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#lc .bot { width: 16px; height: 16px; flex: none; }
+#lc .at { flex: none; margin-left: 8px; color: var(--faint); }
+#lc .ab { display: block; font-size: 0.95rem; line-height: 1.5; max-height: 6em; overflow: hidden; min-width: 0; }
+#lc .more { font-size: 0.78rem; font-weight: 600; color: var(--accent); }
+#lc .agent-m[open] .ab { max-height: none; }
+#lc .agent-m[open] .more { display: none; }
+#lc .ask { border: 1px solid color-mix(in srgb, var(--queue) 55%, var(--line)); background: color-mix(in srgb, var(--queue) 9%, var(--panel)); border-radius: 4px 14px 14px 14px; padding: 8px 12px; font-size: 0.95rem; line-height: 1.5; overflow-wrap: anywhere; }
+#lc .ask b { display: block; font-size: 0.78rem; color: var(--queue); }
+#lc .new { display: flex; align-items: center; gap: 8px; font-size: 0.78rem; font-weight: 600; color: var(--accent); }
+#lc .new::before, #lc .new::after { content: ""; flex: 1; border-top: 1px solid var(--accent); }
+#lc .working { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-height: 28px; font-size: 0.85rem; color: var(--muted); }
+#lc .working .dot { background: var(--run); flex: none; }
+#lc .working.silent { color: var(--bad); }
+#lc .working.silent .dot { background: var(--bad); }
+#lc .lcjump { position: absolute; right: 12px; bottom: 8px; min-height: 44px; display: flex; align-items: center; gap: 6px; padding: 0 14px; border-radius: 999px; background: var(--panel); border: 1px solid var(--accent); box-shadow: 0 4px 16px rgba(0,0,0,.4); }
+#lc .lcjump .dir { color: var(--accent); }
+#lc .lcopts { flex: none; display: grid; gap: 6px; max-height: 40vh; overflow-y: auto; padding: 8px 12px; border-top: 1px solid var(--line); }
+#lc .lcopts .qopt { text-align: left; color: var(--ink); font-size: 0.85rem; line-height: 1.35; overflow-wrap: anywhere; }
+#lc .lcerr { flex: none; margin: 0; padding: 6px 12px; border-top: 1px solid var(--line); font-size: 0.85rem; color: var(--bad); overflow-wrap: anywhere; }
+#lc .lccompose { flex: none; display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); }
+#lc .lccompose textarea { flex: 1; min-width: 0; box-sizing: border-box; min-height: 44px; max-height: 130px; resize: none; padding: 11px 12px; line-height: 20px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); font: inherit; font-size: 16px; }
+#lc .lccompose .qsend { padding: 6px 18px; }
+#lc dialog { max-width: min(360px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--ink); padding: 18px; overflow-wrap: anywhere; }
+#lc dialog::backdrop { background: rgba(0,0,0,.55); }
+#lc dialog h3 { margin: 0 0 8px; }
+#lc dialog p { margin: 0 0 14px; }
+#lc dialog .row { display: flex; gap: 8px; justify-content: flex-end; }
+#lc dialog button { min-height: 44px; }
 #chat-body { display: grid; gap: 6px; min-width: 0; }
 .chl { display: grid; }
 .chrow { display: grid; grid-template-columns: minmax(0, 1fr) auto 10px; grid-template-areas: "n t u" "m m u"; column-gap: 10px; row-gap: 2px; align-items: center;
@@ -2129,6 +2210,19 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   <section data-tab="map" hidden id="sec-map" aria-label="Map"></section>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <div id="lc" role="dialog" aria-modal="true" aria-labelledby="lc-name" hidden>
+    <header class="lchead"><button type="button" class="sh-x" id="lc-close" aria-label="Close the chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <div class="sh-title"><span id="lc-name"></span><span class="sh-sub" id="lc-sub"></span></div>
+      <button type="button" class="sh-x" id="lc-more" aria-label="More" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
+      <div class="lcmenu" id="lc-menu" role="menu" hidden><button type="button" role="menuitem" class="danger" id="lc-end">End session</button></div></header>
+    <div class="lcmid"><main class="lclog" id="lc-log"><div class="lcpart" id="lc-items"></div><div class="lcpart" id="lc-tail" aria-live="polite"></div></main>
+      <button type="button" class="lcjump" id="lc-jump" hidden><svg class="dir" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16M6 14l6 6 6-6"/></svg>Latest</button></div>
+    <div class="lcopts" id="lc-opts" hidden></div>
+    <p class="lcerr" id="lc-err" role="alert" hidden></p>
+    <div class="lccompose"><textarea id="lc-text" rows="1" maxlength="4000" aria-label="Message"></textarea><button type="button" class="qsend" id="lc-send">Send</button></div>
+    <dialog id="lc-confirm"><h3 id="lc-ctitle"></h3><p>This stops the agent's job. A reply it is writing is lost, and you cannot send it more messages. You cannot stop only the current reply.</p>
+      <div class="row"><button type="button" id="lc-keep" autofocus>Keep it</button><button type="button" class="danger solid" id="lc-doend">End session</button></div></dialog>
+  </div>
   <dialog class="filedlg" id="filedlg" role="dialog" aria-labelledby="fv-name">
     <div class="fvhead"><button type="button" id="fv-back">&#8249; Back</button><span class="fvname" id="fv-name"></span></div>
     <div class="fvacts" id="fv-acts"><button type="button" id="fv-copy" hidden>Copy text</button><a id="fv-open" target="_blank" rel="noopener" hidden>Open PDF</a><a id="fv-dl" download hidden>Download</a></div>
@@ -2696,7 +2790,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   const tryReload = () => {
     if (!reloadDue || reloading) return;
     const ae = document.activeElement, typing = ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName);
-    if (document.hidden || (!shOpen && !typing && !$("filedlg").open)) { reloadDue = false; reloading = true; refreshShell().then(() => location.reload()); }
+    if (document.hidden ? $("lc").hidden : (!shOpen && !typing && !$("filedlg").open && $("lc").hidden)) { reloadDue = false; reloading = true; refreshShell().then(() => location.reload()); }
   };
   const checkBuild = (v) => {
     if (!v) return;
@@ -4067,6 +4161,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     const files = Object.entries(a.edits || {}).sort((x, y) => y[1] - x[1]).slice(0, 12).map(([f, t]) => `<div><span title="${esc(f)}">${esc(base(f))}</span><span class="t">${short(T - t)}</span></div>`).join("");
     const detail = `${ctx}${mixHTML}<div class="ameta">${bits.join("")}</div>`;
     const body = `<div class="abody">
+        ${a.entrypoint === "local-agent" && source && source.kind === "local" ? `<button type="button" class="corrgo" data-lc="${esc(a.id)}">Chat</button>` : ""}
         <div class="a-phone">${detail}</div>
         ${last && Array.isArray(last.plan_docs) && last.plan_docs.length ? `<button type="button" class="corrgo" data-corr="${esc(proj || "")}" data-cses="${esc(a.id)}">Correspondence</button>` : ""}
         ${a.last_text ? `<div><h4>Last said</h4><div class="atext md">${md(a.last_text)}</div></div>` : ""}
@@ -8610,6 +8705,252 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     };
     return { kind: "mcp", log };
   }
+
+  // ---------- A local-model session's chat (plan/specs/chatpage.md): a full screen over the sheet, read from GET /api/local-chat/<sid>
+  // every 2 s while open. It redraws only its own parts, and only when they change, so the scroll position, an opened line, the
+  // open menu and the typed text stay. A message goes by POST /api/say, an answer by the question's route, as everywhere else.
+  const LC_POLL_MS = 2000, LC_LOST_MS = 20000, LC_STATE = { working: "working", waiting: "waiting for you", idle: "idle", ended: "ended" };
+  // sid: the open session; d: its last answer; open: the keys of opened lines; seen0: the newest time looked at before this opening;
+  // pending: sent from here and not yet listed by the server; drafts: typed text by session, kept while the page lives
+  const lc = { sid: null, d: null, open: new Set(), items: "", stick: true, seen0: 0, placed: false, pending: [], answered: new Map(), busy: false, timer: 0, run: 0, drafts: new Map(), fail: "" };
+  const lcSvg = (cls, d, label) => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${label ? `role="img" aria-label="${label}"` : `aria-hidden="true"`}><path d="${d}"/></svg>`;
+  const LC_CHEV = lcSvg("chev2", "M9 6l6 6-6 6"), LC_OUT = lcSvg("dir", "M4 12h16M14 6l6 6-6 6", "Sent"), LC_IN = lcSvg("dir", "M20 12H4M10 6l-6 6 6 6", "Received");
+  const LC_STEP = lcSvg("dir", "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01", "Steps");
+  const LC_BOT = `<svg class="bot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Agent"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 14h.01M15 14h.01"/><circle cx="12" cy="3.5" r="1"/></svg>`;
+  const lcDay = (t) => new Date(t * 1000).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+  const lcErr = (text) => { lc.fail = text; setText("lc-err", text); $("lc-err").hidden = !text; };
+  const lcSeenKey = () => `lc-seen-${lc.sid}`;
+  const lcMd = (text) => `<span class="atext md">${md(text)}</span>`;
+  // A tool call's line: what it did in words; `full` adds the suggested name.
+  function lcHead(x, full, ended) {
+    const s = x.send;
+    if (!s) return esc(x.head) + (x.result == null && ended ? ": <em>did not finish</em>" : x.bad ? ": <em>failed</em>" : "");
+    if (s.outcome === "sent") return `Delivered to ${esc(s.to)}${x.done_t ? ` · ${esc(clock(x.done_t))}` : ""}`;
+    if (s.outcome === "pending") return ended ? `<em>Not sent</em> to ${esc(s.to)}: the session ended first` : `Sending to ${esc(s.to)}…`;
+    return `<em>${s.outcome === "unconfirmed" ? "Not confirmed" : "Not sent"}</em> to ${esc(s.to)}: ${esc(s.why)}${full && s.hint ? `; did you mean ${esc(s.hint)}` : ""}`;
+  }
+  const lcPreview = (t) => t ? `<span class="tp">${esc(String(t).replace(/[.…]+$/, ""))}</span>` : "";
+  const lcDetail = (x, ended) => x.send ? `<div class="tl"><span>${lcHead(x, true, ended)}</span><span class="full">${esc(x.input)}</span></div>`
+    : `<h5>Input</h5><pre>${esc(x.input)}</pre>${x.result == null ? "" : `<h5>Result</h5><pre>${esc(x.result)}</pre>`}`;
+  const lcFold = (cls, key, mark, head, preview, body) => `<details class="${cls}" data-k="${key}"><summary>${mark}<span class="tl"><span>${head}</span>${preview}</span>${LC_CHEV}</summary><div class="td">${body}</div></details>`;
+  // Consecutive tool calls fold into one line; a single call stays one line.
+  function lcCalls(run, ended) {
+    const [i, first] = run[0];
+    if (run.length === 1) return lcFold("tool", "g" + i, first.send ? LC_OUT : LC_STEP, lcHead(first, false, ended), lcPreview(first.preview), lcDetail(first, ended));
+    const sends = run.every(([, x]) => x.send);
+    const failed = run.filter(([, x]) => x.send ? x.send.outcome === "not_sent" || x.send.outcome === "unconfirmed" : x.bad).length;
+    const head = `${run.length} ${sends ? "messages" : "steps"}${failed ? `, ${failed} <em>${sends ? "not sent" : "failed"}</em>` : ""}`;
+    // a message shows whole in the opened line; another step opens to its input and result
+    const body = run.map(([j, x]) => x.send ? `<div class="sub">${LC_OUT}${lcDetail(x, ended)}</div>` : lcFold("step", "s" + j, LC_STEP, lcHead(x, false, ended), lcPreview(x.preview), lcDetail(x, ended))).join("");
+    return lcFold("tool", "g" + i, sends ? LC_OUT : LC_STEP, head, sends ? lcPreview(run[run.length - 1][1].preview) : "", body);
+  }
+  const lcMine = (text, under, t, bad) => `<div class="me" data-t="${t}"><div class="chb"><p>${esc(text)}</p><span class="chtm${bad ? " bad" : ""}">${under}</span></div></div>`;
+  const lcPeer = (from, text, when, key, t) => `<details class="agent-m" data-k="${key}" data-t="${t}"><summary><span class="ah">${LC_IN}${LC_BOT}<b>${esc(from)}</b><span class="at">${when}</span></span>` +
+    `<span class="ab">${lcMd(text)}</span><span class="more">more</span></summary></details>`;
+  function lcItemsHTML(d) {
+    const ended = d.state === "ended", out = [];
+    let day = "", run = [], marked = !lc.seen0;
+    const stamp = (t) => {
+      const x = lcDay(t);
+      if (x !== day) { day = x; out.push(`<div class="chday">${esc(x)}</div>`); }
+      if (!marked && t > lc.seen0) { marked = true; out.push(`<div class="new">New since ${esc(new Date(lc.seen0 * 1000).toLocaleDateString([], { weekday: "short" }))} ${esc(clock(lc.seen0))}</div>`); }
+    };
+    const flush = () => { if (run.length) { out.push(`<div data-t="${run[run.length - 1][1].t}">${lcCalls(run, ended)}</div>`); run = []; } };
+    d.items.forEach((x, i) => {
+      if (x.kind === "tool") { if (!run.length) stamp(x.t); run.push([i, x]); return; }
+      flush(); stamp(x.t);
+      if (x.kind === "user") out.push(lcMine(x.text, `${x.delivered ? "Delivered · " : ""}${esc(clock(x.t))}`, x.t));
+      else if (x.kind === "peer") out.push(lcPeer(x.from, x.text, esc(clock(x.t)), "p" + i, x.t));
+      else if (x.kind === "said") out.push(`<div class="said-m" data-t="${x.t}">${lcMd(x.text)}<span class="mt">${esc(clock(x.t))}</span></div>`);
+      else if (x.kind === "question") {
+        const a = x.answer;
+        out.push(`<div class="ask" data-t="${x.t}"><b>${a || ended ? "Question" : "Question for you"} · ${esc(clock(x.t))}</b>${esc(x.text)}</div>`);
+        if (a) out.push(lcMine(a.text, a.taken ? `Delivered · ${esc(clock(a.t))}` : ended ? "Not delivered: the session ended" : "Queued", a.taken ? a.t : x.t, !a.taken && ended));
+      } else throw new Error("the chat has an item this page cannot draw: " + x.kind);
+    });
+    flush();
+    return out.join("");
+  }
+  // What follows the transcript: queued messages, those sent from here and not yet listed, and the Working line.
+  function lcTailHTML(d) {
+    const ended = d.state === "ended", out = [];
+    const wait = ended ? "Not delivered: the session ended" : d.state === "waiting" ? "Queued · read after your answer" : d.state === "working" ? "Queued · read after the current step" : "Queued";
+    for (const q of d.queued) out.push(q.from ? lcPeer(q.from, q.text, ended ? "not delivered" : "queued", "q" + q.t, q.t) : lcMine(q.text, wait, q.t, ended));
+    for (const p of lc.pending) out.push(lcMine(p.text, "Sending…", p.t));
+    if (d.state === "working") {
+      const sign = d.sign_s == null ? "this agent records no sign of life" : `last sign from the agent ${d.sign_s} s ago`;
+      out.push(d.silent ? `<div class="working silent"><span class="dot"></span>Not responding · ${sign}</div>` : `<div class="working"><span class="dot"></span>Working · ${d.working_s} s · ${sign}</div>`);
+    } else if (d.silent) out.push(`<div class="working silent"><span class="dot"></span>Not responding · last sign from the agent ${d.sign_s} s ago</div>`);
+    if (ended) out.push(`<div class="working">This session has ended.</div>`);
+    return out.join("");
+  }
+  const lcQuestion = () => lc.d && lc.d.state !== "ended" ? lc.d.items.find((x) => x.kind === "question" && !x.answer && !lc.answered.has(x.id)) : null;
+  const lcAtEnd = () => { const l = $("lc-log"); return l.scrollHeight - l.scrollTop - l.clientHeight < 40; };
+  // The newest time on screen is remembered per session on this device: the "New since" line of the next opening.
+  function lcLooked() {
+    if (!lc.sid || !lc.d || document.hidden) return;
+    const low = $("lc-log").getBoundingClientRect().bottom;
+    let t = 0;
+    for (const e of $("lc-log").querySelectorAll("[data-t]")) if (e.getBoundingClientRect().top < low) t = Math.max(t, +e.dataset.t);
+    try { if (t > +(localStorage.getItem(lcSeenKey()) || 0)) localStorage.setItem(lcSeenKey(), String(t)); } catch (e) { console.error("cannot keep where the chat was last read", e); }
+  }
+  function lcDraw() {
+    const d = lc.d;
+    if (!d) return;
+    const name = d.name || "Local agent";
+    setText("lc-name", name);
+    setText("lc-sub", [d.silent ? "not responding" : LC_STATE[d.state], d.model].filter(Boolean).join(" · "));
+    const log = $("lc-log"), y = log.scrollTop;
+    const items = lcItemsHTML(d);
+    if (items !== lc.items) {
+      lc.items = items;
+      $("lc-items").innerHTML = items;
+    }
+    const tail = lcTailHTML(d);
+    if ($("lc-tail").dataset.h !== tail) { $("lc-tail").dataset.h = tail; $("lc-tail").innerHTML = tail; }
+    for (const e of log.querySelectorAll("details[data-k]")) {
+      if (lc.open.has(e.dataset.k) && !e.open) e.open = true;
+      const b = e.classList.contains("agent-m") && e.querySelector(".ab");
+      if (b) e.querySelector(".more").hidden = !e.open && b.scrollHeight <= b.clientHeight + 1;
+    }
+    const q = lcQuestion();
+    const opts = q ? q.options.map((o) => `<button type="button" class="qopt" data-o="${esc(o)}"${lc.busy || !q.answerable ? " disabled" : ""}>${esc(o)}</button>`).join("") : "";
+    if ($("lc-opts").dataset.h !== opts) { $("lc-opts").dataset.h = opts; $("lc-opts").innerHTML = opts; $("lc-opts").hidden = !opts; }
+    const box = $("lc-text"), ended = d.state === "ended";
+    box.placeholder = ended ? "This session has ended" : q ? "Or type another answer" : `Message ${name}`;
+    box.disabled = ended; $("lc-send").disabled = ended || lc.busy || !!(q && !q.answerable);
+    $("lc-more").hidden = ended; if (ended) lcMenu(false);
+    if (!lc.placed) {   // the first draw: at the "New since" line if there is one, else at the end
+      lc.placed = true;
+      const n = log.querySelector(".new");
+      log.scrollTop = n ? log.scrollTop + n.getBoundingClientRect().top - log.getBoundingClientRect().top - 8 : log.scrollHeight;
+      lc.stick = lcAtEnd();
+    } else log.scrollTop = lc.stick ? log.scrollHeight : y;
+    $("lc-jump").hidden = lcAtEnd();
+    lcLooked();
+  }
+  async function lcLoad() {
+    const sid = lc.sid, run = ++lc.run;
+    clearTimeout(lc.timer);
+    try {
+      const r = await fetch(`/api/local-chat/${encodeURIComponent(sid)}`, { cache: "no-store" });
+      if (!r.ok) throw new Error(await ndWhy(r));
+      const d = await r.json();
+      if (run !== lc.run || sid !== lc.sid) return;
+      lc.d = d;
+      // a message sent from here leaves the "Sending" list once the server lists one more of it
+      lc.pending = lc.pending.filter((p) => {
+        if (lcCount(d, p.text) > p.n) return false;
+        if (Date.now() - p.at < LC_LOST_MS) return true;
+        lcErr(`Not sent: the message did not reach the agent's inbox within ${LC_LOST_MS / 1000} s`);
+        if (!$("lc-text").value) $("lc-text").value = p.text;
+        return false;
+      });
+      if (lc.fail.startsWith("Cannot read")) lcErr("");
+      lcDraw();
+    } catch (e) {
+      if (run !== lc.run || sid !== lc.sid) return;
+      lcErr(`Cannot read the chat: ${e instanceof TypeError ? "couldn't reach the PC" : e.message}`);
+    }
+    if (run === lc.run && lc.sid) lc.timer = setTimeout(lcLoad, LC_POLL_MS);
+  }
+  const lcCount = (d, text) => d.items.filter((x) => x.kind === "user" && x.text === text).length + d.queued.filter((x) => !x.from && x.text === text).length;
+  function lcMenu(on) { $("lc-menu").hidden = !on; $("lc-more").setAttribute("aria-expanded", String(on)); }
+  function lcGrow() { const b = $("lc-text"); b.style.height = "auto"; if (b.value) b.style.height = b.scrollHeight + 2 + "px"; }
+  function lcFit() {   // over the on-screen keyboard: the screen's visible part
+    const v = window.visualViewport;
+    if (!v || $("lc").hidden) return;
+    $("lc").style.height = v.height + "px"; $("lc").style.top = v.offsetTop + "px";
+    if (lc.stick) $("lc-log").scrollTop = $("lc-log").scrollHeight;
+  }
+  function lcOpen(sid) {
+    lc.sid = sid; lc.d = null; lc.open = new Set(); lc.items = ""; lc.stick = true; lc.placed = false; lc.pending = []; lc.busy = false;
+    try { lc.seen0 = +(localStorage.getItem(lcSeenKey()) || 0); } catch (e) { console.error("cannot read where the chat was last read", e); lc.seen0 = 0; }
+    for (const id of ["lc-items", "lc-tail", "lc-opts"]) { $(id).innerHTML = ""; $(id).dataset.h = ""; }
+    setText("lc-name", ""); setText("lc-sub", "Reading…"); lcErr(""); lcMenu(false); $("lc-opts").hidden = true; $("lc-jump").hidden = true;
+    $("lc-text").value = lc.drafts.get(sid) || "";
+    $("lc").hidden = false; lcGrow(); lcFit();
+    try { history.pushState(Object.assign({}, history.state, { lc: 1 }), "", location.href); } catch (e) {}
+    lcLoad();
+  }
+  function lcHide() {
+    if (!lc.sid) return;
+    lc.drafts.set(lc.sid, $("lc-text").value);
+    lc.sid = null; lc.run++; clearTimeout(lc.timer);
+    if ($("lc-confirm").open) $("lc-confirm").close();
+    $("lc").hidden = true;
+    tryReload();
+  }
+  const lcClose = () => { if (history.state && history.state.lc) history.back(); else lcHide(); };
+  async function lcPost(url, body) {
+    const r = await fetch(url, { method: "POST", headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body });
+    if (!r.ok) throw new Error(await ndWhy(r));
+  }
+  // The box's text, or an option tapped: an answer while a question waits, else a message.
+  async function lcSend(option) {
+    const d = lc.d, sid = lc.sid, typed = $("lc-text").value, text = (option == null ? typed : option).replace(/\r\n/g, "\n").trim();
+    if (!d || lc.busy || d.state === "ended") return;
+    if (!text) return lcErr("Type a message first");
+    const q = lcQuestion();
+    if (q && !q.answerable) return lcErr("The dashboard has not listed this question yet; try again in a moment");
+    lc.busy = true; lcErr(""); lcDraw();
+    try {
+      if (q) {
+        await lcPost(`/api/voice-question/${encodeURIComponent(q.id)}/answer`, JSON.stringify({ session: sid, answers: { [q.text]: text } }));
+        lc.answered.set(q.id, text);
+      } else {
+        const n = lcCount(d, text) + lc.pending.filter((p) => p.text === text).length;
+        const t = await fetch("/api/nudge-template", { cache: "no-store" });
+        if (!t.ok) throw new Error(await ndWhy(t));
+        await lcPost("/api/say", JSON.stringify({ session: sid, message: text, token: (await t.json()).token }));
+        lc.pending.push({ text, n, t: Date.now() / 1000, at: Date.now() });
+      }
+      if (lc.sid === sid && option == null && $("lc-text").value === typed) { $("lc-text").value = ""; lc.drafts.delete(sid); lcGrow(); }
+      lc.stick = true;
+    } catch (e) { lcErr(`Not sent: ${e instanceof TypeError ? "couldn't reach the PC" : e.message}`); }
+    lc.busy = false;
+    if (lc.sid === sid) { lcDraw(); lcLoad(); }
+  }
+  document.addEventListener("click", (ev) => {
+    const b = ev.target.closest && ev.target.closest("[data-lc]");
+    if (b) lcOpen(b.dataset.lc);
+  });
+  $("lc").addEventListener("click", async (ev) => {
+    const b = ev.target.closest("button");
+    if (!ev.target.closest("#lc-more, #lc-menu")) lcMenu(false);
+    if (!b) return;
+    if (b.id === "lc-close") lcClose();
+    else if (b.id === "lc-more") lcMenu($("lc-menu").hidden);
+    else if (b.id === "lc-end") { lcMenu(false); setText("lc-ctitle", `End ${(lc.d && lc.d.name) || "this session"}?`); $("lc-confirm").showModal(); }
+    else if (b.id === "lc-keep") $("lc-confirm").close();
+    else if (b.id === "lc-doend") {
+      $("lc-confirm").close();
+      try { await lcPost(`/api/local-chat/${encodeURIComponent(lc.sid)}/end`, ""); lcErr(""); }
+      catch (e) { lcErr(`Not ended: ${e instanceof TypeError ? "couldn't reach the PC" : e.message}`); }
+      if (lc.sid) lcLoad();
+    } else if (b.id === "lc-jump") { lc.stick = true; $("lc-log").scrollTop = $("lc-log").scrollHeight; $("lc-jump").hidden = true; }
+    else if (b.id === "lc-send") lcSend(null);
+    else if (b.dataset.o != null) lcSend(b.dataset.o);
+  });
+  $("lc-log").addEventListener("scroll", () => { lc.stick = lcAtEnd(); $("lc-jump").hidden = lc.stick; lcLooked(); }, { passive: true });
+  $("lc-log").addEventListener("toggle", (ev) => {
+    const e = ev.target;
+    if (!e.dataset || !e.dataset.k) return;
+    if (e.open) lc.open.add(e.dataset.k); else lc.open.delete(e.dataset.k);
+    const m = e.classList.contains("agent-m") && e.querySelector(".more"), b = m && e.querySelector(".ab");
+    if (b) m.hidden = !e.open && b.scrollHeight <= b.clientHeight + 1;
+    lc.stick = lcAtEnd(); $("lc-jump").hidden = lc.stick;
+  }, true);
+  $("lc-text").addEventListener("input", () => { lcGrow(); if (lc.fail && !lc.fail.startsWith("Cannot read")) lcErr(""); });
+  // Enter sends with a keyboard and mouse; on a phone it starts a new line and the button sends.
+  $("lc-text").addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && window.matchMedia("(pointer: fine)").matches) { ev.preventDefault(); lcSend(null); } });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape" || !lc.sid || $("lc-confirm").open) return;
+    ev.preventDefault(); ev.stopImmediatePropagation();
+    if (!$("lc-menu").hidden) lcMenu(false); else lcClose();
+  }, true);
+  window.addEventListener("popstate", () => { if (lc.sid && !(history.state && history.state.lc)) lcHide(); });
+  if (window.visualViewport) { window.visualViewport.addEventListener("resize", lcFit); window.visualViewport.addEventListener("scroll", lcFit); }
 
   // Served by `job serve` (this PC, or the phone through Tailscale): poll the API. Inside a Claude artifact: MCP.
   const isLocal = /^https?:$/.test(location.protocol) &&
