@@ -45,13 +45,16 @@ send the request as a browser does, as it could run `wsl.exe` itself. The helper
 record says "requested", not "tapped". It adds no power a program on this PC did not have, and while Linux is down no Linux program runs
 to try. A device on the private network (Tailscale) can ask too, as it can open the dashboard. A program on this PC can keep the page
 from answering (by holding connections or tokens, or by ending the helper); the PC then behaves as without the helper. Only honest
-clients are served well: at most 16 connections are read at once (more are closed at once) and 64 tokens open (more are refused).
+clients are served well: at most 16 connections are read at once (more are answered 503 and closed) and 64 tokens open (more are refused).
+16 silent clients can so get a tap a 503; that is accepted on the user's private network.
 
 By itself the helper starts nothing and stops nothing: at its start it only records that it started, it never stops Linux, and it takes
 no action from its command line. If Linux comes up without a request, the page names the program that started `wsl.exe` when it can
 tell.
 
 A request is read within 5 s in all, its head at most 16 KB and its body at most 4 KB.
+After an answer the helper reads up to 64 KiB more from the client, for at most 2 s, before it closes, so unread request bytes do not
+turn the answer into a reset; a refused request with more than 64 KiB unread can still have its 400 reset.
 
 ## Files (`%LOCALAPPDATA%\agent-workstation\`)
 `workstation-helper.exe`, `uninstall-helper.ps1`, and `helper\`: `record.tsv` (the record; one that cannot be read is moved aside to

@@ -18,6 +18,8 @@ const NAP: Duration = Duration::from_millis(30);
 pub const MAX_CONN: usize = 16;
 /// Connections past `MAX_CONN` that are answered 503 at once; one more is closed with no answer.
 pub const MAX_REFUSING: usize = 16;
+/// Connections taken in one pass of the loop, so a flood of connects cannot keep the tick, a release or a job waiting.
+pub const MAX_ACCEPTS: usize = 32;
 
 /// The open connections, by number: a second handle to each, so the loop can close them all when it lets the port go.
 type Conns = Arc<Mutex<HashMap<u64, TcpStream>>>;
@@ -55,12 +57,15 @@ pub fn prepare(s: &TcpStream) -> Result<(), String> {
     Ok(())
 }
 
-/// Closes every open connection but `keep`: after the port goes no request reaches the helper on a connection opened before.
-fn close_all(conns: &Conns, keep: Option<u64>) {
-    for (id, s) in lock(conns).iter() {
-        if Some(*id) != keep {
-            if let Err(e) = s.shutdown(Shutdown::Both) {
-                eprintln!("workstation-helper: closing a connection: {e}");
+/// Closes every open connection (read ones and refused ones) but `keep`: after the port goes no request reaches the helper on a
+/// connection opened before, and none lingers.
+fn close_all(conns: &Conns, refused: &Conns, keep: Option<u64>) {
+    for map in [conns, refused] {
+        for (id, s) in lock(map).iter() {
+            if Some(*id) != keep {
+                if let Err(e) = s.shutdown(Shutdown::Both) {
+                    eprintln!("workstation-helper: closing a connection: {e}");
+                }
             }
         }
     }
@@ -96,11 +101,22 @@ fn handle(mut s: TcpStream, to_loop: Sender<Job>, slot: Slot) {
 
 /// Past the cap: a short 503, then the same orderly end as any answer, on a thread of its own so the accept loop never waits. At most
 /// `MAX_REFUSING` of these run; a flood past that is closed at once, unanswered.
-fn refuse(mut s: TcpStream, refusing: &Arc<AtomicUsize>) {
+fn refuse(mut s: TcpStream, id: u64, refusing: &Arc<AtomicUsize>, refused: &Conns) {
     if refusing.fetch_add(1, Ordering::SeqCst) >= MAX_REFUSING {
         refusing.fetch_sub(1, Ordering::SeqCst);
         return; // the flood past the refusal cap: closed unanswered
     }
+    let second = match s.try_clone() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("workstation-helper: a refused connection could not be tracked, so it is closed: {e}");
+            refusing.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
+    };
+    // tracked apart from the connections read, and not counted towards MAX_CONN, so the release closes it too
+    lock(refused).insert(id, second);
+    let slot = Slot { id, conns: refused.clone() };
     let refusing = refusing.clone();
     std::thread::spawn(move || {
         let r = Resp::text(503, "workstation-helper: too many connections; try again");
@@ -108,8 +124,60 @@ fn refuse(mut s: TcpStream, refusing: &Arc<AtomicUsize>) {
         if let Err(e) = sent {
             eprintln!("workstation-helper: refusing a connection: {e}");
         }
+        drop(slot); // untracked: its connection is closing
         refusing.fetch_sub(1, Ordering::SeqCst);
     });
+}
+
+/// What one pass of accepting needs.
+struct Accepting<'a> {
+    conns: &'a Conns,
+    refused: &'a Conns,
+    refusing: &'a Arc<AtomicUsize>,
+    to_loop: &'a Sender<Job>,
+    next_id: &'a mut u64,
+}
+
+/// Takes in the connections waiting on `l`, at most `MAX_ACCEPTS`, so a flood of connects cannot keep the tick, a release or a job
+/// waiting; the rest wait for the next pass. Returns how many it took (accepted, refused or failed).
+fn accept_pass(l: &TcpListener, a: &mut Accepting) -> usize {
+    let mut taken = 0;
+    while taken < MAX_ACCEPTS {
+        match l.accept() {
+            Ok((s, _)) => {
+                taken += 1;
+                if let Err(e) = prepare(&s) {
+                    eprintln!("workstation-helper: {e}");
+                    continue;
+                }
+                *a.next_id += 1;
+                let id = *a.next_id;
+                let mut open = lock(a.conns);
+                if open.len() >= MAX_CONN {
+                    drop(open);
+                    refuse(s, id, a.refusing, a.refused); // over the cap: a 503, then closed
+                    continue;
+                }
+                let second = match s.try_clone() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        eprintln!("workstation-helper: a connection could not be tracked, so it is closed: {e}");
+                        continue;
+                    }
+                };
+                open.insert(id, second);
+                drop(open);
+                let (tx, slot) = (a.to_loop.clone(), Slot { id, conns: a.conns.clone() });
+                std::thread::spawn(move || handle(s, tx, slot));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e) => {
+                eprintln!("workstation-helper: accept: {e}");
+                break;
+            }
+        }
+    }
+    taken
 }
 
 /// Binds the port, non-blocking and (on Windows) not inherited.
@@ -138,6 +206,8 @@ pub fn run_on<P: Platform>(h: &mut Helper<P>, mut first: Option<TcpListener>, bi
     let conns: Conns = Arc::new(Mutex::new(HashMap::new()));
     let mut next_id: u64 = 0;
     let refusing = Arc::new(AtomicUsize::new(0));
+    let refused: Conns = Arc::new(Mutex::new(HashMap::new()));
+    let mut pending: Option<Job> = None;
     let mut next_tick = Instant::now();
     while !stop() {
         if Instant::now() >= next_tick {
@@ -157,48 +227,24 @@ pub fn run_on<P: Platform>(h: &mut Helper<P>, mut first: Option<TcpListener>, bi
                 },
                 (false, true) => {
                     listener = None;
-                    close_all(&conns, None);
+                    close_all(&conns, &refused, None);
                 }
                 _ => {}
             }
         }
         if let Some(l) = &listener {
-            loop {
-                match l.accept() {
-                    Ok((s, _)) => {
-                        if let Err(e) = prepare(&s) {
-                            eprintln!("workstation-helper: {e}");
-                            continue;
-                        }
-                        let mut open = lock(&conns);
-                        if open.len() >= MAX_CONN {
-                            drop(open);
-                            refuse(s, &refusing); // over the cap: a 503, then closed
-                            continue;
-                        }
-                        let second = match s.try_clone() {
-                            Ok(c) => c,
-                            Err(e) => {
-                                eprintln!("workstation-helper: a connection could not be tracked, so it is closed: {e}");
-                                continue;
-                            }
-                        };
-                        next_id += 1;
-                        open.insert(next_id, second);
-                        drop(open);
-                        let (tx, slot) = (to_loop.clone(), Slot { id: next_id, conns: conns.clone() });
-                        std::thread::spawn(move || handle(s, tx, slot));
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                    Err(e) => {
-                        eprintln!("workstation-helper: accept: {e}");
-                        break;
-                    }
-                }
-            }
+            accept_pass(l, &mut Accepting { conns: &conns, refused: &refused, refusing: &refusing, to_loop: &to_loop, next_id: &mut next_id });
         }
         // fallback: an empty queue ends this pass; the loop never drops its own sender, so it cannot disconnect
-        while let Ok(job) = jobs.try_recv() {
+        loop {
+            let job = match pending.take() {
+                Some(j) => j,
+                None => match jobs.try_recv() {
+                    Ok(j) => j,
+                    // fallback: an empty queue ends this pass; the loop never drops its own sender, so it cannot disconnect
+                    Err(_) => break,
+                },
+            };
             let n = h.now();
             let resp = match h.answer(n, &job.req) {
                 Outcome::Answer(r) => r,
@@ -206,7 +252,7 @@ pub fn run_on<P: Platform>(h: &mut Helper<P>, mut first: Option<TcpListener>, bi
                     // the port and every other connection go first, so WSL's forwarding can take the port as Linux comes up; the
                     // answer travels on this request's own connection
                     listener = None;
-                    close_all(&conns, Some(job.conn));
+                    close_all(&conns, &refused, Some(job.conn));
                     let r = h.act(n, a, via);
                     next_tick = Instant::now() + TICK;
                     r
@@ -217,7 +263,10 @@ pub fn run_on<P: Platform>(h: &mut Helper<P>, mut first: Option<TcpListener>, bi
                 eprintln!("workstation-helper: a connection closed before its answer");
             }
         }
-        std::thread::sleep(NAP);
+        // fallback: no job within the nap is the normal case; a job that arrives wakes the loop at once
+        if let Ok(j) = jobs.recv_timeout(NAP) {
+            pending = Some(j);
+        }
     }
 }
 
@@ -427,6 +476,103 @@ mod tests {
         raw.extend(std::iter::repeat_n(b'x', 40_000));
         let r = send_then_read(sv.port, &raw).unwrap();
         assert!(r.starts_with("HTTP/1.1 400"), "{r:?}");
+    }
+
+    /// A helper whose Linux the test brings up (`up`): it holds the port until then, and lets it go after.
+    fn start_until_up(up: Arc<AtomicBool>) -> (Arc<AtomicBool>, std::thread::JoinHandle<()>, u16) {
+        let (l, port) = bound();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let t = std::thread::spawn(move || {
+            let mut helper = Helper::new(Fake { shared_up: Some(up), ..Fake::default() }, Record::memory(), port);
+            helper.settle = 0;
+            crate::serve::run_on(&mut helper, Some(l), &format!("127.0.0.1:{port}"), &|| stop2.load(Ordering::SeqCst));
+        });
+        (stop, t, port)
+    }
+
+    /// A connection refused past the cap goes with the port like any other: 4 refused clients keep their sockets open, the port is
+    /// released, and each is closed well before the 2 s a refused connection may linger (a write to a closed peer fails).
+    #[test]
+    fn refused_connections_close_with_the_port() {
+        let up = Arc::new(AtomicBool::new(false));
+        let (stop, t, port) = start_until_up(up.clone());
+        let host = format!("127.0.0.1:{port}");
+        assert!(wait_for(|| send(port, &format!("GET /winhelp/state HTTP/1.1\r\nHost: {host}\r\n\r\n")).map(|r| r.starts_with("HTTP/1.1 200")).unwrap_or(false)));
+        let _idle: Vec<TcpStream> = (0..crate::serve::MAX_CONN).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+        std::thread::sleep(Duration::from_millis(200)); // accepted and tracked
+        let mut refused: Vec<TcpStream> = (0..4).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+        for s in &mut refused {
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut answer = String::new();
+            s.read_to_string(&mut answer).unwrap();
+            assert!(answer.starts_with("HTTP/1.1 503"), "{answer:?}");
+        }
+        up.store(true, Ordering::SeqCst);
+        let end = Instant::now() + Duration::from_millis(1500);
+        let mut open = refused.len();
+        for s in &mut refused {
+            while Instant::now() < end {
+                if s.write_all(b"x").is_err() {
+                    open -= 1;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        t.join().unwrap();
+        assert_eq!(open, 0, "refused connections still open 1.5 s after the port went");
+    }
+
+    /// A flood of connects does not keep the loop from its tick: with 4 threads connecting without pause, the release still closes an
+    /// idle connection within 3 s.
+    #[test]
+    fn a_connect_flood_does_not_stop_the_release() {
+        let up = Arc::new(AtomicBool::new(false));
+        let (stop, t, port) = start_until_up(up.clone());
+        let host = format!("127.0.0.1:{port}");
+        assert!(wait_for(|| send(port, &format!("GET /winhelp/state HTTP/1.1\r\nHost: {host}\r\n\r\n")).map(|r| r.starts_with("HTTP/1.1 200")).unwrap_or(false)));
+        let mut idle = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        std::thread::sleep(Duration::from_millis(200)); // accepted and tracked
+        let flood_stop = Arc::new(AtomicBool::new(false));
+        let flooders: Vec<_> = (0..4)
+            .map(|_| {
+                let fs = flood_stop.clone();
+                std::thread::spawn(move || {
+                    while !fs.load(Ordering::SeqCst) {
+                        drop(TcpStream::connect(("127.0.0.1", port)));
+                    }
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(300)); // the flood is under way
+        up.store(true, Ordering::SeqCst);
+        let r = closed_soon(&mut idle);
+        flood_stop.store(true, Ordering::SeqCst);
+        for f in flooders {
+            f.join().unwrap();
+        }
+        stop.store(true, Ordering::SeqCst);
+        t.join().unwrap();
+        assert_eq!(r, Ok(()), "the release did not run under a connect flood");
+    }
+
+    /// One pass takes in at most `MAX_ACCEPTS` of the connections waiting; the rest wait for the next pass.
+    #[test]
+    fn one_accept_pass_is_bounded() {
+        let (l, port) = bound();
+        l.set_nonblocking(true).unwrap();
+        let waiting: Vec<TcpStream> = (0..3 * crate::serve::MAX_ACCEPTS).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+        let conns = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let refused = Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let refusing = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (to_loop, _jobs) = std::sync::mpsc::channel();
+        let mut next_id = 0u64;
+        let mut a = super::Accepting { conns: &conns, refused: &refused, refusing: &refusing, to_loop: &to_loop, next_id: &mut next_id };
+        assert_eq!(super::accept_pass(&l, &mut a), crate::serve::MAX_ACCEPTS, "the first pass takes its limit and leaves the rest");
+        assert!(super::accept_pass(&l, &mut a) > 0, "the rest wait for the next pass");
+        drop(waiting);
     }
 
     /// Review 4, 3: an accepted socket is not inherited by a program the helper starts (its wsl.exe).
