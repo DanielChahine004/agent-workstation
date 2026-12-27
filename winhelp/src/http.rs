@@ -25,6 +25,8 @@ pub struct Req {
     pub path: String,
     pub headers: Vec<(String, String)>,
     pub body: String,
+    /// The TCP peer is a loopback address (the Tailscale proxy on this PC connects so); set by `read`.
+    pub peer_loopback: bool,
 }
 
 impl Req {
@@ -127,6 +129,8 @@ pub fn read(stream: &TcpStream, deadline: Duration) -> Result<Req, ReadErr> {
     let mut body = vec![0u8; len];
     r.read_exact(&mut body).map_err(|e| ReadErr::Bad(format!("reading the body: {e}")))?;
     req.body = String::from_utf8(body).map_err(|e| ReadErr::Bad(format!("the body is not UTF-8: {e}")))?;
+    // fallback: a peer address that cannot be read counts as not loopback, so its X-Forwarded-For is not trusted
+    req.peer_loopback = stream.peer_addr().is_ok_and(|a| a.ip().is_loopback());
     Ok(req)
 }
 
@@ -227,16 +231,17 @@ pub fn netloc(url: &str) -> &str {
 }
 
 /// Which address a request came through, for the record: all that is known. A loopback name is this PC; a Tailscale name is the
-/// private network, and with it the device's Tailscale address when the Tailscale proxy sent one (`X-Forwarded-For`). It says nothing
-/// about who or what asked.
+/// private network, and with it the device's Tailscale address as the Tailscale proxy reported it (`X-Forwarded-For`), read only when
+/// the TCP peer is loopback, which is how tailscale serve connects. A local program can still send the header. It says nothing about
+/// who or what asked.
 pub fn via(req: &Req) -> String {
     let host = req.header("Host").unwrap_or_default(); // fallback: no Host gives "", which is not a Tailscale name: this PC (the Host check refuses it before any Start)
     if !host_name(host).ends_with(".ts.net") {
         return "from this PC".into();
     }
-    // fallback: a client address that is missing or not an IP address is dropped, and the match below says so
-    match req.header("X-Forwarded-For").and_then(|v| v.split(',').next()).and_then(|a| a.trim().parse::<std::net::IpAddr>().ok()) {
-        Some(ip) => format!("from {ip} (Tailscale)"),
+    // fallback: a client address that is missing, not from a loopback peer or not an IP address is dropped, and the match below says so
+    match req.header("X-Forwarded-For").filter(|_| req.peer_loopback).and_then(|v| v.split(',').next()).and_then(|a| a.trim().parse::<std::net::IpAddr>().ok()) {
+        Some(ip) => format!("from {ip} (as reported by the Tailscale proxy)"),
         // fallback: no usable client address came with the request; the record names the network only
         None => "over the private network (Tailscale)".into(),
     }
@@ -276,7 +281,7 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
 
     fn req(h: &[(&str, &str)]) -> Req {
-        Req { method: "POST".into(), path: "/winhelp/start".into(), headers: h.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), body: String::new() }
+        Req { method: "POST".into(), path: "/winhelp/start".into(), headers: h.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), body: String::new(), ..Req::default() }
     }
 
     #[test]

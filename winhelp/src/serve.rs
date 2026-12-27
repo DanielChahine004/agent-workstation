@@ -41,10 +41,11 @@ impl Drop for Slot {
     }
 }
 
-/// A request read by a connection thread, with the way back to it.
+/// A request read by a connection thread, with the way back to it and its connection's number.
 struct Job {
     req: Req,
     back: Sender<Resp>,
+    conn: u64,
 }
 
 /// Readies an accepted socket: blocking (it may inherit the listener's non-blocking mode) and, on Windows, not inherited by any
@@ -70,7 +71,7 @@ fn close_all(conns: &Conns, refused: &Conns, keep: Option<u64>) {
     }
 }
 
-fn handle(mut s: TcpStream, to_loop: Sender<Job>, _slot: Slot) { // the slot is held until the connection ends (its Drop untracks it)
+fn handle(mut s: TcpStream, to_loop: Sender<Job>, slot: Slot) {
     if let Err(e) = s.set_write_timeout(Some(http::DEADLINE)) {
         eprintln!("workstation-helper: a connection refused its write timeout: {e}");
         return;
@@ -79,7 +80,7 @@ fn handle(mut s: TcpStream, to_loop: Sender<Job>, _slot: Slot) { // the slot is 
         Ok(req) => {
             let (back, answer) = channel();
             // fallback: the serving loop has ended, so nobody is left to answer this request
-            if to_loop.send(Job { req, back }).is_err() {
+            if to_loop.send(Job { req, back, conn: slot.id }).is_err() {
                 return;
             }
             match answer.recv_timeout(Duration::from_secs(10)) {
@@ -257,10 +258,12 @@ pub fn run_on<P: Platform>(h: &mut Helper<P>, mut first: Option<TcpListener>, bi
             let resp = match h.answer(n, &job.req) {
                 Outcome::Answer(r) => r,
                 Outcome::Act(a, via) => {
-                    // the port stays held while Linux starts and for `HANDOVER` seconds after it is up, serving "starting" and then
-                    // "handing over" (the page says so only on that word); the next tick lets it go when the helper says (`Helper::tick`)
+                    // the port and every other connection go first, so WSL's forwarding can take the port as Linux comes up; the
+                    // answer travels on this request's own connection
+                    listener = None;
+                    close_all(&conns, &refused, Some(job.conn));
                     let r = h.act(n, a, via);
-                    next_tick = Instant::now();
+                    next_tick = Instant::now() + TICK;
                     r
                 }
             };
@@ -367,6 +370,44 @@ mod tests {
         assert_eq!(helper.platform.starts, 1);
         let kinds: Vec<Kind> = helper.record.last(10).iter().map(|e| e.kind).collect();
         assert!(kinds.contains(&Kind::StartRequested), "{kinds:?}"); // Linux coming up after the tap: helper::tests
+    }
+
+    /// The Start answer is followed at once by a free port: the helper holds the dashboard's port only while Linux is down, and
+    /// WSL's forwarding needs it free as Linux comes up (reviews 3 and 4).
+    #[test]
+    fn the_port_is_free_right_after_the_start_answer() {
+        let (l, port) = bound();
+        let h = Arc::new(Mutex::new(Some(Helper::new(Fake { start_works: true, ..Fake::default() }, Record::memory(), port))));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (h2, stop2) = (h.clone(), stop.clone());
+        let t = std::thread::spawn(move || {
+            let mut helper = h2.lock().unwrap().take().unwrap();
+            helper.settle = 0;
+            crate::serve::run_on(&mut helper, Some(l), &format!("127.0.0.1:{port}"), &|| stop2.load(Ordering::SeqCst));
+        });
+        let host = format!("127.0.0.1:{port}");
+        assert!(wait_for(|| send(port, &format!("GET /winhelp/ HTTP/1.1\r\nHost: {host}\r\n\r\n")).map(|r| r.starts_with("HTTP/1.1 200")).unwrap_or(false)));
+        let tr = send(port, &format!("GET /winhelp/token HTTP/1.1\r\nHost: {host}\r\nX-Requested-By: workstation-helper\r\n\r\n")).unwrap();
+        let i = tr.find("{\"token\":\"").unwrap() + 10;
+        let body = format!("token={}", &tr[i..i + 32]);
+        let tap = format!(
+            "POST /winhelp/start HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nX-Requested-By: workstation-helper\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let r = send(port, &tap).unwrap();
+        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        let end = Instant::now() + Duration::from_millis(1500);
+        let mut free = false;
+        while Instant::now() < end {
+            if send(port, "GET / HTTP/1.1\r\n\r\n").is_err() {
+                free = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, Ordering::SeqCst);
+        t.join().unwrap();
+        assert!(free, "the port was still held 1.5 s after the Start answer");
     }
 
     /// Review 4, 3: when Linux comes up and the port goes, a connection opened before goes too: no answer "Linux is stopped" after

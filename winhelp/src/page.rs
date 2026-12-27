@@ -12,8 +12,6 @@ pub struct View<'a> {
     pub since_before: bool,
     /// A Start request is waiting for Linux to come up.
     pub starting: bool,
-    /// Linux is up after a Start request and the helper is about to free the port: the page may say the dashboard's turn has come.
-    pub handing_over: bool,
     pub port: u16,
     /// The last entries of the record, oldest first.
     pub entries: &'a [Entry],
@@ -62,23 +60,12 @@ pub fn utc_text(t: UnixSecs) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", sod / 3600, sod % 3600 / 60)
 }
 
-fn state_name(v: &View) -> &'static str {
-    if v.handing_over {
-        "handing-over"
-    } else if v.starting {
-        "starting"
-    } else {
-        "stopped"
-    }
-}
-
 /// The state the page polls, and the mark it reloads on (a new record entry or a change of state).
 pub fn state_json(v: &View) -> String {
     let mark = v.entries.last().map(|e| format!("{}-{}", e.at, e.kind.name()));
     format!(
-        r#"{{"state":{},"handing_over":{},"since":{},"mark":{},"version":{}}}"#,
-        json_str(state_name(v)),
-        v.handing_over,
+        r#"{{"state":{},"since":{},"mark":{},"version":{}}}"#,
+        json_str(if v.starting { "starting" } else { "stopped" }),
         v.since.map(|s| s.to_string()).unwrap_or_else(|| "null".into()), // fallback: null is JSON's word for no stop time seen yet
         mark.as_deref().map(json_str).unwrap_or_else(|| "null".into()),  // fallback: null is JSON's word for an empty record
         json_str(crate::VERSION)
@@ -140,10 +127,10 @@ document.querySelectorAll("[data-t]").forEach(stamp);
 
 const SCRIPT: &str = r##"
 const NO_RETURN_S=120, HALF_MINUTE_S=30;
-// askedAt: Start was taken. handedAt: the helper said "handing over" (Linux is up, the port is about to be freed): only that word starts the
-// dashboard's wait. lostAt: polls after a start failed without it. heard: the last answer from the helper.
-let askedAt=0, handedAt=0, lostAt=0, heard=Date.now();
-function ago(){ if(handedAt) return; const s=+body.dataset.since; if(!s) return; const m=Math.floor(Math.max(0, Date.now()/1000-s)/60);
+// sentAt: the helper took the Start and answered OK. It frees the address right after that answer, so from that moment the page waits for the
+// dashboard to take the address over; nothing says whether Linux runs. heard: the last answer from the helper.
+let sentAt=0, startedAt=0, heard=Date.now();
+function ago(){ if(sentAt) return; const s=+body.dataset.since; if(!s) return; const m=Math.floor(Math.max(0, Date.now()/1000-s)/60);
   const before = body.dataset.before === "1";
   // stop not seen by the helper: the time down is only known from the helper's start, so "at least", and nothing while under a minute
   $("#downfor").hidden = before && m < 1;
@@ -151,42 +138,30 @@ function ago(){ if(handedAt) return; const s=+body.dataset.since; if(!s) return;
   $("#ago").textContent = m < 1 ? "under 1 min" : m < 60 ? m + " min" : Math.floor(m/60) + " h " + (m%60) + " min"; }
 ago(); setInterval(ago, 15000);
 function line(id, text){ const h=$(id); h.hidden=!text; h.textContent=text||""; }
-function asked(){ if(!askedAt) askedAt=Date.now(); }
-function starting(){ asked(); lostAt=0; body.classList.add("starting"); $("h1").textContent="Linux is starting";
-  $(".sub").textContent="This page watches for its dashboard."; line("#heard", "");
-  const b=$("#start"); b.disabled=true; b.textContent="Starting…"; }
-// Polls after a start failed and the helper never said "handing over": its contact is lost, nothing more is known.
-function lostContact(){ if(!lostAt) lostAt=Date.now(); body.classList.remove("starting");
-  $("h1").textContent="Lost contact with the helper at " + hm(heard/1000) + "; Linux may still be starting";
-  $(".sub").textContent="If this lasts, open Chrome Remote Desktop and check the PC.";
-  line("#heard", "No answer from the helper since " + hm(heard/1000) + ".");
-  const b=$("#start"); b.disabled = (Date.now()-lostAt) < NO_RETURN_S*1000; b.textContent = b.disabled ? "Starting…" : "Try again";
-  if (!b.disabled) b.dataset.reload="1"; }
 function addLine(at, text){ const li=document.createElement("li"), t=document.createElement("time"), s=document.createElement("span");
   t.className="mono"; t.dataset.t=at; t.textContent=at; s.textContent=text; li.append(t, s); $(".rec").append(li); stamp(t); }
-// The helper said it is handing over: from now one count, and the wait for the dashboard has a limit.
-function handover(){ if(handedAt) return; asked(); lostAt=0; handedAt=Date.now(); body.classList.remove("starting"); body.classList.add("handed");
-  $("#downfor").hidden=true; addLine(handedAt/1000, "Linux is up; the helper let go of this address"); }
+// The Start answer was OK: the helper is leaving this address. From now one count, and the wait for the dashboard has a limit.
+function sent(at){ if(sentAt) return; sentAt=Date.now(); startedAt = at ? at*1000 : sentAt; body.classList.add("handed");
+  $("#downfor").hidden=true; addLine(sentAt/1000, "The helper let go of this address; waiting for the dashboard"); }
 function waiting(){
-  const secs=(Date.now()-handedAt)/1000, b=$("#start"), note=$("#note");
-  line("#heard", "The dashboard hasn't answered since " + hm(handedAt/1000));
+  const secs=(Date.now()-sentAt)/1000, b=$("#start"), note=$("#note");
+  line("#heard", "The dashboard hasn't answered since " + hm(sentAt/1000));
   if (secs < NO_RETURN_S) {
     const m=Math.floor(secs/60), s=Math.floor(secs%60);
-    $("h1").textContent="Linux is running; waiting for its dashboard";
+    $("h1").textContent="Start sent at " + hm(startedAt/1000) + "; Linux is starting and this page will become the dashboard";
     $(".sub").textContent="This page opens the dashboard by itself when it answers" + (secs < HALF_MINUTE_S ? ", in about half a minute." : ".");
-    line("#clock", "waiting " + m + ":" + String(s).padStart(2, "0") + " of 2:00");
+    line("#clock", "waiting " + m + ":" + String(s).padStart(2, "0") + " of 2:00 for the dashboard");
     b.disabled=true; b.textContent="Waiting for the dashboard…"; note.hidden=true;
   } else {
     body.classList.add("lost"); line("#clock", "");
-    $("h1").textContent="Linux is running but its dashboard hasn't answered for " + Math.floor(secs/60) + " min";
+    $("h1").textContent="Linux was started at " + hm(startedAt/1000) + " but its dashboard hasn't answered for " + Math.floor(secs/60) + " min";
     $(".sub").textContent="This address now belongs to the dashboard; the helper page and its record are offline while Linux runs. To check the PC from your phone, open Chrome Remote Desktop and check whether the dashboard window or service is running on the PC.";
     b.disabled=false; b.textContent="Try the dashboard again";
     note.hidden=false; note.textContent="If it fails, your browser shows an error; that's expected while the dashboard is down.";
   } }
-if (body.dataset.state === "starting") starting();
-if (body.dataset.state === "handing-over") { starting(); handover(); waiting(); }
+if (body.dataset.state === "starting") { sent(0); waiting(); }
 $("#start").addEventListener("click", async ()=>{
-  if (handedAt || $("#start").dataset.reload) { location.reload(); return; }
+  if (sentAt) { location.reload(); return; }
   const b=$("#start"); b.disabled=true; $(".err").textContent="";
   const H={"X-Requested-By":"workstation-helper"};
   try {
@@ -200,11 +175,11 @@ $("#start").addEventListener("click", async ()=>{
     const j = await r.json();
     heard = Date.now();
     if (j.line) addLine(j.at, j.line); // who asked, in the list at once: the helper's own words, as the record keeps them
-    starting();
+    sent(j.at); waiting();
   } catch (e) { b.disabled=false; $(".err").textContent = String(e.message || e); }
 });
-// Every 2 s. The helper's own answer says what stands: "starting", "handing over" (the only word that starts the dashboard's wait), or a
-// change that reloads this page with its record. An unmarked answer under 500 is the dashboard, back at this address.
+// Every 2 s. An answer marked by the helper is its state (a change reloads this page, with its record); an unmarked answer under 500 is the
+// dashboard, back at this address. No answer after an OK Start answer is expected; no answer without one is said as it is.
 async function poll(){
   let answered=false;
   try {
@@ -212,17 +187,15 @@ async function poll(){
     if (r.headers.get("X-Workstation-Helper")) {
       answered=true; heard = Date.now();
       const s = await r.json();
-      if (s.handing_over) handover();
-      else if (s.state === "starting") { if (!handedAt) starting(); }
-      else if (s.mark !== body.dataset.mark || s.state !== body.dataset.state) { location.reload(); return; }
+      if (s.mark !== body.dataset.mark || s.state !== body.dataset.state) { location.reload(); return; }
     } else if (r.status < 500) { location.replace("/"); return; }
   } catch (e) { /* no answer */ }
-  if (handedAt) waiting();
-  else if (!answered && askedAt) lostContact();
+  if (sentAt) waiting();
+  else line("#heard", answered ? "" : "No answer from the helper since " + hm(heard/1000));
   setTimeout(poll, 2000);
 }
 setTimeout(poll, 2000);
-setInterval(()=>{ if (handedAt) waiting(); }, 1000);
+setInterval(()=>{ if (sentAt) waiting(); }, 1000);
 "##;
 
 /// The page's footer: only what holds (review A6). Who can ask, what a request can do, and that each is kept in the record.
@@ -277,7 +250,7 @@ pub fn render(v: &View) -> String {
 "#,
         since = v.since.map(|s| s.to_string()).unwrap_or_default(), // fallback: no stop time seen yet leaves the attribute empty
         before = u8::from(v.since_before),
-        state = state_name(v),
+        state = if v.starting { "starting" } else { "stopped" },
         mark = esc(&mark),
         ver = esc(crate::VERSION),
         port = v.port,
@@ -312,7 +285,7 @@ mod tests {
     #[test]
     fn page_escapes_and_says_only_what_holds() {
         let es = [Entry { at: 5, kind: Kind::StartedElsewhere, detail: "<b>x</b>".into() }];
-        let v = View { since: Some(5), since_before: false, starting: false, handing_over: false, port: 8765, entries: &es };
+        let v = View { since: Some(5), since_before: false, starting: false, port: 8765, entries: &es };
         let p = render(&v);
         assert!(p.contains("&lt;b&gt;x&lt;/b&gt;"));
         assert!(!p.contains("<b>x</b>"));
@@ -321,11 +294,11 @@ mod tests {
         // review A6: the two untrue sentences are gone, and the kept record is one link away
         assert!(!p.contains("this PC only") && !p.contains("is a tap"), "{p}");
         assert!(p.contains("Anyone on your private network (Tailscale) or on this PC can start Linux; nothing else") && p.contains(r#"href="/winhelp/record""#), "{p}");
-        assert_eq!(state_json(&v), r#"{"state":"stopped","handing_over":false,"since":5,"mark":"5-started-elsewhere","version":"0.1.4"}"#.replace("0.1.4", crate::VERSION));
+        assert_eq!(state_json(&v), r#"{"state":"stopped","since":5,"mark":"5-started-elsewhere","version":"0.1.4"}"#.replace("0.1.4", crate::VERSION));
     }
 
     fn view(since_before: bool, entries: &[Entry]) -> String {
-        render(&View { since: Some(1000), since_before, starting: false, handing_over: false, port: 8765, entries })
+        render(&View { since: Some(1000), since_before, starting: false, port: 8765, entries })
     }
 
     /// Page fix 1: "stopped at" only when the helper saw Linux go down; else "stopped before" its own start. Under a minute is "under 1 min".
@@ -354,22 +327,23 @@ mod tests {
         assert!(p.contains("const NO_RETURN_S=120"), "{p}");
     }
 
-    /// Round 3, 2: the hand-over is claimed only on the helper's word; polls that fail without it say contact is lost, nothing more.
+    /// Round 3, 2: the page claims what the helper knows: a Start answer OK means the helper leaves; it never says Linux runs. A failed
+    /// poll with no OK Start answer says only that nothing answered.
     #[test]
-    fn no_hand_over_claim_without_the_field() {
+    fn the_page_claims_only_what_the_helper_knows() {
         let p = view(false, &[]);
-        assert!(p.contains("if (s.handing_over) handover();"), "{p}");
-        assert!(!p.contains("handover();") || p.matches("handover();").count() == 2, "handover() only on the field and on a page served in that state: {p}");
-        assert!(!p.contains("else if (!answered && askedAt) handover") && !p.contains("!handedAt) handover();"), "a missed poll is no hand-over: {p}");
-        assert!(p.contains(r#""Lost contact with the helper at ""#) && p.contains(r#""; Linux may still be starting""#), "{p}");
-        assert!(p.contains(r#""Linux is running; waiting for its dashboard""#), "{p}");
+        assert!(!p.contains("Linux is running") && !p.contains("Linux is up"), "{p}");
+        assert!(p.contains(r#""Start sent at " + hm(startedAt/1000) + "; Linux is starting and this page will become the dashboard""#), "{p}");
+        assert!(p.contains("sent(j.at); waiting();") && p.contains("if (sentAt) waiting();"), "waiting starts at the OK Start answer: {p}");
+        assert!(p.contains(r#""No answer from the helper since ""#), "{p}");
+        assert!(!p.contains("Lost contact") && !p.contains("handing"), "{p}");
     }
 
     /// Round 3, 3 and 4: the wait has a visible limit, and what went quiet is named.
     #[test]
     fn the_wait_is_counted_and_the_quiet_one_is_named() {
         let p = view(false, &[]);
-        assert!(p.contains(r#""waiting " + m"#) && p.contains(r#"" of 2:00""#), "{p}");
+        assert!(p.contains(r#""waiting " + m"#) && p.contains(r#"" of 2:00 for the dashboard""#), "{p}");
         assert!(p.contains(r#"(secs < HALF_MINUTE_S ? ", in about half a minute." : ".")"#), "{p}");
         assert!(p.contains(r#""The dashboard hasn't answered since ""#) && p.contains(r#""No answer from the helper since ""#), "{p}");
         assert!(!p.contains("the helper or the dashboard"), "{p}");
@@ -384,22 +358,15 @@ mod tests {
         assert!(p.contains(r#"<h2 class="what">What happened</h2>"#) && p.contains(".lost .what{display:block}"), "{p}");
         assert!(p.contains(".lost .when,.lost .reclink{display:none}"), "the record link is gone on the failure screen: {p}");
         assert!(p.contains("Try the dashboard again") && !p.contains("Reload"), "{p}");
+        assert!(p.contains(r#""Linux was started at " + hm(startedAt/1000) + " but its dashboard hasn't answered for ""#) && p.contains("Math.floor(secs/60)"), "{p}");
+        assert!(p.contains("open Chrome Remote Desktop") && p.contains("that's expected while the dashboard is down"), "{p}");
     }
 
-    /// Round 2, 1: the hand-over headline; one count from then.
+    /// Round 2, 1: one count from the Start answer: the down-for box goes then.
     #[test]
-    fn a_hand_over_is_said_as_such() {
+    fn the_down_for_box_goes_at_the_start_answer() {
         let p = view(false, &[]);
-        assert!(p.contains("handedAt=Date.now()") && p.contains(r##"$("#downfor").hidden=true"##), "one count: the down-for box goes at the hand-over: {p}");
-    }
-
-    /// Round 2, 2: after 2 min of no dashboard: the count in the headline, Chrome Remote Desktop, "Try the dashboard again".
-    #[test]
-    fn no_return_points_to_remote_desktop_not_reload() {
-        let p = view(false, &[]);
-        assert!(p.contains(r#""Linux is running but its dashboard hasn't answered for ""#) && p.contains("Math.floor(secs/60)"), "{p}");
-        assert!(p.contains("open Chrome Remote Desktop"), "{p}");
-        assert!(p.contains("that's expected while the dashboard is down"), "{p}");
+        assert!(p.contains("sentAt=Date.now()") && p.contains(r##"$("#downfor").hidden=true"##), "{p}");
     }
 
     /// Round 2, 3: the unknown stop time is a sentence, not a label over a time that reads as the stop.
@@ -415,7 +382,7 @@ mod tests {
     #[test]
     fn the_version_is_not_in_the_event_line() {
         let es = [Entry { at: 5, kind: Kind::HelperStarted, detail: crate::VERSION.into() }];
-        let p = render(&View { since: Some(5), since_before: true, starting: false, handing_over: false, port: 8765, entries: &es });
+        let p = render(&View { since: Some(5), since_before: true, starting: false, port: 8765, entries: &es });
         assert!(p.contains("Watching for Linux since ") && !p.contains(&format!("Helper {} started", crate::VERSION)), "{p}");
         assert_eq!(p.matches(&format!("Helper {}", crate::VERSION)).count(), 1, "the footer only: {p}");
         let r = record_page(&es);
