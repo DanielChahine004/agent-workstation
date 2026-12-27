@@ -1,4 +1,4 @@
-//! The fallback lint runs with `cargo test`, so it cannot be skipped (plan/fault_log.md, "Rust core substituted defaults on errors").
+//! The source lints (silent fallbacks, `:has()` on the page's root) run with `cargo test`, so they cannot be skipped (plan/fault_log.md, "Rust core substituted defaults on errors").
 mod common;
 
 use std::path::Path;
@@ -21,6 +21,15 @@ fn src_has_no_unannotated_fallback() {
 fn winhelp_src_has_no_unannotated_fallback() {
     let (ok, out) = lint(&Path::new(env!("CARGO_MANIFEST_DIR")).join("winhelp/src"));
     assert!(ok, "silent fallbacks in winhelp/src/ (fix the code, or add `// fallback: <why>`):\n{out}");
+}
+
+/// No `:has()` on html, body or :root in the page's and the add-ons' CSS (tools/check_root_has.py), and the check's own cases.
+#[test]
+fn page_css_has_no_has_on_the_root() {
+    for script in ["tools/check_root_has.py", "tools/test_check_root_has.py"] {
+        let o = Command::new("python3").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(script)).output().expect("python3 runs");
+        assert!(o.status.success(), "{script}:\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
 }
 
 fn scratch(name: &str, text: &str) -> std::path::PathBuf {
