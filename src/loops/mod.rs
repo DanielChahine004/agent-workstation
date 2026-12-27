@@ -3,6 +3,7 @@
 
 pub mod approve;
 pub mod ask;
+pub mod away;
 pub mod judge;
 pub mod stop;
 pub mod web;
@@ -62,12 +63,23 @@ pub struct Loop {
     pub by: Option<String>,
     #[serde(default)]
     pub sessions: BTreeMap<String, SessionLoop>,
+    /// Set by `job away on` only: the local day `used` counts, so that `passes` is per day.
+    #[serde(default)]
+    pub day: Option<String>,
 }
 
 impl Loop {
     /// Switched on and before its end.
     pub fn active(&self, now: f64) -> bool {
         self.on && now < self.until
+    }
+
+    /// The passes used that count against `passes`: a loop that renews daily counts today's only.
+    pub fn used_now(&self, now: f64) -> Result<u32, String> {
+        Ok(match &self.day {
+            Some(d) if *d != away::day_of(now)? => 0,
+            _ => self.used,
+        })
     }
 }
 
@@ -79,6 +91,9 @@ pub struct Loops {
     /// By session id.
     #[serde(default)]
     pub rests: BTreeMap<String, Rest>,
+    /// The last `job away on` span.
+    #[serde(default)]
+    pub away: Option<away::Span>,
 }
 
 fn file(cfg: &Config) -> PathBuf {

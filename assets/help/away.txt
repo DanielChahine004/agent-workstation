@@ -1,0 +1,25 @@
+usage: job away on --for 4d    (1h to 7d, in d or h)
+       job away off
+       job away status
+       job away report [--since YYYY-MM-DD]
+
+`on` and `off` are for the user only; no agent session can use them. `on` switches the loop on for every project folder
+under the project roots whose CLAUDE.md has a full Objective (Objective:, Constraints:, Measures:), says which it skipped
+and why, gives each 40 passes per local day (a day ends at local midnight), and writes the away file with
+Return = now + the span. `job loop on` keeps its limit of 24h.
+
+The stand-in makes at most `[loop] day_calls` model calls a day over all projects (default 150); beyond that every question
+is parked with the reason "day's stand-in budget used".
+
+While away is on (the away file's Return has not passed) no question is left open: one the stand-in cannot be asked (no loop
+for the session, a live voice call, a failure) is parked and recorded.
+
+`off` switches off the loops `on` switched and removes the away file. A span that runs out is recorded as ended by the next
+loop hook or `job away` command.
+
+`report` prints the stand-in's decisions and parked items by project and local day, from the start of the last away span, or
+from --since. A stretch of the span over 3 h with no record and no Stop or ask hook run is named: nothing ran then.
+
+`on`, `status`, `report` and the daily renewal read files only, so they work with every cluster machine unreachable. A
+question or planned step that needs a cluster machine is parked while the last reading of the cluster sampler says it is
+unreachable.

@@ -1,6 +1,7 @@
 //! Command dispatch. Modules point down only: `cli` -> `run` -> `core`.
 
 pub mod app;
+pub mod away;
 pub mod args;
 pub mod cluster;
 pub mod commands;
@@ -155,6 +156,9 @@ fn run(args: &[String]) -> Res<i32> {
     // before anything slow: the hooks of a loop run at every turn end and question
     if cmd == "loop" {
         return loops::cmd_loop(&args[1..]);
+    }
+    if cmd == "away" {
+        return away::cmd_away(&args[1..]);
     }
     if cmd == "app" {
         return app::cmd_app(&Ctx::load()?, &args[1..]);

@@ -91,6 +91,8 @@ pub struct Config {
     pub loop_challenger: String,
     /// The user's concerns the stand-in reads (`[loop] concerns`); none means the stand-in refuses to answer.
     pub loop_concerns: Option<PathBuf>,
+    /// The most stand-in model calls of one local day, over all projects (`[loop] day_calls`).
+    pub loop_day_calls: u32,
     /// Globs the stand-in's model calls may not read (`[loop] deny_read`): sealed truth and secrets.
     pub loop_deny_read: Vec<String>,
     /// GitHub `OWNER/REPO` whose releases are the main line of the Versions page (`update_repo`).
@@ -444,7 +446,7 @@ impl Config {
             }
         }
         let t = Typed { raw, home: &home };
-        let LoopTable { models: loop_models, challenger: loop_challenger, concerns: loop_concerns, deny_read: loop_deny_read } = loop_table(&table, &home, file_name)?;
+        let LoopTable { models: loop_models, challenger: loop_challenger, concerns: loop_concerns, deny_read: loop_deny_read, day_calls: loop_day_calls } = loop_table(&table, &home, file_name)?;
 
         // fallback: optional config key: absent means its documented default (15G)
         let disk_floor = t.floor("disk_floor")?.unwrap_or(DiskFloor::DEFAULT);
@@ -463,6 +465,7 @@ impl Config {
             loop_models,
             loop_challenger,
             loop_concerns,
+            loop_day_calls,
             loop_deny_read,
             // fallback: optional config key: absent means its documented default
             state_dir: absolute(t.path("state_dir")?.unwrap_or_else(|| xdg_state.join("job")), "state_dir")?,
@@ -653,13 +656,14 @@ struct LoopTable {
     challenger: String,
     concerns: Option<PathBuf>,
     deny_read: Vec<String>,
+    day_calls: u32,
 }
 
-/// `[loop]`: `models`, `challenger`, `concerns`, `deny_read`; any other key, or a value of the wrong kind, is an error naming it.
+/// `[loop]`: `models`, `challenger`, `concerns`, `deny_read`, `day_calls`; any other key, or a value of the wrong kind, is an error naming it.
 fn loop_table(table: &toml::Table, home: &Path, file_name: &str) -> Result<LoopTable> {
     let bad = |m: &str| Error::Config(format!("[loop] in {file_name}: {m}"));
     let owned = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    let mut t = LoopTable { models: owned(&["fable", "opus"]), challenger: "opus".into(), concerns: None, deny_read: owned(&DENY_READ) };
+    let mut t = LoopTable { models: owned(&["fable", "opus"]), challenger: "opus".into(), concerns: None, deny_read: owned(&DENY_READ), day_calls: 150 };
     let Some(v) = table.get("loop") else { return Ok(t) };
     for (k, v) in v.as_table().ok_or_else(|| bad("must be a table"))? {
         // fallback: a value that is not a list of texts is reported as an error below
@@ -669,6 +673,7 @@ fn loop_table(table: &toml::Table, home: &Path, file_name: &str) -> Result<LoopT
         match k.as_str() {
             "models" => t.models = list()?,
             "deny_read" => t.deny_read = list()?,
+            "day_calls" => t.day_calls = v.as_integer().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad("`day_calls` must be a whole number, 0 or more"))?,
             "challenger" => t.challenger = v.as_str().ok_or_else(|| bad("`challenger` must be a model name"))?.to_string(),
             "concerns" => t.concerns = Some(absolute(expand(v.as_str().ok_or_else(|| bad("`concerns` must be a path"))?, home, "loop.concerns")?, "loop.concerns")?),
             other => return Err(bad(&format!("unknown key `{other}`"))),

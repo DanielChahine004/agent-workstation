@@ -3,11 +3,54 @@
 
 use super::judge::{self, irreversible, label_of, points_elsewhere, question_texts, Case, Outcome, Ruling, SAID_MAX};
 use super::{load, project_of, record};
+use crate::core::away::{away_on, away_return, local_civil};
 use crate::core::config::Config;
 use crate::core::when;
 use crate::web::connector::voice_holds;
 use serde_json::{json, Map, Value};
 use std::path::Path;
+use std::sync::OnceLock;
+
+/// The project of the question in hand, once known: a park from outside `ask` records it there.
+static PROJECT: OnceLock<String> = OnceLock::new();
+/// The record file of a parked question whose project is not known.
+const NO_PROJECT: &str = "_no_project";
+
+/// Away mode is on by the away file's own rule.
+pub fn away_now(file: &Path, now: f64) -> bool {
+    match away_return(file) {
+        Ok(ret) => local_civil(now).map(|n| away_on(ret, n)).unwrap_or_else(|e| {
+            eprintln!("job loop: {e}; away is read as off");
+            false
+        }),
+        // fallback: a damaged away file reads as off, as the status shows it, and is named
+        Err(e) => {
+            eprintln!("job loop: {e}; away is read as off");
+            false
+        }
+    }
+}
+
+/// The park of a question while away is on and the stand-in cannot be asked: recorded, and said to the session.
+pub fn park_away(cfg: Option<&Config>, input: &Result<Value, String>, reason: &str) -> Value {
+    // fallback: an input that is not JSON names no question and no session
+    let input = input.as_ref().cloned().unwrap_or(Value::Null);
+    let project = PROJECT.get().map_or(NO_PROJECT, String::as_str);
+    let questions = input["tool_input"]["questions"].as_array().filter(|q| !q.is_empty()).cloned().unwrap_or_else(|| vec![Value::Null]); // fallback: a park of no readable question is still recorded
+    for q in &questions {
+        let rec = json!({"time": when::now(), "project": PROJECT.get(), "session": input["session_id"], "kind": "question", "outcome": "parked", "reason": reason,
+                         "question": q["question"], "header": q["header"], "options": q["options"]});
+        match cfg {
+            Some(cfg) => {
+                if let Err(e) = record(cfg, project, &rec) {
+                    eprintln!("job loop: the park could not be recorded: {e}");
+                }
+            }
+            None => eprintln!("job loop: the park could not be recorded, the config is not read: {rec}"),
+        }
+    }
+    deny(format!("The loop's stand-in did not answer ({reason}): take a cheap-to-undo default, or {PARK_IT}."))
+}
 
 const PARK_IT: &str = "park it as a --wait step (`job step set ID --wait \"...\"`) and take the next work";
 
@@ -47,7 +90,10 @@ pub fn ask(cfg: &Config, home: &Path, input: &Value) -> Result<Option<Value>, St
     let Some(session) = input["session_id"].as_str() else { return Err("the hook input has no session_id".into()) };
     let Some(cwd) = input["cwd"].as_str() else { return Err("the hook input has no cwd".into()) };
     let loops = load(cfg)?;
-    let Some(project) = project_of(cfg, home, &loops, session, Path::new(cwd), when::now())? else { return Ok(None) };
+    let Some(project) = project_of(cfg, home, &loops, session, Path::new(cwd), when::now())? else {
+        return Ok(away_now(&cfg.away_file, when::now()).then(|| park_away(Some(cfg), &Ok(input.clone()), "no loop for this session")));
+    };
+    PROJECT.get_or_init(|| project.clone());
     let dir = loops.projects[&project].dir.clone();
     let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(cfg, &project, &dir, session, input)));
     let why = match out {
@@ -80,7 +126,7 @@ fn with_overrules(cfg: &Config, project: &str, session: &str, out: Option<Value>
 fn answer(cfg: &Config, project: &str, dir: &Path, session: &str, input: &Value) -> Result<Option<Value>, String> {
     // voice answering on and a call live: the user answers
     if voice_holds(&cfg.state_dir, cfg.voice_call_url.as_deref())? {
-        return Ok(None);
+        return Ok(away_now(&cfg.away_file, when::now()).then(|| park_away(Some(cfg), &Ok(input.clone()), "voice call live")));
     }
     let questions = input["tool_input"]["questions"].as_array().filter(|q| !q.is_empty()).ok_or("the hook input has no questions")?;
     let path = input["transcript_path"].as_str().ok_or("the hook input has no transcript_path")?;
@@ -91,14 +137,14 @@ fn answer(cfg: &Config, project: &str, dir: &Path, session: &str, input: &Value)
     let act = texts.iter().any(|t| irreversible(t)) || (points && irreversible(&said));
     // answers to a multi-select are joined by ", ": a label with a comma cannot be told from two
     let comma = questions.iter().any(|q| q["multiSelect"] == true && q["options"].as_array().into_iter().flatten().filter_map(label_of).any(|l| l.contains(','))); // fallback: a question with no options has no label
-    let unasked = if act {
-        Some(("refused", "it names an act that needs the user's own tap"))
+    let unasked: Option<(&str, String)> = if act {
+        Some(("refused", "it names an act that needs the user's own tap".into()))
     } else if points {
-        Some((UNCLEAR, "it points at text said elsewhere"))
+        Some((UNCLEAR, "it points at text said elsewhere".into()))
     } else if comma {
-        Some(("parked", "a multiSelect label holds a comma, so its answer would be ambiguous"))
+        Some(("parked", "a multiSelect label holds a comma, so its answer would be ambiguous".into()))
     } else {
-        None
+        super::away::unreachable(cfg, &texts)?.map(|why| ("parked", why))
     };
     let ruling = unasked.is_none().then(|| {
         let case = Case { project, dir, questions, data: vec![("the session's last text before the question", said)] };
@@ -121,7 +167,7 @@ fn answer(cfg: &Config, project: &str, dir: &Path, session: &str, input: &Value)
         let mut rec = match &ruling {
             Some(r) => r.record(i, &cfg.loop_challenger),
             None => {
-                let (outcome, reason) = unasked.expect("no ruling means the question was not put to a model");
+                let (outcome, reason) = unasked.as_ref().expect("no ruling means the question was not put to a model");
                 json!({"outcome": outcome, "reason": reason})
             }
         };

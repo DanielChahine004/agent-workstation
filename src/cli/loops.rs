@@ -131,7 +131,7 @@ fn on(cfg: &Config, args: &[String]) -> Res<i32> {
             if let Some(other) = l.projects.get(name).filter(|x| x.active(now) && x.dir != *dir) {
                 return Err(format!("a loop named {name} is on for {}", other.dir.display()));
             }
-            l.projects.insert(name.clone(), Loop { dir: dir.clone(), on: true, since: now, until: now + secs, passes, used: 0, by: by.clone(), sessions: Default::default() });
+            l.projects.insert(name.clone(), Loop { dir: dir.clone(), on: true, since: now, until: now + secs, passes, used: 0, by: by.clone(), sessions: Default::default(), day: None });
         }
         Ok(())
     })
@@ -152,7 +152,7 @@ fn on(cfg: &Config, args: &[String]) -> Res<i32> {
 }
 
 /// Claude Code ends a turn after this many Stop blocks in a row unless `env` of its settings.json raises it.
-fn block_cap(passes: u32) -> Result<(), String> {
+pub(super) fn block_cap(passes: u32) -> Result<(), String> {
     const KEY: &str = "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP";
     let dir = match real_env("CLAUDE_CONFIG_DIR") {
         Some(d) => PathBuf::from(d),
@@ -214,7 +214,7 @@ fn status(cfg: &Config, args: &[String]) -> Res<i32> {
     let mut out = vec![];
     for (name, l) in &loops.projects {
         let recs = loops::records(cfg, name).map_err(fail)?;
-        let since: Vec<&Value> = recs.iter().filter(|r| r["time"].as_f64().is_some_and(|t| t >= l.since) && r["outcome"] != loops::ask::UNCLEAR).collect();
+        let since: Vec<&Value> = recs.iter().filter(|r| r["time"].as_f64().is_some_and(|t| t >= l.since) && r["outcome"] != loops::ask::UNCLEAR && r["kind"] != loops::away::KIND).collect();
         let decisions = since.iter().filter(|r| r["outcome"] == "answered" || r["outcome"] == "approved").count();
         let rest = |id: &str| loops.rests.get(id).filter(|r| r.at >= l.since).map(|r| r.why.clone());
         let sessions: Vec<Value> = l.sessions.iter().map(|(id, s)| json!({"id": id, "passes": s.passes, "resting": rest(id), "waits": s.waits})).collect();
@@ -334,30 +334,106 @@ fn home() -> Res<PathBuf> {
     real_env("HOME").map(PathBuf::from).ok_or_else(|| fail("HOME is not set"))
 }
 
+/// The `ask` hook gives up by itself before Claude Code kills it at its 600 s: a killed hook prints nothing.
+const ASK_DEADLINE_S: u64 = 570;
+
 fn hook(args: &[String]) -> Res<i32> {
     let [which] = args else { return usage() };
     if real_env(STANDIN_ENV).is_some_and(|v| !v.is_empty()) {
         return Ok(0);
     }
-    let mut raw = String::new();
-    std::io::stdin().read_to_string(&mut raw).map_err(|e| fail(format!("cannot read the hook input: {e}")))?;
-    let input: Value = serde_json::from_str(&raw).map_err(|e| fail(format!("the hook input is not JSON: {e}")))?;
-    // a subagent is never looped or answered
-    if !input["agent_id"].is_null() {
-        return Ok(0);
-    }
-    let cfg = Config::load()?;
-    let home = home()?;
     let out = match which.as_str() {
-        "stop" => loops::stop::stop(&cfg, &home, &input),
-        "ask" => loops::ask::ask(&cfg, &home, &input),
+        "stop" => stop_hook()?,
+        "ask" => ask_hook()?,
         _ => return usage(),
-    }
-    .map_err(fail)?;
+    };
     if let Some(out) = out {
         println!("{out}");
     }
     Ok(0)
+}
+
+fn hook_input() -> Result<Value, String> {
+    let mut raw = String::new();
+    std::io::stdin().read_to_string(&mut raw).map_err(|e| format!("cannot read the hook input: {e}"))?;
+    serde_json::from_str(&raw).map_err(|e| format!("the hook input is not JSON: {e}"))
+}
+
+/// The config and home of a hook; an away span that ran out is recorded on the way.
+fn hook_setup() -> Result<(Config, PathBuf), String> {
+    let cfg = Config::load().map_err(|e| e.to_string())?;
+    let home = real_env("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+    // fallback: an end that cannot be recorded is named here and tried again at the next hook or `job away` command; the hook goes on
+    if let Err(why) = loops::away::end_due(&cfg, when::now()) {
+        eprintln!("job loop: the end of the away span is not recorded: {why}");
+    }
+    Ok((cfg, home))
+}
+
+fn beat(cfg: &Config, home: &Path, input: &Value) {
+    if loops::ask::away_now(&cfg.away_file, when::now()) {
+        // fallback: a line that cannot be written is named; the hook's own work matters more than the report's heartbeat
+        if let Err(why) = loops::away::beat(cfg, home, input) {
+            eprintln!("job loop: the activity line is not written: {why}");
+        }
+    }
+}
+
+fn stop_hook() -> Res<Option<Value>> {
+    let input = hook_input().map_err(fail)?;
+    // a subagent is never looped
+    if !input["agent_id"].is_null() {
+        return Ok(None);
+    }
+    let (cfg, home) = hook_setup().map_err(fail)?;
+    beat(&cfg, &home, &input);
+    loops::stop::stop(&cfg, &home, &input).map_err(fail)
+}
+
+fn ask_once(input: &Result<Value, String>) -> Result<Option<Value>, String> {
+    let input = input.as_ref().map_err(Clone::clone)?;
+    // a subagent is never answered
+    if !input["agent_id"].is_null() {
+        return Ok(None);
+    }
+    let (cfg, home) = hook_setup()?;
+    beat(&cfg, &home, input);
+    loops::ask::ask(&cfg, &home, input)
+}
+
+/// While away is on this hook never prints nothing and never fails: the selector would open where nobody answers, so every
+/// such path is a park. With away off it is as `ask_once`.
+fn ask_hook() -> Res<Option<Value>> {
+    let input = hook_input();
+    let cfg = Config::load();
+    let file = match &cfg {
+        Ok(c) => Some(c.away_file.clone()),
+        // fallback: with a config that cannot be read the away file is looked for where it is by default
+        Err(e) => {
+            let default = real_env("JOB_AWAY_FILE").map(PathBuf::from).or_else(|| real_env("HOME").map(|h| PathBuf::from(h).join(".claude/away-mode.md")));
+            eprintln!("job loop: {e}; looking for the away file at {default:?}");
+            default
+        }
+    };
+    if !file.is_some_and(|f| loops::ask::away_now(&f, when::now())) {
+        return ask_once(&input).map_err(fail);
+    }
+    let deadline = match real_env("JOB_LOOP_ASK_DEADLINE_S") {
+        Some(t) => t.parse().map_err(|_| fail(format!("JOB_LOOP_ASK_DEADLINE_S {t:?}: whole seconds")))?,
+        None => ASK_DEADLINE_S,
+    };
+    let (send, recv) = std::sync::mpsc::channel();
+    let given = input.clone();
+    std::thread::spawn(move || send.send(ask_once(&given)));
+    let why = match recv.recv_timeout(std::time::Duration::from_secs(deadline)) {
+        // nothing to say is right only where no selector waits: it has its answers already
+        Ok(Ok(out)) if out.is_some() || input.as_ref().is_ok_and(|i| i["agent_id"].is_null()) => return Ok(out),
+        Ok(Ok(_)) => return Ok(Some(loops::ask::park_away(cfg.ok().as_ref(), &input, "no loop for this session"))),
+        Ok(Err(why)) => why,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => format!("no answer within {deadline} s"),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => "the hook crashed (see its error output)".into(),
+    };
+    Ok(Some(loops::ask::park_away(cfg.ok().as_ref(), &input, &format!("stand-in failed: {why}"))))
 }
 
 pub fn cmd_loop(args: &[String]) -> Res<i32> {

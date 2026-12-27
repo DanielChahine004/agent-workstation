@@ -83,13 +83,17 @@ pub fn stop(cfg: &Config, home: &Path, input: &Value) -> Result<Option<Value>, S
     let crons = input["session_crons"].as_array().into_iter().flatten(); // fallback: an input with no session_crons list has none
     waits.extend(crons.map(|c| format!("cron {} ({})", text(&c["id"]), text(&c["schedule"]))));
     let block = change(cfg, |loops: &mut Loops| {
-        let Loops { projects, rests } = loops;
+        let Loops { projects, rests, .. } = loops;
         if !resting {
             rests.remove(session);
         }
         let l: &mut Loop = projects.get_mut(&project).ok_or("the loop was removed while the hook ran")?;
         if !l.active(now) {
             return Ok(None);
+        }
+        if l.day.is_some() {
+            l.used = l.used_now(now)?;
+            l.day = Some(super::away::day_of(now)?);
         }
         let s = l.sessions.entry(session.to_string()).or_default();
         s.running = running.iter().map(|(id, _)| id.clone()).collect();

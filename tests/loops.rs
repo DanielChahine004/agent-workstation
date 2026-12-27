@@ -1081,3 +1081,295 @@ fn a_step_is_judged_by_its_note_too() {
     assert!(!step_p(&f)["ok"].is_null());
     assert!(f.calls().iter().all(|c| c["prompt"].as_str().unwrap().contains("NOTE-TOKEN")));
 }
+
+// ---- job away ----
+
+const AWAY_FILE: &str = ".claude/away-mode.md";
+
+fn away_fx(name: &str) -> Fx {
+    let f = Fx::new(name);
+    std::fs::create_dir_all(f.dir.join("Code/gamma")).unwrap();
+    f.write("Code/gamma/CLAUDE.md", "## Objective\nObjective: a\nConstraints: b\n");
+    f
+}
+
+#[test]
+fn away_on_switches_every_project_with_an_objective() {
+    let f = away_fx("awayon");
+    let before = now();
+    let out = f.ok(&["away", "on", "--for", "4d"]);
+    assert!(out.contains("on: alpha") && out.contains("skipped: beta") && out.contains("skipped: gamma") && out.contains("Measures"), "{out}");
+    assert!(out.contains("midnight"), "{out}");
+    let l = f.loops();
+    assert_eq!(l["projects"].as_object().unwrap().len(), 1);
+    let a = &l["projects"]["alpha"];
+    assert_eq!((a["on"].as_bool(), a["passes"].as_u64(), a["used"].as_u64()), (Some(true), Some(40), Some(0)));
+    assert!((a["until"].as_f64().unwrap() - before - 4.0 * 86400.0).abs() < 60.0, "{a}");
+    let file = std::fs::read_to_string(f.dir.join(AWAY_FILE)).unwrap();
+    assert!(file.starts_with("Return: 2"), "{file}");
+    assert!(f.ok(&["away", "status"]).contains("alpha: on until"));
+    // `loop on` keeps its 24h
+    assert!(err(&f.cmd(&["loop", "on", "alpha", "--for", "25h"], &[], "")).contains("24h"));
+}
+
+#[test]
+fn away_is_the_users_switch_and_takes_1h_to_7d() {
+    let f = away_fx("awaywho");
+    for env in [("CLAUDE_CODE_SESSION_ID", SID), ("CLAUDECODE", "1")] {
+        for args in [&["away", "on", "--for", "4d"][..], &["away", "off"]] {
+            let o = f.cmd(args, &[env], "");
+            assert!(!o.status.success() && err(&o).contains("only the user"), "{env:?} {args:?}: {}", err(&o));
+        }
+    }
+    for bad in ["30m", "0d", "8d", "169h", "4", "x"] {
+        let o = f.cmd(&["away", "on", "--for", bad], &[], "");
+        assert!(!o.status.success() && err(&o).contains("--for"), "{bad}: {}", err(&o));
+    }
+    assert!(!f.dir.join(AWAY_FILE).exists() && !f.dir.join("state/loops.json").exists());
+    f.ok(&["away", "on", "--for", "1h"]);
+}
+
+#[test]
+fn away_off_and_the_end_of_a_span_are_recorded_once() {
+    let f = away_fx("awayoff");
+    std::fs::create_dir_all(f.dir.join("Code/delta")).unwrap();
+    f.write("Code/delta/CLAUDE.md", "## Objective\nObjective: a\nConstraints: b\nMeasures: c\n");
+    f.ok(&["away", "on", "--for", "2d"]);
+    // switched on again by the user's own `loop on`: no longer the away loop
+    f.ok(&["loop", "off", "delta"]);
+    f.ok(&["loop", "on", "delta"]);
+    f.ok(&["away", "off"]);
+    let l = f.loops();
+    assert_eq!((l["projects"]["alpha"]["on"].as_bool(), l["projects"]["delta"]["on"].as_bool()), (Some(false), Some(true)));
+    assert!(!f.dir.join(AWAY_FILE).exists());
+    assert!(f.ok(&["away", "status"]).contains("away ended"));
+    let ended = |f: &Fx| f.records().iter().filter(|r| r["outcome"] == "away ended").count();
+    assert_eq!(ended(&f), 1);
+    // a span that runs out is recorded by the next hook, once
+    f.ok(&["away", "on", "--for", "2d"]);
+    f.set_loops(|v| {
+        v["away"]["until"] = json!(2000.0);
+        v["projects"]["alpha"]["until"] = json!(2000.0);
+    });
+    assert_eq!(f.stop(), None);
+    assert_eq!(f.stop(), None);
+    assert_eq!(ended(&f), 2);
+    assert!(f.ok(&["away", "status"]).contains("away ended"));
+    let s: Value = serde_json::from_str(&f.ok(&["loop", "status", "--json"])).unwrap();
+    assert_eq!(s["projects"][0]["parked"], 0, "the end is no parked question");
+}
+
+#[test]
+fn away_passes_renew_each_local_day() {
+    let f = away_fx("awaydays");
+    f.ok(&["away", "on", "--for", "4d"]);
+    assert!(blocked(&f.stop()));
+    f.set_loops(|v| v["projects"]["alpha"]["used"] = json!(40));
+    f.slow();
+    assert_eq!(f.stop(), None, "40 used today");
+    f.set_loops(|v| v["projects"]["alpha"]["day"] = json!("2001-01-01"));
+    assert!(blocked(&f.stop()), "a new day renews");
+    assert_eq!(f.loops()["projects"]["alpha"]["used"], 1);
+}
+
+#[test]
+fn outward_words_park_with_no_model_call() {
+    let f = on("outwardq", json!([]), json!([]));
+    for text in [
+        "Shall I email the draft to the supervisor?", "Show the supervisor the draft?", "Copy the figures into Overleaf?", "Mail the draft now?", "Is it in the mail?",
+    ] {
+        let why = denied(&f.ask(json!([{"question": text, "header": "h", "options": [{"label": "Yes"}, {"label": "No"}]}])));
+        assert!(why.contains("needs the user's own tap"), "{text}: {why}");
+    }
+    assert!(f.calls().is_empty());
+    for (name, plan) in [("overleafstep", "push the paper to Overleaf"), ("overleafstep2", "copy the paper into Overleaf")] {
+        let f = with_step(name, plan, json!([]), json!([]));
+        assert!(!approve(&f).status.success(), "{plan}");
+        assert!(step_p(&f)["ok"].is_null());
+        assert_eq!((f.records()[0]["outcome"].as_str(), f.calls().len()), (Some("refused"), 0), "{plan}");
+    }
+}
+
+#[test]
+fn the_days_model_calls_have_a_ceiling() {
+    let f = on("budget", json!([decision("Lines"), decision("Lines")]), json!([holds(), holds()]));
+    let d = f.dir.display().to_string();
+    f.write("config.toml", &format!("state_dir = \"{d}/state\"\nproject_roots = [\"{d}/Code\"]\nopt_root = \"{d}/opt\"\n[loop]\nconcerns = \"{d}/concerns.md\"\nday_calls = 3\n"));
+    assert_eq!(f.ask(question()).unwrap()["hookSpecificOutput"]["permissionDecision"], "allow");
+    // the third call is the decider's; the challenger is over the ceiling
+    for _ in 0..2 {
+        assert!(denied(&f.ask(question())).contains("day's stand-in budget used"));
+    }
+    assert_eq!(f.calls().len(), 3);
+    let r = f.records();
+    assert_eq!((r[1]["outcome"].as_str(), r[2]["reason"].as_str()), (Some("parked"), Some("day's stand-in budget used")));
+    assert!(f.ok(&["away", "report"]).contains("stand-in calls 3 of 3"));
+}
+
+#[test]
+fn away_report() {
+    let f = away_fx("awayreport");
+    std::fs::create_dir_all(f.dir.join("state/loop_decisions")).unwrap();
+    // 2026-12-28 and 2026-12-29, both at 12:00 UTC (the test's local zone is UTC)
+    let rec = |time: f64, extra: Value| {
+        let mut r = json!({"time": time, "project": "alpha", "session": SID, "kind": "question", "question": "Which style?", "outcome": "answered", "choice": ["Lines"], "why": "WHY-ONE", "seconds": 100.0});
+        for (k, v) in extra.as_object().unwrap() {
+            r[k] = v.clone();
+        }
+        format!("{r}\n")
+    };
+    let mut text = rec(1798459200.0, json!({"kind": "step", "step": "r", "outcome": "approved", "question": "Run the planned step r now?", "choice": ["Approve"]}));
+    text += &rec(1798545600.0, json!({"question": "Send it?", "outcome": "refused", "choice": null, "why": null, "reason": "needs a tap", "seconds": null}));
+    text += &rec(1798545700.0, json!({"seconds": 30.0}));
+    f.write("state/loop_decisions/alpha.jsonl", &text);
+    let env = [("TZ", "UTC")];
+    let o = f.cmd(&["away", "report"], &env, "");
+    assert!(o.status.success(), "{}", err(&o));
+    let out = String::from_utf8(o.stdout).unwrap();
+    println!("{out}");
+    for t in ["TOTAL: 2 decisions, 1 parked (1 open), 130 model s", "=== alpha ===", "2026-12-28: 1 decisions, 0 parked, 100 model s", "2026-12-29: 1 decisions, 1 parked, 30 model s",
+              "WHY-ONE", "step r now: kept; result: works", "Parked, still open", "Send it?", "needs a tap"] {
+        assert!(out.contains(t), "{t} missing:\n{out}");
+    }
+    let out = String::from_utf8(f.cmd(&["away", "report", "--since", "2026-12-29"], &env, "").stdout).unwrap();
+    assert!(out.contains("TOTAL: 1 decisions, 1 parked") && !out.contains("2026-12-28:"), "{out}");
+    f.write("state/loop_decisions/alpha.jsonl", &format!("{text}{{half\n"));
+    let o = f.cmd(&["away", "report"], &env, "");
+    assert!(!o.status.success() && err(&o).contains("alpha.jsonl line 4"), "{}", err(&o));
+}
+
+// ---- while away is on, the ask hook never prints nothing ----
+
+fn set_away(f: &Fx, ret: &str) {
+    std::fs::create_dir_all(f.dir.join(".claude")).unwrap();
+    f.write(AWAY_FILE, &format!("Return: {ret}\n"));
+}
+
+const LATER: &str = "2099-01-01 00:00";
+
+/// The one record of `file` says the question is parked for `reason`, and the hook's answer says so in the park's form.
+fn parked_for(f: &Fx, out: &Option<Value>, file: &str, reason: &str) {
+    let why = denied(out);
+    assert!(why.contains("cheap-to-undo") && why.contains("--wait") && why.contains(reason), "{why}");
+    let r = f.lines(&format!("state/loop_decisions/{file}.jsonl"));
+    assert_eq!(r.len(), 1, "{file}: {r:?}");
+    assert_eq!((r[0]["outcome"].as_str(), r[0]["question"].as_str()), (Some("parked"), Some("Which plot style?")), "{r:?}");
+    assert!(r[0]["reason"].as_str().unwrap().contains(reason) && r[0]["time"].is_f64() && r[0]["session"] == SID, "{r:?}");
+}
+
+#[test]
+fn away_parks_a_question_of_a_session_with_no_loop() {
+    let f = Fx::new("parknoloop");
+    set_away(&f, "2001-01-01 00:00");
+    assert_eq!(f.ask(question()), None, "a past return time is away off");
+    set_away(&f, LATER);
+    parked_for(&f, &f.ask(question()), "_no_project", "no loop for this session");
+    assert!(f.ok(&["away", "report"]).contains("no loop for this session"));
+}
+
+#[test]
+fn away_parks_a_question_during_a_live_voice_call() {
+    let (url, _) = voice_server(r#"{"live": true, "questions_heard": true, "t": 1.0}"#);
+    let f = on("parkvoice", json!([]), json!([]));
+    std::fs::create_dir_all(f.dir.join("state/connector")).unwrap();
+    f.write("state/connector/voiceq.json", &json!({"on": true, "t": unix_now()}).to_string());
+    set_away(&f, LATER);
+    let input = f.input(json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": question()}}));
+    let out = f.hook("ask", &input, &[("JOB_VOICE_CALL_URL", &url)]);
+    parked_for(&f, &out, "alpha", "voice call live");
+    assert!(f.calls().is_empty());
+}
+
+#[test]
+fn away_parks_a_question_when_the_hook_fails() {
+    let f = on("parkfail", json!([]), json!([]));
+    f.write("state/loops.json", "{half");
+    set_away(&f, LATER);
+    parked_for(&f, &f.ask(question()), "_no_project", "stand-in failed: ");
+}
+
+#[test]
+fn away_parks_a_question_before_the_hook_times_out() {
+    let f = on("parkslow", json!([decision("Lines")]), json!([holds()]));
+    f.script(json!({"decider": [decision("Lines")], "challenger": [holds()], "sh": "sleep 20"}));
+    set_away(&f, LATER);
+    let input = f.input(json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": question()}}));
+    let out = f.hook("ask", &input, &[("JOB_LOOP_ASK_DEADLINE_S", "2")]);
+    parked_for(&f, &out, "alpha", "stand-in failed: no answer within 2 s");
+}
+
+// ---- the cluster out of reach, and the time nothing ran ----
+
+/// A host table whose hosts are unreachable addresses, and an `ssh` that would hang any command calling it.
+fn unreachable_hosts(f: &Fx) {
+    let d = f.dir.display().to_string();
+    f.write("machines.toml", "[faraway]\nssh = \"10.255.255.1\"\nroot = \"~/w\"\n");
+    f.write("config.toml", &format!("state_dir = \"{d}/state\"\nproject_roots = [\"{d}/Code\"]\nopt_root = \"{d}/opt\"\nmachines_file = \"{d}/machines.toml\"\ncluster_nodes = [\"faraway\", \"up\"]\n[loop]\nconcerns = \"{d}/concerns.md\"\n"));
+    job::core::exe::write_exe(&f.dir.join("bin/ssh"), "#!/bin/sh\nsleep 60\n", 0o755).unwrap();
+}
+
+#[test]
+fn away_commands_need_no_cluster_machine() {
+    let f = away_fx("awaynonet");
+    unreachable_hosts(&f);
+    for args in [&["away", "on", "--for", "4d"][..], &["away", "status"], &["away", "report"]] {
+        let t = std::time::Instant::now();
+        f.ok(args);
+        assert!(t.elapsed().as_secs() < 5, "{args:?}: {:?}", t.elapsed());
+    }
+    f.set_loops(|v| v["projects"]["alpha"]["day"] = json!("2001-01-01"));
+    let t = std::time::Instant::now();
+    assert!(blocked(&f.stop()));
+    assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+}
+
+#[test]
+fn what_needs_an_unreachable_host_is_parked() {
+    let f = on("hostdown", json!([decision("Lines"), decision("Lines")]), json!([holds(), holds()]));
+    unreachable_hosts(&f);
+    let ask = |text: &str| f.ask(json!([{"question": text, "header": "h", "options": [{"label": "Lines"}, {"label": "Bars"}]}]));
+    // no reading: no park
+    assert_eq!(ask("Plot the faraway timings?").unwrap()["hookSpecificOutput"]["permissionDecision"], "allow");
+    f.write("state/cluster_nodes.json", &json!({"t": 1.0, "nodes": {"faraway": {"ok": false, "err": "timed out"}, "up": {"ok": false}}}).to_string());
+    for text in ["Plot the faraway timings?", "Use the cluster for it?", "Wait for the VPN?", "Time it on up?"] {
+        assert!(denied(&ask(text)).contains("unreachable"), "{text}");
+    }
+    assert_eq!(f.calls().len(), 2);
+    // "up" as a word is no host
+    assert_eq!(ask("Round the numbers up?").unwrap()["hookSpecificOutput"]["permissionDecision"], "allow");
+    let f = with_step("hostdownstep", "time it on faraway", json!([]), json!([]));
+    unreachable_hosts(&f);
+    f.write("state/cluster_nodes.json", &json!({"t": 1.0, "nodes": {"faraway": {"ok": false}}}).to_string());
+    assert!(!approve(&f).status.success());
+    assert!(step_p(&f)["ok"].is_null() && f.calls().is_empty());
+    assert_eq!(f.records()[0]["outcome"], "parked");
+}
+
+#[test]
+fn hooks_leave_an_activity_line_only_while_away() {
+    let f = on("beat", json!([]), json!([]));
+    f.stop();
+    assert!(f.lines("state/loop_activity.jsonl").is_empty());
+    set_away(&f, LATER);
+    f.stop();
+    let a = f.lines("state/loop_activity.jsonl");
+    assert_eq!(a.len(), 1);
+    assert_eq!((a[0]["project"].as_str(), a[0]["session"].as_str(), a[0]["time"].is_f64()), (Some("alpha"), Some(SID), true), "{a:?}");
+}
+
+#[test]
+fn the_report_says_when_nothing_ran() {
+    let f = away_fx("awayhole");
+    std::fs::create_dir_all(f.dir.join("state/loop_decisions")).unwrap();
+    // a span of 20 h from 2026-12-20 00:00 UTC (past: the report stops at now) with a sign of life every 2 h, none between hour 4 and hour 13
+    let t0 = 1797724800.0;
+    f.write("state/loops.json", &json!({"projects": {}, "rests": {}, "away": {"since": t0, "until": t0 + 72000.0, "switched": [], "ended": true}}).to_string());
+    let line = |h: u32| format!("{}\n", json!({"time": t0 + f64::from(h) * 3600.0, "project": "alpha", "session": SID}));
+    f.write("state/loop_activity.jsonl", &[2, 4, 15, 17, 19].map(line).concat());
+    f.write("state/loop_decisions/alpha.jsonl", &format!("{}\n", json!({"time": t0 + 13.0 * 3600.0, "project": "alpha", "outcome": "answered", "question": "Q?", "choice": ["a"], "why": "w"})));
+    let o = f.cmd(&["away", "report"], &[("TZ", "UTC")], "");
+    assert!(o.status.success());
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert_eq!(out.matches("Nothing ran from").count(), 1, "{out}");
+    assert!(out.contains("Nothing ran from Sun 20 Dec 04:00 to Sun 20 Dec 13:00 (9 h): no session was active; this is not 'nothing needed deciding'"), "{out}");
+}

@@ -64,17 +64,24 @@ pub fn approve(cfg: &Config, home: &Path, session: &str, at: &Path, project_dir:
     let question = json!({"question": format!("Run the planned step {id} now? Approve only if running it serves a stated measure and breaks no constraint."),
                           "header": "Approve step", "options": [{"label": YES}, {"label": NO}]});
     let note = step.text("note").map(|n| read_note(&dir, n)).transpose()?;
-    let ruling = if step.waiting() || note.as_deref().is_some_and(irreversible) || TEXTS.iter().filter_map(|k| step.obj.get(*k)).flat_map(strings).any(irreversible) {
+    let mut texts: Vec<&str> = TEXTS.iter().filter_map(|k| step.obj.get(*k)).flat_map(strings).collect();
+    texts.extend(note.as_deref());
+    let refused = step.waiting() || texts.iter().any(|t| irreversible(t));
+    let down = if refused { None } else { super::away::unreachable(cfg, &texts)? };
+    let ruling = if refused || down.is_some() {
         None
     } else {
         let mut data = vec![("the planned step", Value::Object(step.obj.clone()).to_string())];
-        data.extend(note.map(|n| ("the note the step points to", n)));
+        data.extend(note.clone().map(|n| ("the note the step points to", n)));
         let case = Case { project: &project, dir: &dir, questions: std::slice::from_ref(&question), data };
         Some(judge::judge(cfg, &case))
     };
     let (mut rec, mut outcome) = match &ruling {
         Some(r) => (r.record(0, &cfg.loop_challenger), r.outcome.word()),
-        None => (json!({"reason": "it waits for the user, or names an act that needs the user's own tap"}), "refused"),
+        None => match &down {
+            Some(why) => (json!({"reason": why}), "parked"),
+            None => (json!({"reason": "it waits for the user, or names an act that needs the user's own tap"}), "refused"),
+        },
     };
     let yes = ruling.as_ref().is_some_and(|r| r.outcome == Outcome::Answered && r.answers[0]["choice"] == json!([YES]));
     // the step is written first: a record never says "approved" of a step that could not be written

@@ -153,8 +153,8 @@ pub fn decisions(cfg: &Config, project: &str, dir: &Path) -> Result<Vec<Value>, 
     let mut seen = std::collections::HashSet::new();
     let (mut parked, mut decided) = (vec![], vec![]);
     for (i, r) in records(cfg, project)?.iter().enumerate().rev() {
-        if r["outcome"] == UNCLEAR {
-            continue; // sent back to be asked in full: nothing was decided
+        if r["outcome"] == UNCLEAR || r["kind"] == super::away::KIND {
+            continue; // sent back to be asked in full, or the end of an away span: nothing was decided
         }
         let time = r["time"].as_f64().ok_or("a loop record has no time")?;
         let step = text(&r["step"]);
@@ -203,7 +203,7 @@ pub fn card(cfg: &Config, project: &str, dir: &Path) -> Result<Option<Value>, St
     let rests: Vec<&super::Rest> = l.sessions.keys().filter_map(|s| loops.rests.get(s)).collect();
     let why = if !l.active(now) {
         None
-    } else if l.used >= l.passes {
+    } else if l.used_now(now)? >= l.passes {
         Some(format!("Stopped: all {} passes used", l.passes))
     } else if !l.sessions.is_empty() && rests.len() == l.sessions.len() {
         rests.iter().max_by(|a, b| a.at.total_cmp(&b.at)).map(|r| format!("Resting: {}", r.why))
@@ -243,7 +243,7 @@ pub fn set(cfg: &Config, project: &str, dir: &Path, on: bool, until: Option<f64>
                 Ok(false)
             }
             _ => {
-                l.projects.insert(project.to_string(), Loop { dir: dir.to_path_buf(), on: true, since: now, until, passes: PASSES, used: 0, by: None, sessions: Default::default() });
+                l.projects.insert(project.to_string(), Loop { dir: dir.to_path_buf(), on: true, since: now, until, passes: PASSES, used: 0, by: None, sessions: Default::default(), day: None });
                 Ok(true)
             }
         }

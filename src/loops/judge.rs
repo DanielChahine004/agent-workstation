@@ -95,7 +95,7 @@ pub fn irreversible(text: &str) -> bool {
     }
     let t = regex(&AIM, r"\bobjectives?\b").replace_all(&t, "aim");
     let more = concat!(
-        r"\b(?:send(?:s|ing)?|sent|e-?mail\w*|spend\w*|pay(?:s|ing|ment|ments)?|purchas\w*|buy(?:s|ing)?|rent(?:s|ed|ing)?|",
+        r"\b(?:send(?:s|ing)?|sent|e-?mail\w*|mail(?:s|ed|ing)?|supervisor\w*|overleaf\w*|spend\w*|pay(?:s|ing|ment|ments)?|purchas\w*|buy(?:s|ing)?|rent(?:s|ed|ing)?|",
         r"seal(?:s|ed|ing)?|unseal\w*|unblind\w*|held[- ]?out|truth[- ]?(?:folder|set|file|data)\w*|",
         r"passwords?|passphrases?|(?:api|ssh|secret|private|access)[- ]?keys?|keys or|credentials?|secrets?|",
         r"rewrit\w*[^.?]{0,30}history|history[^.?]{0,20}rewrit\w*|rebas\w*|(?:make|making|go|going)\s+(?:\w+\s+){0,2}public|",
@@ -470,6 +470,9 @@ fn run(cfg: &Config, case: &Case, deadline: Instant, r: &mut Ruling) -> Result<O
             Some(f) => format!("{base}\nA challenger broke your previous decision. Decide again, or park.\n{}{}", data("previous decision", &Value::Array(r.answers.clone()).to_string()), data("fault", f)),
         };
         let out = loop {
+            if !super::away::take_call(cfg)? {
+                return Ok(Some(super::away::BUDGET.into()));
+            }
             let (model, rest) = models.split_first().ok_or_else(|| {
                 let causes: Vec<String> = r.fallbacks.iter().map(|f| format!("{}: {}", f["model"].as_str().expect("set below"), f["cause"].as_str().expect("set below"))).collect();
                 format!("no model of `loop.models` answered ({})", causes.join("; "))
@@ -495,6 +498,9 @@ fn run(cfg: &Config, case: &Case, deadline: Instant, r: &mut Ruling) -> Result<O
         }
         let decision = data("decision", &Value::Array(r.answers.clone()).to_string());
         let prompt = format!("{BREAK}\n\n{context}{questions}{decision}");
+        if !super::away::take_call(cfg)? {
+            return Ok(Some(super::away::BUDGET.into()));
+        }
         let (verdict, cost) = call(cfg, case.dir, &cfg.loop_challenger, &challenger_schema(), &prompt, deadline).map_err(|(cause, cost)| {
             r.cost += cost;
             format!("the challenger ({}) failed: {cause}", cfg.loop_challenger)
