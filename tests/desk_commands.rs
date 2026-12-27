@@ -656,3 +656,50 @@ fn a_desk_job_starts_only_by_the_tap_on_its_card_and_only_as_it_was_shown() {
     let (c, b) = f.tapped("/api/command/start", &body(now["shown"].as_str().unwrap()));
     assert!(c == 409 && b.contains("environment file is missing") && !b.contains("desk command"), "{c} {b}");
 }
+
+#[test]
+fn an_unchanged_card_list_is_a_304_and_every_change_shows_at_the_next_get() {
+    let f = fx("list_etag");
+    let get = |app: &Arc<App>, tag: Option<&str>| {
+        let extra: Vec<(&str, &str)> = tag.into_iter().map(|t| ("If-None-Match", t)).collect();
+        handle(app, &f.req("GET", "/api/commands", &json!({}), &extra))
+    };
+    let etag = |o: &job::web::http::Out| o.headers.iter().find(|(k, _)| k == "ETag").unwrap_or_else(|| panic!("no ETag on a {} answer", o.code)).1.clone();
+    // the body an app that kept nothing from earlier requests makes of the same state
+    let cold = || {
+        let fresh = Arc::new(App::new(Ctx::with_config(f.app.ctx.cfg.clone(), f.dir.join("home"))));
+        get(&fresh, None).body
+    };
+    let r = f.file("rm -r a").unwrap();
+    f.job("1228-100000-aaaa", "running", "p");
+    let first = get(&f.app, None);
+    assert_eq!(first.code, 200);
+    let tag = etag(&first);
+    let again = get(&f.app, Some(&tag));
+    assert_eq!((again.code, again.body.len()), (304, 0));
+    assert_eq!(etag(&again), tag);
+    assert_eq!(get(&f.app, None).body, first.body);
+    assert_eq!(cold(), first.body);
+
+    let (code, said) = f.http("POST", "/api/command/dismiss", &json!({"id": r["id"]}), &[]);
+    assert_eq!(code, 200, "{said}");
+    let new = get(&f.app, Some(&tag));
+    assert_eq!(new.code, 200);
+    assert_ne!(etag(&new), tag);
+    let v: Value = serde_json::from_slice(&new.body).unwrap();
+    assert_eq!(v["cards"][0]["status"], "dismissed");
+    assert_eq!(cold(), new.body);
+
+    // a job a card waits for starts and ends: the record file alone changes the list
+    let more = More { when: When::NoJobs, ..More::default() };
+    f.file_with("rm -r b", &more).unwrap();
+    let waiting = get(&f.app, None);
+    let v: Value = serde_json::from_slice(&waiting.body).unwrap();
+    assert_eq!(v["cards"][1]["waits_on"][0]["id"], "1228-100000-aaaa");
+    f.job("1228-100000-aaaa", "done", "p");
+    let free = get(&f.app, Some(&etag(&waiting)));
+    assert_eq!(free.code, 200);
+    let v: Value = serde_json::from_slice(&free.body).unwrap();
+    assert_eq!(v["cards"][1]["waits_on"], json!([]));
+    assert_eq!(cold(), free.body);
+}

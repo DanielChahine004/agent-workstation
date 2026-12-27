@@ -5466,10 +5466,11 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   }
   async function ccLoad() {
     try {
-      const r = await fetch("/api/commands", { cache: "no-store" });
+      const r = await fetch("/api/commands", { cache: "no-store", headers: cc.etag ? { "If-None-Match": cc.etag } : {} });
+      if (r.status === 304) { cc.err = ""; answered("cc"); ccDraw(); return; }   // the list held is still the list
       if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
       const was = new Map(cc.cards.map((x) => [x.id, x.effect && x.effect.hash])), d = await r.json();
-      cc.cards = d.cards; cc.jobs = d.jobs || []; cc.err = ""; answered("cc");
+      cc.etag = r.headers.get("ETag"); cc.cards = d.cards; cc.jobs = d.jobs || []; cc.err = ""; answered("cc");
       for (const x of cc.cards) if (was.has(x.id) && was.get(x.id) !== (x.effect && x.effect.hash)) cc.open.delete(x.id);   // a new list: the opened one is out of date
     } catch (e) { if (failed("cc")) cc.err = "The desk commands could not be read: " + e.message; }
     ccDraw();

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `GET /api/commands` is cheap: it reads a job record again only when its file changed, and answers 304 to a client whose `If-None-Match` names the list it holds.
 - A held `--gpu` job of this PC (no `--on`) may be `--auto-ok` or `job hold-ok`ed and then starts by itself. Such a start waits while running CPU jobs hold more than `[gpu] auto_start_max_cpu_mem` (default `12G`) of measured memory, or while it cannot be read. A `--gpu` run with `--on` still needs your OK.
 - Such a held GPU job that has `--after` starts when those runs are done, without the idle hour (the auto-held switch still on).
 - Under WSL, 4 threads are kept for Windows (`host_reserve_threads`): jobs are sized from the rest, a `--threads` above that is lowered with a note and `job top` says what is kept; `--on` jobs are not affected. `jobs.slice` gets the new CPU quota at the next `job install`.

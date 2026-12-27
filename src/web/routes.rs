@@ -175,7 +175,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         "/api/routes" => Out::json(200, &super::route_list::to_json_for(app.ctx.cfg.voice_acts_need_tap)).header("Cache-Control", "no-cache"),
         "/api/setup" => super::setup::get(app),
         "/api/versions" => super::versions::get(app),
-        "/api/commands" => super::commands::list(app),
+        "/api/commands" => super::commands::list(app, req),
         "/api/session-go" => super::agents_api::session_go_get(app), // the Go card's records
         "/api/say-all" => super::nudge::say_all_status(app, when::now()),
         "/api/nudge-template" => super::nudge::template_route(app, when::now()),

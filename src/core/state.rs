@@ -440,6 +440,74 @@ pub fn all_jobs(state: &State) -> Result<Scan> {
     JobCache::new().scan(state)
 }
 
+/// The records a caller picks, kept parsed from scan to scan: a repeat scan costs one `stat` a file, and only a file that changed is
+/// read and parsed. For a request that wants a few of thousands of records.
+#[derive(Debug)]
+pub struct PickCache {
+    pick: fn(&JobRecord) -> bool,
+    dir: Option<PathBuf>,
+    /// Each file's identity and its record; `None` for one `pick` passed over.
+    files: HashMap<String, (FileKey, Option<JobRecord>)>,
+    reads: u64,
+}
+
+impl PickCache {
+    pub fn new(pick: fn(&JobRecord) -> bool) -> Self {
+        PickCache { pick, dir: None, files: HashMap::new(), reads: 0 }
+    }
+
+    /// How many record files were read so far.
+    pub fn reads(&self) -> u64 {
+        self.reads
+    }
+
+    /// The picked records, the same and in the same order as [`all_jobs`] lists them. A file that cannot be read or is no job
+    /// record is left out, as there, and read again at the next scan.
+    pub fn scan(&mut self, state: &State) -> Result<Vec<JobRecord>> {
+        let dir = state.jobs_dir();
+        if self.dir.as_deref() != Some(&dir) {
+            self.files.clear();
+            self.dir = Some(dir.clone());
+        }
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.files.clear();
+                return Ok(vec![]);
+            }
+            Err(e) => return Err(Error::io("list", &dir, e)),
+        };
+        let mut new = HashMap::with_capacity(self.files.len());
+        let mut jobs = Vec::new();
+        for e in entries {
+            let e = e.map_err(|e| Error::io("list", &dir, e))?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".json") {
+                continue;
+            }
+            // fallback: a file gone since the listing is no record, as in `all_jobs`
+            let Ok(md) = e.metadata() else { continue };
+            let key = (md.ino(), md.mtime() * 1_000_000_000 + md.mtime_nsec(), md.len());
+            let rec = match self.files.remove(&name) {
+                Some((k, rec)) if k == key => rec,
+                _ => {
+                    self.reads += 1;
+                    // fallback: an unreadable file is no record, as in `all_jobs`
+                    let Ok(text) = fs::read_to_string(e.path()) else { continue };
+                    // fallback: a damaged record is left out, as in `all_jobs`; `job ls` reports it
+                    let Ok(rec) = JobRecord::parse(&text) else { continue };
+                    Some(rec).filter(|r| (self.pick)(r))
+                }
+            };
+            jobs.extend(rec.clone());
+            new.insert(name, (key, rec));
+        }
+        self.files = new;
+        jobs.sort_by(|a, b| a.submitted().total_cmp(&b.submitted()));
+        Ok(jobs)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,6 +541,28 @@ mod tests {
         fs::set_permissions(&q, fs::Permissions::from_mode(0o644)).unwrap();
         write_atomic(&q, b"{}", Mode::Secret).unwrap();
         assert_eq!(fs::metadata(&q).unwrap().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_pick_cache_reads_a_file_again_only_when_it_changed() {
+        let st = State::new(scratch("pick"));
+        st.ensure_dirs().unwrap();
+        let put = |r: &JobRecord| write_atomic(&st.job_path(r.id()), format!(r#"{{"id":"{}","state":"{}","submitted":{}}}"#, r.id(), r.state(), r.submitted()).as_bytes(), Mode::Default).unwrap();
+        put(&rec("b", "running", 2.0));
+        put(&rec("a", "running", 1.0));
+        put(&rec("c", "done", 3.0));
+        fs::write(st.job_path("bad"), "{").unwrap();
+        let mut cache = PickCache::new(JobRecord::is_live);
+        let ids = |v: Vec<JobRecord>| v.iter().map(|j| j.id().to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(cache.scan(&st).unwrap()), ["a", "b"]);
+        assert_eq!(cache.reads(), 4);
+        // only the damaged file is read again
+        assert_eq!(ids(cache.scan(&st).unwrap()), ["a", "b"]);
+        assert_eq!(cache.reads(), 5);
+        put(&rec("c", "running", 3.0));
+        fs::remove_file(st.job_path("a")).unwrap();
+        assert_eq!(ids(cache.scan(&st).unwrap()), ["b", "c"]);
+        assert_eq!(cache.reads(), 7);
     }
 
     #[test]

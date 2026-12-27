@@ -2,10 +2,11 @@
 //! output, Run and Run all (the page's own request with a one-use token), "I ran it" on a paste-only card, Start of a desk job, and Dismiss.
 //! [`tick`] runs the tapped cards whose condition has come to hold.
 
-use super::http::{Out, Req};
-use super::App;
+use super::http::{etag_matches, Out, Req};
+use super::{assets::sha1_hex, App};
 use crate::cmdcard::{desk, result_message, run, tap, CardError, Store, When};
 use crate::core::record::JobRecord;
+use crate::core::state::PickCache;
 use crate::core::when;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -17,6 +18,11 @@ const OUTPUT_MAX: u64 = 1_048_576;
 /// The paths [`post`] serves.
 pub const POSTS: [&str; 9] = ["/api/command/arm", "/api/command/delete-frozen", "/api/command/run", "/api/command/run-all", "/api/command/ran", "/api/command/start", "/api/command/wait-off", "/api/command/dismiss", "/api/command/job-dismiss"];
 
+/// The job records [`list`] needs, of all there are: those a card may wait for, and the desk commands.
+pub fn list_jobs() -> PickCache {
+    PickCache::new(|j| j.is_live() || j.contains(desk::KEY))
+}
+
 fn out(r: Result<Value, CardError>) -> Out {
     match r {
         Ok(v) => Out::json(200, &v),
@@ -24,15 +30,16 @@ fn out(r: Result<Value, CardError>) -> Out {
     }
 }
 
-/// `GET /api/commands`
-pub fn list(app: &Arc<App>) -> Out {
+/// `GET /api/commands`, with an ETag: a client whose `If-None-Match` names the answer gets a 304. The answer is made anew at each
+/// request, so it is never behind a tap; [`list_jobs`] keeps that cheap.
+pub fn list(app: &Arc<App>, req: &Req) -> Out {
     let recs = Store::of(&app.ctx).records(when::now()).and_then(|mut recs| {
         let agents = super::nudge::agents_of(app).map_err(|e| CardError::new(500, e))?;
         // who really hears the result, beside the name the agent gave
         let named = |session: &Value| agents.iter().find(|a| session.is_string() && a["id"] == *session).map(|a| a["name"].clone());
         let store = Store::of(&app.ctx);
-        let scan = crate::core::state::all_jobs(&app.ctx.state).map_err(|e| CardError::new(500, format!("cannot read the jobs: {e}")))?;
-        let live: Vec<JobRecord> = scan.jobs.iter().filter(|j| j.is_live()).cloned().collect();
+        let picked = app.card_jobs.lock().expect("card jobs lock").scan(&app.ctx.state).map_err(|e| CardError::new(500, format!("cannot read the jobs: {e}")))?;
+        let live: Vec<JobRecord> = picked.iter().filter(|j| j.is_live()).cloned().collect();
         for r in recs.iter_mut() {
             r["session_name"] = json!(named(&r["session"]));
             // the jobs a card waits for, by the session that runs each
@@ -43,7 +50,7 @@ pub fn list(app: &Arc<App>) -> Out {
         // the held jobs filed as desk commands, and those that ran in the last day
         let hidden = desk_hidden(&store)?;
         let mut jobs = vec![];
-        for j in scan.jobs.iter().filter(|j| !hidden.contains(&j.id().to_string())) {
+        for j in picked.iter().filter(|j| !hidden.contains(&j.id().to_string())) {
             if let Some(mut v) = desk::view(j, &app.ctx.state, when::now())? {
                 v["session_name"] = json!(named(&v["session"]));
                 jobs.push(v);
@@ -51,7 +58,20 @@ pub fn list(app: &Arc<App>) -> Out {
         }
         Ok(json!({"cards": recs, "jobs": jobs}))
     });
-    out(recs)
+    match recs {
+        Ok(v) => unless_held(req, Out::json(200, &v)),
+        Err(e) => out(Err(e)),
+    }
+}
+
+/// `full` with the ETag of its body, or a 304 when the client holds that body.
+fn unless_held(req: &Req, full: Out) -> Out {
+    let etag = sha1_hex(&[b"commands", &full.body])[..16].to_string();
+    let tag = format!("\"{etag}\"");
+    if etag_matches(req.header("If-None-Match"), &etag) {
+        return Out { code: 304, body: vec![], ctype: None, gz: false, encoded: false, headers: vec![("ETag".into(), tag)], bare: None };
+    }
+    full.header("ETag", &tag)
 }
 
 /// One job a card waits for, as the card names it.
