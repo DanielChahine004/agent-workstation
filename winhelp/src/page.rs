@@ -144,15 +144,15 @@ function waiting(){
   if (secs < NO_RETURN_S) {
     $("h1").textContent="Linux is running; waiting for its dashboard (last heard from the helper at " + hm(heard/1000) + ")";
     $(".sub").textContent="This page opens the dashboard by itself when it answers.";
-    b.disabled=true; b.textContent="Waiting for the dashboard…"; note.hidden=true;
+    b.disabled=true; b.textContent="Waiting for the dashboard…"; note.hidden=true; $("#heard").hidden=true; // the headline says it
   } else {
     body.classList.add("lost");
     $("h1").textContent="Linux is running but its dashboard hasn't answered for " + Math.floor(secs/60) + " min";
     $(".sub").textContent="This page won't come back while Linux runs. To check the PC from your phone, open Chrome Remote Desktop.";
     b.disabled=false; b.textContent="Try the dashboard again";
     note.hidden=false; note.textContent="If it fails, your browser shows an error; that's expected while the dashboard is down.";
-  }
-  showHeard(); }
+    showHeard();
+  } }
 function addLine(at, text){ const li=document.createElement("li"), t=document.createElement("time"), s=document.createElement("span");
   t.className="mono"; t.dataset.t=at; t.textContent=at; s.textContent=text; li.append(t, s); $(".rec").append(li); stamp(t); }
 if (body.dataset.state === "starting") asked();
