@@ -317,7 +317,7 @@ fn install_argv(home: &Path) -> Vec<String> {
 fn start_install(app: &App) -> Result<String, Fail> {
     let ctx = &app.ctx;
     let argv = install_argv(&ctx.home);
-    let threads = crate::run::platform::default_threads(ctx.cfg.reserve_threads)?;
+    let threads = crate::run::platform::default_threads(ctx.cfg.reserve_threads, ctx.cfg.host_reserve)?;
     let p = parse(&RUN, &argv, threads).map_err(|_| Fail::Msg("setup: the fixed install command was not accepted by `job run`".into()))?;
     let (rec, _): (JobRecord, _) = register(ctx, &p)?;
     launch(&ctx.state, ctx.be()?, &rec)?;

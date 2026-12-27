@@ -91,7 +91,7 @@ fn nproc() -> usize {
 fn systemd_round_trip_writes_the_files_and_leaves_home_as_before() {
     let fx = Fx::new("systemd");
     let before = snapshot(&fx.home);
-    let o = fx.cmd(&["install", "--yes", "--dry-run", "--kind", "systemd"]).env("JOB_PORT", "9123").env("JOB_RESERVE", "3").env("JOBS_MEM_CAP", "2G").output().unwrap();
+    let o = fx.cmd(&["install", "--yes", "--dry-run", "--kind", "systemd"]).env("JOB_PORT", "9123").env("JOB_RESERVE", "3").env("JOB_HOST_RESERVE", "4").env("JOBS_MEM_CAP", "2G").output().unwrap();
     assert!(o.status.success(), "{}", text(&o.stderr));
     let out = text(&o.stdout);
     assert!(out.starts_with("job install: back-end systemd"), "{out}");
@@ -101,7 +101,7 @@ fn systemd_round_trip_writes_the_files_and_leaves_home_as_before() {
     let units = fx.home.join(".config/systemd/user");
     let slice = std::fs::read_to_string(units.join("jobs.slice")).unwrap();
     assert!(slice.contains("\nMemoryMax=2G\n"), "{slice}");
-    assert!(slice.contains(&format!("\nCPUQuota={}%\n", (nproc() - 3) * 100)), "{slice}");
+    assert!(slice.contains(&format!("\nCPUQuota={}%\n", (nproc() - 4) * 100)), "{slice}");
     let dropin = std::fs::read_to_string(units.join("jobs-.slice.d/50-project-memory.conf")).unwrap();
     assert!(dropin.contains("MemoryLow=3G"), "{dropin}");
     let exe = common::job_path();

@@ -577,8 +577,15 @@ pub fn again_job(ctx: &Ctx, id: &str, again: Again, notes: &mut Vec<String>) -> 
         Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
             // an ended job's environment is deleted: build a fresh one
             let threads = match rec.get("threads").and_then(Value::as_u64).filter(|t| *t > 0) {
-                Some(t) => t as u32,
-                None => platform::default_threads(ctx.cfg.reserve_threads)?,
+                Some(t) => match platform::thread_ceiling(ctx.cfg.host_reserve)?.filter(|max| t > u64::from(*max)) {
+                    Some(max) => {
+                        notes.push(format!("{t} threads lowered to {max}: {} are kept for the host", ctx.cfg.host_reserve.0));
+                        rec.set("threads", max);
+                        max
+                    }
+                    None => t as u32,
+                },
+                None => platform::default_threads(ctx.cfg.reserve_threads, ctx.cfg.host_reserve)?,
             };
             // fallback: a record with no project shows an empty project, as Python
             make_env(std::env::vars(), &new, rec.str("project").unwrap_or(""), threads, &ctx.home, &hook, std::path::Path::new("/run/WSL/1_interop").exists())

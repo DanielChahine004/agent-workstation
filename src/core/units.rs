@@ -30,6 +30,17 @@ pub fn parse_size(s: &str) -> Result<u64> {
     Ok((n * mult) as u64)
 }
 
+/// Logical threads no job is handed, kept for the host that shares the cores (`host_reserve_threads`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostReserve(pub u32);
+
+impl HostReserve {
+    /// 4 under WSL's kernel (Windows shares the cores, and its link to Linux starves when jobs fill them), else none.
+    pub fn default_for(osrelease: &str) -> HostReserve {
+        HostReserve(if osrelease.to_ascii_lowercase().contains("microsoft") { 4 } else { 0 })
+    }
+}
+
 /// The smallest memory limit a job can start under.
 pub const JOB_MEM_MIN: u64 = 16 << 20;
 
@@ -143,6 +154,13 @@ impl JobMem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_host_reserve_is_4_under_wsl_and_0_elsewhere() {
+        assert_eq!(HostReserve::default_for("6.18.58.1-microsoft-standard-WSL2"), HostReserve(4));
+        assert_eq!(HostReserve::default_for("4.4.0-19041-Microsoft"), HostReserve(4));
+        assert_eq!(HostReserve::default_for("6.8.0-51-generic"), HostReserve(0));
+    }
 
     #[test]
     fn sizes_are_1024_based() {

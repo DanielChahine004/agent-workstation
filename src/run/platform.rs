@@ -1,5 +1,6 @@
 //! Machine-wide readings: boot id, CPU count, memory (`/proc` on Linux; `sysctl` and `vm_stat` on macOS).
 
+use crate::core::units::HostReserve;
 use crate::core::{Error, Result};
 use std::collections::HashMap;
 
@@ -47,9 +48,22 @@ pub fn parse_cpu_list(text: &str) -> Option<usize> {
     (n > 0).then_some(n)
 }
 
-/// Default threads of a job: `ncpu - reserve`, at least 1.
-pub fn default_threads(reserve: u32) -> Result<u32> {
-    Ok((ncpu()? as u32).saturating_sub(reserve).max(1))
+/// The threads a job is sized from: `ncpu` less the larger of `reserve_threads` and the host reserve, at least 1.
+pub fn thread_budget(ncpu: u32, reserve: u32, host: HostReserve) -> u32 {
+    ncpu.saturating_sub(reserve.max(host.0)).max(1)
+}
+
+/// Default threads of a job on this machine ([`thread_budget`]).
+pub fn default_threads(reserve: u32, host: HostReserve) -> Result<u32> {
+    Ok(thread_budget(ncpu()? as u32, reserve, host))
+}
+
+/// The most threads a job here may ask for; None when nothing is kept for the host (any `--threads` is then taken).
+pub fn thread_ceiling(host: HostReserve) -> Result<Option<u32>> {
+    Ok(match host.0 {
+        0 => None,
+        _ => Some(default_threads(0, host)?),
+    })
 }
 
 /// Parse `/proc/meminfo` text into name -> bytes.
@@ -196,7 +210,15 @@ mod tests {
 
     #[test]
     fn threads_leave_the_reserve() {
-        assert!(default_threads(0).unwrap() >= 1);
-        assert_eq!(default_threads(10_000).unwrap(), 1);
+        assert!(default_threads(0, HostReserve(0)).unwrap() >= 1);
+        assert_eq!(default_threads(10_000, HostReserve(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn the_budget_keeps_the_larger_of_the_two_reserves() {
+        assert_eq!(thread_budget(24, 2, HostReserve(0)), 22);
+        assert_eq!(thread_budget(24, 2, HostReserve(4)), 20);
+        assert_eq!(thread_budget(24, 6, HostReserve(4)), 18);
+        assert_eq!(thread_budget(3, 2, HostReserve(4)), 1);
     }
 }

@@ -6,7 +6,7 @@
 use super::slots::{SlotDef, SlotName, Slots};
 use super::state::State;
 use crate::run::gpuauto::{CpuMemMax, CPU_MEM_MAX_DEFAULT};
-use super::units::{fmt_bytes, parse_size, typed_size, DiskFloor, DiskWarn, GpuIdleRule, Percent};
+use super::units::{fmt_bytes, parse_size, typed_size, DiskFloor, DiskWarn, GpuIdleRule, HostReserve, Percent};
 use super::{Error, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,8 @@ pub struct Config {
     pub host: String,
     pub port: u16,
     pub reserve_threads: u32,
+    /// Threads kept for the host (`host_reserve_threads`); the budget keeps the larger of this and `reserve_threads`.
+    pub host_reserve: HostReserve,
     /// Bytes; None = 75 % of RAM, worked out by [`Config::mem_cap`].
     pub mem_cap_set: Option<u64>,
     /// No job is accepted or started while a disk it would fill has less free than this (`disk_floor`; `run::diskfloor`).
@@ -268,6 +270,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("host", "JOB_HOST", Kind::Str),
     ("port", "JOB_PORT", Kind::U16),
     ("reserve_threads", "JOB_RESERVE", Kind::U32),
+    ("host_reserve_threads", "JOB_HOST_RESERVE", Kind::U32),
     ("mem_cap", "JOBS_MEM_CAP", Kind::Size),
     ("disk_floor", "JOB_DISK_FLOOR", Kind::Size),
     ("disk_warn", "JOB_DISK_WARN", Kind::Size),
@@ -372,6 +375,18 @@ fn env_nonempty(env: EnvFn, name: &str) -> Option<String> {
 /// path handed to it would name a different place.
 fn absolute(p: PathBuf, what: &str) -> Result<PathBuf> {
     std::path::absolute(&p).map_err(|e| Error::Config(format!("{what}: cannot make {} absolute: {e}", p.display())))
+}
+
+#[cfg(target_os = "linux")]
+fn default_host_reserve() -> Result<HostReserve> {
+    let p = Path::new("/proc/sys/kernel/osrelease");
+    Ok(HostReserve::default_for(&std::fs::read_to_string(p).map_err(|e| Error::io("read", p, e))?))
+}
+
+/// WSL's kernel is Linux: any other system is no guest of a host.
+#[cfg(not(target_os = "linux"))]
+fn default_host_reserve() -> Result<HostReserve> {
+    Ok(HostReserve(0))
 }
 
 /// Path of the config file (absolute).
@@ -511,6 +526,10 @@ impl Config {
             port: u16::try_from(port).expect("range checked"),
             // fallback: optional config key: absent means its documented default
             reserve_threads: t.u32("reserve_threads", 0, u32::MAX)?.unwrap_or(2),
+            host_reserve: match t.u32("host_reserve_threads", 0, u32::MAX)? {
+                Some(n) => HostReserve(n),
+                None => default_host_reserve()?,
+            },
             mem_cap_set: t.size("mem_cap")?,
             disk_floor,
             disk_warn,
@@ -1230,7 +1249,7 @@ mod tests {
     #[test]
     fn every_key_is_in_the_table_and_the_struct_default_parses() {
         // Each key of the design table can be set from the file with a value of its kind.
-        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\nvpn_warn_before=\"20m\"\nlink_lost_for=\"6h\"\nssh_alive_interval=5\nssh_alive_count=3\ngpu_idle_after=\"5m\"\ngpu_idle_under_pct=20\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
+        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nhost_reserve_threads=3\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\nvpn_warn_before=\"20m\"\nlink_lost_for=\"6h\"\nssh_alive_interval=5\nssh_alive_count=3\ngpu_idle_after=\"5m\"\ngpu_idle_under_pct=20\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
                     win_code=\"/w\"\nclaude_homes=[\"/c\"]\ndesktop_sessions=\"/d\"\nroster=\"/r\"\naway_file=\"/af\"\naway_log=\"/al\"\n\
                     claude_cmd=\"cc\"\nclaude_win_exe=\"e\"\nclaude_win_cwd=\"w\"\nnudge_win_cwd=\"nw\"\nbugs_ledger_cmd=\"b\"\npython_cli=\"p q\"\ntestproof_cmd=\"t {name}\"\nupstream_owner=\"u\"\ngithub_owner=\"go\"\n\
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
@@ -1238,7 +1257,9 @@ mod tests {
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
                     apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\ntap_hold=\"7m\"\nstop_grace=\"5s\"\nbackfill=false\nreserve_from_history=false\n\
                     voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\nscratch_roots=[\"/sc\"]\n";
-        assert_eq!(KEYS.len(), 61);
+        assert_eq!(KEYS.len(), 62);
+        assert_eq!(cfg(Some(file), &[HOME]).unwrap().host_reserve, HostReserve(3));
+        assert_eq!(cfg(None, &[HOME, ("JOB_HOST_RESERVE", "7")]).unwrap().host_reserve, HostReserve(7));
         assert_eq!(cfg(Some(file), &[HOME]).unwrap().tap_hold.as_secs(), 420);
         assert_eq!(cfg(None, &[HOME]).unwrap().tap_hold.as_secs(), 600);
         assert!(cfg(Some("tap_hold = \"0m\""), &[HOME]).unwrap_err().to_string().contains("tap_hold"));

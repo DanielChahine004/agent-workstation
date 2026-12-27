@@ -177,7 +177,7 @@ fn run(args: &[String]) -> Res<i32> {
     };
     // `--help` shows the thread default of this machine, so the config is read first.
     let ctx = Ctx::load()?;
-    let threads = crate::run::platform::default_threads(ctx.cfg.reserve_threads)?;
+    let threads = crate::run::platform::default_threads(ctx.cfg.reserve_threads, ctx.cfg.host_reserve)?;
     let p = match parse(spec, &args[1..], threads) {
         Ok(p) => p,
         Err(Stop::Help(t)) => {

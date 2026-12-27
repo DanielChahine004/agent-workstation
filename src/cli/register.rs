@@ -709,8 +709,13 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     let threads = match p.int("threads").filter(|t| *t != 0) {
         Some(t) => t,
-        None => i64::from(platform::default_threads(ctx.cfg.reserve_threads)?),
+        None => i64::from(platform::default_threads(ctx.cfg.reserve_threads, ctx.cfg.host_reserve)?),
     };
+    if on_name.is_none() {
+        if let Some(max) = platform::thread_ceiling(ctx.cfg.host_reserve)?.filter(|max| threads > i64::from(*max)) {
+            return die(format!("job run: --threads {threads} is over the {max} a job may have here: {} threads are kept for the host (`host_reserve_threads`)", ctx.cfg.host_reserve.0));
+        }
+    }
     let mut on_rec: Vec<(&str, Value)> = Vec::new();
     let mut cmd = cmd;
     let mut threads = threads;

@@ -364,7 +364,7 @@ pub fn cmd_install(ctx: &Ctx, p: &Parsed) -> Res<i32> {
             }
             let dir = unit_dir(&ctx.home);
             let ncpu = crate::run::platform::ncpu()?;
-            plan.add(dir.join("jobs.slice"), slice_text(a.mem_cap, ncpu, a.reserve));
+            plan.add(dir.join("jobs.slice"), slice_text(a.mem_cap, ncpu, a.reserve.max(ctx.cfg.host_reserve.0)));
             plan.add(dir.join("jobs-.slice.d/50-project-memory.conf"), dropin_text());
             let dash = format!("Workload manager dashboard (http://localhost:{})", a.port);
             let (du, mu) = unit_names();
