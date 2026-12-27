@@ -49,8 +49,14 @@ fn start(dir: &Path, config: &str) -> Server {
 
 /// [`start`] with the server's log sent to `log`.
 fn start_logging(dir: &Path, config: &str, log: Stdio) -> Server {
+    start_env(dir, config, log, &[])
+}
+
+/// [`start_logging`] with more environment variables.
+fn start_env(dir: &Path, config: &str, log: Stdio, envs: &[(&str, &str)]) -> Server {
     std::fs::write(dir.join("config.toml"), config).unwrap();
     let mut child = common::job(dir)
+        .envs(envs.iter().copied())
         .args(["serve", "--port", "0"])
         .env("JOBS_STATE", dir.join("state"))
         .env("JOB_CONFIG", dir.join("config.toml"))
@@ -691,4 +697,397 @@ fn a_missing_helper_hides_the_button_says_so_once_and_leaves_job_working() {
     drop(s);
     let logged = std::fs::read_to_string(dir.join("serve.log")).unwrap();
     assert_eq!(logged.matches("Reconnect helper not found").count(), 1, "{logged}");
+}
+
+// ---------------- the live view of the sign-in page (`[vpn] view_cmd`), over tests/fixtures/vpn_view_standin.py ----------------
+
+const VIEW: &str = "/api/vpn/view";
+/// The private network address the view answers on; `tailscale serve` passes the Host on and names the user.
+const PRIVATE: &str = "pc.example.ts.net:8443";
+const TAILNET: (&str, &str) = ("Tailscale-User-Login", "someone@example.org");
+
+/// The config with a helper for Reconnect and the stand-in for `vpn view`; the run stands at `state`.
+fn view_config(dir: &Path, state: &str) -> String {
+    let exe = dir.join("view.exe");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vpn_view_standin.py");
+    job::core::exe::write_exe(&exe, format!("#!/bin/sh\nexec python3 '{}' '{}' \"$@\"\n", script.display(), dir.display()), 0o755).unwrap();
+    says(dir, "status", &line(state, Value::Null, 1).to_string(), None);
+    helper_config(dir, &format!("view_cmd = \"{}\"\nview_host = \"{PRIVATE}\"\n", exe.display()))
+}
+
+struct Answered {
+    code: u16,
+    head: String,
+    body: Value,
+}
+
+/// One request with exactly these headers (the Host among them).
+fn raw(s: &Server, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Answered {
+    let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let extra: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+    write!(c, "{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: {}\r\n{extra}\r\n{body}", body.len()).unwrap();
+    let mut got = Vec::new();
+    // a body the server leaves unread may end the connection with a reset after the answer
+    let _ = c.read_to_end(&mut got);
+    let text = String::from_utf8_lossy(&got).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").expect("headers");
+    Answered { code: head.split_whitespace().nth(1).unwrap().parse().unwrap(), head: head.to_string(), body: serde_json::from_str(body).unwrap_or_else(|_| json!(body)) }
+}
+
+/// As the page sends it over the private network; `key` is the view's.
+fn page(s: &Server, method: &str, path: &str, key: &str, body: &str) -> (u16, Value) {
+    let a = raw(s, method, path, &[("Host", PRIVATE), TAILNET, ("X-Requested-By", "jobs-dashboard"), ("X-View-Key", key)], body);
+    assert!(a.head.to_lowercase().contains("\r\ncache-control: no-store"), "{method} {path}: {}", a.head);
+    (a.code, a.body)
+}
+
+fn open(s: &Server) -> (u16, Value) {
+    page(s, "POST", VIEW, "", "")
+}
+
+fn opened(s: &Server) -> String {
+    let (c, v) = open(s);
+    assert_eq!(c, 200, "{v}");
+    v["key"].as_str().unwrap().to_string()
+}
+
+fn look(s: &Server, key: &str, after: u64) -> Value {
+    page(s, "GET", &format!("{VIEW}?after={after}"), key, "").1
+}
+
+fn input(s: &Server, key: &str, body: &str) -> (u16, Value) {
+    page(s, "POST", &format!("{VIEW}/input"), key, body)
+}
+
+fn close(s: &Server, key: &str) -> (u16, Value) {
+    page(s, "POST", &format!("{VIEW}/close"), key, "")
+}
+
+/// Ask until `test` holds, at most 30 s.
+fn until<T>(what: &str, mut test: impl FnMut() -> Option<T>) -> T {
+    let t0 = Instant::now();
+    loop {
+        if let Some(v) = test() {
+            return v;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(30), "{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn live(s: &Server, key: &str) -> Value {
+    until("a frame", || Some(look(s, key, 0)).filter(|v| v["state"] == "live"))
+}
+
+fn ended(s: &Server, key: &str) -> String {
+    let v = until("the view ends", || Some(look(s, key, u64::MAX)).filter(|v| v["state"] == "ended"));
+    assert_eq!(v["frame"], Value::Null, "no picture is kept of an ended view: {v}");
+    v["why"].as_str().unwrap().to_string()
+}
+
+fn pids(dir: &Path) -> Vec<u32> {
+    let text = until("the stand-in starts", || std::fs::read_to_string(dir.join("view_pid")).ok());
+    text.split_whitespace().map(|p| p.parse().unwrap()).collect()
+}
+
+/// Gone, or a zombie that waits for init.
+fn gone(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.rsplit_once(')').is_some_and(|(_, r)| r.trim_start().starts_with('Z')))
+}
+
+fn received(dir: &Path) -> Vec<Value> {
+    // fallback: no file means nothing arrived
+    std::fs::read_to_string(dir.join("received")).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+/// The record's lines without their times.
+fn view_record(dir: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(dir.join("state/vpn-view.log")).unwrap_or_default();
+    text.lines().map(|l| l.splitn(3, ' ').nth(2).expect("date, time, words").to_string()).collect()
+}
+
+#[test]
+fn a_view_streams_the_frames_and_passes_taps_text_and_keys_to_the_child() {
+    let dir = scratch("view_live");
+    let conf = view_config(&dir, "password_needed");
+    let s = start(&dir, &conf);
+    assert_eq!(read_vpn(&s)["reconnect"]["view"], json!({"missing": null}));
+    let k = opened(&s);
+    let v = live(&s, &k);
+    assert!(v["frame"].as_str().unwrap().starts_with("/9j/") && v["w"] == 780 && v["h"] == 1200, "{v}");
+    let seq = v["seq"].as_u64().unwrap();
+    assert!(until("the next frame", || Some(look(&s, &k, seq)))["seq"].as_u64().unwrap() > seq);
+    for body in [r#"{"tap":[390,600]}"#, r#"{"text":"made up words"}"#, r#"{"key":"Enter"}"#, r#"{"key":"Tab"}"#, r#"{"key":"Backspace"}"#] {
+        assert_eq!(input(&s, &k, body), (200, json!({"ok": true})), "{body}");
+    }
+    for body in [r#"{"tap":[781,1]}"#, r#"{"key":"Escape"}"#, r#"{"text":""}"#, r#"{"run":"x"}"#, r#"{"close":true}"#, r#"{"allow_once":true}"#, r#"{"tap":[1,2],"key":"Tab"}"#, "nonsense"] {
+        assert_eq!(input(&s, &k, body).0, 400, "{body}");
+    }
+    until("the inputs arrive", || (received(&dir).len() >= 5).then_some(()));
+    assert_eq!(received(&dir), [json!({"tap": [390, 600]}), json!({"text": "made up words"}), json!({"key": "Enter"}), json!({"key": "Tab"}), json!({"key": "Backspace"})]);
+    assert_eq!(close(&s, &k).0, 200);
+    assert_eq!(ended(&s, &k), "closed on the page");
+    assert_eq!(received(&dir).last(), Some(&json!({"close": true})));
+    assert_eq!(view_record(&dir), ["view opened", "view closed (closed on the page)"]);
+    assert_eq!(input(&s, &k, r#"{"key":"Tab"}"#).0, 409, "nothing goes to an ended view");
+}
+
+#[test]
+fn each_view_has_a_new_token_which_the_child_spends_once() {
+    let dir = scratch("view_token");
+    let conf = view_config(&dir, "running");
+    let s = start(&dir, &conf);
+    for _ in 0..2 {
+        let k = opened(&s);
+        live(&s, &k);
+        assert!(!dir.join("vpn-view-token").exists(), "spent");
+        close(&s, &k);
+    }
+    let text = std::fs::read_to_string(dir.join("view_tokens")).unwrap();
+    let tokens: Vec<&str> = text.lines().collect();
+    assert!(tokens.len() == 2 && tokens[0] != tokens[1] && tokens.iter().all(|t| t.len() == 64), "{}", tokens.len());
+    let again = std::process::Command::new(dir.join("view.exe")).args(["vpn", "view", "--token", tokens[0]]).output().unwrap();
+    assert_eq!(again.status.code(), Some(3), "a spent token is refused");
+}
+
+#[test]
+fn one_view_for_one_viewer() {
+    let dir = scratch("view_second");
+    let conf = view_config(&dir, "waiting_for_approval");
+    let s = start(&dir, &conf);
+    let k = opened(&s);
+    let (c, v) = open(&s);
+    assert!(c == 409 && v["error"].as_str().unwrap().contains("already open"), "{c} {v}");
+    // without the key of the opener there is no picture, no input, no close
+    for other in ["", "0000000000000000000000000000000000"] {
+        assert_eq!(page(&s, "GET", &format!("{VIEW}?after=0"), other, "").0, 404);
+        assert_eq!(input(&s, other, r#"{"key":"Tab"}"#).0, 404);
+        assert_eq!(close(&s, other).0, 404);
+    }
+    assert_ne!(look(&s, &k, 0)["state"], "ended");
+    close(&s, &k);
+    let next = opened(&s);
+    assert_ne!(next, k);
+    assert_eq!(input(&s, &k, r#"{"key":"Tab"}"#).0, 404, "an old page reaches no new view");
+    close(&s, &next);
+}
+
+#[test]
+fn there_is_no_view_without_a_live_run_the_page_header_or_the_command() {
+    for state in ["idle", "handed_over", "failed", "sign_in_needed", "connected_client_started"] {
+        let dir = scratch(&format!("view_dead_{state}"));
+        let conf = view_config(&dir, state);
+        let s = start(&dir, &conf);
+        let (c, v) = open(&s);
+        assert!(c == 409 && v["error"].as_str().unwrap().contains("no VPN sign-in run"), "{state}: {c} {v}");
+        assert!(!dir.join("view_pid").exists() && !dir.join("vpn-view-token").exists(), "{state}: nothing started");
+    }
+    let dir = scratch("view_header");
+    let conf = view_config(&dir, "chrome_asked");
+    let s = start(&dir, &conf);
+    assert_eq!(raw(&s, "POST", VIEW, &[("Host", PRIVATE), TAILNET], "").code, 403);
+    assert_eq!(raw(&s, "POST", VIEW, &[("Host", PRIVATE), TAILNET, ("X-Requested-By", "jobs-dashboard"), ("Origin", "https://evil.example")], "").code, 403);
+    assert_eq!(raw(&s, "GET", &format!("{VIEW}?after=0"), &[("Host", PRIVATE), TAILNET], "").code, 403, "the picture too is for the page only");
+    assert!(!dir.join("view_pid").exists());
+    let dir = scratch("view_unset");
+    let conf = helper_config(&dir, "");
+    says(&dir, "status", &line("running", Value::Null, 1).to_string(), None);
+    let s = start(&dir, &conf);
+    assert_eq!(open(&s), (404, json!({"error": "not set up: [vpn] view_cmd is not set"})));
+    assert!(read_vpn(&s)["reconnect"].get("view").is_none());
+}
+
+/// Every way in but the private network address: each is refused at all four routes, and nothing starts.
+#[test]
+fn the_view_answers_only_over_the_private_network() {
+    let dir = scratch("view_ways");
+    let conf = view_config(&dir, "password_needed");
+    let s = start(&dir, &conf);
+    let by = ("X-Requested-By", "jobs-dashboard");
+    let local = format!("127.0.0.1:{}", s.port);
+    let ways: [(&str, Vec<(&str, &str)>); 7] = [
+        ("this PC: the connector, a shot, any local program", vec![("Host", &local), by]),
+        ("localhost in a browser on the PC", vec![("Host", "localhost:8765"), by, TAILNET]),
+        ("the public address (port 443)", vec![("Host", "pc.example.ts.net"), by, TAILNET]),
+        ("Funnel", vec![("Host", PRIVATE), by, TAILNET, ("Tailscale-Funnel-Request", "?1")]),
+        ("no tailnet user", vec![("Host", PRIVATE), by]),
+        ("another host name", vec![("Host", "other.example.ts.net:8443"), by, TAILNET]),
+        ("forwarded by another proxy", vec![("Host", PRIVATE), by, ("X-Forwarded-For", "192.0.2.7")]),
+    ];
+    let k = opened(&s);
+    live(&s, &k);
+    for (name, mut headers) in ways {
+        headers.push(("X-View-Key", &k));
+        for (method, path, body) in [("POST", VIEW.to_string(), ""), ("GET", format!("{VIEW}?after=0"), ""), ("POST", format!("{VIEW}/input"), r#"{"key":"Tab"}"#), ("POST", format!("{VIEW}/close"), "")] {
+            let a = raw(&s, method, &path, &headers, body);
+            assert_eq!(a.code, 403, "{name}: {method} {path}: {}", a.body);
+            assert!(!a.body.to_string().contains("/9j/"), "{name}");
+        }
+    }
+    assert!(received(&dir).is_empty() && look(&s, &k, 0)["state"] == "live", "nothing got through");
+    close(&s, &k);
+}
+
+/// The agent-facing ways: the connector's action route (voice and MCP `act`), and the route list its tools are built from.
+#[test]
+fn no_voice_or_connector_surface_reaches_the_view() {
+    let dir = scratch("view_agents");
+    let conf = view_config(&dir, "running");
+    let s = start(&dir, &conf);
+    let secret: Value = serde_json::from_slice(&std::fs::read(dir.join("state/connector/deliver.json")).unwrap()).unwrap();
+    let local = format!("127.0.0.1:{}", s.port);
+    let headers = [("Host", local.as_str()), ("X-Requested-By", "jobs-dashboard"), ("Content-Type", "application/json"), ("X-Connector-Secret", secret["secret"].as_str().unwrap())];
+    for path in [VIEW.to_string(), format!("{VIEW}/input"), format!("{VIEW}/close")] {
+        let a = raw(&s, "POST", "/api/connector/run", &headers, &json!({"method": "POST", "path": path, "body": {}}).to_string());
+        assert!(a.body["why"].as_str().is_some_and(|w| w.contains("weight never")), "{path}: {} {}", a.code, a.body);
+    }
+    let routes = raw(&s, "GET", "/api/routes", &[("Host", &local)], "").body;
+    let ours: Vec<&Value> = routes["routes"].as_array().unwrap().iter().filter(|r| r["path"].as_str().unwrap().starts_with(VIEW)).collect();
+    assert_eq!(ours.len(), 4, "{ours:?}");
+    assert!(ours.iter().all(|r| r["weight"] == "never"), "{ours:?}");
+    assert!(!dir.join("view_pid").exists(), "no view was opened");
+}
+
+#[test]
+fn a_view_ends_at_its_time_limit_and_when_nobody_looks() {
+    for (name, env, why) in [("view_limit", "JOBRS_TEST_VIEW_LIMIT_S", "the 10 minutes are over"), ("view_away", "JOBRS_TEST_VIEW_IDLE_S", "the page went away")] {
+        let dir = scratch(name);
+        let conf = view_config(&dir, "running");
+        std::fs::write(dir.join("view_mode"), "stubborn").unwrap();
+        let s = start_env(&dir, &conf, Stdio::inherit(), &[(env, "1.5")]);
+        let t0 = Instant::now();
+        opened(&s);
+        let pids = pids(&dir);
+        assert!(pids.iter().all(|p| !gone(*p)), "{name}");
+        // no request of the page from here on
+        until("the children are gone", || pids.iter().all(|p| gone(*p)).then_some(()));
+        assert!(t0.elapsed() >= Duration::from_millis(1400), "{name}: {:?}", t0.elapsed());
+        until("the record", || (view_record(&dir).len() == 2).then_some(()));
+        assert_eq!(view_record(&dir)[1], format!("view closed ({why})"));
+    }
+}
+
+#[test]
+fn close_and_the_soft_stop_leave_no_process() {
+    for stop in [false, true] {
+        let dir = scratch(if stop { "view_stop" } else { "view_close" });
+        let conf = view_config(&dir, "running");
+        std::fs::write(dir.join("view_mode"), "stubborn").unwrap();
+        let mut s = start(&dir, &conf);
+        let k = opened(&s);
+        let pids = pids(&dir);
+        assert!(pids.len() == 2 && pids.iter().all(|p| !gone(*p)), "{pids:?}");
+        // while a view is open this user's other programs may not look into the server (no memory reads, no core dump)
+        let exe = format!("/proc/{}/exe", s.child.id());
+        assert_eq!(std::fs::read_link(&exe).map_err(|e| e.kind()), Err(std::io::ErrorKind::PermissionDenied));
+        if stop {
+            // SAFETY: the pid of a child this test started and has not waited for
+            assert_eq!(unsafe { libc::kill(s.child.id() as i32, libc::SIGTERM) }, 0);
+            assert!(s.child.wait().unwrap().success());
+        } else {
+            assert_eq!(close(&s, &k).0, 200);
+            assert!(std::fs::read_link(&exe).is_ok(), "and again after");
+        }
+        until("no process is left", || pids.iter().all(|p| gone(*p)).then_some(()));
+    }
+}
+
+#[test]
+fn the_helpers_last_line_and_a_bad_line_are_named_ends() {
+    let cases = [
+        ("closed:signed_in", "signed in"),
+        ("closed:left_site", "the window left the sign-in site"),
+        ("closed:timeout", "the 10 minutes are over"),
+        ("closed:run_ended", "the sign-in run ended"),
+        ("closed:refused_input", "the helper refused what was sent"),
+        ("closed:closed_by_user", "closed on the page"),
+        ("closed:other", "the helper sent a line that is not a frame"),
+        ("bad", "the helper sent a line that is not a frame"),
+        ("exit", "the helper ended the view (exit 0)"),
+    ];
+    for (mode, why) in cases {
+        let dir = scratch(&format!("view_end_{}", mode.replace(':', "_")));
+        let conf = view_config(&dir, "running");
+        std::fs::write(dir.join("view_mode"), mode).unwrap();
+        let s = start(&dir, &conf);
+        let k = opened(&s);
+        assert_eq!(ended(&s, &k), why, "{mode}");
+        assert_eq!(view_record(&dir)[1], format!("view closed ({why})"), "{mode}");
+    }
+}
+
+/// Every file under `dir`.
+fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        let kind = std::fs::symlink_metadata(&p).unwrap().file_type();
+        if kind.is_dir() {
+            files(&p, out);
+        } else if kind.is_file() {
+            out.push(p);
+        }
+    }
+}
+
+#[test]
+fn typed_text_and_frames_reach_the_childs_stdin_and_the_page_and_nothing_else() {
+    const MARK: &str = "zqMARKER7391zq";
+    const PIC: &str = "/9j/FRAMEmarker8264";
+    let dir = scratch("view_marker");
+    let conf = view_config(&dir, "password_needed");
+    std::fs::write(dir.join("view_mode"), "echo_bad").unwrap();
+    std::fs::write(dir.join("frame.b64"), PIC).unwrap();
+    let log = std::fs::File::create(dir.join("state/serve.stderr")).unwrap();
+    let mut s = start_logging(&dir, &conf, Stdio::from(log));
+    let mut answers = vec![];
+    let mut keep = |(c, v): (u16, Value)| answers.push(format!("{c} {v}"));
+    let body = format!(r#"{{"text":"{MARK}"}}"#);
+    // before any view, and every way in that is refused
+    keep(input(&s, "none", &body));
+    for headers in [vec![("Host", PRIVATE)], vec![("Host", PRIVATE), ("X-Requested-By", "jobs-dashboard"), ("Origin", "https://evil.example")], vec![("Host", "pc.example.ts.net"), ("X-Requested-By", "jobs-dashboard")]] {
+        let a = raw(&s, "POST", &format!("{VIEW}/input"), &headers, &body);
+        keep((a.code, a.body));
+    }
+    keep(page(&s, "POST", &format!("{VIEW}/{MARK}-no-route"), "", &body));
+    let k = opened(&s);
+    live(&s, &k);
+    keep(page(&s, "POST", VIEW, "", &body));
+    for bad in [format!(r#"{{"text":5,"x":"{MARK}"}}"#), format!(r#"{{"key":"{MARK}"}}"#), format!(r#"{{"tap":"{MARK}"}}"#), format!(r#""{MARK}""#), format!("{{{MARK}"), format!(r#"{{"text":"{}"}}"#, MARK.repeat(200)), format!(r#"{{"text":"{}"}}"#, MARK.repeat(2000))] {
+        keep(input(&s, &k, &bad));
+    }
+    keep(input(&s, MARK, &body));
+    // the one that reaches the child, which repeats it in a bad line and on stderr
+    let ok = input(&s, &k, &body);
+    assert_eq!(ok, (200, json!({"ok": true})), "{answers:?}");
+    keep(ok);
+    assert_eq!(ended(&s, &k), "the helper sent a line that is not a frame");
+    keep((200, look(&s, &k, 0)));
+    keep(input(&s, &k, &body));
+    keep(page(&s, "POST", &format!("{VIEW}/close"), &k, &body));
+    keep(page(&s, "GET", &format!("{VIEW}?after=0"), &k, &body));
+    keep((200, status(&s)));
+    for a in &answers {
+        assert!(!a.contains(MARK) && !a.contains(PIC), "an answer repeats it: {a}");
+    }
+    // SAFETY: the pid of a child this test started and has not waited for
+    assert_eq!(unsafe { libc::kill(s.child.id() as i32, libc::SIGTERM) }, 0);
+    s.child.wait().unwrap();
+    let mut all = vec![];
+    files(&dir, &mut all);
+    all.sort();
+    let wide = |m: &str| m.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    let holds = |m: &str| -> Vec<PathBuf> {
+        let needles = [m.as_bytes().to_vec(), wide(m)];
+        all.iter().filter(|p| needles.iter().any(|n| std::fs::read(p).unwrap().windows(n.len()).any(|w| w == n))).cloned().collect()
+    };
+    assert_eq!(holds(MARK), [dir.join("received")], "only the child's own copy of its stdin holds the text");
+    assert_eq!(holds(PIC), [dir.join("frame.b64")], "only the stand-in's own picture holds the frame");
+    for must in ["state/serve.stderr", "state/vpn-view.log", "state/vpn.json"] {
+        assert!(all.contains(&dir.join(must)), "{must} was searched");
+    }
+    println!("searched {} files as UTF-8 and UTF-16LE (job serve's stderr is state/serve.stderr; its stdout is one address line):", all.len());
+    for p in &all {
+        println!("  {}", p.strip_prefix(&*dir).unwrap().display());
+    }
 }

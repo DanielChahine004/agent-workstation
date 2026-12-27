@@ -37,6 +37,17 @@ pub enum RunState {
     HandedOver,
     Failed,
     SignInNeeded,
+    PasswordNeeded,
+    WaitingForApproval,
+    ConnectedClientStarted,
+    ChromeAsked,
+}
+
+impl RunState {
+    /// A run that goes on: its page is asked again, and its sign-in page may be viewed.
+    pub fn is_live(self) -> bool {
+        matches!(self, RunState::Running | RunState::PasswordNeeded | RunState::WaitingForApproval | RunState::ChromeAsked)
+    }
 }
 
 /// The part of a run that is going on.
@@ -126,16 +137,20 @@ impl Token {
         Ok(Token(b.iter().map(|x| format!("{x:02x}")).collect()))
     }
 
-    /// Into a new file that only the owner may read (where the file system keeps modes).
     fn write(&self, file: &std::path::Path) -> Result<(), Failure> {
-        let fail = |e: std::io::Error| Failure::Token(format!("{}: {e}", file.display()));
-        match std::fs::remove_file(file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(fail(e)),
-            _ => {}
-        }
-        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file).map_err(fail)?;
-        f.write_all(self.0.as_bytes()).map_err(fail)
+        write_token(file, &self.0).map_err(Failure::Token)
     }
+}
+
+/// A one-use token into a new file that only the owner may read (where the file system keeps modes).
+pub(super) fn write_token(file: &std::path::Path, token: &str) -> Result<(), String> {
+    let fail = |e: std::io::Error| format!("{}: {e}", file.display());
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(fail(e)),
+        _ => {}
+    }
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file).map_err(fail)?;
+    f.write_all(token.as_bytes()).map_err(fail)
 }
 
 /// The helper's answer: exactly one line of the agreed JSON.

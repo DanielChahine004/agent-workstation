@@ -13,7 +13,8 @@
 //! asks the helper for its status once a minute, and a run number that grew is one more notice (`web::vpn_reconnect`).
 
 use super::machine::SystemScanner;
-use super::vpn_reconnect::{Failure, Reconnect, RunState, RunStatus};
+use super::vpn_reconnect::{Failure, Reconnect, RunStatus};
+use super::vpn_view::Views;
 use crate::core::config::{Config, VpnConfig};
 use crate::core::state::{write_atomic, Mode};
 use crate::core::when::{format_in, local_zone};
@@ -159,7 +160,7 @@ impl Record {
         if prev == Some(st.run) {
             return false;
         }
-        let running = st.state == RunState::Running;
+        let running = st.state.is_live();
         // fallback: with no number seen before, only a run still going is news
         if prev.map_or(running, |p| st.run > p) {
             // while it runs the helper's `since` is when it began; after, only the time it was seen is left
@@ -287,6 +288,7 @@ pub struct Vpn {
     file: PathBuf,
     held: Mutex<Held>,
     reconnect: Option<Reconnect>,
+    views: Option<Views>,
 }
 
 impl Vpn {
@@ -308,7 +310,13 @@ impl Vpn {
         }
         let rules = Rules { limit_s: vpn.limit_s, warn_before_s: cfg.vpn_warn_before.as_secs_f64() };
         let reconnect = vpn.reconnect.clone().map(Reconnect::new);
-        Some(Vpn { rules, cfg: vpn, windows: SystemScanner::new(cfg), file, held: Mutex::new(held), reconnect })
+        let views = vpn.view.clone().map(|v| Views::new(v, &cfg.state_dir));
+        Some(Vpn { rules, cfg: vpn, windows: SystemScanner::new(cfg), file, held: Mutex::new(held), reconnect, views })
+    }
+
+    /// The live view of the sign-in page, when set up.
+    pub fn views(&self) -> Option<&Views> {
+        self.views.as_ref()
     }
 
     fn save(&self, record: &Record) {
@@ -430,6 +438,9 @@ impl Vpn {
             // due: down, or the limit is within `vpn_warn_before`; an unknown state is not
             let due = s.is_some_and(|s| !s.up || self.cfg.limit_s.is_some_and(|l| s.since + l - now <= self.rules.warn_before_s));
             v["reconnect"] = json!({"due": due, "last": h.run_last, "missing": r.missing()});
+            if let Some(w) = &self.views {
+                v["reconnect"]["view"] = json!({"missing": w.missing()});
+            }
         }
         if !h.record.notices.is_empty() {
             v["notices"] = json!(h.record.notices);
@@ -443,7 +454,7 @@ mod tests {
     use super::*;
 
     fn cfg(process: bool, interface: bool) -> VpnConfig {
-        VpnConfig { process: process.then(|| "tunnel".into()), interface: interface.then(|| "*vpn*".into()), limit_s: None, signin_url: None, reconnect: None }
+        VpnConfig { process: process.then(|| "tunnel".into()), interface: interface.then(|| "*vpn*".into()), limit_s: None, signin_url: None, reconnect: None, view: None }
     }
 
     const NO_LIMIT: Rules = Rules { limit_s: None, warn_before_s: 1800.0 };
@@ -551,7 +562,7 @@ mod tests {
 
     #[test]
     fn an_old_or_missing_reading_is_unknown() {
-        let vpn = Vpn { cfg: cfg(true, false), rules: NO_LIMIT, windows: SystemScanner::new(&Config::parse(None, "none", &|k| (k == "HOME").then(|| "/home/u".into())).unwrap()), file: PathBuf::new(), held: Mutex::default(), reconnect: None };
+        let vpn = Vpn { views: None, cfg: cfg(true, false), rules: NO_LIMIT, windows: SystemScanner::new(&Config::parse(None, "none", &|k| (k == "HOME").then(|| "/home/u".into())).unwrap()), file: PathBuf::new(), held: Mutex::default(), reconnect: None };
         assert_eq!(vpn.status(0.0)["reason"], json!("not read yet"));
         {
             let mut h = vpn.held.lock().unwrap();

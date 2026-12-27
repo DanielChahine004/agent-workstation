@@ -167,6 +167,24 @@ pub struct VpnConfig {
     pub signin_url: Option<SigninUrl>,
     /// The Windows helper that reconnects it (`reconnect_cmd` with `reconnect_token_file`); none means no Reconnect button.
     pub reconnect: Option<ReconnectConfig>,
+    /// The live view of the sign-in page (`view_cmd` with `view_host`); none means no view.
+    pub view: Option<ViewConfig>,
+}
+
+/// `[vpn] view_cmd` and `view_host`. The view needs `reconnect_cmd`: it is open only during its runs, and its one-use token is
+/// written beside `reconnect_token_file`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewConfig {
+    /// The helper program (`view_cmd`), run as `vpn view --token HEX`: a full path, no shell.
+    pub cmd: PathBuf,
+    /// `vpn-view-token` in the folder of `reconnect_token_file`.
+    pub token_file: PathBuf,
+    /// The private network address the view answers on, as the Host header names it (`view_host`).
+    pub host: String,
+    /// The view ends after this long; 10 minutes (`JOBRS_TEST_VIEW_LIMIT_S` in a test).
+    pub limit: std::time::Duration,
+    /// The view ends when no page asked for a frame for this long; 30 s (`JOBRS_TEST_VIEW_IDLE_S` in a test).
+    pub idle: std::time::Duration,
 }
 
 /// `[vpn] reconnect_cmd` and `reconnect_token_file`.
@@ -695,14 +713,15 @@ fn loop_table(table: &toml::Table, home: &Path, file_name: &str) -> Result<LoopT
 }
 
 /// `[vpn]`: `process`, `interface`, `limit`, `signin_url` (or `JOB_VPN_SIGNIN_URL`, which wins), `reconnect_cmd` (or
-/// `JOB_VPN_RECONNECT_CMD`, which wins) with `reconnect_token_file`; any other key, a value of the wrong kind, or neither of the
-/// first two, is an error.
+/// `JOB_VPN_RECONNECT_CMD`, which wins) with `reconnect_token_file`, `view_cmd` with `view_host`; any other key, a value of the
+/// wrong kind, or neither of the first two, is an error.
 fn vpn_table(table: &toml::Table, file_name: &str, home: &Path, env: EnvFn) -> Result<Option<VpnConfig>> {
     let bad = |m: &str| Error::Config(format!("[vpn] in {file_name}: {m}"));
     let from_env = env_nonempty(env, "JOB_VPN_SIGNIN_URL").map(|s| SigninUrl::parse(&s, "env JOB_VPN_SIGNIN_URL")).transpose()?;
     let Some(v) = table.get("vpn") else { return Ok(None) };
-    let mut c = VpnConfig { process: None, interface: None, limit_s: None, signin_url: None, reconnect: None };
+    let mut c = VpnConfig { process: None, interface: None, limit_s: None, signin_url: None, reconnect: None, view: None };
     let (mut cmd, mut token_file) = (None, None);
+    let (mut view_cmd, mut view_host) = (None, None);
     for (k, v) in v.as_table().ok_or_else(|| bad("must be a table"))? {
         // fallback: a value that is no text, or an empty one, is refused with its key
         let text = v.as_str().filter(|s| !s.is_empty()).ok_or_else(|| bad(&format!("`{k}` must be a non-empty text")));
@@ -713,6 +732,8 @@ fn vpn_table(table: &toml::Table, file_name: &str, home: &Path, env: EnvFn) -> R
             "signin_url" => c.signin_url = Some(SigninUrl::parse(text?, file_name)?),
             "reconnect_cmd" => cmd = Some((text?.to_string(), file_name)),
             "reconnect_token_file" => token_file = Some(text?.to_string()),
+            "view_cmd" => view_cmd = Some(text?.to_string()),
+            "view_host" => view_host = Some(text?.to_string()),
             other => return Err(bad(&format!("unknown key `{other}`"))),
         }
     }
@@ -725,6 +746,12 @@ fn vpn_table(table: &toml::Table, file_name: &str, home: &Path, env: EnvFn) -> R
         (Some((cmd, source)), Some(token)) => Some(reconnect_keys(&cmd, source, &token, file_name, home)?),
         (Some(_), None) => return Err(bad("`reconnect_cmd` needs `reconnect_token_file`")),
         (None, Some(_)) => return Err(bad("`reconnect_token_file` is set but `reconnect_cmd` is not")),
+    };
+    c.view = match (view_cmd, view_host) {
+        (None, None) => None,
+        (Some(cmd), Some(host)) => Some(view_keys(&cmd, &host, c.reconnect.as_ref(), file_name, home, env)?),
+        (Some(_), None) => return Err(bad("`view_cmd` needs `view_host`, the private network address of the dashboard")),
+        (None, Some(_)) => return Err(bad("`view_host` is set but `view_cmd` is not")),
     };
     if c.process.is_none() && c.interface.is_none() {
         return Err(bad("needs `process` or `interface`"));
@@ -756,6 +783,26 @@ fn reconnect_keys(cmd: &str, source: &str, token_file: &str, file_name: &str, ho
         return Err(Error::Config(format!("{what} must be a full path, got {token_file:?}")));
     }
     Ok(ReconnectConfig { cmd: exe, token_file: token })
+}
+
+fn view_keys(cmd: &str, host: &str, reconnect: Option<&ReconnectConfig>, file_name: &str, home: &Path, env: EnvFn) -> Result<ViewConfig> {
+    let bad = |m: String| Error::Config(format!("[vpn] in {file_name}: {m}"));
+    let reconnect = reconnect.ok_or_else(|| bad("`view_cmd` needs `reconnect_cmd`: a view is open only during a run it started".into()))?;
+    let what = format!("[vpn] view_cmd ({file_name})");
+    let exe = expand(cmd, home, &what)?;
+    if !exe.is_absolute() || exe.is_dir() || (!exe.is_file() && has_arguments(cmd)) {
+        return Err(Error::Config(format!("{what} must be the full path of a program, with no arguments, got {cmd:?}")));
+    }
+    let name = crate::web::http::host_name(host);
+    if !name.ends_with(".ts.net") {
+        return Err(bad(format!("`view_host` must be the dashboard's name on the private network (NAME.ts.net[:PORT]), got {host:?}")));
+    }
+    let limit = |key: &str, default: u64| match env_nonempty(env, "JOBRS_TEST_UNITS").and_then(|_| env_nonempty(env, key)) {
+        Some(s) => s.parse().ok().and_then(|x| std::time::Duration::try_from_secs_f64(x).ok()).ok_or_else(|| Error::Config(format!("{key}: not a number of seconds: {s:?}"))),
+        None => Ok(std::time::Duration::from_secs(default)),
+    };
+    let dir = reconnect.token_file.parent().ok_or_else(|| bad("`reconnect_token_file` has no folder".into()))?;
+    Ok(ViewConfig { cmd: exe, token_file: dir.join("vpn-view-token"), host: host.to_string(), limit: limit("JOBRS_TEST_VIEW_LIMIT_S", 600)?, idle: limit("JOBRS_TEST_VIEW_IDLE_S", 30)? })
 }
 
 /// `[slots.NAME]`: `count` (1 or more) and optionally `paths`, that many folders. Anything else is an error naming it.

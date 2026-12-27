@@ -51,7 +51,7 @@ const fn gn(path: &'static str, purpose: &'static str, example: &'static str) ->
 /// key on this PC, another release or fork, and the update mode (the binary that replaces this one need keep none of these rules).
 pub const TAP_ALWAYS: [&str; 7] = ["/api/cli-auth/start", "/api/cli-auth/code", "/api/setup/phone", "/api/setup/machine", "/api/versions/use", "/api/versions/fork", "/api/versions/mode"];
 /// Run only on the user's own tap and never asked by voice (a sign-in push would follow): `tap` reads true beside weight `never`.
-const TAP_ONLY: [&str; 1] = ["/api/vpn/reconnect"];
+const TAP_ONLY: [&str; 4] = ["/api/vpn/reconnect", "/api/vpn/view", "/api/vpn/view/input", "/api/vpn/view/close"];
 /// Open to voice unless `voice_acts_need_tap` is on, which makes them `never`.
 const NEVER_WITH_TAP: [&str; 4] = ["/api/tree/<project>/step/<id>/approve", "/api/tree/approve-batch", "/api/wait-item/<project>/<id>/done", "/api/connector/answer-by-voice"];
 
@@ -119,6 +119,10 @@ pub static ROUTES: &[Route] = &[
     g("/api/tokens", "view", "Token gauge of the Claude sessions.", "/api/tokens"),
     g("/api/vpn/reconnect", "view", "Where a VPN reconnect stands (the helper's `vpn status`); only with `[vpn] reconnect_cmd`.", "/api/vpn/reconnect"),
     p("/api/vpn/reconnect", "never", "The user's Reconnect tap: the helper opens the VPN sign-in page and the user approves on the phone (only with `[vpn] reconnect_cmd`).", &[], "/api/vpn/reconnect", ""),
+    gn("/api/vpn/view", "The picture of the open sign-in view: the user's page only, over the private network, with the view's key.", "/api/vpn/view"),
+    p("/api/vpn/view", "never", "The user's \"Show the sign-in page\" tap, over the private network only (only with `[vpn] view_cmd`).", &[], "/api/vpn/view", ""),
+    p("/api/vpn/view/input", "never", "What the user taps or types on the sign-in page (the opener of the view only).", &[], "/api/vpn/view/input", ""),
+    p("/api/vpn/view/close", "never", "Close the sign-in view (the opener of the view only).", &[], "/api/vpn/view/close", ""),
     g("/api/usage-breakdown", "view", "Usage broken down by project or session.", "/api/usage-breakdown"),
     g("/api/workspaces", "view", "The workspaces list.", "/api/workspaces"),
     g("/api/claude-files", "view", "The Claude configuration files, by side.", "/api/claude-files"),

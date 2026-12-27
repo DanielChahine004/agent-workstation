@@ -115,6 +115,7 @@ fn route_body_limit(path: &str) -> Option<usize> {
     match path {
         "/api/auto-held" | "/api/pr-seen" | "/api/upstream/tell" => Some(AUTO_HELD_BODY_MAX),
         "/api/cli-auth/code" => Some(CLI_AUTH_BODY_MAX),
+        "/api/vpn/view/input" => Some(super::vpn_view::BODY_MAX),
         "/api/aside" | "/api/aside/back" => Some(super::docs::tree::ASIDE_BODY_MAX),
         "/api/setup/install" => Some(super::setup::BODY_MAX),
         "/api/setup/phone" => Some(super::setup::BODY_MAX),
@@ -188,6 +189,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         "/api/tokens" => gauge_tokens(app),
         "/api/usage-breakdown" => gauge_breakdown(app, req),
         "/api/vpn/reconnect" => super::vpn_reconnect::get(app),
+        super::vpn_view::PATH => super::vpn_view::get(app, req),
         "/api/workspaces" => workspaces(app),
         "/api/claude-files" => match app.claude_files.get(app) {
             Ok(v) => Out::json(200, &v).header("Cache-Control", "no-cache"),
@@ -538,6 +540,10 @@ fn post(app: &Arc<App>, req: &Req) -> Out {
         return o;
     }
     let path = req.path();
+    // first, so that no other module sees a body with what the user typed
+    if let Some(o) = super::vpn_view::post(app, req, &path) {
+        return o;
+    }
     if let Some(id) = path.strip_prefix("/api/open-session/").filter(|i| !i.is_empty() && !i.contains('/')) {
         return super::agents_api::open_session(app, req, id);
     }

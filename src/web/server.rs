@@ -407,6 +407,10 @@ fn stop_on_sigterm(app: Arc<App>, addr: std::net::SocketAddr) -> Res<()> {
     let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM]).map_err(|e| Fail::Msg(format!("job serve: cannot watch for SIGTERM: {e}")))?;
     let wait = move || {
         signals.forever().next();
+        // before the drain: the sign-in view's helper must be gone when this process ends, and its held request answers at once
+        if let Some(views) = app.vpn.as_ref().and_then(|v| v.views()) {
+            views.shut();
+        }
         let report = app.stop.drain(app.ctx.cfg.stop_grace, addr, || app.voice_q.stop(), |s, out| {
             let probe = Req { method: "GET".into(), target: "/".into(), headers: vec![], body: vec![], content_length: None, peer: None };
             write_resp(s, &finish(out, &probe), true)

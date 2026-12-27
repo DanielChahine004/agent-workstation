@@ -255,10 +255,14 @@ process = "myvpn-tunnel"    # a Windows process that starts when the VPN connect
 # signin_url = "https://vpn.example.org"     # where to sign in again (JOB_VPN_SIGNIN_URL): linked from the VPN lines of the dashboard when open on this machine, else "at the PC"; a phone alert opens the Map
 # reconnect_cmd = "~/bin/vpn-helper"         # a helper program, full path, no arguments (JOB_VPN_RECONNECT_CMD): adds a Reconnect button
 # reconnect_token_file = "~/.cache/vpn-token" # required with reconnect_cmd: where each start's one-use token is written
+# view_cmd = "~/bin/vpn-helper"              # with reconnect_cmd: adds "Show the sign-in page", a live view you can tap and type on
+# view_host = "pc.example.ts.net:8443"       # required with view_cmd: the private (Tailscale) address the view answers on
 ```
 The server reads Windows once a minute through the Windows Python (`win_python`, else the first found), changes nothing there, and keeps the last 50 sessions in its state folder (`vpn.json`). Set at least one of `process` and `interface`; with `interface` alone, a session already up when the server starts shows as "at least" that long. All `[vpn]` keys are unset by default.
 
 With `limit`, you are warned (chat and push) once per connection when `vpn_warn_before` is left (a top-level key, not in `[vpn]`; `JOB_VPN_WARN_BEFORE`; default `30m`), if the start was seen. A drop is told the same way, and while the VPN is down and cluster jobs wait, "Waiting on you" has one item. The Reconnect button shows when the VPN is down or within `vpn_warn_before` of its limit. Only your tap starts it, never voice: the helper is run as `vpn start --token TOKEN`, then `vpn status`, and answers each with one JSON line. A missing helper file hides the button and is named.
+
+With `view_cmd`, while a run is going, "Show the sign-in page" opens the helper's sign-in window as a live picture you can tap and type on. The helper is run as `vpn view --token TOKEN` (the token in `vpn-view-token`, beside `reconnect_token_file`); it prints `{"frame", "w", "h"}` lines and a last `{"closed": REASON}`, and reads `{"tap"}`, `{"text"}`, `{"key"}` or `{"close": true}` lines. The view answers only at `view_host`, through `tailscale serve` with its user header (not on this PC's `localhost`, not through Funnel), for the one who opened it; it closes after 10 minutes, or 30 s after the page stops asking. What you type and see stays in memory: it is in no log, record or browser storage; `<state>/vpn-view.log` holds only when a view opened and closed. Limit: a program that runs as your user on this PC can forge the request or run the helper itself.
 
 </details>
 
