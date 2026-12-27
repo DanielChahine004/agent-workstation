@@ -473,7 +473,7 @@ pub mod tests {
         assert!(h.tick(at(T + 2)));
         let Outcome::Answer(p) = h.answer(at(T + 3), &get("/winhelp/", "localhost:8765")) else { panic!() };
         assert!(p.body.contains(&format!(r#"<small class="mono">Linux stopped at</small><b class="mono"><time data-t="{}">"#, T + 1)), "{}", p.body);
-        assert!(!p.body.contains("time unknown"), "{}", p.body);
+        assert!(!p.body.contains("Linux stopped: time unknown"), "{}", p.body);
         let mut h = holding();
         let Outcome::Answer(p) = h.answer(at(T), &get("/winhelp/", "localhost:8765")) else { panic!() };
         assert!(p.body.contains("Linux stopped: time unknown, before") && p.body.contains("(when this helper started)"), "{}", p.body);

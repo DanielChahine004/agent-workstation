@@ -96,6 +96,7 @@ h1{font-size:27px;margin:14px 0 4px;letter-spacing:-.01em}
 .what{display:none;margin:0 0 4px;font-size:14px;color:var(--soft)}
 .lost .what{display:block}
 .lost .when,.lost .reclink{display:none}
+.handed .reclink{display:none}
 .when b{font-size:17px}
 .day{display:block;font-size:12px;font-weight:400;color:var(--soft)}
 .rec{list-style:none;margin:0;padding:0}
@@ -115,9 +116,11 @@ footer .ver{font-size:11px;margin-top:6px}
 /// Shows each `<time data-t>` as HH:MM local time, with the date under it when it is not today. Both pages run it.
 const TIMES_JS: &str = r##"
 const $=(s)=>document.querySelector(s), body=document.body;
-const hm=(t)=>new Date(t*1000).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", hourCycle:"h23"});
+// a time out of range or not a number is "time unknown", never "Invalid Date"
+const hm=(t)=>{ const d=new Date(t*1000); return isNaN(d) ? "time unknown" : d.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", hourCycle:"h23"}); };
 // HH:MM; with the date under it when it is not today. data-when: "today" adds " today" for today; "date" adds nothing; both add " on D Mon" for another day.
 function stamp(e){ const t=+e.dataset.t, d=new Date(t*1000), other=d.toDateString() !== new Date().toDateString();
+  if (isNaN(d)) { e.textContent="time unknown"; return; }
   const dm=d.toLocaleDateString([], {day:"numeric", month:"short"});
   e.textContent=hm(t);
   if (e.dataset.when) { if (other) e.textContent += " on " + dm; else if (e.dataset.when === "today") e.textContent += " today"; return; }
@@ -127,9 +130,10 @@ document.querySelectorAll("[data-t]").forEach(stamp);
 
 const SCRIPT: &str = r##"
 const NO_RETURN_S=120, HALF_MINUTE_S=30;
-// sentAt: the helper took the Start and answered OK. It frees the address right after that answer, so from that moment the page waits for the
-// dashboard to take the address over; nothing says whether Linux runs. heard: the last answer from the helper.
-let sentAt=0, startedAt=0, heard=Date.now();
+// sentAt: when the wait for the dashboard began, on performance.now() (a wall-clock jump moves no wait). It begins at the helper's OK Start
+// answer (the helper frees the address right after it), or when a Start's answer was lost (maybe: the Start may have been sent). Nothing
+// says whether Linux runs. startedAt: the wall time shown. heard: the last answer from the helper.
+let sentAt=0, startedAt=0, maybe=false, failed=false, checking=false, heard=Date.now(), timer=0;
 function ago(){ if(sentAt) return; const s=+body.dataset.since; if(!s) return; const m=Math.floor(Math.max(0, Date.now()/1000-s)/60);
   const before = body.dataset.before === "1";
   // stop not seen by the helper: the time down is only known from the helper's start, so "at least", and nothing while under a minute
@@ -140,61 +144,92 @@ ago(); setInterval(ago, 15000);
 function line(id, text){ const h=$(id); h.hidden=!text; h.textContent=text||""; }
 function addLine(at, text){ const li=document.createElement("li"), t=document.createElement("time"), s=document.createElement("span");
   t.className="mono"; t.dataset.t=at; t.textContent=at; s.textContent=text; li.append(t, s); $(".rec").append(li); stamp(t); }
-// The Start answer was OK: the helper is leaving this address. From now one count, and the wait for the dashboard has a limit.
-function sent(at){ if(sentAt) return; sentAt=Date.now(); startedAt = at ? at*1000 : sentAt; body.classList.add("handed");
-  $("#downfor").hidden=true; addLine(sentAt/1000, "The helper let go of this address; waiting for the dashboard"); }
+// fetch with a time limit: a call with no answer ends with an AbortError, not a wait with no end
+function tfetch(url, opts, ms){ const c=new AbortController(), t=setTimeout(()=>c.abort(), ms);
+  return fetch(url, {...opts, signal:c.signal}).finally(()=>clearTimeout(t)); }
+const noAnswer=(e)=>e && (e.name === "AbortError" || e instanceof TypeError);
+// The wait for the dashboard begins. This address is the dashboard's from here: the page's own address becomes "/", so a reload or a tap
+// on the button lands on the dashboard, not on a path it does not serve.
+function sent(at, may){ if(sentAt) return; sentAt=performance.now(); maybe=!!may; startedAt = at ? at*1000 : Date.now();
+  body.classList.add("handed"); $("#downfor").hidden=true; history.replaceState(null, "", "/");
+  addLine(Date.now()/1000, maybe ? "The answer to Start was lost; it may have been sent" : "The helper let go of this address; waiting for the dashboard"); }
+// Has the dashboard (or the helper's page) answered at "/"? If so the page leaves for it.
+async function probe(){
+  try {
+    const r = await tfetch("/", {cache:"no-store"}, 5000);
+    if (r.headers.get("X-Workstation-Helper")) { location.reload(); return true; }
+    if (r.status < 500) { location.replace("/"); return true; }
+  } catch (e) { /* no answer */ }
+  return false; }
 function waiting(){
-  const secs=(Date.now()-sentAt)/1000, b=$("#start"), note=$("#note");
-  line("#heard", "The dashboard hasn't answered since " + hm(sentAt/1000));
-  if (secs < NO_RETURN_S) {
-    const m=Math.floor(secs/60), s=Math.floor(secs%60);
-    $("h1").textContent="Start sent at " + hm(startedAt/1000) + "; Linux is starting and this page will become the dashboard";
+  const secs=(performance.now()-sentAt)/1000, b=$("#start"), note=$("#note");
+  line("#heard", "The dashboard hasn't answered since " + hm(startedAt/1000));
+  if (secs >= NO_RETURN_S && !failed) {
+    // before the failure screen, ask the dashboard once more: a phone that slept may have missed its return
+    if (!checking) { checking=true; probe().then((gone)=>{ checking=false; if(!gone) failed=true; waiting(); }); }
+  }
+  if (!failed) {
+    const w=Math.min(secs, NO_RETURN_S), m=Math.floor(w/60), s=Math.floor(w%60);
+    $("h1").textContent = maybe
+      ? "Start may have been sent at " + hm(startedAt/1000) + "; Linux may be starting and this page will become the dashboard"
+      : "Start sent at " + hm(startedAt/1000) + "; Linux is starting and this page will become the dashboard";
     $(".sub").textContent="This page opens the dashboard by itself when it answers" + (secs < HALF_MINUTE_S ? ", in about half a minute." : ".");
     line("#clock", "waiting " + m + ":" + String(s).padStart(2, "0") + " of 2:00 for the dashboard");
     b.disabled=true; b.textContent="Waiting for the dashboard…"; note.hidden=true;
   } else {
     body.classList.add("lost"); line("#clock", "");
-    $("h1").textContent="Linux was started at " + hm(startedAt/1000) + " but its dashboard hasn't answered for " + Math.floor(secs/60) + " min";
+    $("h1").textContent = (maybe ? "Linux may have been started at " : "Linux was started at ") + hm(startedAt/1000) + " but its dashboard hasn't answered for " + Math.floor(secs/60) + " min";
     $(".sub").textContent="This address now belongs to the dashboard; the helper page and its record are offline while Linux runs. To check the PC from your phone, open Chrome Remote Desktop and check whether the dashboard window or service is running on the PC.";
     b.disabled=false; b.textContent="Try the dashboard again";
     note.hidden=false; note.textContent="If it fails, your browser shows an error; that's expected while the dashboard is down.";
   } }
-if (body.dataset.state === "starting") { sent(0); waiting(); }
+if (body.dataset.state === "starting") { sent(0, false); waiting(); }
+// what the helper said, as text: its "error" field when the answer is JSON, else its text without the prefix; never raw JSON
+async function said(r){ const txt = await r.text().catch(()=>""); let j=null; try { j=JSON.parse(txt); } catch (e) { /* plain text */ }
+  return (j && typeof j.error === "string") ? j.error : txt.replace(/^workstation-helper:\s*/, "") || "The helper refused"; }
 $("#start").addEventListener("click", async ()=>{
-  if (sentAt) { location.reload(); return; }
+  if (sentAt) { location.href="/"; return; }
   const b=$("#start"); b.disabled=true; $(".err").textContent="";
   const H={"X-Requested-By":"workstation-helper"};
+  let token;
   try {
     // a token fetched now, at the tap, good for one request: none lies in the open page
-    const t = await fetch("/winhelp/token", {cache:"no-store", headers:H});
-    if (!t.ok) throw new Error(await t.text());
-    const {token} = await t.json();
-    const r = await fetch("/winhelp/start", {method:"POST", cache:"no-store",
-      headers:{...H, "Content-Type":"application/x-www-form-urlencoded"}, body:"token="+encodeURIComponent(token)});
-    if (!r.ok) throw new Error(await r.text());
-    const j = await r.json();
-    heard = Date.now();
-    if (j.line) addLine(j.at, j.line); // who asked, in the list at once: the helper's own words, as the record keeps them
-    sent(j.at); waiting();
-  } catch (e) { b.disabled=false; $(".err").textContent = String(e.message || e); }
-});
-// Every 2 s. An answer marked by the helper is its state (a change reloads this page, with its record); an unmarked answer under 500 is the
-// dashboard, back at this address. No answer after an OK Start answer is expected; no answer without one is said as it is.
-async function poll(){
-  let answered=false;
+    const t = await tfetch("/winhelp/token", {cache:"no-store", headers:H}, 10000);
+    if (!t.ok) throw new Error(await said(t));
+    token = (await t.json()).token;
+  } catch (e) { b.disabled=false; $(".err").textContent = noAnswer(e) ? "No answer from the helper" : String(e.message || e); return; }
+  let r;
   try {
-    const r = await fetch("/winhelp/state", {cache:"no-store", signal:AbortSignal.timeout(5000)});
-    if (r.headers.get("X-Workstation-Helper")) {
-      answered=true; heard = Date.now();
-      const s = await r.json();
-      if (s.mark !== body.dataset.mark || s.state !== body.dataset.state) { location.reload(); return; }
-    } else if (r.status < 500) { location.replace("/"); return; }
-  } catch (e) { /* no answer */ }
-  if (sentAt) waiting();
-  else line("#heard", answered ? "" : "No answer from the helper since " + hm(heard/1000));
-  setTimeout(poll, 2000);
+    r = await tfetch("/winhelp/start", {method:"POST", cache:"no-store",
+      headers:{...H, "Content-Type":"application/x-www-form-urlencoded"}, body:"token="+encodeURIComponent(token)}, 10000);
+  } catch (e) { sent(0, true); waiting(); return; } // no answer to the Start: it may have been sent
+  if (!r.headers.get("X-Workstation-Helper")) { sent(0, true); waiting(); return; } // not the helper's answer (a proxy's empty 502): the same
+  const txt = await r.text().catch(()=>""); let j=null; try { j=JSON.parse(txt); } catch (e) { /* not JSON */ }
+  if (r.ok && j && j.ok===true) { heard=Date.now(); if (j.line) addLine(j.at, j.line); sent(j.at, false); waiting(); return; }
+  if (r.ok && !j) { sent(0, true); waiting(); return; } // a 200 that is not the helper's JSON: the same
+  b.disabled=false; $(".err").textContent = (j && typeof j.error === "string") ? j.error : txt.replace(/^workstation-helper:\s*/, "") || "The Start failed";
+});
+// Every 2 s, and at once when the page wakes. Before a Start: the helper's answer is its state (a change reloads this page, with its record);
+// an unmarked answer under 500 is the dashboard, back at this address. After a Start: ask "/".
+async function poll(){
+  if (sentAt) { if (await probe()) return; waiting(); }
+  else {
+    let answered=false;
+    try {
+      const r = await tfetch("/winhelp/state", {cache:"no-store"}, 5000);
+      if (r.headers.get("X-Workstation-Helper")) {
+        answered=true; heard = Date.now();
+        const s = await r.json();
+        if (s.mark !== body.dataset.mark || s.state !== body.dataset.state) { location.reload(); return; }
+      } else if (r.status < 500) { location.replace("/"); return; }
+    } catch (e) { /* no answer */ }
+    line("#heard", answered ? "" : "No answer from the helper since " + hm(heard/1000));
+  }
+  schedule(2000);
 }
-setTimeout(poll, 2000);
+function schedule(ms){ clearTimeout(timer); timer=setTimeout(poll, ms); }
+schedule(2000);
+document.addEventListener("visibilitychange", ()=>{ if (!document.hidden) schedule(0); });
 setInterval(()=>{ if (sentAt) waiting(); }, 1000);
 "##;
 
@@ -306,7 +341,7 @@ mod tests {
     fn the_stop_time_says_what_is_known() {
         let at = view(false, &[]);
         assert!(at.contains("Linux stopped at"), "{at}");
-        assert!(!at.contains("time unknown") && !at.contains("when this helper started"), "{at}");
+        assert!(!at.contains("Linux stopped: time unknown") && !at.contains("when this helper started"), "{at}");
         let before = view(true, &[]);
         assert!(before.contains("(when this helper started)") && !before.contains("Linux stopped before"), "{before}");
         assert!(at.contains("down for under 1 min") || (at.contains("under 1 min") && at.contains("down for")), "{at}");
@@ -327,14 +362,14 @@ mod tests {
         assert!(p.contains("const NO_RETURN_S=120"), "{p}");
     }
 
-    /// Round 3, 2: the page claims what the helper knows: a Start answer OK means the helper leaves; it never says Linux runs. A failed
-    /// poll with no OK Start answer says only that nothing answered.
+    /// Round 3, 2: the page claims what the helper knows: an OK Start answer means the helper leaves; it never says Linux runs. A failed
+    /// poll with no Start sent says only that nothing answered.
     #[test]
     fn the_page_claims_only_what_the_helper_knows() {
         let p = view(false, &[]);
         assert!(!p.contains("Linux is running") && !p.contains("Linux is up"), "{p}");
         assert!(p.contains(r#""Start sent at " + hm(startedAt/1000) + "; Linux is starting and this page will become the dashboard""#), "{p}");
-        assert!(p.contains("sent(j.at); waiting();") && p.contains("if (sentAt) waiting();"), "waiting starts at the OK Start answer: {p}");
+        assert!(p.contains("sent(j.at, false); waiting();") && p.contains("if (sentAt) { if (await probe()) return; waiting(); }"), "{p}");
         assert!(p.contains(r#""No answer from the helper since ""#), "{p}");
         assert!(!p.contains("Lost contact") && !p.contains("handing"), "{p}");
     }
@@ -358,7 +393,7 @@ mod tests {
         assert!(p.contains(r#"<h2 class="what">What happened</h2>"#) && p.contains(".lost .what{display:block}"), "{p}");
         assert!(p.contains(".lost .when,.lost .reclink{display:none}"), "the record link is gone on the failure screen: {p}");
         assert!(p.contains("Try the dashboard again") && !p.contains("Reload"), "{p}");
-        assert!(p.contains(r#""Linux was started at " + hm(startedAt/1000) + " but its dashboard hasn't answered for ""#) && p.contains("Math.floor(secs/60)"), "{p}");
+        assert!(p.contains(r#"(maybe ? "Linux may have been started at " : "Linux was started at ") + hm(startedAt/1000) + " but its dashboard hasn't answered for ""#) && p.contains("Math.floor(secs/60)"), "{p}");
         assert!(p.contains("open Chrome Remote Desktop") && p.contains("that's expected while the dashboard is down"), "{p}");
     }
 
@@ -366,7 +401,57 @@ mod tests {
     #[test]
     fn the_down_for_box_goes_at_the_start_answer() {
         let p = view(false, &[]);
-        assert!(p.contains("sentAt=Date.now()") && p.contains(r##"$("#downfor").hidden=true"##), "{p}");
+        assert!(p.contains("sentAt=performance.now()") && p.contains(r##"$("#downfor").hidden=true"##), "{p}");
+    }
+
+    /// Review 1: after a Start the page's own address is "/", so a reload and the button land on the dashboard, and the dashboard poll asks "/".
+    #[test]
+    fn after_a_start_the_address_is_the_dashboards() {
+        let p = view(false, &[]);
+        assert!(p.contains(r#"history.replaceState(null, "", "/")"#), "{p}");
+        assert!(p.contains(r#"if (sentAt) { location.href="/"; return; }"#), "the button goes to /: {p}");
+        assert!(p.contains(r#"tfetch("/", {cache:"no-store"}, 5000)"#), "the dashboard poll asks /: {p}");
+    }
+
+    /// Review 2: a Start whose answer is lost (no answer, a proxy's empty 502, a non-JSON 200) starts the same wait, "may have been sent".
+    #[test]
+    fn a_lost_start_answer_starts_the_wait() {
+        let p = view(false, &[]);
+        assert!(p.contains(r#"catch (e) { sent(0, true); waiting(); return; }"#), "{p}");
+        assert!(p.contains(r#"if (!r.headers.get("X-Workstation-Helper")) { sent(0, true); waiting(); return; }"#), "{p}");
+        assert!(p.contains("if (r.ok && !j) { sent(0, true); waiting(); return; }"), "{p}");
+        assert!(p.contains(r#""Start may have been sent at ""#) && p.contains(r#""Linux may have been started at ""#), "{p}");
+        assert!(p.contains(r#"b.disabled=true; b.textContent="Waiting for the dashboard…""#), "the button stays disabled in the wait: {p}");
+    }
+
+    /// Review 3: the token and Start calls have a 10 s limit; a token that times out says "No answer from the helper" and frees the button.
+    #[test]
+    fn the_calls_have_a_time_limit() {
+        let p = view(false, &[]);
+        assert!(p.contains("new AbortController()") && p.contains("c.abort()"), "{p}");
+        assert!(p.contains(r#"tfetch("/winhelp/token", {cache:"no-store", headers:H}, 10000)"#), "{p}");
+        assert!(p.contains(r#"body:"token="+encodeURIComponent(token)}, 10000)"#), "{p}");
+        assert!(p.contains(r#"b.disabled=false; $(".err").textContent = noAnswer(e) ? "No answer from the helper""#), "{p}");
+    }
+
+    /// Review 4: a failed Start shows its error text, never raw JSON.
+    #[test]
+    fn a_failed_start_shows_only_the_error_text() {
+        let p = view(false, &[]);
+        assert!(p.contains("j.ok===true") && p.contains("typeof j.error === \"string\""), "{p}");
+        assert!(!p.contains("throw new Error(await r.text())"), "raw answer text must not become the message: {p}");
+    }
+
+    /// Review 5, 6, 7, 8: no record link during the wait; the wait runs on performance.now(); the dashboard is asked before the failure
+    /// screen and when the page wakes; a bad time reads "time unknown".
+    #[test]
+    fn the_wait_is_robust() {
+        let p = view(false, &[]);
+        assert!(p.contains(".handed .reclink{display:none}"), "{p}");
+        assert!(p.contains("(performance.now()-sentAt)/1000") && !p.contains("(Date.now()-sentAt)"), "{p}");
+        assert!(p.contains("if (secs >= NO_RETURN_S && !failed)") && p.contains("probe().then((gone)=>"), "{p}");
+        assert!(p.contains(r#"document.addEventListener("visibilitychange""#), "{p}");
+        assert!(p.contains(r#"isNaN(d) ? "time unknown""#) && p.contains(r#"e.textContent="time unknown""#), "{p}");
     }
 
     /// Round 2, 3: the unknown stop time is a sentence, not a label over a time that reads as the stop.
