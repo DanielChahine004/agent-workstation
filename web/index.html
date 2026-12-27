@@ -4156,7 +4156,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       return { rank: 1, cls: "wait", label: j ? `Waiting on ${j.label || nice(j.name)}${ids.length > 1 ? ` +${ids.length - 1}` : ""}` : "Waiting on a job" };
     }
     if (a.waiting_bg && a.status === "idle") return { rank: 1, cls: "wait", label: "Waiting" };   // a background wait whose job is not known
-    if (a.status === "idle") return a.status_since < FRESH_S ? { rank: 3, cls: "done", label: "Finished" } : { rank: 3, cls: "idle", label: "Idle" };
+    if (a.status === "idle") return a.closed || a.status_since < FRESH_S ? { rank: 3, cls: "done", label: "Finished" } : { rank: 3, cls: "idle", label: "Idle" };
     return { rank: 2, cls: "busy", label: "Working" };
   }
   function ring(pct) {
@@ -4271,7 +4271,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     for (const e of (a.recent || []).slice().reverse()) {
       const ph = e.phrase || (tname(e.tool) + (e.arg ? " " + String(e.arg).slice(0, 60) : "")), last = steps[steps.length - 1];
       if (last && last.ph === ph) { last.n++; continue; }
-      if (steps.length < 6) steps.push({ ph, n: 1, t: e.t, pending: e.pending, raw: `${e.tool}: ${e.arg || ""}` });
+      if (steps.length < 6) steps.push({ ph, n: 1, t: e.t, pending: e.pending && !a.closed, raw: `${e.tool}: ${e.arg || ""}` });
     }
     const rec = steps.map((x) => `<div><span class="t">${x.pending ? "now" : short(T - x.t)}</span><span title="${esc(x.raw)}">${esc(x.ph)}${x.n > 1 ? ` <span class="rep">×${x.n}</span>` : ""}${x.pending ? " …" : ""}</span></div>`).join("");
     const files = Object.entries(a.edits || {}).sort((x, y) => y[1] - x[1]).slice(0, 12).map(([f, t]) => `<div><span title="${esc(f)}">${esc(base(f))}</span><span class="t">${short(T - t)}</span></div>`).join("");
@@ -4295,7 +4295,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
         <div class="a-desk">${detail}</div></summary>${body}</details>`;
   }
   const chipHTML = (i) => {
-    const a = i.a, fresh = i.s.cls === "done", mix = fresh ? Math.max(0, 15 * (1 - a.status_since / FRESH_S)).toFixed(1) : 0;
+    const a = i.a, fresh = i.s.cls === "done" && a.status_since < FRESH_S, mix = fresh ? Math.max(0, 15 * (1 - a.status_since / FRESH_S)).toFixed(1) : 0;
     const aged = !fresh && a.status_since >= FRESH_S, age = aged ? Math.min(1, Math.log(a.status_since / FRESH_S) / Math.log(192)).toFixed(2) : 0;   // 15 min .. 2 days, log scale
     return `<button type="button" class="achip${aged ? " aged" : ""}" data-pick="${esc(a.id)}" aria-expanded="${shownIdle.has(a.id)}" style="--mix:${mix}%${aged ? `;--age:${age}` : ""}" aria-label="${esc(a.name)}, ${fresh ? "finished" : "idle"} ${esc(ago(a.status_since))}. Show details">
       ${fresh ? TICK : `<i class="dot-i"></i>`}${agDot(a)}<span class="cn">${esc(a.name)}</span><span class="ct">${esc(ago(a.status_since))}</span></button>`;
@@ -8834,7 +8834,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   // ---------- A local-model session's chat (plan/specs/chatpage.md): a full screen over the sheet, read from GET /api/local-chat/<sid>
   // every 2 s while open. It redraws only its own parts, and only when they change, so the scroll position, an opened line, the
   // open menu and the typed text stay. A message goes by POST /api/say, an answer by the question's route, as everywhere else.
-  const LC_POLL_MS = 2000, LC_LOST_MS = 20000, LC_WAIT_MS = 8000, LC_SHORT_PX = 600, LC_STATE = { working: "working", waiting: "needs you", idle: "idle", ended: "ended" };
+  const LC_POLL_MS = 2000, LC_LOST_MS = 20000, LC_WAIT_MS = 8000, LC_SHORT_PX = 600;
   // sid: the open session; d: its last answer; open: the keys of opened lines; seen0: the newest time looked at before this opening;
   // pending: sent from here and not yet listed by the server
   const lc = { sid: null, d: null, open: new Set(), items: "", stick: true, seen0: 0, placed: false, pending: [], answered: new Map(), busy: false, timer: 0, run: 0, fail: "" };
@@ -8989,7 +8989,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     if (!d) return;
     const name = d.name || "Local agent";
     setText("lc-name", name);
-    setText("lc-sub", [d.silent ? "not responding" : LC_STATE[d.state], d.model].filter(Boolean).join(" · "));
+    setText("lc-sub", [lcWord(d), d.model].filter(Boolean).join(" · "));
     const log = $("lc-log"), y = log.scrollTop;
     const items = lcItemsHTML(d), changed = items !== lc.items;
     if (changed) {
@@ -9065,6 +9065,15 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     if (!v || $("lc").hidden) return;
     $("lc").style.height = v.height + "px"; $("lc").style.top = v.offsetTop + "px";
     lcPinFit(); lcStack();
+  }
+  // The header's state word: the Map tile's own (agState, map.js), from the session's record with the chat's fresher state.
+  function lcWord(d) {
+    const status = { working: "busy", waiting: "waiting", idle: "idle", ended: "idle" }[d.state], closed = d.state === "ended";
+    const r = ((window.__lastStatus && window.__lastStatus.agents) || []).find((x) => x.id === lc.sid) || {};
+    const behind = r.status !== status || !!r.closed !== closed;   // the record has not caught up: what it says of the turn is old
+    const a = Object.assign({}, r, { id: lc.sid, entrypoint: "local-agent", status, closed, silent: d.silent, needs_you: d.state === "waiting",
+      stopped: r.closed ? r.stopped : d.stopped }, behind ? { status_since: 0, waiting_job: null, waits_on: [], waiting_bg: false, answered_tap: null } : {});
+    return window.agState(a)[1].replace(/^Waiting on .*/, "Waiting");
   }
   function lcOpen(sid) {
     lc.sid = sid; lc.d = null; lc.open = new Set(); lc.items = ""; lc.stick = true; lc.placed = false; lc.pending = []; lc.busy = false;

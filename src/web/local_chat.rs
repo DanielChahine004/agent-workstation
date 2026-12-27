@@ -343,7 +343,7 @@ fn chat(app: &Arc<App>, home: &Path, sid: &str) -> Result<Value> {
     let sign = beat.filter(|_| state != State::Ended).map(|b| (now - b).max(0.0));
     let since = reg.as_ref().and_then(|r| r["statusUpdatedAt"].as_f64()).map(|ms| ms / 1000.0);
     let working = (state == State::Working).then(|| (now - since.into_iter().chain(read.last_t).fold(0.0, f64::max)).max(0.0));
-    Ok(json!({"sid": sid, "name": name, "model": model.map(|m| model_name(&m)), "state": state.word(),
+    Ok(json!({"sid": sid, "name": name, "model": model.map(|m| model_name(&m)), "state": state.word(), "stopped": state == State::Ended && !provider::ended_on_purpose(home, sid)?,
               "working_s": working.map(|s| s as u64), "sign_s": sign.map(|s| s as u64), "silent": sign.is_some_and(|s| s > provider::SILENT_S),
               "items": read.items, "queued": queued}))
 }

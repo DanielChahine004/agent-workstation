@@ -302,6 +302,36 @@ fn the_state_files_the_scan_writes_pass_the_state_checker() {
     assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
 }
 
+#[test]
+fn a_session_that_only_shares_folder_and_start_time_with_a_running_one_is_not_replaced() {
+    // two processes started in the same folder in the same second: the one that ends is an ended session, not an earlier id of
+    // the other one. Claude sessions and local agents alike
+    for entrypoint in ["cli", "local-agent"] {
+        let (mut f, _p, agents) = fixture(&format!("same_start_{entrypoint}"));
+        let reg = f.home.join(".claude/sessions");
+        let (a_pid, b_pid) = (f.sleepers[0].id(), f.sleepers[1].id());
+        let read = |pid: u32| -> Value { serde_json::from_str(&std::fs::read_to_string(reg.join(format!("{pid}.json"))).unwrap()).unwrap() };
+        let (mut a, mut b) = (read(a_pid), read(b_pid));
+        b["cwd"] = a["cwd"].clone();
+        b["startedAt"] = a["startedAt"].clone();
+        a["entrypoint"] = json!(entrypoint);
+        b["entrypoint"] = json!(entrypoint);
+        std::fs::write(reg.join(format!("{a_pid}.json")), a.to_string()).unwrap();
+        std::fs::write(reg.join(format!("{b_pid}.json")), b.to_string()).unwrap();
+        let (recs, _) = agents.scan(&[], NOW);
+        assert_eq!(recs.len(), 2);
+        let mut gone = f.sleepers.remove(1);
+        gone.kill().unwrap();
+        gone.wait().unwrap();
+        for at in [NOW + 10.0, NOW + 20.0] {
+            let (recs, _) = agents.scan(&[], at);
+            let r = recs.iter().find(|r| r["id"] == b["sessionId"]);
+            assert!(r.is_some_and(|r| r["closed"] == true), "{entrypoint}: the ended session stays listed: {recs:?}");
+        }
+        assert!(agents.replaced_map().is_empty(), "{entrypoint}: {:?}", agents.replaced_map());
+    }
+}
+
 trait PartitionByIndex: Iterator {
     /// Splits the items of an enumerated iterator: the one at `i` on one side, the others on the other.
     fn partition_map_by_index<T>(self, i: usize) -> (Vec<T>, Vec<T>)

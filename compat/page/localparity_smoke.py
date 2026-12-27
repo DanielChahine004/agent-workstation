@@ -137,9 +137,10 @@ def main() -> int:
             jobs.append(m.group(0))
             read = ("Bash", {"command": "pytest -q", "description": "Run the tests"})
             claude_session("C work", status="busy", since=20, step=read)
+            past = claude_session("C past", status="idle", since=3700, step=read)
             claude_session("C wait", status="busy", since=20, step=("Bash", {"command": f"job wait {jobs[0]}"}))
             claude_session("C ask", status="waiting", since=60, ask=ONE)
-            c_end = claude_session("C end", status="idle", since=30)
+            c_end = claude_session("C end", status="idle", since=30, step=read)
             threading.Thread(target=lambda: ask_question(base, ids["C ask"], "toolu_" + ids["C ask"], ONE, timeout=600), daemon=True).start()
             agent("L work", [call("Bash", {"command": "sleep 300"})])
             agent("L wait", [call("Bash", {"command": f"job wait {jobs[0]}"})])
@@ -147,6 +148,8 @@ def main() -> int:
             agent("L end", [say("Done.")])
             crash = agent("L crash", [say("Done.")])
             old = agent("L old", [HELD], "--once")
+            mid = agent("L mid", [call("Bash", {"command": "sleep 301"})])
+            gone = agent("L gone", [call("Bash", {"command": "sleep 302"})])
 
             def listed():
                 with urllib.request.urlopen(base + "/api/status", timeout=20) as r:
@@ -160,20 +163,25 @@ def main() -> int:
 
             until("all sessions listed", lambda s: all(v in s for v in ids.values()))
             until("the two idle agents", lambda s: s[ids["L end"]]["status"] == "idle" and s[ids["L crash"]]["status"] == "idle")
+            until("the two commands running", lambda s: all((s[ids[n]].get("activity") or {}).get("pending") for n in ("L mid", "L gone")))
             # ended by the user; crashed; a Claude one ended
             req = urllib.request.Request(f"{base}/api/local-chat/{ids['L end']}/end", data=b"", method="POST", headers={"X-Requested-By": "jobs-dashboard"})
             urllib.request.urlopen(req, timeout=30).read()
             crash.kill()
             crash.wait(10)
-            c_end.kill()
-            c_end.wait(10)
+            for p in (c_end, past, mid):
+                p.kill()
+                p.wait(10)
             # ended an hour ago: the dashboard is stopped while the `--once` agent finishes, and its last sign of life is made old
             srv.send_signal(signal.SIGSTOP)
             Model.release.set()
             assert old.wait(30) == 0
-            (local / "alive" / ids["L old"]).write_text(str(time.time() - 3600))
+            gone.kill()
+            gone.wait(10)
+            for n in ("L old", "L gone"):
+                (local / "alive" / ids[n]).write_text(str(time.time() - 3600))
             srv.send_signal(signal.SIGCONT)
-            until("the ended ones closed", lambda s: all(s[ids[n]].get("closed") for n in ("L end", "L crash", "L old", "C end")))
+            until("the ended ones closed", lambda s: all(s[ids[n]].get("closed") for n in ("L end", "L crash", "L old", "L mid", "L gone", "C end", "C past")))
             assert listed()[ids["L old"]]["status_since"] > 3000, "the made-up end time was not taken"
 
             errors: list[str] = []
@@ -236,7 +244,41 @@ def main() -> int:
                     l, c = rows.get(f"L {state}", {}).get("word"), rows.get(f"C {state}", {}).get("word")
                     want(bool(l) and l == c, f"list: the same words for {state}: {c!r}, {l!r}")
                 want(rows.get("L crash", {}).get("word") == "Stopped", f"list: a killed agent reads Stopped: {rows.get('L crash')}")
+                for n, word in (("L old", "Finished · 1 h"), ("L gone", "Stopped · 1 h"), ("C past", "Finished · 1 h")):
+                    want(rows.get(n, {}).get("word") == word, f"list: {n}, ended an hour ago, reads {word!r}: {rows.get(n)}")
+                sizes = pg.evaluate("""() => [...document.querySelectorAll('#sess-map .sc')].map((r) => { const m = r.querySelector('.aopen').getBoundingClientRect();
+                    return [m.width, m.height, r.getBoundingClientRect().height - Math.max(32, r.querySelector('.sb').getBoundingClientRect().height)]; })""")
+                want(all(w >= 44 and h >= 44 for w, h, _ in sizes), f"list: every mark, of both kinds, is a 44 px target {sizes[:3]}")
+                want(all(extra <= 20 for _, _, extra in sizes), f"list: the mark does not make a row taller {[s[2] for s in sizes]}")
+                want(pg.evaluate("document.documentElement.scrollWidth <= innerWidth"), "list: nothing scrolls sideways")
+                pg.locator("#sess-search-in").fill("stopped")
+                pg.wait_for_timeout(500)
+                found = sorted(n for n, _ in pg.evaluate(ROWS))
+                want(found == ["L crash", "L gone", "L mid"], f"a search for a state word finds those rows: {found}")
+                pg.locator("#sess-search-in").fill("")
                 chat_opens("list row", pg.locator("#sess-map .sc").filter(has_text="L old").locator(".lcgo"), "L old")
+
+                fresh()
+                for n, word in (("L work", "Working"), ("L wait", "Waiting"), ("L ask", "Needs you"), ("L end", "Finished"), ("L crash", "Stopped"), ("L gone", "Stopped")):
+                    pg.evaluate("(id) => window.openChat(id)", ids[n])
+                    pg.wait_for_function("document.getElementById('lc-sub').textContent.includes('Qwen')", timeout=20000)
+                    sub = pg.locator("#lc-sub").inner_text()
+                    want(sub.split(" · ")[0] == word, f"the chat's header of {n} says {word!r}, as its tile: {sub!r}")
+                    pg.locator("#lc-close").click()
+                    pg.wait_for_timeout(500)
+
+                for n in ("L mid", "C end"):
+                    fresh()
+                    pg.evaluate("(id) => openSheet({ t: 'agent', id })", ids[n])
+                    pg.wait_for_timeout(1200)
+                    card = pg.locator(f'.sh details[data-id="{ids[n]}"]').first
+                    steps = card.locator(".alist").first.inner_text() if card.locator(".alist").count() else ""
+                    want(bool(steps) and "…" not in steps and "now" not in steps.split(), f"{n}: an ended session's steps show their age, nothing running: {steps!r}")
+                    if n == "L mid":
+                        head = card.locator(":scope > summary .a2").inner_text().strip()
+                        want(head == "Stopped", f"killed mid-command, the headline is Stopped alone: {head!r}")
+                        want("Working on it." in card.inner_text(), "Last said stays below")
+                    shot("card_" + n.replace(" ", "_"))
 
                 for n in ("L work", "L wait", "L ask", "L end", "L crash"):
                     fresh()

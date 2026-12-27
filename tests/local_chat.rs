@@ -223,7 +223,8 @@ fn the_state_and_last_sign_come_from_the_agents_process() {
     assert_eq!((c["sign_s"].clone(), c["silent"].clone()), (Value::Null, json!(false)), "no record is not silence: {c}");
     fx.agents[0].kill().unwrap();
     fx.agents[0].wait().unwrap();
-    assert_eq!(fx.chat()["state"], "ended");
+    let c = fx.chat();
+    assert_eq!((c["state"].clone(), c["stopped"].clone()), (json!("ended"), json!(true)), "killed, not ended on purpose: {c}");
 }
 
 #[test]
@@ -295,7 +296,8 @@ fn end_session_stops_the_agents_process_once() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(fx.agents[1].try_wait().unwrap().is_none(), "only this session's process");
-    assert_eq!(fx.chat()["state"], "ended");
+    let c = fx.chat();
+    assert_eq!((c["state"].clone(), c["stopped"].clone()), (json!("ended"), json!(false)), "ended by the user: {c}");
     let (code, v) = fx.post(&format!("/api/local-chat/{ME}/end"), "");
     assert_eq!(code, 409, "{v}");
     assert!(v["why"].as_str().unwrap().contains("already ended"), "{v}");

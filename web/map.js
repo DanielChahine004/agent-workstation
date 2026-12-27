@@ -506,7 +506,7 @@
   #sec-map .sc .sn { font-size: 15px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }   /* the whole name, wrapped: the name is how a session is found */
   #sec-map .sc .ss { font-size: 13px; line-height: 1.3; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #sec-map .sc .sg { flex: none; font-size: 13px; color: var(--muted); text-align: right; }
-  #sec-map .sc .aopen { flex: none; min-width: 0; min-height: 0; margin: 0; padding: 0; }
+  #sec-map .sc .aopen { flex: none; min-width: 0; min-height: 0; margin: -6px; padding: 6px; }   /* a 44 px target in the room of the 32 px mark */
   #sec-map .sc .aoi { width: 32px; height: 32px; padding: 0; justify-content: center; }
   #sec-map .sc .aoi svg { width: 16px; height: 16px; }
   #sec-map .sl-more { display: block; width: 100%; text-align: left; padding: 12px 6px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
@@ -623,6 +623,7 @@
     const more = (extra || []).filter((j) => !ids.has(j.id)), nx = more.length ? jobNamer(base.concat(more), agentOf) : nb;
     return (j) => ids.has(j.id) ? nb(j) : nx(j);
   };
+  window.agState = (a) => agState(a);   // the chat's header says the same words (index.html)
   function agState(a) {
     const own = window.localState(a);   // what only a local session can be (index.html)
     if (own) return [own.cls, own.label];
@@ -633,7 +634,7 @@
     if (a.status === "busy") return ["working", a.waiting_job ? waitLabel(a) : "Working"];
     if (a.waits_on && a.waits_on.length) return ["working", waitLabel(a)];
     if (a.waiting_bg && a.status === "idle") return ["working", "Waiting"];   // a background wait whose job is not known
-    if (a.status === "idle") return a.status_since < FRESH_S ? ["done", "Finished"] : ["idle", "Idle"];
+    if (a.status === "idle") return a.closed || a.status_since < FRESH_S ? ["done", "Finished"] : ["idle", "Idle"];
     return ["working", "Working"];
   }
 
@@ -2013,7 +2014,7 @@
 
   function sessModel(st) {
     // the search: a session stays when its name, one of its projects (name or label) or its Now line (the summary) holds the text
-    const hit = (a) => !sessQ || [a.name, a.project_label, a.summary, ...(a.home || []).flatMap((p) => [p.name, p.label])].some((t) => typeof t === "string" && t.toLowerCase().includes(sessQ));
+    const hit = (a) => !sessQ || [a.name, a.project_label, a.summary, agState(a)[1], ...(a.home || []).flatMap((p) => [p.name, p.label])].some((t) => typeof t === "string" && t.toLowerCase().includes(sessQ));
     const ags = (st.agents || []).filter(hit).map((a) => {
       const [c, tx] = agState(a), idle = (c === "idle" && !window.localState(a)) || W.isOld(a);   // "Stopped" is said, not shown as an age
       return { a, cls: idle ? "idle" : c, tx, idle };
@@ -2025,10 +2026,11 @@
   }
 
   const SPARK = `<svg viewBox="-12 -12 24 24" aria-hidden="true"><g stroke="#D97757" stroke-width="2.4" stroke-linecap="round">${SPARK_RAYS.map(([a, l]) => { const r = a * Math.PI / 180; return `<line x1="${(0.6 * Math.sin(r)).toFixed(2)}" y1="${(-0.6 * Math.cos(r)).toFixed(2)}" x2="${((l - 1.2) * Math.sin(r)).toFixed(2)}" y2="${(-(l - 1.2) * Math.cos(r)).toFixed(2)}"/>`; }).join("")}</g></svg>`;
+  const coarse = (s) => s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : s < 86400 ? `${Math.floor(s / 3600)} h` : `${Math.floor(s / 86400)} d`;
   const rowHTML = (g) => {
     const a = g.a;
     const open = /^https:\/\//.test(a.open_url || "") ? `<a class="aopen" href="${esc(a.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(a.name || "this session")} in Claude" title="Open in Claude"><span class="aoi">${SPARK}</span></a>` : window.canChat && a.entrypoint === "local-agent" ? `<button type="button" class="aopen lcgo" data-lc="${esc(a.id)}" aria-label="Open chat with ${esc(a.name || "this session")}" title="Open chat"><span class="aoi">${window.CHIP}</span></button>` : "";
-    return `<div role="button" tabindex="0" class="sc ${g.cls}" data-id="${esc(a.id)}" style="--c:${W.agent(a)}"><i class="sd"></i><span class="sb"><span class="sn">${esc(a.name || "Session")}</span>${a.summary ? `<span class="ss">${esc(a.summary)}</span>` : ""}</span><span class="sg">${esc(g.idle ? span(a.status_since) : g.tx)}</span>${open}</div>`;
+    return `<div role="button" tabindex="0" class="sc ${g.cls}" data-id="${esc(a.id)}" style="--c:${W.agent(a)}"><i class="sd"></i><span class="sb"><span class="sn">${esc(a.name || "Session")}</span>${a.summary ? `<span class="ss">${esc(a.summary)}</span>` : ""}</span><span class="sg">${esc(!g.idle ? g.tx : a.closed ? `${g.tx} · ${coarse(a.status_since)}` : span(a.status_since))}</span>${open}</div>`;
   };
 
   function sessHtml(m) {

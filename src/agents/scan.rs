@@ -1121,12 +1121,14 @@ impl Agents {
         out
     }
 
-    /// The id that replaced record `r`: an earlier session of a process that is still running under a new id (`/clear` keeps the
-    /// process and its registry entry, same host and startedAt, and only changes the session id). Two or more matches: None.
+    /// The id that replaced record `r`: the same process under a new session id (`/clear` keeps the process, so the pid and
+    /// startedAt of its registry entry). Sessions of different processes are never one another's, however alike their folder
+    /// and start time. A record that has ended keeps its process as `ended_pid`.
     fn replaced_by(g: &Inner, r: &Value) -> Option<String> {
         let st = r.get("started").and_then(Value::as_i64).filter(|s| *s != 0)?;
+        let pid = r.get("pid").and_then(Value::as_u64).or_else(|| r.get("ended_pid").and_then(Value::as_u64))?;
         let m: Vec<&String> = g.reg.iter().filter(|(sid, (h, d))| {
-            *sid != r["id"].as_str().unwrap_or("") && Some(h.as_str()) == r.get("host").and_then(Value::as_str) && d.get("cwd") == r.get("cwd") && (num(d.get("startedAt")) / 1000.0).round_ties_even() as i64 == st // fallback: a record with no id matches no session
+            *sid != r["id"].as_str().unwrap_or("") && Some(h.as_str()) == r.get("host").and_then(Value::as_str) && d.get("pid").and_then(Value::as_u64) == Some(pid) && (num(d.get("startedAt")) / 1000.0).round_ties_even() as i64 == st // fallback: a record with no id matches no session
         }).map(|(sid, _)| sid).collect();
         if m.len() == 1 { Some(m[0].clone()) } else { None }
     }
@@ -1203,11 +1205,18 @@ impl Agents {
 
     /// The record of a session that ended. A local agent's also says whether it `stopped`: gone without ending on purpose.
     fn close(&self, rec: Value, t: f64) -> Value {
+        let (pid, mid_turn) = (rec["pid"].clone(), rec["status"] != "idle");
         let mut r = closed_record(rec, t);
+        r["ended_pid"] = pid;
         if r["entrypoint"] == "local-agent" {
             let sid = r["id"].as_str().unwrap_or("").to_string(); // fallback: a record with no id has no mark
             match super::provider::ended_on_purpose(&super::provider::local_home(self.state.dir()), &sid) {
-                Ok(on_purpose) => r["stopped"] = json!(!on_purpose),
+                Ok(on_purpose) => {
+                    r["stopped"] = json!(!on_purpose);
+                    if !on_purpose && mid_turn {
+                        r["summary"] = Value::Null; // its last words announced the work it was stopped in: no result
+                    }
+                }
                 Err(e) => r["error"] = json!(e.to_string()),
             }
         }
@@ -1351,6 +1360,7 @@ impl Agents {
         let mut all = recs.clone();
         for (id, gr) in g.gone.iter() {
             let mut r = gr.clone();
+            r.as_object_mut().expect("a record is an object").remove("ended_pid");
             r["name"] = json!(self.name_of(g, id, &r)); // a session renamed after it ended
             all.push(r);
         }
