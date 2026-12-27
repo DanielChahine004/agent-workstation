@@ -4,8 +4,10 @@
 # (PLAYWRIGHT_LIBS, default ~/.cache/ms-playwright-libs/root/usr/lib/x86_64-linux-gnu, put on LD_LIBRARY_PATH).
 # Exit 0 when all pass (also: no machine path in web, src, assets; the offline copy): no JavaScript error, no request for a dropped route, the Map drawn.
 set -e
-# The browser scripts each start their own server on a free port and their own scratch folder, so they run side by side
-# (SMOKE_SERIAL=1: one after another). Their output is printed in this order once all have ended.
+# The browser scripts each start their own server on a free port and their own scratch folder, so they run side by side, at most
+# SMOKE_JOBS at once (default 8; SMOKE_SERIAL=1: one after another). Their output is printed in this order once all have ended, then
+# one line: scripts run, failed, wall time. A script that is killed, or whose shell is, counts as FAILED under its title.
+# Why 8: all at once reached the 6.5 GB limit of the job that runs them, and at 12 pages still timed out on a loaded machine.
 d=$(cd "$(dirname "$0")" && pwd)
 job=${1:?path to the job binary}
 py=${PAGE_TEST_PYTHON:-$HOME/opt/jobs/.pagetest-venv/bin/python}
@@ -15,6 +17,11 @@ echo "== no machine path in the page (item 10)"
 ! grep -rnE '/home/[h]|Users.{0,4}[h]' "$d/../../web" "$d/../../src" "$d/../../assets"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/run_smoke.XXXX")
 n=0
+started=$(date +%s)
+cap=${SMOKE_JOBS:-8}
+case $cap in ''|*[!0-9]*|0) echo "run_smoke: SMOKE_JOBS must be a whole number from 1 up, got '$cap'" >&2; exit 2 ;; esac
+[ -z "${SMOKE_SERIAL:-}" ] || cap=1
+pids=
 # No smoke server may read this machine's disks (a nearly full drive adds a "Disk space low" item and the counts come out one
 # high), as in tests/common. Several scripts drop every JOB_ variable before starting their server, so the setting travels with
 # the job they are given: a wrapper that pins both lines unless the script sets its own (a disk-warning smoke does that).
@@ -23,9 +30,20 @@ real=$(cd "$(dirname "$job")" && pwd)/$(basename "$job")
 job=$tmp/job
 printf '#!/bin/sh\nexport JOB_DISK_WARN="${JOB_DISK_WARN-0}" JOB_DISK_FLOOR="${JOB_DISK_FLOOR-0}"\nexec "%s" "$@"\n' "$real" > "$job"
 chmod +x "$job"
-step() {   # step TITLE COMMAND...: run one script, in the background unless SMOKE_SERIAL is set
+slot() {   # wait until fewer than $cap scripts are alive (an ended one is reaped while the shell waits for sleep)
+  while :; do
+    alive= held=0
+    for p in $pids; do if kill -0 "$p" 2>/dev/null; then alive="$alive $p"; held=$((held + 1)); fi; done
+    pids=$alive
+    [ "$held" -ge "$cap" ] || return 0
+    sleep 1
+  done
+}
+step() {   # step TITLE COMMAND...: run one script in the background, once there is a free place
   n=$((n + 1)); f="$tmp/$(printf %02d $n)"; printf "%s\n" "$1" > "$f.title"; shift
-  if [ -n "${SMOKE_SERIAL:-}" ]; then one "$f" "$@"; else one "$f" "$@" & fi
+  slot
+  one "$f" "$@" &
+  pids="$pids $!"
 }
 one() {   # one FILE COMMAND...: the command's output to FILE.out, its exit code to FILE.rc (set -e must not end the shell first)
   f=$1; shift
@@ -63,6 +81,15 @@ step "== Later on the Waiting on you list at 320 to 430 px: put aside until a da
 step "== a project's overview page at 390 px: the button under Decision tree, opened in a frame that runs no script and loads nothing from the web, Back returns, none without the file" "$py" "$d/overview_smoke.py" --job "$job" ${OVERVIEW_SHOTS:+--shots "$OVERVIEW_SHOTS"}
 step "== a link-lost cluster job at 390 px: one card through link lost and running, on its machine on the Map, its waiting job says so, the VPN warning counts it, no JavaScript error" "$py" "$d/linklost_smoke.py" --job "$job"
 wait
-bad=0
-for f in "$tmp"/*.title; do b=${f%.title}; cat "$f"; cat "$b.out"; r=$(cat "$b.rc"); [ "$r" = 0 ] || { echo "FAILED (exit $r)"; bad=1; }; done
+bad=0 failed=0 names=
+for f in "$tmp"/*.title; do
+  b=${f%.title}; cat "$f"
+  if [ -e "$b.out" ]; then cat "$b.out"; fi
+  if [ -e "$b.rc" ]; then r=$(cat "$b.rc"); else r=; fi
+  [ "$r" = 0 ] && continue
+  if [ -n "$r" ]; then echo "FAILED (exit $r)"; else echo "FAILED (killed: no exit code)"; fi
+  bad=1; failed=$((failed + 1)); t=$(cat "$f"); t=${t#== }; names="$names${names:+; }${t%%:*}"
+done
+if [ "$failed" = 0 ]; then said="0 failed"; else said="$failed FAILED ($names)"; fi
+echo "run_smoke: $n scripts run, $said, wall $(($(date +%s) - started)) s"
 exit $bad
