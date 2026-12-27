@@ -5,6 +5,7 @@
 
 use super::slots::{SlotDef, SlotName, Slots};
 use super::state::State;
+use crate::run::gpuauto::{CpuMemMax, CPU_MEM_MAX_DEFAULT};
 use super::units::{fmt_bytes, parse_size, typed_size, DiskFloor, DiskWarn, GpuIdleRule, Percent};
 use super::{Error, Result};
 use std::collections::HashMap;
@@ -117,6 +118,9 @@ pub struct Config {
     /// A `--gpu` job under this share of GPU use for this long, while another waits for the GPU, is named in its session's job
     /// news (`gpu_idle_after`, a time such as "10m"; `gpu_idle_under_pct`; `run::gpuidle`).
     pub gpu_idle: GpuIdleRule,
+    /// A GPU job that starts without the user's OK waits while running CPU jobs hold more than this (`[gpu]
+    /// auto_start_max_cpu_mem`, default "12G"; `run::gpuauto`).
+    pub gpu_auto_cpu_max: CpuMemMax,
     /// The named slots of `job run --slot` (`[slots.NAME]`: `count`, optional `paths`, one folder per slot).
     pub slots: Slots,
     /// The VPN whose uptime the dashboard shows (`[vpn]`); none means nothing is read and nothing is shown.
@@ -466,7 +470,7 @@ impl Config {
             None => toml::Table::new(),
         };
         for k in table.keys() {
-            if !KEYS.iter().any(|(name, ..)| name == k) && k != "project_labels" && k != "project_aliases" && k != "loop" && k != "vpn" && k != "slots" && k != "autoon" {
+            if !KEYS.iter().any(|(name, ..)| name == k) && k != "project_labels" && k != "project_aliases" && k != "loop" && k != "vpn" && k != "slots" && k != "autoon" && k != "gpu" {
                 return Err(Error::Config(format!("unknown key `{k}` in {file_name}")));
             }
         }
@@ -632,6 +636,7 @@ impl Config {
                 // fallback: optional config key: absent means its documented default
                 under: Percent(t.u32("gpu_idle_under_pct", 1, 100)?.unwrap_or(10) as u8),
             },
+            gpu_auto_cpu_max: gpu_table(&table, file_name)?,
             slots: slots_table(&table, &home, file_name)?,
             autoon_reasons: autoon_table(&table, file_name)?,
             // fallback: optional config key: absent means its documented default (on)
@@ -875,6 +880,23 @@ fn autoon_table(table: &toml::Table, file_name: &str) -> Result<bool> {
         }
     }
     Ok(reasons)
+}
+
+/// `[gpu]`: `auto_start_max_cpu_mem = "12G"`; any other key, or a value that is no size with a unit, is an error.
+fn gpu_table(table: &toml::Table, file_name: &str) -> Result<CpuMemMax> {
+    let bad = |m: String| Error::Config(format!("[gpu] in {file_name}: {m}"));
+    let mut max = CPU_MEM_MAX_DEFAULT;
+    let Some(v) = table.get("gpu") else { return Ok(max) };
+    for (k, v) in v.as_table().ok_or_else(|| bad("must be a table".into()))? {
+        match k.as_str() {
+            "auto_start_max_cpu_mem" => {
+                let s = v.as_str().ok_or_else(|| bad("`auto_start_max_cpu_mem` must be a size like \"12G\"".into()))?;
+                max = CpuMemMax(typed_size("auto_start_max_cpu_mem", s).map_err(|e| bad(e.to_string()))?);
+            }
+            other => return Err(bad(format!("unknown key `{other}`"))),
+        }
+    }
+    Ok(max)
 }
 
 /// A table of text values (`[project_labels]`, `[project_aliases]`) in file order; absent means empty, anything else is an error naming the key.
@@ -1323,6 +1345,15 @@ mod tests {
         ] {
             let e = cfg(Some(bad), &[HOME]).unwrap_err().to_string();
             assert!(e.contains(says), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn gpu_auto_start_cpu_memory_limit_is_12g_unless_set() {
+        assert_eq!(cfg(None, &[HOME]).unwrap().gpu_auto_cpu_max, CpuMemMax(12 << 30));
+        assert_eq!(cfg(Some("[gpu]\nauto_start_max_cpu_mem = \"20G\"\n"), &[HOME]).unwrap().gpu_auto_cpu_max, CpuMemMax(20 << 30));
+        for bad in ["[gpu]\nauto_start_max_cpu_mem = 12", "[gpu]\nauto_start_max_cpu_mem = \"12\"", "[gpu]\nmax = \"1G\"", "gpu = 1"] {
+            assert!(cfg(Some(bad), &[HOME]).unwrap_err().to_string().contains("[gpu]"), "{bad}");
         }
     }
 

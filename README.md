@@ -234,6 +234,8 @@ A running job whose processes used under 1 % of one core for 3 minutes reads `id
 
 A `--gpu` job that keeps the whole GPU under `gpu_idle_under_pct` busy (`JOB_GPU_IDLE_UNDER_PCT`; default `10`; 1 to 100) for `gpu_idle_after` (`JOB_GPU_IDLE_AFTER`; default `10m`) while another job waits for the GPU is named in its session's job news. Nothing is stopped.
 
+A held `--gpu` job of this PC marked `--auto-ok` (or released by `job hold-ok`) starts without your OK, like other such jobs: with `job auto-held on`, once the PC has been idle for an hour. GPU jobs run one at a time. One that started this way waits while the running CPU jobs together hold more than `[gpu]` `auto_start_max_cpu_mem` (default `12G`, a guess from one fault: a GPU run failed beside a CPU job holding about 18 GB) of measured memory, or while that memory cannot be read; `job start` or your tap is not held back. A `--gpu` run with `--on` always needs your OK.
+
 Each job's record holds the bytes its processes read from and wrote to disk (`read_bytes`, `written_bytes`, with `io_source`): `job show ID` prints them and `job top` has a `WRITTEN` column. Where they cannot be measured (macOS, `--on`, the posix back-end), it says why.
 
 Jobs waiting for memory start first come, first served, with one exception (`backfill`, `JOB_BACKFILL`; default `true`): while the first of them cannot start, a later job that fits now and whose `--eta` ends before the first one's expected start (reckoned from the running jobs' etas, and never moved later once reckoned) starts ahead of it. Nothing passes while a job holding memory has no eta, is past it, is paused or cannot be read, and a `--gpu` job does not pass while the GPU is in use. `backfill = false` keeps strict order.

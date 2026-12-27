@@ -585,6 +585,31 @@ fn refused(o: &Output) -> String {
 }
 
 #[test]
+fn gpu_auto_ok_and_hold_ok_are_for_this_pcs_gpu_only() {
+    if common::skip_without_systemd("gpu_auto_ok_and_hold_ok_are_for_this_pcs_gpu_only") {
+        return;
+    }
+    let mut fx = Fx::new("gpuauto");
+    let (o, a) = fx.run(&["--hold", "--out", "o.txt", "--disk", "1G", "--gpu", "--auto-ok"], &["true"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert_eq!(record(&fx, &a)["needs_ok"], false);
+    assert_eq!(text(&fx.job(&["needs-ok", &a]).stdout), format!("{a} needs your OK before it starts\n"));
+    assert_eq!(text(&fx.job(&["hold-ok", &a]).stdout), format!("{a} may start by itself when the PC is idle\n"));
+    assert_eq!(record(&fx, &a)["needs_ok"], false);
+    // the same job on a shared machine: hold-ok is refused, saying why
+    let file = fx.state.join("jobs").join(format!("{a}.json"));
+    let mut r: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    r["on"] = serde_json::json!("cluster");
+    r["needs_ok"] = serde_json::json!(true);
+    std::fs::write(&file, r.to_string()).unwrap();
+    let o = fx.job(&["hold-ok", &a]);
+    assert_eq!((o.status.code(), text(&o.stdout)), (Some(1), format!("{a} uses a shared machine's GPU: a GPU run on a shared machine starts only with your OK\n")));
+    // and registering one is refused before any machine is asked
+    let (o, _) = fx.run(&["--hold", "--out", "o.txt", "--disk", "1G", "--gpu", "--auto-ok", "--on", "cluster"], &["true"]);
+    assert!(refused(&o).contains("a GPU run on a shared machine starts only with your OK"), "{}", text(&o.stderr));
+}
+
+#[test]
 fn run_without_step_or_eta_is_refused_naming_the_fix() {
     let mut fx = Fx::new("noflags");
     let (o, _) = hold_with(&mut fx, &["--eta", "1m"]);

@@ -32,9 +32,14 @@ fn uses_gpu(rec: &JobRecord) -> bool {
     rec.bool("gpu") == Some(true) || rec.bool("on_gpu") == Some(true)
 }
 
-/// A held job needs the user's OK unless its flag says false; a GPU job always does.
+/// Whether the run takes the GPU of a machine others use (`--on`).
+fn uses_shared_gpu(rec: &JobRecord) -> bool {
+    rec.bool("on_gpu") == Some(true) || (uses_gpu(rec) && rec.str("on").is_some_and(|o| !o.is_empty()))
+}
+
+/// A held job needs the user's OK unless its flag says false; a run on a shared machine's GPU always does.
 pub fn needs_ok(rec: &JobRecord) -> bool {
-    uses_gpu(rec) || rec.contains(crate::cmdcard::desk::KEY) || rec.get("needs_ok").is_none_or(truthy)
+    uses_shared_gpu(rec) || rec.contains(crate::cmdcard::desk::KEY) || rec.get("needs_ok").is_none_or(truthy)
 }
 
 fn truthy(v: &Value) -> bool {
@@ -340,6 +345,9 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force: Force, asked: Asked) -> Res
                 c.set("boot_id", bid.clone());
                 if auto {
                     c.set("auto_started", true);
+                } else {
+                    // a start by hand is the user's: no rule for a start without their OK holds it
+                    c.remove("auto_started");
                 }
                 if force_mem {
                     c.set("force_mem", true);
@@ -753,8 +761,8 @@ pub fn set_needs_ok(ctx: &Ctx, id: &str, value: bool) -> Res<(bool, String)> {
     if rec.state() != "held" {
         return Ok((false, format!("{id} is {}, not held", rec.state())));
     }
-    if !value && uses_gpu(&rec) {
-        return Ok((false, format!("{id} uses the GPU: a GPU run starts only with your OK")));
+    if !value && uses_shared_gpu(&rec) {
+        return Ok((false, format!("{id} uses a shared machine's GPU: a GPU run on a shared machine starts only with your OK")));
     }
     if !value && rec.contains(crate::cmdcard::desk::KEY) {
         return Ok((false, format!("{id} is a desk command: it starts only by your tap on its card")));
@@ -828,7 +836,9 @@ mod tests {
         assert!(needs_ok(&rec(r#"{"id":"a","state":"held"}"#))); // no field: counts as needing the OK
         assert!(needs_ok(&rec(r#"{"id":"a","state":"held","needs_ok":true}"#)));
         assert!(!needs_ok(&rec(r#"{"id":"a","state":"held","needs_ok":false}"#)));
-        assert!(needs_ok(&rec(r#"{"id":"a","state":"held","needs_ok":false,"gpu":true}"#)));
+        assert!(!needs_ok(&rec(r#"{"id":"a","state":"held","needs_ok":false,"gpu":true}"#)), "this PC's GPU may start by itself");
+        assert!(needs_ok(&rec(r#"{"id":"a","state":"held","needs_ok":true,"gpu":true}"#)));
+        assert!(needs_ok(&rec(r#"{"id":"a","state":"held","needs_ok":false,"gpu":true,"on":"m"}"#)), "a shared machine's GPU needs the OK");
         assert!(needs_ok(&rec(r#"{"id":"a","state":"held","needs_ok":false,"on_gpu":true}"#)), "a machine's GPU needs the OK too");
     }
 

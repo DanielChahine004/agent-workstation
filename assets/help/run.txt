@@ -68,7 +68,9 @@ options:
   --risk TEXT        with --desk: what can go wrong (300 characters)
   --auto-ok          with --hold: a cheap, repeatable run already agreed in the plan, which may
                      start by itself when the PC is idle (without it a held job waits for the
-                     user's Start)
+                     user's Start). Not with --gpu and --on: a shared machine's GPU needs the
+                     user's OK. A --gpu job started this way waits while running jobs hold more
+                     than [gpu] auto_start_max_cpu_mem (default 12G)
   --out PATH         where the job writes its output (shown by `job ls --json`; sizes --disk)
   --disk SIZE        output size to expect, e.g. 20G: Start is refused if too little disk stays
                      free

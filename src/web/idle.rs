@@ -352,7 +352,7 @@ mod tests {
             rec(r#"{"id":"x","state":"held","submitted":1,"needs_ok":false,"after":["d"]}"#),
             rec(r#"{"id":"d","state":"failed","why":"fit"}"#),
             rec(r#"{"id":"h","state":"held","submitted":2,"needs_ok":false}"#),
-            rec(r#"{"id":"g","state":"held","submitted":3,"needs_ok":false,"gpu":true}"#), // a GPU job always needs the user's OK
+            rec(r#"{"id":"g","state":"held","submitted":3,"needs_ok":false,"gpu":true,"on":"m"}"#), // a shared machine's GPU needs the user's OK
         ];
         let mut r = IdleRunner::new(0.0);
         let d = run(&mut r, 5.0, &ah(true, None), &jobs, 0.0);
@@ -360,6 +360,13 @@ mod tests {
         assert_eq!(d.block["n_blocked"], 1);
         assert_eq!(d.block["n_needs_ok"], 1);
         assert_eq!(d.block["n_waiting"], 1); // h: not blocked, no OK needed
+    }
+
+    #[test]
+    fn a_local_gpu_job_marked_auto_ok_is_chosen() {
+        let jobs = [rec(r#"{"id":"g","state":"held","submitted":1,"needs_ok":false,"gpu":true}"#)];
+        let mut r = IdleRunner::new(0.0);
+        assert_eq!(run(&mut r, 5.0, &ah(true, None), &jobs, 0.0).block["next"], "g");
     }
 
     #[test]

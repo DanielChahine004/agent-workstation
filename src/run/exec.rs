@@ -1,6 +1,7 @@
 //! The runner (`job _exec ID`): runs inside the job's unit. It waits for `--after` jobs, memory and the GPU, runs the command
 //! with its output in the log, and writes the end state (job.py:13429 `cmd_exec`).
 
+use super::gpuauto;
 use super::linklost;
 use super::lockout;
 use crate::cli::text::{ending, on_view, Ending, Expect, PASSED_UNEXPECTEDLY};
@@ -748,6 +749,19 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
                 }
             }
         }
+        // a GPU run nobody OK'd waits out the CPU jobs' memory first, claiming none of its own
+        if gpuauto::applies(&rec) && !gpuauto::wait(state, ctx.be, id, ctx.cfg.gpu_auto_cpu_max, &stopped, ctx.timing.mem_wait)? {
+            let note = stop_note(state, id, "while waiting for memory")?;
+            state.update_job(id, |r| {
+                r.remove("mem_wait");
+                r.remove(gpuauto::WAIT_KEY);
+                r.set("state", "stopped");
+                r.set("ended", when::now());
+                r.set("note", note.clone());
+            })?;
+            remove_file(&state.env_path(id))?;
+            return Ok(());
+        }
         // before the GPU queue: never hold the GPU while waiting for memory
         let mem_wait = if is_on { Some((memcheck::StatedNeed(on::ON_MEM), memcheck::Reservation(on::ON_MEM))) } else { memcheck::wait_for_memory(state, ctx.be, ctx.probe, id, &rec, ctx.cfg.backfill, memcheck::SizeRule::of(ctx.cfg), &stopped, ctx.timing.mem_wait)? };
         let (stated, reserved) = match mem_wait {
@@ -799,7 +813,9 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
                 }
             }
         }
-        if diskfloor::low_for(ctx.cfg, &rec)?.is_none() {
+        // the CPU jobs may have grown during the other waits
+        let grown = gpuauto::applies(&rec) && gpuauto::block(state, ctx.be, id, ctx.cfg.gpu_auto_cpu_max)?.is_some();
+        if !grown && diskfloor::low_for(ctx.cfg, &rec)?.is_none() {
             break (stated, reserved, gpu_lock, claims);
         }
         drop(gpu_lock);
@@ -2050,6 +2066,101 @@ mod tests {
         assert!(f.rec(A).f64("ended").unwrap() <= f.rec(B).f64("started").unwrap(), "B started after A ended");
         // Waited for, not read once: a command another test is starting holds a copy of the lock from its fork to its exec.
         wait_until("the GPU lock released at the end", || FileLock::try_acquire(&f.state.gpu_lock_path()).unwrap().is_some());
+    }
+
+    /// A CPU job that is running and holds `bytes` by the reading the memory guard takes.
+    fn cpu_job(f: &Fx, id: &str, cg: &str, bytes: u64) {
+        f.submit(id, "true", json!({"state": "running", "cgroup": cg, "started": 1.0}));
+        f.fake.cg_held.lock().unwrap().insert(cg.to_string(), bytes);
+        f.fake.active.lock().unwrap().insert(id.to_string());
+        f.fake.live.lock().unwrap().get_or_insert_with(Default::default).insert(id.to_string());
+    }
+
+    const C: &str = "1217-120000-aa03";
+    const D: &str = "1217-120000-aa04";
+
+    fn auto_gpu() -> serde_json::Value {
+        json!({"gpu": true, "auto_started": true})
+    }
+
+    #[test]
+    fn gpu_auto_start_waits_while_cpu_jobs_hold_too_much_and_starts_when_it_drops() {
+        let f = std::sync::Arc::new(fx("exec_gpu_auto_mem"));
+        cpu_job(&f, B, "/cpu/b", 9 << 30);
+        cpu_job(&f, C, "/cpu/c", (9 << 30) + (1 << 28)); // together 18.25 GiB
+        f.submit(A, "echo gpu", auto_gpu());
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
+        wait_until("A waits or ran", || f.rec(A).str("mem_wait").is_some() || f.rec(A).state() == "done");
+        assert_eq!((f.rec(A).state(), f.rec(A).str("mem_wait")), ("waiting", Some("waits: running jobs hold 18.2 GB, a GPU run starts under 12.0 GB")));
+        // a CPU job registered later does not queue behind it
+        f.submit(D, "echo cpu", json!({"submitted": when::now() + 100.0}));
+        run(&f.ctx(), D, &Stop::default()).unwrap();
+        assert_eq!((f.rec(D).state(), f.rec(A).state()), ("done", "waiting"));
+        f.fake.cg_held.lock().unwrap().insert("/cpu/c".into(), 1 << 30); // 10 GiB together
+        t.join().unwrap();
+        let r = f.rec(A);
+        assert_eq!(r.state(), "done", "{}", r.to_text());
+        assert!(!r.contains("mem_wait") && !r.contains("gpu_auto_wait"), "{}", r.to_text());
+    }
+
+    #[test]
+    fn gpu_auto_start_waits_when_a_reading_fails() {
+        let f = std::sync::Arc::new(fx("exec_gpu_auto_unread"));
+        cpu_job(&f, B, "/cpu/b", 1 << 30);
+        f.fake.unreadable.lock().unwrap().insert("/cpu/b".into());
+        f.submit(A, "echo gpu", auto_gpu());
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
+        wait_until("A waits or ran", || f.rec(A).str("mem_wait").is_some() || f.rec(A).state() == "done");
+        assert_eq!(f.rec(A).state(), "waiting");
+        assert_eq!(f.rec(A).str("mem_wait"), Some(format!("waits: the memory running jobs hold cannot be read: {B}: /cpu/b: memory.stat is unreadable").as_str()));
+        f.fake.unreadable.lock().unwrap().clear();
+        t.join().unwrap();
+        assert_eq!(f.rec(A).state(), "done");
+    }
+
+    #[test]
+    fn gpu_auto_start_is_looked_at_again_after_the_wait_for_the_gpu() {
+        let f = std::sync::Arc::new(fx("exec_gpu_auto_again"));
+        *f.probe.0.lock().unwrap() = vec!["x, pid 1".into()];
+        cpu_job(&f, B, "/cpu/b", 1 << 30);
+        f.submit(A, "echo gpu", auto_gpu());
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
+        wait_until("A queued for the GPU", || f.rec(A).str("gpu_wait").is_some());
+        f.fake.cg_held.lock().unwrap().insert("/cpu/b".into(), 18 << 30);
+        f.probe.0.lock().unwrap().clear();
+        wait_until("A waits or ran", || f.rec(A).str("mem_wait").is_some() || f.rec(A).state() == "done");
+        assert_eq!(f.rec(A).state(), "waiting", "{}", f.rec(A).to_text());
+        wait_until("the GPU is not held while it waits", || FileLock::try_acquire(&f.state.gpu_lock_path()).unwrap().is_some());
+        f.fake.cg_held.lock().unwrap().insert("/cpu/b".into(), 1 << 30);
+        t.join().unwrap();
+        assert_eq!(f.rec(A).state(), "done");
+    }
+
+    #[test]
+    fn a_gpu_job_started_by_hand_is_not_held_back_by_cpu_memory() {
+        let f = fx("exec_gpu_hand");
+        cpu_job(&f, B, "/cpu/b", 18 << 30);
+        f.submit(A, "echo gpu", json!({"gpu": true}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        assert_eq!(f.rec(A).state(), "done");
+    }
+
+    #[test]
+    fn two_auto_started_gpu_jobs_run_in_turn() {
+        let f = std::sync::Arc::new(fx("exec_gpu_auto_turn"));
+        f.submit(A, "sleep 0.6", auto_gpu());
+        f.submit(B, "sleep 0.6", auto_gpu());
+        let threads: Vec<_> = [A, B].into_iter().map(|id| { let g = f.clone(); std::thread::spawn(move || run(&g.ctx(), id, &Stop::default()).unwrap()) }).collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let (a, b) = (f.rec(A), f.rec(B));
+        assert_eq!((a.state(), b.state()), ("done", "done"));
+        let (first, second) = if a.f64("started") <= b.f64("started") { (&a, &b) } else { (&b, &a) };
+        assert!(first.f64("ended").unwrap() <= second.f64("started").unwrap(), "{} {}", a.to_text(), b.to_text());
     }
 
     #[test]

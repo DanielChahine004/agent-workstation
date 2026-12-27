@@ -588,6 +588,9 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     if on_name.is_some() && p.flag("here") {
         return die("job run: --here and --on contradict: one keeps the job on this PC, the other runs it on a machine");
     }
+    if p.flag("auto_ok") && gpu && on_name.is_some() {
+        return die("job run: --auto-ok does not go with --gpu and --on: a GPU run on a shared machine starts only with your OK");
+    }
     // the machine's limits refuse the job here, before the retry guard and any ssh call
     let machine = match &on_name {
         Some(name) => {
@@ -611,9 +614,6 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         let Some(s) = eta_s else { return die("job run: --auto-ok needs an --eta (a run that may start by itself must say how long it takes)") };
         if s > AUTO_OK_MAX_ETA_S {
             return die("job run: --auto-ok is only for runs of 1 hour or less; this --eta is longer");
-        }
-        if gpu {
-            return die("job run: --auto-ok does not go with --gpu (a GPU run starts only with your OK)");
         }
     }
     let queue = p.flag("queue");

@@ -340,7 +340,7 @@ pub fn waiters_ahead<'a>(rec: &JobRecord, jobs: &'a [JobRecord]) -> Vec<&'a JobR
     let me = key(rec);
     let mut v: Vec<&JobRecord> = jobs
         .iter()
-        .filter(|j| j.get("mem_wait").is_some_and(|v| !v.is_null() && v.as_str() != Some("")) && j.is_live() && j.id() != rec.id() && order(&key(j), &me).is_lt())
+        .filter(|j| j.get("mem_wait").is_some_and(|v| !v.is_null() && v.as_str() != Some("")) && !j.contains(super::gpuauto::WAIT_KEY) && j.is_live() && j.id() != rec.id() && order(&key(j), &me).is_lt())
         .collect();
     v.sort_by(|a, b| order(&key(a), &key(b)));
     v
