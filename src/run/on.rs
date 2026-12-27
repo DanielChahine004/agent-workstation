@@ -1160,7 +1160,7 @@ fn run_dir_lines(m: &Machine, project: &str) -> String {
 /// The remote script is single-quoted for the PC's shell, so `$HOME` and `~` expand on the machine only.
 ///
 /// The command runs detached on the machine (its own session, `nohup`), writing its output to `D/log` and its exit code to `D/exit`,
-/// so a lost link leaves it running (the UTS VPN ends every link after 10 h, 20 Dec 2026). The ssh call only follows `D/log` until the
+/// so a lost link leaves it running (the university VPN ends every link after 10 h, 20 Dec 2026). The ssh call only follows `D/log` until the
 /// run ends and exits with its code. A run already started in `D` is followed, not started again: that is how `job reattach` works.
 /// A run that is gone without an exit-code file (killed, or the machine restarted) fails with that cause.
 pub fn remote_command(m: &Machine, code_dir: &str, project: &str, threads: u32, words: &[String], nice: u32, asks: &Asks) -> String {
