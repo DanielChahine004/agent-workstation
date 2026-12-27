@@ -41,6 +41,7 @@ fn obj_at<'a>(parent: &'a mut Json, key: &str) -> Result<&'a mut Json, String> {
 /// is removed (with one, Chrome starts the program with no dialog), and no password is offered or saved. (`excluded_schemes` does
 /// nothing in Chrome 159: measured, so it is not set.)
 pub fn prepare(profile: &Path) -> Result<(), String> {
+    refuse_links(profile)?;
     let dir = profile.join("Default");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let file = dir.join("Preferences");
@@ -60,13 +61,50 @@ pub fn prepare(profile: &Path) -> Result<(), String> {
     }
     set(&mut root, "credentials_enable_service", Json::Bool(false))?;
     set(obj_at(&mut root, "profile")?, "password_manager_enabled", Json::Bool(false))?;
+    write_new(&file, root.write().as_bytes()).map_err(|e| format!("cannot write {}: {e}", file.display()))
+}
+
+/// The names below the profile folder that the helper writes through: each component of the way, and the temporary file.
+const WRITTEN: &[&str] = &["Default", "Default/Preferences", "Default/Preferences.new"];
+
+/// Refuses the profile folder, or any name the helper writes through (`WRITTEN`), if it is a link of any kind (symbolic link, junction, any
+/// reparse point). Called before any write: a link would send the write to another folder (spec fix 6, 6a.4). A name that is not there is fine.
+fn refuse_links(profile: &Path) -> Result<(), String> {
+    let check = |p: &Path, shown: &str| -> Result<(), String> {
+        match std::fs::symlink_metadata(p) {
+            Ok(m) if is_link(&m) => Err(format!("the profile was not written: {shown} is a link, not followed")),
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("the profile was not written: {shown} ({:?})", e.kind())),
+        }
+    };
+    check(profile, "the profile folder")?;
+    for rel in WRITTEN {
+        check(&rel.split('/').fold(profile.to_path_buf(), |a, s| a.join(s)), rel)?;
+    }
+    Ok(())
+}
+
+/// Writes `file` through a new temporary file (`<file>.new`) that is made fresh (it fails if the name exists: a link there is never written
+/// through; a stale regular file is removed first) and is moved over `file`.
+fn write_new(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
     let tmp = file.with_extension("new");
-    std::fs::write(&tmp, root.write()).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &file).map_err(|e| format!("cannot replace {}: {e}", file.display()))
+    match std::fs::symlink_metadata(&tmp) {
+        Ok(m) if is_link(&m) => return Err(std::io::Error::other("the temporary file is a link")),
+        Ok(_) => std::fs::remove_file(&tmp)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    f.write_all(bytes)?;
+    drop(f);
+    std::fs::rename(&tmp, file)
 }
 
 /// Cuts `Preferences` down to what the helper itself set: Chrome fills it with the sites it saw (engagement, zoom, content settings).
 fn scrub_preferences(profile: &Path) -> Result<(), String> {
+    refuse_links(profile).map_err(|e| e.replace("the profile was not written: ", ""))?;
     let file = profile.join("Default").join("Preferences");
     let text = match std::fs::read_to_string(&file) {
         Ok(t) => t,
@@ -81,9 +119,7 @@ fn scrub_preferences(profile: &Path) -> Result<(), String> {
     if let Some(v) = root.get("profile").and_then(|p| p.get("password_manager_enabled")) {
         set(obj_at(&mut keep, "profile")?, "password_manager_enabled", v.clone())?;
     }
-    let tmp = file.with_extension("new");
-    std::fs::write(&tmp, keep.write()).map_err(|e| format!("Default/Preferences ({:?})", e.kind()))?;
-    std::fs::rename(&tmp, &file).map_err(|e| format!("Default/Preferences ({:?})", e.kind()))
+    write_new(&file, keep.write().as_bytes()).map_err(|e| format!("Default/Preferences ({:?})", e.kind()))
 }
 
 fn is_kept(rel: &str) -> bool {
@@ -359,6 +395,43 @@ mod tests {
             assert!(e.contains("link, not followed") || e.contains("is a link"), "{place}: {e}");
             assert!(outside.join("precious.txt").exists(), "{place}: the link was followed");
             assert_eq!(std::fs::read_to_string(outside.join("precious.txt")).unwrap(), "do not delete");
+        }
+    }
+
+    fn link_dir(at: &Path, target: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, at).unwrap();
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("cmd").args(["/C", "mklink", "/J", at.to_str().unwrap(), target.to_str().unwrap()]).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        }
+    }
+
+    /// Spec fix 6, 6a.4: the links are looked for before any write. With `Default` linked to another folder, neither `prepare` nor `wipe`
+    /// touches that folder's `Preferences`; and a linked `Preferences.new` is not written through (unix: a symlink; Windows has junctions for folders only).
+    #[test]
+    fn nothing_is_written_through_a_link() {
+        let outside = scratch("wlink-outside");
+        mk(&outside, "Preferences", r#"{"theirs":1}"#);
+        let d = scratch("wlink-default");
+        link_dir(&d.join("Default"), &outside);
+        let e = prepare(&d).unwrap_err();
+        assert!(e.contains("is a link"), "{e}");
+        let e = wipe(&d).unwrap_err();
+        assert!(e.contains("link"), "{e}");
+        assert_eq!(std::fs::read_to_string(outside.join("Preferences")).unwrap(), r#"{"theirs":1}"#, "the other folder's file was written");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "nothing was added to the other folder");
+        #[cfg(unix)]
+        {
+            let target = scratch("wlink-target");
+            mk(&target, "t.txt", "precious");
+            let d = scratch("wlink-new");
+            mk(&d, "Default/Preferences", "{}");
+            std::os::unix::fs::symlink(target.join("t.txt"), d.join("Default").join("Preferences.new")).unwrap();
+            assert!(prepare(&d).unwrap_err().contains("is a link"));
+            assert!(wipe(&d).unwrap_err().contains("link"));
+            assert_eq!(std::fs::read_to_string(target.join("t.txt")).unwrap(), "precious");
         }
     }
 

@@ -69,6 +69,8 @@ pub const POLL_MS: u64 = 500;
 pub const TOKEN_MIN_LEN: usize = 16;
 /// The longest text stored in the state file or the record, in characters.
 pub const MAX_TEXT: usize = 200;
+/// The longest `do` text (what the user is to do, a fixed text of the helper's own).
+pub const MAX_DO_TEXT: usize = 400;
 /// The longest hand-off link, in bytes.
 /// A run started this recently whose worker still lives is taken as busy even if the lock is not yet held (the worker is starting).
 pub const START_WINDOW: i64 = 30;
@@ -80,7 +82,34 @@ pub const LOCAL_PAGES: bool = cfg!(any(test, feature = "test-pages"));
 /// The text shown when the page asks for a password.
 /// What the state tells the user when the VPN page held a frame from another site (or a sandboxed one): the helper will not reconnect it.
 pub const FRAME_DO: &str = "The VPN page embeds a frame from another site; this helper will not reconnect it. Use the VPN client.";
-pub const SIGN_IN_DO: &str = "sign in at the PC: the VPN page asked for a password";
+pub const SIGN_IN_DO: &str = "Sign in in the helper's Chrome window on the PC (in person or through Chrome Remote Desktop on your phone). The remote view may drop when the VPN connects; the dashboard shows the result. If Chrome asks \"Open ...?\", press Cancel; never tick \"always allow\".";
+
+/// What the PC's screen session is, read from Windows' session state (never guessed from a timeout).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    /// Active and unlocked: Chrome can be started and driven.
+    Usable,
+    /// Active but locked: the user unlocks it in Chrome Remote Desktop first.
+    Locked,
+    /// Not the active session (disconnected, a service session, none).
+    Gone,
+}
+
+/// The fixed texts of the two screen faults (status `error`).
+pub const SCREEN_LOCKED: &str = "The PC is locked: unlock it in Chrome Remote Desktop first.";
+pub const SCREEN_GONE: &str = "the PC's screen session is not available";
+
+/// Decides the screen from Windows' own numbers: the helper's session id (0 is the services session), its connect state (`WTSActive` is 0)
+/// and its lock flag (`WTS_SESSIONSTATE_LOCK` is 0, `WTS_SESSIONSTATE_UNLOCK` is 1, anything else is unknown).
+pub fn screen_of(own_session: u32, connect_state: i32, lock_flag: i32) -> Screen {
+    if own_session == 0 || connect_state != 0 {
+        Screen::Gone
+    } else if lock_flag == 0 {
+        Screen::Locked
+    } else {
+        Screen::Usable
+    }
+}
 
 /// Cuts a text to `MAX_TEXT` characters.
 pub fn cap(s: &str) -> String {
@@ -101,9 +130,8 @@ pub enum State {
 }
 
 impl State {
-    /// States of a run whose worker is alive: `running`, and `sign_in_needed` (the worker waits for the user). With the run lock free, a
-    /// state that has a worker has lost it.
-    pub fn has_worker(self) -> bool {
+    /// States that had a worker before the `waiting` field existed.
+    fn has_worker(self) -> bool {
         matches!(self, State::Running | State::SignInNeeded)
     }
 
@@ -162,12 +190,16 @@ pub struct Status {
     pub error: Option<String>,
     pub do_: Option<String>,
     pub run: u64,
+    /// The run's worker is alive and the state may still change (`running`, or `sign_in_needed` while the worker waits for the user). A
+    /// `sign_in_needed` that is final (the run's time ended, or the user closed Chrome) has this false: with the run lock free, a waiting
+    /// state has lost its worker, a final one has not.
+    pub waiting: bool,
 }
 
 impl Status {
     /// No run yet (no state file).
     pub fn idle() -> Status {
-        Status { state: State::Idle, step: None, since: 0, handed_over_at: None, ends_at: None, error: None, do_: None, run: 0 }
+        Status { state: State::Idle, step: None, since: 0, handed_over_at: None, ends_at: None, error: None, do_: None, run: 0, waiting: false }
     }
 
     pub fn to_json(&self) -> Json {
@@ -192,8 +224,15 @@ impl Status {
             ("handed_over_at".into(), opt_i(self.handed_over_at)),
             ("ends_at".into(), opt_i(self.ends_at)),
             ("error".into(), opt_s(&self.error)),
-            ("do".into(), opt_s(&self.do_)),
+            (
+                "do".into(),
+                match &self.do_ {
+                    Some(s) => Json::str(&s.chars().take(MAX_DO_TEXT).collect::<String>()),
+                    None => Json::Null,
+                },
+            ),
             ("run".into(), Json::int(self.run as i64)),
+            ("waiting".into(), Json::Bool(self.waiting)),
         ])
     }
 
@@ -225,7 +264,12 @@ impl Status {
         if run < 0 {
             return Err("field \"run\" is negative".into());
         }
-        Ok(Status { state, step, since, handed_over_at: opt_i("handed_over_at")?, ends_at: opt_i("ends_at")?, error: opt_s("error")?, do_: opt_s("do")?, run: run as u64 })
+        // fallback: a state file of an older helper has no such field; there a `running` or `sign_in_needed` state had a worker, as before
+        let waiting = match j.get("waiting") {
+            Some(w) => w.as_bool().ok_or("field \"waiting\" is not true or false")?,
+            None => state.has_worker(),
+        };
+        Ok(Status { state, step, since, handed_over_at: opt_i("handed_over_at")?, ends_at: opt_i("ends_at")?, error: opt_s("error")?, do_: opt_s("do")?, run: run as u64, waiting })
     }
 
     pub fn line(&self) -> String {
@@ -560,6 +604,8 @@ pub trait Browser {
     fn lost_contexts(&self) -> u32;
     /// How many large events (that no rule could need) were dropped unread.
     fn dropped_events(&self) -> u32;
+    /// What the run saw, as counts only (links before button 1 and from frames, other schemes, downloads, frames from other sites).
+    fn counts(&self) -> crate::cdp::Counts;
     /// Tells the browser which origin is the portal's and which ones the main frame may be on besides it (the sign-in origins).
     fn know_origins(&mut self, portal: &str, allowed: &[String]) -> Result<(), String>;
     /// From now on a main-frame commit off those origins, or on `about:`, `blob:` or `data:`, is a fault (read from Chrome's ordered events).
@@ -568,12 +614,17 @@ pub trait Browser {
     fn stray(&mut self) -> Result<Option<String>, String>;
     /// Drops the links seen so far.
     fn forget_navigations(&mut self) -> Result<(), String>;
+    /// Whether a link of a listed scheme has been asked for since the links were last dropped (read before button 1, it is a link that
+    /// came before the button was pressed).
+    fn early_link(&mut self) -> Result<bool, String>;
     /// The first link to the hand-off scheme that the main frame asked for (by a navigation, a redirect, or a window it opened) while its
     /// committed document was on `origin`: judged by that document at the time of the link in Chrome's event stream, not by where the page
     /// is now. Taken once. Chrome's own navigation to it is cancelled.
     fn handoff_url(&mut self, origin: &str) -> Result<Option<Caught>, String>;
     /// For each main document from button 1 on (the current one last), the kind of each of its frames.
     fn frame_report(&mut self) -> Result<Vec<Vec<FrameKind>>, String>;
+    /// The browser's cookies as counts (session-only, and the days left of each dated one); no name, value or domain. `now`: Unix seconds.
+    fn cookie_report(&mut self, now: i64) -> Result<crate::cdp::CookieReport, String>;
     /// Whether a certificate error was seen on any load.
     fn security_fault(&mut self) -> Result<bool, String>;
     /// Closes Chrome, waits for it to end, ends the process the helper started if it does not (also when `Browser.close` is not answered).
@@ -640,6 +691,8 @@ pub trait VpnPlatform {
     fn wait_run_lock(&mut self, secs: u64) -> Result<(), String>;
     /// Starts `vpn run` detached (no console window, no inherited handles); returns its process id.
     fn spawn_worker(&mut self, mode: Mode) -> Result<u32, String>;
+    /// The state of the session the helper runs in (Windows' session state, read only).
+    fn screen(&mut self) -> Result<Screen, String>;
     /// Whether Windows has a handler registered for this URL scheme.
     fn scheme_registered(&mut self, scheme: &str) -> Result<bool, String>;
     /// Starts Chrome on the profile folder; returns the page and Chrome's process id. `left_secs` is what is left of the run's time: the
@@ -719,6 +772,10 @@ fn write_marker(dirs: &Dirs, pid: u32) -> Result<(), String> {
     std::fs::rename(&tmp, dirs.marker()).map_err(|e| format!("cannot replace {}: {e}", dirs.marker().display()))
 }
 
+/// How often, and how far apart, the wipe of a failed start's profile is tried again.
+const MARKER_WIPE_TRIES: u32 = 20;
+const MARKER_WIPE_STEP_MS: u64 = 500;
+
 /// With the run lock held: if a run left its marker and its Chrome is gone, scrubs the profile and removes the marker. A Chrome that
 /// still runs is left (the marker stays). An error says what could not be scrubbed.
 fn scrub_marked_locked<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<(), String> {
@@ -726,7 +783,19 @@ fn scrub_marked_locked<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<(), Str
     if pid != 0 && v.pid_alive(pid)? {
         return Ok(());
     }
-    profile::wipe(&dirs.profile())?;
+    // a Chrome that failed to start was ended by its handle; its helper processes follow within moments and hold files till then
+    let mut tries = 0;
+    loop {
+        match profile::wipe(&dirs.profile()) {
+            Ok(()) => break,
+            Err(e) if pid == 0 && tries < MARKER_WIPE_TRIES => {
+                let _ = e; // fallback: the files are tried again, the error is raised if they stay held
+                tries += 1;
+                v.sleep_ms(MARKER_WIPE_STEP_MS);
+            }
+            Err(e) => return Err(e),
+        }
+    }
     std::fs::remove_file(dirs.marker()).map_err(|e| format!("cannot remove {}: {e}", dirs.marker().display()))
 }
 
@@ -746,7 +815,7 @@ fn scrub_if_marked<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<(), String>
 pub fn status<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<Status, String> {
     scrub_if_marked(v, dirs)?;
     let s = read_state(dirs)?.unwrap_or_else(Status::idle); // fallback: no state file means no run yet, which is idle
-    if !s.state.has_worker() {
+    if !s.waiting {
         return Ok(s);
     }
     if !v.try_run_lock()? {
@@ -760,7 +829,7 @@ pub fn status<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<Status, String> 
 
 fn status_locked<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<Status, String> {
     let s = read_state(dirs)?.unwrap_or_else(Status::idle); // fallback: no state file means no run yet, which is idle
-    if !s.state.has_worker() {
+    if !s.waiting {
         return Ok(s);
     }
     let wall = v.wall();
@@ -783,7 +852,7 @@ fn worker_is_starting<V: VpnPlatform>(v: &mut V, last: Option<Gap>, prior: &Stat
 
 /// The run whose worker is gone is `failed`, in the state file and the record.
 fn mark_worker_gone(dirs: &Dirs, rec: &mut Record, prior: &Status, wall: UnixSecs) -> Result<Status, String> {
-    let f = Status { state: State::Failed, step: prior.step, since: wall, handed_over_at: None, ends_at: None, error: Some("the worker ended without finishing".into()), do_: None, run: prior.run };
+    let f = Status { state: State::Failed, step: prior.step, since: wall, handed_over_at: None, ends_at: None, error: Some("the worker ended without finishing".into()), do_: None, run: prior.run, waiting: false };
     write_state(dirs, &f)?;
     note(rec, wall, &format!("VPN run {} failed: the worker ended without finishing", prior.run))?;
     Ok(f)
@@ -908,7 +977,7 @@ pub fn check_token(dirs: &Dirs, given: &str, wall: UnixSecs) -> Result<(), Strin
 /// A refused start prints its refusal and writes no state: the state file keeps telling the truth about the run it describes.
 fn refuse(prior: &Status, wall: UnixSecs, why: String, rec: &mut Record) -> Result<Outcome, String> {
     note(rec, wall, &format!("VPN start refused: {why}"))?;
-    let s = Status { state: State::Refused, step: None, since: wall, handed_over_at: None, ends_at: None, error: Some(why), do_: None, run: prior.run };
+    let s = Status { state: State::Refused, step: None, since: wall, handed_over_at: None, ends_at: None, error: Some(why), do_: None, run: prior.run, waiting: false };
     Ok(Outcome { code: 3, status: s })
 }
 
@@ -941,7 +1010,7 @@ fn start_mode<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str, mode: Mode) -
         Err(e) => {
             // fallback: a start that cannot go on says why in the status line and exits 5; the state file is written when it can be
             let prior = read_state(dirs).unwrap_or(None).unwrap_or_else(Status::idle);
-            Outcome { code: 5, status: Status { state: State::Failed, step: Some(Step::Open), since: v.wall(), handed_over_at: None, ends_at: None, error: Some(cap(&e)), do_: None, run: prior.run } }
+            Outcome { code: 5, status: Status { state: State::Failed, step: Some(Step::Open), since: v.wall(), handed_over_at: None, ends_at: None, error: Some(cap(&e)), do_: None, run: prior.run, waiting: false } }
         }
     }
 }
@@ -981,7 +1050,7 @@ fn start_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str, mode: Mode) 
     prior = state_for_start(dirs, v.wall(), &mut rec)?;
     let last = read_gap(dirs)?;
     scrub_marked_locked(v, dirs)?;
-    if prior.state.has_worker() {
+    if prior.waiting {
         // the lock is free, so no worker holds it: either one is just starting, or the one of this run is gone
         if worker_is_starting(v, last, &prior, wall)? {
             return Ok(Outcome { code: 0, status: prior });
@@ -999,7 +1068,7 @@ fn start_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str, mode: Mode) 
         }
     }
     let run = prior.run + 1;
-    let s = Status { state: State::Running, step: Some(Step::Open), since: wall, handed_over_at: None, ends_at: None, error: None, do_: None, run };
+    let s = Status { state: State::Running, step: Some(Step::Open), since: wall, handed_over_at: None, ends_at: None, error: None, do_: None, run, waiting: true };
     // the record first: a run that cannot be recorded does not start
     match mode {
         Mode::Start => note(&mut rec, wall, &format!("VPN sign-in started (run {run})"))?,
@@ -1014,7 +1083,7 @@ fn start_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str, mode: Mode) 
         }
         Err(e) => {
             let why = cap(&format!("cannot start the worker: {e}"));
-            let f = Status { state: State::Failed, step: Some(Step::Open), since: v.wall(), error: Some(why.clone()), ..s };
+            let f = Status { state: State::Failed, step: Some(Step::Open), since: v.wall(), error: Some(why.clone()), waiting: false, ..s };
             write_state(dirs, &f)?;
             note(&mut rec, f.since, &format!("VPN failed at step open: {why}"))?;
             Ok(Outcome { code: 5, status: f })
@@ -1026,17 +1095,19 @@ fn too_soon(prior: Status, n: i64) -> Outcome {
     Outcome { code: 4, status: Status { error: Some(format!("next start allowed in {n} s")), ..prior } }
 }
 
+/// The page asked for the VPN client's link before the first button was pressed: the link is refused, and the wait stays (the user's
+/// phone may have been asked).
+const EARLY_LINK: &str = "the link came before the button was pressed";
+
 /// How a run ended before it was handed over. The text is fixed (or Chrome's own code), never the page's.
 struct Fail {
     step: Step,
     error: String,
-    /// The run leaves no 10 minute wait (see `gap_verdict`): nothing was asked of the user's phone that a new start would repeat.
-    clears_wait: bool,
 }
 
 impl Fail {
     fn at(step: Step, error: impl AsRef<str>) -> Fail {
-        Fail { step, error: cap(error.as_ref()), clears_wait: false }
+        Fail { step, error: cap(error.as_ref()) }
     }
 }
 
@@ -1077,7 +1148,13 @@ impl<V: VpnPlatform> Run<'_, V> {
     fn put(&mut self, state: State, step: Option<Step>, error: Option<String>, do_: Option<String>, handed_over_at: Option<UnixSecs>) -> Result<(), String> {
         let since = self.v.wall();
         let ends_at = handed_over_at.map(|c| c + SESSION_SECS);
-        write_state(self.dirs, &Status { state, step, since, handed_over_at, ends_at, error: error.map(|e| cap(&e)), do_, run: self.run })
+        write_state(self.dirs, &Status { state, step, since, handed_over_at, ends_at, error: error.map(|e| cap(&e)), do_, run: self.run, waiting: state == State::Running })
+    }
+
+    /// The `sign_in_needed` state: `waiting` while the worker waits for the user, not once the run is over.
+    fn put_sign_in(&mut self, step: Step, error: Option<String>, waiting: bool) -> Result<(), String> {
+        let since = self.v.wall();
+        write_state(self.dirs, &Status { state: State::SignInNeeded, step: Some(step), since, handed_over_at: None, ends_at: None, error: error.map(|e| cap(&e)), do_: Some(SIGN_IN_DO.into()), run: self.run, waiting })
     }
 
     fn enter(&mut self, step: Step, line: &str) -> Result<(), String> {
@@ -1130,8 +1207,21 @@ impl<V: VpnPlatform> Run<'_, V> {
         }));
         write_state(self.dirs, &s)
     }
-    fn tally(&self, lost: u32, dropped: u32) -> String {
+    fn tally(&self, b: &impl Browser) -> String {
+        let (lost, dropped, c) = (b.lost_contexts(), b.dropped_events(), b.counts());
         let mut parts = Vec::new();
+        for (n, what) in [
+            (c.links_before_button_1, "links before button 1"),
+            (c.links_from_frames, "links from a frame"),
+            (c.other_schemes, "other schemes"),
+            (c.downloads, "downloads refused"),
+            (c.cross_site_frames_portal, "cross-site frames on the VPN page"),
+            (c.cross_site_frames_signin, "cross-site frames on a sign-in page"),
+        ] {
+            if n != 0 {
+                parts.push(format!("{n} {what}"));
+            }
+        }
         if lost != 0 || self.repeats != 0 {
             parts.push(format!("the page changed under {lost} looks or presses; {} presses were repeated", self.repeats));
         }
@@ -1144,10 +1234,10 @@ impl<V: VpnPlatform> Run<'_, V> {
         format!(" ({})", parts.join("; "))
     }
 
-    /// More than `MAX_LOST` lost contexts end the run; it leaves no wait, since nothing came of it for the user to approve again.
+    /// More than `MAX_LOST` lost contexts end the run. The 10 minute wait stays: the page was shown and may have asked the user's phone.
     fn check_lost<B: Browser>(&self, b: &B) -> Result<(), Fail> {
         if b.lost_contexts() > MAX_LOST {
-            return Err(Fail { step: self.step, error: format!("the page changed under the helper more than {MAX_LOST} times"), clears_wait: true });
+            return Err(Fail::at(self.step, format!("the page changed under the helper more than {MAX_LOST} times")));
         }
         Ok(())
     }
@@ -1167,6 +1257,9 @@ impl<V: VpnPlatform> Run<'_, V> {
             }
             if b.security_fault().map_err(fail)? {
                 return Err(Fail::at(step, "a certificate error stopped the run"));
+            }
+            if !self.after_button1 && b.early_link().map_err(fail)? {
+                return Err(Fail::at(step, EARLY_LINK));
             }
             let look = b.page_look().map_err(fail)?;
             self.signing_in = look.password;
@@ -1192,7 +1285,7 @@ impl<V: VpnPlatform> Run<'_, V> {
                 // a sign-in origin: the user types the password at the PC; nothing is pressed or typed here, and the run goes on watching
                 if !self.seen_password {
                     self.seen_password = true;
-                    self.put(State::SignInNeeded, Some(step), None, Some(SIGN_IN_DO.into()), None).map_err(fail)?;
+                    self.put_sign_in(step, None, true).map_err(fail)?;
                     self.say("VPN sign-in needed at the PC: a sign-in site asked for a password; the run waits for it").map_err(fail)?;
                 }
             }
@@ -1321,8 +1414,9 @@ impl<V: VpnPlatform> Run<'_, V> {
             }
         };
         let frames = b.frame_report().map_err(io)?;
-        write_atomic(&self.dirs.shape(), &format!("{}\n", sh.to_json(handler.as_ref().map(|(h, s)| (h, *s)), &frames))).map_err(io)?;
-        let tally = self.tally(b.lost_contexts(), b.dropped_events());
+        let kept = shape::Kept { password_asked: self.seen_password, cookies: b.cookie_report(self.v.wall()).map_err(io)? };
+        write_atomic(&self.dirs.shape(), &format!("{}\n", sh.to_json(handler.as_ref().map(|(h, s)| (h, *s)), &frames, &b.counts(), &kept))).map_err(io)?;
+        let tally = self.tally(b);
         self.put(State::Inspected, None, None, Some(cap(&format!("shape written to {}: {}", self.dirs.shape().display(), shape::READ_FIRST))), None).map_err(io)?;
         self.say(&format!("VPN link shape written ({}){tally}", sh.counts())).map_err(io)?;
         Ok(())
@@ -1356,7 +1450,10 @@ impl<V: Opener> Run<'_, V> {
             Err(e) if e == OPEN_TIMEOUT => {
                 // Windows may have opened the client after the call gave up: the link is handed over as far as anyone can tell
                 let line = format!("VPN client link ({}://{host}) handed to Windows; Windows did not answer in time, so the client may have been opened", cfg.handoff_scheme);
-                self.record_handover(at_open, Some(MAYBE_OPENED), &line)?;
+                if !self.record_handover(at_open, Some(MAYBE_OPENED), &line)? {
+                    // the record line could not be written: the state says so beside the note that the client may have been opened
+                    self.put(State::HandedOver, None, Some(format!("{MAYBE_OPENED}; the record could not be written")), None, Some(at_open)).map_err(io(Step::Client))?;
+                }
                 return Ok(());
             }
             Err(e) => return Err(Fail::at(Step::Client, e)),
@@ -1365,7 +1462,7 @@ impl<V: Opener> Run<'_, V> {
         // From here Windows has the link. The state says so first (three tries); whatever goes wrong after (the record, the check) is a
         // note on a handed_over state, never a failure of it.
         let at = self.v.wall();
-        let tally = self.tally(b.lost_contexts(), b.dropped_events());
+        let tally = self.tally(b);
         let mut problem: Option<&str> = None;
         if !self.record_handover(at, None, &format!("VPN client link ({}://{host}) handed to Windows{tally}", cfg.handoff_scheme))? {
             problem = Some("the record could not be written");
@@ -1525,6 +1622,15 @@ where
     if let Err(e) = write_marker(dirs, 0) {
         return finish_failed(&mut run, Fail::at(Step::Open, e), None::<&mut V::B>);
     }
+    if !cfg.headless {
+        // a locked or gone screen is read from the session state, before Chrome starts (a headed Chrome cannot be shown or driven there)
+        match run.v.screen() {
+            Ok(Screen::Usable) => {}
+            Ok(Screen::Locked) => return finish_failed(&mut run, Fail::at(Step::Open, SCREEN_LOCKED), None::<&mut V::B>),
+            Ok(Screen::Gone) => return finish_failed(&mut run, Fail::at(Step::Open, SCREEN_GONE), None::<&mut V::B>),
+            Err(e) => return finish_failed(&mut run, Fail::at(Step::Open, format!("the session state cannot be read: {e}")), None::<&mut V::B>),
+        }
+    }
     let left = run.left_secs();
     let (mut browser, pid) = match run.v.launch_chrome(&cfg, &dirs.profile(), left) {
         Ok(x) => x,
@@ -1547,8 +1653,8 @@ where
             Err(f) => finish_failed(&mut run, f, Some(&mut browser)),
         },
         Ok(Reached::SignIn(step)) => {
-            run.put(State::SignInNeeded, Some(step), None, Some(SIGN_IN_DO.into()), None)?;
-            let tally = run.tally(browser.lost_contexts(), browser.dropped_events());
+            run.put_sign_in(step, None, true)?;
+            let tally = run.tally(&browser);
             run.say(&format!("VPN sign-in needed at the PC: the VPN page asked for a password{tally}; Chrome is left open until the run's time ends"))?;
             // Chrome ends when its pipe closes: the worker stays until the user closes Chrome, or the run's time ends (then Chrome is closed)
             let left = run.left_secs();
@@ -1560,6 +1666,8 @@ where
                 }
             }
             run.wipe(&mut browser)?;
+            // the run is over: the state stays `sign_in_needed`, no longer waiting (a later status must not take it for a lost worker)
+            run.put_sign_in(step, None, false)?;
             Ok(0)
         }
         Err(f) => finish_failed(&mut run, f, Some(&mut browser)),
@@ -1568,21 +1676,16 @@ where
 
 fn finish_failed<V: VpnPlatform>(run: &mut Run<'_, V>, f: Fail, browser: Option<&mut impl Browser>) -> Result<i32, String> {
     let tally = match browser.as_ref() {
-        Some(b) => run.tally(b.lost_contexts(), b.dropped_events()),
+        Some(b) => run.tally(&**b),
         None => String::new(), // fallback: Chrome never started, so nothing was lost under it
     };
     if run.signing_in {
         // a password is asked for now: the state says so, whatever ended the run
-        run.put(State::SignInNeeded, Some(f.step), Some(f.error.clone()), Some(SIGN_IN_DO.into()), None)?;
+        run.put_sign_in(f.step, Some(f.error.clone()), false)?;
     } else {
         // a frame from another site (or a sandboxed one) on the VPN page: the user is told what to do instead
         let do_ = (f.error == crate::cdp::FAULT_FOREIGN).then(|| FRAME_DO.to_string());
         run.put(State::Failed, Some(f.step), Some(f.error.clone()), do_, None)?;
-    }
-    if f.clears_wait {
-        if let Some(g) = read_gap(run.dirs)? {
-            write_gap(run.dirs, &Gap { reached_okta: false, ..g })?;
-        }
     }
     run.say(&format!("VPN failed at step {}: {}{tally}", f.step.name(), f.error))?;
     if let Some(b) = browser {
@@ -1598,7 +1701,7 @@ fn finish_failed<V: VpnPlatform>(run: &mut Run<'_, V>, f: Fail, browser: Option<
 /// After a panic in the worker: the state says failed, so the next start is not left waiting on a run that is gone.
 pub fn record_panic(dirs: &Dirs, wall: UnixSecs, why: &str) -> Result<(), String> {
     let prior = read_state(dirs)?.unwrap_or_else(Status::idle); // fallback: a panic with no readable state still writes a failed one, with run 0
-    write_state(dirs, &Status { state: State::Failed, step: prior.step, since: wall, handed_over_at: None, ends_at: None, error: Some(format!("the worker stopped after an internal error ({})", cap(why))), do_: None, run: prior.run })
+    write_state(dirs, &Status { state: State::Failed, step: prior.step, since: wall, handed_over_at: None, ends_at: None, error: Some(format!("the worker stopped after an internal error ({})", cap(why))), do_: None, run: prior.run, waiting: false })
 }
 
 #[cfg(test)]
@@ -1616,6 +1719,8 @@ mod tests {
 
     /// What the fake page shows, by the fake clock's second.
     struct Page {
+        /// The answer of `Storage.getCookies` the fake gives.
+        cookies: Option<Json>,
         password_at: Option<u64>,
         /// The password field is gone from this second (the sign-in was done).
         password_until: Option<u64>,
@@ -1637,6 +1742,8 @@ mod tests {
         moves_to: Option<(u64, String)>,
         /// The link was asked for from the portal's document and is kept in Chrome's events, whatever the page shows afterwards.
         link_sticks: bool,
+        /// The page asked for the link by itself from this second, with no button pressed.
+        early_link_at: Option<u64>,
         cert_error_at: Option<u64>,
         /// From this second Chrome's events show a fault (a second window, a commit off the sites), as this fixed text.
         stray_at: Option<(u64, String)>,
@@ -1662,6 +1769,7 @@ mod tests {
     impl Default for Page {
         fn default() -> Page {
             Page {
+                cookies: None,
                 password_at: None,
                 button1_at: Some(1),
                 button2_at: Some(2),
@@ -1672,6 +1780,7 @@ mod tests {
                 origin: PORTAL.into(),
                 moves_to: None,
                 link_sticks: false,
+                early_link_at: None,
                 password_until: None,
                 cert_error_at: None,
                 stray_at: None,
@@ -1765,6 +1874,12 @@ mod tests {
         fn dropped_events(&self) -> u32 {
             0
         }
+        fn cookie_report(&mut self, now: i64) -> Result<crate::cdp::CookieReport, String> {
+            Ok(self.page.borrow().cookies.clone().map_or_else(Default::default, |c| crate::cdp::cookie_report(&c, now, PORTAL, &[SIGNIN.to_string()])))
+        }
+        fn counts(&self) -> crate::cdp::Counts {
+            crate::cdp::Counts { links_before_button_1: u32::from(self.page.borrow().early_link_at.is_some_and(|a| self.t.get() >= a)), ..Default::default() }
+        }
         fn lost_contexts(&self) -> u32 {
             self.page.borrow().lost
         }
@@ -1783,6 +1898,10 @@ mod tests {
         }
         fn forget_navigations(&mut self) -> Result<(), String> {
             Ok(())
+        }
+        fn early_link(&mut self) -> Result<bool, String> {
+            let p = self.page.borrow();
+            Ok(p.early_link_at.is_some_and(|a| self.t.get() >= a))
         }
         fn handoff_url(&mut self, origin: &str) -> Result<Option<Caught>, String> {
             let p = self.page.borrow();
@@ -1828,6 +1947,8 @@ mod tests {
         spawned: u32,
         spawn_fails: bool,
         chrome_fails: bool,
+        /// The session state the fake reports.
+        screen: Screen,
         /// Runs with the profile folder when Chrome is launched: what the page leaves in it.
         on_launch: Option<LaunchHook>,
         registered: bool,
@@ -1865,6 +1986,7 @@ mod tests {
                 spawned: 0,
                 spawn_fails: false,
                 chrome_fails: false,
+                screen: Screen::Usable,
                 on_launch: None,
                 registered: true,
                 alive: Vec::new(),
@@ -1923,6 +2045,9 @@ mod tests {
         }
         fn scheme_registered(&mut self, _: &str) -> Result<bool, String> {
             Ok(self.registered)
+        }
+        fn screen(&mut self) -> Result<Screen, String> {
+            Ok(self.screen)
         }
         fn release_run_lock(&mut self) {}
         fn launch_chrome(&mut self, _: &Config, profile: &Path, left_secs: u64) -> Result<(FakeB, u32), String> {
@@ -2132,7 +2257,7 @@ mod tests {
         assert_eq!(do_start(&mut f, &d).code, 0);
         let g = read_gap(&d).unwrap().unwrap();
         write_gap(&d, &Gap { reached_okta: true, ..g }).unwrap();
-        write_state(&d, &Status { state: State::HandedOver, step: None, since: f.wall(), handed_over_at: Some(f.wall()), ends_at: Some(f.wall() + 36000), error: None, do_: None, run: 1 }).unwrap();
+        write_state(&d, &Status { state: State::HandedOver, step: None, since: f.wall(), handed_over_at: Some(f.wall()), ends_at: Some(f.wall() + 36000), error: None, do_: None, run: 1, waiting: false }).unwrap();
         let before = std::fs::read(d.state()).unwrap();
         f.wall.set(f.wall() + 100);
         let o = do_start(&mut f, &d);
@@ -2144,6 +2269,77 @@ mod tests {
         assert_eq!(do_start(&mut f, &d).code, 4);
         f.wall.set(f.wall() + 1);
         assert_eq!(do_start(&mut f, &d).code, 0);
+    }
+
+    /// Away 2: the session state decides (Windows' own numbers), never a timeout.
+    #[test]
+    fn the_screen_is_read_from_the_session_state() {
+        assert_eq!(screen_of(2, 0, 1), Screen::Usable, "active, unlocked");
+        assert_eq!(screen_of(2, 0, 0), Screen::Locked, "active, locked");
+        assert_eq!(screen_of(2, 4, 1), Screen::Gone, "WTSDisconnected is 4");
+        assert_eq!(screen_of(2, 1, 1), Screen::Gone, "WTSConnected, not active");
+        assert_eq!(screen_of(0, 0, 1), Screen::Gone, "the services session has no screen");
+        assert_eq!(screen_of(2, 0, -1), Screen::Usable, "an unknown lock flag is not a lock (a run on a locked screen would then fail in Chrome's own way)");
+    }
+
+    #[test]
+    fn a_locked_or_gone_screen_ends_the_run_at_once_with_its_own_text_and_no_wait() {
+        for (name, screen, text) in [("locked", Screen::Locked, SCREEN_LOCKED), ("gone", Screen::Gone, SCREEN_GONE)] {
+            let d = scratch(&format!("screen-{name}"));
+            let mut f = Fake::new();
+            f.screen = screen;
+            assert_eq!(do_start(&mut f, &d).code, 0);
+            assert_eq!(worker(&mut f, &d), 5);
+            let s = read_state(&d).unwrap().unwrap();
+            assert_eq!((s.state, s.step, s.error.as_deref()), (State::Failed, Some(Step::Open), Some(text)), "{name}");
+            assert!(f.page.borrow().launched_with.is_none(), "{name}: Chrome was not started");
+            f.wall.set(f.wall() + 1);
+            assert_eq!(do_start(&mut f, &d).code, 0, "{name}: nothing happened, so no wait");
+        }
+    }
+
+    /// Away 1: inspect records whether a password was asked and the cookies as counts; no name, value or domain reaches the shape file.
+    #[test]
+    fn inspect_records_the_password_and_the_cookie_classes_and_no_name_value_or_domain() {
+        let d = scratch("cookies");
+        std::fs::write(d.config(), INSPECT_CFG).unwrap();
+        let mut f = Fake::new();
+        // expiry: now + 3.5 days and now + 40.5 days (the expected whole days, 3 and 40, come from this arithmetic, not from the code)
+        let now = f.wall() as f64;
+        let c = |name: &str, dom: &str, exp: f64, session: bool| {
+            Json::Obj(vec![("name".into(), Json::str(name)), ("value".into(), Json::str("VALUESECRET")), ("domain".into(), Json::str(dom)), ("expires".into(), Json::Num(exp)), ("session".into(), Json::Bool(session))])
+        };
+        f.page.borrow_mut().cookies = Some(Json::Obj(vec![(
+            "cookies".into(),
+            Json::Arr(vec![
+                c("NAMESECRET1", ".portal.test", now + 3.5 * 86400.0, false),
+                c("NAMESECRET2", "signin.test", now + 40.5 * 86400.0, false),
+                c("NAMESECRET3", "elsewhere.example", now + 86400.0 * 0.5, false),
+                c("NAMESECRET4", "portal.test", -1.0, true),
+                c("NAMESECRET5", "portal.test", -1.0, true),
+            ]),
+        )]));
+        {
+            let mut p = f.page.borrow_mut();
+            p.origin = SIGNIN.into();
+            p.password_at = Some(1);
+            p.password_until = Some(3);
+            p.moves_to = Some((3, PORTAL.into()));
+        }
+        assert_eq!(inspect_start(&mut f, &d).code, 0);
+        assert_eq!(worker_inspect(&mut f, &d), 0);
+        let shape = std::fs::read_to_string(d.shape()).unwrap();
+        for secret in ["NAMESECRET", "VALUESECRET", "portal.test", "signin.test", "elsewhere.example"] {
+            assert!(!shape.contains(secret), "{secret} reached the shape file: {shape}");
+        }
+        let j = json::parse(&shape).unwrap();
+        let ck = j.get("cookies").unwrap();
+        assert_eq!(ck.get("session").unwrap().as_i64(), Some(2));
+        assert_eq!(ck.get("dated_total").unwrap().as_i64(), Some(3));
+        let Some(Json::Arr(dated)) = ck.get("dated") else { panic!("{shape}") };
+        let got: Vec<(i64, String)> = dated.iter().map(|x| (x.get("days_left").unwrap().as_i64().unwrap(), x.get("host").unwrap().as_str().unwrap().to_string())).collect();
+        assert_eq!(got, vec![(3, "portal host".to_string()), (40, "sign-in host".to_string()), (0, "other host".to_string())]);
+        assert_eq!(j.get("password_asked").unwrap().as_bool(), Some(true));
     }
 
     #[test]
@@ -2243,7 +2439,7 @@ mod tests {
             assert_eq!(worker(&mut f, &d), 0);
             let s = read_state(&d).unwrap().unwrap();
             assert_eq!(s.state, State::SignInNeeded, "{name}");
-            assert_eq!(s.do_.as_deref(), Some("sign in at the PC: the VPN page asked for a password"));
+            assert_eq!(s.do_.as_deref(), Some(SIGN_IN_DO));
             let p = f.page.borrow();
             assert!(!p.closed, "Chrome is left open");
             assert!(p.waited_closed);
@@ -2285,13 +2481,13 @@ mod tests {
 
     #[test]
     fn the_state_json_always_has_every_field() {
-        let keys = ["state", "step", "since", "handed_over_at", "ends_at", "error", "do", "run"];
+        let keys = ["state", "step", "since", "handed_over_at", "ends_at", "error", "do", "run", "waiting"];
         let mut all = vec![Status::idle()];
         for s in State::ALL {
             for st in Step::ALL {
-                all.push(Status { state: s, step: Some(st), since: 5, handed_over_at: Some(7), ends_at: Some(36007), error: Some("e \"x\"".into()), do_: Some("d".into()), run: 3 });
+                all.push(Status { state: s, step: Some(st), since: 5, handed_over_at: Some(7), ends_at: Some(36007), error: Some("e \"x\"".into()), do_: Some("d".into()), run: 3, waiting: false });
             }
-            all.push(Status { state: s, step: None, since: 5, handed_over_at: None, ends_at: None, error: None, do_: None, run: 0 });
+            all.push(Status { state: s, step: None, since: 5, handed_over_at: None, ends_at: None, error: None, do_: None, run: 0, waiting: false });
         }
         for s in all {
             let line = s.line();
@@ -2314,7 +2510,7 @@ mod tests {
         assert!(!d.state().exists(), "status writes nothing");
         std::fs::write(d.state(), "not json").unwrap();
         assert!(status(&mut f, &d).unwrap_err().contains("vpn-state.json"));
-        let s = Status { state: State::HandedOver, step: None, since: 9, handed_over_at: Some(9), ends_at: Some(36009), error: None, do_: None, run: 4 };
+        let s = Status { state: State::HandedOver, step: None, since: 9, handed_over_at: Some(9), ends_at: Some(36009), error: None, do_: None, run: 4, waiting: false };
         write_state(&d, &s).unwrap();
         assert_eq!(status(&mut f, &d).unwrap(), s);
     }
@@ -2591,9 +2787,9 @@ mod tests {
         assert_eq!(f.opened.borrow().len(), 1);
     }
 
-    /// Review 2, fault 3: lost contexts are counted and capped; the cap is `failed`, with a fixed text, and leaves no wait.
+    /// Review 2, fault 3: lost contexts are counted and capped; the cap is `failed`, with a fixed text, and the wait stays (review 6b.1).
     #[test]
-    fn more_than_20_lost_contexts_fail_the_run_with_a_fixed_text_and_no_wait() {
+    fn more_than_20_lost_contexts_fail_the_run_with_a_fixed_text_and_the_wait_stays() {
         let d = scratch("lostcap");
         let mut f = Fake::new();
         f.page.borrow_mut().lose_looks = 1000;
@@ -2605,12 +2801,28 @@ mod tests {
         let lost = f.page.borrow().lost;
         assert!((21..=22).contains(&lost), "stopped when the poll that saw the 21st ended: {lost}");
         assert!(f.page.borrow().closed);
-        assert!(!read_gap(&d).unwrap().unwrap().reached_okta, "no wait after this failure");
+        assert!(read_gap(&d).unwrap().unwrap().reached_okta, "the page was shown: the wait stays");
         f.wall.set(f.wall() + 1);
-        assert_eq!(do_start(&mut f, &d).code, 0, "a new start is allowed at once");
+        assert_eq!(do_start(&mut f, &d).code, 4, "a second start waits: the page was shown");
         let all = all_text(&d);
         assert!(all.contains("VPN failed at step okta: the page changed under the helper more than 20 times (the page changed under 2"), "{all}");
         assert!(all.contains("looks or presses; 0 presses were repeated)"), "{all}");
+    }
+
+    /// Review 6b.1: a link before button 1 ends the run with its own text, keeps the wait, and the second start answers 4.
+    #[test]
+    fn a_link_before_button_1_keeps_the_wait_with_its_own_text() {
+        let d = scratch("early-link");
+        let mut f = Fake::new();
+        f.page.borrow_mut().early_link_at = Some(0);
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 5);
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!((s.state, s.step, s.error.as_deref()), (State::Failed, Some(Step::Okta), Some("the link came before the button was pressed")));
+        assert!(f.page.borrow().press_calls.is_empty(), "nothing was pressed");
+        assert!(all_text(&d).contains("(1 links before button 1)"), "the count is in the record: {}", all_text(&d));
+        f.wall.set(f.wall() + 1);
+        assert_eq!(do_start(&mut f, &d).code, 4, "the second start waits");
     }
 
     /// Review 2, fault 3: which failures keep the 10 minute wait.
@@ -2625,11 +2837,12 @@ mod tests {
             f.wall.set(f.wall() + 1);
             do_start(&mut f, &d).code == 0
         };
-        // no wait: the run did not get to Okta, or the page only churned under the helper
+        // no wait: the run did not get to Okta (no page action, before Chrome showed the portal)
         assert!(allowed_after("w-chrome", &|f| f.chrome_fails = true));
         assert!(allowed_after("w-scheme", &|f| f.registered = false));
-        assert!(allowed_after("w-lost", &|f| f.page.borrow_mut().lose_looks = 1000));
-        // the wait stays: Okta may have been asked
+        // the wait stays: the portal was shown and Okta may have been asked
+        assert!(!allowed_after("w-lost", &|f| f.page.borrow_mut().lose_looks = 1000));
+        assert!(!allowed_after("w-early-link", &|f| f.page.borrow_mut().early_link_at = Some(0)));
         assert!(!allowed_after("w-okta-timeout", &|f| f.page.borrow_mut().button1_at = None));
         assert!(!allowed_after("w-cert", &|f| {
             let mut p = f.page.borrow_mut();
@@ -2729,7 +2942,7 @@ mod tests {
         assert_eq!(do_start(&mut f, &d).code, 0);
         f.alive.clear(); // the worker's process is gone, as after a finished run
         f.wall.set(f.wall() + START_WINDOW + 5);
-        let done = Status { state: State::HandedOver, step: None, since: f.wall(), handed_over_at: Some(f.wall()), ends_at: Some(f.wall() + SESSION_SECS), error: None, do_: None, run: 1 };
+        let done = Status { state: State::HandedOver, step: None, since: f.wall(), handed_over_at: Some(f.wall()), ends_at: Some(f.wall() + SESSION_SECS), error: None, do_: None, run: 1, waiting: false };
         let (dd, dn) = (d.clone(), done.clone());
         f.on_lock_try = Some(Box::new(move |_| write_state(&dd, &dn).unwrap()));
         let s = status(&mut f, &d).unwrap();
@@ -2819,7 +3032,7 @@ mod tests {
         let shape = std::fs::read_to_string(d.shape()).unwrap();
         assert_eq!(
             shape.trim(),
-            r#"{"read_before_sharing":"read this file before you share it: the words listed in inspect_words are written as they are","scheme":"f5-vpn-test","host":"<hostname,8>","port":null,"path":["<base64ish,32>","<other,2>"],"query":[{"key":"<base64ish,32>","value":"<digits,1>"},{"key":"<other,7>","value":"<base64ish,32>"},{"key":"<other,6>","value":"<hostname,8>"},{"key":"<other,1>","value":"<digits,2>"}],"fragment":null,"arrival":"redirect","pattern":null,"pattern_note":"the scheme or the host is not one the config names","handler":{"exe":"f5vpn.exe","percent1_quoted":true,"found_in":"HKCR"},"documents":[]}"#
+            r#"{"read_before_sharing":"read this file before you share it: the words listed in inspect_words are written as they are","scheme":"f5-vpn-test","host":"<hostname,8>","port":null,"path":["<base64ish,32>","<other,2>"],"query":[{"key":"<base64ish,32>","value":"<digits,1>"},{"key":"<other,7>","value":"<base64ish,32>"},{"key":"<other,6>","value":"<hostname,8>"},{"key":"<other,1>","value":"<digits,2>"}],"fragment":null,"arrival":"redirect","pattern":null,"pattern_note":"the scheme or the host is not one the config names","handler":{"exe":"f5vpn.exe","percent1_quoted":true,"found_in":"HKCR"},"documents":[],"password_asked":false,"cookies":{"session":0,"dated_total":0,"dated":[]},"counts":{"links_before_button_1":0,"links_from_frames":0,"other_schemes":0,"downloads":0,"cross_site_frames_portal":0,"cross_site_frames_signin":0}}"#
         );
         let all = all_text(&d);
         assert!(!all.contains("SECRET") && !all.contains("x7Q9") && !all.contains("session=") && !all.contains("n=42"), "the link is nowhere: {all}");
@@ -2965,10 +3178,10 @@ mod tests {
         assert_eq!(cap(&"x".repeat(500)).chars().count(), MAX_TEXT);
         assert_eq!(cap("é".repeat(300).as_str()).chars().count(), MAX_TEXT, "by characters, not bytes");
         let long = "A".repeat(5000);
-        let s = Status { state: State::Failed, step: None, since: 1, handed_over_at: None, ends_at: None, error: Some(long.clone()), do_: Some(long), run: 1 };
+        let s = Status { state: State::Failed, step: None, since: 1, handed_over_at: None, ends_at: None, error: Some(long.clone()), do_: Some(long), run: 1, waiting: false };
         let back = Status::from_json(&s.line()).unwrap();
         assert_eq!(back.error.unwrap().chars().count(), MAX_TEXT);
-        assert_eq!(back.do_.unwrap().chars().count(), MAX_TEXT);
+        assert_eq!(back.do_.unwrap().chars().count(), MAX_DO_TEXT, "the helper's own fixed do text is longer than a page-fed one may be: still bounded");
         let d = scratch("capped");
         let mut rec = open_record(&d, 1).unwrap();
         note(&mut rec, 2, &"B".repeat(5000)).unwrap();
@@ -3022,7 +3235,7 @@ mod tests {
         assert_eq!(f.spawned, 0, "no run without a record");
         assert!(!d.state().exists());
         // and the worker too
-        write_state(&d, &Status { state: State::Running, step: Some(Step::Open), since: f.wall(), handed_over_at: None, ends_at: None, error: None, do_: None, run: 1 }).unwrap();
+        write_state(&d, &Status { state: State::Running, step: Some(Step::Open), since: f.wall(), handed_over_at: None, ends_at: None, error: None, do_: None, run: 1, waiting: false }).unwrap();
         assert_eq!(worker(&mut f, &d), 5);
         assert!(f.page.borrow().navigated.is_empty());
     }
@@ -3032,7 +3245,7 @@ mod tests {
     fn a_refused_start_never_overwrites_the_state() {
         for st in [State::SignInNeeded, State::HandedOver, State::Running, State::Failed, State::Idle] {
             let d = scratch("refuse-keeps");
-            let s = Status { state: st, step: if st == State::SignInNeeded { Some(Step::Okta) } else { None }, since: 11, handed_over_at: (st == State::HandedOver).then_some(5), ends_at: (st == State::HandedOver).then_some(36005), error: None, do_: None, run: 3 };
+            let s = Status { state: st, step: if st == State::SignInNeeded { Some(Step::Okta) } else { None }, since: 11, handed_over_at: (st == State::HandedOver).then_some(5), ends_at: (st == State::HandedOver).then_some(36005), error: None, do_: None, run: 3, waiting: false };
             write_state(&d, &s).unwrap();
             let before = std::fs::read(d.state()).unwrap();
             let mut f = Fake::new();
@@ -3475,7 +3688,7 @@ mod tests {
         for via_start in [false, true] {
             let d = scratch("signin-dead");
             let mut f = Fake::new();
-            let st = Status { state: State::SignInNeeded, step: Some(Step::Okta), since: f.wall() - 100, handed_over_at: None, ends_at: None, error: None, do_: Some(SIGN_IN_DO.into()), run: 3 };
+            let st = Status { state: State::SignInNeeded, step: Some(Step::Okta), since: f.wall() - 100, handed_over_at: None, ends_at: None, error: None, do_: Some(SIGN_IN_DO.into()), run: 3, waiting: true };
             write_state(&d, &st).unwrap();
             write_gap(&d, &Gap { wall: f.wall() - 100, pid: 1, reached_okta: false, worker: 77 }).unwrap();
             if via_start {
@@ -3492,8 +3705,42 @@ mod tests {
         let d = scratch("signin-alive");
         let mut f = Fake::new();
         f.lock_free = false;
-        write_state(&d, &Status { state: State::SignInNeeded, step: Some(Step::Okta), since: f.wall() - 100, handed_over_at: None, ends_at: None, error: None, do_: Some(SIGN_IN_DO.into()), run: 3 }).unwrap();
+        write_state(&d, &Status { state: State::SignInNeeded, step: Some(Step::Okta), since: f.wall() - 100, handed_over_at: None, ends_at: None, error: None, do_: Some(SIGN_IN_DO.into()), run: 3, waiting: true }).unwrap();
         assert_eq!(status(&mut f, &d).unwrap().state, State::SignInNeeded);
+    }
+
+    /// Review 6b.2: a `sign_in_needed` that is final (the run's time ended with the password field still there) is not a lost worker, whatever
+    /// asks; a waiting one whose worker is gone is. Both cases, by `status` and by `start`, and the worker's own end writes the final one.
+    #[test]
+    fn a_final_sign_in_needed_stays_and_a_waiting_one_without_a_worker_becomes_failed() {
+        // the whole run: a password on the portal until the run's time ends
+        let d = scratch("signin-final");
+        let mut f = Fake::new();
+        {
+            let mut p = f.page.borrow_mut();
+            p.password_at = Some(1);
+        }
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        let end = read_state(&d).unwrap().unwrap();
+        assert_eq!((end.state, end.waiting), (State::SignInNeeded, false), "the worker's end leaves a final state: {end:?}");
+        assert!(end.do_.is_some());
+        f.lock_free = true;
+        f.wall.set(f.wall() + 700);
+        let s = status(&mut f, &d).unwrap();
+        assert_eq!((s.state, s.error.as_deref(), s.do_.is_some()), (State::SignInNeeded, None, true), "status keeps it: {s:?}");
+        assert_eq!(read_state(&d).unwrap().unwrap().state, State::SignInNeeded, "and writes nothing");
+        // a start after the wait is over is a new run, not a rewrite of this one as failed first
+        let o = do_start(&mut f, &d);
+        assert_eq!(o.code, 0, "{:?}", o.status);
+        assert_ne!(o.status.run, end.run, "a new run");
+        // a waiting state with the lock free is a lost worker
+        let d2 = scratch("signin-waiting-lost");
+        let mut f2 = Fake::new();
+        write_state(&d2, &Status { state: State::SignInNeeded, step: Some(Step::Okta), since: f2.wall() - 100, handed_over_at: None, ends_at: None, error: None, do_: Some(SIGN_IN_DO.into()), run: 3, waiting: true }).unwrap();
+        write_gap(&d2, &Gap { wall: f2.wall() - 100, pid: 1, reached_okta: false, worker: 77 }).unwrap();
+        let s = status(&mut f2, &d2).unwrap();
+        assert_eq!((s.state, s.error.as_deref()), (State::Failed, Some("the worker ended without finishing")));
     }
 
     /// Review 5b.5: a portal with a frame from another site gets the user's next step in the state.

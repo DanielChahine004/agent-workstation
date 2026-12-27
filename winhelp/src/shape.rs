@@ -268,6 +268,14 @@ pub struct Handler {
 /// Reads a handler command line. The program part is the quoted first word, or, for an unquoted path, the text up to `.exe`; the file
 /// name after its last backslash is recorded, and nothing if neither is clear (an empty name). `%1` must be there and every one must be
 /// inside double quotes (an odd number of quotes before it, and a quote after): else a link could add arguments.
+/// What `vpn inspect` records of the sign-in, as yes/no and counts (spec_vpn_fix6.md, Away 1).
+#[derive(Clone, Debug, Default)]
+pub struct Kept {
+    /// The sign-in page asked for a password on this visit.
+    pub password_asked: bool,
+    pub cookies: crate::cdp::CookieReport,
+}
+
 pub fn parse_handler(command: &str) -> Result<Handler, &'static str> {
     let c = command.trim();
     let exe = match c.strip_prefix('"') {
@@ -282,7 +290,7 @@ pub fn parse_handler(command: &str) -> Result<Handler, &'static str> {
         return Err("the handler's command line has no %1");
     }
     let quoted = places.iter().all(|&i| c[..i].bytes().filter(|&b| b == b'"').count() % 2 == 1 && c[i + 2..].starts_with('"'));
-    let file = exe.rsplit('\\').next().unwrap_or_default(); // fallback: rsplit always gives a last part
+    let file = exe.rsplit(['\\', '/']).next().unwrap_or_default(); // fallback: rsplit always gives a last part
     Ok(Handler { exe: file.to_string(), quoted })
 }
 
@@ -292,7 +300,7 @@ pub const HANDLER_UNQUOTED: &str = "the VPN client's handler does not put %1 in 
 impl Shape {
     /// The shape file's text: one JSON object, written once. `handler`: what Windows will use for the scheme (None: nothing) and where it
     /// was found. `frames`: for each main document from button 1 on, the frames' kinds.
-    pub fn to_json(&self, handler: Option<(&Handler, &str)>, frames: &[Vec<crate::cdp::FrameKind>]) -> String {
+    pub fn to_json(&self, handler: Option<(&Handler, &str)>, frames: &[Vec<crate::cdp::FrameKind>], counts: &crate::cdp::Counts, kept: &Kept) -> String {
         let t = |x: &Text| Json::str(&x.show());
         let h = match handler {
             Some((h, source)) => Json::Obj(vec![("exe".into(), if h.exe.is_empty() { Json::Null } else { Json::str(&h.exe) }), ("percent1_quoted".into(), Json::Bool(h.quoted)), ("found_in".into(), Json::str(source))]),
@@ -318,6 +326,26 @@ impl Shape {
             }),
             ("handler".into(), h),
             ("documents".into(), Json::Arr(fr)),
+            ("password_asked".into(), Json::Bool(kept.password_asked)),
+            (
+                "cookies".into(),
+                Json::Obj(vec![
+                    ("session".into(), Json::int(i64::from(kept.cookies.session))),
+                    ("dated_total".into(), Json::int(i64::from(kept.cookies.dated_total))),
+                    ("dated".into(), Json::Arr(kept.cookies.dated.iter().map(|(d, h)| Json::Obj(vec![("days_left".into(), Json::int(*d)), ("host".into(), Json::str(h.name()))])).collect())),
+                ]),
+            ),
+            (
+                "counts".into(),
+                Json::Obj(vec![
+                    ("links_before_button_1".into(), Json::int(i64::from(counts.links_before_button_1))),
+                    ("links_from_frames".into(), Json::int(i64::from(counts.links_from_frames))),
+                    ("other_schemes".into(), Json::int(i64::from(counts.other_schemes))),
+                    ("downloads".into(), Json::int(i64::from(counts.downloads))),
+                    ("cross_site_frames_portal".into(), Json::int(i64::from(counts.cross_site_frames_portal))),
+                    ("cross_site_frames_signin".into(), Json::int(i64::from(counts.cross_site_frames_signin))),
+                ]),
+            ),
         ])
         .write()
     }
@@ -364,13 +392,13 @@ mod tests {
     fn a_word_that_looks_harmless_but_is_not_listed_is_not_written() {
         // a 12-character lower-case secret that a word heuristic would keep
         let s = sh("f5-vpn://vpn.example/connect/hunterlonger/start?server=1&hunterlonger=2");
-        let j = s.to_json(None, &[]);
+        let j = s.to_json(None, &[], &Default::default(), &Default::default());
         assert!(!j.contains("hunter"), "{j}");
         assert_eq!(s.path[1].show(), "<base64ish,12>");
         assert_eq!(s.query[1].0.show(), "<base64ish,12>");
         // and the same word, listed, is written
         let w = vec!["hunterlonger".to_string()];
-        let j = shape_of("f5-vpn://vpn.example/hunterlonger/x", &known(), &w, Arrival::Direct).to_json(None, &[]);
+        let j = shape_of("f5-vpn://vpn.example/hunterlonger/x", &known(), &w, Arrival::Direct).to_json(None, &[], &Default::default(), &Default::default());
         assert!(j.contains("hunterlonger"), "{j}");
     }
 
@@ -391,7 +419,7 @@ mod tests {
         let (h, _) = host(&format!("f5://{secret}/a"));
         assert!(h.starts_with("<hostname,") && !h.contains("SECRET"), "{h}");
         let s = sh(&format!("f5://{secret}:443/a?k=1"));
-        assert!(!s.to_json(None, &[]).contains("SECRET"));
+        assert!(!s.to_json(None, &[], &Default::default(), &Default::default()).contains("SECRET"));
         // no `//`: the text after the scheme is not a host
         let s = sh("f5:vpn.example/a");
         assert!(s.host.show().starts_with('<'), "{}", s.host.show());
@@ -408,7 +436,7 @@ mod tests {
         let want = "f5-vpn://vpn.example/connect/start?server=[hex:4-8]&mode=[alnum:3-6]";
         assert_eq!(s.pattern.as_deref(), Ok(want));
         assert!(Pattern::parse(want, "f5-vpn").unwrap().check(link).is_ok());
-        let j = s.to_json(None, &[]);
+        let j = s.to_json(None, &[], &Default::default(), &Default::default());
         assert!(j.contains(&format!("\"pattern\":\"{want}\"")) && j.contains("\"pattern_note\":null"), "{j}");
         assert!(!j.contains("abc123") && !j.contains("Abc9"), "{j}");
         let with_port = sh("f5-vpn://vpn.example:8443/connect?mode=1");
@@ -443,7 +471,7 @@ mod tests {
         let secret = "SECRETx7Q9abcdefghijklmnopqrstuZ";
         assert_eq!(secret.len(), 32);
         let s = sh(&format!("f5-vpn://vpn.example/{secret}/start?{secret}=1&mode={secret}"));
-        let j = s.to_json(None, &[]);
+        let j = s.to_json(None, &[], &Default::default(), &Default::default());
         assert!(!j.contains("SECRET") && !j.contains("x7Q9"), "{j}");
         assert_eq!(s.path[0].show(), "<base64ish,32>");
         assert_eq!(s.path[1].show(), "start");
@@ -466,7 +494,7 @@ mod tests {
             "f5://h:99/..//./x?a=b=c".to_string(),
             "f5://us\u{e9}r@h/\u{1f600}?\u{e9}=\u{e9}".to_string(),
         ] {
-            let j = sh(&u).to_json(None, &[]);
+            let j = sh(&u).to_json(None, &[], &Default::default(), &Default::default());
             for bad in ["\\\"", "%22", "%00", "%24", "injected", "arg two", "AAAAA", "\u{e9}", "\u{1f600}"] {
                 assert!(!j.contains(bad), "{bad:?} in {j} for {u:?}");
             }
@@ -491,7 +519,16 @@ mod tests {
     #[test]
     fn arrival_is_kept() {
         for a in [Arrival::Direct, Arrival::Redirect, Arrival::NewTarget] {
-            assert!(shape_of("f5://h/", &[], &[], a).to_json(None, &[]).contains(&format!("\"arrival\":\"{}\"", a.name())));
+            assert!(shape_of("f5://h/", &[], &[], a).to_json(None, &[], &Default::default(), &Default::default()).contains(&format!("\"arrival\":\"{}\"", a.name())));
+        }
+    }
+
+    /// Review 6a.6: a path with forward slashes is cut at the last one too (the folder is never kept).
+    #[test]
+    fn a_handler_path_is_cut_at_the_last_slash_of_either_kind() {
+        for c in [r#""C:/Users/someone/AppData/f5vpn.exe" "%1""#, r#""C:\Users\someone/AppData\f5vpn.exe" "%1""#, r#""/opt/someone/f5vpn.exe" "%1""#] {
+            let h = parse_handler(c).unwrap();
+            assert_eq!(h.exe, "f5vpn.exe", "{c}");
         }
     }
 
@@ -502,7 +539,7 @@ mod tests {
         let h = ok(r#""C:\Users\someone\Program Files\F5\f5vpn.exe" "%1" --secret-flag"#);
         assert_eq!((h.exe.as_str(), h.quoted), ("f5vpn.exe", true));
         let frames = vec![vec![], vec![crate::cdp::FrameKind::Same, crate::cdp::FrameKind::SignIn, crate::cdp::FrameKind::Other]];
-        let j = sh("f5://h/").to_json(Some((&h, "UserChoice")), &frames);
+        let j = sh("f5://h/").to_json(Some((&h, "UserChoice")), &frames, &Default::default(), &Default::default());
         assert!(!j.contains("someone") && !j.contains("Program Files") && !j.contains("secret-flag") && !j.contains("C:"), "{j}");
         let v = crate::json::parse(&j).unwrap();
         assert_eq!(v.get("handler").unwrap().get("exe").unwrap().as_str(), Some("f5vpn.exe"));
@@ -530,10 +567,10 @@ mod tests {
         assert_eq!(ok(r#""C:\a\b c\tool.bat" "%1""#).exe, "tool.bat");
         assert_eq!(ok(r#"cmd /c something "%1""#).exe, "", "no .exe: nothing is recorded");
         assert_eq!(ok(r#""%1""#).exe, "%1", "a quoted first word is the program part, whatever it is");
-        let j = sh("f5://h/").to_json(Some((&ok(r#"start "%1""#), "HKCR")), &[]);
+        let j = sh("f5://h/").to_json(Some((&ok(r#"start "%1""#), "HKCR")), &[], &Default::default(), &Default::default());
         assert!(j.contains("\"exe\":null"), "{j}");
         assert!(parse_handler(r#""C:\f5\f5vpn.exe %1"#).is_err(), "an unterminated quote");
-        let j = sh("f5://h/").to_json(Some((&ok(r#""C:\f5\f5vpn.exe" %1"#), "HKCR")), &[]);
+        let j = sh("f5://h/").to_json(Some((&ok(r#""C:\f5\f5vpn.exe" %1"#), "HKCR")), &[], &Default::default(), &Default::default());
         assert!(j.contains("\"percent1_quoted\":false") && j.contains("f5vpn.exe"), "{j}");
     }
 }

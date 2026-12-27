@@ -84,7 +84,18 @@ extern "system" {
     fn TerminateProcess(h: Handle, code: u32) -> i32;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
     fn GetExitCodeProcess(h: Handle, code: *mut u32) -> i32;
+    fn GetCurrentProcessId() -> u32;
+    fn ProcessIdToSessionId(pid: u32, session: *mut u32) -> i32;
 }
+
+#[link(name = "wtsapi32")]
+extern "system" {
+    fn WTSQuerySessionInformationW(server: Handle, session: u32, class: i32, buf: *mut *mut u8, bytes: *mut u32) -> i32;
+    fn WTSFreeMemory(p: *mut core::ffi::c_void);
+}
+
+/// `WTSInfoExW`: a `WTSINFOEXW` (level 1: session id, connect state, lock flag at offsets 8, 12 and 16 of the 8-aligned union).
+const WTS_SESSION_INFO_EX: i32 = 25;
 
 #[link(name = "advapi32")]
 extern "system" {
@@ -410,6 +421,33 @@ impl VpnPlatform for WinVpn {
         Ok(code == STILL_ACTIVE)
     }
 
+    fn screen(&mut self) -> Result<crate::vpn::Screen, String> {
+        let mut own = 0u32;
+        // SAFETY: a writable u32; the current process id is always valid
+        if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut own) } == 0 {
+            return Err("ProcessIdToSessionId failed".into());
+        }
+        let mut buf: *mut u8 = std::ptr::null_mut();
+        let mut bytes = 0u32;
+        // SAFETY: the current server (0), our own session, an out pointer and size; the buffer is freed below
+        let ok = unsafe { WTSQuerySessionInformationW(0, own, WTS_SESSION_INFO_EX, &mut buf, &mut bytes) };
+        if ok == 0 || buf.is_null() || bytes < 20 {
+            return Err("WTSQuerySessionInformation failed".into());
+        }
+        // SAFETY: the buffer holds `bytes` (at least 20) readable bytes until WTSFreeMemory
+        let (level, state, flags) = unsafe {
+            let b = std::slice::from_raw_parts(buf, 20);
+            let at = |o: usize| i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+            (at(0), at(12), at(16))
+        };
+        // SAFETY: freeing the buffer WTSQuerySessionInformationW gave
+        unsafe { WTSFreeMemory(buf.cast()) };
+        if level != 1 {
+            return Err(format!("the session information has level {level}, not 1"));
+        }
+        Ok(crate::vpn::screen_of(own, state, flags))
+    }
+
     fn scheme_registered(&mut self, scheme: &str) -> Result<bool, String> {
         // a URL scheme has a handler when HKEY_CLASSES_ROOT\<scheme> has a value "URL Protocol" (HKCU\Software\Classes is merged in)
         let mut key: Handle = 0;
@@ -585,6 +623,14 @@ impl Opener for WinVpn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Away 2: the real session query works on this PC (a read, nothing is changed); a session of the user's, unlocked, is usable.
+    #[test]
+    fn the_session_state_is_read() {
+        let st = WinVpn::new().screen().expect("the session state is readable");
+        println!("SCREEN {st:?}");
+        assert!(matches!(st, crate::vpn::Screen::Usable | crate::vpn::Screen::Locked), "this test runs in the user's own session: {st:?}");
+    }
 
     /// The registry readers, on a key of this test's own under HKCU (removed after): a string value is read, a key that is not there is
     /// none, and the policy reader names a scheme that one of the values holds.

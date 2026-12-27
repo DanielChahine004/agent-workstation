@@ -19,7 +19,7 @@ if (m === 'autopw') document.body.insertAdjacentHTML('beforeend', '<input type="
 if (m === 'shadowpw') { const d = document.createElement('div'); document.body.append(d); d.attachShadow({ mode: 'open' }).innerHTML = '<input type=password>'; }
 const LINK = 'f5-vpn-test://vpn.test/?server=vpn.test&token=abc';
 if (m === 'xgone2') setTimeout(() => { location.href = LINK; }, 400);
-// a page that asks for the link by one route, 1.5 s after it loads, with a password field so the run stops and Chrome is left alone
+// a page that asks for the link by one route, 4 s after it loads, with a password field so the run stops and Chrome is left alone
 const ROUTE = {
   href: () => { location.href = LINK; },
   r302: () => { location.href = '/to302.html'; },
@@ -27,9 +27,14 @@ const ROUTE = {
   click: () => { const a = document.createElement('a'); a.href = LINK; document.body.append(a); a.click(); },
   open: () => { window.open(LINK); },
   iframe: () => { const f = document.createElement('iframe'); f.src = LINK; document.body.append(f); },
+  xframe: () => { const f = document.createElement('iframe'); f.src = 'http://127.0.0.2:{{PORT}}/linkpage.html'; document.body.append(f); },
+  epi: () => { location.href = 'f5-epi-test://x/?a=1'; },
+  epiframe: () => { const f = document.createElement('iframe'); f.src = 'http://127.0.0.2:{{PORT}}/epipage.html'; document.body.append(f); },
+  busy: () => { addEventListener('pagehide', () => { const t = Date.now(); while (Date.now() - t < 1500); }); location.href = LINK; },
+  download: () => { const a = document.createElement('a'); a.href = 'data:application/octet-stream;base64,SEVMTE8='; a.download = 'helper-test-download.bin'; document.body.append(a); a.click(); },
   form: () => { const f = document.createElement('form'); f.method = 'post'; f.action = LINK; document.body.append(f); f.submit(); },
 };
-if (m.startsWith('ask-')) { document.body.insertAdjacentHTML('beforeend', '<input type=password>'); setTimeout(ROUTE[m.slice(4)], 1500); }
+if (m.startsWith('ask-')) { document.body.insertAdjacentHTML('beforeend', '<input type=password>'); setTimeout(ROUTE[m.slice(4)], 4000); } // late enough that a loaded PC has seen the password field first
 if (m.startsWith('early-')) ROUTE[m.slice(6)]();
 if (m === 'pwlink') { document.body.insertAdjacentHTML('beforeend', '<input type=password>'); setTimeout(() => { location.href = LINK; }, 1500); }
 // a sign-in origin with a password field is waited on; the page comes back after 4 s with the second button shown
@@ -53,6 +58,7 @@ function go() {
   else if (m === 'pathpct') location.href = 'f5-vpn-test://vpn.test/a%20b?server=vpn.test';
   else if (m === 'raceback') location.href = 'http://localhost:{{PORT}}/evilrace.html';
   else if (m === 'r302') location.href = '/to302.html';
+  else if (m === 'hiddenframe') { const f = document.createElement('iframe'); f.hidden = true; document.body.append(f); f.contentWindow.location.href = 'f5-vpn-test://vpn.test/?server=vpn.test&token=abc'; }
   else if (m === 'popevil') window.open('http://127.0.0.2:{{PORT}}/popself.html');
   else if (m === 'evilround') location.href = 'http://127.0.0.2:{{PORT}}/rtrip.html';
   else if (m === 'blank') location.href = 'about:blank';

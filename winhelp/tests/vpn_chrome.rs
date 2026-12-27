@@ -517,7 +517,7 @@ fn scenario_signin(c: &Ctx) {
     let (code, out, _) = e.start();
     assert_eq!(code, 0, "{out}");
     let s = e.wait_state(&["sign_in_needed", "failed"], 60);
-    assert!(s.contains("sign in at the PC: the VPN page asked for a password"), "{s}");
+    assert!(s.contains("Sign in in the helper's Chrome window on the PC (in person or through Chrome Remote Desktop"), "{s}");
     let pid = e.chrome_pid();
     std::thread::sleep(Duration::from_secs(2));
     assert!(running(pid), "Chrome was left open for the user");
@@ -634,6 +634,96 @@ fn scenario_dead_worker(c: &Ctx) {
     scan_user_data(&e, "after a killed worker and one status");
     // review 5b.4: and the run no longer shows as waiting for the user
     assert!(s.contains("\"state\":\"failed\""), "a worker that died while waiting still shows as waiting: {s}");
+}
+
+/// Review 6b.1: the portal asks for the link the moment it loads, before button 1. The helper's own about:blank must not be counted as a
+/// lost look (it was: 20 in about 3 s, and the run then cleared the 10 minute wait); the run ends with its own text and a second start waits.
+fn scenario_early_link(c: &Ctx) {
+    c.reset_opened();
+    let e = Env::new("earlylink", c.port, &c.url("tunnel.html", "early-href"));
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&["failed", "sign_in_needed", HANDED], 60);
+    assert!(s.contains("\"state\":\"failed\""), "{s}\n{}", e.record());
+    assert!(s.contains("the link came before the button was pressed"), "the text: {s}\n{}", e.record());
+    assert!(!e.record().contains("changed under"), "no lost looks were counted against the page: {}", e.record());
+    wait_no_workers(30);
+    let (code, out, _) = e.start();
+    assert_eq!(code, 4, "the second start must wait (the wait was cleared): {out}");
+    assert_eq!(c.opened(), "", "the client was started");
+}
+
+/// Review 6b.4: a link asked for from a hidden same-origin iframe is not taken; the run ends as "the page left the VPN site" and the wait stays.
+fn scenario_hidden_frame_link(c: &Ctx) {
+    c.reset_opened();
+    let e = Env::new("hiddenframe", c.port, &c.url("tunnel.html", "hiddenframe"));
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&["failed", "sign_in_needed", HANDED], 60);
+    assert!(s.contains("\"state\":\"failed\""), "{s}\n{}", e.record());
+    println!("HIDDEN FRAME {s}");
+    assert!(e.record().contains("1 links from a frame"), "the count: {}", e.record());
+    wait_no_workers(30);
+    let (code, out, _) = e.start();
+    assert_eq!(code, 4, "the wait stays: {out}");
+    assert_eq!(c.opened(), "", "the client was started");
+}
+
+/// Review 6a.5: a page's download is refused (nothing lands in the user's Downloads folder) and is counted; the run goes on and hands over.
+fn scenario_download(c: &Ctx) {
+    c.reset_opened();
+    let name = "helper-test-download.bin";
+    let dir = std::path::PathBuf::from(std::env::var("USERPROFILE").expect("USERPROFILE")).join("Downloads");
+    assert!(!dir.join(name).exists(), "{} is there before the test: remove it by hand", dir.join(name).display());
+    let e = Env::new("download", c.port, &c.url("tunnel.html", "early-download"));
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&[HANDED, "failed", "sign_in_needed"], 60);
+    assert!(s.contains(&format!("\"state\":\"{HANDED}\"")), "{s}\n{}", e.record());
+    std::thread::sleep(Duration::from_secs(3));
+    let landed = dir.join(name).exists();
+    if landed {
+        std::fs::remove_file(dir.join(name)).ok(); // fallback: the test's own file is removed so a failed run leaves nothing
+    }
+    assert!(!landed, "the page's download landed in the Downloads folder");
+    assert!(e.record().contains("1 downloads refused"), "the count: {}", e.record());
+    wait_no_workers(30);
+}
+
+/// Review 6a.1, 6a.8: a link of the listed scheme from a cross-site frame is taken away from Chrome's dialog and the run fails on it; the
+/// frame is counted as one from another site.
+fn scenario_frame_counts(c: &Ctx) {
+    c.reset_opened();
+    let e = Env::new("framecounts", c.port, &c.url("tunnel.html", "early-xframe"));
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&["failed", "sign_in_needed", HANDED], 60);
+    assert!(s.contains("\"state\":\"failed\""), "{s}\n{}", e.record());
+    let r = e.record();
+    assert!(r.contains("1 links from a frame"), "the count: {r}");
+    assert!(r.contains("1 cross-site frames on the VPN page"), "the count: {r}");
+    assert_eq!(c.opened(), "", "the client was started");
+    wait_no_workers(30);
+}
+
+/// Review 6b.2: a password field on the portal ends in a `sign_in_needed` that is final once Chrome is closed (or the run's time ends); the
+/// next `vpn status` must show it as it is, not rewrite it as a lost worker.
+fn scenario_final_sign_in(c: &Ctx) {
+    c.reset_opened();
+    let e = Env::new("finalsignin", c.port, &c.url("tunnel.html", "fixedpw"));
+    e.headed();
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&["sign_in_needed", "failed"], 60);
+    assert!(s.contains("sign_in_needed"), "{s}\n{}", e.record());
+    close_chrome_gracefully(e.chrome_pid_last());
+    wait_no_workers(30);
+    for _ in 0..2 {
+        let s = e.status();
+        println!("FINAL STATUS {s}");
+        assert!(s.contains("\"state\":\"sign_in_needed\"") && s.contains("Sign in in the helper's Chrome window"), "a final sign_in_needed was rewritten: {s}");
+        assert!(s.contains("\"waiting\":false"), "the state says it is final: {s}");
+    }
 }
 
 /// Review 5b.2: the portal's start page goes to the sign-in origin after `delay` ms; the password field there must be waited on, and the
@@ -804,16 +894,16 @@ impl Drop for KillOnDrop {
 }
 
 /// Spec fix 5, item 1: Chrome's own "Open handler? / Cancel" dialog for the VPN client's scheme is taken down within 1 s, and the client is
-/// never started by Chrome, on each of 7 routes (href, 302, meta refresh, script click, window.open, iframe src, form post) in each of 3
+/// never started by Chrome, on each of 11 routes (href, 302, meta refresh, script click, window.open, iframe src, form post, a link from a cross-site frame, an unlisted scheme from the page and from a cross-site frame, a link from a page that holds pagehide for 1.5 s) in each of 3
 /// states: waiting at a password field ("ask"), before the first button ("early", the link is refused) and the portal's own link at the
 /// hand-over ("hand", href: the one launch is the helper's). A poller (`dialog_poll.ps1`, UI Automation) reports every time a "Cancel"
 /// button appears in the test Chrome's window and every time it goes; a dialog that is shown for less than the poller's own step is not seen.
 fn scenario_no_dialog(c: &Ctx) {
     // WORKSTATION_HELPER_TEST_DIALOG_N: runs per route and state (default 1); the README's table is from 20
     let n: u32 = std::env::var("WORKSTATION_HELPER_TEST_DIALOG_N").ok().and_then(|v| v.parse().ok()).unwrap_or(1); // fallback: one run per route unless the variable says otherwise
-    // WORKSTATION_HELPER_TEST_DIALOG_ROUTES: a comma list of the routes to run (default all 7)
+    // WORKSTATION_HELPER_TEST_DIALOG_ROUTES: a comma list of the routes to run (default all 11)
     let only = std::env::var("WORKSTATION_HELPER_TEST_DIALOG_ROUTES").unwrap_or_default(); // fallback: no list means all routes
-    let routes: Vec<&str> = ["href", "r302", "meta", "click", "open", "iframe", "form"].into_iter().filter(|r| only.is_empty() || only.split(',').any(|o| o == *r)).collect();
+    let routes: Vec<&str> = ["href", "r302", "meta", "click", "open", "iframe", "form", "xframe", "epi", "epiframe", "busy"].into_iter().filter(|r| only.is_empty() || only.split(',').any(|o| o == *r)).collect();
     // the states the run is in when the page asks: "ask" = waiting for a password (state sign_in_needed), "early" = before the first button
     // (the link is refused: failed), "hand" = the portal's own link at the hand-over (the one launch is the helper's)
     let mut cases: Vec<(&str, &str)> = routes.iter().flat_map(|r| [("ask", *r), ("early", *r)]).collect();
@@ -821,7 +911,14 @@ fn scenario_no_dialog(c: &Ctx) {
         cases.push(("hand", "href"));
     }
     let mut table: Vec<String> = Vec::new();
+    // A run whose Chrome did not start or did not end in time (a PC under load, not the dialog) is tried again, up to 3 times, and counted:
+    // what is measured is the dialog, and the count is printed with the table. Any other failure ends the scenario.
+    let mut infra_retries = 0u32;
     for ((state, route), i) in cases.into_iter().flat_map(|k| (0..n).map(move |i| (k, i))) {
+      let mut attempt = 0;
+      loop {
+        attempt += 1;
+        let one = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         c.reset_opened();
         let mode = match state {
             "hand" => String::new(),
@@ -850,8 +947,10 @@ fn scenario_no_dialog(c: &Ctx) {
             "early" => ("failed", "failed"),
             _ => (HANDED, HANDED),
         };
-        let s = e.wait_state(&["sign_in_needed", "failed", HANDED], 60);
-        assert!(s.contains(&format!("\"state\":\"{want}\"")), "{state} {route}: expected {label}: {s}\n{}", e.record());
+        // an unlisted scheme before button 1 is no link of the helper's: the run goes on and ends as it does (any end, the dialog is what is measured)
+        let any_end = state == "early" && route.starts_with("epi");
+        let s = if any_end { std::thread::sleep(Duration::from_secs(8)); e.status() } else { e.wait_state(&["sign_in_needed", "failed", HANDED], 60) };
+        assert!(any_end || s.contains(&format!("\"state\":\"{want}\"")), "{state} {route}: expected {label}: {s}\n{}", e.record());
         let pid = e.chrome_pid();
         std::thread::sleep(Duration::from_secs(3));
         drop(poll); // the poller ends here (and also if an assertion above fails)
@@ -864,8 +963,17 @@ fn scenario_no_dialog(c: &Ctx) {
         println!("DIALOG {state} {route} run {i}: dialogs seen {}, each up for {shown_ms:?} ms", up.len());
         table.push(format!("{state} {route} {} {}", up.len(), shown_ms.iter().max().copied().unwrap_or(-1)));
         // Chrome shows its dialog about 50 ms after the request; the page is taken away from it in the same moment the event is read
-        assert_eq!(up.len(), down.len(), "{state} {route}: Chrome's external-protocol dialog is still up 3 s after the link: {lines:?}");
-        assert!(shown_ms.iter().all(|d| *d <= 1000), "{state} {route}: the dialog stayed up too long: {shown_ms:?}");
+        // a page that holds its own `pagehide` for 1.5 s is the one known way to keep the dialog up past the cancel: it is measured and printed
+        // (README, "Chrome's own dialog"), not a failure; on every other route the dialog must be down
+        let known_limit = route == "busy";
+        if known_limit && up.len() != down.len() {
+            println!("DIALOG LIMIT {state} {route} run {i}: the dialog was still up 3 s after the link");
+        } else {
+            assert_eq!(up.len(), down.len(), "{state} {route}: Chrome's external-protocol dialog is still up 3 s after the link: {lines:?}");
+        }
+        if !known_limit {
+            assert!(shown_ms.iter().all(|d| *d <= 1000), "{state} {route}: the dialog stayed up too long: {shown_ms:?}");
+        }
         let launched = if state == "hand" { c.opened_after_a_while() } else { c.opened() };
         if state == "hand" {
             assert_eq!(launched.lines().count(), 1, "{state} {route}: the client was started {} times, not once (the helper's own hand-over): {launched:?}", launched.lines().count());
@@ -877,7 +985,27 @@ fn scenario_no_dialog(c: &Ctx) {
         }
         wait_gone(pid, 15);
         wait_no_workers(30);
+        }));
+        match one {
+            Ok(()) => break,
+            Err(p) => {
+                let msg = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|x| x.to_string())).unwrap_or_default(); // fallback: a panic with no text is not an infrastructure failure
+                let infra = msg.contains("cannot start Chrome") || msg.contains("still runs after") || msg.contains("could not be wiped");
+                if !infra || attempt >= 3 {
+                    std::panic::resume_unwind(p);
+                }
+                infra_retries += 1;
+                println!("DIALOG {state} {route} run {i}: Chrome did not start or end in time (attempt {attempt}), tried again: {}", msg.lines().next().unwrap_or_default().chars().take(120).collect::<String>());
+                // end what this attempt left: the test Chrome of this run, by its profile folder
+                let tag = format!("winhelp-vpn-it-dlg-{state}-{route}-{i}");
+                let ps = format!("Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Where-Object {{ $_.CommandLine -like '*{tag}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}");
+                Command::new("powershell").args(["-NoProfile", "-Command", &ps]).output().unwrap();
+                std::thread::sleep(Duration::from_secs(3));
+            }
+        }
+      }
     }
+    println!("DIALOG infrastructure retries: {infra_retries}");
     println!("DIALOG TABLE (state route dialogs_seen max_visible_ms): {table:?}");
 }
 
@@ -1249,11 +1377,16 @@ fn real_chrome_against_hostile_pages() {
         ("review 3 fault 3: status polled while a start runs", Box::new(scenario_status_race)),
         ("inspect: a 32-character secret is nowhere but Chrome's profile", Box::new(scenario_inspect)),
         ("review 4 4a.1 headed: Chrome never starts the client itself (always allow seeded)", Box::new(scenario_chrome_alone)),
-        ("review 5 item 1: the external-protocol dialog is taken down on each of 7 routes", Box::new(scenario_no_dialog)),
+        ("review 5 item 1: the external-protocol dialog is taken down on each of 11 routes", Box::new(scenario_no_dialog)),
         ("review 5 item 2: a policy that would start the client stops the run", Box::new(scenario_policy)),
         ("review 5 item 3: nothing a page plants stays but the cookie; the second run finds it", Box::new(scenario_planting)),
         ("review 5 item 4: a killed worker is scrubbed by the next status", Box::new(scenario_dead_worker)),
         ("review 5b.2: a sign-in page that comes at once or late is waited on", Box::new(scenario_signin_instant)),
+        ("review 6a.5: a page's download is refused and counted", Box::new(scenario_download)),
+        ("review 6a.1 6a.8: a cross-site frame's link is cancelled and the counts are kept", Box::new(scenario_frame_counts)),
+        ("review 6b.1: a link before button 1 keeps the wait", Box::new(scenario_early_link)),
+        ("review 6b.2: a final sign_in_needed is not rewritten as failed", Box::new(scenario_final_sign_in)),
+        ("review 6b.4: a link from a hidden same-origin frame is counted and not taken", Box::new(scenario_hidden_frame_link)),
         ("review 4 4a.2: a password on a sign-in origin is waited on", Box::new(scenario_signin_wait)),
         ("review 4 4b.1: a foreign frame of the page before is not this page's", Box::new(|c| scenario_accepted(c, "r4-xgone", "xgone"))),
         ("review 4 4b.2: a foreign frame that was removed before the link still refuses it", Box::new(|c| scenario_refused(c, "r4-removed", "removed", workstation_helper::cdp::FAULT_FOREIGN, false))),
