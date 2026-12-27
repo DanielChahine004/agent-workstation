@@ -382,8 +382,8 @@ impl Notifier {
         }
     }
 
-    /// The notices of `vpn.notices` (`web::vpn`), each pushed once. A tap opens the dashboard at the Reconnect button where there is
-    /// one (it starts nothing by itself), else the sign-in link. As the disk notices: no
+    /// The notices of `vpn.notices` (`web::vpn`), each pushed once. A tap opens the dashboard's Map, at the Reconnect button where
+    /// there is one (it starts nothing by itself), never the sign-in page: an alert is read on a phone. As the disk notices: no
     /// priming, the mark on disk says what went out, and with nobody to tell it is tried again, until the line is too old to be news.
     fn step_vpn(&mut self, vpn: &Value, now: f64) {
         for n in list(vpn, "notices") {
@@ -399,8 +399,7 @@ impl Notifier {
             if subs.is_empty() {
                 continue;
             }
-            let (url, open) = if crate::web::vpn::has_button(vpn) { ("/#vpn", None) } else { ("/", vpn.get("signin_url").and_then(Value::as_str)) };
-            let payload = make_payload("Cluster VPN", body, &mark, "vpn", url, open, None);
+            let payload = make_payload("Cluster VPN", body, &mark, "vpn", "/#vpn", None, None);
             self.out.push(Msg { subs, payload, urgency: "normal" });
             if let Err(e) = self.store.mark_disk_sent(&mark, at) {
                 eprintln!("push: {e}: the VPN notice may be sent again after a restart");

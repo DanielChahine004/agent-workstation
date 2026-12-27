@@ -121,7 +121,7 @@ fn vpn(notices: serde_json::Value) -> serde_json::Value {
 }
 
 #[test]
-fn a_vpn_notice_is_pushed_once_with_the_signin_link_also_past_a_restart_of_the_add_on() {
+fn a_vpn_notice_is_pushed_once_opening_the_map_never_the_signin_page_also_past_a_restart_of_the_add_on() {
     let (s, _dir) = store("vpn_notice");
     let warn = serde_json::json!({"kind": "warn", "t": 1000.0, "text": "The cluster VPN is cut in about 30 min (up 9 h 30 of 10 h)."});
     let drop_ = serde_json::json!({"kind": "drop", "t": 2800.0, "text": "The cluster VPN dropped at 10:00 after 10 h."});
@@ -129,7 +129,10 @@ fn a_vpn_notice_is_pushed_once_with_the_signin_link_also_past_a_restart_of_the_a
     n.step(&vpn(serde_json::json!([warn])), 1001.0);
     n.step(&vpn(serde_json::json!([warn])), 1002.0);
     assert_eq!(n.out.len(), 1);
-    assert_eq!((n.out[0].payload["body"].as_str(), n.out[0].payload["open_url"].as_str(), n.out[0].payload["kind"].as_str()), (warn["text"].as_str(), Some("https://vpn.example.org/signin"), Some("vpn")));
+    // an alert is read on a phone, where the VPN cannot be connected: it opens the Map, with or without `reconnect_cmd`
+    let p = &n.out[0].payload;
+    assert_eq!((p["body"].as_str(), p["url"].as_str(), p["open_url"].as_str(), p["kind"].as_str()), (warn["text"].as_str(), Some("/#vpn"), None, Some("vpn")));
+    assert!(!p.to_string().contains("vpn.example.org"), "the sign-in address is in the alert: {p}");
     let mut n = Notifier::new(s);
     n.step(&vpn(serde_json::json!([warn, drop_])), 2801.0);
     n.step(&vpn(serde_json::json!([warn, drop_])), 2802.0);
