@@ -147,6 +147,7 @@ Settings: `~/.config/job/config.toml` (or the file `JOB_CONFIG` names). Each key
 | `port` | `JOB_PORT` | `8765` | The dashboard's port. |
 | `reserve_threads` | `JOB_RESERVE` | `2` | Threads left free when a job's thread count is worked out. |
 | `host_reserve_threads` | `JOB_HOST_RESERVE` | `4` under WSL, else `0` | Threads no job is handed, kept for Windows; the larger of this and `reserve_threads` is left free. |
+| `du_root` | `JOB_DU_ROOT` | `/` | The folder the dashboard's disk scan measures. |
 | `mem_cap` | `JOBS_MEM_CAP` | 75 % of RAM | Memory all jobs together may use. |
 | `disk_floor` | `JOB_DISK_FLOOR` | `15G` | No job starts below this much free disk; `0` off. |
 | `disk_warn` | `JOB_DISK_WARN` | `55G` | One low-disk notice below this; `0` off. |

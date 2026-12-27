@@ -34,7 +34,7 @@ def main():
         (repo / ".gitignore").write_text("build/\n")
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("JOB_", "JOBS_", "CLAUDE"))}
-        env.update(JOBS_STATE=str(t / "state"), JOB_CONFIG=str(t / "config.toml"), HOME=str(t / "home"), JOB_PROJECT_ROOTS=str(t / "code"))
+        env.update(JOBS_STATE=str(t / "state"), JOB_CONFIG=str(t / "config.toml"), HOME=str(t / "home"), JOB_DU_ROOT=str(t), JOB_PROJECT_ROOTS=str(t / "code"))
         (t / "home").mkdir()
         (t / "config.toml").write_text("")
         cmd = ["git", "clean", "-fdX", "work"]

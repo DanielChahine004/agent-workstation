@@ -585,7 +585,7 @@ pub fn serve(mut ctx: Ctx, host: &str, port: u16) -> Res<i32> {
     }
     app.docs.load()?;
     let mut sampler = Sampler::new(when::now(), Arc::clone(&app.storage));
-    app.storage.start_loops().map_err(|e| Fail::Msg(format!("job serve: {e}")))?;
+    app.storage.start_loops(port == 0).map_err(|e| Fail::Msg(format!("job serve: {e}")))?;
     // Windows is read on its own thread, never while a request or a sample waits
     if let Some(vpn) = app.vpn.clone().filter(|_| !crate::core::state::is_shadow() && testrun::allowed(testrun::Outside::Vpn)) {
         sampler.vpn = Some(Arc::clone(&vpn));

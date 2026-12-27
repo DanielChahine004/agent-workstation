@@ -61,7 +61,7 @@ def main() -> None:
         items.write_text(json.dumps({"id": "bill", "kind": "fetch", "title": "Fetch the lab's calibration table", "reaches_others": False, "t": 1.0}) + "\n")
         (t / "config.toml").write_text(f'state_dir = "{t}/state"\nproject_roots = ["{t}/code"]\n')
         env = {k: v for k, v in os.environ.items() if not k.startswith(("JOB_", "JOBS_", "CLAUDE"))}
-        env.update(JOBS_STATE=str(t / "state"), JOB_CONFIG=str(t / "config.toml"), HOME=str(t / "home"))
+        env.update(JOBS_STATE=str(t / "state"), JOB_CONFIG=str(t / "config.toml"), HOME=str(t / "home"), JOB_DU_ROOT=str(t))
         record = lambda p, i: next(s for s in map(json.loads, (t / f"code/{p}/plan/tree.jsonl").read_text().splitlines()) if s["id"] == i)
         srv = subprocess.Popen([a.job, "serve", "--port", "0"], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         try:

@@ -31,7 +31,7 @@ def main():
             (frozen / n).parent.mkdir(parents=True, exist_ok=True)
             (frozen / n).write_bytes(b"x" * kb * 1024)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("JOB_", "JOBS_", "CLAUDE"))}
-        env.update(JOBS_STATE=str(t / "state"), JOB_CONFIG=str(t / "config.toml"), HOME=str(t / "home"), JOB_PROJECT_ROOTS=str(t / "code"))
+        env.update(JOBS_STATE=str(t / "state"), JOB_CONFIG=str(t / "config.toml"), HOME=str(t / "home"), JOB_DU_ROOT=str(t), JOB_PROJECT_ROOTS=str(t / "code"))
         (t / "home").mkdir()
         (t / "config.toml").write_text("")
         o = subprocess.run([a.job, "command", "propose", "--title", "Delete the old sweep of the sample results", "--why", "Replaced by the new sweep", "--back", "rerun the sweep script",

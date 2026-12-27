@@ -18,6 +18,7 @@ use crate::core::{when, Error, Result};
 use crate::run::diskwarn;
 use crate::run::preflight::{read_disks, Disks};
 use crate::run::proc;
+use rustix::fs::{flock, FlockOperation};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -46,7 +47,7 @@ const DU_LIMIT: Duration = Duration::from_secs(3600);
 
 /// What runs outside the process. Tests give their own.
 pub trait Scanner: Send + Sync {
-    /// stdout and stderr of `du -x -B1 --max-depth=4 /` at idle priority (output NUL-separated: `size<TAB>path<NUL>`).
+    /// stdout and stderr of `du -x -B1 --max-depth=4 <du_root>` at idle priority (output NUL-separated: `size<TAB>path<NUL>`).
     fn du_root(&self) -> Result<(String, String)>;
     /// The same for one folder and one level (`--max-depth=1`).
     fn du_folders(&self, dir: &Path) -> Result<(String, String)>;
@@ -57,12 +58,13 @@ pub trait Scanner: Send + Sync {
 /// The real commands.
 pub struct SystemScanner {
     win_python: Option<String>,
+    du_root: PathBuf,
     found: Mutex<Option<String>>,
 }
 
 impl SystemScanner {
     pub fn new(cfg: &Config) -> Self {
-        SystemScanner { win_python: cfg.win_python.clone(), found: Mutex::new(None) }
+        SystemScanner { win_python: cfg.win_python.clone(), du_root: cfg.du_root.clone(), found: Mutex::new(None) }
     }
 
     fn du(args: &[&str], dir: &str) -> Result<(String, String)> {
@@ -119,6 +121,22 @@ impl SystemScanner {
     }
 }
 
+fn utf8(p: &Path) -> Result<&str> {
+    p.to_str().ok_or_else(|| Error::Config(format!("du_root {} is not UTF-8", p.display())))
+}
+
+/// `du`'s paths with the scanned folder written as `/`, the shape `du.json` has for the whole disk.
+fn from_root(rows: Vec<(String, u64)>, root: &str) -> Result<Vec<(String, u64)>> {
+    let under = root.trim_end_matches('/');
+    rows.into_iter()
+        .map(|(p, n)| match p.strip_prefix(under) {
+            Some("") => Ok(("/".to_string(), n)),
+            Some(rest) if rest.starts_with('/') => Ok((rest.to_string(), n)),
+            _ => Err(Error::Other(format!("du of {root} printed a path outside it: {p}"))),
+        })
+        .collect()
+}
+
 /// The folders `/mnt/<one lowercase letter>`; no `/mnt` means no drives.
 fn mnt_drive_dirs() -> Result<Vec<PathBuf>> {
     let mnt = Path::new("/mnt");
@@ -151,7 +169,7 @@ fn list_dirs(p: &Path) -> Vec<PathBuf> {
 
 impl Scanner for SystemScanner {
     fn du_root(&self) -> Result<(String, String)> {
-        Self::du(&["-x", "--max-depth=4"], "/")
+        Self::du(&["-x", "--max-depth=4"], utf8(&self.du_root)?)
     }
 
     fn du_folders(&self, dir: &Path) -> Result<(String, String)> {
@@ -469,11 +487,16 @@ impl Storage {
     pub fn du_scan(&self) -> Result<Value> {
         refuse_in_shadow("scan", &self.du_file())?;
         let _g = self.scan_lock.lock().expect("scan lock");
+        // one at a time across processes too (the server's loop and `job du` share the state folder); released when `lock` closes
+        let path = self.state.dir().join("du.lock");
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|e| Error::io("open", &path, e))?;
+        flock(&lock, FlockOperation::LockExclusive).map_err(|e| Error::io("flock", &path, e.into()))?;
+        let root = utf8(&self.cfg.du_root)?;
         let t0 = self.now();
         let (out, err) = self.scanner.du_root()?;
-        let all = parse_du(&out)?;
+        let all = from_root(parse_du(&out)?, root)?;
         if !all.iter().any(|(p, _)| p == "/") {
-            return Err(Error::Other(format!("du printed no total for /: {}", first_line(&err))));
+            return Err(Error::Other(format!("du printed no total for {root}: {}", first_line(&err))));
         }
         let entries: Vec<Value> = all.into_iter().filter(|(p, s)| *s >= DU_FLOOR || p == "/").map(|(p, s)| json!([p, s])).collect();
         let t = self.now();
@@ -691,18 +714,29 @@ impl Storage {
     }
 
     /// Start the loops that keep the scans fresh. Not in shadow mode (those write the state folder) and not in a test run.
-    pub fn start_loops(self: &Arc<Self>) -> Result<()> {
+    /// A server on port 0 (`ephemeral`) is a test server: it scans no Windows drive, and of the disk only a `du_root` it was given.
+    pub fn start_loops(self: &Arc<Self>, ephemeral: bool) -> Result<()> {
         if is_shadow() || self.scans_off {
             return Ok(());
         }
-        let me = Arc::clone(self);
-        std::thread::Builder::new().name("du".into()).spawn(move || loop {
-            if let Err(e) = me.du_pass(when::now()) {
-                eprintln!("job serve: du: {e}");
-            }
-            std::thread::sleep(Duration::from_secs_f64(LOOP_S));
-        })
-        .map_err(|e| Error::Other(format!("cannot start the du thread: {e}")))?;
+        if ephemeral {
+            eprintln!("job serve: port 0 is a test server: no Windows drive scan, and a disk scan only of a `du_root` other than /");
+        }
+        if !ephemeral || self.cfg.du_root != Path::new("/") {
+            let me = Arc::clone(self);
+            std::thread::Builder::new()
+                .name("du".into())
+                .spawn(move || loop {
+                    if let Err(e) = me.du_pass(when::now()) {
+                        eprintln!("job serve: du: {e}");
+                    }
+                    std::thread::sleep(Duration::from_secs_f64(LOOP_S));
+                })
+                .map_err(|e| Error::Other(format!("cannot start the du thread: {e}")))?;
+        }
+        if ephemeral {
+            return Ok(());
+        }
         let me = Arc::clone(self);
         std::thread::Builder::new()
             .name("windu".into())
@@ -989,6 +1023,22 @@ mod tests {
         assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
         assert!(s.du_pass(v["t"].as_f64().unwrap() + DU_MAX_AGE_S + 1.0).unwrap());
         assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_du_scan_waits_while_another_process_scans_into_the_same_state_folder() {
+        let fake = Arc::new(Fake::new());
+        *fake.du_root.lock().unwrap() = Ok((du_text(&[("/", GIB)]), String::new()));
+        let (s, _) = storage("du-one-at-a-time", &fake);
+        let other = std::fs::File::create(s.state.dir().join("du.lock")).unwrap();
+        rustix::fs::flock(&other, rustix::fs::FlockOperation::LockExclusive).unwrap();
+        let s2 = Arc::clone(&s);
+        let t = std::thread::spawn(move || s2.du_scan().map(|_| ()));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 0, "a second du ran while the first held the lock");
+        drop(other);
+        t.join().unwrap().unwrap();
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]

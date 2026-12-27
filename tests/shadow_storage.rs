@@ -73,7 +73,7 @@ fn shadow_reads_the_scans_python_wrote_and_runs_and_writes_nothing() {
     ] {
         assert!(matches!(r, Err(Error::Shadow { .. })), "{what}: {r:?}");
     }
-    s.start_loops().unwrap(); // starts no thread: nothing to wait for
+    s.start_loops(false).unwrap(); // starts no thread: nothing to wait for
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(ran.load(Ordering::SeqCst), 0, "a scan ran in shadow mode");
     assert_eq!(tree(&dir.join("state")), before, "the state folder changed");
