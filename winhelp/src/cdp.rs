@@ -49,6 +49,8 @@ pub trait ChromeProc: Send {
     /// Ends the process this helper started (its handle, so no other process can be hit).
     fn terminate(&mut self) -> Result<(), String>;
     fn pid(&self) -> u32;
+    /// See `Browser::release_client`.
+    fn release_client(&mut self, client_exe: &str, since: crate::UnixSecs) -> Result<(), String>;
 }
 
 /// Whether the message's first bytes name this method (Chrome writes `"method"` first).
@@ -766,6 +768,10 @@ impl<P: ChromeProc> Browser for CdpBrowser<P> {
     fn ended(&mut self) -> Result<bool, String> {
         Ok(!self.proc.alive()?)
     }
+
+    fn release_client(&mut self, client_exe: &str, since: crate::UnixSecs) -> Result<(), String> {
+        self.proc.release_client(client_exe, since)
+    }
 }
 
 #[cfg(test)]
@@ -812,6 +818,9 @@ pub mod tests {
         }
         fn pid(&self) -> u32 {
             4242
+        }
+        fn release_client(&mut self, _: &str, _: crate::UnixSecs) -> Result<(), String> {
+            Ok(())
         }
     }
 

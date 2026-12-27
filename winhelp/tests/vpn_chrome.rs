@@ -405,6 +405,13 @@ fn scenario_full(port: u16, sc: &Scheme) {
     assert!(e.record().contains("phone alert count 1"), "{}", e.record());
     wait_no_workers(60);
     assert!(e.record().contains("VPN Chrome started"));
+    // C1: the worker is gone; the client it started through Chrome is not, 10 s later, and nothing of the run's Chrome is
+    let at = Instant::now();
+    std::thread::sleep(Duration::from_secs(10));
+    let (roots, others, _) = tree(&e);
+    println!("C1: worker gone; {:?} later: {} stand-in client(s) alive, {} Chrome process(es), {} other(s)", at.elapsed(), sc.clients(), roots.len(), others.len());
+    assert_eq!(sc.clients(), 1, "the client was killed with the worker's job");
+    assert!(roots.is_empty(), "Chrome processes of the run are left: {roots:?}");
     println!("SCENARIO full: ok ({s})");
     sc.end_clients();
 }
@@ -512,7 +519,11 @@ fn scenario_frame_launch(port: u16, sc: &Scheme) {
     assert!(s.contains("\"live\":false") && !s.contains("Remote Desktop"), "{s}");
     assert!(sc.opened().is_empty() && sc.clients() == 0, "a frame on another origin launched nothing: {:?}", sc.opened());
     wait_no_workers(60);
-    let (roots, _, _) = tree(&e);
+    let t = Instant::now();
+    let mut roots = tree(&e).0;
+    while !roots.is_empty() && t.elapsed() < Duration::from_secs(6) {
+        roots = tree(&e).0; // the process list shows an ended process for a moment longer
+    }
     assert!(roots.is_empty(), "Chrome was closed with the run: {roots:?}");
     let o = e.cmd(&["vpn", "view", "--token", TOKEN]).output().unwrap();
     assert_eq!(o.status.code(), Some(3), "no view on a run that has ended");
@@ -589,7 +600,7 @@ fn scenario_kill_worker(port: u16, _sc: &Scheme) {
     e.wait_state(&["password_needed"], 90);
     let gap = std::fs::read_to_string(e.dir.join("vpn-last-start")).unwrap();
     let worker: u32 = gap.split_whitespace().nth(3).unwrap().parse().unwrap();
-    let chrome_pid: u32 = std::fs::read_to_string(e.dir.join("vpn-chrome-marker")).unwrap().trim().parse().unwrap();
+    let chrome_pid: u32 = std::fs::read_to_string(e.dir.join("vpn-chrome-marker")).unwrap().split_whitespace().next().unwrap().parse().unwrap();
     assert!(chrome_pid > 0 && worker > 0);
     let (roots, _, _) = tree(&e);
     assert!(roots.contains(&chrome_pid), "Chrome runs: {roots:?}");

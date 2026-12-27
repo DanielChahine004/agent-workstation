@@ -580,6 +580,9 @@ pub trait Browser {
     fn close(&mut self) -> Result<(), String>;
     /// Whether the Chrome process the helper started has ended (asked of its handle).
     fn ended(&mut self) -> Result<bool, String>;
+    /// After Chrome was closed, at success: ends every process left in Chrome's job except the client (a process of this program name that
+    /// started at or after `since`), waits until they are gone, and lets the client outlive the worker. Any other exit keeps the kill.
+    fn release_client(&mut self, client_exe: &str, since: UnixSecs) -> Result<(), String>;
 }
 
 /// What a press found.
@@ -650,6 +653,11 @@ pub trait VpnPlatform {
     fn pid(&self) -> u32;
     /// Whether a process with this id runs.
     fn pid_alive(&mut self, pid: u32) -> Result<bool, String>;
+    /// When the process with this id was created (a number that differs between two processes that had the same id); None if it is gone
+    /// or cannot be asked (access denied: not ours).
+    fn pid_created(&mut self, pid: u32) -> Result<Option<u64>, String>;
+    /// Ends the process with this id if, and only if, its creation time is `created`.
+    fn terminate_pid(&mut self, pid: u32, created: u64) -> Result<(), String>;
     /// The named mutex `Local\AgentWorkstationVpn`, taken without waiting: false if a run holds it. The caller keeps it until it exits
     /// or calls `release_run_lock`.
     fn try_run_lock(&mut self) -> Result<bool, String>;
@@ -661,7 +669,9 @@ pub trait VpnPlatform {
     fn spawn_worker(&mut self) -> Result<u32, String>;
     /// Starts Chrome (`--headless=new`) on the profile folder; returns the page and Chrome's process id. `left_secs` is what is left of the
     /// run's time: the launch and every later call of the page wait no longer than that.
-    fn launch_chrome(&mut self, cfg: &Config, profile: &Path, left_secs: u64) -> Result<(Self::B, u32), String>;
+    /// `made` is called with the process id and creation time of the Chrome that was just made, while it is still suspended and before it is
+    /// in its job and runs: it records them (the marker). An error from it ends that Chrome unrun.
+    fn launch_chrome(&mut self, cfg: &Config, profile: &Path, left_secs: u64, made: &mut dyn FnMut(u32, u64) -> Result<(), String>) -> Result<(Self::B, u32), String>;
     /// Every value of the policies `AutoLaunchProtocolsFromOrigins`, `URLAllowlist` and `URLBlocklist` (read only; HKLM and HKCU,
     /// `Google\Chrome` and `Chromium`, and each one's `Recommended`, both forms), for `policy::judge`. A value that cannot be read is an error.
     fn policy_entries(&mut self) -> Result<Vec<policy::Entry>, String>;
@@ -707,38 +717,56 @@ pub fn write_state(dirs: &Dirs, s: &Status) -> Result<(), String> {
     write_atomic(&dirs.state(), &format!("{}\n", s.line()))
 }
 
-/// The marker's Chrome process id (0: not known), or None if there is no marker.
-fn read_marker(dirs: &Dirs) -> Result<Option<u32>, String> {
+/// The Chrome the marker names: its process id and creation time (0 and 0 while Chrome is not yet made).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Marker {
+    pid: u32,
+    created: u64,
+}
+
+/// The marker, or None if there is none. Its text is `pid created`; an older marker of only a pid has no creation time (0: not provable).
+fn read_marker(dirs: &Dirs) -> Result<Option<Marker>, String> {
+    let damaged = || format!("{} is damaged", dirs.marker().display());
     match std::fs::read_to_string(dirs.marker()) {
-        Ok(t) => t.trim().parse::<u32>().map(Some).map_err(|_| format!("{} is damaged", dirs.marker().display())),
+        Ok(t) => {
+            let mut f = t.split_whitespace();
+            // fallback: a pid that is not a number is a damaged marker, an error below
+            let pid = f.next().and_then(|x| x.parse::<u32>().ok()).ok_or_else(damaged)?;
+            let created = match f.next() {
+                Some(c) => c.parse::<u64>().map_err(|_| damaged())?,
+                None => 0, // fallback: a marker with only a pid has no creation time, which proves nothing
+            };
+            Ok(Some(Marker { pid, created }))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("cannot read {}: {e}", dirs.marker().display())),
     }
 }
 
-fn write_marker(dirs: &Dirs, pid: u32) -> Result<(), String> {
+fn write_marker(dirs: &Dirs, m: Marker) -> Result<(), String> {
     let tmp = dirs.marker().with_extension("new");
-    std::fs::write(&tmp, pid.to_string()).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::write(&tmp, format!("{} {}", m.pid, m.created)).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, dirs.marker()).map_err(|e| format!("cannot replace {}: {e}", dirs.marker().display()))
+}
+
+/// The marked Chrome's process id, if that very process (same creation time) still runs. A process with the same id and another or an
+/// unknown creation time is not ours.
+fn marked_chrome_alive<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<Option<Marker>, String> {
+    let Some(m) = read_marker(dirs)? else { return Ok(None) };
+    if m.pid == 0 || m.created == 0 {
+        return Ok(None);
+    }
+    Ok(v.pid_created(m.pid)?.filter(|c| *c == m.created).map(|_| m))
 }
 
 /// With the run lock held: if a run left its marker and its Chrome is gone, scrubs the profile and removes the marker. A Chrome that
 /// still runs is left (the marker stays). An error says what could not be scrubbed.
 fn scrub_marked_locked<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<(), String> {
-    let Some(pid) = read_marker(dirs)? else { return Ok(()) };
-    if pid != 0 && v.pid_alive(pid)? {
+    if read_marker(dirs)?.is_none() || marked_chrome_alive(v, dirs)?.is_some() {
         return Ok(());
     }
     profile::wipe(&dirs.profile())?;
     std::fs::remove_file(dirs.marker()).map_err(|e| format!("cannot remove {}: {e}", dirs.marker().display()))
-}
-
-/// The marked Chrome's process id, if that process still runs.
-fn marked_chrome_alive<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<Option<u32>, String> {
-    match read_marker(dirs)? {
-        Some(pid) if pid != 0 && v.pid_alive(pid)? => Ok(Some(pid)),
-        _ => Ok(None),
-    }
 }
 
 /// `vpn status`: a run that died leaves its marker, and the profile holds what its pages left: scrub first, if no run holds the lock.
@@ -1014,12 +1042,30 @@ fn start_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str) -> Result<Ou
     // the state is read again under the lock: a worker that finished since the first read has left its own state
     prior = state_for_start(dirs, v.wall(), &mut rec)?;
     let last = read_gap(dirs)?;
-    scrub_marked_locked(v, dirs)?;
-    if let Some(pid) = marked_chrome_alive(v, dirs)? {
-        // the Chrome of an earlier run is still going (its worker is gone and the job is ending it): no second Chrome on the profile
-        let s = Status { error: Some(format!("the Chrome of an earlier run (process {pid}) still runs; nothing was started")), ..prior };
-        return Ok(Outcome { code: 5, status: s });
+    if let Some(m) = marked_chrome_alive(v, dirs)? {
+        // this start holds the lock, so no worker is going: the Chrome of an earlier run is an orphan. Its job ends it within moments; one
+        // that is still there (left suspended when its worker died before the job took it) is ended here, by its id and creation time
+        for _ in 0..30 {
+            if marked_chrome_alive(v, dirs)?.is_none() {
+                break;
+            }
+            v.sleep_ms(100);
+        }
+        if marked_chrome_alive(v, dirs)?.is_some() {
+            v.terminate_pid(m.pid, m.created)?;
+            for _ in 0..30 {
+                if marked_chrome_alive(v, dirs)?.is_none() {
+                    break;
+                }
+                v.sleep_ms(100);
+            }
+        }
+        if marked_chrome_alive(v, dirs)?.is_some() {
+            let s = Status { error: Some(format!("the Chrome of an earlier run (process {}) still runs; nothing was started", m.pid)), ..prior };
+            return Ok(Outcome { code: 5, status: s });
+        }
     }
+    scrub_marked_locked(v, dirs)?;
     if prior.live {
         // the lock is free, so no worker holds it: either one is just starting, or the one of this run is gone
         if worker_is_starting(v, last, &prior, wall)? {
@@ -1586,17 +1632,17 @@ fn worker_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<i32, String> {
         return finish_failed(&mut run, Fail::at(Step::Open, format!("cannot prepare the profile: {e}")), None::<&mut V::B>);
     }
     run.enter(Step::Open, "starting Chrome")?;
-    if let Err(e) = write_marker(dirs, 0) {
+    // fallback: the first marker names no Chrome yet (pid 0), which is not an error value here
+    if let Err(e) = write_marker(dirs, Marker { pid: 0, created: 0 }) {
         return finish_failed(&mut run, Fail::at(Step::Open, e), None::<&mut V::B>);
     }
     let left = run.left_secs();
-    let (mut browser, pid) = match run.v.launch_chrome(&cfg, &dirs.profile(), left) {
+    // the marker names Chrome (id and creation time) before it runs a single instruction
+    let mut made = |pid: u32, created: u64| write_marker(dirs, Marker { pid, created });
+    let (mut browser, pid) = match run.v.launch_chrome(&cfg, &dirs.profile(), left, &mut made) {
         Ok(x) => x,
         Err(e) => return finish_failed(&mut run, Fail::at(Step::Open, format!("cannot start Chrome: {e}")), None::<&mut V::B>),
     };
-    if let Err(e) = write_marker(dirs, pid) {
-        return finish_failed(&mut run, Fail::at(Step::Open, e), Some(&mut browser));
-    }
     run.say(&format!("VPN Chrome started (process {pid})"))?;
     match run.v.view_listen(dirs) {
         Ok(l) => run.link = Some(l),
@@ -1608,6 +1654,12 @@ fn worker_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<i32, String> {
             run.put(State::ConnectedClientStarted, None, None, None, false)?;
             run.say(&format!("VPN client {} started{tally}", cfg.client_exe))?;
             run.close_and_wipe(&mut browser)?;
+            // the client outlives the worker: everything else in Chrome's job is ended, and the job's kill is lifted
+            if let Err(e) = browser.release_client(&cfg.client_exe, wall) {
+                run.put(State::Failed, Some(Step::Client), Some(format!("the VPN client started but could not be kept alive: {e}")), None, false)?;
+                run.say(&format!("VPN failed at step client: {e}"))?;
+                return Ok(5);
+            }
             Ok(0)
         }
         Err(f) => finish_failed(&mut run, f, Some(&mut browser)),
@@ -1721,6 +1773,8 @@ mod tests {
         navigated: Vec<String>,
         /// `navigate` fails (after the call was made).
         navigate_fails: bool,
+        /// The client programs `release_client` was told to keep.
+        released: Vec<String>,
         // the live view
         casting: bool,
         frames: u32,
@@ -1755,6 +1809,7 @@ mod tests {
                 closed: false,
                 navigated: Vec::new(),
                 navigate_fails: false,
+                released: Vec::new(),
                 casting: false,
                 frames: 0,
                 frame_marker: "JPEG".into(),
@@ -1904,6 +1959,12 @@ mod tests {
         fn ended(&mut self) -> Result<bool, String> {
             Ok(!self.page.borrow().chrome_stays && self.page.borrow().closed)
         }
+        fn release_client(&mut self, client_exe: &str, _: UnixSecs) -> Result<(), String> {
+            let mut p = self.page.borrow_mut();
+            assert!(p.closed, "Chrome was closed before the job is released");
+            p.released.push(client_exe.to_string());
+            Ok(())
+        }
     }
 
     /// What the viewer's side of the fake channel does, by the fake clock's second.
@@ -2003,6 +2064,10 @@ mod tests {
         /// Runs with the profile folder when Chrome is launched: what the page leaves in it.
         on_launch: Option<LaunchHook>,
         alive: Vec<u32>,
+        /// Creation times of processes by id (a process not listed was created at 5000).
+        created: std::collections::HashMap<u32, u64>,
+        /// Processes `terminate_pid` ended.
+        terminated: Vec<u32>,
         ms: u64,
         /// More policy values the registry holds.
         policy_values: Vec<policy::Entry>,
@@ -2036,6 +2101,8 @@ mod tests {
                 chrome_fails: false,
                 on_launch: None,
                 alive: Vec::new(),
+                created: std::collections::HashMap::new(),
+                terminated: Vec::new(),
                 ms: 0,
                 policy_values: Vec::new(),
                 policy_unreadable: false,
@@ -2075,6 +2142,15 @@ mod tests {
         fn pid_alive(&mut self, pid: u32) -> Result<bool, String> {
             Ok(self.alive.contains(&pid))
         }
+        fn pid_created(&mut self, pid: u32) -> Result<Option<u64>, String> {
+            Ok(self.alive.contains(&pid).then_some(self.created.get(&pid).copied().unwrap_or(5000)))
+        }
+        fn terminate_pid(&mut self, pid: u32, created: u64) -> Result<(), String> {
+            assert_eq!(self.created.get(&pid).copied().unwrap_or(5000), created, "only the very process is ended");
+            self.terminated.push(pid);
+            self.alive.retain(|p| *p != pid);
+            Ok(())
+        }
         fn try_run_lock(&mut self) -> Result<bool, String> {
             self.lock_tries += 1;
             if let Some(hook) = self.on_lock_try.as_mut() {
@@ -2094,7 +2170,7 @@ mod tests {
             Ok(999)
         }
         fn release_run_lock(&mut self) {}
-        fn launch_chrome(&mut self, _: &Config, profile: &Path, left_secs: u64) -> Result<(FakeB, u32), String> {
+        fn launch_chrome(&mut self, _: &Config, profile: &Path, left_secs: u64, made: &mut dyn FnMut(u32, u64) -> Result<(), String>) -> Result<(FakeB, u32), String> {
             if self.chrome_fails {
                 return Err("chrome.exe not found".into());
             }
@@ -2102,6 +2178,7 @@ mod tests {
                 h(profile);
             }
             self.page.borrow_mut().launched_with = Some(left_secs);
+            made(1234, 5000)?;
             Ok((FakeB { page: self.page.clone(), t: self.t.clone(), start_pressed_at: None }, 1234))
         }
         fn policy_entries(&mut self) -> Result<Vec<policy::Entry>, String> {
@@ -3219,16 +3296,34 @@ mod tests {
     fn a_marker_is_scrubbed_only_when_no_chrome_runs_and_by_start_as_well() {
         let d = scratch("marker-rules");
         dirty(&d);
-        write_marker(&d, 4321).unwrap();
+        write_marker(&d, Marker { pid: 4321, created: 5000 }).unwrap();
         let mut f = Fake::new();
         f.alive = vec![4321];
         status(&mut f, &d).unwrap();
         assert!(d.profile().join("Default").join("IndexedDB").exists(), "Chrome runs: nothing is deleted under it");
-        // S2: a start does not go on while the marked Chrome runs
+        // C4: a start that holds the lock finds the marked Chrome still there (left suspended): it is ended, by id and creation time
         let o = do_start(&mut f, &d);
-        assert_eq!(o.code, 5, "{o:?}");
-        assert!(o.status.error.unwrap().contains("still runs"));
-        assert_eq!(f.spawned, 0, "no worker was started");
+        assert_eq!(o.code, 0, "{o:?}");
+        assert_eq!(f.terminated, [4321]);
+        only_kept_remain(&d);
+        // C3: the same id with another creation time is another process: not ended, and the profile is scrubbed
+        dirty(&d);
+        write_marker(&d, Marker { pid: 4321, created: 5000 }).unwrap();
+        let mut f = Fake::new();
+        f.alive = vec![4321];
+        f.created.insert(4321, 9999);
+        status(&mut f, &d).unwrap();
+        assert!(!d.marker().exists(), "a process with the marker's id and another creation time is not ours: scrubbed");
+        assert!(f.terminated.is_empty());
+        only_kept_remain(&d);
+        // an older marker (a pid only) proves nothing either
+        dirty(&d);
+        std::fs::write(d.marker(), "4321").unwrap();
+        status(&mut f, &d).unwrap();
+        assert!(f.terminated.is_empty() && !d.marker().exists());
+        dirty(&d);
+        write_marker(&d, Marker { pid: 4321, created: 5000 }).unwrap();
+        let mut f = Fake::new();
         f.alive.clear();
         f.lock_free = false;
         status(&mut f, &d).unwrap();
@@ -3452,6 +3547,22 @@ mod tests {
         // a viewer that has gone
         let (d, _, _) = view_run("view-gone", 20, vec![tok_line(5)], |f| f.chan.borrow_mut().gone = true);
         assert!(texts(&d).iter().any(|t| t.starts_with("view closed") && t.ends_with("(closed_by_user)")), "{:?}", texts(&d));
+    }
+
+    /// C1: at success, after Chrome was closed, the worker hands the job over (the client outlives it); a failed run does not.
+    #[test]
+    fn a_connected_run_releases_the_client_from_the_job_and_a_failed_one_does_not() {
+        let d = scratch("c1");
+        let mut f = Fake::new();
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        assert_eq!(f.page.borrow().released, ["f5vpn.exe"]);
+        let d = scratch("c1-fail");
+        let mut f = Fake::new();
+        f.client = None;
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 5);
+        assert!(f.page.borrow().released.is_empty(), "a run that failed keeps the kill: the client, if any, ends with it");
     }
 
     /// `vpn view`: its own token, one use; only while a run waits and its worker lives.

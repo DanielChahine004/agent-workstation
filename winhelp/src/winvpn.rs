@@ -275,12 +275,16 @@ extern "system" {
     fn CreateJobObjectW(attrs: *const SecurityAttributes, name: *const u16) -> Handle;
     fn SetInformationJobObject(job: Handle, class: u32, info: *const core::ffi::c_void, len: u32) -> i32;
     fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+    fn QueryInformationJobObject(job: Handle, class: u32, info: *mut core::ffi::c_void, len: u32, ret_len: *mut u32) -> i32;
+    fn QueryFullProcessImageNameW(process: Handle, flags: u32, name: *mut u16, size: *mut u32) -> i32;
     fn ResumeThread(thread: Handle) -> u32;
     fn GetNamedPipeServerProcessId(pipe: Handle, pid: *mut u32) -> i32;
 }
 const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
 const CREATE_SUSPENDED: u32 = 0x4;
 const JOB_OBJECT_EXTENDED_LIMIT_CLASS: u32 = 9;
+const JOB_OBJECT_PROCESS_ID_LIST_CLASS: u32 = 3;
+const PROCESS_TERMINATE: u32 = 0x1;
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
 const PROCESS_QUERY_INFORMATION: u32 = 0x400;
 const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
@@ -338,7 +342,7 @@ pub struct WinChild {
     h: Owned,
     pid: u32,
     /// Chrome's job: closing it (when the worker ends, however it does) ends Chrome and everything it started.
-    _job: Owned,
+    job: Owned,
 }
 
 impl ChromeProc for WinChild {
@@ -361,6 +365,92 @@ impl ChromeProc for WinChild {
     fn pid(&self) -> u32 {
         self.pid
     }
+    fn release_client(&mut self, client_exe: &str, since: UnixSecs) -> Result<(), String> {
+        let began = Instant::now();
+        loop {
+            let mut others = 0;
+            for pid in job_pids(self.job.0)? {
+                if is_client(pid, client_exe, since)? {
+                    continue;
+                }
+                others += 1;
+                end_process(pid)?;
+            }
+            if others == 0 {
+                break;
+            }
+            if began.elapsed() > Duration::from_secs(10) {
+                return Err("processes of Chrome's job did not end within 10 s".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // nothing but the client is in the job: its kill is lifted, and the worker may end
+        let info = [0u64; 18];
+        // SAFETY: the job this child owns and a zeroed limit structure of the size the call reads
+        if unsafe { SetInformationJobObject(self.job.0, JOB_OBJECT_EXTENDED_LIMIT_CLASS, info.as_ptr().cast(), 144) } == 0 {
+            return Err(format!("cannot lift the job object's kill: {}", std::io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+}
+
+/// The ids of the processes in a job.
+fn job_pids(job: Handle) -> Result<Vec<u32>, String> {
+    // JOBOBJECT_BASIC_PROCESS_ID_LIST: two u32 counts (assigned, listed) and then the ids, as pointer-sized numbers
+    let mut buf = [0u64; 1026];
+    // SAFETY: the job and a writable buffer of the stated size
+    if unsafe { QueryInformationJobObject(job, JOB_OBJECT_PROCESS_ID_LIST_CLASS, buf.as_mut_ptr().cast(), std::mem::size_of_val(&buf) as u32, std::ptr::null_mut()) } == 0 {
+        return Err(format!("cannot list the job's processes: {}", std::io::Error::last_os_error()));
+    }
+    let listed = (buf[0] >> 32) as usize;
+    Ok(buf[1..1 + listed.min(1024)].iter().map(|&x| x as u32).collect())
+}
+
+/// Whether the process is the client: its program's file name is `client_exe` (any case) and it started at or after `since`.
+fn is_client(pid: u32, client_exe: &str, since: UnixSecs) -> Result<bool, String> {
+    // SAFETY: a plain query; the handle opened is closed by Owned
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h == 0 {
+        return Ok(false); // gone, or not ours to ask: not the client
+    }
+    let h = Owned(h);
+    let mut buf = [0u16; 1024];
+    let mut n = buf.len() as u32;
+    // SAFETY: a process handle and a writable buffer with its length
+    if unsafe { QueryFullProcessImageNameW(h.0, 0, buf.as_mut_ptr(), &mut n) } == 0 {
+        return Ok(false);
+    }
+    let path = String::from_utf16_lossy(&buf[..n as usize]);
+    let name = path.rsplit(['\\', '/']).next().unwrap_or_default(); // fallback: a path with no separator is its own name
+    Ok(name.eq_ignore_ascii_case(client_exe) && process_start(pid)?.is_some_and(|t| t >= since))
+}
+
+/// Ends one process of the job by its id (one that is already gone is no error).
+fn end_process(pid: u32) -> Result<(), String> {
+    // SAFETY: a plain open for ending; closed by Owned
+    let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h == 0 {
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(ERROR_INVALID_PARAMETER) => Ok(()),
+            _ => Err(format!("cannot open process {pid} to end it: {}", std::io::Error::last_os_error())),
+        };
+    }
+    let h = Owned(h);
+    // SAFETY: the handle just opened
+    if unsafe { TerminateProcess(h.0, 1) } == 0 {
+        return Err(format!("cannot end process {pid}: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// A process's creation time, as a FILETIME number.
+fn creation_filetime(h: Handle) -> Result<u64, String> {
+    let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+    // SAFETY: a process handle and four writable FILETIME-sized slots
+    if unsafe { GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) } == 0 {
+        return Err(format!("cannot read a process's creation time: {}", std::io::Error::last_os_error()));
+    }
+    Ok(c)
 }
 
 /// Stops the handle of this process's standard input, output or error from being inherited by a program started later (so the
@@ -492,6 +582,41 @@ impl VpnPlatform for WinVpn {
         Ok(code == STILL_ACTIVE)
     }
 
+    fn pid_created(&mut self, pid: u32) -> Result<Option<u64>, String> {
+        // SAFETY: a plain query; the handle opened is closed by Owned
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if h == 0 {
+            let e = std::io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(ERROR_INVALID_PARAMETER | ERROR_ACCESS_DENIED) => Ok(None), // gone, or not ours to ask: not ours
+                _ => Err(format!("cannot ask about process {pid}: {e}")),
+            };
+        }
+        let h = Owned(h);
+        // SAFETY: a process handle just opened
+        if unsafe { WaitForSingleObject(h.0, 0) } == WAIT_OBJECT_0 {
+            return Ok(None); // ended, and held open by someone
+        }
+        creation_filetime(h.0).map(Some)
+    }
+
+    fn terminate_pid(&mut self, pid: u32, created: u64) -> Result<(), String> {
+        // SAFETY: a plain open for ending; closed by Owned
+        let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if h == 0 {
+            return Err(format!("cannot open process {pid} to end it: {}", std::io::Error::last_os_error()));
+        }
+        let h = Owned(h);
+        if creation_filetime(h.0)? != created {
+            return Err(format!("process {pid} is not the one the marker names"));
+        }
+        // SAFETY: the handle just opened, of the process checked above
+        if unsafe { TerminateProcess(h.0, 1) } == 0 {
+            return Err(format!("cannot end process {pid}: {}", std::io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+
     fn try_run_lock(&mut self) -> Result<bool, String> {
         let (h, existed) = self.mutex(true)?;
         if existed {
@@ -540,7 +665,7 @@ impl VpnPlatform for WinVpn {
         Ok(child.id())
     }
 
-    fn launch_chrome(&mut self, cfg: &Config, profile: &Path, left_secs: u64) -> Result<(Self::B, u32), String> {
+    fn launch_chrome(&mut self, cfg: &Config, profile: &Path, left_secs: u64, made: &mut dyn FnMut(u32, u64) -> Result<(), String>) -> Result<(Self::B, u32), String> {
         std::fs::create_dir_all(profile).map_err(|e| format!("cannot make {}: {e}", profile.display()))?;
         let mut args = vec![quote(&cfg.chrome)?, quote(&format!("--user-data-dir={}", profile.display()))?, "--remote-debugging-pipe".into(), "--no-first-run".into(), "--no-default-browser-check".into()];
         // no cache of any size, and no page kept for the back button (an old page's frames would count as the current page's)
@@ -594,9 +719,17 @@ impl VpnPlatform for WinVpn {
             return Err(format!("CreateProcessW {}: {}", cfg.chrome, std::io::Error::last_os_error()));
         }
         let thread = Owned(pi.h_thread);
-        let proc = WinChild { h: Owned(pi.h_process), pid: pi.dw_process_id, _job: job };
+        let proc = WinChild { h: Owned(pi.h_process), pid: pi.dw_process_id, job };
+        // the marker names this Chrome (id and creation time) while it is suspended: a worker that dies from here on leaves a marker that
+        // a later start can match to the very process
+        let made_ok = creation_filetime(proc.h.0).and_then(|created| made(proc.pid, created));
+        if let Err(e) = made_ok {
+            // SAFETY: the suspended process just made; it is ended unrun
+            unsafe { TerminateProcess(proc.h.0, 1) };
+            return Err(format!("cannot record Chrome before it runs: {e}"));
+        }
         // SAFETY: the job and the process just made, both this program's own
-        if unsafe { AssignProcessToJobObject(proc._job.0, proc.h.0) } == 0 {
+        if unsafe { AssignProcessToJobObject(proc.job.0, proc.h.0) } == 0 {
             let e = std::io::Error::last_os_error();
             // SAFETY: the suspended process just made; it is ended unrun
             unsafe { TerminateProcess(proc.h.0, 1) };

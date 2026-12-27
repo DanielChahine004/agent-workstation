@@ -99,7 +99,13 @@ phone / dashboard "live view" ─► vpn view --token HEX  (pictures out, taps, 
   while a worker is going (a waiting state) and false for a final one; a waiting state whose worker is gone is shown as `failed`. `vpn run`
   acts only when the last-start file names its own process as the worker `vpn start` spawned; a `vpn run` typed by hand exits 3.
 - **Chrome dies with the worker.** Chrome starts suspended, is put in a job object (kill on close) and then resumed, so it and everything it
-  starts end when the worker ends, however it ends. A start refuses while the marked Chrome still runs.
+  starts end when the worker ends, however it ends (a failure, a panic or a kill ends the client too, which is right before a connection).
+  The marker (`vpn-chrome-marker`) holds Chrome's id and creation time, written while it is still suspended; a later start that finds that
+  very process (same creation time) alive, which can only be a Chrome left suspended when its worker died, ends it. A process with the same
+  id and another creation time, or one that cannot be asked, is not ours. At `connected_client_started` the worker closes Chrome, ends
+  everything still in the job except the client (matched by program name and a start after the run began), and lifts the job's kill before it
+  exits, so the client outlives the worker. Every file the scrub or the launch writes in the profile is made exclusively at a random name
+  (never through a link), checked on its handle (not a reparse point, one name), written through it, then renamed.
 - **How Chrome launches the client.** Before each launch the profile is scrubbed and its Preferences get exactly one allow pair,
   `protocol_handler.allowed_origin_protocol_pairs = {"<portal_origin>": {"<scheme>": true}}`; every other pair is removed. A link for that
   scheme from the portal's origin then opens the client with no box; from any other origin Chrome asks (`chrome_asked`). The run presses a
@@ -134,6 +140,9 @@ phone / dashboard "live view" ─► vpn view --token HEX  (pictures out, taps, 
   Preferences keys; it is scrubbed before each launch and after each run. Every path the scrub uses (`Default`, `Default/Network`, each kept
   file) is tested for a link first, and a link anywhere in the profile is refused before anything is read, cut or deleted. Autofill (addresses,
   cards) and crash reporting are off.
+- **Not defended against.** The helper does not defend against code already running as the same Windows user. Such a process can race the
+  link checks (swap `Default` during a scrub), put a link at the profile's parent folder, write its own view token, read the helper's or
+  Chrome's memory, and copy the kept cookies. The view-pipe file's access list is inherited from `%LOCALAPPDATA%`.
 - **Config**, `%LOCALAPPDATA%\agent-workstation\vpn.toml` (nothing of the university is in this repo; these are placeholders):
 ```toml
 chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'                # chrome.exe, below Program Files, Program Files (x86) or %LOCALAPPDATA%\Google\Chrome\Application

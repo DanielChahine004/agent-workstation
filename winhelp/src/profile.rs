@@ -38,6 +38,100 @@ fn obj_at<'a>(parent: &'a mut Json, key: &str) -> Result<&'a mut Json, String> {
     }
 }
 
+#[cfg(windows)]
+#[repr(C)]
+struct ByHandleInfo {
+    attributes: u32,
+    times: [u32; 6],
+    volume: u32,
+    size_high: u32,
+    size_low: u32,
+    links: u32,
+    index_high: u32,
+    index_low: u32,
+}
+
+#[cfg(windows)]
+extern "system" {
+    fn GetFileInformationByHandle(h: isize, info: *mut ByHandleInfo) -> i32;
+}
+
+/// On the open handle: a plain file (not a reparse point) with exactly one name.
+fn check_handle(f: &std::fs::File) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle as _;
+        // SAFETY: the handle of an open file and a writable structure of the size the call fills
+        let mut info: ByHandleInfo = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(f.as_raw_handle() as isize, &mut info) } == 0 {
+            return Err(format!("cannot ask about the new file: {}", std::io::Error::last_os_error()));
+        }
+        if info.attributes & 0x400 != 0 {
+            return Err("the new file is a reparse point".into());
+        }
+        if info.links != 1 {
+            return Err(format!("the new file has {} names, not 1", info.links));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let m = f.metadata().map_err(|e| format!("cannot ask about the new file: {e}"))?;
+        if !m.is_file() {
+            return Err("the new file is not a plain file".into());
+        }
+        if m.nlink() != 1 {
+            return Err(format!("the new file has {} names, not 1", m.nlink()));
+        }
+        Ok(())
+    }
+}
+
+/// Makes `path` as a new file (it must not exist: a link or any file at that name is an error, never followed), checks the open handle,
+/// writes `bytes` through it and flushes. The caller renames it into place.
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        o.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let mut f = o.open(path).map_err(|e| format!("cannot make {}: {e}", path.display()))?;
+    let r = check_handle(&f).and_then(|()| f.write_all(bytes).and_then(|()| f.sync_all()).map_err(|e| format!("cannot write {}: {e}", path.display())));
+    drop(f);
+    if let Err(e) = r {
+        // fallback: the new file is ours and failed; it is removed, and the failure is the error
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// A name nobody can know beforehand: `base`, a random part from the clock, the process and the system's hash seed, and `.new`.
+fn temp_name(base: &str) -> String {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())); // fallback: a clock before 1970 adds nothing; the seed and the process id remain
+    h.write_u32(std::process::id());
+    format!("{base}.{:016x}.new", h.finish())
+}
+
+/// Puts `bytes` at `file`: written to a new file of a random name beside it (exclusively created, handle-checked), then renamed over it.
+fn replace_file(file: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = file.parent().ok_or("a profile file has no folder")?;
+    let tmp = dir.join(temp_name(&file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())); // fallback: a path with no name gets a bare temporary name
+    write_new(&tmp, bytes)?;
+    if let Err(e) = std::fs::rename(&tmp, file) {
+        // fallback: the temporary file is ours and could not be moved; it is removed, and the failure is the error
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("cannot replace {}: {e}", file.display()));
+    }
+    Ok(())
+}
+
 /// Every folder and kept file the helper reads or writes by name (`Default`, `Default/Network`, `Preferences`, the kept files) is tested
 /// for a link before anything is read, written or deleted through it: a link on any of them is an error, never followed.
 fn check_no_links(profile: &Path) -> Result<(), String> {
@@ -79,9 +173,7 @@ pub fn prepare(profile: &Path, origin: &str, scheme: &str) -> Result<(), String>
     // no address or card is offered or saved either
     set(obj_at(&mut root, "autofill")?, "profile_enabled", Json::Bool(false))?;
     set(obj_at(&mut root, "autofill")?, "credit_card_enabled", Json::Bool(false))?;
-    let tmp = file.with_extension("new");
-    std::fs::write(&tmp, root.write()).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &file).map_err(|e| format!("cannot replace {}: {e}", file.display()))
+    replace_file(&file, root.write().as_bytes())
 }
 
 /// Cuts `Preferences` down to what the helper itself set: Chrome fills it with the sites it saw (engagement, zoom, content settings).
@@ -105,9 +197,7 @@ fn scrub_preferences(profile: &Path) -> Result<(), String> {
             set(obj_at(&mut keep, "autofill")?, k, v.clone())?;
         }
     }
-    let tmp = file.with_extension("new");
-    std::fs::write(&tmp, keep.write()).map_err(|e| format!("Default/Preferences ({:?})", e.kind()))?;
-    std::fs::rename(&tmp, &file).map_err(|e| format!("Default/Preferences ({:?})", e.kind()))
+    replace_file(&file, keep.write().as_bytes()).map_err(|_| "Default/Preferences (could not be replaced)".to_string())
 }
 
 fn is_kept(rel: &str) -> bool {
@@ -419,6 +509,47 @@ mod tests {
             assert_eq!(std::fs::read_to_string(other.join("Default").join("Preferences")).unwrap(), marker, "{place}: another profile's Preferences was touched");
             assert_eq!(std::fs::read_to_string(other.join("Local State")).unwrap(), marker, "{place}: another profile's Local State was touched");
         }
+    }
+
+    /// C2: a profile file is made exclusively, checked on its handle, and written through it: a symlink or a hard link at the name it would
+    /// take (the old fixed `Preferences.new`, or a name guessed) is an error and the file it points to is unchanged.
+    #[test]
+    fn a_link_at_the_name_of_a_new_profile_file_is_never_written_through() {
+        let d = scratch("c2");
+        let outside = scratch("c2-outside").join("precious.txt");
+        std::fs::write(&outside, "do not change").unwrap();
+        std::fs::create_dir_all(d.join("Default")).unwrap();
+        std::fs::write(d.join("Default").join("Preferences"), "{}").unwrap();
+        let fixed = d.join("Default").join("Preferences.new");
+        // a hard link at the old fixed name: the run goes on (it writes at a random name), and the other name's content is unchanged
+        std::fs::hard_link(&outside, &fixed).unwrap();
+        prepare(&d, "https://o.test", "f5-vpn").unwrap();
+        wipe(&d).unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "do not change");
+        // a guessed name: written to by name, every kind of thing there is refused
+        std::fs::hard_link(&outside, &fixed).unwrap();
+        assert!(write_new(&fixed, b"X").unwrap_err().contains("cannot make"));
+        std::fs::remove_file(&fixed).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, &fixed).unwrap();
+            assert!(write_new(&fixed, b"X").is_err());
+            std::fs::remove_file(&fixed).unwrap();
+        }
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_file(&outside, &fixed).is_ok() {
+            assert!(write_new(&fixed, b"X").is_err());
+            std::fs::remove_file(&fixed).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "do not change");
+        // the handle check: a file with two names is refused
+        let two = d.join("two");
+        std::fs::write(&two, "x").unwrap();
+        std::fs::hard_link(&two, d.join("two-b")).unwrap();
+        assert!(check_handle(&std::fs::File::open(&two).unwrap()).unwrap_err().contains("2 names"));
+        assert!(check_handle(&std::fs::File::open(d.join("Default").join("Preferences")).unwrap()).is_ok());
+        // names are random
+        assert_ne!(temp_name("Preferences"), temp_name("Preferences"));
     }
 
     #[test]
