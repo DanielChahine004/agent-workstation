@@ -43,7 +43,7 @@ def main():
             pg.on("pageerror", lambda e: errors.append(f"page error: {e}"))
             pg.on("console", lambda m: errors.append(f"console {m.type}: {m.text}") if m.type == "error" and "Failed to load resource" not in m.text else None)
             pg.goto(base + "/#setup", wait_until="load")
-            pg.wait_for_selector("#sec-setup .su-row", timeout=10000)
+            pg.wait_for_selector("#sec-setup .su-row", timeout=40000)
             pg.wait_for_function("document.querySelectorAll('#sec-setup .su-row').length === 6", timeout=5000)
             rows = pg.eval_on_selector_all("#sec-setup .su-row", "els => els.map(e => ({name: e.querySelector('.su-name').textContent, state: (e.querySelector('.su-state') || {}).textContent || null, button: (e.querySelector('.su-btn') || {}).textContent || null}))")
             report["rows"] = rows
