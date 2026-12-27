@@ -18,6 +18,20 @@ pub enum Action {
     StartLinux,
 }
 
+/// The class of a failed Start, from the text the system gave: the only part of it a client or the record is told (server review 1).
+pub fn reason_class(full: &str) -> &'static str {
+    let t = full.to_lowercase();
+    if t.contains("access is denied") || t.contains("os error 5)") || t.contains("permission denied") {
+        "Windows refused the start"
+    } else if t.contains("cannot find the file") || t.contains("os error 2)") || t.contains("os error 3)") || t.contains("not found") {
+        "wsl.exe not found"
+    } else if t.contains("timed out") || t.contains("os error 10060)") {
+        "timed out"
+    } else {
+        "other error"
+    }
+}
+
 /// What the serving loop must do with a request: answer it now, or first close the port and then run the action.
 pub enum Outcome {
     Answer(Resp),
@@ -86,12 +100,14 @@ impl<P: Platform> Helper<P> {
         }
     }
 
-    /// Records a problem once while it lasts.
-    pub fn problem(&mut self, wall: UnixSecs, what: String) {
-        if self.last_problem.as_deref() != Some(what.as_str()) {
-            eprintln!("workstation-helper: {what}");
-            self.note(wall, Kind::Problem, &what);
-            self.last_problem = Some(what);
+    /// Records a problem once while it lasts. `what` is the text the record and the page show; `full` (an OS error, a path) goes only
+    /// to the helper's own log, never into anything served (server review 1).
+    pub fn problem(&mut self, wall: UnixSecs, what: &str, full: &str) {
+        let key = format!("{what}\n{full}");
+        if self.last_problem.as_deref() != Some(key.as_str()) {
+            eprintln!("workstation-helper: {what}: {full}");
+            self.note(wall, Kind::Problem, what);
+            self.last_problem = Some(key);
         }
     }
 
@@ -123,7 +139,7 @@ impl<P: Platform> Helper<P> {
             Err(e) => {
                 self.down_reads = 0;
                 self.first_down = None;
-                self.problem(now.wall, format!("cannot tell whether Linux runs ({e}); the page is not shown"));
+                self.problem(now.wall, "cannot tell whether Linux runs; the page is not shown", &e);
                 return false;
             }
         };
@@ -189,14 +205,12 @@ impl<P: Platform> Helper<P> {
                         Resp::new(200, "application/json", format!(r#"{{"ok":true,"at":{},"line":{}}}"#, now.wall, page::json_str(&line)))
                     }
                     Err(e) => {
-                        self.note(now.wall, Kind::Problem, &format!("Start Linux failed: {e}"));
+                        // the full text goes to the log only; the record and the client get its class (server review 1)
+                        let class = reason_class(&e);
+                        self.note(now.wall, Kind::Problem, &format!("Start Linux failed: {class}"));
                         eprintln!("workstation-helper: Start Linux failed: {e}");
-                        // review 5, 2: as after a start that did not bring Linux up, the page returns only on fresh proof
-                        self.settle_from = Some(now.mono);
-                        self.down_reads = 0;
-                        self.first_down = None;
-                        // the reason is in the record and the log; the client gets no internal text
-                        Resp::new(500, "application/json", format!(r#"{{"ok":false,"error":{}}}"#, page::json_str("Linux could not be started; the reason is in the record")))
+                        // server review 2: Linux is still down, so the next tick holds the port again at once (the proof of "down" stands)
+                        Resp::new(500, "application/json", format!(r#"{{"ok":false,"error":{}}}"#, page::json_str(&format!("Linux could not be started: {class}"))))
                     }
                 }
             }
@@ -220,7 +234,10 @@ impl<P: Platform> Helper<P> {
                 Err(why) => Outcome::Answer(Resp::text(403, format!("workstation-helper: refused: {why}"))),
                 Ok(()) => match self.tokens.issue(now.mono) {
                     Ok(t) => Outcome::Answer(Resp::new(200, "application/json", format!(r#"{{"token":{}}}"#, page::json_str(&t)))),
-                    Err(e) => Outcome::Answer(Resp::text(503, format!("workstation-helper: {e}"))),
+                    Err(e) => {
+                        eprintln!("workstation-helper: no token could be issued: {e}");
+                        Outcome::Answer(Resp::text(503, "workstation-helper: no token could be issued; try again"))
+                    }
                 },
             },
             ("POST", "/winhelp/start") => {
@@ -261,6 +278,8 @@ pub mod tests {
         pub start_works: bool,
         pub start_says: Option<String>,
         pub start_fails: bool,
+        /// The text of a failed start (an OS error, as Windows words it); `start_fails` alone gives a plain one.
+        pub start_error: Option<String>,
         pub fail_read: bool,
         pub starters: Vec<String>,
     }
@@ -268,13 +287,16 @@ pub mod tests {
     impl Platform for Fake {
         fn linux(&mut self) -> Result<Linux, String> {
             if self.fail_read {
-                return Err("test".into());
+                return Err("Access is denied. (os error 5)".into());
             }
             let up = self.up || self.shared_up.as_ref().is_some_and(|s| s.load(Ordering::SeqCst));
             Ok(if up { Linux::Up } else { Linux::Down })
         }
         fn start_linux(&mut self) -> Result<Option<String>, String> {
             self.starts += 1;
+            if let Some(e) = &self.start_error {
+                return Err(e.clone());
+            }
             if self.start_fails {
                 return Err("wsl.exe cannot be started (test)".into());
             }
@@ -444,7 +466,7 @@ pub mod tests {
         assert!(!text.contains("tap") && !text.contains("phone"), "{text}");
     }
 
-    /// Round 3, 6: a request over Tailscale names the device's Tailscale address, as reported by the proxy, only when the TCP peer is
+    /// Round 3, 6 and server review 3: a request over Tailscale names the address the request claimed, only when the TCP peer is
     /// loopback (what tailscale serve uses); a program that is not local cannot set it.
     #[test]
     fn the_record_line_names_the_tailscale_address_as_reported() {
@@ -458,7 +480,7 @@ pub mod tests {
             h.act(at(T), a, via);
             h.record.last(1)[0].text()
         };
-        assert_eq!(ask("100.64.1.2", true), "Start asked from 100.64.1.2 (as reported by the Tailscale proxy)");
+        assert_eq!(ask("100.64.1.2", true), "Start asked from 100.64.1.2 (as the request claimed)");
         assert_eq!(ask("100.64.1.2", false), "Start asked over the private network (Tailscale)", "not from loopback: not read");
         assert_eq!(ask("<b>x</b>", true), "Start asked over the private network (Tailscale)", "not an IP address: not recorded");
     }
@@ -497,7 +519,7 @@ pub mod tests {
     #[test]
     fn the_record_route_is_a_page() {
         let mut h = Helper::new(Fake::default(), Record::memory(), 8765);
-        h.problem(951_782_400, "a <problem>".into());
+        h.problem(951_782_400, "a <problem>", "full text");
         let Outcome::Answer(r) = h.answer(at(30), &get("/winhelp/record", "localhost:8765")) else { panic!() };
         assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"));
         assert!(r.body.contains(r#"href="/winhelp/""#) && r.body.contains("a &lt;problem&gt;"), "{}", r.body);
@@ -579,7 +601,7 @@ pub mod tests {
     fn the_whole_record_is_readable() {
         let mut h = Helper::new(Fake::default(), Record::memory(), 8765);
         for i in 0..20 {
-            h.problem(i, format!("problem {i}"));
+            h.problem(i, &format!("problem {i}"), "full text");
         }
         h.tick(at(30));
         let Outcome::Answer(r) = h.answer(at(30), &get("/winhelp/record", "localhost:8765")) else { panic!() };
@@ -630,15 +652,60 @@ pub mod tests {
         assert!(h.tick(at(failed + SETTLE)), "a minute later, with two fresh Down reads, the page again");
     }
 
-    /// Review 5, 2: a Start that cannot even launch wsl.exe also needs fresh proof before the page returns.
+    /// Server review 2: a Start that cannot even launch wsl.exe leaves Linux down, so the port is taken back at once (not after a
+    /// settling minute); the 500 names the reason class itself.
     #[test]
-    fn a_start_that_cannot_launch_needs_fresh_proof() {
+    fn a_start_that_cannot_launch_takes_the_port_back_at_once() {
         let mut h = settled(Fake { start_fails: true, ..Fake::default() });
         assert!(h.tick(at(T)));
-        assert_eq!(h.act(at(T), Action::StartLinux, "from this PC").status, 500);
-        assert!(!h.tick(at(T + 1)), "not at the next read");
-        assert!(!h.tick(at(T + SETTLE - 1)), "still settling");
-        assert!(h.tick(at(T + SETTLE)), "a minute later, with two fresh Down reads");
+        let r = h.act(at(T), Action::StartLinux, "from this PC");
+        assert_eq!(r.status, 500);
+        assert!(r.body.contains("other error") && !r.body.contains("in the record"), "{}", r.body);
+        assert!(h.tick(at(T + 1)), "Linux is still down: the page returns at the next read");
+    }
+
+    /// Server review 1: the OS's own error text (and the path it names) reaches no response: not the Start answer, not the page, not
+    /// the record page, not the state.
+    #[test]
+    fn os_error_text_never_reaches_a_response() {
+        const OS: &str = "Access is denied. (os error 5)";
+        let mut h = settled(Fake { start_error: Some(format!("cannot start C:\\Windows\\System32\\wsl.exe: {OS}")), ..Fake::default() });
+        assert!(h.tick(at(T)));
+        let r = h.act(at(T), Action::StartLinux, "from this PC");
+        assert_eq!(r.status, 500);
+        assert!(r.body.contains("Windows refused the start"), "{}", r.body);
+        let mut bodies = vec![r.body];
+        for path in ["/winhelp/", "/winhelp/record", "/winhelp/state"] {
+            let Outcome::Answer(p) = h.answer(at(T + 2), &get(path, "localhost:8765")) else { panic!() };
+            bodies.push(p.body);
+        }
+        // a failed read of Linux's state, with the same OS text, is a problem note too
+        h.platform.fail_read = true;
+        h.tick(at(T + 3));
+        for path in ["/winhelp/", "/winhelp/record"] {
+            let Outcome::Answer(p) = h.answer(at(T + 4), &get(path, "localhost:8765")) else { panic!() };
+            bodies.push(p.body);
+        }
+        for b in &bodies {
+            for bad in ["Access is denied", "os error", "System32", "wsl.exe"] {
+                assert!(!b.contains(bad), "{bad:?} reached a client: {b}");
+            }
+        }
+        assert!(bodies[2].contains("Start Linux failed: Windows refused the start"), "the record keeps the class");
+    }
+
+    /// Server review 1: each reason class, from the text a Windows error gives.
+    #[test]
+    fn start_failures_fall_in_four_classes() {
+        for (text, class) in [
+            ("cannot start C:\\x\\wsl.exe: Access is denied. (os error 5)", "Windows refused the start"),
+            ("cannot start wsl.exe: The system cannot find the file specified. (os error 2)", "wsl.exe not found"),
+            ("cannot start wsl.exe: program not found", "wsl.exe not found"),
+            ("cannot start wsl.exe: A connection attempt failed (os error 10060)", "timed out"),
+            ("SystemRoot is not set", "other error"),
+        ] {
+            assert_eq!(reason_class(text), class, "{text}");
+        }
     }
 
     /// Review 3: a read that fails counts as up: the port is let go even while it was held.

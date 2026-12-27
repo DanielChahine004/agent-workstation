@@ -71,6 +71,15 @@ fn close_all(conns: &Conns, refused: &Conns, keep: Option<u64>) {
     }
 }
 
+/// How long a connection waits for the loop's answer: the Start route runs `wsl.exe`, which can take longer than a page.
+pub fn loop_wait(req: &Req) -> Duration {
+    if req.method == "POST" && req.route() == "/winhelp/start" {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_secs(10)
+    }
+}
+
 fn handle(mut s: TcpStream, to_loop: Sender<Job>, slot: Slot) {
     if let Err(e) = s.set_write_timeout(Some(http::DEADLINE)) {
         eprintln!("workstation-helper: a connection refused its write timeout: {e}");
@@ -78,12 +87,13 @@ fn handle(mut s: TcpStream, to_loop: Sender<Job>, slot: Slot) {
     }
     let resp = match http::read(&s, http::DEADLINE) {
         Ok(req) => {
+            let wait_for = req.clone();
             let (back, answer) = channel();
             // fallback: the serving loop has ended, so nobody is left to answer this request
             if to_loop.send(Job { req, back, conn: slot.id }).is_err() {
                 return;
             }
-            match answer.recv_timeout(Duration::from_secs(10)) {
+            match answer.recv_timeout(loop_wait(&wait_for)) {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("workstation-helper: no answer from the serving loop: {e}");
@@ -232,7 +242,10 @@ pub fn run_on<P: Platform>(h: &mut Helper<P>, mut first: Option<TcpListener>, bi
                         h.clear_problem();
                         listener = Some(l);
                     }
-                    Err(e) => h.problem(crate::now(), format!("Linux is stopped but port {} is held by another program ({e}); the page cannot be shown", h.port)),
+                    Err(e) => {
+                        let what = format!("Linux is stopped but port {} is held by another program; the page cannot be shown", h.port);
+                        h.problem(crate::now(), &what, &e)
+                    }
                 },
                 (false, true) => {
                     listener = None;
@@ -396,18 +409,75 @@ mod tests {
         );
         let r = send(port, &tap).unwrap();
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
-        let end = Instant::now() + Duration::from_millis(1500);
-        let mut free = false;
+        // server review 6: what WSL's forwarding does: bind the port, within 300 ms of the answer; a connection that fails for any
+        // reason but "refused" (a reset, a timeout) means something still holds it
+        let end = Instant::now() + Duration::from_millis(300);
+        let mut bound_at = None;
+        let mut last = String::from("no try");
         while Instant::now() < end {
-            if send(port, "GET / HTTP/1.1\r\n\r\n").is_err() {
-                free = true;
+            match std::net::TcpListener::bind(("127.0.0.1", port)) {
+                Ok(l) => {
+                    bound_at = Some(l);
+                    break;
+                }
+                Err(e) => last = e.to_string(),
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let probe = bound_at.is_some();
+        drop(bound_at);
+        let refused = match TcpStream::connect(("127.0.0.1", port)) {
+            Err(e) => e.kind() == std::io::ErrorKind::ConnectionRefused,
+            Ok(_) => false,
+        };
+        stop.store(true, Ordering::SeqCst);
+        t.join().unwrap();
+        assert!(probe, "the port could not be bound within 300 ms of the Start answer: {last}");
+        assert!(refused, "after the port was freed a connection was not refused");
+    }
+
+    /// Server review 2: a Start that fails (wsl.exe cannot be started) leaves Linux down, so the port is held again within 1 s of the
+    /// failed answer, and the 500 names the reason class, not the OS text.
+    #[test]
+    fn a_failed_start_takes_the_port_back_within_a_second() {
+        let (l, port) = bound();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let t = std::thread::spawn(move || {
+            let mut helper = Helper::new(Fake { start_error: Some("cannot start wsl.exe: Access is denied. (os error 5)".into()), ..Fake::default() }, Record::memory(), port);
+            helper.settle = 0;
+            crate::serve::run_on(&mut helper, Some(l), &format!("127.0.0.1:{port}"), &|| stop2.load(Ordering::SeqCst));
+        });
+        let host = format!("127.0.0.1:{port}");
+        assert!(wait_for(|| send(port, &format!("GET /winhelp/ HTTP/1.1\r\nHost: {host}\r\n\r\n")).map(|r| r.starts_with("HTTP/1.1 200")).unwrap_or(false)));
+        let tr = send(port, &format!("GET /winhelp/token HTTP/1.1\r\nHost: {host}\r\nX-Requested-By: workstation-helper\r\n\r\n")).unwrap();
+        let i = tr.find("{\"token\":\"").unwrap() + 10;
+        let body = format!("token={}", &tr[i..i + 32]);
+        let tap = format!("POST /winhelp/start HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nX-Requested-By: workstation-helper\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let r = send(port, &tap).unwrap();
+        let answered = Instant::now();
+        assert!(r.starts_with("HTTP/1.1 500"), "{r}");
+        assert!(r.contains("Windows refused the start") && !r.contains("Access is denied") && !r.contains("os error"), "{r}");
+        let mut held = false;
+        while answered.elapsed() < Duration::from_secs(1) {
+            if send(port, &format!("GET /winhelp/state HTTP/1.1\r\nHost: {host}\r\n\r\n")).map(|r| r.starts_with("HTTP/1.1 200")).unwrap_or(false) {
+                held = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
         stop.store(true, Ordering::SeqCst);
         t.join().unwrap();
-        assert!(free, "the port was still held 1.5 s after the Start answer");
+        assert!(held, "the port was not held again within 1 s of the failed Start");
+    }
+
+    /// Server review 4: the Start route waits 30 s for the loop (a `wsl.exe` start can take long), other routes 10 s.
+    #[test]
+    fn the_start_route_waits_longer_for_the_loop() {
+        let r = |m: &str, p: &str| crate::http::Req { method: m.into(), path: p.into(), ..Default::default() };
+        assert_eq!(crate::serve::loop_wait(&r("POST", "/winhelp/start")), Duration::from_secs(30));
+        assert_eq!(crate::serve::loop_wait(&r("GET", "/winhelp/state")), Duration::from_secs(10));
+        assert_eq!(crate::serve::loop_wait(&r("GET", "/winhelp/start")), Duration::from_secs(10));
     }
 
     /// Review 4, 3: when Linux comes up and the port goes, a connection opened before goes too: no answer "Linux is stopped" after
@@ -447,9 +517,12 @@ mod tests {
             helper.settle = 0; // the real clock: no minute's wait
             crate::serve::run_on(&mut helper, Some(l), &format!("127.0.0.1:{port}"), &|| stop2.load(Ordering::SeqCst));
         });
-        assert!(wait_for(|| TcpStream::connect(("127.0.0.1", port)).is_ok()));
-        // let the probe connection's thread end (it sent nothing: closed by the peer, read ends at once)
-        let idle: Vec<TcpStream> = (0..crate::serve::MAX_CONN + 8).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+        // server review 7: connects made before the helper serves wait in the backlog and are taken in any mix with the probe; wait
+        // until the helper itself answers, then fill the cap, well inside the 5 s idle limit that would free the places
+        let host = format!("127.0.0.1:{port}");
+        assert!(wait_for(|| send(port, &format!("GET /winhelp/state HTTP/1.1\r\nHost: {host}\r\n\r\n")).map(|r| r.starts_with("HTTP/1.1 200")).unwrap_or(false)));
+        let idle: Vec<TcpStream> = (0..crate::serve::MAX_CONN).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+        std::thread::sleep(Duration::from_millis(300)); // all 16 accepted and tracked
         // an extra connection is answered 503 and closed by the helper
         let mut extra = TcpStream::connect(("127.0.0.1", port)).unwrap();
         extra.set_read_timeout(Some(Duration::from_secs(10))).unwrap(); // a bound for a starved loop, not a retry
@@ -457,7 +530,6 @@ mod tests {
         extra.read_to_string(&mut answer).unwrap();
         assert!(answer.starts_with("HTTP/1.1 503"), "an extra connection gets a 503 at once: {answer:?}");
         drop(idle);
-        let host = format!("127.0.0.1:{port}");
         assert!(wait_for(|| send(port, &format!("GET /winhelp/state HTTP/1.1\r\nHost: {host}\r\n\r\n")).map(|r| r.starts_with("HTTP/1.1 200")).unwrap_or(false)));
         stop.store(true, Ordering::SeqCst);
         t.join().unwrap();

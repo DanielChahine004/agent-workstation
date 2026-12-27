@@ -109,13 +109,13 @@ fn run(a: Args) -> i32 {
     let n = h.now();
     h.begin(n);
     if let Some(why) = aside {
-        h.problem(now(), why);
+        h.problem(now(), "the record file had a problem at the helper's start; the details are in the helper's own log", &why);
     }
     let bind = format!("127.0.0.1:{}", a.port);
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve::run(&mut h, &bind, &|| false)));
     if let Err(p) = ran {
         let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "unknown".into()); // fallback: a panic payload that is not text is named unknown
-        h.problem(now(), format!("the helper stopped after an internal error ({why}); sign out and in to restart it"));
+        h.problem(now(), "the helper stopped after an internal error; sign out and in to restart it", &why);
     }
     0
 }

@@ -11,8 +11,10 @@ use std::time::{Duration, Instant};
 pub const MAX_BODY: usize = 4096;
 /// The request line and headers together.
 pub const MAX_HEAD: usize = 16 * 1024;
-/// The whole request must arrive within this time, however slowly its bytes come.
+/// The whole request must arrive within this time of its first byte, however slowly the rest comes.
 pub const DEADLINE: Duration = Duration::from_secs(5);
+/// A connection that sends nothing is closed after this long (a browser's idle preconnect).
+pub const IDLE: Duration = Duration::from_secs(5);
 /// After an answer is written, at most this many unread request bytes are taken in before the connection closes, so they cannot turn
 /// the answer into a reset (closing a socket with unread bytes sends a reset, which can discard the answer the client has not read).
 pub const LINGER_BYTES: usize = 64 * 1024;
@@ -45,23 +47,33 @@ impl Req {
     }
 }
 
-/// A stream whose every read waits only for what is left of one deadline.
+/// A stream whose every read waits only for what is left of its limit: `idle` from the start until the first byte, then `request` from
+/// that first byte.
 struct Timed<'a> {
     s: &'a TcpStream,
-    end: Instant,
+    start: Instant,
+    idle: Duration,
+    request: Duration,
+    /// When the first byte came.
+    first: Rc<Cell<Option<Instant>>>,
     /// Bytes taken in so far, shared with `read`: a failure with none is an idle connection, not a bad request.
     got: Rc<Cell<usize>>,
 }
 
 impl Read for Timed<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let left = self.end.saturating_duration_since(Instant::now());
+        // fallback: before the first byte the limit is the idle one (named in the struct's doc)
+        let end = self.first.get().map_or(self.start + self.idle, |f| f + self.request);
+        let left = end.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the request did not arrive within its deadline"));
         }
         self.s.set_read_timeout(Some(left))?;
         let mut s = self.s;
         let n = s.read(buf)?;
+        if n > 0 && self.first.get().is_none() {
+            self.first.set(Some(Instant::now()));
+        }
         self.got.set(self.got.get() + n);
         Ok(n)
     }
@@ -89,10 +101,16 @@ impl std::fmt::Display for ReadErr {
 pub const BAD_PAGE: &str = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Workstation</title></head>\
 <body style=\"font:16px system-ui,sans-serif;padding:24px\"><p>That request could not be read.</p><p><a href=\"/winhelp/\" style=\"display:inline-block;padding:12px 0\">Back to the start page</a></p></body></html>";
 
-/// Reads one request: at most `MAX_HEAD + MAX_BODY` bytes, all within `deadline`.
-pub fn read(stream: &TcpStream, deadline: Duration) -> Result<Req, ReadErr> {
+/// Reads one request: at most `MAX_HEAD + MAX_BODY` bytes, all within `request` of the first byte; `IDLE` is waited for that byte.
+pub fn read(stream: &TcpStream, request: Duration) -> Result<Req, ReadErr> {
+    read_with(stream, IDLE, request)
+}
+
+/// `read`, with the wait for the first byte given.
+pub fn read_with(stream: &TcpStream, idle: Duration, request: Duration) -> Result<Req, ReadErr> {
     let got = Rc::new(Cell::new(0usize));
-    let mut r = BufReader::new(Timed { s: stream, end: Instant::now() + deadline, got: got.clone() }.take((MAX_HEAD + MAX_BODY) as u64));
+    let timed = Timed { s: stream, start: Instant::now(), idle, request, first: Rc::new(Cell::new(None)), got: got.clone() };
+    let mut r = BufReader::new(timed.take((MAX_HEAD + MAX_BODY) as u64));
     let mut head = 0usize;
     // a failure before any byte came is an idle connection; after some bytes it is a bad request
     let fail = |why: String| if got.get() == 0 { ReadErr::Idle } else { ReadErr::Bad(why) };
@@ -239,12 +257,27 @@ pub fn via(req: &Req) -> String {
     if !host_name(host).ends_with(".ts.net") {
         return "from this PC".into();
     }
-    // fallback: a client address that is missing, not from a loopback peer or not an IP address is dropped, and the match below says so
-    match req.header("X-Forwarded-For").filter(|_| req.peer_loopback).and_then(|v| v.split(',').next()).and_then(|a| a.trim().parse::<std::net::IpAddr>().ok()) {
-        Some(ip) => format!("from {ip} (as reported by the Tailscale proxy)"),
+    match claimed_address(req) {
+        Some(ip) => format!("from {ip} (as the request claimed)"),
         // fallback: no usable client address came with the request; the record names the network only
         None => "over the private network (Tailscale)".into(),
     }
+}
+
+/// The client address a request claims in `X-Forwarded-For`: the last value of the last such header (the one the nearest proxy added;
+/// earlier ones can be written by anybody), with `::ffff:a.b.c.d` read as `a.b.c.d`. Only for a Tailscale Host and a loopback peer.
+fn claimed_address(req: &Req) -> Option<std::net::IpAddr> {
+    if !req.peer_loopback || !host_name(req.header("Host")?).ends_with(".ts.net") {
+        return None;
+    }
+    let last = req.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("X-Forwarded-For")).flat_map(|(_, v)| v.split(',')).next_back()?;
+    // fallback: a value that is not an IP address is dropped, and the record names the network only
+    let ip = last.trim().parse::<std::net::IpAddr>().ok()?;
+    Some(match ip {
+        // fallback: a v6 address that is not v4-mapped stays as it is
+        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, std::net::IpAddr::V4),
+        v4 => v4,
+    })
 }
 
 /// The checks before a token is issued or taken: this PC's or its Tailscale name, the custom header (a page of another site cannot
@@ -295,6 +328,26 @@ mod tests {
         let with = |host: &str| Req { headers: vec![("Host".into(), host.into())], ..Req::default() };
         assert_eq!(via(&with("pc.example.ts.net:8443")), "over the private network (Tailscale)");
         assert_eq!(via(&with("localhost:8765")), "from this PC");
+    }
+
+    /// Server review 3: X-Forwarded-For is read only for a loopback peer and a Tailscale Host; the last value counts (the nearest proxy's,
+    /// the earlier ones can be written by anybody); a v4-mapped address reads as v4.
+    #[test]
+    fn the_claimed_address_is_the_last_value_and_only_from_tailscale() {
+        let ask = |host: &str, xff: &[&str], loopback: bool| {
+            let mut headers = vec![("Host".to_string(), host.to_string())];
+            headers.extend(xff.iter().map(|v| ("X-Forwarded-For".to_string(), v.to_string())));
+            via(&Req { headers, peer_loopback: loopback, ..Req::default() })
+        };
+        let ts = "pc.example.ts.net:8443";
+        assert_eq!(ask(ts, &["100.64.1.2"], true), "from 100.64.1.2 (as the request claimed)");
+        assert_eq!(ask(ts, &["9.9.9.9, 100.64.1.2"], true), "from 100.64.1.2 (as the request claimed)", "a list: the last");
+        assert_eq!(ask(ts, &["9.9.9.9", "100.64.1.2"], true), "from 100.64.1.2 (as the request claimed)", "two headers: the last");
+        assert_eq!(ask(ts, &["::ffff:100.64.1.2"], true), "from 100.64.1.2 (as the request claimed)", "v4-mapped");
+        assert_eq!(ask(ts, &["fd7a:115c::1"], true), "from fd7a:115c::1 (as the request claimed)", "a real v6 stays");
+        assert_eq!(ask("localhost:8765", &["100.64.1.2"], true), "from this PC", "Host localhost: ignored");
+        assert_eq!(ask(ts, &["100.64.1.2"], false), "over the private network (Tailscale)", "not a loopback peer");
+        assert_eq!(ask(ts, &["100.64.1.2, <b>x</b>"], true), "over the private network (Tailscale)", "last value not an address");
     }
 
     #[test]
@@ -388,6 +441,30 @@ mod tests {
         assert!(e.contains("deadline") || e.contains("timed out") || e.contains("os error"), "{e}");
         drop(s);
         t.join().unwrap();
+    }
+
+    /// Server review 5: the request's time counts from its first byte; the wait before it is the idle limit, which is longer.
+    #[test]
+    fn the_request_time_counts_from_the_first_byte() {
+        let (mut c, s) = pair();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(800)); // longer than the request time, shorter than the idle limit
+            c.write_all(b"GET /winhelp/ HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            c
+        });
+        let r = read(&s, Duration::from_millis(600));
+        let _c = t.join().unwrap();
+        assert_eq!(r.expect("the request reads").path, "/winhelp/");
+    }
+
+    /// Server review 5: a silent connection ends at the idle limit as Idle (no answer), whatever the request time.
+    #[test]
+    fn a_silent_connection_ends_at_the_idle_limit() {
+        let (_c, s) = pair();
+        let at = Instant::now();
+        let r = read_with(&s, Duration::from_millis(300), Duration::from_secs(30));
+        assert_eq!(r, Err(ReadErr::Idle));
+        assert!(at.elapsed() < Duration::from_secs(3), "{:?}", at.elapsed());
     }
 
     #[test]
