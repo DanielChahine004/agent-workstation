@@ -143,9 +143,15 @@ body.pcdown #callbtn, body.pcdown #localsw { display: none !important; }
     if (!btn.hidden && nav.scrollWidth > nav.clientWidth + 1) hdr.classList.add("hdr-wrap");
   };
   window.addEventListener("resize", roomy);
-  // the tabs also change by themselves (the Machine pill's text) and another add-on adds buttons (the bell): measure again every second as Python does
-  setInterval(roomy, 1000);
-  if (window.ResizeObserver) new ResizeObserver(roomy).observe(right);
+  // The tabs also change by themselves (the Machine pill's text) and another add-on adds buttons (the bell). Measured again when
+  // one of them changes size or appears, not on a timer: roomy() forces a layout, and a forced layout restyles every running
+  // animation of the page (measured at phone speed: 27 to 125 ms of main thread every second while the Map shows).
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(roomy), seen = new WeakSet();
+    const watch = () => { for (const e of [hdr, nav, right, ...nav.children, ...right.children]) if (!seen.has(e)) { seen.add(e); ro.observe(e); } };
+    watch();
+    new MutationObserver(watch).observe(hdr, { childList: true, subtree: true });
+  } else setInterval(roomy, 1000);
 
   function setState(s) {
     bar.dataset.s = s; stEl.textContent = s;
