@@ -94,8 +94,12 @@ phone / dashboard "live view" ─► vpn view --token HEX  (pictures out, taps, 
   the phone alert it causes (`vpn-phone-alerts`: "VPN sign-in started (run N; phone alert count M)").
 - `vpn status`: one JSON line: `state`, `step`, `since`, `live`, `error`, `do`, `warning`, `run`. States: `idle`, `running`, `password_needed`,
   `waiting_for_approval` (button 2 was pressed), `connected_client_started` (the client's process started after button 2), `chrome_asked`
-  (Chrome was asked for the client, no client appeared in 5 s: Chrome may be showing its own box), `failed`, `refused`. `live` is true while
-  a worker is going (a waiting state) and false for a final one; a waiting state whose worker is gone is shown as `failed`.
+  (a final state: Chrome was asked for the client, no client appeared in 5 s, and headless Chrome's own box cannot be pressed by anyone, so
+  the run ended and Chrome was closed; the error says which origin asked and that nothing was opened), `failed`, `refused`. `live` is true
+  while a worker is going (a waiting state) and false for a final one; a waiting state whose worker is gone is shown as `failed`. `vpn run`
+  acts only when the last-start file names its own process as the worker `vpn start` spawned; a `vpn run` typed by hand exits 3.
+- **Chrome dies with the worker.** Chrome starts suspended, is put in a job object (kill on close) and then resumed, so it and everything it
+  starts end when the worker ends, however it ends. A start refuses while the marked Chrome still runs.
 - **How Chrome launches the client.** Before each launch the profile is scrubbed and its Preferences get exactly one allow pair,
   `protocol_handler.allowed_origin_protocol_pairs = {"<portal_origin>": {"<scheme>": true}}`; every other pair is removed. A link for that
   scheme from the portal's origin then opens the client with no box; from any other origin Chrome asks (`chrome_asked`). The run presses a
@@ -103,17 +107,22 @@ phone / dashboard "live view" ─► vpn view --token HEX  (pictures out, taps, 
   Chrome's `--headless=new` launches the handler for an allowed pair (measured on Chrome 159 with a stand-in scheme: both on a page load and
   on a script click; without the pair, nothing launched).
 - **The live view**, `vpn view --token HEX` (its own one-use token file `vpn-view-token`; exit 3 without it). Accepted only while a run is
-  going (`running`, `password_needed`, `waiting_for_approval`, `chrome_asked`). It talks to the worker over a local named pipe whose access
-  list allows the current user only (one instance, local clients only), and the worker accepts a connection only if its first line presents
-  the token; Chrome gets no second DevTools connection or port. stdout: `{"frame":"<base64 jpeg>","w":N,"h":N}` lines (JPEG, quality 60, up to
-  4 a second, 780 px wide at most), then one last line `{"closed": "<reason>"}`. stdin, one JSON line each: `{"tap":[x,y]}` (in the picture's
+  going (`running`, `password_needed`, `waiting_for_approval`). It talks to the worker over a local named pipe, whose name is 128 random bits
+  made for each run and kept only in `vpn-view-pipe` (the user's own folder), with an access list for the current user only (one instance,
+  local clients only). The viewer opens it so that the server may learn who it is and nothing more, and before it sends anything checks that
+  the process at the other end is the run's worker (the id in `vpn-last-start`) and runs as the same user; the worker accepts a connection
+  only if its first line presents the token; Chrome gets no second DevTools connection or port. stdout: `{"frame":"<base64 jpeg>","w":N,"h":N}` lines (JPEG, quality 60, up to
+  4 a second, 780 px wide at most), then one last line `{"closed": "<reason>"}` (written by the viewer process if the worker could not). stdin, one JSON line each: `{"tap":[x,y]}` (in the picture's
   own pixels), `{"text":"..."}` (up to 256 characters), `{"key":"Enter"|"Tab"|"Backspace"}`, `{"close":true}`; anything else is refused and
-  ends the view. Before each picture and each input the worker checks that the top document is on the portal's origin or a configured
-  sign-in origin; otherwise it is dropped and the view ends. The view ends with `signed_in` (a text was typed and the page is back on the
-  portal's origin with no password field), `left_site`, `timeout` (600 s), `run_ended`, `refused_input` or `closed_by_user`. A later
-  `chrome_asked` needs a new view and a new token. Chrome's own dialogs are not in the pictures (they are browser UI): `chrome_asked` tells
-  the user to use Chrome Remote Desktop to press Open; an "allow once" from the view was not built, because Chrome keeps its preferences in
-  memory while it runs, so a pair written then would not be read and a restarted Chrome would lose the page and the sign-in.
+  ends the view (a line over 4096 bytes or not UTF-8 too). Before each picture and each input the worker checks that the top document is on
+  the portal's origin or a configured sign-in origin; otherwise it is dropped and the view ends. An input is also dropped if the main
+  document changed between the check and the input, or the element that would get it is a frame of another origin (a tap on one, text or
+  keys while it has the focus). The view ends with `signed_in` (the portal's origin shows with no password field after a text was typed
+  into a password field, after the run left `password_needed`, or at `waiting_for_approval`), `left_site`, `timeout` (600 s, kept by the
+  worker; the viewer's own limit is 610 s), `run_ended`, `refused_input`, `closed_by_user` or `viewer_stalled` (a write to the viewer took
+  over 5 s). Chrome's own dialogs are not in the pictures (they are browser UI), and none can be pressed in headless Chrome: that is
+  `chrome_asked`, which ends the run. An "allow once" from the view was not built, because Chrome keeps its preferences in memory while it
+  runs, so a pair written then would not be read and a restarted Chrome would lose the page and the sign-in.
 - **What is and is not kept.** Nothing the viewer types and no picture is written to the record, the state, a log, a crash text or any file:
   the record holds only "view opened HH:MM" and "view closed HH:MM (reason)" (UTC), and a panic prints no payload while a view is open. The
   password goes from the dashboard through the viewer process and the worker to Chrome in memory only.
@@ -122,28 +131,33 @@ phone / dashboard "live view" ─► vpn view --token HEX  (pictures out, taps, 
   dashboard and helper processes in memory. A Chrome policy that would launch the scheme by itself, or that blocks it, is shown as a
   `warning` in the status (read only, HKLM and HKCU, `Software\Policies\Google\Chrome` and `Chromium`, and each one's `Recommended`); the
   run goes on and Chrome decides. Downloads are denied. The profile keeps only the sign-in (cookie store and `Local State`) and the helper's own
-  Preferences keys; it is scrubbed before each launch and after each run, and a profile folder that holds a link is refused.
+  Preferences keys; it is scrubbed before each launch and after each run. Every path the scrub uses (`Default`, `Default/Network`, each kept
+  file) is tested for a link first, and a link anywhere in the profile is refused before anything is read, cut or deleted. Autofill (addresses,
+  cards) and crash reporting are off.
 - **Config**, `%LOCALAPPDATA%\agent-workstation\vpn.toml` (nothing of the university is in this repo; these are placeholders):
 ```toml
-chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
-portal_url = "https://vpn.example.invalid/portal"         # https only; the page the run opens
+chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'                # chrome.exe, below Program Files, Program Files (x86) or %LOCALAPPDATA%\Google\Chrome\Application
+portal_url = "https://vpn.example.invalid/portal"         # https only, on portal_origin; the page the run opens
 portal_origin = "https://vpn.example.invalid"             # the page with the two buttons, and the only origin the allow pair names
 button1 = "Name of the first button"                      # the visible text, matched exactly
 button2 = "Name of the second button"
 # optional:
-scheme = "f5-vpn"                                         # the VPN client's link scheme (default f5-vpn); a custom scheme only
+scheme = "f5-vpn"                                         # the VPN client's link scheme: f5-vpn, the default and the only one allowed
 client_exe = "f5vpn.exe"                                  # the client's program name (default f5vpn.exe), matched by name and start time
-signin_origins = ["https://login.example.invalid"]        # sign-in pages (Okta, say): a password there waits; nothing is pressed there
+signin_origins = ["https://login.example.invalid"]        # https sign-in pages (Okta, say): a password there waits; nothing is pressed there
 ```
 - Files, in `%LOCALAPPDATA%\agent-workstation\`: `vpn.toml`, `vpn-token`, `vpn-view-token`, `vpn-state.json`, `vpn-last-start`,
-  `vpn-phone-alerts`, `vpn-chrome-marker` (only while a run's scrub is owed), `vpn-profile\` (Chrome's profile for this alone, never the
+  `vpn-view-pipe` (while a view's channel exists), `vpn-phone-alerts`, `vpn-chrome-marker` (only while a run's scrub is owed), `vpn-profile\` (Chrome's profile for this alone, never the
   normal one). In a `--features test-pages` build only, tests name another folder with `WORKSTATION_HELPER_VPN_DIR` and another lock (and
   pipe) with `WORKSTATION_HELPER_VPN_MUTEX`, and touch nothing real; a release helper reads neither.
 - Test: `cargo test` covers every rule with fakes (and, on Windows, the pipe's access list and its two-way traffic). `cargo test --features
   test-pages --test vpn_chrome -- --ignored --nocapture --test-threads=1` (Windows, needs Chrome; set `WORKSTATION_HELPER_TEST_CHROME` for
   another path) drives real headless Chrome against local stand-in pages (`tests/vpn_pages/`, served from 127.0.0.1 and 127.0.0.2): a whole
   run, a password answered through `vpn view` and a search of the disk for what was typed, a portal page on another origin, and a launch from
-  a frame on another origin. The stand-in link scheme `f5-vpn-test` is registered under HKCU for the test, removed after and checked gone;
+  a frame on another origin (the run ends in `chrome_asked`), `Default` in the profile a junction to another profile, the worker killed with
+  Chrome suspended (Chrome gone within 2 s), a pipe made beforehand and a channel file naming another process's pipe (no token sent),
+  `mailto:` and `ms-settings:` links (nothing starts), and a user name, code and password typed through the view (the profile is searched
+  as Chrome left it, then after the scrub). The stand-in link scheme `f5-vpn-test` is registered under HKCU for the test, removed after and checked gone;
   its handler starts a copy of `ping.exe` under another name as the stand-in client.
 
 ## Build and test

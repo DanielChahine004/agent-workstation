@@ -93,18 +93,27 @@ struct Shot {
 }
 
 /// What Chrome's events say, kept in the order they came and in constant memory.
+/// A request for the client's scheme as seen, with the frame and session it came on (to ask for the frame's origin if it is not known).
+struct AskedAt {
+    origin: String,
+    frame: String,
+    session: Option<String>,
+}
+
 pub struct Watch {
     /// `scheme:` of the client's scheme: a navigation to it is Chrome being asked to open the client.
     prefixes: Vec<String>,
     /// The main frame's committed document's origin and the main frame's id, from `Page.frameNavigated`.
     pub doc_origin: String,
     main_frame: String,
+    /// The loader id of the main document: it changes with every navigation of the main frame.
+    main_loader: String,
     /// The page's own session: a root frame of another session is a frame in another process, not the main frame.
     main_session: String,
     /// Child frames by id with their origin (up to `MAX_FRAMES`, the oldest going first).
     frames: VecDeque<(String, String)>,
     /// Navigations to the client's scheme that were asked for, with the origin of the document that asked.
-    asked: VecDeque<Asked>,
+    asked: VecDeque<AskedAt>,
     /// Sessions of frames in other processes, whose page events are not yet turned on.
     attach: Vec<String>,
     shot: Option<Shot>,
@@ -113,7 +122,16 @@ pub struct Watch {
 
 impl Watch {
     pub fn new(scheme: &str) -> Watch {
-        Watch { prefixes: vec![format!("{scheme}:")], doc_origin: String::new(), main_frame: String::new(), main_session: String::new(), frames: VecDeque::new(), asked: VecDeque::new(), attach: Vec::new(), shot: None, cert_error: false }
+        Watch { prefixes: vec![format!("{scheme}:")], doc_origin: String::new(), main_frame: String::new(), main_loader: String::new(), main_session: String::new(), frames: VecDeque::new(), asked: VecDeque::new(), attach: Vec::new(), shot: None, cert_error: false }
+    }
+
+    /// A frame in another process, seen when it was attached (its first document's origin).
+    fn note_frame(&mut self, id: &str, origin: &str) {
+        self.frames.retain(|x| x.0 != id);
+        if self.frames.len() >= MAX_FRAMES {
+            self.frames.pop_front();
+        }
+        self.frames.push_back((id.to_string(), origin.to_string()));
     }
 
     fn is_link(&self, url: &str) -> bool {
@@ -144,6 +162,9 @@ impl Watch {
                     self.frames.clear();
                     self.main_frame = id;
                     self.doc_origin = origin;
+                    self.main_loader = text(f, "loaderId").unwrap_or_default(); // fallback: a frame with no loader id has none to compare, shown as empty
+                    // the last picture is of the old document: it is not sent for the new one
+                    self.shot = None;
                 } else {
                     self.frames.retain(|x| x.0 != id);
                     if self.frames.len() >= MAX_FRAMES {
@@ -163,7 +184,7 @@ impl Watch {
                         if self.asked.len() >= MAX_FRAMES {
                             self.asked.pop_front();
                         }
-                        self.asked.push_back(Asked { origin: self.frame_origin(&frame) });
+                        self.asked.push_back(AskedAt { origin: self.frame_origin(&frame), frame, session: session.clone() });
                     }
                 }
             }
@@ -172,6 +193,14 @@ impl Watch {
                 if let (Some(s), Some("iframe")) = (text(p, "sessionId"), text(ti, "type").as_deref()) {
                     if self.attach.len() < MAX_FRAMES {
                         self.attach.push(s);
+                    }
+                    // the frame's id is its target's id; its first document has committed already (Chrome sends no `frameNavigated` for it
+                    // here), so its origin is that of the address it was attached with: a request for the client from it names that origin
+                    if let (Some(id), Some(url)) = (text(ti, "targetId"), text(ti, "url")) {
+                        let o = origin_of(&url);
+                        if !o.is_empty() {
+                            self.note_frame(&id, &o);
+                        }
                     }
                 }
             }
@@ -499,6 +528,22 @@ impl<P: ChromeProc> CdpBrowser<P> {
         r.get("result").and_then(|x| x.get("value")).cloned().map(Some).ok_or_else(|| "Runtime.evaluate: the answer has no value".to_string())
     }
 
+    /// One check made in the same step as an input: the main document is the one that was looked at (its loader id is the same before and
+    /// after the check) and the element that would get the input (the focused one, or the one under `point`) is not a frame of another
+    /// origin. False: the input is dropped.
+    fn input_guard(&mut self, point: Option<(f64, f64)>) -> Result<bool, String> {
+        self.digest()?;
+        let before = self.cdp.watch.main_loader.clone();
+        let target = match point {
+            Some((x, y)) => format!("document.elementFromPoint({x}, {y})"),
+            None => "document.activeElement".to_string(),
+        };
+        let body = format!("(() => {{ const e = {target}; if (!e || (e.localName !== 'iframe' && e.localName !== 'frame')) return true; let d = null; try {{ d = e.contentDocument; }} catch (x) {{}} return !!d; }})()");
+        let ok = self.eval_bool(&body)?;
+        self.digest()?;
+        Ok(ok == Some(true) && self.cdp.watch.main_loader == before)
+    }
+
     fn lose<T>(&mut self) -> Option<T> {
         self.lost += 1;
         None
@@ -599,7 +644,23 @@ impl<P: ChromeProc> Browser for CdpBrowser<P> {
 
     fn asked(&mut self) -> Result<Option<Asked>, String> {
         self.digest()?;
-        Ok(self.cdp.watch.asked.pop_front())
+        let Some(a) = self.cdp.watch.asked.pop_front() else { return Ok(None) };
+        let mut origin = a.origin;
+        if origin.is_empty() {
+            // the frame's first document committed before its events were on, so its origin is asked for now (the frame is still there:
+            // a request for another scheme does not leave the document)
+            if let Some(s) = a.session.as_deref().filter(|s| *s != self.cdp.watch.main_session) {
+                let wait = self.left()?.min(self.call_wait);
+                // fallback: a frame that cannot be asked has an unknown origin, shown as empty
+                if let Ok(t) = self.cdp.call_within("Page.getFrameTree", Json::Obj(vec![]), Some(s), wait) {
+                    let f = t.get("frameTree").and_then(|t| t.get("frame"));
+                    if f.and_then(|f| f.get("id")).and_then(Json::as_str) == Some(a.frame.as_str()) {
+                        origin = f.and_then(|f| f.get("securityOrigin")).and_then(Json::as_str).unwrap_or_default().to_string(); // fallback: a frame with no origin has an unknown one
+                    }
+                }
+            }
+        }
+        Ok(Some(Asked { origin }))
     }
 
     fn screencast_start(&mut self) -> Result<(), String> {
@@ -640,6 +701,9 @@ impl<P: ChromeProc> Browser for CdpBrowser<P> {
         }
         let cx = x as f64 * sc.dev_w / f64::from(sc.w);
         let cy = y as f64 * sc.dev_h / f64::from(sc.h);
+        if !self.input_guard(Some((cx, cy)))? {
+            return Err("the tap was dropped: the page changed, or it is on a frame of another origin".into());
+        }
         for kind in ["mousePressed", "mouseReleased"] {
             let p = vec![("type".into(), Json::str(kind)), ("x".into(), Json::Num(cx)), ("y".into(), Json::Num(cy)), ("button".into(), Json::str("left")), ("clickCount".into(), Json::int(1))];
             self.call("Input.dispatchMouseEvent", Json::Obj(p))?;
@@ -648,10 +712,16 @@ impl<P: ChromeProc> Browser for CdpBrowser<P> {
     }
 
     fn insert_text(&mut self, text: &str) -> Result<(), String> {
+        if !self.input_guard(None)? {
+            return Err("the input was dropped: the page changed, or the focus is in a frame of another origin".into());
+        }
         self.call("Input.insertText", Json::Obj(vec![("text".into(), Json::str(text))])).map(|_| ())
     }
 
     fn key(&mut self, key: Key) -> Result<(), String> {
+        if !self.input_guard(None)? {
+            return Err("the input was dropped: the page changed, or the focus is in a frame of another origin".into());
+        }
         let (name, code, vk, text) = match key {
             Key::Enter => ("Enter", "Enter", 13, Some("\r")),
             Key::Tab => ("Tab", "Tab", 9, None),
@@ -768,11 +838,15 @@ pub mod tests {
         pub script_origin: Option<String>,
         /// The page's size (CSS pixels), for the screencast's metadata.
         pub device: (i64, i64),
+        /// The element under a tap, or focused, is a frame of another origin.
+        pub cross_frame: bool,
+        /// Events sent while a guard script runs (a navigation landing between the check and the input).
+        pub guard_events: Vec<Json>,
     }
 
     impl FakePage {
         pub fn new(pw: bool, buttons: &[&str]) -> FakePage {
-            FakePage { password: pw, buttons: buttons.iter().map(|s| s.to_string()).collect(), origin: "https://portal.test".into(), main_frame: "MAIN".into(), exception: None, mute_close: false, flood: 0, press_events: Vec::new(), navigate_delay: Duration::ZERO, lose_evals: 0, script_origin: None, device: (1000, 500) }
+            FakePage { password: pw, buttons: buttons.iter().map(|s| s.to_string()).collect(), origin: "https://portal.test".into(), main_frame: "MAIN".into(), exception: None, mute_close: false, flood: 0, press_events: Vec::new(), navigate_delay: Duration::ZERO, lose_evals: 0, script_origin: None, device: (1000, 500), cross_frame: false, guard_events: Vec::new() }
         }
     }
 
@@ -862,7 +936,12 @@ pub mod tests {
                                     send(Json::Obj(vec![("id".into(), Json::int(id)), ("result".into(), Json::Obj(vec![("result".into(), Json::Obj(vec![("type".into(), Json::str("object")), ("value".into(), Json::Obj(vec![("o".into(), Json::str(&pg.script_origin.clone().unwrap_or_else(|| pg.origin.clone()))), ("p".into(), Json::Bool(pg.password))]))]))]))]));
                                     continue;
                                 }
-                                let v = if e.contains("current-password") {
+                                let v = if e.contains("document.activeElement") || e.contains("document.elementFromPoint") {
+                                    for ev in &pg.guard_events {
+                                        send(ev.clone());
+                                    }
+                                    !pg.cross_frame
+                                } else if e.contains("current-password") {
                                     pg.password
                                 } else {
                                     let origin_ok = !e.contains("location.origin === ") || e.contains(&format!("location.origin === {}", Json::str(&pg.origin).write()));
@@ -1240,6 +1319,55 @@ pub mod tests {
         b.tap(390, 250).unwrap();
         let a = asked.lock().unwrap();
         assert!(a.iter().filter(|x| x.starts_with("Input.dispatchMouseEvent")).all(|m| m.contains("\"x\":780") && m.contains("\"y\":500")), "{a:?}");
+    }
+
+    /// S6: an input is dropped when the element that would get it is a frame of another origin, or when the main document changed between
+    /// the check and the input; and the stored picture goes with a navigation (V6).
+    #[test]
+    fn an_input_is_dropped_for_a_cross_origin_frame_or_a_changed_page_and_a_navigation_clears_the_picture() {
+        let dev = |mut p: FakePage| {
+            p.device = (390, 800);
+            p
+        };
+        let count = |a: &Vec<String>| (a.iter().filter(|x| x.starts_with("Input.dispatchMouseEvent")).count(), a.iter().filter(|x| x.starts_with("Input.insertText")).count(), a.iter().filter(|x| x.starts_with("Input.dispatchKeyEvent")).count());
+        // a frame of another origin has the focus or is under the tap
+        let mut p = dev(FakePage::new(false, &[]));
+        p.cross_frame = true;
+        let (mut b, asked, _, _) = rig(p);
+        b.screencast_start().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        b.screencast_frame().unwrap().unwrap();
+        assert!(b.tap(10, 10).unwrap_err().contains("dropped"));
+        assert!(b.insert_text("x").unwrap_err().contains("dropped"));
+        assert!(b.key(Key::Enter).unwrap_err().contains("dropped"));
+        assert_eq!(count(&asked.lock().unwrap()), (0, 0, 0), "nothing reached a frame of another origin");
+        // the main document changes between the check and the input
+        let mut p = dev(FakePage::new(false, &[]));
+        p.guard_events = vec![{
+            let mut f = vec![("id".into(), Json::str("MAIN")), ("securityOrigin".into(), Json::str(ORIGIN)), ("url".into(), Json::str("https://x.test/")), ("loaderId".into(), Json::str("L2"))];
+            f.shrink_to_fit();
+            ev("Page.frameNavigated", Json::Obj(vec![("frame".into(), Json::Obj(f))]), "S1")
+        }];
+        let (mut b, asked, _, _) = rig(p);
+        assert!(b.insert_text("x").unwrap_err().contains("dropped"));
+        assert_eq!(count(&asked.lock().unwrap()), (0, 0, 0), "a navigation between the check and the input drops the input");
+        // a navigation clears the stored picture
+        let (mut b, _, _, _) = rig(FakePage::new(false, &[]));
+        b.cdp.watch.shot = Some(Shot { data: "OLD".into(), dev_w: 1.0, dev_h: 1.0, ack: 1 });
+        b.cdp.watch.event(&navigated("MAIN", None, ORIGIN, "S1"));
+        assert!(b.cdp.watch.shot.is_none());
+    }
+
+    /// A frame in another process is known by its target's id and address when it is attached (Chrome sends no `frameNavigated` for its
+    /// first document), so a request for the client from it names its origin.
+    #[test]
+    fn a_frame_in_another_process_is_known_by_its_target_when_attached() {
+        let mut w = Watch::new("f5-vpn-test");
+        w.event(&navigated("MAIN", None, ORIGIN, "S1"));
+        let ti = Json::Obj(vec![("type".into(), Json::str("iframe")), ("targetId".into(), Json::str("KID")), ("url".into(), Json::str("http://127.0.0.2:8080/launch.html"))]);
+        w.event(&ev("Target.attachedToTarget", Json::Obj(vec![("sessionId".into(), Json::str("S9")), ("targetInfo".into(), ti)]), "S1"));
+        w.event(&requested(LINK, "KID", "S9"));
+        assert_eq!(w.asked.pop_front().unwrap().origin, "http://127.0.0.2:8080");
     }
 
     #[test]

@@ -61,8 +61,6 @@ pub const LOCAL_PAGES: bool = cfg!(any(test, feature = "test-pages"));
 
 /// What the state tells the user when a password is asked for.
 pub const PASSWORD_DO: &str = "a password is asked for: open the live view to type it (never typed by the helper)";
-/// What the state tells the user when Chrome shows its own "open the VPN client?" box.
-pub const CHROME_ASKED_DO: &str = "Chrome is asking to open the VPN client; open the live view to press Open, or use Chrome Remote Desktop";
 /// What the state tells the user while the phone's approval is awaited.
 pub const APPROVAL_DO: &str = "approve the sign-in on your phone";
 
@@ -109,7 +107,7 @@ impl State {
 
     /// The states of a run that is going: the live view is accepted in these (and only while the worker lives, `Status::live`).
     pub fn is_going(self) -> bool {
-        matches!(self, State::Running | State::PasswordNeeded | State::WaitingForApproval | State::ChromeAsked)
+        matches!(self, State::Running | State::PasswordNeeded | State::WaitingForApproval)
     }
 }
 
@@ -240,6 +238,10 @@ impl Dirs {
     /// The live view's own token: the same mechanism as `token`, another name, so a start token never opens a view.
     pub fn view_token(&self) -> PathBuf {
         self.root.join("vpn-view-token")
+    }
+    /// The live view's channel name for the run that is going (written by its worker, in the user's own folder).
+    pub fn view_pipe(&self) -> PathBuf {
+        self.root.join("vpn-view-pipe")
     }
     pub fn gap(&self) -> PathBuf {
         self.root.join("vpn-last-start")
@@ -430,6 +432,42 @@ pub fn check_scheme(s: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The folders a Chrome program may be in: Program Files (both), and the per-user Chrome folder.
+fn chrome_roots() -> Vec<String> {
+    let mut v = Vec::new();
+    for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(d) = std::env::var_os(var) {
+            v.push(d.to_string_lossy().into_owned());
+        }
+    }
+    if let Some(d) = std::env::var_os("LOCALAPPDATA") {
+        v.push(format!("{}\\Google\\Chrome\\Application", d.to_string_lossy()));
+    }
+    v
+}
+
+/// `chrome` must be a file named chrome.exe below one of `roots` (compared without regard to case, `/` and `\\` alike, no `..`).
+pub fn check_chrome(path: &str, roots: &[String]) -> Result<(), String> {
+    let norm = |s: &str| s.replace('/', "\\").to_ascii_lowercase();
+    let p = norm(path);
+    if p.split('\\').any(|c| c == "..") {
+        return Err("the path has a .. in it".into());
+    }
+    if p.rsplit('\\').next() != Some("chrome.exe") {
+        return Err("the program must be named chrome.exe".into());
+    }
+    let inside = roots.iter().any(|r| {
+        let r = norm(r);
+        let r = r.trim_end_matches('\\');
+        !r.is_empty() && p.len() > r.len() + 1 && p.starts_with(r) && p.as_bytes()[r.len()] == b'\\'
+    });
+    if inside {
+        Ok(())
+    } else {
+        Err("the program must be below Program Files, Program Files (x86) or %LOCALAPPDATA%\\Google\\Chrome\\Application".into())
+    }
+}
+
 /// A program's file name: letters, digits and . _ - , ending in `.exe`, no folder.
 pub fn check_exe(s: &str) -> Result<(), String> {
     let ok = s.len() > 4 && s.len() <= 64 && s.to_ascii_lowercase().ends_with(".exe") && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
@@ -479,18 +517,28 @@ pub fn parse_config_with(text: &str, local_ok: bool) -> Result<Config, String> {
         }
     };
     let need = |k: &str| text_of(k)?.ok_or_else(|| format!("vpn.toml: {k} is missing"));
-    let scheme = text_of("scheme")?.unwrap_or_else(|| "f5-vpn".to_string()); // fallback: the F5 client's own scheme, named in the README; vpn.toml may change it
+    let scheme = text_of("scheme")?.unwrap_or_else(|| "f5-vpn".to_string()); // fallback: the F5 client's own scheme, named in the README
     check_scheme(&scheme).map_err(|e| format!("vpn.toml: {e}"))?;
+    if !(scheme == "f5-vpn" || (local_ok && scheme == "f5-vpn-test")) {
+        return Err(format!("vpn.toml: scheme {scheme:?} is not allowed: the only scheme this helper opens is f5-vpn"));
+    }
     let client_exe = text_of("client_exe")?.unwrap_or_else(|| "f5vpn.exe".to_string()); // fallback: the F5 client's own program name, named in the README; vpn.toml may change it
     check_exe(&client_exe).map_err(|e| format!("vpn.toml: {e}"))?;
     let portal_url = need("portal_url")?;
     check_portal_url(&portal_url, local_ok).map_err(|e| format!("vpn.toml: {e}"))?;
     let portal_origin = check_origin(&need("portal_origin")?, local_ok).map_err(|e| format!("vpn.toml: portal_origin: {e}"))?;
+    if crate::cdp::origin_of(&portal_url) != portal_origin {
+        return Err("vpn.toml: portal_url must be on portal_origin".into());
+    }
+    let chrome = need("chrome")?;
     let signin_origins = match list_of("signin_origins")? {
         Some(l) => l.iter().map(|o| check_origin(o, local_ok)).collect::<Result<Vec<_>, _>>().map_err(|e| format!("vpn.toml: signin_origins: {e}"))?,
         None => Vec::new(), // fallback: no separate sign-in origins are named; the README says what that means
     };
-    Ok(Config { chrome: need("chrome")?, portal_url, button1: need("button1")?, button2: need("button2")?, scheme, client_exe, portal_origin, signin_origins })
+    if !local_ok {
+        check_chrome(&chrome, &chrome_roots()).map_err(|e| format!("vpn.toml: chrome: {e}"))?;
+    }
+    Ok(Config { chrome, portal_url, button1: need("button1")?, button2: need("button2")?, scheme, client_exe, portal_origin, signin_origins })
 }
 
 /// Chrome's page, as the worker needs it. Nothing here reads a field's value. Every error text is fixed or made of Chrome's own codes:
@@ -621,9 +669,12 @@ pub trait VpnPlatform {
     /// process list, by name and start time; a list that cannot be read whole is an error.
     fn client_started_since(&mut self, exe: &str, since: UnixSecs) -> Result<bool, String>;
     /// The worker's side of the live view's channel (a named pipe only the current user may open); made once the run's Chrome is up.
-    fn view_listen(&mut self) -> Result<Self::L, String>;
+    /// The channel's name is made at random for this run and kept in `dirs.view_pipe()` (the user's own folder) until the link ends.
+    fn view_listen(&mut self, dirs: &Dirs) -> Result<Self::L, String>;
     /// The viewer's side: opens the worker's channel (an error if no run owns one).
-    fn view_connect(&mut self) -> Result<ViewPipes, String>;
+    /// Reads the channel's name from `dirs.view_pipe()` and opens it; before anything is sent, the process at the other end must be the
+    /// run's worker (`worker_pid(dirs)`) and run as this user.
+    fn view_connect(&mut self, dirs: &Dirs) -> Result<ViewPipes, String>;
 }
 
 /// What a command prints, and its exit code. Exit codes: 0 done; 1 the state file cannot be read; 2 bad arguments; 3 refused; 4 too soon
@@ -680,6 +731,14 @@ fn scrub_marked_locked<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<(), Str
     }
     profile::wipe(&dirs.profile())?;
     std::fs::remove_file(dirs.marker()).map_err(|e| format!("cannot remove {}: {e}", dirs.marker().display()))
+}
+
+/// The marked Chrome's process id, if that process still runs.
+fn marked_chrome_alive<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<Option<u32>, String> {
+    match read_marker(dirs)? {
+        Some(pid) if pid != 0 && v.pid_alive(pid)? => Ok(Some(pid)),
+        _ => Ok(None),
+    }
 }
 
 /// `vpn status`: a run that died leaves its marker, and the profile holds what its pages left: scrub first, if no run holds the lock.
@@ -792,6 +851,12 @@ impl Gap {
         };
         Ok(Gap { wall, pid, reached_okta, worker })
     }
+}
+
+/// The process id of the worker `vpn start` spawned for the last run (0: none).
+pub fn worker_pid(dirs: &Dirs) -> Result<u32, String> {
+    // fallback: no last-start file means no worker is known, which is 0 and is refused by every caller
+    Ok(read_gap(dirs)?.map_or(0, |g| g.worker))
 }
 
 fn read_gap(dirs: &Dirs) -> Result<Option<Gap>, String> {
@@ -950,6 +1015,11 @@ fn start_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str) -> Result<Ou
     prior = state_for_start(dirs, v.wall(), &mut rec)?;
     let last = read_gap(dirs)?;
     scrub_marked_locked(v, dirs)?;
+    if let Some(pid) = marked_chrome_alive(v, dirs)? {
+        // the Chrome of an earlier run is still going (its worker is gone and the job is ending it): no second Chrome on the profile
+        let s = Status { error: Some(format!("the Chrome of an earlier run (process {pid}) still runs; nothing was started")), ..prior };
+        return Ok(Outcome { code: 5, status: s });
+    }
     if prior.live {
         // the lock is free, so no worker holds it: either one is just starting, or the one of this run is gone
         if worker_is_starting(v, last, &prior, wall)? {
@@ -973,10 +1043,11 @@ fn start_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str) -> Result<Ou
     // the record first: a run that cannot be recorded does not start
     note(&mut rec, wall, &format!("VPN sign-in started (run {run}; phone alert count {alerts})"))?;
     write_state(dirs, &s)?;
-    write_gap(dirs, &Gap { wall, pid: v.pid(), reached_okta: false, worker: 0 })?;
+    let me = v.pid();
+    write_gap(dirs, &Gap { wall, pid: me, reached_okta: false, worker: 0 })?;
     match v.spawn_worker() {
         Ok(w) => {
-            write_gap(dirs, &Gap { wall, pid: v.pid(), reached_okta: false, worker: w })?;
+            write_gap(dirs, &Gap { wall, pid: me, reached_okta: false, worker: w })?;
             Ok(Outcome { code: 0, status: s })
         }
         Err(e) => {
@@ -997,11 +1068,20 @@ fn too_soon(prior: Status, n: i64) -> Outcome {
 struct Fail {
     step: Step,
     error: String,
+    /// Chrome asked to open the client and nothing started: the run's last state is `chrome_asked`, not `failed`.
+    asked: bool,
 }
 
 impl Fail {
     fn at(step: Step, error: impl AsRef<str>) -> Fail {
-        Fail { step, error: cap(error.as_ref()) }
+        Fail { step, error: cap(error.as_ref()), asked: false }
+    }
+
+    /// Chrome asked before opening the client, from a document of this origin (cut to host characters).
+    fn asked(origin: &str) -> Fail {
+        let o: String = origin.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '/' | '-')).take(80).collect();
+        let o = if o.is_empty() { "an unknown page".to_string() } else { o };
+        Fail { step: Step::Client, error: cap(&format!("Chrome asked before opening the VPN client; the link came from {o}. Nothing was opened.")), asked: true }
     }
 }
 
@@ -1011,8 +1091,11 @@ struct ViewOn {
     opened: Mono,
     /// The viewer presented the view's token.
     authed: bool,
-    /// The viewer typed a text (a password may have been entered).
+    /// The viewer sent a text while the page showed a password field (a password may have been entered), or the run went through a
+    /// password page while the view was open: the view then ends when the portal shows again.
     typed: bool,
+    /// The last time the page was looked at for the end of the view.
+    checked: Mono,
 }
 
 struct Run<'a, V: VpnPlatform> {
@@ -1055,7 +1138,6 @@ impl<V: VpnPlatform> Run<'_, V> {
     fn put_base(&mut self) -> Result<(), String> {
         let do_ = match self.base {
             State::WaitingForApproval => Some(APPROVAL_DO.to_string()),
-            State::ChromeAsked => Some(CHROME_ASKED_DO.to_string()),
             _ => None,
         };
         let (base, step) = (self.base, self.step);
@@ -1225,10 +1307,10 @@ impl<V: VpnPlatform> Run<'_, V> {
         let cfg = self.cfg.clone();
         let io = |step: Step| move |e: String| Fail::at(step, e);
         self.enter(Step::Open, "opening the VPN page").map_err(io(Step::Open))?;
+        // the portal may ask the phone as soon as the page loads, so the 10 minute wait holds from the call, whatever comes after
+        let g = read_gap(self.dirs).map_err(io(Step::Open))?.ok_or_else(|| Fail::at(Step::Open, "the last-start file is gone"))?;
+        write_gap(self.dirs, &Gap { reached_okta: true, ..g }).map_err(io(Step::Open))?;
         b.navigate(&cfg.portal_url).map_err(io(Step::Open))?;
-        // Chrome showed the portal: from here the phone may be asked, so the 10 minute wait holds whatever comes
-        let g = read_gap(self.dirs).map_err(io(Step::Portal))?.ok_or_else(|| Fail::at(Step::Portal, "the last-start file is gone"))?;
-        write_gap(self.dirs, &Gap { reached_okta: true, ..g }).map_err(io(Step::Portal))?;
 
         self.enter(Step::Portal, "waiting for the VPN page's first button").map_err(io(Step::Portal))?;
         let b1 = cfg.button1.clone();
@@ -1265,19 +1347,15 @@ impl<V: VpnPlatform> Run<'_, V> {
             if self.v.client_started_since(&self.cfg.client_exe.clone(), pressed_at).map_err(|e| Fail::at(Step::Client, e))? {
                 return Ok(());
             }
-            if let Some((at, _)) = &first_asked {
-                if self.base != State::ChromeAsked && self.v.mono().secs_after(*at) >= ASKED_SECS {
-                    self.base = State::ChromeAsked;
-                    if !self.signing_in {
-                        self.put_base().map_err(|e| Fail::at(Step::Client, e))?;
-                    }
-                    self.say("VPN: Chrome asked to open the VPN client and no client started; its own box may be waiting").map_err(|e| Fail::at(Step::Client, e))?;
+            if let Some((at, origin)) = &first_asked {
+                // headless Chrome's own box cannot be pressed by anyone: the run ends and Chrome is closed
+                if self.v.mono().secs_after(*at) >= ASKED_SECS {
+                    return Err(Fail::asked(origin));
                 }
             }
             self.check_lost(b)?;
             if self.v.mono().secs_after(began) >= CLIENT_WAIT {
-                let why = if self.base == State::ChromeAsked { format!("Chrome asked to open the VPN client and nobody answered within {CLIENT_WAIT} s") } else { format!("the VPN client did not start within {CLIENT_WAIT} s") };
-                return Err(Fail::at(Step::Client, why));
+                return Err(Fail::at(Step::Client, format!("the VPN client did not start within {CLIENT_WAIT} s")));
             }
             if self.left_secs() == 0 {
                 return Err(Fail::at(Step::Client, format!("the whole run took longer than {} s", self.limit)));
@@ -1302,7 +1380,7 @@ impl<V: VpnPlatform> Run<'_, V> {
             if !link.connected().unwrap_or(false) {
                 return;
             }
-            self.view = Some(ViewOn { opened: self.v.mono(), authed: false, typed: false });
+            self.view = Some(ViewOn { opened: self.v.mono(), authed: false, typed: false, checked: self.v.mono() });
             view::VIEW_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         let (opened, authed) = self.view.as_ref().map(|o| (o.opened, o.authed)).expect("a view is open here");
@@ -1352,11 +1430,12 @@ impl<V: VpnPlatform> Run<'_, V> {
                         Ok(Cmd::Close) => return self.end_view(b, link, view::CLOSE_BY_USER),
                         Ok(c) => {
                             // the page is checked before each input: off the VPN site and its sign-in sites nothing is sent to it
-                            match self.view_origin(b) {
-                                Ok(Some(_)) => {}
+                            let look = match self.view_origin(b) {
+                                Ok(Some(l)) => l,
                                 _ => return self.end_view(b, link, view::CLOSE_LEFT_SITE),
-                            }
-                            if matches!(c, Cmd::Text(_)) {
+                            };
+                            // only a text sent while a password field shows may be a password
+                            if matches!(c, Cmd::Text(_)) && look.password {
                                 if let Some(o) = self.view.as_mut() {
                                     o.typed = true;
                                 }
@@ -1374,24 +1453,40 @@ impl<V: VpnPlatform> Run<'_, V> {
                 Err(_) => return self.end_view(b, link, view::CLOSE_BY_USER),
             }
         }
-        match b.screencast_frame() {
-            Ok(Some(f)) => {
-                // the page is checked before each picture too
-                let look = match self.view_origin(b) {
-                    Ok(Some(l)) => l,
-                    _ => return self.end_view(b, link, view::CLOSE_LEFT_SITE),
-                };
-                if self.view.as_ref().is_some_and(|o| o.typed) && look.origin == self.cfg.portal_origin && !look.password {
-                    return self.end_view(b, link, view::CLOSE_SIGNED_IN);
-                }
-                // fallback: a viewer that cannot be sent to has gone
-                if link.write_line(&view::frame_line(&f)).is_err() {
-                    self.end_view(b, link, view::CLOSE_BY_USER);
+        let frame = match b.screencast_frame() {
+            Ok(f) => f,
+            // fallback: a picture stream that fails means Chrome is gone
+            Err(_) => return self.end_view(b, link, view::CLOSE_RUN_ENDED),
+        };
+        // the page is checked before each picture, and at least once a second without one
+        let now = self.v.mono();
+        let due = frame.is_some() || self.view.as_ref().is_some_and(|o| now.secs_after(o.checked) >= 1);
+        if due {
+            if let Some(o) = self.view.as_mut() {
+                o.checked = now;
+            }
+            let look = match self.view_origin(b) {
+                Ok(Some(l)) => l,
+                _ => return self.end_view(b, link, view::CLOSE_LEFT_SITE),
+            };
+            // signed in: the portal shows, with no password field, after a password was typed, the run left its password state, or it
+            // went on to the phone's approval (or the client's start)
+            if self.signing_in {
+                if let Some(o) = self.view.as_mut() {
+                    o.typed = true;
                 }
             }
-            Ok(None) => {}
-            // fallback: a picture stream that fails means Chrome is gone
-            Err(_) => self.end_view(b, link, view::CLOSE_RUN_ENDED),
+            let past_password = self.view.as_ref().is_some_and(|o| o.typed) || self.base == State::WaitingForApproval;
+            if past_password && look.origin == self.cfg.portal_origin && !look.password && !self.signing_in {
+                return self.end_view(b, link, view::CLOSE_SIGNED_IN);
+            }
+        }
+        if let Some(f) = frame {
+            if let Err(e) = link.write_line(&view::frame_line(&f)) {
+                // a viewer that did not read in time is told so; any other failure means it has gone
+                let why = if e == view::CLOSE_VIEWER_STALLED { view::CLOSE_VIEWER_STALLED } else { view::CLOSE_BY_USER };
+                self.end_view(b, link, why);
+            }
         }
     }
 
@@ -1454,6 +1549,13 @@ fn worker_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<i32, String> {
     let began = v.mono(); // the run's time starts here, before the wait for the lock
     v.wait_run_lock(LOCK_WAIT)?;
     let wall = v.wall();
+    // only the worker that `vpn start` spawned (its id is in the last-start file, written after the token was used) acts: a `vpn run`
+    // typed by hand is refused, whatever the state file says
+    let mine = v.pid();
+    if read_gap(dirs)?.is_none_or(|g| g.worker != mine) {
+        eprintln!("workstation-helper vpn run: refused: only `vpn start` starts a run");
+        return Ok(3);
+    }
     let prior = read_state(dirs)?.ok_or("no state file: `vpn run` is started by `vpn start`")?;
     if prior.state != State::Running || !prior.live {
         return Err(format!("the state is {}, not a run that was just started: `vpn run` is started by `vpn start`", prior.state.name()));
@@ -1496,7 +1598,7 @@ fn worker_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<i32, String> {
         return finish_failed(&mut run, Fail::at(Step::Open, e), Some(&mut browser));
     }
     run.say(&format!("VPN Chrome started (process {pid})"))?;
-    match run.v.view_listen() {
+    match run.v.view_listen(dirs) {
         Ok(l) => run.link = Some(l),
         Err(e) => return finish_failed(&mut run, Fail::at(Step::Open, format!("cannot open the live view's channel: {e}")), Some(&mut browser)),
     }
@@ -1534,7 +1636,9 @@ fn finish_failed<V: VpnPlatform>(run: &mut Run<'_, V>, f: Fail, browser: Option<
         Some(b) => run.tally(b.lost_contexts()),
         None => String::new(), // fallback: Chrome never started, so nothing was lost under it
     };
-    if run.signing_in {
+    if f.asked {
+        run.put(State::ChromeAsked, Some(f.step), Some(f.error.clone()), None, false)?;
+    } else if run.signing_in {
         // a password is asked for at the end: the state says so, as a final one (the worker is done), whatever ended the run
         run.put(State::PasswordNeeded, Some(f.step), Some(f.error.clone()), Some(PASSWORD_DO.into()), false)?;
     } else {
@@ -1544,7 +1648,7 @@ fn finish_failed<V: VpnPlatform>(run: &mut Run<'_, V>, f: Fail, browser: Option<
     if let Some(b) = browser {
         run.close_and_wipe(b)?;
     }
-    Ok(if run.signing_in { 0 } else { 5 })
+    Ok(if run.signing_in && !f.asked { 0 } else { 5 })
 }
 
 /// After a panic in the worker: the state says failed, so the next start is not left waiting on a run that is gone.
@@ -1566,9 +1670,9 @@ pub fn view<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str, input: impl std
     if !(s.live && s.state.is_going()) {
         return Err((3, format!("the view was refused: no run is going (the state is {})", s.state.name())));
     }
-    let (from_worker, mut to_worker) = v.view_connect().map_err(|e| (5, e))?;
+    let (from_worker, mut to_worker) = v.view_connect(dirs).map_err(|e| (5, e))?;
     to_worker.write_all(view::token_line(token).as_bytes()).and_then(|()| to_worker.flush()).map_err(|e| (5, format!("the view's channel: {e}")))?;
-    Ok(view::pump(from_worker, to_worker, input, output, std::time::Duration::from_secs(view::VIEW_SECS)))
+    Ok(view::pump(from_worker, to_worker, input, output, std::time::Duration::from_secs(view::VIEWER_SECS)))
 }
 
 #[cfg(test)]
@@ -1615,6 +1719,8 @@ mod tests {
         launched_with: Option<u64>,
         closed: bool,
         navigated: Vec<String>,
+        /// `navigate` fails (after the call was made).
+        navigate_fails: bool,
         // the live view
         casting: bool,
         frames: u32,
@@ -1648,6 +1754,7 @@ mod tests {
                 launched_with: None,
                 closed: false,
                 navigated: Vec::new(),
+                navigate_fails: false,
                 casting: false,
                 frames: 0,
                 frame_marker: "JPEG".into(),
@@ -1691,6 +1798,9 @@ mod tests {
     impl Browser for FakeB {
         fn navigate(&mut self, url: &str) -> Result<(), String> {
             self.page.borrow_mut().navigated.push(url.into());
+            if self.page.borrow().navigate_fails {
+                return Err("net::ERR_FAILED".into());
+            }
             Ok(())
         }
         fn page_look(&mut self) -> Result<PageLook, String> {
@@ -1808,6 +1918,8 @@ mod tests {
         hangups: u32,
         /// Writing to the viewer fails (it has gone).
         gone: bool,
+        /// Writing to the viewer times out (it does not read).
+        stalled: bool,
     }
 
     struct FakeLink {
@@ -1835,6 +1947,9 @@ mod tests {
             let mut c = self.chan.borrow_mut();
             if c.gone {
                 return Err("the viewer went".into());
+            }
+            if c.stalled {
+                return Err(view::CLOSE_VIEWER_STALLED.into());
             }
             c.sent.push(line.into());
             Ok(())
@@ -1951,7 +2066,11 @@ mod tests {
             self.t.set(self.ms / 1000);
         }
         fn pid(&self) -> u32 {
-            777
+            if self.spawned > 0 {
+                999 // the worker's own id, once `vpn start` has spawned it (the fake runs both in one object)
+            } else {
+                777
+            }
         }
         fn pid_alive(&mut self, pid: u32) -> Result<bool, String> {
             Ok(self.alive.contains(&pid))
@@ -2003,13 +2122,13 @@ mod tests {
                 e.eq_ignore_ascii_case(exe) && started >= since && self.wall.get() >= started
             }))
         }
-        fn view_listen(&mut self) -> Result<FakeLink, String> {
+        fn view_listen(&mut self, _: &Dirs) -> Result<FakeLink, String> {
             if self.listen_fails {
                 return Err("no pipe".into());
             }
             Ok(FakeLink { chan: self.chan.clone(), t: self.t.clone() })
         }
-        fn view_connect(&mut self) -> Result<ViewPipes, String> {
+        fn view_connect(&mut self, _: &Dirs) -> Result<ViewPipes, String> {
             if self.view_connect_fails {
                 return Err("no run owns a channel".into());
             }
@@ -2018,7 +2137,7 @@ mod tests {
     }
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
-    const CFG: &str = "chrome = 'C:\\x\\chrome.exe'\nportal_url = \"https://vpn.example.invalid/\"\nbutton1 = \"Tunnel\"\nbutton2 = \"Start\"\nscheme = \"f5-vpn-test\"\nclient_exe = \"f5vpn.exe\"\nportal_origin = \"https://portal.test\"\nsignin_origins = [\"https://signin.test\"]\n";
+    const CFG: &str = "chrome = 'C:\\x\\chrome.exe'\nportal_url = \"https://portal.test/vpn\"\nbutton1 = \"Tunnel\"\nbutton2 = \"Start\"\nscheme = \"f5-vpn-test\"\nclient_exe = \"f5vpn.exe\"\nportal_origin = \"https://portal.test\"\nsignin_origins = [\"https://signin.test\"]\n";
 
     fn scratch(name: &str) -> Dirs {
         let d = std::env::temp_dir().join(format!("winhelp-vpn-{name}-{}", std::process::id()));
@@ -2318,7 +2437,7 @@ mod tests {
         assert_eq!((s.state, s.step, s.error, s.do_, s.live, s.run), (State::ConnectedClientStarted, None, None, None, false, 1));
         let p = f.page.borrow();
         assert_eq!(p.pressed.iter().map(|(t, o)| (t.as_str(), o.as_str())).collect::<Vec<_>>(), [("Tunnel", PORTAL), ("Start", PORTAL)]);
-        assert_eq!(p.navigated, ["https://vpn.example.invalid/"]);
+        assert_eq!(p.navigated, ["https://portal.test/vpn"]);
         assert!(p.closed, "Chrome is closed once the client has started");
         assert!(texts(&d).iter().any(|t| t.contains("VPN client f5vpn.exe started")));
         for step in ["open", "portal", "tunnel", "start", "client"] {
@@ -2377,9 +2496,9 @@ mod tests {
     fn the_worker_refuses_to_run_without_a_start() {
         let d = scratch("nostart");
         let mut f = Fake::new();
-        assert_eq!(worker(&mut f, &d), 5);
+        assert_eq!(worker(&mut f, &d), 3);
         write_state(&d, &Status { state: State::Idle, ..Status::idle() }).unwrap();
-        assert_eq!(worker(&mut f, &d), 5);
+        assert_eq!(worker(&mut f, &d), 3);
         assert!(f.page.borrow().navigated.is_empty());
     }
 
@@ -2616,19 +2735,21 @@ mod tests {
 
     // ---- Chrome's own box ----
 
-    /// A request for the client's scheme with no client process 5 s later is `chrome_asked`; the client starting after that ends the run as connected.
+    /// S7: a request for the client's scheme with no client process 5 s later ends the run in `chrome_asked` (headless Chrome's box cannot be
+    /// pressed), with the origin that asked; the client starting in time ends it as connected.
     #[test]
-    fn chrome_asked_shows_after_5_s_without_a_client_and_never_when_the_client_comes_in_time() {
-        assert_eq!(CHROME_ASKED_DO, "Chrome is asking to open the VPN client; open the live view to press Open, or use Chrome Remote Desktop");
+    fn chrome_asked_ends_the_run_after_5_s_without_a_client_and_never_when_the_client_comes_in_time() {
         let d = scratch("asked");
         let mut f = Fake::new();
-        f.probe = Some(d.clone());
         f.page.borrow_mut().asked = Some((0, SIGNIN.into()));
         f.client = Some(("f5vpn.exe".into(), 40));
         assert_eq!(do_start(&mut f, &d).code, 0);
-        assert_eq!(worker(&mut f, &d), 0);
-        assert_eq!(f.seen_states, ["waiting_for_approval", "chrome_asked"], "{:?}", f.seen_states);
-        assert_eq!(read_state(&d).unwrap().unwrap().state, State::ConnectedClientStarted);
+        assert_eq!(worker(&mut f, &d), 5);
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!((s.state, s.live, s.do_), (State::ChromeAsked, false, None));
+        assert_eq!(s.error.as_deref(), Some("Chrome asked before opening the VPN client; the link came from https://signin.test. Nothing was opened."));
+        assert!(f.page.borrow().closed, "Chrome was closed");
+        assert!(!s.error.unwrap().contains("Remote Desktop"));
         let d = scratch("asked-fast");
         let mut f = Fake::new();
         f.probe = Some(d.clone());
@@ -2637,15 +2758,8 @@ mod tests {
         assert_eq!(do_start(&mut f, &d).code, 0);
         assert_eq!(worker(&mut f, &d), 0);
         assert_eq!(f.seen_states, ["waiting_for_approval"], "{:?}", f.seen_states);
-        let d = scratch("asked-none");
-        let mut f = Fake::new();
-        f.page.borrow_mut().asked = Some((0, SIGNIN.into()));
-        f.client = None;
-        assert_eq!(do_start(&mut f, &d).code, 0);
-        assert_eq!(worker(&mut f, &d), 5);
-        let s = read_state(&d).unwrap().unwrap();
-        assert_eq!(s.state, State::Failed);
-        assert!(s.error.unwrap().contains("Chrome asked to open the VPN client and nobody answered"));
+        // an origin with odd characters is cut to host characters
+        assert_eq!(Fail::asked("https://a.test\n<b>").error, "Chrome asked before opening the VPN client; the link came from https://a.testb. Nothing was opened.");
     }
 
     // ---- policy: a warning, never a refusal ----
@@ -2656,7 +2770,7 @@ mod tests {
         let cases: Vec<(&str, Vec<policy::Entry>, bool, Option<&str>)> = vec![
             ("none", vec![], false, None),
             ("auto-launch", vec![entry("AutoLaunchProtocolsFromOrigins", policy::Form::One, r#"[{"allowed_origins":["*"],"protocol":"f5-vpn-test"}]"#)], false, Some("without asking")),
-            ("allowlist host", vec![entry("URLAllowlist", policy::Form::Numbered, "vpn.example.invalid")], false, Some("without asking")),
+            ("allowlist host", vec![entry("URLAllowlist", policy::Form::Numbered, "portal.test")], false, Some("without asking")),
             ("blocklist scheme", vec![entry("URLBlocklist", policy::Form::Numbered, "f5-vpn-test://*")], false, Some("block")),
             ("unreadable value", vec![entry("URLBlocklist", policy::Form::One, "{not json")], false, Some("could not be read")),
             ("unreadable registry", vec![], true, Some("could not be read")),
@@ -2846,7 +2960,7 @@ mod tests {
         assert_eq!(f.spawned, 0, "no run without a record");
         assert!(!d.state().exists());
         write_state(&d, &Status { state: State::Running, step: Some(Step::Open), since: f.wall(), live: true, error: None, do_: None, warning: None, run: 1 }).unwrap();
-        assert_eq!(worker(&mut f, &d), 5);
+        assert_eq!(worker(&mut f, &d), 3);
         assert!(f.page.borrow().navigated.is_empty());
     }
 
@@ -2950,10 +3064,10 @@ mod tests {
 
     #[test]
     fn the_portal_page_must_be_https_in_a_release_build() {
-        let local = CFG.replace("https://vpn.example.invalid/", "http://127.0.0.1:1/x");
+        let local = CFG.replace("https://portal.test/vpn", "http://127.0.0.1:1/x").replace("\"https://portal.test\"", "\"http://127.0.0.1:1\"").replace("f5-vpn-test", "f5-vpn");
         assert!(parse_config_with(&local, true).is_ok());
         assert!(parse_config_with(&local, false).unwrap_err().contains("https"));
-        assert!(parse_config_with(&CFG.replace("https://portal.test", "http://portal.test"), false).unwrap_err().contains("https"));
+        assert!(parse_config_with(&CFG.replace("https://portal.test", "http://portal.test").replace("f5-vpn-test", "f5-vpn"), false).unwrap_err().contains("https"));
     }
 
     // ---- the profile ----
@@ -3110,6 +3224,11 @@ mod tests {
         f.alive = vec![4321];
         status(&mut f, &d).unwrap();
         assert!(d.profile().join("Default").join("IndexedDB").exists(), "Chrome runs: nothing is deleted under it");
+        // S2: a start does not go on while the marked Chrome runs
+        let o = do_start(&mut f, &d);
+        assert_eq!(o.code, 5, "{o:?}");
+        assert!(o.status.error.unwrap().contains("still runs"));
+        assert_eq!(f.spawned, 0, "no worker was started");
         f.alive.clear();
         f.lock_free = false;
         status(&mut f, &d).unwrap();
@@ -3294,11 +3413,11 @@ mod tests {
         assert_eq!(closed_reason(&sent).as_deref(), Some("signed_in"), "{sent:?}");
         assert!(texts(&d).iter().any(|t| t.starts_with("view closed") && t.ends_with("(signed_in)")));
         assert_eq!(read_state(&d).unwrap().unwrap().state, State::ConnectedClientStarted, "the run went on");
-        // not before a text was typed: looking at the portal is not signing in
+        // not before a password: looking at a portal that never asked for one is not signing in
         let (_, _, sent) = view_run("view-no-text", 20, vec![tok_line(5), line_at(30, r#"{"close":true}"#)], |f| {
             let mut p = f.page.borrow_mut();
-            p.moves_to = Some((3, PORTAL.into()));
-            p.password_until = Some(4);
+            p.password_at = None;
+            p.button1_at = None; // the run waits at the portal's first button: state running
         });
         assert_ne!(closed_reason(&sent).as_deref(), Some("signed_in"), "{sent:?}");
     }
@@ -3310,15 +3429,15 @@ mod tests {
         let mut f = Fake::new();
         {
             let mut p = f.page.borrow_mut();
-            p.button1_at = Some(299);
-            p.button2_at = Some(340);
+            p.password_at = Some(2); // a password page for ever: the run waits, only the view's own 600 s ends the view
+            p.button1_at = None;
         }
         f.client = None;
         f.chan.borrow_mut().connects = VecDeque::from([5]);
         f.chan.borrow_mut().incoming = VecDeque::from([tok_line(5)]);
         put_token_at(&d.view_token(), TOKEN, f.wall(), 1);
         assert_eq!(do_start(&mut f, &d).code, 0);
-        assert_eq!(worker(&mut f, &d), 5, "no client: the run fails after its own 300 s");
+        worker(&mut f, &d);
         let sent = f.chan.borrow().sent.clone();
         assert_eq!(closed_reason(&sent).as_deref(), Some("timeout"), "{:?}", sent.last());
         assert!(texts(&d).iter().any(|t| t.starts_with("view closed") && t.ends_with("(timeout)")), "{:?}", texts(&d));
@@ -3340,7 +3459,7 @@ mod tests {
     fn vpn_view_takes_its_own_token_and_only_for_a_run_that_is_going() {
         let live = |st: State| Status { state: st, step: Some(Step::Portal), since: 1_800_000_000, live: true, error: None, do_: None, warning: None, run: 1 };
         let go = |d: &Dirs, f: &mut Fake, given: &str| view(f, d, given, std::io::Cursor::new(b"{\"close\":true}\n".to_vec()), Sink(Arc::default()));
-        for st in [State::Running, State::PasswordNeeded, State::WaitingForApproval, State::ChromeAsked] {
+        for st in [State::Running, State::PasswordNeeded, State::WaitingForApproval] {
             let d = scratch("view-ok-state");
             let mut f = Fake::new();
             f.lock_free = false;
@@ -3412,5 +3531,98 @@ mod tests {
         assert_eq!(hh_mm(3600 * 14 + 60 * 3 + 59), "14:03");
         assert_eq!(hh_mm(86399), "23:59");
         assert_eq!(hh_mm(1_800_000_000), "08:00");
+    }
+
+    // ---- fix round (spec section 6) ----
+
+    /// S3: `vpn run` acts only when the last-start file names this process as the worker; a hand-typed run exits 3 and changes nothing.
+    #[test]
+    fn a_hand_typed_run_is_refused_and_a_started_one_is_not() {
+        let d = scratch("s3");
+        let mut f = Fake::new();
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        let before = std::fs::read_to_string(d.state()).unwrap();
+        let mut hand = Fake::new(); // a process that `vpn start` did not spawn: its id is 777, the worker's is 999
+        assert_eq!(worker(&mut hand, &d), 3);
+        assert_eq!(std::fs::read_to_string(d.state()).unwrap(), before, "the state was left alone");
+        assert!(hand.page.borrow().navigated.is_empty());
+        let d = scratch("s3-none"); // no last-start file at all
+        let mut hand = Fake::new();
+        write_state(&d, &Status { state: State::Running, step: Some(Step::Open), since: hand.wall(), live: true, error: None, do_: None, warning: None, run: 1 }).unwrap();
+        assert_eq!(worker(&mut hand, &d), 3);
+        assert!(hand.page.borrow().navigated.is_empty());
+    }
+
+    /// S4: the wait holds from the navigate call, even when the call fails.
+    #[test]
+    fn the_wait_holds_when_the_navigation_itself_fails() {
+        let d = scratch("s4");
+        let mut f = Fake::new();
+        f.page.borrow_mut().navigate_fails = true;
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 5);
+        assert!(read_gap(&d).unwrap().unwrap().reached_okta, "the 10 minute wait is kept");
+    }
+
+    /// S5: what vpn.toml may name.
+    #[test]
+    fn vpn_toml_names_only_a_chrome_under_program_files_the_f5_scheme_and_a_portal_url_on_its_origin() {
+        let roots = ["C:\\Program Files".to_string(), "C:\\Users\\u\\AppData\\Local\\Google\\Chrome\\Application".to_string()];
+        for ok in ["C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "c:/program files/Google/Chrome/Application/CHROME.EXE", "C:\\Users\\u\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe"] {
+            assert!(check_chrome(ok, &roots).is_ok(), "{ok}");
+        }
+        for bad in ["C:\\Users\\u\\Downloads\\chrome.exe", "C:\\Program Files\\x\\evil.exe", "C:\\Program Files\\..\\Temp\\chrome.exe", "C:\\Program FilesX\\chrome.exe", "chrome.exe", "\\\\host\\share\\chrome.exe", "C:\\Program Files\\chrome.exe.bat"] {
+            assert!(check_chrome(bad, &roots).is_err(), "{bad}");
+        }
+        assert!(check_chrome("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", &[]).is_err(), "no root known: refused");
+        let base = |extra: &str, chrome: &str, url: &str| format!("chrome = '{chrome}'\nportal_url = \"{url}\"\nbutton1 = \"a\"\nbutton2 = \"b\"\nportal_origin = \"https://portal.test\"\n{extra}");
+        let good_chrome = format!("{}\\Google\\Chrome\\Application\\chrome.exe", chrome_roots().first().cloned().unwrap_or_default());
+        let _ = good_chrome;
+        // the scheme: anything but f5-vpn is refused (the test scheme only in a test build)
+        let e = parse_config_with(&base("scheme = \"mailto-ish\"\n", "C:\\x\\chrome.exe", "https://portal.test/x"), true).unwrap_err();
+        assert!(e.contains("not allowed"), "{e}");
+        assert!(parse_config_with(&base("scheme = \"f5-vpn-test\"\n", "C:\\x\\chrome.exe", "https://portal.test/x"), true).is_ok());
+        let e = parse_config_with(&base("scheme = \"f5-vpn-test\"\n", "C:\\x\\chrome.exe", "https://portal.test/x"), false).unwrap_err();
+        assert!(e.contains("not allowed") || e.contains("chrome"), "{e}");
+        // the portal URL is on the portal origin
+        let e = parse_config_with(&base("", "C:\\x\\chrome.exe", "https://other.test/x"), true).unwrap_err();
+        assert!(e.contains("portal_url must be on portal_origin"), "{e}");
+        assert!(parse_config_with(&base("", "C:\\x\\chrome.exe", "https://portal.test:443/x"), true).is_ok());
+        // signin origins are https
+        let e = parse_config_with(&base("signin_origins = [\"http://s.test\"]\n", "C:\\x\\chrome.exe", "https://portal.test/x"), false).unwrap_err();
+        assert!(e.contains("https://"), "{e}");
+        // outside a test build the chrome path is checked
+        let e = parse_config_with(&base("", "C:\\x\\chrome.exe", "https://portal.test/x"), false).unwrap_err();
+        assert!(e.contains("chrome"), "{e}");
+    }
+
+    /// V2: only a text sent while a password field shows counts as typed; a text on a page with no password never makes `signed_in`.
+    #[test]
+    fn a_text_sent_with_no_password_field_showing_is_not_a_typed_password() {
+        let lines = vec![tok_line(5), line_at(6, r#"{"text":"hello"}"#), line_at(40, r#"{"close":true}"#)];
+        let (_, _, sent) = view_run("view-v2", 20, lines, |f| {
+            let mut p = f.page.borrow_mut();
+            p.password_at = None;
+            p.button1_at = None;
+        });
+        assert_eq!(closed_reason(&sent).as_deref(), Some("closed_by_user"), "{sent:?}");
+    }
+
+    /// V3: a view opened when the run is already past the password (waiting for the phone) closes signed_in within 2 s.
+    #[test]
+    fn a_view_on_a_signed_in_portal_closes_within_2_s() {
+        // the viewer would close at second 7; the view must have ended by itself before: auth at 5, so within 2 s
+        let (d, _, sent) = view_run("view-v3", 20, vec![tok_line(5), line_at(7, r#"{"close":true}"#)], |f| {
+            f.page.borrow_mut().password_at = None; // the default page presses both buttons by itself and the run waits for the phone
+        });
+        assert_eq!(closed_reason(&sent).as_deref(), Some("signed_in"), "{sent:?}");
+        assert!(texts(&d).iter().any(|t| t.ends_with("(signed_in)")), "{:?}", texts(&d));
+    }
+
+    /// V7: a viewer that does not read ends the view; the run goes on.
+    #[test]
+    fn a_viewer_that_does_not_read_ends_the_view_as_stalled() {
+        let (d, _, _) = view_run("view-v7", 60, vec![tok_line(5)], |f| f.chan.borrow_mut().stalled = true);
+        assert!(texts(&d).iter().any(|t| t.starts_with("view closed") && t.ends_with("(viewer_stalled)")), "{:?}", texts(&d));
     }
 }

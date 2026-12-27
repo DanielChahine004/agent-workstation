@@ -38,9 +38,27 @@ fn obj_at<'a>(parent: &'a mut Json, key: &str) -> Result<&'a mut Json, String> {
     }
 }
 
+/// Every folder and kept file the helper reads or writes by name (`Default`, `Default/Network`, `Preferences`, the kept files) is tested
+/// for a link before anything is read, written or deleted through it: a link on any of them is an error, never followed.
+fn check_no_links(profile: &Path) -> Result<(), String> {
+    let mut rels: Vec<String> = vec!["Default".into(), "Default/Network".into()];
+    rels.extend(KEPT.iter().map(|k| k.to_string()));
+    for rel in rels {
+        let p = rel.split('/').fold(profile.to_path_buf(), |a, c| a.join(c));
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if is_link(&m) => return Err(format!("the profile could not be used: {} is a link, not followed", shown(&rel))),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("the profile could not be used: {} ({:?})", shown(&rel), e.kind())),
+        }
+    }
+    Ok(())
+}
+
 /// Sets what every launch needs in `<profile>/Default/Preferences` (made if there is none): `protocol_handler.allowed_origin_protocol_pairs`
 /// is exactly `{ origin: { scheme: true } }` (every other pair is removed), and no password is offered or saved.
 pub fn prepare(profile: &Path, origin: &str, scheme: &str) -> Result<(), String> {
+    check_no_links(profile)?;
     let dir = profile.join("Default");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let file = dir.join("Preferences");
@@ -58,6 +76,9 @@ pub fn prepare(profile: &Path, origin: &str, scheme: &str) -> Result<(), String>
     }
     set(&mut root, "credentials_enable_service", Json::Bool(false))?;
     set(obj_at(&mut root, "profile")?, "password_manager_enabled", Json::Bool(false))?;
+    // no address or card is offered or saved either
+    set(obj_at(&mut root, "autofill")?, "profile_enabled", Json::Bool(false))?;
+    set(obj_at(&mut root, "autofill")?, "credit_card_enabled", Json::Bool(false))?;
     let tmp = file.with_extension("new");
     std::fs::write(&tmp, root.write()).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &file).map_err(|e| format!("cannot replace {}: {e}", file.display()))
@@ -78,6 +99,11 @@ fn scrub_preferences(profile: &Path) -> Result<(), String> {
     }
     if let Some(v) = root.get("profile").and_then(|p| p.get("password_manager_enabled")) {
         set(obj_at(&mut keep, "profile")?, "password_manager_enabled", v.clone())?;
+    }
+    for k in ["profile_enabled", "credit_card_enabled"] {
+        if let Some(v) = root.get("autofill").and_then(|p| p.get(k)) {
+            set(obj_at(&mut keep, "autofill")?, k, v.clone())?;
+        }
     }
     let tmp = file.with_extension("new");
     std::fs::write(&tmp, keep.write()).map_err(|e| format!("Default/Preferences ({:?})", e.kind()))?;
@@ -203,6 +229,7 @@ pub fn wipe(profile: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("the profile could not be wiped: the profile folder ({:?})", e.kind())),
     }
+    check_no_links(profile).map_err(|e| e.replace("could not be used", "could not be wiped"))?;
     let mut failed: Vec<String> = Vec::new();
     if let Err(e) = scrub_preferences(profile) {
         failed.push(e);
@@ -361,6 +388,50 @@ mod tests {
     }
 
     /// A name from a page (an origin in an IndexedDB folder name) is never put in the error.
+    /// S1: `Default` (or `Network`, or a kept file) as a link to a folder holding another profile's Preferences: the scrub and the launch
+    /// preparation refuse, and that file is not read, cut or replaced.
+    #[test]
+    fn a_link_on_a_path_the_scrub_uses_is_refused_before_anything_is_touched() {
+        for place in ["Default", "Default/Network", "Local State"] {
+            let d = scratch(&format!("s1-{}", place.replace('/', "-").replace(' ', "")));
+            let other = scratch(&format!("s1-other-{}", place.replace('/', "-").replace(' ', "")));
+            let marker = r#"{"marker":"another profile","autofill":{"profile_enabled":true}}"#;
+            std::fs::create_dir_all(other.join("Default")).unwrap();
+            std::fs::write(other.join("Default").join("Preferences"), marker).unwrap();
+            std::fs::write(other.join("Local State"), marker).unwrap();
+            let at = place.split('/').fold(d.clone(), |a, c| a.join(c));
+            if place == "Default/Network" {
+                std::fs::create_dir_all(d.join("Default")).unwrap();
+            }
+            let target = if place == "Default" { other.clone() } else if place == "Local State" { other.join("Local State") } else { other.join("Default") };
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &at).unwrap();
+            #[cfg(windows)]
+            {
+                let out = if target.is_dir() { std::process::Command::new("cmd").args(["/C", "mklink", "/J", at.to_str().unwrap(), target.to_str().unwrap()]).output().unwrap() } else { std::process::Command::new("cmd").args(["/C", "mklink", at.to_str().unwrap(), target.to_str().unwrap()]).output().unwrap() };
+                if !out.status.success() && !target.is_dir() {
+                    continue; // a file symlink needs a privilege this account may not hold
+                }
+                assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+            }
+            assert!(wipe(&d).is_err(), "{place}: wipe");
+            assert!(prepare(&d, "https://o.test", "f5-vpn").is_err(), "{place}: prepare");
+            assert_eq!(std::fs::read_to_string(other.join("Default").join("Preferences")).unwrap(), marker, "{place}: another profile's Preferences was touched");
+            assert_eq!(std::fs::read_to_string(other.join("Local State")).unwrap(), marker, "{place}: another profile's Local State was touched");
+        }
+    }
+
+    #[test]
+    fn preferences_turn_autofill_off_and_keep_only_that_after_the_wipe() {
+        let d = scratch("autofill");
+        prepare(&d, "https://o.test", "f5-vpn").unwrap();
+        let p = pref(&d);
+        assert_eq!(p.get("autofill").and_then(|a| a.get("profile_enabled")), Some(&Json::Bool(false)));
+        assert_eq!(p.get("autofill").and_then(|a| a.get("credit_card_enabled")), Some(&Json::Bool(false)));
+        wipe(&d).unwrap();
+        assert_eq!(pref(&d).get("autofill").and_then(|a| a.get("profile_enabled")), Some(&Json::Bool(false)));
+    }
+
     #[test]
     fn an_error_shows_only_the_first_two_components() {
         assert_eq!(shown("Default/IndexedDB/https_secret.test_0.leveldb/x"), "Default/IndexedDB");

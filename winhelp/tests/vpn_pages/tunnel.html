@@ -3,7 +3,12 @@
 <body style="margin:0">
 <h1 style="margin:0">Test VPN portal (local stand-in)</h1>
 <p id="step">Choose a resource.</p>
-<form id="login" hidden onsubmit="return login()"><input id="pw" type="password" style="position:fixed;left:10px;top:60px;width:300px;height:40px;font-size:24px"></form>
+<form id="login" hidden onsubmit="return login()">
+<input id="user" type="text" style="position:fixed;left:10px;top:10px;width:300px;height:40px;font-size:24px">
+<input id="code" type="text" autocomplete="one-time-code" style="position:fixed;left:10px;top:60px;width:300px;height:40px;font-size:24px">
+<input id="pw" type="password" style="position:fixed;left:10px;top:110px;width:300px;height:40px;font-size:24px">
+<input type="submit" style="display:none"><!-- with more than one field, Enter submits only if the form has a submit button -->
+</form>
 <button id="t" onclick="tunnel()" hidden>Student VPN Tunnel</button>
 <div id="start" hidden><button onclick="go()">Start</button></div>
 <script>
@@ -11,8 +16,19 @@
 const m = location.search.slice(1);
 function rep(q) { new Image().src = '/report.html?' + q + '&r=' + Math.random(); }
 rep('loaded=' + m + '&vw=' + innerWidth + '&vh=' + innerHeight + '&origin=' + encodeURIComponent(location.origin));
-if (m === 'pw') {
+if (m === 'off') {
+  // the portal's own origin hands the browser to another origin (the portal URL itself must be on the portal's origin): nothing there may be clicked
+  location.replace('http://127.0.0.2:' + location.port + '/tunnel.html?offsite');
+} else if (m === 'pw' || m === 'pwslow') {
   document.getElementById('login').hidden = false;
+} else if (m === 'probe') {
+  // links to programs of Windows (S8): none of them may start anything. The page is not clicked on by anyone.
+  const go = (u) => { rep('probe=' + encodeURIComponent(u)); location.href = u; };
+  setTimeout(() => go('mailto:probe@example.invalid'), 1500);
+  setTimeout(() => go('ms-settings:'), 3000);
+  setTimeout(() => { const f = document.createElement('iframe'); f.src = 'mailto:probe@example.invalid'; document.body.append(f); }, 4500);
+  setTimeout(() => { rep('probe=popup'); window.open('ms-settings:network'); }, 6000);
+  setTimeout(() => rep('probe=done'), 8000);
 } else {
   document.getElementById('t').hidden = false;
 }
@@ -20,8 +36,11 @@ if (m === 'pw') {
 function login() {
   const v = document.getElementById('pw').value;
   rep(v.startsWith('PW-MARK') ? 'pw=ok&len=' + v.length : 'pw=bad');
+  rep(document.getElementById('user').value.startsWith('USER-MARK') ? 'user=ok' : 'user=bad');
+  rep(document.getElementById('code').value.startsWith('CODE-MARK') ? 'code=ok' : 'code=bad');
   document.getElementById('login').remove();
-  document.getElementById('t').hidden = false;
+  // `pwslow`: the portal's button comes 40 s after the sign-in, so that a test can end the run in between
+  setTimeout(() => document.getElementById('t').hidden = false, m === 'pwslow' ? 40000 : 0);
   return false;
 }
 function tunnel() {

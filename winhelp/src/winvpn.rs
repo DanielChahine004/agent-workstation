@@ -266,6 +266,55 @@ const ERROR_PIPE_CONNECTED: i32 = 535;
 const ERROR_BROKEN_PIPE: i32 = 109;
 const ERROR_NO_DATA: i32 = 232;
 const PIPE_BUFFER: u32 = 4 << 20;
+
+#[link(name = "bcrypt")]
+extern "system" {
+    fn BCryptGenRandom(alg: *mut core::ffi::c_void, buf: *mut u8, len: u32, flags: u32) -> i32;
+}
+extern "system" {
+    fn CreateJobObjectW(attrs: *const SecurityAttributes, name: *const u16) -> Handle;
+    fn SetInformationJobObject(job: Handle, class: u32, info: *const core::ffi::c_void, len: u32) -> i32;
+    fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+    fn ResumeThread(thread: Handle) -> u32;
+    fn GetNamedPipeServerProcessId(pipe: Handle, pid: *mut u32) -> i32;
+}
+const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
+const CREATE_SUSPENDED: u32 = 0x4;
+const JOB_OBJECT_EXTENDED_LIMIT_CLASS: u32 = 9;
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+const PROCESS_QUERY_INFORMATION: u32 = 0x400;
+const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
+const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+
+/// 128 random bits from the system's generator, as 32 hex digits.
+fn random_hex() -> Result<String, String> {
+    let mut b = [0u8; 16];
+    // SAFETY: a writable buffer of the stated length; the system-preferred generator takes no algorithm handle
+    let st = unsafe { BCryptGenRandom(std::ptr::null_mut(), b.as_mut_ptr(), b.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    if st != 0 {
+        return Err(format!("the system's random generator failed ({st:#x})"));
+    }
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// A job object that ends every process in it when its last handle closes: Chrome and its children die with the worker, however the
+/// worker ends.
+fn kill_on_close_job() -> Result<Owned, String> {
+    // SAFETY: no attributes (not inheritable) and no name
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if job == 0 {
+        return Err(format!("cannot make the job object: {}", std::io::Error::last_os_error()));
+    }
+    let job = Owned(job);
+    // JOBOBJECT_EXTENDED_LIMIT_INFORMATION is 144 bytes on x64; its LimitFlags are the 4 bytes at offset 16
+    let mut info = [0u64; 18];
+    info[2] = u64::from(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE);
+    // SAFETY: the job just made, and a zeroed buffer of the structure's size with the one flag set
+    if unsafe { SetInformationJobObject(job.0, JOB_OBJECT_EXTENDED_LIMIT_CLASS, info.as_ptr().cast(), 144) } == 0 {
+        return Err(format!("cannot set the job object's limit: {}", std::io::Error::last_os_error()));
+    }
+    Ok(job)
+}
 /// FILETIME ticks (100 ns) from 1601 to 1970, and per second.
 const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
 const FILETIME_PER_SEC: u64 = 10_000_000;
@@ -288,6 +337,8 @@ impl Drop for Owned {
 pub struct WinChild {
     h: Owned,
     pid: u32,
+    /// Chrome's job: closing it (when the worker ends, however it does) ends Chrome and everything it started.
+    _job: Owned,
 }
 
 impl ChromeProc for WinChild {
@@ -495,7 +546,10 @@ impl VpnPlatform for WinVpn {
         // no cache of any size, and no page kept for the back button (an old page's frames would count as the current page's)
         args.push("--disk-cache-size=1".into());
         args.push("--media-cache-size=1".into());
-        args.push("--disable-features=BackForwardCache".into());
+        args.push("--disable-features=BackForwardCache,AutofillServerCommunication".into());
+        // nothing is reported or kept: no crash report, no dump
+        args.push("--disable-crash-reporter".into());
+        args.push("--disable-breakpad".into());
         args.push("--headless=new".into());
         // for the tests of review 3 only: Chrome's pop-up blocker would stop a page's `window.open`, which the run must be seen to refuse
         if cfg!(feature = "test-pages") && std::env::var_os("WORKSTATION_HELPER_TEST_ALLOW_POPUPS").is_some() {
@@ -533,13 +587,29 @@ impl VpnPlatform for WinVpn {
         let app = wide(&cfg.chrome);
         // SAFETY: NUL-ended strings, a writable command line, structures that live through the call; only the pipe ends and NUL in
         // the table are inheritable, so Chrome gets those and nothing else of this program's
-        let ok = unsafe { CreateProcessW(app.as_ptr(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1, 0, std::ptr::null(), std::ptr::null(), &mut si, &mut pi) };
+        let job = kill_on_close_job()?;
+        // suspended, so that it is in the job before it runs a single instruction (and before it can start a child)
+        let ok = unsafe { CreateProcessW(app.as_ptr(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1, CREATE_SUSPENDED, std::ptr::null(), std::ptr::null(), &mut si, &mut pi) };
         if ok == 0 {
             return Err(format!("CreateProcessW {}: {}", cfg.chrome, std::io::Error::last_os_error()));
         }
         let thread = Owned(pi.h_thread);
+        let proc = WinChild { h: Owned(pi.h_process), pid: pi.dw_process_id, _job: job };
+        // SAFETY: the job and the process just made, both this program's own
+        if unsafe { AssignProcessToJobObject(proc._job.0, proc.h.0) } == 0 {
+            let e = std::io::Error::last_os_error();
+            // SAFETY: the suspended process just made; it is ended unrun
+            unsafe { TerminateProcess(proc.h.0, 1) };
+            return Err(format!("cannot put Chrome in its job object: {e}"));
+        }
+        // SAFETY: the suspended thread just made
+        if unsafe { ResumeThread(thread.0) } == u32::MAX {
+            let e = std::io::Error::last_os_error();
+            // SAFETY: as above
+            unsafe { TerminateProcess(proc.h.0, 1) };
+            return Err(format!("cannot start Chrome's thread: {e}"));
+        }
         drop(thread);
-        let proc = WinChild { h: Owned(pi.h_process), pid: pi.dw_process_id };
         // the child's ends are Chrome's now; these copies close here so that Chrome ending shows as the pipe ending
         drop((to_chrome_r, from_chrome_w, nul));
         // SAFETY: the two ends are handles this program owns; the File takes them over
@@ -567,13 +637,47 @@ impl VpnPlatform for WinVpn {
         Ok(false)
     }
 
-    fn view_listen(&mut self) -> Result<WinLink, String> {
-        WinLink::listen(&self.pipe_name())
+    fn view_listen(&mut self, dirs: &crate::vpn::Dirs) -> Result<WinLink, String> {
+        // a name nobody can guess, made for this run and kept only in the user's own folder
+        let name = format!("{PIPE_PREFIX}{}", random_hex()?);
+        let mut link = WinLink::listen(&name)?;
+        let file = dirs.view_pipe();
+        std::fs::write(&file, format!("{name}\n")).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        link.file = Some(file);
+        Ok(link)
     }
 
-    fn view_connect(&mut self) -> Result<ViewPipes, String> {
-        let name = self.pipe_name();
-        let f = std::fs::OpenOptions::new().read(true).write(true).open(&name).map_err(|e| format!("no run owns the live view's channel ({e})"))?;
+    fn view_connect(&mut self, dirs: &crate::vpn::Dirs) -> Result<ViewPipes, String> {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use std::os::windows::io::AsRawHandle as _;
+        let named = std::fs::read_to_string(dirs.view_pipe()).map_err(|e| format!("no run owns the live view's channel ({})", e.kind()))?;
+        let name = named.trim();
+        if !pipe_name_ok(name) {
+            return Err("the live view's channel file is not one this helper wrote".into());
+        }
+        let worker = crate::vpn::worker_pid(dirs)?;
+        if worker == 0 {
+            return Err("no worker is known for the live view's channel".into());
+        }
+        // the server may learn who the viewer is, and nothing more: a channel that is not the worker's cannot act as this user
+        let f = std::fs::OpenOptions::new().read(true).write(true).security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION).open(name).map_err(|e| format!("no run owns the live view's channel ({})", e.kind()))?;
+        let mut server = 0u32;
+        // SAFETY: the pipe handle just opened and a writable process id
+        if unsafe { GetNamedPipeServerProcessId(f.as_raw_handle() as Handle, &mut server) } == 0 {
+            return Err(format!("cannot tell who owns the live view's channel: {}", std::io::Error::last_os_error()));
+        }
+        if server != worker {
+            return Err("the live view's channel is not the worker's: nothing was sent".into());
+        }
+        // SAFETY: a plain open of the worker's process for a query; closed by Owned
+        let h = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, 0, worker) };
+        if h == 0 {
+            return Err(format!("cannot ask who the worker runs as: {}", std::io::Error::last_os_error()));
+        }
+        let h = Owned(h);
+        if process_sid_text(h.0)? != user_sid_text()? {
+            return Err("the live view's channel is not the worker's: it runs as another user; nothing was sent".into());
+        }
         let w = f.try_clone().map_err(|e| format!("cannot use the live view's channel: {e}"))?;
         Ok((Box::new(std::io::BufReader::new(PollRead(f))), Box::new(w)))
     }
@@ -598,18 +702,25 @@ fn process_start(pid: u32) -> Result<Option<UnixSecs>, String> {
     Ok(Some(((c.saturating_sub(FILETIME_UNIX_EPOCH)) / FILETIME_PER_SEC) as UnixSecs))
 }
 
-impl WinVpn {
-    /// The live view's pipe, named after the run lock so that a test's own lock name gives it its own pipe.
-    fn pipe_name(&self) -> String {
-        format!(r"\\.\pipe\{}-view", self.mutex_name.replace('\\', "_"))
-    }
+/// The prefix of every live view channel name; after it come 32 random hex digits.
+const PIPE_PREFIX: &str = r"\\.\pipe\winhelp-vpn-view-";
+
+/// Whether a name read from the channel file is a channel name this helper makes.
+fn pipe_name_ok(name: &str) -> bool {
+    name.strip_prefix(PIPE_PREFIX).is_some_and(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
 
 /// The current user's SID as text, for the pipe's access list.
 fn user_sid_text() -> Result<String, String> {
+    // SAFETY: the pseudo handle of this process
+    process_sid_text(unsafe { GetCurrentProcess() })
+}
+
+/// The user a process runs as, as SID text (the process handle needs query access).
+fn process_sid_text(process: Handle) -> Result<String, String> {
     let mut tok: Handle = 0;
-    // SAFETY: this process's own token, a writable handle slot, closed by Owned
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) } == 0 {
+    // SAFETY: a process handle the caller holds, a writable handle slot, closed by Owned
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut tok) } == 0 {
         return Err(format!("cannot open the process token: {}", std::io::Error::last_os_error()));
     }
     let tok = Owned(tok);
@@ -646,6 +757,17 @@ pub struct WinLink {
     pipe: Owned,
     connected: bool,
     pending: Vec<u8>,
+    /// The file that names this channel; removed when the link ends.
+    file: Option<std::path::PathBuf>,
+}
+
+impl Drop for WinLink {
+    fn drop(&mut self) {
+        if let Some(f) = &self.file {
+            // fallback: a channel file that cannot be removed is left; it names a pipe that no longer exists
+            let _ = std::fs::remove_file(f);
+        }
+    }
 }
 
 impl WinLink {
@@ -665,7 +787,7 @@ impl WinLink {
         if h == -1 {
             return Err(format!("cannot create the live view's channel {name}: {err}"));
         }
-        Ok(WinLink { pipe: Owned(h), connected: false, pending: Vec::new() })
+        Ok(WinLink { pipe: Owned(h), connected: false, pending: Vec::new(), file: None })
     }
 }
 
@@ -736,9 +858,9 @@ impl ViewLink for WinLink {
             }
             done += n as usize;
             if done < data.len() {
-                // the pipe's buffer is full: a viewer that does not read for a second is gone
-                if began.elapsed() > Duration::from_secs(1) {
-                    return Err("the viewer does not read".into());
+                // the pipe's buffer is full: a viewer that does not read for `WRITE_SECS` is let go
+                if began.elapsed() > Duration::from_secs(crate::view::WRITE_SECS) {
+                    return Err(crate::view::CLOSE_VIEWER_STALLED.into());
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -901,6 +1023,21 @@ mod tests {
         assert!(!w.client_started_since("winhelp-no-such-program.exe", 0).unwrap());
     }
 
+    #[cfg(feature = "test-pages")]
+    fn scratch_dirs(name: &str) -> crate::vpn::Dirs {
+        let d = std::env::temp_dir().join(format!("winhelp-winvpn-{name}-{}", std::process::id()));
+        // fallback: a folder left by an earlier run of this test may not exist; it is made fresh either way
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        crate::vpn::Dirs { root: d }
+    }
+
+    /// The last-start file as `vpn start` writes it, naming `worker` as the run's worker.
+    #[cfg(feature = "test-pages")]
+    fn write_gap_for(d: &crate::vpn::Dirs, worker: u32) {
+        std::fs::write(d.gap(), format!("1800000000 1 1 {worker}\n")).unwrap();
+    }
+
     /// The pipe's access list as SDDL text, read from its own handle.
     #[cfg(feature = "test-pages")]
     fn pipe_sddl(link: &WinLink) -> String {
@@ -933,10 +1070,12 @@ mod tests {
     #[test]
     fn the_view_pipe_is_one_user_one_instance_and_carries_lines_both_ways() {
         use std::io::{BufRead as _, Write as _};
-        std::env::set_var("WORKSTATION_HELPER_VPN_MUTEX", format!(r"Local\AgentWorkstationVpnPipeTest{}", std::process::id()));
+        let dirs = scratch_dirs("pipe");
+        write_gap_for(&dirs, std::process::id());
         let mut a = WinVpn::new();
-        let name = a.pipe_name();
-        let mut link = a.view_listen().unwrap();
+        let mut link = a.view_listen(&dirs).unwrap();
+        let name = std::fs::read_to_string(dirs.view_pipe()).unwrap().trim().to_string();
+        assert!(pipe_name_ok(&name), "{name}");
         assert!(WinLink::listen(&name).is_err(), "a second listener on the same name is refused");
         assert!(!link.connected().unwrap(), "no viewer yet");
         // the access list: the current user only
@@ -948,7 +1087,7 @@ mod tests {
         for broad in [";;;WD)", ";;;BU)", ";;;AU)", ";;;AN)"] {
             assert!(!sddl.contains(broad), "{broad} in {sddl}");
         }
-        let (mut from_w, mut to_w) = a.view_connect().unwrap();
+        let (mut from_w, mut to_w) = a.view_connect(&dirs).unwrap();
         for _ in 0..50 {
             if link.connected().unwrap() {
                 break;
@@ -979,7 +1118,7 @@ mod tests {
         drop((to_w, ));
         link.hang_up();
         assert!(!link.connected().unwrap());
-        let (_r2, _w2) = a.view_connect().unwrap();
+        let (_r2, _w2) = a.view_connect(&dirs).unwrap();
     }
 
     #[test]
@@ -992,5 +1131,96 @@ mod tests {
         assert_eq!(&t[4..9], &[FOPEN | FDEV, FOPEN | FDEV, FOPEN | FDEV, FOPEN | FPIPE, FOPEN | FPIPE]);
         assert_eq!(t.len(), 4 + 5 + 5 * 8);
         assert_eq!(i64::from_le_bytes(t[9 + 3 * 8..9 + 4 * 8].try_into().unwrap()), 2);
+    }
+
+    /// V1: the channel's name is random per run and not guessable; a pipe made under that name by a process that is not the worker gets
+    /// no token (the viewer refuses before sending anything); the channel file goes with the link.
+    #[cfg(feature = "test-pages")]
+    #[test]
+    fn a_channel_made_by_another_process_gets_no_token_and_the_name_is_random() {
+        let (d1, d2) = (scratch_dirs("squat1"), scratch_dirs("squat2"));
+        let mut a = WinVpn::new();
+        write_gap_for(&d1, std::process::id());
+        write_gap_for(&d2, std::process::id());
+        let (l1, l2) = (a.view_listen(&d1).unwrap(), a.view_listen(&d2).unwrap());
+        let (n1, n2) = (std::fs::read_to_string(d1.view_pipe()).unwrap(), std::fs::read_to_string(d2.view_pipe()).unwrap());
+        assert_ne!(n1, n2, "a name per run");
+        assert!(pipe_name_ok(n1.trim()) && pipe_name_ok(n2.trim()));
+        drop(l2);
+        assert!(!d2.view_pipe().exists(), "the channel file goes with the link");
+        // a squatter holds the name the file gives; the worker the state names is another process (pid + 4, never this one)
+        let squat = scratch_dirs("squat3");
+        let name = format!("{PIPE_PREFIX}{}", random_hex().unwrap());
+        let mut squatter = WinLink::listen(&name).unwrap();
+        std::fs::write(squat.view_pipe(), format!("{name}\n")).unwrap();
+        write_gap_for(&squat, std::process::id() + 4);
+        let e = a.view_connect(&squat).err().expect("a channel of another process is refused");
+        assert!(e.contains("not the worker's"), "{e}");
+        // nothing was sent: the squatter's pipe has no byte waiting, whatever the viewer would have written
+        for _ in 0..5 {
+            // the viewer opened the pipe and left at once: a read says it has gone, and never gives a line
+            let _ = squatter.connected();
+            assert!(!matches!(squatter.read_line(), Ok(Some(_))), "a line reached the squatter");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // a file that is not a name this helper makes is refused too
+        std::fs::write(squat.view_pipe(), "\\\\.\\pipe\\other\n").unwrap();
+        assert!(a.view_connect(&squat).err().unwrap().contains("not one this helper wrote"));
+        drop(l1);
+    }
+
+    /// V7: a viewer that never reads is let go after 5 s of writing, with the fixed reason, not held for ever.
+    #[cfg(feature = "test-pages")]
+    #[test]
+    fn a_viewer_that_never_reads_is_let_go_after_5_s() {
+        let dirs = scratch_dirs("stall");
+        write_gap_for(&dirs, std::process::id());
+        let mut a = WinVpn::new();
+        let mut link = a.view_listen(&dirs).unwrap();
+        let (_from_w, _to_w) = a.view_connect(&dirs).unwrap(); // connected, and never reads
+        for _ in 0..50 {
+            if link.connected().unwrap() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let line = "x".repeat(1 << 20);
+        let began = Instant::now();
+        let mut err = None;
+        for _ in 0..40 {
+            if let Err(e) = link.write_line(&line) {
+                err = Some(e);
+                break;
+            }
+        }
+        let took = began.elapsed();
+        assert_eq!(err.as_deref(), Some("viewer_stalled"));
+        assert!(took >= Duration::from_secs(5) && took < Duration::from_secs(9), "{took:?}");
+    }
+
+    /// S2: the job object ends what is in it when its last handle closes (what the worker's end does to Chrome).
+    #[test]
+    fn a_process_in_the_kill_on_close_job_ends_when_the_job_closes() {
+        use std::os::windows::io::AsRawHandle as _;
+        let job = kill_on_close_job().unwrap();
+        let mut child = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        // SAFETY: the job just made and the child's own handle
+        assert_ne!(unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle() as Handle) }, 0, "{}", std::io::Error::last_os_error());
+        assert!(child.try_wait().unwrap().is_none(), "the child runs while the job is open");
+        let began = Instant::now();
+        drop(job);
+        let ended = loop {
+            if child.try_wait().unwrap().is_some() {
+                break true;
+            }
+            if began.elapsed() > Duration::from_secs(2) {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        if !ended {
+            child.kill().unwrap(); // the test's own child, by its handle
+        }
+        assert!(ended, "the child was still running 2 s after the job closed");
     }
 }

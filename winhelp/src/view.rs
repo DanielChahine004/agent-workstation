@@ -25,6 +25,12 @@ pub const CLOSE_TIMEOUT: &str = "timeout";
 pub const CLOSE_RUN_ENDED: &str = "run_ended";
 pub const CLOSE_REFUSED_INPUT: &str = "refused_input";
 pub const CLOSE_BY_USER: &str = "closed_by_user";
+/// The viewer did not read for `WRITE_SECS`: the worker lets it go.
+pub const CLOSE_VIEWER_STALLED: &str = "viewer_stalled";
+/// A write to the viewer may take this long, in seconds, before the view ends.
+pub const WRITE_SECS: u64 = 5;
+/// How long the viewer's own process waits: the worker owns the clock (`VIEW_SECS`), the viewer ends 10 s after it.
+pub const VIEWER_SECS: u64 = VIEW_SECS + 10;
 
 /// A view is open: the panic hook then prints no payload (a payload could hold what was typed).
 pub static VIEW_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -140,8 +146,53 @@ pub fn notice_line(text: &str) -> String {
     Json::Obj(vec![("notice".into(), Json::str(text))]).write()
 }
 
+/// One line read from the viewer's input.
+enum Input {
+    Line(String),
+    End,
+    /// Longer than `MAX_LINE` bytes, or not UTF-8: refused, never copied.
+    Refused,
+}
+
+/// Reads one line of at most `MAX_LINE` bytes (the newline included), as UTF-8.
+fn read_input(r: &mut impl BufRead) -> Input {
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        let chunk = match r.fill_buf() {
+            Ok(c) => c,
+            // fallback: a broken input ends it like the end of the input
+            Err(_) => return Input::End,
+        };
+        if chunk.is_empty() {
+            return if buf.is_empty() { Input::End } else { finish_line(buf) };
+        }
+        let (take, done) = match chunk.iter().position(|&b| b == b'\n') {
+            Some(n) => (n + 1, true),
+            None => (chunk.len(), false),
+        };
+        buf.extend_from_slice(&chunk[..take]);
+        r.consume(take);
+        if buf.len() > MAX_LINE {
+            return Input::Refused;
+        }
+        if done {
+            return finish_line(buf);
+        }
+    }
+}
+
+fn finish_line(buf: Vec<u8>) -> Input {
+    match String::from_utf8(buf) {
+        Ok(s) => Input::Line(s),
+        // fallback: a line that is not UTF-8 is refused, which ends the view with a closed line
+        Err(_) => Input::Refused,
+    }
+}
+
 /// The viewer's process: copies lines from the worker's channel to `output` and lines from `input` to the channel, until either side ends
-/// or `limit` passes. It reads no line's content and keeps none. Returns why it ended (a fixed text).
+/// or `limit` passes. It keeps no line's content. Every end leaves the viewer a last `{"closed": reason}` line: the worker's own if it sent
+/// one, else the viewer's: input over `closed_by_user`, a line over `MAX_LINE` bytes or not UTF-8 `refused_input` (not copied on), the
+/// worker's channel gone `run_ended`, the limit `timeout`. Returns why it ended (a fixed text).
 pub fn pump(
     from_worker: impl BufRead + Send + 'static,
     to_worker: impl Write + Send + 'static,
@@ -149,10 +200,16 @@ pub fn pump(
     output: impl Write + Send + 'static,
     limit: Duration,
 ) -> &'static str {
-    let (tx, rx) = std::sync::mpsc::channel::<&'static str>();
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    let (tx, rx) = std::sync::mpsc::channel::<(&'static str, &'static str)>();
     let tx2 = tx.clone();
+    let out = Arc::new(Mutex::new(output));
+    let out1 = out.clone();
+    let closed = Arc::new(AtomicBool::new(false));
+    let closed1 = closed.clone();
     std::thread::spawn(move || {
-        let (mut r, mut out) = (from_worker, output);
+        let mut r = from_worker;
         let mut line = String::new();
         loop {
             line.clear();
@@ -160,40 +217,52 @@ pub fn pump(
                 // fallback: an ended or broken pipe ends the pump
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
+                    if line.starts_with("{\"closed\"") {
+                        closed1.store(true, Ordering::SeqCst);
+                    }
+                    // fallback: a poisoned output ends the pump like a broken one
+                    let Ok(mut o) = out1.lock() else { break };
                     // fallback: an ended or broken pipe ends the pump
-                    if out.write_all(line.as_bytes()).and_then(|()| out.flush()).is_err() {
+                    if o.write_all(line.as_bytes()).and_then(|()| o.flush()).is_err() {
                         break;
                     }
                 }
             }
         }
         // fallback: the waiting side may be gone already; then there is nobody to tell
-        let _ = tx.send("the run ended the view");
+        let _ = tx.send(("the run ended the view", CLOSE_RUN_ENDED));
     });
     std::thread::spawn(move || {
         let (mut r, mut w) = (input, to_worker);
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match r.read_line(&mut line) {
+        let end = loop {
+            match read_input(&mut r) {
+                Input::End => break ("the viewer's input ended", CLOSE_BY_USER),
+                Input::Refused => break ("the viewer's input was refused", CLOSE_REFUSED_INPUT),
                 // fallback: an ended or broken pipe ends the pump
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    // fallback: an ended or broken pipe ends the pump
-                    if w.write_all(line.as_bytes()).and_then(|()| w.flush()).is_err() {
-                        break;
+                Input::Line(l) => {
+                    // fallback: a channel that cannot be written means the run ended the view
+                    if w.write_all(l.as_bytes()).and_then(|()| w.flush()).is_err() {
+                        break ("the run ended the view", CLOSE_RUN_ENDED);
                     }
                 }
             }
-        }
+        };
         // fallback: the waiting side may be gone already; then there is nobody to tell
-        let _ = tx2.send("the viewer's input ended");
+        let _ = tx2.send(end);
     });
-    match rx.recv_timeout(limit) {
-        Ok(why) => why,
-        Err(RecvTimeoutError::Timeout) => "the view's time ended",
-        Err(RecvTimeoutError::Disconnected) => "the view's threads ended",
+    let (why, reason) = match rx.recv_timeout(limit) {
+        Ok(x) => x,
+        Err(RecvTimeoutError::Timeout) => ("the view's time ended", CLOSE_TIMEOUT),
+        Err(RecvTimeoutError::Disconnected) => ("the view's threads ended", CLOSE_RUN_ENDED),
+    };
+    if !closed.load(Ordering::SeqCst) {
+        // fallback: a poisoned or gone output has no one to tell
+        if let Ok(mut o) = out.lock() {
+            // fallback: an output that is gone has no one to tell
+            let _ = o.write_all(format!("{}\n", closed_line(reason)).as_bytes()).and_then(|()| o.flush());
+        }
     }
+    why
 }
 
 #[cfg(test)]
@@ -250,8 +319,9 @@ mod tests {
             assert_eq!(parse_token(bad), None, "{bad}");
         }
         assert_eq!(closed_line(CLOSE_SIGNED_IN), r#"{"closed":"signed_in"}"#);
-        let all = [CLOSE_SIGNED_IN, CLOSE_LEFT_SITE, CLOSE_TIMEOUT, CLOSE_RUN_ENDED, CLOSE_REFUSED_INPUT, CLOSE_BY_USER];
-        assert_eq!(all, ["signed_in", "left_site", "timeout", "run_ended", "refused_input", "closed_by_user"]);
+        let all = [CLOSE_SIGNED_IN, CLOSE_LEFT_SITE, CLOSE_TIMEOUT, CLOSE_RUN_ENDED, CLOSE_REFUSED_INPUT, CLOSE_BY_USER, CLOSE_VIEWER_STALLED];
+        assert_eq!(all, ["signed_in", "left_site", "timeout", "run_ended", "refused_input", "closed_by_user", "viewer_stalled"]);
+        assert_eq!(VIEWER_SECS, 610);
     }
 
     #[test]
@@ -289,16 +359,33 @@ mod tests {
         }
         let why = pump(Cursor::new(b"{\"frame\":\"A\",\"w\":1,\"h\":1}\n{\"frame\":\"B\",\"w\":1,\"h\":1}\n".to_vec()), to_w.clone(), std::io::BufReader::new(Hang(rx)), out.clone(), Duration::from_secs(5));
         assert_eq!(why, "the run ended the view");
-        assert_eq!(String::from_utf8(out.0.lock().unwrap().clone()).unwrap(), "{\"frame\":\"A\",\"w\":1,\"h\":1}\n{\"frame\":\"B\",\"w\":1,\"h\":1}\n");
+        assert_eq!(String::from_utf8(out.0.lock().unwrap().clone()).unwrap(), "{\"frame\":\"A\",\"w\":1,\"h\":1}\n{\"frame\":\"B\",\"w\":1,\"h\":1}\n{\"closed\":\"run_ended\"}\n", "the worker's channel ended without a closed line: the viewer writes one");
         // the viewer ends first: its input is over
         let (_k2, rx2) = std::sync::mpsc::channel::<u8>();
-        let why = pump(std::io::BufReader::new(Hang(rx2)), to_w.clone(), Cursor::new(b"{\"tap\":[1,2]}\n{\"close\":true}\n".to_vec()), out, Duration::from_secs(5));
+        let out2 = Sink(Arc::default());
+        let why = pump(std::io::BufReader::new(Hang(rx2)), to_w.clone(), Cursor::new(b"{\"tap\":[1,2]}\n{\"close\":true}\n".to_vec()), out2.clone(), Duration::from_secs(5));
         assert_eq!(why, "the viewer's input ended");
         assert_eq!(String::from_utf8(to_w.0.lock().unwrap().clone()).unwrap(), "{\"tap\":[1,2]}\n{\"close\":true}\n");
+        assert!(String::from_utf8(out2.0.lock().unwrap().clone()).unwrap().ends_with("{\"closed\":\"closed_by_user\"}\n"));
         // the time limit
         let (_k3, a) = std::sync::mpsc::channel::<u8>();
         let (_k4, b) = std::sync::mpsc::channel::<u8>();
-        let why = pump(std::io::BufReader::new(Hang(a)), Sink(Arc::default()), std::io::BufReader::new(Hang(b)), Sink(Arc::default()), Duration::from_millis(200));
+        let out3 = Sink(Arc::default());
+        let why = pump(std::io::BufReader::new(Hang(a)), Sink(Arc::default()), std::io::BufReader::new(Hang(b)), out3.clone(), Duration::from_millis(200));
         assert_eq!(why, "the view's time ended");
+        assert_eq!(String::from_utf8(out3.0.lock().unwrap().clone()).unwrap(), "{\"closed\":\"timeout\"}\n");
+        // a worker that already said why is not told over
+        let (_k5, c) = std::sync::mpsc::channel::<u8>();
+        let out4 = Sink(Arc::default());
+        pump(Cursor::new(b"{\"closed\":\"signed_in\"}\n".to_vec()), Sink(Arc::default()), std::io::BufReader::new(Hang(c)), out4.clone(), Duration::from_secs(5));
+        assert_eq!(String::from_utf8(out4.0.lock().unwrap().clone()).unwrap(), "{\"closed\":\"signed_in\"}\n");
+        // V4: a line over 4096 bytes, or not UTF-8, is refused, not copied, and the viewer is told
+        for (name, bytes) in [("long", format!("{}\n", "a".repeat(MAX_LINE + 10)).into_bytes()), ("utf8", vec![0xff, 0xfe, b'\n'])] {
+            let (_k, h) = std::sync::mpsc::channel::<u8>();
+            let (o, w) = (Sink(Arc::default()), Sink(Arc::default()));
+            pump(std::io::BufReader::new(Hang(h)), w.clone(), Cursor::new(bytes), o.clone(), Duration::from_secs(5));
+            assert_eq!(String::from_utf8(o.0.lock().unwrap().clone()).unwrap(), "{\"closed\":\"refused_input\"}\n", "{name}");
+            assert!(w.0.lock().unwrap().is_empty(), "{name}: copied on");
+        }
     }
 }
