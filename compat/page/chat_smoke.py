@@ -5,7 +5,7 @@ busy (queued, then delivered), a question answered, a failed send said in words,
 "New since" line, End session through its confirm; no sideways scroll, no text under 12 px, no target under 40 px, no JavaScript error.
 Also: the chat outlives a lost connection, an open question stays pinned above its options (also with the keyboard up), a draft is
 never sent as an answer unannounced, the reading place and draft outlive a reload, nested lists, quotes, right-to-left text, wide
-tables, a long session name, 24-hour times, Back closing one layer at a time and the "Ended" label.
+tables, a long session name, 24-hour times, Back closing one layer at a time and the card of an ended one.
 
     chat_smoke.py --job JOB [--shots DIR]
 """
@@ -515,8 +515,8 @@ def main():
                 pg.locator("#lc-end").click()
                 pg.locator("#lc-doend").click()
                 has("This session has ended.")
-                said = pg.locator(f'.sh details[data-id="{me}"] > summary').first.inner_text()
-                want("ended" in said and "idle" not in said, f"the card says ended at once: {said[:200]!r}")
+                done = pg.locator(f'.sh details[data-id="{me}"] > summary').first
+                want(done.locator('[aria-label^="Finished"]').count() == 1, f"the card reads Finished at once: {done.inner_text()[:200]!r}")
                 me_proc.wait(10)
                 want(pg.locator("#lc-text").is_disabled() and pg.locator("#lc-more").is_hidden(), "an ended session takes no more messages")
                 want(peer_proc.poll() is None, "the other session still runs")
@@ -524,19 +524,19 @@ def main():
                 pg.go_back()
                 want(pg.locator("#lc").is_hidden(), "Back closes the chat")
 
-                # the card and the Map say it ended, and the card says who asked
+                # the card and the Map read Finished, and the card says who asked
                 want(soon("(id) => ((window.__lastStatus || {}).agents || []).some((x) => x.id === id && x.closed)", arg=me, timeout=30000), "the dashboard lists it as closed")
                 pg.wait_for_timeout(2000)
                 card = pg.locator(f'.sh details[data-id="{me}"]').first
                 dim = "(e) => { let o = 1; for (; e && e.nodeType === 1; e = e.parentNode) o *= parseFloat(getComputedStyle(e).opacity); return o; }"
                 text = card.inner_text()
-                want("ended" in text and "Finished" not in text and "Idle" not in text, f"the card says ended: {text[:200]!r}")
-                want(card.evaluate(dim) < 0.9, "an ended card is dimmed")
+                want(card.locator('[aria-label^="Finished"]').count() == 1 and "Stopped" not in text, f"ended by the user, the card reads Finished as a Claude one does: {text[:200]!r}")
+                want(card.evaluate(dim) > 0.9, "an ended card is not dimmed apart")
                 live = pg.locator(f'details[data-id="{peer}"]').first
                 text = live.inner_text() if live.count() else ""
-                want("idle" in text and "Finished" not in text and live.locator('[aria-label^="Finished"]').count() == 0, f"a live idle session's card says idle, with no tick: {text[:200]!r}")
-                word = pg.evaluate("window.localWord ? window.localWord({ entrypoint: 'local-agent', status: 'busy', silent: true }) : null")
-                want(word == "not responding", f"a silent agent reads not responding on the card and tile too: {word}")
+                want(live.locator('[aria-label^="Finished"]').count() == 1, f"a just-finished live session's card has the tick, as a Claude one: {text[:200]!r}")
+                word = pg.evaluate("window.localState ? window.localState({ entrypoint: 'local-agent', status: 'busy', silent: true }).label : null")
+                want(word == "Not responding", f"a silent agent reads not responding on the card and tile too: {word}")
                 asked = card.locator(".a3").inner_text()
                 want(f"{PEER} wrote:" in asked and ASKED in asked and "session-" not in asked and "asked" not in asked, f"the card names who asked: {asked!r}")
                 pg.locator("#sh-x").click()
@@ -546,8 +546,8 @@ def main():
                 tile = """(name) => { const g = [...document.querySelectorAll('#map-nodes .mn')].find((n) => n.textContent.includes(name)); if (!g) return null;
                     let o = 1; for (let e = g; e && e.nodeType === 1; e = e.parentNode) o *= parseFloat(getComputedStyle(e).opacity); return [g.textContent, o]; }"""
                 mine, theirs_tile = pg.evaluate(tile, ME), pg.evaluate(tile, "Rust workstation")
-                want(bool(mine) and "ended" in mine[0] and mine[1] < 0.9, f"the Map tile says ended and is dimmed: {mine}")
-                want(bool(theirs_tile) and "idle" in theirs_tile[0] and "Finished" not in theirs_tile[0] and theirs_tile[1] > 0.9, f"a live idle tile says idle: {theirs_tile}")
+                want(bool(mine) and "Finished" in mine[0] and mine[1] > 0.9, f"the Map tile reads Finished, not dimmed apart: {mine}")
+                want(bool(theirs_tile) and "Finished" in theirs_tile[0] and theirs_tile[1] > 0.9, f"a just-finished live tile reads Finished: {theirs_tile}")
                 shot("map")
 
                 # a long name, right-to-left text
@@ -561,7 +561,7 @@ def main():
                 layout("long name, Arabic")
                 shot("longname")
 
-                # frozen while it works: not responding, with nothing that moves; then killed: ended, and still there
+                # frozen while it works: not responding, with nothing that moves; then killed: Stopped, and still there
                 inbox(third, "session-" + peer[:8], "go on")
                 pg.wait_for_function("(id) => ((window.__lastStatus || {}).agents || []).some((x) => x.id === id && x.status === 'busy')", arg=third, timeout=30000)
                 os.kill(other_proc.pid, signal.SIGSTOP)
@@ -570,13 +570,13 @@ def main():
                 pg.wait_for_timeout(2500)
                 card = pg.locator(f'.sh details[data-id="{third}"]').first
                 text = card.locator(":scope > summary").inner_text()
-                want("not responding" in text and card.locator(".sweep").count() == 0 and card.locator(".dot-b").count() == 0, f"a silent agent's card says so, with no progress bar: {text[:200]!r}")
+                want("Not responding" in text and card.locator(".sweep").count() == 0 and card.locator(".dot-b").count() == 0, f"a silent agent's card says so, with no progress bar: {text[:200]!r}")
                 pg.locator("#sh-x").click()
                 pg.locator('.tab[data-go="map"]').first.click()
                 pg.wait_for_timeout(2500)
                 got = pg.evaluate(tile, "A very long")
                 figure = pg.evaluate("(id) => [...document.querySelectorAll('#map-figs .mfig, #map-nodes .mfig')].map((f) => f.getAttribute('class')).filter((c) => /f-(working|think)/.test(c))", third)
-                want(bool(got) and "not responding" in got[0], f"its tile says not responding: {got}")
+                want(bool(got) and "Not responding" in got[0], f"its tile says not responding: {got}")
                 want(figure == [], f"and no figure works: {figure}")
                 shot("silent")
                 other_proc.kill()
@@ -584,13 +584,13 @@ def main():
                 pg.wait_for_function("(id) => ((window.__lastStatus || {}).agents || []).some((x) => x.id === id && x.closed)", arg=third, timeout=30000)
                 pg.wait_for_timeout(2500)
                 got = pg.evaluate(tile, "A very long")
-                want(bool(got) and "ended" in got[0] and got[1] < 0.9, f"a killed agent stays on the Map as a dimmed ended tile: {got}")
+                want(bool(got) and "Stopped" in got[0] and got[1] > 0.9, f"a killed agent reads Stopped on the Map: {got}")
                 shot("killed")
                 pg.evaluate("(id) => openSheet({ t: 'agent', id })", third)
-                want(soon("(id) => !!document.querySelector('.sh [data-lc=\"' + id + '\"]')", arg=third), "with its card and Chat button")
+                want(soon("(id) => !!document.querySelector('.sh [data-lc=\"' + id + '\"]')", arg=third), "with its card and chat mark")
                 pg.locator("#sh-x").click()
-                # an ended one is not folded away as idle after its quarter of an hour
-                want(pg.evaluate("window.wsColors.isOld({ entrypoint: 'local-agent', closed: true, status: 'idle', status_since: 3600 }) === false"), "an ended local session stays on the Map while it is listed")
+                # an ended one leaves the Map after its quarter of an hour, as a Claude one does
+                want(pg.evaluate("window.wsColors.isOld({ entrypoint: 'local-agent', closed: true, status: 'idle', status_since: 3600 }) === true"), "an ended local session is folded away after 15 minutes")
                 want(not errors, f"no JavaScript error: {errors}")
                 br.close()
         finally:

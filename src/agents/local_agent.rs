@@ -472,6 +472,9 @@ pub fn run(a: &Args, state: &Path) -> Result<()> {
         }
         if a.once {
             s.set_status("idle")?;
+            if r.is_ok() {
+                provider::mark_ended(&home, &s.sid)?;
+            }
             s.end();
             return r.map(|_| ());
         }
@@ -566,6 +569,9 @@ mod tests {
         assert!(std::fs::read_to_string(&f).unwrap().lines().all(|l| !l.starts_with("{\"type\":")), "no turn looks like a bookkeeping line to the Map");
         // `once` ends the session: its registry entry is gone
         assert_eq!(std::fs::read_dir(home.join("sessions")).unwrap().count(), 0);
+        // and says it ended on purpose: the Map reads "Finished", not "Stopped"
+        let sid = f.file_stem().unwrap().to_str().unwrap();
+        assert!(provider::ended_on_purpose(&home, sid).unwrap());
     }
 
     #[test]
@@ -686,7 +692,8 @@ mod tests {
         let e = run(&a, &d).unwrap_err().to_string();
         assert!(e.contains("127.0.0.1:9/v1/chat/completions"), "{e}");
         let f = std::fs::read_dir(std::fs::read_dir(home.join("projects")).unwrap().next().unwrap().unwrap().path()).unwrap().next().unwrap().unwrap().path();
-        assert!(std::fs::read_to_string(f).unwrap().contains("Failed: "));
+        assert!(std::fs::read_to_string(&f).unwrap().contains("Failed: "));
+        assert!(!provider::ended_on_purpose(&home, f.file_stem().unwrap().to_str().unwrap()).unwrap(), "a failed run is not marked as ended on purpose");
     }
 
     #[test]

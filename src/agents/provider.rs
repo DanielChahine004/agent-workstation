@@ -112,6 +112,28 @@ pub(crate) fn from_peer(text: &str) -> Option<(&str, &str)> {
 /// A sign of life older than this is silence: the agent writes one every `local_agent::BEAT`.
 pub(crate) const SILENT_S: f64 = 30.0;
 
+/// The mark that the session `sid` ended on purpose: its `--once` run succeeded, or the user ended it. A session that is gone
+/// without it crashed or was killed.
+fn ended_mark(home: &Path, sid: &str) -> PathBuf {
+    home.join("ended").join(sid)
+}
+
+pub(crate) fn mark_ended(home: &Path, sid: &str) -> Result<()> {
+    let p = ended_mark(home, sid);
+    std::fs::create_dir_all(home.join("ended")).and_then(|()| std::fs::write(&p, "")).map_err(|e| Error::Other(format!("cannot write {}: {e}", p.display())))
+}
+
+/// Takes the mark back: the session was to be ended and did not end.
+pub(crate) fn unmark_ended(home: &Path, sid: &str) -> Result<()> {
+    let p = ended_mark(home, sid);
+    std::fs::remove_file(&p).map_err(|e| Error::Other(format!("cannot remove {}: {e}", p.display())))
+}
+
+pub(crate) fn ended_on_purpose(home: &Path, sid: &str) -> Result<bool> {
+    let p = ended_mark(home, sid);
+    p.try_exists().map_err(|e| Error::Other(format!("cannot look for {}: {e}", p.display())))
+}
+
 /// When the local session `sid` last gave a sign of life; none when it records none.
 pub(crate) fn last_sign(home: &Path, sid: &str) -> Result<Option<f64>> {
     let p = home.join("alive").join(sid);

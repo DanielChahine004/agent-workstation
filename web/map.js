@@ -569,7 +569,7 @@
   // ---------- plain-words helpers (same wording rules as the page)
   const nice = (n) => String(n || "job").replace(/\.(py|sh|jl|R|m|js|ipynb)\b/g, "").replace(/[\s_-]+/g, " ").trim() || "job";
   const plabel = (p) => { const s = String(p || "").split(/[\\/]/).pop().replace(/[_-]+/g, " ").trim(); return s ? s[0].toUpperCase() + s.slice(1) : ""; };
-  const mshort = (m) => String(m || "").replace(/^claude-/, "");
+  const mshort = window.mshort;
   const mnice = (m) => { const x = mshort(m).match(/^([a-z]+)-(\d+)-(\d+)/); return x ? `${x[1][0].toUpperCase()}${x[1].slice(1)} ${x[2]}.${x[3]}` : mshort(m); };
   const cap = (s) => s ? s[0].toUpperCase() + s.slice(1) : s;
   const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -624,8 +624,8 @@
     return (j) => ids.has(j.id) ? nb(j) : nx(j);
   };
   function agState(a) {
-    const w = window.localWord(a);   // a local session: the same word as its card and chat (index.html)
-    if (w) return [{ ended: "idle", idle: "idle", "needs you": "needs", working: "working", "not responding": "idle" }[w], w];
+    const own = window.localState(a);   // what only a local session can be (index.html)
+    if (own) return [own.cls, own.label];
     if (a.answered_tap) return ["working", "Answered"];
     if (a.needs_you || a.status === "waiting") return ["needs", "Needs you"];
     if (a.compacting) return ["working", "Compacting"];
@@ -727,7 +727,7 @@
       // 12+ auto-compactions: due to be replaced by a fresh session (global CLAUDE.md, "Staying replaceable")
       const ncmp = (a.compactions || []).length, cdue = ncmp >= 12 ? ` · ${ncmp} compactions` : "";
       const full = lab + (a.model ? " · " + cap(mnice(a.model)) : "") + cdue;
-      const n = add({ k: "a:" + a.id, layer: 1, shape: "agent", label: a.name, sub: opt.phone ? (cdue ? `Replace (${ncmp})` : lab.replace(/^Waiting on .*/, "Waiting")) : full, tip: opt.phone ? full : undefined, color: W.agent(a), cls, extra: lab === "ended" ? "lcended" : cdue ? "cmpdue" : "", nav: { t: "agent", id: a.id }, open: a.open_url || null, fig: figOf(cls, lab) });
+      const n = add({ k: "a:" + a.id, layer: 1, shape: "agent", label: a.name, sub: opt.phone ? (cdue ? `Replace (${ncmp})` : lab.replace(/^Waiting on .*/, "Waiting")) : full, tip: opt.phone ? full : undefined, color: W.agent(a), cls, extra: cdue ? "cmpdue" : "", nav: { t: "agent", id: a.id }, open: a.open_url || null, chat: window.canChat && a.entrypoint === "local-agent" ? a.id : null, fig: figOf(cls, lab) });
       anode.set(a.id, n);
       link(pn, n, { color: n.color, op: cls === "working" || cls === "needs" ? 0.6 : 0.12, flow: cls === "working" });   // the line is the agent's
     }
@@ -1073,7 +1073,7 @@
       // an agent with a desk scene: its name uses the card's width (beside the Claude mark); the scene sits on the bottom row,
       // right of the one-word state, which is made tall enough for it (AGX)
       const scene = n.shape === "agent" && !!n.fig;
-      const res = n.shape === "gauge" ? 0 : n.open || n.fig ? OPEN_W : (n.cls === "failed" || n.cls === "paused" ? 16 : 0);
+      const res = n.shape === "gauge" ? 0 : n.open || n.chat || n.fig ? OPEN_W : (n.cls === "failed" || n.cls === "paused" ? 16 : 0);
       const aw0 = Math.max(24, n.w - n.txx - (n.shape === "ptag" ? 4 : narrow ? 7 : PADX) - res - (n.shape === "gauge" && !vertical ? ICON_W : 0));   // phone: the icon sits above the state line, beside the short name
       const aw = scene ? Math.max(24, aw0 - (vertical ? PH_FIGCOL : FIGCOL)) : aw0;
       // phone: the desk scene is small, so the card stays short
@@ -1606,6 +1606,19 @@
         }
       }
       // agents: the Claude mark at the right end opens that session (claude.ai/code), like the agent cards on the Now tab
+      if (n.chat) {   // a local session: the chip mark where the Claude one is; it opens the chat
+        if (!ne.chat) {
+          ne.chat = el("g", { class: "mopen mchat", tabindex: "0", role: "button" }, ne.g);
+          el("title", {}, ne.chat).textContent = "Open chat";
+          el("rect", { class: "hit", x: -22, y: -22, width: 44, height: 44, rx: 6 }, ne.chat);
+          el("g", { transform: "scale(0.66)", "stroke-width": "2.2", "stroke-linecap": "round" }, ne.chat).innerHTML = window.CHIP_SHAPES;
+          const id = n.chat;
+          ne.chat.addEventListener("click", (ev) => { ev.stopPropagation(); window.openChat(id); });
+          ne.chat.addEventListener("keydown", (ev) => { ev.stopPropagation(); if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); window.openChat(id); } });
+        }
+        ne.chat.setAttribute("aria-label", "Open chat with " + n.label);
+        ne.chat.setAttribute("transform", `translate(${n.w - 20} ${(n.h - n.hb) / 2})`);
+      } else if (ne.chat) { ne.chat.remove(); ne.chat = null; }
       if (n.open) {
         if (!ne.open) {
           ne.open = el("a", { class: "mopen", target: "_blank", rel: "noopener" }, ne.g);
@@ -2002,19 +2015,19 @@
     // the search: a session stays when its name, one of its projects (name or label) or its Now line (the summary) holds the text
     const hit = (a) => !sessQ || [a.name, a.project_label, a.summary, ...(a.home || []).flatMap((p) => [p.name, p.label])].some((t) => typeof t === "string" && t.toLowerCase().includes(sessQ));
     const ags = (st.agents || []).filter(hit).map((a) => {
-      const [c, tx] = agState(a), idle = c === "idle" || W.isOld(a);
+      const [c, tx] = agState(a), idle = (c === "idle" && !window.localState(a)) || W.isOld(a);   // "Stopped" is said, not shown as an age
       return { a, cls: idle ? "idle" : c, tx, idle };
     });
     // working and waiting first, then the most recently idle
     ags.sort((x, y) => RANK[x.cls] - RANK[y.cls] || (x.a.status_since || 0) - (y.a.status_since || 0) || (x.a.name || "").localeCompare(y.a.name || ""));
-    const linked = (g) => /^https:\/\//.test(g.a.open_url || "");
+    const linked = (g) => g.a.entrypoint === "local-agent" || /^https:\/\//.test(g.a.open_url || "");
     return { list: ags.filter(linked), rest: ags.filter((g) => !linked(g)) };
   }
 
   const SPARK = `<svg viewBox="-12 -12 24 24" aria-hidden="true"><g stroke="#D97757" stroke-width="2.4" stroke-linecap="round">${SPARK_RAYS.map(([a, l]) => { const r = a * Math.PI / 180; return `<line x1="${(0.6 * Math.sin(r)).toFixed(2)}" y1="${(-0.6 * Math.cos(r)).toFixed(2)}" x2="${((l - 1.2) * Math.sin(r)).toFixed(2)}" y2="${(-(l - 1.2) * Math.cos(r)).toFixed(2)}"/>`; }).join("")}</g></svg>`;
   const rowHTML = (g) => {
     const a = g.a;
-    const open = /^https:\/\//.test(a.open_url || "") ? `<a class="aopen" href="${esc(a.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(a.name || "this session")} in Claude" title="Open in Claude"><span class="aoi">${SPARK}</span></a>` : "";
+    const open = /^https:\/\//.test(a.open_url || "") ? `<a class="aopen" href="${esc(a.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(a.name || "this session")} in Claude" title="Open in Claude"><span class="aoi">${SPARK}</span></a>` : window.canChat && a.entrypoint === "local-agent" ? `<button type="button" class="aopen lcgo" data-lc="${esc(a.id)}" aria-label="Open chat with ${esc(a.name || "this session")}" title="Open chat"><span class="aoi">${window.CHIP}</span></button>` : "";
     return `<div role="button" tabindex="0" class="sc ${g.cls}" data-id="${esc(a.id)}" style="--c:${W.agent(a)}"><i class="sd"></i><span class="sb"><span class="sn">${esc(a.name || "Session")}</span>${a.summary ? `<span class="ss">${esc(a.summary)}</span>` : ""}</span><span class="sg">${esc(g.idle ? span(a.status_since) : g.tx)}</span>${open}</div>`;
   };
 

@@ -368,10 +368,8 @@ fn own_job(app: &App, pid: u32) -> Result<Option<String>> {
     Ok((is_agent && rec.is_live()).then_some(id))
 }
 
-/// Ends the session: its job when the job is this agent, else its process alone.
-fn end(app: &Arc<App>, home: &Path, sid: &str) -> Result<Ended> {
-    let Some(reg) = registry(home, sid)? else { return Ok(Ended::Before) };
-    let Some(pid) = running(&reg) else { return Ok(Ended::Before) };
+/// Stops the agent's process and waits until it is gone; says how.
+fn stop(app: &Arc<App>, pid: u32, reg: &Value) -> Result<String> {
     let how = match own_job(app, pid)? {
         Some(id) => {
             let be = app.ctx.be().map_err(|e| Error::Other(format!("no job back-end: {}", crate::cli::ctx::describe(&e))))?;
@@ -384,12 +382,28 @@ fn end(app: &Arc<App>, home: &Path, sid: &str) -> Result<Ended> {
         }
     };
     let t0 = Instant::now();
-    while running(&reg).is_some() {
+    while running(reg).is_some() {
         if t0.elapsed() > END_WAIT {
             return Err(Error::Other(format!("the agent did not stop within {} s", END_WAIT.as_secs())));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    Ok(how)
+}
+
+/// Ends the session: its job when the job is this agent, else its process alone.
+fn end(app: &Arc<App>, home: &Path, sid: &str) -> Result<Ended> {
+    let Some(reg) = registry(home, sid)? else { return Ok(Ended::Before) };
+    let Some(pid) = running(&reg) else { return Ok(Ended::Before) };
+    // marked before the stop, so no look at the sessions finds it gone and unmarked
+    provider::mark_ended(home, sid)?;
+    let how = match stop(app, pid, &reg) {
+        Ok(how) => how,
+        Err(e) => {
+            provider::unmark_ended(home, sid)?;
+            return Err(e);
+        }
+    };
     app.agents.mark_dirty();
     app.wake();
     Ok(Ended::Now(how))

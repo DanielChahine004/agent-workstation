@@ -1201,6 +1201,19 @@ impl Agents {
         }
     }
 
+    /// The record of a session that ended. A local agent's also says whether it `stopped`: gone without ending on purpose.
+    fn close(&self, rec: Value, t: f64) -> Value {
+        let mut r = closed_record(rec, t);
+        if r["entrypoint"] == "local-agent" {
+            let sid = r["id"].as_str().unwrap_or("").to_string(); // fallback: a record with no id has no mark
+            match super::provider::ended_on_purpose(&super::provider::local_home(self.state.dir()), &sid) {
+                Ok(on_purpose) => r["stopped"] = json!(!on_purpose),
+                Err(e) => r["error"] = json!(e.to_string()),
+            }
+        }
+        r
+    }
+
     /// The next call reads the sessions afresh: something about them is known to have changed.
     pub fn mark_dirty(&self) {
         self.meta.lock().expect("meta lock").dirty = true;
@@ -1238,7 +1251,7 @@ impl Agents {
                 // keep it on the list as an idle session (it went idle when its process ended, if not before). A local agent
                 // counts from when it ended: it stays on the Map that long, however long it had been idle
                 let t = if r["entrypoint"] == "local-agent" { self.ended_at(&sid, now) } else if r["status"] == "idle" { num(r.get("status_t")) } else { now };
-                g.gone.insert(sid.clone(), closed_record(r, t));
+                g.gone.insert(sid.clone(), self.close(r, t));
                 changed = true;
             }
             g.sess.remove(&sid);
@@ -1329,7 +1342,7 @@ impl Agents {
             s.host = host;
             self.follow(&mut s, mono, &changed_ids);
             let rec = self.record(g, &mut s, now, jobs, &by, vec![], &homes, &roster);
-            g.gone.insert(sid, closed_record(rec, t));
+            g.gone.insert(sid, self.close(rec, t));
             found = true;
         }
         if found {
