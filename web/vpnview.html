@@ -33,7 +33,7 @@ button, input { font: inherit; border: 1px solid var(--line); border-radius: 10p
 // is kept nowhere; only the picture now shown is held. Nothing here logs or stores any of it.
 (() => {
   const $ = (id) => document.getElementById(id);
-  const vv = { key: "", over: false, seq: 0, w: 0, h: 0, sent: Promise.resolve() };
+  const vv = { key: "", opening: Promise.resolve(), over: false, seq: 0, w: 0, h: 0, sent: Promise.resolve() };
   async function ask(method, path, headers, body) {
     const r = await fetch(path, { method, body, cache: "no-store", headers: { "X-Requested-By": "jobs-dashboard", ...headers } });
     const t = await r.text();
@@ -50,9 +50,11 @@ button, input { font: inherit; border: 1px solid var(--line); border-radius: 10p
   const ended = (why) => { vv.key = ""; vv.over = true; drop(); say(`Ended: ${why}`); };
   async function open(page) {
     say("Connecting");
+    // "Close view" waits for this: left before its answer, the view would stay open with nobody to close it
+    vv.opening = ask("POST", "/api/vpn/view", { "X-View-Page": page }).then(async (v) => { if (vv.over) await end(v.key); return v.key; });
     let key;
-    try { key = (await ask("POST", "/api/vpn/view", { "X-View-Page": page })).key; } catch (e) { say(e.message); return; }
-    if (vv.over) { end(key); return; }
+    try { key = await vv.opening; } catch (e) { say(e.message); return; }
+    if (vv.over) return;
     vv.key = key;
     while (vv.key) {
       let v;
@@ -89,7 +91,13 @@ button, input { font: inherit; border: 1px solid var(--line); border-radius: 10p
   $("vv-send").addEventListener("click", type);
   $("vv-text").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); type(); } });
   document.querySelectorAll("[data-vv-key]").forEach((b) => b.addEventListener("click", () => send({ key: b.dataset.vvKey })));
-  $("vv-close").addEventListener("click", () => { leave(); location.replace("/#vpn"); });
+  $("vv-close").addEventListener("click", async () => {
+    leave();
+    say("Closing");
+    // fallback: a refused opening opened nothing, so there is nothing to wait for
+    await vv.opening.catch(() => {});
+    location.replace("/#vpn");
+  });
   window.addEventListener("pagehide", leave);
   window.addEventListener("pageshow", (ev) => { if (ev.persisted) location.reload(); });
   const { page, refused } = document.body.dataset;

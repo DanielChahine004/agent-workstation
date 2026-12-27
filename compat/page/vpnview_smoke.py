@@ -11,7 +11,7 @@ vpn_view_standin.py) are stand-ins, the push add-on (it delivers the phone's ale
 installed as shipped with one subscription at a closed local port, and a small proxy stands for `tailscale serve`: it adds the header that names the tailnet user.
 Never a real VPN, never a real Windows program.
 """
-import argparse, base64, http.client, json, os, shutil, subprocess, sys, tempfile, threading, time
+import argparse, base64, http.client, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
@@ -19,6 +19,7 @@ from typing import Callable
 from vpnbtn_smoke import exe, nodes
 
 WIDTH = 390
+DASHBOARD = re.compile(r"/#(vpn|map)$")   # where "Close view" leads; the dashboard then rewrites the hash
 HOST = "phone.example.ts.net"
 MARK = "zqTYPED5208zq"          # what the test types
 ASKED = "Chrome asked before opening the VPN client; the link came from https://vpn.example.org. Nothing was opened."
@@ -55,6 +56,9 @@ class Proxy(BaseHTTPRequestHandler):
     """Stands for `tailscale serve`: passes the request to the dashboard with its Host, and names the user."""
     protocol_version = "HTTP/1.1"
     target = 0
+    go = threading.Event()   # cleared: the request that opens a view is held here
+    go.set()
+    holding = threading.Event()
 
     def do_GET(self) -> None:
         self.pass_on()
@@ -68,6 +72,9 @@ class Proxy(BaseHTTPRequestHandler):
         headers = {k: v for k, v in self.headers.items() if not k.lower().startswith("tailscale-") and k.lower() not in ("connection", "x-forwarded-for")}
         headers["Tailscale-User-Login"] = "someone@example.org"
         headers["X-Forwarded-For"] = "100.64.0.7"
+        if self.command == "POST" and self.path == "/api/vpn/view" and not self.go.is_set():
+            self.holding.set()
+            self.go.wait(60)
         c = http.client.HTTPConnection("127.0.0.1", self.target, timeout=60)
         try:
             c.request(self.command, self.path, body=body or None, headers=headers)
@@ -232,8 +239,11 @@ def check(pw, job: str, tmp: Path, shots: str | None) -> tuple[list[str], list[s
         with ctx.expect_page() as popped:
             pg.evaluate("window.__spy.pop()")
         popped.value.wait_for_load_state("load")
+        until(pg, lambda: popped.value.inner_text("#vv-state") == "Live", "the view's page opened by the script: no frame", bad)
         if not until(pg, lambda: pg.evaluate("window.__spy.popClosed()"), "the dashboard page keeps a hold on the view's page it opened", bad, 10):
             pass
+        popped.value.click("#vv-close")
+        popped.value.wait_for_url(DASHBOARD)
         popped.value.close()
         shot(pg, "button")
         pg.click('.mpill[data-sh="wait"]')
@@ -251,10 +261,33 @@ def check(pw, job: str, tmp: Path, shots: str | None) -> tuple[list[str], list[s
 
         def close() -> None:
             pg.click("#vv-close")
-            pg.wait_for_url("**/#vpn")
+            pg.wait_for_url(DASHBOARD)
+
+        def record() -> list[str]:
+            """The record's lines without their times."""
+            f = s.d / "state" / "vpn-view.log"
+            return [x.split(" ", 2)[2] for x in f.read_text().splitlines()] if f.exists() else []
+
+        def closed_by_page(before: int) -> bool:
+            """A view opened after the first `before` lines, and the page closed it (not the server's "the page went away" after 30 s)."""
+            return record()[before:] == ["view opened", "view closed (closed on the page)"]
+
+        # Close view before the opening is answered: the page waits for the key and closes the view before it leaves
+        Proxy.go.clear()
+        n = len(record())
+        view()
+        until(pg, Proxy.holding.is_set, "the opening was not held", bad)
+        pg.click("#vv-close")
+        pg.wait_for_timeout(500)   # a page that does not wait for the key has left by now
+        Proxy.go.set()
+        pg.wait_for_url(DASHBOARD)
+        until(pg, lambda: closed_by_page(n), "Close view while opening: the view stays open", bad, 10)
 
         # connecting: the helper has sent no frame yet
+        (s.d / "view_pid").unlink(missing_ok=True)
+        (s.d / "received").unlink(missing_ok=True)
         s.mode("silent")
+        n = len(record())
         view()
         if pg.evaluate("[...document.scripts].map(x => x.src).filter(Boolean).length + (window.__spy ? 1 : 0)") != 0:
             bad.append("the view's page loads another script")
@@ -262,7 +295,7 @@ def check(pw, job: str, tmp: Path, shots: str | None) -> tuple[list[str], list[s
         fits("connecting")
         shot(pg, "connecting")
         close()
-        until(pg, lambda: s.received()[-1:] == [{"close": True}], "Close view while connecting: the helper told", bad)
+        until(pg, lambda: s.received()[-1:] == [{"close": True}] and closed_by_page(n), "Close view while connecting: closed by the page", bad)
 
         # live: the frame, a tap, the text, the keys
         s.mode("")
@@ -315,11 +348,11 @@ def check(pw, job: str, tmp: Path, shots: str | None) -> tuple[list[str], list[s
 
         # leaving the page closes the view
         s.mode("")
+        n = len(record())
         view()
         until(pg, lambda: state() == "Live", "second live view", bad)
-        (s.d / "received").write_text((s.d / "received").read_text().replace('{"close":true}', '{"was":"close"}'))
         pg.goto("about:blank")
-        until(pg, lambda: s.received()[-1:] == [{"close": True}], "leaving the page did not close the view", bad, 10)
+        until(pg, lambda: closed_by_page(n), "leaving the page did not close the view", bad, 45)
 
         # on the PC itself the view is refused, in words
         pg.goto(f"http://127.0.0.1:{s.port}/#vpn", wait_until="load")
