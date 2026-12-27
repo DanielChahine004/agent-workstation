@@ -92,6 +92,28 @@ fn transcript() -> String {
     .concat()
 }
 
+/// `job serve` on a free port over the fixture's state.
+fn serve(fixture: &Fixture) -> (Child, u16) {
+    let d = fixture.dir.clone();
+    let home = fixture.home.clone();
+    let env: Vec<(String, String)> = vec![
+        ("JOBS_STATE".into(), d.join("state").display().to_string()),
+        ("JOB_CONFIG".into(), d.join("config.toml").display().to_string()),
+        ("JOBRS_TEST_UNITS".into(), "1".into()),
+        ("JOB_BACKUPS".into(), d.join("backups").display().to_string()),
+        ("JOB_CLAUDE_HOMES".into(), home.join(".claude").display().to_string()),
+        ("JOB_PROJECT_ROOTS".into(), home.join("Code").display().to_string()),
+        ("JOBS_OPT".into(), d.join("opt").display().to_string()),
+        ("JOB_ROSTER".into(), d.join("roster.md").display().to_string()),
+    ];
+    let mut server = common::job(&d).args(["serve", "--port", "0"]).envs(env).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
+    let mut first = String::new();
+    BufReader::new(server.stdout.take().unwrap()).read_line(&mut first).expect("the server prints its address");
+    let port: u16 = first.trim().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("no port in {first:?}"));
+    assert_ne!(port, 8765, "never the live dashboard's port");
+    (server, port)
+}
+
 impl Fx {
     fn new(name: &str, status: &str) -> Fx {
         let fixture = home_fixture(name);
@@ -103,21 +125,7 @@ impl Fx {
         let mut agents = vec![register(&local, ME, "Local Qwen", status), register(&local, PEER, "Rust workstation rebuild", "idle")];
         std::fs::write(local.join(format!("projects/-srv-demo/{ME}.jsonl")), transcript()).unwrap();
         std::fs::write(local.join(format!("projects/-srv-demo/{PEER}.jsonl")), "").unwrap();
-        let env: Vec<(String, String)> = vec![
-            ("JOBS_STATE".into(), d.join("state").display().to_string()),
-            ("JOB_CONFIG".into(), d.join("config.toml").display().to_string()),
-            ("JOBRS_TEST_UNITS".into(), "1".into()),
-            ("JOB_BACKUPS".into(), d.join("backups").display().to_string()),
-            ("JOB_CLAUDE_HOMES".into(), fixture.home.join(".claude").display().to_string()),
-            ("JOB_PROJECT_ROOTS".into(), fixture.home.join("Code").display().to_string()),
-            ("JOBS_OPT".into(), d.join("opt").display().to_string()),
-            ("JOB_ROSTER".into(), d.join("roster.md").display().to_string()),
-        ];
-        let mut server = common::job(&d).args(["serve", "--port", "0"]).envs(env).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
-        let mut first = String::new();
-        BufReader::new(server.stdout.take().unwrap()).read_line(&mut first).expect("the server prints its address");
-        let port: u16 = first.trim().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("no port in {first:?}"));
-        assert_ne!(port, 8765, "never the live dashboard's port");
+        let (server, port) = serve(&fixture);
         agents.shrink_to_fit();
         let fx = Fx { server, port, local, agents, _fixture: fixture };
         let t0 = Instant::now();
@@ -335,4 +343,63 @@ fn the_card_says_who_asked_and_shows_no_wrapper() {
     add(json!(format!("{SAY_PREFIX}\nRead the runner first and then tell me")));
     let me = asked("Read the runner first and then tell me");
     assert_eq!(me["asked_from"], Value::Null, "the user's own message has no other sender: {me}");
+}
+
+/// The status sample's record of `ME`, once `want` holds for it.
+fn listed(fx: &Fx, within: Duration, what: &str, want: impl Fn(&Value) -> bool) -> Value {
+    let t0 = Instant::now();
+    loop {
+        let agents = fx.get("/api/status").1["agents"].clone();
+        let me = agents.as_array().into_iter().flatten().find(|a| a["id"] == ME).cloned().unwrap_or(Value::Null);
+        if want(&me) {
+            return me;
+        }
+        assert!(t0.elapsed() < within, "{what}: {me}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_session_whose_process_is_gone_stays_listed_as_ended_also_after_a_restart() {
+    if common::skip_without_systemd("a_session_whose_process_is_gone_stays_listed_as_ended_also_after_a_restart") {
+        return;
+    }
+    let mut fx = Fx::new("lc_killed", "busy");
+    std::fs::write(fx.local.join(format!("alive/{ME}")), format!("{}", now() - 2.0)).unwrap();
+    // not reaped: a process that has died but is still in the table is as dead as one that is gone
+    fx.agents[0].kill().unwrap();
+    let ended = |a: &Value| a["closed"] == true && a["name"] == "Local Qwen" && a["entrypoint"] == "local-agent";
+    listed(&fx, Duration::from_secs(20), "killed while the dashboard runs", ended);
+    fx.agents[0].wait().unwrap();
+    // the dashboard stops, loses what it had seen and starts again, as after a restart of the PC: the agent's files are all that is left
+    fx.server.kill().unwrap();
+    fx.server.wait().unwrap();
+    std::fs::remove_file(fx._fixture.dir.join("state/agents_gone.json")).unwrap();
+    let (server, port) = serve(&fx._fixture);
+    fx.server = server;
+    fx.port = port;
+    let me = listed(&fx, Duration::from_secs(30), "dead before the dashboard started", ended);
+    assert!((0.0..60.0).contains(&(now() - me["status_t"].as_f64().unwrap())), "kept from when it ended: {me}");
+    assert_eq!(fx.chat()["state"], "ended");
+}
+
+#[test]
+fn a_reused_call_id_does_not_answer_a_new_question() {
+    if common::skip_without_systemd("a_reused_call_id_does_not_answer_a_new_question") {
+        return;
+    }
+    let fx = Fx::new("lc_reuse", "waiting");
+    let ask = |t: &str, q: &str| line("assistant", t, call("q1", "AskUserQuestion", json!({"questions": [{"question": q, "options": [{"label": "yes"}]}]})));
+    let p = fx.local.join(format!("projects/-srv-demo/{ME}.jsonl"));
+    let first = ask("2026-12-20T10:00:20.000Z", "First?");
+    let got = line("user", "2026-12-20T10:00:30.000Z", result("q1", "The user answered: yes", false));
+    std::fs::write(&p, format!("{}{first}{got}{}", transcript(), ask(&jiff::Timestamp::now().to_string(), "Second?"))).unwrap();
+    // the first question's answer is still in the inbox
+    let t = "2026-12-20T10:00:29.000Z".parse::<jiff::Timestamp>().unwrap().as_second();
+    let answer = json!({"t": t, "from": "dashboard", "kind": "answer", "question": "q1", "text": "yes"});
+    std::fs::write(fx.local.join(format!("inbox/{ME}.jsonl")), format!("{answer}\n")).unwrap();
+    let c = fx.chat();
+    let q: Vec<&Value> = c["items"].as_array().unwrap().iter().filter(|i| i["kind"] == "question").collect();
+    assert_eq!(q[0]["answer"]["text"], "yes", "{c}");
+    assert_eq!(q[1]["answer"], Value::Null, "the new question with the same id is still open: {c}");
 }

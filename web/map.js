@@ -623,7 +623,7 @@
   };
   function agState(a) {
     const w = window.localWord(a);   // a local session: the same word as its card and chat (index.html)
-    if (w) return [{ ended: "idle", idle: "idle", "needs you": "needs", working: "working", "not responding": "working" }[w], w];
+    if (w) return [{ ended: "idle", idle: "idle", "needs you": "needs", working: "working", "not responding": "idle" }[w], w];
     if (a.answered_tap) return ["working", "Answered"];
     if (a.needs_you || a.status === "waiting") return ["needs", "Needs you"];
     if (a.compacting) return ["working", "Compacting"];

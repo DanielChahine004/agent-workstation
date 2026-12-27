@@ -108,6 +108,8 @@ struct Inner {
     bad: usize,
     /// `(host, file, cause)` of each session registry file that could not be read or parsed at the last registry pass (after one retry).
     bad_reg: Vec<(String, PathBuf, String)>,
+    /// Registry entries of local agents whose process is gone: `(session id, host, entry)`.
+    dead_local: Vec<(String, String, Value)>,
     /// The same for the desktop app's session files.
     bad_desk: BTreeMap<PathBuf, String>,
 }
@@ -211,6 +213,7 @@ impl Agents {
                 delivery: (0, HashSet::new()),
                 bad: 0,
                 bad_reg: vec![],
+                dead_local: vec![],
                 bad_desk: BTreeMap::new(),
             }),
             meta: Mutex::new(Meta::default()),
@@ -341,6 +344,10 @@ impl Agents {
             let stat = format!("/proc/{pid}/stat");
             let Some(t) = crate::core::fallback::gone(std::fs::read_to_string(&stat), "process table", std::path::Path::new(&stat)) else { return false };
             let Some(st) = t.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().nth(19).map(String::from)) else { return false };
+            // a local agent that has died but is still in the table (not yet reaped) is dead
+            if d["entrypoint"] == "local-agent" && t.rsplit_once(')').is_some_and(|(_, r)| matches!(r.split_whitespace().next(), Some("Z" | "X"))) {
+                return false;
+            }
             // the kernel start time: a reused PID has another one
             return match d.get("procStart") {
                 None | Some(Value::Null) => true,
@@ -356,6 +363,7 @@ impl Agents {
         let mut live: Ord<(String, Value)> = Ord::default();
         g.changed.clear();
         g.bad_reg.clear();
+        g.dead_local.clear();
         for (host, home) in self.places.session_homes() {
             let root = home.join("sessions");
             let rd = match std::fs::read_dir(&root) {
@@ -413,7 +421,12 @@ impl Agents {
                     }
                 };
                 let sid = s_of(&d, "sessionId");
-                if d.is_object() && !sid.is_empty() && !is_classifier_session(&d) && self.alive(host, pid, &d) {
+                let session = d.is_object() && !sid.is_empty() && !is_classifier_session(&d);
+                let alive = session && self.alive(host, pid, &d);
+                if session && !alive && d["entrypoint"] == "local-agent" {
+                    g.dead_local.push((sid.to_string(), host.clone(), d.clone())); // its files stay: it is listed as ended
+                }
+                if alive {
                     // one session open in two processes: the one that waits for the user is shown (a link to the other would open a chat
                     // without the question), then the one with a claude.ai link, then the one started last
                     let rank = |d: &Value| (s_of(d, "status") == "waiting", truthy(d.get("bridgeSessionId")), d.get("startedAt").and_then(Value::as_f64).unwrap_or(0.0)); // fallback: an entry with no start time counts as the oldest
@@ -1177,6 +1190,22 @@ impl Agents {
         }
     }
 
+    /// When the local agent `sid` ended: its last sign of life; `else_t` for one that records none.
+    fn ended_at(&self, sid: &str, else_t: f64) -> f64 {
+        match super::provider::last_sign(&super::provider::local_home(self.state.dir()), sid) {
+            Ok(t) => t.unwrap_or(else_t), // fallback: an agent from before signs were written
+            Err(e) => {
+                crate::core::fallback::used("sign of life", &e.to_string(), "the time the agent was found gone or last changed");
+                else_t
+            }
+        }
+    }
+
+    /// The next call reads the sessions afresh: something about them is known to have changed.
+    pub fn mark_dirty(&self) {
+        self.meta.lock().expect("meta lock").dirty = true;
+    }
+
     fn delivery_ids(&self, g: &mut Inner) -> HashSet<String> {
         let p = self.state.dir().join("delivery_runs.json");
         let Some(m) = mtime_ns(&p) else { return HashSet::new() };
@@ -1206,19 +1235,10 @@ impl Agents {
                 self.note_replaced(g, &sid, &nid); // before the record goes
                 g.replaced.insert(sid.clone());
             } else if let Some(r) = r {
-                // keep it on the list as an idle session (it went idle when its process ended, if not before)
-                let t = if r["status"] == "idle" { num(r.get("status_t")) } else { now };
-                let mut gr = r.clone();
-                let o = gr.as_object_mut().expect("a record is an object");
-                for (k, v) in [("status", json!("idle")), ("status_t", json!(t)), ("pid", Value::Null), ("closed", json!(true)), ("needs_you", json!(false)), ("needs_msg", Value::Null),
-                               ("compacting", json!(false)), ("waiting_for", Value::Null), ("waiting_job", Value::Null), ("waits_on", json!([])), ("waiting_bg", json!(false)),
-                               ("helpers", json!([])), ("asks", json!([])), ("open_questions", json!(0))] {
-                    o.insert(k.into(), v);
-                }
-                if let Some(a) = o.get_mut("activity").and_then(Value::as_object_mut) {
-                    a.insert("pending".into(), json!(false));
-                }
-                g.gone.insert(sid.clone(), gr);
+                // keep it on the list as an idle session (it went idle when its process ended, if not before). A local agent
+                // counts from when it ended: it stays on the Map that long, however long it had been idle
+                let t = if r["entrypoint"] == "local-agent" { self.ended_at(&sid, now) } else if r["status"] == "idle" { num(r.get("status_t")) } else { now };
+                g.gone.insert(sid.clone(), closed_record(r, t));
                 changed = true;
             }
             g.sess.remove(&sid);
@@ -1293,6 +1313,27 @@ impl Agents {
         let waits: HashMap<String, Vec<String>> = recs.iter().map(|r| (r["id"].as_str().unwrap_or("").to_string(), r["waits_on"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect())).collect(); // fallback: a record with no id owns no waits
         if super::owners::learn_owners(&mut g.by_seen, &waits, jobs, &names) {
             self.save_owners(g);
+        }
+        // a local agent that died while no dashboard watched (a restart of the PC): its files still say who it was
+        let mut found = false;
+        for (sid, host, d) in std::mem::take(&mut g.dead_local) {
+            if g.sess.contains(&sid) || g.gone.contains(&sid) || g.replaced.contains(&sid) {
+                continue;
+            }
+            let t = self.ended_at(&sid, num(d.get("statusUpdatedAt")) / 1000.0);
+            if now - t > GONE_KEEP_S {
+                continue;
+            }
+            let mut s = Sess::new(&sid);
+            s.reg = d;
+            s.host = host;
+            self.follow(&mut s, mono, &changed_ids);
+            let rec = self.record(g, &mut s, now, jobs, &by, vec![], &homes, &roster);
+            g.gone.insert(sid, closed_record(rec, t));
+            found = true;
+        }
+        if found {
+            self.save_gone(g);
         }
         let mut all = recs.clone();
         for (id, gr) in g.gone.iter() {
@@ -1573,3 +1614,17 @@ fn desk_info(d: &Value) -> Option<Desk> {
         summary: d.get("postTurnSummary").and_then(|p| p.get("status_detail")).and_then(Value::as_str).map(String::from),
     })
 }
+/// The record of a session whose process is gone: idle since `t`, asking and waiting for nothing.
+fn closed_record(mut r: Value, t: f64) -> Value {
+    let o = r.as_object_mut().expect("a record is an object");
+    for (k, v) in [("status", json!("idle")), ("status_t", json!(t)), ("pid", Value::Null), ("closed", json!(true)), ("needs_you", json!(false)), ("needs_msg", Value::Null),
+                   ("compacting", json!(false)), ("waiting_for", Value::Null), ("waiting_job", Value::Null), ("waits_on", json!([])), ("waiting_bg", json!(false)),
+                   ("helpers", json!([])), ("asks", json!([])), ("open_questions", json!(0))] {
+        o.insert(k.into(), v);
+    }
+    if let Some(a) = o.get_mut("activity").and_then(Value::as_object_mut) {
+        a.insert("pending".into(), json!(false));
+    }
+    r
+}
+

@@ -9,7 +9,7 @@ tables, a long session name, 24-hour times, Back closing one layer at a time and
 
     chat_smoke.py --job JOB [--shots DIR]
 """
-import argparse, json, os, re, subprocess, sys, tempfile, threading, time, uuid
+import argparse, json, os, re, signal, subprocess, sys, tempfile, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
@@ -17,18 +17,20 @@ from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeo
 ME, PEER = "Local Qwen 1", "Rust workstation rebuild"
 LONG_NAME = "A very long session name that describes the whole reply timeout investigation in the runner and in the server too"
 ARABIC = "\u0627\u0644\u0627\u062e\u062a\u0628\u0627\u0631\u0627\u062a \u062a\u0646\u062c\u062d \u0627\u0644\u0622\u0646. \u063a\u064a\u0631\u062a \u0627\u0644\u0645\u0647\u0644\u0629 \u0625\u0644\u0649 300 \u062b\u0627\u0646\u064a\u0629."
+LINK = "https://example.org/docs/timeouts_(reply)?a=1&b=2"
 ASKED = "Please check the timeout in the runner file now"
 LONG_PATH = "src/" + "a_very_long_folder_name/" * 4 + "runner_with_a_long_name_that_does_not_break.py"
 REPLY = ("2+2 is 4.\nChecked by counting: 1, 2, 3, 4.\nNothing else changed on my side.\nThe rebuild is still running.\n"
          "Ask again if you need another sum.")
 RICH = ("The peer replied **4**. The file is " + LONG_PATH + "\n\n```\nfor attempt in range(5): response = client.post(url, json=payload, timeout=REPLY_TIMEOUT_SECONDS)  # long\n```\n\n"
         "| step | result | where |\n|---|---|---|\n| read | 60 seconds was the limit before this change | " + LONG_PATH + " |\n\n"
-        "1. first\n2. second\n   1. inner a\n   2. inner b\n3. third\n\n> a quoted line\n\n---\n")
+        "1. first\n2. second\n   1. inner a\n   2. inner b\n3. third\n\n> a quoted line\n\n---\n\nSee " + LINK + ". In code: `https://not.example/a-link`\n")
 ASK = ("Two files could hold the fix for the reply timeout. " + "The runner reads the model's reply and gives up after its own limit, which the dashboard knows nothing about. "
        "The server side asks the agent for new messages on a second timer, and the two limits were set by different people at different times. "
        "Changing only one of them would hide the fault on a fast machine and bring it back on a slow one, so the choice matters more than it looks. "
        "I have read both files and run the tests once; nothing is changed yet. Which one should I edit?")
-DRAFT = "Also make the axes logarithmic please"
+OTHER = "Type another answer"
+ASK2 = "One more thing: which colour should the new limit have in the log?"
 OPTIONS = ["src/runner.py, where the agent reads the model's reply from the local server",
            "src/serve.py, where the dashboard asks the agent for new messages",
            "Neither yet: show me the timeout lines in both files first, then I will choose"]
@@ -94,8 +96,9 @@ def main():
     mine = "Send the session named Rust workstation the message: what is 2+2? Then report its reply."
     theirs = "Wait for messages."
     other = "Answer in Arabic."
+    stuck = threading.Event()   # the third agent's second call never answers: it is frozen, then killed
     Model.scripts = {
-        other: [say(ARABIC)],
+        other: [say(ARABIC), stuck, say("never")],
         theirs: [say("Ready.")],
         mine: [calls(("SendMessage", {"to": "Rust workstation", "text": "what is 2+2?"})),
                calls(("SendMessage", {"to": PEER, "text": "what is 2+2?"})),
@@ -105,7 +108,9 @@ def main():
                # the user's "Read the runner first." starts a call that is held: the agent is working
                gate, say("Read it."),
                calls(("AskUserQuestion", {"question": ASK, "options": OPTIONS})),
-               say("I will edit src/runner.py."),
+               # read after the answer, with the message typed across the question's arrival; it brings a second, short question
+               dict(calls(("AskUserQuestion", {"question": ASK2, "options": ["red", "blue"]})), content="I will edit src/runner.py."),
+               say("Blue it is."),
                later,
                calls(*[("Bash", {"command": "true"})] * 2, ("Bash", {"command": "grep -rn TIMEOUT ."}), ("Bash", {"command": "false"}), *[("Read", {"file_path": "notes.txt"})] * 8),
                say("The runner gave up after 60 seconds. It now waits 300 seconds. One test failed on the first run because it expected the old limit; I updated it and all tests pass.\n\n"
@@ -294,6 +299,8 @@ def main():
                 want(rich.locator("blockquote").count() == 1 and rich.locator("hr").count() == 1, "a block quote and a rule are drawn")
                 want(rich.locator("p[dir=auto]").count() >= 1 and rich.locator("li[dir=auto]").count() == 5, "each paragraph and list item has its own direction")
                 want(rich.locator(".mdt.stack").count() == 1, "a table wider than the column is stacked")
+                links = rich.locator("a").evaluate_all("(a) => a.map((e) => [e.getAttribute('href'), e.textContent])")
+                want(links == [[LINK, LINK]], f"a bare web address is a link, one in code is not: {links}")
                 want(rich.locator(".mdt td").first.evaluate("(e) => getComputedStyle(e, '::before').content") == '"step"', "each cell carries its column's name")
                 row = rich.locator(".mdt td").evaluate_all("(c) => c.map((e) => { const v = e.querySelector(':scope > span'); if (!v) return null; const a = e.getBoundingClientRect(), b = v.getBoundingClientRect(); return [Math.round(b.top - a.top), Math.round(b.left - a.left)]; })")
                 want(len(row) == 3 and all(x and x[0] <= 4 and x[1] >= 40 for x in row), f"a stacked cell has its label and value on one line {row}")
@@ -346,80 +353,115 @@ def main():
                 want(pg.locator("#lc-text").input_value() == "", "the box empties once sent")
                 layout("queued")
                 shot("queued")
-                pg.locator("#lc-text").fill(DRAFT)
+                pg.locator("#lc-text").click()
+                pg.keyboard.type("Also make the axes ")
                 gate.set()
                 pg.wait_for_function("!document.getElementById('lc').innerText.includes('Queued')", timeout=45000)
                 mineb = pg.locator("#lc .me", has_text="And a second message").inner_text()
                 want("Delivered · " in mineb, f"the queued message reads delivered: {mineb!r}")
 
-                # a question: options as buttons above the box, the box takes another answer
+                # a question arrives while a message is being typed: the box is not touched, and it stays an ordinary message
                 has("Question for you")
-                want(pg.locator("#lc-opts .qopt").all_inner_texts() == OPTIONS, "a button for each option")
-                want(pg.locator("#lc-text").get_attribute("placeholder") == "Or type an answer", "the box takes another answer")
-                want(pg.locator("#lc-send").inner_text() == "Answer", "the send button reads Answer while a question is open")
+                pg.keyboard.type("logarithmic please")
+                whole = "Also make the axes logarithmic please"
+                want(pg.locator("#lc-text").input_value() == whole, f"the box holds the whole message: {pg.locator('#lc-text').input_value()!r}")
+                want(pg.locator("#lc-send").inner_text() == "Send" and pg.locator("#lc-text").get_attribute("placeholder") == "Message", "the box always sends a message")
                 text = pg.locator("#lc").inner_text()
-                want(pg.locator("#lc-text").input_value() == "" and "Draft set aside: 'Also make the axes…'" in text and "this answers the question" not in text, "a draft from before the question is set aside, and a line shows its first words")
+                want("Draft set aside" not in text and "this answers the question" not in text, "no line about a draft")
+                want(pg.locator("#lc-opts .qopt").all_inner_texts() == OPTIONS + [OTHER], "a button for each option, then Type another answer")
                 want(pg.locator("#lc-sub").inner_text().startswith("needs you"), f"the header says needs you: {pg.locator('#lc-sub').inner_text()}")
-                pg.locator("#lc-log").evaluate("(e) => e.scrollTop = e.scrollHeight")
                 pg.locator("#lc-opts .qopt:not([disabled])").first.wait_for(timeout=30000)   # the dashboard lists the question
-                layout("question")
-                shot("question")
-                shot("setaside")
+                pg.locator("#lc-send").click()
+                has("Queued · read after your answer")
+                want(pg.locator("#lc .me", has_text=whole).count() == 1 and pg.locator("#lc .ask.done").count() == 0 and pg.locator("#lc-pin").is_visible(),
+                     "it went as one ordinary message, and the question is still open")
+                pg.locator("#lc-text").evaluate("(e) => e.blur()")
                 pg.locator("#lc-log").evaluate("(e) => e.scrollTop = 0")
                 pg.wait_for_timeout(300)
                 pinned = """() => { const q = document.getElementById('lc-q'), o = document.getElementById('lc-opts');
                     if (!q || !q.checkVisibility()) return null; const a = q.getBoundingClientRect(), b = o.getBoundingClientRect();
-                    return { text: q.innerText, gap: (o.checkVisibility() ? b.top : document.getElementById('lc-mini').getBoundingClientRect().top) - a.bottom, top: a.top, log: document.getElementById('lc-log').clientHeight }; }"""
+                    return { text: q.innerText, gap: b.top - a.bottom, top: a.top }; }"""
                 got = pg.evaluate(pinned)
                 want(bool(got) and ASK in got["text"] and -1 <= got["gap"] <= 24 and got["top"] >= 0, f"scrolled up, the question stays directly above its options {got}")
                 shot("pinned")
-                # which parts of the pinned panel hide text, and whether each shows a fade where it does
                 cut = """() => ['lc-qs', 'lc-opts'].map((id) => { const e = document.getElementById(id); if (!e || !e.checkVisibility()) return null;
                     const hidden = [e.scrollTop > 1, e.scrollHeight - e.clientHeight - e.scrollTop > 1], signed = [e.classList.contains('moreabove'), e.classList.contains('morebelow')];
                     const fades = !signed.some(Boolean) || getComputedStyle(e).maskImage.includes('gradient');
-                    return { hidden, ok: hidden[0] === signed[0] && hidden[1] === signed[1] && fades, height: e.clientHeight }; })"""
+                    return { ok: hidden[0] === signed[0] && hidden[1] === signed[1] && fades }; })"""
                 got = pg.evaluate(cut)
                 want(all(x is None or x["ok"] for x in got) and got[0] is not None, f"whatever is cut is signed by a fade {got}")
+                layout("question")
+
+                # keyboard up: the question, its options and the answer field take the chat's room
+                place = pg.locator("#lc-log").evaluate("(e) => e.scrollTop")
                 pg.set_viewport_size({"width": 390, "height": 480})
                 pg.locator("#lc-text").focus()
                 pg.wait_for_timeout(500)
-                got = pg.evaluate(pinned)
-                want(pg.locator("#lc-opts").is_hidden() and pg.locator("#lc-mini").count() == 1 and pg.locator("#lc-mini").is_visible(), "with the keyboard up the options are one line")
-                want(bool(got) and ASK in got["text"] and 40 <= got["log"] <= 110, f"the question takes the free height, a strip of chat stays {got}")
-                cutq = pg.evaluate(cut)[0]
-                want(bool(cutq) and cutq["ok"] and cutq["hidden"] == [False, True] and cutq["height"] >= 100, f"a long question scrolls inside itself, faded at the cut edge {cutq}")
-                want(pg.locator("#lc-pin").evaluate("(e) => getComputedStyle(e).borderRadius === '0px' && getComputedStyle(e).display === 'flex'"), "no other part of the page's styles reaches the pinned panel")
+                size = """() => { const p = document.getElementById('lc-pin'); return [p.scrollHeight, p.clientHeight, p.scrollHeight <= 2 * p.clientHeight && p.clientHeight >= 280]; }"""
+                want(pg.locator("#lc-log").is_hidden(), "the old chat is hidden")
+                got = pg.evaluate(size)
+                want(got[2], f"the block takes the room, and one short scroll reaches all of it {got}")
+                want(pg.evaluate("['lc-qs', 'lc-opts'].every((id) => { const e = document.getElementById(id); return !!e && e.scrollHeight <= e.clientHeight + 1; })"), "with one scroll, not scrolls inside scrolls")
+                pg.locator("#lc-pin").evaluate("(e) => e.scrollTop = 0")
+                pg.wait_for_timeout(200)
                 layout("question, keyboard up")
                 shot("small")
-                if pg.locator("#lc-qs").count():
-                    pg.locator("#lc-qs").evaluate("(e) => e.scrollTop = e.scrollHeight")
-                    pg.wait_for_timeout(300)
-                cutq = pg.evaluate(cut)[0]
-                want(bool(cutq) and cutq["ok"] and cutq["hidden"] == [True, False], f"scrolled to its end, the fade is at the top {cutq}")
-                if pg.locator("#lc-mini").count() and pg.locator("#lc-mini").is_visible():
-                    pg.locator("#lc-mini").click()
-                want(soon("document.getElementById('lc-opts').checkVisibility()", timeout=5000), "a tap on the line opens the options")
+                pg.locator("#lc-pin").evaluate("(e) => e.scrollTop = e.scrollHeight")
+                pg.wait_for_timeout(200)
+                want(pg.evaluate("""() => { const p = document.getElementById('lc-pin').getBoundingClientRect(), b = [...document.querySelectorAll('#lc-opts .qopt')].pop().getBoundingClientRect();
+                    return b.bottom <= p.bottom + 1 && b.top >= p.top; }"""), "scrolled to its end, the last option is whole")
+                other_btn = pg.locator("#lc-opts .qopt", has_text=OTHER)
+                if other_btn.count():
+                    other_btn.click()
+                want(soon("document.activeElement && document.activeElement.id === 'lc-ans'", timeout=3000), "Type another answer opens its own field and focuses it")
+                if pg.locator("#lc-ans").count() and pg.locator("#lc-ans").is_visible():
+                    pg.keyboard.type("half an answ")
+                    pg.locator("#lc-ans").scroll_into_view_if_needed()
+                    want(pg.locator("#lc-log").is_hidden() and pg.locator("#lc-ansgo").is_visible(), "the field and its Answer button are in the block")
+                    layout("answer field, keyboard up")
+                    pg.locator("#lc-ansx").click()
+                want(pg.locator("#lc-text").input_value() == "", "closing it leaves the message box as it was")
+                pg.locator("#lc-text").evaluate("(e) => e.blur()")
                 pg.set_viewport_size({"width": 390, "height": 844})
-                # what is typed now is the answer; a reload keeps it apart from the draft
-                pg.locator("#lc-text").fill("Edit the runner")
-                want(pg.locator("#lc-send").inner_text() == "Answer", "typed text reads as the answer")
+                pg.wait_for_timeout(300)
+                want(pg.locator("#lc-log").is_visible() and abs(pg.locator("#lc-log").evaluate("(e) => e.scrollTop") - place) < 40, "the keyboard gone, the chat is back where it was")
+
+                # a reload with the question open: the chat is back, the box as it was
+                pg.locator("#lc-text").fill("kept for later")
                 pg.reload(wait_until="load")
-                want(soon("!document.getElementById('lc').hidden && document.getElementById('lc').innerText.includes('Draft set aside')", timeout=15000)
-                     and pg.locator("#lc-text").input_value() == "Edit the runner", "after a reload the chat is open, the answer in the box and the draft still aside")
+                want(soon("!document.getElementById('lc').hidden && document.getElementById('lc').innerText.includes('Question for you')", timeout=15000)
+                     and pg.locator("#lc-text").input_value() == "kept for later", "after a reload the chat is open with the question and the box's text")
                 pg.go_back()
                 want(soon("document.getElementById('lc').hidden", timeout=5000), "Back closes the reopened chat")
                 open_chat()
                 has("Question for you")
-                pg.locator("#lc-send:not([disabled])").wait_for(timeout=30000)
-                pg.locator("#lc-send").click()
+                # a half-typed answer is dropped for a tapped option
+                pg.locator("#lc-opts .qopt:not([disabled])", has_text=OTHER).wait_for(timeout=30000)
+                pg.locator("#lc-opts .qopt", has_text=OTHER).click()
+                pg.locator("#lc-ans").fill("half an answ")
+                pg.locator("#lc-opts .qopt").first.click()
                 has("I will edit src/runner.py.")
-                want(pg.locator("#lc-opts").is_hidden(), "the options leave once answered")
-                want(soon("(t) => document.getElementById('lc-text').value === t", arg=DRAFT), f"the draft returns to the box: {pg.locator('#lc-text').input_value()!r}")
-                want("Draft set aside" not in pg.locator("#lc").inner_text(), "and the line goes")
+                done = pg.locator("#lc .ask.done").first
+                want(OPTIONS[0] in done.inner_text() and "half an answ" not in pg.locator("#lc").inner_text(), "the tapped option is the answer; the half-typed one is gone")
+                want(pg.locator("#lc-text").input_value() == "kept for later", "and the message box is unchanged")
+                want(done.locator("b").first.evaluate("(e) => { const p = document.createElement('i'); p.style.color = 'var(--queue)'; e.parentNode.appendChild(p); const q = getComputedStyle(p).color; p.remove(); return getComputedStyle(e).color !== q; }"), "the answered question has lost its amber")
+
+                # the second question, answered in its own field; the message box keeps its draft
+                has(ASK2)
+                pg.locator("#lc-log").evaluate("(e) => e.scrollTop = e.scrollHeight")
+                pg.locator("#lc-opts .qopt:not([disabled])", has_text=OTHER).wait_for(timeout=30000)
+                shot("question")
+                pg.locator("#lc-opts .qopt", has_text=OTHER).click()
+                want(pg.locator("#lc-ans").input_value() == "", "the field starts empty for a new question")
+                pg.locator("#lc-ans").fill("green, please")
+                layout("answer field")
+                shot("answerfield")
+                pg.locator("#lc-ansgo").click()
+                has("Blue it is.")
+                want(pg.locator("#lc-pin").is_hidden(), "the pinned block leaves once answered")
+                want(pg.locator("#lc .ask.done").count() == 2 and "green, please" in pg.locator("#lc .ask.done").last.inner_text(), "the typed answer is the answer")
+                want(pg.locator("#lc-text").input_value() == "kept for later", "answering leaves the message box as it was")
                 pg.locator("#lc-text").fill("")
-                done = pg.locator("#lc .ask.done")
-                want(done.count() == 1 and ASK in done.inner_text() and "Edit the runner" in done.inner_text(), "the answered question holds its answer")
-                want(done.count() == 1 and done.locator("b").first.evaluate("(e) => { const p = document.createElement('i'); p.style.color = 'var(--queue)'; e.parentNode.appendChild(p); const q = getComputedStyle(p).color; p.remove(); return getComputedStyle(e).color !== q; }"), "and has lost its amber")
 
                 # end session: menu, confirm, keep
                 pg.locator("#lc-log").evaluate("(e) => e.scrollTop = e.scrollHeight")
@@ -473,6 +515,8 @@ def main():
                 pg.locator("#lc-end").click()
                 pg.locator("#lc-doend").click()
                 has("This session has ended.")
+                said = pg.locator(f'.sh details[data-id="{me}"] > summary').first.inner_text()
+                want("ended" in said and "idle" not in said, f"the card says ended at once: {said[:200]!r}")
                 me_proc.wait(10)
                 want(pg.locator("#lc-text").is_disabled() and pg.locator("#lc-more").is_hidden(), "an ended session takes no more messages")
                 want(peer_proc.poll() is None, "the other session still runs")
@@ -516,11 +560,46 @@ def main():
                 want(pg.locator("#lc .said-m p").first.evaluate("(e) => getComputedStyle(e).direction") == "rtl", "Arabic text runs right to left")
                 layout("long name, Arabic")
                 shot("longname")
+
+                # frozen while it works: not responding, with nothing that moves; then killed: ended, and still there
+                inbox(third, "session-" + peer[:8], "go on")
+                pg.wait_for_function("(id) => ((window.__lastStatus || {}).agents || []).some((x) => x.id === id && x.status === 'busy')", arg=third, timeout=30000)
+                os.kill(other_proc.pid, signal.SIGSTOP)
+                pg.locator("#lc-close").click()
+                pg.wait_for_function("(id) => ((window.__lastStatus || {}).agents || []).some((x) => x.id === id && x.silent)", arg=third, timeout=60000)
+                pg.wait_for_timeout(2500)
+                card = pg.locator(f'.sh details[data-id="{third}"]').first
+                text = card.locator(":scope > summary").inner_text()
+                want("not responding" in text and card.locator(".sweep").count() == 0 and card.locator(".dot-b").count() == 0, f"a silent agent's card says so, with no progress bar: {text[:200]!r}")
+                pg.locator("#sh-x").click()
+                pg.locator('.tab[data-go="map"]').first.click()
+                pg.wait_for_timeout(2500)
+                got = pg.evaluate(tile, "A very long")
+                figure = pg.evaluate("(id) => [...document.querySelectorAll('#map-figs .mfig, #map-nodes .mfig')].map((f) => f.getAttribute('class')).filter((c) => /f-(working|think)/.test(c))", third)
+                want(bool(got) and "not responding" in got[0], f"its tile says not responding: {got}")
+                want(figure == [], f"and no figure works: {figure}")
+                shot("silent")
+                other_proc.kill()
+                other_proc.wait(10)
+                pg.wait_for_function("(id) => ((window.__lastStatus || {}).agents || []).some((x) => x.id === id && x.closed)", arg=third, timeout=30000)
+                pg.wait_for_timeout(2500)
+                got = pg.evaluate(tile, "A very long")
+                want(bool(got) and "ended" in got[0] and got[1] < 0.9, f"a killed agent stays on the Map as a dimmed ended tile: {got}")
+                shot("killed")
+                pg.evaluate("(id) => openSheet({ t: 'agent', id })", third)
+                want(soon("(id) => !!document.querySelector('.sh [data-lc=\"' + id + '\"]')", arg=third), "with its card and Chat button")
+                pg.locator("#sh-x").click()
+                # an ended one is not folded away as idle after its quarter of an hour
+                want(pg.evaluate("window.wsColors.isOld({ entrypoint: 'local-agent', closed: true, status: 'idle', status_since: 3600 }) === false"), "an ended local session stays on the Map while it is listed")
                 want(not errors, f"no JavaScript error: {errors}")
                 br.close()
         finally:
             gate.set()
             later.set()
+            stuck.set()
+            for q in procs:
+                if q.poll() is None:
+                    q.send_signal(signal.SIGCONT)
             for q in procs:
                 q.terminate()
             for q in procs:

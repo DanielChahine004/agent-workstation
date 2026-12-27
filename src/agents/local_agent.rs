@@ -400,6 +400,11 @@ fn turn(a: &Args, key: Option<&ApiKey>, state: &Path, s: &mut Session, messages:
             content.push(tool_use_block(&id, &name, input.as_ref().unwrap_or(&json!({}))));
             parsed.push((id, name, input));
         }
+        // a model may reuse its call ids: whatever is in the inbox before a question is shown cannot be its answer
+        if parsed.iter().any(|(_, name, _)| name == "AskUserQuestion") {
+            let early = s.inbox_read()?;
+            s.held.extend(early.iter().map(Line::shown));
+        }
         s.assistant(&a.model, content, &usage)?;
         messages.push(json!({"role": "assistant", "content": text, "tool_calls": if calls.is_empty() { Value::Null } else { json!(calls) }}));
         if calls.is_empty() {
@@ -515,6 +520,7 @@ mod tests {
                 let mut b = vec![0; len];
                 r.read_exact(&mut b).unwrap();
                 tx.send(serde_json::from_slice(&b).unwrap_or(Value::Null)).unwrap();
+                std::thread::sleep(Duration::from_millis(a["think_ms"].as_u64().unwrap_or(0))); // a model that takes its time
                 let body = match a.get("data") {
                     Some(_) => a.to_string(), // the model list
                     None => json!({"choices": [{"message": a}], "usage": {"prompt_tokens": 100, "completion_tokens": 7}}).to_string(),
@@ -703,4 +709,42 @@ mod tests {
             assert_eq!(v["model"], want);
         }
     }
+
+    #[test]
+    fn an_answer_left_over_from_an_earlier_question_with_the_same_id_does_not_answer_the_next() {
+        let d = crate::core::testutil::scratch("local_agent_reused_id");
+        let (cwd, home) = (d.join("proj"), provider::local_home(&d));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let ask = |q: &str| json!({"role": "assistant", "content": "", "tool_calls": [call("q1", "AskUserQuestion", json!({"question": q, "options": ["red"]}))]});
+        let mut second = ask("Second?");
+        second["think_ms"] = json!(3000);
+        let (url, rx) = stub(vec![ask("First?"), second, json!({"role": "assistant", "content": "done"})]);
+        let a = Args { name: "twice".into(), cwd, endpoint: url, model: "lfm".into(), task: "ask twice".into(), once: true, max_steps: 5 };
+        let h2 = d.clone();
+        let t = std::thread::spawn(move || run(&a, &h2));
+        let reg = home.join("sessions").join(format!("{}.json", std::process::id()));
+        let t0 = std::time::Instant::now();
+        let sid = loop {
+            let v: Option<Value> = std::fs::read_to_string(&reg).ok().and_then(|t| serde_json::from_str(&t).ok());
+            if let Some(v) = v.filter(|v| v["status"] == "waiting") {
+                break v["sessionId"].as_str().unwrap().to_string();
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "never asked");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let give = |text: &str| provider::deliver(&home, &sid, provider::DASHBOARD, provider::Inbox::Answer { question: "q1" }, text, crate::core::when::now()).unwrap();
+        // a tap on the first question, and a late second one while the model thinks about its next; then the second question's answer
+        give("one");
+        for _ in 0..2 {
+            rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        give("one again");
+        std::thread::sleep(Duration::from_millis(5000));
+        give("two");
+        let last = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let answers: Vec<&str> = last["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "tool").filter_map(|m| m["content"].as_str().filter(|c| c.starts_with("The user"))).collect();
+        assert_eq!(answers, ["The user answered: one", "The user answered: two"]);
+        t.join().unwrap().unwrap();
+    }
 }
+

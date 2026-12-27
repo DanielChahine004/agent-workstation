@@ -269,7 +269,10 @@ fn inbox(home: &Path, sid: &str, read: &mut Read, agents: &[Value]) -> Result<Ve
         let line = local_agent::Line::parse(&l).ok_or_else(|| Error::Other(format!("{}: a line is not a message: {l}", p.display())))?;
         let v: Value = serde_json::from_str(&l).map_err(|e| Error::Other(format!("{}: {e}", p.display())))?;
         if line.kind == "answer" {
-            for q in read.items.iter_mut().filter(|i| i["kind"] == "question" && i["id"].as_str() == line.question.as_deref() && i["answer"].is_null()) {
+            // a model may reuse its call ids: the answer is the last question's with its id that was asked before it, and no later one's
+            let t = v["t"].as_f64().ok_or_else(|| Error::Other(format!("{}: an answer with no time: {l}", p.display())))?;
+            let asked = |i: &&mut Value| i["kind"] == "question" && i["id"].as_str() == line.question.as_deref() && i["t"].as_f64().is_some_and(|q| q <= t + 1.0);
+            if let Some(q) = read.items.iter_mut().filter(asked).last().filter(|q| q["answer"].is_null()) {
                 q["answer"] = json!({"text": line.text, "taken": false});
             }
             continue;
@@ -387,6 +390,7 @@ fn end(app: &Arc<App>, home: &Path, sid: &str) -> Result<Ended> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    app.agents.mark_dirty();
     app.wake();
     Ok(Ended::Now(how))
 }
