@@ -2,8 +2,9 @@
 //!
 //! An allow-list: after every run (and before every launch) everything in the profile folder is deleted except `KEPT` (the cookie
 //! store, `Local State` for the key that opens it, and `Preferences`, which is cut to the helper's own keys). A link or junction found
-//! on the way down is never followed or deleted: it is an error. Before every launch, `Preferences` is set so that Chrome never starts
-//! the VPN client from an "always allow" pair, and never saves a password.
+//! on the way down is never followed or deleted: it is an error. Before every launch, `Preferences` is set with exactly one "allow"
+//! pair (the portal's origin and the client's scheme), so that Chrome opens the VPN client for the portal as when the user clicks and
+//! asks about nothing else, and never saves a password.
 use crate::json::{self, Json};
 use std::path::Path;
 
@@ -37,10 +38,9 @@ fn obj_at<'a>(parent: &'a mut Json, key: &str) -> Result<&'a mut Json, String> {
     }
 }
 
-/// Sets what every launch needs in `<profile>/Default/Preferences` (made if there is none): every "always allow" pair for a protocol
-/// is removed (with one, Chrome starts the program with no dialog), and no password is offered or saved. (`excluded_schemes` does
-/// nothing in Chrome 159: measured, so it is not set.)
-pub fn prepare(profile: &Path) -> Result<(), String> {
+/// Sets what every launch needs in `<profile>/Default/Preferences` (made if there is none): `protocol_handler.allowed_origin_protocol_pairs`
+/// is exactly `{ origin: { scheme: true } }` (every other pair is removed), and no password is offered or saved.
+pub fn prepare(profile: &Path, origin: &str, scheme: &str) -> Result<(), String> {
     let dir = profile.join("Default");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let file = dir.join("Preferences");
@@ -54,9 +54,7 @@ pub fn prepare(profile: &Path) -> Result<(), String> {
     }
     {
         let ph = obj_at(&mut root, "protocol_handler")?;
-        if let Json::Obj(kv) = ph {
-            kv.retain(|(k, _)| k != "allowed_origin_protocol_pairs");
-        }
+        set(ph, "allowed_origin_protocol_pairs", Json::Obj(vec![(origin.to_string(), Json::Obj(vec![(scheme.to_string(), Json::Bool(true))]))]))?;
     }
     set(&mut root, "credentials_enable_service", Json::Bool(false))?;
     set(obj_at(&mut root, "profile")?, "password_manager_enabled", Json::Bool(false))?;
@@ -237,34 +235,34 @@ mod tests {
     const SEEDED: &str = r#"{"protocol_handler":{"allowed_origin_protocol_pairs":{"http://127.0.0.1:1":{"f5-vpn":true},"https://x.test":{"other":true}},"excluded_schemes":{"mailto":false}},"credentials_enable_service":true,"profile":{"password_manager_enabled":true,"name":"keep"},"homepage":"keep"}"#;
 
     #[test]
-    fn preferences_block_the_scheme_forget_every_allow_and_turn_the_password_manager_off() {
+    fn preferences_hold_exactly_one_allow_pair_and_the_password_manager_is_off() {
         let d = scratch("prefs");
         std::fs::create_dir_all(d.join("Default")).unwrap();
         std::fs::write(d.join("Default").join("Preferences"), SEEDED).unwrap();
-        prepare(&d).unwrap();
+        prepare(&d, "https://portal.test", "f5-vpn").unwrap();
         let p = pref(&d);
         let ph = p.get("protocol_handler").unwrap();
-        assert!(ph.get("excluded_schemes").unwrap().get("f5-vpn").is_none(), "no excluded scheme is set: it does nothing in Chrome 159");
         assert_eq!(ph.get("excluded_schemes").unwrap().get("mailto").unwrap().as_bool(), Some(false), "other entries stay");
-        assert!(ph.get("allowed_origin_protocol_pairs").is_none(), "every allowed pair is gone, whatever its scheme");
+        // the seeded pairs (another origin, another scheme) are gone; the one pair is the portal's and the client's scheme
+        assert_eq!(ph.get("allowed_origin_protocol_pairs").unwrap().write(), r#"{"https://portal.test":{"f5-vpn":true}}"#);
         assert_eq!(p.get("credentials_enable_service").unwrap().as_bool(), Some(false));
         assert_eq!(p.get("profile").unwrap().get("password_manager_enabled").unwrap().as_bool(), Some(false));
         assert_eq!(p.get("profile").unwrap().get("name").unwrap().as_str(), Some("keep"));
         assert_eq!(p.get("homepage").unwrap().as_str(), Some("keep"));
         // again: the same
-        prepare(&d).unwrap();
+        prepare(&d, "https://portal.test", "f5-vpn").unwrap();
         assert_eq!(pref(&d), p);
     }
 
     #[test]
     fn a_new_profile_gets_the_preferences_and_a_damaged_file_is_an_error() {
         let d = scratch("new");
-        prepare(&d).unwrap();
+        prepare(&d, "https://portal.test", "f5-vpn").unwrap();
         assert!(pref(&d).get("protocol_handler").unwrap().get("excluded_schemes").is_none());
         std::fs::write(d.join("Default").join("Preferences"), "{not json").unwrap();
-        assert!(prepare(&d).unwrap_err().contains("cannot be read"));
+        assert!(prepare(&d, "https://portal.test", "f5-vpn").unwrap_err().contains("cannot be read"));
         std::fs::write(d.join("Default").join("Preferences"), "[1]").unwrap();
-        assert!(prepare(&d).unwrap_err().contains("not a JSON object"));
+        assert!(prepare(&d, "https://portal.test", "f5-vpn").unwrap_err().contains("not a JSON object"));
     }
 
     fn mk(d: &Path, rel: &str, body: &str) {

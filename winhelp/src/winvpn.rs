@@ -1,12 +1,12 @@
 //! Windows side of the VPN reconnect (`vpn.rs`): the run lock (a named mutex), the detached worker, Chrome with its DevTools pipe on fds 3
-//! and 4, ShellExecute. Win32 by extern declarations, no crates, as in `win.rs`.
+//! and 4, the client-process check, the live view's named pipe. Win32 by extern declarations, no crates, as in `win.rs`.
 //!
 //! Chrome's `--remote-debugging-pipe` reads its commands from C runtime file descriptor 3 and writes its answers to 4. Windows passes
 //! descriptors to a child in `STARTUPINFO.lpReserved2` (a count, one flag byte per descriptor, then one handle per descriptor), which
 //! `Command` cannot set, so Chrome is started with `CreateProcessW` here.
 use crate::cdp::{Cdp, CdpBrowser, ChromeProc};
 use crate::policy;
-use crate::vpn::{Checked, Config, Found, Mode, Opener, VpnPlatform};
+use crate::vpn::{Config, ViewLink, ViewPipes, VpnPlatform};
 use crate::{Mono, UnixSecs};
 use std::os::windows::io::FromRawHandle as _;
 use std::os::windows::process::CommandExt as _;
@@ -30,7 +30,6 @@ const STD_ERROR_HANDLE: u32 = -12i32 as u32;
 const FOPEN: u8 = 0x01;
 const FPIPE: u8 = 0x08;
 const FDEV: u8 = 0x40;
-const SW_SHOWNORMAL: i32 = 1;
 
 /// The name of the run lock. `WORKSTATION_HELPER_VPN_MUTEX` names another, for tests only, so a test never meets a real run.
 pub const MUTEX_NAME: &str = r"Local\AgentWorkstationVpn";
@@ -94,8 +93,7 @@ extern "system" {
     fn RegEnumValueW(key: Handle, index: u32, name: *mut u16, name_len: *mut u32, reserved: *mut u32, kind: *mut u32, data: *mut u8, data_len: *mut u32) -> i32;
 }
 
-/// HKEY_CLASSES_ROOT, sign-extended as Windows defines it.
-const HKEY_CLASSES_ROOT: Handle = 0x8000_0000u32 as i32 as Handle;
+/// Registry roots, sign-extended as Windows defines them.
 const HKEY_CURRENT_USER: Handle = 0x8000_0001u32 as i32 as Handle;
 const HKEY_LOCAL_MACHINE: Handle = 0x8000_0002u32 as i32 as Handle;
 const ERROR_NO_MORE_ITEMS: i32 = 259;
@@ -236,10 +234,41 @@ const ERROR_INVALID_PARAMETER: i32 = 87;
 const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_FILE_NOT_FOUND: i32 = 2;
 
-#[link(name = "shell32")]
+#[link(name = "kernel32")]
 extern "system" {
-    fn ShellExecuteW(hwnd: Handle, verb: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
+    fn GetProcessTimes(h: Handle, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+    fn CreateNamedPipeW(name: *const u16, open_mode: u32, pipe_mode: u32, max_instances: u32, out_size: u32, in_size: u32, default_timeout: u32, attrs: *const SecurityAttributes) -> Handle;
+    fn ConnectNamedPipe(h: Handle, overlapped: *mut core::ffi::c_void) -> i32;
+    fn DisconnectNamedPipe(h: Handle) -> i32;
+    fn PeekNamedPipe(h: Handle, buf: *mut u8, len: u32, read: *mut u32, avail: *mut u32, left: *mut u32) -> i32;
+    fn ReadFile(h: Handle, buf: *mut u8, len: u32, read: *mut u32, overlapped: *mut core::ffi::c_void) -> i32;
+    fn WriteFile(h: Handle, buf: *const u8, len: u32, written: *mut u32, overlapped: *mut core::ffi::c_void) -> i32;
+    fn GetCurrentProcess() -> Handle;
+    fn LocalFree(p: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+    fn FlushFileBuffers(h: Handle) -> i32;
 }
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
+    fn GetTokenInformation(token: Handle, class: u32, info: *mut u8, len: u32, ret_len: *mut u32) -> i32;
+    fn ConvertSidToStringSidW(sid: *const core::ffi::c_void, out: *mut *mut u16) -> i32;
+    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl: *const u16, revision: u32, out: *mut *mut core::ffi::c_void, size: *mut u32) -> i32;
+}
+
+const TOKEN_QUERY: u32 = 0x8;
+const TOKEN_USER_CLASS: u32 = 1;
+const PIPE_ACCESS_DUPLEX: u32 = 3;
+const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
+const PIPE_TYPE_BYTE_NOWAIT_LOCAL_ONLY: u32 = 0x1 | 0x8; // PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS (byte type and read mode are 0)
+const ERROR_PIPE_LISTENING: i32 = 536;
+const ERROR_PIPE_CONNECTED: i32 = 535;
+const ERROR_BROKEN_PIPE: i32 = 109;
+const ERROR_NO_DATA: i32 = 232;
+const PIPE_BUFFER: u32 = 4 << 20;
+/// FILETIME ticks (100 ns) from 1601 to 1970, and per second.
+const FILETIME_UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+const FILETIME_PER_SEC: u64 = 10_000_000;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -355,7 +384,8 @@ impl Default for WinVpn {
 
 impl WinVpn {
     pub fn new() -> WinVpn {
-        let mutex_name = std::env::var("WORKSTATION_HELPER_VPN_MUTEX").unwrap_or_else(|_| MUTEX_NAME.into()); // fallback: the variable is for tests; without it, the real lock's name
+        // the variable exists in a `test-pages` build only: a release helper has no switch that moves its lock or its channel
+        let mutex_name = if cfg!(feature = "test-pages") { std::env::var("WORKSTATION_HELPER_VPN_MUTEX").unwrap_or_else(|_| MUTEX_NAME.into()) } else { MUTEX_NAME.into() }; // fallback: no variable means the real lock's name
         WinVpn { origin: Instant::now(), lock: None, mutex_name }
     }
 
@@ -373,6 +403,7 @@ impl WinVpn {
 
 impl VpnPlatform for WinVpn {
     type B = CdpBrowser<WinChild>;
+    type L = WinLink;
 
     fn wall(&self) -> UnixSecs {
         crate::now()
@@ -410,29 +441,6 @@ impl VpnPlatform for WinVpn {
         Ok(code == STILL_ACTIVE)
     }
 
-    fn scheme_registered(&mut self, scheme: &str) -> Result<bool, String> {
-        // a URL scheme has a handler when HKEY_CLASSES_ROOT\<scheme> has a value "URL Protocol" (HKCU\Software\Classes is merged in)
-        let mut key: Handle = 0;
-        // SAFETY: NUL-ended name, a writable handle slot, closed below
-        let rc = unsafe { RegOpenKeyExW(HKEY_CLASSES_ROOT, wide(scheme).as_ptr(), 0, KEY_READ, &mut key) };
-        if rc == ERROR_FILE_NOT_FOUND {
-            return Ok(false);
-        }
-        if rc != 0 {
-            return Err(format!("cannot read the registry for the scheme {scheme} (Windows error {rc})"));
-        }
-        let mut len = 0u32;
-        // SAFETY: the key just opened; only the existence of the value is asked (no data buffer)
-        let rc = unsafe { RegQueryValueExW(key, wide("URL Protocol").as_ptr(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut len) };
-        // SAFETY: the key opened above
-        unsafe { RegCloseKey(key) };
-        match rc {
-            0 => Ok(true),
-            ERROR_FILE_NOT_FOUND => Ok(false),
-            rc => Err(format!("cannot read the URL Protocol value of the scheme {scheme} (Windows error {rc})")),
-        }
-    }
-
     fn try_run_lock(&mut self) -> Result<bool, String> {
         let (h, existed) = self.mutex(true)?;
         if existed {
@@ -460,32 +468,18 @@ impl VpnPlatform for WinVpn {
         }
     }
 
-    fn scheme_command(&mut self, scheme: &str) -> Result<Option<Found>, String> {
-        // the handler Windows uses: the user's choice (UserChoice's ProgId), else HKCU\Software\Classes, else HKCR; all read only
-        let uc = format!("Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\{scheme}\\UserChoice");
-        if let Some(prog) = reg_string(HKEY_CURRENT_USER, &uc, Some("ProgId"))? {
-            if let Some(command) = reg_string(HKEY_CLASSES_ROOT, &format!("{prog}\\shell\\open\\command"), None)? {
-                return Ok(Some(Found { command, source: "UserChoice" }));
-            }
-        }
-        if let Some(command) = reg_string(HKEY_CURRENT_USER, &format!("Software\\Classes\\{scheme}\\shell\\open\\command"), None)? {
-            return Ok(Some(Found { command, source: "HKCU" }));
-        }
-        Ok(reg_string(HKEY_CLASSES_ROOT, &format!("{scheme}\\shell\\open\\command"), None)?.map(|command| Found { command, source: "HKCR" }))
-    }
-
     fn policy_entries(&mut self) -> Result<Vec<policy::Entry>, String> {
         policy_entries_in(&policy_places())
     }
 
-    fn spawn_worker(&mut self, mode: Mode) -> Result<u32, String> {
+    fn spawn_worker(&mut self) -> Result<u32, String> {
         let exe = std::env::current_exe().map_err(|e| format!("cannot find the helper's own file: {e}"))?;
         // the worker must hold nothing of the caller's pipe, or the dashboard would wait for it to end
         for w in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
             no_inherit_std(w)?;
         }
         let child = std::process::Command::new(&exe)
-            .args(["vpn", if mode == Mode::Start { "run" } else { "run-inspect" }])
+            .args(["vpn", "run"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -502,9 +496,7 @@ impl VpnPlatform for WinVpn {
         args.push("--disk-cache-size=1".into());
         args.push("--media-cache-size=1".into());
         args.push("--disable-features=BackForwardCache".into());
-        if cfg.headless {
-            args.push("--headless=new".into());
-        }
+        args.push("--headless=new".into());
         // for the tests of review 3 only: Chrome's pop-up blocker would stop a page's `window.open`, which the run must be seen to refuse
         if cfg!(feature = "test-pages") && std::env::var_os("WORKSTATION_HELPER_TEST_ALLOW_POPUPS").is_some() {
             args.push("--disable-popup-blocking".into());
@@ -557,27 +549,250 @@ impl VpnPlatform for WinVpn {
         let input = unsafe { std::fs::File::from_raw_handle(from_chrome_r.0 as *mut core::ffi::c_void) };
         std::mem::forget(from_chrome_r);
         let pid = proc.pid;
-        let browser = CdpBrowser::connect(Cdp::new(input, out, &cfg.schemes()), proc, Duration::from_secs(left_secs))?;
+        let browser = CdpBrowser::connect(Cdp::new(input, out, &cfg.scheme), proc, Duration::from_secs(left_secs))?;
         Ok((browser, pid))
     }
 
-    fn check_cluster(&mut self) -> Result<Checked, String> {
-        Ok(Checked::NotChecked)
+    fn client_started_since(&mut self, exe: &str, since: UnixSecs) -> Result<bool, String> {
+        let want = exe.strip_suffix(".exe").or_else(|| exe.strip_suffix(".EXE")).unwrap_or(exe); // fallback: a name already without .exe is used as it is
+        for p in crate::win::processes()? {
+            if !p.name.eq_ignore_ascii_case(want) {
+                continue;
+            }
+            // a process that ended between the list and the question is no client
+            if process_start(p.pid)?.is_some_and(|started| started >= since) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn view_listen(&mut self) -> Result<WinLink, String> {
+        WinLink::listen(&self.pipe_name())
+    }
+
+    fn view_connect(&mut self) -> Result<ViewPipes, String> {
+        let name = self.pipe_name();
+        let f = std::fs::OpenOptions::new().read(true).write(true).open(&name).map_err(|e| format!("no run owns the live view's channel ({e})"))?;
+        let w = f.try_clone().map_err(|e| format!("cannot use the live view's channel: {e}"))?;
+        Ok((Box::new(std::io::BufReader::new(PollRead(f))), Box::new(w)))
     }
 }
 
-impl Opener for WinVpn {
-    fn open_handoff(&mut self, url: &str, limit: Duration) -> Result<(), String> {
-        // ShellExecute may wait on the handler (a dialog, a hung program): it runs on a thread, and its time is limited
-        let url = url.to_string();
-        let r = crate::vpn::within(limit, move || {
-            // SAFETY: NUL-ended strings; no window handle
-            unsafe { ShellExecuteW(0, wide("open").as_ptr(), wide(&url).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) }
-        });
-        match r {
-            None => Err(crate::vpn::OPEN_TIMEOUT.to_string()),
-            Some(r) if r <= 32 => Err(format!("ShellExecute could not open the VPN client's link (code {r})")), // the link itself is not named: it may hold a secret
-            Some(_) => Ok(()),
+/// When the process started, in Unix seconds; None if it has ended (or is not ours to ask).
+fn process_start(pid: u32) -> Result<Option<UnixSecs>, String> {
+    // SAFETY: a plain query; the handle opened is closed by Owned
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h == 0 {
+        return match std::io::Error::last_os_error().raw_os_error() {
+            Some(ERROR_INVALID_PARAMETER | ERROR_ACCESS_DENIED) => Ok(None),
+            _ => Err(format!("cannot ask about process {pid}: {}", std::io::Error::last_os_error())),
+        };
+    }
+    let h = Owned(h);
+    let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+    // SAFETY: a process handle just opened and four writable FILETIME-sized slots
+    if unsafe { GetProcessTimes(h.0, &mut c, &mut e, &mut k, &mut u) } == 0 {
+        return Err(format!("cannot read the start time of process {pid}: {}", std::io::Error::last_os_error()));
+    }
+    Ok(Some(((c.saturating_sub(FILETIME_UNIX_EPOCH)) / FILETIME_PER_SEC) as UnixSecs))
+}
+
+impl WinVpn {
+    /// The live view's pipe, named after the run lock so that a test's own lock name gives it its own pipe.
+    fn pipe_name(&self) -> String {
+        format!(r"\\.\pipe\{}-view", self.mutex_name.replace('\\', "_"))
+    }
+}
+
+/// The current user's SID as text, for the pipe's access list.
+fn user_sid_text() -> Result<String, String> {
+    let mut tok: Handle = 0;
+    // SAFETY: this process's own token, a writable handle slot, closed by Owned
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) } == 0 {
+        return Err(format!("cannot open the process token: {}", std::io::Error::last_os_error()));
+    }
+    let tok = Owned(tok);
+    let mut buf = vec![0u8; 512];
+    let mut len = 0u32;
+    // SAFETY: a token just opened, a buffer of the stated size, a writable length
+    if unsafe { GetTokenInformation(tok.0, TOKEN_USER_CLASS, buf.as_mut_ptr(), buf.len() as u32, &mut len) } == 0 {
+        return Err(format!("cannot read the user of the process token: {}", std::io::Error::last_os_error()));
+    }
+    // TOKEN_USER starts with a pointer to the SID
+    // SAFETY: the buffer holds a TOKEN_USER just written by the call above (its first field is the SID pointer)
+    let sid = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const *const core::ffi::c_void) };
+    let mut out: *mut u16 = std::ptr::null_mut();
+    // SAFETY: a SID inside the buffer; the string the call allocates is freed below
+    if unsafe { ConvertSidToStringSidW(sid, &mut out) } == 0 {
+        return Err(format!("cannot write the user's SID as text: {}", std::io::Error::last_os_error()));
+    }
+    // SAFETY: a NUL-ended string allocated by the call
+    let text = unsafe {
+        let mut n = 0;
+        while *out.add(n) != 0 {
+            n += 1;
+        }
+        let t = String::from_utf16_lossy(std::slice::from_raw_parts(out, n));
+        LocalFree(out as *mut core::ffi::c_void);
+        t
+    };
+    Ok(text)
+}
+
+/// The worker's side of the live view: a named pipe whose access list allows the current user only, one instance, local clients only.
+/// Lines are read by polling (the handle is never blocked on a read, so a write is never held up behind one).
+pub struct WinLink {
+    pipe: Owned,
+    connected: bool,
+    pending: Vec<u8>,
+}
+
+impl WinLink {
+    fn listen(name: &str) -> Result<WinLink, String> {
+        let sddl = format!("D:P(A;;GA;;;{})", user_sid_text()?);
+        let mut sd: *mut core::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: a NUL-ended descriptor string; the descriptor allocated is freed below
+        if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(&sddl).as_ptr(), 1, &mut sd, std::ptr::null_mut()) } == 0 {
+            return Err(format!("cannot build the channel's access list: {}", std::io::Error::last_os_error()));
+        }
+        let sa = SecurityAttributes { n_length: std::mem::size_of::<SecurityAttributes>() as u32, lp_security_descriptor: sd, b_inherit_handle: 0 };
+        // SAFETY: a NUL-ended name and attributes that live through the call; the first instance only, so no other process holds the name
+        let h = unsafe { CreateNamedPipeW(wide(name).as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE_NOWAIT_LOCAL_ONLY, 1, PIPE_BUFFER, PIPE_BUFFER, 0, &sa) };
+        let err = std::io::Error::last_os_error();
+        // SAFETY: allocated by the conversion above
+        unsafe { LocalFree(sd) };
+        if h == -1 {
+            return Err(format!("cannot create the live view's channel {name}: {err}"));
+        }
+        Ok(WinLink { pipe: Owned(h), connected: false, pending: Vec::new() })
+    }
+}
+
+impl ViewLink for WinLink {
+    fn connected(&mut self) -> Result<bool, String> {
+        if self.connected {
+            return Ok(true);
+        }
+        // SAFETY: the pipe this link owns; no overlapped structure (the pipe is in no-wait mode, so the call returns at once)
+        let ok = unsafe { ConnectNamedPipe(self.pipe.0, std::ptr::null_mut()) };
+        if ok != 0 {
+            self.connected = true;
+            return Ok(true);
+        }
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(ERROR_PIPE_CONNECTED) => {
+                self.connected = true;
+                Ok(true)
+            }
+            Some(ERROR_PIPE_LISTENING) => Ok(false),
+            Some(ERROR_NO_DATA) => {
+                // a client came and went before it was seen: let go and listen again
+                self.hang_up();
+                Ok(false)
+            }
+            _ => Err(format!("the live view's channel failed: {}", std::io::Error::last_os_error())),
+        }
+    }
+
+    fn read_line(&mut self) -> Result<Option<String>, String> {
+        loop {
+            if let Some(i) = self.pending.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = self.pending.drain(..=i).collect();
+                return String::from_utf8(line[..line.len() - 1].to_vec()).map(Some).map_err(|_| "the viewer sent text that is not UTF-8".to_string());
+            }
+            if self.pending.len() > crate::view::MAX_LINE {
+                return Err("the viewer sent a line that is too long".into());
+            }
+            let mut avail = 0u32;
+            // SAFETY: the pipe this link owns; only the number of waiting bytes is asked
+            if unsafe { PeekNamedPipe(self.pipe.0, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut avail, std::ptr::null_mut()) } == 0 {
+                return Err(format!("the viewer has gone: {}", std::io::Error::last_os_error()));
+            }
+            if avail == 0 {
+                return Ok(None);
+            }
+            let mut buf = vec![0u8; avail.min(8192) as usize];
+            let mut got = 0u32;
+            // SAFETY: a buffer of the stated size and a writable count; `avail` bytes are waiting, so the read returns at once
+            if unsafe { ReadFile(self.pipe.0, buf.as_mut_ptr(), buf.len() as u32, &mut got, std::ptr::null_mut()) } == 0 {
+                return Err(format!("the viewer has gone: {}", std::io::Error::last_os_error()));
+            }
+            self.pending.extend_from_slice(&buf[..got as usize]);
+        }
+    }
+
+    fn write_line(&mut self, line: &str) -> Result<(), String> {
+        let mut data = line.as_bytes().to_vec();
+        data.push(b'\n');
+        let mut done = 0usize;
+        let began = Instant::now();
+        while done < data.len() {
+            let mut n = 0u32;
+            // SAFETY: the pipe this link owns and a buffer of the stated size
+            let ok = unsafe { WriteFile(self.pipe.0, data[done..].as_ptr(), (data.len() - done) as u32, &mut n, std::ptr::null_mut()) };
+            if ok == 0 {
+                return Err(format!("the viewer has gone: {}", std::io::Error::last_os_error()));
+            }
+            done += n as usize;
+            if done < data.len() {
+                // the pipe's buffer is full: a viewer that does not read for a second is gone
+                if began.elapsed() > Duration::from_secs(1) {
+                    return Err("the viewer does not read".into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Ok(())
+    }
+
+    fn hang_up(&mut self) {
+        if self.connected {
+            // a disconnect throws away what the viewer has not read yet, and the last line (`closed`) must reach it: the flush waits until
+            // the viewer has read everything, for a second at most (a viewer that does not read is let go all the same)
+            let h = self.pipe.0;
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                // SAFETY: the pipe's handle, which the disconnect below (or the link's end) releases from this wait
+                unsafe { FlushFileBuffers(h) };
+                // fallback: nobody waits any more when the second has passed
+                let _ = tx.send(());
+            });
+            // fallback: a flush that does not finish in a second is given up on
+            let _ = rx.recv_timeout(Duration::from_secs(1));
+        }
+        // SAFETY: the pipe this link owns; the next client may connect after this
+        unsafe { DisconnectNamedPipe(self.pipe.0) };
+        self.connected = false;
+        self.pending.clear();
+    }
+}
+
+/// The viewer's reading end: reads only what is already there, waiting in short pauses, so that a write on the same handle is never
+/// held up behind a read.
+struct PollRead(std::fs::File);
+
+impl std::io::Read for PollRead {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::windows::io::AsRawHandle as _;
+        let h = self.0.as_raw_handle() as Handle;
+        loop {
+            let mut avail = 0u32;
+            // SAFETY: the pipe handle this reader owns; only the number of waiting bytes is asked
+            if unsafe { PeekNamedPipe(h, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut avail, std::ptr::null_mut()) } == 0 {
+                let e = std::io::Error::last_os_error();
+                return if e.raw_os_error() == Some(ERROR_BROKEN_PIPE) { Ok(0) } else { Err(e) };
+            }
+            if avail > 0 {
+                let n = (avail as usize).min(out.len());
+                let mut got = 0u32;
+                // SAFETY: a buffer of at least n bytes and a writable count; n bytes are waiting
+                if unsafe { ReadFile(h, out.as_mut_ptr(), n as u32, &mut got, std::ptr::null_mut()) } == 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                return Ok(got as usize);
+            }
+            std::thread::sleep(Duration::from_millis(15));
         }
     }
 }
@@ -611,7 +826,7 @@ mod tests {
         assert!(!std::process::Command::new("reg").args(["query", &key]).output().unwrap().status.success(), "the test key is gone");
         // no Chrome policy of this PC names a made-up scheme (read only)
         let held = WinVpn::new().policy_entries().unwrap();
-        assert!(!policy::judge(&held, &["winhelp-no-such-scheme"], &[]).unwrap());
+        assert_eq!(policy::judge(&held, &["winhelp-no-such-scheme"], &[]).unwrap(), policy::Judged::default());
     }
 
     /// Both forms Chrome reads on Windows (the policy's own subkey with numbered values, and one value of JSON), under `Chrome`, `Chromium`
@@ -643,11 +858,11 @@ mod tests {
             );
             // each place on its own judges as the policy documentation says
             let judge = |names: &[&str], schemes: &[&str], hosts: &[&str]| policy::judge(&policy_entries_in(&places(names)).unwrap(), schemes, &hosts.iter().map(|h| h.to_string()).collect::<Vec<_>>());
-            assert!(judge(&["Google\\Chrome"], &["f5-vpn-test"], &[]).unwrap(), "the JSON value names the scheme");
-            assert!(!judge(&["Google\\Chrome"], &["f5-other"], &["elsewhere.test"]).unwrap());
-            assert!(judge(&["Google\\Chrome"], &["f5-other"], &["vpn.test"]).unwrap(), "the numbered value is the configured host");
-            assert!(judge(&["Chromium\\Recommended"], &["f5-vpn-test"], &[]).unwrap(), "Recommended is read");
-            assert!(!judge(&["Chromium"], &["f5-vpn-test"], &["vpn.test"]).unwrap(), "no value under Chromium itself");
+            assert!(judge(&["Google\\Chrome"], &["f5-vpn-test"], &[]).unwrap().auto_allow, "the JSON value names the scheme");
+            assert!(!judge(&["Google\\Chrome"], &["f5-other"], &["elsewhere.test"]).unwrap().auto_allow);
+            assert!(judge(&["Google\\Chrome"], &["f5-other"], &["vpn.test"]).unwrap().auto_allow, "the numbered value is the configured host");
+            assert!(judge(&["Chromium\\Recommended"], &["f5-vpn-test"], &[]).unwrap().auto_allow, "Recommended is read");
+            assert!(!judge(&["Chromium"], &["f5-vpn-test"], &["vpn.test"]).unwrap().auto_allow, "no value under Chromium itself");
             // a value that is not text (a number) cannot be judged: an error
             reg(&[&key("Chromium\\URLAllowlist"), "/v", "1", "/t", "REG_DWORD", "/d", "1"]);
             let e = policy_entries_in(&places(&["Chromium"])).unwrap_err();
@@ -659,6 +874,7 @@ mod tests {
         assert!(!std::process::Command::new("reg").args(["query", &format!("HKCU\\{root}")]).output().unwrap().status.success(), "the test key is gone");
     }
 
+    #[cfg(feature = "test-pages")]
     #[test]
     fn the_run_lock_is_held_by_one_at_a_time() {
         std::env::set_var("WORKSTATION_HELPER_VPN_MUTEX", format!(r"Local\AgentWorkstationVpnTest{}", std::process::id()));
@@ -678,8 +894,92 @@ mod tests {
         let pid = c.id();
         c.wait().unwrap();
         assert!(!w.pid_alive(pid).unwrap(), "an ended process we started");
-        assert!(!w.scheme_registered("f5-vpn-test-never-registered").unwrap());
-        assert!(w.scheme_registered("http").unwrap());
+        // the client check: this test's own process by name, started after a time long ago, but not after the future
+        let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_string();
+        assert!(w.client_started_since(&me, 0).unwrap(), "a running process of that name started after 1970");
+        assert!(!w.client_started_since(&me, crate::now() + 3600).unwrap(), "none started in the future");
+        assert!(!w.client_started_since("winhelp-no-such-program.exe", 0).unwrap());
+    }
+
+    /// The pipe's access list as SDDL text, read from its own handle.
+    #[cfg(feature = "test-pages")]
+    fn pipe_sddl(link: &WinLink) -> String {
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn GetKernelObjectSecurity(h: Handle, info: u32, sd: *mut u8, len: u32, needed: *mut u32) -> i32;
+            fn ConvertSecurityDescriptorToStringSecurityDescriptorW(sd: *const u8, revision: u32, info: u32, out: *mut *mut u16, len: *mut u32) -> i32;
+        }
+        let mut buf = vec![0u8; 1024];
+        let mut needed = 0u32;
+        // SAFETY: the pipe handle of the link, a buffer of the stated size, a writable length
+        assert!(unsafe { GetKernelObjectSecurity(link.pipe.0, 4, buf.as_mut_ptr(), buf.len() as u32, &mut needed) } != 0, "{}", std::io::Error::last_os_error());
+        let mut out: *mut u16 = std::ptr::null_mut();
+        // SAFETY: a descriptor just read; the string allocated is freed below
+        assert!(unsafe { ConvertSecurityDescriptorToStringSecurityDescriptorW(buf.as_ptr(), 1, 4, &mut out, std::ptr::null_mut()) } != 0);
+        // SAFETY: a NUL-ended string allocated by the call
+        unsafe {
+            let mut n = 0;
+            while *out.add(n) != 0 {
+                n += 1;
+            }
+            let t = String::from_utf16_lossy(std::slice::from_raw_parts(out, n));
+            LocalFree(out as *mut core::ffi::c_void);
+            t
+        }
+    }
+
+    /// The live view's pipe: one instance, the current user only, lines both ways at once, a viewer that leaves lets the next one in.
+    #[cfg(feature = "test-pages")]
+    #[test]
+    fn the_view_pipe_is_one_user_one_instance_and_carries_lines_both_ways() {
+        use std::io::{BufRead as _, Write as _};
+        std::env::set_var("WORKSTATION_HELPER_VPN_MUTEX", format!(r"Local\AgentWorkstationVpnPipeTest{}", std::process::id()));
+        let mut a = WinVpn::new();
+        let name = a.pipe_name();
+        let mut link = a.view_listen().unwrap();
+        assert!(WinLink::listen(&name).is_err(), "a second listener on the same name is refused");
+        assert!(!link.connected().unwrap(), "no viewer yet");
+        // the access list: the current user only
+        let sddl = pipe_sddl(&link);
+        let sid = user_sid_text().unwrap();
+        assert!(sddl.starts_with("D:P"), "protected, no inherited entries: {sddl}");
+        assert!(sddl.contains(&format!(";;;{sid})")), "{sddl}");
+        assert_eq!(sddl.matches("(A;").count(), 1, "one access entry only: {sddl}");
+        for broad in [";;;WD)", ";;;BU)", ";;;AU)", ";;;AN)"] {
+            assert!(!sddl.contains(broad), "{broad} in {sddl}");
+        }
+        let (mut from_w, mut to_w) = a.view_connect().unwrap();
+        for _ in 0..50 {
+            if link.connected().unwrap() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(link.connected().unwrap());
+        // both ways at once: the viewer blocks reading while another thread writes
+        let reader = std::thread::spawn(move || {
+            let mut l = String::new();
+            from_w.read_line(&mut l).unwrap();
+            l
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        to_w.write_all(b"{\"close\":true}\n").unwrap();
+        let mut got = None;
+        for _ in 0..100 {
+            if let Some(l) = link.read_line().unwrap() {
+                got = Some(l);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(got.as_deref(), Some("{\"close\":true}"), "a write was not held up behind the viewer's read");
+        link.write_line("{\"frame\":\"A\",\"w\":1,\"h\":1}").unwrap();
+        assert_eq!(reader.join().unwrap(), "{\"frame\":\"A\",\"w\":1,\"h\":1}\n");
+        // a viewer that goes: reading says so; the next one may connect
+        drop((to_w, ));
+        link.hang_up();
+        assert!(!link.connected().unwrap());
+        let (_r2, _w2) = a.view_connect().unwrap();
     }
 
     #[test]

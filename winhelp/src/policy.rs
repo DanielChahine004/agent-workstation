@@ -1,4 +1,5 @@
-//! Chrome policies that would start the VPN client without the helper, judged from what the registry holds.
+//! Chrome policies that would block the VPN client's link or start it without Chrome's own say, judged from what the registry holds.
+//! Only a warning in `vpn status` now: Chrome itself decides the launch, so the helper does not refuse a run over a policy.
 //!
 //! Chrome on Windows reads a policy from `Software\Policies\Google\Chrome` or `Software\Policies\Chromium` (HKLM or HKCU), and a
 //! recommended one from the `Recommended` key below it. A list policy is either a subkey of numbered values (`URLAllowlist\1`) or one
@@ -7,8 +8,29 @@
 
 use crate::json::{self, Json};
 
-/// The policies that can start a program for a link without Chrome's own dialog.
-pub const POLICIES: [&str; 2] = ["AutoLaunchProtocolsFromOrigins", "URLAllowlist"];
+/// The policies that can block a link, or start a program for it without Chrome's own dialog.
+pub const POLICIES: [&str; 3] = ["AutoLaunchProtocolsFromOrigins", "URLAllowlist", "URLBlocklist"];
+
+/// What the policies do to the client's link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Judged {
+    /// A policy lets pages start the client with no dialog (AutoLaunchProtocolsFromOrigins, or a URLAllowlist entry).
+    pub auto_allow: bool,
+    /// URLBlocklist has an entry for the scheme, a configured host or everything.
+    pub block: bool,
+}
+
+impl Judged {
+    /// The text `vpn status` shows, if any policy matters. Fixed words: never a pattern or value of the registry.
+    pub fn warning(self) -> Option<&'static str> {
+        match (self.auto_allow, self.block) {
+            (false, false) => None,
+            (true, false) => Some("a Chrome policy lets pages open the VPN client without asking"),
+            (false, true) => Some("a Chrome policy may block the VPN client's link or the VPN page"),
+            (true, true) => Some("Chrome policies both block and auto-allow the VPN client's link; the outcome is Chrome's"),
+        }
+    }
+}
 
 /// Where a value was held.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +62,7 @@ fn host_of(p: &str) -> String {
     h.trim_start_matches("*.").trim_start_matches('.').to_ascii_lowercase()
 }
 
-/// Whether a URLAllowlist pattern covers a listed scheme or a configured host.
+/// Whether a URLAllowlist or URLBlocklist pattern covers a listed scheme or a configured host.
 fn pattern_matches(pattern: &str, schemes: &[&str], hosts: &[String]) -> bool {
     let p = pattern.trim().to_ascii_lowercase();
     if p == "*" {
@@ -56,10 +78,11 @@ fn pattern_matches(pattern: &str, schemes: &[&str], hosts: &[String]) -> bool {
     !h.is_empty() && hosts.iter().any(|c| *c == h || c.ends_with(&format!(".{h}")))
 }
 
-/// Whether the values make Chrome start the client by itself: AutoLaunchProtocolsFromOrigins names a listed scheme, or URLAllowlist
-/// holds a pattern for a listed scheme or a configured host (`hosts`, lower case). A value that cannot be read is an error, never a pass.
-pub fn judge(entries: &[Entry], schemes: &[&str], hosts: &[String]) -> Result<bool, String> {
-    let mut hit = false;
+/// What the values do: `auto_allow` when AutoLaunchProtocolsFromOrigins names a listed scheme or URLAllowlist holds a pattern for a
+/// listed scheme or a configured host (`hosts`, lower case); `block` when URLBlocklist does. A value that cannot be read is an error,
+/// never a pass.
+pub fn judge(entries: &[Entry], schemes: &[&str], hosts: &[String]) -> Result<Judged, String> {
+    let mut hit = Judged::default();
     for e in entries {
         match e.policy.as_str() {
             "AutoLaunchProtocolsFromOrigins" => {
@@ -72,11 +95,11 @@ pub fn judge(entries: &[Entry], schemes: &[&str], hosts: &[String]) -> Result<bo
                 for d in dicts {
                     let proto = d.get("protocol").and_then(Json::as_str).ok_or_else(|| unreadable(e))?;
                     if schemes.iter().any(|s| s.eq_ignore_ascii_case(proto.trim_end_matches(':'))) {
-                        hit = true;
+                        hit.auto_allow = true;
                     }
                 }
             }
-            "URLAllowlist" => {
+            "URLAllowlist" | "URLBlocklist" => {
                 let patterns: Vec<String> = match e.form {
                     Form::Numbered => vec![e.text.clone()],
                     Form::One => match json::parse(&e.text).map_err(|_| unreadable(e))? {
@@ -85,7 +108,11 @@ pub fn judge(entries: &[Entry], schemes: &[&str], hosts: &[String]) -> Result<bo
                     },
                 };
                 if patterns.iter().any(|p| pattern_matches(p, schemes, hosts)) {
-                    hit = true;
+                    if e.policy == "URLBlocklist" {
+                        hit.block = true;
+                    } else {
+                        hit.auto_allow = true;
+                    }
                 }
             }
             _ => return Err(unreadable(e)),
@@ -111,16 +138,16 @@ mod tests {
     #[test]
     fn auto_launch_json_naming_any_listed_scheme_is_a_hit_in_both_forms() {
         let one = r#"[{"allowed_origins":["*"],"protocol":"zoommtg"},{"allowed_origins":["https://a.test"],"protocol":"F5-EPI"}]"#;
-        assert!(judge(&[e("AutoLaunchProtocolsFromOrigins", Form::One, one)], &S, &hosts()).unwrap());
+        assert!(judge(&[e("AutoLaunchProtocolsFromOrigins", Form::One, one)], &S, &hosts()).unwrap().auto_allow);
         let one_clean = r#"[{"allowed_origins":["*"],"protocol":"zoommtg"}]"#;
-        assert!(!judge(&[e("AutoLaunchProtocolsFromOrigins", Form::One, one_clean)], &S, &hosts()).unwrap());
+        assert_eq!(judge(&[e("AutoLaunchProtocolsFromOrigins", Form::One, one_clean)], &S, &hosts()).unwrap(), Judged::default());
         let numbered = r#"{"allowed_origins":["*"],"protocol":"f5-vpn"}"#;
-        assert!(judge(&[e("AutoLaunchProtocolsFromOrigins", Form::Numbered, numbered)], &S, &hosts()).unwrap());
+        assert!(judge(&[e("AutoLaunchProtocolsFromOrigins", Form::Numbered, numbered)], &S, &hosts()).unwrap().auto_allow);
     }
 
     #[test]
     fn url_allowlist_patterns_for_a_scheme_or_a_configured_host_are_a_hit() {
-        let hit = |pat: &str| judge(&[e("URLAllowlist", Form::Numbered, pat)], &S, &hosts()).unwrap();
+        let hit = |pat: &str| judge(&[e("URLAllowlist", Form::Numbered, pat)], &S, &hosts()).unwrap().auto_allow;
         assert!(hit("f5-vpn://*"));
         assert!(hit("f5-epi:"));
         assert!(hit("vpn.test"), "a host-only entry counts");
@@ -133,8 +160,8 @@ mod tests {
         assert!(!hit("notvpn.test"), "a host that only ends with the same letters is another host");
         assert!(!hit("other-scheme://x"));
         let one = r#"["example.org","vpn.test"]"#;
-        assert!(judge(&[e("URLAllowlist", Form::One, one)], &S, &hosts()).unwrap());
-        assert!(!judge(&[e("URLAllowlist", Form::One, r#"["example.org"]"#)], &S, &hosts()).unwrap());
+        assert!(judge(&[e("URLAllowlist", Form::One, one)], &S, &hosts()).unwrap().auto_allow);
+        assert!(!judge(&[e("URLAllowlist", Form::One, r#"["example.org"]"#)], &S, &hosts()).unwrap().auto_allow);
     }
 
     #[test]
@@ -156,6 +183,23 @@ mod tests {
 
     #[test]
     fn nothing_held_is_no_hit() {
-        assert!(!judge(&[], &S, &hosts()).unwrap());
+        assert_eq!(judge(&[], &S, &hosts()).unwrap(), Judged::default());
+        assert_eq!(Judged::default().warning(), None);
+    }
+
+    /// A blocklist entry for the scheme, a configured host or everything blocks; an allowlist one auto-allows: each its own warning.
+    #[test]
+    fn a_blocklist_entry_is_a_block_and_the_warnings_differ() {
+        let b = |pat: &str| judge(&[e("URLBlocklist", Form::Numbered, pat)], &S, &hosts()).unwrap();
+        assert!(b("f5-vpn://*").block && !b("f5-vpn://*").auto_allow);
+        assert!(b("*").block);
+        assert!(b("vpn.test").block);
+        assert!(!b("example.org").block);
+        assert!(judge(&[e("URLBlocklist", Form::One, r#"["f5-epi:"]"#)], &S, &hosts()).unwrap().block);
+        assert!(judge(&[e("URLBlocklist", Form::One, "x")], &S, &hosts()).is_err(), "unreadable is an error, never a pass");
+        let both = Judged { auto_allow: true, block: true };
+        let w = [Judged { auto_allow: true, block: false }.warning(), Judged { auto_allow: false, block: true }.warning(), both.warning()];
+        assert!(w.iter().all(Option::is_some));
+        assert!(w[0] != w[1] && w[1] != w[2] && w[0] != w[2]);
     }
 }

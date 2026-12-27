@@ -19,13 +19,12 @@ pub mod helper;
 pub mod http;
 pub mod json;
 pub mod page;
-pub mod pattern;
 pub mod policy;
 pub mod profile;
 pub mod record;
 pub mod serve;
-pub mod shape;
 pub mod token;
+pub mod view;
 pub mod vpn;
 #[cfg(windows)]
 pub mod win;

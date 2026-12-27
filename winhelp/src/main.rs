@@ -7,7 +7,7 @@
 //! folder or lock); 4 `--wsl-check` found a reason the helper cannot tell whether Linux runs. None of them changes anything for Linux: the helper is not in the path that keeps it running.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-const USAGE: &str = "usage: workstation-helper [--port N] [--data DIR] | --version | --wsl-check | vpn start --token HEX | vpn status";
+const USAGE: &str = "usage: workstation-helper [--port N] [--data DIR] | --version | --wsl-check | vpn start --token HEX | vpn status | vpn view --token HEX";
 
 struct Args {
     port: u16,
@@ -124,12 +124,12 @@ fn run(a: Args) -> i32 {
     0
 }
 
-/// `vpn start --token HEX | inspect --token HEX | status | run | run-inspect`: the VPN reconnect (vpn.rs; README, "VPN reconnect"). Prints one status line.
+/// `vpn start --token HEX | view --token HEX | status | run`: the VPN reconnect (vpn.rs; README, "VPN reconnect"). Prints one status line.
 /// Exit codes: 0 done (also a run already going); 1 `status` cannot read the state or last-start file, open the record, check the worker or take the lock; 2 bad arguments, or not Windows; 3 the token was
 /// refused; 4 too soon after the last start; 5 any other failure. `run` is the detached worker `start` begins; it is not for typing.
 fn vpn_main(args: &[String]) -> i32 {
     use workstation_helper::vpn;
-    let usage = "usage: workstation-helper vpn start --token HEX | vpn inspect --token HEX | vpn status";
+    let usage = "usage: workstation-helper vpn start --token HEX | vpn view --token HEX | vpn status";
     let dirs = match vpn::Dirs::from_env() {
         Ok(d) => d,
         Err(e) => {
@@ -148,10 +148,9 @@ fn vpn_main(args: &[String]) -> i32 {
                 1
             }
         },
-        ["start", "--token", t] => vpn_start(&dirs, t, false),
-        ["inspect", "--token", t] => vpn_start(&dirs, t, true),
-        ["run"] => vpn_run(&dirs, false),
-        ["run-inspect"] => vpn_run(&dirs, true),
+        ["start", "--token", t] => vpn_start(&dirs, t),
+        ["view", "--token", t] => vpn_view(&dirs, t),
+        ["run"] => vpn_run(&dirs),
         _ => {
             eprintln!("workstation-helper vpn: {usage}");
             2
@@ -172,33 +171,60 @@ fn vpn_status(dirs: &workstation_helper::vpn::Dirs) -> Result<workstation_helper
 }
 
 #[cfg(not(windows))]
-fn vpn_start(_: &workstation_helper::vpn::Dirs, _: &str, _: bool) -> i32 {
+fn vpn_start(_: &workstation_helper::vpn::Dirs, _: &str) -> i32 {
     eprintln!("workstation-helper vpn: start runs on Windows only");
     2
 }
 
 #[cfg(not(windows))]
-fn vpn_run(_: &workstation_helper::vpn::Dirs, _: bool) -> i32 {
+fn vpn_view(_: &workstation_helper::vpn::Dirs, _: &str) -> i32 {
+    eprintln!("workstation-helper vpn: view runs on Windows only");
+    2
+}
+
+#[cfg(not(windows))]
+fn vpn_run(_: &workstation_helper::vpn::Dirs) -> i32 {
     eprintln!("workstation-helper vpn: run runs on Windows only");
     2
 }
 
 #[cfg(windows)]
-fn vpn_start(dirs: &workstation_helper::vpn::Dirs, token: &str, inspect: bool) -> i32 {
+fn vpn_start(dirs: &workstation_helper::vpn::Dirs, token: &str) -> i32 {
     use workstation_helper::{vpn, winvpn::WinVpn};
-    let o = if inspect { vpn::inspect(&mut WinVpn::new(), dirs, token) } else { vpn::start(&mut WinVpn::new(), dirs, token) };
+    let o = vpn::start(&mut WinVpn::new(), dirs, token);
     println!("{}", o.status.line());
     o.code
 }
 
+/// `vpn view --token HEX`: the live view's viewer process. Lines from the run's page go to stdout, lines from stdin go to the run; it keeps
+/// nothing. A panic here prints no payload (it could hold what was typed).
 #[cfg(windows)]
-fn vpn_run(dirs: &workstation_helper::vpn::Dirs, inspect: bool) -> i32 {
+fn vpn_view(dirs: &workstation_helper::vpn::Dirs, token: &str) -> i32 {
+    use workstation_helper::{vpn, winvpn::WinVpn};
+    workstation_helper::view::install_panic_hook(true);
+    match vpn::view(&mut WinVpn::new(), dirs, token, std::io::BufReader::new(std::io::stdin()), std::io::stdout()) {
+        Ok(_) => 0,
+        Err((code, e)) => {
+            eprintln!("workstation-helper vpn view: {e}");
+            code
+        }
+    }
+}
+
+#[cfg(windows)]
+fn vpn_run(dirs: &workstation_helper::vpn::Dirs) -> i32 {
     use workstation_helper::{now, vpn, winvpn::WinVpn};
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if inspect { vpn::worker_inspect(&mut WinVpn::new(), dirs) } else { vpn::worker(&mut WinVpn::new(), dirs) }));
+    workstation_helper::view::install_panic_hook(false);
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vpn::worker(&mut WinVpn::new(), dirs)));
     match ran {
         Ok(c) => c,
         Err(p) => {
-            let why = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "unknown".into()); // fallback: a panic payload that is not text is named unknown
+            // while a live view is open the payload is not read: it could hold what was typed
+            let why = if workstation_helper::view::VIEW_OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+                "details withheld while a live view was open".to_string()
+            } else {
+                p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "unknown".into()) // fallback: a panic payload that is not text is named unknown
+            };
             if let Err(e) = vpn::record_panic(dirs, now(), &why) {
                 eprintln!("workstation-helper vpn run: {e}");
             }

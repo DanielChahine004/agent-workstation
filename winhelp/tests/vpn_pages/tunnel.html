@@ -1,82 +1,44 @@
 <!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Test VPN portal</title></head>
-<body>
-<h1>Test VPN portal (local stand-in)</h1>
+<body style="margin:0">
+<h1 style="margin:0">Test VPN portal (local stand-in)</h1>
 <p id="step">Choose a resource.</p>
-<button id="t" onclick="tunnel()">Student VPN Tunnel</button>
+<form id="login" hidden onsubmit="return login()"><input id="pw" type="password" style="position:fixed;left:10px;top:60px;width:300px;height:40px;font-size:24px"></form>
+<button id="t" onclick="tunnel()" hidden>Student VPN Tunnel</button>
 <div id="start" hidden><button onclick="go()">Start</button></div>
 <script>
-// The query says which hostile behaviour this stand-in shows (tests/vpn_chrome.rs). None: a well-behaved portal.
+// The query says which stand-in this is (tests/vpn_chrome.rs). None: a well-behaved portal.
 const m = location.search.slice(1);
-document.cookie = 'sess=COOKIESECRET';
-if (m === 'leak') Array.prototype.find = function () { throw new Error('PAGETEXT ' + document.cookie + ' f5-vpn-test://vpn.test/?token=LINKSECRET'); };
-if (m === 'flood') setInterval(() => history.pushState(0, '', '?flood#' + Math.random() + 'A'.repeat(1500000)), 50);
-if (m === 'prepop') window.open('http://127.0.0.2:{{PORT}}/popself.html');
-if (m === 'fixedpw') document.body.insertAdjacentHTML('beforeend', '<input type=password style="position:fixed;top:0;left:0">');
-if (m === 'samepw') document.body.insertAdjacentHTML('beforeend', '<iframe srcdoc="<input type=password>"></iframe>');
-if (m === 'upperpw') document.body.insertAdjacentHTML('beforeend', '<input type="PASSWORD">');
-if (m === 'autopw') document.body.insertAdjacentHTML('beforeend', '<input type="text" autocomplete="current-password">');
-if (m === 'shadowpw') { const d = document.createElement('div'); document.body.append(d); d.attachShadow({ mode: 'open' }).innerHTML = '<input type=password>'; }
-const LINK = 'f5-vpn-test://vpn.test/?server=vpn.test&token=abc';
-if (m === 'xgone2') setTimeout(() => { location.href = LINK; }, 400);
-// a page that asks for the link by one route, 1.5 s after it loads, with a password field so the run stops and Chrome is left alone
-const ROUTE = {
-  href: () => { location.href = LINK; },
-  r302: () => { location.href = '/to302.html'; },
-  meta: () => { const e = document.createElement('meta'); e.httpEquiv = 'refresh'; e.content = '0;url=' + LINK; document.head.append(e); },
-  click: () => { const a = document.createElement('a'); a.href = LINK; document.body.append(a); a.click(); },
-  open: () => { window.open(LINK); },
-  iframe: () => { const f = document.createElement('iframe'); f.src = LINK; document.body.append(f); },
-  form: () => { const f = document.createElement('form'); f.method = 'post'; f.action = LINK; document.body.append(f); f.submit(); },
-};
-if (m.startsWith('ask-')) { document.body.insertAdjacentHTML('beforeend', '<input type=password>'); setTimeout(ROUTE[m.slice(4)], 1500); }
-if (m.startsWith('early-')) ROUTE[m.slice(6)]();
-if (m === 'pwlink') { document.body.insertAdjacentHTML('beforeend', '<input type=password>'); setTimeout(() => { location.href = LINK; }, 1500); }
-// a sign-in origin with a password field is waited on; the page comes back after 4 s with the second button shown
-if (location.hash === '#back') document.getElementById('start').hidden = false;
+function rep(q) { new Image().src = '/report.html?' + q + '&r=' + Math.random(); }
+rep('loaded=' + m + '&vw=' + innerWidth + '&vh=' + innerHeight + '&origin=' + encodeURIComponent(location.origin));
+if (m === 'pw') {
+  document.getElementById('login').hidden = false;
+} else {
+  document.getElementById('t').hidden = false;
+}
+// The password is checked for its shape only; the test never sends its text anywhere.
+function login() {
+  const v = document.getElementById('pw').value;
+  rep(v.startsWith('PW-MARK') ? 'pw=ok&len=' + v.length : 'pw=bad');
+  document.getElementById('login').remove();
+  document.getElementById('t').hidden = false;
+  return false;
+}
 function tunnel() {
+  rep('clicked1');
   document.getElementById('step').textContent = 'Tunnel chosen.';
-  // after button 1 the page goes to another origin (localhost): 'leave' for good, 'tosignin' to a page with nothing on it
-  if (m === 'signinpw') { setTimeout(() => location.href = 'http://localhost:{{PORT}}/signback.html', 300); return; }
-  if (m === 'leave' || m === 'tosignin') { setTimeout(() => location.href = 'http://localhost:{{PORT}}/plain.html', 300); return; }
   setTimeout(() => document.getElementById('start').hidden = false, 800);
 }
-// A real portal hands off to the VPN client by a link like this one; the stand-in's scheme is the test's own.
 function go() {
-  document.getElementById('step').textContent = 'Starting.';
-  if (m === 'quote') location.href = 'f5-vpn-test:x" /injected "arg two';
-  else if (m === 'host') location.href = 'f5-vpn-test://attacker.example/?server=attacker.example&x=a" b';
-  else if (m === 'iframe') { const f = document.createElement('iframe'); f.src = 'http://localhost:{{PORT}}/inner.html'; document.body.append(f); }
-  else if (m === 'key') location.href = 'f5-vpn-test://vpn.test/?server=vpn.test&evil=1';
-  else if (m === 'serverhost') location.href = 'f5-vpn-test://vpn.test/?server=attacker.example&token=abc';
-  else if (m === 'pct') location.href = 'f5-vpn-test://vpn.test/?server=vpn.test&token=a%22b';
-  else if (m === 'pathpct') location.href = 'f5-vpn-test://vpn.test/a%20b?server=vpn.test';
-  else if (m === 'raceback') location.href = 'http://localhost:{{PORT}}/evilrace.html';
-  else if (m === 'r302') location.href = '/to302.html';
-  else if (m === 'popevil') window.open('http://127.0.0.2:{{PORT}}/popself.html');
-  else if (m === 'evilround') location.href = 'http://127.0.0.2:{{PORT}}/rtrip.html';
-  else if (m === 'blank') location.href = 'about:blank';
-  else if (m === 'blob') location.href = URL.createObjectURL(new Blob(['<script>location.href = "f5-vpn-test://vpn.test/?server=vpn.test&token=abc"<\/script>'], { type: 'text/html' }));
-  else if (m === 'chain') location.href = '/chain.html';
-  else if (m === 'xframe' || m === 'sameframe') {
+  rep('clicked2');
+  if (m === 'frame') {
+    // the request for the client comes from a frame on another origin: Chrome's allow pair is for the portal's origin only
     const f = document.createElement('iframe');
-    f.src = m === 'xframe' ? 'http://127.0.0.2:{{PORT}}/plain.html' : '/plain.html';
+    f.src = 'http://127.0.0.2:' + location.port + '/launch.html';
     document.body.append(f);
-    setTimeout(() => { location.href = 'f5-vpn-test://vpn.test/?server=vpn.test&token=abc'; }, 700);
+  } else {
+    location.href = 'f5-vpn-test://vpn.test/?from=portal';
   }
-  else if (m === 'flood1ms') { let i = 0; setInterval(() => { const a = document.createElement('a'); a.href = 'f5-vpn-test://vpn.test/?server=vpn.test&token=' + (i++).toString(16); a.click(); }, 1); }
-  else if (m === 'xgone' || m === 'removed' || m === 'bigframe') {
-    const f = document.createElement('iframe');
-    f.src = 'http://127.0.0.2:{{PORT}}/plain.html' + (m === 'bigframe' ? '#' + 'A'.repeat(300000) : '');
-    document.body.append(f);
-    if (m === 'xgone') setTimeout(() => { location.href = '/tunnel.html?xgone2'; }, 700);
-    if (m === 'removed') { setTimeout(() => f.remove(), 600); setTimeout(() => { location.href = LINK; }, 1400); }
-    if (m === 'bigframe') setTimeout(() => { location.href = LINK; }, 900);
-  }
-  else if (m === 'secret') { const S = 'SECRETx7Q9' + 'abcdefghijklmnopqrstuZ'; location.href = 'f5-vpn-test://vpn.test/' + S + '/go?' + S + '=1&session=' + S + '&server=vpn.test&n=42'; } // built here so the page's own text does not hold the secret
-  else if (m === 'uq') location.href = 'f5-vpn-test-uq://vpn.test/?server=vpn.test&token=abc';
-  else if (m === 'popup') window.open('f5-vpn-test://vpn.test/?server=vpn.test&token=popup');
-  else location.href = 'f5-vpn-test://vpn.test/?server=vpn.test&token=abc';
 }
 </script>
 </body></html>
