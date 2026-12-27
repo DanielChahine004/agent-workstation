@@ -3,8 +3,8 @@
 //! switch on, an ask is held `tap_hold` with no call needed, its status entry says `tap`, `POST /api/voice-question/<id>/release`
 //! ends the hold, and the finished ask stays listed in `questions.answered` for [`KEEP_S`]: "sent" only once the waiting request
 //! took the answer, "nobody" when that request is gone. The switch for voice and its condition are for voice only.
-//! What became of a tap-held ask is also remembered while the transcript still shows it unanswered ([`Past`]): an answer the
-//! session took keeps it off the list and the session marked `answered_tap` until the session moves on; a hold that ended lists
+//! What became of an ask is also remembered while the transcript still shows it unanswered ([`Past`]): an answer the
+//! session took, by tap or voice, keeps it off the list and the session marked `answered_tap` until the session moves on; a hold that ended lists
 //! it as `lapsed` (when, and why), since no request waits for an answer to it any more. A hook whose body says `other: true`
 //! passes a typed answer on, so the page's typed answer (only the page's) is taken for that ask: at most [`FREE_TEXT_MAX`]
 //! characters, no control character.
@@ -100,7 +100,7 @@ enum Lapse {
     Released,
 }
 
-/// What became of a tap-held ask whose transcript may still show it unanswered, by (session, tool use).
+/// What became of an ask whose transcript may still show it unanswered (`Lapsed`: tap-held asks only), by (session, tool use).
 enum Past {
     /// The session's request took this answer.
     Took { answer: String },
@@ -185,7 +185,7 @@ pub struct Held {
     pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
     asks: Mutex<HashMap<String, Ask>>,
     changed: Condvar,
-    /// What became of finished tap-held asks, with when; taken after `asks` where both locks are held.
+    /// What became of finished asks, with when; taken after `asks` where both locks are held.
     past: Mutex<HashMap<AskKey, (f64, Past)>>,
     /// The asks a stop cut off, this server's or the last one's, until reposted.
     carried: Mutex<Vec<Carried>>,
@@ -253,7 +253,7 @@ impl Held {
         self.changed.notify_all();
     }
 
-    /// Remembers what became of a tap-held ask.
+    /// Remembers what became of an ask.
     fn remember(&self, ask: &Ask, now: f64, what: Past) {
         let mut past = self.past.lock().expect("past lock");
         past.retain(|_, (at, _)| now - *at <= PAST_KEEP_S);
@@ -450,7 +450,7 @@ pub fn ask(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Resul
     {
         let mut asks = held.asks.lock().expect("voice question lock");
         let a = asks.get_mut(&id).expect("an answered ask stays until it is done");
-        if let (true, End::Sent { answer, .. }) = (a.tap, &end) {
+        if let End::Sent { answer, .. } = &end {
             held.remember(a, now, Past::Took { answer: answer.clone() });
         }
         a.phase = Phase::Done { at: now, end };

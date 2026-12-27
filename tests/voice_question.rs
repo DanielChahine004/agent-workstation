@@ -656,3 +656,49 @@ fn a_voice_answer_is_never_typed() {
     f.voice(&path, json!({"answers": good()}));
     assert_eq!(t.join().unwrap(), json!({"state": "answered", "answers": good(), "source": "voice", "typed": []}));
 }
+
+/// Sets the sample to one agent, whose transcript shows the ask `pending` or already answered.
+fn sampled(f: &Fx, pending: bool) {
+    let mut agent = scanned();
+    if !pending {
+        agent["asks"] = json!([]);
+        agent["needs_you"] = json!(false);
+    }
+    let mut v = Map::new();
+    v.insert("agents".into(), json!([agent]));
+    v.insert("jobs".into(), json!([]));
+    v.insert("machine".into(), json!({}));
+    v.insert("history".into(), json!([]));
+    v.insert("headline".into(), json!({"needs_you": 1, "working": 0}));
+    f.app.set_latest(Ok(Arc::new(Sample { v, t: now(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
+}
+
+/// The mark of an answered ask is no timer's: it stands while the transcript shows the ask unanswered, whoever answered and
+/// whichever switch held the ask, and goes once the transcript has moved past it.
+#[test]
+fn the_answered_mark_stays_until_the_transcript_moves_past_the_ask() {
+    for (path, tap_on) in [("tap", true), ("voice", true), ("voice", false)] {
+        let clock = Arc::new(std::sync::Mutex::new(1_000_000.0));
+        let url = voice_server(r#"{"live": true, "questions_heard": true}"#);
+        let f = fx_clock(&format!("mark_{path}_{tap_on}"), Duration::from_secs(60), Some(url), Some(Arc::clone(&clock)));
+        std::fs::write(f.dir.join("state/connector/tapq.json"), json!({"on": tap_on}).to_string()).unwrap();
+        f.switch(true);
+        sampled(&f, true);
+        let t = f.hold("toolu_1");
+        let route = format!("/api/voice-question/{}/answer", f.listed()["id"].as_str().unwrap());
+        if path == "tap" {
+            assert_eq!(f.page(&route, &json!({"answers": good()})).0, 200);
+        } else {
+            f.voice(&route, json!({"answers": good()}));
+        }
+        t.join().unwrap();
+        let agent = || f.send(request("GET", "/api/status", None, vec![("Host", "127.0.0.1:8765")], None)).1["agents"][0].clone();
+        for later in [0.0, 3600.0] {
+            *clock.lock().unwrap() = 1_000_000.0 + later;
+            let a = agent();
+            assert_eq!((a["answered_tap"].clone(), a["needs_you"].clone()), (json!("Keep; B, and C, D"), json!(false)), "{path}, tap switch {tap_on}, +{later} s: {a}");
+        }
+        sampled(&f, false);
+        assert_eq!(agent().get("answered_tap"), None, "{path}, tap switch {tap_on}: the transcript moved past the ask");
+    }
+}
