@@ -4043,7 +4043,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
         ${files ? `<div><h4>Edited in the last hour</h4><div class="alist files">${files}</div></div>` : ""}
         <div class="rmeta" title="${esc(a.entrypoint || "")} · pid ${esc(a.pid)} · session ${esc(a.id)}"><span>started ${clock(a.started)}</span></div>
       </div>`;
-    const sweep = s.cls === "busy" ? `<div class="sweep" aria-hidden="true"><i></i></div>` : "";
+    const sweep = s.cls === "busy" && !a.answered_tap ? `<div class="sweep" aria-hidden="true"><i></i></div>` : "";   // answered, not yet read: not working, so no working bar
     return `<details class="agent st-${s.cls}${picked ? " picked" : ""}" style="--ac:${wsColors.agent(a)}" id="agent-${esc(a.id)}" data-id="${esc(a.id)}"${picked || openSet.has(a.id) ? " open" : ""}>
       <summary><div class="a1">${indicator(s, a)}${agDot(a)}<span class="aname" title="${esc(a.name)}">${esc(a.name)}</span>${a.open_questions ? `<button type="button" class="qbadge" data-qjump aria-label="${a.open_questions} open question${a.open_questions > 1 ? "s" : ""}. Show them">${a.open_questions} question${a.open_questions > 1 ? "s" : ""}</button>` : ""}${s.rank === 3 ? `<span class="aago">${esc(ago(a.status_since))}</span>` : ""}${cmpBadge(a)}<span class="aproj">${esc(proj)}</span>${openBtn}</div>
         <div class="a2">${l2}</div>
