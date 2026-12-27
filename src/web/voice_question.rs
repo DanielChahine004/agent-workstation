@@ -3,6 +3,10 @@
 //! switch on, an ask is held `tap_hold` with no call needed, its status entry says `tap`, `POST /api/voice-question/<id>/release`
 //! ends the hold, and the finished ask stays listed in `questions.answered` for [`KEEP_S`]: "sent" only once the waiting request
 //! took the answer, "nobody" when that request is gone. The switch for voice and its condition are for voice only.
+//! What became of a tap-held ask is also remembered while the transcript still shows it unanswered ([`Past`]): an answer the
+//! session took keeps it off the list and the session marked `answered_tap` until the session moves on; a hold that ended lists
+//! it as `lapsed` (when, and why), since no request waits for an answer to it any more. A hook whose body says `other: true`
+//! passes a typed answer on, so the page's typed answer (only the page's) is taken for that ask.
 //!
 //! 1. The PreToolUse hook of `AskUserQuestion` posts `{session_id, tool_use_id, questions}` to `POST /api/voice-question/ask` (this PC
 //!    only). With the switch "Answer by voice" off (`connector/voiceq.json`; on until the user turns it off), or with neither
@@ -45,6 +49,8 @@ use std::time::{Duration, Instant};
 const SLICE: Duration = Duration::from_millis(200);
 /// How long a finished tap-held ask stays listed for the page.
 const KEEP_S: f64 = 120.0;
+/// How long [`Past`] is kept: longer than any session stays on one unanswered question.
+const PAST_KEEP_S: f64 = 86_400.0;
 /// How long a tap waits to learn whether its answer reached the waiting request.
 const OUTCOME_WAIT: Duration = Duration::from_secs(40);
 const REACHED_NOBODY: &str = "the session's request is gone: the answer reached nobody";
@@ -82,6 +88,23 @@ impl Via {
     }
 }
 
+/// Why a hold ended with no answer.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Lapse {
+    Timeout,
+    Released,
+}
+
+/// What became of a tap-held ask whose transcript may still show it unanswered, by (session, tool use).
+enum Past {
+    /// The session's request took this answer.
+    Took { answer: String },
+    Lapsed(Lapse),
+}
+
+type AskKey = (String, String);
+
 /// How a finished ask ended.
 enum End {
     /// The waiting request took the answer.
@@ -106,6 +129,8 @@ struct Ask {
     until: f64,
     /// Held by the tap switch: the page draws buttons for it and keeps it listed once finished.
     tap: bool,
+    /// What the page may answer with.
+    takes: Takes,
     phase: Phase,
 }
 
@@ -155,6 +180,8 @@ pub struct Held {
     pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
     asks: Mutex<HashMap<String, Ask>>,
     changed: Condvar,
+    /// What became of finished tap-held asks, with when; taken after `asks` where both locks are held.
+    past: Mutex<HashMap<AskKey, (f64, Past)>>,
     /// The asks a stop cut off, this server's or the last one's, until reposted.
     carried: Mutex<Vec<Carried>>,
     /// [`HELD_FILE`]'s path, set by [`Held::load`]; none in a server that is never stopped (tests).
@@ -165,7 +192,7 @@ pub struct Held {
 
 impl Held {
     pub fn new(tap_wait: Duration) -> Held {
-        Held { wait: Duration::from_secs(WAIT_S), tap_wait, clock: Arc::new(when::now), asks: Mutex::default(), changed: Condvar::new(), carried: Default::default(), file: Default::default(), waiters: AtomicUsize::new(0) }
+        Held { wait: Duration::from_secs(WAIT_S), tap_wait, clock: Arc::new(when::now), asks: Mutex::default(), changed: Condvar::new(), past: Mutex::default(), carried: Default::default(), file: Default::default(), waiters: AtomicUsize::new(0) }
     }
 
     /// Reads the ids the last server left, and remembers where to leave this one's. A file that cannot be read costs only the
@@ -219,6 +246,13 @@ impl Held {
     pub fn wake(&self) {
         let _asks = self.asks.lock().expect("voice question lock");
         self.changed.notify_all();
+    }
+
+    /// Remembers what became of a tap-held ask.
+    fn remember(&self, ask: &Ask, now: f64, what: Past) {
+        let mut past = self.past.lock().expect("past lock");
+        past.retain(|_, (at, _)| now - *at <= PAST_KEEP_S);
+        past.insert((ask.session.clone(), ask.tool_use_id.clone()), (now, what));
     }
 
     /// How many [`next`] requests now wait.
@@ -295,7 +329,12 @@ fn accept(app: &Arc<App>, req: &Req) -> Result<(String, Accepted), Out> {
     let id = new_id().map_err(|e| no(500, &e))?;
     let held = &app.voice_q;
     let hold = if tap { held.tap_wait } else { held.wait };
-    Ok((id, Accepted { session: session.into(), tool_use_id: tool_use_id.into(), questions: questions.clone(), hold, tap }))
+    let takes = match p.get("other") {
+        None | Some(Value::Bool(false)) => Takes::Options,
+        Some(Value::Bool(true)) => Takes::FreeText,
+        Some(_) => return Err(no(400, "`other` must be true or false")),
+    };
+    Ok((id, Accepted { session: session.into(), tool_use_id: tool_use_id.into(), questions: questions.clone(), hold, tap, takes }))
 }
 
 /// An ask that passed the checks, not yet held.
@@ -305,6 +344,7 @@ struct Accepted {
     questions: Vec<Value>,
     hold: Duration,
     tap: bool,
+    takes: Takes,
 }
 
 /// The hook's request: holds it until an answer, "Show it there now", the end of the hold or the caller's going away. The
@@ -317,9 +357,9 @@ pub fn ask(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Resul
     let held = &app.voice_q;
     let mut asks = held.asks.lock().expect("voice question lock");
     let asked = (held.clock)();
-    let Accepted { session, tool_use_id, questions, hold, tap } = new;
+    let Accepted { session, tool_use_id, questions, hold, tap, takes } = new;
     let mut id = id;
-    let mut new = Ask { session, tool_use_id, questions, asked, until: asked + hold.as_secs_f64(), tap, phase: Phase::Waiting };
+    let mut new = Ask { session, tool_use_id, questions, asked, until: asked + hold.as_secs_f64(), tap, takes, phase: Phase::Waiting };
     purge(&mut asks, asked);
     // the same tool use asking again after a restart takes back its id and hold, so the page shows one card
     if let Some(old) = held.take_back(&new.session, &new.tool_use_id, &new.questions) {
@@ -328,6 +368,7 @@ pub fn ask(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Resul
     }
     // a tool use asked again replaces its finished entry
     asks.retain(|_, a| !(a.session == new.session && a.tool_use_id == new.tool_use_id && matches!(a.phase, Phase::Done { .. })));
+    held.past.lock().expect("past lock").remove(&(new.session.clone(), new.tool_use_id.clone()));
     asks.insert(id.clone(), new);
     held.changed.notify_all(); // the requests in `next`
     app.wake();
@@ -337,7 +378,10 @@ pub fn ask(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Resul
             break;
         }
         if (held.clock)() >= a.until {
-            asks.remove(&id);
+            let a = asks.remove(&id).expect("held");
+            if a.tap {
+                held.remember(&a, (held.clock)(), Past::Lapsed(Lapse::Timeout));
+            }
             drop(asks);
             app.wake();
             return caller.deliver(answer(200, json!({"state": "timeout"})));
@@ -367,7 +411,10 @@ pub fn ask(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Resul
     }
     let a = &asks[&id];
     let Phase::Answered { answers, via } = &a.phase else {
-        asks.remove(&id);
+        let a = asks.remove(&id).expect("held"); // only "Show it there now" leaves the loop unanswered
+        if a.tap {
+            held.remember(&a, (held.clock)(), Past::Lapsed(Lapse::Released));
+        }
         drop(asks);
         app.wake();
         return caller.deliver(answer(200, json!({"state": "off"})));
@@ -394,7 +441,14 @@ pub fn ask(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Resul
         // fallback: a reply that could not be written reached nobody, which the page and the tap are told; the error is returned
         Err(_) => End::Nobody { answer: Some(chosen) },
     };
-    held.asks.lock().expect("voice question lock").get_mut(&id).expect("an answered ask stays until it is done").phase = Phase::Done { at: now, end };
+    {
+        let mut asks = held.asks.lock().expect("voice question lock");
+        let a = asks.get_mut(&id).expect("an answered ask stays until it is done");
+        if let (true, End::Sent { answer, .. }) = (a.tap, &end) {
+            held.remember(a, now, Past::Took { answer: answer.clone() });
+        }
+        a.phase = Phase::Done { at: now, end };
+    }
     held.changed.notify_all();
     app.wake();
     sent
@@ -508,10 +562,12 @@ fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
         return give_local(app, req, id, &body, when::now());
     };
     let Some(answers) = body.get("answers").and_then(Value::as_object) else { return no(422, "send {\"answers\": {question: label}}") };
-    if let Err(why) = check(&ask.questions, answers, Takes::Options) {
+    let via = if actor(req) == PAGE_ACTOR { Via::Page } else { Via::Voice };
+    // a typed answer is the page's only: voice answers with an option
+    let takes = if via == Via::Page { ask.takes } else { Takes::Options };
+    if let Err(why) = check(&ask.questions, answers, takes) {
         return no(422, &why);
     }
-    let via = if actor(req) == PAGE_ACTOR { Via::Page } else { Via::Voice };
     // with `voice_acts_need_tap` the ask stays held for the tap; else the spoken yes answers it and the Map line marks it
     let cannot_be_undone = via == Via::Voice && needs_tap(&texts_of(&ask.questions));
     if cannot_be_undone && app.ctx.cfg.voice_acts_need_tap {
@@ -633,26 +689,43 @@ pub fn add_open(app: &App, open: &mut Vec<Value>, agents: &[Value]) -> Vec<Value
         }
     }
     drop(asks);
+    let past = app.voice_q.past.lock().expect("past lock");
+    // a scanned entry whose answer the session took is not open; one whose hold ended says so
+    open.retain_mut(|e| {
+        if e.get("voice_until").is_some() {
+            return true;
+        }
+        let (Some(session), Some(id)) = (e["session"].as_str(), e["id"].as_str()) else { return true };
+        match past.get(&(session.to_string(), id.to_string())) {
+            Some((_, Past::Took { .. })) => false,
+            Some((t, Past::Lapsed(why))) => {
+                let (t, why) = (*t, *why);
+                e["lapsed"] = json!({"why": why, "t": t});
+                true
+            }
+            None => true,
+        }
+    });
+    drop(past);
     finish_open(app, open);
     answered
 }
 
-/// Sessions whose every pending question has a tapped answer the session has taken (`sent`) but not yet written into its
+/// Sessions whose every pending question has a tapped answer the session has taken but not yet written into its
 /// transcript: they no longer need the user. Each gets `answered_tap` (the answers) and reads as busy. Returns how many.
 pub fn mark_answered(app: &App, agents: &mut [Value]) -> usize {
-    let asks = app.voice_q.asks.lock().expect("voice question lock");
-    let sent: HashMap<(&str, &str), &str> = asks
-        .values()
-        .filter_map(|a| match &a.phase {
-            Phase::Done { end: End::Sent { answer, .. }, .. } if a.tap => Some(((a.session.as_str(), a.tool_use_id.as_str()), answer.as_str())),
-            _ => None,
-        })
-        .collect();
+    let past = app.voice_q.past.lock().expect("past lock");
     let mut marked = 0;
     for agent in agents {
         let Some(session) = agent["id"].as_str() else { continue };
         let pending: Vec<Option<&str>> = agent["asks"].as_array().into_iter().flatten().map(|x| x["id"].as_str()).collect(); // fallback: an agent with no asks list asks nothing
-        let answers: Vec<&str> = pending.iter().filter_map(|id| sent.get(&(session, (*id)?)).copied()).collect();
+        let answers: Vec<&str> = pending
+            .iter()
+            .filter_map(|id| match past.get(&(session.to_string(), (*id)?.to_string())) {
+                Some((_, Past::Took { answer })) => Some(answer.as_str()),
+                _ => None,
+            })
+            .collect();
         if answers.is_empty() || answers.len() != pending.len() {
             continue;
         }
@@ -672,6 +745,9 @@ fn entry(id: &str, a: &Ask, agents: &[Value]) -> Value {
                        "questions": a.questions.iter().map(shaped).collect::<Vec<_>>()});
     if a.tap {
         e["tap"] = json!(true);
+        if a.takes == Takes::FreeText {
+            e["other"] = json!(true);
+        }
     }
     e
 }

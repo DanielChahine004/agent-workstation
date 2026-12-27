@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """What a person met in the first try-it-as-a-person round (27 Dec 2026), at 390 px on the standing test copy (compat/testcopy.py):
-a held question is answered here, not "on the PC"; a tap shows at once as "waiting for the agent"; the sessions heading counts
+a held question is answered on the card, not "on the PC"; a tap shows at once as "waiting for the agent"; the sessions heading counts
 its cards; a hold's end is never a passed time told as a future one; a waiting job names what it waits for, its state, and opens
 it; a job not started says Queued; a held job says what Start and Queue do, what only the PC can do, and names the failed run.
 
@@ -116,14 +116,13 @@ def main():
                 pg.locator("#sg .sg-h").scroll_into_view_if_needed()
                 shot("3-sessions")
 
-            # 1: the card says the question is answered here, and that line opens it
+            # 1: the card holds the question itself
             sheet(f"#agent-{FIG}")
             shot("1-card")
             said = text(card + " summary")
-            want("Answer on the PC" not in said and "Answer here" in said, f"the card: {said!r}")
+            want("Answer on the PC" not in said and "Held here until" in said, f"the card: {said!r}")
+            want(pg.locator(card + " summary button.qopt").count() == 3, f"its options are on the card: {pg.locator(card + ' summary button.qopt').count()}")
             narrow("agent card")
-            if tap(card + " .a2 [data-qjump]"):
-                want(pg.locator("#qs .qopt").count() == 3, f"the line opens the question: {pg.locator('#qs .qopt').count()} options")
             # 5: a hold that ends in 30 days names the day; one that ended says so
             fresh("/#q-x")
             q = text("#qs .q")

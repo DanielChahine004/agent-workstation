@@ -81,6 +81,7 @@ step "== Later on the Waiting on you list at 320 to 430 px: put aside until a da
 step "== a project's overview page at 390 px: the button under Decision tree, opened in a frame that runs no script and loads nothing from the web, Back returns, none without the file" "$py" "$d/overview_smoke.py" --job "$job" ${OVERVIEW_SHOTS:+--shots "$OVERVIEW_SHOTS"}
 step "== a link-lost cluster job at 390 px: one card through link lost and running, on its machine on the Map, its waiting job says so, the VPN warning counts it, no JavaScript error" "$py" "$d/linklost_smoke.py" --job "$job"
 step "== what a person met in round 1, at 390 px on the test copy: answered here not on the PC, a tap shows at once, the sessions heading counts its cards, a hold's end, a waiting job's chain, Queued not Started, held jobs in words" "$py" "$d/person_smoke.py" --job "$job" ${PERSON_SHOTS:+--shots "$PERSON_SHOTS"}
+step "== answering where the question is listed, at 390 px: a two-question ask with a typed Other in the sheet and on the agent's card, answered after a reload, a lapsed hold listed with one line and no options" "$py" "$d/cardq_smoke.py" --job "$job" ${CARDQ_SHOTS:+--shots "$CARDQ_SHOTS"}
 wait
 bad=0 failed=0 names=
 for f in "$tmp"/*.title; do

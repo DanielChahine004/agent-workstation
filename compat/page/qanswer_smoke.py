@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Answer buttons for local-model agents' questions, at 390 and 1280 px: a real `job agent` on a stub model asks, a tap and a typed
 text each reach its inbox; a second local session with two questions (one multi-select) keeps its picks and draft across redraws; a
-Claude session's question has no buttons; nothing scrolls sideways; no JavaScript error.
+Claude session's question that the phone does not hold has no options; nothing scrolls sideways; no JavaScript error.
 
     qanswer_smoke.py --job JOB [--shots DIR]
 """
@@ -118,7 +118,7 @@ def main():
                 one, sweep, claude = card(wide, "Data tidy-up"), card(wide, "Sweep"), card(wide, "Figure work")
                 want(one.locator("button.qopt").all_inner_texts() == ["Keep them", "Move to scratch/"], f"a button for each option: {one.locator('button.qopt').all_inner_texts()}")
                 want("This agent runs on a local model, so it has no app: answer here." in one.inner_text(), "the card says why it is answered here")
-                want(claude.locator("button, input").count() == 0 and claude.locator("ul.qo li").count() == 2, "a Claude question has no buttons, only its list")
+                want(claude.locator("button, input, li").count() == 0 and claude.locator(".qwhere").count() == 1, "a Claude question the phone does not hold has no options, one line saying where to answer")
                 send = sweep.locator(".qsend")
                 want(send.count() == 1 and send.is_disabled(), "two questions have one Send, off until each has an answer")
                 sweep.locator(".qopt", has_text="runs/old").click()

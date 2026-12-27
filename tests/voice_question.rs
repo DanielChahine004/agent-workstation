@@ -550,3 +550,84 @@ fn with_both_switches_off_nothing_is_held() {
     f.switch(false);
     assert_eq!(ask_once(&f), (200, json!({"state": "off"})));
 }
+
+/// The scanned ask of the same tool use, which stays in the transcript while nobody has answered it.
+fn scanned() -> Value {
+    json!({"id": SID, "name": "Alpha", "open_url": null, "needs_you": true, "status": "waiting", "open_questions": 1,
+           "asks": [{"id": "toolu_1", "t": 5.0, "questions": []}]})
+}
+
+fn tap_fx(name: &str) -> (Fx, Arc<std::sync::Mutex<f64>>) {
+    let clock = Arc::new(std::sync::Mutex::new(1_000_000.0));
+    let f = fx_clock(name, Duration::from_secs(60), None, Some(Arc::clone(&clock)));
+    std::fs::write(f.dir.join("state/connector/tapq.json"), json!({"on": true}).to_string()).unwrap();
+    f.agents(&[scanned()]);
+    (f, clock)
+}
+
+/// Spec `layout1` (cardq, added 27 Dec): a question the phone no longer holds says why, and since when.
+#[test]
+fn a_question_whose_hold_ended_is_listed_with_why_and_when() {
+    for (name, why, at) in [("timeout", "timeout", 1_000_601.0), ("released", "released", 1_000_100.0)] {
+        let (f, clock) = tap_fx(&format!("lapsed_{name}"));
+        let t = f.hold("toolu_1");
+        let id = f.listed()["id"].as_str().unwrap().to_string();
+        *clock.lock().unwrap() = at;
+        if why == "released" {
+            assert_eq!(f.page(&format!("/api/voice-question/{id}/release"), &json!({})).0, 200);
+        }
+        t.join().unwrap();
+        let open = f.open();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!((open[0]["id"].clone(), open[0]["lapsed"].clone()), (json!("toolu_1"), json!({"why": why, "t": at})), "{name}: {open:?}");
+    }
+}
+
+/// Spec `layout1` (cardq): the answered state comes from the server and lasts until the session moves on, not for a fixed time.
+#[test]
+fn a_taken_answer_is_still_told_an_hour_later_while_the_session_has_not_moved() {
+    let (f, clock) = tap_fx("taken");
+    let t = f.hold("toolu_1");
+    let id = f.listed()["id"].as_str().unwrap().to_string();
+    assert_eq!(f.page(&format!("/api/voice-question/{id}/answer"), &json!({"answers": good()})).0, 200);
+    t.join().unwrap();
+    *clock.lock().unwrap() = 1_003_600.0; // past the 120 s a finished ask is listed
+    let mut v = Map::new();
+    v.insert("agents".into(), json!([scanned()]));
+    v.insert("jobs".into(), json!([]));
+    v.insert("machine".into(), json!({}));
+    v.insert("history".into(), json!([]));
+    v.insert("headline".into(), json!({"needs_you": 1, "working": 0}));
+    f.app.set_latest(Ok(Arc::new(Sample { v, t: now(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
+    let (c, v) = f.send(request("GET", "/api/status", None, vec![("Host", "127.0.0.1:8765")], None));
+    assert_eq!(c, 200, "{v}");
+    assert_eq!((v["agents"][0]["answered_tap"].clone(), v["agents"][0]["needs_you"].clone()), (json!("Keep; B, and C, D"), json!(false)), "{v}");
+    assert_eq!(v["questions"]["open"], json!([]), "nor is it listed as open again: {v}");
+}
+
+/// Spec `layout1` (cardq): "Other" is a typed answer. Only a hook that says it passes one on (`other`) gets it, and only from the page.
+#[test]
+fn a_typed_answer_is_taken_only_for_a_hook_that_passes_it_on() {
+    let typed = json!({"Which scope?": "Half of it", "Which parts?": "A, the rest"});
+    let (f, _) = tap_fx("other_no");
+    let t = f.hold("toolu_1");
+    let e = f.listed();
+    assert_eq!(e.get("other"), None, "{e}");
+    let path = format!("/api/voice-question/{}/answer", e["id"].as_str().unwrap());
+    assert_eq!(f.page(&path, &json!({"answers": typed})).0, 422);
+    assert_eq!(f.page(&path, &json!({"answers": good()})).0, 200);
+    t.join().unwrap();
+
+    let (f, _) = tap_fx("other_yes");
+    let app = Arc::clone(&f.app);
+    let req = Fx::ask_req(&json!({"session_id": SID, "tool_use_id": "toolu_1", "questions": questions(), "other": true}), &[]);
+    let t = std::thread::spawn(move || serde_json::from_slice::<Value>(&handle(&app, &req).body).unwrap());
+    let e = f.listed();
+    assert_eq!(e["other"], json!(true), "{e}");
+    let path = format!("/api/voice-question/{}/answer", e["id"].as_str().unwrap());
+    let h = vec![("Host", "127.0.0.1:8765"), ("X-Requested-By", "jobs-dashboard"), ("X-Connector-Secret", SECRET)];
+    let (_, v) = f.send(request("POST", "/api/connector/run", Some(&json!({"method": "POST", "path": path, "body": {"answers": typed}})), h, peer()));
+    assert_eq!(v["status"], json!(422), "voice may not type: {v}");
+    assert_eq!(f.page(&path, &json!({"answers": typed})).0, 200);
+    assert_eq!(t.join().unwrap()["answers"], typed);
+}
