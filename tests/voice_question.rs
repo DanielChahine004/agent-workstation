@@ -227,7 +227,7 @@ fn a_held_ask_is_listed_with_its_session_and_returns_the_voice_answer() {
     assert_eq!(e["questions"][1]["options"][1]["label"], json!("B, and C"));
     let v = f.voice(&format!("/api/voice-question/{id}/answer"), json!({"answers": good()}));
     assert_eq!((v["status"].clone(), v["result"].clone()), (json!(200), json!({"ok": true})), "{v}");
-    assert_eq!(t.join().unwrap(), (200, json!({"state": "answered", "answers": good()})));
+    assert_eq!(t.join().unwrap(), (200, json!({"state": "answered", "answers": good(), "source": "voice", "typed": []})));
     assert!(f.open().is_empty(), "answered: gone from the list");
     let r = f.recent();
     assert_eq!(r.len(), 1, "one Map line per voice answer: {r:?}");
@@ -630,9 +630,29 @@ fn a_typed_answer_is_taken_only_for_a_hook_that_passes_it_on() {
     let e = f.listed();
     assert_eq!(e["other"], json!(true), "{e}");
     let path = format!("/api/voice-question/{}/answer", e["id"].as_str().unwrap());
+    for bad in ["x".repeat(2001), "two\nlines".into(), "bell\u{7}".into()] {
+        let (c, v) = f.page(&path, &json!({"answers": {"Which scope?": bad, "Which parts?": "A"}}));
+        assert_eq!(c, 422, "{v}");
+    }
+    // one typed and one tapped; what the body says about itself is not read
+    let mixed = json!({"Which scope?": "x".repeat(2000), "Which parts?": "A, D"});
+    assert_eq!(f.page(&path, &json!({"answers": mixed, "source": "voice", "typed": []})).0, 200);
+    let reply = t.join().unwrap();
+    assert_eq!((reply["answers"].clone(), reply["source"].clone(), reply["typed"].clone()), (mixed, json!("page"), json!(["Which scope?"])), "{reply}");
+}
+
+/// The hook takes a typed answer only from a reply that names the question in `typed` and says `source: page`.
+#[test]
+fn a_voice_answer_is_never_typed() {
+    let (f, _) = tap_fx("voice_typed");
+    let app = Arc::clone(&f.app);
+    let req = Fx::ask_req(&json!({"session_id": SID, "tool_use_id": "toolu_1", "questions": questions(), "other": true}), &[]);
+    let t = std::thread::spawn(move || serde_json::from_slice::<Value>(&handle(&app, &req).body).unwrap());
+    let path = format!("/api/voice-question/{}/answer", f.listed()["id"].as_str().unwrap());
     let h = vec![("Host", "127.0.0.1:8765"), ("X-Requested-By", "jobs-dashboard"), ("X-Connector-Secret", SECRET)];
-    let (_, v) = f.send(request("POST", "/api/connector/run", Some(&json!({"method": "POST", "path": path, "body": {"answers": typed}})), h, peer()));
+    let body = json!({"answers": {"Which scope?": "Half of it", "Which parts?": "A"}});
+    let (_, v) = f.send(request("POST", "/api/connector/run", Some(&json!({"method": "POST", "path": path, "body": body})), h, peer()));
     assert_eq!(v["status"], json!(422), "voice may not type: {v}");
-    assert_eq!(f.page(&path, &json!({"answers": typed})).0, 200);
-    assert_eq!(t.join().unwrap()["answers"], typed);
+    f.voice(&path, json!({"answers": good()}));
+    assert_eq!(t.join().unwrap(), json!({"state": "answered", "answers": good(), "source": "voice", "typed": []}));
 }

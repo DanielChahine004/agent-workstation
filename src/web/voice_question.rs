@@ -6,7 +6,10 @@
 //! What became of a tap-held ask is also remembered while the transcript still shows it unanswered ([`Past`]): an answer the
 //! session took keeps it off the list and the session marked `answered_tap` until the session moves on; a hold that ended lists
 //! it as `lapsed` (when, and why), since no request waits for an answer to it any more. A hook whose body says `other: true`
-//! passes a typed answer on, so the page's typed answer (only the page's) is taken for that ask.
+//! passes a typed answer on, so the page's typed answer (only the page's) is taken for that ask: at most [`FREE_TEXT_MAX`]
+//! characters, no control character.
+//! The held request's reply is `{"state":"answered","answers":{question: answer},"source":"page"|"voice","typed":[question, ...]}`
+//! (and `additionalContext` for a page tap).
 //!
 //! 1. The PreToolUse hook of `AskUserQuestion` posts `{session_id, tool_use_id, questions}` to `POST /api/voice-question/ask` (this PC
 //!    only). With the switch "Answer by voice" off (`connector/voiceq.json`; on until the user turns it off), or with neither
@@ -116,7 +119,8 @@ enum End {
 
 enum Phase {
     Waiting,
-    Answered { answers: Map<String, Value>, via: Via },
+    /// `typed`: the questions whose answer is no option, which only the page may give.
+    Answered { answers: Map<String, Value>, via: Via, typed: Vec<String> },
     /// "Show it there now": the hold ends and the selector shows in the app.
     Released,
     Done { at: f64, end: End },
@@ -411,7 +415,7 @@ pub fn ask(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Resul
         asks = held.changed.wait_timeout(asks, SLICE).expect("voice question lock").0;
     }
     let a = &asks[&id];
-    let Phase::Answered { answers, via } = &a.phase else {
+    let Phase::Answered { answers, via, typed } = &a.phase else {
         let a = asks.remove(&id).expect("held"); // only "Show it there now" leaves the loop unanswered
         if a.tap {
             held.remember(&a, (held.clock)(), Past::Lapsed(Lapse::Released));
@@ -420,12 +424,13 @@ pub fn ask(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Resul
         app.wake();
         return caller.deliver(answer(200, json!({"state": "off"})));
     };
-    let (answers, via) = (answers.clone(), *via);
+    let (answers, via, typed) = (answers.clone(), *via, typed.clone());
     let chosen = a.questions.iter().filter_map(|q| answers.get(text_of(q, "question")?)?.as_str()).collect::<Vec<_>>().join("; ");
     let page_tap = via == Via::Page && a.tap;
     let line = page_tap.then(|| title(app, a, &answers));
     drop(asks); // the phase stays `Answered`, which nothing else changes, while the reply is written
-    let mut reply = json!({"state": "answered", "answers": answers});
+    // `source` and `typed` are the server's own: the route the answer arrived on, and its check of the answer against the options
+    let mut reply = json!({"state": "answered", "answers": answers, "source": via.name(), "typed": typed});
     if page_tap {
         reply["additionalContext"] = json!(PAGE_CONTEXT);
     }
@@ -474,8 +479,10 @@ enum Takes {
     FreeText,
 }
 
-/// Every question has exactly one answer, and each answer is what `takes` allows; else why not.
-fn check(questions: &[Value], answers: &Map<String, Value>, takes: Takes) -> Result<(), String> {
+/// Every question has exactly one answer, and each answer is what `takes` allows; else why not. Returns the questions whose
+/// answer is typed (no option).
+fn check(questions: &[Value], answers: &Map<String, Value>, takes: Takes) -> Result<Vec<String>, String> {
+    let mut typed = vec![];
     let texts: Vec<&str> = questions.iter().filter_map(|q| text_of(q, "question")).collect();
     if let Some(k) = answers.keys().find(|k| !texts.contains(&k.as_str())) {
         return Err(format!("no question {k:?} was asked"));
@@ -492,10 +499,11 @@ fn check(questions: &[Value], answers: &Map<String, Value>, takes: Takes) -> Res
             Takes::Options => return Err(format!("{v:?} is not an option of {text:?}")),
             Takes::FreeText if v.trim().is_empty() => return Err(format!("the answer to {text:?} is empty")),
             Takes::FreeText if v.chars().count() > FREE_TEXT_MAX => return Err(format!("the answer to {text:?} is over {FREE_TEXT_MAX} characters")),
-            Takes::FreeText => {}
+            Takes::FreeText if v.chars().any(char::is_control) => return Err(format!("the answer to {text:?} holds a control character")),
+            Takes::FreeText => typed.push(text.to_string()),
         }
     }
-    Ok(())
+    Ok(typed)
 }
 
 /// Every text a question shows: itself, its header, and each option's label and description. (An answer is made of the labels.)
@@ -566,9 +574,10 @@ fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
     let via = if actor(req) == PAGE_ACTOR { Via::Page } else { Via::Voice };
     // a typed answer is the page's only: voice answers with an option
     let takes = if via == Via::Page { ask.takes } else { Takes::Options };
-    if let Err(why) = check(&ask.questions, answers, takes) {
-        return no(422, &why);
-    }
+    let typed = match check(&ask.questions, answers, takes) {
+        Ok(t) => t,
+        Err(why) => return no(422, &why),
+    };
     // with `voice_acts_need_tap` the ask stays held for the tap; else the spoken yes answers it and the Map line marks it
     let cannot_be_undone = via == Via::Voice && needs_tap(&texts_of(&ask.questions));
     if cannot_be_undone && app.ctx.cfg.voice_acts_need_tap {
@@ -581,7 +590,7 @@ fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
             return no(500, &e);
         }
     }
-    ask.phase = Phase::Answered { answers: answers.clone(), via };
+    ask.phase = Phase::Answered { answers: answers.clone(), via, typed };
     held.changed.notify_all();
     // "sent" is said only once the waiting request has taken the answer
     let (asks, _) = held.changed.wait_timeout_while(asks, OUTCOME_WAIT, |a| a.get(id).is_some_and(|a| !matches!(a.phase, Phase::Done { .. }))).expect("voice question lock");

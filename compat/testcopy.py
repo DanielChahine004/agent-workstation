@@ -32,7 +32,7 @@ import fixture_env
 
 LIVE_PORT = 8765
 STUBS = ["claude", "gh", "tailscale", "ssh", "ssh-keygen", "ssh-copy-id", "systemctl", "systemd-run", "journalctl", "tmux"]
-HOLD = "720h"   # how long the question is held before it is asked again
+HOLD = "10m"   # as live: ten minutes after the start the hold ends and the question is answered in the app
 TAKE_S = 8      # how long the stand-in session is in taking a tapped answer, so the page's state in between can be seen
 TOUCH_S = 300   # a helper counts as running while its transcript changed in the last 30 minutes
 ALPHA_SID = "00000000-0000-4000-8000-0000000000a1"   # the session the fixture's jobs and correspondence.md name
@@ -120,28 +120,27 @@ def make_sessions(fx, env, procs):
 
 
 def hold_question(base, transcript, registry, failed):
-    """Holds Figure work's question as its hook does, asking again when the hold ends; the stand-in session then takes the answer:
+    """Holds Figure work's question as its hook does, once; the stand-in session takes a tapped answer:
     after TAKE_S it goes into the transcript, in the shape Claude writes, and the session is busy again."""
     try:
-        while True:
-            reply = fixture_env.ask_question(base, FIGURE_SID, "toolu_" + FIGURE_SID, fixture_env.ONE)
-            if reply["state"] == "answered":
-                time.sleep(TAKE_S)
-                line = {"parentUuid": FIGURE_SID + "a", "type": "user", "uuid": "ans", "sessionId": FIGURE_SID, "isSidechain": False, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
-                        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_" + FIGURE_SID, "content": json.dumps(reply["answers"])}]}}
-                with transcript.open("a") as f:
-                    f.write(json.dumps(line, separators=(",", ":")) + "\n")
-                entry = json.loads(registry.read_text())
-                new = registry.with_suffix(".new")
-                new.write_text(json.dumps(dict(entry, status="busy", statusUpdatedAt=time.time() * 1000)))
-                os.replace(new, registry)
-                print(f"test copy: Figure work's question was answered: {reply['answers']}", flush=True)
-                return
-            if reply["state"] == "off":   # "Show it there now": the person ended the hold
-                print("test copy: the hold on Figure work's question was ended", flush=True)
-                return
-            if reply["state"] != "timeout":
-                raise RuntimeError(f"the question was not held: {reply}")
+        reply = fixture_env.ask_question(base, FIGURE_SID, "toolu_" + FIGURE_SID, fixture_env.ONE)
+        if reply["state"] == "answered":
+            time.sleep(TAKE_S)
+            line = {"parentUuid": FIGURE_SID + "a", "type": "user", "uuid": "ans", "sessionId": FIGURE_SID, "isSidechain": False, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                    "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_" + FIGURE_SID, "content": json.dumps(reply["answers"])}]}}
+            with transcript.open("a") as f:
+                f.write(json.dumps(line, separators=(",", ":")) + "\n")
+            entry = json.loads(registry.read_text())
+            new = registry.with_suffix(".new")
+            new.write_text(json.dumps(dict(entry, status="busy", statusUpdatedAt=time.time() * 1000)))
+            os.replace(new, registry)
+            print(f"test copy: Figure work's question was answered: {reply['answers']}", flush=True)
+        elif reply["state"] == "off":   # "Show it there now": the person ended the hold
+            print("test copy: the hold on Figure work's question was ended", flush=True)
+        elif reply["state"] == "timeout":
+            print("test copy: the hold on Figure work's question ran out", flush=True)
+        else:
+            raise RuntimeError(f"the question was not held: {reply}")
     except Exception as e:   # said by the main thread, which ends the copy
         failed.append(e)
 

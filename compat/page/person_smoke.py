@@ -68,17 +68,17 @@ def main():
             ctx = br.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2, has_touch=True, is_mobile=True)
             pg = None
 
-            def fresh(path="/", past_hold=False):
+            def fresh(path="/", past_hold=False, later=0):
                 nonlocal pg
                 if pg:
                     pg.close()
                 pg = ctx.new_page()
                 pg.on("pageerror", lambda e: errors.append(str(e)))
-                if past_hold:   # the hold's end has passed, as on a page that has not heard from the PC since
+                if past_hold or later:   # the hold's end passed (a page that has not heard from the PC since), or is `later` seconds off
                     def passed(route):
                         v = route.fetch().json()
                         for q in v["questions"]["open"]:
-                            q["voice_until"] = time.time() - 120
+                            q["voice_until"] = time.time() - 120 if past_hold else q["voice_until"] + later
                         route.fulfill(json=v)
                     pg.route("**/api/status*", passed)
                 pg.goto(base + path, wait_until="load")
@@ -123,13 +123,15 @@ def main():
             want("Answer on the PC" not in said and "Held here until" in said, f"the card: {said!r}")
             want(pg.locator(card + " summary button.qopt").count() == 3, f"its options are on the card: {pg.locator(card + ' summary button.qopt').count()}")
             narrow("agent card")
-            # 5: a hold that ends in 30 days names the day; one that ended says so
-            fresh("/#q-x")
-            q = text("#qs .q")
-            day = status()["questions"]["open"][0]["voice_until"]
-            day = pg.evaluate("(t) => new Date(t * 1000).toLocaleDateString([], {day: 'numeric', month: 'short'})", day)
-            want("Held here until" in q and f" on {day}" in q, f"a hold ending another day names it ({day}): {q!r}")
-            shot("5-question-held")
+            # 5: the copy's question is held ten minutes, as live; a hold that ends another day names the day; one that ended says so
+            entry = status()["questions"]["open"][0]
+            want(abs(entry["voice_until"] - entry["t"] - 600) < 1, f"held ten minutes: {entry['voice_until'] - entry['t']} s")
+            for later in (0, 30 * 86400):
+                fresh("/#q-x", later=later)
+                q = text("#qs .q")
+                day, today = pg.evaluate("(t) => [new Date(t * 1000).toLocaleDateString([], {day: 'numeric', month: 'short'}), new Date(t * 1000).toDateString() === new Date().toDateString()]", entry["voice_until"] + later)
+                want("Held here until" in q and (f" on {day}" in q) != today, f"the hold names its day only when it is not today ({day}): {q!r}")
+                shot(f"5-question-held-{later}")
             fresh("/#q-x", past_hold=True)
             q = text("#qs .q")
             want("The hold ended at" in q and "Held here until" not in q and pg.locator("#qs .qopt").count() == 0, f"a passed hold is told as passed, with no buttons: {q!r}")
