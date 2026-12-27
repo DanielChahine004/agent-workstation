@@ -59,7 +59,9 @@
   #sec-map .me.ent, #sec-map .me.exit { opacity: 0 !important; }
   #sec-map .mn { cursor: pointer; outline: none; transition: transform .5s ease, opacity .5s ease; }
   #sec-map .mn.ent, #sec-map .mn.exit { opacity: 0 !important; }
-  #sec-map .mn.ent, #sec-map .mn.ent * { transition: none !important; }
+  /* a box born this frame must not animate its parts. Name the parts: one ".ent *" rule makes Chrome restyle the whole subtree of every
+     element that loses .ent (all ~5,700 stick figure elements when they fade in). A new transition inside .mn goes in this list. */
+  #sec-map .mn.ent, #sec-map .mn.ent :is(.bg, .halo, .hatch, .stripe, .tx, .prog, .ptrack, .track, .seg, .mchair) { transition: none !important; }
   #sec-map .mn .bg { fill: var(--panel); stroke: var(--line); stroke-width: 1; transition: width .5s, height .5s, stroke .3s, fill .3s; }
   #sec-map .mn:hover .bg { stroke: var(--faint); }
   #sec-map .mn:focus-visible .bg { stroke: var(--accent); stroke-width: 2; }
@@ -145,7 +147,7 @@
   #sec-map .mdesk path, #sec-map .mws .mdk { fill: none; stroke: var(--muted); stroke-width: .9; stroke-linecap: round; stroke-linejoin: round; }
   #sec-map .mdesk .mdt { stroke: var(--ink); stroke-width: 1.5; opacity: .75; }
   #sec-map .mws.ent, #sec-map .mws.exit { opacity: 0 !important; }
-  #sec-map .mws.ent, #sec-map .mws.ent * { transition: none !important; }
+  #sec-map .mws.ent { transition: none !important; }   /* nothing inside a figure has a transition */
   #sec-map .mws .hit { fill: transparent; }
   #sec-map .mws.incard { pointer-events: none; }   /* a figure at its desk does what its card does: the card takes the tap */
   #sec-map .mws .fl { fill: none; stroke: var(--c); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
