@@ -272,9 +272,11 @@ body.pcdown #callbtn, body.pcdown #localsw { display: none !important; }
   window.addEventListener("voicestate", (ev) => {
     const v = ev.detail && ev.detail.voice;
     C.voice = v && (v.url || v.error) ? v : null;
-    btn.hidden = !C.voice && C.phase !== "open" && C.phase !== "starting";
-    lsw.hidden = btn.hidden;
-    roomy();
+    // written and measured only on change: a write or forced layout on every poll restyles the running animations
+    const hide = !C.voice && C.phase !== "open" && C.phase !== "starting", changed = btn.hidden !== hide;
+    if (changed) btn.hidden = hide;
+    if (lsw.hidden !== hide) lsw.hidden = hide;
+    if (changed) roomy();
   });
   // the model selector: the list is fetched each time it opens (one token request; an unused token expires), nothing hard-coded
   function showPop(open) { pop.hidden = !open; lsw.setAttribute("aria-expanded", String(open)); }
