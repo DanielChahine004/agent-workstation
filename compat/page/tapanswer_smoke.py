@@ -70,8 +70,8 @@ def main():
                 m = card("Merge it into main")
                 want(m.locator("button.qopt b").all_inner_texts() == ["Merge now recommended", "Wait for the full check", "Keep the branch open"], f"a button for each option, the recommended one chipped: {m.locator('button.qopt b').all_inner_texts()}")
                 want(m.locator(".qrec").count() == 1 and m.locator(".qsend").count() == 0, "one chip; one single-choice question has no Send")
-                until = pg.evaluate("fetch('/api/status').then((r) => r.json()).then((s) => new Date(s.questions.open[0].voice_until * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}))")
-                want(f"Held here until {until}" in m.inner_text() and "Show it there now" in m.inner_text(), f"the card names the hold's end {until}")
+                said = m.inner_text().replace("\n", " ")
+                want("Answer here within 24 hours; Show it there now moves it to the Claude app." in said and "Held here until" not in said, f"the card says how long it can be answered: {said!r}")
 
                 hook("two", "bbbbbbbb-0000-0000-0000-000000000002", TWO)
                 pg.wait_for_function("document.querySelectorAll('#qs .q').length === 2", timeout=30000)
@@ -85,7 +85,7 @@ def main():
                     shots.append(m.screenshot())
                 two.locator(".qrel").click()
                 pg.wait_for_function("document.querySelectorAll('#qs .q').length === 1", timeout=30000)
-                want(replies.get("two") == {"state": "off"}, f"Show it there now ends the hold: {replies.get('two')}")
+                want(replies.get("two") == {"state": "released"}, f"Show it there now ends the hold: {replies.get('two')}")
 
                 m.locator(".qopt", has_text="Merge now").click()
                 pg.wait_for_function("document.getElementById('qs').innerText.includes('Answered: Merge now, sent to the session')", timeout=10000)

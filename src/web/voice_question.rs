@@ -1,6 +1,6 @@
 //! Answering a session's selector question by voice (spec `plan/specs/voice_question_routes.md`) or by a tap on the dashboard
 //! (switch "Answer by tap", `connector/tapq.json`, on until stored off; spec `plan/specs/tapanswer.md`). With the tap
-//! switch on, an ask is held `tap_hold` with no call needed, its status entry says `tap`, `POST /api/voice-question/<id>/release`
+//! switch on, an ask is held with no call needed until it is answered (see "The hook's reply contract"), its status entry says `tap`, `POST /api/voice-question/<id>/release`
 //! ends the hold, and the finished ask stays listed in `questions.answered` for [`KEEP_S`]: "sent" only once the waiting request
 //! took the answer, "nobody" when that request is gone. The switch for voice and its condition are for voice only.
 //! What became of an ask is also remembered while the transcript still shows it unanswered ([`Past`]): an answer the
@@ -8,13 +8,32 @@
 //! it as `lapsed` (when, and why), since no request waits for an answer to it any more. A hook whose body says `other: true`
 //! passes a typed answer on, so the page's typed answer (only the page's) is taken for that ask: at most [`FREE_TEXT_MAX`]
 //! characters, no control character.
-//! The held request's reply is `{"state":"answered","answers":{question: answer},"source":"page"|"voice","typed":[question, ...]}`
-//! (and `additionalContext` for a page tap).
+//!
+//! # The hook's reply contract
+//!
+//! The hook posts one body, the same every time for one ask:
+//! `{"session_id":"5f0c...","tool_use_id":"toolu_01AB","questions":[...],"other":true}`. Each request is held at most `tap_hold`
+//! (10 minutes), so no connection stays open for days; the hook posts again until a reply ends the ask. The server matches a
+//! post to its ask by `session_id`, `tool_use_id` and `questions` (all equal): same id, same card, same place in the list,
+//! `t` (asked at) unchanged, no new alert. The replies, each with status 200 unless said:
+//!
+//! - `{"state":"held","ask":"9f2c4a1b7e0d5c33"}`: this request's hold ran out; post the same body again at once. The ask stays
+//!   listed and answerable for [`GRACE_S`] seconds without a request; after that it is lapsed, as when the session ended.
+//! - `{"state":"released"}`: "Show it there now": show the app's selector.
+//! - `{"state":"answered","answers":{"Merge it now?":"Wait"},"source":"page","typed":[],
+//!   "additionalContext":"Answered through the dashboard page, not in the Claude app."}`: `source` is `page` or `voice`;
+//!   `additionalContext` only for a page tap. An answer given while no request waits is kept for the next one, also over a
+//!   restart of the server.
+//!
+//! Also: `{"state":"off"}` (neither switch holds: show the selector), `{"state":"timeout"}` (held for voice only, not renewed:
+//! show the selector), `{"state":"superseded","ask":ID}` (another request for this ask is delivering its end: print nothing) and
+//! 503 `{"state":"restarting","id":ID}` (post the same body again). A hook stops posting before its own limit (about 86300 s,
+//! so "up to 24 hours" on the page) and shows the selector.
 //!
 //! 1. The PreToolUse hook of `AskUserQuestion` posts `{session_id, tool_use_id, questions}` to `POST /api/voice-question/ask` (this PC
 //!    only). With the switch "Answer by voice" off (`connector/voiceq.json`; on until the user turns it off), or with neither
 //!    a call that hears questions (`voice_call_url`) nor a recently used phone connector, the answer is `{"state":"off"}` at once. Otherwise the
-//!    request is held up to [`Held::wait`] while the question is listed in the status' `questions.open` with `id` and `voice_until`.
+//!    request is held (for voice only: up to [`Held::wait`]) while the question is listed in the status' `questions.open` with `id` and `voice_until`.
 //! 2. `POST /api/voice-question/<id>/answer` checks the answers against the question's options and releases the held request.
 //!    An answer given by voice writes the Map's voice line first.
 //! 3. The same route answers a local agent's open question (`job agent`, no hook holds it): the answer goes into its inbox as an
@@ -26,8 +45,10 @@
 //!    that waits for its answer was asked after `after`, else 204 after `wait` seconds. At most [`WAITERS_MAX`] requests wait at
 //!    once, each on its connection's own thread, asleep on the condition variable an ask signals; the next one is refused with 429.
 //! 5. A stopping server (`stop`) answers each held ask 503 `{"state":"restarting","id":...}` with `Retry-After`, after writing it
-//!    its id to `held_asks.json` in the state folder, and `next` 204. The new server neither lists such a question nor takes an
-//!    answer to it until the same tool use asks again; it then has its old id and hold, so the page shows one card.
+//!    its id to `held_asks.json` in the state folder, and `next` 204. An ask between two requests is written there too, with an
+//!    answer or release not yet taken; a tap waiting for one is told `{"ok":true,"kept":true}`. The new server neither lists such
+//!    a question nor takes an answer to it until the same tool use asks again; it then has its old id and hold, so the page shows
+//!    one card.
 
 use super::connector::{answer, ask_holds, tap_switch};
 use super::http::{Out, Req};
@@ -45,7 +66,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -57,6 +78,8 @@ const KEEP_S: f64 = 120.0;
 const PAST_KEEP_S: f64 = 86_400.0;
 /// How long a tap waits to learn whether its answer reached the waiting request.
 const OUTCOME_WAIT: Duration = Duration::from_secs(40);
+/// How long an ask held for a tap stays answerable after its request ended, waiting for the hook's next one.
+pub const GRACE_S: f64 = 90.0;
 const REACHED_NOBODY: &str = "the session's request is gone: the answer reached nobody";
 /// The line the hook adds to the session's context for an answer the page gave. Any program on this PC can post the same
 /// request, so it does not say who did.
@@ -77,7 +100,8 @@ const ANSWER_BODY_MAX: usize = 65536;
 const FREE_TEXT_MAX: usize = 2000;
 
 /// Who gave an answer.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Via {
     Page,
     Voice,
@@ -126,17 +150,57 @@ enum Phase {
     Done { at: f64, end: End },
 }
 
+/// One request of the hook, numbered in the order the server took them.
+#[derive(Clone, Copy, PartialEq)]
+struct RequestNo(u64);
+
+/// The hook's request, as its ask sees it.
+#[derive(Clone, Copy)]
+enum Request {
+    /// This one waits.
+    Waits(RequestNo),
+    /// The last one was told at this time to post again. Only an ask held for a tap is ever here.
+    Between { since: f64 },
+}
+
 struct Ask {
     session: String,
     tool_use_id: String,
     questions: Vec<Value>,
     asked: f64,
+    /// When the waiting request's hold ends.
     until: f64,
+    request: Request,
     /// Held by the tap switch: the page draws buttons for it and keeps it listed once finished.
     tap: bool,
     /// What the page may answer with.
     takes: Takes,
     phase: Phase,
+}
+
+impl Ask {
+    /// Is it waiting for an answer that can still reach the session?
+    fn answerable(&self, now: f64) -> bool {
+        matches!(self.phase, Phase::Waiting)
+            && match self.request {
+                Request::Waits(_) => self.tap || self.until > now,
+                Request::Between { since } => now - since <= GRACE_S,
+            }
+    }
+
+    /// The status' `voice_until`: it stays answerable at least until then.
+    fn answerable_until(&self) -> f64 {
+        match self.request {
+            Request::Waits(_) if self.tap => self.until + GRACE_S,
+            Request::Waits(_) => self.until,
+            Request::Between { since } => since + GRACE_S,
+        }
+    }
+
+    /// The labels of `answers`, in the order of the questions.
+    fn chosen(&self, answers: &Map<String, Value>) -> String {
+        self.questions.iter().filter_map(|q| answers.get(text_of(q, "question")?)?.as_str()).collect::<Vec<_>>().join("; ")
+    }
 }
 
 /// Where the ids of the asks held at a stop are kept, in the state folder.
@@ -151,6 +215,33 @@ struct Carried {
     questions: Vec<Value>,
     asked: f64,
     until: f64,
+    /// Kept until then if that is after `until`: the grace for the hook to post again. A file of an older server has none.
+    #[serde(default)]
+    expires: f64,
+    #[serde(default)]
+    kept: Kept,
+}
+
+/// What an ask cut off by a stop still has to tell its next request. A file of an older server holds only waiting asks.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum Kept {
+    #[default]
+    Waiting,
+    Answered { answers: Map<String, Value>, via: Via, typed: Vec<String> },
+    Released,
+}
+
+impl Carried {
+    fn of(id: String, a: Ask, now: f64) -> Carried {
+        let kept = match a.phase {
+            Phase::Answered { answers, via, typed } => Kept::Answered { answers, via, typed },
+            Phase::Released => Kept::Released,
+            Phase::Waiting | Phase::Done { .. } => Kept::Waiting, // a finished ask is never carried (both callers)
+        };
+        let expires = if a.tap { now + GRACE_S } else { a.until };
+        Carried { id, session: a.session, tool_use_id: a.tool_use_id, questions: a.questions, asked: a.asked, until: a.until, expires, kept }
+    }
 }
 
 /// The request that waits for an ask's answer: the hook's connection.
@@ -179,7 +270,7 @@ impl Caller for Captured {
 pub struct Held {
     /// How long an ask is held for voice (shortened in tests).
     pub wait: Duration,
-    /// How long an ask is held for a tap (config key `tap_hold`).
+    /// How long one request of an ask held for a tap waits (config key `tap_hold`).
     pub tap_wait: Duration,
     /// The time the hold is measured by, in seconds since 1970 (tests set their own).
     pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
@@ -193,11 +284,13 @@ pub struct Held {
     file: std::sync::OnceLock<PathBuf>,
     /// How many [`next`] requests now wait.
     waiters: AtomicUsize,
+    /// The requests of the hook taken so far.
+    requests: AtomicU64,
 }
 
 impl Held {
     pub fn new(tap_wait: Duration) -> Held {
-        Held { wait: Duration::from_secs(WAIT_S), tap_wait, clock: Arc::new(when::now), asks: Mutex::default(), changed: Condvar::new(), past: Mutex::default(), carried: Default::default(), file: Default::default(), waiters: AtomicUsize::new(0) }
+        Held { wait: Duration::from_secs(WAIT_S), tap_wait, clock: Arc::new(when::now), asks: Mutex::default(), changed: Condvar::new(), past: Mutex::default(), carried: Default::default(), file: Default::default(), waiters: AtomicUsize::new(0), requests: AtomicU64::new(0) }
     }
 
     /// Reads the ids the last server left, and remembers where to leave this one's. A file that cannot be read costs only the
@@ -230,7 +323,7 @@ impl Held {
     fn take_back(&self, session: &str, tool_use_id: &str, questions: &[Value]) -> Option<Carried> {
         let now = (self.clock)();
         let mut carried = self.carried.lock().expect("carried lock");
-        carried.retain(|c| c.until > now);
+        carried.retain(|c| c.until.max(c.expires) > now);
         let i = carried.iter().position(|c| c.session == session && c.tool_use_id == tool_use_id && c.questions == questions)?;
         let found = carried.swap_remove(i);
         if let Err(e) = self.save(&carried) {
@@ -247,10 +340,44 @@ impl Held {
         write_atomic(path, &bytes, Mode::Secret).map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
 
-    /// Wakes the held requests, so that they see the server stopping.
-    pub fn wake(&self) {
-        let _asks = self.asks.lock().expect("voice question lock");
+    /// Called once the server is stopping: writes the asks that are between two requests, which no request will write, and wakes
+    /// the held requests, so that they see the server stopping.
+    pub fn stop(&self) {
+        let mut asks = self.asks.lock().expect("voice question lock");
+        let now = (self.clock)();
+        let between: Vec<String> = asks.iter().filter(|(_, a)| matches!(a.request, Request::Between { .. }) && !matches!(a.phase, Phase::Done { .. })).map(|(id, _)| id.clone()).collect();
+        for id in between {
+            let a = asks.remove(&id).expect("just listed");
+            if let Err(e) = self.carry(Carried::of(id.clone(), a, now)) {
+                eprintln!("job serve: stop: question {id} is lost: {e}");
+            }
+        }
         self.changed.notify_all();
+    }
+
+    /// Drops the finished asks that have been listed long enough, and ends those whose hook has not posted again in time.
+    fn purge(&self, asks: &mut HashMap<String, Ask>, now: f64) {
+        asks.retain(|_, a| {
+            if let Phase::Done { at, .. } = a.phase {
+                return now - at <= KEEP_S;
+            }
+            let Request::Between { since } = a.request else { return true };
+            if now - since <= GRACE_S {
+                return true;
+            }
+            match &a.phase {
+                Phase::Answered { answers, .. } => {
+                    let answer = Some(a.chosen(answers));
+                    a.phase = Phase::Done { at: now, end: End::Nobody { answer } };
+                    true
+                }
+                Phase::Waiting => {
+                    self.remember(a, since + GRACE_S, Past::Lapsed(Lapse::Timeout));
+                    false
+                }
+                Phase::Released | Phase::Done { .. } => false, // remembered when it was released
+            }
+        });
     }
 
     /// Remembers what became of an ask.
@@ -283,11 +410,6 @@ impl Drop for Place<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
     }
-}
-
-/// Drops the finished asks that have been listed long enough.
-fn purge(asks: &mut HashMap<String, Ask>, now: f64) {
-    asks.retain(|_, a| !matches!(a.phase, Phase::Done { at, .. } if now - at > KEEP_S));
 }
 
 /// The body size of the answer route.
@@ -352,47 +474,71 @@ struct Accepted {
     takes: Takes,
 }
 
-/// The hook's request: holds it until an answer, "Show it there now", the end of the hold or the caller's going away. The
+/// The hook's request: holds it until an answer, "Show it there now", the end of its hold or the caller's going away. The
 /// request has passed the local checks (`routes`). The error is that of writing a reply.
 pub fn ask(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Result<()> {
-    let (id, new) = match accept(app, req) {
+    let (new_id, new) = match accept(app, req) {
         Ok(x) => x,
         Err(out) => return caller.deliver(out),
     };
     let held = &app.voice_q;
+    let me = RequestNo(held.requests.fetch_add(1, Ordering::SeqCst));
     let mut asks = held.asks.lock().expect("voice question lock");
     let asked = (held.clock)();
     let Accepted { session, tool_use_id, questions, hold, tap, takes } = new;
-    let mut id = id;
-    let mut new = Ask { session, tool_use_id, questions, asked, until: asked + hold.as_secs_f64(), tap, takes, phase: Phase::Waiting };
-    purge(&mut asks, asked);
-    // the same tool use asking again after a restart takes back its id and hold, so the page shows one card
-    if let Some(old) = held.take_back(&new.session, &new.tool_use_id, &new.questions) {
-        id = old.id;
-        (new.asked, new.until) = (old.asked, old.until);
-    }
-    // a tool use asked again replaces its finished entry
-    asks.retain(|_, a| !(a.session == new.session && a.tool_use_id == new.tool_use_id && matches!(a.phase, Phase::Done { .. })));
-    held.past.lock().expect("past lock").remove(&(new.session.clone(), new.tool_use_id.clone()));
-    asks.insert(id.clone(), new);
+    held.purge(&mut asks, asked);
+    let until = asked + hold.as_secs_f64();
+    let same_use = |a: &Ask| a.session == session && a.tool_use_id == tool_use_id && !matches!(a.phase, Phase::Done { .. });
+    // the hook posting again joins its ask; only an ask held for a tap is renewed
+    let renewed = asks.iter().find(|(_, a)| tap && a.tap && same_use(a) && a.questions == questions).map(|(id, _)| id.clone());
+    let id = match renewed {
+        Some(id) => {
+            let a = asks.get_mut(&id).expect("just found");
+            if matches!(a.request, Request::Waits(_)) && !matches!(a.phase, Phase::Waiting) {
+                // the request before this one is writing the end of the ask
+                drop(asks);
+                return caller.deliver(answer(200, json!({"state": "superseded", "ask": id})));
+            }
+            (a.request, a.until, a.takes) = (Request::Waits(me), until, takes);
+            id
+        }
+        None => {
+            // a tool use asked anew replaces what it asked before and no request waits for
+            asks.retain(|_, a| !(same_use(a) && matches!(a.request, Request::Between { .. })));
+            let mut id = new_id;
+            let mut new = Ask { session: session.clone(), tool_use_id: tool_use_id.clone(), questions, asked, until, request: Request::Waits(me), tap, takes, phase: Phase::Waiting };
+            // the same tool use asking again after a restart takes back its id and hold, so the page shows one card
+            if let Some(old) = held.take_back(&new.session, &new.tool_use_id, &new.questions) {
+                id = old.id;
+                new.asked = old.asked;
+                if old.until > asked {
+                    new.until = old.until;
+                }
+                new.phase = match old.kept {
+                    Kept::Waiting => Phase::Waiting,
+                    Kept::Answered { answers, via, typed } => Phase::Answered { answers, via, typed },
+                    Kept::Released => Phase::Released,
+                };
+            }
+            // a tool use asked again replaces its finished entry
+            asks.retain(|_, a| !(a.session == new.session && a.tool_use_id == new.tool_use_id && matches!(a.phase, Phase::Done { .. })));
+            asks.insert(id.clone(), new);
+            id
+        }
+    };
+    held.past.lock().expect("past lock").remove(&(session, tool_use_id));
     held.changed.notify_all(); // the requests in `next`
     app.wake();
     loop {
-        let a = &asks[&id];
+        let Some(a) = asks.get_mut(&id).filter(|a| matches!(a.request, Request::Waits(n) if n == me)) else {
+            drop(asks);
+            return caller.deliver(answer(200, json!({"state": "superseded", "ask": id})));
+        };
         if !matches!(a.phase, Phase::Waiting) {
             break;
         }
-        if (held.clock)() >= a.until {
-            let a = asks.remove(&id).expect("held");
-            if a.tap {
-                held.remember(&a, (held.clock)(), Past::Lapsed(Lapse::Timeout));
-            }
-            drop(asks);
-            app.wake();
-            return caller.deliver(answer(200, json!({"state": "timeout"})));
-        }
         if caller.gone() {
-            asks.get_mut(&id).expect("held").phase = Phase::Done { at: (held.clock)(), end: End::Nobody { answer: None } };
+            a.phase = Phase::Done { at: (held.clock)(), end: End::Nobody { answer: None } };
             held.changed.notify_all();
             drop(asks);
             app.wake();
@@ -403,7 +549,7 @@ pub fn ask(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Resul
             let a = asks.remove(&id).expect("held");
             drop(asks);
             app.stop.hand_back();
-            let kept = held.carry(Carried { id: id.clone(), session: a.session, tool_use_id: a.tool_use_id, questions: a.questions, asked: a.asked, until: a.until });
+            let kept = held.carry(Carried::of(id.clone(), a, (held.clock)()));
             return caller.deliver(match kept {
                 Ok(()) => restarting_reply(Some(&id)),
                 Err(e) => {
@@ -412,20 +558,48 @@ pub fn ask(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Resul
                 }
             });
         }
+        let now = (held.clock)();
+        if now >= a.until {
+            if !a.tap {
+                asks.remove(&id);
+                drop(asks);
+                app.wake();
+                return caller.deliver(answer(200, json!({"state": "timeout"})));
+            }
+            // marked before the reply is written, so the hook's next request finds it so
+            a.request = Request::Between { since: now };
+            drop(asks);
+            app.wake();
+            let sent = caller.deliver(answer(200, json!({"state": "held", "ask": id})));
+            // fallback: a reply that could not be written ends the ask as reaching nobody; the error is returned
+            if sent.is_err() {
+                // the hook never heard that it should post again
+                let mut asks = held.asks.lock().expect("voice question lock");
+                if let Some(a) = asks.get_mut(&id).filter(|a| matches!(a.request, Request::Between { since } if since == now)) {
+                    let answer = match &a.phase {
+                        Phase::Answered { answers, .. } => Some(a.chosen(answers)),
+                        _ => None,
+                    };
+                    a.phase = Phase::Done { at: (held.clock)(), end: End::Nobody { answer } };
+                }
+                held.changed.notify_all();
+                drop(asks);
+                app.wake();
+            }
+            return sent;
+        }
         asks = held.changed.wait_timeout(asks, SLICE).expect("voice question lock").0;
     }
     let a = &asks[&id];
     let Phase::Answered { answers, via, typed } = &a.phase else {
         let a = asks.remove(&id).expect("held"); // only "Show it there now" leaves the loop unanswered
-        if a.tap {
-            held.remember(&a, (held.clock)(), Past::Lapsed(Lapse::Released));
-        }
+        held.remember(&a, (held.clock)(), Past::Lapsed(Lapse::Released));
         drop(asks);
         app.wake();
-        return caller.deliver(answer(200, json!({"state": "off"})));
+        return caller.deliver(answer(200, json!({"state": "released"})));
     };
     let (answers, via, typed) = (answers.clone(), *via, typed.clone());
-    let chosen = a.questions.iter().filter_map(|q| answers.get(text_of(q, "question")?)?.as_str()).collect::<Vec<_>>().join("; ");
+    let chosen = a.chosen(&answers);
     let page_tap = via == Via::Page && a.tap;
     let line = page_tap.then(|| title(app, a, &answers));
     drop(asks); // the phase stays `Answered`, which nothing else changes, while the reply is written
@@ -562,11 +736,12 @@ fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
     let held = &app.voice_q;
     let mut asks = held.asks.lock().expect("voice question lock");
     let now = (held.clock)();
+    held.purge(&mut asks, now);
     let found = asks.get_mut(id).filter(|_| id_ok(id));
     if found.as_ref().is_some_and(|a| matches!(a.phase, Phase::Done { end: End::Nobody { .. }, .. })) {
         return no(410, REACHED_NOBODY);
     }
-    let Some(ask) = found.filter(|a| matches!(a.phase, Phase::Waiting) && a.until > now) else {
+    let Some(ask) = found.filter(|a| a.answerable(now)) else {
         drop(asks);
         return give_local(app, req, id, &body, when::now());
     };
@@ -593,11 +768,28 @@ fn give(app: &Arc<App>, req: &Req, id: &str) -> Out {
     ask.phase = Phase::Answered { answers: answers.clone(), via, typed };
     held.changed.notify_all();
     // "sent" is said only once the waiting request has taken the answer
-    let (asks, _) = held.changed.wait_timeout_while(asks, OUTCOME_WAIT, |a| a.get(id).is_some_and(|a| !matches!(a.phase, Phase::Done { .. }))).expect("voice question lock");
-    match asks.get(id).map(|a| &a.phase) {
-        Some(Phase::Done { end: End::Sent { .. }, .. }) => answer(200, json!({"ok": true})),
-        Some(Phase::Done { end: End::Nobody { .. }, .. }) => no(410, REACHED_NOBODY),
-        _ => no(500, "cannot tell whether the answer reached the session"),
+    let from = Instant::now();
+    loop {
+        asks = held.changed.wait_timeout(asks, SLICE).expect("voice question lock").0;
+        held.purge(&mut asks, (held.clock)());
+        let Some(a) = asks.get(id) else {
+            // gone with no end: a stop wrote it down for the next server, or the session asked anew
+            let kept = held.carried.lock().expect("carried lock").iter().any(|c| c.id == id);
+            return if kept { answer(200, json!({"ok": true, "kept": true})) } else { no(410, REACHED_NOBODY) };
+        };
+        match &a.phase {
+            Phase::Done { end: End::Sent { .. }, .. } => return answer(200, json!({"ok": true})),
+            Phase::Done { end: End::Nobody { .. }, .. } => return no(410, REACHED_NOBODY),
+            _ => {}
+        }
+        // between two requests the grace decides, by the clock; the limit here only guards against a clock that stands still
+        let limit = match a.request {
+            Request::Waits(_) => OUTCOME_WAIT,
+            Request::Between { .. } => OUTCOME_WAIT + Duration::from_secs_f64(GRACE_S),
+        };
+        if from.elapsed() >= limit {
+            return no(500, "cannot tell whether the answer reached the session");
+        }
     }
 }
 
@@ -609,8 +801,11 @@ pub fn release_route(app: &Arc<App>, req: &Req, path: &str) -> Option<Out> {
     }
     let held = &app.voice_q;
     let mut asks = held.asks.lock().expect("voice question lock");
-    let Some(a) = asks.get_mut(id).filter(|a| id_ok(id) && a.tap && matches!(a.phase, Phase::Waiting)) else { return Some(no(404, NO_QUESTION)) };
+    let now = (held.clock)();
+    held.purge(&mut asks, now);
+    let Some(a) = asks.get_mut(id).filter(|a| id_ok(id) && a.tap && a.answerable(now)) else { return Some(no(404, NO_QUESTION)) };
     a.phase = Phase::Released;
+    held.remember(a, now, Past::Lapsed(Lapse::Released)); // said at once, though the hook may hear it only with its next request
     held.changed.notify_all();
     Some(answer(200, json!({"ok": true})))
 }
@@ -678,7 +873,7 @@ fn shaped(q: &Value) -> Value {
 pub fn add_open(app: &App, open: &mut Vec<Value>, agents: &[Value]) -> Vec<Value> {
     let mut answered = vec![];
     let mut asks = app.voice_q.asks.lock().expect("voice question lock");
-    purge(&mut asks, (app.voice_q.clock)());
+    app.voice_q.purge(&mut asks, (app.voice_q.clock)());
     for (id, a) in asks.iter() {
         let done = match &a.phase {
             Phase::Waiting | Phase::Answered { .. } => None,
@@ -776,7 +971,7 @@ fn entry(id: &str, a: &Ask, agents: &[Value]) -> Value {
 /// The entry of a held ask.
 fn held_entry(id: &str, a: &Ask, agents: &[Value]) -> Value {
     let mut e = entry(id, a, agents);
-    e["voice_until"] = json!(a.until);
+    e["voice_until"] = json!(a.answerable_until());
     e
 }
 
@@ -832,7 +1027,7 @@ pub fn next(app: &Arc<App>, req: &Req, caller: &mut dyn Caller) -> std::io::Resu
     let mut asks = held.asks.lock().expect("voice question lock");
     let out = loop {
         let now = (held.clock)();
-        let waits = |a: &Ask| matches!(a.phase, Phase::Waiting) && a.until > now;
+        let waits = |a: &Ask| a.answerable(now);
         if asks.values().any(|a| waits(a) && a.asked > after) {
             let agents = sampled_agents(app);
             let mut open: Vec<Value> = asks.iter().filter(|(_, a)| waits(a)).map(|(id, a)| held_entry(id, a, &agents)).collect();

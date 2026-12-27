@@ -106,7 +106,7 @@ pub struct Config {
     /// The voice server's address that says whether a call is live (`voice_call_url`): GET answers `{"live": bool, ...}`.
     /// Unset means no call is ever known to be live.
     pub voice_call_url: Option<String>,
-    /// How long a session's selector question is held for a tap with "Answer by tap" on (`tap_hold`, a time such as "10m";
+    /// How long one request of a session's selector question is held for a tap with "Answer by tap" on (`tap_hold`, a time such as "10m";
     /// default 10 minutes). The question hook's own limits must be longer.
     pub tap_hold: std::time::Duration,
     /// How long `job serve` lets the requests in flight finish after SIGTERM (`stop_grace`, default 20 s, at most 25 s: the

@@ -4985,7 +4985,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   const qClock = (t, now) => clock(t) + (new Date(t * 1000).toDateString() === new Date(now * 1000).toDateString() ? "" : ` on ${new Date(t * 1000).toLocaleDateString([], { day: "numeric", month: "short" })}`);
   const qLine = (text) => `<div class="qwhere">${esc(text)}</div>`;
   const qEnded = (t, now) => `The hold ended at ${qClock(t, now)}: ${qWhere}.`;
-  // A Claude question held for a tap (`tap`): its buttons until the hold's end, then what became of the answer (`done`).
+  // A Claude question held for a tap (`tap`): its buttons while the server holds it, then what became of the answer (`done`).
   const qTapBody = (x, bare) => {
     const s = qSt(qKey(x)), qs = x.questions || [], d = x.done;
     const sentNote = (via, t) => `<div class="qh">Answered ${via === "voice" ? "by voice" : "on this page"}${t ? ` at ${esc(clock(t))}` : ""}. The session reads it as your selector answer.</div>`;
@@ -4994,12 +4994,12 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     if (d && d.state === "sent") return sent(d.answer, d.via, d.t);
     if (d) return qs.map(qHead).join("") + (d.answer ? `<div class="qx qlost">${esc(qShorts(d.answer))} reached nobody: the session no longer waits.</div>` : `<div class="qx qlost">The session stopped waiting; no answer can reach it from here.</div>`) + `<div class="qh">Answer in the Claude app.</div>`;
     if (s.sent) return sent(s.sent, "page", 0);
-    // the hold's end, with its day when that is not today; past it the server has let go, whatever a page not yet told still lists
+    // `voice_until`: the server holds it at least till then; a page not told since says it ended, whatever it still lists
     const now = Math.max(qT, Date.now() / 1000), until = x.voice_until;
     if (until <= now) return qLine(qEnded(until, now)) + qs.map(qHead).join("");
     const one = qs.length === 1 && !qs[0].multi;
     return qForm(x, s, x.other === true, bare) +
-      `<div class="qhold"><span class="qh">${one ? "Tap an option to answer." : "Pick, then Send."} Held here until ${esc(qClock(until, now))}, then the selector shows in the Claude app.</span><button type="button" class="qrel">Show it there now</button></div>`;
+      `<div class="qhold"><span class="qh">${one ? "" : "Pick, then Send. "}Answer here within 24 hours; Show it there now moves it to the Claude app.</span><button type="button" class="qrel">Show it there now</button></div>`;
   };
   // Can the page answer this entry now?
   const qHere = (x) => !!x.local || (!!x.tap && x.voice_until > Date.now() / 1000);

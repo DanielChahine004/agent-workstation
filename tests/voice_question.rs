@@ -525,23 +525,125 @@ fn a_connector_record_that_cannot_be_read_is_an_error_naming_it() {
     }
 }
 
-/// The hold of a tap by a clock of the test's own: 600 s by default, no sleeping it out.
+/// The hold of one request by a clock of the test's own: 600 s by default, no sleeping it out; then the hook is told to post again.
 #[test]
 fn a_tap_hold_lasts_600_seconds_by_the_clock() {
-    for (name, at, expect) in [("inside", 599.0, "answered"), ("over", 601.0, "timeout")] {
+    for (name, at, expect) in [("inside", 599.0, "answered"), ("over", 601.0, "held")] {
         let clock = Arc::new(std::sync::Mutex::new(1_000_000.0));
         let f = fx_clock(&format!("tapclock_{name}"), Duration::from_secs(60), None, Some(Arc::clone(&clock)));
         std::fs::write(f.dir.join("state/connector/tapq.json"), json!({"on": true}).to_string()).unwrap();
         let t = f.hold("toolu_1");
         let e = f.listed();
-        assert_eq!(e["voice_until"], json!(1_000_600.0), "{e}");
+        // answerable at least until the request's hold ends and the 90 s grace after it
+        assert_eq!(e["voice_until"], json!(1_000_690.0), "{e}");
         *clock.lock().unwrap() = 1_000_000.0 + at;
-        let path = format!("/api/voice-question/{}/answer", e["id"].as_str().unwrap());
-        let code = f.page(&path, &json!({"answers": good()})).0;
-        assert_eq!(t.join().unwrap().1["state"], json!(expect), "{name}");
-        // at 601 s the answer is refused: either the hold has ended (404) or it is past its end
-        assert_eq!(code == 200, expect == "answered", "{name}: {code}");
+        if expect == "answered" {
+            let path = format!("/api/voice-question/{}/answer", e["id"].as_str().unwrap());
+            assert_eq!(f.page(&path, &json!({"answers": good()})).0, 200);
+        }
+        let v = t.join().unwrap().1;
+        assert_eq!(v["state"], json!(expect), "{name}");
+        if expect == "held" {
+            assert_eq!(v, json!({"state": "held", "ask": e["id"]}));
+        }
     }
+}
+
+/// Holds `toolu_1` for a tap and lets its first request run out: returns the listed entry. The clock then reads 1_000_601.
+fn held_once(f: &Fx, clock: &Arc<std::sync::Mutex<f64>>) -> Value {
+    let t = f.hold("toolu_1");
+    let e = f.listed();
+    *clock.lock().unwrap() = 1_000_601.0;
+    assert_eq!(t.join().unwrap().1, json!({"state": "held", "ask": e["id"]}));
+    e
+}
+
+fn answer_of(e: &Value) -> String {
+    format!("/api/voice-question/{}/answer", e["id"].as_str().unwrap())
+}
+
+/// Taps on its own thread and returns once the server has the answer (`next` no longer counts the ask as waiting).
+fn tap_in_the_gap(f: &Fx, e: &Value) -> std::thread::JoinHandle<(u16, Value)> {
+    let app = Arc::clone(&f.app);
+    let req = request("POST", &answer_of(e), Some(&json!({"answers": good()})), vec![("Host", "127.0.0.1:8765"), ("X-Requested-By", "jobs-dashboard"), ("Sec-Fetch-Site", "same-origin")], peer());
+    let t = std::thread::spawn(move || {
+        let out = handle(&app, &req);
+        (out.code, serde_json::from_slice(&out.body).unwrap())
+    });
+    let t0 = Instant::now();
+    while f.send(request("GET", "/api/voice-question/next", None, vec![("Host", "127.0.0.1:8765")], None)).0 != 204 {
+        assert!(t0.elapsed() < Duration::from_secs(10), "the tap never arrived");
+        assert!(!t.is_finished(), "the tap did not wait for a request: {:?}", t.join());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    t
+}
+
+#[test]
+fn a_renewed_request_is_the_same_ask() {
+    let (f, clock) = tap_fx("renew");
+    let e = held_once(&f, &clock);
+    // between the two requests it stays listed and answerable, for the grace of 90 s
+    let gap = f.listed();
+    assert_eq!((gap["id"].clone(), gap["t"].clone(), gap["voice_until"].clone()), (e["id"].clone(), e["t"].clone(), json!(1_000_691.0)), "{gap}");
+    *clock.lock().unwrap() = 1_000_650.0;
+    let t = f.hold("toolu_1");
+    let t0 = Instant::now();
+    while f.listed()["voice_until"] != json!(1_001_340.0) {
+        assert!(t0.elapsed() < Duration::from_secs(10), "the second request never held: {}", f.listed());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let open = f.open();
+    assert_eq!(open.len(), 1, "one card: {open:?}");
+    for key in ["id", "session", "t", "questions", "tap"] {
+        assert_eq!(open[0][key], e[key], "{key}");
+    }
+    assert_eq!(f.page(&answer_of(&e), &json!({"answers": good()})), (200, json!({"ok": true})));
+    assert_eq!(t.join().unwrap().1["answers"], good());
+}
+
+#[test]
+fn an_answer_between_two_requests_is_kept_for_the_next() {
+    let (f, clock) = tap_fx("gap_answer");
+    let e = held_once(&f, &clock);
+    let tap = tap_in_the_gap(&f, &e);
+    let v = f.hold("toolu_1").join().unwrap().1;
+    assert_eq!((v["state"].clone(), v["answers"].clone(), v["source"].clone()), (json!("answered"), good(), json!("page")), "{v}");
+    assert_eq!(tap.join().unwrap(), (200, json!({"ok": true})));
+}
+
+#[test]
+fn an_answer_no_request_comes_for_reaches_nobody() {
+    let (f, clock) = tap_fx("gap_answer_lost");
+    let e = held_once(&f, &clock);
+    let tap = tap_in_the_gap(&f, &e);
+    *clock.lock().unwrap() = 1_000_692.0; // past the grace
+    let (code, v) = tap.join().unwrap();
+    assert_eq!(code, 410, "{v}");
+    assert!(v["why"].as_str().unwrap().contains("reached nobody"), "{v}");
+}
+
+#[test]
+fn show_it_there_now_between_two_requests_is_told_to_the_next() {
+    let (f, clock) = tap_fx("gap_release");
+    let e = held_once(&f, &clock);
+    let path = format!("/api/voice-question/{}/release", e["id"].as_str().unwrap());
+    assert_eq!(f.page(&path, &json!({})), (200, json!({"ok": true})));
+    let open = f.open();
+    assert_eq!((open.len(), open[0]["lapsed"]["why"].clone()), (1, json!("released")), "{open:?}");
+    assert_eq!(f.hold("toolu_1").join().unwrap().1, json!({"state": "released"}));
+}
+
+#[test]
+fn an_ask_whose_hook_stops_renewing_lapses_after_the_grace() {
+    let (f, clock) = tap_fx("stops");
+    held_once(&f, &clock);
+    *clock.lock().unwrap() = 1_000_690.0; // 89 s without a request
+    assert_eq!(f.listed()["voice_until"], json!(1_000_691.0));
+    *clock.lock().unwrap() = 1_000_692.0;
+    let open = f.open();
+    assert_eq!((open.len(), open[0]["id"].clone(), open[0]["lapsed"].clone()), (1, json!("toolu_1"), json!({"why": "timeout", "t": 1_000_691.0})), "{open:?}");
+    assert_eq!(open[0].get("voice_until"), None);
 }
 
 #[test]
@@ -570,15 +672,17 @@ fn tap_fx(name: &str) -> (Fx, Arc<std::sync::Mutex<f64>>) {
 /// Spec `layout1` (cardq, added 27 Dec): a question the phone no longer holds says why, and since when.
 #[test]
 fn a_question_whose_hold_ended_is_listed_with_why_and_when() {
-    for (name, why, at) in [("timeout", "timeout", 1_000_601.0), ("released", "released", 1_000_100.0)] {
+    // a hold that nobody renews ends 90 s after its request did
+    for (name, why, at) in [("timeout", "timeout", 1_000_691.0), ("released", "released", 1_000_100.0)] {
         let (f, clock) = tap_fx(&format!("lapsed_{name}"));
         let t = f.hold("toolu_1");
         let id = f.listed()["id"].as_str().unwrap().to_string();
-        *clock.lock().unwrap() = at;
+        *clock.lock().unwrap() = if why == "released" { at } else { 1_000_601.0 };
         if why == "released" {
             assert_eq!(f.page(&format!("/api/voice-question/{id}/release"), &json!({})).0, 200);
         }
         t.join().unwrap();
+        *clock.lock().unwrap() = if why == "released" { at } else { 1_000_692.0 };
         let open = f.open();
         assert_eq!(open.len(), 1, "{open:?}");
         assert_eq!((open[0]["id"].clone(), open[0]["lapsed"].clone()), (json!("toolu_1"), json!({"why": why, "t": at})), "{name}: {open:?}");

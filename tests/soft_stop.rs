@@ -41,8 +41,13 @@ fn scratch(name: &str) -> common::Tmp {
 
 /// A server on the folder `dir`, on a port of its own.
 fn serve(dir: &Path) -> Server {
+    serve_holding(dir, "10m")
+}
+
+/// As [`serve`], holding each request of a question `tap_hold` long.
+fn serve_holding(dir: &Path, tap_hold: &str) -> Server {
     let env = [("JOBS_STATE", dir.join("state")), ("JOB_CONFIG", dir.join("config.toml")), ("JOB_PROJECT_ROOTS", dir.join("Code")), ("JOB_BACKUPS", dir.join("backups"))];
-    let mut child = common::job(dir).args(["serve", "--port", "0"]).envs(env).env("JOB_STOP_GRACE", "3s").env("JOB_BACKEND", "posix").env("JOBRS_TEST_UNITS", "1").stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
+    let mut child = common::job(dir).args(["serve", "--port", "0"]).envs(env).env("JOB_STOP_GRACE", "3s").env("JOB_TAP_HOLD", tap_hold).env("JOB_BACKEND", "posix").env("JOBRS_TEST_UNITS", "1").stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().expect("start job serve");
     let mut first = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut first).expect("the server prints its address");
     let port: u16 = first.trim().rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or_else(|| panic!("no port in {first:?}"));
@@ -194,6 +199,28 @@ fn a_question_cut_off_by_a_restart_is_hidden_until_it_is_posted_again() {
     let r = new.page(&path, &json!({"answers": {"Merge it now?": "Wait"}}));
     assert_eq!(r.code, 200, "{r:?}");
     assert_eq!(read_reply(asker).json()["answers"], json!({"Merge it now?": "Wait"}));
+}
+
+/// No request waits at the moment of the stop: the ask and an answer tapped just then are both there for the hook's next request.
+#[test]
+fn an_answer_tapped_between_two_requests_survives_a_restart() {
+    let dir = scratch("gap");
+    let mut old = serve_holding(&dir, "1s");
+    let asker = old.ask();
+    let listed = old.wait_held();
+    assert_eq!(read_reply(asker).json(), json!({"state": "held", "ask": listed["id"]}));
+    let body = json!({"answers": {"Merge it now?": "Wait"}}).to_string();
+    let path = format!("/api/voice-question/{}/answer", listed["id"].as_str().unwrap());
+    let tap = old.send(&(old.post_head(&path, body.len(), "X-Requested-By: jobs-dashboard\r\n") + &body));
+    settle();
+    let t = old.term();
+    let r = read_reply(tap);
+    assert_eq!((r.code, r.json()), (200, json!({"ok": true, "kept": true})), "{r:?}");
+    assert!(old.gone(t) < GRACE);
+    let new = serve(&dir);
+    assert_eq!(new.get("/api/status").json()["questions"], json!({"open": []}), "no card until the hook is back");
+    let v = read_reply(new.ask()).json();
+    assert_eq!((v["state"].clone(), v["answers"].clone()), (json!("answered"), json!({"Merge it now?": "Wait"})), "{v}");
 }
 
 #[test]

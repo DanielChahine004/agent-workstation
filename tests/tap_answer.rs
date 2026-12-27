@@ -157,7 +157,7 @@ fn with_the_switch_on_a_question_is_held_with_no_call_and_a_tap_answers_it() {
     let e = f.listed();
     assert_eq!((e["tap"].clone(), e["session"].clone()), (json!(true), json!(SID)), "{e}");
     let held_for = e["voice_until"].as_f64().unwrap() - e["t"].as_f64().unwrap();
-    assert!((held_for - 600.0).abs() < 1e-3, "held 600 s by default: {held_for}");
+    assert!((held_for - 690.0).abs() < 1e-3, "each request held 600 s by default, and 90 s for the next: {held_for}");
     assert_eq!(f.page(&answer_path(&e), &json!({"answers": good()})), (200, json!({"ok": true})));
     let (c, v) = read_reply(&mut hook);
     assert_eq!((c, v["state"].clone(), v["answers"].clone()), (200, json!("answered"), good()), "{v}");
@@ -183,14 +183,14 @@ fn an_answer_that_is_no_label_is_refused_and_the_question_stays_held() {
 }
 
 #[test]
-fn show_it_there_now_returns_off_to_the_waiting_hook() {
+fn show_it_there_now_returns_released_to_the_waiting_hook() {
     let f = Fx::new("release");
     f.switch_on();
     let mut hook = f.ask();
     let e = f.listed();
     let path = format!("/api/voice-question/{}/release", e["id"].as_str().unwrap());
     assert_eq!(f.page(&path, &json!({})), (200, json!({"ok": true})));
-    assert_eq!(read_reply(&mut hook), (200, json!({"state": "off"})));
+    assert_eq!(read_reply(&mut hook), (200, json!({"state": "released"})));
     assert!(f.get("/api/status")["questions"]["open"].as_array().unwrap().is_empty());
     assert_eq!(f.page(&answer_path(&e), &json!({"answers": good()})).0, 404, "released: no longer held");
 }

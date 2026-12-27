@@ -185,6 +185,29 @@ fn a_question_answered_or_released_is_not_returned() {
     assert_eq!(ids(&v), [d["id"].as_str().unwrap()], "{v}");
 }
 
+/// A renewed request is the same ask: asked when it was, so whoever waits for a new question is not woken for it.
+#[test]
+fn a_renewed_request_is_no_new_question() {
+    let f = fx("renewed");
+    let a = f.hold("t1", 1001.0);
+    *f.clock.lock().unwrap() = 1602.0; // past the request's 600 s
+    let t0 = Instant::now();
+    while f.status_held()[0]["voice_until"] != json!(1692.0) {
+        assert!(t0.elapsed() < Duration::from_secs(10), "the first request never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let app = Arc::clone(&f.app);
+    let body = json!({"session_id": SID, "tool_use_id": "t1", "questions": questions()});
+    let req = request("POST", "/api/voice-question/ask", "127.0.0.1:8765", Some(&body), &[("Content-Type", "application/json")]);
+    let _renewal = std::thread::spawn(move || run(&app, &req));
+    while f.status_held()[0]["voice_until"] != json!(2292.0) {
+        assert!(t0.elapsed() < Duration::from_secs(10), "the second request never held: {:?}", f.status_held());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(ids(&f.get(NEXT).1), [a["id"].as_str().unwrap()]);
+    assert_eq!(f.get(&format!("{NEXT}?after=1001")), (204, json!("")), "not a new question");
+}
+
 #[test]
 fn a_bad_parameter_is_400_naming_it() {
     let f = fx("bad");

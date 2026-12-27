@@ -166,7 +166,7 @@ def main():
                     said = text(card + " summary")
                     labels = pg.locator(card + " summary button.qopt b").all_inner_texts()
                     want(labels == ["Merge now recommended", "Wait for the full check", "Keep the branch open"], f"the card's options, the recommended one marked: {labels}")
-                    want(ONE[0]["question"] in said and "Held here until" in said and "on the PC" not in said and "Answer here" not in said, f"the card says the question and the hold's end: {said!r}")
+                    want(ONE[0]["question"] in said and "Answer here within 24 hours" in said and "on the PC" not in said and "Held here until" not in said, f"the card says the question and how long it can be answered: {said!r}")
                     box = pg.locator(card + " summary input[data-qi]")
                     box.click()
                     pg.keyboard.type("half now ", delay=20)
@@ -216,13 +216,33 @@ def main():
                 check("one-card", one_on_card)
                 check("released", released)
 
-                # the hold ends by itself
+                # a request's hold ends, the hook posts again: the same card; then it stops posting and the ask lapses
                 sess, start, ask = serve("lapse", "4s")
                 sess("late", TWO)
                 base = start()
                 late = ask("late", TWO, True)
+
+                def card_state(name):
+                    """The sheet's one card for `late`, photographed; returns (its id, its whole text)."""
+                    fresh("/#q-x")
+                    c = sheet_of("late")
+                    want(c.count() == 1 and c.locator("button.qopt").count() == 6 and "Answer here within 24 hours" in c.inner_text(), f"{name}: one card with its options")
+                    narrow(name)
+                    shot(name)
+                    return c.get_attribute("id"), c.locator(".q1").inner_text().split("\n")[0]
+
+                seen = {}
+                check("held", lambda: seen.update(held=card_state("holdlong-held")))
                 late.join(30)
-                want(replies.get("late") == {"state": "timeout"}, f"the hold ends: {replies.get('late')}")
+                first = replies.pop("late", {})
+                want(first.get("state") == "held" and bool(first.get("ask")), f"the request's hold ends, the hook is told to post again: {first}")
+                late = ask("late", TWO, True)
+                check("renewed", lambda: seen.update(renewed=card_state("holdlong-renewed")))
+                want(seen.get("held") == seen.get("renewed") and seen.get("held") is not None, f"the renewed request is the same card: {seen}")
+                late.join(30)
+                second = replies.pop("late", {})
+                want(second == first, f"the second request's hold ends with the same ask: {second}")
+                time.sleep(92)   # the server's 90 s grace: no further request
 
                 def lapsed():
                     fresh("/#q-x")
