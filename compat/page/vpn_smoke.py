@@ -51,6 +51,28 @@ def add_cluster_job(pg):
     pg.route(re.compile(r"/api/status(\?|$)"), handle)
 
 
+CHANGED = "changed by the check"
+
+
+def change_setup(pg):
+    """The setup answer the page gets; once the returned list is filled, the first machine's state differs, as when a late
+    reachability check ends: Setup is then drawn again."""
+    changed = []
+    def handle(route):
+        r = route.fetch()
+        d = r.json()
+        if changed:
+            d["machines"][0].update(ok=False, state=CHANGED)
+        route.fulfill(response=r, json=d)
+    pg.route(re.compile(r"/api/setup(\?|$)"), handle)
+    return changed
+
+
+def close(pg, ctx):
+    pg.unroute_all(behavior="ignoreErrors")   # a setup or status answer may still be on its way
+    ctx.close()
+
+
 def nodes_answer(reachable):
     def handle(route):
         node = {"ok": True, "load": 30.0, "threads": 64, "mem_total": 256 << 30, "mem_free": 200 << 30, "disks": [], "shared": [], "cpu_model": "Example CPU",
@@ -229,40 +251,48 @@ def main():
                 srv, base = server(a.job, tmp, name, vpn, answer, hist)
                 try:
                     for width in (375, 390):
-                        ctx = br.new_context(viewport={"width": width, "height": 844}, timezone_id="UTC")
+                        ctx = br.new_context(viewport={"width": width, "height": 844}, timezone_id="UTC", service_workers="block")
                         pg = ctx.new_page()
                         pg.on("pageerror", lambda e: errors.append(f"page error: {e}"))
                         if onjob:
                             add_cluster_job(pg)
+                        changed = change_setup(pg)
                         pg.goto(base + "/#setup", wait_until="load")
                         pg.wait_for_selector('#sec-setup .su-row[data-su="node2"] .su-mark.ok', timeout=60000)
                         if want is None:
                             seen = pg.evaluate("[...document.querySelectorAll('#sec-setup *')].some(e => !e.children.length && /VPN/.test(e.textContent) && e.getClientRects().length)")
                             if seen:
                                 bad.append(f"{name} {width}: a VPN line shows without [vpn]")
-                            ctx.close()
+                            close(pg, ctx)
                             continue
                         try:
                             pg.wait_for_function("re => { const e = document.getElementById('su-vpn'); return e && !e.hidden && new RegExp('^' + re + '$').test(e.textContent); }", arg=want, timeout=30000)
                         except Exception:
                             bad.append(f"{name} {width}: line is {pg.evaluate('(document.getElementById(`su-vpn`) || {}).textContent')!r}, want {want!r}")
-                            ctx.close()
+                            close(pg, ctx)
                             continue
                         is_warn = pg.evaluate("(() => { const e = document.getElementById('su-vpn'), p = document.createElement('i'); p.style.color = 'var(--queue)'; document.body.appendChild(p); const w = getComputedStyle(p).color; p.remove(); return getComputedStyle(e).color === w; })()")
                         if is_warn != warn:
                             bad.append(f"{name} {width}: warning colour is {is_warn}, want {warn}")
                         # the line survives the polls' redraws
                         pg.evaluate("window.__vpnEl = document.getElementById('su-vpn')")
+                        kept = "window.__vpnEl === document.getElementById('su-vpn') && !window.__vpnEl.hidden"
                         with pg.expect_response(re.compile(r"/api/status"), timeout=30000):
                             pass
-                        if not pg.evaluate("window.__vpnEl === document.getElementById('su-vpn') && !window.__vpnEl.hidden"):
+                        pg.wait_for_timeout(300)   # the page draws the answer after it arrives
+                        if not pg.evaluate(kept):
                             bad.append(f"{name} {width}: the line was rebuilt or hidden by a poll")
+                        # and a redraw of the whole Setup panel
+                        changed.append(True)
+                        pg.wait_for_function("s => { const e = document.querySelector('#sec-setup .su-row[data-su=\"node1\"] .su-state'); return e && e.textContent === s; }", arg=CHANGED, timeout=30000)
+                        if not pg.evaluate(kept):
+                            bad.append(f"{name} {width}: the line was rebuilt or hidden by a redraw of Setup")
                         if not pg.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"):
                             bad.append(f"{name} {width}: sideways scroll")
                         if shot and a.shots and width == 390:
                             box = pg.evaluate("(() => { const v = document.getElementById('su-vpn'), n = document.querySelector('.su-row[data-su=\"node2\"]'), h = v.previousElementSibling; const top = h.getBoundingClientRect().top + scrollY - 8; return { x: 0, y: top, width: innerWidth, height: n.getBoundingClientRect().bottom + scrollY - top + 8 }; })()")
                             pg.screenshot(path=str(Path(a.shots) / shot), clip=box, full_page=True)
-                        ctx.close()
+                        close(pg, ctx)
                 finally:
                     srv.kill()
                     srv.wait()

@@ -3491,7 +3491,9 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       ${row(...mk(p), "Python 3", ["Only for the Voice call app."], stateOf(p), p.error ? "bad" : "", p.found ? "" : link("https://www.python.org/downloads/", "How \u2197"))}`;
     // a redraw that replaces the page keeps what is typed in the Add a machine form and where the cursor is
     const ae = document.activeElement, keep = ae && body.contains(ae) && ae.dataset && ae.dataset.suf ? { f: ae.dataset.suf, a: ae.selectionStart, b: ae.selectionEnd } : null;
+    const vpn = $("su-vpn");
     setInner(body, html);
+    if (vpn && $("su-vpn") !== vpn) $("su-vpn").replaceWith(vpn);   // the VPN line keeps its node when the panel is redrawn
     vpnPaint();
     for (const k of ["host", "user", "pw"]) { const i = body.querySelector(`[data-suf="${k}"]`); if (i && i.value !== SU.form[k]) i.value = SU.form[k]; }
     if (keep) { const i = body.querySelector(`[data-suf="${keep.f}"]`); if (i && document.activeElement !== i) { i.focus(); try { i.setSelectionRange(keep.a, keep.b); } catch (e) {} } }
