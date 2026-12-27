@@ -178,17 +178,18 @@ def phone_checks(br, s, errors, bad, shots):
         p.fits(what, bad)
 
     p = Page(br, s, errors, host=PHONE_HOST)
-    if p.until(lambda: p.button(), "phone: button on the Map's VPN line", bad):
-        p.next_status()
-        look("#cl-map", "Map after a poll")
-        m = p.pg.locator("#cl-map").screenshot() if shots else None
-        p.pg.click('.mpill[data-sh="wait"]')
-        look("#wait-body", "Waiting item")
-        if m:
-            shot_phone(br, m, p.pg.locator("#wait-body").screenshot(), str(Path(shots) / "vpnpc_390.png"))
-        p.pg.goto("about:blank")   # a fresh load of the news line in the same page: closing the sheet first races with the new address
-        p.pg.goto(s.base.replace("127.0.0.1", PHONE_HOST) + "/#chat-VPN", wait_until="load")
-        look("#sh", "news line", each="#sh .chb p")   # the run started above has its own line, with the words too
+    # not the button: the run tapped above may still be going or just handed over, and the words do not depend on it
+    p.pg.wait_for_selector("#cl-map .cl-off", timeout=60000)
+    p.next_status()
+    look("#cl-map", "Map after a poll")
+    m = p.pg.locator("#cl-map").screenshot() if shots else None
+    p.pg.click('.mpill[data-sh="wait"]')
+    look("#wait-body", "Waiting item")
+    if m:
+        shot_phone(br, m, p.pg.locator("#wait-body").screenshot(), str(Path(shots) / "vpnpc_390.png"))
+    p.pg.goto("about:blank")   # a fresh load of the news line in the same page: closing the sheet first races with the new address
+    p.pg.goto(s.base.replace("127.0.0.1", PHONE_HOST) + "/#chat-VPN", wait_until="load")
+    look("#sh", "news line", each="#sh .chb p")   # the run tapped above has its own line, with the words too
     p.ctx.close()
 
 
