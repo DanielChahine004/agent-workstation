@@ -164,6 +164,17 @@ impl Sampler {
                 }
             }
         }
+        // the runs a chain reaches: a failed one's last line, as for the listed jobs
+        for j in st.refs.iter_mut() {
+            let by = j.get("by").cloned().unwrap_or(Value::Null); // fallback: a job with no session name shows null
+            j.set("by_now", by);
+            j.set("project_label", json!(agents.places.project_label(j.str("project"))));
+            if JobState::ended_nonzero(j.state()) || j.state() == "lost" {
+                if let Some(log) = j.str("log").filter(|l| !l.is_empty()).map(String::from) {
+                    j.set("fail_line", last_log_line(&log));
+                }
+            }
+        }
         // the agents: one scan per sample (it reads the registries every 2 s and otherwise answers from its last result)
         let jvals: Vec<Value> = st.jobs.iter().map(crate::cli::status::record_value).collect();
         let (ags, collisions) = agents.scan(&jvals, now);
@@ -175,7 +186,7 @@ impl Sampler {
             j.set("project_label", json!(label));
         }
         // fallback: a job with no name is shown by its ID, as Python
-        let names: HashMap<String, String> = st.jobs.iter().map(|j| (j.id().to_string(), j.str("name").filter(|n| !n.is_empty()).unwrap_or(j.id()).to_string())).collect();
+        let names: HashMap<String, String> = st.jobs.iter().chain(&st.refs).map(|j| (j.id().to_string(), j.str("name").filter(|n| !n.is_empty()).unwrap_or(j.id()).to_string())).collect();
         for j in st.jobs.iter_mut().filter(|j| j.state() == "held") {
             let chips = held_chips(j, &|d| names.get(d).cloned());
             j.set("chips", chips);
@@ -274,6 +285,7 @@ mod tests {
             t: 1000.0,
             machine: Machine { ncpu: 10, load: [0.0; 3], cpu_busy, mem_total: 100 << 20, mem_avail: 40 << 20, swap_used: 0, swap_free: 0, swap_total: 0, gpu, gpu_stale_s: None, gpu_error: None },
             jobs: vec![],
+            refs: vec![],
             gpu_queue: vec![],
             projects,
             unmanaged: vec![],

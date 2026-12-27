@@ -138,37 +138,35 @@ def main():
             shot("5-question-passed")
 
             # 7 and 6: the waiting job
-            for jid, name, state, shown in [(WAITING, "fixture held", "which is held: blocked", f'#held [data-hid="{BLOCKED}"]'),
-                                           (ON_HELD, "fixture free", "which is held: needs your OK", f'#held [data-hid="{HELD}"]'),
-                                           (ON_FAILED, "fixture failed", "which failed", f'#recent [data-jrow="{FAILED}"]')]:
+            for jid, name, state, dep in [(WAITING, "fixture held", "held, needs your OK", BLOCKED),
+                                          (ON_HELD, "fixture free", "held, needs your OK", HELD),
+                                          (ON_FAILED, "fixture failed", "failed, exit 1", FAILED)]:
                 fresh(f"/#job-{jid}")
                 job = f"#job-{jid}"
-                said = text(job)
-                want(f"“{name}”, {state}" in said and "to finish" not in said, f"waits on {name}: {said[:200]!r}")
+                said = " ".join(text(job + " .dchain").split())
+                want(f"waits for {name} {state}" in said, f"waits on {name}: {said!r}")
                 want("QUEUED" in text(job + " .stats").upper() and "STARTED" not in text(job + " .stats").upper(), f"not started: {text(job + ' .stats')!r}")
                 narrow(f"job {jid}")
                 shot(f"6-waiting-{jid[-4:]}")
                 pg.wait_for_timeout(2500)   # redraws
                 want(pg.locator(job).is_visible(), "the open sheet survives the redraws")
-                if tap(job + f' .hint a[data-jump]'):
-                    target = pg.locator(shown)
-                    pg.wait_for_timeout(1000)
-                    want(target.count() == 1 and target.is_visible() and target.evaluate("(e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; }"), f"the name opens {shown}, on screen")
+                if tap(job + f' .dcrow[data-jobgo="{dep}"]'):
+                    want(pg.locator("#job1 .arow").count() == 1 and pg.locator("#job1 .arow").is_visible(), f"the row opens {name}'s sheet: {text('#job1')[:80]!r}")
                     shot(f"6-tapped-{jid[-4:]}")
 
             # 8: the held jobs
             fresh()
             tap('.mpill[data-sh="held"]')
             blocked, free = text(f'#held [data-hid="{BLOCKED}"]'), text(f'#held [data-hid="{HELD}"]')
-            want("On the PC" in blocked and "No button on the phone does this" in blocked, f"the command is for the PC: {blocked!r}")
-            want("neither Start nor Queue can run it" in blocked, f"what Start and Queue do on a blocked job: {blocked!r}")
-            want("Start: runs it now." in free and "Queue: it starts by itself after an idle hour." in free, f"what Start and Queue do: {free!r}")
+            want("Run without it" in blocked and "job repoint" not in blocked and "Start…" not in blocked, f"a blocked job's buttons: {blocked!r}")
+            want("Start: runs it now. Queue: it can start by itself only once the switch above is on." in free, f"what Start and Queue do: {free!r}")
             narrow("held jobs")
             shot("8-held")
-            if tap(f'#held [data-hid="{BLOCKED}"] [data-act="start"]'):
+            if tap(f'#held [data-hid="{BLOCKED}"] [data-act="without"]'):
                 body = text("#cf-body")
-                want("made-up failed run" in body and "refuse" in body, f"Start's confirmation names the failed run: {body!r}")
+                want("fixture failed" in body, f"the confirmation names the failed run: {body!r}")
                 shot("8-confirm")
+                tap("#cf-no")
 
             # 2: a tap shows at once, and stays until the session has taken it
             fresh(f"/#agent-{FIG}")

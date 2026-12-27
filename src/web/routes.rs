@@ -8,7 +8,7 @@ use super::{assets::sha1_hex, App};
 use crate::cli::ctx::{describe, Fail};
 use crate::run::diskwarn;
 use crate::run::gpuidle;
-use crate::cli::held::{again_job, auto_held_get, auto_held_set, auto_held_set_rush, cancel_job, Again, Force, set_needs_ok, start_job_for};
+use crate::cli::held::{again_job, auto_held_get, auto_held_set, auto_held_set_rush, cancel_job, Again, Force, rerun_then, set_needs_ok, start_job_for, without_dead};
 use crate::agents::status::{agents_ver, open_questions};
 use crate::cli::status::log_progress;
 use crate::core::record::{is_job_id, JobRecord, LIVE};
@@ -609,11 +609,11 @@ fn post(app: &Arc<App>, req: &Req) -> Out {
     r
 }
 
-/// `/api/(stop|pause|resume|start|again|hold-ok|needs-ok)/<job id>`
+/// `/api/(stop|pause|resume|start|again|hold-ok|needs-ok|rerun-dep|without-dep)/<job id>`
 fn job_action(path: &str) -> Option<(&str, &str)> {
     let rest = path.strip_prefix("/api/")?;
     let (action, id) = rest.split_once('/')?;
-    (["stop", "pause", "resume", "start", "again", "hold-ok", "needs-ok"].contains(&action) && is_job_id(id)).then_some((action, id))
+    (["stop", "pause", "resume", "start", "again", "hold-ok", "needs-ok", "rerun-dep", "without-dep"].contains(&action) && is_job_id(id)).then_some((action, id))
 }
 
 fn job_button(app: &Arc<App>, req: &Req, action: &str, id: &str) -> Result<Out, Fail> {
@@ -649,10 +649,20 @@ fn job_button(app: &Arc<App>, req: &Req, action: &str, id: &str) -> Result<Out, 
             lines.extend(notes);
             (ok, lines.join("\n"))
         }
+        // JSON: the page watches the new runs too, so one that fails at once is said
+        "rerun-dep" | "without-dep" => {
+            let (ok, msg, reruns) = if action == "rerun-dep" {
+                rerun_then(ctx, id, actor(req))?
+            } else {
+                let (ok, msg) = without_dead(ctx, id, actor(req))?;
+                (ok, msg, vec![])
+            };
+            return Ok(Out::json(if ok { 200 } else { 409 }, &json!({"ok": ok, "msg": msg, "reruns": reruns})));
+        }
         "hold-ok" | "needs-ok" => set_needs_ok(ctx, id, action == "needs-ok")?,
         "pause" => pause_job(&ctx.state, be(app)?, id, None)?,
         "resume" => resume_job(&ctx.state, be(app)?, id)?,
-        other => unreachable!("job_action admits only the seven buttons, not {other}"),
+        other => unreachable!("job_action admits only the nine buttons, not {other}"),
     };
     Ok(Out::text(if ok { 200 } else { 409 }, &msg))
 }
@@ -785,6 +795,8 @@ mod tests {
     fn job_action_paths() {
         assert_eq!(job_action("/api/stop/0101-100000-aaa1"), Some(("stop", "0101-100000-aaa1")));
         assert_eq!(job_action("/api/hold-ok/0101-100000-aaa1"), Some(("hold-ok", "0101-100000-aaa1")));
+        assert_eq!(job_action("/api/rerun-dep/0101-100000-aaa1"), Some(("rerun-dep", "0101-100000-aaa1")));
+        assert_eq!(job_action("/api/without-dep/0101-100000-aaa1"), Some(("without-dep", "0101-100000-aaa1")));
         for bad in ["/api/stop/0101-100000-aaa", "/api/stop/0101-100000-aaa1/x", "/api/kill/0101-100000-aaa1", "/api/stop/0101-100000-AAA1", "/api/stop/"] {
             assert_eq!(job_action(bad), None, "{bad}");
         }

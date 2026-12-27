@@ -385,6 +385,8 @@ pub struct Status {
     pub t: f64,
     pub machine: Machine,
     pub jobs: Vec<JobRecord>,
+    /// Runs that a shown live or held job waits for, through any chain, and that are not in `jobs` (ended long ago).
+    pub refs: Vec<JobRecord>,
     pub gpu_queue: Vec<String>,
     pub projects: Vec<ProjectRow>,
     pub unmanaged: Vec<Unmanaged>,
@@ -678,6 +680,27 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: &mut GpuCache) -> Res<S
             j.set("needs_ok", super::held::needs_ok(j));
         }
     }
+    let mut refs: Vec<JobRecord> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = shown.iter().map(|j| j.id().to_string()).collect();
+    let mut todo: Vec<String> = shown.iter().filter(|j| j.is_live() || j.state() == "held").flat_map(super::held::after_of).collect();
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        // a record that is gone has no entry: the page says so on its row
+        if let Some(mut j) = get(&id) {
+            todo.extend(super::held::after_of(&j));
+            let now_p = project_now(ctx, j.str("cwd"), j.str("project"));
+            j.set("project", now_p);
+            if j.state() == "held" {
+                // fallback: an unmeasured value is shown as null, as Python None
+                j.set("dead_dep", dead_dep(&j, &get).map(Value::from).unwrap_or(Value::Null));
+                j.set("needs_ok", super::held::needs_ok(&j));
+            }
+            refs.push(j);
+        }
+    }
+    refs.sort_by(|a, b| a.id().cmp(b.id()));
     // unmanaged heavy processes: anything burning CPU outside the jobs slice
     let clk = rustix::param::clock_ticks_per_second() as f64;
     let jobs_cg = format!("/{}/", jobs_slice_name(ctx));
@@ -744,12 +767,12 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: &mut GpuCache) -> Res<S
     let gpu_queue: Vec<String> = jobs.iter().filter(|j| j.bool("gpu") == Some(true) && matches!(j.state(), "starting" | "queued")).map(|j| j.id().to_string()).collect();
     unmanaged.truncate(12);
     // last, after all that reads the real command: the views show an --on job's own words, and its script under `on_script`
-    for j in shown.iter_mut() {
+    for j in shown.iter_mut().chain(refs.iter_mut()) {
         if let Some(script) = show_on(j) {
             j.set("on_script", script);
         }
     }
-    Ok(Status { t: now, machine, jobs: shown, gpu_queue, projects, unmanaged, bad_records: cur.bad, bad_files: cur.bad_files.clone() })
+    Ok(Status { t: now, machine, jobs: shown, refs, gpu_queue, projects, unmanaged, bad_records: cur.bad, bad_files: cur.bad_files.clone() })
 }
 
 pub(crate) fn jobs_slice_name(ctx: &Ctx) -> &'static str {
@@ -815,6 +838,10 @@ pub fn to_json(s: &Status) -> Value {
         "unmanaged": s.unmanaged.iter().map(|u| json!({"pid": u.pid, "cpu_now": u.cpu_now, "rss": u.rss, "project": u.project, "cmd": u.cmd})).collect::<Vec<_>>(),
         "bad_records": s.bad_records,
     });
+    // only when a chain reaches a run no longer listed
+    if !s.refs.is_empty() {
+        v["refs"] = json!(s.refs.iter().map(record_value).collect::<Vec<_>>());
+    }
     // present only while `nvidia-smi` fails
     if let Some(s) = m.gpu_stale_s {
         v["machine"]["gpu_stale_s"] = json!(s);

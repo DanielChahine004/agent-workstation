@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A held question is answered on the agent's card as in "Open questions". A question the phone no longer holds lists no options, only where to answer and why (`lapsed`). A question hook that sends `"other": true` (it passes a typed answer on) also gets a text box. "Answered" stays on the card until the session moves on. The reply to the hook says `source` (`page` or `voice`) and `typed` (the questions answered in typed text: page only, at most 2000 characters, no control character).
+- A waiting job shows the chain it waits on, one tappable row a job; a blocked held job has "Run the failed job again, then this" and "Run without it" (`POST /api/rerun-dep/<job>`, `/api/without-dep/<job>`); every Start, Queue and Run again says what came of it. The status lists under `refs` the runs a chain reaches that `jobs` no longer lists.
 - A project with `plan/overview.html` has an Overview button: the page is shown sandboxed, up to 5,000,000 bytes; links, other than plain files and files holding a key are refused.
 - "Voice may act", "Answer by voice" and "Answer by tap" are on unless stored off; their switch rows are gone, and the voice card names one that is off.
 - "Answer by tap": a session's selector question is held for `tap_hold` (default `10m`, `JOB_TAP_HOLD`) and answered by a button on the dashboard, with no call.

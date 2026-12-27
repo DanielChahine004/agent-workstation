@@ -768,6 +768,28 @@ dialog.filedlg::backdrop { background: rgba(5, 8, 12, 0.6); }
 button.ahere { min-height: 32px; padding: 4px 0; border: 0; background: none; font-family: inherit; text-align: left; text-decoration: underline; color: var(--accent); cursor: pointer; }
 .answered { color: var(--muted); overflow-wrap: anywhere; }
 .hint a[data-jump] { color: var(--accent); }
+/* The chain a waiting job waits on: one row a job, a tap opens it */
+.dchain { display: grid; gap: 2px; }
+.dcrow { display: grid; grid-template-columns: minmax(0, 1fr) auto 12px; align-items: center; gap: 8px; min-height: 44px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: inherit; font: inherit; text-align: left; }
+.dcrow:disabled { opacity: 1; cursor: default; }
+.hchips:has(button.hchip) { align-items: center; }
+.said .linkbtn { color: var(--accent); }
+.dcn { overflow-wrap: anywhere; font-weight: 500; }
+.dcs { font-size: 0.85rem; color: var(--muted); }
+.dc-waiting .dcs, .dc-held .dcs { color: var(--queue); font-weight: 600; }
+.dcrow.dc-failed, .dcrow.dc-failed:hover, .dcrow.dc-badsetup, .dcrow.dc-badsetup:hover, .dcrow.dc-lost, .dcrow.dc-lost:hover { border-color: var(--bad); }
+.dc-failed .dcs, .dc-badsetup .dcs, .dc-lost .dcs { color: var(--bad); font-weight: 600; }
+.dclink, .dcmore { font-size: 0.75rem; color: var(--muted); padding-left: 12px; }
+/* What an act did, in words: above the open sheet's body, so it stays in view while the body is scrolled or redrawn */
+.sh-said { flex: none; max-height: 30vh; overflow-y: auto; padding: 0 16px; display: grid; gap: 6px; }
+.sh-said:empty { display: none; }
+.said { display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); font-size: 0.85rem; overflow-wrap: anywhere; }
+.said.bad { border-color: var(--bad); }
+.said > span { flex: 1; min-width: 0; }
+button.hchip.hdep { background: none; font-family: inherit; color: var(--accent); cursor: pointer; text-align: left; }
+#job1 pre.log { max-height: 40vh; overflow: auto; }
+#job1:empty { display: none; }
+.sh:not([data-k="job"]) #job1 { display: none; }
 .agent.st-needs { border-color: var(--queue); background: color-mix(in srgb, var(--queue) 9%, var(--panel)); animation: ring 2.4s ease-out infinite; }
 .agent > summary { display: grid; gap: 3px; list-style: none; min-height: 0; color: var(--ink); font-size: inherit; cursor: pointer; }
 details.agent > summary::before, details.agent[open] > summary::before { content: none; }
@@ -1856,6 +1878,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
 <aside class="sh" id="sh" role="dialog" aria-modal="true" aria-labelledby="sh-title" hidden>
   <div class="sh-head" id="sh-head"><span class="sh-grab" aria-hidden="true"></span><span class="sh-title" id="sh-title"></span>
     <button type="button" class="sh-x" id="sh-x" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <div class="sh-said" id="sh-said" role="status" aria-live="polite"></div>
   <div class="sh-body" id="sh-body">
     <div class="sh-gone empty" id="sh-gone" hidden></div>
   <section id="sec-q" class="noq" aria-label="Open questions">
@@ -2022,6 +2045,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     <div class="sechead"><h2>Running and queued</h2><span class="aside" id="gpuq"></span></div>
     <div class="fails" id="fails"></div>
     <div class="list" id="jobs"><div class="empty">Waiting for the first reading…</div></div>
+    <div id="job1"></div>
   </section>
   </div>
 </aside>
@@ -2139,7 +2163,8 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   const jlabel = (j) => j.label || String(j.name || j.id || "job").replace(/\.[a-z0-9]+$/i, "").replace(/[_-]+/g, " ");
   // Job IDs mean nothing to a reader: text that names one (an agent's task title, a dependency) shows the job's name instead.
   const JOB_ID = /(?:\bjobs?\s+)?\b(\d{4}-\d{6}-[0-9a-f]{4})\b/g;
-  const jobById = (id) => last && Array.isArray(last.jobs) ? last.jobs.find((x) => x.id === id) : null;
+  // `refs`: runs a chain reaches that are no longer listed (status.rs)
+  const jobById = (id) => last && Array.isArray(last.jobs) ? last.jobs.find((x) => x.id === id) || (last.refs || []).find((x) => x.id === id) : null;
   const jobRefs = (s) => String(s || "").replace(JOB_ID, (m, id) => { const j = jobById(id); return j ? `“${jlabel(j)}”` : "a job"; });
   const SES_RE = /^<!--\s*session:\s*([\w-]{1,64})\s*-->\s*$/;   // correspondence.md: whose section the heading above starts
   const mdBase = (t) => esc(t)
@@ -2733,6 +2758,8 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   function hideSheet() {
     if (!shOpen) return;
     shOpen = false; shSel = null; shLog = null; ndStop(); crStop(); coverSync();
+    for (const [id, o] of acted) if (o.inSheet) acted.delete(id);
+    drawSaid();
     shEl.classList.remove("on"); shBk.classList.remove("on"); shEl.style.transform = ""; document.body.classList.remove("sh-open");
     clearTimeout(shTimer); shTimer = setTimeout(() => { if (!shOpen) { shEl.hidden = true; shBk.hidden = true; } }, 320);
     const o = shOpener; shOpener = null;
@@ -2777,7 +2804,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     } else if (s.k === "job") {
       el = $("job-" + s.id);
       if (el) el.classList.add("sh-pick");
-      else gone = last ? "This job is not running any more. Finished jobs are listed under Activity." : "Loading…";
+      else if (!$("job1").firstElementChild) gone = last ? "This job's record is gone." : "Loading…";
       if (el && shLog) {
         const b = el.querySelector("button[data-log]");
         if (b && source) { shLog = null; const d = el.querySelector("details"); if (d) d.open = true; b.click(); }
@@ -6043,6 +6070,8 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       renderHeld(st);
       renderQuestions(st);
       renderThreads(st, m, live);
+      renderJobOne();
+      drawSaid();
     } else qLight(st);
     if (curTab === "storage") { renderStorage(m); loadSkills(); }
     if (curTab === "apps") renderApps();
@@ -6518,20 +6547,39 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       renderDriveTree(dk, dk.volumes.find((v) => v.name === selDrive));
     }
   }
-  // What a waiting job waits for: each unfinished run by name (a tap opens it) and, when it will not just finish, its state.
-  const waitDeps = (j) => {
-    const open = (j.after || []).map((id) => ({ id, d: jobById(id) })).filter(({ d }) => !d || d.state !== "done");
-    // fallback: a run this page does not have (or none left unfinished) keeps the server's own words
-    if (!open.length || open.some(({ d }) => !d)) return j.after_wait ? esc(sentence(jobRefs(j.after_wait))) + "." : `Waiting for ${(j.after || []).map((id) => esc(jobRefs(id))).join(", ")} to finish.`;
-    return open.map(({ id, d }) => {
-      const name = `<a href="#job-${esc(id)}" data-jump="job-${esc(id)}">“${esc(jlabel(d))}”</a>`;
-      if (d.state === "held") return `Waiting for ${name}, which is held: ${d.dead_dep ? "blocked" : d.needs_ok ? "needs your OK" : "queued to start by itself"}.`;
-      if (!LIVE.has(d.state)) return `Waiting for ${name}, which ${d.state === "failed" ? "failed" : `ended as ${esc(d.state)}`}.`;
-      if (d.state === "link-lost" || d.state === "paused") return `Waiting for ${name}, which ${d.state === "paused" ? "is paused" : "has lost the link to its machine"}.`;
-      const eta = d.state === "running" ? etaSeconds(d.eta) : null;
-      const rest = eta && d.elapsed != null ? (eta > d.elapsed ? `, about ${dur(eta - d.elapsed)} left` : ", past its eta") : "";
-      return `Waiting for ${name} to finish${rest}.`;
-    }).join(" ");
+  // What a job waits on, as rows: this job, "waits for", each run it waits for that is not done, and on down through the
+  // waiting and held ones, at most CHAIN_DEPTH levels below this job (the rest as one "N more" row). A tap on a row opens that job.
+  const CHAIN_DEPTH = 6;
+  const autoOn = () => !!(last && last.auto_held && last.auto_held.on);
+  const awaited = (x) => (x.after || []).map((id) => ({ id, d: jobById(id) })).filter(({ d }) => !d || d.state !== "done");
+  const stateWords = (x) => x.state === "held" ? (x.needs_ok ? "held, needs your OK" : autoOn() ? "held, starts by itself" : "held, not started")
+    : x.state === "failed" ? (x.exit == null ? "failed" : `failed, exit ${x.exit}`)
+    : ({ "check-no": "check said no", badsetup: "setup broken", "link-lost": "link lost" })[x.state] || x.state;
+  const goesOn = (d) => !!d && (d.state === "held" || d.state === "waiting");
+  const chainHTML = (j) => {
+    if (!awaited(j).length) return "";
+    const seen = new Set([j.id]), out = [];
+    const row = (x, name, level) => `<button type="button" class="dcrow dc-${esc(x.state)}" data-jobgo="${esc(x.id)}" style="margin-left:${level * 14}px"${x.id === j.id ? " disabled" : ""}><span class="dcn">${esc(name)}</span><span class="dcs">${esc(stateWords(x))}</span><span aria-hidden="true">${x.id === j.id ? "" : "&#8250;"}</span></button>`;
+    const rest = (x) => {   // how many jobs below x are not drawn
+      let n = 0;
+      for (const { id, d } of awaited(x)) if (!seen.has(id)) { seen.add(id); n += 1 + (goesOn(d) ? rest(d) : 0); }
+      return n;
+    };
+    const walk = (x, depth, level) => {
+      const kids = awaited(x).filter(({ id }) => !seen.has(id));
+      if (!kids.length) return;
+      if (depth > CHAIN_DEPTH) { out.push(`<div class="dcmore" style="margin-left:${level * 14}px">${rest(x)} more</div>`); return; }
+      out.push(`<div class="dclink" style="margin-left:${level * 14}px">waits for</div>`);
+      for (const { id, d } of kids) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (!d) { out.push(`<div class="dcrow dc-lost" style="margin-left:${level * 14}px"><span class="dcn">run ${esc(id)}</span><span class="dcs">record gone</span></div>`); continue; }
+        out.push(row(d, jlabel(d), level));
+        if (goesOn(d)) walk(d, depth + 1, level + (kids.length > 1 ? 1 : 0));
+      }
+    };
+    walk(j, 1, 0);
+    return `<div class="dchain">${row(j, "This job", 0)}${out.join("")}</div>`;
   };
   function renderThreads(st, m, live) {
     // Thread strip: 24 cells by largest remainder, one segment per running job, then outside work per project.
@@ -6589,7 +6637,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         : j.idle_note && j.state === "running" ? `<div class="hint">${esc(sentence(j.idle_note))}.</div>`
         : j.mem_wait ? `<div class="hint">Waiting for memory: ${esc(j.mem_wait)}.</div>`
         : j.disk_wait ? `<div class="hint">Waiting for disk space: ${esc(j.disk_wait)}.</div>`
-        : j.state === "waiting" && (j.after || []).length ? `<div class="hint">${waitDeps(j)}</div>`
+        : j.state === "waiting" && awaited(j).length ? chainHTML(j)
         : j.after_wait ? `<div class="hint">${esc(sentence(j.after_wait))}.</div>`
         : j.state === "queued" && j.gpu_wait ? `<div class="hint">Held: ${esc(j.gpu_wait)}.</div>` : "";
       const overTxt = j.oversub ? `<div class="hint warn">Oversubscribed: about ${j.runnable} threads ready to run on ${thr} allowed. Usually a process pool whose workers each start a full BLAS/OpenMP pool; give each worker 1 thread.</div>` : "";
@@ -6668,13 +6716,42 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     for (const x of (last && last.jobs) || []) names.set(x.name, (names.get(x.name) || 0) + 1);
     let k = 0;
     return (j.chips || []).map((c) => {
-      if (!/^after /.test(c)) return c;
-      const d = deps[k++];
-      if (!d || (names.get(d.name) || 0) < 2) return c;
+      if (!/^after /.test(c)) return { text: c };
+      const id = (j.after || [])[k], d = deps[k++];
+      if (!d) return { text: c };
+      if ((names.get(d.name) || 0) < 2) return { text: c, id };
       const w = String(d.why || "").trim();
-      return `after the ${nice(d.name)} for ${w.length > 40 ? w.slice(0, 39).trimEnd() + "…" : w || d.state}`;
+      return { text: `after the ${nice(d.name)} for ${w.length > 40 ? w.slice(0, 39).trimEnd() + "…" : w || d.state}`, id };
     });
   };
+  // The runs a held job waits for that can never finish: ended without being done, or gone. The server's two buttons act on these.
+  const deadDeps = (j) => (j.after || []).map((id) => ({ id, d: jobById(id) })).filter(({ d }) => !d || (!LIVE.has(d.state) && d.state !== "done" && d.state !== "held"));
+  // A blocked job's buttons, and what stands for Start and Queue where they cannot run it.
+  const heldControls = (j) => {
+    const cancel = `<button type="button" class="danger" data-act="cancel" data-id="${esc(j.id)}">Cancel…</button>`;
+    if (!j.dead_dep) {
+      const queue = j.needs_ok ? (autoOn() ? "Queue: it starts by itself after an idle hour." : "Queue: it can start by itself only once the switch above is on.") : "Unqueue: it waits for your Start.";
+      return `<div class="ctl"><button type="button" data-act="start" data-id="${esc(j.id)}">Start…</button><button type="button" data-act="${j.needs_ok ? "hold-ok" : "needs-ok"}" data-id="${esc(j.id)}">${j.needs_ok ? "Queue" : "Unqueue"}</button>${cancel}</div><div class="hfix">Start: runs it now. ${queue}</div>`;
+    }
+    const dead = deadDeps(j);
+    if (dead.length) {
+      const kinds = new Set(dead.map(({ d }) => d && d.state)), kind = kinds.size === 1 ? [...kinds][0] : "";
+      const word = ["stopped", "lost", "cancelled"].includes(kind) ? kind : "failed";
+      const rerun = dead.every(({ d }) => d) ? `<button type="button" data-act="rerun" data-id="${esc(j.id)}">${dead.length > 1 ? `Run the ${dead.length} ${word} jobs` : `Run the ${word} job`} again, then this</button>` : "";
+      return `<div class="ctl">${rerun}<button type="button" data-act="without" data-id="${esc(j.id)}">Run without ${dead.length > 1 ? "them" : "it"}</button>${cancel}</div>`;
+    }
+    const held = awaited(j).filter(({ d }) => d && d.state === "held" && d.dead_dep);
+    return `<div class="ctl">${held.map(({ id, d }) => `<button type="button" data-jobgo="${esc(id)}">Open “${esc(jlabel(d))}”</button>`).join("")}${cancel}</div>
+      <div class="hfix">${held.length ? "Start cannot run this job until the one it waits for can run: open that one." : "Start cannot run this job."}</div>`;
+  };
+  const heldRow = (j, local, chain) => `<div class="arow held" data-hid="${esc(j.id)}">
+      <div class="atop"><span class="aname">${esc(nice(j.name))}</span>${scoreTag(j)}<span class="sp"></span><span class="pill s-held">${j.dead_dep ? "blocked" : "held"}</span></div>
+      ${j.why ? `<div class="awhy">${esc(j.why)}</div>` : ""}
+      ${j.dead_dep ? `<div class="hdead">${esc(j.dead_dep)}</div>` : ""}
+      ${chain ? chainHTML(j) : ""}
+      <div class="hchips">${j.needs_ok ? `<span class="hok">needs your OK</span>` : j.dead_dep ? "" : `<span class="hq">${autoOn() ? "queued to auto-start" : "queued; the switch is off"}</span>`}${j.eta ? `<span class="hchip">about ${esc(j.eta)}</span>` : ""}${heldChips(j).map((c) => c.id ? `<button type="button" class="hchip hdep" data-jobgo="${esc(c.id)}">${esc(c.text)}</button>` : `<span class="hchip">${esc(c.text)}</span>`).join("")}</div>
+      ${j.disk_warn ? `<div class="hwarn">${esc(j.disk_warn)}</div>` : ""}${j.blocked ? `<div class="hblock">${esc(j.blocked)}</div>` : ""}
+      ${local ? heldControls(j) : ""}</div>`;
   function renderHeld(st) {
     const held = st.jobs.filter((j) => j.state === "held").sort((a, b) => !!b.dead_dep - !!a.dead_dep), local = source && source.kind === "local", by = new Map();   // blocked first (the sort is stable)
     for (const j of held) { const k = projLabel(j); if (!by.has(k)) by.set(k, []); by.get(k).push(j); }
@@ -6696,14 +6773,61 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       setHTML("auto-btns", btns.join(""));
     }
     setText("held-aside", held.length ? `${held.length} waiting for you to start ${held.length > 1 ? "them" : "it"}` : "");
-    setHTML("held", [...by].map(([k, a]) => `<article class="agrp"><header class="ahead"><span class="apname">${esc(k)}</span><span class="sp"></span><span class="acnt">${a.length}</span></header>${a.map((j) => `<div class="arow held" data-hid="${esc(j.id)}">
-      <div class="atop"><span class="aname">${esc(nice(j.name))}</span>${scoreTag(j)}<span class="sp"></span><span class="pill s-held">${j.dead_dep ? "blocked" : "held"}</span></div>
-      ${j.why ? `<div class="awhy">${esc(j.why)}</div>` : ""}
-      ${j.dead_dep ? `<div class="hdead">${esc(j.dead_dep)}</div><div class="hfix">On the PC, its owner can repoint it: job repoint ${esc(j.id)} --after RUN, or --none. No button on the phone does this.</div>` : ""}
-      <div class="hchips">${j.needs_ok ? `<span class="hok">needs your OK</span>` : j.dead_dep ? "" : `<span class="hq">queued to auto-start</span>`}${j.eta ? `<span class="hchip">about ${esc(j.eta)}</span>` : ""}${heldChips(j).map((c) => `<span class="hchip${/^after /.test(c) ? " hdep" : ""}">${esc(c)}</span>`).join("")}</div>
-      ${j.disk_warn ? `<div class="hwarn">${esc(j.disk_warn)}</div>` : ""}${j.blocked ? `<div class="hblock">${esc(j.blocked)}</div>` : ""}
-      ${local ? `<div class="ctl"><button type="button" data-act="start" data-id="${esc(j.id)}">Start…</button><button type="button" data-act="${j.needs_ok ? "hold-ok" : "needs-ok"}" data-id="${esc(j.id)}" title="${j.needs_ok ? "Let it start by itself after an idle hour" : "Make it wait for your Start"}">${j.needs_ok ? "Queue" : "Unqueue"}</button><button type="button" class="danger" data-act="cancel" data-id="${esc(j.id)}">Cancel…</button></div><div class="hfix">${j.dead_dep ? "Until then neither Start nor Queue can run it." : j.needs_ok ? "Start: runs it now. Queue: it starts by itself after an idle hour." : "Start: runs it now. Unqueue: it waits for your Start."}</div>` : ""}</div>`).join("")}</article>`).join(""));
+    setHTML("held", [...by].map(([k, a]) => `<article class="agrp"><header class="ahead"><span class="apname">${esc(k)}</span><span class="sp"></span><span class="acnt">${a.length}</span></header>${a.map((j) => heldRow(j, local, false)).join("")}</article>`).join(""));
   }
+
+  // A held or ended job has no live card: its own sheet shows its held row, or its ended row with the end of its log.
+  const logText = new Map();   // job id -> the log, or why it could not be read (asked once)
+  const logOf = (id, then) => {
+    if (logText.has(id)) return logText.get(id);
+    logText.set(id, null);
+    source.log(id).then((t) => logText.set(id, t), (e) => logText.set(id, "Could not read the log: " + (e && (e.message || e)))).then(then);
+    return null;
+  };
+  function renderJobOne() {
+    const id = shOpen && shSel && shSel.k === "job" ? shSel.id : null;
+    const j = id && !$("job-" + id) ? jobById(id) : null;
+    let h = "";
+    if (j && j.state === "held") h = `<article class="agrp">${heldRow(j, source && source.kind === "local", true)}</article>`;
+    else if (j && !LIVE.has(j.state)) {
+      const log = logOf(j.id, () => renderJobOne());
+      h = `<article class="agrp">${actRow({ kind: "job", j }, (last && last.t) || Date.now() / 1000, false)}</article><pre class="log" data-job1="${esc(j.id)}">${esc(log == null ? "Reading the log…" : log.trimEnd().split("\n").slice(-30).join("\n"))}</pre>`;
+    }
+    setHTML("job1", h);
+  }
+
+  // What the last act on a job did, in words, where it was tapped: above the open sheet, or in the job's row under Activity.
+  // `watch`: an act that started the job; the words then follow the job until it ends, so one that fails at once is said.
+  const acted = new Map();   // job id -> { name, msg, bad, watch, open, inSheet }
+  const firstLine = (id) => {
+    const t = logOf(id, () => drawSaid());
+    if (t == null) return "reading the log…";
+    return t.split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("###")) || "it printed nothing";
+  };
+  const saidOf = (id, o) => {
+    const j = o.watch ? jobById(id) : null;
+    if (!j || j.state === "held") return { words: o.msg, bad: o.bad };
+    if (LIVE.has(j.state)) return { words: `${o.msg} (now ${j.state === "waiting" ? "waiting for the job before it" : j.state})`, bad: false };
+    if (j.state === "done") return { words: "Started, and it has finished", bad: false };
+    return { words: `Failed${j.exit == null ? `: ${j.note || j.state}` : `, exit ${j.exit}: ${firstLine(id)}`}`, bad: true };
+  };
+  const saidLine = (id, o) => {
+    const { words, bad } = saidOf(id, o), j = jobById(id), name = j ? jlabel(j) : o.name;
+    return `<div class="said${bad ? " bad" : ""}" data-said="${esc(id)}"><span><b>${esc(name)}</b>: ${esc(words)} <button type="button" class="linkbtn" data-jobgo="${esc(o.open || id)}">${o.open ? "Open the copy" : "Open"}</button></span><button type="button" class="linkbtn" data-unsay="${esc(id)}" aria-label="Dismiss">×</button></div>`;
+  };
+  function drawSaid() {
+    setInner("sh-said", shOpen ? [...acted].filter(([, o]) => o.inSheet).map(([id, o]) => saidLine(id, o)).join("") : "");
+  }
+  function say(j, o) {
+    acted.set(j.id, { name: jlabel(j), inSheet: shOpen, ...o });
+    drawSaid();
+    if (last) render(last);
+  }
+  document.addEventListener("click", (ev) => {
+    const go = ev.target.closest("[data-jobgo]"), no = ev.target.closest("[data-unsay]");
+    if (go) openSheet({ t: "job", id: go.dataset.jobgo });
+    else if (no) { acted.delete(no.dataset.unsay); drawSaid(); if (last) render(last); }
+  });
 
   // The idle-start switch: turning it on asks first (local dashboard only).
   document.addEventListener("click", async (ev) => {
@@ -6733,24 +6857,40 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         await post("/api/auto-held", { rush: false }); toast("Held jobs wait for an idle hour again");
       } else if (b.dataset.ah === "queueall") {
         const ids = (last ? last.jobs : []).filter((j) => j.state === "held" && j.needs_ok).map((j) => j.id);
-        if (!ids.length || !(await ask(`Queue ${ids.length} held job${ids.length > 1 ? "s" : ""} to auto-start?`, "They will start by themselves after an idle hour, or now if you press Start now.", "Queue them", false))) return;
+        if (!ids.length || !(await ask(`Queue ${ids.length} held job${ids.length > 1 ? "s" : ""} to auto-start?`, autoOn() ? "They will start by themselves after an idle hour, or now if you press Start now." : "The switch is off, so none will start by itself until you turn it on.", "Queue them", false))) return;
         for (const id of ids) await post(`/api/hold-ok/${encodeURIComponent(id)}`);
         toast(`Queued ${ids.length}`);
       }
     } catch (e) { toast(`Could not do that: ${e.message || e}`); }
   });
-  // Start, Cancel (a held job) and Run again (an ended or lost one): the server answers 200 or 409 with the reason in plain words.
+  // Start, Cancel (a held job), Run again (an ended or lost one) and a blocked job's two acts: the server answers 200 or 409
+  // with the reason in plain words.
   async function heldAction(act, j) {
-    const who = `${j.name} (${wsColors.nameOf(j.project)}, started by ${j.by_now || j.by})`;
-    if (act === "start" && !(await ask("Start this job?", j.dead_dep ? `${who} ${j.dead_dep}, so the PC will refuse to start it.` : `${who} will start now${(j.after || []).length ? ", together with the held jobs it waits for" : ""}.`, "Start job", false))) return;
+    const who = `${j.name} (${wsColors.nameOf(j.project)}, started by ${j.by_now || j.by})`, me = `“${jlabel(j)}”`;
+    const dead = act === "rerun" || act === "without" ? deadDeps(j) : [];
+    const names = dead.map(({ d }) => d ? `“${jlabel(d)}”` : "a run whose record is gone").join(", ");
+    if (act === "start" && !(await ask("Start this job?", `${who} will start now${(j.after || []).length ? ", together with the held jobs it waits for" : ""}.`, "Start job", false))) return;
+    if (act === "rerun" && !(await ask(`Run ${names} again, then this?`, `${names} will run again from the start, and ${me} will start when ${dead.length > 1 ? "they have" : "it has"} finished.`, "Run both", false))) return;
+    if (act === "without" && !(await ask("Start this job?", `${me} will stop waiting for ${names} and will start now.`, "Start job", false))) return;
     if (act === "cancel" && !(await ask("Cancel this held job?", `${who} will never run, and its saved settings are deleted.`, "Cancel job", true))) return;
-    const words = { start: "start", cancel: "cancel", again: "run again" };
+    const path = { cancel: "stop", rerun: "rerun-dep", without: "without-dep" }[act] || act;
     try {
-      const r = await fetch(`/api/${act === "cancel" ? "stop" : act}/${encodeURIComponent(j.id)}`, { method: "POST", headers: { "X-Requested-By": "jobs-dashboard" } });
+      const r = await fetch(`/api/${path}/${encodeURIComponent(j.id)}`, { method: "POST", headers: { "X-Requested-By": "jobs-dashboard" } });
       const t = await r.text();
+      if (act === "rerun" || act === "without") {
+        if (!r.ok && r.status !== 409) throw new Error(t || "HTTP " + r.status);
+        const d = JSON.parse(t);
+        for (const [i, id] of d.reruns.entries()) if (dead[i] && dead[i].d) say({ ...dead[i].d, id }, { msg: d.ok ? "Started again" : "A new copy was made; it has not started", watch: d.ok, bad: !d.ok });
+        say(j, { msg: d.ok || d.msg.startsWith("Not started") ? d.msg : `Refused: ${d.msg}`, bad: !d.ok, watch: d.ok });
+        return;
+      }
       if (!r.ok) throw new Error(t || "HTTP " + r.status);
-      toast(act === "start" ? "Started" : act === "again" ? "A new held copy is waiting under Held jobs on the Map" : "Cancelled");
-    } catch (e) { toast(`Could not ${words[act]}: ${e.message || e}`); }
+      if (act === "start") say(j, { msg: "Started", watch: true });
+      else if (act === "again") {
+        const [copy, ...notes] = t.trim().split("\n");
+        say(j, { msg: ["A new held copy was made; it has not started", ...notes].join(". "), open: copy });
+      } else toast("Cancelled");
+    } catch (e) { say(j, { msg: `Refused: ${e.message || e}`, bad: true }); }
   }
 
   // plRows / plAnchor / plRestore hold the reader's row still when rows above it change height.
@@ -8062,7 +8202,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       <div class="atop"><span class="aname">${esc(nm)}</span>${scoreTag(j)}<span class="sp"></span>${state}</div>
       ${j.why ? `<div class="awhy">${esc(j.why)}</div>` : ""}
       ${withLog ? `<div class="afail"><b>${esc(exitWords(j))}</b>${(j.reason || j.fail_line) && (j.reason || j.fail_line) !== said ? `<span class="aline mono" title="${esc(j.hint || "")}">${esc(j.reason || j.fail_line)}</span>` : ""}</div>` : ""}
-      <div class="ameta">${showAg ? `<span>${actDot(j)}${esc(j.by_now || j.by || "")}</span>` : ""}<span>${dur(j.elapsed)}</span><span>${esc(dayClock(j.ended, now))}</span>${withLog ? `<button type="button" class="linkbtn" data-openlog="${esc(j.id)}" data-title="${esc(nm + (bad ? " failed" : chk ? " check said no" : set ? " setup broken" : ""))}">Log</button>` : ""}${again}</div></div>`;
+      <div class="ameta">${showAg ? `<span>${actDot(j)}${esc(j.by_now || j.by || "")}</span>` : ""}<span>${dur(j.elapsed)}</span><span>${esc(dayClock(j.ended, now))}</span>${withLog ? `<button type="button" class="linkbtn" data-openlog="${esc(j.id)}" data-title="${esc(nm + (bad ? " failed" : chk ? " check said no" : set ? " setup broken" : ""))}">Log</button>` : ""}${again}</div>${acted.has(j.id) && !acted.get(j.id).inSheet ? saidLine(j.id, acted.get(j.id)) : ""}</div>`;
   };
   // Activity uses only the agents' map colours: grey for a job whose agent isn't known, no card colour when its agents differ
   const actCol = (j) => { const a = wsColors.agentOf(j); return a ? wsColors.agent(a) : wsColors.GREY; };
@@ -8197,15 +8337,15 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     const b = ev.target.closest("button[data-act]");
     if (!b || !source || source.kind !== "local" || !last) return;
     const id = b.dataset.id, act = b.dataset.act;
-    const j = last.jobs.find((x) => x.id === id);
+    const j = jobById(id);
     if (!j) return;
-    if (act === "start" || act === "cancel" || act === "again") return heldAction(act, j);
+    if (["start", "cancel", "again", "rerun", "without"].includes(act)) return heldAction(act, j);
     if (act === "hold-ok" || act === "needs-ok") {   // queue a held job for auto-start, or take it out of the queue
       try {
         const r = await fetch(`/api/${act}/${encodeURIComponent(j.id)}`, { method: "POST", headers: { "X-Requested-By": "jobs-dashboard" } });
         if (!r.ok) throw new Error((await r.text()) || "HTTP " + r.status);
-        toast(act === "hold-ok" ? "Queued: it starts by itself after an idle hour" : "Unqueued: it waits for your Start");
-      } catch (e) { toast(`Could not change it: ${e.message || e}`); }
+        say(j, { msg: act !== "hold-ok" ? "Unqueued: it waits for your Start" : autoOn() ? "Queued: it starts by itself after an idle hour" : "Queued, but nothing starts by itself while the switch is off" });
+      } catch (e) { say(j, { msg: `Refused: ${e.message || e}`, bad: true }); }
       return;
     }
     const who = `${j.name} (${wsColors.nameOf(j.project)}, started by ${j.by_now || j.by})`;

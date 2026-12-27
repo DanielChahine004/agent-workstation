@@ -594,6 +594,117 @@ pub fn again_job(ctx: &Ctx, id: &str, again: Again, notes: &mut Vec<String>) -> 
     Ok((true, new))
 }
 
+/// A dependency that can never finish: its id, and its record unless that is gone.
+pub type DeadDep = (String, Option<JobRecord>);
+
+/// The runs `rec` waits for itself that can never finish: ended without being done (with the record), or gone (None). A held
+/// run that is blocked through its own dependencies is not one: its own card has the buttons.
+pub fn dead_direct(rec: &JobRecord, get: Getter) -> Vec<DeadDep> {
+    after_of(rec)
+        .into_iter()
+        .filter_map(|d| match get(&d) {
+            None => Some((d, None)),
+            Some(x) if !x.is_live() && !matches!(x.state(), "held" | "done") => Some((d, Some(x))),
+            Some(_) => None,
+        })
+        .collect()
+}
+
+/// The newest run made from `id` by `job again` that can still be waited for.
+fn usable_rerun<'a>(all: &'a [JobRecord], id: &str) -> Option<&'a JobRecord> {
+    all.iter()
+        .filter(|r| r.str("again_of") == Some(id) && (matches!(r.state(), "held" | "done") || r.is_live()))
+        .max_by(|a, b| a.submitted().total_cmp(&b.submitted()))
+}
+
+/// The held job `id` and the direct dependencies that can never finish, or why there is nothing to do.
+fn blocked_job(ctx: &Ctx, id: &str) -> Res<Result<(JobRecord, Vec<DeadDep>), String>> {
+    let Some(rec) = ctx.state.read_job_opt(id)? else { return Ok(Err(format!("no such job {id}"))) };
+    if rec.state() != "held" {
+        return Ok(Err(format!("{} is {}, not held", purpose(&rec), rec.state())));
+    }
+    let dead = dead_direct(&rec, &disk_getter(ctx));
+    if dead.is_empty() {
+        return Ok(Err(format!("{} waits for no run that ended without finishing", purpose(&rec))));
+    }
+    Ok(Ok((rec, dead)))
+}
+
+/// Run again each failed run that held job `id` waits for, repoint `id` to the new runs (`job again`, `job repoint`), and start
+/// them all (`job start`). `(ok, message, the ids of the new runs)`. A rerun that already exists is used, never a second copy.
+pub fn rerun_then(ctx: &Ctx, id: &str, by: &str) -> Res<(bool, String, Vec<String>)> {
+    let (rec, dead) = match blocked_job(ctx, id)? {
+        Ok(x) => x,
+        Err(why) => return Ok((false, why, vec![])),
+    };
+    let all = ctx.jobs()?;
+    let get = disk_getter(ctx);
+    // every refusal that can be seen is given before any copy is made
+    for (d, dr) in &dead {
+        let Some(dr) = dr else { return Ok((false, format!("the record of run {d} is gone, so it cannot be run again"), vec![])) };
+        if usable_rerun(&all, d).is_some() {
+            continue;
+        }
+        if dr.str("note").is_some_and(|n| n.contains(crate::run::linklost::START_NOT_KNOWN)) {
+            return Ok((false, format!("whether {} started on its machine is not known: check there first, a second copy could run twice", purpose(dr)), vec![]));
+        }
+        if let Some((x, state)) = dead_direct(dr, &get).into_iter().find(|(x, _)| usable_rerun(&all, x).is_none()).map(|(x, r)| match r {
+            Some(r) => (purpose(&r), r.state().to_string()),
+            None => (x, "gone".into()),
+        }) {
+            return Ok((false, format!("{} waits for {x}, which is {state}: run that one again first", purpose(dr)), vec![]));
+        }
+    }
+    let mut after = after_of(&rec);
+    let (mut reruns, mut notes, mut names) = (Vec::new(), Vec::new(), Vec::new());
+    for (d, dr) in &dead {
+        let new = match usable_rerun(&all, d) {
+            Some(r) => r.id().to_string(),
+            None => {
+                let (ok, msg) = again_job(ctx, d, Again::Rerun, &mut notes)?;
+                if !ok {
+                    return Ok((false, msg, reruns));
+                }
+                msg
+            }
+        };
+        after.iter_mut().filter(|x| *x == d).for_each(|x| *x = new.clone());
+        names.push(purpose(dr.as_ref().expect("checked above")));
+        reruns.push(new);
+    }
+    let (ok, msg) = repoint_job(ctx, id, &after)?;
+    if !ok {
+        return Ok((false, msg, reruns));
+    }
+    let (ok, msg) = start_job_for(ctx, id, by, Force::default(), true)?;
+    let names = names.join(", ");
+    let mut text = if ok {
+        format!("Started: {names} is running again, and {} runs after it", purpose(&rec))
+    } else {
+        format!("Not started: {msg}. {} now waits for the new copy of {names}", purpose(&rec))
+    };
+    for n in notes {
+        text.push_str(&format!("; {n}"));
+    }
+    Ok((ok, text, reruns))
+}
+
+/// Take the runs that can never finish out of held job `id`'s `--after` list (`job repoint`) and start it (`job start`).
+pub fn without_dead(ctx: &Ctx, id: &str, by: &str) -> Res<(bool, String)> {
+    let (rec, dead) = match blocked_job(ctx, id)? {
+        Ok(x) => x,
+        Err(why) => return Ok((false, why)),
+    };
+    let keep: Vec<String> = after_of(&rec).into_iter().filter(|d| !dead.iter().any(|(x, _)| x == d)).collect();
+    let names = dead.iter().map(|(d, r)| r.as_ref().map_or_else(|| format!("run {d}"), purpose)).collect::<Vec<_>>().join(", ");
+    let (ok, msg) = repoint_job(ctx, id, &keep)?;
+    if !ok {
+        return Ok((false, msg));
+    }
+    let (ok, msg) = start_job_for(ctx, id, by, Force::default(), true)?;
+    Ok((ok, if ok { format!("Started without {names}") } else { format!("Not started: {msg}. {} no longer waits for {names}", purpose(&rec)) }))
+}
+
 /// Set a held job's `needs_ok` flag. `(ok, message)`.
 pub fn set_needs_ok(ctx: &Ctx, id: &str, value: bool) -> Res<(bool, String)> {
     // `hold-ok` lets the idle runner start the job by itself
@@ -689,6 +800,19 @@ mod tests {
     fn world(items: &[&str]) -> impl Fn(&str) -> Option<JobRecord> {
         let m: HashMap<String, JobRecord> = items.iter().map(|s| rec(s)).map(|r| (r.id().to_string(), r)).collect();
         move |id| m.get(id).cloned()
+    }
+
+    #[test]
+    fn only_a_direct_dependency_that_ended_short_of_done_or_is_gone_is_dead() {
+        let get = world(&[
+            r#"{"id":"f","state":"failed"}"#,
+            r#"{"id":"s","state":"stopped"}"#,
+            r#"{"id":"d","state":"done"}"#,
+            r#"{"id":"r","state":"running"}"#,
+            r#"{"id":"h","state":"held","after":["f"]}"#,
+        ]);
+        let j = rec(r#"{"id":"x","state":"held","after":["f","d","r","h","s","gone"]}"#);
+        assert_eq!(dead_direct(&j, &get).iter().map(|(d, r)| (d.as_str(), r.is_some())).collect::<Vec<_>>(), [("f", true), ("s", true), ("gone", false)]);
     }
 
     #[test]

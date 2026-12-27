@@ -7,9 +7,12 @@ PORT: any free port but 8765, the live dashboard's (0: the system picks). DIR: a
 under the temp folder); everything the copy reads and writes is in it, and it stays after the stop. --job: the binary to serve
 (default: `job` on PATH). Prints `test copy ready: http://127.0.0.1:PORT` once it is all there. Linux only.
 
-It holds what compat/http/make_fixture_state.py makes (six jobs, project alpha, two pull requests, the connector's files) and:
+It holds what compat/http/make_fixture_state.py makes (six jobs, project alpha, two pull requests, the connector's files),
+made-up jobs for the chain a job waits on (MORE_JOBS: a failed run whose rerun succeeds, one whose rerun fails at once, a job
+waiting on two), and:
 three sessions (`Alpha session` with a running helper; `Figure work`, whose question is held for a tap; `Data tidy-up`, a local
-agent that takes messages in its inbox) and one waiting and one planned step of alpha's decision tree.
+agent that takes messages in its inbox) and one waiting and one planned step of alpha's decision tree. Start, Queue, Run again and a blocked job's buttons act: they
+start tiny real jobs (`true`, `echo`) that live in the folder and end with the copy.
 
 The server's environment is built from nothing: no variable of the caller's reaches it, and the programs that would leave the folder
 (claude, gh, tailscale, ssh, systemctl, tmux ...) are stand-ins that fail.
@@ -38,6 +41,18 @@ TOUCH_S = 300   # a helper counts as running while its transcript changed in the
 ALPHA_SID = "00000000-0000-4000-8000-0000000000a1"   # the session the fixture's jobs and correspondence.md name
 FIGURE_SID = "00000000-0000-4000-8000-0000000000b2"
 TIDY_SID = "00000000-0000-4000-8000-0000000000c3"
+
+
+DAY = 86400
+# id -> (state, name, command, the runs it waits for, how long ago it ended in seconds)
+MORE_JOBS = {
+    # ended days ago, so the status lists it only because a held job waits for it
+    "0102-100000-bbb1": ("failed", "made-up-flaky", "true", [], 3 * DAY),
+    "0102-100100-bbb2": ("held", "made-up-after-flaky", "echo made-up result", ["0102-100000-bbb1"], None),
+    "0102-100200-bbb3": ("failed", "made-up-broken", "echo made-up fault: no input file; exit 3", [], 1200),
+    "0102-100300-bbb4": ("held", "made-up-after-broken", "echo never", ["0102-100200-bbb3"], None),
+    "0102-100400-bbb5": ("waiting", "made-up-two", "echo two", ["0102-100100-bbb2", "0102-100300-bbb4"], None),
+}
 
 
 class Stop(BaseException):
@@ -73,6 +88,32 @@ def base_env(fx):
             "JOBRS_TEST_RUNTIME_BASE": str(fx / "run"),   # no user bus: nothing here reaches the real systemd
             "JOB_DISK_WARN": "0", "JOB_DISK_FLOOR": "0",
             "JOB_RELEASES_API": "https://example.invalid/releases", "JOB_SETUP_INSTALLER_URL": "https://example.invalid/install.sh"}
+
+
+def make_more_jobs(fx, env):
+    """MORE_JOBS as records, and every held job's saved environment, without which it cannot start."""
+    now, state = time.time(), fx / "state"
+    like = json.loads((state / "jobs" / "0101-100200-aaa3.json").read_text())
+    for jid, (st, name, cmd, after, ago) in MORE_JOBS.items():
+        rec = dict(like, id=jid, name=name, why=name.replace("-", " "), cmd=cmd, after=after, state=st, log=str(state / "logs" / f"{jid}.log"))
+        if ago is None:
+            rec.pop("unit_prefix", None)
+        else:
+            rec.update(started=now - ago - 1, ended=now - ago, submitted=now - ago - 2, exit=3 if "exit 3" in cmd else 1)
+        if st == "waiting":
+            rec.pop("unit_prefix", None)
+            rec.pop("backend", None)
+        else:
+            rec.update(unit_prefix="jobrs-test-", backend="posix")
+        (state / "jobs" / f"{jid}.json").write_text(json.dumps(rec, indent=1))
+        if ago is not None:
+            (state / "logs" / f"{jid}.log").write_text(f"### job {jid}\nmade-up fault: no input file\n")
+    for p in (state / "jobs").glob("*.json"):
+        rec = json.loads(p.read_text())
+        if rec["state"] == "held":
+            p.write_text(json.dumps(dict(rec, mem_limit="100M"), indent=1))
+            (state / "env").mkdir(exist_ok=True)
+            (state / "env" / f"{rec['id']}.json").write_text(json.dumps(env))
 
 
 def make_folder(fx):
@@ -172,6 +213,7 @@ def main():
     try:
         make_folder(fx)
         env = fixture_env.server_env(base_env(fx), fx, fx / "backups", fx / "config.toml")
+        make_more_jobs(fx, env)
         helper, asking, registry = make_sessions(fx, env, procs)
         log = (fx / "serve.log").open("w")
         srv, port = fixture_env.start_server([job, "serve", "--port", str(a.port)], env, stderr=log, preexec_fn=die_with_parent)

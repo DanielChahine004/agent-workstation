@@ -63,6 +63,8 @@ EXTRA_OK |= {"jobs[].commit", "jobs[].dirty", "jobs[].commit_why", "jobs[].commi
 EXTRA_OK |= {"jobs[].gpu_share", "jobs[].gpu_idle", "jobs[].gpu_idle_noted"}
 # whether the job's state is an end state, so a reader keeps no list of its own
 EXTRA_OK |= {"jobs[].has_ended"}
+# the runs a chain reaches that `jobs` no longer lists: the Python build sent none
+EXTRA_OK |= {"refs"}
 # named slots and the idle mark (src/run/slots.rs, src/run/quiet.rs): the Python build had neither
 EXTRA_OK |= {"jobs[].slot_ask", "jobs[].slot_held", "jobs[].slot_wait", "jobs[].slot_queued_at", "jobs[].idle", "jobs[].idle_note"}
 # why a waiting job stays on this PC (src/run/notmoved.rs): the Python build never recorded it

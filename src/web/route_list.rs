@@ -184,6 +184,8 @@ pub static ROUTES: &[Route] = &[
     p("/api/resume/<job>", "light", "Unfreeze a paused job.", &[], "/api/resume/0101-100000-aaa1", ""),
     p("/api/start/<job>", "light", "Start a held job.", &[], "/api/start/0101-100000-aaa1", ""),
     p("/api/again/<job>", "weighty", "Register a finished job again as a held job.", &[], "/api/again/0101-100000-aaa1", ""),
+    p("/api/rerun-dep/<job>", "weighty", "Run again the failed run a held job waits for, make the job wait for the new run, and start both.", &[], "/api/rerun-dep/0101-100000-aaa1", ""),
+    p("/api/without-dep/<job>", "weighty", "Stop a held job waiting for the failed run, and start it.", &[], "/api/without-dep/0101-100000-aaa1", ""),
     p("/api/hold-ok/<job>", "weighty", "Let a held job start by itself.", &[], "/api/hold-ok/0101-100000-aaa1", ""),
     p("/api/needs-ok/<job>", "weighty", "Make a held job wait for a Start.", &[], "/api/needs-ok/0101-100000-aaa1", ""),
 ];
