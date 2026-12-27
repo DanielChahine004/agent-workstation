@@ -42,7 +42,7 @@ lists the record kept (the last 500 to 1000 entries; older ones are dropped, fro
 
 **The limit.** Starting Linux is the only thing a request can do, and any program on this PC can ask for it: it can read the page and
 send the request as a browser does, as it could run `wsl.exe` itself. The helper cannot tell a person's tap from such a program, so the
-record says "requested", not "tapped". It adds no power a program on this PC did not have, and while Linux is down no Linux program runs
+record says "asked", not "tapped". It adds no power a program on this PC did not have, and while Linux is down no Linux program runs
 to try. A device on the private network (Tailscale) can ask too, as it can open the dashboard. A program on this PC can keep the page
 from answering (by holding connections or tokens, or by ending the helper); the PC then behaves as without the helper. Only honest
 clients are served well: at most 16 connections are read at once (more are answered 503 and closed) and 64 tokens open (more are refused).

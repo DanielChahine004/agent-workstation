@@ -77,7 +77,7 @@ impl Entry {
             Kind::HelperStarted => format!("Helper {d} started"),
             Kind::SignInStart => "Linux started at sign-in (an earlier helper)".into(),
             Kind::LinuxStopped => "Linux stopped".into(),
-            Kind::StartRequested => format!("Start Linux requested {d}"),
+            Kind::StartRequested => format!("Start asked {d}"),
             Kind::LinuxUp => "Linux is running again".into(),
             // review 4, 6: only what is known: a machine process appeared (Windows Sandbox makes one too), and who ran wsl.exe before
             Kind::StartedElsewhere if d.is_empty() => "A virtual machine process appeared, not from this page (no program is known to have started wsl.exe)".into(),

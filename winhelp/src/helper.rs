@@ -1,7 +1,7 @@
 //! The helper's state and decisions: whether to hold the port, what each request gets, what the record says. No sockets here.
 
 use crate::http::{self, Req, Resp};
-use crate::record::{Kind, Record};
+use crate::record::{Entry, Kind, Record};
 use crate::token::Tokens;
 use crate::{page, Linux, Mono, Now, Platform, UnixSecs};
 use std::time::Instant;
@@ -183,7 +183,9 @@ impl<P: Platform> Helper<P> {
                             self.note(now.wall, Kind::Problem, &s);
                         }
                         self.starting_until = Some(now.mono.plus(START_WAIT));
-                        Resp::new(200, "application/json", r#"{"ok":true}"#)
+                        // the line the record keeps for this request, in its own words, so the page lists it at once
+                        let line = Entry { at: now.wall, kind: Kind::StartRequested, detail: via.into() }.text();
+                        Resp::new(200, "application/json", format!(r#"{{"ok":true,"at":{},"line":{}}}"#, now.wall, page::json_str(&line)))
                     }
                     Err(e) => {
                         self.note(now.wall, Kind::Problem, &format!("Start Linux failed: {e}"));
@@ -209,7 +211,7 @@ impl<P: Platform> Helper<P> {
         match (req.method.as_str(), req.route()) {
             ("GET", "/winhelp/" | "/winhelp") => Outcome::Answer(Resp::new(200, "text/html; charset=utf-8", page::render(&view))),
             ("GET", "/winhelp/state") => Outcome::Answer(Resp::new(200, "application/json", page::state_json(&view))),
-            ("GET", "/winhelp/record") => Outcome::Answer(Resp::text(200, page::record_text(self.record.all()))),
+            ("GET", "/winhelp/record") => Outcome::Answer(Resp::new(200, "text/html; charset=utf-8", page::record_page(self.record.all()))),
             // a token only for the page's own script, asked at the moment of the tap (review A3, A4): no other answer issues one
             ("GET", "/winhelp/token") => match http::same_page(req) {
                 Err(why) => Outcome::Answer(Resp::text(403, format!("workstation-helper: refused: {why}"))),
@@ -362,7 +364,7 @@ pub mod tests {
         assert!(h.tick(at(T + 2)), "Linux stopped: hold the port");
         assert_eq!(h.platform.starts, 0, "a stop is never followed by a start without a request");
         let Outcome::Answer(p) = h.answer(at(T + 3), &get("/winhelp/", "localhost:8765")) else { panic!() };
-        assert!(p.body.contains(&format!(r#"<small class="mono">stopped</small><b class="mono"><time data-t="{}">"#, T + 1)), "the stop is the first Down read: {}", p.body);
+        assert!(p.body.contains(&format!(r#"<small class="mono">Linux stopped at</small><b class="mono"><time data-t="{}">"#, T + 1)), "the stop is the first Down read: {}", p.body);
         let t = token(&mut h, T + 3);
         let Outcome::Act(a, via) = h.answer(at(T + 4), &tap(&t)) else { panic!("a good request acts") };
         assert_eq!(via, "from this PC");
@@ -378,8 +380,8 @@ pub mod tests {
     fn a_stop_before_the_helper_is_shown_as_before() {
         let mut h = holding();
         let Outcome::Answer(p) = h.answer(at(T), &get("/winhelp/", "localhost:8765")) else { panic!() };
-        assert!(p.body.contains(&format!(r#"<small class="mono">stopped before</small><b class="mono"><time data-t="{SETTLE}">"#)), "{}", p.body);
-        assert!(p.body.contains("down for over"), "{}", p.body);
+        assert!(p.body.contains(&format!(r#"<small class="mono">Linux stopped before</small><b class="mono"><time data-t="{SETTLE}">"#)), "{}", p.body);
+        assert!(p.body.contains("(when this helper started)"), "{}", p.body);
     }
 
     /// Review 3: never in the first `SETTLE` seconds, so at sign-in WSL takes the port first.
@@ -434,8 +436,49 @@ pub mod tests {
         let Outcome::Act(a, via) = h.answer(at(T), &tap_on(&t, "pc.example.ts.net:8443")) else { panic!() };
         h.act(at(T), a, via);
         let text = h.record.last(1)[0].text();
-        assert_eq!(text, "Start Linux requested over the private network (Tailscale)");
+        assert_eq!(text, "Start asked over the private network (Tailscale)");
         assert!(!text.contains("tap") && !text.contains("phone"), "{text}");
+    }
+
+    /// Page fix 1: Linux seen up and then down gives "stopped at" the first Down read; Linux down at the helper's first proof gives "before".
+    #[test]
+    fn the_stop_time_is_at_only_when_the_helper_saw_it() {
+        let mut h = settled(Fake { up: true, ..Fake::default() });
+        assert!(!h.tick(at(T)));
+        h.platform.up = false;
+        h.tick(at(T + 1));
+        assert!(h.tick(at(T + 2)));
+        let Outcome::Answer(p) = h.answer(at(T + 3), &get("/winhelp/", "localhost:8765")) else { panic!() };
+        assert!(p.body.contains(&format!(r#"<small class="mono">Linux stopped at</small><b class="mono"><time data-t="{}">"#, T + 1)), "{}", p.body);
+        assert!(!p.body.contains("stopped before"), "{}", p.body);
+        let mut h = holding();
+        let Outcome::Answer(p) = h.answer(at(T), &get("/winhelp/", "localhost:8765")) else { panic!() };
+        assert!(p.body.contains("Linux stopped before") && p.body.contains("(when this helper started)"), "{}", p.body);
+    }
+
+    /// Page fix 2: the answer to a Start request carries the line the record writes for it, and when, so the page lists it at once.
+    #[test]
+    fn a_start_answer_carries_its_record_line() {
+        let mut h = holding();
+        let r = h.act(at(T + 7), Action::StartLinux, "from this PC");
+        assert_eq!(r.body, format!(r#"{{"ok":true,"at":{},"line":"Start asked from this PC"}}"#, T + 7));
+        assert_eq!(h.record.last(1)[0].text(), "Start asked from this PC", "the record writes the same text");
+        let mut h = holding();
+        let t = token(&mut h, T);
+        let Outcome::Act(a, via) = h.answer(at(T), &tap_on(&t, "pc.example.ts.net:8443")) else { panic!() };
+        let r = h.act(at(T + 1), a, via);
+        assert!(r.body.contains(r#""line":"Start asked over the private network (Tailscale)""#), "{}", r.body);
+    }
+
+    /// Page fix 4: the record route is a page for a phone (HTML, a Back link), not epoch seconds in plain text.
+    #[test]
+    fn the_record_route_is_a_page() {
+        let mut h = Helper::new(Fake::default(), Record::memory(), 8765);
+        h.problem(951_782_400, "a <problem>".into());
+        let Outcome::Answer(r) = h.answer(at(30), &get("/winhelp/record", "localhost:8765")) else { panic!() };
+        assert_eq!((r.status, r.content_type), (200, "text/html; charset=utf-8"));
+        assert!(r.body.contains(r#"href="/winhelp/""#) && r.body.contains("a &lt;problem&gt;"), "{}", r.body);
+        assert!(!r.body.contains("951782400\t"), "{}", r.body);
     }
 
     #[test]
