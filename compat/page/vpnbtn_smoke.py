@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Page smoke of the VPN Reconnect button (config `[vpn] reconnect_cmd`) at 390 px: on the Map's VPN line, on the Waiting item, the
-link on the VPN news line and the address a push opens; the tap, the run's states, polls and redraws.
+link on the VPN news line and the address a push opens; the tap, the run's states, polls and redraws. The sign-in link only on the
+machine that runs the dashboard (127.0.0.1); under another host name (PHONE_HOST, mapped to 127.0.0.1 by the browser) plain words.
 
     vpnbtn_smoke.py --job PATH_TO_JOB_BINARY [--shots DIR]
 
@@ -11,6 +12,8 @@ import argparse, base64, json, os, shutil, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 
 WIDTH = 390
+PHONE_HOST = "phone.example.ts.net"   # a host name the server accepts that is not this machine: how a phone opens the dashboard
+AT_PC = "Sign in to the VPN at the PC"
 
 
 def exe(path: Path, body: str) -> None:
@@ -92,14 +95,14 @@ def nodes(reachable):
 
 
 class Page:
-    def __init__(self, br, srv, errors, reachable=False, at="/#map"):
+    def __init__(self, br, srv, errors, reachable=False, at="/#map", host="127.0.0.1"):
         self.ctx = br.new_context(viewport={"width": WIDTH, "height": 844}, timezone_id="UTC", service_workers="block")
         self.pg = self.ctx.new_page()
         self.pg.on("pageerror", lambda e: errors.append(f"page error: {e}"))
         self.sent = []   # every request to the reconnect route
         self.pg.on("request", lambda r: self.sent.append(r.method) if "/api/vpn/reconnect" in r.url else None)
         self.pg.route("**/api/cluster/nodes*", nodes(reachable))
-        self.pg.goto(srv.base + at, wait_until="load")
+        self.pg.goto(srv.base.replace("127.0.0.1", host) + at, wait_until="load")
 
     def links(self, where="#cl-map"):
         """How many links to the configured sign-in page are shown there."""
@@ -147,6 +150,17 @@ def shot_down(br, p, path):
     img = lambda b: f'<img style="display:block;width:100%" src="data:image/png;base64,{base64.b64encode(b).decode()}">'
     cap = lambda t: f'<div style="font:700 13px sans-serif;padding:10px 12px 4px">{t}</div>'
     g.set_content(f'<body style="margin:0;background:#fff">{cap("Map")}{img(m)}{cap("Waiting on you")}{img(w)}</body>')
+    g.screenshot(path=path, full_page=True)
+    c.close()
+
+
+def shot_phone(br, map_png, wait_png, path):
+    """One 390 px picture of the phone case: the Map's cluster block over the Waiting on you item."""
+    c = br.new_context(viewport={"width": WIDTH, "height": 100})
+    g = c.new_page()
+    img = lambda b: f'<img style="display:block;width:100%" src="data:image/png;base64,{base64.b64encode(b).decode()}">'
+    cap = lambda t: f'<div style="font:700 13px sans-serif;padding:10px 12px 4px">{t}</div>'
+    g.set_content(f'<body style="margin:0;background:#fff">{cap("Map, opened on a phone")}{img(map_png)}{cap("Waiting on you")}{img(wait_png)}</body>')
     g.screenshot(path=path, full_page=True)
     c.close()
 
@@ -339,18 +353,73 @@ def signin_checks(br, job, tmp, errors, shots):
     return bad
 
 
+def host_checks(br, job, tmp, errors, shots):
+    """The sign-in link on this machine only: the Map's VPN line, the Waiting item and the news line, by 127.0.0.1 and by another host."""
+    bad = []
+    # every <a> to the sign-in address, shown or not
+    anywhere = "document.querySelectorAll('a[href*=\\'vpn.example.org\\']').length"
+    # each shown AT_PC element: lines it takes, inside a link, its colour and size, and those of the line that holds it
+    pc = """([s, words]) => [...document.querySelectorAll(s + ' *')].filter((e) => !e.children.length && e.textContent.trim() === words && e.getClientRects().length).map((e) => {
+        const c = getComputedStyle(e), o = getComputedStyle(e.closest('.cl-off, .wt, p') || e);
+        return { lines: e.getClientRects().length, link: !!e.closest('a'), look: [c.color, c.fontSize], line: [o.color, o.fontSize], right: e.getBoundingClientRect().right }; })"""
+    for name, reconnect, reachable in [("host_button", True, False), ("host_alone", False, False), ("host_reachable", False, True)]:
+        s = Server(job, tmp, name, reconnect=reconnect)
+        try:
+            for host in ("127.0.0.1", PHONE_HOST):
+                here = host == "127.0.0.1"
+
+                def look(p, where, what, open_line=True):
+                    """One place: the link here, the plain words elsewhere."""
+                    what = f"{name} by {host}, {what}"
+                    found = lambda: p.pg.evaluate(pc, [where, AT_PC])
+                    p.until(lambda: (p.links(where) == 1 and not found()) if here else (p.links(where) == 0 and len(found()) == 1), f"{what}: {'the link' if here else 'the words, once'}", bad)
+                    if not here:
+                        if p.pg.evaluate(anywhere):
+                            bad.append(f"{what}: {p.pg.evaluate(anywhere)} links to the sign-in address on the page")
+                        for f in found():
+                            if f["lines"] != 1 or f["link"] or f["right"] > WIDTH:
+                                bad.append(f"{what}: not one line of plain text: {f}")
+                            if open_line and f["look"] != f["line"]:
+                                bad.append(f"{what}: colour and size {f['look']}, the line's {f['line']}")
+                    p.fits(what, bad)
+
+                p = Page(br, s, errors, reachable=reachable, host=host)
+                p.pg.wait_for_selector("#cl-map svg" if reachable else "#cl-map .cl-off", timeout=60000)
+                # reachable: the VPN line is the drawing's own text, so there is no HTML line to compare the look with
+                look(p, "#cl-map", "Map", open_line=not reachable)
+                p.next_status()
+                p.next_status()
+                look(p, "#cl-map", "Map after two polls", open_line=not reachable)
+                if reconnect and not p.button():
+                    bad.append(f"{name} by {host}: no Reconnect button on the Map")
+                m = p.pg.locator("#cl-map").screenshot() if shots and name == "host_button" and not here else None
+                p.pg.click('.mpill[data-sh="wait"]')
+                p.pg.wait_for_selector("#wait-body .wrow", timeout=20000)
+                look(p, "#wait-body", "Waiting item")
+                if m:
+                    shot_phone(br, m, p.pg.locator("#wait-body").screenshot(), str(Path(shots) / "vpnpc_390.png"))
+                p.ctx.close()
+                p = Page(br, s, errors, reachable=reachable, at="/#chat-VPN", host=host)
+                p.pg.wait_for_selector("#sh .chb p", timeout=60000)
+                look(p, "#sh", "news line")
+                p.ctx.close()
+        finally:
+            s.stop()
+    return bad
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--job", required=True)
-    ap.add_argument("--shots", help="save vpnbtn_down_390.png, vpnbtn_running_390.png, vpnbtn_connected_390.png and vpnlink_390.png here")
+    ap.add_argument("--shots", help="save vpnbtn_down_390.png, vpnbtn_running_390.png, vpnbtn_connected_390.png, vpnlink_390.png and vpnpc_390.png here")
     a = ap.parse_args()
     from playwright.sync_api import sync_playwright
     tmp = Path(tempfile.mkdtemp(prefix="vpnbtn_smoke_"))
     bad, errors = [], []
     try:
         with sync_playwright() as p:
-            br = p.chromium.launch()
-            for name, check in [("down", lambda: down_checks(br, a.job, tmp, errors, a.shots)), ("states", lambda: state_checks(br, a.job, tmp, errors)), ("links", lambda: link_checks(br, a.job, tmp, errors)), ("signin", lambda: signin_checks(br, a.job, tmp, errors, a.shots))]:
+            br = p.chromium.launch(args=[f"--host-resolver-rules=MAP {PHONE_HOST} 127.0.0.1"])
+            for name, check in [("down", lambda: down_checks(br, a.job, tmp, errors, a.shots)), ("states", lambda: state_checks(br, a.job, tmp, errors)), ("links", lambda: link_checks(br, a.job, tmp, errors)), ("signin", lambda: signin_checks(br, a.job, tmp, errors, a.shots)), ("hosts", lambda: host_checks(br, a.job, tmp, errors, a.shots))]:
                 try:
                     bad += check()
                 except Exception as e:   # a missing element is a failure of that part, named; the others still run

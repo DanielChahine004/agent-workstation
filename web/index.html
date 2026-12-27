@@ -1171,6 +1171,8 @@ button.wm { min-height: 44px; border: 0; padding: 0; background: none; color: va
 .wrow { display: flex; align-items: center; gap: 10px; padding: 0; border-top: 1px solid var(--line); font-size: 0.9rem; min-width: 0; color: var(--ink); text-decoration: none; }
 .wproj + .wproj { margin-top: 10px; }
 a.signin { color: var(--accent); font-weight: 600; white-space: nowrap; }
+.signin-pc { white-space: nowrap; }
+#cl-map .signin-pc { color: var(--muted); font-size: 11px; }   /* the Map's VPN line */
 .vpnre { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 12px; margin: 6px 0; min-width: 0; overflow-wrap: anywhere; color: var(--ink); font-size: 0.9rem; }
 .vpnre-t { font-weight: 600; }
 .wrow .vpnre { justify-content: flex-start; }
@@ -5369,8 +5371,10 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     a.until ? "" : `<button type="button" class="wb" data-aback="you said it happened" data-kind="${a.t}" data-pj="${esc(a.pj)}" data-id="${esc(a.id)}">It has happened</button>`
   }<button type="button" class="wb" data-aback="brought back" data-kind="${a.t}" data-pj="${esc(a.pj)}" data-id="${esc(a.id)}">Bring back</button></div></div>`;
   const asideBlock = (rows) => rows.length ? `<button type="button" class="pa" data-apa aria-expanded="${asideOpen}">Put aside (${rows.length})<span aria-hidden="true">${asideOpen ? "\u2304" : "\u203a"}</span></button>${asideOpen ? `<section class="wg">${rows.map(asideRow).join("")}</section>` : ""}` : "";
-  // the VPN sign-in page (config `[vpn] signin_url`), on its Waiting item and chat lines
-  const signinA = (u) => /^https?:\/\//.test(u || "") ? ` <a class="signin" href="${esc(u)}" target="_blank" rel="noopener">Sign in to the VPN</a>` : "";
+  // the VPN sign-in page (config `[vpn] signin_url`), on its Map line, Waiting item and chat lines. The VPN can be connected only on
+  // the machine that runs the dashboard (on a phone the page would offer to set it up there), so elsewhere: words, no link.
+  const onThisMachine = () => ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  const signinA = (u) => !/^https?:\/\//.test(u || "") ? "" : onThisMachine() ? ` <a class="signin" href="${esc(u)}" target="_blank" rel="noopener">Sign in to the VPN</a>` : ` <span class="signin-pc">Sign in to the VPN at the PC</span>`;
   // ---------- Reconnect the VPN (config `[vpn] reconnect_cmd`; status `vpn.reconnect`): a tap asks the Windows helper to open the
   // sign-in page, and the button's place then says where the run stands. `vr` outlives every redraw; polled only while running.
   const vr = { run: null, err: null, refused: false, posting: false, timer: 0 };

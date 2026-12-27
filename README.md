@@ -252,7 +252,7 @@ VPN uptime (WSL, optional): when your other machines need a VPN that runs as a W
 process = "myvpn-tunnel"    # a Windows process that starts when the VPN connects: its start time is the connection's
 # interface = "*My VPN*"    # or/and: a network interface (name or description, * and ?) connected only while the VPN is up
 # limit = "12h"             # your provider's session limit, if you know it, with a unit ("11h30m"): shows the time left
-# signin_url = "https://vpn.example.org"     # where to sign in again (JOB_VPN_SIGNIN_URL): linked from the VPN notices
+# signin_url = "https://vpn.example.org"     # where to sign in again (JOB_VPN_SIGNIN_URL): linked from the VPN notices; the dashboard page shows the link only when open on this machine, else "at the PC"
 # reconnect_cmd = "~/bin/vpn-helper"         # a helper program, full path, no arguments (JOB_VPN_RECONNECT_CMD): adds a Reconnect button
 # reconnect_token_file = "~/.cache/vpn-token" # required with reconnect_cmd: where each start's one-use token is written
 ```
