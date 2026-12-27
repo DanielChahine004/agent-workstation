@@ -3222,8 +3222,8 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     try {
       const r = await fetch("/api/tokens", { cache: "no-cache" });
       const j = await r.json();
-      if (r.ok && j && !j.error && j.state) { tok.d = j; tok.err = null; } else tok.err = (j && j.error) || (r.ok ? "unexpected answer from /api/tokens" : "HTTP " + r.status);
-    } catch (e) { tok.err = String(e && e.message || e); } finally { tok.busy = false; }
+      if (r.ok && j && !j.error && j.state) { tok.d = j; tok.err = null; answered("tok"); } else if (failed("tok")) tok.err = (j && j.error) || (r.ok ? "unexpected answer from /api/tokens" : "HTTP " + r.status);
+    } catch (e) { if (failed("tok")) tok.err = String(e && e.message || e); } finally { tok.busy = false; }
     if (tokIsOpen()) tokDraw();
   }
   setInterval(() => { if (tokIsOpen() && Date.now() - tok.at >= 30000) tokLoad(); }, 1000);
@@ -3447,8 +3447,8 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   function setupLoad() {
     SU.at = Date.now();
     fetch("/api/setup", { cache: "no-store" }).then(async (r) => { if (!r.ok) throw new Error(`${r.status}: ${(await r.text()).trim()}`); return r.json(); })
-      .then((d) => { SU.d = d; SU.err = null; setupDraw(); })
-      .catch((e) => { SU.err = String(e.message || e); setupDraw(); });
+      .then((d) => { SU.d = d; SU.err = null; answered("su"); setupDraw(); })
+      .catch((e) => { if (failed("su")) SU.err = String(e.message || e); setupDraw(); });
   }
   function accountRow(ac) {   // the signed-in Claude account, its weekly use (as above the Map) and the two switch steps; the page never handles a sign-in
     const wk = last && last.plan_usage && last.plan_usage.week, pct = wk && wk.pct != null ? Math.round(wk.pct) : null;
@@ -3581,8 +3581,8 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   function versionsLoad() {
     VR.at = Date.now();
     fetch("/api/versions", { cache: "no-store" }).then(async (r) => { if (!r.ok) throw new Error(`${r.status}: ${(await r.text()).trim()}`); return r.json(); })
-      .then((d) => { VR.d = d; VR.err = null; if (VR.want && (d.current.tag === VR.want || d.current.commit === VR.want)) { VR.restartUntil = 0; VR.want = null; VR.msg = ""; } else if (VR.want && VR.restartUntil && Date.now() > VR.restartUntil) { VR.msg = `The switch to ${VR.want} did not take effect; the dashboard is on ${d.current.tag || d.current.commit}.`; VR.msgCls = "bad"; VR.restartUntil = 0; VR.want = null; } versionsDraw(); })
-      .catch((e) => { VR.err = String(e.message || e); versionsDraw(); });
+      .then((d) => { VR.d = d; VR.err = null; answered("vr"); if (VR.want && (d.current.tag === VR.want || d.current.commit === VR.want)) { VR.restartUntil = 0; VR.want = null; VR.msg = ""; } else if (VR.want && VR.restartUntil && Date.now() > VR.restartUntil) { VR.msg = `The switch to ${VR.want} did not take effect; the dashboard is on ${d.current.tag || d.current.commit}.`; VR.msgCls = "bad"; VR.restartUntil = 0; VR.want = null; } versionsDraw(); })
+      .catch((e) => { if (failed("vr")) VR.err = String(e.message || e); versionsDraw(); });
   }
   function versionsDraw() {
     const body = $("vr-body"), sub = $("vr-sub");
@@ -3834,6 +3834,11 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "https://apps.apple.com/app/tailscale/id1470499037";
     return "";
   }
+  // A poll that fails once or twice says nothing: what it last read stays drawn, and nothing moves. Its error shows from the third
+  // failure in a row. `failed(name)` counts one and says whether to show it; `answered(name)` starts the count again.
+  const FAILS_SHOWN = 3, misses = new Map();
+  function failed(name) { const n = (misses.get(name) || 0) + 1; misses.set(name, n); return n >= FAILS_SHOWN; }
+  function answered(name) { misses.delete(name); }
   function notice(html) {
     const n = $("notice");
     if (!html) { setHide(n, true); if (n.firstChild) { n.innerHTML = ""; innerMemo.delete(n); } return; }
@@ -4977,7 +4982,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       fetch(`/api/pr-view?repo=${encodeURIComponent(it.repo)}&number=${encodeURIComponent(it.number)}`, { cache: "no-store" })
         .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
         .then((d) => (d && (d.loading || Array.isArray(d.revs)) ? d : Promise.reject(0)))
-        .then((d) => { e.doc = d; e.ver = (e.ver || 0) + 1; e.err = null; e.model = null; }, (x) => { e.err = x === 404 ? "This pull request is no longer watched." : "Could not read the picture; trying again."; })
+        .then((d) => { e.doc = d; e.ver = (e.ver || 0) + 1; e.err = null; e.model = null; answered("pv:" + k); }, (x) => { if (x === 404) e.err = "This pull request is no longer watched."; else if (failed("pv:" + k)) e.err = "Could not read the picture; trying again."; })
         .finally(() => { e.busy = false; e.at = Date.now(); if (last && bp.prv) prvSync(last); });
     }
     if (show) prvDraw(st, it, e);
@@ -5131,16 +5136,16 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     bp.at = Date.now();
     try {
       const r = await fetch("/api/bugs", { cache: "no-cache", headers: bp.etag ? { "If-None-Match": bp.etag } : {} });
-      if (r.status === 304) return;
+      if (r.status === 304) { answered("bg"); return; }
       if (!r.ok) throw new Error("HTTP " + r.status);
-      bp.etag = r.headers.get("ETag"); bp.doc = await r.json();
-    } catch (e) { bp.doc = { error: "the dashboard could not read it" }; bp.etag = null; }
+      bp.etag = r.headers.get("ETag"); bp.doc = await r.json(); answered("bg");
+    } catch (e) { if (!failed("bg")) return; bp.doc = { error: "the dashboard could not read it" }; bp.etag = null; }
     if (last) { renderPills(last); if (shOpen && shSel && shSel.k === "bp") renderBP(last); }
   }
   bgPull(); setInterval(() => { if (!document.hidden) bgPull(); }, 30000);   // the pill counts the bugs that need you, so this runs with the sheet closed too
   async function xbPull() {   // the experimental Geant4 build (GET /api/exp-build), on the ledger's 30 s rhythm
-    try { const r = await fetch("/api/exp-build", { cache: "no-cache" }); if (!r.ok) throw new Error("HTTP " + r.status); xb.doc = await r.json(); }
-    catch (e) { xb.doc = { configured: true, error: "the dashboard could not read the build's file" }; }
+    try { const r = await fetch("/api/exp-build", { cache: "no-cache" }); if (!r.ok) throw new Error("HTTP " + r.status); xb.doc = await r.json(); answered("xb"); }
+    catch (e) { if (!failed("xb")) return; xb.doc = { configured: true, error: "the dashboard could not read the build's file" }; }
     if (last) { renderPills(last); if (shOpen && shSel && shSel.k === "bp") renderBP(last); }
   }
   xbPull(); setInterval(() => { if (!document.hidden) xbPull(); }, 30000);
@@ -5320,8 +5325,8 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       sgRecs = d.records || [];
       sgCli = d.wsl_cli || {};
       sgNewDir = d.new_dir || "";
-      sgErr = "";
-    } catch (e) { sgErr = "The session list could not be read: " + e.message; }
+      sgErr = ""; answered("sg");
+    } catch (e) { if (failed("sg")) sgErr = "The session list could not be read: " + e.message; }
     sgDraw();
   }
   async function sgPost(path, body, start) {
@@ -5462,9 +5467,9 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       const r = await fetch("/api/commands", { cache: "no-store" });
       if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
       const was = new Map(cc.cards.map((x) => [x.id, x.effect && x.effect.hash])), d = await r.json();
-      cc.cards = d.cards; cc.jobs = d.jobs || []; cc.err = "";
+      cc.cards = d.cards; cc.jobs = d.jobs || []; cc.err = ""; answered("cc");
       for (const x of cc.cards) if (was.has(x.id) && was.get(x.id) !== (x.effect && x.effect.hash)) cc.open.delete(x.id);   // a new list: the opened one is out of date
-    } catch (e) { cc.err = "The desk commands could not be read: " + e.message; }
+    } catch (e) { if (failed("cc")) cc.err = "The desk commands could not be read: " + e.message; }
     ccDraw();
   }
   document.addEventListener("click", async (ev) => {
@@ -5562,8 +5567,8 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       const r = await fetch("/api/voice-acts", { cache: "no-store" });
       if (!r.ok) throw new Error("HTTP " + r.status);
       const d = await r.json();
-      va.acts = d.acts || []; va.recent = d.recent || []; va.skew = d.now - Date.now() / 1000; va.err = "";
-    } catch (e) { va.err = "Voice requests could not be read: " + e.message; }
+      va.acts = d.acts || []; va.recent = d.recent || []; va.skew = d.now - Date.now() / 1000; va.err = ""; answered("va");
+    } catch (e) { if (failed("va")) va.err = "Voice requests could not be read: " + e.message; }
     vaDraw();
   }
   document.addEventListener("click", async (ev) => {
@@ -5675,7 +5680,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   const vrPoll = () => {
     clearTimeout(vr.timer);
     if (vrRunning()) vr.timer = setTimeout(async () => {
-      try { vr.run = await vrAsk("GET"); vr.err = null; } catch (e) { vr.err = e.message; }
+      try { vr.run = await vrAsk("GET"); vr.err = null; answered("vpnrun"); } catch (e) { if (failed("vpnrun")) vr.err = e.message; }
       vrPaint(); vrPoll();
     }, 3000);
   };
@@ -5900,7 +5905,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   function sdLoad(now) {
     if (!now && Date.now() - sd.t < 10000) return;
     sd.t = Date.now();
-    sdGet().then(sdDraw).catch((e) => { $("aw-si").hidden = true; $("aw-sicount").hidden = false; setText("aw-sicount", `The stand-in's state could not be read: ${e.message}`); });
+    sdGet().then((d) => { answered("sd"); sdDraw(d); }).catch((e) => { if (!failed("sd")) return; $("aw-si").hidden = true; $("aw-sicount").hidden = false; setText("aw-sicount", `The stand-in's state could not be read: ${e.message}`); });
   }
   function renderAway(st) {
     sdLoad();
@@ -6335,7 +6340,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     if (sk.busy || (sk.t && Date.now() - sk.t < (sk.data && sk.data.ready ? 60000 : 3000))) return;
     sk.busy = true;
     fetch("/api/skills", { cache: "no-store" }).then(async (r) => { if (!r.ok) throw new Error(`${r.status}: ${(await r.text()).trim()}`); return r.json(); })
-      .then((d) => { sk.data = d; sk.err = ""; }, (e) => { sk.err = `The skills cannot be read (${e.message || e}).`; })
+      .then((d) => { sk.data = d; sk.err = ""; answered("sk"); }, (e) => { if (failed("sk")) sk.err = `The skills cannot be read (${e.message || e}).`; })
       .finally(() => { sk.busy = false; sk.t = Date.now(); renderSkills(); });
   }
   function renderSkills() {
@@ -6409,7 +6414,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     if (ws.busy || (ws.t && Date.now() - ws.t < (first ? 10000 : 60000))) return;
     ws.busy = true;
     fetch("/api/workspaces", { cache: "no-store" }).then((r) => { if (r.status === 404) { ws.old = true; return null; } return r.ok ? r.json() : Promise.reject(); })
-      .then((d) => { if (d) { ws.data = d; ws.old = false; } ws.err = false; }, () => { ws.err = true; })
+      .then((d) => { if (d) { ws.data = d; ws.old = false; } ws.err = false; answered("ws"); }, () => { ws.err = failed("ws"); })
       .finally(() => { ws.busy = false; ws.t = Date.now(); renderWs(); });
   }
   const WS_NAME = { "wsl-code": "WSL Code", "win-code": "Windows Code", opt: "Shared builds" };
@@ -7641,11 +7646,12 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       const r = await fetch(`/api/loop/${encodeURIComponent(name)}/decisions`, { cache: "no-store" });
       if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
       const d = await r.json();
+      answered("lp");
       if (lpv.name === name) {
         lpv.data = d; if (!lpv.busy) lpv.err = "";
         if (lpv.need) { const p = d.records.find((x) => x.parked && !x.overruled); if (p) lpv.row = p.id; lpv.need = false; }
       }
-    } catch (e) { if (lpv.name === name) lpv.err = `The decisions could not be read: ${e.message}`; }
+    } catch (e) { if (failed("lp") && lpv.name === name) lpv.err = `The decisions could not be read: ${e.message}`; }
     lpvDraw();
   }
   function lpvDraw() {
@@ -7776,8 +7782,9 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       const r = await fetch(`/api/project-page?project=${encodeURIComponent(name)}`, { cache: "no-store" });
       if (!r.ok) throw new Error(r.status);
       const d = await r.json();
+      answered("pp");
       if (pp.name === name) { pp.data = d; pp.err = false; }
-    } catch (e) { if (pp.name === name) pp.err = true; }
+    } catch (e) { if (failed("pp") && pp.name === name) pp.err = true; }
     pp.at = Date.now(); pp.busy = false;
     trProbe(name);
     if (shOpen && shSel && shSel.k === "page") ppDraw();
@@ -7818,9 +7825,9 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       else {
         for (const m of d.messages || []) chat.msgs.set(m.id, m);
         if (chat.msgs.size > 600) [...chat.msgs.values()].sort((a, b) => a.t - b.t).slice(0, chat.msgs.size - 600).forEach((m) => chat.msgs.delete(m.id));
-        chat.seq = d.seq; chat.v = d.v; chat.names = d.names || {}; chat.labels = d.labels || {}; chat.err = "";
+        chat.seq = d.seq; chat.v = d.v; chat.names = d.names || {}; chat.labels = d.labels || {}; chat.err = ""; answered("chat");
       }
-    } catch (e) { chat.err = "The chat could not be read. Trying again."; chat.v = null; }
+    } catch (e) { if (failed("chat")) chat.err = "The chat could not be read. Trying again."; chat.v = null; }
     finally { chat.busy = false; }
     if (again) return chatLoad();
     chatDraw();
@@ -8144,9 +8151,10 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       const r = await fetch(fileUrl(name, TR_FILE), { cache: "no-store" });
       if (tr.pj !== name) { tr.pj = name; tr.text = null; tr.view = null; tr.sel = ""; tr.facts = new Map(); tr.factsErr = ""; tr.factsSig = ""; }
       if (r.status === 404) { tr.has = false; tr.text = null; tr.err = ""; }
-      else if (!r.ok) { tr.has = true; tr.nodes = null; tr.err = `${TR_FILE} could not be read: ${r.status} ${(await r.text()).slice(0, 200)}`; tr.text = null; }
+      else if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
       else { tr.has = true; const t = await r.text(); if (t !== tr.text) trSet(t); }
-    } catch (e) { tr.has = true; tr.nodes = null; tr.err = `${TR_FILE} could not be read: ${e.message}`; tr.text = null; }
+      answered("tr");
+    } catch (e) { if (failed("tr") || tr.pj !== name) { tr.has = true; tr.nodes = null; tr.err = `${TR_FILE} could not be read: ${e.message}`; tr.text = null; } }
     tr.busy = false;
     if (shOpen && shSel && shSel.k === "page") ppDraw();
     const dl = tr.open && tr.label === tr.pj && pdDoc(tr.pj);   // opened by a link before the status came: take the project's label once it has
@@ -8729,7 +8737,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
           if (want !== periodMs) { periodMs = want; if (timer) { clearInterval(timer); timer = setInterval(pull, periodMs); } }
         }
         // 304: the server holds nothing newer than what is drawn. Nothing is redrawn; the age mark still counts from the data's own time.
-        if (r.status === 304) { notice(null); reach(true); tick(false); return; }
+        if (r.status === 304) { answered("status"); notice(null); reach(true); tick(false); return; }
         if (!r.ok) { reached = ![502, 503, 504].includes(r.status); throw new Error("HTTP " + r.status); }
         // Finished jobs and disks come only when they change; otherwise reuse the last copy.
         if (st.static_same && keep) {
@@ -8762,14 +8770,14 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         hist = st.history_since ? hist.concat(st.history) : st.history;
         hist = hist.filter((h) => h.t > st.t - 120);
         st.history = hist;
-        renderLive(st); notice(null); reach(true);
+        renderLive(st); answered("status"); notice(null); reach(true);
         etag = r.headers.get("ETag");
       } catch (e) {
         etag = null;   // the next answer is sent and drawn whole
         console.error("status pull failed", e);
         setLive("down", "Not answering");
         reach(reached);
-        notice(pcDown && tsOpen() ? `<strong>Can't reach your PC.</strong><p>Is Tailscale on on this device?</p><p><a class="su-btn pri" href="${tsOpen()}">Open Tailscale</a></p><details><summary>details</summary><p>Or the PC is off or asleep. On the PC: <code>systemctl --user restart jobs-dashboard</code>. Jobs, agents and machine are hidden until it answers.</p></details>`
+        if (failed("status")) notice(pcDown && tsOpen() ? `<strong>Can't reach your PC.</strong><p>Is Tailscale on on this device?</p><p><a class="su-btn pri" href="${tsOpen()}">Open Tailscale</a></p><details><summary>details</summary><p>Or the PC is off or asleep. On the PC: <code>systemctl --user restart jobs-dashboard</code>. Jobs, agents and machine are hidden until it answers.</p></details>`
           : `<strong>The jobs service is not answering.</strong>` + (pcDown
           ? `<p>The PC may be off, or this device off Tailscale. On the PC: <code>systemctl --user restart jobs-dashboard</code>.</p><p>Jobs, agents and machine are hidden until it answers.</p>`
           : `<p>WSL may be stopped, or the service needs a restart: <code>systemctl --user restart jobs-dashboard</code>.</p>`));
