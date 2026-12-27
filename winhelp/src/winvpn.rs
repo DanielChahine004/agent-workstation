@@ -5,6 +5,7 @@
 //! descriptors to a child in `STARTUPINFO.lpReserved2` (a count, one flag byte per descriptor, then one handle per descriptor), which
 //! `Command` cannot set, so Chrome is started with `CreateProcessW` here.
 use crate::cdp::{Cdp, CdpBrowser, ChromeProc};
+use crate::policy;
 use crate::vpn::{Checked, Config, Found, Mode, Opener, VpnPlatform};
 use crate::{Mono, UnixSecs};
 use std::os::windows::io::FromRawHandle as _;
@@ -99,6 +100,7 @@ const HKEY_CURRENT_USER: Handle = 0x8000_0001u32 as i32 as Handle;
 const HKEY_LOCAL_MACHINE: Handle = 0x8000_0002u32 as i32 as Handle;
 const ERROR_NO_MORE_ITEMS: i32 = 259;
 const REG_SZ: u32 = 1;
+const REG_EXPAND_SZ: u32 = 2;
 
 fn utf16_text(buf: &[u8]) -> Option<String> {
     let units: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
@@ -140,6 +142,44 @@ fn reg_string(root: Handle, sub: &str, name: Option<&str>) -> Result<Option<Stri
     result
 }
 
+/// A registry key that holds Chrome policies: the hive, the key, and what to call it in a message.
+type PolicyPlace = (Handle, String, String);
+
+/// Where Chrome reads policies on Windows: HKLM and HKCU, `Google\Chrome` and `Chromium`, and each one's `Recommended`.
+fn policy_places() -> Vec<PolicyPlace> {
+    // a test build may name one HKCU key of its own instead, so that a test sets no real policy
+    #[cfg(feature = "test-pages")]
+    if let Ok(root) = std::env::var("WORKSTATION_HELPER_VPN_POLICY_ROOT") { // fallback: no variable means the real policy places
+        return vec![(HKEY_CURRENT_USER, root.clone(), "test root".into()), (HKEY_CURRENT_USER, format!("{root}\\Recommended"), "test root Recommended".into())];
+    }
+    let mut v = Vec::new();
+    for (hive, hname) in [(HKEY_LOCAL_MACHINE, "HKLM"), (HKEY_CURRENT_USER, "HKCU")] {
+        for (key, kname) in [("Software\\Policies\\Google\\Chrome", "Chrome"), ("Software\\Policies\\Chromium", "Chromium")] {
+            v.push((hive, key.to_string(), format!("{hname} {kname}")));
+            v.push((hive, format!("{key}\\Recommended"), format!("{hname} {kname} Recommended")));
+        }
+    }
+    v
+}
+
+/// Every value of the policies that can launch a program for a link, in both of Chrome's forms (the policy's own subkey with numbered
+/// values, and one value holding JSON), read only.
+fn policy_entries_in(places: &[PolicyPlace]) -> Result<Vec<policy::Entry>, String> {
+    let mut out = Vec::new();
+    for (hive, key, label) in places {
+        for name in policy::POLICIES {
+            let unread = |e: String| format!("a Chrome policy cannot be read, so the run was not started: {e}");
+            if let Some(text) = reg_string(*hive, key, Some(name)).map_err(unread)? {
+                out.push(policy::Entry { place: label.clone(), policy: name.to_string(), form: policy::Form::One, text });
+            }
+            for text in reg_strings(*hive, &format!("{key}\\{name}")).map_err(unread)? {
+                out.push(policy::Entry { place: label.clone(), policy: name.to_string(), form: policy::Form::Numbered, text });
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Every string value's data under one registry key, read only; a key that is not there gives none.
 fn reg_strings(root: Handle, sub: &str) -> Result<Vec<String>, String> {
     let mut key: Handle = 0;
@@ -169,13 +209,15 @@ fn reg_strings(root: Handle, sub: &str) -> Result<Vec<String>, String> {
             err = Some(format!("cannot list the values of {sub} (Windows error {rc})"));
             break;
         }
-        if kind == REG_SZ {
-            match utf16_text(&data[..dlen as usize]) {
-                Some(t) => out.push(t),
-                None => {
-                    err = Some(format!("a value of {sub} is not text"));
-                    break;
-                }
+        if kind != REG_SZ && kind != REG_EXPAND_SZ {
+            err = Some(format!("a value of {sub} is not text"));
+            break;
+        }
+        match utf16_text(&data[..dlen as usize]) {
+            Some(t) => out.push(t),
+            None => {
+                err = Some(format!("a value of {sub} is not text"));
+                break;
             }
         }
         i += 1;
@@ -432,18 +474,8 @@ impl VpnPlatform for WinVpn {
         Ok(reg_string(HKEY_CLASSES_ROOT, &format!("{scheme}\\shell\\open\\command"), None)?.map(|command| Found { command, source: "HKCR" }))
     }
 
-    fn policy_names_scheme(&mut self, scheme: &str) -> Result<bool, String> {
-        let want = scheme.to_ascii_lowercase();
-        for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
-            for key in ["AutoLaunchProtocolsFromOrigins", "URLAllowlist"] {
-                for v in reg_strings(root, &format!("Software\\Policies\\Google\\Chrome\\{key}"))? {
-                    if v.to_ascii_lowercase().contains(&want) {
-                        return Ok(true);
-                    }
-                }
-            }
-        }
-        Ok(false)
+    fn policy_entries(&mut self) -> Result<Vec<policy::Entry>, String> {
+        policy_entries_in(&policy_places())
     }
 
     fn spawn_worker(&mut self, mode: Mode) -> Result<u32, String> {
@@ -525,7 +557,7 @@ impl VpnPlatform for WinVpn {
         let input = unsafe { std::fs::File::from_raw_handle(from_chrome_r.0 as *mut core::ffi::c_void) };
         std::mem::forget(from_chrome_r);
         let pid = proc.pid;
-        let browser = CdpBrowser::connect(Cdp::new(input, out, &cfg.handoff_scheme), proc, Duration::from_secs(left_secs))?;
+        let browser = CdpBrowser::connect(Cdp::new(input, out, &cfg.schemes()), proc, Duration::from_secs(left_secs))?;
         Ok((browser, pid))
     }
 
@@ -578,7 +610,53 @@ mod tests {
         r.unwrap();
         assert!(!std::process::Command::new("reg").args(["query", &key]).output().unwrap().status.success(), "the test key is gone");
         // no Chrome policy of this PC names a made-up scheme (read only)
-        assert!(!WinVpn::new().policy_names_scheme("winhelp-no-such-scheme").unwrap());
+        let held = WinVpn::new().policy_entries().unwrap();
+        assert!(!policy::judge(&held, &["winhelp-no-such-scheme"], &[]).unwrap());
+    }
+
+    /// Both forms Chrome reads on Windows (the policy's own subkey with numbered values, and one value of JSON), under `Chrome`, `Chromium`
+    /// and each one's `Recommended`, on a key of this test's own under HKCU (removed after). Nothing real is set.
+    #[test]
+    fn the_policy_reader_reads_both_forms_and_every_place_and_refuses_a_value_that_is_not_text() {
+        let root = format!("Software\\winhelp-test-policy-{}", std::process::id());
+        let reg = |args: &[&str]| assert!(std::process::Command::new("reg").arg("add").args(args).arg("/f").output().unwrap().status.success(), "reg add {args:?}");
+        let key = |sub: &str| format!("HKCU\\{root}\\{sub}");
+        let json = r#"[{"allowed_origins":["*"],"protocol":"f5-vpn-test"}]"#;
+        reg(&[&key("Google\\Chrome"), "/v", "AutoLaunchProtocolsFromOrigins", "/t", "REG_SZ", "/d", json]);
+        reg(&[&key("Google\\Chrome\\URLAllowlist"), "/v", "1", "/t", "REG_SZ", "/d", "vpn.test"]);
+        reg(&[&key("Chromium\\Recommended"), "/v", "URLAllowlist", "/t", "REG_SZ", "/d", r#"["example.org"]"#]);
+        reg(&[&key("Chromium\\Recommended\\URLAllowlist"), "/v", "7", "/t", "REG_SZ", "/d", "f5-vpn-test://*"]);
+        let places = |names: &[&str]| -> Vec<PolicyPlace> { names.iter().map(|n| (HKEY_CURRENT_USER, format!("{root}\\{n}"), format!("test {n}"))).collect() };
+        let all = ["Google\\Chrome", "Google\\Chrome\\Recommended", "Chromium", "Chromium\\Recommended"];
+        let r = std::panic::catch_unwind(|| {
+            let mut got = policy_entries_in(&places(&all)).unwrap();
+            got.sort_by(|a, b| (a.place.clone(), a.policy.clone(), a.text.clone()).cmp(&(b.place.clone(), b.policy.clone(), b.text.clone())));
+            let shown: Vec<(String, String, bool, String)> = got.iter().map(|e| (e.place.clone(), e.policy.clone(), e.form == policy::Form::One, e.text.clone())).collect();
+            assert_eq!(
+                shown,
+                [
+                    ("test Chromium\\Recommended".to_string(), "URLAllowlist".to_string(), true, r#"["example.org"]"#.to_string()),
+                    ("test Chromium\\Recommended".to_string(), "URLAllowlist".to_string(), false, "f5-vpn-test://*".to_string()),
+                    ("test Google\\Chrome".to_string(), "AutoLaunchProtocolsFromOrigins".to_string(), true, json.to_string()),
+                    ("test Google\\Chrome".to_string(), "URLAllowlist".to_string(), false, "vpn.test".to_string()),
+                ]
+            );
+            // each place on its own judges as the policy documentation says
+            let judge = |names: &[&str], schemes: &[&str], hosts: &[&str]| policy::judge(&policy_entries_in(&places(names)).unwrap(), schemes, &hosts.iter().map(|h| h.to_string()).collect::<Vec<_>>());
+            assert!(judge(&["Google\\Chrome"], &["f5-vpn-test"], &[]).unwrap(), "the JSON value names the scheme");
+            assert!(!judge(&["Google\\Chrome"], &["f5-other"], &["elsewhere.test"]).unwrap());
+            assert!(judge(&["Google\\Chrome"], &["f5-other"], &["vpn.test"]).unwrap(), "the numbered value is the configured host");
+            assert!(judge(&["Chromium\\Recommended"], &["f5-vpn-test"], &[]).unwrap(), "Recommended is read");
+            assert!(!judge(&["Chromium"], &["f5-vpn-test"], &["vpn.test"]).unwrap(), "no value under Chromium itself");
+            // a value that is not text (a number) cannot be judged: an error
+            reg(&[&key("Chromium\\URLAllowlist"), "/v", "1", "/t", "REG_DWORD", "/d", "1"]);
+            let e = policy_entries_in(&places(&["Chromium"])).unwrap_err();
+            assert!(e.contains("Chrome policy cannot be read") && e.contains("not text"), "{e}");
+        });
+        let o = std::process::Command::new("reg").args(["delete", &format!("HKCU\\{root}"), "/f"]).output().unwrap();
+        assert!(o.status.success());
+        r.unwrap();
+        assert!(!std::process::Command::new("reg").args(["query", &format!("HKCU\\{root}")]).output().unwrap().status.success(), "the test key is gone");
     }
 
     #[test]

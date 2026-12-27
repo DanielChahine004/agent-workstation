@@ -118,7 +118,17 @@ fn write_str(s: &str, out: &mut String) {
 
 /// Reads one JSON value; text after it (but spaces) is an error.
 pub fn parse(text: &str) -> Result<Json, String> {
-    let mut p = Parser { b: text.as_bytes(), i: 0 };
+    parse_with(text, false)
+}
+
+/// As `parse`, but a lone surrogate in a string (`\ud800` with no partner) becomes U+FFFD instead of an error: for text a page chose
+/// (a frame's name), which no rule reads.
+pub fn parse_lossy(text: &str) -> Result<Json, String> {
+    parse_with(text, true)
+}
+
+fn parse_with(text: &str, lossy: bool) -> Result<Json, String> {
+    let mut p = Parser { b: text.as_bytes(), i: 0, lossy };
     let v = p.value(0)?;
     p.ws();
     if p.i != p.b.len() {
@@ -130,6 +140,8 @@ pub fn parse(text: &str) -> Result<Json, String> {
 struct Parser<'a> {
     b: &'a [u8],
     i: usize,
+    /// A lone surrogate is U+FFFD, not an error.
+    lossy: bool,
 }
 
 const MAX_DEPTH: usize = 64;
@@ -258,14 +270,19 @@ impl Parser<'_> {
                         b'u' => {
                             let hi = self.hex4()?;
                             let cp = if (0xD800..0xDC00).contains(&hi) {
-                                if !self.eat("\\u") {
-                                    return self.err("a high surrogate with no low one");
+                                let at = self.i;
+                                let lo = if self.eat("\\u") { Some(self.hex4()?) } else { None };
+                                match lo {
+                                    Some(lo) if (0xDC00..0xE000).contains(&lo) => 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00),
+                                    _ if self.lossy => {
+                                        self.i = at; // the next escape (if any) is read on its own
+                                        0xFFFD
+                                    }
+                                    None => return self.err("a high surrogate with no low one"),
+                                    Some(_) => return self.err("a high surrogate followed by a non-low one"),
                                 }
-                                let lo = self.hex4()?;
-                                if !(0xDC00..0xE000).contains(&lo) {
-                                    return self.err("a high surrogate followed by a non-low one");
-                                }
-                                0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)
+                            } else if (0xDC00..0xE000).contains(&hi) && self.lossy {
+                                0xFFFD
                             } else {
                                 hi
                             };
@@ -296,6 +313,17 @@ mod tests {
         let t = v.write();
         assert_eq!(parse(&t).unwrap(), v);
         assert_eq!(t, r#"{"a":-3,"b":"x\"y\\z\n\u0001é","c":null,"d":[true,1.5]}"#);
+    }
+
+    #[test]
+    fn parse_lossy_replaces_a_lone_surrogate_and_parse_refuses_it() {
+        for bad in [r#"{"n":"a\ud800b"}"#, r#"{"n":"a\udc00b"}"#, r#"{"n":"a\ud800\u0041b"}"#, r#"{"n":"a\ud800"}"#] {
+            assert!(parse(bad).is_err(), "{bad}");
+            let v = parse_lossy(bad).unwrap();
+            assert!(v.get("n").unwrap().as_str().unwrap().contains('\u{fffd}'), "{bad}");
+        }
+        assert_eq!(parse_lossy(r#"{"n":"a\ud800\u0041b"}"#).unwrap().get("n").unwrap().as_str(), Some("a\u{fffd}Ab"), "the next escape is read on its own");
+        assert_eq!(parse_lossy(r#"{"n":"\ud83d\ude00"}"#).unwrap().get("n").unwrap().as_str(), Some("😀"), "a pair is still a pair");
     }
 
     #[test]

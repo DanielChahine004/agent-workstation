@@ -17,6 +17,7 @@ use crate::cdp::FrameKind;
 use crate::json::{self, Json};
 use crate::record::{Kind, Record};
 use crate::pattern::Pattern;
+use crate::policy;
 use crate::profile;
 use crate::shape::{self, Caught};
 use crate::{Mono, UnixSecs};
@@ -77,6 +78,8 @@ pub const START_WINDOW: i64 = 30;
 pub const LOCAL_PAGES: bool = cfg!(any(test, feature = "test-pages"));
 
 /// The text shown when the page asks for a password.
+/// What the state tells the user when the VPN page held a frame from another site (or a sandboxed one): the helper will not reconnect it.
+pub const FRAME_DO: &str = "The VPN page embeds a frame from another site; this helper will not reconnect it. Use the VPN client.";
 pub const SIGN_IN_DO: &str = "sign in at the PC: the VPN page asked for a password";
 
 /// Cuts a text to `MAX_TEXT` characters.
@@ -98,6 +101,12 @@ pub enum State {
 }
 
 impl State {
+    /// States of a run whose worker is alive: `running`, and `sign_in_needed` (the worker waits for the user). With the run lock free, a
+    /// state that has a worker has lost it.
+    pub fn has_worker(self) -> bool {
+        matches!(self, State::Running | State::SignInNeeded)
+    }
+
     pub const ALL: [State; 7] = [State::Idle, State::Running, State::HandedOver, State::Failed, State::SignInNeeded, State::Refused, State::Inspected];
     pub fn name(self) -> &'static str {
         match self {
@@ -254,6 +263,11 @@ impl Dirs {
     pub fn profile(&self) -> PathBuf {
         self.root.join("vpn-profile")
     }
+    /// Written when a run is about to start Chrome, removed only after the profile has been scrubbed: a run that dies leaves it, and the
+    /// next `vpn status` or `vpn start` scrubs first. Holds Chrome's process id (0 until it is known).
+    pub fn marker(&self) -> PathBuf {
+        self.root.join("vpn-chrome-marker")
+    }
     pub fn shape(&self) -> PathBuf {
         self.root.join("vpn-shape.json")
     }
@@ -272,6 +286,10 @@ pub struct Config {
     pub button2: String,
     /// The scheme of the VPN client's link (`f5-vpn`): a custom scheme with a Windows handler; never `http`, `file` and the like.
     pub handoff_scheme: String,
+    /// More schemes of the client (`f5-epi`) that no link may use: every guard (allow-pair removal, dialog handling, policy check) covers
+    /// them as well as `handoff_scheme`, and a link to one is refused. In `vpn.toml`: `handoff_scheme = ["f5-vpn", "f5-epi"]`, the first
+    /// being the one the pattern and the hand-over use.
+    pub other_schemes: Vec<String>,
     /// The one shape of link that may be handed over (`pattern.rs`). None: every link is refused.
     pub handoff_pattern: Option<Pattern>,
     /// The origin whose page holds the two buttons (`https://host[:port]`). Nothing is pressed anywhere else.
@@ -294,6 +312,21 @@ pub enum Place {
 }
 
 impl Config {
+    /// Every scheme the config lists, the hand-over one first.
+    pub fn schemes(&self) -> Vec<&str> {
+        std::iter::once(self.handoff_scheme.as_str()).chain(self.other_schemes.iter().map(String::as_str)).collect()
+    }
+
+    /// The hosts the config names (start page, portal, sign-in pages, the pattern's host), lower case, for the policy check.
+    pub fn hosts(&self) -> Vec<String> {
+        let mut v: Vec<String> = [self.start_url.as_str(), self.portal_origin.as_str()].into_iter().chain(self.signin_origins.iter().map(String::as_str)).map(host_of_url).collect();
+        if let Some(p) = &self.handoff_pattern {
+            v.push(host_of_url(&p.show()));
+        }
+        v.retain(|h| !h.is_empty());
+        v
+    }
+
     pub fn place(&self, origin: &str) -> Place {
         if origin == self.portal_origin {
             Place::Portal
@@ -303,6 +336,12 @@ impl Config {
             Place::Other
         }
     }
+}
+
+/// The host of a URL, lower case, no port (empty if there is none).
+fn host_of_url(u: &str) -> String {
+    let rest = u.split_once("://").map_or("", |(_, r)| r); // fallback: an address with no scheme has no host
+    rest.split(['/', ':', '?', '#']).next().unwrap_or_default().to_ascii_lowercase() // fallback: split always gives a first part
 }
 
 enum Val {
@@ -455,11 +494,20 @@ pub fn parse_config_with(text: &str, local_ok: bool) -> Result<Config, String> {
         }
     };
     let need = |k: &str| text_of(k)?.ok_or_else(|| format!("vpn.toml: {k} is missing"));
-    let handoff_scheme = match text_of("handoff_scheme")? {
-        Some(s) => s,
-        None => "f5-vpn".to_string(), // fallback: the F5 client's own scheme, named in the README; vpn.toml may change it
+    let mut listed: Vec<String> = match get("handoff_scheme") {
+        Some(Val::Text(v)) if !v.is_empty() => vec![v.clone()],
+        Some(Val::List(v)) if !v.is_empty() => v.clone(),
+        Some(_) => return Err("vpn.toml: handoff_scheme must be a non-empty quoted string or a list of them".into()),
+        None => vec!["f5-vpn".to_string()], // fallback: the F5 client's own scheme, named in the README; vpn.toml may change it
     };
-    check_scheme(&handoff_scheme).map_err(|e| format!("vpn.toml: {e}"))?;
+    for (i, sc) in listed.iter().enumerate() {
+        check_scheme(sc).map_err(|e| format!("vpn.toml: {e}"))?;
+        if listed[..i].contains(sc) {
+            return Err(format!("vpn.toml: handoff_scheme lists {sc:?} twice"));
+        }
+    }
+    let handoff_scheme = listed.remove(0);
+    let other_schemes = listed;
     let headless = match get("headless") {
         Some(Val::Bare(v)) if v == "true" => true,
         Some(Val::Bare(v)) if v == "false" => false,
@@ -489,7 +537,7 @@ pub fn parse_config_with(text: &str, local_ok: bool) -> Result<Config, String> {
         Some(t) => Some(Pattern::parse(&t, &handoff_scheme).map_err(|e| format!("vpn.toml: {e}"))?),
         None => None,
     };
-    Ok(Config { chrome: need("chrome")?, start_url, button1: need("button1")?, button2: need("button2")?, handoff_scheme, handoff_pattern, portal_origin, signin_origins, headless, inspect_words })
+    Ok(Config { chrome: need("chrome")?, start_url, button1: need("button1")?, button2: need("button2")?, handoff_scheme, other_schemes, handoff_pattern, portal_origin, signin_origins, headless, inspect_words })
 }
 
 /// Chrome's page, as the worker needs it. Nothing here types into a field or reads one's value. Every error text is fixed or made of
@@ -497,12 +545,11 @@ pub fn parse_config_with(text: &str, local_ok: bool) -> Result<Config, String> {
 pub trait Browser {
     /// Opens a page; it and the first load get what is left of the run's time (a slow page is not a failure).
     fn navigate(&mut self, url: &str) -> Result<(), String>;
-    /// The main frame's origin, as Chrome knows it (not as the page says).
-    fn main_origin(&mut self) -> Result<String, String>;
-    /// Whether a password field is visible (best effort, README): `type=password` in any case, or `autocomplete=current-password`, also
-    /// `position:fixed`, inside an open shadow root or a same-origin iframe. A page that changed under the look gives false, and is counted
-    /// in `lost_contexts`.
-    fn password_visible(&mut self) -> Result<bool, String>;
+    /// One look at the main page: its origin and whether a password field is visible (best effort, README: `type=password` in any case, or
+    /// `autocomplete=current-password`, also `position:fixed`, inside an open shadow root or a same-origin iframe), read in one script so
+    /// both are of the same document, and checked against the main document of Chrome's ordered events (a commit in between: read again).
+    /// A page that kept changing under the look gives no password, and is counted in `lost_contexts`.
+    fn page_look(&mut self) -> Result<PageLook, String>;
     /// Whether a visible button or link carries exactly this text, while the main frame is on `origin`. A page that changed under the look
     /// gives false (counted).
     fn button_visible(&mut self, text: &str, origin: &str) -> Result<bool, String>;
@@ -511,6 +558,8 @@ pub trait Browser {
     fn press(&mut self, text: &str, origin: &str) -> Result<Press, String>;
     /// How many looks and presses so far found the page changed under them.
     fn lost_contexts(&self) -> u32;
+    /// How many large events (that no rule could need) were dropped unread.
+    fn dropped_events(&self) -> u32;
     /// Tells the browser which origin is the portal's and which ones the main frame may be on besides it (the sign-in origins).
     fn know_origins(&mut self, portal: &str, allowed: &[String]) -> Result<(), String>;
     /// From now on a main-frame commit off those origins, or on `about:`, `blob:` or `data:`, is a fault (read from Chrome's ordered events).
@@ -559,8 +608,19 @@ pub struct Found {
     pub source: &'static str,
 }
 
+/// How long the profile wipe waits for Chrome's process to end after its pipe closed, and how often it looks.
+const ENDED_WAIT_MS: u64 = 10_000;
+const ENDED_STEP_MS: u64 = 100;
+
 /// Said when a Chrome policy lets pages start the VPN client.
 pub const POLICY_REFUSED: &str = "a Chrome policy lets pages start the VPN client without the helper; the run was not started";
+
+/// What one look at the main page shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageLook {
+    pub origin: String,
+    pub password: bool,
+}
 
 /// What the VPN logic needs from the system. The Windows one is `winvpn::WinVpn`; tests use a fake.
 pub trait VpnPlatform {
@@ -588,9 +648,9 @@ pub trait VpnPlatform {
     /// The command of the handler Windows will use for the scheme (read only): the user's choice, else `HKCU\Software\Classes`, else
     /// `HKCR`; None if there is none.
     fn scheme_command(&mut self, scheme: &str) -> Result<Option<Found>, String>;
-    /// Whether a Chrome policy (`AutoLaunchProtocolsFromOrigins` or `URLAllowlist`, under HKLM or HKCU `Software\Policies\Google\Chrome`,
-    /// read only) names the scheme: then Chrome would launch the VPN client without the helper.
-    fn policy_names_scheme(&mut self, scheme: &str) -> Result<bool, String>;
+    /// Every value of the policies `AutoLaunchProtocolsFromOrigins` and `URLAllowlist` (read only; HKLM and HKCU, `Google\Chrome` and
+    /// `Chromium`, and each one's `Recommended`, both forms), for `policy::judge`. A value that cannot be read is an error.
+    fn policy_entries(&mut self) -> Result<Vec<policy::Entry>, String>;
     /// Whether a cluster machine answers. A stub: "not checked".
     fn check_cluster(&mut self) -> Result<Checked, String>;
 }
@@ -644,9 +704,49 @@ pub fn write_state(dirs: &Dirs, s: &Status) -> Result<(), String> {
 /// `vpn status`: the state file's line, or idle if there is none; true to the worker. A run that says `running` while no worker holds
 /// the run lock, and the worker's process (told by `START_WINDOW`) is not just starting, is a run whose worker died: it is marked
 /// `failed` ("the worker ended without finishing") in the state file and the record, and printed so.
+/// The marker's Chrome process id (0: not known), or None if there is no marker.
+fn read_marker(dirs: &Dirs) -> Result<Option<u32>, String> {
+    match std::fs::read_to_string(dirs.marker()) {
+        Ok(t) => t.trim().parse::<u32>().map(Some).map_err(|_| format!("{} is damaged", dirs.marker().display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", dirs.marker().display())),
+    }
+}
+
+fn write_marker(dirs: &Dirs, pid: u32) -> Result<(), String> {
+    let tmp = dirs.marker().with_extension("new");
+    std::fs::write(&tmp, pid.to_string()).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, dirs.marker()).map_err(|e| format!("cannot replace {}: {e}", dirs.marker().display()))
+}
+
+/// With the run lock held: if a run left its marker and its Chrome is gone, scrubs the profile and removes the marker. A Chrome that
+/// still runs is left (the marker stays). An error says what could not be scrubbed.
+fn scrub_marked_locked<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<(), String> {
+    let Some(pid) = read_marker(dirs)? else { return Ok(()) };
+    if pid != 0 && v.pid_alive(pid)? {
+        return Ok(());
+    }
+    profile::wipe(&dirs.profile())?;
+    std::fs::remove_file(dirs.marker()).map_err(|e| format!("cannot remove {}: {e}", dirs.marker().display()))
+}
+
+/// `vpn status`: a run that died leaves its marker, and the profile holds what its pages left: scrub first, if no run holds the lock.
+fn scrub_if_marked<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<(), String> {
+    if !dirs.marker().exists() {
+        return Ok(());
+    }
+    if !v.try_run_lock()? {
+        return Ok(()); // a run holds the lock: its worker lives and scrubs by itself
+    }
+    let r = scrub_marked_locked(v, dirs);
+    v.release_run_lock();
+    r
+}
+
 pub fn status<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<Status, String> {
+    scrub_if_marked(v, dirs)?;
     let s = read_state(dirs)?.unwrap_or_else(Status::idle); // fallback: no state file means no run yet, which is idle
-    if s.state != State::Running {
+    if !s.state.has_worker() {
         return Ok(s);
     }
     if !v.try_run_lock()? {
@@ -660,7 +760,7 @@ pub fn status<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<Status, String> 
 
 fn status_locked<V: VpnPlatform>(v: &mut V, dirs: &Dirs) -> Result<Status, String> {
     let s = read_state(dirs)?.unwrap_or_else(Status::idle); // fallback: no state file means no run yet, which is idle
-    if s.state != State::Running {
+    if !s.state.has_worker() {
         return Ok(s);
     }
     let wall = v.wall();
@@ -880,7 +980,8 @@ fn start_inner<V: VpnPlatform>(v: &mut V, dirs: &Dirs, token: &str, mode: Mode) 
     // the state is read again under the lock: a worker that finished since the first read has left its own state
     prior = state_for_start(dirs, v.wall(), &mut rec)?;
     let last = read_gap(dirs)?;
-    if prior.state == State::Running {
+    scrub_marked_locked(v, dirs)?;
+    if prior.state.has_worker() {
         // the lock is free, so no worker holds it: either one is just starting, or the one of this run is gone
         if worker_is_starting(v, last, &prior, wall)? {
             return Ok(Outcome { code: 0, status: prior });
@@ -963,6 +1064,9 @@ struct Run<'a, V: VpnPlatform> {
     limit: u64,
     /// A password field was seen at some point (on a sign-in origin the run waits; anywhere else it stops).
     seen_password: bool,
+    /// The last look found a password field: the user still has to sign in. False once it is gone (the sign-in was done), so a later
+    /// refusal is not shown as "sign in at the PC".
+    signing_in: bool,
     /// Button 1 has been pressed: from now on the page may not leave `portal_origin` except for a sign-in origin.
     after_button1: bool,
     /// Presses repeated after a lost context (each is recorded as a count only).
@@ -996,12 +1100,27 @@ impl<V: VpnPlatform> Run<'_, V> {
     /// After Chrome has ended (asked of its handle): the profile is wiped (spec_vpn_fix4.md). A Chrome still running, or a name that could
     /// not be deleted, is an error in the state and the record; the run's own result is kept.
     fn wipe<B: Browser>(&mut self, b: &mut B) -> Result<(), String> {
-        let problem = match b.ended() {
+        // Chrome's pipe closes a moment before its process has ended: the process gets up to `ENDED_WAIT_MS` to go
+        let mut ended = b.ended();
+        let mut waited = 0;
+        while matches!(ended, Ok(false)) && waited < ENDED_WAIT_MS {
+            self.v.sleep_ms(ENDED_STEP_MS);
+            waited += ENDED_STEP_MS;
+            ended = b.ended();
+        }
+        let problem = match ended {
             Ok(true) => profile::wipe(&self.dirs.profile()).err(),
             Ok(false) => Some("Chrome was still running, so the profile was not wiped".to_string()),
             Err(e) => Some(format!("the profile was not wiped: {e}")),
         };
-        let Some(p) = problem else { return Ok(()) };
+        let Some(p) = problem else {
+            // the marker goes only after a scrub has finished
+            return match std::fs::remove_file(self.dirs.marker()) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("cannot remove {}: {e}", self.dirs.marker().display())),
+            };
+        };
         let w = self.v.wall();
         note_problem(&mut self.rec, w, &format!("VPN profile: {p}"))?;
         let mut s = read_state(self.dirs)?.ok_or("no state file after the run")?;
@@ -1011,11 +1130,18 @@ impl<V: VpnPlatform> Run<'_, V> {
         }));
         write_state(self.dirs, &s)
     }
-    fn tally(&self, lost: u32) -> String {
-        if lost == 0 && self.repeats == 0 {
+    fn tally(&self, lost: u32, dropped: u32) -> String {
+        let mut parts = Vec::new();
+        if lost != 0 || self.repeats != 0 {
+            parts.push(format!("the page changed under {lost} looks or presses; {} presses were repeated", self.repeats));
+        }
+        if dropped != 0 {
+            parts.push(format!("{dropped} large events no rule could need were dropped unread"));
+        }
+        if parts.is_empty() {
             return String::new();
         }
-        format!(" (the page changed under {lost} looks or presses; {} presses were repeated)", self.repeats)
+        format!(" ({})", parts.join("; "))
     }
 
     /// More than `MAX_LOST` lost contexts end the run; it leaves no wait, since nothing came of it for the user to approve again.
@@ -1042,16 +1168,23 @@ impl<V: VpnPlatform> Run<'_, V> {
             if b.security_fault().map_err(fail)? {
                 return Err(Fail::at(step, "a certificate error stopped the run"));
             }
-            let origin = b.main_origin().map_err(fail)?;
+            let look = b.page_look().map_err(fail)?;
+            self.signing_in = look.password;
+            let origin = look.origin;
             let place = self.cfg.place(&origin);
             if place == Place::Other && self.after_button1 {
                 // the commit that put the page there is in Chrome's events, which came before this answer: its own text, if it has one
                 if let Some(why) = b.stray().map_err(fail)? {
                     return Err(Fail::at(step, why));
                 }
+                // the link's own event (read before this answer) names the portal document it came from, and the reader thread has already sent
+                // the page to about:blank to take Chrome's own dialog down: a link that was asked for from the portal is taken, whatever the page shows now
+                if step == Step::Client && ready(b, &self.cfg.portal_origin.clone()).map_err(fail)? {
+                    return Ok(Wait::Ready);
+                }
                 return Err(Fail::at(step, "the page left the VPN site"));
             }
-            if b.password_visible().map_err(fail)? {
+            if look.password {
                 if place != Place::SignIn {
                     self.seen_password = true;
                     return Ok(Wait::SignIn);
@@ -1189,7 +1322,7 @@ impl<V: VpnPlatform> Run<'_, V> {
         };
         let frames = b.frame_report().map_err(io)?;
         write_atomic(&self.dirs.shape(), &format!("{}\n", sh.to_json(handler.as_ref().map(|(h, s)| (h, *s)), &frames))).map_err(io)?;
-        let tally = self.tally(b.lost_contexts());
+        let tally = self.tally(b.lost_contexts(), b.dropped_events());
         self.put(State::Inspected, None, None, Some(cap(&format!("shape written to {}: {}", self.dirs.shape().display(), shape::READ_FIRST))), None).map_err(io)?;
         self.say(&format!("VPN link shape written ({}){tally}", sh.counts())).map_err(io)?;
         Ok(())
@@ -1222,8 +1355,8 @@ impl<V: Opener> Run<'_, V> {
             Ok(()) => {}
             Err(e) if e == OPEN_TIMEOUT => {
                 // Windows may have opened the client after the call gave up: the link is handed over as far as anyone can tell
-                self.put(State::HandedOver, None, Some(MAYBE_OPENED.into()), None, Some(at_open)).map_err(io(Step::Client))?;
-                self.say_or(&format!("VPN client link ({}://{host}) handed to Windows; Windows did not answer in time, so the client may have been opened", cfg.handoff_scheme));
+                let line = format!("VPN client link ({}://{host}) handed to Windows; Windows did not answer in time, so the client may have been opened", cfg.handoff_scheme);
+                self.record_handover(at_open, Some(MAYBE_OPENED), &line)?;
                 return Ok(());
             }
             Err(e) => return Err(Fail::at(Step::Client, e)),
@@ -1232,22 +1365,9 @@ impl<V: Opener> Run<'_, V> {
         // From here Windows has the link. The state says so first (three tries); whatever goes wrong after (the record, the check) is a
         // note on a handed_over state, never a failure of it.
         let at = self.v.wall();
-        let mut tries = 0;
-        let wrote = loop {
-            tries += 1;
-            match self.put(State::HandedOver, None, None, None, Some(at)) {
-                Ok(()) => break Ok(()),
-                Err(e) if tries >= 3 => break Err(e),
-                Err(_) => self.v.sleep_ms(200), // fallback: the write is tried again; the third failure is reported
-            }
-        };
-        if let Err(e) = wrote {
-            self.say_or(&format!("{STATE_NOT_WRITTEN}: {e}"));
-            return Err(Fail::at(Step::Client, STATE_NOT_WRITTEN));
-        }
-        let tally = self.tally(b.lost_contexts());
+        let tally = self.tally(b.lost_contexts(), b.dropped_events());
         let mut problem: Option<&str> = None;
-        if !self.say_or(&format!("VPN client link ({}://{host}) handed to Windows{tally}", cfg.handoff_scheme)) {
+        if !self.record_handover(at, None, &format!("VPN client link ({}://{host}) handed to Windows{tally}", cfg.handoff_scheme))? {
             problem = Some("the record could not be written");
         }
         if !self.say_or("VPN step check: checking that a cluster machine answers") {
@@ -1265,6 +1385,26 @@ impl<V: Opener> Run<'_, V> {
             self.put(State::HandedOver, None, Some(p.into()), None, Some(at)).map_err(io(Step::Client))?;
         }
         Ok(())
+    }
+
+    /// The one place the hand-over is written, for the normal path and for a ShellExecute that did not answer: the state `handed_over`
+    /// (`error` is its note, if any; three tries), then the record line. A state that cannot be written is the failure
+    /// `STATE_NOT_WRITTEN`; the result is false if the record line could not be written.
+    fn record_handover(&mut self, at: UnixSecs, error: Option<&str>, line: &str) -> Result<bool, Fail> {
+        let mut tries = 0;
+        let wrote = loop {
+            tries += 1;
+            match self.put(State::HandedOver, None, error.map(str::to_string), None, Some(at)) {
+                Ok(()) => break Ok(()),
+                Err(e) if tries >= 3 => break Err(e),
+                Err(_) => self.v.sleep_ms(200), // fallback: the write is tried again; the third failure is reported
+            }
+        };
+        if let Err(e) = wrote {
+            self.say_or(&format!("{STATE_NOT_WRITTEN}: {e}"));
+            return Err(Fail::at(Step::Client, STATE_NOT_WRITTEN));
+        }
+        Ok(self.say_or(line))
     }
 
     /// A record line after the hand-over: whether it could be written (a failure is shown in the state's error, not as a failed run).
@@ -1352,9 +1492,9 @@ where
         Ok(t) => parse_config(&t),
         Err(e) => Err(format!("cannot read {}: {e}", dirs.config().display())),
     };
-    let placeholder = Config { chrome: String::new(), start_url: String::new(), button1: String::new(), button2: String::new(), handoff_scheme: String::new(), handoff_pattern: None, portal_origin: String::new(), signin_origins: Vec::new(), headless: false, inspect_words: Vec::new() };
+    let placeholder = Config { chrome: String::new(), start_url: String::new(), button1: String::new(), button2: String::new(), handoff_scheme: String::new(), other_schemes: Vec::new(), handoff_pattern: None, portal_origin: String::new(), signin_origins: Vec::new(), headless: false, inspect_words: Vec::new() };
     let limit = if mode == Mode::Inspect { INSPECT_LIMIT } else { RUN_LIMIT };
-    let mut run = Run { v, dirs, cfg: placeholder, rec, run: prior.run, step: Step::Open, began, limit, seen_password: false, after_button1: false, repeats: 0 };
+    let mut run = Run { v, dirs, cfg: placeholder, rec, run: prior.run, step: Step::Open, began, limit, seen_password: false, signing_in: false, after_button1: false, repeats: 0 };
     let cfg = match cfg {
         Ok(c) => c,
         Err(e) => return finish_failed(&mut run, Fail::at(Step::Open, e), None::<&mut V::B>),
@@ -1368,20 +1508,31 @@ where
         }
     }
     run.cfg = cfg.clone();
-    match run.v.policy_names_scheme(&cfg.handoff_scheme) {
+    let judged = run.v.policy_entries().and_then(|entries| policy::judge(&entries, &cfg.schemes(), &cfg.hosts()));
+    match judged {
         Ok(false) => {}
         Ok(true) => return finish_failed(&mut run, Fail::at(Step::Open, POLICY_REFUSED), None::<&mut V::B>),
         Err(e) => return finish_failed(&mut run, Fail::at(Step::Open, e), None::<&mut V::B>),
     }
-    if let Err(e) = profile::prepare(&dirs.profile(), &cfg.handoff_scheme) {
+    // scrubbed before every launch as well as after: what an earlier run that died left is gone before Chrome sees the profile
+    if let Err(e) = profile::wipe(&dirs.profile()) {
+        return finish_failed(&mut run, Fail::at(Step::Open, e), None::<&mut V::B>);
+    }
+    if let Err(e) = profile::prepare(&dirs.profile()) {
         return finish_failed(&mut run, Fail::at(Step::Open, format!("cannot prepare the profile: {e}")), None::<&mut V::B>);
     }
     run.enter(Step::Open, "starting Chrome")?;
+    if let Err(e) = write_marker(dirs, 0) {
+        return finish_failed(&mut run, Fail::at(Step::Open, e), None::<&mut V::B>);
+    }
     let left = run.left_secs();
     let (mut browser, pid) = match run.v.launch_chrome(&cfg, &dirs.profile(), left) {
         Ok(x) => x,
         Err(e) => return finish_failed(&mut run, Fail::at(Step::Open, format!("cannot start Chrome: {e}")), None::<&mut V::B>),
     };
+    if let Err(e) = write_marker(dirs, pid) {
+        return finish_failed(&mut run, Fail::at(Step::Open, e), Some(&mut browser));
+    }
     run.say(&format!("VPN Chrome started (process {pid})"))?;
     match run.drive_to_link(&mut browser) {
         Ok(Reached::Link(c)) => match finish(&mut run, &mut browser, c) {
@@ -1397,7 +1548,7 @@ where
         },
         Ok(Reached::SignIn(step)) => {
             run.put(State::SignInNeeded, Some(step), None, Some(SIGN_IN_DO.into()), None)?;
-            let tally = run.tally(browser.lost_contexts());
+            let tally = run.tally(browser.lost_contexts(), browser.dropped_events());
             run.say(&format!("VPN sign-in needed at the PC: the VPN page asked for a password{tally}; Chrome is left open until the run's time ends"))?;
             // Chrome ends when its pipe closes: the worker stays until the user closes Chrome, or the run's time ends (then Chrome is closed)
             let left = run.left_secs();
@@ -1417,14 +1568,16 @@ where
 
 fn finish_failed<V: VpnPlatform>(run: &mut Run<'_, V>, f: Fail, browser: Option<&mut impl Browser>) -> Result<i32, String> {
     let tally = match browser.as_ref() {
-        Some(b) => run.tally(b.lost_contexts()),
+        Some(b) => run.tally(b.lost_contexts(), b.dropped_events()),
         None => String::new(), // fallback: Chrome never started, so nothing was lost under it
     };
-    if run.seen_password {
-        // a password was asked for: the state says so, whatever ended the run
+    if run.signing_in {
+        // a password is asked for now: the state says so, whatever ended the run
         run.put(State::SignInNeeded, Some(f.step), Some(f.error.clone()), Some(SIGN_IN_DO.into()), None)?;
     } else {
-        run.put(State::Failed, Some(f.step), Some(f.error.clone()), None, None)?;
+        // a frame from another site (or a sandboxed one) on the VPN page: the user is told what to do instead
+        let do_ = (f.error == crate::cdp::FAULT_FOREIGN).then(|| FRAME_DO.to_string());
+        run.put(State::Failed, Some(f.step), Some(f.error.clone()), do_, None)?;
     }
     if f.clears_wait {
         if let Some(g) = read_gap(run.dirs)? {
@@ -1458,21 +1611,32 @@ mod tests {
     const PORTAL: &str = "https://portal.test";
     const SIGNIN: &str = "https://signin.test";
 
+    /// What runs with the profile folder when the fake launches Chrome.
+    type LaunchHook = Box<dyn Fn(&Path)>;
+
     /// What the fake page shows, by the fake clock's second.
     struct Page {
         password_at: Option<u64>,
+        /// The password field is gone from this second (the sign-in was done).
+        password_until: Option<u64>,
         button1_at: Option<u64>,
         button2_at: Option<u64>,
         link_at: Option<u64>,
+        /// `handoff_url` fails with this text (a fault the page's events showed).
+        handoff_error: Option<String>,
         link: String,
         arrival: Arrival,
         origin: String,
         /// Chrome does not end (the handle still shows it running).
         chrome_stays: bool,
+        /// Looking for a button panics: a worker that dies after the launch.
+        panic_on_click: bool,
         /// What `frame_report` gives.
         frames: Vec<Vec<FrameKind>>,
         /// The main frame is on this origin from this second.
         moves_to: Option<(u64, String)>,
+        /// The link was asked for from the portal's document and is kept in Chrome's events, whatever the page shows afterwards.
+        link_sticks: bool,
         cert_error_at: Option<u64>,
         /// From this second Chrome's events show a fault (a second window, a commit off the sites), as this fixed text.
         stray_at: Option<(u64, String)>,
@@ -1502,10 +1666,13 @@ mod tests {
                 button1_at: Some(1),
                 button2_at: Some(2),
                 link_at: Some(2),
+                handoff_error: None,
                 link: "f5-vpn-test://vpn.test/?session=SECRET-LINK".into(),
                 arrival: Arrival::Direct,
                 origin: PORTAL.into(),
                 moves_to: None,
+                link_sticks: false,
+                password_until: None,
                 cert_error_at: None,
                 stray_at: None,
                 known: None,
@@ -1521,6 +1688,7 @@ mod tests {
                 navigated: Vec::new(),
                 frames: Vec::new(),
                 chrome_stays: false,
+                panic_on_click: false,
             }
         }
     }
@@ -1557,16 +1725,14 @@ mod tests {
             self.page.borrow_mut().navigated.push(url.into());
             Ok(())
         }
-        fn main_origin(&mut self) -> Result<String, String> {
-            Ok(self.origin())
-        }
-        fn password_visible(&mut self) -> Result<bool, String> {
+        fn page_look(&mut self) -> Result<PageLook, String> {
             if self.looks_lost() {
-                return Ok(false);
+                return Ok(PageLook { origin: self.origin(), password: false });
             }
-            Ok(self.page.borrow().password_at.is_some_and(|a| self.t.get() >= a))
+            Ok(PageLook { origin: self.origin(), password: self.page.borrow().password_at.is_some_and(|a| self.t.get() >= a && self.page.borrow().password_until.is_none_or(|u| self.t.get() < u)) })
         }
         fn button_visible(&mut self, text: &str, origin: &str) -> Result<bool, String> {
+            assert!(!self.page.borrow().panic_on_click, "test panic");
             if self.looks_lost() || self.origin() != origin {
                 return Ok(false);
             }
@@ -1596,6 +1762,9 @@ mod tests {
             p.pressed.push((text.into(), o));
             Ok(Press::Pressed)
         }
+        fn dropped_events(&self) -> u32 {
+            0
+        }
         fn lost_contexts(&self) -> u32 {
             self.page.borrow().lost
         }
@@ -1617,7 +1786,10 @@ mod tests {
         }
         fn handoff_url(&mut self, origin: &str) -> Result<Option<Caught>, String> {
             let p = self.page.borrow();
-            let ready = p.link_at.is_some_and(|a| self.t.get() >= a) && p.pressed.iter().any(|(x, _)| x == "Start") && self.origin() == origin;
+            if let Some(e) = &p.handoff_error {
+                return Err(e.clone());
+            }
+            let ready = p.link_at.is_some_and(|a| self.t.get() >= a) && p.pressed.iter().any(|(x, _)| x == "Start") && (self.origin() == origin || p.link_sticks);
             if ready && !self.seen_link {
                 self.seen_link = true;
                 return Ok(Some(Caught { url: p.link.clone(), how: p.arrival }));
@@ -1656,6 +1828,8 @@ mod tests {
         spawned: u32,
         spawn_fails: bool,
         chrome_fails: bool,
+        /// Runs with the profile folder when Chrome is launched: what the page leaves in it.
+        on_launch: Option<LaunchHook>,
         registered: bool,
         alive: Vec<u32>,
         opened: Rc<RefCell<Vec<String>>>,
@@ -1672,6 +1846,8 @@ mod tests {
         break_state: Option<PathBuf>,
         /// A Chrome policy names the scheme.
         policy: bool,
+        /// More policy values the registry holds.
+        policy_values: Vec<policy::Entry>,
         /// The mode of each worker started.
         modes: Vec<Mode>,
     }
@@ -1689,6 +1865,7 @@ mod tests {
                 spawned: 0,
                 spawn_fails: false,
                 chrome_fails: false,
+                on_launch: None,
                 registered: true,
                 alive: Vec::new(),
                 opened: Rc::new(RefCell::new(Vec::new())),
@@ -1696,6 +1873,7 @@ mod tests {
                 break_record: None,
                 command: Some(r#""C:\f5\f5vpn.exe" "%1""#.into()),
                 policy: false,
+                policy_values: Vec::new(),
                 open_limits: Vec::new(),
                 open_error: None,
                 break_state: None,
@@ -1747,9 +1925,12 @@ mod tests {
             Ok(self.registered)
         }
         fn release_run_lock(&mut self) {}
-        fn launch_chrome(&mut self, _: &Config, _: &Path, left_secs: u64) -> Result<(FakeB, u32), String> {
+        fn launch_chrome(&mut self, _: &Config, profile: &Path, left_secs: u64) -> Result<(FakeB, u32), String> {
             if self.chrome_fails {
                 return Err("chrome.exe not found".into());
+            }
+            if let Some(h) = &self.on_launch {
+                h(profile);
             }
             self.page.borrow_mut().launched_with = Some(left_secs);
             Ok((FakeB { page: self.page.clone(), t: self.t.clone(), seen_link: false }, 1234))
@@ -1757,8 +1938,12 @@ mod tests {
         fn scheme_command(&mut self, _: &str) -> Result<Option<Found>, String> {
             Ok(self.command.clone().map(|command| Found { command, source: "HKCR" }))
         }
-        fn policy_names_scheme(&mut self, _: &str) -> Result<bool, String> {
-            Ok(self.policy)
+        fn policy_entries(&mut self) -> Result<Vec<policy::Entry>, String> {
+            let mut v = self.policy_values.clone();
+            if self.policy {
+                v.push(policy::Entry { place: "HKCU Chrome".into(), policy: "AutoLaunchProtocolsFromOrigins".into(), form: policy::Form::One, text: r#"[{"allowed_origins":["*"],"protocol":"f5-vpn-test"}]"#.into() });
+            }
+            Ok(v)
         }
         fn check_cluster(&mut self) -> Result<Checked, String> {
             Ok(Checked::NotChecked)
@@ -1768,9 +1953,6 @@ mod tests {
     impl Opener for Fake {
         fn open_handoff(&mut self, url: &str, limit: std::time::Duration) -> Result<(), String> {
             self.open_limits.push(limit);
-            if let Some(e) = &self.open_error {
-                return Err(e.clone());
-            }
             if let Some(p) = &self.break_state {
                 std::fs::remove_file(p).unwrap();
                 std::fs::create_dir(p).unwrap();
@@ -1778,6 +1960,9 @@ mod tests {
             if let Some(p) = &self.break_record {
                 std::fs::remove_file(p).unwrap();
                 std::fs::create_dir(p).unwrap();
+            }
+            if let Some(e) = &self.open_error {
+                return Err(e.clone());
             }
             self.opened.borrow_mut().push(url.into());
             Ok(())
@@ -2922,10 +3107,9 @@ mod tests {
     // ---- spec_vpn_fix4.md ----
 
     /// Writes the files a Chrome profile holds into the run's profile folder, as a real run would leave them.
-    fn fill_profile(d: &Dirs) {
-        let p = d.profile();
-        for rel in ["Default/History", "Default/Visited Links", "Default/Top Sites", "Default/Sessions/Session_1", "Default/Cache/Cache_Data/data_2", "Default/Code Cache/js/x", "Default/Service Worker/CacheStorage/y", "Default/Network/Network Persistent State", "Default/Network/Cookies", "Local State", "Default/Login Data"] {
-            let f = rel.split('/').fold(p.clone(), |a, s| a.join(s));
+    fn fill_at(p: &Path) {
+        for rel in ["Default/History", "Default/Visited Links", "Default/Top Sites", "Default/Sessions/Session_1", "Default/Cache/Cache_Data/data_2", "Default/Code Cache/js/x", "Default/Service Worker/CacheStorage/y", "Default/Network/Network Persistent State", "Default/Network/Cookies", "Default/Network/Cookies-journal", "Local State", "Default/Login Data"] {
+            let f = rel.split('/').fold(p.to_path_buf(), |a, s| a.join(s));
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
             std::fs::write(f, "x").unwrap();
         }
@@ -2939,8 +3123,9 @@ mod tests {
             if inspect_mode {
                 std::fs::write(d.config(), INSPECT_CFG).unwrap();
             }
-            fill_profile(&d);
             let mut f = Fake::new();
+            let p = d.profile();
+            f.on_launch = Some(Box::new(move |_| fill_at(&p)));
             if inspect_mode {
                 assert_eq!(inspect_start(&mut f, &d).code, 0);
                 assert_eq!(worker_inspect(&mut f, &d), 0);
@@ -2949,14 +3134,14 @@ mod tests {
                 assert_eq!(worker(&mut f, &d), 0);
             }
             let p = d.profile();
-            for gone in ["Default/History", "Default/Visited Links", "Default/Top Sites", "Default/Sessions", "Default/Cache", "Default/Code Cache", "Default/Service Worker", "Default/Network/Network Persistent State"] {
+            for gone in ["Default/History", "Default/Visited Links", "Default/Top Sites", "Default/Sessions", "Default/Cache", "Default/Code Cache", "Default/Service Worker", "Default/Network/Network Persistent State", "Default/Login Data"] {
                 assert!(!gone.split('/').fold(p.clone(), |a, s| a.join(s)).exists(), "{gone} is still there");
             }
-            for kept in ["Default/Network/Cookies", "Local State", "Default/Login Data", "Default/Preferences"] {
+            for kept in profile::KEPT {
                 assert!(kept.split('/').fold(p.clone(), |a, s| a.join(s)).exists(), "{kept} was deleted");
             }
             let pref = std::fs::read_to_string(p.join("Default").join("Preferences")).unwrap();
-            assert!(pref.contains("\"f5-vpn-test\":true") && pref.contains("\"credentials_enable_service\":false"), "{pref}");
+            assert!(!pref.contains("excluded_schemes") && pref.contains("\"credentials_enable_service\":false"), "{pref}");
         }
     }
 
@@ -2964,8 +3149,9 @@ mod tests {
     #[test]
     fn a_chrome_that_has_not_ended_is_not_wiped_and_the_state_says_so() {
         let d = scratch("wipe-alive");
-        fill_profile(&d);
         let mut f = Fake::new();
+        let p = d.profile();
+        f.on_launch = Some(Box::new(move |_| fill_at(&p)));
         f.page.borrow_mut().chrome_stays = true;
         assert_eq!(do_start(&mut f, &d).code, 0);
         worker(&mut f, &d);
@@ -2983,20 +3169,161 @@ mod tests {
     fn a_wipe_that_fails_is_an_error_in_the_state_and_the_record() {
         use std::os::unix::fs::PermissionsExt as _;
         let d = scratch("wipe-fail");
-        fill_profile(&d);
         let hist = d.profile().join("Default").join("Sessions");
-        std::fs::set_permissions(&hist, std::fs::Permissions::from_mode(0o500)).unwrap();
-        if std::fs::remove_file(hist.join("Session_1")).is_ok() {
-            return; // running as root: the case cannot be made
-        }
         let mut f = Fake::new();
+        f.on_launch = Some(Box::new(|p| {
+            fill_at(p);
+            std::fs::set_permissions(p.join("Default").join("Sessions"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        }));
         assert_eq!(do_start(&mut f, &d).code, 0);
         worker(&mut f, &d);
+        let rooted = std::fs::remove_file(hist.join("Session_1")).is_ok();
         std::fs::set_permissions(&hist, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if rooted {
+            return; // running as root: the case cannot be made
+        }
         let s = read_state(&d).unwrap().unwrap();
         assert!(s.error.unwrap().contains("could not be wiped"));
         let rec = Record::open(d.record()).unwrap();
         assert!(rec.all().iter().any(|e| e.text().contains("could not be wiped")));
+    }
+
+    // ---- spec_vpn_fix5.md ----
+
+    /// What a page leaves in the profile, as the files of the kept names and of the others.
+    fn dirty(d: &Dirs) {
+        fill_at(&d.profile());
+        let p = d.profile().join("Default").join("IndexedDB").join("https_site.test_0.indexeddb.leveldb");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("000003.log"), "secret").unwrap();
+    }
+
+    fn only_kept_remain(d: &Dirs) {
+        assert!(!d.profile().join("Default").join("IndexedDB").exists(), "IndexedDB is still there");
+        assert!(!d.profile().join("Default").join("History").exists(), "History is still there");
+        for kept in profile::KEPT.iter().filter(|k| !k.ends_with("Preferences")) {
+            assert!(kept.split('/').fold(d.profile(), |a, s| a.join(s)).exists(), "{kept} was deleted");
+        }
+        assert!(!d.marker().exists(), "the marker is still there");
+    }
+
+    /// Item 4: the profile is scrubbed before every launch (what an earlier, dead run left is gone when Chrome starts).
+    #[test]
+    fn the_profile_is_scrubbed_before_every_launch() {
+        let d = scratch("scrub-before");
+        dirty(&d);
+        let seen = Rc::new(RefCell::new(Vec::<bool>::new()));
+        let s2 = seen.clone();
+        let mut f = Fake::new();
+        f.on_launch = Some(Box::new(move |p| s2.borrow_mut().push(p.join("Default").join("IndexedDB").exists() || p.join("Default").join("History").exists())));
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        assert_eq!(*seen.borrow(), [false], "the profile held a page's files when Chrome started");
+    }
+
+    /// Item 4: a run whose record cannot be written after the launch dies; the next `vpn status` scrubs the profile.
+    #[test]
+    fn a_run_that_dies_after_the_launch_is_scrubbed_by_the_next_status() {
+        let d = scratch("died-record");
+        let mut f = Fake::new();
+        let (p, rec) = (d.profile(), d.record());
+        f.on_launch = Some(Box::new(move |_| {
+            fill_at(&p);
+            std::fs::create_dir_all(p.join("Default").join("IndexedDB")).unwrap();
+            // the record can no longer be written: a folder where its file was
+            std::fs::remove_file(&rec).unwrap();
+            std::fs::create_dir(&rec).unwrap();
+        }));
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker(&mut f, &d)));
+        assert!(r.map_or(true, |code| code != 0), "the run could not have finished");
+        assert!(d.marker().exists(), "the dead run leaves its marker");
+        assert!(d.profile().join("Default").join("IndexedDB").exists());
+        status(&mut f, &d).unwrap();
+        only_kept_remain(&d);
+    }
+
+    /// Item 4: a panic after the launch; the same.
+    #[test]
+    fn a_panic_after_the_launch_is_scrubbed_by_the_next_status() {
+        let d = scratch("died-panic");
+        let mut f = Fake::new();
+        let p = d.profile();
+        f.on_launch = Some(Box::new(move |_| {
+            fill_at(&p);
+            std::fs::create_dir_all(p.join("Default").join("IndexedDB")).unwrap();
+        }));
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        f.page.borrow_mut().panic_on_click = true;
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker(&mut f, &d)));
+        assert!(r.is_err(), "the fake page panicked");
+        assert!(d.marker().exists());
+        record_panic(&d, f.wall(), "test").unwrap();
+        status(&mut f, &d).unwrap();
+        only_kept_remain(&d);
+    }
+
+    /// Item 4: a marker whose Chrome still runs, or whose run holds the lock, is not scrubbed; `vpn start` scrubs too.
+    #[test]
+    fn a_marker_is_scrubbed_only_when_no_chrome_runs_and_by_start_as_well() {
+        let d = scratch("marker-rules");
+        dirty(&d);
+        write_marker(&d, 4321).unwrap();
+        let mut f = Fake::new();
+        f.alive = vec![4321];
+        status(&mut f, &d).unwrap();
+        assert!(d.profile().join("Default").join("IndexedDB").exists(), "Chrome runs: nothing is deleted under it");
+        f.alive.clear();
+        f.lock_free = false;
+        status(&mut f, &d).unwrap();
+        assert!(d.profile().join("Default").join("IndexedDB").exists(), "a run holds the lock: its worker scrubs");
+        f.lock_free = true;
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        only_kept_remain(&d);
+    }
+
+    /// Item 2 and 6: the policy check covers every listed scheme and the configured hosts, and an unreadable value stops the run.
+    #[test]
+    fn the_policy_check_covers_every_listed_scheme_and_host_and_refuses_what_it_cannot_read() {
+        let entry = |policy: &str, form: policy::Form, text: &str| policy::Entry { place: "HKLM Chromium".into(), policy: policy.into(), form, text: text.into() };
+        let two = CFG.replace("handoff_scheme = \"f5-vpn-test\"", "handoff_scheme = [\"f5-vpn-test\", \"f5-epi-test\"]");
+        let cases: Vec<(&str, policy::Entry, Option<&str>)> = vec![
+            ("other listed scheme in AutoLaunch", entry("AutoLaunchProtocolsFromOrigins", policy::Form::One, r#"[{"allowed_origins":["*"],"protocol":"f5-epi-test"}]"#), Some(POLICY_REFUSED)),
+            ("the configured host alone", entry("URLAllowlist", policy::Form::Numbered, "vpn.test"), Some(POLICY_REFUSED)),
+            ("the portal host", entry("URLAllowlist", policy::Form::One, r#"["https://portal.test"]"#), Some(POLICY_REFUSED)),
+            ("a sign-in host", entry("URLAllowlist", policy::Form::Numbered, "signin.test/path"), Some(POLICY_REFUSED)),
+            ("unrelated", entry("URLAllowlist", policy::Form::Numbered, "example.org"), None),
+            ("unparseable", entry("AutoLaunchProtocolsFromOrigins", policy::Form::One, "[{"), Some("cannot be read")),
+        ];
+        for (name, e, want) in cases {
+            let d = scratch("policy-cases");
+            std::fs::write(d.config(), &two).unwrap();
+            let mut f = Fake::new();
+            f.policy_values = vec![e];
+            assert_eq!(do_start(&mut f, &d).code, 0);
+            let code = worker(&mut f, &d);
+            let s = read_state(&d).unwrap().unwrap();
+            match want {
+                Some(w) => {
+                    assert_eq!(code, 5, "{name}");
+                    assert!(s.error.as_deref().unwrap().contains(w), "{name}: {:?}", s.error);
+                    assert!(f.page.borrow().launched_with.is_none(), "{name}: Chrome was started");
+                }
+                None => assert_eq!(code, 0, "{name}: {:?}", s.error),
+            }
+        }
+    }
+
+    /// Item 6: the config's scheme is one or a list; the first is the hand-over one.
+    #[test]
+    fn the_handoff_scheme_is_one_or_a_list() {
+        let c = parse_config(&CFG.replace("handoff_scheme = \"f5-vpn-test\"", "handoff_scheme = [\"f5-vpn-test\", \"f5-epi\"]")).unwrap();
+        assert_eq!(c.schemes(), ["f5-vpn-test", "f5-epi"]);
+        assert_eq!(cfg().schemes(), ["f5-vpn-test"]);
+        for bad in ["[]", "[\"f5-vpn-test\", \"f5-vpn-test\"]", "[\"f5-vpn-test\", \"http\"]", "[\"F5\"]"] {
+            let e = parse_config(&CFG.replace("handoff_scheme = \"f5-vpn-test\"", &format!("handoff_scheme = {bad}")));
+            assert!(e.is_err(), "{bad} was accepted");
+        }
     }
 
     /// 4a.1: a Chrome policy that names the scheme refuses the run, in both modes, before Chrome starts.
@@ -3096,6 +3423,112 @@ mod tests {
         assert_eq!(do_start(&mut f, &d).code, 0);
         assert_eq!(worker(&mut f, &d), 0);
         assert_eq!(f.open_limits, [OPEN_LIMIT]);
+    }
+
+    /// Review 5, item 1 (found in real Chrome): the reader thread sends the page to about:blank the moment the link's event is read, so the page the
+    /// run looks at is no longer the portal; the link that came from the portal is still taken.
+    #[test]
+    fn a_link_asked_for_from_the_portal_is_taken_though_the_page_has_already_been_sent_to_about_blank() {
+        let d = scratch("link-then-blank");
+        let mut f = Fake::new();
+        {
+            let mut p = f.page.borrow_mut();
+            p.link_at = Some(6);
+            p.link_sticks = true;
+            p.moves_to = Some((6, "null".into()));
+        }
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!(s.state, State::HandedOver, "{s:?}");
+        assert_eq!(*f.opened.borrow(), ["f5-vpn-test://vpn.test/?session=SECRET-LINK"]);
+    }
+
+    /// Review 5b.4: after a completed sign-in, a refused link is a failure that says what it was, not "sign in at the PC".
+    #[test]
+    fn a_link_refused_after_a_completed_sign_in_is_not_shown_as_sign_in_needed() {
+        let d = scratch("signin-done-refused");
+        let mut f = Fake::new();
+        {
+            let mut p = f.page.borrow_mut();
+            p.origin = SIGNIN.into();
+            p.password_at = Some(1);
+            p.password_until = Some(4);
+            p.moves_to = Some((4, PORTAL.into()));
+            p.button1_at = Some(4);
+            p.button2_at = Some(5);
+            p.link_at = Some(6);
+            p.link = "f5-vpn-test://other.test/?session=abc".into();
+        }
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 5);
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!(s.state, State::Failed, "{s:?}");
+        assert!(s.do_.is_none(), "{s:?}");
+        assert!(s.error.unwrap().contains("not accepted"));
+        assert!(f.opened.borrow().is_empty());
+    }
+
+    /// Review 5b.4: a worker that died while waiting for the user is the same case as a `running` one that ended.
+    #[test]
+    fn a_dead_worker_that_left_sign_in_needed_is_marked_failed_by_status_and_by_start() {
+        for via_start in [false, true] {
+            let d = scratch("signin-dead");
+            let mut f = Fake::new();
+            let st = Status { state: State::SignInNeeded, step: Some(Step::Okta), since: f.wall() - 100, handed_over_at: None, ends_at: None, error: None, do_: Some(SIGN_IN_DO.into()), run: 3 };
+            write_state(&d, &st).unwrap();
+            write_gap(&d, &Gap { wall: f.wall() - 100, pid: 1, reached_okta: false, worker: 77 }).unwrap();
+            if via_start {
+                let o = do_start(&mut f, &d);
+                assert_eq!((o.code, o.status.run), (0, 4), "the start went on past the dead run");
+                assert_eq!(f.spawned, 1);
+            } else {
+                let s = status(&mut f, &d).unwrap();
+                assert_eq!((s.state, s.error.as_deref()), (State::Failed, Some("the worker ended without finishing")));
+                assert_eq!(read_state(&d).unwrap().unwrap().state, State::Failed, "written, not only shown");
+            }
+        }
+        // a live worker keeps its sign_in_needed
+        let d = scratch("signin-alive");
+        let mut f = Fake::new();
+        f.lock_free = false;
+        write_state(&d, &Status { state: State::SignInNeeded, step: Some(Step::Okta), since: f.wall() - 100, handed_over_at: None, ends_at: None, error: None, do_: Some(SIGN_IN_DO.into()), run: 3 }).unwrap();
+        assert_eq!(status(&mut f, &d).unwrap().state, State::SignInNeeded);
+    }
+
+    /// Review 5b.5: a portal with a frame from another site gets the user's next step in the state.
+    #[test]
+    fn a_page_with_a_foreign_frame_tells_the_user_to_use_the_client() {
+        let d = scratch("foreign-do");
+        let mut f = Fake::new();
+        f.page.borrow_mut().handoff_error = Some(crate::cdp::FAULT_FOREIGN.into());
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 5);
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!((s.state, s.error.as_deref(), s.do_.as_deref()), (State::Failed, Some(crate::cdp::FAULT_FOREIGN), Some(FRAME_DO)));
+        assert!(f.opened.borrow().is_empty());
+    }
+
+    /// Review 5b.3: a ShellExecute that did not answer, then a state that cannot be written, is said as what it is (one function writes the
+    /// hand-over on both paths), not left as `running` with no word of the hand-over.
+    #[test]
+    fn a_shellexecute_timeout_then_a_state_that_cannot_be_written_is_said_not_hidden() {
+        let d = scratch("timeout-state-broken");
+        let mut f = Fake::new();
+        f.open_error = Some(OPEN_TIMEOUT.into());
+        f.break_state = Some(d.state());
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 5);
+        let rec = Record::open(d.record()).unwrap();
+        assert!(rec.all().iter().any(|e| e.text().contains(STATE_NOT_WRITTEN)), "{:?}", rec.all());
+        // the same, with the state writable: the hand-over is recorded with its note, as before
+        let d = scratch("timeout-state-ok");
+        let mut f = Fake::new();
+        f.open_error = Some(OPEN_TIMEOUT.into());
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!((s.state, s.error.as_deref()), (State::HandedOver, Some(MAYBE_OPENED)));
     }
 
     /// 4b.4: a state that cannot be written after the hand-over is tried three times, then said as what it is.

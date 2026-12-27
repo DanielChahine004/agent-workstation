@@ -49,10 +49,29 @@ fn serve() -> u16 {
     port
 }
 
+/// What the pages told `report.html` (its query), in the order told.
+static REPORTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn reports() -> Vec<String> {
+    REPORTS.lock().unwrap().clone()
+}
+
 fn answer(mut s: TcpStream, port: u16) {
     let mut buf = [0u8; 4096];
     let n = s.read(&mut buf).unwrap_or(0);
     let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+    let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+    if let Some(q) = target.strip_prefix("/report.html?") {
+        REPORTS.lock().unwrap().push(q.to_string());
+    }
+    if target.starts_with("/fav.png") {
+        // a 1x1 PNG
+        let png: &[u8] = &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xff, 0xff, 0x3f, 0, 5, 0xfe, 2, 0xfe, 0xa7, 0x35, 0x81, 0x84, 0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44];
+        let mut r = format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", png.len()).into_bytes();
+        r.extend_from_slice(png);
+        s.write_all(&r).ok();
+        return;
+    }
     let path = head.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap().trim_start_matches('/').to_string();
     let ok = !path.is_empty() && path.bytes().all(|b| b.is_ascii_lowercase() || b == b'.');
     if path == "chain.html" || path == "chaintwo.html" {
@@ -77,7 +96,10 @@ fn answer(mut s: TcpStream, port: u16) {
     };
     let body = if ok { std::fs::read_to_string(pages().join(&path)).ok().map(|t| t.replace("{{PORT}}", &port.to_string())) } else { None };
     let reply = match body {
-        Some(b) => format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()),
+        Some(b) => {
+            let mime = if path.ends_with(".js") { "application/javascript" } else { "text/html; charset=utf-8" };
+            format!("HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len())
+        }
         None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
     };
     s.write_all(reply.as_bytes()).ok();
@@ -94,6 +116,8 @@ struct Env {
     mutex: String,
     /// Chrome's pop-up blocker is off (a test-only switch of a `test-pages` build).
     popups: bool,
+    /// An HKCU key of this test's own that the helper reads as the Chrome policy places (a test-only switch of a `test-pages` build).
+    policy_root: Option<String>,
 }
 
 impl Env {
@@ -115,7 +139,7 @@ impl Env {
             extra_config(port, signin)
         );
         std::fs::write(dir.join("vpn.toml"), toml).unwrap();
-        Env { dir, mutex: format!(r"Local\AgentWorkstationVpnIt{name}{}", std::process::id()), popups: false }
+        Env { dir, mutex: format!(r"Local\AgentWorkstationVpnIt{name}{}", std::process::id()), popups: false, policy_root: None }
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
@@ -123,6 +147,9 @@ impl Env {
         c.args(args).env("WORKSTATION_HELPER_VPN_DIR", &self.dir).env("WORKSTATION_HELPER_VPN_MUTEX", &self.mutex);
         if self.popups {
             c.env("WORKSTATION_HELPER_TEST_ALLOW_POPUPS", "1");
+        }
+        if let Some(r) = &self.policy_root {
+            c.env("WORKSTATION_HELPER_VPN_POLICY_ROOT", r);
         }
         c
     }
@@ -175,6 +202,22 @@ impl Env {
         std::fs::write(&p, t).unwrap();
     }
 
+    /// The portal and the start page on another host name of the loopback (`<host>.localhost`), so that its name is a needle of its own.
+    fn on_host(&self, host: &str, port: u16) {
+        let p = self.dir.join("vpn.toml");
+        let t = std::fs::read_to_string(&p).unwrap();
+        std::fs::write(&p, t.replace(&format!("127.0.0.1:{port}"), &format!("{host}:{port}"))).unwrap();
+    }
+
+    /// Another start page, and the 10-minute wait between starts waived (this test's own folder).
+    fn restart_at(&self, start_url: &str) {
+        let p = self.dir.join("vpn.toml");
+        let t = std::fs::read_to_string(&p).unwrap();
+        let old = t.lines().find(|l| l.starts_with("start_url")).unwrap().to_string();
+        std::fs::write(&p, t.replace(&old, &format!("start_url = '{start_url}'"))).unwrap();
+        std::fs::remove_file(self.dir.join("vpn-last-start")).unwrap();
+    }
+
     fn start(&self) -> (i32, String, Duration) {
         std::fs::write(self.dir.join("vpn-token"), TOKEN).unwrap();
         self.start_with(TOKEN)
@@ -201,6 +244,13 @@ impl Env {
 
     fn record(&self) -> String {
         std::fs::read_to_string(self.dir.join("helper").join("record.tsv")).unwrap_or_default() // fallback: a missing record reads as empty, in failure messages only
+    }
+
+    /// The Chrome process of the latest run in this folder.
+    fn chrome_pid_last(&self) -> u32 {
+        let r = self.record();
+        let l = r.lines().rev().find(|l| l.contains("VPN Chrome started (process ")).unwrap_or_else(|| panic!("no Chrome pid in the record:\n{r}"));
+        l.split("(process ").nth(1).unwrap().trim_end_matches(')').parse().unwrap()
     }
 
     fn chrome_pid(&self) -> u32 {
@@ -477,6 +527,143 @@ fn scenario_signin(c: &Ctx) {
     wait_no_workers(20);
 }
 
+/// The host name that is the planted origin (a needle of its own: `.localhost` names are the loopback in Chrome).
+const NEEDLE_HOST: &str = "needle-origin-q7.localhost";
+
+/// A run on the page that plants a secret in every store it can reach, on a portal whose origin is `NEEDLE_HOST`.
+fn plant_env(c: &Ctx, name: &str) -> Env {
+    let e = Env::new(name, c.port, &format!("http://{NEEDLE_HOST}:{}/plant.html?s={SECRET}", c.port));
+    e.on_host(NEEDLE_HOST, c.port);
+    e.headed(); // a window, so that it can be closed as a user closes it and Chrome writes its cookies out
+    e
+}
+
+/// Closes the test's Chrome as a user does (a close request to its windows, so that Chrome writes its cookies out), then, if it is
+/// still there after 15 s, by force. Returns whether the close request was enough.
+fn close_chrome_gracefully(pid: u32) -> bool {
+    Command::new("taskkill").args(["/PID", &pid.to_string()]).output().unwrap();
+    let t = Instant::now();
+    while running(pid) && t.elapsed() < Duration::from_secs(15) {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let graceful = !running(pid);
+    if !graceful {
+        Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output().unwrap();
+    }
+    wait_gone(pid, 20);
+    println!("CLOSE Chrome {pid}: {}", if graceful { "ended on the close request" } else { "needed force" });
+    graceful
+}
+
+/// Scans every file in the user-data root for the secret and the origin, as bytes and as UTF-16LE; prints one row per needle (the files
+/// searched and where it was found); only the cookie store may hold either.
+fn scan_user_data(e: &Env, label: &str) {
+    let root = e.dir.join("vpn-profile");
+    for needle in [SECRET, NEEDLE_HOST] {
+        let mut hits = Vec::new();
+        search(&root, needle, &mut hits);
+        let unread: Vec<String> = hits.iter().filter(|h| h.0.to_string_lossy().ends_with("LOCKED-UNREAD")).map(|h| h.0.display().to_string()).collect();
+        let names: Vec<String> = hits.iter().filter(|h| h.1).map(|h| h.0.strip_prefix(&root).unwrap().display().to_string().replace('\\', "/")).collect();
+        println!("SCAN {label} {needle:?}: {} files searched, found in {names:?}", hits.len());
+        assert!(unread.is_empty(), "{label}: files that could not be read: {unread:?}");
+        assert!(names.iter().all(|n| n == "Default/Network/Cookies" || n == "Default/Network/Cookies-journal"), "{label}: {needle:?} is in the user-data root outside the cookie store: {names:?}\nstatus: {}\nrecord:\n{}", e.status(), e.record());
+    }
+}
+
+/// Spec fix 5, item 3: a page plants a secret and its origin through cookies, localStorage, sessionStorage, IndexedDB, the Cache API, a
+/// service worker, the File System API, history, the title, a favicon and a form. After the run the user-data root holds the secret
+/// and the origin only in the cookie store; a second run still finds the cookie.
+fn scenario_planting(c: &Ctx) {
+    c.reset_opened();
+    let e = plant_env(c, "plant");
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&["sign_in_needed", "failed"], 60);
+    assert!(s.contains("sign_in_needed"), "{s}\n{}", e.record());
+    println!("PLANTED {:?}", reports());
+    std::thread::sleep(Duration::from_secs(3));
+    let pid = e.chrome_pid_last();
+    close_chrome_gracefully(pid);
+    wait_no_workers(30);
+    scan_user_data(&e, "after the planting run");
+    // the second run: the cookie the first one left is still found
+    e.restart_at(&format!("http://{NEEDLE_HOST}:{}/reader.html", c.port));
+    let before = reports().len();
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    e.wait_state(&["sign_in_needed", "failed"], 60);
+    std::thread::sleep(Duration::from_secs(1));
+    let seen: Vec<String> = reports()[before..].to_vec();
+    println!("SECOND RUN reports {seen:?}");
+    assert!(seen.iter().any(|r| r.starts_with("cookie=") && r.contains(&format!("plant%3D{SECRET}"))), "the second run did not find the cookie: {seen:?}");
+    let pid = e.chrome_pid_last();
+    close_chrome_gracefully(pid);
+    wait_no_workers(30);
+    scan_user_data(&e, "after the second run");
+}
+
+/// Spec fix 5, item 4: the worker is killed after Chrome started (the profile holds what the page planted); the next `vpn status`
+/// scrubs the profile and removes the marker, and no longer shows the run as waiting for a sign-in.
+fn scenario_dead_worker(c: &Ctx) {
+    c.reset_opened();
+    let e = plant_env(c, "deadworker");
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&["sign_in_needed", "failed"], 60);
+    assert!(s.contains("sign_in_needed"), "{s}\n{}", e.record());
+    std::thread::sleep(Duration::from_secs(3));
+    let chrome_pid = e.chrome_pid_last();
+    let gap = std::fs::read_to_string(e.dir.join("vpn-last-start")).unwrap();
+    let worker: u32 = gap.split_whitespace().nth(3).unwrap().parse().unwrap();
+    assert!(worker != 0, "{gap}");
+    Command::new("taskkill").args(["/PID", &worker.to_string(), "/F"]).output().unwrap();
+    wait_gone(worker, 15);
+    // Chrome ends by itself when its pipe closes; the test's own Chrome is ended by its id if it does not
+    let t = Instant::now();
+    while running(chrome_pid) && t.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    if running(chrome_pid) {
+        println!("DEAD WORKER: Chrome {chrome_pid} did not end by itself; ended by the test");
+        Command::new("taskkill").args(["/PID", &chrome_pid.to_string(), "/T", "/F"]).output().unwrap();
+        wait_gone(chrome_pid, 20);
+    }
+    let s = e.status();
+    println!("DEAD WORKER status after: {s}");
+    assert!(!e.dir.join("vpn-chrome-marker").exists(), "the marker is still there after status: {s}");
+    scan_user_data(&e, "after a killed worker and one status");
+    // review 5b.4: and the run no longer shows as waiting for the user
+    assert!(s.contains("\"state\":\"failed\""), "a worker that died while waiting still shows as waiting: {s}");
+}
+
+/// Review 5b.2: the portal's start page goes to the sign-in origin after `delay` ms; the password field there must be waited on, and the
+/// run must go on to the hand-over once the page is back on the portal. `n` runs at each delay; none may stop at the sign-in page.
+fn scenario_signin_instant(c: &Ctx) {
+    let n: u32 = std::env::var("WORKSTATION_HELPER_TEST_INSTANT_N").ok().and_then(|v| v.parse().ok()).unwrap_or(20); // fallback: 20 runs at each delay unless the variable says otherwise
+    for delay in [0u32, 20, 470] {
+        let mut handed = 0;
+        for i in 0..n {
+            c.reset_opened();
+            let e = Env::new(&format!("inst{delay}x{i}"), c.port, &c.url("startgo.html", &format!("d={delay}")));
+            let (code, out, _) = e.start();
+            assert_eq!(code, 0, "{out}");
+            let t = Instant::now();
+            let s = loop {
+                let s = e.status();
+                if s.contains(&format!("\"state\":\"{HANDED}\"")) || s.contains("\"state\":\"failed\"") || t.elapsed() > Duration::from_secs(45) {
+                    break s;
+                }
+                std::thread::sleep(Duration::from_millis(400));
+            };
+            assert!(s.contains(&format!("\"state\":\"{HANDED}\"")), "delay {delay} ms, run {i}: stopped wrongly after {} handed over: {s}\n{}", handed, e.record());
+            handed += 1;
+            wait_gone(e.chrome_pid(), 20);
+            wait_no_workers(20);
+        }
+        println!("INSTANT delay {delay} ms: {handed} of {n} runs handed over");
+    }
+}
+
 /// Searches the profile for each needle; what is found is printed, and only the Cookies file may hold any (the user's choice).
 fn profile_search(e: &Env, port: u16, label: &str) {
     let portal = format!("127.0.0.1:{port}");
@@ -485,7 +672,7 @@ fn profile_search(e: &Env, port: u16, label: &str) {
         search(&e.dir.join("vpn-profile"), needle, &mut hits);
         let names: Vec<String> = hits.iter().filter(|h| h.1).map(|h| h.0.strip_prefix(&e.dir).unwrap().display().to_string()).collect();
         println!("PROFILE SEARCH {label} {needle:?}: {} files searched, found in {names:?}", hits.len());
-        assert!(names.iter().all(|n| n.ends_with("Cookies")), "{needle:?} is in the profile after {label}: {names:?}");
+        assert!(names.iter().all(|n| n.ends_with("Cookies") || n.ends_with("Cookies-journal")), "{needle:?} is in the profile after {label}: {names:?}");
     }
     assert!(!e.dir.join("vpn-profile").join("Default").join("History").exists(), "History is still there after {label}");
 }
@@ -521,6 +708,177 @@ fn scenario_chrome_alone(c: &Ctx) {
     Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output().unwrap();
     wait_gone(pid, 15);
     wait_no_workers(30);
+}
+
+/// An HKCU key of this test's own, with Chrome policy values; removed on drop and checked gone.
+struct PolicyRoot {
+    key: String,
+}
+
+impl PolicyRoot {
+    fn new(name: &str) -> PolicyRoot {
+        let key = format!(r"HKCU\Software\winhelp-it-policy-{name}-{}", std::process::id());
+        assert!(!Command::new("reg").args(["query", &key]).output().unwrap().status.success(), "{key} exists: not this test's");
+        let r = PolicyRoot { key };
+        r.add(&[]); // the (empty) key itself
+        r
+    }
+
+    /// `reg add` under the root (`sub` is a path below it, if any).
+    fn add(&self, args: &[&str]) {
+        let o = Command::new("reg").arg("add").arg(&self.key).args(args).arg("/f").output().unwrap();
+        assert!(o.status.success(), "reg add {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    fn add_at(&self, sub: &str, args: &[&str]) {
+        let o = Command::new("reg").arg("add").arg(format!(r"{}\{sub}", self.key)).args(args).arg("/f").output().unwrap();
+        assert!(o.status.success(), "reg add {sub} {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    /// The path the helper reads (without `HKCU\`).
+    fn path(&self) -> String {
+        self.key.strip_prefix(r"HKCU\").unwrap().to_string()
+    }
+}
+
+impl Drop for PolicyRoot {
+    fn drop(&mut self) {
+        let o = Command::new("reg").args(["delete", &self.key, "/f"]).output().unwrap();
+        assert!(o.status.success() || std::thread::panicking(), "reg delete: {}", String::from_utf8_lossy(&o.stderr));
+    }
+}
+
+/// Spec fix 5, item 2: a Chrome policy that would start the client without the helper stops the run before Chrome starts: both forms
+/// (JSON in one value, and numbered values), the `Recommended` key, a listed scheme, a configured host, and a value that cannot be read.
+/// The policy places are a throwaway HKCU key (`WORKSTATION_HELPER_VPN_POLICY_ROOT`); no real policy is set. A control with nothing set runs.
+fn scenario_policy(c: &Ctx) {
+    type Setter = Box<dyn Fn(&PolicyRoot)>;
+    let json = format!(r#"[{{"allowed_origins":["*"],"protocol":"{SCHEME}"}}]"#);
+    let listed = format!("{SCHEME}://*");
+    let cases: Vec<(&str, Setter)> = vec![
+        ("autolaunch-json", Box::new(move |r: &PolicyRoot| r.add(&["/v", "AutoLaunchProtocolsFromOrigins", "/t", "REG_SZ", "/d", &json]))),
+        ("allowlist-scheme", Box::new(move |r: &PolicyRoot| r.add_at("URLAllowlist", &["/v", "1", "/t", "REG_SZ", "/d", &listed]))),
+        ("allowlist-host-only", Box::new(|r: &PolicyRoot| r.add_at("URLAllowlist", &["/v", "1", "/t", "REG_SZ", "/d", "127.0.0.1"]))),
+        ("allowlist-json-form", Box::new(|r: &PolicyRoot| r.add(&["/v", "URLAllowlist", "/t", "REG_SZ", "/d", r#"["example.org","localhost"]"#]))),
+        ("recommended", Box::new(|r: &PolicyRoot| r.add_at("Recommended\\URLAllowlist", &["/v", "1", "/t", "REG_SZ", "/d", "http://127.0.0.1"]))),
+        ("unparseable", Box::new(|r: &PolicyRoot| r.add(&["/v", "AutoLaunchProtocolsFromOrigins", "/t", "REG_SZ", "/d", "[{"]))),
+        ("not-text", Box::new(|r: &PolicyRoot| r.add_at("URLAllowlist", &["/v", "1", "/t", "REG_DWORD", "/d", "1"]))),
+    ];
+    for (name, set) in cases {
+        c.reset_opened();
+        let root = PolicyRoot::new(name);
+        set(&root);
+        let mut e = Env::new(&format!("pol-{name}"), c.port, &c.url("tunnel.html", ""));
+        e.policy_root = Some(root.path());
+        let (code, out, _) = e.start();
+        assert_eq!(code, 0, "{out}");
+        let s = e.wait_state(&["failed", HANDED, "sign_in_needed"], 60);
+        println!("POLICY {name}: {s}");
+        assert!(s.contains("\"state\":\"failed\""), "{name}: the run was not stopped: {s}\n{}", e.record());
+        assert!(s.contains("Chrome policy"), "{name}: {s}");
+        assert!(!e.record().contains("VPN Chrome started"), "{name}: Chrome was started");
+        assert_eq!(c.opened_after_a_while(), "", "{name}: the client was started");
+        wait_no_workers(20);
+    }
+    // control: nothing set in the throwaway key (and one policy that is none of the client's): the run goes on to the hand-over
+    c.reset_opened();
+    let root = PolicyRoot::new("control");
+    root.add_at("URLAllowlist", &["/v", "1", "/t", "REG_SZ", "/d", "example.org"]);
+    let mut e = Env::new("pol-control", c.port, &c.url("tunnel.html", ""));
+    e.policy_root = Some(root.path());
+    let (code, out, _) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let s = e.wait_state(&[HANDED, "failed"], 90);
+    assert!(s.contains(&format!("\"state\":\"{HANDED}\"")), "control: {s}\n{}", e.record());
+    wait_no_workers(30);
+}
+
+/// A child process that is ended when this goes out of scope, whatever the way out.
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        self.0.kill().ok(); // fallback: a process that has ended already cannot be killed
+        self.0.wait().ok(); // fallback: a process that cannot be waited for is already gone
+    }
+}
+
+/// Spec fix 5, item 1: Chrome's own "Open handler? / Cancel" dialog for the VPN client's scheme is taken down within 1 s, and the client is
+/// never started by Chrome, on each of 7 routes (href, 302, meta refresh, script click, window.open, iframe src, form post) in each of 3
+/// states: waiting at a password field ("ask"), before the first button ("early", the link is refused) and the portal's own link at the
+/// hand-over ("hand", href: the one launch is the helper's). A poller (`dialog_poll.ps1`, UI Automation) reports every time a "Cancel"
+/// button appears in the test Chrome's window and every time it goes; a dialog that is shown for less than the poller's own step is not seen.
+fn scenario_no_dialog(c: &Ctx) {
+    // WORKSTATION_HELPER_TEST_DIALOG_N: runs per route and state (default 1); the README's table is from 20
+    let n: u32 = std::env::var("WORKSTATION_HELPER_TEST_DIALOG_N").ok().and_then(|v| v.parse().ok()).unwrap_or(1); // fallback: one run per route unless the variable says otherwise
+    // WORKSTATION_HELPER_TEST_DIALOG_ROUTES: a comma list of the routes to run (default all 7)
+    let only = std::env::var("WORKSTATION_HELPER_TEST_DIALOG_ROUTES").unwrap_or_default(); // fallback: no list means all routes
+    let routes: Vec<&str> = ["href", "r302", "meta", "click", "open", "iframe", "form"].into_iter().filter(|r| only.is_empty() || only.split(',').any(|o| o == *r)).collect();
+    // the states the run is in when the page asks: "ask" = waiting for a password (state sign_in_needed), "early" = before the first button
+    // (the link is refused: failed), "hand" = the portal's own link at the hand-over (the one launch is the helper's)
+    let mut cases: Vec<(&str, &str)> = routes.iter().flat_map(|r| [("ask", *r), ("early", *r)]).collect();
+    if routes.contains(&"href") {
+        cases.push(("hand", "href"));
+    }
+    let mut table: Vec<String> = Vec::new();
+    for ((state, route), i) in cases.into_iter().flat_map(|k| (0..n).map(move |i| (k, i))) {
+        c.reset_opened();
+        let mode = match state {
+            "hand" => String::new(),
+            _ => format!("{state}-{route}"),
+        };
+        let mut e = Env::new(&format!("dlg-{state}-{route}-{i}"), c.port, &c.url("tunnel.html", &mode));
+        e.headed();
+        e.popups = route == "open";
+        let tag = e.dir.file_name().unwrap().to_str().unwrap().to_string();
+        let script = pages().join("dialog_poll.ps1");
+        let mut poll = KillOnDrop(Command::new("powershell").args(["-NoProfile", "-File", script.to_str().unwrap(), &tag]).stdout(std::process::Stdio::piped()).spawn().unwrap());
+        let out = poll.0.stdout.take().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = seen.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead as _;
+            for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                sink.lock().unwrap().push(l);
+            }
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        let (code, out, _) = e.start();
+        assert_eq!(code, 0, "{out}");
+        let (want, label) = match state {
+            "ask" => ("sign_in_needed", "sign_in_needed"),
+            "early" => ("failed", "failed"),
+            _ => (HANDED, HANDED),
+        };
+        let s = e.wait_state(&["sign_in_needed", "failed", HANDED], 60);
+        assert!(s.contains(&format!("\"state\":\"{want}\"")), "{state} {route}: expected {label}: {s}\n{}", e.record());
+        let pid = e.chrome_pid();
+        std::thread::sleep(Duration::from_secs(3));
+        drop(poll); // the poller ends here (and also if an assertion above fails)
+        let lines = seen.lock().unwrap().clone();
+        // each line is "<unix ms> 1" (a "Cancel" button appeared) or "<unix ms> 0" (it went)
+        let marks: Vec<(i64, bool)> = lines.iter().filter_map(|l| l.split_once(' ')).filter_map(|(t, v)| Some((t.parse().ok()?, v == "1"))).collect();
+        let up: Vec<i64> = marks.iter().filter(|m| m.1).map(|m| m.0).collect();
+        let down: Vec<i64> = marks.iter().filter(|m| !m.1).map(|m| m.0).collect();
+        let shown_ms: Vec<i64> = up.iter().zip(&down).map(|(a, b)| b - a).collect();
+        println!("DIALOG {state} {route} run {i}: dialogs seen {}, each up for {shown_ms:?} ms", up.len());
+        table.push(format!("{state} {route} {} {}", up.len(), shown_ms.iter().max().copied().unwrap_or(-1)));
+        // Chrome shows its dialog about 50 ms after the request; the page is taken away from it in the same moment the event is read
+        assert_eq!(up.len(), down.len(), "{state} {route}: Chrome's external-protocol dialog is still up 3 s after the link: {lines:?}");
+        assert!(shown_ms.iter().all(|d| *d <= 1000), "{state} {route}: the dialog stayed up too long: {shown_ms:?}");
+        let launched = if state == "hand" { c.opened_after_a_while() } else { c.opened() };
+        if state == "hand" {
+            assert_eq!(launched.lines().count(), 1, "{state} {route}: the client was started {} times, not once (the helper's own hand-over): {launched:?}", launched.lines().count());
+        } else {
+            assert_eq!(launched, "", "{state} {route}: the client was started");
+        }
+        if running(pid) {
+            Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output().unwrap();
+        }
+        wait_gone(pid, 15);
+        wait_no_workers(30);
+    }
+    println!("DIALOG TABLE (state route dialogs_seen max_visible_ms): {table:?}");
 }
 
 /// Spec 4a.2: a password field on a sign-in origin is waited on (nothing pressed, nothing typed) and the run goes on when the page comes
@@ -891,6 +1249,11 @@ fn real_chrome_against_hostile_pages() {
         ("review 3 fault 3: status polled while a start runs", Box::new(scenario_status_race)),
         ("inspect: a 32-character secret is nowhere but Chrome's profile", Box::new(scenario_inspect)),
         ("review 4 4a.1 headed: Chrome never starts the client itself (always allow seeded)", Box::new(scenario_chrome_alone)),
+        ("review 5 item 1: the external-protocol dialog is taken down on each of 7 routes", Box::new(scenario_no_dialog)),
+        ("review 5 item 2: a policy that would start the client stops the run", Box::new(scenario_policy)),
+        ("review 5 item 3: nothing a page plants stays but the cookie; the second run finds it", Box::new(scenario_planting)),
+        ("review 5 item 4: a killed worker is scrubbed by the next status", Box::new(scenario_dead_worker)),
+        ("review 5b.2: a sign-in page that comes at once or late is waited on", Box::new(scenario_signin_instant)),
         ("review 4 4a.2: a password on a sign-in origin is waited on", Box::new(scenario_signin_wait)),
         ("review 4 4b.1: a foreign frame of the page before is not this page's", Box::new(|c| scenario_accepted(c, "r4-xgone", "xgone"))),
         ("review 4 4b.2: a foreign frame that was removed before the link still refuses it", Box::new(|c| scenario_refused(c, "r4-removed", "removed", workstation_helper::cdp::FAULT_FOREIGN, false))),

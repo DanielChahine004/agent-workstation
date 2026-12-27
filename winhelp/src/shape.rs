@@ -136,15 +136,16 @@ fn name_text(s: &str, words: &[String]) -> Text {
 /// port); the port only if it is digits. A link with no `//`, or a user part (`@`), has no literal host.
 fn host_port(auth: &str, slashes: bool, known_hosts: &[String]) -> (Text, Option<Text>) {
     let (h, port) = match auth.rsplit_once(':') {
-        Some((h, p)) if !p.is_empty() && p.len() <= 5 && p.bytes().all(|c| c.is_ascii_digit()) => (h, Some(Text::Lit(p.to_string()))),
-        Some((h, p)) => (h, Some(Text::Kind(kind_of(p), p.len()))),
+        Some((h, p)) => (h, Some(p)),
         None => (auth, None),
     };
     let low = h.to_ascii_lowercase();
     if slashes && !auth.contains('@') && known_hosts.contains(&low) {
+        // the port is literal only on a known host, and only as digits
+        let port = port.map(|p| if !p.is_empty() && p.len() <= 5 && p.bytes().all(|c| c.is_ascii_digit()) { Text::Lit(p.to_string()) } else { Text::Kind(kind_of(p), p.len()) });
         (Text::Lit(low), port)
     } else {
-        (Text::Kind(kind_of(h), h.len()), port)
+        (Text::Kind(kind_of(h), h.len()), port.map(|p| Text::Kind(kind_of(p), p.len())))
     }
 }
 
@@ -264,23 +265,24 @@ pub struct Handler {
     pub quoted: bool,
 }
 
-/// Reads a handler command line. Its executable is the quoted first word or the text up to the first space. `%1` must be there and
-/// every one must be inside double quotes (an odd number of quotes before it, and a quote after): else a link could add arguments.
+/// Reads a handler command line. The program part is the quoted first word, or, for an unquoted path, the text up to `.exe`; the file
+/// name after its last backslash is recorded, and nothing if neither is clear (an empty name). `%1` must be there and every one must be
+/// inside double quotes (an odd number of quotes before it, and a quote after): else a link could add arguments.
 pub fn parse_handler(command: &str) -> Result<Handler, &'static str> {
     let c = command.trim();
     let exe = match c.strip_prefix('"') {
         Some(r) => r.split_once('"').ok_or("the handler's command line has an unterminated quote")?.0,
-        None => c.split_once(' ').map_or(c, |p| p.0), // fallback: a command with no space is all program name
+        None => match c.to_ascii_lowercase().find(".exe") {
+            Some(i) => &c[..i + 4],
+            None => "", // fallback: no .exe in an unquoted path means no program part is clear, so none is recorded
+        },
     };
-    if exe.is_empty() {
-        return Err("the handler's command line has no program");
-    }
     let places: Vec<usize> = c.match_indices("%1").map(|(i, _)| i).collect();
     if places.is_empty() {
         return Err("the handler's command line has no %1");
     }
     let quoted = places.iter().all(|&i| c[..i].bytes().filter(|&b| b == b'"').count() % 2 == 1 && c[i + 2..].starts_with('"'));
-    let file = exe.rsplit(['\\', '/']).next().unwrap_or(exe); // fallback: split always gives a last part
+    let file = exe.rsplit('\\').next().unwrap_or_default(); // fallback: rsplit always gives a last part
     Ok(Handler { exe: file.to_string(), quoted })
 }
 
@@ -293,7 +295,7 @@ impl Shape {
     pub fn to_json(&self, handler: Option<(&Handler, &str)>, frames: &[Vec<crate::cdp::FrameKind>]) -> String {
         let t = |x: &Text| Json::str(&x.show());
         let h = match handler {
-            Some((h, source)) => Json::Obj(vec![("exe".into(), Json::str(&h.exe)), ("percent1_quoted".into(), Json::Bool(h.quoted)), ("found_in".into(), Json::str(source))]),
+            Some((h, source)) => Json::Obj(vec![("exe".into(), if h.exe.is_empty() { Json::Null } else { Json::str(&h.exe) }), ("percent1_quoted".into(), Json::Bool(h.quoted)), ("found_in".into(), Json::str(source))]),
             None => Json::Null, // fallback: no handler is registered for the scheme; the file says null
         };
         let fr = frames.iter().map(|d| Json::Obj(vec![("frames".into(), Json::int(d.len() as i64)), ("origins".into(), Json::Arr(d.iter().map(|k| Json::str(k.name())).collect()))])).collect();
@@ -382,6 +384,8 @@ mod tests {
         assert_eq!(host("f5://Vpn.Example/a"), ("vpn.example".into(), None));
         assert_eq!(host("f5://vpn.example:8443/a"), ("vpn.example".into(), Some("8443".into())));
         assert_eq!(host("f5://vpn.example:84a3/a").1, Some("<hex,4>".into()), "a port that is not digits is a kind");
+        // the port of a host that is not known is a kind, even as digits
+        assert_eq!(host("f5://other.example:8443/a").1, Some("<digits,4>".into()));
         // a host that is not known, as a secret in the host position
         let secret = "SECRETx7Q9abcdefghijklmnopqrstuZ.example";
         let (h, _) = host(&format!("f5://{secret}/a"));
@@ -520,6 +524,14 @@ mod tests {
         assert!(!ok(r#""C:\f5\f5vpn.exe" "%1"%1"#).quoted);
         assert!(parse_handler(r#""C:\f5\f5vpn.exe""#).is_err());
         assert!(parse_handler("").is_err());
+        // the program part: a quoted first word, or an unquoted path up to .exe (a path with a space); else nothing is recorded
+        assert_eq!(ok(r#"C:\Program Files\F5 VPN\f5vpn.exe "%1""#).exe, "f5vpn.exe");
+        assert_eq!(ok(r#"C:\Program Files\F5 VPN\F5VPN.EXE --x "%1""#).exe, "F5VPN.EXE");
+        assert_eq!(ok(r#""C:\a\b c\tool.bat" "%1""#).exe, "tool.bat");
+        assert_eq!(ok(r#"cmd /c something "%1""#).exe, "", "no .exe: nothing is recorded");
+        assert_eq!(ok(r#""%1""#).exe, "%1", "a quoted first word is the program part, whatever it is");
+        let j = sh("f5://h/").to_json(Some((&ok(r#"start "%1""#), "HKCR")), &[]);
+        assert!(j.contains("\"exe\":null"), "{j}");
         assert!(parse_handler(r#""C:\f5\f5vpn.exe %1"#).is_err(), "an unterminated quote");
         let j = sh("f5://h/").to_json(Some((&ok(r#""C:\f5\f5vpn.exe" %1"#), "HKCR")), &[]);
         assert!(j.contains("\"percent1_quoted\":false") && j.contains("f5vpn.exe"), "{j}");

@@ -1,50 +1,15 @@
-//! The helper's own Chrome profile (`vpn-profile`): what it keeps between runs and what it never keeps (spec_vpn_fix4.md, the user's
-//! decision of 27 Dec: keep the sign-in, wipe the rest).
+//! The helper's own Chrome profile (`vpn-profile`): what it keeps between runs and what it never keeps (spec_vpn_fix5.md).
 //!
-//! Kept: `Cookies`, `Local State`, `Preferences`, `Login Data` (which stays empty: the password manager is off). Wiped after every run and
-//! every inspect, once Chrome has ended: the caches, History, Visited Links, Top Sites, the sessions, Network Persistent State.
-//! Before every launch, `Preferences` is set so that Chrome can never start the VPN client itself, and never saves a password.
+//! An allow-list: after every run (and before every launch) everything in the profile folder is deleted except `KEPT` (the cookie
+//! store, `Local State` for the key that opens it, and `Preferences`, which is cut to the helper's own keys). A link or junction found
+//! on the way down is never followed or deleted: it is an error. Before every launch, `Preferences` is set so that Chrome never starts
+//! the VPN client from an "always allow" pair, and never saves a password.
 use crate::json::{self, Json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-/// What is deleted after a run, relative to the profile folder. A name that is not there is fine; one that cannot be deleted is an error.
-pub const WIPED: &[&str] = &[
-    "Default/Cache",
-    "Default/Code Cache",
-    "Default/GPUCache",
-    "Default/DawnGraphiteCache",
-    "Default/DawnWebGPUCache",
-    "Default/Service Worker",
-    "Default/History",
-    "Default/History-journal",
-    "Default/Visited Links",
-    "Default/Top Sites",
-    "Default/Top Sites-journal",
-    "Default/Sessions",
-    "Default/Current Session",
-    "Default/Last Session",
-    "Default/Current Tabs",
-    "Default/Last Tabs",
-    "Default/Network/Network Persistent State",
-    "Default/Network Persistent State",
-    "segmentation_platform",
-    "Default/Favicons",
-    "Default/Shortcuts",
-    "Default/Network Action Predictor",
-    "Default/DIPS",
-    "Default/Network/Reporting and NEL",
-    "Default/Network/Trust Tokens",
-    "Default/Shared Dictionary",
-    "Default/Site Characteristics Database",
-    "Default/Web Data",
-    "GPUPersistentCache",
-    "GraphiteDawnCache",
-    "GrShaderCache",
-    "ShaderCache",
-];
-
-/// What stays (the user's decision), for the README's list and the test.
-pub const KEPT: &[&str] = &["Default/Network/Cookies", "Default/Cookies", "Local State", "Default/Preferences", "Default/Login Data"];
+/// What stays, relative to the profile folder, `/` between names (compared without regard to case): Chrome 159's cookie store and its
+/// journal, `Local State` (the key that opens the cookies) and `Preferences` (cut to the helper's keys). Everything else is deleted.
+pub const KEPT: &[&str] = &["Local State", "Default/Preferences", "Default/Network/Cookies", "Default/Network/Cookies-journal"];
 
 fn set(obj: &mut Json, key: &str, v: Json) -> Result<(), String> {
     match obj {
@@ -72,9 +37,10 @@ fn obj_at<'a>(parent: &'a mut Json, key: &str) -> Result<&'a mut Json, String> {
     }
 }
 
-/// Sets what every launch needs in `<profile>/Default/Preferences` (made if there is none): the scheme is blocked in this profile
-/// (`protocol_handler.excluded_schemes.<scheme>`), every "always allow" pair is removed, and no password is offered or saved.
-pub fn prepare(profile: &Path, scheme: &str) -> Result<(), String> {
+/// Sets what every launch needs in `<profile>/Default/Preferences` (made if there is none): every "always allow" pair for a protocol
+/// is removed (with one, Chrome starts the program with no dialog), and no password is offered or saved. (`excluded_schemes` does
+/// nothing in Chrome 159: measured, so it is not set.)
+pub fn prepare(profile: &Path) -> Result<(), String> {
     let dir = profile.join("Default");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let file = dir.join("Preferences");
@@ -88,7 +54,6 @@ pub fn prepare(profile: &Path, scheme: &str) -> Result<(), String> {
     }
     {
         let ph = obj_at(&mut root, "protocol_handler")?;
-        set(obj_at(ph, "excluded_schemes")?, scheme, Json::Bool(true))?;
         if let Json::Obj(kv) = ph {
             kv.retain(|(k, _)| k != "allowed_origin_protocol_pairs");
         }
@@ -110,9 +75,6 @@ fn scrub_preferences(profile: &Path) -> Result<(), String> {
     };
     let root = json::parse(&text).map_err(|_| "Default/Preferences (not JSON)".to_string())?;
     let mut keep = Json::Obj(Vec::new());
-    if let Some(ph) = root.get("protocol_handler").and_then(|p| p.get("excluded_schemes")) {
-        set(obj_at(&mut keep, "protocol_handler")?, "excluded_schemes", ph.clone())?;
-    }
     if let Some(v) = root.get("credentials_enable_service") {
         set(&mut keep, "credentials_enable_service", v.clone())?;
     }
@@ -124,25 +86,130 @@ fn scrub_preferences(profile: &Path) -> Result<(), String> {
     std::fs::rename(&tmp, &file).map_err(|e| format!("Default/Preferences ({:?})", e.kind()))
 }
 
-/// Deletes what is wiped, and cuts `Preferences` to the helper's own keys. Every name is tried; the error names each one that could
-/// not be deleted (not what was in it).
+fn is_kept(rel: &str) -> bool {
+    KEPT.iter().any(|k| k.eq_ignore_ascii_case(rel))
+}
+
+/// Whether a kept file lies below this folder.
+fn holds_kept(rel: &str) -> bool {
+    KEPT.iter().any(|k| k.len() > rel.len() && k.as_bytes()[rel.len()] == b'/' && k[..rel.len()].eq_ignore_ascii_case(rel))
+}
+
+/// Whether the entry is a link of any kind (symbolic link, junction, any reparse point): never followed.
+fn is_link(m: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        m.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        m.file_type().is_symlink()
+    }
+}
+
+/// A name for a message: the first two components only (deeper names carry the origins a page used).
+fn shown(rel: &str) -> String {
+    rel.split('/').take(2).collect::<Vec<_>>().join("/")
+}
+
+/// Deletes a folder and all below it; a link is an error and is left alone.
+fn remove_tree(path: &Path, rel: &str, failed: &mut Vec<String>) {
+    let entries = match std::fs::read_dir(path) {
+        Ok(r) => r,
+        Err(e) => {
+            failed.push(format!("{} ({:?})", shown(rel), e.kind()));
+            return;
+        }
+    };
+    let before = failed.len();
+    for entry in entries {
+        let entry = match entry {
+            Ok(x) => x,
+            Err(e) => {
+                failed.push(format!("{} ({:?})", shown(rel), e.kind()));
+                continue;
+            }
+        };
+        let p = entry.path();
+        let r = format!("{rel}/{}", entry.file_name().to_string_lossy());
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) if is_link(&m) => failed.push(format!("{} (a link, not followed)", shown(&r))),
+            Ok(m) if m.is_dir() => remove_tree(&p, &r, failed),
+            Ok(_) => {
+                if let Err(e) = std::fs::remove_file(&p) {
+                    failed.push(format!("{} ({:?})", shown(&r), e.kind()));
+                }
+            }
+            Err(e) => failed.push(format!("{} ({:?})", shown(&r), e.kind())),
+        }
+    }
+    if failed.len() == before {
+        if let Err(e) = std::fs::remove_dir(path) {
+            failed.push(format!("{} ({:?})", shown(rel), e.kind()));
+        }
+    }
+}
+
+/// One level of the walk down to the kept files: everything not kept is deleted, and a folder with a kept file below it is entered.
+fn sweep(dir: &Path, rel: &str, failed: &mut Vec<String>) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(e) => {
+            failed.push(format!("{} ({:?})", if rel.is_empty() { "the profile folder".to_string() } else { shown(rel) }, e.kind()));
+            return;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(x) => x,
+            Err(e) => {
+                failed.push(format!("{} ({:?})", shown(rel), e.kind()));
+                continue;
+            }
+        };
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+        let m = match std::fs::symlink_metadata(&p) {
+            Ok(m) => m,
+            Err(e) => {
+                failed.push(format!("{} ({:?})", shown(&r), e.kind()));
+                continue;
+            }
+        };
+        if is_link(&m) {
+            failed.push(format!("{} (a link, not followed)", shown(&r)));
+        } else if m.is_dir() {
+            if holds_kept(&r) {
+                sweep(&p, &r, failed);
+            } else {
+                remove_tree(&p, &r, failed);
+            }
+        } else if !is_kept(&r) {
+            if let Err(e) = std::fs::remove_file(&p) {
+                failed.push(format!("{} ({:?})", shown(&r), e.kind()));
+            }
+        }
+    }
+}
+
+/// Deletes everything in the profile folder but `KEPT`, and cuts `Preferences` to the helper's own keys. A link anywhere on the way
+/// down (the folder itself included) is an error and is not followed. Every name is tried; the error names each one that could not be
+/// deleted (the first two components, never what was in it). No folder is no error.
 pub fn wipe(profile: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(profile) {
+        Ok(m) if is_link(&m) => return Err("the profile could not be wiped: the profile folder is a link, not followed".into()),
+        Ok(m) if !m.is_dir() => return Err("the profile could not be wiped: the profile folder is a file".into()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("the profile could not be wiped: the profile folder ({:?})", e.kind())),
+    }
     let mut failed: Vec<String> = Vec::new();
     if let Err(e) = scrub_preferences(profile) {
         failed.push(e);
     }
-    for rel in WIPED {
-        let p: PathBuf = rel.split('/').fold(profile.to_path_buf(), |a, s| a.join(s));
-        let r = match std::fs::symlink_metadata(&p) {
-            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&p),
-            Ok(_) => std::fs::remove_file(&p),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => Err(e),
-        };
-        if let Err(e) = r {
-            failed.push(format!("{rel} ({})", e.kind()));
-        }
-    }
+    sweep(profile, "", &mut failed);
     if failed.is_empty() {
         Ok(())
     } else {
@@ -153,6 +220,7 @@ pub fn wipe(profile: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn scratch(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("winhelp-profile-{name}-{}", std::process::id()));
@@ -173,10 +241,10 @@ mod tests {
         let d = scratch("prefs");
         std::fs::create_dir_all(d.join("Default")).unwrap();
         std::fs::write(d.join("Default").join("Preferences"), SEEDED).unwrap();
-        prepare(&d, "f5-vpn").unwrap();
+        prepare(&d).unwrap();
         let p = pref(&d);
         let ph = p.get("protocol_handler").unwrap();
-        assert_eq!(ph.get("excluded_schemes").unwrap().get("f5-vpn").unwrap().as_bool(), Some(true));
+        assert!(ph.get("excluded_schemes").unwrap().get("f5-vpn").is_none(), "no excluded scheme is set: it does nothing in Chrome 159");
         assert_eq!(ph.get("excluded_schemes").unwrap().get("mailto").unwrap().as_bool(), Some(false), "other entries stay");
         assert!(ph.get("allowed_origin_protocol_pairs").is_none(), "every allowed pair is gone, whatever its scheme");
         assert_eq!(p.get("credentials_enable_service").unwrap().as_bool(), Some(false));
@@ -184,51 +252,121 @@ mod tests {
         assert_eq!(p.get("profile").unwrap().get("name").unwrap().as_str(), Some("keep"));
         assert_eq!(p.get("homepage").unwrap().as_str(), Some("keep"));
         // again: the same
-        prepare(&d, "f5-vpn").unwrap();
+        prepare(&d).unwrap();
         assert_eq!(pref(&d), p);
     }
 
     #[test]
     fn a_new_profile_gets_the_preferences_and_a_damaged_file_is_an_error() {
         let d = scratch("new");
-        prepare(&d, "f5-vpn").unwrap();
-        assert_eq!(pref(&d).get("protocol_handler").unwrap().get("excluded_schemes").unwrap().get("f5-vpn").unwrap().as_bool(), Some(true));
+        prepare(&d).unwrap();
+        assert!(pref(&d).get("protocol_handler").unwrap().get("excluded_schemes").is_none());
         std::fs::write(d.join("Default").join("Preferences"), "{not json").unwrap();
-        assert!(prepare(&d, "f5-vpn").unwrap_err().contains("cannot be read"));
+        assert!(prepare(&d).unwrap_err().contains("cannot be read"));
         std::fs::write(d.join("Default").join("Preferences"), "[1]").unwrap();
-        assert!(prepare(&d, "f5-vpn").unwrap_err().contains("not a JSON object"));
+        assert!(prepare(&d).unwrap_err().contains("not a JSON object"));
     }
 
+    fn mk(d: &Path, rel: &str, body: &str) {
+        let p = rel.split('/').fold(d.to_path_buf(), |a, s| a.join(s));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+
+    /// Allow-list: only `KEPT` is left, whatever else is there, however deep, whatever it is called.
     #[test]
-    fn the_wipe_deletes_the_listed_files_and_keeps_the_sign_in() {
+    fn the_wipe_deletes_everything_but_the_kept_files() {
         let d = scratch("wipe");
-        let mk = |rel: &str| {
-            let p = rel.split('/').fold(d.clone(), |a, s| a.join(s));
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, "x").unwrap();
-        };
-        for rel in WIPED {
-            mk(&format!("{rel}/inner")); // a folder with a file in it, or a name that is a folder here
-        }
-        for rel in ["Default/History", "Default/Visited Links", "Default/Sessions/Current Session", "Default/Sessions/Last Session", "Default/Cache/Cache_Data/data_2"] {
-            let p = rel.split('/').fold(d.clone(), |a, s| a.join(s));
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(&p, "x").ok(); // the History folder above has a file in it; this writes where it can
-        }
         for rel in KEPT {
-            mk(rel);
+            mk(&d, rel, "keep");
+        }
+        for rel in [
+            "Default/IndexedDB/https_site.test_0.indexeddb.leveldb/000003.log",
+            "Default/Local Storage/leveldb/000003.log",
+            "Default/Session Storage/000003.log",
+            "Default/File System/000/t/00/00000000",
+            "Default/Service Worker/CacheStorage/a/b",
+            "Default/History",
+            "Default/Favicons",
+            "Default/Network/Network Persistent State",
+            "Default/Network/Cookies.tmp",
+            "Default/Login Data",
+            "Default/Some New Folder In A Later Chrome/x/y/z",
+            "BrowserMetrics/x.pma",
+            "Crashpad/reports/x.dmp",
+            "extensions_crx_cache/x",
+            "First Run",
+            "Last Version",
+        ] {
+            mk(&d, rel, "secret");
         }
         std::fs::write(d.join("Default").join("Preferences"), "{}").unwrap();
         wipe(&d).unwrap();
-        for rel in WIPED {
-            let p = rel.split('/').fold(d.clone(), |a, s| a.join(s));
-            assert!(!p.exists(), "{rel} is still there");
+        let mut left: Vec<String> = Vec::new();
+        fn walk(p: &Path, rel: &str, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(p).unwrap() {
+                let e = e.unwrap();
+                let r = if rel.is_empty() { e.file_name().to_string_lossy().into_owned() } else { format!("{rel}/{}", e.file_name().to_string_lossy()) };
+                if e.path().is_dir() {
+                    walk(&e.path(), &r, out);
+                } else {
+                    out.push(r);
+                }
+            }
         }
+        walk(&d, "", &mut left);
+        left.sort();
+        let mut want: Vec<String> = KEPT.iter().map(|s| s.to_string()).collect();
+        want.sort();
+        assert_eq!(left, want);
         for rel in KEPT {
             let p = rel.split('/').fold(d.clone(), |a, s| a.join(s));
-            assert!(p.exists(), "{rel} was deleted");
+            if !rel.ends_with("Preferences") {
+                assert_eq!(std::fs::read_to_string(p).unwrap(), "keep", "{rel} kept as it was");
+            }
         }
         wipe(&d).unwrap(); // nothing left to delete is fine
+        assert!(wipe(&d.join("no-such-folder")).is_ok(), "no profile folder yet is no error");
+    }
+
+    /// A link (symlink on Linux, junction on Windows) anywhere on the way down is not followed, not deleted, and an error.
+    #[test]
+    fn a_link_in_the_profile_is_not_followed_and_is_an_error() {
+        let outside = scratch("link-outside");
+        mk(&outside, "precious.txt", "do not delete");
+        for place in ["top", "inner", "kept-parent", "root"] {
+            let d = scratch(&format!("link-{place}"));
+            mk(&d, "Default/Network/Cookies", "keep");
+            std::fs::write(d.join("Default").join("Preferences"), "{}").unwrap();
+            let (at, root) = match place {
+                "top" => (d.join("Other"), d.clone()),
+                "inner" => {
+                    mk(&d, "Cache/a/b", "x");
+                    (d.join("Cache").join("a").join("link"), d.clone())
+                }
+                "kept-parent" => (d.join("Default").join("Network").join("link"), d.clone()),
+                _ => (d.with_extension("link"), d.with_extension("link")),
+            };
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(if place == "root" { &d } else { &outside }, &at).unwrap();
+            #[cfg(windows)]
+            {
+                let target = if place == "root" { d.clone() } else { outside.clone() };
+                let out = std::process::Command::new("cmd").args(["/C", "mklink", "/J", at.to_str().unwrap(), target.to_str().unwrap()]).output().unwrap();
+                assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+            }
+            let e = wipe(&root).unwrap_err();
+            assert!(e.contains("link, not followed") || e.contains("is a link"), "{place}: {e}");
+            assert!(outside.join("precious.txt").exists(), "{place}: the link was followed");
+            assert_eq!(std::fs::read_to_string(outside.join("precious.txt")).unwrap(), "do not delete");
+        }
+    }
+
+    /// A name from a page (an origin in an IndexedDB folder name) is never put in the error.
+    #[test]
+    fn an_error_shows_only_the_first_two_components() {
+        assert_eq!(shown("Default/IndexedDB/https_secret.test_0.leveldb/x"), "Default/IndexedDB");
+        assert_eq!(shown("Crashpad"), "Crashpad");
     }
 
     /// What Chrome writes into Preferences while it runs (the sites it saw) is gone after the wipe; the helper's own keys stay.
@@ -240,7 +378,7 @@ mod tests {
         std::fs::write(d.join("Default").join("Preferences"), p).unwrap();
         wipe(&d).unwrap();
         let after = std::fs::read_to_string(d.join("Default").join("Preferences")).unwrap();
-        assert_eq!(after, r#"{"protocol_handler":{"excluded_schemes":{"f5-vpn":true}},"credentials_enable_service":false,"profile":{"password_manager_enabled":false}}"#);
+        assert_eq!(after, r#"{"credentials_enable_service":false,"profile":{"password_manager_enabled":false}}"#);
         std::fs::write(d.join("Default").join("Preferences"), "{broken").unwrap();
         assert!(wipe(&d).unwrap_err().contains("Default/Preferences"));
     }

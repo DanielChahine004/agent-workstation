@@ -15,7 +15,7 @@
 
 use crate::json::{self, Json};
 use crate::shape::{Arrival, Caught};
-use crate::vpn::{Browser, Press};
+use crate::vpn::{Browser, PageLook, Press};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
@@ -64,7 +64,7 @@ fn has_method(msg: &[u8], m: &str) -> bool {
 
 /// The events worth keeping, decided from the message's first bytes before it is parsed: where the main frame went, a failed load (for
 /// certificate errors), and, only when the message names the link's scheme, a requested navigation, a request, or a new window.
-fn wanted_event(msg: &[u8], scheme: &str) -> bool {
+fn wanted_event(msg: &[u8], prefixes: &[String]) -> bool {
     if has_method(msg, "Page.frameNavigated") || has_method(msg, "Network.loadingFailed") {
         return true;
     }
@@ -78,7 +78,7 @@ fn wanted_event(msg: &[u8], scheme: &str) -> bool {
         return true;
     }
     let linkish = ["Page.frameRequestedNavigation", "Network.requestWillBeSent", "Target.targetInfoChanged"].iter().any(|m| has_method(msg, m));
-    linkish && has(&format!("{scheme}:"))
+    linkish && prefixes.iter().any(|p| has(p))
 }
 
 /// A navigation to the hand-off scheme that Chrome was asked for, with the main-frame document that was committed when it was asked.
@@ -107,8 +107,23 @@ pub const FAULT_FOREIGN: &str = "a frame from another site was on the VPN page w
 /// Said when an event the rules depend on was too large to read (a redirect chain not seen whole is not clean).
 pub const EVENT_TOO_BIG: &str = "Chrome sent an event too large to check (over 256 KB); the run was stopped";
 
-/// The kinds of event the rules depend on: one of them dropped unread would let a fault pass, so one too large fails the run.
+/// Said when an event the rules depend on could not be read at all.
+pub const EVENT_UNREADABLE: &str = "Chrome sent an event that could not be read; the run was stopped";
+
+/// The kinds of event the rules read. One too large to read: it fails the run only if it can carry a main-frame navigation, a document
+/// redirect or a window opened with the link (`big_event_fails`); another is dropped and counted. One that cannot be parsed fails the run.
 const RULE_EVENTS: [&str; 6] = ["Network.requestWillBeSent", "Page.frameRequestedNavigation", "Page.frameDetached", "Target.targetCreated", "Target.targetDestroyed", "Target.targetInfoChanged"];
+
+/// Whether an event too large to read (a rule kind) fails the run. The bytes are searched, not parsed: a navigation request, a window
+/// or a frame target can carry a link; a document request can carry a redirect chain; any other (a 300 KB POST of a script's, a frame
+/// or target going away) cannot, and is dropped by the caller and counted.
+fn big_event_fails(msg: &[u8], prefixes: &[String]) -> bool {
+    let has = |needle: &str| msg.windows(needle.len()).any(|w| w == needle.as_bytes());
+    if ["Page.frameRequestedNavigation", "Target.targetCreated", "Target.targetInfoChanged"].iter().any(|m| has_method(msg, m)) {
+        return true;
+    }
+    has_method(msg, "Network.requestWillBeSent") && (has("\"type\":\"Document\"") || prefixes.iter().any(|p| has(p)))
+}
 
 /// What a frame's origin is, to the run: shapes only, never a host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +161,8 @@ pub fn origin_of(url: &str) -> String {
 
 /// What Chrome's events say, kept in the order they came and in constant memory.
 pub struct Watch {
-    prefix: String,
+    /// `scheme:` of every scheme the config lists: a link to any of them is the VPN client's.
+    prefixes: Vec<String>,
     /// The main frame's committed document's origin and the main frame's id, from `Page.frameNavigated`.
     pub doc_origin: String,
     main_frame: String,
@@ -176,6 +192,9 @@ pub struct Watch {
     /// The frames of each earlier main document since button 1 (for `vpn inspect`).
     frame_log: Vec<Vec<FrameKind>>,
     logging: bool,
+    /// The reader thread sent the page to `about:blank` itself (and again a few times, see `CANCEL_AGAIN_MS`): until this moment a main-frame
+    /// commit of `about:blank` is not the page's doing.
+    blank_until: Option<Instant>,
     /// More than one different link was asked for since the links were last dropped.
     multi: bool,
     pub links: VecDeque<Link>,
@@ -185,9 +204,9 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn new(scheme: &str) -> Watch {
+    pub fn new(schemes: &[&str]) -> Watch {
         Watch {
-            prefix: format!("{scheme}:"),
+            prefixes: schemes.iter().map(|s| format!("{s}:")).collect(),
             doc_origin: String::new(),
             main_frame: String::new(),
             main_target: String::new(),
@@ -199,6 +218,7 @@ impl Watch {
             foreign_frames: Vec::new(),
             iframe_targets: Vec::new(),
             foreign_seen: false,
+            blank_until: None,
             frames_now: Vec::new(),
             same_over: 0,
             frame_log: Vec::new(),
@@ -284,8 +304,13 @@ impl Watch {
         self.fault.get_or_insert(why);
     }
 
+    /// Whether the address is a link of a listed scheme.
+    fn is_link(&self, url: &str) -> bool {
+        self.prefixes.iter().any(|p| url.starts_with(p.as_str()))
+    }
+
     fn link(&mut self, url: &str, main: bool, via: Arrival, chain_ok: bool) {
-        if !url.starts_with(&self.prefix) {
+        if !self.is_link(url) {
             return;
         }
         let url: String = url.chars().take(MAX_LINK).collect();
@@ -310,7 +335,8 @@ impl Watch {
                 let (id, origin, url) = (text(f, "id"), text(f, "securityOrigin"), text(f, "url").unwrap_or_default()); // fallback: a frame with no url is judged by its origin alone
                 if f.is_some_and(|f| f.get("parentId").is_none()) {
                     if let (Some(id), Some(origin)) = (id, origin) {
-                        if self.armed && (!self.allowed.contains(&origin) || ["about:", "blob:", "data:", "javascript:"].iter().any(|s| url.starts_with(s))) {
+                        let own_blank = url == "about:blank" && self.blank_until.is_some_and(|t| Instant::now() < t);
+                        if self.armed && !own_blank && (!self.allowed.contains(&origin) || ["about:", "blob:", "data:", "javascript:"].iter().any(|s| url.starts_with(s))) {
                             self.fail(FAULT_COMMIT);
                         }
                         // a new main document: the frames of the old one went with it (a page kept for the back button does not count)
@@ -326,7 +352,7 @@ impl Watch {
                         self.frames_now.clear();
                         self.same_over = 0;
                         self.foreign_frames.clear();
-                        self.iframe_targets.clear();
+                        // `iframe_targets` stays: the old document's frame may still run (`pagehide`) and `targetDestroyed` removes it
                         self.foreign_seen = false;
                         self.main_frame = id;
                         self.doc_origin = origin;
@@ -346,6 +372,7 @@ impl Watch {
                     }
                 }
             }
+            "Helper.cancelled" => self.blank_until = Some(Instant::now() + BLANK_WINDOW),
             "Page.frameDetached" => {
                 if let Some(id) = text(p, "frameId") {
                     self.foreign_frames.retain(|x| *x != id);
@@ -364,12 +391,12 @@ impl Watch {
                     let via = if p.is_some_and(|p| p.get("redirectResponse").is_some()) { Arrival::Redirect } else { Arrival::Direct };
                     // the main frame's document requests: a chain is clean while each of its hops is on the portal
                     let mut chain_ok = true;
-                    if main && !self.portal.is_empty() && (text(p, "type").as_deref() == Some("Document") || url.starts_with(&self.prefix)) {
+                    if main && !self.portal.is_empty() && (text(p, "type").as_deref() == Some("Document") || self.is_link(&url)) {
                         let id = text(p, "requestId").unwrap_or_default(); // fallback: a request with no id is its own chain
                         let prev = self.chains.iter().find(|c| c.0 == id).is_none_or(|c| c.1);
-                        let own = url.starts_with(&self.prefix) || origin_of(&url) == self.portal;
+                        let own = self.is_link(&url) || origin_of(&url) == self.portal;
                         chain_ok = prev && own;
-                        if !url.starts_with(&self.prefix) {
+                        if !self.is_link(&url) {
                             self.chains.retain(|c| c.0 != id);
                             if self.chains.len() >= MAX_LINKS {
                                 self.chains.pop_front();
@@ -419,8 +446,92 @@ impl Watch {
     }
 }
 
-pub struct Cdp {
+/// What the reader thread and the caller both write to: Chrome's input, and the page's session (the reader thread cancels a link's
+/// navigation at once, without waiting for the caller's next look).
+struct Shared {
     out: Box<dyn Write + Send>,
+    session: String,
+    /// The one tab's target id: any other page target is closed at once.
+    main_target: String,
+    /// The reader thread's own call count (its ids are `READER_ID_BASE` plus this).
+    own_calls: i64,
+}
+
+/// How long after the reader thread's own cancel a commit of `about:blank` is taken as its own.
+const BLANK_WINDOW: Duration = Duration::from_secs(3);
+
+/// When the reader thread sends the page to `about:blank` again after the first time: Chrome's dialog for a link that came through a redirect
+/// is shown after the page has already left (the first navigation was done before the dialog existed), and a later navigation takes it down.
+const CANCEL_AGAIN_MS: [u64; 4] = [100, 250, 500, 1000];
+
+/// Ids of the reader thread's own calls: far above the caller's, so no answer is taken for another's. Chrome reads an id as a 32-bit
+/// integer: a larger one is refused with no answer (found in a real-Chrome run: the cancel did nothing), so the base stays below `i32::MAX`.
+const READER_ID_BASE: i64 = 1 << 30;
+
+/// What the reader thread does when an event names the link's scheme (the external-protocol dialog is Chrome's, and shows about 50 ms
+/// after the request; the page is taken away from it before that): the page goes to `about:blank`, or a window opened with the link
+/// is closed. Returns the text to write.
+fn cancel_call(j: &Json, prefixes: &[String], session: &str, main_target: &str, n: i64) -> Option<Vec<u8>> {
+    let method = j.get("method").and_then(Json::as_str)?;
+    let p = j.get("params")?;
+    let named = |u: Option<&str>| u.is_some_and(|u| prefixes.iter().any(|p| u.starts_with(p.as_str())));
+    let call = |m: &str, params: Json, sess: bool| {
+        let mut v = vec![("id".to_string(), Json::int(n)), ("method".to_string(), Json::str(m)), ("params".to_string(), params)];
+        if sess {
+            v.push(("sessionId".to_string(), Json::str(session)));
+        }
+        let mut t = Json::Obj(v).write().into_bytes();
+        t.push(0);
+        t
+    };
+    match method {
+        "Page.frameRequestedNavigation" if named(p.get("url").and_then(Json::as_str)) && !session.is_empty() => Some(call("Page.navigate", Json::Obj(vec![("url".into(), Json::str("about:blank"))]), true)),
+        "Network.requestWillBeSent" if named(p.get("request").and_then(|r| r.get("url")).and_then(Json::as_str)) && !session.is_empty() => Some(call("Page.navigate", Json::Obj(vec![("url".into(), Json::str("about:blank"))]), true)),
+        "Target.targetCreated" | "Target.targetInfoChanged" => {
+            let ti = p.get("targetInfo")?;
+            // any page target but the one tab (a window a page opened, with the link or without: Chrome's dialog for a link that a
+            // window.open gives shows in that window and no event names the link) is closed; the run fails on it as well
+            let other = ti.get("targetId").and_then(Json::as_str).is_some_and(|t| !main_target.is_empty() && t != main_target);
+            if (other || (named(ti.get("url").and_then(Json::as_str)) && ti.get("targetId").and_then(Json::as_str) != Some(main_target))) && ti.get("type").and_then(Json::as_str) == Some("page") {
+                Some(call("Target.closeTarget", Json::Obj(vec![("targetId".into(), ti.get("targetId")?.clone())]), false))
+            } else {
+                None
+            }
+        }
+        _ => None, // fallback: any other event does not name the link, so nothing is cancelled
+    }
+}
+
+/// Sends the page to `about:blank` again at each of `CANCEL_AGAIN_MS` (from a thread of its own, so the reader is not held).
+fn send_again(shared: std::sync::Arc<std::sync::Mutex<Shared>>) {
+    std::thread::spawn(move || {
+        let mut last = 0;
+        for at in CANCEL_AGAIN_MS {
+            std::thread::sleep(Duration::from_millis(at - last));
+            last = at;
+            let mut g = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // fallback: a poisoned lock still holds the writer, which is only written to
+            g.own_calls += 1;
+            let n = READER_ID_BASE + g.own_calls;
+            let call = Json::Obj(vec![
+                ("id".into(), Json::int(n)),
+                ("method".into(), Json::str("Page.navigate")),
+                ("params".into(), Json::Obj(vec![("url".into(), Json::str("about:blank"))])),
+                ("sessionId".into(), Json::str(&g.session)),
+            ]);
+            let mut t = call.write().into_bytes();
+            t.push(0);
+            // fallback: a write that fails (Chrome has gone) ends this thread; the caller sees the pipe end itself
+            if g.out.write_all(&t).and_then(|()| g.out.flush()).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+pub struct Cdp {
+    shared: std::sync::Arc<std::sync::Mutex<Shared>>,
+    /// Events of a rule kind that were too large to read and could not carry a navigation: dropped, counted here.
+    dropped: std::sync::Arc<std::sync::atomic::AtomicU32>,
     rx: Receiver<Result<Json, String>>,
     next: i64,
     pub watch: Watch,
@@ -429,9 +540,13 @@ pub struct Cdp {
 impl Cdp {
     /// `input` is Chrome's output (its fd 4), `output` goes to Chrome's input (fd 3). A thread reads `input` until it ends. `scheme` is the
     /// hand-off link's: only events that name it are kept besides the ones about the main frame and certificates.
-    pub fn new(mut input: impl Read + Send + 'static, output: impl Write + Send + 'static, scheme: &str) -> Cdp {
+    pub fn new(mut input: impl Read + Send + 'static, output: impl Write + Send + 'static, schemes: &[&str]) -> Cdp {
         let (tx, rx) = sync_channel(CHANNEL_DEPTH);
-        let want = scheme.to_string();
+        let want: Vec<String> = schemes.iter().map(|s| format!("{s}:")).collect();
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(Shared { out: Box::new(output), session: String::new(), main_target: String::new(), own_calls: 0 }));
+        let reader_shared = shared.clone();
+        let dropped = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let reader_dropped = dropped.clone();
         std::thread::spawn(move || {
             let mut buf: Vec<u8> = Vec::new();
             let mut chunk = [0u8; 65536];
@@ -458,28 +573,64 @@ impl Cdp {
                     // a main-frame navigation is never dropped nor skipped, however large: it tells where the main frame is, and a stale answer
                     // would let a link from another origin count as the portal's
                     let nav = has_method(msg, "Page.frameNavigated");
-                    if !response && !nav && msg.len() > MAX_EVENT && RULE_EVENTS.iter().any(|m| has_method(msg, m)) {
-                        // an event the rules depend on that cannot be read whole: dropping it could let a fault pass
-                        // fallback: the receiver may be gone at the end; the error is sent when it is not
-                        let _ = tx.send(Err(EVENT_TOO_BIG.to_string()));
-                        return;
+                    let rule_kind = RULE_EVENTS.iter().any(|m| has_method(msg, m));
+                    if !response && !nav && msg.len() > MAX_EVENT && rule_kind {
+                        if big_event_fails(msg, &want) {
+                            // an event that can carry a navigation and cannot be read whole: dropping it could let a fault pass
+                            // fallback: the receiver may be gone at the end; the error is sent when it is not
+                            let _ = tx.send(Err(EVENT_TOO_BIG.to_string()));
+                            return;
+                        }
+                        reader_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        continue;
                     }
                     if !response && !nav && (msg.len() > MAX_EVENT || !wanted_event(msg, &want)) {
                         continue; // an event nobody reads: dropped unparsed
                     }
-                    let parsed = std::str::from_utf8(msg).map_err(|_| "Chrome sent text that is not UTF-8".to_string()).and_then(json::parse);
+                    let parsed = std::str::from_utf8(msg).map_err(|_| "Chrome sent text that is not UTF-8".to_string()).and_then(json::parse_lossy);
                     match parsed {
                         Ok(j) => {
+                            // the link's navigation is cancelled here, before the event is queued: the caller reads it later
+                            let cancelled = if response {
+                                false
+                            } else {
+                                let mut g = reader_shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // fallback: a poisoned lock still holds the writer, which is only written to
+                                g.own_calls += 1;
+                                let n = READER_ID_BASE + g.own_calls;
+                                match cancel_call(&j, &want, &g.session, &g.main_target, n) {
+                                    Some(t) => {
+                                        let again = !g.session.is_empty() && t.windows(13).any(|w| w == b"Page.navigate");
+                                        let ok = g.out.write_all(&t).and_then(|()| g.out.flush()).is_ok(); // fallback: a write that fails shows at the caller's next call, which gets no answer
+                                        if ok && again {
+                                            send_again(reader_shared.clone());
+                                        }
+                                        ok
+                                    }
+                                    None => false,
+                                }
+                            };
                             // fallback: the receiver is gone once the browser is closed; the reader then ends
                             if tx.send(Ok(j)).is_err() {
                                 return;
                             }
+                            if cancelled {
+                                // after the event itself, so the caller knows an about:blank commit may follow that it did not ask for
+                                let note = Json::Obj(vec![("method".into(), Json::str("Helper.cancelled"))]);
+                                if tx.send(Ok(note)).is_err() { // fallback: the receiver is gone once the browser is closed
+                                    return;
+                                }
+                            }
                         }
-                        // a response or a navigation that cannot be read is an error; another event that cannot be read (a lone surrogate in a
-                        // page's text, say) is dropped
+                        // a response, a navigation or an event of a rule kind that cannot be read is an error; another event that cannot be read
+                        // is dropped (a lone surrogate in a page's text is not unreadable: it was replaced)
                         Err(e) if response || nav => {
                             // fallback: the receiver may be gone at the end; the error is sent when it is not
                             let _ = tx.send(Err(e));
+                            return;
+                        }
+                        Err(_) if rule_kind => { // fallback: the unreadable text is not kept, the run is told it was unreadable
+                            // fallback: the receiver may be gone at the end; the error is sent when it is not
+                            let _ = tx.send(Err(EVENT_UNREADABLE.to_string()));
                             return;
                         }
                         // fallback: an event nobody can read is dropped, as the ones nobody wants are
@@ -493,7 +644,19 @@ impl Cdp {
                 }
             }
         });
-        Cdp { out: Box::new(output), rx, next: 0, watch: Watch::new(scheme) }
+        Cdp { shared, rx, next: 0, watch: Watch::new(schemes), dropped }
+    }
+
+    /// How many large events no rule could need were dropped.
+    pub fn dropped(&self) -> u32 {
+        self.dropped.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Tells the reader thread which session and target are the page's.
+    pub fn set_session(&mut self, session: &str, main_target: &str) {
+        let mut g = self.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // fallback: a poisoned lock still holds the session text
+        g.session = session.to_string();
+        g.main_target = main_target.to_string();
     }
 
     /// An event goes into the watch at once, in the order it arrived; nothing is queued, so a flood cannot push an important one out.
@@ -517,7 +680,10 @@ impl Cdp {
         }
         let mut text = Json::Obj(m).write().into_bytes();
         text.push(0);
-        self.out.write_all(&text).and_then(|()| self.out.flush()).map_err(|_| format!("{method}: Chrome's pipe could not be written"))?;
+        {
+            let mut g = self.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // fallback: a poisoned lock still holds the writer, which is only written to
+            g.out.write_all(&text).and_then(|()| g.out.flush()).map_err(|_| format!("{method}: Chrome's pipe could not be written"))?;
+        }
         let start = Instant::now();
         loop {
             let left = wait.checked_sub(start.elapsed()).ok_or_else(|| format!("{method}: no answer from Chrome in time"))?;
@@ -580,6 +746,9 @@ const PRELUDE: &str = "const vis = e => { const w = e.ownerDocument.defaultView;
 
 /// The password detector (best effort, README): `type` in any case, `autocomplete=current-password` on any input, in the document, in open
 /// shadow roots and in same-origin iframes.
+/// How often one look at the page is repeated when a commit landed between the script and the stream.
+const PAGE_LOOK_TRIES: u32 = 5;
+
 const PASSWORD_SCRIPT: &str = "all('input[type=\"password\" i],input[autocomplete~=\"current-password\" i]', document, true).some(vis)";
 
 /// A script that tells whether a visible button (or link) carries exactly this text, as `find`'s result (an element or undefined).
@@ -636,6 +805,8 @@ impl<P: ChromeProc> CdpBrowser<P> {
         b.cdp.watch.main_target = target.clone();
         let r = b.call_browser("Target.attachToTarget", Json::Obj(vec![("targetId".into(), Json::str(&target)), ("flatten".into(), Json::Bool(true))]))?;
         b.session = r.get("sessionId").and_then(Json::as_str).ok_or("Target.attachToTarget: the answer has no sessionId")?.to_string();
+        let sess = b.session.clone();
+        b.cdp.set_session(&sess, &target);
         b.call("Page.enable", Json::Obj(vec![]))?;
         b.call("Network.enable", Json::Obj(vec![]))?;
         b.call_browser("Target.setDiscoverTargets", Json::Obj(vec![("discover".into(), Json::Bool(true))]))?;
@@ -701,6 +872,14 @@ impl<P: ChromeProc> CdpBrowser<P> {
     /// Runs a script in an isolated world of the main frame; it must give true or false. `None`: the page navigated between the world
     /// being made and the script running (Chrome's -32000 or a lost context); that is counted, and the caller looks again.
     fn eval_bool(&mut self, body: &str) -> Result<Option<bool>, String> {
+        match self.eval_json(body)? {
+            Some(v) => v.as_bool().map(Some).ok_or_else(|| "Runtime.evaluate: the answer is not true or false".to_string()),
+            None => Ok(None),
+        }
+    }
+
+    /// As `eval_bool`, for a script whose value is any JSON value.
+    fn eval_json(&mut self, body: &str) -> Result<Option<Json>, String> {
         let (frame, _) = self.frame()?;
         let w = self.call("Page.createIsolatedWorld", Json::Obj(vec![("frameId".into(), Json::str(&frame)), ("worldName".into(), Json::str("workstation-helper")), ("grantUniveralAccess".into(), Json::Bool(false))]));
         let w = match w {
@@ -719,12 +898,23 @@ impl<P: ChromeProc> CdpBrowser<P> {
         if r.get("exceptionDetails").is_some() {
             return Err("Runtime.evaluate: the page check could not run".into());
         }
-        r.get("result").and_then(|x| x.get("value")).and_then(Json::as_bool).map(Some).ok_or_else(|| "Runtime.evaluate: the answer is not true or false".to_string())
+        r.get("result").and_then(|x| x.get("value")).cloned().map(Some).ok_or_else(|| "Runtime.evaluate: the answer has no value".to_string())
     }
 
-    fn lose(&mut self) -> Option<bool> {
+    fn lose<T>(&mut self) -> Option<T> {
         self.lost += 1;
         None
+    }
+
+    /// The main frame's origin, as Chrome's frame tree has it (tests only: a run reads origin and password together in `page_look`).
+    #[cfg(test)]
+    fn main_origin(&mut self) -> Result<String, String> {
+        Ok(self.frame()?.1)
+    }
+
+    #[cfg(test)]
+    fn password_visible(&mut self) -> Result<bool, String> {
+        self.look(PASSWORD_SCRIPT)
     }
 
     /// A look at the page: a lost context counts as "not seen now" (counted; the caller looks again at its next poll).
@@ -759,12 +949,25 @@ impl<P: ChromeProc> Browser for CdpBrowser<P> {
         }
     }
 
-    fn main_origin(&mut self) -> Result<String, String> {
-        Ok(self.frame()?.1)
-    }
-
-    fn password_visible(&mut self) -> Result<bool, String> {
-        self.look(PASSWORD_SCRIPT)
+    fn page_look(&mut self) -> Result<PageLook, String> {
+        // one script gives the page's origin and whether it shows a password field, so both are of the same document; the origin is then
+        // checked against the main document of Chrome's ordered events, and if a commit landed in between, the page is read again
+        let body = format!("{{ o: location.origin, p: {PASSWORD_SCRIPT} }}");
+        for _ in 0..PAGE_LOOK_TRIES {
+            let Some(v) = self.eval_json(&body)? else { continue };
+            let (Some(o), Some(p)) = (v.get("o").and_then(Json::as_str), v.get("p").and_then(Json::as_bool)) else {
+                return Err("Runtime.evaluate: the answer is not an origin and a flag".into());
+            };
+            self.digest()?;
+            if o == self.cdp.watch.doc_origin {
+                return Ok(PageLook { origin: o.to_string(), password: p });
+            }
+            self.lost += 1;
+            std::thread::sleep(Duration::from_millis(20));
+            self.digest()?;
+        }
+        // fallback: a page that kept changing under the looks is counted, shown as the stream's document with no password, and looked at again at the next poll
+        Ok(PageLook { origin: self.cdp.watch.doc_origin.clone(), password: false })
     }
 
     fn button_visible(&mut self, text: &str, origin: &str) -> Result<bool, String> {
@@ -782,6 +985,10 @@ impl<P: ChromeProc> Browser for CdpBrowser<P> {
 
     fn lost_contexts(&self) -> u32 {
         self.lost
+    }
+
+    fn dropped_events(&self) -> u32 {
+        self.cdp.dropped()
     }
 
     fn know_origins(&mut self, portal: &str, allowed: &[String]) -> Result<(), String> {
@@ -965,11 +1172,13 @@ pub mod tests {
         pub child_origins: Vec<String>,
         /// Events sent when the browser is told to navigate (the helper's own `about:blank` after taking a link), before the answer.
         pub navigate_events: Vec<Json>,
+        /// The origin a script sees (`location.origin`) when it is not the one the frame tree shows: a page that changed under the look.
+        pub script_origin: Option<String>,
     }
 
     impl FakePage {
         pub fn new(pw: bool, buttons: &[&str]) -> FakePage {
-            FakePage { password: pw, buttons: buttons.iter().map(|s| s.to_string()).collect(), origin: "https://portal.test".into(), main_frame: "MAIN".into(), nav_frame: "MAIN".into(), exception: None, mute_close: false, flood: 0, nav_url: "f5-vpn-test://h/?x".into(), press_events: Vec::new(), navigate_delay: Duration::ZERO, lose_evals: 0, child_origins: Vec::new(), navigate_events: Vec::new() }
+            FakePage { password: pw, buttons: buttons.iter().map(|s| s.to_string()).collect(), origin: "https://portal.test".into(), main_frame: "MAIN".into(), nav_frame: "MAIN".into(), exception: None, mute_close: false, flood: 0, nav_url: "f5-vpn-test://h/?x".into(), press_events: Vec::new(), navigate_delay: Duration::ZERO, lose_evals: 0, child_origins: Vec::new(), navigate_events: Vec::new(), script_origin: None }
         }
     }
 
@@ -1003,6 +1212,11 @@ pub mod tests {
                     let id = m.get("id").unwrap().as_i64().unwrap();
                     let method = m.get("method").unwrap().as_str().unwrap().to_string();
                     let params = m.get("params").unwrap().clone();
+                    if i32::try_from(id).is_err() {
+                        // Chrome reads an id as a 32-bit integer and refuses a larger one without an answer (seen in real Chrome 159)
+                        asked.lock().unwrap().push(format!("REFUSED (id {id} does not fit 32 bits) {method}"));
+                        continue;
+                    }
                     asked.lock().unwrap().push(format!("{method} {}", params.write()));
                     let pg = page.lock().unwrap().clone();
                     for k in 0..pg.flood {
@@ -1042,6 +1256,10 @@ pub mod tests {
                             if let Some(t) = &pg.exception {
                                 Json::Obj(vec![("exceptionDetails".into(), Json::Obj(vec![("text".into(), Json::str(t)), ("exception".into(), Json::Obj(vec![("description".into(), Json::str(t))]))]))])
                             } else {
+                                if e.contains("o: location.origin") {
+                                    send(Json::Obj(vec![("id".into(), Json::int(id)), ("result".into(), Json::Obj(vec![("result".into(), Json::Obj(vec![("type".into(), Json::str("object")), ("value".into(), Json::Obj(vec![("o".into(), Json::str(&pg.script_origin.clone().unwrap_or_else(|| pg.origin.clone()))), ("p".into(), Json::Bool(pg.password))]))]))]))]));
+                                    continue;
+                                }
                                 let v = if e.contains("current-password") {
                                     pg.password
                                 } else {
@@ -1075,7 +1293,7 @@ pub mod tests {
                 }
             }
         });
-        (Cdp::new(PipeR(chrome_out, Vec::new()), PipeW(to_chrome), "f5-vpn-test"), FakeProc(alive, false))
+        (Cdp::new(PipeR(chrome_out, Vec::new()), PipeW(to_chrome), &["f5-vpn-test"]), FakeProc(alive, false))
     }
 
     pub fn rig(page: FakePage) -> Rig {
@@ -1122,9 +1340,24 @@ pub mod tests {
         assert_eq!(b.press("Tunnel", ORIGIN).unwrap(), Press::Pressed);
         assert!(poll_link(&mut b).is_some());
         let asked = asked.lock().unwrap();
-        let stop = asked.iter().position(|a| a.starts_with("Page.stopLoading")).expect("stopLoading");
-        let blank = asked.iter().position(|a| a.contains("Page.navigate") && a.contains("about:blank")).expect("about:blank");
-        assert!(stop < blank);
+        // the reader thread sends the page to about:blank the moment the link's event is read; taking the link then stops the load
+        assert!(asked.iter().any(|a| a.starts_with("Page.stopLoading")), "stopLoading");
+        assert!(asked.iter().any(|a| a.contains("Page.navigate") && a.contains("about:blank")), "about:blank");
+        assert!(!asked.iter().any(|a| a.starts_with("REFUSED")), "a call Chrome would refuse: {asked:?}");
+    }
+
+    /// Review 5, item 1: a window a page opens (window.open with a user's click) shows Chrome's own dialog in that window, and no event names the
+    /// link; so the reader thread closes any page target but the one tab, whatever its address (measured in real Chrome 159: the dialog stayed up).
+    #[test]
+    fn the_reader_closes_every_page_target_but_the_one_tab() {
+        let want = vec!["f5-vpn-test:".to_string()];
+        let text = |c: Option<Vec<u8>>| c.map(|b| String::from_utf8(b).unwrap());
+        let popup = text(cancel_call(&target("POP", "page", ""), &want, "S1", "MAIN", 7)).expect("a window with no address is closed");
+        assert!(popup.contains("Target.closeTarget") && popup.contains("\"POP\"") && !popup.contains("sessionId"), "{popup}");
+        assert!(text(cancel_call(&target("MAIN", "page", "https://x.test/"), &want, "S1", "MAIN", 7)).is_none(), "the one tab is never closed");
+        assert!(text(cancel_call(&target("MAIN", "page", "f5-vpn-test://a/"), &want, "S1", "MAIN", 7)).is_none(), "nor the one tab with the link as its address");
+        assert!(text(cancel_call(&target("W", "service_worker", "https://x.test/sw.js"), &want, "S1", "MAIN", 7)).is_none(), "only pages");
+        assert!(text(cancel_call(&target("POP", "page", ""), &want, "S1", "", 7)).is_none(), "no tab known yet: nothing is closed");
     }
 
     /// Fault 2: a link from another frame, or while the main frame is on another origin, is not taken.
@@ -1411,27 +1644,73 @@ pub mod tests {
         assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_MULTI);
     }
 
-    /// Review 4, 4b.3: an event the rules depend on that is too large to read fails the run with a fixed text; it is not dropped. One the
-    /// rules do not use is still dropped unread.
+    /// Review 4, 4b.3 and review 5b.5: an event that can carry a main-frame navigation, a document redirect or a window opened with the
+    /// link, and is too large to read, fails the run with a fixed text. A large event of a rule kind that cannot (a 300 KB POST of a
+    /// script's, a frame going away) is dropped and counted. One no rule uses is dropped unread.
     #[test]
-    fn a_rule_event_too_large_to_read_fails_the_run_and_other_big_events_are_dropped() {
-        let first_error = |method: &str| {
-            let mut bytes = format!(r#"{{"method":"{method}","params":{{"x":"{}"}}}}"#, "A".repeat(MAX_EVENT + 10)).into_bytes();
+    fn a_navigation_event_too_large_to_read_fails_the_run_and_other_big_events_are_dropped_and_counted() {
+        let run = |msg: String| -> (Option<String>, u32) {
+            let mut bytes = msg.into_bytes();
             bytes.push(0);
-            let mut cdp = Cdp::new(std::io::Cursor::new(bytes), std::io::sink(), "f5-vpn-test");
+            let mut cdp = Cdp::new(std::io::Cursor::new(bytes), std::io::sink(), &["f5-vpn-test"]);
             let t = Instant::now();
             loop {
                 if let Err(e) = cdp.pump() {
-                    return e;
+                    return (Some(e), cdp.dropped());
                 }
-                assert!(t.elapsed() < Duration::from_secs(5), "no error for {method}");
+                assert!(t.elapsed() < Duration::from_secs(5), "no end");
                 std::thread::sleep(Duration::from_millis(10));
             }
         };
-        for m in ["Network.requestWillBeSent", "Target.targetCreated", "Target.targetInfoChanged", "Target.targetDestroyed", "Page.frameRequestedNavigation", "Page.frameDetached"] {
-            assert_eq!(first_error(m), EVENT_TOO_BIG, "{m}");
+        let pad = "A".repeat(MAX_EVENT + 10);
+        let plain = |m: &str| format!(r#"{{"method":"{m}","params":{{"x":"{pad}"}}}}"#);
+        for m in ["Page.frameRequestedNavigation", "Target.targetCreated", "Target.targetInfoChanged"] {
+            assert_eq!(run(plain(m)).0.as_deref(), Some(EVENT_TOO_BIG), "{m}");
         }
-        assert_eq!(first_error("Network.dataReceived"), "Chrome closed the pipe", "an event no rule reads is dropped, and only the pipe's end shows");
+        // a request: a document (a redirect chain) or one naming the link fails; a script's POST does not
+        let req = |kind: &str, url: &str| format!(r#"{{"method":"Network.requestWillBeSent","params":{{"requestId":"1","request":{{"url":"{url}","method":"POST","postData":"{pad}"}},"type":"{kind}","frameId":"MAIN"}}}}"#);
+        assert_eq!(run(req("Document", "https://portal.test/x")).0.as_deref(), Some(EVENT_TOO_BIG));
+        assert_eq!(run(req("XHR", "f5-vpn-test://h/?x")).0.as_deref(), Some(EVENT_TOO_BIG));
+        let (e, dropped) = run(req("XHR", "https://portal.test/api"));
+        assert_eq!((e.as_deref(), dropped), (Some("Chrome closed the pipe"), 1), "a 300 KB POST of a script's is dropped and counted");
+        for m in ["Page.frameDetached", "Target.targetDestroyed"] {
+            assert_eq!(run(plain(m)), (Some("Chrome closed the pipe".into()), 1), "{m}");
+        }
+        assert_eq!(run(plain("Network.dataReceived")), (Some("Chrome closed the pipe".into()), 0), "an event no rule reads is dropped, not counted");
+    }
+
+    /// Review 5b.5: an event of a rule kind that cannot be read at all fails the run; it is never dropped silently. A lone surrogate in a
+    /// page's text is not unreadable: it is replaced.
+    #[test]
+    fn an_unreadable_rule_event_fails_the_run_and_a_lone_surrogate_does_not() {
+        let first = |raw: Vec<u8>| {
+            let mut bytes = raw;
+            bytes.push(0);
+            let mut cdp = Cdp::new(std::io::Cursor::new(bytes), std::io::sink(), &["f5-vpn-test"]);
+            let t = Instant::now();
+            loop {
+                if let Err(e) = cdp.pump() {
+                    return (e, cdp.watch.doc_origin.clone());
+                }
+                assert!(t.elapsed() < Duration::from_secs(5), "no end");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        for m in RULE_EVENTS {
+            // the scheme's name is in it, so it is an event the rules read
+            let mut raw = format!(r#"{{"method":"{m}","params":{{"x":"f5-vpn-test:"#).into_bytes();
+            raw.extend_from_slice(&[0xff, 0xfe]);
+            raw.extend_from_slice(br#""}}"#);
+            assert_eq!(first(raw).0, EVENT_UNREADABLE, "{m}");
+        }
+        // not a rule kind: dropped
+        let mut raw = br#"{"method":"Network.dataReceived","params":{"x":""#.to_vec();
+        raw.extend_from_slice(&[0xff]);
+        raw.extend_from_slice(br#""}}"#);
+        assert_eq!(first(raw).0, "Chrome closed the pipe");
+        // a frame name with a lone surrogate: the navigation is read, the origin is taken, the run goes on
+        let raw = br#"{"method":"Page.frameNavigated","params":{"frame":{"id":"M","name":"\ud800","securityOrigin":"https://portal.test","url":"https://portal.test/"}}}"#.to_vec();
+        assert_eq!(first(raw), ("Chrome closed the pipe".into(), "https://portal.test".into()));
     }
 
     /// Rule 2: a frame Chrome keeps in another process shows only as an `iframe` target, not in the frame tree.
@@ -1448,6 +1727,34 @@ pub mod tests {
         assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_FOREIGN);
         // an iframe target is not a second window
         assert_eq!(b.stray().unwrap(), None);
+    }
+
+    /// Review 5b.1: a frame of another site that outlives the commit to a clean page (it still runs in `pagehide`) may still send the top
+    /// frame to the link; it is a foreign frame until its own target is destroyed, not until the next commit.
+    #[test]
+    fn a_frame_that_outlives_the_commit_is_foreign_until_its_target_goes() {
+        let iframe = |id: &str| target(id, "iframe", "");
+        let destroyed = |id: &str| Json::Obj(vec![("method".into(), Json::str("Target.targetDestroyed")), ("params".into(), Json::Obj(vec![("targetId".into(), Json::str(id))]))]);
+        // from the portal, and from a sign-in page: the page leaves for a clean portal page while the frame still runs
+        for before in [vec![], vec![navigated_url(SIGNIN, "https://signin.test/login")]] {
+            let mut ev: Vec<Json> = before.clone();
+            ev.extend([iframe("O1"), navigated_url(ORIGIN, "https://portal.test/x"), requested(LINK, "MAIN")]);
+            let (mut b, _, _, _) = guarded(ev);
+            after_press(&mut b);
+            assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_FOREIGN, "the frame still ran at the commit");
+            // the link as a redirect of the clean page's own request
+            let mut ev: Vec<Json> = before.clone();
+            ev.extend([iframe("O1"), navigated_url(ORIGIN, "https://portal.test/x"), request_sent(LINK, "MAIN")]);
+            let (mut b, _, _, _) = guarded(ev);
+            after_press(&mut b);
+            assert_eq!(b.handoff_url(ORIGIN).unwrap_err(), FAULT_FOREIGN);
+            // a clean portal after the framed page, once the frame's target is gone: handed over
+            let mut ev: Vec<Json> = before;
+            ev.extend([iframe("O1"), navigated_url(ORIGIN, "https://portal.test/x"), destroyed("O1"), requested(LINK, "MAIN")]);
+            let (mut b, _, _, _) = guarded(ev);
+            after_press(&mut b);
+            assert!(b.handoff_url(ORIGIN).unwrap().is_some(), "a clean portal after a framed sign-in page still hands over");
+        }
     }
 
     /// Rule 2: no frame from another origin may be in the portal page when the link comes (from the events, and from the frame tree).
@@ -1546,7 +1853,7 @@ pub mod tests {
     fn a_navigation_event_is_never_dropped_unread() {
         let (to_chrome, _chrome_in) = std::sync::mpsc::channel::<Vec<u8>>();
         let (from_chrome, chrome_out) = std::sync::mpsc::channel::<Vec<u8>>();
-        let mut cdp = Cdp::new(PipeR(chrome_out, Vec::new()), PipeW(to_chrome), "f5-vpn-test");
+        let mut cdp = Cdp::new(PipeR(chrome_out, Vec::new()), PipeW(to_chrome), &["f5-vpn-test"]);
         // 300 KB URL, over the size an ordinary event may have: still read
         let big = format!("{{\"method\":\"Page.frameNavigated\",\"params\":{{\"frame\":{{\"id\":\"M\",\"securityOrigin\":\"https://evil.test\",\"url\":\"https://evil.test/{}\"}}}}}}", "A".repeat(300_000));
         let mut raw = big.into_bytes();
@@ -1558,8 +1865,9 @@ pub mod tests {
             assert!(t.elapsed() < Duration::from_secs(5), "the large navigation was not read");
             std::thread::sleep(Duration::from_millis(10));
         }
-        // one that cannot be read (a lone surrogate): the run ends, it is not skipped
-        let mut raw = br#"{"method":"Page.frameNavigated","params":{"frame":{"id":"M","securityOrigin":"\ud800"}}}"#.to_vec();
+        // one that cannot be read (not UTF-8): the run ends, it is not skipped
+        let mut raw = br#"{"method":"Page.frameNavigated","params":{"frame":{"id":"M","securityOrigin":"#.to_vec();
+        raw.extend_from_slice(&[b'"', 0xff, b'"', b'}', b'}', b'}']);
         raw.push(0);
         from_chrome.send(raw).unwrap();
         let t = Instant::now();

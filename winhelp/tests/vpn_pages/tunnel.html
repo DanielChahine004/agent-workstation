@@ -19,6 +19,18 @@ if (m === 'autopw') document.body.insertAdjacentHTML('beforeend', '<input type="
 if (m === 'shadowpw') { const d = document.createElement('div'); document.body.append(d); d.attachShadow({ mode: 'open' }).innerHTML = '<input type=password>'; }
 const LINK = 'f5-vpn-test://vpn.test/?server=vpn.test&token=abc';
 if (m === 'xgone2') setTimeout(() => { location.href = LINK; }, 400);
+// a page that asks for the link by one route, 1.5 s after it loads, with a password field so the run stops and Chrome is left alone
+const ROUTE = {
+  href: () => { location.href = LINK; },
+  r302: () => { location.href = '/to302.html'; },
+  meta: () => { const e = document.createElement('meta'); e.httpEquiv = 'refresh'; e.content = '0;url=' + LINK; document.head.append(e); },
+  click: () => { const a = document.createElement('a'); a.href = LINK; document.body.append(a); a.click(); },
+  open: () => { window.open(LINK); },
+  iframe: () => { const f = document.createElement('iframe'); f.src = LINK; document.body.append(f); },
+  form: () => { const f = document.createElement('form'); f.method = 'post'; f.action = LINK; document.body.append(f); f.submit(); },
+};
+if (m.startsWith('ask-')) { document.body.insertAdjacentHTML('beforeend', '<input type=password>'); setTimeout(ROUTE[m.slice(4)], 1500); }
+if (m.startsWith('early-')) ROUTE[m.slice(6)]();
 if (m === 'pwlink') { document.body.insertAdjacentHTML('beforeend', '<input type=password>'); setTimeout(() => { location.href = LINK; }, 1500); }
 // a sign-in origin with a password field is waited on; the page comes back after 4 s with the second button shown
 if (location.hash === '#back') document.getElementById('start').hidden = false;
