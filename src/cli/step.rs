@@ -280,6 +280,9 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     let mut removed: Vec<&str> = vec![];
     let mut held_on: Vec<String> = vec![];
     let line = tree::update_as(dir, id, save, |tree, o| {
+        if clear_wait || clear_reply {
+            tree::keep_asked(o)?; // before the question, its options or the answer go
+        }
         let mut drop_key = |o: &mut Map<String, Value>, k: &'static str| {
             if o.shift_remove(k).is_some() {
                 removed.push(k);

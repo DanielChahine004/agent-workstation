@@ -30,6 +30,43 @@ pub struct Was {
     pub until: AsideDate,
 }
 
+/// One answer of the user, kept on the step for good (`asked`, oldest first): clearing a `wait` or a `reply` leaves it.
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Asked {
+    /// The `wait` it answered; none for a comment on a plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    /// The answer buttons the question had.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
+    pub text: String,
+    pub at: String,
+    pub by: By,
+}
+
+/// Put the step's `reply`, when it has one that `asked` does not hold yet, on `asked`. Called when an answer arrives, and again
+/// before a clear, so that an answer recorded before there was an `asked` is kept too.
+pub fn keep_asked(o: &mut Map<String, Value>) -> Result<(), TreeError> {
+    let Some(reply) = o.get("reply") else { return Ok(()) };
+    let string = |v: Option<&Value>| v.and_then(Value::as_str).map(String::from);
+    let question = string(reply.get("to").or_else(|| o.get("wait")));
+    let options = match o.get("options") {
+        Some(v) if question.is_some() && question == string(o.get("wait")) => Some(Vec::<String>::deserialize(v).map_err(|e| TreeError::Invalid(format!("\"options\": {e}")))?),
+        _ => None,
+    };
+    let (Some(text), Some(at)) = (string(reply.get("text")), string(reply.get("at"))) else { return Err(TreeError::Invalid("\"reply\" lacks its text or time".into())) };
+    let by = if reply.get("via").and_then(Value::as_str) == Some("voice") { By::Voice } else { By::Tap };
+    let new = Asked { question, options, text, at, by };
+    let list = o.entry("asked").or_insert_with(|| Value::Array(vec![]));
+    let list = list.as_array_mut().ok_or_else(|| TreeError::Invalid("\"asked\" is not a list".into()))?;
+    let held = Vec::<Asked>::deserialize(&Value::Array(list.clone())).map_err(|e| TreeError::Invalid(format!("\"asked\": {e}")))?;
+    if !held.iter().any(|a| (&a.question, &a.text, &a.at) == (&new.question, &new.text, &new.at)) {
+        list.push(json!(new));
+    }
+    Ok(())
+}
+
 /// Before a step's `reply` is removed, keep its time in `replied_at`: a parked question of the loop stays answered by it
 /// (`loops::web`).
 pub fn keep_reply_time(o: &mut Map<String, Value>) {
@@ -211,6 +248,9 @@ fn check(o: &Map<String, Value>) -> Vec<String> {
         Some(Err(e)) => bad.push(format!("\"was\": {e}")),
         Some(Ok(list)) if list.iter().any(|w| w.result.is_none() && w.found.is_none()) => bad.push("\"was\" holds an old answer with neither \"result\" nor \"found\"".into()),
         _ => {}
+    }
+    if let Some(Err(e)) = o.get("asked").map(Vec::<Asked>::deserialize) {
+        bad.push(format!("\"asked\": {e}"));
     }
     if o.get("date").is_some_and(|v| !v.as_str().is_some_and(|d| Regex::new(r"^\d{4}-\d\d-\d\d$").expect("fixed pattern").is_match(d))) {
         bad.push("\"date\" must be YYYY-MM-DD".into());
@@ -628,6 +668,7 @@ pub fn answer(dir: &Path, id: &str, text: &str, by: By, voice_needs_tap: bool) -
             reply["cannot_be_undone"] = json!(true);
         }
         o.insert("reply".into(), reply);
+        keep_asked(o)?;
         o.shift_remove("aside"); // it is answered
         Ok(())
     })

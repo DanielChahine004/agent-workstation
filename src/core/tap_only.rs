@@ -13,7 +13,8 @@ const PATTERN: &str = concat!(
 );
 
 /// Who sent an answer.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum By {
     /// The user's tap in the page.
     Tap,

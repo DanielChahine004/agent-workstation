@@ -1041,3 +1041,33 @@ fn dry_run_validates_prints_and_writes_nothing() {
     assert_eq!(serde_json::from_slice::<Value>(&o.stdout).unwrap()["aside"]["when"], "the data arrives");
     assert_eq!(std::fs::read(d.join("plan/tree.jsonl")).unwrap(), before);
 }
+
+// ---------- answered questions stay
+
+#[test]
+fn an_answered_question_stays_in_the_record() {
+    use job::core::tap_only::By;
+    let d = repo("asked");
+    put_tree(&d, &[root(), child(json!({"wait": "Which way?", "options": ["left", "right"]}))]);
+    tree::answer(&d, "c", "left", By::Tap, false).unwrap();
+    good(&d, &["step", "set", "c", "--wait", "How far?", "--clear-reply"]);
+    tree::answer(&d, "c", "two", By::Voice, false).unwrap();
+    good(&d, &["step", "set", "c", "--clear-wait", "--clear-reply"]);
+    let one: Value = serde_json::from_str(&good(&d, &["step", "show", "c", "--json"])).unwrap();
+    assert!(one.get("wait").is_none() && one.get("reply").is_none(), "{one}");
+    let asked = one["asked"].as_array().unwrap_or_else(|| panic!("no history: {one}"));
+    assert_eq!(asked.len(), 2, "{one}");
+    assert_eq!((&asked[0]["question"], &asked[0]["options"], &asked[0]["text"], &asked[0]["by"]), (&json!("Which way?"), &json!(["left", "right"]), &json!("left"), &json!("tap")));
+    assert_eq!((&asked[1]["question"], &asked[1]["text"], &asked[1]["by"]), (&json!("How far?"), &json!("two"), &json!("voice")));
+    asked[0]["at"].as_str().unwrap().parse::<jiff::Timestamp>().unwrap();
+}
+
+#[test]
+fn a_reply_from_before_the_history_is_kept_when_cleared() {
+    let d = repo("asked-old");
+    let at = "2026-12-24T10:00:00+11:00";
+    put_tree(&d, &[root(), child(json!({"wait": "Old one?", "options": ["yes"], "reply": {"text": "yes", "at": at}}))]);
+    good(&d, &["step", "set", "c", "--clear-wait"]);
+    good(&d, &["step", "set", "c", "--clear-reply"]);
+    assert_eq!(lines(&d)[1]["asked"], json!([{"question": "Old one?", "options": ["yes"], "text": "yes", "at": at, "by": "tap"}]));
+}
