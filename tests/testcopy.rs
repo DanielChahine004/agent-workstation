@@ -166,11 +166,21 @@ fn the_copy_holds_the_five_things_and_stays_inside_its_folder() {
     assert_eq!((code, got["delivered"].clone()), (200, json!(true)), "{got}");
     let inbox = std::fs::read_to_string(dir.join(format!("state/agents/local/inbox/{sid}.jsonl"))).unwrap();
     assert!(inbox.contains("made-up message"), "{inbox}");
-    // what the fixture already has
+    // the made-up jobs: the six of make_fixture_state.py and the chains of MORE_JOBS in compat/testcopy.py
     let jobs = list(&s["jobs"]);
-    assert_eq!(jobs.len(), 6, "{jobs:?}");
-    assert_eq!(jobs.iter().filter(|j| j["state"] == "waiting").count(), 1);
-    assert!(jobs.iter().all(|j| !j["cwd"].as_str().unwrap_or("").starts_with(env!("CARGO_MANIFEST_DIR"))), "{jobs:?}");
+    let states: BTreeMap<&str, &str> = jobs.iter().map(|j| (j["id"].as_str().unwrap(), j["state"].as_str().unwrap())).collect();
+    assert_eq!(jobs.len(), states.len(), "a job is listed twice: {jobs:?}");
+    assert_eq!(states, BTreeMap::from([
+        ("0101-100000-aaa1", "done"), ("0101-100100-aaa2", "failed"), ("0101-100200-aaa3", "held"),
+        ("0101-100300-aaa4", "stopped"), ("0101-100400-aaa5", "done"), ("0101-100500-aaa6", "waiting"),
+        ("0102-100100-bbb2", "held"), ("0102-100200-bbb3", "failed"), ("0102-100300-bbb4", "held"), ("0102-100400-bbb5", "waiting"),
+    ]), "{jobs:?}");
+    // the one that ended days ago is not a listed job; it is under refs, because a held job waits for it
+    let refs: Vec<&str> = list(&s["refs"]).iter().map(|j| j["id"].as_str().unwrap()).collect();
+    assert_eq!(refs, ["0102-100000-bbb1"], "{}", s["refs"]);
+    // every job runs in the copy's own home, wherever the build folder is (it may lie inside the checkout, as on CI)
+    let home = dir.canonicalize().unwrap().join("home");
+    assert!(jobs.iter().chain(list(&s["refs"])).all(|j| Path::new(j["cwd"].as_str().unwrap()).starts_with(&home)), "{jobs:?}");
 
     // taps: answer the question, cancel the held job
     let id = open[0]["id"].as_str().unwrap();
