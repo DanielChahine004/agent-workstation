@@ -917,6 +917,9 @@ impl Agents {
         put("open_questions", json!(n_open));
         put("doing", json!(doing));
         put("asked", json!(s.asked));
+        if let Some(from) = &s.asked_from {
+            put("asked_from", json!(from));
+        }
         put("project_label", json!(self.places.project_label(top.as_deref())));
         put("summary", json!(summary));
         put("job_progress", json!(jp));
@@ -1304,6 +1307,13 @@ impl Agents {
             all.retain(|r| !own.contains(r["id"].as_str().unwrap_or(""))); // the dashboard's own delivery runs are not agents // fallback: a record with no id is not a delivery run
         }
         let coll = self.collisions(&recs, now);
+        // a sender known only by its id is shown by that session's name
+        let named: Vec<Option<String>> = all.iter().map(|r| r["asked_from"].as_str().map(|f| super::provider::sender_name(f, &all))).collect();
+        for (r, name) in all.iter_mut().zip(named) {
+            if let Some(name) = name {
+                r["asked_from"] = json!(name);
+            }
+        }
         g.out = Some((all, coll));
         self.meta.lock().expect("meta lock").known = g.sess.iter().map(|(k, _)| k.clone()).collect();
         g.repl_pub = Self::resolve_repl(g);

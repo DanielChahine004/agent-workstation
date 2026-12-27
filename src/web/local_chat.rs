@@ -4,7 +4,8 @@
 
 use super::http::Out;
 use super::{nudge, App};
-use crate::agents::{local_agent, provider, transcript};
+use crate::agents::provider::{self, from_peer, model_name, sender_name, unmarked, UNKNOWN_SENDER};
+use crate::agents::{local_agent, transcript};
 use crate::core::error::{Error, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -18,9 +19,6 @@ const SILENT_S: f64 = 30.0;
 const CLIP: usize = 4000;
 /// How long `end` waits to see the process gone.
 const END_WAIT: Duration = Duration::from_secs(5);
-/// The sender shown when no session is known by the id a message carries: a raw id is never shown.
-const UNKNOWN_SENDER: &str = "another session";
-
 /// What the session is doing.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum State {
@@ -143,48 +141,6 @@ fn lines(p: &Path) -> Result<Vec<String>> {
     let t = read(p)?;
     let end = t.rfind('\n').map_or(0, |i| i + 1); // fallback: no newline yet is no complete line
     Ok(t[..end].lines().filter(|l| !l.trim().is_empty()).map(String::from).collect())
-}
-
-/// The name of the session a sender field means: a session name as it is; an id, or the `session-<8 hex>` form of an unnamed
-/// Claude session, the name of the session with that id.
-fn sender_name(from: &str, agents: &[Value]) -> String {
-    let hex = |s: &str, n: usize| s.len() >= n && s.bytes().take(n).all(|c| c.is_ascii_hexdigit());
-    let prefix = match from.strip_prefix("session-") {
-        Some(p) if p.len() == 8 && hex(p, 8) => p,
-        _ if from.len() == 36 && hex(from, 8) && from.matches('-').count() == 4 => from,
-        _ => return from.to_string(),
-    };
-    agents
-        .iter()
-        .filter(|a| a["id"].as_str().is_some_and(|i| i.starts_with(prefix)))
-        .filter_map(|a| a["name"].as_str())
-        .find(|n| !n.is_empty() && !n.starts_with("session-"))
-        .unwrap_or(UNKNOWN_SENDER) // fallback: an id no listed session has, shown as words
-        .to_string()
-}
-
-/// A readable model name: the last part of its path or id, without `.gguf`. Nothing is invented.
-fn model_name(model: &str) -> String {
-    let m = model.strip_prefix(&format!("{}/", provider::LOCAL)).unwrap_or(model); // fallback: a registry entry's model has no provider prefix
-    let last = m.rsplit(['/', '\\']).next().unwrap_or(m); // fallback: rsplit always gives a part
-    last.strip_suffix(".gguf").unwrap_or(last).to_string() // fallback: a name with no such suffix is shown whole
-}
-
-/// A text without the dashboard's own first line.
-fn unmarked(text: &str) -> &str {
-    for mark in [nudge::SAY_PREFIX, super::connector::VOICE_PREFIX] {
-        if let Some(rest) = text.strip_prefix(mark).and_then(|r| r.strip_prefix('\n')) {
-            return rest;
-        }
-    }
-    text
-}
-
-/// `(sender, text)` of a user turn that is another agent's message (`provider::from_agent`).
-fn from_peer(text: &str) -> Option<(&str, &str)> {
-    let rest = text.strip_prefix("Message from the session \"")?;
-    let (from, rest) = rest.split_once("\" (an agent, not the user)")?;
-    Some((from, rest.split_once('\n')?.1))
 }
 
 fn clip(s: &str) -> String {

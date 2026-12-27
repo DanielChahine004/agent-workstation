@@ -113,6 +113,8 @@ impl Beat {
     }
 }
 
+/// A model file name that names no model.
+const PLAIN_MODEL: &str = "model";
 const BASH_LIMIT: Duration = Duration::from_secs(120);
 const READ_LIMIT: usize = 100_000;
 
@@ -416,12 +418,41 @@ fn turn(a: &Args, key: Option<&ApiKey>, state: &Path, s: &mut Session, messages:
     Err(Error::Other(format!("stopped after {} model calls without a final answer", a.max_steps)))
 }
 
+/// The one model the endpoint's `/models` lists; none when it lists none or several (which of them answers is then not known).
+fn reported_model(endpoint: &str, key: Option<&ApiKey>) -> Result<Option<String>> {
+    let url = format!("{}/models", endpoint.trim_end_matches('/'));
+    let mut req = ureq::get(&url).timeout(Duration::from_secs(10));
+    if let Some(k) = key {
+        req = req.set("Authorization", &format!("Bearer {}", k.0));
+    }
+    let t = match req.call() {
+        Ok(r) => r.into_string().map_err(|e| Error::Other(format!("{url}: cannot read the answer: {e}")))?,
+        // the body of an error is left out: it can quote the key
+        Err(ureq::Error::Status(c, _)) => return Err(Error::Other(format!("{url}: HTTP {c}"))),
+        Err(e) => return Err(Error::Other(format!("{url}: {e}"))),
+    };
+    let v: Value = serde_json::from_str(&t).map_err(|e| Error::Other(format!("{url}: the answer is not JSON: {e}")))?;
+    let list = v["data"].as_array().ok_or_else(|| Error::Other(format!("{url}: the answer has no model list")))?;
+    Ok(match list.as_slice() {
+        [one] => one["id"].as_str().map(String::from),
+        _ => None,
+    })
+}
+
 /// The loop. Ends after the first answer with `once`, else on SIGTERM (the registry entry then stays until the Map sees the pid gone).
 pub fn run(a: &Args, state: &Path) -> Result<()> {
     let key = ApiKey::from_env()?;
     let home = provider::local_home(state);
     let mut s = Session::create(&home, &a.name, &a.cwd)?;
-    s.reg["model"] = json!(a.model);
+    let reported = match provider::model_name(&a.model) == PLAIN_MODEL {
+        // the file's name says nothing: the endpoint may know the model's own
+        true => reported_model(&a.endpoint, key.as_ref()).unwrap_or_else(|e| { // fallback: the name is for reading only; said and counted
+            crate::core::fallback::used("endpoint model list", &e.to_string(), "the model file's name");
+            None
+        }),
+        false => None,
+    };
+    s.reg["model"] = json!(reported.as_deref().unwrap_or(&a.model)); // fallback: an endpoint that reports no other name leaves the one given
     s.write_registry()?;
     let _beat = Beat::start(&home, &s.sid)?;
     eprintln!("job agent: session {} ({}), model {} at {}", s.sid, a.name, a.model, a.endpoint);
@@ -483,8 +514,11 @@ mod tests {
                 }
                 let mut b = vec![0; len];
                 r.read_exact(&mut b).unwrap();
-                tx.send(serde_json::from_slice(&b).unwrap()).unwrap();
-                let body = json!({"choices": [{"message": a}], "usage": {"prompt_tokens": 100, "completion_tokens": 7}}).to_string();
+                tx.send(serde_json::from_slice(&b).unwrap_or(Value::Null)).unwrap();
+                let body = match a.get("data") {
+                    Some(_) => a.to_string(), // the model list
+                    None => json!({"choices": [{"message": a}], "usage": {"prompt_tokens": 100, "completion_tokens": 7}}).to_string(),
+                };
                 write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });
@@ -647,5 +681,26 @@ mod tests {
         assert!(e.contains("127.0.0.1:9/v1/chat/completions"), "{e}");
         let f = std::fs::read_dir(std::fs::read_dir(home.join("projects")).unwrap().next().unwrap().unwrap().path()).unwrap().next().unwrap().unwrap().path();
         assert!(std::fs::read_to_string(f).unwrap().contains("Failed: "));
+    }
+
+    #[test]
+    fn a_model_file_name_that_says_nothing_is_replaced_by_what_the_endpoint_reports() {
+        // (the endpoint's model list, the name the registry must hold)
+        for (n, (list, want)) in [(json!({"data": [{"id": "/srv/m/Qwen3-27B-Q4.gguf"}]}), "/srv/m/Qwen3-27B-Q4.gguf"),
+                                  (json!({"data": [{"id": "a"}, {"id": "b"}]}), "/srv/m/model.gguf")].into_iter().enumerate() {
+            let d = crate::core::testutil::scratch(&format!("local_agent_model_{n}"));
+            let (cwd, home) = (d.join("proj"), provider::local_home(&d));
+            std::fs::create_dir_all(&cwd).unwrap();
+            let (url, rx) = stub(vec![list, json!({"role": "assistant", "content": "ok"})]);
+            let a = Args { name: "m".into(), cwd, endpoint: url, model: "/srv/m/model.gguf".into(), task: "x".into(), once: false, max_steps: 1 };
+            let h2 = d.clone();
+            std::thread::spawn(move || run(&a, &h2)); // stays for messages: the registry entry stays to be read
+            rx.recv_timeout(Duration::from_secs(10)).expect("the model list is asked for");
+            let chat = rx.recv_timeout(Duration::from_secs(10)).expect("then the chat call");
+            assert_eq!(chat["model"], "/srv/m/model.gguf", "the call names the model as it was given");
+            let reg = std::fs::read_dir(home.join("sessions")).unwrap().next().unwrap().unwrap().path();
+            let v: Value = serde_json::from_str(&std::fs::read_to_string(reg).unwrap()).unwrap();
+            assert_eq!(v["model"], want);
+        }
     }
 }

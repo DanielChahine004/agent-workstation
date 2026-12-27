@@ -295,3 +295,34 @@ fn a_question_the_dashboard_does_not_list_is_not_answerable() {
     std::fs::write(&p, format!("{}{}", transcript(), line("assistant", "2026-12-20T10:00:13.000Z", ask))).unwrap();
     assert_eq!(fx.chat()["items"].as_array().unwrap().last().unwrap()["answerable"], false);
 }
+
+#[test]
+fn the_card_says_who_asked_and_shows_no_wrapper() {
+    if common::skip_without_systemd("the_card_says_who_asked_and_shows_no_wrapper") {
+        return;
+    }
+    let fx = Fx::new("lc_asked", "idle");
+    let p = fx.local.join(format!("projects/-srv-demo/{ME}.jsonl"));
+    let asked = |want: &str| -> Value {
+        let t0 = Instant::now();
+        loop {
+            let agents = fx.get("/api/status").1["agents"].clone();
+            let me = agents.as_array().unwrap().iter().find(|a| a["id"] == ME).expect("listed").clone();
+            if me["asked"] == want {
+                return me;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(30), "asked is {} from {}, not {want:?}", me["asked"], me["asked_from"]);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let add = |m: Value| {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+        f.write_all(line("user", &jiff::Timestamp::now().to_string(), m).as_bytes()).unwrap();
+    };
+    add(peer("session-92482d1d", "Please check the timeout in the runner now"));
+    let me = asked("Please check the timeout in the runner now");
+    assert_eq!(me["asked_from"], "Rust workstation rebuild", "{me}");
+    add(json!(format!("{SAY_PREFIX}\nRead the runner first and then tell me")));
+    let me = asked("Read the runner first and then tell me");
+    assert_eq!(me["asked_from"], Value::Null, "the user's own message has no other sender: {me}");
+}

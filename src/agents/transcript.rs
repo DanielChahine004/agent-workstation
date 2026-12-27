@@ -163,6 +163,8 @@ pub struct Sess {
     pub last_text: Option<String>,
     pub summary: String,
     pub asked: Option<String>,
+    /// The sender of `asked` when it is another agent's message: a session name, or the id it was sent under.
+    pub asked_from: Option<String>,
     pub last_asst_t: Option<f64>,
     pub wrote_1h: bool,
     pub events: VecDeque<Event>,
@@ -209,6 +211,7 @@ impl Sess {
             last_text: None,
             summary: String::new(),
             asked: None,
+            asked_from: None,
             last_asst_t: None,
             wrote_1h: false,
             events: VecDeque::new(),
@@ -428,10 +431,17 @@ impl Sess {
         let sub_file = self.is_sub_file(w);
         let flag = |k: &str| super::text::truthy(d.get(k));
         if !(sub_file || flag("isSidechain") || flag("isMeta") || flag("isCompactSummary")) {
-            if let Some(a) = first_prompt_line(&c) {
+            // the card shows the message itself: not the line a sender or the dashboard put above it
+            let prompt = prompt_text(&c);
+            let (from, line) = match prompt.as_deref().and_then(super::provider::from_peer) {
+                Some((from, body)) => (Some(from.to_string()), first_prompt_line(&Value::String(body.to_string()))),
+                None => (None, prompt.as_deref().and_then(|p| first_prompt_line(&Value::String(super::provider::unmarked(p).to_string())))),
+            };
+            if let Some(a) = line {
                 // a short reply says nothing about the task: keep the last substantive prompt
                 if a.split_whitespace().count() >= 6 || self.asked.is_none() {
                     self.asked = Some(a);
+                    self.asked_from = from;
                 }
             }
             if let Some(pt) = prompt_text(&c) {

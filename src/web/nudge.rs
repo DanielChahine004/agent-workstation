@@ -41,7 +41,7 @@ pub const NUDGE_TEXT_MAX: usize = 4000;
 const PREFIX_USER: &str = "Typed in the dashboard's Nudge box (normally by the user; the dashboard cannot prove who typed it):";
 const PREFIX_CLI: &str = "Sent with the job nudge command, by the user or an agent; not typed in the dashboard's Nudge box:";
 const ALL_PREFIX: &str = "Typed in the dashboard's box for every session (normally by the user; the dashboard cannot prove who typed it):";
-pub(super) const SAY_PREFIX: &str = "Typed in the dashboard's Chat box (normally by the user; the dashboard cannot prove who typed it):";
+pub(crate) const SAY_PREFIX: &str = "Typed in the dashboard's Chat box (normally by the user; the dashboard cannot prove who typed it):";
 /// The shortest time between two automatic nudges (50 min).
 pub const AUTO_GAP_S: f64 = 3000.0;
 /// A nudged session that has not answered after this is no longer watched.
