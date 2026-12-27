@@ -152,6 +152,13 @@ fn check_no_links(profile: &Path) -> Result<(), String> {
 /// Sets what every launch needs in `<profile>/Default/Preferences` (made if there is none): `protocol_handler.allowed_origin_protocol_pairs`
 /// is exactly `{ origin: { scheme: true } }` (every other pair is removed), and no password is offered or saved.
 pub fn prepare(profile: &Path, origin: &str, scheme: &str) -> Result<(), String> {
+    // the profile folder itself, as `wipe` tests it, before anything is made or written under it
+    // fallback: a folder that cannot be asked about (or is not there yet) is left to the calls below, which fail on it by name
+    if let Ok(m) = std::fs::symlink_metadata(profile) {
+        if is_link(&m) {
+            return Err("the profile could not be wiped: the profile folder is a link, not followed".into());
+        }
+    }
     check_no_links(profile)?;
     let dir = profile.join("Default");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
@@ -550,6 +557,26 @@ mod tests {
         assert!(check_handle(&std::fs::File::open(d.join("Default").join("Preferences")).unwrap()).is_ok());
         // names are random
         assert_ne!(temp_name("Preferences"), temp_name("Preferences"));
+    }
+
+    /// The profile folder itself a link (symlink, or junction on Windows) to a folder holding a marker `Default/Preferences`: `prepare` refuses
+    /// as `wipe` does, and the marker is unchanged.
+    #[test]
+    fn prepare_refuses_a_profile_folder_that_is_a_link() {
+        let outside = scratch("prep-outside");
+        mk(&outside, "Default/Preferences", r#"{"marker":"outside"}"#);
+        let at = scratch("prep-link").with_extension("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &at).unwrap();
+        #[cfg(windows)]
+        {
+            let o = std::process::Command::new("cmd").args(["/C", "mklink", "/J", at.to_str().unwrap(), outside.to_str().unwrap()]).output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+        }
+        let e = prepare(&at, "https://o.test", "f5-vpn").unwrap_err();
+        assert_eq!(e, wipe(&at).unwrap_err(), "the same words as wipe");
+        assert_eq!(std::fs::read_to_string(outside.join("Default").join("Preferences")).unwrap(), r#"{"marker":"outside"}"#);
+        assert_eq!(std::fs::read_dir(outside.join("Default")).unwrap().count(), 1, "nothing was made beside it");
     }
 
     #[test]
