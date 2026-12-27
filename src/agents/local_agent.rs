@@ -472,7 +472,7 @@ pub fn run(a: &Args, state: &Path) -> Result<()> {
         }
         if a.once {
             s.set_status("idle")?;
-            if r.is_ok() {
+            if r.is_ok() { // fallback: a failed run is not marked (it reads "Stopped"); its error is returned below
                 provider::mark_ended(&home, &s.sid)?;
             }
             s.end();
