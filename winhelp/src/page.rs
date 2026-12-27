@@ -232,12 +232,11 @@ pub fn record_page(entries: &[Entry]) -> String {
 <body><main>
 <a href="/winhelp/" class="back">← Back</a>
 <h1>Record</h1>
-<p class="sub">Windows helper {ver}: the last {n} entries, newest last (older ones are dropped). Times are your local time.</p>
+<p class="sub">Windows helper {ver}. Newest entry last; older ones are dropped. Times are your local time.</p>
 <section class="card"><ul class="rec">{rows}</ul></section>
 </main><script>{TIMES_JS}</script></body></html>
 "#,
         ver = esc(crate::VERSION),
-        n = entries.len(),
         rows = rows(entries),
     )
 }
