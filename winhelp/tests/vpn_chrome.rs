@@ -542,6 +542,107 @@ fn scenario_manual(port: u16, sc: &Scheme) {
     sc.end_clients();
 }
 
+/// R1: a portal that redirects to the sign-in page after 2 s never shows the tap text; the sign-in page's password text shows instead.
+fn scenario_redirect(port: u16, sc: &Scheme) {
+    sc.reset();
+    reports_clear();
+    let e = Env::manual("redir", port, &format!("http://127.0.0.1:{port}/tunnel.html?redir"));
+    let (code, out) = e.start();
+    assert_eq!(code, 0, "{out}");
+    let t = Instant::now();
+    let mut n = 0;
+    let mut last = String::new();
+    while t.elapsed() < Duration::from_secs(9) {
+        last = e.status();
+        n += 1;
+        assert!(!last.contains("tap the VPN buttons"), "the tap text came before the redirect: {last}");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(reports().iter().any(|x| x.starts_with("loaded=pw")), "the sign-in page was reached: {:?}", reports());
+    assert!(last.contains("\"state\":\"password_needed\"") && last.contains("a password is asked for"), "{last}");
+    assert!(!e.record().contains("VPN portal shown"), "{}", e.record());
+    println!("SCENARIO redirect: ok ({n} status reads in 9 s, none asked for taps; last: {last})");
+}
+
+/// Taps the middle of a stand-in button (css y given) in the view's picture.
+fn tap_at(v: &mut View, scale: f64, y: f64) {
+    v.send(&format!("{{\"tap\":[{},{}]}}", (160.0 * scale) as i64, (y * scale) as i64));
+}
+
+fn wait_record(e: &Env, needle: &str, secs: u64) {
+    let t = Instant::now();
+    while !e.record().contains(needle) {
+        assert!(t.elapsed() < Duration::from_secs(secs), "the record has no {needle:?} within {secs} s; reports {:?}; record:\n{}", reports(), e.record());
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn wait_report(prefix: &str, secs: u64) {
+    let t = Instant::now();
+    while !reports().iter().any(|x| x.starts_with(prefix)) {
+        assert!(t.elapsed() < Duration::from_secs(secs), "no report {prefix:?} within {secs} s: {:?}", reports());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// R2: a link with target=_blank to the portal's origin: the new tab is shown in the view and takes the taps; its button press starts the client.
+fn scenario_popup_allowed(port: u16, sc: &Scheme) {
+    sc.reset();
+    reports_clear();
+    let e = Env::manual("popok", port, &format!("http://127.0.0.1:{port}/tunnel.html?pop"));
+    let (code, out) = e.start();
+    assert_eq!(code, 0, "{out}");
+    e.wait_state(&["password_needed"], 90);
+    let mut v = e.view();
+    let frame = v.first_frame();
+    let vw: f64 = report_value("vw").expect("the page reported its width").parse().unwrap();
+    let scale = f64::from(field(&frame, "w")) / vw;
+    tap_at(&mut v, scale, 170.0); // the link
+    wait_record(&e, &format!("the view now shows http://127.0.0.1:{port}"), 30);
+    wait_report("loaded=manual", 10);
+    std::thread::sleep(Duration::from_millis(2000)); // the new tab's first picture
+    tap_at(&mut v, scale, 170.0); // its first button
+    wait_report("clicked1", 20);
+    std::thread::sleep(Duration::from_millis(1500));
+    tap_at(&mut v, scale, 230.0); // its second button
+    let mut kept = None;
+    let reason = v.until_closed(90, &mut kept);
+    assert_eq!(reason, "run_ended");
+    let s = e.wait_state(&["connected_client_started"], 120);
+    assert!(sc.opened().contains(&format!("{SCHEME}://vpn.test/?from=portal")), "the handler ran: {:?}", sc.opened());
+    wait_no_workers(60);
+    println!("SCENARIO popup_allowed: ok (the new tab on the portal's origin was shown, took the taps and started the client: {s})");
+    sc.end_clients();
+}
+
+/// R2: a link with target=_blank to another origin (127.0.0.2): the new tab is closed at once, the record says so, no input reaches it.
+fn scenario_popup_blocked(port: u16, sc: &Scheme) {
+    sc.reset();
+    reports_clear();
+        let e = Env::manual("popoff", port, &format!("http://127.0.0.1:{port}/tunnel.html?popoff"));
+    let (code, out) = e.start();
+    assert_eq!(code, 0, "{out}");
+    e.wait_state(&["password_needed"], 90);
+    let mut v = e.view();
+    let frame = v.first_frame();
+    let vw: f64 = report_value("vw").expect("the page reported its width").parse().unwrap();
+    let scale = f64::from(field(&frame, "w")) / vw;
+    tap_at(&mut v, scale, 170.0);
+    wait_record(&e, &format!("a new tab on http://127.0.0.2:{port} was closed"), 30);
+    // more taps where the other tab's buttons would be: they go to the first page, never to the closed tab
+    std::thread::sleep(Duration::from_millis(1500));
+    tap_at(&mut v, scale, 170.0);
+    std::thread::sleep(Duration::from_millis(2000));
+    let r = reports();
+    assert!(!r.iter().any(|x| x.starts_with("clicked")), "no input reached a new tab: {r:?}");
+    assert!(!e.record().contains("the view now shows"), "{}", e.record());
+    v.send("{\"close\":true}");
+    let mut kept = None;
+    let reason = v.until_closed(30, &mut kept);
+    assert_eq!(reason, "closed_by_user");
+    println!("SCENARIO popup_blocked: ok (a new tab on http://127.0.0.2:{port} was closed at once; no click reached it)");
+}
+
 fn scenario_other_origin(port: u16, sc: &Scheme) {
     sc.reset();
     reports_clear();
@@ -864,7 +965,7 @@ fn real_chrome_headless_plain_flow() {
     let port = serve();
     let key = format!(r"HKCU\Software\Classes\{SCHEME}");
     let sc = Scheme::register(&std::env::temp_dir().join(format!("winhelp-vpn-it-shared-{}", std::process::id())));
-    let all: [(&str, Scenario); 10] = [("full", scenario_full), ("manual", scenario_manual), ("password", scenario_password_view), ("other", scenario_other_origin), ("frame", scenario_frame_launch), ("junction", scenario_junction), ("kill", scenario_kill_worker), ("squat", scenario_squatter), ("probe", scenario_probes), ("nolog", scenario_nolog)];
+    let all: [(&str, Scenario); 13] = [("redirect", scenario_redirect), ("popup", scenario_popup_allowed), ("popoff", scenario_popup_blocked), ("full", scenario_full), ("manual", scenario_manual), ("password", scenario_password_view), ("other", scenario_other_origin), ("frame", scenario_frame_launch), ("junction", scenario_junction), ("kill", scenario_kill_worker), ("squat", scenario_squatter), ("probe", scenario_probes), ("nolog", scenario_nolog)];
     for (name, f) in all {
         if only.is_empty() || only == name {
             f(port, &sc);

@@ -21,6 +21,17 @@ if (m === 'off') {
   location.replace('http://127.0.0.2:' + location.port + '/tunnel.html?offsite');
 } else if (m === 'pw' || m === 'pwslow') {
   document.getElementById('login').hidden = false;
+} else if (m === 'redir') {
+  // a portal that hands the browser on to the sign-in page (another origin, localhost) 2 s after it showed: never "signed in" before that
+  setTimeout(() => location.replace('http://localhost:' + location.port + '/tunnel.html?pw'), 2000);
+} else if (m === 'pop' || m === 'popoff') {
+  // a link that opens a new tab, at css x 10..310, y 150..190: on the portal's origin (pop) or on another (popoff)
+  const a = document.createElement('a');
+  a.textContent = 'Open the VPN page in a new tab';
+  a.target = '_blank';
+  a.href = (m === 'pop' ? 'http://127.0.0.1:' : 'http://127.0.0.2:') + location.port + '/tunnel.html?' + (m === 'pop' ? 'manual' : 'plain');
+  a.style.cssText = 'position:fixed;left:10px;top:150px;width:300px;height:40px;font-size:20px;display:block';
+  document.body.append(a);
 } else if (m === 'probe') {
   // links to programs of Windows (S8): none of them may start anything. The page is not clicked on by anyone.
   const go = (u) => { rep('probe=' + encodeURIComponent(u)); location.href = u; };

@@ -752,7 +752,7 @@ impl VpnPlatform for WinVpn {
         let input = unsafe { std::fs::File::from_raw_handle(from_chrome_r.0 as *mut core::ffi::c_void) };
         std::mem::forget(from_chrome_r);
         let pid = proc.pid;
-        let browser = CdpBrowser::connect(Cdp::new(input, out, &cfg.scheme), proc, Duration::from_secs(left_secs))?;
+        let browser = CdpBrowser::connect(Cdp::new(input, out, &cfg.scheme), proc, Duration::from_secs(left_secs), cfg.origins())?;
         Ok((browser, pid))
     }
 

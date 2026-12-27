@@ -63,7 +63,7 @@ fn has_method(msg: &[u8], m: &str) -> bool {
 /// certificate errors), a frame that lives in another process, the live view's pictures, and, only when the message names the client's
 /// scheme, a requested navigation.
 fn wanted_event(msg: &[u8], prefixes: &[String]) -> bool {
-    if ["Page.frameNavigated", "Page.frameDetached", "Network.loadingFailed", "Target.attachedToTarget", "Page.screencastFrame"].iter().any(|m| has_method(msg, m)) {
+    if ["Page.frameNavigated", "Page.frameDetached", "Network.loadingFailed", "Target.attachedToTarget", "Page.screencastFrame", "Target.targetCreated", "Target.targetInfoChanged", "Target.targetDestroyed"].iter().any(|m| has_method(msg, m)) {
         return true;
     }
     has_method(msg, "Page.frameRequestedNavigation") && prefixes.iter().any(|p| msg.windows(p.len()).any(|w| w == p.as_bytes()))
@@ -120,11 +120,15 @@ pub struct Watch {
     attach: Vec<String>,
     shot: Option<Shot>,
     pub cert_error: bool,
+    /// Page targets (a new tab or a popup) created or changed since the last look: (target id, address), the newest of each id.
+    pages: VecDeque<(String, String)>,
+    /// Page targets that were destroyed since the last look.
+    gone: Vec<String>,
 }
 
 impl Watch {
     pub fn new(scheme: &str) -> Watch {
-        Watch { prefixes: vec![format!("{scheme}:")], doc_origin: String::new(), main_frame: String::new(), main_loader: String::new(), main_session: String::new(), frames: VecDeque::new(), asked: VecDeque::new(), attach: Vec::new(), shot: None, cert_error: false }
+        Watch { prefixes: vec![format!("{scheme}:")], doc_origin: String::new(), main_frame: String::new(), main_loader: String::new(), main_session: String::new(), frames: VecDeque::new(), asked: VecDeque::new(), attach: Vec::new(), shot: None, cert_error: false, pages: VecDeque::new(), gone: Vec::new() }
     }
 
     /// A frame in another process, seen when it was attached (its first document's origin).
@@ -187,6 +191,23 @@ impl Watch {
                             self.asked.pop_front();
                         }
                         self.asked.push_back(AskedAt { origin: self.frame_origin(&frame), frame, session: session.clone() });
+                    }
+                }
+            }
+            "Target.targetCreated" | "Target.targetInfoChanged" => {
+                let ti = p.and_then(|p| p.get("targetInfo"));
+                if let (Some(id), Some("page")) = (text(ti, "targetId"), text(ti, "type").as_deref()) {
+                    self.pages.retain(|x| x.0 != id);
+                    if self.pages.len() >= MAX_FRAMES {
+                        self.pages.pop_front();
+                    }
+                    self.pages.push_back((id, text(ti, "url").unwrap_or_default())); // fallback: a target with no address yet is shown as empty, and looked at again when it changes
+                }
+            }
+            "Target.targetDestroyed" => {
+                if let Some(id) = text(p, "targetId") {
+                    if self.gone.len() < MAX_FRAMES {
+                        self.gone.push(id);
                     }
                 }
             }
@@ -391,6 +412,13 @@ pub struct CdpBrowser<P: ChromeProc> {
     cdp: Cdp,
     proc: P,
     session: String,
+    /// The origins the live view may drive: the portal's and the sign-in sites'. Input goes to nothing else; a new tab on any other is closed.
+    allowed: Vec<String>,
+    /// The first page's target, and the page the view shows now (a new tab on an allowed origin takes over; its closing gives back the first).
+    home: String,
+    current: String,
+    /// Texts for the run's record (a new tab closed or taken over), taken by `Browser::notes`.
+    notes: Vec<String>,
     /// `CLOSE_WAIT`; a test shortens it.
     pub close_wait: Duration,
     /// `CALL_WAIT`; a test shortens it.
@@ -410,8 +438,8 @@ pub struct CdpBrowser<P: ChromeProc> {
 impl<P: ChromeProc> CdpBrowser<P> {
     /// Finds Chrome's first page, attaches to it, turns on its page and network events, denies downloads, and takes frames in other
     /// processes in (their navigation requests reach the watch). `left` is what is left of the run's time.
-    pub fn connect(cdp: Cdp, proc: P, left: Duration) -> Result<CdpBrowser<P>, String> {
-        let mut b = CdpBrowser { cdp, proc, session: String::new(), close_wait: CLOSE_WAIT, call_wait: CALL_WAIT, deadline: Instant::now() + left, lost: 0, last_out: None, view_gap: VIEW_GAP, scale: None, casting: false };
+    pub fn connect(cdp: Cdp, proc: P, left: Duration, allowed: Vec<String>) -> Result<CdpBrowser<P>, String> {
+        let mut b = CdpBrowser { cdp, proc, session: String::new(), allowed, home: String::new(), current: String::new(), notes: Vec::new(), close_wait: CLOSE_WAIT, call_wait: CALL_WAIT, deadline: Instant::now() + left, lost: 0, last_out: None, view_gap: VIEW_GAP, scale: None, casting: false };
         let start = Instant::now();
         let target = loop {
             let r = b.call_browser("Target.getTargets", Json::Obj(vec![]))?;
@@ -430,6 +458,10 @@ impl<P: ChromeProc> CdpBrowser<P> {
         let r = b.call_browser("Target.attachToTarget", Json::Obj(vec![("targetId".into(), Json::str(&target)), ("flatten".into(), Json::Bool(true))]))?;
         b.session = r.get("sessionId").and_then(Json::as_str).ok_or("Target.attachToTarget: the answer has no sessionId")?.to_string();
         b.cdp.watch.main_session = b.session.clone();
+        b.home = target.clone();
+        b.current = target;
+        // new tabs and popups are seen as they appear (their targets), not only the page's frames
+        b.call_browser("Target.setDiscoverTargets", Json::Obj(vec![("discover".into(), Json::Bool(true))]))?;
         // a page's download never lands in the user's Downloads folder
         b.call_browser("Browser.setDownloadBehavior", Json::Obj(vec![("behavior".into(), Json::str("deny"))]))?;
         b.call("Page.enable", Json::Obj(vec![]))?;
@@ -491,11 +523,18 @@ impl<P: ChromeProc> CdpBrowser<P> {
 
     /// The main frame's id and origin, as Chrome knows them.
     fn frame(&mut self) -> Result<(String, String), String> {
+        let (id, origin, _) = self.frame_info()?;
+        Ok((id, origin))
+    }
+
+    /// The main frame's id, origin and loader id (empty if Chrome gives none).
+    fn frame_info(&mut self) -> Result<(String, String, String), String> {
         let r = self.call("Page.getFrameTree", Json::Obj(vec![]))?;
         let f = r.get("frameTree").and_then(|t| t.get("frame")).ok_or("Page.getFrameTree: the answer has no frame")?;
         let id = f.get("id").and_then(Json::as_str).ok_or("Page.getFrameTree: the frame has no id")?.to_string();
         let origin = f.get("securityOrigin").and_then(Json::as_str).ok_or("Page.getFrameTree: the frame has no origin")?.to_string();
-        Ok((id, origin))
+        let loader = f.get("loaderId").and_then(Json::as_str).unwrap_or_default().to_string(); // fallback: a frame with no loader id has none to compare, shown as empty
+        Ok((id, origin, loader))
     }
 
     /// Runs a script in an isolated world of the main frame; it must give true or false. `None`: the page navigated between the world
@@ -535,15 +574,20 @@ impl<P: ChromeProc> CdpBrowser<P> {
     /// origin. False: the input is dropped.
     fn input_guard(&mut self, point: Option<(f64, f64)>) -> Result<bool, String> {
         self.digest()?;
+        // the document Chrome says is on the page must be on an allowed origin: a commit that landed since the caller's look is seen here
+        if !self.allowed.contains(&self.cdp.watch.doc_origin) {
+            return Ok(false);
+        }
         let before = self.cdp.watch.main_loader.clone();
+        let allowed = Json::Arr(self.allowed.iter().map(|o| Json::str(o)).collect()).write();
         let target = match point {
             Some((x, y)) => format!("document.elementFromPoint({x}, {y})"),
             None => "document.activeElement".to_string(),
         };
-        let body = format!("(() => {{ const e = {target}; if (!e || (e.localName !== 'iframe' && e.localName !== 'frame')) return true; let d = null; try {{ d = e.contentDocument; }} catch (x) {{}} return !!d; }})()");
+        let body = format!("(() => {{ if (!{allowed}.includes(location.origin)) return false; const e = {target}; if (!e || (e.localName !== 'iframe' && e.localName !== 'frame')) return true; let d = null; try {{ d = e.contentDocument; }} catch (x) {{}} return !!d; }})()");
         let ok = self.eval_bool(&body)?;
         self.digest()?;
-        Ok(ok == Some(true) && self.cdp.watch.main_loader == before)
+        Ok(ok == Some(true) && self.cdp.watch.main_loader == before && self.allowed.contains(&self.cdp.watch.doc_origin))
     }
 
     fn lose<T>(&mut self) -> Option<T> {
@@ -573,7 +617,71 @@ impl<P: ChromeProc> CdpBrowser<P> {
     /// Takes in what Chrome has sent: the events go to the watch in their order, and frames in other processes get their events turned on.
     fn digest(&mut self) -> Result<(), String> {
         self.cdp.pump()?;
-        self.enable_attached()
+        self.enable_attached()?;
+        self.tabs()
+    }
+
+    /// New tabs and popups, as Chrome's target events told them: one on an allowed origin takes over the view and its input; one on any
+    /// other origin is closed at once (it is never attached, so no picture of it is sent and no input reaches it). One with no address yet
+    /// is looked at again when its address comes. When the tab that was taken over is gone, the first page is shown again.
+    fn tabs(&mut self) -> Result<(), String> {
+        while let Some((id, url)) = self.cdp.watch.pages.pop_front() {
+            if id == self.home || id == self.current || url.is_empty() || url == "about:blank" {
+                continue;
+            }
+            let o = origin_of(&url);
+            if self.allowed.contains(&o) {
+                self.adopt(&id, &o)?;
+            } else {
+                let shown = if o.is_empty() { "an address with no origin".to_string() } else { o };
+                match self.call_browser("Target.closeTarget", Json::Obj(vec![("targetId".into(), Json::str(&id))])) {
+                    Ok(_) => self.notes.push(format!("a new tab on {shown} was closed")),
+                    // fallback: a tab that changed under the close is said in the record, not a failure of the run
+                    Err(e) if is_lost(&e) => self.notes.push(format!("a new tab on {shown} could not be closed: it changed")),
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        let gone = std::mem::take(&mut self.cdp.watch.gone);
+        if self.current != self.home && gone.contains(&self.current) {
+            let home = self.home.clone();
+            self.adopt(&home, "the first page")?;
+        }
+        Ok(())
+    }
+
+    /// Makes a page target the one the view shows and drives.
+    fn adopt(&mut self, target: &str, what: &str) -> Result<(), String> {
+        let casting = self.casting;
+        if casting {
+            // fallback: the tab being left may be gone already; its pictures stop with it
+            if self.call("Page.stopScreencast", Json::Obj(vec![])).is_err() {
+                self.lost += 1;
+            }
+        }
+        let r = self.call_browser("Target.attachToTarget", Json::Obj(vec![("targetId".into(), Json::str(target)), ("flatten".into(), Json::Bool(true))]))?;
+        let session = r.get("sessionId").and_then(Json::as_str).ok_or("Target.attachToTarget: the answer has no sessionId")?.to_string();
+        self.session = session.clone();
+        self.current = target.to_string();
+        let w = &mut self.cdp.watch;
+        w.main_session = session.clone();
+        w.frames.clear();
+        w.attach.clear();
+        w.shot = None;
+        self.scale = None;
+        self.call("Page.enable", Json::Obj(vec![]))?;
+        self.call("Network.enable", Json::Obj(vec![]))?;
+        self.auto_attach(&session)?;
+        let (id, origin, loader) = self.frame_info()?;
+        let w = &mut self.cdp.watch;
+        w.main_frame = id;
+        w.doc_origin = origin;
+        w.main_loader = loader;
+        self.notes.push(format!("the view now shows {what}"));
+        if casting {
+            self.screencast_start()?;
+        }
+        Ok(())
     }
 }
 
@@ -636,6 +744,11 @@ impl<P: ChromeProc> Browser for CdpBrowser<P> {
     fn security_fault(&mut self) -> Result<bool, String> {
         self.digest()?;
         Ok(self.cdp.watch.cert_error)
+    }
+
+    fn notes(&mut self) -> Result<Vec<String>, String> {
+        self.digest()?;
+        Ok(std::mem::take(&mut self.notes))
     }
 
     fn forget_asked(&mut self) -> Result<(), String> {
@@ -984,7 +1097,7 @@ pub mod tests {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let alive = Arc::new(Mutex::new(true));
         let (cdp, proc) = fake_chrome(page.clone(), asked.clone(), alive.clone());
-        (CdpBrowser::connect(cdp, proc, Duration::from_secs(300)).unwrap(), asked, alive, page)
+        (CdpBrowser::connect(cdp, proc, Duration::from_secs(300), vec![ORIGIN.to_string()]).unwrap(), asked, alive, page)
     }
 
     const ORIGIN: &str = "https://portal.test";
@@ -1377,6 +1490,56 @@ pub mod tests {
         w.event(&ev("Target.attachedToTarget", Json::Obj(vec![("sessionId".into(), Json::str("S9")), ("targetInfo".into(), ti)]), "S1"));
         w.event(&requested(LINK, "KID", "S9"));
         assert_eq!(w.asked.pop_front().unwrap().origin, "http://127.0.0.2:8080");
+    }
+
+    fn target_event(method: &str, id: &str, url: &str) -> Json {
+        Json::Obj(vec![("method".into(), Json::str(method)), ("params".into(), Json::Obj(vec![("targetInfo".into(), Json::Obj(vec![("type".into(), Json::str("page")), ("targetId".into(), Json::str(id)), ("url".into(), Json::str(url))]))]))])
+    }
+
+    /// R3: a commit that landed after the caller's look, on an origin not allowed, drops the input in the guard's own step.
+    #[test]
+    fn an_off_list_commit_between_the_look_and_the_guard_drops_the_input() {
+        let mut p = FakePage::new(false, &[]);
+        p.device = (390, 800);
+        let (mut b, asked, _, _) = rig(p);
+        b.screencast_start().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        b.screencast_frame().unwrap().unwrap();
+        // the commit is in the watch before the guard starts: the loader id the guard reads first is already the new one
+        let mut f = vec![("id".into(), Json::str("MAIN")), ("securityOrigin".into(), Json::str("http://127.0.0.2:9")), ("url".into(), Json::str("http://127.0.0.2:9/")), ("loaderId".into(), Json::str("L9"))];
+        f.shrink_to_fit();
+        b.cdp.watch.event(&ev("Page.frameNavigated", Json::Obj(vec![("frame".into(), Json::Obj(f))]), "S1"));
+        assert!(b.tap(10, 10).unwrap_err().contains("dropped"));
+        assert!(b.insert_text("x").unwrap_err().contains("dropped"));
+        assert!(b.key(Key::Enter).unwrap_err().contains("dropped"));
+        assert!(!asked.lock().unwrap().iter().any(|x| x.starts_with("Input.")), "nothing reached the page");
+    }
+
+    /// R2: a new tab on another origin is closed at once and never attached (no picture, no input); one on an allowed origin takes over;
+    /// its closing gives the first page back.
+    #[test]
+    fn a_new_tab_on_another_origin_is_closed_and_one_on_an_allowed_origin_is_shown() {
+        let (mut b, asked, _, _) = rig(FakePage::new(false, &[]));
+        // not yet navigated: left alone, looked at again when it has an address
+        b.cdp.watch.event(&target_event("Target.targetCreated", "P2", "about:blank"));
+        assert!(b.notes().unwrap().is_empty());
+        b.cdp.watch.event(&target_event("Target.targetInfoChanged", "P2", "http://127.0.0.2:9/x"));
+        assert_eq!(b.notes().unwrap(), ["a new tab on http://127.0.0.2:9 was closed"]);
+        {
+            let a = asked.lock().unwrap();
+            assert!(a.iter().any(|x| x.starts_with("Target.closeTarget") && x.contains("P2")), "{a:?}");
+            assert!(!a.iter().any(|x| x.starts_with("Target.attachToTarget") && x.contains("P2")), "a closed tab was attached");
+        }
+        // an allowed origin: attached, and the view shows it
+        b.cdp.watch.event(&target_event("Target.targetCreated", "P3", "https://portal.test/vpn"));
+        let n = b.notes().unwrap();
+        assert_eq!(n, ["the view now shows https://portal.test"], "{n:?}");
+        assert!(asked.lock().unwrap().iter().any(|x| x.starts_with("Target.attachToTarget") && x.contains("P3")));
+        assert_eq!(b.current, "P3");
+        // it goes: the first page again
+        b.cdp.watch.event(&Json::Obj(vec![("method".into(), Json::str("Target.targetDestroyed")), ("params".into(), Json::Obj(vec![("targetId".into(), Json::str("P3"))]))]));
+        b.notes().unwrap();
+        assert_eq!(b.current, b.home);
     }
 
     #[test]

@@ -42,6 +42,9 @@ const LOCK_RETRY_STEP_MS: u64 = 100;
 pub const RUN_LIMIT: u64 = OKTA_WAIT + if MANUAL_WAIT > 2 * STEP_WAIT + CLIENT_WAIT { MANUAL_WAIT } else { 2 * STEP_WAIT + CLIENT_WAIT } + 60;
 /// Seconds, in manual mode (no button names), from the portal's page showing, that the run waits for the user's own taps to start the client.
 pub const MANUAL_WAIT: u64 = 600;
+/// Seconds the main frame must stay on the portal, with no password field, before manual mode says "Signed in" (a page that is about to
+/// redirect to sign-in is not yet signed in).
+pub const MANUAL_SETTLE: u64 = 3;
 /// Lost script contexts (the page navigated under a look or a press) a run may have; more ends it as failed.
 pub const MAX_LOST: u32 = 20;
 /// Seconds the worker waits for `vpn start` to let go of the run lock.
@@ -64,7 +67,7 @@ pub const LOCAL_PAGES: bool = cfg!(any(test, feature = "test-pages"));
 /// What the state tells the user when a password is asked for.
 pub const PASSWORD_DO: &str = "a password is asked for: open the live view to type it (never typed by the helper)";
 /// What the state tells the user at the portal in manual mode (no button names in `vpn.toml`).
-pub const MANUAL_DO: &str = "Signed in: tap the VPN buttons on the UTS page in the live view";
+pub const MANUAL_DO: &str = "Signed in: tap the VPN buttons on the VPN page in the live view";
 /// What the state tells the user while the phone's approval is awaited.
 pub const APPROVAL_DO: &str = "approve the sign-in on your phone";
 
@@ -303,6 +306,11 @@ impl Config {
         let mut v: Vec<String> = [self.portal_url.as_str(), self.portal_origin.as_str()].into_iter().chain(self.signin_origins.iter().map(String::as_str)).map(host_of_url).collect();
         v.retain(|h| !h.is_empty());
         v
+    }
+
+    /// The origins the live view may drive: the portal's and the sign-in sites'.
+    pub fn origins(&self) -> Vec<String> {
+        std::iter::once(self.portal_origin.clone()).chain(self.signin_origins.iter().cloned()).collect()
     }
 
     pub fn place(&self, origin: &str) -> Place {
@@ -578,6 +586,8 @@ pub trait Browser {
     fn lost_contexts(&self) -> u32;
     /// Whether a certificate error was seen on any load.
     fn security_fault(&mut self) -> Result<bool, String>;
+    /// Texts for the record about what happened to the browser's tabs since the last call (a new tab was closed or taken over).
+    fn notes(&mut self) -> Result<Vec<String>, String>;
     /// Drops the requests for the client's scheme seen so far.
     fn forget_asked(&mut self) -> Result<(), String>;
     /// The oldest request for the client's scheme not yet taken (a frame, or the page, was navigated to it), with the origin of the document
@@ -1290,6 +1300,9 @@ impl<V: VpnPlatform> Run<'_, V> {
     fn look<B: Browser>(&mut self, b: &mut B) -> Result<crate::vpn::PageLook, Fail> {
         let step = self.step;
         let fail = |e: String| Fail::at(step, e);
+        for n in b.notes().map_err(fail)? {
+            self.say(&n).map_err(fail)?;
+        }
         if b.security_fault().map_err(fail)? {
             return Err(Fail::at(step, "a certificate error stopped the run"));
         }
@@ -1396,38 +1409,78 @@ impl<V: VpnPlatform> Run<'_, V> {
 
         self.base = State::WaitingForApproval;
         self.enter(Step::Client, "waiting for the VPN client to start").map_err(io(Step::Client))?;
-        self.watch_client(b, pressed_at, CLIENT_WAIT)
+        self.watch_client(b, pressed_at, CLIENT_WAIT, false).map(|_| ())
     }
 
-    /// Manual mode: the helper presses nothing. Once the portal's page shows (after any sign-in) the state asks the user to tap the VPN
-    /// buttons in the live view (state `password_needed`, step `portal`, `MANUAL_DO`), the view stays open, and the client's process
-    /// is watched for up to `MANUAL_WAIT` s.
+    /// Manual mode: the helper presses nothing. Once the main frame has stayed on the portal for `MANUAL_SETTLE` s with no password field
+    /// (after any sign-in) the state asks the user to tap the VPN buttons in the live view (state `password_needed`, step `portal`,
+    /// `MANUAL_DO`), the view stays open, and the client's process is watched for up to `MANUAL_WAIT` s. If the page then moves to a
+    /// sign-in site or asks for a password, the run goes back to waiting and the `MANUAL_WAIT` clock starts again at the next settle.
     fn drive_manual<B: Browser>(&mut self, b: &mut B) -> Result<(), Fail> {
         let io = |step: Step| move |e: String| Fail::at(step, e);
         self.enter(Step::Portal, "waiting for the VPN page, to be tapped by the user").map_err(io(Step::Portal))?;
-        self.wait_for(b, OKTA_WAIT, "the VPN page", |b, _| b.page_look().map(|l| !l.password))?;
-        self.base = State::PasswordNeeded;
-        b.forget_asked().map_err(io(Step::Portal))?;
-        let shown_at = self.v.wall();
-        self.put_base().map_err(io(Step::Portal))?;
-        self.say("VPN portal shown: the user taps the buttons in the live view").map_err(io(Step::Portal))?;
-        self.watch_client(b, shown_at, MANUAL_WAIT)
+        loop {
+            self.settle_on_portal(b)?;
+            self.base = State::PasswordNeeded;
+            b.forget_asked().map_err(io(Step::Portal))?;
+            let shown_at = self.v.wall();
+            self.put_base().map_err(io(Step::Portal))?;
+            self.say("VPN portal shown: the user taps the buttons in the live view").map_err(io(Step::Portal))?;
+            if self.watch_client(b, shown_at, MANUAL_WAIT, true)? {
+                return Ok(());
+            }
+            self.base = State::Running;
+            self.put_base().map_err(io(Step::Portal))?;
+            self.say("VPN page left the portal: waiting for it again").map_err(io(Step::Portal))?;
+        }
+    }
+
+    /// Waits until the main frame has been on the portal's origin, with no password field, for `MANUAL_SETTLE` s without a break.
+    fn settle_on_portal<B: Browser>(&mut self, b: &mut B) -> Result<(), Fail> {
+        let step = self.step;
+        let began = self.v.mono();
+        let mut since: Option<Mono> = None;
+        let mut password_seen = false;
+        loop {
+            let look = self.look(b)?;
+            password_seen |= self.signing_in;
+            if self.cfg.place(&look.origin) == Place::Portal && !look.password {
+                let s = *since.get_or_insert(self.v.mono());
+                if self.v.mono().secs_after(s) >= MANUAL_SETTLE {
+                    return Ok(());
+                }
+            } else {
+                since = None;
+            }
+            self.check_lost(b)?;
+            if !password_seen && self.v.mono().secs_after(began) >= OKTA_WAIT {
+                return Err(Fail::at(step, format!("timed out after {OKTA_WAIT} s waiting for the VPN page")));
+            }
+            if self.left_secs() == 0 {
+                return Err(Fail::at(step, format!("the whole run took longer than {} s", self.limit)));
+            }
+            self.nap(b, POLL_MS);
+        }
     }
 
     /// From the second button: watches up to `CLIENT_WAIT` s for the client's process (by name, started at or after the button).
     /// A request for the client's scheme with no process after `ASKED_SECS` s is Chrome's own box (state `chrome_asked`).
-    fn watch_client<B: Browser>(&mut self, b: &mut B, pressed_at: UnixSecs, wait: u64) -> Result<(), Fail> {
+    /// Gives true when the client started. In manual mode (`manual`) it gives false when the page leaves the portal or asks for a password.
+    fn watch_client<B: Browser>(&mut self, b: &mut B, pressed_at: UnixSecs, wait: u64, manual: bool) -> Result<bool, Fail> {
         let began = self.v.mono();
         let mut first_asked: Option<(Mono, String)> = None;
         loop {
-            self.look(b)?;
+            let look = self.look(b)?;
+            if manual && (self.cfg.place(&look.origin) != Place::Portal || look.password) {
+                return Ok(false);
+            }
             if let Some(a) = b.asked().map_err(|e| Fail::at(Step::Client, e))? {
                 if first_asked.is_none() {
                     first_asked = Some((self.v.mono(), a.origin));
                 }
             }
             if self.v.client_started_since(&self.cfg.client_exe.clone(), pressed_at).map_err(|e| Fail::at(Step::Client, e))? {
-                return Ok(());
+                return Ok(true);
             }
             if let Some((at, origin)) = &first_asked {
                 // headless Chrome's own box cannot be pressed by anyone: the run ends and Chrome is closed
@@ -1820,6 +1873,11 @@ mod tests {
         keys: Vec<Key>,
         stops: u32,
         starts: u32,
+        /// Texts the browser has for the record (a new tab closed).
+        notes: Vec<String>,
+        /// With a probe folder: the seconds at which a look found the state asking the user to tap (manual mode).
+        tap_text_at: Vec<u64>,
+        probe_dir: Option<Dirs>,
     }
 
     impl Default for Page {
@@ -1854,6 +1912,9 @@ mod tests {
                 keys: Vec::new(),
                 stops: 0,
                 starts: 0,
+                notes: Vec::new(),
+                tap_text_at: Vec::new(),
+                probe_dir: None,
             }
         }
     }
@@ -1895,6 +1956,13 @@ mod tests {
             Ok(())
         }
         fn page_look(&mut self) -> Result<PageLook, String> {
+            let dir = self.page.borrow().probe_dir.clone();
+            if let Some(d) = dir {
+                if read_state(&d).unwrap().is_some_and(|s| s.state == State::PasswordNeeded && s.do_.as_deref() == Some(MANUAL_DO)) {
+                    let t = self.t.get();
+                    self.page.borrow_mut().tap_text_at.push(t);
+                }
+            }
             if self.looks_lost() {
                 return Ok(PageLook { origin: self.origin(), password: false });
             }
@@ -1942,6 +2010,9 @@ mod tests {
         }
         fn security_fault(&mut self) -> Result<bool, String> {
             Ok(self.page.borrow().cert_error_at.is_some_and(|a| self.t.get() >= a))
+        }
+        fn notes(&mut self) -> Result<Vec<String>, String> {
+            Ok(std::mem::take(&mut self.page.borrow_mut().notes))
         }
         fn forget_asked(&mut self) -> Result<(), String> {
             self.page.borrow_mut().asked_given = false;
@@ -3844,5 +3915,65 @@ mod tests {
         assert!(s.error.unwrap().contains("within 600 s"));
         assert!(f.page.borrow().press_calls.is_empty());
         assert_eq!(closed_reason(&f.chan.borrow().sent).as_deref(), Some("run_ended"));
+    }
+
+    // ---- section 9: R1 no false "Signed in", R2 notes about tabs ----
+
+    fn manual_fake(name: &str) -> (Dirs, Fake) {
+        let d = scratch(name);
+        std::fs::write(d.root.join("vpn.toml"), MANUAL_CFG).unwrap();
+        let f = Fake::new();
+        f.page.borrow_mut().probe_dir = Some(d.clone());
+        (d, f)
+    }
+
+    /// R1: a portal page with no password field for 2 s and then a password page is not "signed in": the tap text comes only after the
+    /// page has stayed on the portal, with no password, for `MANUAL_SETTLE` s.
+    #[test]
+    fn manual_mode_says_signed_in_only_after_the_portal_has_stayed_three_seconds() {
+        let (d, mut f) = manual_fake("manual-settle");
+        {
+            let mut p = f.page.borrow_mut();
+            p.password_at = Some(2); // the portal shows for 2 s, then asks for a password until 20
+            p.password_until = Some(20);
+        }
+        f.client = Some(("f5vpn.exe".into(), 120));
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 0);
+        let at = f.page.borrow().tap_text_at.clone();
+        let first = at.iter().min().copied().expect("the tap text was shown");
+        assert!(first >= 20 + MANUAL_SETTLE, "the tap text came at second {first}, before the portal had stayed {MANUAL_SETTLE} s: {at:?}");
+    }
+
+    /// R1: the page moves to a sign-in site after the tap text: back to waiting (the 600 s clock is gone; the 300 s wait for the page runs).
+    #[test]
+    fn manual_mode_goes_back_to_waiting_when_the_page_moves_to_sign_in() {
+        let (d, mut f) = manual_fake("manual-moves");
+        {
+            let p = &mut *f.page.borrow_mut();
+            p.moves_to = Some((40, SIGNIN.into()));
+        }
+        f.client = None;
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        assert_eq!(worker(&mut f, &d), 5);
+        let s = read_state(&d).unwrap().unwrap();
+        assert_eq!(s.state, State::Failed);
+        let e = s.error.unwrap();
+        assert!(e.contains("timed out after 300 s waiting for the VPN page"), "{e}");
+        let at = f.page.borrow().tap_text_at.clone();
+        assert!(!at.is_empty() && at.iter().all(|t| *t < 41), "the tap text was shown while on the portal only: {at:?}");
+        assert!(texts(&d).iter().any(|t| t.contains("left the portal")), "{:?}", texts(&d));
+        assert!(f.page.borrow().press_calls.is_empty());
+    }
+
+    /// R2: what the browser says about its tabs reaches the record.
+    #[test]
+    fn a_new_tab_closed_by_the_browser_is_in_the_record() {
+        let d = scratch("tab-note");
+        let mut f = Fake::new();
+        f.page.borrow_mut().notes = vec!["a new tab on http://127.0.0.2:9 was closed".into()];
+        assert_eq!(do_start(&mut f, &d).code, 0);
+        worker(&mut f, &d);
+        assert!(texts(&d).iter().any(|t| t == "a new tab on http://127.0.0.2:9 was closed"), "{:?}", texts(&d));
     }
 }
