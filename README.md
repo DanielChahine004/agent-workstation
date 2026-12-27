@@ -138,6 +138,8 @@ target/release/job install          # same as the installer, with this binary
 ```
 Settings: `~/.config/job/config.toml` (or the file `JOB_CONFIG` names). Each key below also has an environment variable, which wins. An unknown key is an error. Lists are comma separated in the environment (folder lists: `:`).
 
+A fallback (a substitute for a step that could not be done) is named on stderr. A command prints the first of each kind and, at its end, the number of the others; `JOB_FALLBACK_ALL=1` prints every one, as `serve`, `memguard` and `mcp` always do.
+
 <details><summary>All keys and tables</summary>
 
 | Key | Environment | Default | Effect |

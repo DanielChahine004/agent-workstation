@@ -453,6 +453,7 @@ pub fn show_unbuilt() -> bool {
         Ok(c) => c.python_cli.is_some(),
         Err(e) => {
             eprintln!("job: {e}");
+            crate::core::fallback::flush();
             std::process::exit(1);
         }
     })

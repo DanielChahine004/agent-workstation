@@ -74,7 +74,10 @@ pub fn main() -> ExitCode {
         }
         _ => {}
     }
-    match run(&args) {
+    // The servers' stderr is their log and keeps a line per fallback; `JOB_FALLBACK_ALL=1` asks the same of any command.
+    let every_line = matches!(args[0].as_str(), "serve" | "memguard" | "mcp") || std::env::var("JOB_FALLBACK_ALL").is_ok_and(|v| v == "1");
+    let summed = (!every_line).then(crate::core::fallback::sum_repeats);
+    let code = match run(&args) {
         Ok(code) => exit(code),
         Err(Fail::Code(c)) => exit(c),
         Err(Fail::Msg(m)) => {
@@ -85,7 +88,9 @@ pub fn main() -> ExitCode {
             eprintln!("job: {e}");
             ExitCode::from(1)
         }
-    }
+    };
+    drop(summed);
+    code
 }
 
 fn exit(code: i32) -> ExitCode {
@@ -106,6 +111,7 @@ fn quiet_broken_pipe() {
     std::panic::set_hook(Box::new(move |info| {
         let msg = info.to_string();
         if (msg.contains("Broken pipe") || msg.contains("os error 32")) && !RUNNER.load(std::sync::atomic::Ordering::SeqCst) {
+            crate::core::fallback::flush();
             std::process::exit(0);
         }
         prev(info);
@@ -126,6 +132,8 @@ fn python_cli(cmd: &str, args: &[String]) -> Res<i32> {
         return Err(Fail::Msg("job: the config key `python_cli` (JOB_PYTHON_CLI) is empty".into()));
     };
     crate::core::fallback::used("python CLI", format!("`job {cmd}` is not built in the Rust tool"), &format!("the Python CLI `{line}` (config key python_cli)"));
+    // exec replaces this process, so no later point can print the held repeats
+    crate::core::fallback::flush();
     let err = std::process::Command::new(exe).args(lead).args(args).env("JOBS_STATE", ctx.state.dir()).exec();
     Err(Fail::Msg(format!("job: cannot run the Python CLI `{line}` (config key python_cli) for `{cmd}`: {err}")))
 }
