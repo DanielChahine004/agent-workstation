@@ -7,7 +7,8 @@ ended. After it, the browser's profile and everything the server wrote are searc
     vpnview_smoke.py --job PATH_TO_JOB_BINARY --serve      # leave it running for a look or a review; prints how to open it
 
 The server has its own scratch folder; the Windows Python, the Reconnect helper and the view helper (tests/fixtures/
-vpn_view_standin.py) are stand-ins, and a small proxy stands for `tailscale serve`: it adds the header that names the tailnet user.
+vpn_view_standin.py) are stand-ins, the push add-on (it delivers the phone's alert, and has a script
+and a worker) is installed as shipped, and a small proxy stands for `tailscale serve`: it adds the header that names the tailnet user.
 Never a real VPN, never a real Windows program.
 """
 import argparse, base64, http.client, json, os, shutil, subprocess, sys, tempfile, threading, time
@@ -22,6 +23,7 @@ HOST = "phone.example.ts.net"
 MARK = "zqTYPED5208zq"          # what the test types
 ASKED = "Chrome asked before opening the VPN client; the link came from https://vpn.example.org. Nothing was opened."
 PIC = b"FRAMEmarker8264"        # a comment inside the picture
+PUSH = Path(__file__).resolve().parents[2] / "apps" / "push"
 STANDIN = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "vpn_view_standin.py"
 SIGNIN = """<body style="margin:0;font:28px sans-serif;background:#eef;text-align:center">
 <div style="margin:60px 30px;padding:30px;background:#fff;border-radius:16px"><h2>Example sign-in (made up)</h2>
@@ -92,7 +94,10 @@ class Server:
             f'win_python = "{d}/python.exe"\nmachines_file = "{d}/machines.toml"\ncluster_nodes = ["node1"]\n[vpn]\nprocess = "tunnel"\n'
             f'reconnect_cmd = "{d}/helper.exe"\nreconnect_token_file = "{d}/token"\nview_cmd = "{d}/view.exe"\nview_host = "{self.host}"\nview_login = "someone@example.org"\nview_devices = ["100.64.0.7"]\n')
         env = dict(os.environ, HOME=str(d / "home"), JOBS_STATE=str(d / "state"), JOB_CONFIG=str(d / "config.toml"), JOBRS_TEST_UNITS="1",
-                   JOBRS_TEST_OUTSIDE="vpn", JOB_APPS_DIR=str(d / "apps"), JOB_BACKUPS=str(d / "backups"), PATH=f"{d}/bin:/usr/bin:/bin", TZ="UTC")
+                   JOBRS_TEST_OUTSIDE="vpn", JOB_APPS_DIR=str(d / "apps"), JOB_BACKUPS=str(d / "backups"), PATH=f"{d}/bin:/usr/bin:/bin", TZ="UTC",
+                   JOB_BACKEND="posix")
+        shutil.copytree(PUSH, d / "apps" / "push")
+        subprocess.run([job, "_push", "init", "--state", str(d / "state/apps-data/push"), "--sub", "https://dash.example.org"], env=env, check=True, capture_output=True)
         self.log = open(d / "state" / "serve.stderr", "w")
         self.srv = subprocess.Popen([job, "serve", "--port", "0"], env=env, stdout=subprocess.PIPE, stderr=self.log, text=True)
         self.port = int(self.srv.stdout.readline().strip().rsplit(":", 1)[1])
@@ -183,6 +188,7 @@ def check(pw, job: str, tmp: Path, shots: str | None) -> tuple[list[str], list[s
         pg.goto(s.url + "/#vpn", wait_until="load")
         button = pg.locator("#cl-map [data-vpnview]")
         button.wait_for(timeout=60000)
+        pg.locator('script[data-addon="push"][integrity]').wait_for(state="attached", timeout=60000)
         pg.evaluate("navigator.serviceWorker.ready.then(() => 1)")
         pg.wait_for_timeout(2500)
         if sent:
@@ -246,7 +252,7 @@ def check(pw, job: str, tmp: Path, shots: str | None) -> tuple[list[str], list[s
         (s.d / "apps" / "late" / "inject.js").write_text("window.__late = true;")
         (s.d / "apps" / "late" / "app.toml").write_text("name = 'Late'\nicon = 'doc'\ngroup = 'G'\nnote = 'n'\ninject = 'inject.js'\n")
         pg.wait_for_timeout(23000)   # the page reads the add-on list every 20 s
-        if not (pg.evaluate("window.__same === true && !window.__late && !document.querySelector('script[data-addon]')") and is_open()):
+        if not (pg.evaluate("window.__same === true && !window.__late && !document.querySelector('script[data-addon=late]')") and is_open()):
             bad.append("an add-on installed mid-view reached the page")
         shutil.rmtree(s.d / "apps" / "late")
         fits("live")
@@ -265,6 +271,16 @@ def check(pw, job: str, tmp: Path, shots: str | None) -> tuple[list[str], list[s
         until(pg, lambda: not is_open() and s.received()[-1:] == [{"close": True}], "Close view: closed, and the helper told", bad)
         if pg.get_attribute("#vv-img", "src") is not None:
             bad.append("the picture is still in the page after Close")
+
+        # a script this page holds that was not the shipped one when it loaded: no view until a reload
+        pg.evaluate("document.body.append(Object.assign(document.createElement('script'), { id: 'stale' })); document.getElementById('stale').dataset.addon = 'stale'")
+        seen = len(sent)
+        button.click()
+        until(pg, lambda: state().startswith("Reload the page to use the sign-in view"), "a stale add-on script: not refused", bad)
+        if len(sent) != seen:
+            bad.append("a view was asked for with a stale add-on script in the page")
+        pg.click("#vv-close")
+        pg.evaluate("document.getElementById('stale').remove()")
 
         # ended, with the helper's reason in words
         s.mode("closed:signed_in")

@@ -16,6 +16,7 @@ pub mod manifest;
 pub mod proxy;
 pub mod run;
 pub mod serve;
+pub mod shipped;
 pub mod supervise;
 
 use crate::core::config::Config;
@@ -457,9 +458,20 @@ impl Apps {
                     None => None,
                 };
                 let worker = m.service_worker.as_ref().map(|_| format!("/apps/{}/", f.name));
-                Some(json!({"name": f.name, "inject": inject, "worker": worker}))
+                let mut v = json!({"name": f.name, "inject": inject, "worker": worker});
+                if let Some(hash) = shipped::integrity(f, m) {
+                    v["integrity"] = json!(hash);
+                }
+                Some(v)
             })
             .collect()
+    }
+
+    /// The add-ons that stop the VPN sign-in view, read from the folders and files as they are now.
+    pub fn unfit_for_view(&self) -> Vec<shipped::Unfit> {
+        self.rescan();
+        // fallback: an app with a broken app.toml has no code served (`serve::app_of` refuses it)
+        self.folders().iter().filter_map(|f| shipped::unfit(f, f.manifest.as_ref().ok()?)).collect()
     }
 
     /// The preview picture of a link tile (a known slug only).

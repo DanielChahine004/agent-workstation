@@ -5,7 +5,7 @@
 
 The token must be the one in DIR/vpn-view-token, which is removed as it is read (good once; else exit 3). DIR/view_mode, if there:
 `silent` (no frame), `bad` (a line that is no frame), `echo_bad` (on a text, repeat it in a bad line and on stderr), `stubborn`
-(ignores close and the end of stdin, and has a child of its own), `orphan` (a child in a session of its own), `exit` (ends at once), `closed:REASON` (one frame, then the
+(ignores close and the end of stdin, and has a child of its own), `slow_eof` (1.5 s after the end of stdin, writes DIR/eof_done), `orphan` (a child in a session of its own), `exit` (ends at once), `closed:REASON` (one frame, then the
 helper's last line). DIR/frame.b64 replaces the picture.
 """
 import json, os, signal, subprocess, sys, threading, time
@@ -74,6 +74,9 @@ def main() -> int:
             say(json.dumps({"error": got["text"]}))
     if mode == "stubborn":
         time.sleep(120)
+    if mode == "slow_eof":
+        time.sleep(1.5)
+        (d / "eof_done").write_text("1")
     return 0
 
 

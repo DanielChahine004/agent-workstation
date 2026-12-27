@@ -2,6 +2,9 @@
 //! no real Windows: the stand-in answers the version probe and prints what the test put beside it.
 
 mod common;
+#[allow(dead_code)]
+#[path = "common/push_stand.rs"]
+mod push_stand;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -1120,6 +1123,142 @@ fn there_is_no_view_while_an_add_on_has_a_script_or_a_worker() {
         let k = opened(&s);
         close(&s, &k);
     }
+}
+
+/// The add-on `name` as this repository ships it, in the server's apps folder.
+fn install_shipped(dir: &Path, name: &str) -> PathBuf {
+    let app = dir.join("apps").join(name);
+    std::fs::create_dir_all(&app).unwrap();
+    for f in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("apps").join(name)).unwrap() {
+        let p = f.unwrap().path();
+        std::fs::copy(&p, app.join(p.file_name().unwrap())).unwrap();
+    }
+    app
+}
+
+/// Change one byte of a file, keeping its length.
+fn flip(file: &Path) {
+    let mut b = std::fs::read(file).unwrap();
+    let i = b.len() / 2;
+    b[i] ^= 1;
+    std::fs::write(file, b).unwrap();
+}
+
+/// A view server whose apps folder is `<dir>/apps`; `command` lines are taken out of the add-ons first, so none runs.
+fn with_apps(dir: &Path, conf: &str) -> Server {
+    for e in std::fs::read_dir(dir.join("apps")).unwrap() {
+        let toml = e.unwrap().path().join("app.toml");
+        let t = std::fs::read_to_string(&toml).unwrap();
+        let kept: String = t.lines().filter(|l| !["command", "run =", "api ="].iter().any(|k| l.starts_with(k))).map(|l| format!("{l}\n")).collect();
+        std::fs::write(&toml, kept).unwrap();
+    }
+    let apps = dir.join("apps");
+    start_env(dir, conf, Stdio::inherit(), &[("JOB_APPS_DIR", apps.to_str().unwrap())])
+}
+
+/// The push add-on delivers the alert of a view, and has a script and a worker: as shipped it does not stop the view.
+#[test]
+fn the_shipped_push_add_on_lets_a_view_open_and_sends_its_alert() {
+    use push_stand::{Device, StandIn};
+    let dir = scratch("view_push");
+    let conf = view_config(&dir, "running");
+    install_shipped(&dir, "push");
+    let data = dir.join("state/apps-data/push");
+    job::push::store::init(&data, None, "https://dash.example.ts.net").unwrap();
+    let stand = StandIn::start();
+    let mut phone = Device::new();
+    let sub = phone.sub(&stand.url("/phone"));
+    let key = |k: &str| sub["keys"][k].as_str().unwrap().to_string();
+    let store = job::push::store::Store::open(&data).unwrap();
+    store.upsert(&stand.url("/phone"), &key("p256dh"), &key("auth"), "phone", None, None).unwrap();
+    // the news that the run started is marked as told: a browser's key here reads one message, and it is to be the view's
+    store.mark_disk_sent("vpn-started", now() + 1e6).unwrap();
+    let apps = dir.join("apps");
+    let s = start_env(&dir, &conf, Stdio::inherit(), &[("JOB_APPS_DIR", apps.to_str().unwrap()), ("JOB_BACKEND", "posix"), ("JOB_PUSH_ALLOW_LOCAL", "1")]);
+    let k = opened(&s);
+    let hit = stand.take("/phone", 60);
+    let alert = phone.read(&hit);
+    assert!(alert["body"].as_str().unwrap().starts_with("The VPN sign-in view was opened from 100.64.0.7 at "), "{alert}");
+    close(&s, &k);
+    drop(s);
+    common::kill_processes_in(&dir);
+}
+
+#[test]
+fn a_shipped_add_on_that_was_edited_stops_the_view_and_is_named_so() {
+    for (name, file) in [("push", "inject.js"), ("push", "sw.js"), ("voice", "inject.js"), ("voice", "voice_audio.js")] {
+        let dir = scratch(&format!("view_edited_{name}_{}", file.replace('.', "_")));
+        let conf = view_config(&dir, "running");
+        let app = install_shipped(&dir, name);
+        flip(&app.join(file));
+        let s = with_apps(&dir, &conf);
+        assert_eq!(open(&s), (409, json!({"error": format!("Remove or turn off {name} (changed since install) to use the sign-in view")})), "{name}/{file}");
+        assert!(!dir.join("view_pid").exists(), "nothing started");
+    }
+    // the manifest naming another file than the shipped one
+    let dir = scratch("view_edited_manifest");
+    let conf = view_config(&dir, "running");
+    let app = install_shipped(&dir, "push");
+    std::fs::write(app.join("other.js"), "1").unwrap();
+    let t = std::fs::read_to_string(app.join("app.toml")).unwrap();
+    std::fs::write(app.join("app.toml"), t.replace("inject.js\"", "other.js\"")).unwrap();
+    let s = with_apps(&dir, &conf);
+    assert_eq!(open(&s).0, 409);
+}
+
+#[test]
+fn both_shipped_add_ons_unchanged_let_a_view_open_and_their_scripts_are_listed_with_their_hash() {
+    let dir = scratch("view_shipped");
+    let conf = view_config(&dir, "running");
+    install_shipped(&dir, "push");
+    install_shipped(&dir, "voice");
+    let s = with_apps(&dir, &conf);
+    let k = opened(&s);
+    close(&s, &k);
+    let list = get(&s, "/api/addons");
+    for a in list.as_array().unwrap() {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("apps").join(a["name"].as_str().unwrap()).join("inject.js");
+        let digest = ring::digest::digest(&ring::digest::SHA256, &std::fs::read(file).unwrap());
+        let out = std::process::Command::new("python3").args(["-c", "import base64,sys; print(base64.b64encode(bytes.fromhex(sys.argv[1])).decode())"]).arg(digest.as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>()).output().unwrap();
+        assert_eq!(a["integrity"], json!(format!("sha256-{}", String::from_utf8(out.stdout).unwrap().trim())), "{a}");
+    }
+    assert_eq!(list.as_array().unwrap().len(), 2, "{list}");
+    // an edited one is listed with no hash, so the page does not count it as shipped
+    flip(&dir.join("apps/push/inject.js"));
+    let list = until("the change is seen", || Some(get(&s, "/api/addons")).filter(|l| l.to_string().matches("integrity").count() == 1));
+    assert!(list.as_array().unwrap().iter().any(|a| a["name"] == "push" && a.get("integrity").is_none()), "{list}");
+}
+
+/// A helper told only by the end of its input (a Windows program started from WSL) has time to act on it after a SIGKILL of the server.
+#[cfg(target_os = "linux")]
+#[test]
+fn killing_the_server_gives_the_helper_the_end_of_its_input_before_any_signal() {
+    let dir = scratch("view_kill9_eof");
+    let conf = view_config(&dir, "running");
+    std::fs::write(dir.join("view_mode"), "slow_eof").unwrap();
+    let mut s = start(&dir, &conf);
+    opened(&s);
+    let pids = pids(&dir);
+    s.child.kill().unwrap();
+    s.child.wait().unwrap();
+    until("the helper acted on the end of its input", || dir.join("eof_done").exists().then_some(()));
+    until("no process is left", || pids.iter().all(|p| gone(*p)).then_some(()));
+}
+
+/// Both at once: the server killed, and a helper with a process in a session of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn killing_the_server_ends_what_the_helper_started_in_its_own_session() {
+    let dir = scratch("view_kill9_orphan");
+    let conf = view_config(&dir, "running");
+    std::fs::write(dir.join("view_mode"), "orphan").unwrap();
+    let mut s = start(&dir, &conf);
+    opened(&s);
+    let pids = pids(&dir);
+    assert!(pids.len() == 2 && pids.iter().all(|p| !gone(*p)), "{pids:?}");
+    s.child.kill().unwrap();
+    s.child.wait().unwrap();
+    until("no process is left", || pids.iter().all(|p| gone(*p)).then_some(()));
 }
 
 #[test]

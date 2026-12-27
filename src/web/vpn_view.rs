@@ -3,8 +3,8 @@
 //! Flow: the user's tap sends `POST /api/vpn/view` while a reconnect run is live; a fresh one-use token goes into `vpn-view-token`
 //! beside the Reconnect token and the helper runs as `vpn view --token <token>` under `job _supervise`, which ends it and everything it
 //! started when this server is gone (macOS keeps what left the helper's process tree; a Windows program started from WSL is told only
-//! by `close` and the end of its stdin). Each opening is told to the phone. No view opens while an add-on has a script or a worker:
-//! those run with the dashboard's rights. Its stdout lines are frames or one last
+//! by `close` and the end of its stdin). Each opening is told to the phone. No view opens while an add-on has a script or a worker
+//! that is not byte for byte one this program ships (`apps::shipped`): those run with the dashboard's rights. Its stdout lines are frames or one last
 //! `{"closed": ...}` ([`Line`]); its stdin takes the user's taps, text and keys ([`Input`]). The opener gets a random key that every
 //! later request carries, so one viewer has the view. It ends on the helper's word, on "Close view", when nobody asks for frames,
 //! when the run ends, at the time limit and when the server stops; the helper is then killed with everything it started.
@@ -483,7 +483,7 @@ impl Views {
         set_dumpable(false);
         OPEN.fetch_add(1, Ordering::SeqCst);
         // stderr is dropped: the helper could repeat there what it was sent
-        let spawned = Command::new(job).args(["_supervise", "--watch", &std::process::id().to_string(), "--"]).arg(&self.cfg.cmd).args(["vpn", "view", "--token", &token]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn();
+        let spawned = Command::new(job).args(["_supervise", "--watch", &std::process::id().to_string(), "--stdin-first", "--"]).arg(&self.cfg.cmd).args(["vpn", "view", "--token", &token]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn();
         let mut child = match spawned {
             Ok(c) => c,
             Err(e) => {
@@ -626,10 +626,9 @@ pub(crate) fn post(app: &Arc<App>, req: &Req, path: &str) -> Option<Out> {
 }
 
 fn open(app: &Arc<App>, views: &Views, device: IpAddr) -> Out {
-    app.apps.rescan();
-    let scripted: Vec<String> = app.apps.addons().iter().map(|a| a["name"].as_str().expect("an add-on has a name").to_string()).collect();
-    if !scripted.is_empty() {
-        return refused(409, &format!("Remove or turn off {} to use the sign-in view", scripted.join(", ")));
+    let unfit: Vec<String> = app.apps.unfit_for_view().iter().map(ToString::to_string).collect();
+    if !unfit.is_empty() {
+        return refused(409, &format!("Remove or turn off {} to use the sign-in view", unfit.join(", ")));
     }
     let Some(vpn) = app.vpn.as_ref() else { return refused(404, "not set up: [vpn] view_cmd is not set") };
     let run = match vpn.reconnect_status_now(when::now()) {

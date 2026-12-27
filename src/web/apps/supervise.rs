@@ -106,16 +106,28 @@ fn start_time(pid: i32) -> Option<String> {
 }
 
 pub fn main(argv: &[String]) -> ExitCode {
-    // `--watch PID --` first: end everything when that process is gone
-    let (watch, argv) = match argv {
-        [w, pid, dd, rest @ ..] if w == "--watch" && dd == "--" => match pid.parse::<i32>() {
-            Ok(p) => (Some(p), rest),
-            Err(e) => {
-                eprintln!("job _supervise: --watch {pid}: {e}");
-                return ExitCode::from(2);
+    // `--watch PID [--stdin-first] --` first: end everything when that process is gone. `--stdin-first`: the command's stdin is a
+    // pipe from that process, so give the command GRACE to end at its end-of-input before any signal (a Windows program started
+    // from WSL takes no signal of ours; a signal to its Linux side at once could keep the end of input from reaching it).
+    let (watch, stdin_first, argv) = match argv {
+        [w, pid, rest @ ..] if w == "--watch" => {
+            let (stdin_first, rest) = match rest {
+                [f, dd, rest @ ..] if f == "--stdin-first" && dd == "--" => (true, rest),
+                [dd, rest @ ..] if dd == "--" => (false, rest),
+                _ => {
+                    eprintln!("job _supervise: --watch PID [--stdin-first] -- PROGRAM [ARGS...]");
+                    return ExitCode::from(2);
+                }
+            };
+            match pid.parse::<i32>() {
+                Ok(p) => (Some(p), stdin_first, rest),
+                Err(e) => {
+                    eprintln!("job _supervise: --watch {pid}: {e}");
+                    return ExitCode::from(2);
+                }
             }
-        },
-        _ => (None, argv),
+        }
+        _ => (None, false, argv),
     };
     let Some((prog, rest)) = argv.split_first() else {
         eprintln!("job _supervise: usage: job _supervise PROGRAM [ARGS...]");
@@ -152,6 +164,10 @@ pub fn main(argv: &[String]) -> ExitCode {
         std::thread::spawn(move || {
             while start_time(w).as_deref() == Some(born.as_str()) {
                 std::thread::sleep(Duration::from_millis(500));
+            }
+            if stdin_first {
+                // the main loop leaves by itself if the command ends meanwhile
+                std::thread::sleep(GRACE);
             }
             flag.store(true, Ordering::SeqCst);
         });
