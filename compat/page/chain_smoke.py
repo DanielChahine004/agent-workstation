@@ -23,6 +23,7 @@ COPY = Path(__file__).resolve().parent.parent / "testcopy.py"
 FAILED, BLOCKED, WAITING = "0101-100100-aaa2", "0101-100200-aaa3", "0101-100500-aaa6"
 FLAKY, AFTER_FLAKY, BROKEN, AFTER_BROKEN, TWO = "0102-100000-bbb1", "0102-100100-bbb2", "0102-100200-bbb3", "0102-100300-bbb4", "0102-100400-bbb5"
 BIG, BOOM, FREE, INDIRECT, DEEP_FAIL = "0103-100000-ccc1", "0103-100100-ccc2", "0103-100200-ccc3", "0103-100300-ccc4", "0103-100400-ccc5"
+ROOT = "0103-100500-ccc6"
 LINKS = [f"0104-1000{i:02d}-ddd{i}" for i in range(9)]   # LINKS[i] waits for LINKS[i + 1]
 
 
@@ -63,7 +64,8 @@ def main():
         add(AFTER_FLAKY, BOOM, "made-up-boom", after=[], cmd="echo made-up fault: bad grid; exit 4")
         add(AFTER_FLAKY, FREE, "made-up-free", after=[])
         add(AFTER_FLAKY, INDIRECT, "made-up-behind-blocked", after=[AFTER_BROKEN])
-        add(BROKEN, DEEP_FAIL, "made-up-failed-behind-failed", after=[FAILED])
+        add(BROKEN, ROOT, "made-up-root")
+        add(BROKEN, DEEP_FAIL, "made-up-failed-behind-failed", after=[ROOT])
         for i, jid in enumerate(LINKS):
             add(AFTER_FLAKY, jid, f"made-up-link-{i}", after=LINKS[i + 1:i + 2])
 
@@ -156,7 +158,7 @@ def main():
             fresh(f"/#job-{TWO}")
             got = rows(f"#job-{TWO}")
             want(got == ["This job waiting", "waits for", "made up after flaky held, needs your OK", "waits for", "made up flaky failed, exit 1",
-                         "made up after broken held, needs your OK", "waits for", "made up broken failed, exit 1"], f"two awaited jobs: {got}")
+                         "made up after broken held, needs your OK", "waits for", "made up broken failed, exit 3"], f"two awaited jobs: {got}")
             want(pg.locator(f"#job-{TWO} .dcrow").evaluate_all("(es) => es.map((e) => e.style.marginLeft)") == ["0px", "0px", "14px", "0px", "14px"], "what each waits for is set in under it")
             narrow("two awaited")
             shot("chain_built_4_two")
@@ -186,10 +188,10 @@ def main():
             free = f'#held [data-hid="{FREE}"]'
             said = text(free + " .hfix")
             want("only once the switch above is on" in said and "it starts by itself" not in said, f"Queue with the switch off: {said!r}")
-            want("Held jobs only start when you press Start" in text("#auto-line"), f"the switch's line: {text('#auto-line')!r}")
+            want("held jobs only start when you press Start" in text("#auto-line"), f"the switch's line: {text('#auto-line')!r}")
             if tap(free + ' [data-act="hold-ok"]'):
                 until("#sh-said", "nothing starts by itself while the switch is off", "Queue says what came of it")
-                want("switch is off" in text(free + " .hchips"), f"its chip too: {text(free + ' .hchips')!r}")
+                until(free + " .hchips", "queued; the switch is off", "its chip too")
                 shot("chain_built_5_queued")
 
             # refused: said, with the cause

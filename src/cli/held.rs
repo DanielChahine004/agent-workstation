@@ -696,6 +696,7 @@ pub fn without_dead(ctx: &Ctx, id: &str, by: &str) -> Res<(bool, String)> {
         Err(why) => return Ok((false, why)),
     };
     let keep: Vec<String> = after_of(&rec).into_iter().filter(|d| !dead.iter().any(|(x, _)| x == d)).collect();
+    // fallback: a run whose record is gone has no name; it is named by its ID
     let names = dead.iter().map(|(d, r)| r.as_ref().map_or_else(|| format!("run {d}"), purpose)).collect::<Vec<_>>().join(", ");
     let (ok, msg) = repoint_job(ctx, id, &keep)?;
     if !ok {
