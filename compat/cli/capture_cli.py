@@ -226,13 +226,29 @@ def check_still_stalled(jid, state, proc):
         raise RuntimeError("job %s is no longer running and stalled: %s" % (jid, rec.get("state")))
 
 
-def diff_steps(a, b):
-    """[(step name or None, text)] of the differences between two transcripts."""
+# a loaded machine lets `nvidia-smi` time out, which says nothing of the change under test. Its two lines, whole, and no other:
+_SMI = r'''"[^"\n]*nvidia-smi" timed out after \d+ s'''
+GPU_FALLBACK_RE = re.compile(r"^job: fallback #\d+ \(gpu reading\): %s; using the last good reading for up to 30 s, then none\n" % _SMI, re.M)
+GPU_TOP_RE = re.compile(r"^GPU not read: %s\n" % _SMI, re.M)
+
+
+def tolerate(name, stdout, stderr):
+    """(stdout, stderr, how many lines were left out): a step's output without the lines of a GPU reading that timed out."""
+    stderr, n = GPU_FALLBACK_RE.subn("", stderr)
+    stdout, m = GPU_TOP_RE.subn("", stdout) if name.startswith("top") else (stdout, 0)
+    return stdout, stderr, n + m
+
+
+def diff_steps(a, b, no_gpu=frozenset()):
+    """[(step name or None, text)] of the differences between two transcripts. `no_gpu`: the `top` steps whose GPU reading timed
+    out; where line 1 has no GPU part, the golden's is left out too."""
     out = []
     sa, sb = a["steps"], b["steps"]
     if [s["name"] for s in sa] != [s["name"] for s in sb]:
         out.append((None, "step names differ"))
     for x, y in zip(sa, sb):
+        if x["name"] in no_gpu and "  |  GPU " not in y["stdout"].split("\n", 1)[0]:
+            x = {**x, "stdout": re.sub(r"\A([^\n]*?)  \|  GPU [^\n]*", r"\1", x["stdout"])}
         for k in ("argv", "exit", "stdout", "stderr"):
             if x[k] != y[k]:
                 out.append((x["name"], "step %s: %s differs: golden %.300r now %.300r" % (x["name"], k, x[k], y[k])))
@@ -287,6 +303,7 @@ def main():
     ids, first_id, steps, spawned, problems = normalise.Ids(), {}, [], {}, []
     projects = {cwd.name}
     state_bad = False
+    tolerated, no_gpu = 0, set()
     try:
         step = takes_step(env, cwd)
         for entry in PLAN:
@@ -322,6 +339,12 @@ def main():
                     rc, so, se = run_job(sent, env, cwd, extra=extra)
                     if step and name in JSON_STEPS:
                         so = drop_step(so)
+                so, se, n = tolerate(name, so, se)
+                for _ in range(n):
+                    print("tolerated: %s: gpu reading timed out" % name)
+                tolerated += n
+                if n and name.startswith("top"):
+                    no_gpu.add(name)
                 if ok is not None and rc not in ok:
                     msg = "step %s: exit %s not in %s\nstdout: %s\nstderr: %s" % (name, rc, ok, so, se)
                     if not args.compare:
@@ -365,11 +388,12 @@ def main():
         print("DIFF the state folder holds an invalid or unreadable file (check_state.py)")
     if args.compare:
         strict = strict_steps(args.strict)
-        diffs = diff_steps(gold, result) + problems
+        diffs = diff_steps(gold, result, no_gpu) + problems
         for name, line in diffs:
             hard = strict is None or name is None or name in strict
             print(("DIFF " if hard else "NOT-YET ") + line)
             failed = failed or hard
+        print("compare: %d difference(s), %d tolerated (gpu reading timed out)" % (len(diffs), tolerated))
         uid_map = Path("/proc/self/uid_map")
         note = userns_note(result["steps"], uid_map.read_text()) if diffs and uid_map.exists() else None
         if note:
