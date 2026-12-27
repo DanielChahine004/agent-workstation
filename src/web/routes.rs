@@ -209,6 +209,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         p if p.starts_with("/api/command-files/") => super::commands::files(app, &p["/api/command-files/".len()..]),
         p if p.starts_with("/api/command-output/") => super::commands::output(app, &p["/api/command-output/".len()..]),
         p if p.starts_with("/api/log/") => log(app, req),
+        p if p.starts_with("/api/local-chat/") => super::local_chat::get(app, p),
         p if p.starts_with("/fonts/") && font_name(p) => match a.fonts.get(&p[1..]) {
             Some(f) => asset_reply(req, &f.body, &f.etag, "font/woff2", "public, max-age=31536000, immutable", false, &[]),
             None => Out::text(404, "not found"),
@@ -573,6 +574,9 @@ fn post(app: &Arc<App>, req: &Req) -> Out {
         if o.code == 200 {
             app.wake(); // as Python: the page shows the new sign-in state at once
         }
+        return o;
+    }
+    if let Some(o) = super::local_chat::post(app, &path) {
         return o;
     }
     if let Some(o) = super::nudge::post(app, req, &path) {

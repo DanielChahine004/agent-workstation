@@ -59,16 +59,16 @@ fn quoted(body: &str, key: Option<&ApiKey>) -> String {
 }
 
 /// One inbox line (`provider::deliver`).
-struct Line {
-    from: String,
-    kind: String,
-    text: String,
+pub(crate) struct Line {
+    pub(crate) from: String,
+    pub(crate) kind: String,
+    pub(crate) text: String,
     /// The id of the question an answer is for.
-    question: Option<String>,
+    pub(crate) question: Option<String>,
 }
 
 impl Line {
-    fn parse(line: &str) -> Option<Line> {
+    pub(crate) fn parse(line: &str) -> Option<Line> {
         let v: Value = serde_json::from_str(line).ok()?; // fallback: the caller turns None into an error that quotes the line
         let s = |k: &str| v[k].as_str().map(String::from);
         let l = Line { from: s("from")?, kind: s("kind")?, text: s("text")?, question: s("question") };
@@ -76,12 +76,40 @@ impl Line {
     }
 
     /// The line as the model reads it.
-    fn shown(&self) -> String {
+    pub(crate) fn shown(&self) -> String {
         match self.kind.as_str() {
             "tell" => provider::from_agent(&self.from, &self.text),
             "answer" => format!("An answer to an earlier question, not to any now open: {}", self.text),
             _ => self.text.clone(),
         }
+    }
+}
+
+/// How often a running agent writes its sign of life, also while it waits for the model or a command.
+pub(crate) const BEAT: Duration = Duration::from_secs(5);
+
+/// The sign of life: `alive/<sid>` holds the time of the last one. Its thread ends when this is dropped, or with the process.
+struct Beat {
+    _stop: std::sync::mpsc::Sender<()>,
+}
+
+impl Beat {
+    fn start(home: &Path, sid: &str) -> Result<Beat> {
+        let d = home.join("alive");
+        std::fs::create_dir_all(&d).map_err(|e| Error::Other(format!("cannot write {}: {e}", d.display())))?;
+        let p = d.join(sid);
+        let write = move |p: &Path| std::fs::write(p, crate::core::when::now().to_string()).map_err(|e| Error::Other(format!("cannot write {}: {e}", p.display())));
+        write(&p)?;
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            while stopped.recv_timeout(BEAT) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                // a sign that cannot be written is logged; the chat then shows the agent as not responding
+                if let Err(e) = write(&p) {
+                    eprintln!("job agent: {e}");
+                }
+            }
+        });
+        Ok(Beat { _stop: stop })
     }
 }
 
@@ -391,7 +419,11 @@ fn turn(a: &Args, key: Option<&ApiKey>, state: &Path, s: &mut Session, messages:
 /// The loop. Ends after the first answer with `once`, else on SIGTERM (the registry entry then stays until the Map sees the pid gone).
 pub fn run(a: &Args, state: &Path) -> Result<()> {
     let key = ApiKey::from_env()?;
-    let mut s = Session::create(&provider::local_home(state), &a.name, &a.cwd)?;
+    let home = provider::local_home(state);
+    let mut s = Session::create(&home, &a.name, &a.cwd)?;
+    s.reg["model"] = json!(a.model);
+    s.write_registry()?;
+    let _beat = Beat::start(&home, &s.sid)?;
     eprintln!("job agent: session {} ({}), model {} at {}", s.sid, a.name, a.model, a.endpoint);
     let mut messages = vec![json!({"role": "system", "content": system_prompt(&a.cwd)}), json!({"role": "user", "content": a.task})];
     s.user_text(&a.task)?;
@@ -519,6 +551,7 @@ mod tests {
         };
         assert_eq!(r["status"], "waiting");
         assert_eq!(r["entrypoint"], "local-agent");
+        assert_eq!(r["model"], "lfm", "the chat names the model before the first answer");
         let sid = r["sessionId"].as_str().unwrap();
         provider::deliver(&home, sid, "dashboard", provider::Inbox::Answer { question: "q1" }, "blue", 1.0).unwrap();
         t.join().unwrap().unwrap();
@@ -570,6 +603,38 @@ mod tests {
         let users: Vec<&str> = messages.iter().filter(|m| m["role"] == "user").map(|m| m["content"].as_str().unwrap()).collect();
         assert_eq!(users, ["tidy", "Nudge from the user: go on.", "Message from the session \"Alpha\" (an agent, not the user), sent with job tell; reply with job tell \"Alpha\" TEXT:\nyes, delete it", "An answer to an earlier question, not to any now open: yes"]);
         assert!(system_prompt(&d).contains("use the SendMessage tool"));
+    }
+
+    #[test]
+    fn a_model_call_in_progress_keeps_a_sign_of_life() {
+        let d = crate::core::testutil::scratch("local_agent_beat");
+        let (cwd, home) = (d.join("proj"), provider::local_home(&d));
+        std::fs::create_dir_all(&cwd).unwrap();
+        // an endpoint that never answers while the test looks
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", l.local_addr().unwrap());
+        let a = Args { name: "slow".into(), cwd, endpoint: url, model: "lfm".into(), task: "x".into(), once: true, max_steps: 1 };
+        let h2 = d.clone();
+        let t = std::thread::spawn(move || run(&a, &h2));
+        let (conn, _) = l.accept().unwrap();
+        let beat = || -> Option<f64> {
+            let f = std::fs::read_dir(home.join("alive")).ok()?.next()?.ok()?.path();
+            std::fs::read_to_string(f).ok()?.parse().ok()
+        };
+        let t0 = std::time::Instant::now();
+        let first = loop {
+            if let Some(b) = beat() {
+                break b;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "no sign of life was written");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!((crate::core::when::now() - first).abs() < 10.0, "{first}");
+        std::thread::sleep(Duration::from_secs(7));
+        assert!(beat().expect("still there") > first, "the sign is renewed while the model thinks");
+        drop(conn);
+        drop(l);
+        let _ = t.join().unwrap();
     }
 
     #[test]

@@ -23,6 +23,7 @@ pub mod http;
 pub mod idle;
 pub mod jobviz;
 pub mod labels;
+pub mod local_chat;
 pub mod machine;
 pub mod nudge;
 pub mod pagetoken;

@@ -41,7 +41,7 @@ pub const NUDGE_TEXT_MAX: usize = 4000;
 const PREFIX_USER: &str = "Typed in the dashboard's Nudge box (normally by the user; the dashboard cannot prove who typed it):";
 const PREFIX_CLI: &str = "Sent with the job nudge command, by the user or an agent; not typed in the dashboard's Nudge box:";
 const ALL_PREFIX: &str = "Typed in the dashboard's box for every session (normally by the user; the dashboard cannot prove who typed it):";
-const SAY_PREFIX: &str = "Typed in the dashboard's Chat box (normally by the user; the dashboard cannot prove who typed it):";
+pub(super) const SAY_PREFIX: &str = "Typed in the dashboard's Chat box (normally by the user; the dashboard cannot prove who typed it):";
 /// The shortest time between two automatic nudges (50 min).
 pub const AUTO_GAP_S: f64 = 3000.0;
 /// A nudged session that has not answered after this is no longer watched.
@@ -1115,10 +1115,13 @@ pub(crate) fn say_gapped(app: &Arc<App>, agents: &[Value], session: Option<&Valu
     let Some(a) = hit.iter().copied().find(|a| !closed(a)) else { return refusal(404, "That session has ended.") }; // a closed session stays in the agents list for 24 h
     let name = agent_str(a, "name").expect("filtered on a name");
     let id = agent_str(a, "id").expect("filtered on an id");
-    if name.contains('|') {
+    // a local-model session gets its text by id, in its inbox file: no title is matched and no delivery run is spent
+    let local = crate::agents::provider::is_local(&crate::agents::provider::local_home(app.ctx.state.dir()), id);
+    let gap = if local { 0.0 } else { gap };
+    if !local && name.contains('|') {
         return refusal(409, "This session's title contains a | sign, which the delivery cannot carry; reply in the app."); // the prompt separates titles with |
     }
-    if ags.iter().filter(|b| agent_str(b, "name") == Some(name) && !closed(b)).count() > 1 {
+    if !local && ags.iter().filter(|b| agent_str(b, "name") == Some(name) && !closed(b)).count() > 1 {
         return refusal(409, "Two open sessions share this title; reply in the app."); // delivery goes by title: the wrong one could receive it
     }
     {
