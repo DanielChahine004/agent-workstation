@@ -452,7 +452,7 @@ pub fn run(a: &Args, state: &Path) -> Result<()> {
     let reported = match provider::model_name(&a.model) == PLAIN_MODEL {
         // the file's name says nothing: the endpoint may know the model's own
         true => reported_model(&a.endpoint, key.as_ref()).unwrap_or_else(|e| { // fallback: the name is for reading only; said and counted
-            crate::core::fallback::used("endpoint model list", &e.to_string(), "the model file's name");
+            crate::core::fallback::used("endpoint model list", e.to_string(), "the model file's name");
             None
         }),
         false => None,

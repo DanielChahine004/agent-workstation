@@ -1195,7 +1195,7 @@ impl Agents {
         match super::provider::last_sign(&super::provider::local_home(self.state.dir()), sid) {
             Ok(t) => t.unwrap_or(else_t), // fallback: an agent from before signs were written
             Err(e) => {
-                crate::core::fallback::used("sign of life", &e.to_string(), "the time the agent was found gone or last changed");
+                crate::core::fallback::used("sign of life", e.to_string(), "the time the agent was found gone or last changed");
                 else_t
             }
         }
