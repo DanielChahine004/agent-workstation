@@ -1930,12 +1930,16 @@
     allPaused = false; pauseAnims();   // new parts, and draw() re-pinning start times, would otherwise run through a drag
   }
 
+  // The font family and the writes below are redone only on change: a style read or DOM write on every poll restyles the running animations.
+  let famStale = true, lastQuiet, lastAside;
+  if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener("loadingdone", () => { famStale = true; });
+
   function update() {
     raf = 0;
     if (sec.hidden) return;   // parked on another tab: drawn when it shows (the mutation observer above)
     if (gesture) { later = true; return; }
     if (!snap || !snap.machine || !Array.isArray(snap.jobs)) return;
-    try { FAM = getComputedStyle(svg).fontFamily || FAM; } catch (e) { /* keep */ }
+    if (famStale) try { const f = getComputedStyle(svg).fontFamily; if (f) { FAM = f; famStale = false; } } catch (e) { /* keep */ }
     const W = Math.floor(box.clientWidth - 4);   // the box has 2 px side padding (room for edge strokes)
     if (W < 120) return;  // tab hidden: draw when it is shown (the resize observer fires then)
     const g = build(snap, { phone: W < 720, slots: Math.max(3, Math.floor((W + 8) / (JOB_MIN_W + 8))) });
@@ -1955,9 +1959,9 @@
     if (mode !== curMode) { clearAll(); curMode = mode; }
     const sig = JSON.stringify([W, g.nodes.map((n) => [n.k, n.x, n.y, n.w, n.h, n.lines, n.t2s, n.t1y, n.t2y, n.cls, n.color, n.frac, n.segs, n.hrows && n.hrows.map((r) => [r.s, r.cls]), n.stk && [n.stk.pipXY, n.stk.panel]]), g.edges.map((e) => [e.k, e.d, e.w, e.op, e.flow]), lay.figs]);
     const quiet = g.nodes.every((n) => n.layer === 4);
-    emptyEl.hidden = !quiet;
-    asideEl.textContent = quiet ? "" : [g.busy.agents ? `${g.busy.agents} agent${g.busy.agents > 1 ? "s" : ""} active` : "", g.busy.jobs ? `${plural(g.busy.jobs, "job")} running` : ""].filter(Boolean).join(" · ");
-    box.classList.toggle("quiet", quiet);
+    const aside = quiet ? "" : [g.busy.agents ? `${g.busy.agents} agent${g.busy.agents > 1 ? "s" : ""} active` : "", g.busy.jobs ? `${plural(g.busy.jobs, "job")} running` : ""].filter(Boolean).join(" · ");
+    if (aside !== lastAside) { lastAside = aside; asideEl.textContent = aside; }
+    if (quiet !== lastQuiet) { lastQuiet = quiet; emptyEl.hidden = !quiet; box.classList.toggle("quiet", quiet); }
     if (sig === lastSig) return;
     lastSig = sig;
     draw(g, lay, W);
@@ -2025,9 +2029,13 @@
     return out;
   }
 
+  let sessApplied;   // the view last put in the DOM: rewritten only on a switch, as a write on every poll restyles the running animations
   function drawSess() {
-    box.hidden = sessOn; keyEl.hidden = sessOn; sessEl.hidden = !sessOn; searchEl.hidden = !sessOn;
-    sec.classList.toggle("sess-on", sessOn);   // the session list is for finding sessions: the cluster machines stay on the job map
+    if (sessOn !== sessApplied) {
+      sessApplied = sessOn;
+      box.hidden = sessOn; keyEl.hidden = sessOn; sessEl.hidden = !sessOn; searchEl.hidden = !sessOn;
+      sec.classList.toggle("sess-on", sessOn);   // the session list is for finding sessions: the cluster machines stay on the job map
+    }
     if (!sessOn || !snap || !Array.isArray(snap.agents)) return;
     if (sec.hidden || !sessEl.getClientRects().length) return;   // on another tab: drawn when it shows (refresh above)
     const m = sessModel(snap), html = sessHtml(m);
