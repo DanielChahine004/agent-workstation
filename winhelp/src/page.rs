@@ -119,7 +119,10 @@ document.querySelectorAll("time[data-t]").forEach(stamp);
 const SCRIPT: &str = r##"
 const NO_RETURN_S=120;
 function ago(){ const s=+body.dataset.since; if(!s) return; const m=Math.floor(Math.max(0, Date.now()/1000-s)/60);
-  $("#agol").textContent = m < 1 || body.dataset.before !== "1" ? "down for" : "down for over";
+  const before = body.dataset.before === "1";
+  // stop time unknown: the time down is only known from the helper's start, so "at least", and nothing while under a minute
+  $("#downfor").hidden = before && m < 1;
+  $("#agol").textContent = before ? "down for at least" : "down for";
   $("#ago").textContent = m < 1 ? "under 1 min" : m < 60 ? m + " min" : Math.floor(m/60) + " h " + (m%60) + " min"; }
 ago(); setInterval(ago, 15000);
 let handed=0, startedAt=0, heard=Date.now(), lost=false;
@@ -191,7 +194,7 @@ pub fn render(v: &View) -> String {
                 ("Linux stopped at", "")
             };
             format!(
-                r#"<div class="when"><div><small class="mono">{label}</small><b class="mono"><time data-t="{s}">{utc}</time></b>{note}</div><div style="text-align:right"><small class="mono" id="agol">down for</small><b class="mono" id="ago"></b></div></div>"#,
+                r#"<div class="when"><div><small class="mono">{label}</small><b class="mono"><time data-t="{s}">{utc}</time></b>{note}</div><div id="downfor" style="text-align:right"><small class="mono" id="agol">down for</small><b class="mono" id="ago"></b></div></div>"#,
                 utc = utc_text(s)
             )
         }
@@ -330,6 +333,15 @@ mod tests {
         assert!(p.contains("Anyone on your private network (Tailscale) or on this PC can start Linux; nothing else"), "{p}");
         let (rec, ver) = (p.find("/winhelp/record").unwrap(), p.find("Helper 0.1.4 · port 8765").expect("the version line"));
         assert!(rec < ver, "the version line is last: {p}");
+    }
+
+    /// Stop time unknown: "down for at least N min" from the helper's start, hidden under a minute; known: "down for" / "under 1 min".
+    #[test]
+    fn the_duration_is_at_least_when_the_stop_is_unknown() {
+        let p = view(true, &[]);
+        assert!(p.contains(r#"data-before="1""#) && p.contains(r#""down for at least""#) && p.contains(r##"$("#downfor").hidden = before && m < 1"##), "{p}");
+        let k = view(false, &[]);
+        assert!(k.contains(r#"data-before="0""#) && k.contains("under 1 min"), "{k}");
     }
 
     #[test]
