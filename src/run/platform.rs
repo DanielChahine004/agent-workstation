@@ -1,7 +1,7 @@
 //! Machine-wide readings: boot id, CPU count, memory (`/proc` on Linux; `sysctl` and `vm_stat` on macOS).
 
 use crate::core::units::HostReserve;
-use crate::core::{Error, Result};
+use crate::core::{fallback, Error, Result};
 use std::collections::HashMap;
 
 #[cfg(target_os = "linux")]
@@ -64,6 +64,15 @@ pub fn thread_ceiling(host: HostReserve) -> Result<Option<u32>> {
         0 => None,
         _ => Some(default_threads(0, host)?),
     })
+}
+
+/// A local job's `asked` threads lowered to [`thread_ceiling`], so that a script asking for the whole machine still runs: a named
+/// fallback, logged and counted. None when `asked` is within the ceiling.
+pub fn lowered_for_host(asked: u64, host: HostReserve) -> Result<Option<u32>> {
+    let Some(max) = thread_ceiling(host)?.filter(|max| asked > u64::from(*max)) else { return Ok(None) };
+    // fallback: more threads asked for than may be handed out: the job gets the ceiling
+    fallback::used("threads over the host reserve", format!("{asked} threads asked, {} kept for the host", host.0), &format!("{max} threads"));
+    Ok(Some(max))
 }
 
 /// Parse `/proc/meminfo` text into name -> bytes.

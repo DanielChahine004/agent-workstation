@@ -577,7 +577,9 @@ pub fn again_job(ctx: &Ctx, id: &str, again: Again, notes: &mut Vec<String>) -> 
         Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
             // an ended job's environment is deleted: build a fresh one
             let threads = match rec.get("threads").and_then(Value::as_u64).filter(|t| *t > 0) {
-                Some(t) => match platform::thread_ceiling(ctx.cfg.host_reserve)?.filter(|max| t > u64::from(*max)) {
+                // a job on another machine keeps the threads of that machine
+                Some(t) if rec.str("on").is_some_and(|m| !m.is_empty()) => t as u32,
+                Some(t) => match platform::lowered_for_host(t, ctx.cfg.host_reserve)? {
                     Some(max) => {
                         notes.push(format!("{t} threads lowered to {max}: {} are kept for the host", ctx.cfg.host_reserve.0));
                         rec.set("threads", max);

@@ -263,6 +263,40 @@ fn an_on_job_gets_the_pushed_commit_as_clean_whatever_the_folder_holds() {
     assert!(log.contains(&format!("commit={} dirty=0\n", fx.pushed)), "{log}");
 }
 
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn the_host_reserve_leaves_a_job_on_a_machine_alone() {
+    let mut fx = Fx::new("onreserve");
+    fx.env.push(("JOB_HOST_RESERVE", "4".into()));
+    // more threads than the reserve would leave of this machine's, so a clamp would show
+    let many = "4096";
+    let (first, _) = fx.run(&["--on", "node1", "--threads", many], &["sleep 20"]);
+    assert!(first.status.success(), "{}", text(&first.stderr));
+    let (o, id) = fx.run(&["--on", "node1", "--threads", many, "--wait"], &["echo threads=$JOB_THREADS"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let e = text(&o.stderr);
+    assert!(!e.contains("kept for the host") && !e.contains("share the project's cores"), "{e}");
+    assert_eq!(fx.show(&id)["threads"].as_i64(), Some(4096));
+    assert!(text(&fx.job(&["logs", &id]).stdout).contains("\nthreads=4096\n"));
+}
+
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rerun_of_a_job_on_a_machine_keeps_its_threads_under_a_host_reserve() {
+    let mut fx = Fx::new("onrerun");
+    fx.env.push(("JOB_HOST_RESERVE", "4".into()));
+    let (o, id) = fx.run(&["--on", "node1", "--threads", "4096", "--wait"], &["true"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let o = fx.job(&["again", &id]);
+    let out = format!("{}{}", text(&o.stdout), text(&o.stderr));
+    assert!(o.status.success() && !out.contains("kept for the host"), "{out}");
+    let new = text(&o.stdout).split_whitespace().next().expect("a new id").to_string();
+    fx.ids.push(new.clone());
+    assert_eq!(fx.show(&new)["threads"].as_i64(), Some(4096), "{out}");
+}
+
 #[test]
 fn refusals_name_the_cause_and_register_nothing() {
     let mut fx = Fx::new("refuse");

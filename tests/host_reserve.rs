@@ -54,11 +54,13 @@ fn a_host_reserve_lowers_the_threads_a_job_is_handed() {
     let top = text(&job(&dir, "4", &["top"]));
     let first = top.lines().next().expect("a first line");
     assert!(first.contains(&format!("of {n} threads, 4 kept for the host, load ")), "{first}");
-    // the last 4 are not handed out on request either
+    // the last 4 are not handed out on request either: the job starts, with fewer, and the fallback is named
     let all = n.to_string();
-    let o = job(&dir, "4", &["run", "--why", "w", "--step", "none", "--eta", "1m", "--mem", "256M", "--threads", &all, "--", "true"]);
-    assert!(!o.status.success(), "{}", text(&o));
-    assert!(text(&o).contains("kept for the host"), "{}", text(&o));
+    assert_eq!(threads_of_a_job(&dir, "4", &["--threads", &all]), n - 4);
+    let o = job(&dir, "4", &["run", "--wait", "--why", "w", "--step", "none", "--eta", "1m", "--mem", "256M", "--threads", &all, "--", "true"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let notes: Vec<String> = text(&o).lines().filter(|l| l.contains("kept for the host")).map(String::from).collect();
+    assert!(notes.len() == 1 && notes[0].contains("fallback #") && notes[0].contains(&format!("{} threads", n - 4)), "{notes:?}");
     assert_eq!(threads_of_a_job(&dir, "4", &["--threads", "3"]), 3);
 }
 

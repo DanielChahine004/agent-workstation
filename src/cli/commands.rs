@@ -96,13 +96,15 @@ pub fn cmd_run(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     }
     let be = ctx.be()?;
     launch(&ctx.state, be, &rec)?;
-    if !gpu {
+    // the note is about this machine's cores: a job on another machine uses none of them
+    let elsewhere = |j: &JobRecord| j.str("on").is_some_and(|m| !m.is_empty());
+    if !gpu && !elsewhere(&rec) {
         let mut exclude = after.clone();
         exclude.push(id.clone());
         let mut jobs = ctx.jobs()?;
         reconcile(&ctx.state, be, &mut jobs)?;
         let others: Vec<&JobRecord> =
-            jobs.iter().filter(|j| j.str("project") == Some(project.as_str()) && !exclude.iter().any(|e| e == j.id()) && j.is_live() && j.bool("gpu") != Some(true)).collect();
+            jobs.iter().filter(|j| j.str("project") == Some(project.as_str()) && !exclude.iter().any(|e| e == j.id()) && j.is_live() && j.bool("gpu") != Some(true) && !elsewhere(j)).collect();
         if !others.is_empty() {
             // fallback: a job with no thread count counts as 0, as Python
             let (n, used) = (others.len(), others.iter().map(|j| j.i64("threads").unwrap_or(0)).sum::<i64>());
