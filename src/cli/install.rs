@@ -9,6 +9,7 @@ use super::args::Parsed;
 use super::ctx::{Ctx, Fail, Res};
 use crate::core::config::{config_path, real_env, Config, SERVICE_STOP_S};
 use crate::core::state::{self, Mode};
+use crate::core::units::HostReserve;
 use crate::core::Error;
 use crate::core::userbus;
 use crate::run::proc;
@@ -99,11 +100,12 @@ fn size_text(bytes: u64) -> String {
 
 /// `jobs.slice`: every job together (design section 9).
 pub fn slice_text(mem_cap: u64, ncpu: usize, reserve: u32) -> String {
-    let quota = (ncpu.saturating_sub(reserve as usize)).max(1) * 100;
+    let threads = crate::run::platform::budget_with_fallback(ncpu as u32, reserve, HostReserve(0));
+    let (quota, free) = (threads as usize * 100, ncpu - threads as usize);
     format!(
         "[Unit]\nDescription=Shared workload manager jobs (written by job install)\n\n[Slice]\n\
          # Every project gets its own child slice (jobs-<project>.slice) with equal CPUWeight.\nCPUWeight=100\n\
-         # All jobs together: CPU time worth {} of {ncpu} hardware threads ({reserve} stay free).\nCPUQuota={quota}%\n\
+         # All jobs together: CPU time worth {} of {ncpu} hardware threads ({free} stay free).\nCPUQuota={quota}%\n\
          # All jobs together: hard memory cap, no swap, no throttle below the cap.\nMemoryMax={}\nMemorySwapMax=0\nMemoryHigh=infinity\n",
         quota / 100,
         size_text(mem_cap)

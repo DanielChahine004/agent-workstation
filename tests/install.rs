@@ -80,18 +80,13 @@ impl Drop for Fx {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn nproc() -> usize {
-    text(&Command::new("nproc").arg("--all").output().unwrap().stdout).trim().parse().unwrap()
-}
-
 // Linux only: systemd units
 #[cfg(target_os = "linux")]
 #[test]
 fn systemd_round_trip_writes_the_files_and_leaves_home_as_before() {
     let fx = Fx::new("systemd");
     let before = snapshot(&fx.home);
-    let o = fx.cmd(&["install", "--yes", "--dry-run", "--kind", "systemd"]).env("JOB_PORT", "9123").env("JOB_RESERVE", "3").env("JOB_HOST_RESERVE", "4").env("JOBS_MEM_CAP", "2G").output().unwrap();
+    let o = fx.cmd(&["install", "--yes", "--dry-run", "--kind", "systemd"]).env("JOB_PORT", "9123").env("JOB_RESERVE", "3").env("JOB_HOST_RESERVE", "4").env("JOBS_MEM_CAP", "2G").env("JOBRS_TEST_NCPU", "16").output().unwrap();
     assert!(o.status.success(), "{}", text(&o.stderr));
     let out = text(&o.stdout);
     assert!(out.starts_with("job install: back-end systemd"), "{out}");
@@ -101,7 +96,8 @@ fn systemd_round_trip_writes_the_files_and_leaves_home_as_before() {
     let units = fx.home.join(".config/systemd/user");
     let slice = std::fs::read_to_string(units.join("jobs.slice")).unwrap();
     assert!(slice.contains("\nMemoryMax=2G\n"), "{slice}");
-    assert!(slice.contains(&format!("\nCPUQuota={}%\n", (nproc() - 4) * 100)), "{slice}");
+    // 16 CPUs stated, 4 kept for the host
+    assert!(slice.contains("\nCPUQuota=1200%\n"), "{slice}");
     let dropin = std::fs::read_to_string(units.join("jobs-.slice.d/50-project-memory.conf")).unwrap();
     assert!(dropin.contains("MemoryLow=3G"), "{dropin}");
     let exe = common::job_path();
@@ -121,6 +117,19 @@ fn systemd_round_trip_writes_the_files_and_leaves_home_as_before() {
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert!(text(&o.stdout).contains("systemctl --user disable --now jobs-dashboard.service jobs-memguard.service"));
     assert_eq!(snapshot(&fx.home), before, "uninstall left something behind");
+}
+
+// Linux only: systemd units
+#[cfg(target_os = "linux")]
+#[test]
+fn a_slice_on_a_machine_no_larger_than_the_reserve_allows_one_thread_and_says_so() {
+    let fx = Fx::new("small");
+    let o = fx.cmd(&["install", "--yes", "--dry-run", "--kind", "systemd"]).env("JOB_HOST_RESERVE", "4").env("JOBRS_TEST_NCPU", "4").output().unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let slice = std::fs::read_to_string(fx.home.join(".config/systemd/user/jobs.slice")).unwrap();
+    assert!(slice.contains("\nCPUQuota=100%\n") && slice.contains("1 of 4 hardware threads (3 stay free)"), "{slice}");
+    let err = text(&o.stderr);
+    assert!(err.contains("fallback #") && err.contains("4 threads are to stay free, the machine has 4"), "{err}");
 }
 
 #[test]

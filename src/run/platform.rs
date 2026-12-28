@@ -1,5 +1,6 @@
 //! Machine-wide readings: boot id, CPU count, memory (`/proc` on Linux; `sysctl` and `vm_stat` on macOS).
 
+use crate::core::config::real_env;
 use crate::core::units::HostReserve;
 use crate::core::{fallback, Error, Result};
 use std::collections::HashMap;
@@ -20,10 +21,31 @@ pub fn boot_id() -> Result<String> {
     Ok(t.to_string())
 }
 
+/// Tests only: the number of CPUs of the machine a test states. A release build never reads it.
+pub const NCPU_ENV: &str = "JOBRS_TEST_NCPU";
+
+fn stated_ncpu(env: &dyn Fn(&str) -> Option<String>) -> Result<Option<usize>> {
+    let Some(s) = env(NCPU_ENV) else { return Ok(None) };
+    match s.parse::<usize>() {
+        Ok(n) if n > 0 => Ok(Some(n)),
+        _ => Err(Error::Config(format!("{NCPU_ENV}={s:?}: not a number of CPUs (1 or more)"))),
+    }
+}
+
+/// CPUs this machine has: the online ones, or in a debug build the number [`NCPU_ENV`] states.
+pub fn ncpu() -> Result<usize> {
+    if cfg!(debug_assertions) {
+        if let Some(n) = stated_ncpu(&real_env)? {
+            return Ok(n);
+        }
+    }
+    online_cpus()
+}
+
 /// Number of online CPUs, as Python's `os.cpu_count()` (`sysconf(_SC_NPROCESSORS_ONLN)`): not reduced by a cgroup CPU quota or
 /// an affinity mask, so a `job` started inside a job's unit counts the same as one started from a shell.
 #[cfg(target_os = "linux")]
-pub fn ncpu() -> Result<usize> {
+fn online_cpus() -> Result<usize> {
     let p = "/sys/devices/system/cpu/online";
     parse_cpu_list(&read(p)?).ok_or_else(|| Error::Other(format!("{p}: cannot read the list of online CPUs")))
 }
@@ -53,16 +75,32 @@ pub fn thread_budget(ncpu: u32, reserve: u32, host: HostReserve) -> u32 {
     ncpu.saturating_sub(reserve.max(host.0)).max(1)
 }
 
-/// Default threads of a job on this machine ([`thread_budget`]).
-pub fn default_threads(reserve: u32, host: HostReserve) -> Result<u32> {
+/// [`thread_budget`], naming the clamp: a reserve that leaves no thread of the machine gives 1, a fallback logged and counted
+/// (once per process for each reserve and machine size).
+pub fn budget_with_fallback(ncpu: u32, reserve: u32, host: HostReserve) -> u32 {
+    let kept = reserve.max(host.0);
+    if kept > 0 && kept >= ncpu {
+        // fallback: the reserve leaves nothing to hand out: a job still gets one thread
+        fallback::used_once(&format!("{kept}/{ncpu}"), "thread reserve not below the CPU count", format!("{kept} threads are to stay free, the machine has {ncpu}"), "1 thread for jobs");
+    }
+    thread_budget(ncpu, reserve, host)
+}
+
+/// [`thread_budget`] of this machine, for what sizes no job (help text, a note, a ceiling): a clamp is not reported there.
+pub fn budget_here(reserve: u32, host: HostReserve) -> Result<u32> {
     Ok(thread_budget(ncpu()? as u32, reserve, host))
+}
+
+/// Default threads of a job about to be made on this machine ([`budget_with_fallback`]).
+pub fn default_threads(reserve: u32, host: HostReserve) -> Result<u32> {
+    Ok(budget_with_fallback(ncpu()? as u32, reserve, host))
 }
 
 /// The most threads a job here may ask for; None when nothing is kept for the host (any `--threads` is then taken).
 pub fn thread_ceiling(host: HostReserve) -> Result<Option<u32>> {
     Ok(match host.0 {
         0 => None,
-        _ => Some(default_threads(0, host)?),
+        _ => Some(budget_here(0, host)?),
     })
 }
 
@@ -117,7 +155,7 @@ pub fn boot_id() -> Result<String> {
 
 /// Number of online CPUs (`sysconf(_SC_NPROCESSORS_ONLN)`).
 #[cfg(not(target_os = "linux"))]
-pub fn ncpu() -> Result<usize> {
+fn online_cpus() -> Result<usize> {
     // SAFETY: sysconf with a valid name only reads a system constant
     let n = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
     match usize::try_from(n) {
@@ -221,6 +259,16 @@ mod tests {
     fn threads_leave_the_reserve() {
         assert!(default_threads(0, HostReserve(0)).unwrap() >= 1);
         assert_eq!(default_threads(10_000, HostReserve(0)).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_stated_cpu_count_is_a_positive_number_or_an_error() {
+        let env = |v: &'static str| move |k: &str| (k == NCPU_ENV).then(|| v.to_string());
+        assert_eq!(stated_ncpu(&|_| None).unwrap(), None);
+        assert_eq!(stated_ncpu(&env("16")).unwrap(), Some(16));
+        for bad in ["", "0", "-1", "four"] {
+            assert!(stated_ncpu(&env(bad)).unwrap_err().to_string().contains(NCPU_ENV), "{bad:?}");
+        }
     }
 
     #[test]

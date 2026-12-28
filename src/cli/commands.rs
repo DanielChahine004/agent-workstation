@@ -108,7 +108,7 @@ pub fn cmd_run(ctx: &Ctx, p: &Parsed) -> Res<i32> {
         if !others.is_empty() {
             // fallback: a job with no thread count counts as 0, as Python
             let (n, used) = (others.len(), others.iter().map(|j| j.i64("threads").unwrap_or(0)).sum::<i64>());
-            let avail = i64::from(platform::default_threads(ctx.cfg.reserve_threads, ctx.cfg.host_reserve)?);
+            let avail = i64::from(platform::budget_here(ctx.cfg.reserve_threads, ctx.cfg.host_reserve)?);
             if used + threads > avail {
                 eprintln!(
                     "note: {n} other CPU job{} of project '{project}' already running or due to start ({used} threads); with this one they share the project's cores, and too many threads at once waste ~1/3 of the CPU. Consider --after ID (run in turn) or --threads N for each job.",
@@ -260,7 +260,8 @@ pub fn cmd_top(ctx: &Ctx) -> Res<i32> {
     }
     let kept = match ctx.cfg.host_reserve.0 {
         0 => String::new(),
-        n => format!(", {n} kept for the host"),
+        // a job always gets one thread, so a small machine keeps fewer than the reserve asks
+        n => format!(", {} kept for the host", (n as usize).min(m.ncpu.saturating_sub(1))),
     };
     println!(
         "CPU {:.0}% of {} threads{kept}, load {:?}  |  RAM {}/{}, swap {}{gpu}",

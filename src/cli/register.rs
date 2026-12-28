@@ -709,7 +709,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     let threads = match p.int("threads").filter(|t| *t != 0) {
         Some(t) => t,
-        None => i64::from(platform::default_threads(ctx.cfg.reserve_threads, ctx.cfg.host_reserve)?),
+        None => i64::from(platform::budget_here(ctx.cfg.reserve_threads, ctx.cfg.host_reserve)?),
     };
     let mut on_rec: Vec<(&str, Value)> = Vec::new();
     let mut cmd = cmd;
@@ -809,6 +809,10 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     let code = CodeState::of_job(on_rec.iter().find(|(k, _)| *k == "code").and_then(|(_, v)| v.as_str()), &cwd, None);
     if let Some(warning) = code.warning() {
         eprintln!("{warning}");
+    }
+    // every refusal is behind: the job is made, so a reserve that left it only the clamped 1 thread is reported now
+    if on_name.is_none() && p.int("threads").is_none_or(|t| t == 0) {
+        platform::default_threads(ctx.cfg.reserve_threads, ctx.cfg.host_reserve)?;
     }
     ctx.state.ensure_dirs()?;
     let hook = ensure_pyhook(&ctx.state)?;

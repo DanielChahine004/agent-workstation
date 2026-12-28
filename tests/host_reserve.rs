@@ -1,21 +1,22 @@
 //! The host reserve (`host_reserve_threads`): threads no job is handed. And a test server (`job serve --port 0`) scans neither the
-//! whole disk nor the Windows drives. Thread counts are checked against `getconf`, not against the code under test.
+//! whole disk nor the Windows drives. Each thread test states its
+//! machine's CPU count (`JOBRS_TEST_NCPU`), so it gives the same answer on any runner.
 
 mod common;
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Output, Stdio};
 use std::time::{Duration, Instant};
 
-fn ncpu() -> u32 {
-    let o = Command::new("getconf").arg("_NPROCESSORS_ONLN").output().expect("run getconf");
-    let n: u32 = String::from_utf8_lossy(&o.stdout).trim().parse().expect("a number");
-    assert!(n > 4, "this test needs more than 4 CPUs, getconf says {n}");
-    n
-}
+/// The machine the thread tests state: its CPU count.
+const CPUS: u32 = 16;
 
 fn job(dir: &Path, host_reserve: &str, args: &[&str]) -> Output {
+    job_on(dir, CPUS, host_reserve, args)
+}
+
+fn job_on(dir: &Path, cpus: u32, host_reserve: &str, args: &[&str]) -> Output {
     common::job(dir)
         .args(args)
         .current_dir(dir)
@@ -23,6 +24,7 @@ fn job(dir: &Path, host_reserve: &str, args: &[&str]) -> Output {
         .env("JOB_BACKEND", "posix")
         .env("JOBRS_TEST_UNITS", "1")
         .env("JOB_RESERVE", "2")
+        .env("JOBRS_TEST_NCPU", cpus.to_string())
         .env("JOB_HOST_RESERVE", host_reserve)
         .env("JOB_BY", "host-reserve-test")
         .output()
@@ -48,7 +50,7 @@ fn threads_of_a_job(dir: &Path, host_reserve: &str, extra: &[&str]) -> u32 {
 
 #[test]
 fn a_host_reserve_lowers_the_threads_a_job_is_handed() {
-    let n = ncpu();
+    let n = CPUS;
     let dir = common::tmp("host_reserve/on");
     assert_eq!(threads_of_a_job(&dir, "4", &[]), n - 4);
     let top = text(&job(&dir, "4", &["top"]));
@@ -66,11 +68,39 @@ fn a_host_reserve_lowers_the_threads_a_job_is_handed() {
 
 #[test]
 fn with_no_host_reserve_only_reserve_threads_is_kept() {
-    let n = ncpu();
+    let n = CPUS;
     let dir = common::tmp("host_reserve/off");
     assert_eq!(threads_of_a_job(&dir, "0", &[]), n - 2);
     let top = text(&job(&dir, "0", &["top"]));
     assert!(!top.contains("kept for the host"), "{top}");
+}
+
+/// A reserve of the machine's whole CPU count or more: one thread is handed out, the clamp is named and counted, and `job top`
+/// says how many are really kept.
+#[test]
+fn a_reserve_as_large_as_the_machine_leaves_a_job_one_thread_and_says_so() {
+    // CPUs, host reserve, threads asked beyond the one there is, the reserve that wins (JOB_RESERVE is 2)
+    for (cpus, host, kept) in [(4, "4", 4), (3, "4", 4), (2, "0", 2)] {
+        let dir = common::tmp(format!("host_reserve/tiny{cpus}"));
+        let o = job_on(&dir, cpus, host, &["run", "--wait", "--why", "w", "--step", "none", "--eta", "1m", "--mem", "256M", "--", "sh", "-c", "echo T=$JOB_THREADS"]);
+        assert!(o.status.success(), "{}", text(&o));
+        let named: Vec<String> = text(&o).lines().filter(|l| l.contains("thread reserve not below the CPU count")).map(String::from).collect();
+        let cause = format!("{kept} threads are to stay free, the machine has {cpus}");
+        assert!(named.len() == 1 && named[0].contains("fallback #") && named[0].contains(&cause), "{}", text(&o));
+        let id = String::from_utf8_lossy(&o.stdout).split_whitespace().next().expect("an id").to_string();
+        let log = text(&job_on(&dir, cpus, host, &["logs", &id]));
+        assert!(log.lines().any(|l| l == "T=1"), "{log}");
+        // only making a job reports it: a command that sizes nothing, or refuses, is not preceded by it
+        for args in [&["ls"][..], &["run", "--step", "none", "--eta", "1m", "--", "true"]] {
+            let o = job_on(&dir, cpus, host, args);
+            assert!(!text(&o).contains("fallback"), "{args:?}: {}", text(&o));
+        }
+        if host != "0" {
+            let top = text(&job_on(&dir, cpus, host, &["top"]));
+            let line = format!("of {cpus} threads, {} kept for the host, load ", cpus - 1);
+            assert!(top.contains(&line), "{top}");
+        }
+    }
 }
 
 struct Server {
@@ -141,6 +171,8 @@ fn a_server_on_port_0_scans_neither_the_root_nor_the_windows_drives() {
     assert_eq!(s.calls(), "");
 }
 
+// Linux only: the scan runs GNU `du` and `ionice`; macOS has neither in that form, so there the scan fails and says so
+#[cfg(target_os = "linux")]
 #[test]
 fn a_server_on_port_0_scans_the_made_up_du_root_it_is_given() {
     let s = Server::start("small", true);
