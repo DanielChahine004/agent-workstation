@@ -8,6 +8,8 @@ measured (7 agents, 5 running jobs) at 390 px with touch:
 - swipe: the swipe back onto the Map, likewise.
 The times are checked too, with the CPU slowed 4 times, against limits far above the budgets of the spec (200 ms to paint,
 100 ms a frame, on a quiet machine): they catch a return of the old seconds-long stalls and do not flake on a loaded machine.
+- fetches: a load asks for map.js exactly once, and for no script or stylesheet twice (a preload under another address than the
+  tag's downloads the file twice). A count too.
 - load: with the add-ons installed and their scripts run once the Map is visible, they do not restyle the whole page. A count too.
 
     phone_smoke.py --job JOB [--web DIR] [--apps DIR]
@@ -16,12 +18,15 @@ The times are checked too, with the CPU slowed 4 times, against limits far above
 """
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlsplit
 import json
 
 from playwright.sync_api import Page, Route, sync_playwright
@@ -59,14 +64,17 @@ def status(route: Route) -> None:
 
 
 def framed(base: str, web: Path) -> Callable[[Route], None]:
-    """Serve web/'s page inside the frame the server puts round its own."""
+    """Serve web/'s page inside the frame the server puts round its own, stamped as `page_html` (src/web/assets.rs) stamps it: only
+    the exact script tag gets `?v=BUILD`, the build the head names."""
     def serve(route: Route) -> None:
         live = route.fetch()
         head = live.text()
         head = head[:head.index("<body>") + 6]
+        build = re.search(r'<meta name="build" content="([0-9a-f]+)">', head)
+        assert build, "the served head names no build"
         body = (web / "index.html").read_text()
         assert '<script src="/map.js"></script>' in body
-        route.fulfill(response=live, body=head + body.replace('<script src="/map.js"></script>', '<script src="/map.js?v=x"></script>') + "</body></html>")
+        route.fulfill(response=live, body=head + body.replace('<script src="/map.js"></script>', f'<script src="/map.js?v={build[1]}"></script>') + "</body></html>")
     return serve
 
 
@@ -115,6 +123,18 @@ def install(job_bin: str, env: dict[str, str], apps: Path) -> list[str]:
     return names
 
 
+def fetched_once(pg: Page, asked: list[str], where: str, want: Callable[[bool, str], None]) -> None:
+    """One load's scripts and stylesheets are each fetched once, whatever their query, and map.js is preloaded under its tag's address."""
+    scripts = [u for u in asked if urlsplit(u).path.endswith((".js", ".css"))]
+    maps = [u for u in scripts if urlsplit(u).path == "/map.js"]
+    want(len(maps) == 1, f"{where}: map.js is asked for {len(maps)} times (exactly 1): {maps}")
+    twice = sorted(p for p, n in Counter(urlsplit(u).path for u in scripts).items() if n > 1)
+    want(not twice, f"{where}: no script or stylesheet is asked for twice: {twice}")
+    pre, tags = pg.evaluate("""() => [[...document.querySelectorAll('link[rel=preload][as=script]')].map((l) => l.href),
+        [...document.scripts].map((s) => s.src).filter((s) => s && new URL(s).pathname === '/map.js')]""")
+    want(pre == tags, f"{where}: map.js is preloaded under its script tag's address: preload {pre}, tag {tags}")
+
+
 def load(br, base: str, web: Path | None, addons: list[str], want: Callable[[bool, str], None]) -> None:
     """The load budget: no style recalculation of over half the page while the add-on scripts run and in the 2 s after. The scripts
     are held back until the Map is visible, so they always meet a drawn Map, as on a phone on a slow line.
@@ -129,7 +149,9 @@ def load(br, base: str, web: Path | None, addons: list[str], want: Callable[[boo
     pg = ctx.new_page()
     errors: list[str] = []
     held: list[Route] = []
+    asked: list[str] = []
     pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.on("request", lambda r: asked.append(r.url))
     pg.route("**/api/status*", status)
     pg.route("**/apps/*/inject.js*", lambda r: held.append(r))
     if web:
@@ -152,6 +174,7 @@ def load(br, base: str, web: Path | None, addons: list[str], want: Callable[[boo
     for part in ("#callbtn", "#pushapp-bell"):   # a script that ran and drew nothing did none of the work that is counted
         assert pg.locator(part).count() == 1, f"load: the add-ons drew no {part}"
     total = pg.evaluate("document.querySelectorAll('*').length")
+    fetched_once(pg, asked, "fetches with add-ons", want)
     want(not whole, f"load: {len(whole)} restyles of the whole page once the add-ons {', '.join(addons)} run on the drawn Map (at most 0)"
          + (f": {whole} of {total} elements; likely cause: an add-on restyled the drawn Map: a property set on body or html, or a stylesheet or @keyframes added after the Map" if whole else ""))
     want(not errors, f"load: no JavaScript error: {errors}")
@@ -286,6 +309,7 @@ def main() -> None:
                 pg.wait_for_function("document.querySelectorAll('g.mn.sh-agent').length >= 7 && document.querySelectorAll('g.mn.sh-job').length >= 1", timeout=60000)
                 pg.wait_for_timeout(3000)
                 print(f"made-up state: {pg.evaluate('document.querySelectorAll(\"*\").length')} elements")
+                fetched_once(pg, seen, "fetches", want)
                 fonts(pg, seen, want)
                 cdp.send("Emulation.setCPUThrottlingRate", {"rate": 4})
                 taps(br, pg, want)
