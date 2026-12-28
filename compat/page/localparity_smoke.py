@@ -74,6 +74,9 @@ TILE = """(name) => { const g = [...document.querySelectorAll('#map-nodes .mn')]
     if (!g) return null; let o = 1; for (let e = g; e && e.nodeType === 1; e = e.parentNode) o *= parseFloat(getComputedStyle(e).opacity);
     const m = g.querySelector('.mopen'); return { words: [...g.querySelectorAll('text.t2')].map((t) => t.textContent).join(''),
     mark: !m ? null : m.classList.contains('mchat') ? 'chip' : 'spark', opacity: o }; }"""
+# the size of the element, found and measured in one step of the page: a poll redraws the cards, and an element found first and
+# measured after (locator.bounding_box) can be gone by then, which reads as no box at all. null: no such element; 0 x 0: hidden
+BOX = """(sel) => { const e = document.querySelector(sel); if (!e) return null; const r = e.getBoundingClientRect(); return { width: r.width, height: r.height }; }"""
 ROWS = """() => [...document.querySelectorAll('#sess-map .sc')].map((r) => [r.querySelector('.sn').textContent, { word: r.querySelector('.sg').textContent,
     last: (r.querySelector('.ss') || {}).textContent || null, mark: r.querySelector('.lcgo') ? 'chip' : r.querySelector('a.aopen') ? 'spark' : null }])"""
 
@@ -394,10 +397,8 @@ def main() -> int:
                         want("Stopped" in head, f"a killed agent's card reads Stopped: {head!r}")
                     if n == "L work":
                         want("working:" not in head, f"the line is what it does, with no state word before it: {head!r}")
-                        lcgo = card.locator(":scope > summary .lcgo")
-                        if lcgo.count():
-                            box = lcgo.bounding_box()
-                            want(box["width"] >= 40 and box["height"] >= 40, f"the mark is a 40 px target {box}")
+                        box = pg.evaluate(BOX, f'.sh details[data-id="{ids[n]}"] > summary .lcgo')
+                        want(bool(box) and box["width"] >= 40 and box["height"] >= 40, f"the mark is a 40 px target {box}")
                         pg.wait_for_timeout(4000)
                         want(card.locator(":scope > summary .lcgo").count() == 1, "the mark stays across polls")
                         chat_opens("card", card.locator(":scope > summary .lcgo"), n)
