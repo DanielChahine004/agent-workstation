@@ -94,8 +94,8 @@ step "== the status poll at 390 px: a 304 redraws nothing and keeps scroll, shee
 step "== the agent list sent as changes, at 390 px: after a change, a departure, a new one and a new order the page holds the whole answer's list; a change that does not fit asks for the whole list" "$py" "$d/delta_smoke.py" --web "$web"
 step "== the agent list sent as changes, page and server together: made-up sessions that work, come, close, leave and change places, the page's list equals the whole answer after every step" "$py" "$d/delta_live_smoke.py" --job "$job"
 step "== a failed poll at 390 px: one shows no error line and moves nothing, three in a row show it" "$py" "$d/pollerr_smoke.py" --job "$job"
-step "== the hour of edits on a card goes by the status time: an edit over an hour old is left out though the record holds it" "$py" "$d/edits_age_smoke.py" --web "$web"
-step "== an idle session whose events and edits age past their windows keeps its list version: no change names it until a new event" "$py" "$d/idle_still_smoke.py" --job "$job"
+step "== the hour of edits on a card goes by the status time: an edit over an hour old is left out even when the record holds it" "$py" "$d/edits_age_smoke.py" --web "$web"
+step "== an idle session whose events age past the 30 minute window keeps its list version: no change names it until a new event" "$py" "$d/idle_still_smoke.py" --job "$job"
 wait
 bad=0 failed=0 names=
 for f in "$tmp"/*.title; do

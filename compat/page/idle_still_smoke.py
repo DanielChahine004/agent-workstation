@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""An idle session whose events age past the 30 minute window and whose edits age past the hour is not named by the changes of the
-status poll; a new event names it again. A private `job serve` over one made-up session, in real time (about 40 s).
+"""An idle session whose events age past the 30 minute window is not named by the changes of the status poll; a new event names it
+again. A private `job serve` over one made-up session, in real time (about 40 s).
 
     idle_still_smoke.py --job JOB
 """
@@ -9,7 +9,7 @@ from pathlib import Path
 
 from delta_live_smoke import World, get, line
 
-AGE_S = 25   # how long after the start the oldest events pass their windows
+AGE_S = 25   # how long after the start the oldest event passes its window
 
 
 def edit(w: World, sid: str, n: int, name: str, at: float) -> str:
@@ -40,7 +40,7 @@ def main() -> int:
             sid, tx = s.sid, w.tx / f"{s.sid}.jsonl"
             now = time.time()
             with tx.open("a") as f:
-                f.write(edit(w, sid, 1, "hour.py", now - 3600 + AGE_S) + edit(w, sid, 2, "half.py", now - 1800 + AGE_S) + edit(w, sid, 3, "kept.py", now - 1500))
+                f.write(edit(w, sid, 2, "half.py", now - 1800 + AGE_S) + edit(w, sid, 3, "kept.py", now - 1500))
             w.set_status(s, "idle", ago=1400)
             srv = subprocess.Popen([a.job, "serve", "--port", "0"], env=w.env(a.job), stdout=subprocess.PIPE, stderr=(Path(t) / "serve.log").open("w"), text=True)
             base = "http://127.0.0.1:" + srv.stdout.readline().strip().rsplit(":", 1)[1]
@@ -52,12 +52,12 @@ def main() -> int:
             end = time.time() + 20
             while True:
                 first = get(base)
-                if any(x["id"] == sid and len(x.get("edits") or {}) == 3 for x in first.get("agents") or []):
+                if any(x["id"] == sid and len(x.get("edits") or {}) == 2 for x in first.get("agents") or []):
                     break
                 assert time.time() < end, "the server never read the made-up transcript"
                 time.sleep(0.5)
             counts = lambda st: [p["n"] for p in record(st)["projects"]]
-            assert counts(first) == [3], f"the events had aged before the first answer: {record(first)['projects']}"
+            assert counts(first) == [2], f"the events had aged before the first answer: {record(first)['projects']}"
             ver = first["agents_ver"]
             named: list[str] = []
 
@@ -73,8 +73,8 @@ def main() -> int:
                 poll()
                 time.sleep(1)
             aged = get(base)
-            want(counts(aged) == [2], f"an event left the 30 minute window: {record(aged)['projects']}")
-            want(sid not in named and ver == first["agents_ver"], f"the idle session kept its version as its events and edits aged: named {len(named)} times")
+            want(counts(aged) == [1], f"an event left the 30 minute window: {record(aged)['projects']}")
+            want(sid not in named and ver == first["agents_ver"], f"the idle session kept its version as its event aged: named {len(named)} times")
             with tx.open("a") as f:
                 f.write(edit(w, sid, 4, "new.py", time.time()))
             w.register(s)

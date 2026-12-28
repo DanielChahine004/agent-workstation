@@ -756,10 +756,7 @@ impl Agents {
                 }
             }
         }
-        // the hour is counted back from the newest edit, not from now, so an idle session's record does not change as its edits age;
-        // the page (and `job mcp`) leave out what is over an hour old
-        let newest = s.edits.values().copied().fold(f64::NEG_INFINITY, f64::max);
-        let mut edits: Vec<(&String, &f64)> = s.edits.iter().filter(|(_, t)| **t >= newest.min(now) - 3600.0).collect();
+        let mut edits: Vec<(&String, &f64)> = s.edits.iter().filter(|(_, t)| **t >= now - 3600.0).collect();
         edits.sort_by(|a, b| b.1.total_cmp(a.1).then(a.0.cmp(b.0)));
         edits.truncate(100);
         let edits: Map<String, Value> = edits.into_iter().map(|(p, t)| (p.clone(), json!(t))).collect();

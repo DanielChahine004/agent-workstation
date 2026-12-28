@@ -589,9 +589,6 @@ fn an_idle_sessions_record_keeps_its_version_as_its_events_age_out() {
     let (a, b) = (at(NOW + 910.0), at(NOW + 970.0));
     assert_ne!(a["projects"], b["projects"], "an event must have aged out, or this shows nothing");
     assert_eq!(ver(&a), ver(&b), "{a}\n{b}");
-    // and past the hour its edits stay in the record, which the page filters by its own clock
-    let c = at(NOW + 4000.0);
-    assert_eq!(c["edits"], a["edits"]);
     // a new event still changes the version. A fresh scan each side (an idle session's file is looked at only every 10 s of real
     // time), both fresh, so that only the event differs between them
     let fresh = || {

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A card's "Edited in the last hour" goes by the status time, not by what the record holds: the server counts a record's hour of
-edits back from its newest edit, so the record of an idle session does not change as they age. Made-up status.
+"""A card's "Edited in the last hour" goes by the status time, not only by what the record holds, so a page holding an older record
+lists nothing over an hour old. Made-up status.
 
     edits_age_smoke.py [--web DIR]     the page folder, served by stub_server.py
 """
