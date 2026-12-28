@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Hanging up a voice call no longer raises a page error when the microphone hands over one last frame.
 - The review of a run over 2 hours is dated by the reviewer's brief, not by an older entry Claude Code forwards ahead of it, which refused files changed before the review began.
 - A status poll resends only the sessions that changed: a client that sends `adelta=1` with the list version it holds (`ahave`) gets `agents_delta` (`base`, `changed`, and `order` when a session came, left or moved) in place of `agents`; the server keeps the versions of the last 64 lists and sends the whole list otherwise. Other readers of `/api/status` get what they did.
 - Sessions rows with long job names keep the name and chat mark whole (the job name is cut with "…"); an ending session moves no Map tile; a local session whose model call failed reads "Idle" (ended: "Stopped"), never "Finished"; idle, finished and stopped cards say the word beside the age; the chat's status line uses the header's word.

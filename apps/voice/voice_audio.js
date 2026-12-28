@@ -1,4 +1,4 @@
-// synced from the voice repo's voice/audio.js at commit 156252281d7b6ef5d00ca0e4d44fdb7630bd656b; sha256 1ef75981d412c53de200f9c32bc75153577064ecdba2798c4d6c8bd0193eb925; tools/sync_voice_audio.py writes this file, do not edit it here
+// from the voice repo's voice/audio.js at commit 156252281d7b6ef5d00ca0e4d44fdb7630bd656b, edited here since (frame() after close()); the original needs the same fix before it is copied over this file
 // Microphone capture and speech playback for one voice call; served at /audio.js for page.html. The workstation dashboard serves
 // its own stamped copy (its tools/sync_voice_audio.py), so both pages capture and play the same way.
 //   const a = new VoiceAudio({ level(rms), send(buf), start(), end() });   await a.open();   ...   a.close();
@@ -71,6 +71,7 @@ registerProcessor("tap", Tap);`;
     }
     takePreroll() { const p = this.preroll; this.preroll = []; return p; }
     frame(f) {
+      if (!this.ctx) return;   // expected after close(): the worklet can hand over one last frame, and the call is over
       let e = 0; for (const x of f) e += x * x; const rms = Math.sqrt(e / f.length);
       this.hooks.level(rms);
       if (this.away) { this.away.frames++; if (rms > this.away.peak) this.away.peak = rms; }

@@ -55,6 +55,7 @@ step "== the same, desktop size" "$py" "$d/page_smoke.py" --stub-page "$web" --v
 step "== the offline copy: server stopped after one visit, the page opens and lists the apps" "$py" "$d/offline_check.py" "$job"
 step "== the Setup page at 390 px: rows drawn, no JavaScript error, the Install button runs a stub installer" "$py" "$d/setup_smoke.py" --job "$job" ${SETUP_SHOT:+--shot "$SETUP_SHOT"}
 step "== the Versions page at 390 px: lineage, forks, mode switch, scroll kept across the refresh, no JavaScript error" "$py" "$d/versions_smoke.py" --job "$real" ${VERSIONS_SHOT:+--shot "$VERSIONS_SHOT"}
+step "== voice_audio.js with a stubbed audio device: a frame after close() (the worklet's last one) throws nothing and reaches no hook" "$py" "$d/voice_audio_smoke.py"
 step "== the voice-act card at 390 px: a waiting act shows under the pills, survives redraws, Approve runs it, no JavaScript error" "$py" "$d/voice_act_smoke.py" --job "$job" ${VOICE_ACT_SHOT:+--shot "$VOICE_ACT_SHOT"} ${VOICE_MAP_SHOT:+--shot-line "$VOICE_MAP_SHOT"}
 step "== an --on job at 390 px: the command as given, the generated script in a closed fold that stays open across redraws" "$py" "$d/oncmd_smoke.py" --job "$job" ${ONCMD_SHOTS:+--shots "$ONCMD_SHOTS"}
 step "== the scoring tag at 390 px: beside the title of a --score job on its live, held and finished cards, no JavaScript error" "$py" "$d/score_tag_smoke.py" --job "$job" ${SCORE_SHOT:+--shot "$SCORE_SHOT"}
