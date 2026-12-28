@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- An idle session no longer counts as changed in the status poll as its events age: the record's version reads `projects` by name only, and the hour of `edits` in a record is counted back from the newest edit (the page and `job mcp` leave out what is over an hour old).
 - Hanging up a voice call no longer raises a page error when the microphone hands over one last frame.
 - The review of a run over 2 hours is dated by the reviewer's brief, not by an older entry Claude Code forwards ahead of it, which refused files changed before the review began.
 - A status poll resends only the sessions that changed: a client that sends `adelta=1` with the list version it holds (`ahave`) gets `agents_delta` (`base`, `changed`, and `order` when a session came, left or moved) in place of `agents`; the server keeps the versions of the last 64 lists and sends the whole list otherwise. Other readers of `/api/status` get what they did.

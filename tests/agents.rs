@@ -567,3 +567,37 @@ fn a_sessions_project_does_not_change_between_two_polls_when_it_only_reads() {
     assert_eq!(label_at(&agents, NOW + 10.0), "Walnut", "after reading another project");
     assert_eq!(label_at(&agents, NOW + 7200.0), "Walnut", "two hours later");
 }
+
+#[test]
+fn an_idle_sessions_record_keeps_its_version_as_its_events_age_out() {
+    // 28 Dec 2026: `projects[].n` fell as events left the 30 minute window, so the changed-sessions poll resent idle sessions
+    let (f, places, agents) = fixture("still");
+    let id = "22222222-2222-4222-8222-222222222222"; // idle; its two tool calls are at 06:04:50 and 06:05:20
+    let mut txs = vec![];
+    find_files(&f.home.join(".claude/projects"), "jsonl", &mut txs);
+    let tx = txs.into_iter().find(|p| p.to_string_lossy().contains(id)).expect("the session's transcript");
+    // its edit once more at 06:06:30, so that each project keeps an event while the older ones leave
+    let mut text = std::fs::read_to_string(&tx).unwrap();
+    let edit = text.lines().find(|l| l.contains("\"btu1\"") && l.contains("tool_use\"") && l.contains("\"b2\"")).expect("the edit line").to_string();
+    let again = edit.replace("\"b2\"", "\"b6\"").replace("btu1", "btu3").replace("bm1", "bm3").replace("breq1", "breq3").replace("06:04:50", "06:06:30");
+    text.push_str(&again);
+    text.push('\n');
+    std::fs::write(&tx, text).unwrap();
+    let at = |now: f64| agents.scan(&[], now).0.into_iter().find(|r| r["id"] == id).expect("the session is listed");
+    let ver = |r: &Value| job::agents::status::list_vers(std::slice::from_ref(r)).list;
+    // NOW is 06:20:00: at NOW + 910 the 06:04:50 edit is over 30 minutes old, at NOW + 970 the 06:05:20 read is too
+    let (a, b) = (at(NOW + 910.0), at(NOW + 970.0));
+    assert_ne!(a["projects"], b["projects"], "an event must have aged out, or this shows nothing");
+    assert_eq!(ver(&a), ver(&b), "{a}\n{b}");
+    // and past the hour its edits stay in the record, which the page filters by its own clock
+    let c = at(NOW + 4000.0);
+    assert_eq!(c["edits"], a["edits"]);
+    // a new event still changes the version (a fresh scan: an idle session's file is looked at only every 10 s of real time)
+    let mut text = std::fs::read_to_string(&tx).unwrap();
+    text.push_str(&again.replace("\"b6\"", "\"b7\"").replace("btu3", "btu4").replace("bm3", "bm4").replace("breq3", "breq4").replace("06:06:30", "06:07:00"));
+    text.push('\n');
+    std::fs::write(&tx, text).unwrap();
+    let fresh = Agents::new(places, State::new(&f.dir.join("state")));
+    let d = fresh.scan(&[], NOW + 970.0).0.into_iter().find(|r| r["id"] == id).expect("the session is listed");
+    assert_ne!(ver(&b), ver(&d));
+}

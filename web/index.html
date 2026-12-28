@@ -4298,7 +4298,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       if (steps.length < 6) steps.push({ ph, n: 1, t: e.t, pending: e.pending && !a.closed, raw: `${e.tool}: ${e.arg || ""}` });
     }
     const rec = steps.map((x) => `<div><span class="t">${x.pending ? "now" : short(T - x.t)}</span><span title="${esc(x.raw)}">${esc(x.ph)}${x.n > 1 ? ` <span class="rep">×${x.n}</span>` : ""}${x.pending ? " …" : ""}</span></div>`).join("");
-    const files = Object.entries(a.edits || {}).sort((x, y) => y[1] - x[1]).slice(0, 12).map(([f, t]) => `<div><span title="${esc(f)}">${esc(base(f))}</span><span class="t">${short(T - t)}</span></div>`).join("");
+    const files = Object.entries(a.edits || {}).filter(([, t]) => T - t <= 3600).sort((x, y) => y[1] - x[1]).slice(0, 12).map(([f, t]) => `<div><span title="${esc(f)}">${esc(base(f))}</span><span class="t">${short(T - t)}</span></div>`).join("");
     const detail = `${ctx}${mixHTML}<div class="ameta">${bits.join("")}</div>`;
     const body = `<div class="abody">
         <div class="a-phone">${detail}</div>

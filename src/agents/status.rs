@@ -52,12 +52,29 @@ pub struct AgentVer {
     pub ver: String,
 }
 
-/// The versions of the agent list and of its records, both without `status_since`, which grows every second (the page
-/// recomputes it from `status_t`).
+/// The versions of the agent list and of its records, both of what [`versioned`] keeps of a record.
 pub struct ListVers {
     pub list: String,
     /// In the list's order. `None` when a record has no id or two share one: changes cannot name such a list's records.
     pub each: Option<Vec<AgentVer>>,
+}
+
+/// A record as its version reads it: without `status_since`, which grows every second (the page recomputes it from `status_t`), and
+/// with `projects` as its sorted names only. `projects[].n` counts the events of the last 30 minutes, so it and the order by it move
+/// as events age out, with nothing new; the page reads the names alone, so a client may hold an older `n` and order.
+fn versioned(m: &Map<String, Value>) -> Value {
+    let kept = m.iter().filter(|(k, _)| *k != "status_since").map(|(k, v)| {
+        let v = match (k.as_str(), v) {
+            ("projects", Value::Array(ps)) => {
+                let mut names: Vec<&str> = ps.iter().map(|p| p["name"].as_str().expect("a project entry has a name")).collect();
+                names.sort_unstable();
+                json!(names)
+            }
+            _ => v.clone(),
+        };
+        (k.clone(), v)
+    });
+    Value::Object(kept.collect())
 }
 
 /// [`ListVers`] of `agents`, each record serialised once: the list's version is that of the sorted JSON of the whole array.
@@ -66,7 +83,7 @@ pub fn list_vers(agents: &[Value]) -> ListVers {
     let texts: Vec<String> = agents
         .iter()
         .map(|a| match a {
-            Value::Object(m) => sorted_json(&Value::Object(m.iter().filter(|(k, _)| *k != "status_since").map(|(k, v)| (k.clone(), v.clone())).collect())),
+            Value::Object(m) => sorted_json(&versioned(m)),
             x => sorted_json(x),
         })
         .collect();
@@ -123,6 +140,16 @@ mod tests {
         assert_eq!(list_vers(&a).list, list_vers(&b).list);
         assert_ne!(list_vers(&a).list, list_vers(&[json!({"id": "s", "x": 2})]).list);
         assert_eq!(list_vers(&a).list.len(), 12);
+    }
+
+    #[test]
+    fn project_counts_and_their_order_leave_the_version_and_the_names_do_not() {
+        let rec = |ps: Value| vec![json!({"id": "s", "projects": ps})];
+        let ver = |ps: Value| list_vers(&rec(ps)).each.expect("one id")[0].ver.clone();
+        let a = ver(json!([{"name": "alpha", "n": 41}, {"name": "beta", "n": 40}]));
+        assert_eq!(a, ver(json!([{"name": "beta", "n": 39}, {"name": "alpha", "n": 38}])), "events aged out");
+        assert_ne!(a, ver(json!([{"name": "alpha", "n": 41}])), "a project left");
+        assert_ne!(a, ver(json!([{"name": "alpha", "n": 41}, {"name": "beta", "n": 40}, {"name": "gamma", "n": 1}])), "a new project");
     }
 
     #[test]

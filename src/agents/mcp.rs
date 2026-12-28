@@ -40,6 +40,12 @@ fn time_left_text(j: &Value) -> Option<String> {
     Some(fmt_dur(Some(left.max(0.0))))
 }
 
+/// Keeps the files of an agent record's `edits` (`{path: time}`) edited in the hour before `now`: the record itself goes back an
+/// hour from its newest edit.
+fn last_hour_edits(edits: &mut Map<String, Value>, now: f64) {
+    edits.retain(|_, t| t.as_f64().expect("an edit has a time") >= now - 3600.0);
+}
+
 struct Reader<'a> {
     ctx: &'a Ctx,
     sampler: Sampler,
@@ -73,10 +79,14 @@ impl Reader<'_> {
             }
             "agents_status" => {
                 let st = self.status()?;
+                let now = st.get("t").and_then(Value::as_f64).ok_or("the status has no time")?;
                 let agents: Vec<Value> = st["agents"].as_array().into_iter().flatten().map(|a| { // fallback: a status with no agents list has no agents to show
                     let mut m: Map<String, Value> = a.as_object().into_iter().flatten().filter(|(k, _)| *k != "ctx_hist" && *k != "recent").map(|(k, v)| (k.clone(), v.clone())).collect(); // fallback: an agent that is not an object has no fields to copy
                     if let Some(s) = a.get("status_since").and_then(Value::as_f64) {
                         m.insert("status_for".into(), json!(fmt_dur(Some(s))));
+                    }
+                    if let Some(e) = m.get_mut("edits").and_then(Value::as_object_mut) {
+                        last_hour_edits(e, now);
                     }
                     Value::Object(m)
                 }).collect();
@@ -167,6 +177,13 @@ mod tests {
         let mut bad = |_: &str, _: &Value| -> Result<Value, String> { Err("bad job id".into()) };
         let a = answer(&json!({"id": 6, "method": "tools/call", "params": {"name": "job_log", "arguments": {"id": "../x"}}}), &mut bad).unwrap();
         assert_eq!(a["result"], json!({"content": [{"type": "text", "text": "error: bad job id"}], "isError": true}));
+    }
+
+    #[test]
+    fn edits_over_an_hour_old_are_left_out() {
+        let mut e = json!({"new.py": 9000.0, "edge.py": 6400.0, "old.py": 6399.0}).as_object().unwrap().clone();
+        last_hour_edits(&mut e, 10000.0);
+        assert_eq!(Value::Object(e), json!({"new.py": 9000.0, "edge.py": 6400.0}));
     }
 
     #[test]
