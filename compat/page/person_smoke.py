@@ -77,8 +77,9 @@ def main():
                 if past_hold:   # the hold's end passed (a page that has not heard from the PC since)
                     def passed(route):
                         v = route.fetch(headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"}).json()
-                        for q in v["questions"]["open"]:
-                            q["voice_until"] = time.time() - 120
+                        if "questions" in v:   # a slow part: left out while the page holds it, edited here when it was first sent
+                            for q in v["questions"]["open"]:
+                                q["voice_until"] = time.time() - 120
                         route.fulfill(json=v)
                     pg.route("**/api/status*", passed)
                 pg.goto(base + path, wait_until="load")

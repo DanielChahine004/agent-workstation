@@ -210,13 +210,15 @@ fn hash12(v: &impl serde::Serialize) -> String {
 }
 
 /// The version of the slow parts (`slow_ver`). What counts seconds on its own is not part of it (a client keeps the value it was
-/// last sent): `auto_held.idle_for_s`; `auto_held.reason` while `starts_at` is set (it words the minutes to the start, which the
+/// last sent): `auto_held.idle_for_s`; `auto_held.idle_since` (the page does not read it, and it comes and goes as this machine
+/// turns busy and idle); `auto_held.reason` while `starts_at` is set (it words the minutes to the start, which the
 /// page counts down from `starts_at` itself); `nudge.wait_s` and a parked session's `age_s` (the page reads the times
 /// `nudge.wait_until` and `parked[].t`).
 fn slow_version(slow: &Map<String, Value>) -> String {
     let mut s = slow.clone();
     if let Some(a) = s.get_mut("auto_held").and_then(Value::as_object_mut) {
         a.remove("idle_for_s");
+        a.remove("idle_since");
         if a.get("starts_at").is_some_and(|t| !t.is_null()) {
             a.remove("reason");
         }
@@ -484,6 +486,13 @@ mod tests {
         let slow = |idle: u32, wait: u32, age: u32| json!({"auto_held": {"on": true, "idle_for_s": idle, "starts_at": 9000, "reason": format!("in {idle} min")},
             "nudge": {"wait_s": wait, "wait_until": 700, "parked": [{"title": "a", "t": 100, "age_s": age}]}});
         assert_eq!(version(&slow(10, 500, 60)), version(&slow(13, 497, 63)));
+    }
+
+    #[test]
+    fn the_machine_going_busy_and_idle_alone_does_not_change_the_slow_version() {
+        let slow = |since: Value| json!({"auto_held": {"on": true, "idle_since": since, "starts_at": null, "reason": "Nothing eligible: all held jobs need your OK."}});
+        assert_eq!(version(&slow(json!(1000.5))), version(&slow(Value::Null)));
+        assert_eq!(version(&slow(json!(1000.5))), version(&slow(json!(2000.5))));
     }
 
     #[test]
