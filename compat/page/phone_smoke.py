@@ -8,8 +8,11 @@ measured (7 agents, 5 running jobs) at 390 px with touch:
 - swipe: the swipe back onto the Map, likewise.
 The times are checked too, with the CPU slowed 4 times, against limits far above the budgets of the spec (200 ms to paint,
 100 ms a frame, on a quiet machine): they catch a return of the old seconds-long stalls and do not flake on a loaded machine.
+- load: with the add-ons installed and their scripts run once the Map is visible, they do not restyle the whole page. A count too.
 
-    phone_smoke.py --job JOB [--web DIR]     --web: serve DIR's page files (in the server's frame) in place of the built ones
+    phone_smoke.py --job JOB [--web DIR] [--apps DIR]
+    --web: serve DIR's page files (in the server's frame) in place of the built ones
+    --apps: install the add-ons from DIR for the load check (default: the repo's apps/)
 """
 import argparse
 import os
@@ -90,8 +93,80 @@ PAINT_MAX_MS = 2000
 GAP_MAX_MS = 700
 
 
-def restyles(br, pg: Page, act: Callable[[], None]) -> int:
-    """How many style recalculations covering over half the page's elements `act` causes."""
+# Before the page's scripts, on the load with add-ons: whether the Map is visible (the first frame painted after the first Map box
+# loses class `ent`), and which add-on scripts have run.
+LOAD_MARKS = """
+window.__addons = [];
+document.addEventListener('load', (e) => { const n = e.target.dataset && e.target.dataset.addon; if (n) __addons.push(n); }, true);
+new MutationObserver((ms, o) => {
+  for (const m of ms) if (m.target.classList.contains('mn') && /\\bent\\b/.test(m.oldValue || '') && !m.target.classList.contains('ent')) {
+    o.disconnect(); requestAnimationFrame(() => setTimeout(() => window.__vis = true, 0)); return; }
+}).observe(document, { subtree: true, attributes: true, attributeFilter: ['class'], attributeOldValue: true });
+"""
+
+
+def install(job_bin: str, env: dict[str, str], apps: Path) -> list[str]:
+    """Install each add-on of `apps` (a folder with an inject.js) into the scratch server's apps folder; their names."""
+    names = sorted(p.parent.name for p in apps.glob("*/inject.js"))
+    if not names:
+        raise FileNotFoundError(f"no add-on (*/inject.js) under {apps}")
+    for name in names:
+        subprocess.run([job_bin, "app", "install", str(apps / name)], env=env, check=True, stdout=subprocess.DEVNULL)
+    return names
+
+
+def load(br, base: str, web: Path | None, addons: list[str], want: Callable[[bool, str], None]) -> None:
+    """The load budget: no style recalculation of over half the page while the add-on scripts run and in the 2 s after. The scripts
+    are held back until the Map is visible, so they always meet a drawn Map, as on a phone on a slow line.
+
+    A count, not the longest task's time: in 16 runs each at CPU 4 times slower (28 Dec 2026) the time was 0-158 ms without the
+    fault and 135-356 ms with it, so the ranges overlap and no limit separates them.
+
+    It catches a property set on body (6 of 6 runs; 3,399 of 4,023 elements). Not caught (0 of 6): a @keyframes added after the
+    Map, which here restyles only the animated parts, under 600 elements, about as many as the sound page's largest, 504."""
+    ctx = br.new_context(viewport=VIEW, device_scale_factor=3, has_touch=True, is_mobile=True, service_workers="block")
+    ctx.add_init_script(LOAD_MARKS)
+    pg = ctx.new_page()
+    errors: list[str] = []
+    held: list[Route] = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.route("**/api/status*", status)
+    pg.route("**/apps/*/inject.js*", lambda r: held.append(r))
+    if web:
+        serve_web(pg, base, web)
+    ctx.new_cdp_session(pg).send("Emulation.setCPUThrottlingRate", {"rate": 4})
+    pg.goto(base + "/", wait_until="commit")
+    pg.wait_for_function("window.__vis", timeout=60000)
+    deadline = time.monotonic() + 60
+    while len(held) < len(addons):
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"the page asked for {len(held)} add-on scripts, not {len(addons)} ({addons})")
+        pg.wait_for_timeout(20)
+
+    def act() -> None:
+        for r in held:
+            r.continue_()
+        pg.wait_for_function("(n) => n.every((x) => window.__addons.includes(x))", arg=addons, timeout=60000)
+        pg.wait_for_timeout(2000)
+    whole = restyles(br, pg, act)
+    for part in ("#callbtn", "#pushapp-bell"):   # a script that ran and drew nothing did none of the work that is counted
+        assert pg.locator(part).count() == 1, f"load: the add-ons drew no {part}"
+    total = pg.evaluate("document.querySelectorAll('*').length")
+    want(not whole, f"load: {len(whole)} restyles of the whole page once the add-ons {', '.join(addons)} run on the drawn Map (at most 0)"
+         + (f": {whole} of {total} elements; likely cause: an add-on restyled the drawn Map: a property set on body or html, or a stylesheet or @keyframes added after the Map" if whole else ""))
+    want(not errors, f"load: no JavaScript error: {errors}")
+    pg.unroute_all(behavior="ignoreErrors")
+    ctx.close()
+
+
+def serve_web(pg: Page, base: str, web: Path) -> None:
+    """Serve web/'s page files in place of the built ones."""
+    pg.route(base + "/", framed(base, web))
+    pg.route("**/map.js*", lambda r: r.fulfill(status=200, content_type="text/javascript", body=(web / "map.js").read_text()))
+
+
+def restyles(br, pg: Page, act: Callable[[], None]) -> list[int]:
+    """The style recalculations covering over half the page's elements that `act` causes: the elements of each."""
     with tempfile.TemporaryDirectory() as t:
         path = Path(t) / "trace.json"
         br.start_tracing(page=pg, path=str(path), categories=["devtools.timeline"])
@@ -101,7 +176,7 @@ def restyles(br, pg: Page, act: Callable[[], None]) -> int:
     half = pg.evaluate("document.querySelectorAll('*').length") / 2
     counts = [e["args"]["elementCount"] for e in events if e["name"] == "UpdateLayoutTree" and "elementCount" in e.get("args", {})]
     assert counts, "the trace holds no style recalculation: the count measures nothing"
-    return sum(c > half for c in counts)
+    return [c for c in counts if c > half]
 
 
 def taps(br, pg: Page, want: Callable[[bool, str], None]) -> None:
@@ -112,7 +187,7 @@ def taps(br, pg: Page, want: Callable[[bool, str], None]) -> None:
         def act() -> None:
             tap(pg, sel)
             pg.wait_for_timeout(1500)
-        whole = restyles(br, pg, act)
+        whole = len(restyles(br, pg, act))
         asked, paint = pg.evaluate("[window.__asked, window.__paint[0]]")
         want(whole <= WHOLE_MAX, f"tap {sel}: {whole} restyles of the whole page (at most {WHOLE_MAX})")
         want(asked <= ASKED_MAX, f"tap {sel}: {asked} getAnimations calls outside the Map (at most {ASKED_MAX})")
@@ -136,7 +211,7 @@ def swipes(br, cdp, pg: Page, want: Callable[[bool, str], None]) -> None:
     swipe(cdp, pg, -230)
     want(pg.evaluate("document.getElementById('sec-map').hidden"), "swipe: a swipe left leaves the Map")
     pg.evaluate("window.__countFrames()")
-    whole = restyles(br, pg, lambda: swipe(cdp, pg, 230))
+    whole = len(restyles(br, pg, lambda: swipe(cdp, pg, 230)))
     want(not pg.evaluate("document.getElementById('sec-map').hidden"), "swipe: the swipe right lands on the Map")
     gap = pg.evaluate("(window.__counting = false, Math.max(...window.__gaps))")
     want(whole <= WHOLE_MAX, f"swipe onto the Map: {whole} restyles of the whole page (at most {WHOLE_MAX})")
@@ -174,6 +249,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--job", required=True)
     ap.add_argument("--web", type=Path)
+    ap.add_argument("--apps", type=Path, default=Path(__file__).resolve().parents[2] / "apps")
     a = ap.parse_args()
     bad = []
 
@@ -205,8 +281,7 @@ def main() -> None:
                 pg.on("request", lambda r: seen.append(r.url[len(base):]))
                 pg.route("**/api/status*", status)
                 if a.web:
-                    pg.route(base + "/", framed(base, a.web))
-                    pg.route("**/map.js*", lambda r: r.fulfill(status=200, content_type="text/javascript", body=(a.web / "map.js").read_text()))
+                    serve_web(pg, base, a.web)
                 pg.goto(base + "/", wait_until="load")
                 pg.wait_for_function("document.querySelectorAll('g.mn.sh-agent').length >= 7 && document.querySelectorAll('g.mn.sh-job').length >= 1", timeout=60000)
                 pg.wait_for_timeout(3000)
@@ -218,6 +293,7 @@ def main() -> None:
                 want(not errors, f"no JavaScript error: {errors}")
                 pg.unroute_all(behavior="ignoreErrors")
                 ctx.close()
+                load(br, base, a.web, install(a.job, env, a.apps.resolve()), want)   # installed only now: the checks above run without add-ons
                 br.close()
         finally:
             srv.terminate()
