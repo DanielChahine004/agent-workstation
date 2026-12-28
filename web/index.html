@@ -6,8 +6,15 @@
   if (window.top !== window && /^https?:$/.test(location.protocol) && (["localhost", "127.0.0.1"].includes(h) || h.endsWith(".ts.net"))) {
     window.stop(); document.body.textContent = "The workstation dashboard does not run inside a frame. Open it directly.";
     throw new Error("the dashboard was loaded inside a frame; stopped"); } })();
+// The first status request starts here, before the rest of the page is read: it used to start only after the whole page and
+// its scripts were parsed (measured at phone speed on slow 4G: 1.8 s in), with the Map waiting on it. localSource's first
+// pull takes this answer; a failure here is ignored and that pull asks again itself. Same hosts as isLocal below.
+(() => { const h = location.hostname;
+  if (/^https?:$/.test(location.protocol) && (["localhost", "127.0.0.1"].includes(h) || h.endsWith(".ts.net")) && !document.hidden)
+    try { window.__status0 = fetch("/api/status", { cache: "no-store", signal: AbortSignal.timeout(15000) }); window.__status0.catch(() => {}); } catch (e) { /* the first pull asks */ } })();
 </script>
 <title>Workstation Jobs</title>
+<link rel="preload" href="/map.js" as="script">   <!-- asked for with the page, not after it is parsed (its tag is the last line) -->
 <meta name="claude:viewport-fit-sides" content="cover">
 <meta name="theme-color" content="#f2f4f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f1318" media="(prefers-color-scheme: dark)">
@@ -8742,7 +8749,10 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         let r, st;
         const t0 = performance.now();
         try {
-          r = await fetch(`/api/status${q}`, { cache: "no-store", signal: AbortSignal.timeout(15000), headers: etag ? { "If-None-Match": etag } : {} });
+          const early = !q && !etag && window.__status0;   // the request the page's first lines started (the first pull has no query)
+          window.__status0 = null;
+          if (early) try { r = await early; } catch (e) { r = null; }
+          if (!r) r = await fetch(`/api/status${q}`, { cache: "no-store", signal: AbortSignal.timeout(15000), headers: etag ? { "If-None-Match": etag } : {} });
           // Linux is stopped and the Windows helper holds this address (winhelp/): its page, outside this page's offline copy, has Start Linux
           if (r.headers.get("X-Workstation-Helper")) { location.replace("/winhelp/"); return; }
           if (r.ok) st = await r.json();
