@@ -592,12 +592,17 @@ fn an_idle_sessions_record_keeps_its_version_as_its_events_age_out() {
     // and past the hour its edits stay in the record, which the page filters by its own clock
     let c = at(NOW + 4000.0);
     assert_eq!(c["edits"], a["edits"]);
-    // a new event still changes the version (a fresh scan: an idle session's file is looked at only every 10 s of real time)
+    // a new event still changes the version. A fresh scan each side (an idle session's file is looked at only every 10 s of real
+    // time), both fresh, so that only the event differs between them
+    let fresh = || {
+        let a = Agents::new(places.clone(), State::new(&f.dir.join("state")));
+        a.scan(&[], NOW + 970.0).0.into_iter().find(|r| r["id"] == id).expect("the session is listed")
+    };
+    let before = fresh();
+    assert_eq!(ver(&before), ver(&fresh()), "two fresh scans of one file differ");
     let mut text = std::fs::read_to_string(&tx).unwrap();
     text.push_str(&again.replace("\"b6\"", "\"b7\"").replace("btu3", "btu4").replace("bm3", "bm4").replace("breq3", "breq4").replace("06:06:30", "06:07:00"));
     text.push('\n');
     std::fs::write(&tx, text).unwrap();
-    let fresh = Agents::new(places, State::new(&f.dir.join("state")));
-    let d = fresh.scan(&[], NOW + 970.0).0.into_iter().find(|r| r["id"] == id).expect("the session is listed");
-    assert_ne!(ver(&b), ver(&d));
+    assert_ne!(ver(&before), ver(&fresh()));
 }
