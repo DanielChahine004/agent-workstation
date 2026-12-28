@@ -67,7 +67,7 @@ body.oncall .pushpanel { bottom: var(--callh); }
 .cb-talk { min-height: 52px; border-radius: 12px; border: none; font-size: 1.05rem; font-weight: 600; color: #fff; background: var(--accent); touch-action: none; user-select: none; -webkit-user-select: none; }
 .cb-talk.on { background: var(--bad); }
 .cb-talk:disabled { opacity: 0.45; }
-.calllog { position: fixed; left: 0; right: 0; bottom: var(--callh, 124px); z-index: 59; max-height: min(60dvh, 520px); display: flex; flex-direction: column;
+.calllog { position: fixed; left: 0; right: 0; bottom: var(--callh, 0px); z-index: 59; max-height: min(60dvh, 520px); display: flex; flex-direction: column;
   background: var(--bg); border: 1px solid var(--line); border-bottom: 0; border-radius: 16px 16px 0 0; box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.18); max-width: 720px; margin: 0 auto; }
 .cl-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px 6px 16px; border-bottom: 1px solid var(--line); font-family: var(--f-display); font-weight: 600; }
 .cl-x { width: 44px; height: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: none; border: 0; color: var(--muted); }
@@ -135,7 +135,7 @@ body.pcdown #callbtn, body.pcdown #localsw { display: none !important; }
               claudeEl: null, mode: "ptt", why: "", model: null, local: false, pick: null };   // pick: null = Claude, else {id, name} of a local model   // phase: idle | starting | open | ended
   window.wsCallOpen = () => C.phase === "starting" || C.phase === "open";   // the page's new-build reload waits while true
   const remember = (on) => { try { if (on) sessionStorage.setItem(KEY, "1"); else sessionStorage.removeItem(KEY); } catch (e) {} };
-  const fit = () => document.body.style.setProperty("--callh", bar.hidden ? "0px" : bar.offsetHeight + "px");
+  const fit = () => bar.hidden ? document.body.style.removeProperty("--callh") : document.body.style.setProperty("--callh", bar.offsetHeight + "px");   // no write at start: a property set on body restyles the whole drawn Map (~0.47 s on a phone)
   if (window.ResizeObserver) new ResizeObserver(fit).observe(bar);
   const hdr = btn.closest(".hdr"), nav = hdr.querySelector(".tabs");
   const roomy = () => {   // the tabs must stay whole: when they no longer fit beside the buttons, the buttons take a second row

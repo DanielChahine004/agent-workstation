@@ -47,11 +47,10 @@
   #pushapp-bell { width: 32px; height: 36px; }
   #pushapp-bk:not([hidden]) { display: block; position: fixed; inset: 0; background: rgba(10, 14, 20, 0.45); z-index: 25; }
   #pushapp-panel { top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: 85vh; overflow: auto; border-radius: 18px 18px 0 0; z-index: 30;
-    padding: 10px 16px calc(16px + env(safe-area-inset-bottom, 0px)); box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.25); animation: pushapp-sheetup 0.22s ease-out; }
+    padding: 10px 16px calc(16px + env(safe-area-inset-bottom, 0px)); box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.25); animation: sheetup 0.22s ease-out; }   /* the page's own keyframes: a @keyframes added here restyles every animated part of the drawn Map */
   #pushapp-panel::before { content: ""; width: 38px; height: 4px; border-radius: 2px; background: var(--line); justify-self: center; margin-bottom: 4px; }
   #pushapp-panel .sheetclose { display: inline-flex; justify-content: center; min-height: 44px; }
 }
-@keyframes pushapp-sheetup { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 body.oncall #pushapp-panel { bottom: var(--callh); }`;
   document.head.append(css);
 
