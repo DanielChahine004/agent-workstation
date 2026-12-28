@@ -84,3 +84,50 @@ fn clients_that_arrive_together_share_one_build_and_a_page_post_starts_a_new_one
     get(&app, "/api/status", None);
     assert_eq!(app.status.builds(), 2);
 }
+
+/// A sample whose agents are these `(id, work)`, every record `since` seconds in its state.
+fn with_agents(agents: &[(&str, &str)], since: u32) -> Sample {
+    let mut s = sample(10.0);
+    let list: Vec<Value> = agents.iter().map(|(id, work)| json!({"id": id, "name": id, "doing": work, "status": "busy", "status_t": 900.0, "status_since": since})).collect();
+    s.v.insert("agents".into(), Value::Array(list));
+    s
+}
+
+/// The next build: a new reading, after the build interval.
+fn next_build(app: &Arc<App>, s: Sample) -> Value {
+    app.set_latest(Ok(Arc::new(s)));
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    body(&get(app, "/api/status", None))
+}
+
+fn body(o: &Out) -> Value {
+    assert_eq!(o.code, 200);
+    serde_json::from_slice(&o.body).unwrap()
+}
+
+#[test]
+fn one_shared_build_gives_each_client_the_changes_from_its_own_list() {
+    let (_d, app) = app("two_bases");
+    let ask = |v: &Value| format!("/api/status?adelta=1&ahave={}", v.as_str().unwrap());
+    let one = next_build(&app, with_agents(&[("a", "x"), ("b", "x")], 1))["agents_ver"].clone();
+    let two = next_build(&app, with_agents(&[("a", "y"), ("b", "x")], 2))["agents_ver"].clone();
+    let three = next_build(&app, with_agents(&[("a", "y"), ("b", "z")], 3))["agents_ver"].clone();
+    let builds = app.status.builds();
+    for (base, ids) in [(&one, vec!["a", "b"]), (&two, vec!["b"])] {
+        let first = get(&app, &ask(base), None);
+        let v = body(&first);
+        assert_eq!((&v["agents_delta"]["base"], &v["agents_ver"]), (base, &three));
+        assert_eq!(v["agents_delta"]["changed"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect::<Vec<_>>(), ids);
+        assert!(v.get("agents").is_none() && v["agents_delta"].get("order").is_none());
+        // this client now holds the build's list: the tag it got names the build, so its next poll is a 304
+        assert_eq!(get(&app, &ask(&three), Some(&etag(&first))).code, 304);
+    }
+    // and a client that does not ask for changes still gets the whole list from the same build
+    assert_eq!(body(&get(&app, &format!("/api/status?ahave={}", one.as_str().unwrap()), None))["agents"].as_array().unwrap().len(), 2);
+    assert_eq!(app.status.builds(), builds, "all of these cut one build");
+    // only the seconds in state moved: a new build and tag, and no agents at all, whole or changed
+    let still = next_build(&app, with_agents(&[("a", "y"), ("b", "z")], 4));
+    assert_eq!(still["agents_ver"], three);
+    let v = body(&get(&app, &ask(&three), None));
+    assert!(v.get("agents").is_none() && v.get("agents_delta").is_none());
+}
