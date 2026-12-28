@@ -8,7 +8,7 @@ its file, as no command takes one away on demand.
 
     jobs_delta_live_smoke.py --job JOB [--rounds N]
 """
-import argparse, json, os, re, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import argparse, json, os, re, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request
 from pathlib import Path
 from typing import Any, Callable, NewType
 
@@ -135,6 +135,12 @@ class Whole:
         """None seen yet."""
         self.base, self.by_ver = base, {}
 
+    def watch(self, stop: threading.Event) -> None:
+        """Keep asking until `stop`, so the versions the page is sent are also seen whole."""
+        while not stop.is_set():
+            self.ask()
+            stop.wait(0.2)
+
     def ask(self) -> dict[str, Any]:
         """The answer now, kept."""
         st = get(self.base)
@@ -156,6 +162,32 @@ def differences(got: list[Job], want: list[Job]) -> list[str]:
     if [j["id"] for j in got] != [j["id"] for j in want]:
         return [f"ids or order: {[j['id'][-4:] for j in got]} != {[j['id'][-4:] for j in want]}"]
     return [f"{w['id']}: {sorted(k for k in set(g) | set(w) if k not in g or k not in w or g[k] != w[k])}" for g, w in zip(got, want) if g != w]
+
+
+def replay(answers: list[dict[str, Any]], whole: Whole) -> tuple[int, int, list[str]]:
+    """Apply the page's status answers in turn as the page does; compare the list after each `jobs_delta` with the whole answer of
+    the same version. Returns how many were compared, how many versions were never seen whole, and the differences."""
+    held, ver, compared, unseen, bad = [], None, 0, 0, []
+    for i, st in enumerate(answers):
+        d = st.get("jobs_delta")
+        if d is None:
+            held = st["jobs"]
+        else:
+            if d["base"] != ver:
+                bad.append(f"answer {i}: changes from {d['base']}, held {ver}")
+                break
+            held = apply_delta(held, d)
+        ver = st["jobs_ver"]
+        if d is None:
+            continue
+        if ver not in whole.by_ver:
+            unseen += 1
+            continue
+        compared += 1
+        diff = differences(held, whole.by_ver[ver])
+        if diff:
+            bad.append(f"answer {i}: {diff[:3]}")
+    return compared, unseen, bad
 
 
 class Lagging:
@@ -220,7 +252,7 @@ def main() -> None:
             with sync_playwright() as p:
                 br = p.chromium.launch()
                 pg = br.new_context(viewport={"width": 390, "height": 800}, service_workers="block").new_page()
-                errors, logged, polls = [], [], {"whole": 0, "changes": 0, "304": 0}
+                errors, logged, polls, answers = [], [], {"whole": 0, "changes": 0, "304": 0}, []
 
                 def seen(r: Any) -> None:
                     """Count what each of the page's status polls was answered."""
@@ -229,7 +261,8 @@ def main() -> None:
                     if r.status == 304:
                         polls["304"] += 1
                         return
-                    polls["changes" if "jobs_delta" in r.json() else "whole"] += 1
+                    answers.append(r.json())
+                    polls["changes" if "jobs_delta" in answers[-1] else "whole"] += 1
 
                 pg.on("response", seen)
                 pg.on("pageerror", lambda e: errors.append(str(e)))
@@ -237,6 +270,9 @@ def main() -> None:
                 pg.goto(base + "/#map", wait_until="load")
                 pg.wait_for_function("!!(window.__lastStatus && window.__lastStatus.jobs)", timeout=30000)
                 lag = Lagging(whole)
+                stop = threading.Event()
+                watcher = threading.Thread(target=whole.watch, args=(stop,), daemon=True)
+                watcher.start()
                 n, compared, mismatches, lag_bad = 0, 0, 0, []
                 for _ in range(a.rounds):
                     for name, op in steps(w, ended):
@@ -260,6 +296,12 @@ def main() -> None:
                         if n % 4 == 3:
                             lag_bad += lag.poll()
                         n += 1
+                stop.set()
+                watcher.join(timeout=30)
+                each, unseen, each_bad = replay(answers, whole)
+                print(f"jobs_delta_live: {each} of the page's job changes replayed and compared with the whole answer of the same jobs_ver, "
+                      f"{len(each_bad)} mismatches, {unseen} versions never seen whole")
+                want(not each_bad and each >= 30, f"every change sent to the page gives the whole list, over 30 polls or more: {each_bad[:3]}")
                 total = sum(polls.values())
                 print(f"jobs_delta_live: {n} steps, {total} page polls {polls}, {compared} comparisons, {mismatches} mismatches; "
                       f"lagging client: {lag.deltas} deltas, {len(lag_bad)} mismatches")
