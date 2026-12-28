@@ -209,6 +209,16 @@ fn hash12(v: &impl serde::Serialize) -> String {
     sha1_hex(&[&serde_json::to_vec(v).expect("JSON serialises")])[..12].to_string()
 }
 
+/// The version of the slow parts (`slow_ver`). `auto_held.idle_for_s` counts up every second of an idle PC and the page does not
+/// read it, so it is not part of the version: a client keeps the count it was last sent.
+fn slow_version(slow: &Map<String, Value>) -> String {
+    let mut s = slow.clone();
+    if let Some(a) = s.get_mut("auto_held").and_then(Value::as_object_mut) {
+        a.remove("idle_for_s");
+    }
+    hash12(&s)
+}
+
 fn live(j: &Value) -> bool {
     // fallback: a record with no state is not live
     LIVE.contains(&j["state"].as_str().unwrap_or(""))
@@ -283,7 +293,7 @@ fn build(app: &Arc<App>, epoch: u64) -> Result<Built, Out> {
     }
     // the slow parts: a request leaves them out when the page already holds them
     let slow: Map<String, Value> = SLOW_KEYS.iter().filter_map(|k| v.get(*k).map(|x| (k.to_string(), x.clone()))).collect();
-    let slow_ver = hash12(&slow);
+    let slow_ver = slow_version(&slow);
     let mut keys: Vec<&String> = slow.keys().collect();
     keys.sort();
     v.insert("slow_keys".into(), json!(keys));
@@ -452,6 +462,16 @@ mod tests {
         // a list whose records cannot be named is never a base
         let (v, _) = polled(&[json!({"x": 1})], &now, "adelta=1&ahave=BASE");
         assert_eq!(v["agents"], Value::Array(now.clone()));
+    }
+
+    #[test]
+    fn an_idle_count_that_ticks_does_not_change_the_slow_version() {
+        let slow = |idle: u32, on: bool| match json!({"auto_held": {"on": on, "idle_for_s": idle}, "away": {"on": false}}) {
+            Value::Object(m) => m,
+            _ => unreachable!(),
+        };
+        assert_eq!(slow_version(&slow(10, true)), slow_version(&slow(13, true)));
+        assert_ne!(slow_version(&slow(10, true)), slow_version(&slow(10, false)));
     }
 
     #[test]

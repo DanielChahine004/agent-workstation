@@ -298,6 +298,9 @@ fn the_state_files_the_scan_writes_pass_the_state_checker() {
     assert!(state.join("agents_replaced.json").exists(), "the old id was recorded as replaced");
     let replaced: Value = serde_json::from_str(&std::fs::read_to_string(state.join("agents_replaced.json")).unwrap()).unwrap();
     assert_eq!(replaced["11111111-1111-4111-8111-111111111111"], "33333333-3333-4333-8333-333333333333");
+    // the status block is written in key order: a random order would give the same entries a new version at every build
+    let block: std::collections::BTreeMap<String, String> = agents.replaced_map();
+    assert_eq!(block["11111111-1111-4111-8111-111111111111"], "33333333-3333-4333-8333-333333333333");
     let o = Command::new("python3").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("compat/state/check_state.py")).arg(&state).output().unwrap();
     assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
 }

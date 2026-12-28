@@ -98,7 +98,7 @@ struct Inner {
     gone: Ord<Value>,
     replaced: HashSet<String>,
     repl: Ord<String>,
-    repl_pub: HashMap<String, String>,
+    repl_pub: BTreeMap<String, String>,
     desk: Vec<(PathBuf, DeskEntry)>,
     desk_t: f64,
     reg: Ord<(String, Value)>,
@@ -204,7 +204,7 @@ impl Agents {
                 gone: Ord::default(),
                 replaced: HashSet::new(),
                 repl: Ord::default(),
-                repl_pub: HashMap::new(),
+                repl_pub: BTreeMap::new(),
                 desk: vec![],
                 desk_t: 0.0,
                 reg: Ord::default(),
@@ -1427,8 +1427,8 @@ impl Agents {
     }
 
     /// old id -> newest id, following chains (A -> B -> C); cycles and ids that are live themselves are left out.
-    fn resolve_repl(g: &Inner) -> HashMap<String, String> {
-        let mut out = HashMap::new();
+    fn resolve_repl(g: &Inner) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
         for (k, v) in g.repl.iter() {
             let (mut cur, mut seen, mut ok) = (v.clone(), HashSet::from([k.clone()]), true);
             while g.repl.contains(&cur) && !g.reg.contains(&cur) {
@@ -1488,8 +1488,9 @@ impl Agents {
         (res, coll)
     }
 
-    /// old session id -> the id that replaced it (`/clear`), for the status `replaced` block.
-    pub fn replaced_map(&self) -> HashMap<String, String> {
+    /// old session id -> the id that replaced it (`/clear`), for the status `replaced` block. Sorted: the block's version is
+    /// taken from its bytes, so the same entries must be written in the same order.
+    pub fn replaced_map(&self) -> BTreeMap<String, String> {
         self.inner.lock().expect("agents lock").repl_pub.clone()
     }
 
