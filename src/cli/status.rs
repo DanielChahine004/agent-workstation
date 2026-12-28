@@ -612,7 +612,7 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: &mut GpuCache) -> Res<S
             let start = j.f64("started").filter(|x| *x != 0.0).or_else(|| j.f64("submitted").filter(|x| *x != 0.0)).unwrap_or(now);
             j.set("elapsed", (end - start - paused).round_ties_even() as i64);
         }
-        let fk = fail_kind(j.state(), j.str("note"), j.get("exit"), j.str("cmd"), j.bool("check") == Some(true));
+        let fk = fail_kind(j.state(), j.str("note"), j.get("exit"), j.str("cmd"), j.bool("check") == Some(true), j.get(crate::core::exit_cause::KEY).is_some());
         // fallback: an unmeasured value is shown as null, as Python None
         j.set("fail_kind", fk.map(Value::from).unwrap_or(Value::Null));
         j.set("has_ended", j.has_ended_value());

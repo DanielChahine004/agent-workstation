@@ -171,7 +171,7 @@ pub fn expect_note(j: &JobRecord) -> Option<&'static str> {
 pub fn state_word(j: &JobRecord) -> String {
     let kind = match j.get("fail_kind") {
         Some(v) => v.as_str().map(String::from),
-        None => fail_kind(j.state(), j.str("note"), j.get("exit"), j.str("cmd"), j.bool("check") == Some(true)).map(String::from),
+        None => fail_kind(j.state(), j.str("note"), j.get("exit"), j.str("cmd"), j.bool("check") == Some(true), j.get(crate::core::exit_cause::KEY).is_some()).map(String::from),
     };
     match kind.as_deref() {
         Some("check") if expect_note(j) != Some(PASSED_UNEXPECTEDLY) => CHECK_SAID_NO.into(),
@@ -329,7 +329,7 @@ pub fn ls_row(ctx: &Ctx, j: &JobRecord) -> Value {
     };
     m.insert("out_exists".into(), out_exists);
     m.insert("reboot".into(), Value::Bool(j.get("reboot").is_some_and(|v| !v.is_null() && *v != Value::Bool(false) && v.as_i64() != Some(0) && v.as_str() != Some(""))));
-    let fk = fail_kind(j.state(), j.str("note"), j.get("exit"), j.str("cmd"), j.bool("check") == Some(true));
+    let fk = fail_kind(j.state(), j.str("note"), j.get("exit"), j.str("cmd"), j.bool("check") == Some(true), j.get(crate::core::exit_cause::KEY).is_some());
     // fallback: an absent key or reading shows as JSON null, as Python dict.get returns None
     m.insert("fail_kind".into(), fk.map(Value::from).unwrap_or(Value::Null));
     m.insert("has_ended".into(), j.has_ended_value());

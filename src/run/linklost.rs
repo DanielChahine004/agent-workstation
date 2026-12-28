@@ -20,8 +20,7 @@ use std::time::{Duration, Instant};
 
 /// The record key that holds a [`LinkRecord`].
 pub const KEY: &str = "link";
-/// ssh's exit code for its own errors.
-pub const SSH_ERROR: i64 = 255;
+pub use crate::core::exit_cause::SSH_ERROR;
 /// How long a start that got no answer is asked about before the job fails: ssh broke off before the machine's first line, so
 /// the run may or may not have started. `link_lost_for` counts only once the run has been seen started or going.
 pub const START_UNKNOWN_FOR: Duration = Duration::from_secs(180);

@@ -855,7 +855,7 @@ impl Agents {
                    "pct": pr.get("frac").and_then(Value::as_f64).map(|f| (f * 100.0).round_ties_even() as i64), "eta_s": pr.get("left").cloned().unwrap_or(Value::Null)}) // fallback: Python does the same: no ETA shows null
         });
         let jobs_of: Vec<Value> = by.get(&name).map(|v| v.iter().take(12).map(|j| {
-            let fk = fail_kind(j["state"].as_str().unwrap_or(""), j.get("note").and_then(Value::as_str), j.get("exit"), j.get("cmd").and_then(Value::as_str), j.get("check") == Some(&Value::Bool(true))); // fallback: a job record with no state is not failed
+            let fk = fail_kind(j["state"].as_str().unwrap_or(""), j.get("note").and_then(Value::as_str), j.get("exit"), j.get("cmd").and_then(Value::as_str), j.get("check") == Some(&Value::Bool(true)), j.get(crate::core::exit_cause::KEY).is_some()); // fallback: a job record with no state is not failed
             json!({"id": j["id"], "state": j["state"], "label": nice_job(j.get("name").and_then(Value::as_str)), "started": j.get("started"), "ended": j.get("ended"), "fail_kind": fk})
         }).collect()).unwrap_or_default(); // fallback: an agent with no jobs lists none, as Python's `by.get(name, [])`
         let model = s.model.clone();

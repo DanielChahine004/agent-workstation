@@ -4,7 +4,8 @@
 use super::gpuauto;
 use super::linklost;
 use super::lockout;
-use crate::cli::text::{ending, on_view, Ending, Expect, PASSED_UNEXPECTEDLY};
+use crate::cli::text::{on_view, Ending, Expect, PASSED_UNEXPECTEDLY, facts};
+use crate::core::exit_cause::{self, classify, ExitCause, Facts, Manager};
 use super::backend::{Backend, OomSnapshot};
 use super::gpu::{wait_for_gpu, GpuProbe, NvidiaSmi, Turn};
 use super::gpuidle;
@@ -1016,7 +1017,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     let mut rc = rc_of(status);
     // ssh's own error after the run reached the machine: the run is detached and may go on, so the job follows it again
     let mut link_fault = None;
-    if is_on && rc == linklost::SSH_ERROR && !stop.is_set() {
+    if is_on && classify(rc, Facts { on: true, ..Facts::ran(false, false) }) == ExitCause::SshError && !stop.is_set() {
         // fallback: a job that follows no other run has its own
         let run_id = rec.str("reattach_of").unwrap_or(id);
         match linklost::logged(&state.log_path(id), run_id)? {
@@ -1077,21 +1078,34 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         crate::core::fallback::used("end-of-run readings", format!("no cgroup readings for {id}"), "cpu_sec and mem_peak null");
     }
     let oom_note = ctx.be.oom_note(&cur, &cg, &oom0);
-    let mut judged: Option<Ending> = None; // set only when the command ran to its own end
-    let (mut end_state, mut note): (&str, Option<String>) = if let Some(n) = oom_note {
-        ("failed", Some(n))
+    let manager = if oom_note.is_some() {
+        Manager::OomKilled
     } else if stop.is_set() {
-        let by = cur.str("stopped_by").filter(|b| !b.is_empty()).is_some();
-        ("stopped", if by { Some(stop_note(state, id, "")?) } else { None })
+        Manager::Stopped
     } else {
-        let expect = if rec.bool(EXPECT_FAIL_KEY) == Some(true) { Expect::Fail } else { Expect::Pass };
-        let e = ending(rc, rec.str("cmd"), rec.bool("check") == Some(true), expect);
-        judged = Some(e);
-        (e.state().as_str(), None)
+        Manager::Ran
+    };
+    let gpu_oom = rc != 0 && reason::gpu_out_of_memory(&reason::tail_text(&state.log_path(id), 200), &reason::record_commands(&rec));
+    let mut cause = classify(rc, Facts { on: is_on, gpu_oom, manager, ..facts(rec.str("cmd"), rec.bool("check") == Some(true)) });
+    let mut judged: Option<Ending> = None; // set only when the command ran to its own end
+    let (mut end_state, mut note): (&str, Option<String>) = match manager {
+        Manager::OomKilled => (cause.state().as_str(), oom_note),
+        Manager::Stopped => {
+            let by = cur.str("stopped_by").filter(|b| !b.is_empty()).is_some();
+            (cause.state().as_str(), if by { Some(stop_note(state, id, "")?) } else { None })
+        }
+        Manager::Ran => {
+            let expect = if rec.bool(EXPECT_FAIL_KEY) == Some(true) { Expect::Fail } else { Expect::Pass };
+            let e = Ending::of(cause.state(), expect);
+            judged = Some(e);
+            (e.state().as_str(), None)
+        }
     };
     if let (Some(fault), false) = (link_fault, stop.is_set()) {
         (end_state, note, judged) = ("failed", Some(fault), None);
     }
+    // what the exit itself says; a later fault that changes the state is the job tool's own
+    let exit_end = end_state.to_string();
     // a run not known to have ended on its machine is not `stopped`: the job failed, and says what is left
     if let Some(fault) = remote_stop_failed {
         end_state = "failed";
@@ -1130,6 +1144,10 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     } else {
         (end_state, note)
     };
+    if end_state != exit_end {
+        cause = if end_state == JobState::Stopped.as_str() { ExitCause::Stopped } else { ExitCause::JobFault };
+    }
+    cause.count_unclassified(id, rc);
     {
         use std::io::Write;
         let footer = format!(
@@ -1176,6 +1194,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             r.set("fetched", files.clone());
         }
         r.set("exit", rc);
+        r.set(exit_cause::KEY, cause.words());
         if expected_no {
             r.set(EXPECTED_NO_KEY, true);
         }
@@ -1601,6 +1620,29 @@ mod tests {
         assert_eq!(r.str("reason"), Some("bash: nothing: command not found"));
         assert_eq!(r.str("hint"), Some(reason::HINT_ENV));
         assert!(f.log(A).contains(" failed (exit 127) after "));
+    }
+
+    #[test]
+    fn the_record_holds_the_cause_of_the_exit() {
+        // expected words: the shell's codes (126, 127, 128 + signal), timeout's 124, cargo's 101; the GPU line is PyTorch's
+        let cases: [(&str, bool, &str, &str); 9] = [
+            ("exit 0", false, "done", "success"),
+            ("exit 1", false, "failed", "error exit"),
+            ("exit 101", true, "check-no", "check said no"),
+            ("exit 127", true, "badsetup", "broken setup"),
+            ("exit 137", false, "failed", "killed (signal 9)"),
+            ("exit 202", true, "check-no", "check said no"),
+            ("exit 202", false, "failed", "unclassified"),
+            ("echo 'torch.cuda.OutOfMemoryError: CUDA out of memory.' >&2; exit 1", false, "failed", "GPU out of memory"),
+            ("echo 'torch.cuda.OutOfMemoryError: CUDA out of memory.' >&2; exit 1", true, "failed", "GPU out of memory"),
+        ];
+        for (i, (cmd, check, state, cause)) in cases.into_iter().enumerate() {
+            let f = fx(&format!("exec_cause{i}"));
+            f.submit(A, cmd, json!({"check": check}));
+            run(&f.ctx(), A, &Stop::default()).unwrap();
+            let r = f.rec(A);
+            assert_eq!((r.state(), r.str("cause")), (state, Some(cause)), "{cmd} check={check}");
+        }
     }
 
     #[test]

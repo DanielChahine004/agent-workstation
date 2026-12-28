@@ -1503,7 +1503,7 @@ impl From<Error> for FetchFault {
 }
 
 /// rsync's exit codes for a broken connection: socket I/O (10), the data stream cut (12), timeouts (30, 35) and ssh's own 255.
-const RSYNC_LINK_CODES: [i32; 5] = [10, 12, 30, 35, 255];
+const RSYNC_LINK_CODES: [i32; 5] = [10, 12, 30, 35, crate::core::exit_cause::SSH_ERROR as i32];
 
 /// After a run: only one that ended `done` is fetched; a failed fetch makes the job `failed`, with the cause. The names of the files
 /// fetched are written at the end of `log`. `machines`: the machine list file and the `never_on` names.

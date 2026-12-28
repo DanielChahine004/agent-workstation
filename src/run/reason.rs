@@ -1,5 +1,6 @@
 //! Why a job failed, from the tail of its log (job.py:5500, `failure_reason`), and the log tail reader.
 
+use crate::core::exit_cause::{classify, ExitCause, Facts};
 use crate::core::record::JobRecord;
 use regex::Regex;
 use std::io::{Read, Seek, SeekFrom};
@@ -135,22 +136,35 @@ fn error_like(line: &str) -> bool {
 
 /// `(line, hint)` for a failed job: the last error-like line of the log's last ~200 lines (a Python traceback's last line
 /// counts as one) and, for known causes, a hint. Notes (`###`), progress and the job's own command `cmds` never count;
-/// with no such line the reason is `NO_ERROR_LINE`. `jobs_cap_text` words the RAM hint.
-pub fn failure_reason(log_text: &str, n: usize, jobs_cap_text: &str, cmds: &[&str]) -> (String, Option<String>) {
+fn tail_lines(log_text: &str) -> Vec<String> {
     let raw = splitlines(log_text);
     let raw = &raw[raw.len().saturating_sub(200)..];
-    let lines: Vec<String> = raw
-        .iter()
+    raw.iter()
         .map(|ln| {
             let t = ansi().replace_all(ln, "");
             // fallback: a line that is only carriage returns is empty
             t.rsplit('\r').next().unwrap_or("").trim_end().to_string()
         })
-        .collect();
-    let real: Vec<&String> = lines
+        .collect()
+}
+
+/// The lines the command printed: not the job's headings, progress or the command's own text.
+fn output_lines<'a>(lines: &'a [String], cmds: &[&str]) -> Vec<&'a String> {
+    lines
         .iter()
         .filter(|ln| !ln.trim().is_empty() && !ln.trim_start().starts_with("###") && !progress(ln) && !command_text(ln, cmds))
-        .collect();
+        .collect()
+}
+
+/// Whether the command's own output says that the GPU ran out of memory.
+pub fn gpu_out_of_memory(log_text: &str, cmds: &[&str]) -> bool {
+    output_lines(&tail_lines(log_text), cmds).iter().any(|l| gpu_mem().is_match(l))
+}
+
+/// with no such line the reason is `NO_ERROR_LINE`. `jobs_cap_text` words the RAM hint.
+pub fn failure_reason(log_text: &str, n: usize, jobs_cap_text: &str, cmds: &[&str]) -> (String, Option<String>) {
+    let lines = tail_lines(log_text);
+    let real = output_lines(&lines, cmds);
     // the line that ends the last traceback: the first one after it that is not indented
     let raised = real.iter().rposition(|l| l.starts_with("Traceback (most recent")).and_then(|tbi| {
         real[tbi + 1..]
@@ -182,13 +196,12 @@ pub fn failure_reason(log_text: &str, n: usize, jobs_cap_text: &str, cmds: &[&st
     // fallback: a log with no error-like line says so, never a plain line
     let line = line.or_else(|| last.map(|i| real[i].trim().to_string())).unwrap_or_else(|| NO_ERROR_LINE.to_string());
     static KILLED: OnceLock<Regex> = OnceLock::new();
-    static EXIT9: OnceLock<Regex> = OnceLock::new();
     static OOM: OnceLock<Regex> = OnceLock::new();
     static ENV: OnceLock<Regex> = OnceLock::new();
     let hint = if gpu_mem().is_match(&text) {
         Some(HINT_GPU_MEM.to_string())
     } else if footer.to_lowercase().contains("out of memory")
-        || (re(&KILLED, r"\bKilled\b").is_match(&text) && re(&EXIT9, r"\(exit (-9|137)\)").is_match(&footer))
+        || (re(&KILLED, r"\bKilled\b").is_match(&text) && footer_lines.iter().any(|l| killed_footer(l)))
         || re(&OOM, r"(?i)out of memory").is_match(&text)
     {
         Some(hint_ram(jobs_cap_text))
@@ -198,6 +211,14 @@ pub fn failure_reason(log_text: &str, n: usize, jobs_cap_text: &str, cmds: &[&st
         None
     };
     (clip(&line, n), hint)
+}
+
+/// Whether the job's last heading gives an exit that means SIGKILL, by the table.
+fn killed_footer(line: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let code = re(&R, r"\(exit (-?\d+)\)").captures(line).and_then(|c| c[1].parse::<i64>().ok()); // fallback: a heading without a code names no kill
+    // fallback: a heading without a code names no kill
+    code.is_some_and(|c| classify(c, Facts::ran(false, false)) == ExitCause::Signal(9))
 }
 
 #[cfg(test)]

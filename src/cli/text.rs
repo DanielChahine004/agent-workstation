@@ -1,7 +1,8 @@
 //! Text helpers ported from Python: `shlex`, job names (job.py:13130), plain-words check of `--why` (job.py:13226) and the
 //! failure classifier (job.py:3562-3767).
 
-use crate::core::record::{JobState, JOB_FAULT_EXIT, SETUP_BROKEN_EXIT};
+use crate::core::exit_cause::{classify, Facts};
+use crate::core::record::JobState;
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -598,25 +599,16 @@ fn check_name(cmd: &str, depth: u32) -> Option<String> {
 
 pub const OOM_NOTE: &str = "killed: out of memory";
 
-/// The state of a command that ran to its own end: the one place that tells a check's no and a broken setup from a fault.
-/// A check is a `--check` job or a recognised one (`check_name`), by the same rule.
-pub fn exit_state(rc: i64, cmd: Option<&str>, check: bool) -> JobState {
-    if rc == 0 {
-        return JobState::Done;
-    }
+/// What the table needs of a command: whether it is a check (`--check` or a recognised program, `check_name`) and pytest.
+pub fn facts(cmd: Option<&str>, check: bool) -> Facts {
     // fallback: no command means an empty name
     let name = check_name(cmd.unwrap_or(""), 0);
-    let check = check || name.is_some();
-    if check && (rc == 126 || rc == 127 || rc == SETUP_BROKEN_EXIT) {
-        return JobState::BadSetup;
-    }
-    // a signal (128 and up, or below 0; git's `fatal` is 128), a time limit, the job tool's own fault, a missing program
-    let fault = !(0..128).contains(&rc) || [124, JOB_FAULT_EXIT, 126, 127].contains(&rc) || ([2, 3, 4].contains(&rc) && name.as_deref() == Some("pytest"));
-    if check && !fault {
-        JobState::CheckNo
-    } else {
-        JobState::Failed
-    }
+    Facts::ran(check || name.is_some(), name.as_deref() == Some("pytest"))
+}
+
+/// The state of a command that ran to its own end, by the one table (`core::exit_cause`).
+pub fn exit_state(rc: i64, cmd: Option<&str>, check: bool) -> JobState {
+    classify(rc, facts(cmd, check)).state()
 }
 
 /// What a check was registered to do.
@@ -636,6 +628,16 @@ pub enum Ending {
 }
 
 impl Ending {
+    /// What a state reached by the command itself means under the expectation: a no and a success swap; a broken setup
+    /// and a fault are no answer, so they stay.
+    pub fn of(state: JobState, expect: Expect) -> Ending {
+        match (expect, state) {
+            (Expect::Fail, JobState::CheckNo) => Ending::SaidNoAsExpected,
+            (Expect::Fail, JobState::Done) => Ending::PassedUnexpectedly,
+            (_, state) => Ending::Plain(state),
+        }
+    }
+
     pub fn state(self) -> JobState {
         match self {
             Ending::Plain(s) => s,
@@ -653,16 +655,13 @@ pub const PASSED_UNEXPECTEDLY: &str = "passed unexpectedly";
 /// `exit_state`, turned round for a check meant to say no: its no ends well and its success is a no. A broken setup and
 /// a fault are no answer, so they stay.
 pub fn ending(rc: i64, cmd: Option<&str>, check: bool, expect: Expect) -> Ending {
-    match (expect, exit_state(rc, cmd, check)) {
-        (Expect::Fail, JobState::CheckNo) => Ending::SaidNoAsExpected,
-        (Expect::Fail, JobState::Done) => Ending::PassedUnexpectedly,
-        (_, state) => Ending::Plain(state),
-    }
+    Ending::of(exit_state(rc, cmd, check), expect)
 }
 
 /// `"broke"`, `"check"` or `"setup"` for a record that ended badly or was lost; None for any other state. Python's `fail_kind`,
-/// which still labels the records written before `check-no` and `badsetup` had states of their own.
-pub fn fail_kind(state: &str, note: Option<&str>, exit: Option<&serde_json::Value>, cmd: Option<&str>, check: bool) -> Option<&'static str> {
+/// which still labels the records written before `check-no` and `badsetup` had states of their own. `recorded`: the record holds
+/// the cause of its exit, so it is newer than those states and `failed` means a fault.
+pub fn fail_kind(state: &str, note: Option<&str>, exit: Option<&serde_json::Value>, cmd: Option<&str>, check: bool, recorded: bool) -> Option<&'static str> {
     match JobState::parse(state) {
         Some(JobState::CheckNo) => return Some("check"),
         Some(JobState::BadSetup) => return Some("setup"),
@@ -671,7 +670,7 @@ pub fn fail_kind(state: &str, note: Option<&str>, exit: Option<&serde_json::Valu
     if state != "failed" && state != "lost" {
         return None;
     }
-    if state == "lost" {
+    if state == "lost" || recorded {
         return Some("broke");
     }
     if note.is_some_and(|n| n.starts_with(OOM_NOTE) || n.starts_with("out of memory")) {
@@ -697,6 +696,17 @@ mod tests {
     }
 
     // Expected values below come from running job.py's shlex.split / shlex.join / job_name / plain_problems / fail_kind.
+    #[test]
+    fn only_129_to_192_are_signals() {
+        use JobState::{CheckNo, Failed};
+        // POSIX shells report signal n as 128 + n, and Linux has signals 1 to 64; cargo's "1 target failed" is an exit of its own
+        let cases = [(1, true, CheckNo), (101, true, CheckNo), (193, true, CheckNo), (202, true, CheckNo), (254, true, CheckNo), (255, true, Failed),
+            (128, true, Failed), (129, true, Failed), (192, true, Failed), (202, false, Failed), (-65, true, Failed)];
+        for (rc, check, want) in cases {
+            assert_eq!(exit_state(rc, Some("sh -c x"), check), want, "{rc} check={check}");
+        }
+    }
+
     #[test]
     fn name_skips_pixi_options_env_and_assignments() {
         // Expected names are the program each command runs, read off the command (spec plan/specs/oncmd.md).
@@ -811,7 +821,7 @@ mod tests {
 
     #[test]
     fn failure_kinds() {
-        let k = |state, note, ex: serde_json::Value, cmd, check| fail_kind(state, note, Some(&ex), cmd, check);
+        let k = |state, note, ex: serde_json::Value, cmd, check| fail_kind(state, note, Some(&ex), cmd, check, false);
         assert_eq!(k("done", None, json!(0), None, false), None);
         assert_eq!(k("lost", None, json!(null), None, false), Some("broke"));
         assert_eq!(k("failed", None, json!(3), Some("sh -c 'exit 3'"), true), Some("check"));
@@ -860,8 +870,9 @@ mod tests {
         ] {
             assert_eq!(ending(rc, Some("sh -c x"), true, expect), want, "{rc} {expect:?}");
         }
-        assert_eq!(fail_kind("failed", None, Some(&json!(125)), None, true), Some("broke"));
-        let k = |s| fail_kind(s, None, Some(&json!(1)), None, false);
+        assert_eq!(fail_kind("failed", None, Some(&json!(125)), None, true, false), Some("broke"));
+        assert_eq!(fail_kind("failed", None, Some(&json!(1)), None, true, true), Some("broke"), "a GPU out-of-memory check is a fault");
+        let k = |s| fail_kind(s, None, Some(&json!(1)), None, false, false);
         assert_eq!((k("check-no"), k("badsetup"), k("failed")), (Some("check"), Some("setup"), Some("broke")));
     }
 }

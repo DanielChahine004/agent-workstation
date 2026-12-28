@@ -8472,7 +8472,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     const e = j.exit, m = { 1: "the command reported an error", 2: "wrong usage or a shell error", 126: "command not executable", 127: "command not found",
       130: "interrupted (Ctrl-C)", 137: "killed (out of memory or SIGKILL)", 139: "crashed (segmentation fault)", 143: "terminated (SIGTERM)" };
     if (e == null) return "Failed";
-    return `exit ${e}: ${m[e] || (e > 128 ? "ended by signal " + (e - 128) : "the command reported an error")}`;
+    return `exit ${e}: ${m[e] || (e > 128 && e <= 192 ? "ended by signal " + (e - 128) : "the command reported an error")}`;
   };
   const projLabel = (j) => { const a = wsColors.agentOf(j); if (a) return wsColors.projectOf(a); return wsColors.nameOf(j.project) || "Unknown"; };
   const clock24 = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });

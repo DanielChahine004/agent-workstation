@@ -6,6 +6,7 @@ pub mod batch;
 pub mod config;
 pub mod error;
 pub mod exe;
+pub mod exit_cause;
 pub mod fallback;
 pub mod pyjson;
 pub mod random;

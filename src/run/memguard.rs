@@ -26,6 +26,7 @@ use super::control::{pause_job, py_round, resume_guard_paused};
 use super::memcheck::{held_peak, mem_limit, HeldBytes, StatedNeed, HELD_PEAK_KEY, HISTORY_MARGIN, MEM_NEED_KEY};
 use super::oom::gb;
 use crate::cli::status::log_progress;
+use crate::core::exit_cause;
 use crate::core::record::JobRecord;
 use crate::core::state::{all_jobs, append, State};
 use crate::core::{fallback, when, Error, Result};
@@ -531,6 +532,7 @@ pub fn fail_oom(state: &State, id: &str, note: &str) -> Result<bool> {
     rec.remove("auto_paused");
     rec.set("state", "failed");
     rec.set("exit", -9);
+    rec.set(exit_cause::KEY, exit_cause::classify(-9, exit_cause::Facts { manager: exit_cause::Manager::OomKilled, ..exit_cause::Facts::ran(false, false) }).words());
     rec.set("ended", when::now());
     rec.set("note", note);
     rec.set("reason", note.chars().take(160).collect::<String>());

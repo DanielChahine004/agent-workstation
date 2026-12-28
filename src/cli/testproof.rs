@@ -6,6 +6,7 @@
 
 use super::args::Parsed;
 use super::ctx::{Ctx, Res};
+use crate::core::exit_cause::{cannot_run, shell_signal};
 use serde::Serialize;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -290,13 +291,14 @@ fn run_one(tree: &Path, log: &Path, script: &str, t: &Target, on: &str, stop: &A
     let lines: Vec<&str> = text.lines().collect();
     let tail = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
     match status.code() {
-        Some(exit @ (126 | 127)) => {
+        Some(exit) if cannot_run(exit.into()) => {
             eprintln!("{tail}");
             Err(Why::CommandDidNotRun { target: t.name.clone(), exit })
         }
-        Some(exit) if exit <= 128 => Ok(Run { exit, tail }),
-        // the shell reports a child killed by signal n as 128 + n
-        Some(exit) => Err(Why::CommandKilled { target: t.name.clone(), signal: exit - 128 }),
+        Some(exit) => match shell_signal(exit.into()) {
+            Some(signal) => Err(Why::CommandKilled { target: t.name.clone(), signal: signal.into() }),
+            None => Ok(Run { exit, tail }),
+        },
         None => match status.signal() {
             Some(signal) => Err(Why::CommandKilled { target: t.name.clone(), signal }),
             None => Err(Why::Scratch { error: format!("the test command for {} ended with neither code nor signal", t.name) }),
