@@ -2038,7 +2038,7 @@
   const rowHTML = (g) => {
     const a = g.a;
     const open = /^https:\/\//.test(a.open_url || "") ? `<a class="aopen" href="${esc(a.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(a.name || "this session")} in Claude" title="Open in Claude"><span class="aoi">${SPARK}</span></a>` : window.canChat && a.entrypoint === "local-agent" ? `<button type="button" class="aopen lcgo" data-lc="${esc(a.id)}" aria-label="Open chat with ${esc(a.name || "this session")}" title="Open chat"><span class="aoi">${window.CHIP}</span></button>` : "";
-    return `<div role="button" tabindex="0" class="sc ${g.cls}" data-id="${esc(a.id)}" style="--c:${W.agent(a)}"><i class="sd"></i><span class="sb"><span class="sn">${esc(a.name || "Session")}</span>${a.summary ? `<span class="ss">${esc(a.summary)}</span>` : ""}</span><span class="sg">${esc(`${g.tx.replace(/^Waiting on .*/, "Waiting")} · ${coarse(a.status_since || 0)}`)}</span>${open}</div>`;
+    return `<div role="button" tabindex="0" class="sc ${g.cls}" data-id="${esc(a.id)}" style="--c:${W.agent(a)}"><i class="sd"></i><span class="sb"><span class="sn">${esc(a.name || "Session")}</span>${a.summary ? `<span class="ss">${esc(a.summary)}</span>` : ""}</span><span class="sg">${esc(`${g.tx} · ${coarse(a.status_since || 0)}`)}</span>${open}</div>`;
   };
 
   function sessHtml(m) {

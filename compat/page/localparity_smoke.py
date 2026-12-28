@@ -262,8 +262,10 @@ def main() -> int:
                 for state in ("work", "ask", "end", "wait"):
                     l, c = (rows.get(f"{k} {state}", {}).get("word", "").split(" · ")[0] for k in "LC")
                     want(bool(l) and l == c, f"list: the same words for {state}: {c!r}, {l!r}")
-                said = re.compile(r"(Working|Thinking|Waiting|Needs you|Finished|Stopped|Idle|Answered|Compacting|Not responding) · (<1 min|\d+ (min|h|d))")
+                said = re.compile(r"(Working|Thinking|Waiting( on .+?)?|Needs you|Finished|Stopped|Idle|Answered|Compacting|Not responding) · (<1 min|\d+ (min|h|d))")
                 want(all(said.fullmatch(r["word"]) for r in rows.values()), f"list: every row reads a state word and an age: {sorted({r['word'] for r in rows.values()})}")
+                for n in ("L wait", "C wait"):
+                    want(rows.get(n, {}).get("word", "").startswith("Waiting on full tests · "), f"list: {n} names the job it waits on: {rows.get(n)}")
                 for n in ("L idle", "C idle"):
                     want(rows.get(n, {}).get("word") == "Idle · 1 h", f"list: {n}, idle an hour, reads 'Idle · 1 h': {rows.get(n)}")
                 for n, word, last in (("L old", "Finished", "Done."), ("L fast", "Finished", "Counted 3 words."), ("L broke", "Stopped", "Failed: ")):
@@ -293,6 +295,10 @@ def main() -> int:
                 pg.wait_for_timeout(500)
                 found = sorted(n for n, _ in pg.evaluate(ROWS))
                 want(found == ["L broke", "L crash", "L gone", "L mid"], f"a search for a state word finds those rows: {found}")
+                pg.locator("#sess-search-in").fill("waiting")
+                pg.wait_for_timeout(500)
+                found = sorted(n for n, _ in pg.evaluate(ROWS))
+                want(found == ["C wait", "L wait"], f"and 'waiting' finds the waiting ones: {found}")
                 pg.locator("#sess-search-in").fill("idle")
                 pg.wait_for_timeout(500)
                 found = sorted(n for n, _ in pg.evaluate(ROWS))
