@@ -72,6 +72,8 @@ EXTRA_OK |= {"jobs[].slot_ask", "jobs[].slot_held", "jobs[].slot_wait", "jobs[].
 EXTRA_OK |= {"jobs[].not_moved"}
 # the bytes a job read and wrote (src/run/diskio.rs): the Python build never recorded them
 EXTRA_OK |= {"jobs[].written_bytes", "jobs[].read_bytes", "jobs[].io_source", "jobs[].io_misses", "jobs[].io_unmeasured"}
+# the version of the job list, for `jobs_delta`: the Python build sent every job
+EXTRA_OK |= {"jobs_ver"}
 # job run --check --expect-fail (plan/specs/expectfail.md): the Python build has no such flag
 EXTRA_OK |= {"jobs[].expect_fail", "jobs[].expected_no"}
 # the finished tap-answered questions (src/web/voice_question.rs): the Python build had no tap answer

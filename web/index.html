@@ -8748,8 +8748,23 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       return since(kept.get(id));
     });
   }
+  // The job list after a `jobs_delta` answer: {base, changed: [{id, the fields that differ}], whole: [records], order?: [ids]}.
+  // `whole` holds the new jobs and those that lost a field: such a record replaces the held one. `held`, `order` and the throw are as
+  // for `agentsAfter`.
+  function jobsAfter(held, delta) {
+    if (!held || held.ver !== delta.base) throw new Error(`job changes are from list ${delta.base}, held: ${held ? held.ver : "none"}`);
+    const kept = new Map(held.block.map((j) => [j.id, j])), changed = new Map(delta.changed.map((j) => [j.id, j])), whole = new Map(delta.whole.map((j) => [j.id, j]));
+    const order = delta.order || held.block.map((j) => j.id), named = new Set(order);
+    if (named.size !== order.length) throw new Error("job changes name a job twice");
+    for (const id of [...changed.keys(), ...whole.keys()]) if (!named.has(id)) throw new Error("job changes name a job that is not in the list: " + id);
+    return order.map((id) => {
+      if (whole.has(id)) return whole.get(id);
+      if (!kept.has(id)) throw new Error("job changes name a job that is not held: " + id);
+      return changed.has(id) ? { ...kept.get(id), ...changed.get(id) } : kept.get(id);
+    });
+  }
   async function localSource() {
-    let busy = false, timer = null, hist = [], keep = null, ghKeep = null, pKeep = null, pdKeep = null, aKeep = null, sKeep = null, periodMs = 1000, etag = null;   // etag: names the answer now drawn
+    let busy = false, timer = null, hist = [], keep = null, ghKeep = null, pKeep = null, pdKeep = null, aKeep = null, sKeep = null, jKeep = null, periodMs = 1000, etag = null;   // etag: names the answer now drawn
     const POLL_FAST = 1000, POLL_SLOW = 5000, rts = [];
     const log = async (id) => (await fetch(`/api/log/${encodeURIComponent(id)}?n=200`, { cache: "no-store" })).text();
     const pull = async () => {
@@ -8760,6 +8775,9 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         const since = hist.length ? hist[hist.length - 1].t : 0;
         const qs = [];
         if (since) { qs.push(`since=${since}`); if (keep) qs.push(`have=${keep.key}`); }
+        const allJobs = !!(since || jKeep);   // not on the first poll, whose query is empty (`__status0`)
+        if (allJobs) qs.push("jdelta=1");   // every job, ended ones too, and of a list it holds only what changed
+        if (jKeep) qs.push(`jhave=${jKeep.ver}`);
         if (ghKeep) qs.push(`ghave=${ghKeep.ver}`);  // the github block only comes when it changed
         if (pKeep) qs.push(`phave=${pKeep.ver}`);    // and the projects block
         if (pdKeep) qs.push(`pdv=${pdKeep.ver}`);    // and the project plans (correspondence.md)
@@ -8788,9 +8806,18 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         // 304: the server holds nothing newer than what is drawn. Nothing is redrawn; the age mark still counts from the data's own time.
         if (r.status === 304) { answered("status"); notice(null); reach(true); tick(false); return; }
         if (!r.ok) { reached = ![502, 503, 504].includes(r.status); throw new Error("HTTP " + r.status); }
+        if (st.jobs_delta) {
+          // one that does not fit drops the held list, so the next poll asks for the whole one; the catch below logs it
+          try { st.jobs = jobsAfter(jKeep, st.jobs_delta); } catch (e) { jKeep = null; throw e; }
+          delete st.jobs_delta;
+        }
+        // To `jdelta=1` a server that versions the list sends every job, in its order; else `static_same` leaves the ended ones out.
+        const sentAll = allJobs && !!st.jobs_ver;
+        jKeep = st.jobs_ver && (sentAll || !st.static_same) ? { ver: st.jobs_ver, block: st.jobs.slice() } : null;
         // Finished jobs and disks come only when they change; otherwise reuse the last copy.
         if (st.static_same && keep) {
-          st.jobs = st.jobs.concat(keep.done);
+          // live jobs first, then the ended ones, whichever way they came
+          st.jobs = sentAll ? [...st.jobs.filter((j) => window.JOB_LIVE.includes(j.state)), ...st.jobs.filter((j) => !window.JOB_LIVE.includes(j.state))] : st.jobs.concat(keep.done);
           st.machine.disks = keep.disks;
         } else if (st.static) {
           keep = { key: st.static, done: st.jobs.filter((j) => !window.JOB_LIVE.includes(j.state)), disks: st.machine.disks };

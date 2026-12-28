@@ -94,6 +94,8 @@ step "== smooth on a phone, at 390 px on a made-up state of the measured size: a
 step "== the status poll at 390 px: a 304 redraws nothing and keeps scroll, sheet and typed text, one poll in flight when it hangs" "$py" "$d/poll_smoke.py" --job "$job"
 step "== the agent list sent as changes, at 390 px: after a change, a departure, a new one and a new order the page holds the whole answer's list; a change that does not fit asks for the whole list" "$py" "$d/delta_smoke.py" --web "$web"
 step "== the agent list sent as changes, page and server together: made-up sessions that work, come, close, leave and change places, the page's list equals the whole answer after every step" "$py" "$d/delta_live_smoke.py" --job "$job"
+step "== the job list sent as changes, at 390 px with a job's sheet open: after changed fields, a lost field, an ended, new and gone job and a new order the page holds the whole answer's jobs; a change that does not fit asks for the whole list" "$py" "$d/jobs_delta_smoke.py" --web "$web"
+step "== the job list sent as changes, page and server together: short real jobs that start, progress, are held, end, lose a field and are removed, the page's jobs equal the whole answer after every step" "$py" "$d/jobs_delta_live_smoke.py" --job "$job"
 step "== a failed poll at 390 px: one shows no error line and moves nothing, three in a row show it" "$py" "$d/pollerr_smoke.py" --job "$job"
 step "== the hour of edits on a card goes by the status time: an edit over an hour old is left out even when the record holds it" "$py" "$d/edits_age_smoke.py" --web "$web"
 step "== an idle session whose events age past the 30 minute window keeps its list version: no change names it until a new event" "$py" "$d/idle_still_smoke.py" --job "$job"

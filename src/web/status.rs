@@ -1,6 +1,7 @@
 //! `GET /api/status`: the whole dashboard state, built at most once per [`BUILD_S`] and shared by every client. A request only
 //! cuts that build down to what its client does not hold, and a client whose `If-None-Match` names the build gets a 304.
 //! A client that sends `adelta=1` with the list version it holds (`ahave`) gets `agents_delta` in place of a changed `agents`.
+//! One that sends `jdelta=1` gets every job whatever `have` says, and with `jhave` gets `jobs_delta` in place of `jobs`.
 //! The build reads many files (the project folders, some on the Windows drive): [`refresh_loop`] makes it beside the requests
 //! while someone watches, so a poll does not wait for it.
 
@@ -13,7 +14,9 @@ use crate::core::record::LIVE;
 use crate::core::when;
 use crate::run::diskwarn;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -27,47 +30,91 @@ const REFRESH_TICK: Duration = Duration::from_millis(100);
 /// Parts of the status that change rarely: the page sends the version it holds (`shave`) and gets them only when they differ.
 const SLOW_KEYS: [&str; 10] = ["replaced", "auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth", "questions"];
 
-/// How many states of the agent list are kept to send changes from: a client that holds an older one gets the whole list.
-const AGENT_STATES: usize = 64;
+/// How many states of a list (agents, jobs) are kept to send changes from: a client that holds an older one gets the whole list.
+const STATES: usize = 64;
 
-/// One state of the agent list: its version (the status's `agents_ver`) and its records' versions, not the records.
-struct AgentState {
-    ver: String,
-    /// `None`: its records cannot be named ([`crate::agents::status::ListVers::each`]).
-    each: Option<Arc<Vec<AgentVer>>>,
+/// What is kept of one record of a list that is sent as changes.
+trait Listed {
+    /// The list, as the log names it.
+    const WHAT: &'static str;
 }
 
-/// The latest states of the agent list, oldest first.
-#[derive(Default)]
-struct AgentStates {
-    kept: VecDeque<AgentState>,
+impl Listed for AgentVer {
+    const WHAT: &'static str = "agent list";
+}
+
+/// One job of a state of the job list: its id and a hash of each of its fields.
+#[derive(Debug)]
+struct JobVer {
+    id: String,
+    fields: Vec<(String, u64)>,
+}
+
+impl Listed for JobVer {
+    const WHAT: &'static str = "job list";
+}
+
+/// The versions of the records of `jobs`, in its order. `None` when a record is no object, has no id or two share one: changes
+/// cannot name such a list's records.
+fn job_vers(jobs: &[Value]) -> Option<Vec<JobVer>> {
+    let hash = |v: &Value| {
+        let mut h = DefaultHasher::new();
+        v.to_string().hash(&mut h);
+        h.finish()
+    };
+    let mut seen: HashSet<&str> = HashSet::new();
+    jobs.iter()
+        .map(|j| {
+            let fields = j.as_object()?;
+            let id = fields.get("id").and_then(Value::as_str).filter(|id| seen.insert(*id))?;
+            Some(JobVer { id: id.to_string(), fields: fields.iter().map(|(k, v)| (k.clone(), hash(v))).collect() })
+        })
+        .collect()
+}
+
+/// One state of a list: its version (the status's `agents_ver` or `jobs_ver`) and its records' versions, not the records.
+struct State<T> {
+    ver: String,
+    /// `None`: its records cannot be named.
+    each: Option<Arc<Vec<T>>>,
+}
+
+/// The latest states of a list, oldest first.
+struct States<T> {
+    kept: VecDeque<State<T>>,
     /// Clients that asked for changes from a state not kept, since the server started.
     missed: u64,
 }
 
-impl AgentStates {
+impl<T> Default for States<T> {
+    fn default() -> Self {
+        States { kept: VecDeque::new(), missed: 0 }
+    }
+}
+
+impl<T: Listed> States<T> {
     /// Keep the state of this version; `true` if it was not kept yet.
-    fn remember(&mut self, ver: &str, each: Option<Arc<Vec<AgentVer>>>) -> bool {
+    fn remember(&mut self, ver: &str, each: Option<Arc<Vec<T>>>) -> bool {
         // a state seen again moves to the newest end
         let at = self.kept.iter().position(|s| s.ver == ver);
         if let Some(i) = at {
             self.kept.remove(i);
         }
-        self.kept.push_back(AgentState { ver: ver.to_string(), each });
-        while self.kept.len() > AGENT_STATES {
+        self.kept.push_back(State { ver: ver.to_string(), each });
+        while self.kept.len() > STATES {
             self.kept.pop_front();
         }
         at.is_none()
     }
 
     /// The records of the state `ver`, if changes can be told from it; else counted and said.
-    fn base(&mut self, ver: &str) -> Option<Arc<Vec<AgentVer>>> {
+    fn base(&mut self, ver: &str) -> Option<Arc<Vec<T>>> {
         let found = self.kept.iter().find(|s| s.ver == ver).and_then(|s| s.each.clone());
         if found.is_none() {
             self.missed += 1;
             // `ver` comes from the request's query: show only its hex characters, at most 12, so it cannot forge or flood the log
             let shown: String = ver.chars().filter(|c| c.is_ascii_hexdigit()).take(12).collect();
-            eprintln!("job serve: status: agent list {shown:?} is not one to tell changes from: the whole list sent ({} times so far)", self.missed);
+            eprintln!("job serve: status: {} {shown:?} is not one to tell changes from: the whole list sent ({} times so far)", T::WHAT, self.missed);
         }
         found
     }
@@ -87,7 +134,7 @@ fn agents_delta(base_ver: &str, base: &[AgentVer], now: &[AgentVer], agents: &[V
 
 /// In `v`, the answer to a client that asked for changes (`adelta=1`), put `agents_delta` in place of the `agents` it
 /// does not hold, when the list it names (`ahave`) is kept. Otherwise the whole list stays.
-fn cut_agents(v: &mut Map<String, Value>, now: Option<&[AgentVer]>, req: &Req, states: &Mutex<AgentStates>) {
+fn cut_agents(v: &mut Map<String, Value>, now: Option<&[AgentVer]>, req: &Req, states: &Mutex<States<AgentVer>>) {
     if req.param("adelta").as_deref() != Some("1") || !v.contains_key("agents") {
         return;
     }
@@ -100,6 +147,50 @@ fn cut_agents(v: &mut Map<String, Value>, now: Option<&[AgentVer]>, req: &Req, s
     v.insert("agents_delta".into(), delta);
 }
 
+/// What `jobs` (whose versions are `now`, in its order) became since the list `base_ver` with the records `base`: `changed`,
+/// for each job with other values its id and those fields; `whole`, the records of the new jobs and of those that lost a field
+/// (a patch cannot say that, null being a value); and `order` as in [`agents_delta`].
+fn jobs_delta(base_ver: &str, base: &[JobVer], now: &[JobVer], jobs: &[Value]) -> Value {
+    let held: HashMap<&str, &JobVer> = base.iter().map(|j| (j.id.as_str(), j)).collect();
+    let (mut changed, mut whole) = (Vec::new(), Vec::new());
+    for (job, n) in jobs.iter().zip(now) {
+        let Some(old) = held.get(n.id.as_str()) else {
+            whole.push(job.clone());
+            continue;
+        };
+        let was: HashMap<&str, u64> = old.fields.iter().map(|(k, h)| (k.as_str(), *h)).collect();
+        if n.fields.iter().filter(|(k, _)| was.contains_key(k.as_str())).count() < was.len() {
+            whole.push(job.clone());
+            continue;
+        }
+        let mut patch: Map<String, Value> = n.fields.iter().filter(|(k, h)| was.get(k.as_str()) != Some(h)).map(|(k, _)| (k.clone(), job[k.as_str()].clone())).collect();
+        if !patch.is_empty() {
+            patch.insert("id".into(), json!(n.id));
+            changed.push(Value::Object(patch));
+        }
+    }
+    let mut delta = json!({"base": base_ver, "changed": changed, "whole": whole});
+    if !base.iter().map(|j| &j.id).eq(now.iter().map(|j| &j.id)) {
+        delta["order"] = json!(now.iter().map(|j| j.id.as_str()).collect::<Vec<_>>());
+    }
+    delta
+}
+
+/// In `v`, which holds every job, put `jobs_delta` in place of `jobs` for a client that asked for changes (`jdelta=1`) from a
+/// kept list (`jhave`). Otherwise the whole list stays.
+fn cut_jobs(v: &mut Map<String, Value>, now: Option<&[JobVer]>, req: &Req, states: &Mutex<States<JobVer>>) {
+    if req.param("jdelta").as_deref() != Some("1") {
+        return;
+    }
+    // a client that holds no list names none; a list whose records cannot be named was said when first built
+    let (Some(held), Some(now)) = (req.param("jhave"), now) else { return };
+    let Some(base) = states.lock().expect("job states lock").base(&held) else { return };
+    let Some(Value::Array(jobs)) = v.get("jobs") else { return }; // fallback: a `jobs` that is no list is sent as it is
+    let delta = jobs_delta(&held, &base, now, jobs);
+    v.remove("jobs");
+    v.insert("jobs_delta".into(), delta);
+}
+
 /// One build: the whole answer, and the versions of the parts a client may already hold.
 struct Built {
     v: Map<String, Value>,
@@ -109,6 +200,8 @@ struct Built {
     slow_ver: String,
     /// The versions of the records of `agents`, in its order; `None` without a list, or when they cannot be named.
     agent_vers: Option<Arc<Vec<AgentVer>>>,
+    /// The same of `jobs`; `None` when they cannot be named.
+    job_vers: Option<Arc<Vec<JobVer>>>,
     made: Instant,
     /// The reading it was built from.
     sample: Arc<Sample>,
@@ -129,7 +222,8 @@ pub struct StatusCache {
     posted: AtomicU64,
     builds: AtomicU64,
     refreshing: std::sync::atomic::AtomicBool,
-    agent_states: Mutex<AgentStates>,
+    agent_states: Mutex<States<AgentVer>>,
+    job_states: Mutex<States<JobVer>>,
 }
 
 impl StatusCache {
@@ -304,6 +398,12 @@ fn build(app: &Arc<App>, epoch: u64) -> Result<Built, Out> {
         }
         v.insert("agents_ver".into(), json!(vers.list));
     }
+    let jobs = v["jobs"].as_array().expect("jobs is a list");
+    let (jobs_ver, job_vers) = (hash12(jobs), job_vers(jobs).map(Arc::new));
+    if app.status.job_states.lock().expect("job states lock").remember(&jobs_ver, job_vers.clone()) && job_vers.is_none() {
+        eprintln!("job serve: status: a job with no id or two with one: job list {jobs_ver} is only sent whole");
+    }
+    v.insert("jobs_ver".into(), json!(jobs_ver));
     // the slow parts: a request leaves them out when the page already holds them
     let slow: Map<String, Value> = SLOW_KEYS.iter().filter_map(|k| v.get(*k).map(|x| (k.to_string(), x.clone()))).collect();
     let slow_ver = slow_version(&slow);
@@ -312,7 +412,7 @@ fn build(app: &Arc<App>, epoch: u64) -> Result<Built, Out> {
     v.insert("slow_keys".into(), json!(keys));
     v.insert("slow_ver".into(), json!(slow_ver));
     let etag = sha1_hex(&[b"status", &serde_json::to_vec(&v).expect("JSON serialises")])[..16].to_string();
-    Ok(Built { v, etag, static_key, slow_ver, agent_vers, made: Instant::now(), sample, asks: None, epoch })
+    Ok(Built { v, etag, static_key, slow_ver, agent_vers, job_vers, made: Instant::now(), sample, asks: None, epoch })
 }
 
 pub fn get(app: &Arc<App>, req: &Req) -> Out {
@@ -344,11 +444,11 @@ pub fn get(app: &Arc<App>, req: &Req) -> Out {
     if etag_matches(req.header("If-None-Match"), &built.etag) {
         return Out { code: 304, body: vec![], ctype: None, gz: false, encoded: false, headers: vec![("ETag".into(), tag)], bare: None };
     }
-    answer(&built, req, &app.status.agent_states).header("ETag", &tag)
+    answer(&built, req, &app.status).header("ETag", &tag)
 }
 
 /// The build cut down to what this client does not hold.
-fn answer(built: &Built, req: &Req, states: &Mutex<AgentStates>) -> Out {
+fn answer(built: &Built, req: &Req, cache: &StatusCache) -> Out {
     let mut v = built.v.clone();
     // Python: `float(...)`, and a ValueError means 0 (no filter); `nan` is no filter either; `inf` filters out every sample
     // fallback: a bad `since` means no filter, as Python (item 4 of plan/specs/stage3_fix.md)
@@ -361,7 +461,10 @@ fn answer(built: &Built, req: &Req, states: &Mutex<AgentStates>) -> Out {
     }
     let holds = |name: &str, ver: Option<&str>| ver.is_some() && req.param(name).as_deref() == ver;
     if holds("have", Some(&built.static_key)) {
-        v["jobs"].as_array_mut().expect("jobs is a list").retain(live);
+        // a client that asks for job changes holds the whole list: it gets every job
+        if req.param("jdelta").as_deref() != Some("1") {
+            v["jobs"].as_array_mut().expect("jobs is a list").retain(live);
+        }
         if let Some(m) = v.get_mut("machine").and_then(Value::as_object_mut) {
             if m.contains_key("disks") {
                 m.insert("disks".into(), Value::Null);
@@ -377,7 +480,8 @@ fn answer(built: &Built, req: &Req, states: &Mutex<AgentStates>) -> Out {
     for k in drop_held {
         v.remove(k);
     }
-    cut_agents(&mut v, built.agent_vers.as_ref().map(|a| a.as_slice()), req, states);
+    cut_agents(&mut v, built.agent_vers.as_ref().map(|a| a.as_slice()), req, &cache.agent_states);
+    cut_jobs(&mut v, built.job_vers.as_ref().map(|j| j.as_slice()), req, &cache.job_states);
     if holds("shave", Some(&built.slow_ver)) {
         for k in SLOW_KEYS {
             v.remove(k);
@@ -417,7 +521,7 @@ mod tests {
 
     /// The answer's `v` to `query` from a server that built `before` and then `now`, and the version of `before`.
     fn polled(before: &[Value], now: &[Value], query: &str) -> (Map<String, Value>, String) {
-        let states = Mutex::new(AgentStates::default());
+        let states = Mutex::new(States::default());
         let (old, new) = (list_vers(before), list_vers(now));
         let each = new.each.map(Arc::new);
         states.lock().unwrap().remember(&old.list, old.each.map(Arc::new));
@@ -516,13 +620,123 @@ mod tests {
 
     #[test]
     fn only_the_latest_states_are_kept() {
-        let mut s = AgentStates::default();
-        for i in 0..=AGENT_STATES {
+        let mut s: States<AgentVer> = States::default();
+        for i in 0..=STATES {
             assert!(s.remember(&format!("v{i}"), Some(Arc::new(vec![]))));
         }
         assert!(!s.remember("v1", Some(Arc::new(vec![]))), "kept already");
         assert!(s.base("v0").is_none() && s.missed == 1);
         assert!(s.base("v1").is_some() && s.missed == 1);
+    }
+
+    /// One job's record as a test needs it.
+    fn job(id: &str, x: u32) -> Value {
+        json!({"id": id, "state": "running", "x": x, "note": "n"})
+    }
+
+    /// The answer's `v` to `query` from a server that built the lists `built` in turn and answers with the last, and the
+    /// version of each.
+    fn jobs_polled(built: &[&[Value]], query: &str) -> (Map<String, Value>, Vec<String>) {
+        let states = Mutex::new(States::default());
+        let vers: Vec<String> = built.iter().map(|jobs| hash12(jobs)).collect();
+        let each: Vec<Option<Arc<Vec<JobVer>>>> = built.iter().map(|jobs| job_vers(jobs).map(Arc::new)).collect();
+        for (ver, e) in vers.iter().zip(&each) {
+            states.lock().unwrap().remember(ver, e.clone());
+        }
+        let target = format!("/api/status?{}", query.replace("BASE", &vers[0]));
+        let req = Req { method: "GET".into(), target, headers: vec![], body: vec![], content_length: None, peer: None };
+        let mut v = Map::new();
+        v.insert("jobs".into(), Value::Array(built[built.len() - 1].to_vec()));
+        cut_jobs(&mut v, each[each.len() - 1].as_ref().map(|j| j.as_slice()), &req, &states);
+        (v, vers)
+    }
+
+    /// What the page makes of `held` and a jobs delta (web/index.html `jobsAfter`).
+    fn jobs_applied(held: &[Value], delta: &Value) -> Vec<Value> {
+        let find = |list: &Value, id: &Value| list.as_array().unwrap().iter().find(|j| j["id"] == *id).cloned();
+        let order: Vec<Value> = match delta.get("order") {
+            Some(o) => o.as_array().unwrap().clone(),
+            None => held.iter().map(|j| j["id"].clone()).collect(),
+        };
+        order
+            .iter()
+            .map(|id| {
+                find(&delta["whole"], id).unwrap_or_else(|| {
+                    let mut j = held.iter().find(|j| j["id"] == *id).expect("held or sent whole").clone();
+                    if let Some(patch) = find(&delta["changed"], id) {
+                        j.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+                    }
+                    j
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_job_changes_give_the_whole_list() {
+        let before = vec![job("a", 1), job("b", 1), job("c", 1)];
+        let with = |b: Value| vec![job("a", 1), b, job("c", 1)];
+        // (the list now, records changed, records sent whole, is the order sent)
+        let cases: [(Vec<Value>, usize, usize, bool); 6] = [
+            (before.clone(), 0, 0, false),                                                        // no change
+            (with(job("b", 2)), 1, 0, false),                                                     // one field
+            (with(json!({"id": "b", "state": "done", "x": null, "note": "n", "exit": 0})), 1, 0, false), // several, one new, one null
+            (vec![job("a", 1), job("c", 1)], 0, 0, true),                                         // one gone
+            (vec![job("a", 1), job("b", 1), job("c", 1), job("d", 1)], 0, 1, true),               // one new
+            (vec![job("c", 1), job("a", 1), job("b", 1)], 0, 0, true),                            // reorder
+        ];
+        for (now, changed, whole, ordered) in cases {
+            let (v, vers) = jobs_polled(&[&before, &now], "jdelta=1&jhave=BASE");
+            assert!(!v.contains_key("jobs"), "{now:?}");
+            let delta = &v["jobs_delta"];
+            assert_eq!(delta["base"], json!(vers[0]));
+            assert_eq!(delta["changed"].as_array().unwrap().len(), changed, "{now:?}");
+            assert_eq!(delta["whole"].as_array().unwrap().len(), whole, "{now:?}");
+            assert_eq!(delta.get("order").is_some(), ordered, "{now:?}");
+            assert_eq!(jobs_applied(&before, delta), now);
+        }
+        // a changed job carries its id and the changed fields, no others
+        let (v, _) = jobs_polled(&[&before, &with(job("b", 2))], "jdelta=1&jhave=BASE");
+        assert_eq!(v["jobs_delta"]["changed"], json!([{"id": "b", "x": 2}]));
+    }
+
+    #[test]
+    fn a_job_that_lost_a_field_is_sent_whole() {
+        let before = vec![job("a", 1)];
+        // the same number of fields: one gone, one new
+        for now in [json!({"id": "a", "state": "running", "x": 1}), json!({"id": "a", "state": "running", "x": 1, "hint": "h"})] {
+            let (v, _) = jobs_polled(&[&before, std::slice::from_ref(&now)], "jdelta=1&jhave=BASE");
+            assert_eq!(v["jobs_delta"]["whole"], json!([now]));
+            assert_eq!(v["jobs_delta"]["changed"], json!([]));
+        }
+    }
+
+    #[test]
+    fn clients_with_different_job_lists_each_get_their_changes() {
+        let lists = [vec![job("a", 1)], vec![job("a", 2)], vec![job("a", 2), job("b", 1)]];
+        let built: Vec<&[Value]> = lists.iter().map(Vec::as_slice).collect();
+        let (_, vers) = jobs_polled(&built, "");
+        for (held, ver) in vers.iter().enumerate().take(2) {
+            let (v, _) = jobs_polled(&built, &format!("jdelta=1&jhave={ver}"));
+            assert_eq!(v["jobs_delta"]["base"], json!(ver));
+            assert_eq!(jobs_applied(&lists[held], &v["jobs_delta"]), lists[2]);
+        }
+    }
+
+    #[test]
+    fn a_job_client_without_a_kept_list_or_not_asking_gets_the_whole_list() {
+        let before = vec![job("a", 1)];
+        let now = vec![job("a", 2)];
+        for query in ["jdelta=1&jhave=unknown00000", "jdelta=1", "", "jhave=BASE", "jdelta=0&jhave=BASE"] {
+            let (v, _) = jobs_polled(&[&before, &now], query);
+            assert_eq!(v["jobs"], Value::Array(now.clone()), "{query}");
+            assert!(!v.contains_key("jobs_delta"), "{query}");
+        }
+        for unnamed in [vec![json!({"x": 1})], vec![job("a", 1), job("a", 2)], vec![json!(1)]] {
+            assert!(job_vers(&unnamed).is_none(), "{unnamed:?}");
+            let (v, _) = jobs_polled(&[&unnamed, &now], "jdelta=1&jhave=BASE");
+            assert_eq!(v["jobs"], Value::Array(now.clone()));
+        }
     }
 
     #[test]
