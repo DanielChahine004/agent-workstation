@@ -15,9 +15,9 @@ from playwright.sync_api import sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from localparity_smoke import HELD, TILE, Model, call, claude, say  # noqa: E402
 
-JOBS = ["sweep", "full test run", "held out test set run now", "calibration sweep over all crystal size cases",
-        "calibration sweep over all crystal thicknesses and reflector types on every node"]
-NAMES = ["Fit", "Unit tests", "Grid search sweep", "Optical photon yield study", "Crystal edge position error check", "Held out test set scoring run"]
+JOBS = ["chore", "tidy all rows", "sort the old receipts now",
+        "copy every recipe card into the shared folder", "copy every recipe card and calendar entry into the shared folder for next summer"]
+NAMES = ["Errands", "Garden plan", "Weekly shopping list", "Summer holiday photo album", "Kitchen shelf paint colour choice", "Old family recipe book index tidy"]
 
 PLACES = """() => Object.fromEntries([...document.querySelectorAll('#map-nodes .mn')].filter((n) => n.querySelector('.mdesk')).map((n) => {
     const b = n.getBoundingClientRect(), m = document.getElementById('map-nodes').closest('svg').getBoundingClientRect(); return [n.querySelector('text.t1') ? [...n.querySelectorAll('text.t1')].map((t) => t.textContent).join(' ') : n.textContent,
@@ -94,7 +94,7 @@ def main() -> int:
             claude(home, work, ids[name], p.pid, name, **kw)
 
         def job(name):
-            r = subprocess.run([a.job, "run", "--by", "Owner", "--why", "made-up run", "--step", "none", "--eta", "10m", "--name", name, "--mem", "16M", "--threads", "1", "--", "sleep", "600"],
+            r = subprocess.run([a.job, "run", "--by", "Owner", "--why", "made-up run", "--step", "none", "--eta", "10m", "--name", name, "--mem", "16M", "--threads", "1", "--", "sleep", "900"],
                                env=env, cwd=work, capture_output=True, text=True, timeout=60)
             m = re.search(r"\d{4}-\d{6}-[0-9a-f]{4}", r.stdout + r.stderr)
             assert r.returncode == 0 and m, r.stdout + r.stderr
@@ -118,7 +118,7 @@ def main() -> int:
 
             # ten local sessions (four working, six done; one of each to be killed) and two `--once` runs
             for i in range(4):
-                agent(f"Work {i}", [call("Bash", {"command": f"sleep {310 + i}"})])
+                agent(f"Work {i}", [call("Bash", {"command": f"sleep {910 + i}"})])
             for i in range(6):
                 agent(f"Done {i}", [say("Done.")])
             agent("Once good", [HELD], "--once")
@@ -178,7 +178,7 @@ def main() -> int:
                     for k, j in enumerate(jid):
                         claude_session(f"{name} {chr(65 + k)}{chr(65 + k)}{chr(65 + k)}", status="busy", since=20, step=("Bash", {"command": f"job wait {j}"}))
                 for k in (3, 4):
-                    agent(f"Local reflector scan {chr(65 + k)}{chr(65 + k)}{chr(65 + k)}", [call("Bash", {"command": f"job wait {jid[k]}"})])
+                    agent(f"Local calendar tidy run {chr(65 + k)}{chr(65 + k)}{chr(65 + k)}", [call("Bash", {"command": f"job wait {jid[k]}"})])
                 waiting = [n for n in ids if n.endswith(("AAA", "BBB", "CCC", "DDD", "EEE"))]
                 until("they wait", lambda s: all(ids[n] in s and (s[ids[n]].get("waiting_job") or s[ids[n]].get("waits_on")) for n in waiting), 90)
                 for width in (320, 375, 390):
@@ -202,7 +202,7 @@ def main() -> int:
                     short = [(r["name"], r["lines"]) for r in rows for ln in r["lines"] if len(ln.strip()) < 3 and ln.strip() not in r["name"].split()]
                     want(not short, f"{at}: no line of a name is a scrap: {short[:3]}")
                     pg.set_viewport_size({"width": width, "height": 844})
-                    pg.locator("#sess-search-in").fill("reflector")
+                    pg.locator("#sess-search-in").fill("calendar")
                     pg.wait_for_timeout(500)
                     shot(pg, f"long_{width}")
                     pg.locator("#sess-search-in").fill("")
@@ -211,14 +211,14 @@ def main() -> int:
                 want(not errors, f"no JavaScript error: {errors}")
                 br.close()
         finally:
-            for j in jobs:
-                subprocess.run([a.job, "stop", j], env=env, capture_output=True, timeout=60)
             Model.release.set()
             for q in procs:
                 if q.poll() is None:
                     q.terminate()
             for q in procs:
                 q.wait(10)
+            for j in jobs:
+                subprocess.run([a.job, "stop", j], env=env, capture_output=True, timeout=60)
             model.shutdown()
             if bad:
                 for f in t.glob("Once*.log"):

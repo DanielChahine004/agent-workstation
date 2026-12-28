@@ -6,7 +6,7 @@ one Sessions list; a killed one reads Stopped; no wide Chat button, model path o
 
     localparity_smoke.py --job JOB [--shots DIR]
 """
-import argparse, json, os, re, signal, subprocess, sys, tempfile, threading, time, urllib.request, uuid
+import argparse, json, os, re, signal, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -68,7 +68,9 @@ def claude(home: Path, work: Path, sid: str, pid: int, name: str, status: str, s
 
 
 # the tile of the session `name`: its state line, its mark ("chip", "spark" or none) and how opaque it is drawn
-TILE = """(name) => { const g = [...document.querySelectorAll('#map-nodes .mn')].find((n) => n.querySelector('.mdesk') && n.textContent.replace(/\\s/g, '').includes(name.replace(/\\s/g, '')));
+# by the whole title: "L fail" is also the start of "L failed end"
+TILE = """(name) => { const g = [...document.querySelectorAll('#map-nodes .mn')].find((n) => n.querySelector('.mdesk')
+        && [...n.querySelectorAll('text.t1')].map((t) => t.textContent).join('').replace(/\\s/g, '') === name.replace(/\\s/g, ''));
     if (!g) return null; let o = 1; for (let e = g; e && e.nodeType === 1; e = e.parentNode) o *= parseFloat(getComputedStyle(e).opacity);
     const m = g.querySelector('.mopen'); return { words: [...g.querySelectorAll('text.t2')].map((t) => t.textContent).join(''),
     mark: !m ? null : m.classList.contains('mchat') ? 'chip' : 'spark', opacity: o }; }"""
@@ -131,11 +133,20 @@ def main() -> int:
             claude(home, work, ids[name], p.pid, name, **kw)
             return p
 
+        closing = threading.Event()
+
+        def held_question(*args):
+            try:
+                ask_question(*args, timeout=600)
+            except urllib.error.HTTPError as e:
+                if not (e.code == 503 and closing.is_set()):   # the server's "restarting" answer to a held question as it stops
+                    raise
+
         try:
             srv = start([a.job, "serve", "--port", "0"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
             base = "http://127.0.0.1:" + srv.stdout.readline().strip().rsplit(":", 1)[1]
             assert not base.endswith(":8765")
-            r = subprocess.run([a.job, "run", "--by", "Owner", "--why", "made-up run", "--step", "none", "--eta", "10m", "--name", "full tests", "--mem", "100M", "--threads", "1", "--", "sleep", "600"],
+            r = subprocess.run([a.job, "run", "--by", "Owner", "--why", "made-up run", "--step", "none", "--eta", "10m", "--name", "full tests", "--mem", "100M", "--threads", "1", "--", "sleep", "900"],
                                env=env, cwd=work, capture_output=True, text=True, timeout=60)
             m = re.search(r"\d{4}-\d{6}-[0-9a-f]{4}", r.stdout + r.stderr)
             assert r.returncode == 0 and m, r.stdout + r.stderr
@@ -147,16 +158,16 @@ def main() -> int:
             claude_session("C wait", status="busy", since=20, step=("Bash", {"command": f"job wait {jobs[0]}"}))
             claude_session("C ask", status="waiting", since=60, ask=ONE)
             c_end = claude_session("C end", status="idle", since=30, step=read)
-            threading.Thread(target=lambda: ask_question(base, ids["C ask"], "toolu_" + ids["C ask"], ONE, timeout=600), daemon=True).start()
-            agent("L work", [call("Bash", {"command": "sleep 300"})])
+            threading.Thread(target=held_question, args=(base, ids["C ask"], "toolu_" + ids["C ask"], ONE), daemon=True).start()
+            agent("L work", [call("Bash", {"command": "sleep 900"})])
             agent("L wait", [call("Bash", {"command": f"job wait {jobs[0]}"})])
             agent("L ask", [call("AskUserQuestion", {"question": ONE[0]["question"], "options": [o["label"] for o in ONE[0]["options"]]})])
             agent("L end", [say("Done.")])
             crash = agent("L crash", [say("Done.")])
             old = agent("L old", [HELD], "--once")
             idle = agent("L idle", [say("Done.")])
-            mid = agent("L mid", [call("Bash", {"command": "sleep 301"})])
-            gone = agent("L gone", [call("Bash", {"command": "sleep 302"})])
+            mid = agent("L mid", [call("Bash", {"command": "sleep 901"})])
+            gone = agent("L gone", [call("Bash", {"command": "sleep 902"})])
             agent("L fail", ["BROKEN"])   # an open session whose model call failed: it waits for the next message
             agent("L failed end", ["BROKEN"])   # the same, then ended by the user
 
@@ -394,8 +405,7 @@ def main() -> int:
                 want(not errors, f"no JavaScript error: {errors}")
                 br.close()
         finally:
-            for j in jobs:
-                subprocess.run([a.job, "stop", j], env=env, capture_output=True, timeout=60)
+            closing.set()
             Model.release.set()
             for q in procs:
                 if q.poll() is None:
@@ -403,6 +413,8 @@ def main() -> int:
                     q.terminate()
             for q in procs:
                 q.wait(10)
+            for j in jobs:
+                subprocess.run([a.job, "stop", j], env=env, capture_output=True, timeout=60)
             model.shutdown()
             if bad:
                 for f in t.glob("*.log"):
