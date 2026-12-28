@@ -1083,7 +1083,7 @@
       // state line: drop middle facts (the model) before cutting any word short; a box too narrow for it shows its short form
       const sub = n.subS && tw(String(n.sub || ""), FS2, 400) > aw ? n.subS : n.sub;
       const parts = String(sub || "").split(" · ");
-      while (parts.length > 2 && tw(parts.join(" · "), FS2, 400) > aw) parts.splice(1, 1);
+      while (parts.length > (n.shape === "agent" ? 1 : 2) && tw(parts.join(" · "), FS2, 400) > aw) parts.splice(1, 1);   // an agent: the state word outlasts all
       n.t2s = ell(parts.join(" · "), FS2, 400, aw);
       if (n.lines.length > 1) n.hx = HX;
       if (scene) {
@@ -2011,6 +2011,14 @@
   const searchEl = document.getElementById("sess-search"), qEl = document.getElementById("sess-search-in"), qClr = document.getElementById("sess-search-clear");
   try { sessOn = localStorage.getItem(SESS_KEY) === "1"; } catch (e) { /* in-memory */ }
   const RANK = { needs: 0, working: 1, done: 2, idle: 3 };
+  // What a row is ordered by, fixed while the list is open and its rank unchanged: a session that only refreshed a timestamp keeps
+  // its place under the finger. Live ones by when they started, ended and idle ones by when they became so.
+  const placed = new Map();   // session id -> {cls, t}
+  const place = (g) => {
+    let p = placed.get(g.a.id);
+    if (!p || p.cls !== g.cls) placed.set(g.a.id, p = { cls: g.cls, t: (g.cls === "needs" || g.cls === "working" ? g.a.started : g.a.status_t) || 0 });
+    return p.t;
+  };
 
   function sessModel(st) {
     // the search: a session stays when its name, one of its projects (name or label) or its Now line (the summary) holds the text
@@ -2020,17 +2028,17 @@
       return { a, cls: idle ? "idle" : c, tx, idle };
     });
     // working and waiting first, then the most recently idle
-    ags.sort((x, y) => RANK[x.cls] - RANK[y.cls] || (x.a.status_since || 0) - (y.a.status_since || 0) || (x.a.name || "").localeCompare(y.a.name || ""));
+    ags.sort((x, y) => RANK[x.cls] - RANK[y.cls] || place(y) - place(x) || (x.a.id < y.a.id ? -1 : x.a.id > y.a.id ? 1 : 0));   // the latest first; ties by id
     const linked = (g) => g.a.entrypoint === "local-agent" || /^https:\/\//.test(g.a.open_url || "");
     return { list: ags.filter(linked), rest: ags.filter((g) => !linked(g)) };
   }
 
   const SPARK = `<svg viewBox="-12 -12 24 24" aria-hidden="true"><g stroke="#D97757" stroke-width="2.4" stroke-linecap="round">${SPARK_RAYS.map(([a, l]) => { const r = a * Math.PI / 180; return `<line x1="${(0.6 * Math.sin(r)).toFixed(2)}" y1="${(-0.6 * Math.cos(r)).toFixed(2)}" x2="${((l - 1.2) * Math.sin(r)).toFixed(2)}" y2="${(-(l - 1.2) * Math.cos(r)).toFixed(2)}"/>`; }).join("")}</g></svg>`;
-  const coarse = (s) => s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : s < 86400 ? `${Math.floor(s / 3600)} h` : `${Math.floor(s / 86400)} d`;
+  const coarse = (s) => s < 60 ? "<1 min" : s < 3600 ? `${Math.round(s / 60)} min` : s < 86400 ? `${Math.floor(s / 3600)} h` : `${Math.floor(s / 86400)} d`;
   const rowHTML = (g) => {
     const a = g.a;
     const open = /^https:\/\//.test(a.open_url || "") ? `<a class="aopen" href="${esc(a.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(a.name || "this session")} in Claude" title="Open in Claude"><span class="aoi">${SPARK}</span></a>` : window.canChat && a.entrypoint === "local-agent" ? `<button type="button" class="aopen lcgo" data-lc="${esc(a.id)}" aria-label="Open chat with ${esc(a.name || "this session")}" title="Open chat"><span class="aoi">${window.CHIP}</span></button>` : "";
-    return `<div role="button" tabindex="0" class="sc ${g.cls}" data-id="${esc(a.id)}" style="--c:${W.agent(a)}"><i class="sd"></i><span class="sb"><span class="sn">${esc(a.name || "Session")}</span>${a.summary ? `<span class="ss">${esc(a.summary)}</span>` : ""}</span><span class="sg">${esc(!g.idle ? g.tx : a.closed ? `${g.tx} · ${coarse(a.status_since)}` : span(a.status_since))}</span>${open}</div>`;
+    return `<div role="button" tabindex="0" class="sc ${g.cls}" data-id="${esc(a.id)}" style="--c:${W.agent(a)}"><i class="sd"></i><span class="sb"><span class="sn">${esc(a.name || "Session")}</span>${a.summary ? `<span class="ss">${esc(a.summary)}</span>` : ""}</span><span class="sg">${esc(`${g.tx.replace(/^Waiting on .*/, "Waiting")} · ${coarse(a.status_since || 0)}`)}</span>${open}</div>`;
   };
 
   function sessHtml(m) {
@@ -2064,7 +2072,7 @@
   qEl.addEventListener("input", () => sessSearch(qEl.value));
   qClr.addEventListener("click", () => { sessSearch(""); qEl.focus(); });
   window.mapSessions = { on: () => sessOn, toggle: () => {
-    sessOn = !sessOn; try { localStorage.setItem(SESS_KEY, sessOn ? "1" : "0"); } catch (e) { /* ignore */ }
+    sessOn = !sessOn; placed.clear(); try { localStorage.setItem(SESS_KEY, sessOn ? "1" : "0"); } catch (e) { /* ignore */ }
     sessHTML = ""; lastSig = ""; drawSess(); schedule(); return sessOn;
   } };
 

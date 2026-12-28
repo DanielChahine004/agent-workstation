@@ -261,12 +261,6 @@ impl Session {
             .map(|l| Line::parse(l).ok_or_else(|| Error::Other(format!("an inbox line is not a message: {l}"))))
             .collect()
     }
-
-    pub fn end(&self) {
-        if let Err(e) = std::fs::remove_file(&self.registry) {
-            eprintln!("job agent: cannot remove {}: {e}", self.registry.display());
-        }
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -472,10 +466,10 @@ pub fn run(a: &Args, state: &Path) -> Result<()> {
         }
         if a.once {
             s.set_status("idle")?;
+            // the registry entry stays, as a loop agent's does: the Map then lists even a run that was over before it looked
             if r.is_ok() { // fallback: a failed run is not marked (it reads "Stopped"); its error is returned below
                 provider::mark_ended(&home, &s.sid)?;
             }
-            s.end();
             return r.map(|_| ());
         }
         s.set_status("idle")?;
@@ -567,8 +561,9 @@ mod tests {
         assert_eq!(lines[2]["message"]["content"][0]["tool_use_id"], "c1");
         assert!(crate::agents::transcript::ts(lines[0]["timestamp"].as_str()).is_some(), "the time stamp parses as the Map reads it");
         assert!(std::fs::read_to_string(&f).unwrap().lines().all(|l| !l.starts_with("{\"type\":")), "no turn looks like a bookkeeping line to the Map");
-        // `once` ends the session: its registry entry is gone
-        assert_eq!(std::fs::read_dir(home.join("sessions")).unwrap().count(), 0);
+        // `once` ends the session: its registry entry stays, as an ended loop agent's does, so the Map lists even a run that was
+        // over before it looked
+        assert_eq!(std::fs::read_dir(home.join("sessions")).unwrap().count(), 1);
         // and says it ended on purpose: the Map reads "Finished", not "Stopped"
         let sid = f.file_stem().unwrap().to_str().unwrap();
         assert!(provider::ended_on_purpose(&home, sid).unwrap());

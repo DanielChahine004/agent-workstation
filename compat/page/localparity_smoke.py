@@ -35,6 +35,8 @@ class Model(BaseHTTPRequestHandler):
         if msg == HELD:
             Model.release.wait(600)
             msg = say("Done.")
+        if msg == "BROKEN":
+            return self.send_error(500)
         out = json.dumps({"choices": [{"message": msg}], "usage": {"prompt_tokens": 41000, "completion_tokens": 900}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -68,7 +70,7 @@ TILE = """(name) => { const g = [...document.querySelectorAll('#map-nodes .mn')]
     const m = g.querySelector('.mopen'); return { words: [...g.querySelectorAll('text.t2')].map((t) => t.textContent).join(''),
     mark: !m ? null : m.classList.contains('mchat') ? 'chip' : 'spark', opacity: o }; }"""
 ROWS = """() => [...document.querySelectorAll('#sess-map .sc')].map((r) => [r.querySelector('.sn').textContent, { word: r.querySelector('.sg').textContent,
-    mark: r.querySelector('.lcgo') ? 'chip' : r.querySelector('a.aopen') ? 'spark' : null }])"""
+    last: (r.querySelector('.ss') || {}).textContent || null, mark: r.querySelector('.lcgo') ? 'chip' : r.querySelector('a.aopen') ? 'spark' : null }])"""
 
 
 def main() -> int:
@@ -138,6 +140,7 @@ def main() -> int:
             read = ("Bash", {"command": "pytest -q", "description": "Run the tests"})
             claude_session("C work", status="busy", since=20, step=read)
             past = claude_session("C past", status="idle", since=3700, step=read)
+            claude_session("C idle", status="idle", since=3700)
             claude_session("C wait", status="busy", since=20, step=("Bash", {"command": f"job wait {jobs[0]}"}))
             claude_session("C ask", status="waiting", since=60, ask=ONE)
             c_end = claude_session("C end", status="idle", since=30, step=read)
@@ -148,6 +151,7 @@ def main() -> int:
             agent("L end", [say("Done.")])
             crash = agent("L crash", [say("Done.")])
             old = agent("L old", [HELD], "--once")
+            idle = agent("L idle", [say("Done.")])
             mid = agent("L mid", [call("Bash", {"command": "sleep 301"})])
             gone = agent("L gone", [call("Bash", {"command": "sleep 302"})])
 
@@ -162,7 +166,7 @@ def main() -> int:
                     time.sleep(0.5)
 
             until("all sessions listed", lambda s: all(v in s for v in ids.values()))
-            until("the two idle agents", lambda s: s[ids["L end"]]["status"] == "idle" and s[ids["L crash"]]["status"] == "idle")
+            until("the idle agents", lambda s: all(s[ids[n]]["status"] == "idle" for n in ("L end", "L crash", "L idle")))
             until("the two commands running", lambda s: all((s[ids[n]].get("activity") or {}).get("pending") for n in ("L mid", "L gone")))
             # ended by the user; crashed; a Claude one ended
             req = urllib.request.Request(f"{base}/api/local-chat/{ids['L end']}/end", data=b"", method="POST", headers={"X-Requested-By": "jobs-dashboard"})
@@ -180,9 +184,24 @@ def main() -> int:
             gone.wait(10)
             for n in ("L old", "L gone"):
                 (local / "alive" / ids[n]).write_text(str(time.time() - 3600))
+            # runs that are over before the dashboard looks, one that succeeds and one whose model call fails
+            for name, reply, ok in (("L fast", say("Counted 3 words."), True), ("L broke", "BROKEN", False)):
+                task = f"Task of {name}."
+                Model.scripts[task] = [reply]
+                log = t / f"{name}.log"
+                p = start([a.job, "agent", "--once", "--endpoint", f"http://127.0.0.1:{model.server_port}/v1", "--model", "/srv/models/Qwen3-27B-Q4.gguf", "--name", name,
+                           "--cwd", str(work), task], stdout=log.open("w"), stderr=subprocess.STDOUT)
+                assert (p.wait(30) == 0) == ok, log.read_text()
+                ids[name] = re.search(r"session (\S+) \(", log.read_text()).group(1)
+            # idle for an hour, its process still running
+            reg = local / "sessions" / f"{idle.pid}.json"
+            entry = json.loads(reg.read_text())
+            entry["statusUpdatedAt"] = (time.time() - 3700) * 1000
+            reg.write_text(json.dumps(entry))
             srv.send_signal(signal.SIGCONT)
             until("the ended ones closed", lambda s: all(s[ids[n]].get("closed") for n in ("L end", "L crash", "L old", "L mid", "L gone", "C end", "C past")))
             assert listed()[ids["L old"]]["status_since"] > 3000, "the made-up end time was not taken"
+            time.sleep(8)   # two looks of the dashboard at the sessions
 
             errors: list[str] = []
             with sync_playwright() as pw:
@@ -241,9 +260,28 @@ def main() -> int:
                 want("L old" in rows, "an agent ended an hour ago is still in Sessions")
                 want(all(rows.get(n, {}).get("mark") == "chip" for n in ("L work", "L end", "L old", "L crash")), "each local row has the chip mark")
                 for state in ("work", "ask", "end", "wait"):
-                    l, c = rows.get(f"L {state}", {}).get("word"), rows.get(f"C {state}", {}).get("word")
+                    l, c = (rows.get(f"{k} {state}", {}).get("word", "").split(" · ")[0] for k in "LC")
                     want(bool(l) and l == c, f"list: the same words for {state}: {c!r}, {l!r}")
-                want(rows.get("L crash", {}).get("word") == "Stopped", f"list: a killed agent reads Stopped: {rows.get('L crash')}")
+                said = re.compile(r"(Working|Thinking|Waiting|Needs you|Finished|Stopped|Idle|Answered|Compacting|Not responding) · (<1 min|\d+ (min|h|d))")
+                want(all(said.fullmatch(r["word"]) for r in rows.values()), f"list: every row reads a state word and an age: {sorted({r['word'] for r in rows.values()})}")
+                for n in ("L idle", "C idle"):
+                    want(rows.get(n, {}).get("word") == "Idle · 1 h", f"list: {n}, idle an hour, reads 'Idle · 1 h': {rows.get(n)}")
+                for n, word, last in (("L old", "Finished", "Done."), ("L fast", "Finished", "Counted 3 words."), ("L broke", "Stopped", "Failed: ")):
+                    r = rows.get(n, {})
+                    want(r.get("word", "").startswith(word) and (r.get("last") or "").startswith(last), f"list: the --once run {n} reads {word!r} with its reply: {r or 'not listed'}")
+                order = pg.evaluate("""() => { const base = JSON.parse(JSON.stringify(window.__lastStatus)), seen = [];
+                    const t0 = base.t, ags = base.agents;
+                    ags.forEach((a, i) => { a.status_t = t0 - 100 - 0.45 * (i % 3); });   // changed at almost the same moment
+                    for (let k = 0; k < 20; k++) {
+                      const st = JSON.parse(JSON.stringify(base)); st.t = t0 + 0.35 * k;
+                      for (const a of st.agents) { if (k % 2 && a.status === "busy") a.status_t = t0 - 1 - k;   // a timestamp that merely refreshes
+                        a.status_since = Math.max(0, Math.round(st.t - a.status_t)); }
+                      window.dispatchEvent(new CustomEvent("status", { detail: st }));
+                      seen.push([...document.querySelectorAll('#sess-map .sc .sn')].map((e) => e.textContent).join("|"));
+                    }
+                    return seen; }""")
+                want(len(set(order)) == 1, f"list: 20 polls with unchanged states keep one order ({len(set(order))} orders)")
+                want(rows.get("L crash", {}).get("word", "").startswith("Stopped"), f"list: a killed agent reads Stopped: {rows.get('L crash')}")
                 for n, word in (("L old", "Finished · 1 h"), ("L gone", "Stopped · 1 h"), ("C past", "Finished · 1 h")):
                     want(rows.get(n, {}).get("word") == word, f"list: {n}, ended an hour ago, reads {word!r}: {rows.get(n)}")
                 sizes = pg.evaluate("""() => [...document.querySelectorAll('#sess-map .sc')].map((r) => { const m = r.querySelector('.aopen').getBoundingClientRect();
@@ -254,7 +292,11 @@ def main() -> int:
                 pg.locator("#sess-search-in").fill("stopped")
                 pg.wait_for_timeout(500)
                 found = sorted(n for n, _ in pg.evaluate(ROWS))
-                want(found == ["L crash", "L gone", "L mid"], f"a search for a state word finds those rows: {found}")
+                want(found == ["L broke", "L crash", "L gone", "L mid"], f"a search for a state word finds those rows: {found}")
+                pg.locator("#sess-search-in").fill("idle")
+                pg.wait_for_timeout(500)
+                found = sorted(n for n, _ in pg.evaluate(ROWS))
+                want(found == ["C idle", "L idle"], f"and 'idle' finds the idle ones: {found}")
                 pg.locator("#sess-search-in").fill("")
                 chat_opens("list row", pg.locator("#sess-map .sc").filter(has_text="L old").locator(".lcgo"), "L old")
 
@@ -266,6 +308,23 @@ def main() -> int:
                     want(sub.split(" · ")[0] == word, f"the chat's header of {n} says {word!r}, as its tile: {sub!r}")
                     pg.locator("#lc-close").click()
                     pg.wait_for_timeout(500)
+
+                for n, reply in (("L old", "Done."), ("L fast", "Counted 3 words.")):
+                    fresh()
+                    pg.evaluate("(id) => openSheet({ t: 'agent', id })", ids[n])
+                    pg.wait_for_timeout(1200)
+                    card = pg.locator(f'.sh details[data-id="{ids[n]}"]')
+                    text = card.first.inner_text() if card.count() else ""
+                    want(reply in text and "Qwen3-27B-Q4" in text, f"{n}: the card of a --once run has its reply and model: {text[:250]!r}")
+
+                pg.evaluate("sessionStorage.clear(); localStorage.removeItem('map-sessions')")
+                wide = br.new_context(viewport={"width": 844, "height": 390}, color_scheme="dark", service_workers="block", has_touch=True, is_mobile=True).new_page()
+                wide.goto(base, wait_until="load")
+                wide.wait_for_function("(window.__lastStatus || {}).agents", timeout=30000)
+                wide.wait_for_timeout(2500)
+                for n, word in (("L crash", "Stopped"), ("L end", "Finished"), ("C end", "Finished")):
+                    tile = wide.evaluate(TILE, n)
+                    want(bool(tile) and tile["words"].startswith(word) and "…" not in tile["words"], f"landscape: the tile of {n} keeps its state word whole: {tile and tile['words']!r}")
 
                 for n in ("L mid", "C end"):
                     fresh()

@@ -1251,6 +1251,11 @@ impl Agents {
         }
         let gone_ids: Vec<String> = g.sess.iter().filter(|(k, _)| !live_ids.contains(k)).map(|(k, _)| k.clone()).collect();
         for sid in gone_ids {
+            // an ended local agent is read whole from its files below: the last look may have missed its last words
+            if g.dead_local.iter().any(|d| d.0 == sid) {
+                g.sess.remove(&sid);
+                continue;
+            }
             let r = g.out.as_ref().and_then(|o| o.0.iter().find(|x| x["id"] == sid.as_str()).cloned());
             let nid = r.as_ref().and_then(|r| Self::replaced_by(g, r));
             if let Some(nid) = nid {

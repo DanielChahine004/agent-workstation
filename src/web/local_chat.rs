@@ -86,7 +86,7 @@ fn registry(home: &Path, sid: &str) -> Result<Option<Value>> {
         }
         let text = match std::fs::read_to_string(&p) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue, // a `once` agent removed its entry meanwhile
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue, // removed since the listing
             Err(e) => return Err(Error::Other(format!("cannot read {}: {e}", p.display()))),
         };
         let v: Value = serde_json::from_str(&text).map_err(|e| Error::Other(format!("{}: {e}", p.display())))?;
