@@ -144,6 +144,7 @@ fn the_status_carries_the_agents_and_their_versions() {
     let again = fx.status(&format!("?ahave={}", s["agents_ver"].as_str().unwrap()));
     assert!(again.get("agents").is_none() && again["agents_ver"] == s["agents_ver"] && again["questions"] == s["questions"]);
     assert!(s["slow_keys"].as_array().unwrap().iter().any(|k| k == "agent_collisions"));
+    assert!(s["slow_keys"].as_array().unwrap().iter().any(|k| k == "questions"));
 }
 
 #[test]

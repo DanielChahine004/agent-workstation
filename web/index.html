@@ -5964,7 +5964,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   function renderNudge(st) {
     const n = st.nudge, box = $("nd-box");
     box.hidden = !n; if (!n) return;
-    const idle = n.idle_now || [], last = n.last, mins = Math.ceil((n.wait_s || 0) / 60);
+    const idle = n.idle_now || [], last = n.last, mins = n.wait_until === null ? 0 : Math.max(0, Math.ceil((n.wait_until - st.t) / 60));   // from the time: a held nudge block is not resent as it counts down
     let line = idle.length ? `${idle.length} idle: ${idle.join(", ")}` : "0 idle";
     const bad = last && n.state === "failed", nf = n.failed || [];
     if (last && n.state === "sending") line = `Sending to ${(last.idle || []).length} sessions…`;
@@ -5974,7 +5974,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     setText("nd-state", line);
     const pk = n.parked || [], pel = $("nd-parked");
     pel.hidden = !pk.length;
-    setText(pel, pk.length ? `Parked (${pk.length}): ` + pk.map((x) => `${x.title} (${ndAge(x.age_s)}, ${x.why})`).join(", ") : "");
+    setText(pel, pk.length ? `Parked (${pk.length}): ` + pk.map((x) => `${x.title} (${ndAge(st.t - x.t)}, ${x.why})`).join(", ") : "");
     $("nd-state").classList.toggle("warn", !!bad);
     const go = $("nd-go");
     setText(go, mins > 0 ? `Nudge again in ${mins} min` : !idle.length ? "No session is idle" : "Nudge idle sessions");

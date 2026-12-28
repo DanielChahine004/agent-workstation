@@ -614,12 +614,13 @@ fn the_status_blocks_say_what_was_sent_and_who_is_parked() {
     let ags = four();
     let (away, nudge) = status_blocks(&f.app, &ags, T0);
     assert_eq!(away["on"], json!(false));
-    assert_eq!(nudge, json!({"last": null, "state": "none", "nudged": [], "failed": [], "sent_t": null, "wait_s": 0, "idle_now": ["Alpha", "Beta"], "parked": [],
+    assert_eq!(nudge, json!({"last": null, "state": "none", "nudged": [], "failed": [], "sent_t": null, "wait_s": 0, "wait_until": null, "idle_now": ["Alpha", "Beta"], "parked": [],
         "parking": "on"}));
     f.away_on();
     let (_, a) = f.nudge(&ags, false, None, false, T0);
     let nudge = nudge_status(&f.app, &ags, T0 + 30.0);
     assert_eq!((nudge["state"].clone(), nudge["nudged"].clone(), nudge["wait_s"].clone()), (json!("sent"), json!(["Alpha", "Beta"]), json!(570)));
+    assert_eq!(nudge["wait_until"], json!(T0 + 600.0));
     assert_eq!(nudge["last"], json!({"id": a["id"], "epoch": T0 as i64, "idle": ["Alpha", "Beta"]}));
     assert!(nudge["sent_t"].as_f64().unwrap() > 1.7e9 && nudge["failed"] == json!([]));
     assert_eq!(nudge_status(&f.app, &ags, T0 + 700.0)["wait_s"], json!(0));
@@ -631,7 +632,7 @@ fn the_status_blocks_say_what_was_sent_and_who_is_parked() {
     let n = nudge_status(&f.app, &idle, T0 + 160.0);
     let mut parked = n["parked"].as_array().unwrap().clone();
     parked.sort_by_key(|p| p["title"].as_str().unwrap().to_string());
-    assert_eq!(parked, vec![json!({"title": "Alpha", "age_s": 60, "why": "replied with no change"}), json!({"title": "Beta", "age_s": 60, "why": "replied with no change"})]);
+    assert_eq!(parked, vec![json!({"title": "Alpha", "t": T0 + 100.0, "age_s": 60, "why": "replied with no change"}), json!({"title": "Beta", "t": T0 + 100.0, "age_s": 60, "why": "replied with no change"})]);
     // the dashboard restarted mid-send: after 2 runs' time limits and a minute the request counts as failed
     std::fs::write(f.dir.join("state/nudge.json"), json!({"id": "ab", "epoch": T0 as i64, "idle": ["Alpha"], "state": "sending"}).to_string()).unwrap();
     assert_eq!(nudge_status(&f.app, &ags, T0 + 500.0)["state"], json!("sending"));

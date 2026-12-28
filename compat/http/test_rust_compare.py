@@ -44,3 +44,22 @@ with tempfile.TemporaryDirectory() as d:
 # src/web/timers.rs `due`: a timer fires only when `last` is before its latest scheduled time, so a `last` a day ahead never is
 assert set(got) == timers and all(v == {"last": 87400.0} for v in got.values()), got
 print("ok timers")
+
+# `questions` is a slow part here and was not one in Python's build: the golden's `slow_keys` lacks it, and an answer to a held
+# slow version (`shave`) leaves it out with the other slow parts
+def status(body):
+    return {"status": 200, "headers": {}, "body_json": body}
+
+
+asks = {"open": []}
+full = status({"slow_keys": ["away"], "away": 1, "questions": asks})
+held = status({"slow_keys": ["away"], "questions": asks})
+keys = ["away", "questions"]
+got = rust_compare.compare_one(status({"slow_keys": keys, "away": 1, "questions": asks}), full, True)
+assert got == ([], []), got
+got = rust_compare.compare_one(status({"slow_keys": keys}), held, True)
+assert got == ([], []), got
+# sent with the other slow parts left in the golden, `questions` may not be missing
+got = rust_compare.compare_one(status({"slow_keys": keys, "away": 1}), status(dict(full["body_json"])), True)
+assert any(d.startswith("questions:") for d in got[0]), got
+print("ok questions is a slow part")

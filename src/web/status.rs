@@ -25,7 +25,7 @@ const MAX_AGE: Duration = Duration::from_secs(3);
 /// How often the refresher looks whether a build is due.
 const REFRESH_TICK: Duration = Duration::from_millis(100);
 /// Parts of the status that change rarely: the page sends the version it holds (`shave`) and gets them only when they differ.
-const SLOW_KEYS: [&str; 9] = ["replaced", "auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth"];
+const SLOW_KEYS: [&str; 10] = ["replaced", "auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth", "questions"];
 
 /// How many states of the agent list are kept to send changes from: a client that holds an older one gets the whole list.
 const AGENT_STATES: usize = 64;
@@ -209,12 +209,23 @@ fn hash12(v: &impl serde::Serialize) -> String {
     sha1_hex(&[&serde_json::to_vec(v).expect("JSON serialises")])[..12].to_string()
 }
 
-/// The version of the slow parts (`slow_ver`). `auto_held.idle_for_s` counts up every second of an idle PC and the page does not
-/// read it, so it is not part of the version: a client keeps the count it was last sent.
+/// The version of the slow parts (`slow_ver`). What counts seconds on its own is not part of it (a client keeps the value it was
+/// last sent): `auto_held.idle_for_s`; `auto_held.reason` while `starts_at` is set (it words the minutes to the start, which the
+/// page counts down from `starts_at` itself); `nudge.wait_s` and a parked session's `age_s` (the page reads the times
+/// `nudge.wait_until` and `parked[].t`).
 fn slow_version(slow: &Map<String, Value>) -> String {
     let mut s = slow.clone();
     if let Some(a) = s.get_mut("auto_held").and_then(Value::as_object_mut) {
         a.remove("idle_for_s");
+        if a.get("starts_at").is_some_and(|t| !t.is_null()) {
+            a.remove("reason");
+        }
+    }
+    if let Some(n) = s.get_mut("nudge").and_then(Value::as_object_mut) {
+        n.remove("wait_s");
+        for p in n.get_mut("parked").and_then(Value::as_array_mut).into_iter().flatten() { // fallback: a block with no parked list has no ages to leave out
+            p.as_object_mut().expect("a parked entry is an object").remove("age_s");
+        }
     }
     hash12(&s)
 }
@@ -464,14 +475,34 @@ mod tests {
         assert_eq!(v["agents"], Value::Array(now.clone()));
     }
 
+    fn version(v: &Value) -> String {
+        slow_version(v.as_object().expect("an object"))
+    }
+
     #[test]
-    fn an_idle_count_that_ticks_does_not_change_the_slow_version() {
-        let slow = |idle: u32, on: bool| match json!({"auto_held": {"on": on, "idle_for_s": idle}, "away": {"on": false}}) {
-            Value::Object(m) => m,
-            _ => unreachable!(),
-        };
-        assert_eq!(slow_version(&slow(10, true)), slow_version(&slow(13, true)));
-        assert_ne!(slow_version(&slow(10, true)), slow_version(&slow(10, false)));
+    fn what_counts_seconds_does_not_change_the_slow_version() {
+        let slow = |idle: u32, wait: u32, age: u32| json!({"auto_held": {"on": true, "idle_for_s": idle, "starts_at": 9000, "reason": format!("in {idle} min")},
+            "nudge": {"wait_s": wait, "wait_until": 700, "parked": [{"title": "a", "t": 100, "age_s": age}]}});
+        assert_eq!(version(&slow(10, 500, 60)), version(&slow(13, 497, 63)));
+    }
+
+    #[test]
+    fn a_reason_with_no_countdown_is_part_of_the_slow_version() {
+        let slow = |why: &str| json!({"auto_held": {"starts_at": null, "reason": why}});
+        assert_ne!(version(&slow("No held jobs.")), version(&slow("Off")));
+    }
+
+    #[test]
+    fn a_real_change_of_each_slow_key_changes_the_slow_version() {
+        let base: Map<String, Value> = SLOW_KEYS.iter().map(|k| (k.to_string(), json!({"v": 1}))).collect();
+        for k in SLOW_KEYS {
+            let mut changed = base.clone();
+            changed.insert(k.to_string(), json!({"v": 2}));
+            assert_ne!(slow_version(&base), slow_version(&changed), "{k}");
+        }
+        let nudge = |until: u32, t: u32| json!({"nudge": {"wait_until": until, "parked": [{"t": t}]}});
+        assert_ne!(version(&nudge(700, 100)), version(&nudge(800, 100)));
+        assert_ne!(version(&nudge(700, 100)), version(&nudge(700, 200)));
     }
 
     #[test]

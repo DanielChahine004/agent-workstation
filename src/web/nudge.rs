@@ -1384,7 +1384,7 @@ pub fn voice_deliver(app: &Arc<App>, agents: &[Value], session_id: &str, text: &
 /// shown in an extra `error` key (Python shows an empty idle list).
 pub fn nudge_status(app: &App, agents: &[Value], now: f64) -> Value {
     let ctx = &app.ctx;
-    let mut d = json!({"last": null, "state": "none", "nudged": [], "failed": [], "sent_t": null, "wait_s": 0, "idle_now": [], "parked": []});
+    let mut d = json!({"last": null, "state": "none", "nudged": [], "failed": [], "sent_t": null, "wait_s": 0, "wait_until": null, "idle_now": [], "parked": []});
     // not in Python's block: parking is off until the correspondence reader exists, and the page data says so (plan/scope.md)
     d["parking"] = match app.nudge.docs().ready() {
         Ok(()) => json!("on"),
@@ -1401,12 +1401,13 @@ pub fn nudge_status(app: &App, agents: &[Value], now: f64) -> Value {
     let names: HashMap<&str, &str> = agents.iter().filter_map(|a| Some((agent_str(a, "id")?, agent_str(a, "name")?))).collect();
     let mut parked: Vec<(&String, &Parked)> = park.parked.iter().collect();
     parked.sort_by(|a, b| b.1.t.total_cmp(&a.1.t));
-    d["parked"] = json!(parked.iter().map(|(s, p)| json!({"title": names.get(s.as_str()).map_or_else(|| if p.title.is_empty() { "?".to_string() } else { p.title.clone() }, |n| n.to_string()), "age_s": (now - p.t).max(0.0).round_ties_even() as i64, "why": p.why})).collect::<Vec<_>>()); // fallback: a parked session with no name shows a question mark
+    d["parked"] = json!(parked.iter().map(|(s, p)| json!({"title": names.get(s.as_str()).map_or_else(|| if p.title.is_empty() { "?".to_string() } else { p.title.clone() }, |n| n.to_string()), "t": p.t, "age_s": (now - p.t).max(0.0).round_ties_even() as i64, "why": p.why})).collect::<Vec<_>>()); // fallback: a parked session with no name shows a question mark
     let Some(last) = last_request(ctx) else { return d };
     let epoch = num(&last, "epoch").expect("last_request checked the epoch");
     d["last"] = json!({"id": last["id"], "epoch": last["epoch"], "idle": last.get("idle").cloned().filter(Value::is_array).unwrap_or_else(|| json!([]))}); // fallback: a request with no idle list shows an empty one, as Python
     let lm = park.last_manual.or_else(|| (last.get("auto").and_then(Value::as_bool) != Some(true)).then_some(epoch));
     d["wait_s"] = json!(lm.map_or(0, |lm| ((lm + NUDGE_GAP_S - now).ceil() as i64).max(0))); // fallback: no manual nudge yet means no wait
+    d["wait_until"] = json!(lm.map(|lm| lm + NUDGE_GAP_S)); // what the page counts from: `wait_s` ticks, so a held copy of it goes stale
     match last.get("state").and_then(Value::as_str) {
         Some("sending") if now - epoch > 2.0 * NUDGE_KILL_S + 60.0 => {
             // the dashboard restarted mid-send

@@ -82,6 +82,8 @@ EXTRA_OK |= {"waiting[].kind", "waiting[].since", "wait_notices", "agents[].user
 EXTRA_OK |= {"agents[].stopped", "agents[].turn_failed"}
 # the slow parts the Rust server builds so far: `slow_keys` lists these and no others (the golden lists the later stages' too)
 SLOW_BUILT = {"auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth"}
+# the time the nudge's wait ends and a parked session was parked: the page counts from them
+EXTRA_OK |= {"nudge.wait_until", "nudge.parked[].t"}
 DROPPED_STATUS = {"approvals", "approvals_skipped", "calendar", "scheduled", "workflows", "connector", "voice"}
 # status keys of later stages: none now (every kept stage is built). Any golden key the Rust server does not send is a difference.
 NOT_YET_STATUS = set()
@@ -242,6 +244,9 @@ def compare_one(rec, gold, is_status):
         gold["headers"].pop("content-length", None)
     if is_status and "body_json" in rec and "body_json" in gold:
         nb, gb = rec["body_json"], gold["body_json"]
+        # a golden that answers a held slow version carries none of the slow parts; `questions` was not one of Python's
+        if "slow_keys" in gb and not SLOW_BUILT & set(gb) and "questions" not in nb:
+            gb = {k: v for k, v in gb.items() if k != "questions"}
         for k in sorted(set(gb) - set(nb)):
             if k in DROPPED_STATUS:
                 missing.append((k, "dropped"))
@@ -251,7 +256,7 @@ def compare_one(rec, gold, is_status):
                 out.append(f"{k}: in the golden, not sent (not a dropped key, not a key of a later stage)")
         gb = {k: v for k, v in gb.items() if k in nb}
         if "slow_keys" in gb:
-            gb["slow_keys"] = [k for k in gb["slow_keys"] if k in SLOW_BUILT]
+            gb["slow_keys"] = sorted([k for k in gb["slow_keys"] if k in SLOW_BUILT] + ["questions"])
         if isinstance(gb.get("history"), list) and isinstance(nb.get("history"), list):
             # the fake CPU counter makes a sample read 0 % or 100 % busy by chance: the shapes sent must be among the golden's
             for i, h in enumerate(nb["history"]):
