@@ -1473,7 +1473,7 @@
   let snap = window.__lastStatus || null, curMode = null, lastSig = "", lastW = 0, raf = 0;
 
   const drop = (map, key, e) => { map.delete(key); e.classList.add("exit"); setTimeout(() => e.remove(), 550); };
-  const born = (e) => { e.classList.add("ent"); requestAnimationFrame(() => requestAnimationFrame(() => { e.classList.remove("ent"); window.sheetFonts(); })); };
+  const born = (e) => { e.classList.add("ent"); requestAnimationFrame(() => requestAnimationFrame(() => { e.classList.remove("ent"); if (window.sheetFonts) window.sheetFonts(); })); };   // absent only in a page stored before this build, which loads its fonts itself
 
   const PX = 6;   // progress bar inset from a job box's left/right edges
   function makeNode(n) {
