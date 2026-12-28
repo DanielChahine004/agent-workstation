@@ -131,3 +131,34 @@ fn one_shared_build_gives_each_client_the_changes_from_its_own_list() {
     let v = body(&get(&app, &ask(&three), None));
     assert!(v.get("agents").is_none() && v.get("agents_delta").is_none());
 }
+
+/// A sample with these running jobs, each `(id, seconds run)`.
+fn with_jobs(jobs: &[(&str, u32)], cpu: u32) -> Sample {
+    let mut s = sample(f64::from(cpu));
+    let list: Vec<Value> = jobs.iter().map(|(id, elapsed)| json!({"id": id, "state": "running", "elapsed": elapsed, "why": "made-up run"})).collect();
+    s.v.insert("jobs".into(), Value::Array(list));
+    s
+}
+
+#[test]
+fn one_shared_build_gives_each_client_the_job_changes_from_its_own_list() {
+    let (_d, app) = app("two_job_bases");
+    let ask = |v: &Value| format!("/api/status?jdelta=1&jhave={}", v.as_str().unwrap());
+    let one = next_build(&app, with_jobs(&[("a", 1), ("b", 1)], 1))["jobs_ver"].clone();
+    let two = next_build(&app, with_jobs(&[("a", 2), ("b", 1)], 2))["jobs_ver"].clone();
+    let three = next_build(&app, with_jobs(&[("a", 2), ("b", 3)], 3))["jobs_ver"].clone();
+    let builds = app.status.builds();
+    for (base, changed) in [(&one, json!([{"id": "a", "elapsed": 2}, {"id": "b", "elapsed": 3}])), (&two, json!([{"id": "b", "elapsed": 3}]))] {
+        let first = get(&app, &ask(base), None);
+        let v = body(&first);
+        assert_eq!((&v["jobs_delta"]["base"], &v["jobs_ver"]), (base, &three));
+        assert_eq!((&v["jobs_delta"]["changed"], &v["jobs_delta"]["whole"]), (&changed, &json!([])));
+        assert!(v.get("jobs").is_none() && v["jobs_delta"].get("order").is_none());
+        assert_eq!(get(&app, &ask(&three), Some(&etag(&first))).code, 304);
+    }
+    // the same build still gives a client that does not ask the whole list
+    let whole = body(&get(&app, &format!("/api/status?jhave={}", one.as_str().unwrap()), None));
+    assert_eq!(whole["jobs"].as_array().unwrap().len(), 2);
+    assert!(whole.get("jobs_delta").is_none());
+    assert_eq!(app.status.builds(), builds, "all of these cut one build");
+}

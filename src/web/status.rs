@@ -82,7 +82,8 @@ struct State<T> {
 /// The latest states of a list, oldest first.
 struct States<T> {
     kept: VecDeque<State<T>>,
-    /// Clients that asked for changes from a state not kept, since the server started.
+    /// Since the server started: times a client asked for changes from a state not kept, plus times the job list stopped being
+    /// one changes can name.
     missed: u64,
 }
 
@@ -652,7 +653,7 @@ mod tests {
     /// version of each.
     fn jobs_polled(built: &[&[Value]], query: &str) -> (Map<String, Value>, Vec<String>) {
         let states = Mutex::new(States::default());
-        let vers: Vec<String> = built.iter().map(|jobs| hash12(jobs)).collect();
+        let vers: Vec<String> = built.iter().map(hash12).collect();
         let each: Vec<Option<Arc<Vec<JobVer>>>> = built.iter().map(|jobs| job_vers(jobs).map(Arc::new)).collect();
         for (ver, e) in vers.iter().zip(&each) {
             states.lock().unwrap().remember(ver, e.clone());
