@@ -1,5 +1,6 @@
 //! `GET /api/status`: the whole dashboard state, built at most once per [`BUILD_S`] and shared by every client. A request only
 //! cuts that build down to what its client does not hold, and a client whose `If-None-Match` names the build gets a 304.
+//! A client that sends `adelta=1` with the list version it holds (`ahave`) gets `agents_delta` in place of a changed `agents`.
 //! The build reads many files (the project folders, some on the Windows drive): [`refresh_loop`] makes it beside the requests
 //! while someone watches, so a poll does not wait for it.
 
@@ -7,11 +8,12 @@ use super::http::{etag_matches, Out, Req};
 use super::pyurl::py_float;
 use super::sample::Sample;
 use super::{assets::sha1_hex, App};
-use crate::agents::status::{agents_ver, open_questions};
+use crate::agents::status::{list_vers, open_questions, AgentVer};
 use crate::core::record::LIVE;
 use crate::core::when;
 use crate::run::diskwarn;
 use serde_json::{json, Map, Value};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,6 +27,77 @@ const REFRESH_TICK: Duration = Duration::from_millis(100);
 /// Parts of the status that change rarely: the page sends the version it holds (`shave`) and gets them only when they differ.
 const SLOW_KEYS: [&str; 9] = ["replaced", "auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth"];
 
+/// How many states of the agent list are kept to send changes from: a client that holds an older one gets the whole list.
+const AGENT_STATES: usize = 64;
+
+/// One state of the agent list: its version (the status's `agents_ver`) and its records' versions, not the records.
+struct AgentState {
+    ver: String,
+    /// `None`: its records cannot be named ([`crate::agents::status::ListVers::each`]).
+    each: Option<Arc<Vec<AgentVer>>>,
+}
+
+/// The latest states of the agent list, oldest first.
+#[derive(Default)]
+struct AgentStates {
+    kept: VecDeque<AgentState>,
+    /// Clients that asked for changes from a state not kept, since the server started.
+    missed: u64,
+}
+
+impl AgentStates {
+    /// Keep the state of this version; `true` if it was not kept yet.
+    fn remember(&mut self, ver: &str, each: Option<Arc<Vec<AgentVer>>>) -> bool {
+        // a state seen again moves to the newest end
+        let at = self.kept.iter().position(|s| s.ver == ver);
+        if let Some(i) = at {
+            self.kept.remove(i);
+        }
+        self.kept.push_back(AgentState { ver: ver.to_string(), each });
+        while self.kept.len() > AGENT_STATES {
+            self.kept.pop_front();
+        }
+        at.is_none()
+    }
+
+    /// The records of the state `ver`, if changes can be told from it; else counted and said.
+    fn base(&mut self, ver: &str) -> Option<Arc<Vec<AgentVer>>> {
+        let found = self.kept.iter().find(|s| s.ver == ver).and_then(|s| s.each.clone());
+        if found.is_none() {
+            self.missed += 1;
+            eprintln!("job serve: status: agent list {ver} is not one to tell changes from: the whole list sent ({} times so far)", self.missed);
+        }
+        found
+    }
+}
+
+/// What `agents` (whose versions are `now`, in its order) became since the list `base_ver` with the records `base`: the
+/// changed and new records whole, and `order` (every id) when the ids or their order differ; an id it leaves out has left.
+fn agents_delta(base_ver: &str, base: &[AgentVer], now: &[AgentVer], agents: &[Value]) -> Value {
+    let held: HashMap<&str, &str> = base.iter().map(|a| (a.id.as_str(), a.ver.as_str())).collect();
+    let changed: Vec<&Value> = agents.iter().zip(now).filter(|(_, n)| held.get(n.id.as_str()) != Some(&n.ver.as_str())).map(|(a, _)| a).collect();
+    let mut delta = json!({"base": base_ver, "changed": changed});
+    if !base.iter().map(|a| &a.id).eq(now.iter().map(|a| &a.id)) {
+        delta["order"] = json!(now.iter().map(|a| a.id.as_str()).collect::<Vec<_>>());
+    }
+    delta
+}
+
+/// In `v`, the answer to a client that asked for changes (`adelta=1`), put `agents_delta` in place of the `agents` it
+/// does not hold, when the list it names (`ahave`) is kept. Otherwise the whole list stays.
+fn cut_agents(v: &mut Map<String, Value>, now: Option<&[AgentVer]>, req: &Req, states: &Mutex<AgentStates>) {
+    if req.param("adelta").as_deref() != Some("1") || !v.contains_key("agents") {
+        return;
+    }
+    // a client that holds no list names none; a list whose records cannot be named was said when first built
+    let (Some(held), Some(now)) = (req.param("ahave"), now) else { return };
+    let Some(base) = states.lock().expect("agent states lock").base(&held) else { return };
+    let Some(Value::Array(agents)) = v.get("agents") else { return }; // fallback: an `agents` that is no list is sent as it is
+    let delta = agents_delta(&held, &base, now, agents);
+    v.remove("agents");
+    v.insert("agents_delta".into(), delta);
+}
+
 /// One build: the whole answer, and the versions of the parts a client may already hold.
 struct Built {
     v: Map<String, Value>,
@@ -32,6 +105,8 @@ struct Built {
     etag: String,
     static_key: String,
     slow_ver: String,
+    /// The versions of the records of `agents`, in its order; `None` without a list, or when they cannot be named.
+    agent_vers: Option<Arc<Vec<AgentVer>>>,
     made: Instant,
     /// The reading it was built from.
     sample: Arc<Sample>,
@@ -52,6 +127,7 @@ pub struct StatusCache {
     posted: AtomicU64,
     builds: AtomicU64,
     refreshing: std::sync::atomic::AtomicBool,
+    agent_states: Mutex<AgentStates>,
 }
 
 impl StatusCache {
@@ -193,9 +269,15 @@ fn build(app: &Arc<App>, epoch: u64) -> Result<Built, Out> {
         questions["answered"] = Value::Array(answered);
     }
     v.insert("questions".into(), questions);
+    let mut agent_vers = None;
     if let Some(list) = v.get("agents").and_then(Value::as_array) {
-        let av = agents_ver(list);
-        v.insert("agents_ver".into(), json!(av));
+        let vers = list_vers(list);
+        agent_vers = vers.each.map(Arc::new);
+        let new = app.status.agent_states.lock().expect("agent states lock").remember(&vers.list, agent_vers.clone());
+        if new && agent_vers.is_none() {
+            eprintln!("job serve: status: a session with no id or two with one: agent list {} is only sent whole", vers.list);
+        }
+        v.insert("agents_ver".into(), json!(vers.list));
     }
     // the slow parts: a request leaves them out when the page already holds them
     let slow: Map<String, Value> = SLOW_KEYS.iter().filter_map(|k| v.get(*k).map(|x| (k.to_string(), x.clone()))).collect();
@@ -205,7 +287,7 @@ fn build(app: &Arc<App>, epoch: u64) -> Result<Built, Out> {
     v.insert("slow_keys".into(), json!(keys));
     v.insert("slow_ver".into(), json!(slow_ver));
     let etag = sha1_hex(&[b"status", &serde_json::to_vec(&v).expect("JSON serialises")])[..16].to_string();
-    Ok(Built { v, etag, static_key, slow_ver, made: Instant::now(), sample, asks: None, epoch })
+    Ok(Built { v, etag, static_key, slow_ver, agent_vers, made: Instant::now(), sample, asks: None, epoch })
 }
 
 pub fn get(app: &Arc<App>, req: &Req) -> Out {
@@ -237,11 +319,11 @@ pub fn get(app: &Arc<App>, req: &Req) -> Out {
     if etag_matches(req.header("If-None-Match"), &built.etag) {
         return Out { code: 304, body: vec![], ctype: None, gz: false, encoded: false, headers: vec![("ETag".into(), tag)], bare: None };
     }
-    answer(&built, req).header("ETag", &tag)
+    answer(&built, req, &app.status.agent_states).header("ETag", &tag)
 }
 
 /// The build cut down to what this client does not hold.
-fn answer(built: &Built, req: &Req) -> Out {
+fn answer(built: &Built, req: &Req, states: &Mutex<AgentStates>) -> Out {
     let mut v = built.v.clone();
     // Python: `float(...)`, and a ValueError means 0 (no filter); `nan` is no filter either; `inf` filters out every sample
     // fallback: a bad `since` means no filter, as Python (item 4 of plan/specs/stage3_fix.md)
@@ -270,6 +352,7 @@ fn answer(built: &Built, req: &Req) -> Out {
     for k in drop_held {
         v.remove(k);
     }
+    cut_agents(&mut v, built.agent_vers.as_ref().map(|a| a.as_slice()), req, states);
     if holds("shave", Some(&built.slow_ver)) {
         for k in SLOW_KEYS {
             v.remove(k);
@@ -300,6 +383,84 @@ mod tests {
         assert!(predates(10.0, 11.0, 11.5));
         // a build from a reading after the act stands
         assert!(!predates(11.5, 11.0, 12.0));
+    }
+
+    /// One session's record as a test needs it.
+    fn agent(id: &str, x: u32) -> Value {
+        json!({"id": id, "x": x, "status_t": 1.0, "status_since": 5})
+    }
+
+    /// The answer's `v` to `query` from a server that built `before` and then `now`, and the version of `before`.
+    fn polled(before: &[Value], now: &[Value], query: &str) -> (Map<String, Value>, String) {
+        let states = Mutex::new(AgentStates::default());
+        let (old, new) = (list_vers(before), list_vers(now));
+        let each = new.each.map(Arc::new);
+        states.lock().unwrap().remember(&old.list, old.each.map(Arc::new));
+        states.lock().unwrap().remember(&new.list, each.clone());
+        let target = format!("/api/status?{}", query.replace("BASE", &old.list));
+        let req = Req { method: "GET".into(), target, headers: vec![], body: vec![], content_length: None, peer: None };
+        let mut v = Map::new();
+        v.insert("agents".into(), Value::Array(now.to_vec()));
+        cut_agents(&mut v, each.as_ref().map(|a| a.as_slice()), &req, &states);
+        (v, old.list)
+    }
+
+    /// What the page makes of `held` and a delta (web/index.html `agentsAfter`).
+    fn applied(held: &[Value], delta: &Value) -> Vec<Value> {
+        let find = |list: &[Value], id: &Value| list.iter().find(|a| a["id"] == *id).cloned();
+        let order: Vec<Value> = match delta.get("order") {
+            Some(o) => o.as_array().unwrap().clone(),
+            None => held.iter().map(|a| a["id"].clone()).collect(),
+        };
+        let changed = delta["changed"].as_array().unwrap();
+        order.iter().map(|id| find(changed, id).or_else(|| find(held, id)).expect("held or sent")).collect()
+    }
+
+    #[test]
+    fn the_changes_give_the_whole_list() {
+        let before = vec![agent("a", 1), agent("b", 1), agent("c", 1)];
+        // (the list now, records sent, is the order sent)
+        let cases: [(Vec<Value>, usize, bool); 5] = [
+            (before.clone(), 0, false),                                                        // no change
+            (vec![agent("a", 1), agent("b", 2), agent("c", 1)], 1, false),                     // one changed
+            (vec![agent("a", 1), agent("c", 1)], 0, true),                                     // one gone
+            (vec![agent("a", 1), agent("b", 1), agent("c", 1), agent("d", 1)], 1, true),       // one new
+            (vec![agent("c", 1), agent("a", 1), agent("b", 1)], 0, true),                      // reorder
+        ];
+        for (now, sent, ordered) in cases {
+            let (v, base) = polled(&before, &now, "adelta=1&ahave=BASE");
+            assert!(!v.contains_key("agents"), "{now:?}");
+            let delta = &v["agents_delta"];
+            assert_eq!(delta["base"], json!(base));
+            assert_eq!(delta["changed"].as_array().unwrap().len(), sent, "{now:?}");
+            assert_eq!(delta.get("order").is_some(), ordered, "{now:?}");
+            assert_eq!(applied(&before, delta), now);
+        }
+    }
+
+    #[test]
+    fn a_client_without_a_kept_list_or_not_asking_gets_the_whole_list() {
+        let before = vec![agent("a", 1)];
+        let now = vec![agent("a", 2)];
+        for query in ["adelta=1&ahave=unknown00000", "adelta=1", "", "ahave=BASE", "adelta=0&ahave=BASE"] {
+            let (v, _) = polled(&before, &now, query);
+            assert_eq!(v["agents"], Value::Array(now.clone()), "{query}");
+            assert!(!v.contains_key("agents_delta"), "{query}");
+        }
+        // a list whose records cannot be named is never a base
+        let (v, _) = polled(&[json!({"x": 1})], &now, "adelta=1&ahave=BASE");
+        assert_eq!(v["agents"], Value::Array(now.clone()));
+    }
+
+    #[test]
+    fn only_the_latest_states_are_kept() {
+        let mut s = AgentStates::default();
+        for i in 0..=AGENT_STATES {
+            assert!(s.remember(&format!("v{i}"), Some(Arc::new(vec![]))));
+        }
+        assert!(!s.remember("v1", Some(Arc::new(vec![]))), "kept already");
+        assert!(s.base("v0").is_none() && s.missed == 1);
+        assert!(s.base("v1").is_some() && s.missed == 1);
     }
 
     #[test]

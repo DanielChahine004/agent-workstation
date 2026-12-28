@@ -1,4 +1,4 @@
-//! The agents parts of the status answer (job.py `agents_ver`, `open_questions`, `agent_title`, `job_owner_now`, `make_headline`).
+//! The agents parts of the status answer (job.py `agents_ver` as [`list_vers`], `open_questions`, `agent_title`, `job_owner_now`, `make_headline`).
 
 use super::owners::{by_owner, learned_owner};
 use super::transcript::Ord;
@@ -45,16 +45,38 @@ pub fn sorted_json(v: &Value) -> String {
     sort(v).to_string()
 }
 
-/// Version of the agent list without `status_since`, which grows every second (the page recomputes it from `status_t`).
-pub fn agents_ver(agents: &[Value]) -> String {
-    let stripped: Vec<Value> = agents
+/// One session of a state of the agent list: its id and the version of its record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentVer {
+    pub id: String,
+    pub ver: String,
+}
+
+/// The versions of the agent list and of its records, both without `status_since`, which grows every second (the page
+/// recomputes it from `status_t`).
+pub struct ListVers {
+    pub list: String,
+    /// In the list's order. `None` when a record has no id or two share one: changes cannot name such a list's records.
+    pub each: Option<Vec<AgentVer>>,
+}
+
+/// [`ListVers`] of `agents`, each record serialised once: the list's version is that of the sorted JSON of the whole array.
+pub fn list_vers(agents: &[Value]) -> ListVers {
+    let hash = |text: &str| crate::web::assets::sha1_hex(&[text.as_bytes()])[..12].to_string();
+    let texts: Vec<String> = agents
         .iter()
         .map(|a| match a {
-            Value::Object(m) => Value::Object(m.iter().filter(|(k, _)| *k != "status_since").map(|(k, v)| (k.clone(), v.clone())).collect()),
-            x => x.clone(),
+            Value::Object(m) => sorted_json(&Value::Object(m.iter().filter(|(k, _)| *k != "status_since").map(|(k, v)| (k.clone(), v.clone())).collect())),
+            x => sorted_json(x),
         })
         .collect();
-    crate::web::assets::sha1_hex(&[sorted_json(&Value::Array(stripped)).as_bytes()])[..12].to_string()
+    let mut seen: HashSet<&str> = HashSet::new();
+    let each: Option<Vec<AgentVer>> = agents
+        .iter()
+        .zip(&texts)
+        .map(|(a, text)| a.get("id").and_then(Value::as_str).filter(|id| seen.insert(*id)).map(|id| AgentVer { id: id.to_string(), ver: hash(text) }))
+        .collect();
+    ListVers { list: hash(&format!("[{}]", texts.join(","))), each }
 }
 
 /// The current name of the session a job belongs to: by its session id, else the session its `--by` is a form of, else the session that
@@ -98,9 +120,22 @@ mod tests {
     fn the_agents_version_ignores_status_since() {
         let a = vec![json!({"id": "s", "status_since": 5, "x": 1})];
         let b = vec![json!({"x": 1, "status_since": 99, "id": "s"})];
-        assert_eq!(agents_ver(&a), agents_ver(&b));
-        assert_ne!(agents_ver(&a), agents_ver(&[json!({"id": "s", "x": 2})]));
-        assert_eq!(agents_ver(&a).len(), 12);
+        assert_eq!(list_vers(&a).list, list_vers(&b).list);
+        assert_ne!(list_vers(&a).list, list_vers(&[json!({"id": "s", "x": 2})]).list);
+        assert_eq!(list_vers(&a).list.len(), 12);
+    }
+
+    #[test]
+    fn each_agent_has_its_version_and_the_list_keeps_the_old_one() {
+        let a = vec![json!({"id": "a", "status_since": 5, "x": 1}), json!({"id": "b", "x": 2})];
+        let v = list_vers(&a);
+        // the list's version is still the hash of the sorted JSON of the whole array without status_since
+        assert_eq!(v.list, crate::web::assets::sha1_hex(&[br#"[{"id":"a","x":1},{"id":"b","x":2}]"#])[..12]);
+        let each = v.each.expect("two ids");
+        assert_eq!(each.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(each[0].ver, crate::web::assets::sha1_hex(&[br#"{"id":"a","x":1}"#])[..12]);
+        assert!(list_vers(&[json!({"x": 1})]).each.is_none(), "a record with no id");
+        assert!(list_vers(&[json!({"id": "a"}), json!({"id": "a"})]).each.is_none(), "two with one id");
     }
 
     #[test]

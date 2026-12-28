@@ -90,6 +90,7 @@ step "== answering where the question is listed, at 390 px: a two-question ask w
 step "== getting a blocked job going at 390 px on the test copy: the chain as rows, every row and after chip opens its job, the blocked job's two buttons, each act said in words also when it fails at once" "$py" "$d/chain_smoke.py" --job "$job" ${CHAIN_SHOTS:+--shots "$CHAIN_SHOTS"}
 step "== smooth on a phone, at 390 px on a made-up state of the measured size: a sheet fetches no font on a tap, a tap and a swipe onto the Map do not restyle the whole page over and over" "$py" "$d/phone_smoke.py" --job "$job"
 step "== the status poll at 390 px: a 304 redraws nothing and keeps scroll, sheet and typed text, one poll in flight when it hangs" "$py" "$d/poll_smoke.py" --job "$job"
+step "== the agent list sent as changes, at 390 px: after a change, a departure, a new one and a new order the page holds the whole answer's list; a change that does not fit asks for the whole list" "$py" "$d/delta_smoke.py" --web "$web"
 step "== a failed poll at 390 px: one shows no error line and moves nothing, three in a row show it" "$py" "$d/pollerr_smoke.py" --job "$job"
 wait
 bad=0 failed=0 names=

@@ -8710,6 +8710,20 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   if ("serviceWorker" in navigator && (["localhost", "127.0.0.1"].includes(location.hostname) || location.hostname.endsWith(".ts.net")))
     navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch((e) => console.error("offline copy not set up", e));
   // ---------- data sources
+  // The agent list after an `agents_delta` answer: {base, changed: [whole records], order?: [ids]}. `held`: {ver, block}, the list
+  // the changes are from; `order` is there when the ids or their order differ, and a session it does not name has left. An
+  // unchanged record goes through `since`. A change that does not fit the held list throws: nothing of it is drawn.
+  function agentsAfter(held, delta, since) {
+    if (!held || held.ver !== delta.base) throw new Error(`agent changes are from list ${delta.base}, held: ${held ? held.ver : "none"}`);
+    const kept = new Map(held.block.map((a) => [a.id, a])), changed = new Map(delta.changed.map((a) => [a.id, a]));
+    const order = delta.order || held.block.map((a) => a.id), named = new Set(order);
+    for (const id of changed.keys()) if (!named.has(id)) throw new Error("agent changes name a session that is not in the list: " + id);
+    return order.map((id) => {
+      if (changed.has(id)) return changed.get(id);
+      if (!kept.has(id)) throw new Error("agent changes name a session that is not held: " + id);
+      return since(kept.get(id));
+    });
+  }
   async function localSource() {
     let busy = false, timer = null, hist = [], keep = null, ghKeep = null, pKeep = null, pdKeep = null, aKeep = null, sKeep = null, periodMs = 1000, etag = null;   // etag: names the answer now drawn
     const POLL_FAST = 1000, POLL_SLOW = 5000, rts = [];
@@ -8725,7 +8739,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         if (ghKeep) qs.push(`ghave=${ghKeep.ver}`);  // the github block only comes when it changed
         if (pKeep) qs.push(`phave=${pKeep.ver}`);    // and the projects block
         if (pdKeep) qs.push(`pdv=${pdKeep.ver}`);    // and the project plans (correspondence.md)
-        if (aKeep) qs.push(`ahave=${aKeep.ver}`);    // and the agent list
+        if (aKeep) qs.push(`ahave=${aKeep.ver}`, "adelta=1");   // and of the agent list only what changed
         if (sKeep) qs.push(`shave=${sKeep.ver}`);    // and the slow parts (SLOW_KEYS in job.py)
         const q = qs.length ? "?" + qs.join("&") : "";
         let r, st;
@@ -8764,9 +8778,14 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         if (st.spec_projects) pKeep = { ver: st.spec_projects_ver, block: st.spec_projects };
         else if (st.spec_projects_ver && pKeep && pKeep.ver === st.spec_projects_ver) st.spec_projects = pKeep.block;
         else pKeep = null;
-        // The agent list comes only when it changed. status_since grows every second and is not part of its version, so it is recomputed.
+        // The agent list comes only when it changed, then as the changed records alone (`agents_delta`). status_since grows every second and is not part of its version, so it is recomputed.
         const sinceNow = (a) => ({ ...a, status_since: Math.max(0, Math.round(st.t - a.status_t)) });
-        if (st.agents) aKeep = st.agents_ver ? { ver: st.agents_ver, block: st.agents } : null;   // no version: the server could not hash it
+        if (st.agents_delta) {
+          // one that does not fit drops the held list, so the next poll asks for the whole one; the catch below logs it
+          try { st.agents = agentsAfter(aKeep, st.agents_delta, sinceNow); } catch (e) { aKeep = null; throw e; }
+          delete st.agents_delta;
+          aKeep = { ver: st.agents_ver, block: st.agents };
+        } else if (st.agents) aKeep = st.agents_ver ? { ver: st.agents_ver, block: st.agents } : null;   // no version: the server could not hash it
         else if (st.agents_ver && aKeep && aKeep.ver === st.agents_ver) st.agents = aKeep.block.map(sinceNow);
         else if (st.agents_ver) throw new Error("agent list left out but not held: " + st.agents_ver);
         if (st.slow_ver && !(st.slow_keys || []).every((k) => k in st)) {   // left out: the same parts as the held copy
