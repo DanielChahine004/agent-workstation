@@ -1473,7 +1473,7 @@
   let snap = window.__lastStatus || null, curMode = null, lastSig = "", lastW = 0, raf = 0;
 
   const drop = (map, key, e) => { map.delete(key); e.classList.add("exit"); setTimeout(() => e.remove(), 550); };
-  const born = (e) => { e.classList.add("ent"); requestAnimationFrame(() => requestAnimationFrame(() => e.classList.remove("ent"))); };
+  const born = (e) => { e.classList.add("ent"); requestAnimationFrame(() => requestAnimationFrame(() => { e.classList.remove("ent"); window.sheetFonts(); })); };
 
   const PX = 6;   // progress bar inset from a job box's left/right edges
   function makeNode(n) {
