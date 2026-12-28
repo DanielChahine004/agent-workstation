@@ -116,7 +116,7 @@ impl Fx {
 
     /// More entries at the end of agent `id`'s transcript.
     fn append(&self, id: &str, entries: &[Value]) {
-        let p = self.dir.join("home/.claude/projects/-home-x-code").join(SESSION).join("subagents").join(format!("agent-{id}.jsonl"));
+        let p = self.agent_path(id);
         let mut s = std::fs::read_to_string(&p).unwrap();
         for e in entries {
             let mut e = e.clone();
@@ -124,6 +124,27 @@ impl Fx {
             s.push_str(&format!("{e}\n"));
         }
         std::fs::write(p, s).unwrap();
+    }
+
+    fn agent_path(&self, id: &str) -> PathBuf {
+        self.dir.join("home/.claude/projects/-home-x-code").join(SESSION).join("subagents").join(format!("agent-{id}.jsonl"))
+    }
+
+    /// An entry ahead of all others in agent `id`'s transcript.
+    fn prepend(&self, id: &str, entry: Value) {
+        let p = self.agent_path(id);
+        let s = std::fs::read_to_string(&p).unwrap();
+        std::fs::write(p, format!("{entry}\n{s}")).unwrap();
+    }
+
+    /// Take the time off the first entry of agent `id`'s transcript (its brief).
+    fn strip_first_time(&self, id: &str) {
+        let p = self.agent_path(id);
+        let s = std::fs::read_to_string(&p).unwrap();
+        let (first, rest) = s.split_once('\n').unwrap();
+        let mut v: Value = serde_json::from_str(first).unwrap();
+        v.as_object_mut().unwrap().remove("timestamp").unwrap();
+        std::fs::write(p, format!("{v}\n{rest}")).unwrap();
     }
 
     /// Change the record of job `id`, as an older or other binary could have written it.
@@ -294,6 +315,32 @@ fn a_script_changed_during_the_review_is_refused() {
     // the review began at 2023-11-14T00:00:00Z, the script changed at 22:13:20 that day, the report came the next day
     f.transcript("rev", "2023-11-14T00:00:00.000Z", BRIEF, &[], Ending::Handback(&go("arms", "arms.py")));
     refused(&f.hold("arms", "3h", Some("rev"), &["python3", "arms.py"]), "arms.py changed since the review by agent rev began");
+}
+
+/// Claude Code may write an attachment forwarded to a subagent, with its older time, ahead of the brief. The review began at
+/// the brief, not at that record.
+#[test]
+fn the_review_begins_at_the_brief_not_at_an_older_attachment_ahead_of_it() {
+    let f = Fx::new("forwarded");
+    f.agent("rev", BRIEF, &[], Some(&go("arms", "arms.py")));
+    f.prepend("rev", json!({"type": "attachment", "timestamp": "2023-11-15T09:50:00.000Z", "attachment": {"type": "queued_command"}}));
+    // the script changed at 09:57, after the attachment and before the brief (10:00)
+    f.touch("arms.py", 1_700_042_220);
+    let rec = f.record(&f.hold("arms", "3h", Some("rev"), &["python3", "arms.py"]));
+    assert_eq!(rec["review"]["began"].as_f64(), Some(1_700_042_400.0));
+    // changed at 10:01, after the brief
+    f.touch("arms.py", 1_700_042_460);
+    refused(&f.hold("arms", "3h", Some("rev"), &["python3", "arms.py"]), "arms.py changed since the review by agent rev began");
+}
+
+/// A brief with no time is not dated by another record.
+#[test]
+fn a_brief_with_no_time_is_refused() {
+    let f = Fx::new("untimed");
+    f.transcript("rev", T_REVIEW, BRIEF, &[], Ending::Handback(&go("arms", "arms.py")));
+    f.strip_first_time("rev");
+    f.prepend("rev", json!({"type": "attachment", "timestamp": T_REVIEW, "attachment": {"type": "queued_command"}}));
+    refused(&f.hold("arms", "3h", Some("rev"), &["python3", "arms.py"]), "holds no time");
 }
 
 #[test]

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The review of a run over 2 hours is dated by the reviewer's brief, not by an older entry Claude Code forwards ahead of it, which refused files changed before the review began.
 - Sessions rows with long job names keep the name and chat mark whole (the job name is cut with "…"); an ending session moves no Map tile; a local session whose model call failed reads "Idle" (ended: "Stopped"), never "Finished"; idle, finished and stopped cards say the word beside the age; the chat's status line uses the header's word.
 - A local-model session reads and works like a Claude one: the chip mark opens its chat, the same state words with the age in Sessions, and it leaves the Map 15 minutes after it ends. One that crashed or was killed reads "Stopped". Known difference: a Claude session killed mid-command reads "Finished", as the dashboard cannot tell.
 - `GET /api/commands` is cheap: it reads a job record again only when its file changed, and answers 304 to a client whose `If-None-Match` names the list it holds.

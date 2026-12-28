@@ -31,7 +31,7 @@ pub struct Transcript {
     pub path: PathBuf,
     /// `agentType` of a subagent's meta file; None for a session.
     pub agent_type: Option<String>,
-    /// The time of the first entry.
+    /// The time of the entry that holds the brief: the review began there. Entries forwarded ahead of it carry older times.
     pub began: Option<f64>,
     /// The first prompt.
     pub brief: Option<String>,
@@ -121,7 +121,6 @@ fn read(path: &Path) -> Result<Transcript, String> {
             Err(_) if !line.ends_with('\n') => return Ok(Transcript { report: None, ..t }),
             Err(e) => return Err(format!("{} line {}: {e}", path.display(), n + 1)),
         };
-        t.began = t.began.or_else(|| ts(d["timestamp"].as_str()));
         let content = &d["message"]["content"];
         let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default(); // fallback: a plain text has no blocks
         let at = || ts(d["timestamp"].as_str()).ok_or_else(|| format!("{} line {}: no timestamp", path.display(), n + 1));
@@ -144,6 +143,9 @@ fn read(path: &Path) -> Result<Transcript, String> {
                 // a subagent's first prompt is its brief as written, whatever it starts with; a session's skips wrappers
                 if t.brief.is_none() && !reminder && d["isMeta"] != true {
                     t.brief = if t.agent_type.is_some() { Some(said) } else { prompt_text(content) };
+                    if t.brief.is_some() {
+                        t.began = ts(d["timestamp"].as_str());
+                    }
                 }
                 // anything said to the agent after its report, by the harness too, starts new work
                 t.reopened |= t.report.is_some() || plain.is_some();
