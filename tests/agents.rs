@@ -595,7 +595,7 @@ fn an_idle_sessions_record_keeps_its_version_as_its_events_age_out() {
     // a new event still changes the version. A fresh scan each side (an idle session's file is looked at only every 10 s of real
     // time), both fresh, so that only the event differs between them
     let fresh = || {
-        let a = Agents::new(places.clone(), State::new(&f.dir.join("state")));
+        let a = Agents::new(places.clone(), State::new(f.dir.join("state")));
         a.scan(&[], NOW + 970.0).0.into_iter().find(|r| r["id"] == id).expect("the session is listed")
     };
     let before = fresh();
