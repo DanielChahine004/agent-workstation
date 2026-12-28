@@ -65,7 +65,9 @@ impl AgentStates {
         let found = self.kept.iter().find(|s| s.ver == ver).and_then(|s| s.each.clone());
         if found.is_none() {
             self.missed += 1;
-            eprintln!("job serve: status: agent list {ver} is not one to tell changes from: the whole list sent ({} times so far)", self.missed);
+            // `ver` comes from the request's query: show only its hex characters, at most 12, so it cannot forge or flood the log
+            let shown: String = ver.chars().filter(|c| c.is_ascii_hexdigit()).take(12).collect();
+            eprintln!("job serve: status: agent list {shown:?} is not one to tell changes from: the whole list sent ({} times so far)", self.missed);
         }
         found
     }
