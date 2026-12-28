@@ -1,12 +1,15 @@
 // Service worker of the Workstation dashboard core: the offline copy. (Web Push is the push app, apps/push/sw.js, registered at its own scope.)
 // Offline copy: the page, its scripts, icons, the Apps tab's lists and their preview images are stored when the worker is
-// installed (so one visit is enough).
+// installed (so one visit is enough). The fonts are not: stored then, they would be downloaded beside the first screen; the
+// page asks for them once the Map is visible.
 // Shell (SHELL: the page and its script): stale-while-revalidate. The stored copy is answered at once, so a slow link
 // costs no round trip at start; a live fetch (If-None-Match, so a 304 when nothing changed) follows and replaces the stored
 // copy. A new build is therefore stored after the visit that finds it, and the page's own build check (web_ver in the status
 // answer) reloads once; a page request that finds that fetch still running waits for it (up to 3 s), so the reload gets the
 // new build.
-// Fonts (/fonts/): stored on first use, then answered from the store (the name changes if the file does).
+// Fonts (/fonts/): stored on first use, and the Latin ones when the page says the Map is visible ("fonts" message), then
+// answered from the store (the name changes if the file does). The server marks them immutable, so one the page already has
+// comes from the browser's cache, not the network.
 // The rest (icons, Apps lists, previews): fetched live as before (network first) and the stored copy follows. When the
 // PC can't be reached (no connection, no answer within 4 s, or a 5xx from Tailscale in front of a stopped service), the
 // stored copy is served, marked X-Stored-Copy; everything else (jobs, agents, metrics) shows as not reachable.
@@ -38,10 +41,25 @@ async function keepPreviews(cache) {
     await keep(cache, want.pathname, want.href);
   }));
 }
+// A font from the store, else fetched and stored; the page's request and keepFonts share one fetch of a file.
+const fetchingFonts = new Map();
+async function font(cache, key, request = key) {
+  const kept = await cache.match(key);
+  if (kept) return kept;
+  let got = fetchingFonts.get(key);
+  if (!got) {
+    got = fetch(request).then(async (res) => { if (res.ok) await cache.put(key, res.clone()); return res; }).finally(() => fetchingFonts.delete(key));
+    fetchingFonts.set(key, got);
+  }
+  return (await got).clone();
+}
 // The fonts the page draws Latin text with (the two Latin subsets of each family), so a page opened with the PC hung is not held up by them.
-async function fontsOf(cache) {
+async function keepFonts(cache) {
   const page = await (await cache.match("/")).text();
-  return [...new Set(page.match(/\/fonts\/[a-z0-9-]+-latin(?:-ext)?\.woff2/g) || [])].map((f) => keep(cache, f));
+  await keepEach([...new Set(page.match(/\/fonts\/[a-z0-9-]+-latin(?:-ext)?\.woff2/g) || [])].map(async (f) => {
+    const res = await font(cache, f);
+    if (!res.ok) throw new Error(f + ": HTTP " + res.status);
+  }));
 }
 // The page's script URLs (with their ?v=BUILD) as the stored page names them.
 async function scriptsOf(cache) {
@@ -57,7 +75,6 @@ async function keepScript(cache, key) {
 self.addEventListener("install", (e) => e.waitUntil((async () => {
   const cache = await caches.open(KEEP_CACHE);
   await keep(cache, "/");   // without the page there is no stored copy: only this entry fails the install
-  await keepEach(await fontsOf(cache));
   await keepEach((await scriptsOf(cache)).map((k) => keepScript(cache, k)));
   await keepEach([...KEEP].filter((k) => k !== "/").map((k) => keep(cache, k)));
   await keepPreviews(cache);
@@ -92,8 +109,10 @@ async function store_(cache, key, res) {
   const path = key.split("?")[0];
   if (SCRIPTS.has(path)) for (const q of await cache.keys()) { const u = new URL(q.url); if (u.pathname === path && u.pathname + u.search !== key) await cache.delete(q); }
 }
-// The page asks (before a reload for a new build): fetch the page and its scripts now, answer when stored.
+// The page says the Map is visible ("fonts"), or asks (before a reload for a new build) to fetch the page and its scripts
+// now and answer when stored ("refresh").
 self.addEventListener("message", (e) => {
+  if (e.data && e.data.type === "fonts") return e.waitUntil(caches.open(KEEP_CACHE).then(keepFonts));
   if (!e.data || e.data.type !== "refresh" || !e.ports[0]) return;
   e.waitUntil((async () => {
     try {
@@ -101,7 +120,7 @@ self.addEventListener("message", (e) => {
       await Promise.allSettled([...revalidating.values()]);
       await keep(cache, "/");
       await keepEach((await scriptsOf(cache)).map((k) => keepScript(cache, k)));
-      await keepEach(await fontsOf(cache));
+      await keepFonts(cache);
     } catch (err) { console.error("refresh failed", err); }
     e.ports[0].postMessage("done");
   })());
@@ -110,13 +129,7 @@ self.addEventListener("fetch", (e) => {
   const r = e.request, u = new URL(r.url);
   const key = u.pathname === "/index.html" ? "/" : SCRIPTS.has(u.pathname) ? u.pathname + u.search : u.pathname;
   if (r.method === "GET" && u.origin === self.location.origin && key.startsWith("/fonts/")) {   // fonts never change under their name: stored once, then from the store
-    return e.respondWith(caches.open(KEEP_CACHE).then(async (cache) => {
-      const kept = await cache.match(key);
-      if (kept) return kept;
-      const res = await fetch(r);
-      if (res.ok) await cache.put(key, res.clone());
-      return res;
-    }));
+    return e.respondWith(caches.open(KEEP_CACHE).then((cache) => font(cache, key, r)));
   }
   if (r.method !== "GET" || u.origin !== self.location.origin || !(KEEP.has(key) || SHELL.has(u.pathname === "/index.html" ? "/" : u.pathname) || key.startsWith("/api/app-preview/"))) return;
   const store = caches.open(KEEP_CACHE);

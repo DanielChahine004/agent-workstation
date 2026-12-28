@@ -11,6 +11,9 @@ The times are checked too, with the CPU slowed 4 times, against limits far above
 - fetches: a load asks for map.js exactly once, and for no script or stylesheet twice (a preload under another address than the
   tag's downloads the file twice). A count too.
 - load: with the add-ons installed and their scripts run once the Map is visible, they do not restyle the whole page. A count too.
+- worker fonts: on a first visit with the service worker, only the first screen's font is downloaded before the Map's script
+  is answered (so before the Map can show); once the visit has settled the worker holds every Latin font the page names, and
+  each was downloaded once. Counted at a server in front of the scratch one.
 
     phone_smoke.py --job JOB [--web DIR] [--apps DIR]
     --web: serve DIR's page files (in the server's frame) in place of the built ones
@@ -22,8 +25,12 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.error
+import urllib.request
 from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
@@ -56,11 +63,16 @@ def job(i: int, now: float) -> dict:
 def status(route: Route) -> None:
     """Answer /api/status with the made-up sessions and jobs."""
     r = route.fetch(headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"})   # a rewritten answer needs the whole one, not a 304
-    body = r.json()
+    route.fulfill(response=r, body=made_up(r.text()))
+
+
+def made_up(text: str) -> str:
+    """A status answer with the made-up sessions and jobs in place of the server's."""
+    body = json.loads(text)
     now = body["t"]
     body["agents"] = [agent(i, now) for i in range(len(NAMES))]
     body["jobs"] = [job(i, now) for i in range(5)]
-    route.fulfill(response=r, body=json.dumps(body))
+    return json.dumps(body)
 
 
 def framed(base: str, web: Path) -> Callable[[Route], None]:
@@ -68,14 +80,18 @@ def framed(base: str, web: Path) -> Callable[[Route], None]:
     the exact script tag gets `?v=BUILD`, the build the head names."""
     def serve(route: Route) -> None:
         live = route.fetch()
-        head = live.text()
-        head = head[:head.index("<body>") + 6]
-        build = re.search(r'<meta name="build" content="([0-9a-f]+)">', head)
-        assert build, "the served head names no build"
-        body = (web / "index.html").read_text()
-        assert '<script src="/map.js"></script>' in body
-        route.fulfill(response=live, body=head + body.replace('<script src="/map.js"></script>', f'<script src="/map.js?v={build[1]}"></script>') + "</body></html>")
+        route.fulfill(response=live, body=frame(live.text(), web))
     return serve
+
+
+def frame(live: str, web: Path) -> str:
+    """web/'s page inside the frame of the server's answer `live`."""
+    head = live[:live.index("<body>") + 6]
+    build = re.search(r'<meta name="build" content="([0-9a-f]+)">', head)
+    assert build, "the served head names no build"
+    body = (web / "index.html").read_text()
+    assert '<script src="/map.js"></script>' in body
+    return head + body.replace('<script src="/map.js"></script>', f'<script src="/map.js?v={build[1]}"></script>') + "</body></html>"
 
 
 # Before the page's scripts: count the getAnimations calls outside the Map, and time each tap to the frame painted after it.
@@ -267,6 +283,96 @@ def close(pg: Page) -> None:
     pg.wait_for_selector("#sh", state="hidden", timeout=30000)
 
 
+FIRST_FONT = "/fonts/ibm-plex-sans-400-latin.woff2"   # what the first screen's text is drawn with
+MAP_HOLD_S = 4      # the Map's script is answered this late, so whatever the worker's install downloads is seen before the Map
+SETTLE_MS = 8000    # after the Map is visible: the fonts that follow are in the store by then
+
+
+def front(base: str, web: Path | None, asked: list[tuple[str, bool]], page: list[str]) -> ThreadingHTTPServer:
+    """A server in front of the scratch one: web/'s files (the worker's sw.js too, which a page route cannot replace), the made-up
+    status, and a late map.js. `asked` gets each font request that reaches it, with whether map.js had been answered; `page` the page served."""
+    answered = threading.Event()
+
+    class H(BaseHTTPRequestHandler):
+        """One request."""
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a) -> None:
+            """Quiet."""
+
+        def reply(self, code: int, headers: list[tuple[str, str]], body: bytes) -> None:
+            """One whole answer."""
+            self.send_response(code)
+            for k, v in headers:
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            """Writes go nowhere."""
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.reply(200, [("Content-Type", "application/json")], b"{}")
+
+        def do_GET(self) -> None:
+            """web/'s file, or the scratch server's answer."""
+            path = urlsplit(self.path).path
+            if path.startswith("/fonts/"):
+                asked.append((path, answered.is_set()))
+            if path == "/map.js":
+                time.sleep(MAP_HOLD_S)
+                answered.set()
+            if web and (path in ("/map.js", "/sw.js") or path.startswith("/fonts/")):
+                font = path.startswith("/fonts/")
+                head = [("Content-Type", "font/woff2" if font else "text/javascript"), ("Cache-Control", "public, max-age=31536000, immutable" if font else "no-cache")]
+                return self.reply(200, head, (web / path[1:]).read_bytes())
+            drop = {"host", "accept-encoding", "connection"} | ({"if-none-match"} if path in ("/", "/api/status") else set())
+            try:
+                with urllib.request.urlopen(urllib.request.Request(base + self.path, headers={k: v for k, v in self.headers.items() if k.lower() not in drop})) as r:
+                    code, head, body = r.status, r.headers, r.read()
+            except urllib.error.HTTPError as e:
+                code, head, body = e.code, e.headers, e.read()
+            if path == "/" and code == 200:
+                text = body.decode()
+                page.append(frame(text, web) if web else text)
+                body = page[-1].encode()
+            if path == "/api/status" and code == 200:
+                body = made_up(body.decode()).encode()
+            self.reply(code, [(k, v) for k, v in head.items() if k.lower() in ("content-type", "cache-control", "etag")], body)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def worker_fonts(br, base: str, web: Path | None, want: Callable[[bool, str], None]) -> None:
+    """A first visit with the service worker: which fonts are downloaded before the Map, and what the store holds afterwards."""
+    asked: list[tuple[str, bool]] = []
+    page: list[str] = []
+    srv = front(base, web, asked, page)
+    ctx = br.new_context(viewport=VIEW, device_scale_factor=3, has_touch=True, is_mobile=True, service_workers="allow")
+    ctx.add_init_script(LOAD_MARKS)
+    pg = ctx.new_page()
+    errors: list[str] = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(f"http://127.0.0.1:{srv.server_address[1]}/", wait_until="commit")
+    pg.wait_for_function("window.__vis", timeout=60000)
+    pg.wait_for_timeout(SETTLE_MS)
+    kept = pg.evaluate("caches.open('offline-v1').then((c) => c.keys()).then((k) => k.map((r) => new URL(r.url).pathname))")
+    named = sorted(set(re.findall(r"/fonts/[a-z0-9-]+-latin(?:-ext)?\.woff2", page[0])))
+    assert named, "the page names no Latin font: the check measures nothing"
+    early = sorted(f for f, after in asked if not after)
+    want(early == [FIRST_FONT], f"worker fonts: downloaded before the Map: {early} (only {FIRST_FONT})")
+    missing = sorted(set(named) - set(kept))
+    want(not missing, f"worker fonts: {len(named) - len(missing)} of {len(named)} Latin fonts stored after the visit; missing {missing}")
+    twice = sorted(f for f, n in Counter(f for f, _ in asked).items() if n > 1)
+    want(not twice, f"worker fonts: no font is downloaded twice: {twice}")
+    want(not errors, f"worker fonts: no JavaScript error: {errors}")
+    ctx.close()
+    srv.shutdown()
+
+
 def main() -> None:
     """Start a scratch dashboard server and run the checks."""
     ap = argparse.ArgumentParser()
@@ -317,6 +423,7 @@ def main() -> None:
                 want(not errors, f"no JavaScript error: {errors}")
                 pg.unroute_all(behavior="ignoreErrors")
                 ctx.close()
+                worker_fonts(br, base, a.web, want)
                 load(br, base, a.web, install(a.job, env, a.apps.resolve()), want)   # installed only now: the checks above run without add-ons
                 br.close()
         finally:

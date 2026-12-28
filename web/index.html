@@ -72,6 +72,8 @@
     if (asked) return;
     asked = true;
     for (const f of ['400 1em "IBM Plex Mono"', '500 1em "IBM Plex Mono"', '600 1em "Space Grotesk"']) document.fonts.load(f).catch((e) => console.error("font not loaded: " + f, e));
+    // The service worker stores the fonts for the next visit only now, so they do not delay the Map (web/sw.js).
+    if (navigator.serviceWorker) navigator.serviceWorker.ready.then((r) => r.active.postMessage({ type: "fonts" }));
   };
   addEventListener("pointerdown", window.sheetFonts, { capture: true, once: true, passive: true });
   addEventListener("load", () => setTimeout(window.sheetFonts, 5000), { once: true });
