@@ -460,6 +460,7 @@ pub fn run(a: &Args, state: &Path) -> Result<()> {
     loop {
         let r = turn(a, key.as_ref(), state, &mut s, &mut messages);
         if let Err(e) = &r {
+            s.reg["turn_failed"] = json!(true); // written with the status below: a failed turn is not "Finished"
             // the failure is the session's last line, so the Map and the next message see it; the session stays for a retry
             eprintln!("job agent: {e}");
             s.assistant(&a.model, vec![json!({"type": "text", "text": format!("Failed: {e}")})], &Value::Null)?;
@@ -480,6 +481,7 @@ pub fn run(a: &Args, state: &Path) -> Result<()> {
             }
             std::thread::sleep(Duration::from_secs(1));
         };
+        s.reg["turn_failed"] = json!(false);
         s.set_status("busy")?;
         for t in m {
             s.user_text(&t)?;

@@ -35,6 +35,9 @@ class Model(BaseHTTPRequestHandler):
         if msg == HELD:
             Model.release.wait(600)
             msg = say("Done.")
+        if msg == "HOLD BROKEN":
+            Model.release.wait(600)
+            msg = "BROKEN"
         if msg == "BROKEN":
             return self.send_error(500)
         out = json.dumps({"choices": [{"message": msg}], "usage": {"prompt_tokens": 41000, "completion_tokens": 900}}).encode()
@@ -154,6 +157,8 @@ def main() -> int:
             idle = agent("L idle", [say("Done.")])
             mid = agent("L mid", [call("Bash", {"command": "sleep 301"})])
             gone = agent("L gone", [call("Bash", {"command": "sleep 302"})])
+            agent("L fail", ["BROKEN"])   # an open session whose model call failed: it waits for the next message
+            agent("L failed end", ["BROKEN"])   # the same, then ended by the user
 
             def listed():
                 with urllib.request.urlopen(base + "/api/status", timeout=20) as r:
@@ -166,11 +171,12 @@ def main() -> int:
                     time.sleep(0.5)
 
             until("all sessions listed", lambda s: all(v in s for v in ids.values()))
-            until("the idle agents", lambda s: all(s[ids[n]]["status"] == "idle" for n in ("L end", "L crash", "L idle")))
+            until("the idle agents", lambda s: all(s[ids[n]]["status"] == "idle" for n in ("L end", "L crash", "L idle", "L fail", "L failed end")))
             until("the two commands running", lambda s: all((s[ids[n]].get("activity") or {}).get("pending") for n in ("L mid", "L gone")))
             # ended by the user; crashed; a Claude one ended
-            req = urllib.request.Request(f"{base}/api/local-chat/{ids['L end']}/end", data=b"", method="POST", headers={"X-Requested-By": "jobs-dashboard"})
-            urllib.request.urlopen(req, timeout=30).read()
+            for n in ("L end", "L failed end"):
+                req = urllib.request.Request(f"{base}/api/local-chat/{ids[n]}/end", data=b"", method="POST", headers={"X-Requested-By": "jobs-dashboard"})
+                urllib.request.urlopen(req, timeout=30).read()
             crash.kill()
             crash.wait(10)
             for p in (c_end, past, mid):
@@ -199,7 +205,7 @@ def main() -> int:
             entry["statusUpdatedAt"] = (time.time() - 3700) * 1000
             reg.write_text(json.dumps(entry))
             srv.send_signal(signal.SIGCONT)
-            until("the ended ones closed", lambda s: all(s[ids[n]].get("closed") for n in ("L end", "L crash", "L old", "L mid", "L gone", "C end", "C past")))
+            until("the ended ones closed", lambda s: all(s[ids[n]].get("closed") for n in ("L end", "L failed end", "L crash", "L old", "L mid", "L gone", "C end", "C past")))
             assert listed()[ids["L old"]]["status_since"] > 3000, "the made-up end time was not taken"
             time.sleep(8)   # two looks of the dashboard at the sessions
 
@@ -243,6 +249,8 @@ def main() -> int:
                 words = {n: v and v["words"] for n, v in tiles.items()}
                 for state, word in (("work", "Working"), ("wait", "Waiting"), ("ask", "Needs you"), ("end", "Finished")):
                     want(words[f"L {state}"] == words[f"C {state}"] == word, f"both kinds read {word!r}: {words[f'C {state}']!r}, {words[f'L {state}']!r}")
+                want(words["L fail"] == "Idle", f"an open session whose last turn failed reads Idle, never Finished: {words['L fail']!r}")
+                want(words["L failed end"] == "Stopped", f"and ended afterwards, Stopped: {words['L failed end']!r}")
                 want(words["L crash"] == "Stopped", f"a killed agent's tile reads Stopped: {words['L crash']!r}")
                 want(tiles["L old"] is None, f"ended over 15 min ago, it has left the Map: {tiles['L old']}")
                 want(bool(tiles["L end"]) and tiles["L end"]["opacity"] == (tiles["C end"] or {}).get("opacity"), f"an ended local tile is dimmed as a Claude one, no more: {tiles['L end']} {tiles['C end']}")
@@ -268,9 +276,9 @@ def main() -> int:
                     want(rows.get(n, {}).get("word", "").startswith("Waiting on full tests · "), f"list: {n} names the job it waits on: {rows.get(n)}")
                 for n in ("L idle", "C idle"):
                     want(rows.get(n, {}).get("word") == "Idle · 1 h", f"list: {n}, idle an hour, reads 'Idle · 1 h': {rows.get(n)}")
-                for n, word, last in (("L old", "Finished", "Done."), ("L fast", "Finished", "Counted 3 words."), ("L broke", "Stopped", "Failed: ")):
+                for n, word, last in (("L old", "Finished", "Done."), ("L fast", "Finished", "Counted 3 words."), ("L broke", "Stopped", "Failed: "), ("L fail", "Idle", "Failed: "), ("L failed end", "Stopped", "Failed: ")):
                     r = rows.get(n, {})
-                    want(r.get("word", "").startswith(word) and (r.get("last") or "").startswith(last), f"list: the --once run {n} reads {word!r} with its reply: {r or 'not listed'}")
+                    want(r.get("word", "").startswith(word) and (r.get("last") or "").startswith(last), f"list: {n} reads {word!r} with its reply: {r or 'not listed'}")
                 order = pg.evaluate("""() => { const base = JSON.parse(JSON.stringify(window.__lastStatus)), seen = [];
                     const t0 = base.t, ags = base.agents;
                     ags.forEach((a, i) => { a.status_t = t0 - 100 - 0.45 * (i % 3); });   // changed at almost the same moment
@@ -287,14 +295,14 @@ def main() -> int:
                 for n, word in (("L old", "Finished · 1 h"), ("L gone", "Stopped · 1 h"), ("C past", "Finished · 1 h")):
                     want(rows.get(n, {}).get("word") == word, f"list: {n}, ended an hour ago, reads {word!r}: {rows.get(n)}")
                 sizes = pg.evaluate("""() => [...document.querySelectorAll('#sess-map .sc')].map((r) => { const m = r.querySelector('.aopen').getBoundingClientRect();
-                    return [m.width, m.height, r.getBoundingClientRect().height - Math.max(32, r.querySelector('.sb').getBoundingClientRect().height)]; })""")
-                want(all(w >= 44 and h >= 44 for w, h, _ in sizes), f"list: every mark, of both kinds, is a 44 px target {sizes[:3]}")
-                want(all(extra <= 20 for _, _, extra in sizes), f"list: the mark does not make a row taller {[s[2] for s in sizes]}")
+                    return [m.width, m.height, r.getBoundingClientRect().height - Math.max(32, r.querySelector('.sb').getBoundingClientRect().height, r.querySelector('.sg').getBoundingClientRect().height), [r.querySelector('.sn').textContent, ...[r, r.querySelector('.sb'), r.querySelector('.sg'), r.querySelector('.aopen')].map((e) => Math.round(e.getBoundingClientRect().height))]]; })""")
+                want(all(w >= 44 and h >= 44 for w, h, *_ in sizes), f"list: every mark, of both kinds, is a 44 px target {sizes[:3]}")
+                want(all(s[2] <= 20 for s in sizes), f"list: the mark does not make a row taller {[s[2] for s in sizes]} {[s[3] for s in sizes if s[2] > 20]}")
                 want(pg.evaluate("document.documentElement.scrollWidth <= innerWidth"), "list: nothing scrolls sideways")
                 pg.locator("#sess-search-in").fill("stopped")
                 pg.wait_for_timeout(500)
                 found = sorted(n for n, _ in pg.evaluate(ROWS))
-                want(found == ["L broke", "L crash", "L gone", "L mid"], f"a search for a state word finds those rows: {found}")
+                want(found == ["L broke", "L crash", "L failed end", "L gone", "L mid"], f"a search for a state word finds those rows: {found}")
                 pg.locator("#sess-search-in").fill("waiting")
                 pg.wait_for_timeout(500)
                 found = sorted(n for n, _ in pg.evaluate(ROWS))
@@ -302,16 +310,20 @@ def main() -> int:
                 pg.locator("#sess-search-in").fill("idle")
                 pg.wait_for_timeout(500)
                 found = sorted(n for n, _ in pg.evaluate(ROWS))
-                want(found == ["C idle", "L idle"], f"and 'idle' finds the idle ones: {found}")
+                want(found == ["C idle", "L fail", "L idle"], f"and 'idle' finds the idle ones: {found}")
                 pg.locator("#sess-search-in").fill("")
                 chat_opens("list row", pg.locator("#sess-map .sc").filter(has_text="L old").locator(".lcgo"), "L old")
 
                 fresh()
-                for n, word in (("L work", "Working"), ("L wait", "Waiting"), ("L ask", "Needs you"), ("L end", "Finished"), ("L crash", "Stopped"), ("L gone", "Stopped")):
+                for n, word in (("L work", "Working"), ("L wait", "Waiting"), ("L ask", "Needs you"), ("L end", "Finished"), ("L crash", "Stopped"), ("L gone", "Stopped"), ("L fail", "Idle")):
                     pg.evaluate("(id) => window.openChat(id)", ids[n])
                     pg.wait_for_function("document.getElementById('lc-sub').textContent.includes('Qwen')", timeout=20000)
                     sub = pg.locator("#lc-sub").inner_text()
                     want(sub.split(" · ")[0] == word, f"the chat's header of {n} says {word!r}, as its tile: {sub!r}")
+                    line = [x for x in pg.locator("#lc-tail .working").all_inner_texts() if re.search(r"· \d+ s ·", x)]
+                    want(all(x.strip().split(" · ")[0] == word for x in line), f"and its status line uses the same word: {line}")
+                    if n in ("L work", "L wait"):
+                        want(len(line) == 1, f"{n}: there is a status line to read: {line}")
                     pg.locator("#lc-close").click()
                     pg.wait_for_timeout(500)
 
@@ -322,6 +334,17 @@ def main() -> int:
                     card = pg.locator(f'.sh details[data-id="{ids[n]}"]')
                     text = card.first.inner_text() if card.count() else ""
                     want(reply in text and "Qwen3-27B-Q4" in text, f"{n}: the card of a --once run has its reply and model: {text[:250]!r}")
+
+                for n, word in (("L end", "Finished"), ("C end", "Finished"), ("L idle", "Idle"), ("C idle", "Idle"), ("L fail", "Idle"), ("L crash", "Stopped")):
+                    fresh()
+                    pg.evaluate("(id) => openSheet({ t: 'agent', id })", ids[n])
+                    pg.wait_for_timeout(1200)
+                    card = pg.locator(f'.sh details[data-id="{ids[n]}"]').first
+                    head = card.locator(":scope > summary .a1").inner_text()
+                    want(re.search(word + r" · (just now|\d+ (s|min|h|d) ago)", head.replace("\n", " ")) is not None, f"{n}: the card's headline says {word!r} with its age: {head!r}")
+                    if n == "L fail":
+                        want(card.locator(':scope > summary .ind[aria-label^="Finished"]').count() == 0, "no green tick over a failure")
+                        shot("card_L_fail")
 
                 pg.evaluate("sessionStorage.clear(); localStorage.removeItem('map-sessions')")
                 wide = br.new_context(viewport={"width": 844, "height": 390}, color_scheme="dark", service_workers="block", has_touch=True, is_mobile=True).new_page()

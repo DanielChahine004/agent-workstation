@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Sessions rows with long job names keep the name and chat mark whole (the job name is cut with "…"); an ending session moves no Map tile; a local session whose model call failed reads "Idle" (ended: "Stopped"), never "Finished"; idle, finished and stopped cards say the word beside the age; the chat's status line uses the header's word.
 - A local-model session reads and works like a Claude one: the chip mark opens its chat, the same state words with the age in Sessions, and it leaves the Map 15 minutes after it ends. One that crashed or was killed reads "Stopped". Known difference: a Claude session killed mid-command reads "Finished", as the dashboard cannot tell.
 - `GET /api/commands` is cheap: it reads a job record again only when its file changed, and answers 304 to a client whose `If-None-Match` names the list it holds.
 - A held `--gpu` job of this PC (no `--on`) may be `--auto-ok` or `job hold-ok`ed and then starts by itself. Such a start waits while running CPU jobs hold more than `[gpu] auto_start_max_cpu_mem` (default `12G`) of measured memory, or while it cannot be read. A `--gpu` run with `--on` still needs your OK.

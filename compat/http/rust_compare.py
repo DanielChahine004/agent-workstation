@@ -79,7 +79,7 @@ EXTRA_OK |= {"questions.answered"}
 # the one list of what waits on the user (src/web/waiting.rs): the Python build listed the correspondence items only
 EXTRA_OK |= {"waiting[].kind", "waiting[].since", "wait_notices", "agents[].user_waits"}
 # a local session that is gone without ending on purpose: the Python build had no local sessions
-EXTRA_OK |= {"agents[].stopped"}
+EXTRA_OK |= {"agents[].stopped", "agents[].turn_failed"}
 # the slow parts the Rust server builds so far: `slow_keys` lists these and no others (the golden lists the later stages' too)
 SLOW_BUILT = {"auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth"}
 DROPPED_STATUS = {"approvals", "approvals_skipped", "calendar", "scheduled", "workflows", "connector", "voice"}

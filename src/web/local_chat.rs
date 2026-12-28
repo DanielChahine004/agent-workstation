@@ -339,11 +339,13 @@ fn chat(app: &Arc<App>, home: &Path, sid: &str) -> Result<Value> {
     };
     let name = reg.as_ref().and_then(|r| r["name"].as_str()).map(String::from).or_else(|| agents.iter().find(|a| a["id"] == sid).and_then(|a| a["name"].as_str()).map(String::from));
     let model = reg.as_ref().and_then(|r| r["model"].as_str()).map(String::from).or_else(|| read.model.clone());
+    let turn_failed = reg.as_ref().is_some_and(|r| r["turn_failed"] == true);
     let beat = provider::last_sign(home, sid)?;
     let sign = beat.filter(|_| state != State::Ended).map(|b| (now - b).max(0.0));
     let since = reg.as_ref().and_then(|r| r["statusUpdatedAt"].as_f64()).map(|ms| ms / 1000.0);
     let working = (state == State::Working).then(|| (now - since.into_iter().chain(read.last_t).fold(0.0, f64::max)).max(0.0));
-    Ok(json!({"sid": sid, "name": name, "model": model.map(|m| model_name(&m)), "state": state.word(), "stopped": state == State::Ended && !provider::ended_on_purpose(home, sid)?,
+    Ok(json!({"sid": sid, "name": name, "model": model.map(|m| model_name(&m)), "state": state.word(), "stopped": state == State::Ended && (turn_failed || !provider::ended_on_purpose(home, sid)?),
+              "turn_failed": turn_failed,
               "working_s": working.map(|s| s as u64), "sign_s": sign.map(|s| s as u64), "silent": sign.is_some_and(|s| s > provider::SILENT_S),
               "items": read.items, "queued": queued}))
 }

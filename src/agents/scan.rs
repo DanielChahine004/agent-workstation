@@ -891,6 +891,9 @@ impl Agents {
         put("waiting_for", json!(r.get("waitingFor")));
         put("status_since", json!(((now - st_t).round_ties_even() as i64).max(0)));
         put("status_t", json!(st_t));
+        if r.get("turn_failed") == Some(&Value::Bool(true)) {
+            put("turn_failed", json!(true)); // a local agent's last model call failed (`job agent` writes it)
+        }
         put("started", json!((num(r.get("startedAt")) / 1000.0).round_ties_even() as i64));
         put("open_url", json!(open_url));
         put("model", json!(model));
@@ -1212,7 +1215,7 @@ impl Agents {
             let sid = r["id"].as_str().unwrap_or("").to_string(); // fallback: a record with no id has no mark
             match super::provider::ended_on_purpose(&super::provider::local_home(self.state.dir()), &sid) {
                 Ok(on_purpose) => {
-                    r["stopped"] = json!(!on_purpose);
+                    r["stopped"] = json!(!on_purpose || r["turn_failed"] == true);
                     if !on_purpose && mid_turn {
                         r["summary"] = Value::Null; // its last words announced the work it was stopped in: no result
                     }

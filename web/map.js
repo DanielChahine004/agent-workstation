@@ -502,10 +502,12 @@
   #sec-map .sc .sd { flex: none; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--faint); box-sizing: border-box; }
   #sec-map .sc:not(.idle) .sd { background: var(--c); border-color: var(--c); }
   #sec-map .sc.needs .sd { background: var(--queue); border-color: var(--queue); }
-  #sec-map .sc .sb { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-  #sec-map .sc .sn { font-size: 15px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }   /* the whole name, wrapped: the name is how a session is found */
+  #sec-map .sc .sb { flex: 1 1 0; min-width: 50%; display: flex; flex-direction: column; gap: 2px; }
+  #sec-map .sc .sn { font-size: 15px; font-weight: 600; line-height: 1.25; overflow-wrap: break-word; }   /* the whole name, wrapped at words: the name is how a session is found */
   #sec-map .sc .ss { font-size: 13px; line-height: 1.3; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #sec-map .sc .sg { flex: none; font-size: 13px; color: var(--muted); text-align: right; }
+  #sec-map .sc .sg { flex: 0 1 auto; min-width: 0; max-width: 45%; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 .3em; margin: 0; font-size: 13px; line-height: 1.3; color: var(--muted); text-align: right; }
+  #sec-map .sc .sg > span { white-space: nowrap; }
+  #sec-map .sc .sg .sj { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   #sec-map .sc .aopen { flex: none; min-width: 0; min-height: 0; margin: -6px; padding: 6px; }   /* a 44 px target in the room of the 32 px mark */
   #sec-map .sc .aoi { width: 32px; height: 32px; padding: 0; justify-content: center; }
   #sec-map .sc .aoi svg { width: 16px; height: 16px; }
@@ -634,7 +636,7 @@
     if (a.status === "busy") return ["working", a.waiting_job ? waitLabel(a) : "Working"];
     if (a.waits_on && a.waits_on.length) return ["working", waitLabel(a)];
     if (a.waiting_bg && a.status === "idle") return ["working", "Waiting"];   // a background wait whose job is not known
-    if (a.status === "idle") return a.closed || a.status_since < FRESH_S ? ["done", "Finished"] : ["idle", "Idle"];
+    if (a.status === "idle") return !a.turn_failed && (a.closed || a.status_since < FRESH_S) ? ["done", "Finished"] : ["idle", "Idle"];
     return ["working", "Working"];
   }
 
@@ -684,6 +686,7 @@
   // ---------- 1. the graph: nodes (layer 0..4) and edges, from one status snapshot
   const OUT_HOLD_S = 120;
   let outSeen = -1e15;   // last time there was load outside the manager worth a box
+  const held = new Map();   // session id -> its tile's group (build), kept when it ends
   function build(st, opt) {
     opt = opt || {};
     const T = st.t, m = st.machine || {};
@@ -697,7 +700,7 @@
     const isOld = W.isOld;   // the same rule decides which agents have no colour
     const olderOpen = ui.open.has("ag:older");
     const agents = (st.agents || []).filter((a) => olderOpen || !isOld(a))
-      .sort((x, y) => (x.started || 0) - (y.started || 0));
+      .sort((x, y) => (x.started || 0) - (y.started || 0) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));   // same second: by id, not by the status's order, which an ending changes
     // Jobs: live ones, plus failures from the last hour.
     const jobs = mapJobs(st);
     W.update(st);
@@ -720,8 +723,16 @@
     // Agents: sleeping ones float to the top (out of the way of the work below), then by project, so same-project
     // nodes sit together and positions stay put between polls.
     const anode = new Map(), shadeN = new Map();
-    const asleep = (a) => (isOld(a) ? 0 : agState(a)[0] === "idle" ? 1 : 2);
-    const ordered = [...agents].sort((x, y) => asleep(x) - asleep(y) || pidx(aproj.get(x.id)) - pidx(aproj.get(y.id)));
+    // A session keeps the group it was in when it ended (held): an ending moves no tile. One first seen ended, or whose last
+    // turn failed, stands with the others that are not asleep.
+    const groupOf = (a) => {
+      if (isOld(a)) return 0;
+      const g = a.closed ? held.get(a.id) || 2 : agState(a)[0] === "idle" && !a.turn_failed ? 1 : 2;
+      held.set(a.id, g);
+      return g;
+    };
+    const asleep = new Map(agents.map((a) => [a.id, groupOf(a)]));
+    const ordered = [...agents].sort((x, y) => asleep.get(x.id) - asleep.get(y.id) || pidx(aproj.get(x.id)) - pidx(aproj.get(y.id)));
     for (const a of ordered) {
       const [cls, lab] = agState(a), pn = pnode.get(aproj.get(a.id));
       const si = shadeN.get(pn.k) || 0; shadeN.set(pn.k, si + 1);
@@ -2035,10 +2046,16 @@
 
   const SPARK = `<svg viewBox="-12 -12 24 24" aria-hidden="true"><g stroke="#D97757" stroke-width="2.4" stroke-linecap="round">${SPARK_RAYS.map(([a, l]) => { const r = a * Math.PI / 180; return `<line x1="${(0.6 * Math.sin(r)).toFixed(2)}" y1="${(-0.6 * Math.cos(r)).toFixed(2)}" x2="${((l - 1.2) * Math.sin(r)).toFixed(2)}" y2="${(-(l - 1.2) * Math.cos(r)).toFixed(2)}"/>`; }).join("")}</g></svg>`;
   const coarse = (s) => s < 60 ? "<1 min" : s < 3600 ? `${Math.round(s / 60)} min` : s < 86400 ? `${Math.floor(s / 3600)} h` : `${Math.floor(s / 86400)} d`;
+  // the row's state text in its parts: "Waiting on", the job's name (the one part that may be cut) and the age stay apart
+  const stateHTML = (tx, age) => {
+    const w = /^Waiting on (.*?)( \+\d+)?$/.exec(tx);
+    return w ? `<span>Waiting on</span> <span class="sj">${esc(w[1])}</span> <span>${esc(`${(w[2] || "").trim()} · ${age}`.trim())}</span>`
+      : `<span>${esc(tx)}</span> <span>· ${esc(age)}</span>`;
+  };
   const rowHTML = (g) => {
     const a = g.a;
     const open = /^https:\/\//.test(a.open_url || "") ? `<a class="aopen" href="${esc(a.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(a.name || "this session")} in Claude" title="Open in Claude"><span class="aoi">${SPARK}</span></a>` : window.canChat && a.entrypoint === "local-agent" ? `<button type="button" class="aopen lcgo" data-lc="${esc(a.id)}" aria-label="Open chat with ${esc(a.name || "this session")}" title="Open chat"><span class="aoi">${window.CHIP}</span></button>` : "";
-    return `<div role="button" tabindex="0" class="sc ${g.cls}" data-id="${esc(a.id)}" style="--c:${W.agent(a)}"><i class="sd"></i><span class="sb"><span class="sn">${esc(a.name || "Session")}</span>${a.summary ? `<span class="ss">${esc(a.summary)}</span>` : ""}</span><span class="sg">${esc(`${g.tx} · ${coarse(a.status_since || 0)}`)}</span>${open}</div>`;
+    return `<div role="button" tabindex="0" class="sc ${g.cls}" data-id="${esc(a.id)}" style="--c:${W.agent(a)}"><i class="sd"></i><span class="sb"><span class="sn">${esc(a.name || "Session")}</span>${a.summary ? `<span class="ss">${esc(a.summary)}</span>` : ""}</span><span class="sg">${stateHTML(g.tx, coarse(a.status_since || 0))}</span>${open}</div>`;
   };
 
   function sessHtml(m) {
