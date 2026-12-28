@@ -107,6 +107,14 @@ impl<T: Listed> States<T> {
         at.is_none()
     }
 
+    /// Whether changes could be told from the newest state kept (true when none is kept yet).
+    fn last_named(&self) -> bool {
+        match self.kept.back() {
+            Some(s) => s.each.is_some(),
+            None => true,
+        }
+    }
+
     /// The records of the state `ver`, if changes can be told from it; else counted and said.
     fn base(&mut self, ver: &str) -> Option<Arc<Vec<T>>> {
         let found = self.kept.iter().find(|s| s.ver == ver).and_then(|s| s.each.clone());
@@ -400,8 +408,14 @@ fn build(app: &Arc<App>, epoch: u64) -> Result<Built, Out> {
     }
     let jobs = v["jobs"].as_array().expect("jobs is a list");
     let (jobs_ver, job_vers) = (hash12(jobs), job_vers(jobs).map(Arc::new));
-    if app.status.job_states.lock().expect("job states lock").remember(&jobs_ver, job_vers.clone()) && job_vers.is_none() {
-        eprintln!("job serve: status: a job with no id or two with one: job list {jobs_ver} is only sent whole");
+    {
+        // said and counted once, when the list stops being nameable: a running job gives a new list every second
+        let mut states = app.status.job_states.lock().expect("job states lock");
+        let was_named = states.last_named();
+        if states.remember(&jobs_ver, job_vers.clone()) && job_vers.is_none() && was_named {
+            states.missed += 1;
+            eprintln!("job serve: status: a job with no id or two with one: from job list {jobs_ver} on, the list is only sent whole ({} times so far)", states.missed);
+        }
     }
     v.insert("jobs_ver".into(), json!(jobs_ver));
     // the slow parts: a request leaves them out when the page already holds them
