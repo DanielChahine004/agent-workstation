@@ -1,6 +1,6 @@
 usage: job features [-h] [--days N] [--json]
 
-How often each dashboard route, tab and sheet was used, the least used first; the ones never used are
+How often each dashboard route, tab, sheet and dialog was used, the least used first; the ones never used are
 listed with 0. Counts only, per route pattern or fixed page name and day, from use_counts.json in the
 state folder. The dashboard writes it at most once a minute and keeps the newest 60 days with counts.
 

@@ -33,13 +33,14 @@ const BESIDE: [(&str, &str); 2] = [("GET", "/sw.js"), ("GET", super::vpn_view::P
 pub const PATH: &str = "/api/use";
 /// The most `POST /api/use` takes.
 pub const BODY_MAX: usize = 256;
-/// The tabs (`setTab` in web/index.html) and the sheet kinds (`openSheet`) a person can open. A name not
+/// The tabs (`setTab` in web/index.html), the sheet kinds (`openSheet`) and the other dialogs (`view:`) a person can open. A name not
 /// here is refused.
 /// compat/page/use_smoke.py reads this list and fails when the page posts another or never posts one of these.
-pub const PAGE_NAMES: [&str; 24] = [
+pub const PAGE_NAMES: [&str; 30] = [
     "tab:map", "tab:activity", "tab:apps", "tab:storage", "tab:setup", "tab:versions",
     "sheet:agent", "sheet:job", "sheet:cpu", "sheet:mem", "sheet:gpu", "sheet:project", "sheet:bp", "sheet:jobs", "sheet:q",
     "sheet:held", "sheet:plan", "sheet:wait", "sheet:ws", "sheet:away", "sheet:tok", "sheet:page", "sheet:chat", "sheet:node",
+    "view:tree", "view:file", "view:local-chat", "view:shot", "view:log", "view:loop",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

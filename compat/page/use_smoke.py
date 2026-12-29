@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The use counts, page side: each tab switch and each sheet opened posts one `/api/use` with a name on the list of
+"""The use counts, page side: each tab switch, sheet and dialog opened posts one `/api/use` with a name on the list of
 src/web/usecount.rs and nothing else; a failing post changes nothing a person sees.
 
     use_smoke.py [--web DIR]
@@ -116,6 +116,34 @@ def main() -> None:
                 if kind == "node":   # the stand-in has no cluster machine for map.js to draw: its drawing is not under test here
                     pg.evaluate("window.nodeSheetDraw = () => {}")
                 one(f"the {kind} sheet", f"sheet:{kind}", lambda: pg.evaluate("(n) => window.openSheet(n)", nav))
+
+            # the dialogs beside the sheets, each through the page's own way in: a row, button or link made up and tapped
+            def tap(html: str) -> None:
+                """Put `html` in the body and tap its `data-tap` element."""
+                pg.evaluate("""(h) => { const d = document.createElement('div'); d.id = 'made-up'; d.innerHTML = h;
+                    document.getElementById('made-up')?.remove(); document.body.append(d); d.querySelector('[data-tap]').click(); }""", html)
+
+            def shut() -> None:
+                """Close what `tap` opened, so that the next starts from the page."""
+                pg.evaluate("""() => { document.querySelectorAll('dialog[open]').forEach((d) => d.close());
+                    for (const id of ['tree', 'lpv', 'lc']) document.getElementById(id).hidden = true; }""")
+                pg.wait_for_timeout(400)
+
+            # a tree for the step to open: the stand-in serves no plan file
+            step = json.dumps({"id": "r", "short": "Made up?", "title": "Made up", "state": "kept", "result": "made up", "parent": None})
+            pg.route("**/api/plan-doc/none/**", lambda route: route.fulfill(status=200, content_type="text/plain", body=step))
+            pg.evaluate("window.closeSheet()")
+            pg.wait_for_timeout(600)
+            views = [("log", "<button data-tap data-openlog='none'>log</button>"),
+                     ("shot", "<div><button data-tap class='shot'><img src='/none.png'><span>x</span></button></div>"),
+                     ("file", "<a data-tap class='flink' data-pj='none' data-fp='none.md' href='#'>file</a>"),
+                     ("loop", "<div id='plan-docs'><article data-doc='none'><button data-tap data-lp='list'>list</button></article></div>"),
+                     ("tree", "<button data-tap data-wtree='none' data-step='none'>step</button>")]
+            for kind, html in views:
+                one(f"the {kind} view", f"view:{kind}", lambda: tap(html))
+                shut()
+            one("the local chat", "view:local-chat", lambda: pg.evaluate("window.openChat('made-up')"))
+            shut()
             first = len(posts)
             pg.evaluate("window.openSheet({t: 'q'}); window.openSheet({t: 'q'})")
             pg.wait_for_timeout(2100)

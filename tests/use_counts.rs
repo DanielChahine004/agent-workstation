@@ -206,6 +206,15 @@ fn an_act_run_by_voice_counts_under_its_route() {
 }
 
 #[test]
+fn the_dialogs_beside_the_sheets_have_names() {
+    let dir = common::tmp("use_counts/views");
+    let uses = Uses::load_in(&dir, TimeZone::UTC);
+    for n in ["view:tree", "view:file", "view:local-chat", "view:shot", "view:log", "view:loop"] {
+        assert!(uses.page(n, NOON), "{n}");
+    }
+}
+
+#[test]
 fn an_unwritable_file_is_said_once_and_requests_are_still_counted() {
     let dir = common::tmp("use_counts/unwritable");
     let uses = Uses::load_in(&dir, TimeZone::UTC);
