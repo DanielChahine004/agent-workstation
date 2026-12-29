@@ -131,6 +131,25 @@ impl Drop for Fx {
 
 const PAGE: [(&str, &str); 1] = [("X-Requested-By", "jobs-dashboard")];
 
+/// The counter hangs on the socket server, not on the router: a real request reaches the file, as its pattern alone.
+#[test]
+fn a_request_to_the_server_is_counted_under_its_pattern_alone() {
+    let fx = Fx::new("usecount");
+    let (code, body) = fx.http("POST", "/api/stop/1228-abc?x=secret", &PAGE);
+    assert_eq!(code, 404, "{body}");
+    let path = fx.dir.join("state/use_counts.json");
+    let t0 = Instant::now();
+    let text = loop {
+        match std::fs::read_to_string(&path) {
+            Ok(t) => break t,
+            Err(e) => assert!(t0.elapsed() < Duration::from_secs(20), "no {}: {e}", path.display()),
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(text.contains("\"/api/stop/<job>\""), "{text}");
+    assert!(!text.contains("1228-abc") && !text.contains("secret"), "{text}");
+}
+
 #[test]
 fn a_held_job_started_by_post_runs_in_a_test_unit_and_shows_in_the_status() {
     if common::skip_without_systemd("a_held_job_started_by_post_runs_in_a_test_unit_and_shows_in_the_status") {

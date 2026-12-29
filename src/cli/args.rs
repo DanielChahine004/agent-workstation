@@ -370,6 +370,7 @@ pub static SESSION_DISMISS: Spec = Spec { cmd: "session dismiss", opts: &[HELP],
 pub static USE: Spec = Spec { cmd: "use", opts: &[HELP, o(&["--fork"], "fork", Kind::Value), o(&["--no-restart"], "no_restart", Kind::Flag)], pos: &["tag"], optional_pos: 0, remainder: false };
 pub static UPDATE: Spec = Spec { cmd: "update", opts: &[HELP, o(&["--no-restart"], "no_restart", Kind::Flag)], pos: &[], optional_pos: 0, remainder: false };
 pub static VERSION: Spec = Spec { cmd: "version", opts: &[HELP], pos: &["words"], optional_pos: 1, remainder: true };
+pub static FEATURES: Spec = Spec { cmd: "features", opts: &[HELP, o(&["--days"], "days", Kind::Int), o(&["--json"], "json", Kind::Flag)], pos: &[], optional_pos: 0, remainder: false };
 pub static RESTART: Spec = Spec { cmd: "_restart", opts: &[HELP, o(&["--verify"], "verify", Kind::Flag)], pos: &[], optional_pos: 0, remainder: false };
 pub static EXEC: Spec = Spec { cmd: "_exec", opts: &[HELP], pos: &["id"], optional_pos: 0, remainder: false };
 
@@ -429,6 +430,7 @@ pub fn spec_of(cmd: &str) -> Option<&'static Spec> {
         "testproof" => &TESTPROOF,
         "mcp" => &MCP,
         "du" => &DU,
+        "features" => &FEATURES,
         "use" => &USE,
         "update" => &UPDATE,
         "version" => &VERSION,
@@ -444,7 +446,7 @@ pub const NOT_BUILT: &[&str] = &["connector", "upstream", "approval", "workflows
 /// The names the top-level usage lists.
 pub const CHOICES: &[&str] = &[
     "run", "_exec", "ls", "list", "top", "start", "hold-ok", "needs-ok", "auto-held", "repoint", "again", "reattach", "show", "stop", "pause", "resume", "mem", "wait", "logs", "json", "du", "serve",
-    "use", "update", "version", "mcp", "connector", "who", "upstream", "approval", "workflows", "plan", "page", "nudge", "memguard", "watchdog", "backup", "prune", "loop", "away", "agent", "tell", "testproof",
+    "use", "update", "version", "mcp", "connector", "who", "upstream", "approval", "workflows", "plan", "page", "nudge", "memguard", "watchdog", "backup", "prune", "loop", "away", "agent", "tell", "testproof", "features",
 ];
 
 /// Whether the commands in [`NOT_BUILT`] are listed: only where `python_cli` is configured, since elsewhere they cannot run.

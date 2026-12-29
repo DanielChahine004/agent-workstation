@@ -2901,6 +2901,22 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   document.addEventListener("visibilitychange", tryReload);
   const mqWide = window.matchMedia("(min-width: 720px)");
   const SH_TITLE = { cpu: "CPU", mem: "Memory", gpu: "GPU", bp: "Bugs & PRs", held: "Held jobs", q: "Open questions", wait: "Waiting on you", ws: "Workspaces", away: "Away mode", chat: "Chat", jobs: "Running jobs", job: "Job", plan: "Claude plan", tok: "Token use this week" };
+  // A count of which tabs and sheets are opened, so that unused ones can be pruned: the name only (the server keeps no name that is
+  // not on its list, src/web/usecount.rs), at most one post a name in 2 s, never awaited. Only on a page `job serve` serves (the
+  // rule of the early status request).
+  const usedAt = new Map();
+  const used = (name) => {
+    const h = location.hostname;
+    if (!(/^https?:$/.test(location.protocol) && (["localhost", "127.0.0.1"].includes(h) || h.endsWith(".ts.net")))) return;
+    const now = performance.now();
+    if (usedAt.has(name) && now - usedAt.get(name) < 2000) return;
+    usedAt.set(name, now);
+    const lost = (why) => console.warn(`the count of ${name} was not kept: ${why}`);   // nothing for the person to see or do
+    try {
+      fetch("/api/use", { method: "POST", keepalive: true, headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body: JSON.stringify({ name }) })
+        .then((r) => { if (!r.ok) lost(`HTTP ${r.status}`); }, lost);
+    } catch (e) { lost(e); }
+  };
   function openSheet(nav, logId) {
     if (!nav) return;
     let sel = null;
@@ -2917,6 +2933,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     else if (nav.t === "chat") sel = { k: "chat", thread: nav.thread || null };
     else if (nav.t === "node") { if (!nav.name) throw new Error("openSheet: a node sheet needs the machine's name"); sel = { k: "node", name: nav.name }; }
     if (!sel) return;
+    used("sheet:" + sel.k);
     shSel = sel; shLog = logId || null; ndStop(); crStop();
     shEl.dataset.k = sel.k === "project" ? "agent" : sel.k;
     $("sh-title").textContent = sel.k === "project" ? sel.label : sel.k === "node" ? sel.name : SH_TITLE[sel.k] || "";
@@ -3699,6 +3716,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     const keepHash = how === true, was = curTab;
     if (t !== was) tabY[was] = window.scrollY;   // before the tab hides: its height would clamp the position
     curTab = t;
+    if (t !== was) used("tab:" + t);
     document.querySelectorAll("[data-tab]").forEach((el) => { el.hidden = el.dataset.tab !== t; });
     document.documentElement.toggleAttribute("data-apps", t === "apps");   // what the style sheet reads instead of a root :has()
     document.querySelectorAll(".tab").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.go === t)));

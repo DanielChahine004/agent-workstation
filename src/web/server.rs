@@ -269,6 +269,8 @@ fn serve_conn(app: &Arc<App>, stream: TcpStream, conn: &Registered) -> std::io::
             Head::Request { req, close, expect_continue } => (req, close, expect_continue),
         };
         req.peer = peer;
+        // the one place every request passes, the two answered on their own socket below among them
+        app.uses.request(&req, when::now());
         if view {
             _hold = Some(super::vpn_view::Hold::new());
             close = true; // the reader and what it buffered go with this request
@@ -453,6 +455,10 @@ fn sampler_loop(app: Arc<App>, mut sampler: Sampler) {
                 super::nudge::park_run(&app, &agents, when::now());
                 super::away_wake::maybe_tick(&app, &agents, when::now());
             }
+        }
+        // at most once a minute; a failing sample does not stop it
+        if let Err(e) = app.uses.flush_due(when::now()) {
+            eprintln!("job serve: use counts: {e}");
         }
     }
 }

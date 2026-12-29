@@ -133,6 +133,7 @@ pub static ROUTES: &[Route] = &[
     g("/api/local-chat/<id>", "view", "The conversation of one local-model session, with its state.", "/api/local-chat/none"),
     p("/api/local-chat/<id>/end", "weighty", "End a local-model session: its job or process stops.", &[], "/api/local-chat/none/end", ""),
     g("/api/job-viz/<job>", "view", "One job's live curves (PROGRESS pairs) and picture (VIEW line).", "/api/job-viz/0101-100000-aaa1"),
+    p("/api/use", "never", "The page says which tab or sheet was opened, by a name fixed in the code; only a count is kept.", &[("name", "string", true)], "/api/use", "{}"),
     p("/api/agent-event", "never", "A Claude hook reports a session event (any JSON object; this PC only).", &[], "/api/agent-event", "{}"),
     p("/api/open-session/<id>", "light", "Open a session's Claude link in the browser on this PC.", &[], "/api/open-session/none", ""),
     p("/api/command/arm", "never", "The user's first tap on a card that deletes in a frozen folder; it runs nothing (the page only; needs a page token).", &[("id", "string", true), ("shown", "string", true)], "/api/command/arm", "{}"),

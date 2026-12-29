@@ -69,6 +69,8 @@ A step's `--wait` and `job wait-item add` record the session that filed them (`f
 
 **Overview.** A project with `plan/overview.html` has an **Overview** button on its project section and page. The page is shown sandboxed (no script, nothing from the web; inline styles and `data:` pictures only). Refused, with the cause: a link (the file or `plan/`), anything but a plain file, more than 5,000,000 bytes, or a file that holds a private or secret key.
 
+**Use counts.** The dashboard keeps, per day, how often each route pattern and each fixed tab or sheet name was used (never a path, query, body, client or session), for the newest 60 days, in `use_counts.json` in the state folder; they stay on your machine, and `job features` lists them, the never used first.
+
 A job shows live on its dashboard card by printing lines to its log: `PROGRESS 60/300 loss 0.31 acc 0.87` draws a progress bar and one curve per name-number pair (a new pass starts where the step count goes back), and `VIEW plan/preds.png` shows that picture or `.html` page, reloaded each time the job rewrites it (the file must be inside a project folder the dashboard shows).
 
 </details>

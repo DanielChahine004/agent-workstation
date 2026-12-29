@@ -902,6 +902,48 @@ pub fn cmd_du(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     Ok(0)
 }
 
+/// `job features [--days N] [--json]`: how often each route, tab and sheet was used, the least used first, from the file the
+/// dashboard writes (`web::usecount`).
+pub fn cmd_features(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    use crate::web::usecount;
+    let tz = crate::core::when::local_zone();
+    let from = match p.int("days") {
+        None => None,
+        Some(n) => {
+            if n < 1 {
+                return Err(Fail::Msg(format!("job features: --days must be 1 or more, not {n}")));
+            }
+            let back = jiff::Span::new().try_days(n - 1).map_err(|e| Fail::Msg(format!("job features: --days {n}: {e}")))?;
+            let today = usecount::day_of(crate::core::when::now(), &tz);
+            Some(today.checked_sub(back).map_err(|e| Fail::Msg(format!("job features: --days {n}: {e}")))?)
+        }
+    };
+    let path = ctx.state.dir().join(usecount::FILE);
+    let Some(days) = usecount::read(&path).map_err(|e| Fail::Msg(format!("job features: {e}")))? else {
+        return Err(Fail::Msg(format!("job features: nothing is counted yet: there is no {} (the dashboard writes it, at most once a minute)", path.display())));
+    };
+    let r = usecount::report(&days, from);
+    // fallback: a period with no counted day has no first and last day
+    let (first, last) = r.span.map(|(a, b)| (Some(a.to_string()), Some(b.to_string()))).unwrap_or((None, None));
+    if p.flag("json") {
+        println!("{}", serde_json::json!({"from": first, "to": last, "days_with_counts": r.days_with_counts, "rows": r.rows}));
+        return Ok(0);
+    }
+    match (&first, &last) {
+        (Some(a), Some(b)) => println!("{} days with counts, {a} to {b}; the dashboard writes at most once a minute, so this can lag by a minute", r.days_with_counts),
+        _ => println!("no day with counts in this period"),
+    }
+    println!("{:>9}  {:>4}  {:<16}  key", "count", "days", "last");
+    for row in &r.rows {
+        let at = match row.last {
+            Some(t) => crate::core::when::format_in(t as f64, &tz, "%Y-%m-%d %H:%M")?,
+            None => "never".to_string(),
+        };
+        println!("{:>9}  {:>4}  {at:<16}  {}", row.count, row.days, row.key);
+    }
+    Ok(0)
+}
+
 /// `job serve [--host H] [--port P]`: the dashboard. Defaults come from the config (`host`, `port`); port 0 picks a free one
 /// (the chosen address is printed).
 pub fn cmd_serve(ctx: Ctx, p: &Parsed) -> Res<i32> {

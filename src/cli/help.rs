@@ -24,6 +24,7 @@ pub fn help(cmd: &str) -> Option<&'static str> {
         "json" => include_str!("../../assets/help/json.txt"),
         "prune" => include_str!("../../assets/help/prune.txt"),
         "du" => include_str!("../../assets/help/du.txt"),
+        "features" => include_str!("../../assets/help/features.txt"),
         "serve" => include_str!("../../assets/help/serve.txt"),
         "memguard" => include_str!("../../assets/help/memguard.txt"),
         "auto-held" => include_str!("../../assets/help/auto-held.txt"),

@@ -228,6 +228,7 @@ fn run(args: &[String]) -> Res<i32> {
         "needs-ok" => commands::cmd_hold_ok(&ctx, &p, true),
         "auto-held" => commands::cmd_auto_held(&ctx, &p),
         "du" => commands::cmd_du(&ctx, &p),
+        "features" => commands::cmd_features(&ctx, &p),
         "serve" => commands::cmd_serve(ctx, &p),
         "memguard" => commands::cmd_memguard(&ctx),
         "install" => install::cmd_install(&ctx, &p),

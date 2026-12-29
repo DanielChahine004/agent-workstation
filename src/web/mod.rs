@@ -41,6 +41,7 @@ pub mod stop;
 pub mod tell;
 pub mod timers;
 pub mod upstream;
+pub mod usecount;
 pub mod versions;
 pub mod voice_act;
 pub mod voice_question;
@@ -89,6 +90,8 @@ pub struct App {
     pub repos: repos::Repos,
     /// The Skills panel's cached count.
     pub skills: skills::Skills,
+    /// Which routes, tabs and sheets are used, counted by day.
+    pub uses: usecount::Uses,
     /// The Apps tab: link tiles, folder apps and their add-on parts.
     pub apps: apps::Apps,
     /// The Map's cluster machines: `cluster_nodes` of the config at start, plus each machine added from the Setup page since.
@@ -132,7 +135,7 @@ impl App {
             let places = places.clone();
             labels::set_main_project(Arc::new(move |n| places.main_project(n)));
         }
-        App { status: Default::default(), card_jobs: Mutex::new(commands::list_jobs()), stop: Default::default(), nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), skills: skills::Skills::new(ctx.state.dir()), apps: apps::Apps::new(&ctx.cfg), voice_q: voice_question::Held::new(ctx.cfg.tap_hold), voice_unsaved: Default::default(), away_sending: Default::default(), vpn: vpn::Vpn::new(&ctx.cfg).map(Arc::new), nodes: std::sync::RwLock::new(ctx.cfg.cluster_nodes.clone()), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), wake: (Mutex::new(false), Condvar::new()) }
+        App { status: Default::default(), card_jobs: Mutex::new(commands::list_jobs()), stop: Default::default(), nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), skills: skills::Skills::new(ctx.state.dir()), uses: usecount::Uses::load(ctx.state.dir()), apps: apps::Apps::new(&ctx.cfg), voice_q: voice_question::Held::new(ctx.cfg.tap_hold), voice_unsaved: Default::default(), away_sending: Default::default(), vpn: vpn::Vpn::new(&ctx.cfg).map(Arc::new), nodes: std::sync::RwLock::new(ctx.cfg.cluster_nodes.clone()), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), wake: (Mutex::new(false), Condvar::new()) }
     }
 
     /// Plugs the parts that need the whole app into each other: the upstream part sends its messages (CI triage, the wake-up, the Tell
