@@ -456,9 +456,9 @@ fn sampler_loop(app: Arc<App>, mut sampler: Sampler) {
                 super::away_wake::maybe_tick(&app, &agents, when::now());
             }
         }
-        // at most once a minute; a failing sample does not stop it
+        // at most once a minute, after any sample, failed or not
         if let Err(e) = app.uses.flush_due(when::now()) {
-            eprintln!("job serve: use counts: {e}");
+            eprintln!("job serve: use counts: {e}; counts stay in memory, the write is tried again each minute, further failures are only counted");
         }
     }
 }

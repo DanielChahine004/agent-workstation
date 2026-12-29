@@ -41,6 +41,8 @@ pub fn handle(app: &Arc<App>, req: &Req) -> Out {
 
 /// [`handle`] for a request `voice_act` built itself: it may carry the voice mark.
 pub fn handle_voice(app: &Arc<App>, req: &Req) -> Out {
+    // an act run by voice never crosses the socket, where the other requests are counted
+    app.uses.request(req, when::now());
     dispatch(app, req)
 }
 

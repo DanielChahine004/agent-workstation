@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const FILE: &str = "use_counts.json";
 /// Days with counts kept: the newest ones.
@@ -27,11 +27,14 @@ pub const DAYS_KEPT: usize = 60;
 pub const FLUSH_S: f64 = 60.0;
 /// The key of every request that matches no route: its path is not kept.
 pub const NO_ROUTE: &str = "(no route)";
+/// The paths the router serves that are not in [`ROUTES`] (the offline copy's script, the sign-in view's page): each its own key.
+const BESIDE: [(&str, &str); 2] = [("GET", "/sw.js"), ("GET", super::vpn_view::PAGE_PATH)];
 /// Where the page posts the tab or sheet it opened.
 pub const PATH: &str = "/api/use";
 /// The most `POST /api/use` takes.
 pub const BODY_MAX: usize = 256;
-/// The tabs (`setTab` in web/index.html) and the sheet kinds (`openSheet`) a person can open. A name not here is refused.
+/// The tabs (`setTab` in web/index.html) and the sheet kinds (`openSheet`) a person can open. A name not
+/// here is refused.
 /// compat/page/use_smoke.py reads this list and fails when the page posts another or never posts one of these.
 pub const PAGE_NAMES: [&str; 24] = [
     "tab:map", "tab:activity", "tab:apps", "tab:storage", "tab:setup", "tab:versions",
@@ -61,6 +64,8 @@ struct Inner {
     written: f64,
     /// The file could not be read and could not be set aside: it is never written over.
     stuck: bool,
+    /// Writes of the file that failed since the last one that worked: the first is said, the rest only counted.
+    failed: u64,
 }
 
 pub struct Uses {
@@ -97,6 +102,7 @@ fn matches(pattern: &str, path: &str) -> bool {
 /// The pattern of the route table that serves this request; of several, the one with the fewest names in it.
 pub fn pattern_of(method: &str, path: &str) -> Option<&'static str> {
     ROUTES.iter().filter(|r| r.method == method && matches(r.path, path)).min_by_key(|r| r.path.matches('<').count()).map(|r| r.path)
+        .or_else(|| BESIDE.iter().find(|(m, p)| *m == method && *p == path).map(|(_, p)| *p))
 }
 
 pub fn day_of(t: f64, tz: &TimeZone) -> Date {
@@ -144,17 +150,33 @@ impl Uses {
                 Days::new()
             }
         };
-        Uses { path, tz, inner: Mutex::new(Inner { days, dirty: false, written: 0.0, stuck }) }
+        Uses { path, tz, inner: Mutex::new(Inner { days, dirty: false, written: 0.0, stuck, failed: 0 }) }
+    }
+
+    /// The writes that failed since the last one that worked.
+    pub fn failed_writes(&self) -> u64 {
+        self.lock().failed
+    }
+
+    /// The counts. A counter must not stop requests, so a lock poisoned by a panic is taken over (the map holds only finished
+    /// increments), and said once.
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        // fallback: the lock was poisoned by a panic; counting goes on with the same map, said once
+        self.inner.lock().unwrap_or_else(|e| {
+            self.inner.clear_poison();
+            eprintln!("job serve: use counts: FALLBACK poisoned-lock: a thread panicked while counting; counting goes on");
+            e.into_inner()
+        })
     }
 
     fn bump(&self, key: &str, now: f64) {
         let day = day_of(now, &self.tz);
         let last = now as u64;
-        let mut g = self.inner.lock().expect("use counts lock");
+        let mut g = self.lock();
         let keys = g.days.entry(day).or_default();
         match keys.get_mut(key) {
             Some(c) => {
-                c.count += 1;
+                c.count = c.count.saturating_add(1);
                 c.last = last;
             }
             None => {
@@ -187,13 +209,14 @@ impl Uses {
         true
     }
 
-    /// Write the file if a count changed and the last write is [`FLUSH_S`] old; true if it wrote. Never in shadow mode.
+    /// Write the file if a count changed and the last write is [`FLUSH_S`] old; true if it wrote. Never in shadow mode. A failed
+    /// write is an error the first time only: the following ones are counted ([`Uses::failed_writes`]) and tried again each minute.
     pub fn flush_due(&self, now: f64) -> Result<bool, String> {
         if state::is_shadow() {
             return Ok(false);
         }
         let text = {
-            let mut g = self.inner.lock().expect("use counts lock");
+            let mut g = self.lock();
             if g.stuck || !g.dirty || now - g.written < FLUSH_S {
                 return Ok(false);
             }
@@ -205,11 +228,25 @@ impl Uses {
             let days: BTreeMap<String, &BTreeMap<String, Count>> = g.days.iter().map(|(d, k)| (d.to_string(), k)).collect();
             serde_json::to_string(&json!({"days": days})).expect("counts serialise")
         };
-        if let Err(e) = write_atomic(&self.path, text.as_bytes(), Mode::Default) {
-            self.inner.lock().expect("use counts lock").dirty = true; // tried again in a minute
-            return Err(e.to_string());
+        let wrote = write_atomic(&self.path, text.as_bytes(), Mode::Default);
+        let mut g = self.lock();
+        match wrote {
+            Err(e) => {
+                g.dirty = true; // tried again in a minute
+                g.failed += 1;
+                if g.failed == 1 {
+                    return Err(e.to_string());
+                }
+                Ok(false)
+            }
+            Ok(()) => {
+                if g.failed > 0 {
+                    eprintln!("job serve: use counts: written again after {} failed writes", g.failed);
+                    g.failed = 0;
+                }
+                Ok(true)
+            }
         }
-        Ok(true)
     }
 }
 
@@ -253,7 +290,7 @@ pub struct Report {
 pub fn report(days: &Days, from: Option<Date>) -> Report {
     let mut rows: BTreeMap<String, Row> = BTreeMap::new();
     let zero = |key: &str| Row { key: key.to_string(), count: 0, days: 0, last: None };
-    let names = ROUTES.iter().map(|r| r.path.to_string()).chain(PAGE_NAMES.iter().map(|n| format!("page:{n}")));
+    let names = ROUTES.iter().map(|r| r.path).chain(BESIDE.iter().map(|(_, p)| *p)).map(str::to_string).chain(PAGE_NAMES.iter().map(|n| format!("page:{n}")));
     for key in names {
         rows.insert(key.clone(), zero(&key));
     }
@@ -270,4 +307,23 @@ pub fn report(days: &Days, from: Option<Date>) -> Report {
     rows.sort_by(|a, b| a.count.cmp(&b.count).then_with(|| a.key.cmp(&b.key)));
     let span = inside.first().zip(inside.last()).map(|(a, b)| (*a.0, *b.0));
     Report { span, days_with_counts: inside.len(), rows }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_poisoned_lock_does_not_stop_the_requests() {
+        let u = Uses::load_in(Path::new("/nonexistent-use-counts"), TimeZone::UTC);
+        std::thread::scope(|s| {
+            let t = s.spawn(|| {
+                let _g = u.inner.lock().expect("first lock");
+                panic!("poison the lock");
+            });
+            assert!(t.join().is_err());
+        });
+        assert!(u.page("tab:map", 1_798_545_600.0));
+        assert!(u.page("tab:map", 1_798_545_601.0));
+    }
 }

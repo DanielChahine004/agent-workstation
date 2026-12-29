@@ -7,8 +7,8 @@ use job::cli::ctx::Ctx;
 use job::core::config::Config;
 use job::web::http::Req;
 use job::web::route_list::ROUTES;
-use job::web::routes::handle;
-use job::web::usecount::{pattern_of, read, report, Days, Uses, FILE, NO_ROUTE};
+use job::web::routes::{handle, handle_voice};
+use job::web::usecount::{pattern_of, read, report, Days, Uses, FILE, NO_ROUTE, PAGE_NAMES};
 use job::web::App;
 use std::path::Path;
 use std::sync::Arc;
@@ -152,4 +152,70 @@ fn a_listed_name_is_stored_and_an_unknown_one_is_refused_and_changes_nothing() {
     }
     assert_eq!(a.uses.flush_due(NOON + 120.0), Ok(false), "a refused name changes nothing");
     assert_eq!(std::fs::read_to_string(state.join(FILE)).unwrap(), before);
+}
+
+/// Every key that may reach the file: a route pattern, the two served beside the table, a fixed page name, or "no route".
+fn allowed(key: &str) -> bool {
+    ROUTES.iter().any(|r| r.path == key) || ["/sw.js", "/vpn-view", NO_ROUTE].contains(&key) || key.strip_prefix("page:").is_some_and(|n| PAGE_NAMES.contains(&n))
+}
+
+#[test]
+fn nothing_a_client_sends_becomes_a_key() {
+    let (a, dir) = app("hostile");
+    let long = format!("/api/stop/{}", "secretz".repeat(9000));
+    let deep = "/secretz".repeat(8000);
+    let targets = ["/api/status?q=secretz", "/api/stop/secretz-id", "/apps/secretz/secretz.js", "/secretz", "/api/status\u{ff}\u{fe}secretz", "/\u{ff}secretz", "//secretz/api/status", "http://[secretz", "*", "page:secretz", &long, &deep];
+    for t in targets {
+        for m in ["GET", "POST", "OPTIONS", "SECRETZ"] {
+            a.uses.request(&req(m, t, &[], ""), NOON);
+        }
+    }
+    for body in ["{\"name\": \"secretz\"}", "{\"name\": \"page:secretz\"}", "{\"name\": \"tab:map\\u0000secretz\"}", "secretz"] {
+        assert_eq!(handle(&a, &req("POST", "/api/use", &[], body)).code, 400, "{body}");
+    }
+    let huge = format!("{{\"name\": \"{}\"}}", "secretz".repeat(100_000));
+    assert_eq!(handle(&a, &req("POST", "/api/use", &[], &huge)).code, 413);
+    assert_eq!(a.uses.flush_due(NOON), Ok(true));
+    let state = dir.join("state");
+    for (k, _) in counts(&days(&state)) {
+        assert!(allowed(&k), "{k}");
+    }
+    assert!(!std::fs::read_to_string(state.join(FILE)).unwrap().contains("secretz"));
+}
+
+#[test]
+fn the_two_served_beside_the_route_table_have_keys_of_their_own() {
+    let dir = common::tmp("use_counts/outside");
+    let uses = Uses::load_in(&dir, TimeZone::UTC);
+    uses.request(&req("GET", "/sw.js", &[], ""), NOON);
+    uses.request(&req("GET", "/vpn-view?x=1", &[], ""), NOON);
+    assert_eq!(uses.flush_due(NOON), Ok(true));
+    assert_eq!(counts(&days(&dir)), [("/sw.js".to_string(), 1), ("/vpn-view".to_string(), 1)]);
+    let r = report(&Days::new(), None);
+    for k in ["/sw.js", "/vpn-view"] {
+        assert!(r.rows.iter().any(|x| x.key == k), "{k} is listed with 0");
+    }
+}
+
+#[test]
+fn an_act_run_by_voice_counts_under_its_route() {
+    let (a, dir) = app("voice");
+    handle_voice(&a, &req("POST", "/api/open-session/secretz", &[("X-Voice-Run", "voice")], ""));
+    a.uses.flush_due(NOON).unwrap();
+    assert_eq!(counts(&days(&dir.join("state"))), [("/api/open-session/<id>".to_string(), 1)]);
+}
+
+#[test]
+fn an_unwritable_file_is_said_once_and_requests_are_still_counted() {
+    let dir = common::tmp("use_counts/unwritable");
+    let uses = Uses::load_in(&dir, TimeZone::UTC);
+    std::fs::create_dir(dir.join(FILE)).unwrap(); // the rename over it fails, as a full disk would
+    assert!(uses.page("tab:map", NOON));
+    assert!(uses.flush_due(NOON).is_err());
+    assert!(uses.page("tab:map", NOON + 1.0));
+    assert_eq!(uses.flush_due(NOON + 61.0), Ok(false), "the same failure is not said again");
+    assert_eq!(uses.failed_writes(), 2);
+    std::fs::remove_dir(dir.join(FILE)).unwrap();
+    assert_eq!(uses.flush_due(NOON + 122.0), Ok(true));
+    assert_eq!(counts(&days(&dir)), [("page:tab:map".to_string(), 2)]);
 }

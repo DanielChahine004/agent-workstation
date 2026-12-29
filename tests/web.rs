@@ -150,6 +150,50 @@ fn a_request_to_the_server_is_counted_under_its_pattern_alone() {
     assert!(!text.contains("1228-abc") && !text.contains("secret"), "{text}");
 }
 
+/// Raw bytes on the socket: what a client sends never reaches the file, and the request is answered.
+#[test]
+fn hostile_requests_to_the_server_leave_only_patterns_in_the_file() {
+    let fx = Fx::new("usecount_hostile");
+    let raw = |head: &[u8], body: &[u8]| {
+        let mut s = TcpStream::connect(("127.0.0.1", fx.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        s.write_all(head).unwrap();
+        // fallback: the server may close before it has taken a body it refuses
+        let _ = s.write_all(body);
+        let mut out = Vec::new();
+        // fallback: a close with unread bytes resets the connection; what arrived is judged
+        let _ = s.read_to_end(&mut out);
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    let host = format!("Host: 127.0.0.1:{}\r\nX-Requested-By: jobs-dashboard\r\nConnection: close\r\n", fx.port);
+    let get = |target: &[u8]| raw(&[b"GET ", target, b" HTTP/1.1\r\n", host.as_bytes(), b"\r\n"].concat(), b"");
+    get(b"/secretz\xff\xfe\x80?k=secretz");
+    get(format!("/api/stop/{}", "secretz".repeat(9000)).as_bytes());
+    let post = |body: &[u8]| raw(format!("POST /api/use HTTP/1.1\r\n{host}Content-Length: {}\r\n\r\n", body.len()).as_bytes(), body);
+    assert!(post(b"{\"name\": \"secretz\"}").starts_with("HTTP/1.1 400"));
+    assert!(post(&vec![b's'; 5_000_000]).starts_with("HTTP/1.1 413"));
+    assert!(post(b"{\"name\": \"tab:map\"}").starts_with("HTTP/1.1 200"));
+    assert_eq!(fx.http("GET", "/sw.js", &[]).0, 200);
+    let path = fx.dir.join("state/use_counts.json");
+    let t0 = Instant::now();
+    let text = loop {
+        // fallback: not written yet reads as empty, and the loop waits
+        let t = std::fs::read_to_string(&path).unwrap_or_default();
+        if t.contains("page:tab:map") && t.contains("\"/sw.js\"") {
+            break t;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(100), "never written in full: {t}");
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    assert!(!text.contains("secretz"), "{text}");
+    let saved: Value = serde_json::from_str(&text).unwrap();
+    for keys in saved["days"].as_object().unwrap().values() {
+        for k in keys.as_object().unwrap().keys() {
+            assert!(["(no route)", "/api/use", "page:tab:map", "/sw.js", "/api/status"].contains(&k.as_str()), "{k}");
+        }
+    }
+}
+
 #[test]
 fn a_held_job_started_by_post_runs_in_a_test_unit_and_shows_in_the_status() {
     if common::skip_without_systemd("a_held_job_started_by_post_runs_in_a_test_unit_and_shows_in_the_status") {
