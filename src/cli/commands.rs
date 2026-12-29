@@ -818,6 +818,10 @@ pub fn cmd_resume(ctx: &Ctx, p: &Parsed) -> Res<i32> {
 /// `job mem ID SIZE`: the memory cap of a running or paused job (`run::memcap`).
 pub fn cmd_mem(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let j = ctx.find(p.id())?;
+    if let Some(m) = other_session_msg(&j, "mem", p.flag("force")) {
+        eprintln!("{m}");
+        return Ok(1);
+    }
     let bad = |e: crate::core::Error| Fail::Msg(format!("job mem: {e}"));
     let cap = MemCap::parse(&p.pos[1]).map_err(bad)?;
     let admission = if p.flag("force_mem") { Admission::Forced } else { Admission::Checked };

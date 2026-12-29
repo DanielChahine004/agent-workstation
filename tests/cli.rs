@@ -983,3 +983,34 @@ fn mem_changes_the_cap_of_a_live_unit_and_show_reports_it() {
     assert_eq!(ended.status.code(), Some(1));
     assert!(text(&ended.stderr).contains("is stopped, not running or paused"), "{}", text(&ended.stderr));
 }
+
+#[test]
+fn mem_on_another_sessions_job_needs_force_and_the_log_names_who() {
+    if common::skip_without_systemd("mem_on_another_sessions_job_needs_force_and_the_log_names_who") {
+        return;
+    }
+    let mut fx = Fx::new("mem-other");
+    let o = fx.cmd(&["run", "--why", "cli test", "--step", "none", "--eta", "1m", "--mem", "100M", "--", "sleep", "60"]).env("CLAUDE_CODE_SESSION_ID", "owner-session").output().unwrap();
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let id = text(&o.stdout).split_whitespace().next().unwrap().to_string();
+    fx.ids.push(id.clone());
+    let t = std::time::Instant::now();
+    while !text(&fx.job(&["show", &id]).stdout).contains("\"state\": \"running\"") {
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "{}", text(&fx.job(&["show", &id]).stdout));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let mem = |args: &[&str], session: &str, by: &str| fx.cmd(args).env("CLAUDE_CODE_SESSION_ID", session).env("JOB_BY", by).output().unwrap();
+    let before = memory_max(&fx.prefix, &id);
+    // `--force-mem` is about memory, not about whose job it is
+    for args in [&["mem", &id, "200M"][..], &["mem", &id, "200M", "--force-mem"]] {
+        let o = mem(args, "other-session", "intruder");
+        assert_eq!((o.status.code(), text(&o.stderr)), (Some(1), format!("job mem: {id} was started by another session (cli-test); add --force to mem it anyway\n")));
+    }
+    assert_eq!(memory_max(&fx.prefix, &id), before);
+    let o = mem(&["mem", &id, "200M", "--force"], "other-session", "intruder");
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let o = mem(&["mem", &id, "220M"], "owner-session", "cli-test");
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let log = text(&fx.job(&["logs", &id]).stdout);
+    assert!(log.contains("memory cap 100M -> 200M by intruder") && log.contains("memory cap 200M -> 220M by cli-test"), "{log}");
+}

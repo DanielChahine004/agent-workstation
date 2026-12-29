@@ -1,4 +1,4 @@
-usage: job mem [-h] [--force-mem] [--by BY] id size
+usage: job mem [-h] [--force-mem] [--force] [--by BY] id size
 
 Change the memory cap (--mem) of a running or paused job. A raise must fit in the memory free now, as a
 start does; a cap under what the job holds now is refused. One line is added to the job's log.
@@ -9,5 +9,6 @@ positional arguments:
 
 options:
   -h, --help   show this help message and exit
-  --force-mem  raise even with too little free memory
+  --force-mem  raise even with too little free memory (says nothing about whose job it is)
+  --force      also for a job another session started (says nothing about memory)
   --by BY      who changes it, for the log
