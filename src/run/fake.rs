@@ -39,13 +39,19 @@ pub struct Fake {
     pub stats: Mutex<Option<JobStats>>,
     /// What `cleanup` says SIGKILL did not end.
     pub survivors: Mutex<Vec<Survivor>>,
+    /// `MemoryMax` per job id (missing: unlimited).
+    pub mem_max: Mutex<std::collections::HashMap<String, u64>>,
+    /// Set: `set_unit_mem_max` fails.
+    pub set_mem_fails: std::sync::atomic::AtomicBool,
+    /// Set: once a limit has been set, the next read gives this instead.
+    pub mem_readback: Mutex<Option<u64>>,
     /// Set: `note_command` fails, a runner error while the command runs.
     pub note_fails: std::sync::atomic::AtomicBool,
 }
 
 impl Fake {
     pub fn new() -> Fake {
-        Fake { cap: 12 << 30, held: AtomicU64::new(0), avail: AtomicU64::new(64 << 30), cg_cpu: Default::default(), meanwhile: Default::default(), live: Mutex::new(Some(HashSet::new())), cgroup: "/fake.slice/job-test.service".into(), prefix: "job-".into(), launch_other: Default::default(), cg_held: Default::default(), unreadable: Default::default(), active: Default::default(), oom: Default::default(), acts: Default::default(), no_slice: Default::default(), stats: Default::default(), survivors: Default::default(), note_fails: Default::default() }
+        Fake { cap: 12 << 30, held: AtomicU64::new(0), avail: AtomicU64::new(64 << 30), cg_cpu: Default::default(), meanwhile: Default::default(), live: Mutex::new(Some(HashSet::new())), cgroup: "/fake.slice/job-test.service".into(), prefix: "job-".into(), launch_other: Default::default(), cg_held: Default::default(), unreadable: Default::default(), active: Default::default(), oom: Default::default(), acts: Default::default(), no_slice: Default::default(), stats: Default::default(), survivors: Default::default(), mem_max: Default::default(), set_mem_fails: Default::default(), mem_readback: Default::default(), note_fails: Default::default() }
     }
 }
 
@@ -77,6 +83,26 @@ impl Backend for Fake {
         self.live.lock().unwrap().clone().ok_or_else(|| Error::Other("cannot list units".into()))
     }
     fn stop(&self, _: &str, _: Duration) -> Result<()> {
+        Ok(())
+    }
+    fn unit_mem_max(&self, id: &str) -> Result<Option<u64>> {
+        if self.acts.lock().unwrap().iter().any(|a| a.starts_with("memmax:")) {
+            if let Some(n) = self.mem_readback.lock().unwrap().take() {
+                return Ok(Some(n));
+            }
+        }
+        Ok(self.mem_max.lock().unwrap().get(id).copied())
+    }
+    fn set_unit_mem_max(&self, id: &str, max: Option<u64>) -> Result<()> {
+        if self.set_mem_fails.load(Ordering::SeqCst) {
+            return Err(Error::Other("systemctl set-property: access denied".into()));
+        }
+        self.acts.lock().unwrap().push(format!("memmax:{id}:{max:?}"));
+        let mut m = self.mem_max.lock().unwrap();
+        match max {
+            Some(n) => m.insert(id.to_string(), n),
+            None => m.remove(id),
+        };
         Ok(())
     }
     fn freeze(&self, id: &str) -> Result<()> {

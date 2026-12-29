@@ -265,6 +265,7 @@ pub static LOGS: Spec =
 pub static STOP: Spec = Spec { cmd: "stop", opts: &[HELP, o(&["--force"], "force", Kind::Flag)], pos: &["id"], optional_pos: 0, remainder: false };
 pub static PAUSE: Spec = Spec { cmd: "pause", opts: &[HELP, o(&["--force"], "force", Kind::Flag)], pos: &["id"], optional_pos: 0, remainder: false };
 pub static RESUME: Spec = Spec { cmd: "resume", opts: &[HELP], pos: &["id"], optional_pos: 0, remainder: false };
+pub static MEM: Spec = Spec { cmd: "mem", opts: &[HELP, o(&["--force-mem"], "force_mem", Kind::Flag), o(&["--by"], "by", Kind::Value)], pos: &["id", "size"], optional_pos: 0, remainder: false };
 pub static SHOW: Spec = Spec { cmd: "show", opts: &[HELP], pos: &["id"], optional_pos: 0, remainder: false };
 pub static HOLD_OK: Spec = Spec { cmd: "hold-ok", opts: &[HELP], pos: &["id"], optional_pos: 0, remainder: false };
 pub static NEEDS_OK: Spec = Spec { cmd: "needs-ok", opts: &[HELP], pos: &["id"], optional_pos: 0, remainder: false };
@@ -406,6 +407,7 @@ pub fn spec_of(cmd: &str) -> Option<&'static Spec> {
         "stop" => &STOP,
         "pause" => &PAUSE,
         "resume" => &RESUME,
+        "mem" => &MEM,
         "show" => &SHOW,
         "hold-ok" => &HOLD_OK,
         "needs-ok" => &NEEDS_OK,
@@ -441,7 +443,7 @@ pub const NOT_BUILT: &[&str] = &["connector", "upstream", "approval", "workflows
 
 /// The names the top-level usage lists.
 pub const CHOICES: &[&str] = &[
-    "run", "_exec", "ls", "list", "top", "start", "hold-ok", "needs-ok", "auto-held", "repoint", "again", "reattach", "show", "stop", "pause", "resume", "wait", "logs", "json", "du", "serve",
+    "run", "_exec", "ls", "list", "top", "start", "hold-ok", "needs-ok", "auto-held", "repoint", "again", "reattach", "show", "stop", "pause", "resume", "mem", "wait", "logs", "json", "du", "serve",
     "use", "update", "version", "mcp", "connector", "who", "upstream", "approval", "workflows", "plan", "page", "nudge", "memguard", "watchdog", "backup", "prune", "loop", "away", "agent", "tell", "testproof",
 ];
 

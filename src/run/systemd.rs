@@ -301,6 +301,34 @@ impl Backend for Systemd {
         }
     }
 
+    fn unit_mem_max(&self, id: &str) -> Result<Option<u64>> {
+        let unit = self.unit(id);
+        let o = self.systemctl(&["show", &unit, "-p", "MemoryMax"], Some(Duration::from_secs(10)))?;
+        if !o.succeeded() {
+            return Err(Error::Other(format!("systemctl show {unit}: {}", o.stderr.trim())));
+        }
+        if !o.stdout.lines().any(|l| l.starts_with("MemoryMax=")) {
+            return Err(Error::Other(format!("systemctl show {unit} gave no MemoryMax")));
+        }
+        Ok(parse_slice_props(&o.stdout, &unit)?.1)
+    }
+
+    fn set_unit_mem_max(&self, id: &str, max: Option<u64>) -> Result<()> {
+        let unit = self.unit(id);
+        guard_unit("set-property", &unit)?;
+        // no swap under a limit, as `launch_args` starts a job with one
+        let (mem, swap) = match max {
+            Some(n) => (format!("MemoryMax={n}"), "MemorySwapMax=0"),
+            None => ("MemoryMax=infinity".to_string(), "MemorySwapMax=infinity"),
+        };
+        let o = self.systemctl(&["set-property", "--runtime", &unit, &mem, swap], Some(Duration::from_secs(15)))?;
+        if o.succeeded() {
+            Ok(())
+        } else {
+            Err(Error::Other(format!("systemctl set-property {unit} {mem}: {}", o.stderr.trim())))
+        }
+    }
+
     fn freeze(&self, id: &str) -> Result<()> {
         guard_unit("freeze", &self.unit(id))?;
         let o = self.systemctl(&["freeze", &self.unit(id)], Some(Duration::from_secs(15)));

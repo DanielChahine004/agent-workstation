@@ -944,3 +944,42 @@ fn a_detached_process_is_counted_as_far_as_it_was_sampled_and_a_running_job_show
     let status: serde_json::Value = serde_json::from_slice(&fx.job(&["ls", "--json"]).stdout).unwrap();
     assert!(status.to_string().contains("\"written_bytes\":"), "{status}");
 }
+
+/// The unit's `MemoryMax` as systemd reports it.
+fn memory_max(prefix: &str, id: &str) -> String {
+    let o = job::core::userbus::command("systemctl").args(["--user", "show", "-p", "MemoryMax", "--value", &format!("{prefix}{id}.service")]).output().expect("systemctl runs");
+    text(&o.stdout).trim().to_string()
+}
+
+#[test]
+fn mem_changes_the_cap_of_a_live_unit_and_show_reports_it() {
+    if common::skip_without_systemd("mem_changes_the_cap_of_a_live_unit_and_show_reports_it") {
+        return;
+    }
+    let mut fx = Fx::new("mem");
+    let (o, id) = fx.run(&["--mem", "100M"], &["sleep", "60"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let t = std::time::Instant::now();
+    while !text(&fx.job(&["show", &id]).stdout).contains("\"state\": \"running\"") {
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "{}", text(&fx.job(&["show", &id]).stdout));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // 200 * 2^20 and 220 * 2^20, by hand
+    for (size, bytes, pause) in [("200M", "209715200", false), ("220M", "230686720", true)] {
+        if pause {
+            assert!(fx.job(&["pause", &id]).status.success());
+        }
+        let m = fx.job(&["mem", &id, size, "--by", "cli-test"]);
+        assert!(m.status.success(), "{}{}", text(&m.stdout), text(&m.stderr));
+        assert_eq!(memory_max(&fx.prefix, &id), bytes);
+        let show = text(&fx.job(&["show", &id]).stdout);
+        assert!(show.contains(&format!("\"mem_limit\": \"{size}\"")), "{show}");
+    }
+    let log = text(&fx.job(&["logs", &id]).stdout);
+    assert!(log.contains("memory cap 100M -> 200M by cli-test") && log.contains("memory cap 200M -> 220M by cli-test"), "{log}");
+    fx.job(&["resume", &id]);
+    fx.job(&["stop", &id]);
+    let ended = fx.job(&["mem", &id, "230M"]);
+    assert_eq!(ended.status.code(), Some(1));
+    assert!(text(&ended.stderr).contains("is stopped, not running or paused"), "{}", text(&ended.stderr));
+}

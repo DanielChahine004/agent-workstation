@@ -12,6 +12,7 @@ pub fn help(cmd: &str) -> Option<&'static str> {
         "stop" => include_str!("../../assets/help/stop.txt"),
         "pause" => include_str!("../../assets/help/pause.txt"),
         "resume" => include_str!("../../assets/help/resume.txt"),
+        "mem" => include_str!("../../assets/help/mem.txt"),
         "hold-ok" => include_str!("../../assets/help/hold-ok.txt"),
         "needs-ok" => include_str!("../../assets/help/needs-ok.txt"),
         "start" => include_str!("../../assets/help/start.txt"),

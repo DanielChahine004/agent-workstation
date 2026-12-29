@@ -15,6 +15,7 @@ use crate::core::when::{self, local_zone, parse_since};
 use crate::run::survivors;
 use crate::run::control::{pause_job, reconcile, resume_job, stop_job};
 use crate::run::launch::launch;
+use crate::run::memcap::{self, Admission, JobId, MemCap, Outcome, Refusal};
 use crate::run::memcheck;
 use crate::run::oom::gb;
 use crate::run::platform;
@@ -812,6 +813,25 @@ pub fn cmd_resume(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let (ok, msg) = resume_job(&ctx.state, ctx.be()?, &id)?;
     println!("{msg}");
     Ok(if ok { 0 } else { 1 })
+}
+
+/// `job mem ID SIZE`: the memory cap of a running or paused job (`run::memcap`).
+pub fn cmd_mem(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    let j = ctx.find(p.id())?;
+    let bad = |e: crate::core::Error| Fail::Msg(format!("job mem: {e}"));
+    let cap = MemCap::parse(&p.pos[1]).map_err(bad)?;
+    let admission = if p.flag("force_mem") { Admission::Forced } else { Admission::Checked };
+    let rule = memcheck::SizeRule::of(&ctx.cfg);
+    let why = match memcap::set_cap(&ctx.state, ctx.be()?, &JobId(j.id().to_string()), &cap, admission, rule, &who_am_i(p.val("by"))).map_err(bad)? {
+        Outcome::Changed(line) => {
+            println!("{}: {line}", j.id());
+            return Ok(0);
+        }
+        Outcome::Refused(Refusal::Never(why) | Refusal::UnderUse(why)) => format!("{why}."),
+        Outcome::Refused(Refusal::NoRoom(why)) => format!("{why}. Retry later, or raise it anyway with --force-mem."),
+    };
+    ctx.state.log_refusal("mem", j.str("project"), Some(j.id()), &why);
+    Err(Fail::Msg(format!("job mem: refused: {why}")))
 }
 
 /// The log file `job prune` may delete for a record: the record's `log` only if it lies inside the state folder's `logs/`

@@ -1,5 +1,5 @@
 usage: job [-h]
-           {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune,loop,away,tell,testproof} ...
+           {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,mem,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune,loop,away,tell,testproof} ...
 
 job -- shared workload manager for this WSL machine (24 threads, one GPU).
 
@@ -18,6 +18,7 @@ Every long CPU/GPU run from any project or agent goes through here, so that:
           [--hold [--auto-ok]] [--out PATH] [--disk 20G]
   job start ID | again ID            (start a held job and the held jobs it waits for; a new held copy of an ended job)
   job ls [-a] [--since 2h] [--by NAME] [--project P] [--json] | show ID | logs ID [-f] [-n N] | stop ID | pause ID | resume ID
+  job mem ID SIZE [--force-mem]      (change the memory cap of a running or paused job)
   job wait ID [--through-stall] | top | json | serve | mcp
   (`job wait` exit 97 = the job is STILL RUNNING and may be stuck; see README.md)
   job prune [DAYS] | du
@@ -28,7 +29,7 @@ agent session and Claude restarts; a running or queued job does not survive `wsl
 See README.md next to this file.
 
 positional arguments:
-  {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune,loop,away,tell,testproof}
+  {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,mem,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune,loop,away,tell,testproof}
     run                 start a managed job
     ls (list)           running, queued and last-24h jobs
     top                 machine + per-project summary
@@ -39,6 +40,7 @@ positional arguments:
     repoint             change which runs a held job waits for (--after) or make it wait for none
                         (--none)
     again               a new held copy of an ended, lost or held job
+    mem                 change the memory cap of a running or paused job
     wait                block until the job ends (exit 97: STILL RUNNING and may be stuck)
     json                status as JSON
     du                  rescan WSL folder sizes now (the dashboard does this every 6 h)

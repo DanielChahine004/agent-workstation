@@ -217,6 +217,7 @@ fn run(args: &[String]) -> Res<i32> {
         "stop" => commands::cmd_stop(&ctx, &p),
         "pause" => commands::cmd_pause(&ctx, &p),
         "resume" => commands::cmd_resume(&ctx, &p),
+        "mem" => commands::cmd_mem(&ctx, &p),
         "json" => commands::cmd_json(&ctx),
         "prune" => commands::cmd_prune(&ctx, &p),
         "start" => commands::cmd_start(&ctx, &p),

@@ -399,7 +399,7 @@ fn record_overrun(state: &State, rec: &JobRecord, ran: f64) -> Result<()> {
     Ok(())
 }
 
-fn append_log(state: &State, id: &str, line: &str) -> Result<()> {
+pub(crate) fn append_log(state: &State, id: &str, line: &str) -> Result<()> {
     use std::io::Write;
     let path = state.log_path(id);
     open_append(&path)?.write_all(format!("### {line}\n").as_bytes()).map_err(|e| Error::io("write", &path, e))

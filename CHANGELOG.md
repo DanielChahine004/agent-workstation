@@ -3,6 +3,7 @@
 ## Unreleased
 
 - An idle session no longer counts as changed in the status poll as its events pass the 30 minute window: the record's version reads `projects` by name only. The page leaves out an edit over an hour old on its own clock too.
+- `job mem ID SIZE [--force-mem] [--by NAME]` changes the memory cap of a running or paused job: a raise passes the start check for the increase, a cap under what the job holds is refused, the unit is read back before the record changes, and the job's log gets one line. Linux (systemd) only.
 - Hanging up a voice call no longer raises a page error when the microphone hands over one last frame.
 - The review of a run over 2 hours is dated by the reviewer's brief, not by an older entry Claude Code forwards ahead of it, which refused files changed before the review began.
 - A status poll resends only the sessions that changed: a client that sends `adelta=1` with the list version it holds (`ahave`) gets `agents_delta` (`base`, `changed`, and `order` when a session came, left or moved) in place of `agents`; the server keeps the versions of the last 64 lists and sends the whole list otherwise. Other readers of `/api/status` get what they did.

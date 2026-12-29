@@ -146,6 +146,14 @@ pub trait Backend {
     fn mem_avail(&self) -> Result<u64> {
         Ok(super::platform::mem_avail_total()?.0)
     }
+    /// The hard memory limit of the job's unit as the system reports it now; None: unlimited.
+    fn unit_mem_max(&self, id: &str) -> Result<Option<u64>> {
+        Err(crate::core::Error::Other(format!("{id}: the {} back-end cannot change the memory cap of a live job", self.kind())))
+    }
+    /// Set the hard memory limit of the job's live unit (None: unlimited), with no swap under a limit. The caller reads it back.
+    fn set_unit_mem_max(&self, id: &str, _max: Option<u64>) -> Result<()> {
+        Err(crate::core::Error::Other(format!("{id}: the {} back-end cannot change the memory cap of a live job", self.kind())))
+    }
     /// Memory held (anon + shmem) by one job's cgroup, e.g. `/user.slice/.../job-X.service`.
     fn cgroup_held(&self, cgroup: &str) -> Result<u64>;
     /// Out-of-memory counts of the cgroup and every cgroup above it, now.

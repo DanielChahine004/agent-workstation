@@ -290,6 +290,8 @@ Every job's record holds the code it ran: `commit` (HEAD of the job's folder's r
 
 `job testproof COMMIT [--repo DIR] [--cmd CMD] [--json]` shows that a commit's new tests fail on the old code. In a scratch worktree it runs the test targets the commit adds or changes under `tests/`, then puts every other file back to the parent's and runs them again. The result is `Proven` (the only exit 0), `NotProven` (names the targets that also passed on the old code), `NoTests` or `CannotRun` (says why). A compile error on the old code counts as a failure; the report keeps each run's last lines. `--cmd` (or the config key `testproof_cmd`) is a shell line with `{name}` or `{file}`; in a Cargo repository the default is `cargo test --test {name}`. Tests inside `#[cfg(test)]` in source files are not covered.
 
+`job mem ID SIZE [--force-mem] [--by NAME]` changes the memory cap of a running or paused job (systemd only). A raise must fit in the memory free now, as at a start (`--force-mem` skips that check, never the jobs cap); a cap under the memory the job holds is refused. The unit's `MemoryMax` is set and read back before the record changes, and the job's log gets one line.
+
 <details><summary>Runs on another machine: `job run --on MACHINE`</summary>
 
 ```

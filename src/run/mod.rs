@@ -20,6 +20,7 @@ pub mod gpuidle;
 pub mod launch;
 pub mod linklost;
 pub mod lockout;
+pub mod memcap;
 pub mod memcheck;
 pub mod memguard;
 pub mod notmoved;
