@@ -236,7 +236,7 @@ section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-w
 .chatbtn:hover { border-color: var(--faint); }
 #sec-chatbtn:has(> #chatbtn[hidden]) { display: none; }   /* no chat: no empty grid row, so no spare 10 px gap */
 .mlists .acttog { border-top: 1px solid var(--line); }
-#recent:not([hidden]), #unm:not([hidden]), #sched:not([hidden]) { margin-top: 8px; }
+#recent:not([hidden]), #unm:not([hidden]) { margin-top: 8px; }
 
 .acttog { width: 100%; min-height: 44px; padding: 0; border: 0; border-radius: 0; background: none; text-align: left; align-items: center; }
 .acttog h2::before { content: "\25B8"; display: inline-block; width: 1.1em; color: var(--faint); }
@@ -884,16 +884,6 @@ details.agent > summary::before, details.agent[open] > summary::before { content
 .irow .iopen svg { width: 18px; height: 18px; }
 @media (hover: hover) { .irow .iopen:not(.clicked):hover { background: color-mix(in srgb, #D97757 14%, transparent); } }
 .irow.more .in { font-weight: 500; color: var(--accent); }
-.achip { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; max-width: 100%; padding: 4px 12px; border-radius: 999px; background: color-mix(in srgb, var(--ok) var(--mix, 0%), var(--panel));
-  border: 1px solid color-mix(in srgb, var(--ok) calc(var(--mix, 0%) * 2.5), var(--line)); font-size: 0.84rem; }
-.achip[aria-expanded="true"] { border-color: var(--accent); }
-.achip .cn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 11rem; min-width: 0; }
-.achip .ct { color: var(--muted); white-space: nowrap; flex: none; }
-/* idle for longer than 15 min: label and time fade on a log scale (--age 0 at 15 min .. 1 at 2 days) towards --faint */
-.achip.aged .cn { color: color-mix(in srgb, var(--ink) calc(100% - 55% * var(--age, 0)), var(--faint)); }
-.achip.aged .ct { color: color-mix(in srgb, var(--muted) calc(100% - 100% * var(--age, 0)), var(--faint)); }
-.achip .tick { width: 14px; height: 14px; }
-.achip .dot-i { width: 8px; height: 8px; border-width: 2px; }
 .pickd { margin-top: 2px; }
 .agent.picked > summary { cursor: pointer; }
 .agent[open] > summary { margin-bottom: 8px; }
@@ -4156,7 +4146,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   window.CHIP_SHAPES = `<rect x="-6.5" y="-6.5" width="13" height="13" rx="3" style="fill:none;stroke:#3FB8A8"/><path style="fill:none;stroke:#3FB8A8" d="M-3 -10.5v4M3 -10.5v4M-3 6.5v4M3 6.5v4M-10.5 -3h4M-10.5 3h4M6.5 -3h4M6.5 3h4"/>`;
   window.CHIP = `<svg viewBox="-12 -12 24 24" aria-hidden="true" stroke-width="2" stroke-linecap="round">${window.CHIP_SHAPES}</svg>`;
   const TICK = `<svg class="tick" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>`;
-  const shownIdle = new Set();  // idle agents the user opened from the chip row
+  const shownIdle = new Set();  // idle agents the user opened from the quiet list
   let staleOpen = false;
 
   const lcEnded = new Set();   // ended from this page: said at once, before the next status answer says so
@@ -4318,12 +4308,6 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
         ${sweep}${mem}
         <div class="a-desk">${detail}</div></summary>${body}</details>`;
   }
-  const chipHTML = (i) => {
-    const a = i.a, fresh = i.s.cls === "done" && a.status_since < FRESH_S, mix = fresh ? Math.max(0, 15 * (1 - a.status_since / FRESH_S)).toFixed(1) : 0;
-    const aged = !fresh && a.status_since >= FRESH_S, age = aged ? Math.min(1, Math.log(a.status_since / FRESH_S) / Math.log(192)).toFixed(2) : 0;   // 15 min .. 2 days, log scale
-    return `<button type="button" class="achip${aged ? " aged" : ""}" data-pick="${esc(a.id)}" aria-expanded="${shownIdle.has(a.id)}" style="--mix:${mix}%${aged ? `;--age:${age}` : ""}" aria-label="${esc(a.name)}, ${fresh ? "finished" : "idle"} ${esc(ago(a.status_since))}. Show details">
-      ${fresh ? TICK : `<i class="dot-i"></i>`}${agDot(a)}<span class="cn">${esc(a.name)}</span><span class="ct">${esc(ago(a.status_since))}</span></button>`;
-  };
   // Finished and idle agents: a quiet list, one row each (what it last said, when), tap to open the full card in place.
   const rowHTML = (i) => {
     const a = i.a, fresh = i.s.cls === "done", proj = a.project_label;
@@ -4474,13 +4458,6 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     m.d.sort(byT);
     return m;
   }
-  // The pull requests a row stands for: its own, the ones its bug lists (as watched pull requests, or as links in the ledger).
-  const BP_PRURL = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/;
-  function bpPRsOf(it) {
-    const want = (it.pr ? [it.pr] : it.prs).map((p) => [p.repo, p.number]);
-    if (it.bug) for (const u of bpUps(it.bug)) { const q = u.kind === "github_pr" && BP_PRURL.exec(String(u.url || "")); if (q) want.push([q[1], q[2]]); }
-    return want;
-  }
   // What needs you: rows that need you (bugs, pull requests), failing CI on your repos, unread upstream news. The pill, the
   // card heading, the lane counts and the amber boxes all count from here.
   // Needs you: the rows on the production line that need you, so its count is the amber boxes' count. Failing CI and unread upstream news
@@ -4489,7 +4466,6 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   const bpNewsList = (st, m) => ((m.g && m.g.ci) || []).filter((c) => c.reason !== "ci_running").map((c) => ({ ci: c, k: "a", t: 0, prs: [] }))
     .concat(upNews(st).map((n) => ({ news: n, k: "a", prs: [] })));
   const bpComp = (it) => String((it.bug ? it.bug.component : it.pr ? it.pr.repo_label : it.ci ? it.ci.repo_label : "") || "");   // the repo label rows are grouped under
-  const bpByComp = (L) => L.slice().sort((x, y) => bpComp(x).localeCompare(bpComp(y)));   // stable: keeps each component's own order
   const bpAge = (st, t) => (t ? ago(Math.max(0, (st.t || Date.now() / 1000) - t)) : "");
   const bpRef = (u) => (u.kind === "bugzilla" ? `Bugzilla ${u.ref}` : u.kind === "github_issue" ? `Issue #${u.ref}` : `PR #${u.ref}`);
   const bpLink = (u) => {
@@ -4785,7 +4761,6 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   const XB_LANE = "xb";   // bp.sel.lane while the line under the grid is tapped
   const XB_SHORT = { fix_bug_shown_in_stock: "Fix", fix_effect_measured_on_build: "Fix", speedup_output_identical: "Speed-up", speedup_statistically_equal: "Speed-up",
     optional_feature_off_by_default: "Option", superseded: "Superseded" };
-  const laneName = (n) => (n === XB_LANE ? XB_TITLE : n === "Geant4" ? G4_TITLE : n);   // the lane key "Geant4" is the stock lane
   const xb = { doc: null };
   const xbDay = (d) => { const t = Date.parse(String(d || "") + "T12:00:00"); return isFinite(t) ? new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : `"${d}" (not a date)`; };
   function xbState() {   // null: no build file set (no tile); {err}: the file's problem in words; {b}: the build
