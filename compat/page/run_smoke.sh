@@ -50,6 +50,7 @@ one() {   # one FILE COMMAND...: the command's output to FILE.out, its exit code
   if "$@" > "$f.out" 2>&1; then echo 0 > "$f.rc"; else echo $? > "$f.rc"; fi
 }
 step "== the Rust server on the fixture state, phone size" "$py" "$d/page_smoke.py" --job "$job" --viewport mobile
+step "== the stand-in server: it refuses to start when a golden it serves is missing or unusable" "$py" -B "$d/test_stub_server.py"
 step "== the edited page against the reference answers of every block (stub server), phone size" "$py" "$d/page_smoke.py" --stub-page "$web" --viewport mobile
 step "== the same, desktop size" "$py" "$d/page_smoke.py" --stub-page "$web" --viewport desktop
 step "== the offline copy: server stopped after one visit, the page opens and lists the apps" "$py" "$d/offline_check.py" "$job"

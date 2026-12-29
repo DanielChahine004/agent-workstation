@@ -2,7 +2,7 @@
 """A stand-in dashboard server for the page smoke test: serves a page folder and answers the API from the Python reference
 goldens (compat/http/golden), un-masked (placeholders like "<num:int>" become numbers, "<epoch-s:...>" become times near now).
 Gives the page every status block (agents, github, approvals, calendar, ...) that the Rust server does not build yet, so the
-page's code paths for them run.
+page's code paths for them run. It serves the goldens named in SERVED, and does not start when one of them is missing or unusable.
 
     stub_server.py PAGE_DIR [--port 0]      prints "serving on http://127.0.0.1:PORT"
 """
@@ -10,6 +10,12 @@ import gzip, http.server, json, re, sys, time
 from pathlib import Path
 
 GOLD = Path(__file__).resolve().parent.parent / "http" / "golden"
+# Every golden the stand-in answers from. Named, not globbed: a glob cannot tell that a file is gone. A route the page starts to
+# need is added here.
+SERVED = ("006_manifest.json", "023_apps.json", "025_repos.json", "026_workspaces.json", "027_claude_files.json", "030_bugs.json",
+          "032_exp_build.json", "035_usage.json", "036_tokens.json", "037_usage_breakdown.json", "040_pr_view.json",
+          "041_pr_view_waiting.json", "049_nudge_template.json", "050_status.json", "070_project_page.json", "072_chat.json",
+          "074_job_news.json", "244_session_go_list.json")
 
 
 def unmask(v, now):
@@ -34,11 +40,22 @@ def unmask(v, now):
 
 
 def goldens():
-    out = {}
-    for f in sorted(GOLD.glob("*.json")):
-        d = json.loads(f.read_text())
-        if d.get("status") == 200 and "body_json" in d and d["method"] == "GET":
-            out.setdefault((d["path"], json.dumps(d["query"], sort_keys=True)), d)
+    """The SERVED goldens by (path, query); exits naming every one that is missing or unusable."""
+    out, bad = {}, []
+    for name in SERVED:
+        try:
+            d = json.loads((GOLD / name).read_text())
+            if d["status"] != 200 or d["method"] != "GET" or "body_json" not in d:
+                raise ValueError("not a GET answered 200 with a JSON body")
+            key = (d["path"], json.dumps(d["query"], sort_keys=True))
+        except (OSError, ValueError, KeyError) as e:
+            bad.append(f"  {GOLD / name}: {type(e).__name__}: {e}")
+            continue
+        if key in out:
+            bad.append(f"  {GOLD / name}: same request as another golden in SERVED")
+        out[key] = d
+    if bad:
+        sys.exit("stub_server: cannot serve, unusable goldens:\n" + "\n".join(bad))
     return out
 
 
@@ -88,8 +105,6 @@ def main():
                 return self.send(200, b'{"cards": []}', "application/json")
             if path == "/api/session-go":   # the Go card's list (a route of Python's main, not in the 36e2476 goldens): none proposed
                 return self.send(200, json.dumps({"records": [], "wsl_cli": {"version": "2.1.345"}, "new_dir": "/made/up/folder"}).encode(), "application/json")
-            if path == "/api/apps":   # the Apps tab's tiles: Python's recorded answer (golden/dropped holds it since the route was once dropped)
-                return self.send(200, json.dumps(json.loads((GOLD / "dropped" / "023_apps.json").read_text())["body_json"]).encode(), "application/json")
             if path == "/api/addons":   # the add-ons list (apps branch, not in the goldens): none installed
                 return self.send(200, b"[]", "application/json")
             if path == "/api/skills":   # the Skills panel (Rust only): not counted yet
