@@ -509,6 +509,7 @@ def main() -> None:
                 pg.unroute_all(behavior="ignoreErrors")
                 ctx.close()
                 names(br, base, a.web, want)
+                trips(br, base, a.web, want)
                 load(br, base, a.web, install(a.job, env, a.apps.resolve()), want)   # installed only now: the checks above run without add-ons
                 br.close()
         finally:
