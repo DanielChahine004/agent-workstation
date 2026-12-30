@@ -4,7 +4,8 @@ change state, come, close, come back, leave and change places, with the real pag
 
 After every change the list the page holds must equal the list of a whole answer (no `ahave`) of the same `agents_ver`, in the
 same order; `status_since` may differ by 1 s, and of `projects` the names count (as for the version: the page reads them alone).
-The page gets field changes (`afields=1`); a second client, several states behind each time, applies them the same way.
+The page gets field changes (`afields=1`); a second client, several states behind each time, applies them the same way. A third
+starts slim (`slim=1`), and after the world has changed rebuilds the whole list from the changes to that slim one.
 
     delta_live_smoke.py --job JOB [--steps N]
 """
@@ -16,6 +17,7 @@ from typing import Any, NewType
 SessionId = NewType("SessionId", str)
 ListVer = NewType("ListVer", str)      # the version of a whole list (`agents_ver`)
 Agent = dict[str, Any]                 # one record of the list
+SLIM = ("recent", "ctx_hist", "last_text")   # what a slim answer leaves out (src/web/status.rs `AGENT_SLIM`)
 WORDS = ("alpha beta widget fit error reference table kernel sample grid solver check bound merge poll report figure axis light "
          "recipe kettle count rate edge model train loss step cache read write folder queue memory result plan").split()
 
@@ -207,6 +209,28 @@ class Lagging:
         return ["the list never stood still long enough to compare"]
 
 
+class SlimStart:
+    """A client whose first answer is slim: records without the heavy fields, under a version marked `~s`."""
+
+    def __init__(self, base: str) -> None:
+        """Takes the slim answer of now."""
+        st = get(base, "?slim=1")
+        self.base, self.ver, self.held = base, ListVer(st["agents_ver"]), st["agents"]
+        heavy = sorted({k for a in self.held for k in SLIM if k in a})
+        self.bad = [] if self.ver.endswith("~s") and not heavy else [f"the answer to slim=1 is not slim: version {self.ver}, fields {heavy}"]
+
+    def follow(self) -> list[str]:
+        """Ask for the changes from the slim list, apply them, compare with a whole answer of the same version."""
+        for _ in range(20):
+            st = get(self.base, f"?adelta=1&afields=1&ahave={self.ver}")
+            if "agents_delta" not in st or st["agents_delta"]["base"] != self.ver:
+                return self.bad + [f"no changes from the slim list {self.ver}"]
+            full = get(self.base)
+            if full["agents_ver"] == st["agents_ver"]:
+                return self.bad + differences(apply_delta(self.held, st["agents_delta"], st["t"]), st["t"], full)
+        return self.bad + ["the list never stood still long enough to compare"]
+
+
 def main() -> None:
     """Change the world step by step, compare after each step, exit 1 on any failed check."""
     ap = argparse.ArgumentParser()
@@ -273,9 +297,11 @@ def main() -> None:
                 pg.wait_for_function("!!(window.__lastStatus && window.__lastStatus.agents)", timeout=30000)
                 lag = Lagging(base)
                 compared, mismatches, versions, lag_bad = 0, 0, set(), []
+                slim_bad, slim_runs = [], 0
                 for step in range(a.steps):
                     name, op = ops[step % len(ops)]
                     before = get(base)["agents_ver"]
+                    slim = SlimStart(base) if step % 4 == 1 else None
                     op()
                     end = time.time() + 30
                     while name != "nothing" and get(base)["agents_ver"] == before:
@@ -294,6 +320,9 @@ def main() -> None:
                     if diff:
                         mismatches += 1
                         want(False, f"step {step} '{name}': {diff[:3]}")
+                    if slim is not None:
+                        slim_bad += slim.follow()
+                        slim_runs += 1
                     if step % 4 == 3:
                         lag_bad += lag.poll()
                 total = sum(polls.values())
@@ -301,6 +330,7 @@ def main() -> None:
                       f"lagging client: {lag.deltas} deltas, {len(lag_bad)} mismatches")
                 want(mismatches == 0, "the page held the whole answer's list after every step")
                 want(not lag_bad and lag.deltas >= 3, f"a client several states behind gets changes that give the whole list: {lag_bad[:3]}")
+                want(not slim_bad and slim_runs >= 3, f"a client that starts slim rebuilds the whole list ({slim_runs} times): {slim_bad[:3]}")
                 want(len(splices) >= 3 and lag.spliced >= 1, f"a session that works sends its lists as runs and new items: page {len(splices)}, lagging client {lag.spliced}")
                 want(total >= 30 and polls["changes"] >= a.steps // 2 and polls["whole"] == 1, f"30 polls or more, changes sent, the whole list only once: {polls}")
                 want(not errors and not [x for x in logged if "status pull failed" in x], f"no error on the page: {errors} {logged[:3]}")

@@ -9,6 +9,7 @@
 // The first status request starts here, before the rest of the page is read: it used to start only after the whole page and
 // its scripts were parsed (measured at phone speed on slow 4G: 1.8 s in), with the Map waiting on it. localSource's first
 // pull takes this answer; a failure here is ignored and that pull asks again itself. Same hosts as isLocal below.
+// It asks `slim=1`: records without the heavy fields the Map's first draw does not read; the next poll, sent at once, brings them.
 // map.js is preloaded here too (its tag is the page's last line). The server stamps that tag /map.js?v=BUILD and nothing
 // else, so a preload written into the page would name another address and the file would be downloaded twice: this one takes
 // BUILD from the head's build tag, which the server writes before the page. A page without that tag (the test stub's) gets no
@@ -18,7 +19,7 @@
   const build = document.querySelector('meta[name="build"]');
   if (build) document.head.appendChild(Object.assign(document.createElement("link"), { rel: "preload", as: "script", href: "/map.js?v=" + build.content }));
   if (!document.hidden)
-    try { window.__status0 = fetch("/api/status", { cache: "no-store", signal: AbortSignal.timeout(15000) }); window.__status0.catch(() => {}); } catch (e) { /* the first pull asks */ } })();
+    try { window.__status0 = fetch("/api/status?slim=1", { cache: "no-store", signal: AbortSignal.timeout(15000) }); window.__status0.catch(() => {}); } catch (e) { /* the first pull asks */ } })();
 </script>
 <title>Workstation Jobs</title>
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -7090,7 +7091,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         ${pendLine}
         <details data-id="${esc(j.id)}"${open.has(j.id) ? " open" : ""}>
           <summary>Details</summary>
-          <pre>${esc(j.cmd)}\n\ncwd ${esc(j.cwd)}</pre>
+          <pre>${j.cmd == null ? "" : esc(j.cmd) + "\n\n"}cwd ${esc(j.cwd)}</pre>
           ${j.on_script ? `<details class="onscript" data-script="${esc(j.id)}"${openScripts.has(j.id) ? " open" : ""}><summary>What the tool ran on ${esc(j.on)}</summary><pre>${esc(j.on_script)}</pre></details>` : ""}
           <div style="margin-top:8px"><button type="button" data-log="${esc(j.id)}">${logs.has(j.id) ? "Reload log" : "Show last 200 log lines"}</button></div>
           ${logs.has(j.id) ? `<pre class="log" data-id="${esc(j.id)}">${esc(logs.get(j.id))}</pre>` : ""}
@@ -8936,7 +8937,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     });
   }
   async function localSource() {
-    let busy = false, timer = null, hist = [], keep = null, ghKeep = null, pKeep = null, pdKeep = null, aKeep = null, sKeep = null, jKeep = null, periodMs = 1000, etag = null;   // etag: names the answer now drawn
+    let busy = false, timer = null, hist = [], keep = null, ghKeep = null, pKeep = null, pdKeep = null, aKeep = null, sKeep = null, jKeep = null, periodMs = 1000, atOnce = false, etag = null;   // etag: names the answer now drawn
     const POLL_FAST = 1000, POLL_SLOW = 5000, rts = [];
     const log = async (id) => (await fetch(`/api/log/${encodeURIComponent(id)}?n=200`, { cache: "no-store" })).text();
     const pull = async () => {
@@ -8947,7 +8948,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         const since = hist.length ? hist[hist.length - 1].t : 0;
         const qs = [];
         if (since) { qs.push(`since=${since}`); if (keep) qs.push(`have=${keep.key}`); }
-        const allJobs = !!(since || jKeep);   // not on the first poll, whose query is empty (`__status0`)
+        const allJobs = !!(since || jKeep);   // not on the first poll, which asks only `slim=1` (`__status0`)
         if (allJobs) qs.push("jdelta=1");   // every job, ended ones too, and of a list it holds only what changed
         if (jKeep) qs.push(`jhave=${jKeep.ver}`);
         if (ghKeep) qs.push(`ghave=${ghKeep.ver}`);  // the github block only comes when it changed
@@ -8955,11 +8956,12 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         if (pdKeep) qs.push(`pdv=${pdKeep.ver}`);    // and the project plans (correspondence.md)
         if (aKeep) qs.push(`ahave=${aKeep.ver}`, "adelta=1", "afields=1");   // and of the agent list only what changed, field by field
         if (sKeep) qs.push(`shave=${sKeep.ver}`, "vpnslow=1");   // and the slow parts (SLOW_KEYS in job.py), the VPN block with them
-        const q = qs.length ? "?" + qs.join("&") : "";
+        const first = !qs.length && !etag;   // nothing held: ask for the slim answer
+        const q = qs.length ? "?" + qs.join("&") : first ? "?slim=1" : "";
         let r, st;
         const t0 = performance.now();
         try {
-          const early = !q && !etag && window.__status0;   // the request the page's first lines started (the first pull has no query)
+          const early = first && window.__status0;   // the request the page's first lines started
           window.__status0 = null;
           if (early) try { r = await early; } catch (e) { r = null; }
           if (!r) r = await fetch(`/api/status${q}`, { cache: "no-store", signal: AbortSignal.timeout(15000), headers: etag ? { "If-None-Match": etag } : {} });
@@ -9028,6 +9030,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         hist = hist.filter((h) => h.t > st.t - 120);
         st.history = hist;
         renderLive(st); answered("status"); notice(null); reach(true);
+        // A slim answer's lists are marked `~s`: the fields it left out come as changes from them, so ask at once, not in a period.
+        atOnce = [st.agents_ver, st.jobs_ver].some((v) => String(v || "").endsWith("~s"));
         etag = r.headers.get("ETag");
       } catch (e) {
         etag = null;   // the next answer is sent and drawn whole
@@ -9039,6 +9043,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
           ? `<p>The PC may be off, or this device off Tailscale. On the PC: <code>systemctl --user restart jobs-dashboard</code>.</p><p>Jobs, agents and machine are hidden until it answers.</p>`
           : `<p>WSL may be stopped, or the service needs a restart: <code>systemctl --user restart jobs-dashboard</code>.</p>`));
       } finally { busy = false; }
+      if (atOnce) { atOnce = false; setTimeout(pull, 0); }
     };
     const start = () => { clearInterval(timer); pull(); timer = setInterval(pull, periodMs); };
     document.addEventListener("visibilitychange", () => { if (document.hidden) { clearInterval(timer); tick(false); } else start(); });
