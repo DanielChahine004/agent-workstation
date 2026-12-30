@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::OnceLock;
 
 pub const FILE: &str = "plan/tree.jsonl";
 pub const STATES: [&str; 4] = ["kept", "dead", "open", "planned"];
@@ -163,8 +164,20 @@ fn short_text(v: &Value, max: usize) -> bool {
     v.as_str().is_some_and(|s| !s.is_empty() && s.chars().count() <= max)
 }
 
+/// The shape of a step's time and of its `date`, each compiled once: the status reads every loop project's tree at each build,
+/// and compiling a pattern (some 0.3 ms) for every field of every step made one build take over a second on long trees.
+fn time_shape() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)$").expect("fixed pattern"))
+}
+
+fn date_shape() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^\d{4}-\d\d-\d\d$").expect("fixed pattern"))
+}
+
 fn iso_time(v: Option<&Value>) -> bool {
-    v.and_then(Value::as_str).is_some_and(|s| Regex::new(r"^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)$").expect("fixed pattern").is_match(s) && s.parse::<jiff::Timestamp>().is_ok()) // fallback: a time that does not parse makes the step invalid, reported by line
+    v.and_then(Value::as_str).is_some_and(|s| time_shape().is_match(s) && s.parse::<jiff::Timestamp>().is_ok()) // fallback: a time that does not parse makes the step invalid, reported by line
 }
 
 /// The rules one line must satisfy on its own: every one it breaks, the field named in each; empty when it breaks none.
@@ -252,7 +265,7 @@ fn check(o: &Map<String, Value>) -> Vec<String> {
     if let Some(Err(e)) = o.get("asked").map(Vec::<Asked>::deserialize) {
         bad.push(format!("\"asked\": {e}"));
     }
-    if o.get("date").is_some_and(|v| !v.as_str().is_some_and(|d| Regex::new(r"^\d{4}-\d\d-\d\d$").expect("fixed pattern").is_match(d))) {
+    if o.get("date").is_some_and(|v| !v.as_str().is_some_and(|d| date_shape().is_match(d))) {
         bad.push("\"date\" must be YYYY-MM-DD".into());
     }
     for (k, max) in [("plan", 160), ("decides", 120)] {

@@ -14,6 +14,7 @@ use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// The page's end times are within this; `job loop on` has the same limit.
 const MAX_FOR_S: f64 = 24.0 * 3600.0;
@@ -117,7 +118,8 @@ pub enum Picture {
 /// The pictures the question names, in the order it names them: those of the tree whose file name is the named one (each path
 /// once).
 fn pictures(t: Option<&tree::Tree>, question: &str) -> Vec<Picture> {
-    let named = Regex::new(r"[\w.-]+\.(?:png|jpg|jpeg|svg|webp)\b").expect("fixed pattern");
+    static NAMED: OnceLock<Regex> = OnceLock::new(); // once: this runs for every record at every status build
+    let named = NAMED.get_or_init(|| Regex::new(r"[\w.-]+\.(?:png|jpg|jpeg|svg|webp)\b").expect("fixed pattern"));
     let mut names: Vec<&str> = vec![];
     for m in named.find_iter(question) {
         if !names.contains(&m.as_str()) {

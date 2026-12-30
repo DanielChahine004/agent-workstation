@@ -68,6 +68,37 @@ fn good_trees_parse() {
     assert!(tree::parse(&format!("{}\n\n{}\n", root(), planned(json!({"result": "soon"})))).is_ok());
 }
 
+/// The status parses every loop project's tree at each build, so a time must cost a match and not a pattern compiled anew:
+/// 4000 timed steps (8000 time fields) took many seconds when each compiled its own.
+#[test]
+fn a_long_tree_of_timed_steps_parses_fast() {
+    let timed = |i: usize| child(json!({"id": format!("c{i}"), "written": "2026-01-02T03:04:05+11:00", "date": "2026-01-02"}));
+    let mut lines = vec![root()];
+    lines.extend((0..4000).map(timed));
+    let text = file(&lines);
+    let began = std::time::Instant::now();
+    assert_eq!(tree::parse(&text).unwrap().steps.len(), 4001);
+    let took = began.elapsed();
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+}
+
+/// The shapes of `written` and `date`, one call after another (each shape is compiled once and shared).
+#[test]
+fn times_and_dates_are_told_by_their_shape() {
+    for (field, value, ok) in [
+        ("written", "2026-01-02T03:04Z", true),
+        ("written", "2026-01-02T03:04:05.5+11:00", true),
+        ("written", "2026-01-02 03:04:05Z", false),
+        ("written", "2026-13-02T03:04:05Z", false),
+        ("date", "2026-01-02", true),
+        ("date", "2026-1-2", false),
+        ("date", "2026-01-02T03:04Z", false),
+    ] {
+        let got = tree::parse(&file(&[root(), child(json!({field: value}))]));
+        assert_eq!(got.is_ok(), ok, "{field} {value}: {:?}", got.err());
+    }
+}
+
 #[test]
 fn each_rule_names_the_line_and_the_field() {
     let cases: Vec<(Value, &str)> = vec![
