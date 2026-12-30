@@ -59,21 +59,24 @@ pub struct ListVers {
     pub each: Option<Vec<AgentVer>>,
 }
 
-/// A record as its version reads it: without `status_since`, which grows every second (the page recomputes it from `status_t`), and
-/// with `projects` as its sorted names only. `projects[].n` counts the events of the last 30 minutes, so it and the order by it move
-/// as events age out, with nothing new; the page reads the names alone, so a client may hold an older `n` and order.
+/// A field as a record's version reads it: `projects` as its sorted names only, any other as it is. `projects[].n` counts the
+/// events of the last 30 minutes, so it and the order by it move as events age out, with nothing new; the page reads the names
+/// alone, so a client may hold an older `n` and order.
+pub fn versioned_field(k: &str, v: &Value) -> Value {
+    match (k, v) {
+        ("projects", Value::Array(ps)) => {
+            let mut names: Vec<&str> = ps.iter().map(|p| p["name"].as_str().expect("a project entry has a name")).collect();
+            names.sort_unstable();
+            json!(names)
+        }
+        _ => v.clone(),
+    }
+}
+
+/// A record as its version reads it: each field as [`versioned_field`], without `status_since`, which grows every second (the
+/// page recomputes it from `status_t`).
 fn versioned(m: &Map<String, Value>) -> Value {
-    let kept = m.iter().filter(|(k, _)| *k != "status_since").map(|(k, v)| {
-        let v = match (k.as_str(), v) {
-            ("projects", Value::Array(ps)) => {
-                let mut names: Vec<&str> = ps.iter().map(|p| p["name"].as_str().expect("a project entry has a name")).collect();
-                names.sort_unstable();
-                json!(names)
-            }
-            _ => v.clone(),
-        };
-        (k.clone(), v)
-    });
+    let kept = m.iter().filter(|(k, _)| *k != "status_since").map(|(k, v)| (k.clone(), versioned_field(k, v)));
     Value::Object(kept.collect())
 }
 

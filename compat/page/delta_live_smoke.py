@@ -3,7 +3,8 @@
 change state, come, close, come back, leave and change places, with the real page polling it at 390 px.
 
 After every change the list the page holds must equal the list of a whole answer (no `ahave`) of the same `agents_ver`, in the
-same order; `status_since` may differ by 1 s. A second client, several states behind each time, applies the changes the same way.
+same order; `status_since` may differ by 1 s, and of `projects` the names count (as for the version: the page reads them alone).
+The page gets field changes (`afields=1`); a second client, several states behind each time, applies them the same way.
 
     delta_live_smoke.py --job JOB [--steps N]
 """
@@ -143,11 +144,21 @@ def get(base: str, query: str = "") -> dict[str, Any]:
 
 
 def apply_delta(held: list[Agent], delta: dict[str, Any], t: float) -> list[Agent]:
-    """What web/index.html `agentsAfter` makes of the held list and an `agents_delta`."""
-    kept, changed = {a["id"]: a for a in held}, {a["id"]: a for a in delta["changed"]}
-    order = delta.get("order", [a["id"] for a in held])
-    assert set(changed) <= set(order), "changes name a session that is not in the list"
-    return [changed[i] if i in changed else {**kept[i], "status_since": max(0, round(t - kept[i]["status_t"]))} for i in order]
+    """What web/index.html `agentsAfter` makes of the held list and an `agents_delta` of fields (`afields=1`)."""
+    kept, changed, whole = ({a["id"]: a for a in part} for part in (held, delta["changed"], delta["whole"]))
+    cuts, order = delta.get("splice", {}), delta.get("order", [a["id"] for a in held])
+    assert set(changed) | set(whole) | set(cuts) <= set(order), "changes name a session that is not in the list"
+
+    def of(i: SessionId) -> Agent:
+        """The record of session `i` after the changes."""
+        if i in whole:
+            return whole[i]
+        a = {**kept[i], **changed.get(i, {})}
+        for k, ops in cuts.get(i, {}).items():
+            a[k] = [x for op in ops for x in (op["add"] if isinstance(op, dict) else kept[i][k][op[0]:op[0] + op[1]])]
+        return {**a, "status_since": max(0, round(t - a["status_t"]))}
+
+    return [of(i) for i in order]
 
 
 def differences(got: list[Agent], got_t: float, full: dict[str, Any]) -> list[str]:
@@ -157,7 +168,8 @@ def differences(got: list[Agent], got_t: float, full: dict[str, Any]) -> list[st
         return [f"ids or order: {[a['id'][-3:] for a in got]} != {[a['id'][-3:] for a in want]}"]
     out = []
     for g, w in zip(got, want):
-        keys = sorted(k for k in set(g) | set(w) if k != "status_since" and (k not in g or k not in w or g[k] != w[k]))
+        read = lambda a, k: sorted(p["name"] for p in a[k]) if k == "projects" else a[k]
+        keys = sorted(k for k in set(g) | set(w) if k != "status_since" and (k not in g or k not in w or read(g, k) != read(w, k)))
         if keys:
             out.append(f"{w['name']}: {keys}")
         since = w["status_since"] - (full["t"] - got_t)   # the whole answer's figure, at the time of the held one
@@ -172,17 +184,18 @@ class Lagging:
     def __init__(self, base: str) -> None:
         """Holds the whole list of now."""
         first = get(base)
-        self.base, self.ver, self.held, self.deltas = base, ListVer(first["agents_ver"]), first["agents"], 0
+        self.base, self.ver, self.held, self.deltas, self.spliced = base, ListVer(first["agents_ver"]), first["agents"], 0, 0
 
     def poll(self) -> list[str]:
         """Ask for the changes, apply them, compare with a whole answer of the same version."""
         for _ in range(20):
-            st = get(self.base, f"?adelta=1&ahave={self.ver}")
+            st = get(self.base, f"?adelta=1&afields=1&ahave={self.ver}")
             if "agents_delta" in st:
                 if st["agents_delta"]["base"] != self.ver:
                     return [f"changes from {st['agents_delta']['base']}, held {self.ver}"]
                 self.held = apply_delta(self.held, st["agents_delta"], st["t"])
                 self.deltas += 1
+                self.spliced += bool(st["agents_delta"].get("splice"))
             elif "agents" in st:
                 return [f"the whole list, not changes, from a kept version {self.ver}"]
             else:
@@ -239,7 +252,7 @@ def main() -> None:
             with sync_playwright() as p:
                 br = p.chromium.launch()
                 pg = br.new_context(viewport={"width": 390, "height": 800}, service_workers="block").new_page()
-                errors, logged, polls = [], [], {"whole": 0, "changes": 0, "none": 0, "304": 0}
+                errors, logged, polls, splices = [], [], {"whole": 0, "changes": 0, "none": 0, "304": 0}, []
 
                 def seen(r: Any) -> None:
                     """Count what each of the page's status polls was answered."""
@@ -250,6 +263,8 @@ def main() -> None:
                         return
                     st = r.json()
                     polls["whole" if "agents" in st else "changes" if "agents_delta" in st else "none"] += 1
+                    if "splice" in st.get("agents_delta", {}):
+                        splices.append(True)
 
                 pg.on("response", seen)
                 pg.on("pageerror", lambda e: errors.append(str(e)))
@@ -286,6 +301,7 @@ def main() -> None:
                       f"lagging client: {lag.deltas} deltas, {len(lag_bad)} mismatches")
                 want(mismatches == 0, "the page held the whole answer's list after every step")
                 want(not lag_bad and lag.deltas >= 3, f"a client several states behind gets changes that give the whole list: {lag_bad[:3]}")
+                want(len(splices) >= 3 and lag.spliced >= 1, f"a session that works sends its lists as runs and new items: page {len(splices)}, lagging client {lag.spliced}")
                 want(total >= 30 and polls["changes"] >= a.steps // 2 and polls["whole"] == 1, f"30 polls or more, changes sent, the whole list only once: {polls}")
                 want(not errors and not [x for x in logged if "status pull failed" in x], f"no error on the page: {errors} {logged[:3]}")
                 br.close()

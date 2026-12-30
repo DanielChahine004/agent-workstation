@@ -1,6 +1,7 @@
 //! `GET /api/status`: the whole dashboard state, built at most once per [`BUILD_S`] and shared by every client. A request only
 //! cuts that build down to what its client does not hold, and a client whose `If-None-Match` names the build gets a 304.
-//! A client that sends `adelta=1` with the list version it holds (`ahave`) gets `agents_delta` in place of a changed `agents`.
+//! A client that sends `adelta=1` with the list version it holds (`ahave`) gets `agents_delta` in place of a changed `agents`:
+//! the changed records whole, or with `afields=1` their changed fields, and of a list field the runs it keeps and its new items.
 //! One that sends `jdelta=1` gets every job whatever `have` says, and with `jhave` gets `jobs_delta` in place of `jobs`.
 //! The build reads many files (the project folders, some on the Windows drive): [`refresh_loop`] makes it beside the requests
 //! while someone watches, so a poll does not wait for it.
@@ -9,7 +10,7 @@ use super::http::{etag_matches, Out, Req};
 use super::pyurl::py_float;
 use super::sample::Sample;
 use super::{assets::sha1_hex, App};
-use crate::agents::status::{list_vers, open_questions, AgentVer};
+use crate::agents::status::{list_vers, open_questions, versioned_field, AgentVer};
 use crate::core::record::LIVE;
 use crate::core::when;
 use crate::run::diskwarn;
@@ -33,46 +34,111 @@ const SLOW_KEYS: [&str; 11] = ["replaced", "auto_held", "agent_collisions", "awa
 /// How many states of a list (agents, jobs) are kept to send changes from: a client that holds an older one gets the whole list.
 const STATES: usize = 64;
 
+/// What changes are told from, of one field of a record: a hash of its value, or of each item of a list.
+#[derive(Debug, PartialEq, Eq)]
+enum FieldVer {
+    Whole(u64),
+    List(Vec<u64>),
+}
+
+/// The fields of a record, each by its name.
+type Fields = Vec<(String, FieldVer)>;
+
 /// What is kept of one record of a list that is sent as changes.
 trait Listed {
     /// The list, as the log names it.
     const WHAT: &'static str;
+    fn id(&self) -> &str;
+    fn fields(&self) -> &[(String, FieldVer)];
 }
 
-impl Listed for AgentVer {
+/// One session of a state of the agent list: its id, the version of its record and a hash of each field. The states that hold the
+/// same version of a record share its fields.
+#[derive(Debug)]
+struct AgentRec {
+    id: String,
+    ver: String,
+    fields: Arc<Fields>,
+}
+
+impl Listed for AgentRec {
     const WHAT: &'static str = "agent list";
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn fields(&self) -> &[(String, FieldVer)] {
+        &self.fields
+    }
 }
 
 /// One job of a state of the job list: its id and a hash of each of its fields.
 #[derive(Debug)]
 struct JobVer {
     id: String,
-    fields: Vec<(String, u64)>,
+    fields: Fields,
 }
 
 impl Listed for JobVer {
     const WHAT: &'static str = "job list";
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn fields(&self) -> &[(String, FieldVer)] {
+        &self.fields
+    }
+}
+
+fn value_hash(v: &Value) -> u64 {
+    let mut h = DefaultHasher::new();
+    v.to_string().hash(&mut h);
+    h.finish()
+}
+
+/// The fields of a session's record: all but `status_since` (never sent as a change), lists item by item, `projects` as its
+/// version reads it.
+fn agent_fields(m: &Map<String, Value>) -> Fields {
+    m.iter()
+        .filter(|(k, _)| *k != "status_since")
+        .map(|(k, v)| {
+            let f = match v {
+                _ if k == "projects" => FieldVer::Whole(value_hash(&versioned_field(k, v))),
+                Value::Array(items) => FieldVer::List(items.iter().map(value_hash).collect()),
+                v => FieldVer::Whole(value_hash(v)),
+            };
+            (k.clone(), f)
+        })
+        .collect()
+}
+
+/// What is kept of `agents` (whose versions are `each`, in its order). A record whose version `last` holds keeps its fields.
+fn agent_recs(each: Vec<AgentVer>, agents: &[Value], last: Option<&[AgentRec]>) -> Vec<AgentRec> {
+    let held: HashMap<&str, &AgentRec> = last.into_iter().flatten().map(|a| (a.id.as_str(), a)).collect(); // fallback: with no state kept yet, no record's fields are held
+    each.into_iter()
+        .zip(agents)
+        .map(|(v, a)| {
+            let fields = match held.get(v.id.as_str()) {
+                Some(h) if h.ver == v.ver => Arc::clone(&h.fields),
+                _ => Arc::new(agent_fields(a.as_object().expect("a record with an id is an object"))),
+            };
+            AgentRec { id: v.id, ver: v.ver, fields }
+        })
+        .collect()
 }
 
 /// The versions of the records of `jobs`, in its order. `None` when a record is no object, has no id or two share one: changes
 /// cannot name such a list's records.
 fn job_vers(jobs: &[Value]) -> Option<Vec<JobVer>> {
-    let hash = |v: &Value| {
-        let mut h = DefaultHasher::new();
-        v.to_string().hash(&mut h);
-        h.finish()
-    };
     let mut seen: HashSet<&str> = HashSet::new();
     jobs.iter()
         .map(|j| {
             let fields = j.as_object()?;
             let id = fields.get("id").and_then(Value::as_str).filter(|id| seen.insert(*id))?;
-            Some(JobVer { id: id.to_string(), fields: fields.iter().map(|(k, v)| (k.clone(), hash(v))).collect() })
+            Some(JobVer { id: id.to_string(), fields: fields.iter().map(|(k, v)| (k.clone(), FieldVer::Whole(value_hash(v)))).collect() })
         })
         .collect()
 }
 
-/// One state of a list: its version (the status's `agents_ver` or `jobs_ver`) and its records' versions, not the records.
+/// One state of a list: its version (the status's `agents_ver` or `jobs_ver`) and its records' hashes, not the records.
 struct State<T> {
     ver: String,
     /// `None`: its records cannot be named.
@@ -108,6 +174,11 @@ impl<T: Listed> States<T> {
         at.is_none()
     }
 
+    /// The records of the newest state kept, when changes can be told from it.
+    fn newest(&self) -> Option<&[T]> {
+        self.kept.back()?.each.as_ref().map(|e| e.as_slice())
+    }
+
     /// Whether changes could be told from the newest state kept (true when none is kept yet).
     fn last_named(&self) -> bool {
         match self.kept.back() {
@@ -131,7 +202,7 @@ impl<T: Listed> States<T> {
 
 /// What `agents` (whose versions are `now`, in its order) became since the list `base_ver` with the records `base`: the
 /// changed and new records whole, and `order` (every id) when the ids or their order differ; an id it leaves out has left.
-fn agents_delta(base_ver: &str, base: &[AgentVer], now: &[AgentVer], agents: &[Value]) -> Value {
+fn agents_delta(base_ver: &str, base: &[AgentRec], now: &[AgentRec], agents: &[Value]) -> Value {
     let held: HashMap<&str, &str> = base.iter().map(|a| (a.id.as_str(), a.ver.as_str())).collect();
     let changed: Vec<&Value> = agents.iter().zip(now).filter(|(_, n)| held.get(n.id.as_str()) != Some(&n.ver.as_str())).map(|(a, _)| a).collect();
     let mut delta = json!({"base": base_ver, "changed": changed});
@@ -141,9 +212,91 @@ fn agents_delta(base_ver: &str, base: &[AgentVer], now: &[AgentVer], agents: &[V
     delta
 }
 
+/// The list `items` (whose hashes are `new`) as runs `[start, count]` of the held list (hashes `old`) and `{"add": [items]}`.
+fn list_ops(old: &[u64], new: &[u64], items: &[Value]) -> Value {
+    enum Op {
+        Copy(usize, usize),
+        Add(Vec<Value>),
+    }
+    let mut at: HashMap<u64, usize> = HashMap::new();
+    for (i, h) in old.iter().enumerate() {
+        at.entry(*h).or_insert(i);
+    }
+    let mut ops: Vec<Op> = Vec::new();
+    for (h, item) in new.iter().zip(items) {
+        if let Some(Op::Copy(start, count)) = ops.last_mut() {
+            if old.get(*start + *count) == Some(h) {
+                *count += 1;
+                continue;
+            }
+        }
+        if let Some(&i) = at.get(h) {
+            ops.push(Op::Copy(i, 1));
+        } else if let Some(Op::Add(add)) = ops.last_mut() {
+            add.push(item.clone());
+        } else {
+            ops.push(Op::Add(vec![item.clone()]));
+        }
+    }
+    ops.into_iter()
+        .map(|op| match op {
+            Op::Copy(start, count) => json!([start, count]),
+            Op::Add(add) => json!({"add": add}),
+        })
+        .collect()
+}
+
+/// What `records` (whose hashes are `now`, in its order) became since the list `base_ver` with the records `base`: `changed`,
+/// for each record with other values its id and those fields; `whole`, the new records and those that lost a field (a patch
+/// cannot say that, null being a value); `splice`, by id, each field that was and is a list as [`list_ops`]; and `order` as in
+/// [`agents_delta`].
+fn field_changes<T: Listed>(base_ver: &str, base: &[T], now: &[T], records: &[Value]) -> Value {
+    let held: HashMap<&str, &T> = base.iter().map(|r| (r.id(), r)).collect();
+    let (mut changed, mut whole, mut splice) = (Vec::new(), Vec::new(), Map::new());
+    for (record, n) in records.iter().zip(now) {
+        let Some(old) = held.get(n.id()) else {
+            whole.push(record.clone());
+            continue;
+        };
+        let was: HashMap<&str, &FieldVer> = old.fields().iter().map(|(k, f)| (k.as_str(), f)).collect();
+        if n.fields().iter().filter(|(k, _)| was.contains_key(k.as_str())).count() < was.len() {
+            whole.push(record.clone());
+            continue;
+        }
+        let (mut patch, mut cuts) = (Map::new(), Map::new());
+        for (k, f) in n.fields() {
+            match (was.get(k.as_str()), f) {
+                (Some(&w), f) if w == f => {}
+                (Some(FieldVer::List(held)), FieldVer::List(new)) => {
+                    cuts.insert(k.clone(), list_ops(held, new, record[k.as_str()].as_array().expect("a list field is a list")));
+                }
+                _ => {
+                    patch.insert(k.clone(), record[k.as_str()].clone());
+                }
+            }
+        }
+        if !patch.is_empty() {
+            patch.insert("id".into(), json!(n.id()));
+            changed.push(Value::Object(patch));
+        }
+        if !cuts.is_empty() {
+            splice.insert(n.id().to_string(), Value::Object(cuts));
+        }
+    }
+    let mut delta = json!({"base": base_ver, "changed": changed, "whole": whole});
+    if !splice.is_empty() {
+        delta["splice"] = Value::Object(splice);
+    }
+    if !base.iter().map(|r| r.id()).eq(now.iter().map(|r| r.id())) {
+        delta["order"] = json!(now.iter().map(|r| r.id()).collect::<Vec<_>>());
+    }
+    delta
+}
+
 /// In `v`, the answer to a client that asked for changes (`adelta=1`), put `agents_delta` in place of the `agents` it
-/// does not hold, when the list it names (`ahave`) is kept. Otherwise the whole list stays.
-fn cut_agents(v: &mut Map<String, Value>, now: Option<&[AgentVer]>, req: &Req, states: &Mutex<States<AgentVer>>) {
+/// does not hold, when the list it names (`ahave`) is kept: with `afields=1` as [`field_changes`], else as [`agents_delta`].
+/// Otherwise the whole list stays.
+fn cut_agents(v: &mut Map<String, Value>, now: Option<&[AgentRec]>, req: &Req, states: &Mutex<States<AgentRec>>) {
     if req.param("adelta").as_deref() != Some("1") || !v.contains_key("agents") {
         return;
     }
@@ -151,38 +304,9 @@ fn cut_agents(v: &mut Map<String, Value>, now: Option<&[AgentVer]>, req: &Req, s
     let (Some(held), Some(now)) = (req.param("ahave"), now) else { return };
     let Some(base) = states.lock().expect("agent states lock").base(&held) else { return };
     let Some(Value::Array(agents)) = v.get("agents") else { return }; // fallback: an `agents` that is no list is sent as it is
-    let delta = agents_delta(&held, &base, now, agents);
+    let delta = if req.param("afields").as_deref() == Some("1") { field_changes(&held, &base, now, agents) } else { agents_delta(&held, &base, now, agents) };
     v.remove("agents");
     v.insert("agents_delta".into(), delta);
-}
-
-/// What `jobs` (whose versions are `now`, in its order) became since the list `base_ver` with the records `base`: `changed`,
-/// for each job with other values its id and those fields; `whole`, the records of the new jobs and of those that lost a field
-/// (a patch cannot say that, null being a value); and `order` as in [`agents_delta`].
-fn jobs_delta(base_ver: &str, base: &[JobVer], now: &[JobVer], jobs: &[Value]) -> Value {
-    let held: HashMap<&str, &JobVer> = base.iter().map(|j| (j.id.as_str(), j)).collect();
-    let (mut changed, mut whole) = (Vec::new(), Vec::new());
-    for (job, n) in jobs.iter().zip(now) {
-        let Some(old) = held.get(n.id.as_str()) else {
-            whole.push(job.clone());
-            continue;
-        };
-        let was: HashMap<&str, u64> = old.fields.iter().map(|(k, h)| (k.as_str(), *h)).collect();
-        if n.fields.iter().filter(|(k, _)| was.contains_key(k.as_str())).count() < was.len() {
-            whole.push(job.clone());
-            continue;
-        }
-        let mut patch: Map<String, Value> = n.fields.iter().filter(|(k, h)| was.get(k.as_str()) != Some(h)).map(|(k, _)| (k.clone(), job[k.as_str()].clone())).collect();
-        if !patch.is_empty() {
-            patch.insert("id".into(), json!(n.id));
-            changed.push(Value::Object(patch));
-        }
-    }
-    let mut delta = json!({"base": base_ver, "changed": changed, "whole": whole});
-    if !base.iter().map(|j| &j.id).eq(now.iter().map(|j| &j.id)) {
-        delta["order"] = json!(now.iter().map(|j| j.id.as_str()).collect::<Vec<_>>());
-    }
-    delta
 }
 
 /// In `v`, which holds every job, put `jobs_delta` in place of `jobs` for a client that asked for changes (`jdelta=1`) from a
@@ -195,7 +319,7 @@ fn cut_jobs(v: &mut Map<String, Value>, now: Option<&[JobVer]>, req: &Req, state
     let (Some(held), Some(now)) = (req.param("jhave"), now) else { return };
     let Some(base) = states.lock().expect("job states lock").base(&held) else { return };
     let Some(Value::Array(jobs)) = v.get("jobs") else { return }; // fallback: a `jobs` that is no list is sent as it is
-    let delta = jobs_delta(&held, &base, now, jobs);
+    let delta = field_changes(&held, &base, now, jobs);
     v.remove("jobs");
     v.insert("jobs_delta".into(), delta);
 }
@@ -207,8 +331,8 @@ struct Built {
     etag: String,
     static_key: String,
     slow_ver: String,
-    /// The versions of the records of `agents`, in its order; `None` without a list, or when they cannot be named.
-    agent_vers: Option<Arc<Vec<AgentVer>>>,
+    /// What is kept of the records of `agents`, in its order; `None` without a list, or when they cannot be named.
+    agent_vers: Option<Arc<Vec<AgentRec>>>,
     /// The same of `jobs`; `None` when they cannot be named.
     job_vers: Option<Arc<Vec<JobVer>>>,
     made: Instant,
@@ -231,7 +355,7 @@ pub struct StatusCache {
     posted: AtomicU64,
     builds: AtomicU64,
     refreshing: std::sync::atomic::AtomicBool,
-    agent_states: Mutex<States<AgentVer>>,
+    agent_states: Mutex<States<AgentRec>>,
     job_states: Mutex<States<JobVer>>,
 }
 
@@ -400,8 +524,9 @@ fn build(app: &Arc<App>, epoch: u64) -> Result<Built, Out> {
     let mut agent_vers = None;
     if let Some(list) = v.get("agents").and_then(Value::as_array) {
         let vers = list_vers(list);
-        agent_vers = vers.each.map(Arc::new);
-        let new = app.status.agent_states.lock().expect("agent states lock").remember(&vers.list, agent_vers.clone());
+        let mut states = app.status.agent_states.lock().expect("agent states lock");
+        agent_vers = vers.each.map(|each| Arc::new(agent_recs(each, list, states.newest())));
+        let new = states.remember(&vers.list, agent_vers.clone());
         if new && agent_vers.is_none() {
             eprintln!("job serve: status: a session with no id or two with one: agent list {} is only sent whole", vers.list);
         }
@@ -538,8 +663,9 @@ mod tests {
     fn polled(before: &[Value], now: &[Value], query: &str) -> (Map<String, Value>, String) {
         let states = Mutex::new(States::default());
         let (old, new) = (list_vers(before), list_vers(now));
-        let each = new.each.map(Arc::new);
-        states.lock().unwrap().remember(&old.list, old.each.map(Arc::new));
+        let held = old.each.map(|e| Arc::new(agent_recs(e, before, None)));
+        let each = new.each.map(|e| Arc::new(agent_recs(e, now, held.as_deref().map(Vec::as_slice))));
+        states.lock().unwrap().remember(&old.list, held);
         states.lock().unwrap().remember(&new.list, each.clone());
         let target = format!("/api/status?{}", query.replace("BASE", &old.list));
         let req = Req { method: "GET".into(), target, headers: vec![], body: vec![], content_length: None, peer: None };
@@ -635,13 +761,96 @@ mod tests {
 
     #[test]
     fn only_the_latest_states_are_kept() {
-        let mut s: States<AgentVer> = States::default();
+        let mut s: States<AgentRec> = States::default();
         for i in 0..=STATES {
             assert!(s.remember(&format!("v{i}"), Some(Arc::new(vec![]))));
         }
         assert!(!s.remember("v1", Some(Arc::new(vec![]))), "kept already");
         assert!(s.base("v0").is_none() && s.missed == 1);
         assert!(s.base("v1").is_some() && s.missed == 1);
+    }
+
+    /// What the page makes of `held` and a delta of fields (web/index.html `agentsAfter`, `spliced`).
+    fn fields_applied(held: &[Value], delta: &Value) -> Vec<Value> {
+        let find = |list: &Value, id: &Value| list.as_array().unwrap().iter().find(|a| a["id"] == *id).cloned();
+        let order: Vec<Value> = match delta.get("order") {
+            Some(o) => o.as_array().unwrap().clone(),
+            None => held.iter().map(|a| a["id"].clone()).collect(),
+        };
+        order
+            .iter()
+            .map(|id| {
+                find(&delta["whole"], id).unwrap_or_else(|| {
+                    let old = held.iter().find(|a| a["id"] == *id).expect("held or sent whole");
+                    let mut a = old.clone();
+                    if let Some(patch) = find(&delta["changed"], id) {
+                        a.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+                    }
+                    if let Some(cuts) = delta.get("splice").and_then(|s| s.get(id.as_str().unwrap())) {
+                        for (k, ops) in cuts.as_object().unwrap() {
+                            let was = old[k.as_str()].as_array().expect("a held list");
+                            let list: Vec<Value> = ops
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .flat_map(|op| match op.as_array() {
+                                    Some(run) => {
+                                        let (start, count) = (run[0].as_u64().unwrap() as usize, run[1].as_u64().unwrap() as usize);
+                                        was[start..start + count].to_vec()
+                                    }
+                                    None => op["add"].as_array().unwrap().clone(),
+                                })
+                                .collect();
+                            a[k.as_str()] = Value::Array(list);
+                        }
+                    }
+                    a
+                })
+            })
+            .collect()
+    }
+
+    /// One session's record with a list field.
+    fn worker(id: &str, x: u32, log: Value) -> Value {
+        json!({"id": id, "x": x, "log": log, "status_t": 1.0, "status_since": 5})
+    }
+
+    #[test]
+    fn the_field_changes_give_the_whole_list() {
+        let a = || worker("a", 1, json!([[1, 1]]));
+        let b = |x: u32, log: Value| worker("b", x, log);
+        let before = vec![a(), b(1, json!([10, 11, 12]))];
+        let cases: Vec<Vec<Value>> = vec![
+            before.clone(),
+            vec![a(), b(2, json!([10, 11, 12]))],                                             // one field
+            vec![a(), b(1, json!([10, 11, 12, 13]))],                                         // appended
+            vec![a(), b(1, json!([11, 12, 13]))],                                             // a sliding window
+            vec![a(), b(1, json!([10, 99, 12]))],                                             // changed in the middle
+            vec![a(), b(1, json!([]))],                                                       // emptied
+            vec![a(), b(1, Value::Null)],                                                     // no list any more
+            vec![a(), json!({"id": "b", "x": 1, "status_t": 1.0, "status_since": 5})],        // a removed field
+            vec![a()],                                                                        // a removed session
+            vec![a(), b(1, json!([10, 11, 12])), worker("c", 1, json!([]))],                  // a new session
+            vec![b(1, json!([10, 11, 12])), a()],                                             // reorder
+        ];
+        for now in cases {
+            let (v, base) = polled(&before, &now, "adelta=1&afields=1&ahave=BASE");
+            assert!(!v.contains_key("agents"), "{now:?}");
+            assert_eq!(v["agents_delta"]["base"], json!(base));
+            assert_eq!(fields_applied(&before, &v["agents_delta"]), now);
+        }
+        // the changed fields alone, and of a list the run it keeps and the new item
+        let (v, _) = polled(&before, &[a(), b(2, json!([11, 12, 13]))], "adelta=1&afields=1&ahave=BASE");
+        assert_eq!(v["agents_delta"]["changed"], json!([{"id": "b", "x": 2}]));
+        assert_eq!(v["agents_delta"]["splice"], json!({"b": {"log": [[1, 2], {"add": [13]}]}}));
+        // `projects` is sent when its names differ, not for their counts
+        let in_project = |n: u32| vec![json!({"id": "a", "projects": [{"name": "alpha", "n": n}]})];
+        let (v, _) = polled(&in_project(1), &in_project(2), "adelta=1&afields=1&ahave=BASE");
+        assert_eq!(v["agents_delta"]["changed"], json!([]));
+        assert!(v["agents_delta"].get("splice").is_none());
+        // a list that is not kept: the whole list
+        let (v, _) = polled(&before, &before, "adelta=1&afields=1&ahave=unknown00000");
+        assert_eq!(v["agents"], Value::Array(before.clone()));
     }
 
     /// One job's record as a test needs it.

@@ -8740,18 +8740,37 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   if ("serviceWorker" in navigator && (["localhost", "127.0.0.1"].includes(location.hostname) || location.hostname.endsWith(".ts.net")))
     navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch((e) => console.error("offline copy not set up", e));
   // ---------- data sources
-  // The agent list after an `agents_delta` answer: {base, changed: [whole records], order?: [ids]}. `held`: {ver, block}, the list
-  // the changes are from; `order` is there when the ids or their order differ, and a session it does not name has left. An
-  // unchanged record goes through `since`. A change that does not fit the held list throws: nothing of it is drawn.
+  // The agent list after an `agents_delta` answer: {base, changed, order?: [ids], whole?: [records], splice?: {id: {field: ops}}}.
+  // `held`: {ver, block}, the list the changes are from; `order` is there when the ids or their order differ, and a session it does
+  // not name has left. With `whole` (the answer to `afields=1`) `changed` holds ids with the fields that differ, `whole` the new
+  // sessions and those that lost a field, and `splice` the changed list fields (`spliced`). Without `whole` (a server that does not
+  // know `afields`) `changed` holds whole records. A held record goes through `since` (status_since is never sent as a change).
+  // A change that does not fit the held list throws: nothing of it is drawn.
   function agentsAfter(held, delta, since) {
     if (!held || held.ver !== delta.base) throw new Error(`agent changes are from list ${delta.base}, held: ${held ? held.ver : "none"}`);
-    const kept = new Map(held.block.map((a) => [a.id, a])), changed = new Map(delta.changed.map((a) => [a.id, a]));
+    const fields = !!delta.whole, byId = (list) => new Map(list.map((a) => [a.id, a]));
+    const kept = byId(held.block), changed = byId(delta.changed), whole = byId(delta.whole || []), cuts = delta.splice || {};
     const order = delta.order || held.block.map((a) => a.id), named = new Set(order);
-    for (const id of changed.keys()) if (!named.has(id)) throw new Error("agent changes name a session that is not in the list: " + id);
+    for (const id of [...changed.keys(), ...whole.keys(), ...Object.keys(cuts)]) if (!named.has(id)) throw new Error("agent changes name a session that is not in the list: " + id);
     return order.map((id) => {
-      if (changed.has(id)) return changed.get(id);
-      if (!kept.has(id)) throw new Error("agent changes name a session that is not held: " + id);
-      return since(kept.get(id));
+      if (whole.has(id)) return whole.get(id);
+      if (!fields && changed.has(id)) return changed.get(id);
+      const a = kept.get(id);
+      if (!a) throw new Error("agent changes name a session that is not held: " + id);
+      if (!changed.has(id) && !cuts[id]) return since(a);
+      const next = { ...a, ...changed.get(id) };
+      for (const [k, ops] of Object.entries(cuts[id] || {})) next[k] = spliced(a[k], ops);
+      return since(next);
+    });
+  }
+  // A list field after its changes: each op is a run [start, count] copied from the held list `old`, or {add: [items]}.
+  function spliced(old, ops) {
+    if (!Array.isArray(old)) throw new Error("agent changes splice a field that is not a held list");
+    return ops.flatMap((op) => {
+      if (!Array.isArray(op)) return op.add;
+      const [start, count] = op;
+      if (start + count > old.length) throw new Error(`agent changes copy ${start}+${count} of a held list of ${old.length}`);
+      return old.slice(start, start + count);
     });
   }
   // The job list after a `jobs_delta` answer: {base, changed: [{id, the fields that differ}], whole: [records], order?: [ids]}.
@@ -8787,7 +8806,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         if (ghKeep) qs.push(`ghave=${ghKeep.ver}`);  // the github block only comes when it changed
         if (pKeep) qs.push(`phave=${pKeep.ver}`);    // and the projects block
         if (pdKeep) qs.push(`pdv=${pdKeep.ver}`);    // and the project plans (correspondence.md)
-        if (aKeep) qs.push(`ahave=${aKeep.ver}`, "adelta=1");   // and of the agent list only what changed
+        if (aKeep) qs.push(`ahave=${aKeep.ver}`, "adelta=1", "afields=1");   // and of the agent list only what changed, field by field
         if (sKeep) qs.push(`shave=${sKeep.ver}`);    // and the slow parts (SLOW_KEYS in job.py)
         const q = qs.length ? "?" + qs.join("&") : "";
         let r, st;
@@ -8838,7 +8857,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         if (st.spec_projects) pKeep = { ver: st.spec_projects_ver, block: st.spec_projects };
         else if (st.spec_projects_ver && pKeep && pKeep.ver === st.spec_projects_ver) st.spec_projects = pKeep.block;
         else pKeep = null;
-        // The agent list comes only when it changed, then as the changed records alone (`agents_delta`). status_since grows every second and is not part of its version, so it is recomputed.
+        // The agent list comes only when it changed, then as what changed alone (`agents_delta`). status_since grows every second and is not part of its version, so it is recomputed.
         const sinceNow = (a) => ({ ...a, status_since: Math.max(0, Math.round(st.t - a.status_t)) });
         if (st.agents_delta) {
           // one that does not fit drops the held list, so the next poll asks for the whole one; the catch below logs it
