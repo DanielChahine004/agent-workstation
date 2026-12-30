@@ -344,6 +344,32 @@ mod tests {
     }
 
     #[test]
+    fn a_self_check_is_not_counted_as_use_of_the_asset_it_asks_for() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut b = [0u8; 512];
+            let n = s.read(&mut b).unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+            String::from_utf8_lossy(&b[..n]).into_owned()
+        });
+        assert!(probe(addr));
+        // what the self-check sent, as the server's counter receives it
+        let sent = t.join().unwrap();
+        let mut lines = sent.split("\r\n");
+        let mut first = lines.next().unwrap().split(' ');
+        let (method, target) = (first.next().unwrap().to_string(), first.next().unwrap().to_string());
+        let headers = lines.filter_map(|l| l.split_once(": ")).map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let req = crate::web::http::Req { method, target, headers, content_length: None, body: vec![], peer: None };
+        assert_eq!(req.target, "/manifest.webmanifest");
+        let dir = crate::core::testutil::scratch("health_uncounted");
+        let uses = crate::web::usecount::Uses::load_in(&dir, jiff::tz::TimeZone::UTC);
+        uses.request(&req, NOW);
+        assert_eq!(uses.flush_due(NOW), Ok(false), "no count changed");
+    }
+
+    #[test]
     fn the_last_automatic_nudge_is_read_from_the_log() {
         let d = crate::core::testutil::scratch("health_log");
         let lg = d.join("away-log.md");
