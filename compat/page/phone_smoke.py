@@ -10,6 +10,8 @@ The times are checked too, with the CPU slowed 4 times, against limits far above
 100 ms a frame, on a quiet machine): they catch a return of the old seconds-long stalls and do not flake on a loaded machine.
 - fetches: a load asks for map.js exactly once, and for no script or stylesheet twice (a preload under another address than the
   tag's downloads the file twice). A count too.
+- names: a status poll that changes no project's title writes nothing to it (each write restyles), and a changed title is
+  still refitted. A count too.
 - load: with the add-ons installed and their scripts run once the Map is visible, they do not restyle the whole page. A count too.
 
     phone_smoke.py --job JOB [--web DIR] [--apps DIR]
@@ -202,6 +204,43 @@ def restyles(br, pg: Page, act: Callable[[], None]) -> list[int]:
     return [c for c in counts if c > half]
 
 
+LONG = "A made-up project whose title is far too long to stay on one row of a phone"
+NAME_WRITES = """() => new Promise((done) => { let n = 0; const o = new MutationObserver((rs) => { n += rs.length; });
+  o.observe(document.querySelector('#plan-docs .plname'), { attributes: true }); setTimeout(() => { o.disconnect(); done(n); }, 4000); })"""
+
+
+def names(br, base: str, web: Path | None, want: Callable[[bool, str], None]) -> None:
+    """A project card's title is written only when it, or its width, changes."""
+    label = [LONG]
+    answered: list[int] = []
+
+    def with_project(route: Route) -> None:
+        r = route.fetch(headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"})   # a whole answer each poll, so each one redraws
+        body = r.json()
+        body["plan_docs"] = [{"name": "p0", "label": label[0]}]
+        answered.append(1)
+        route.fulfill(response=r, body=json.dumps(body))
+    ctx = br.new_context(viewport=VIEW, device_scale_factor=3, has_touch=True, is_mobile=True, service_workers="block")
+    pg = ctx.new_page()
+    pg.route("**/api/status*", with_project)
+    if web:
+        serve_web(pg, base, web)
+    pg.goto(base + "/", wait_until="load")
+    pg.evaluate("document.querySelector('.tab[data-go=activity]').click()")
+    pg.wait_for_function("(t) => { const e = document.querySelector('#plan-docs .plname'); return e && e.title === t && e.style.fontSize; }", arg=LONG, timeout=60000)
+    pg.wait_for_timeout(2000)
+    before = len(answered)
+    writes = pg.evaluate(NAME_WRITES)
+    polls = len(answered) - before
+    assert polls >= 2, f"names: {polls} status polls in 4 s: the count measures nothing"
+    want(not writes, f"names: {writes} writes to an unchanged project title over {polls} polls (at most 0)")
+    label[0] = "Short"
+    pg.wait_for_function("() => { const e = document.querySelector('#plan-docs .plname'); return e.title === 'Short' && !e.style.fontSize; }", timeout=30000)
+    want(True, "names: a changed title is refitted")
+    pg.unroute_all(behavior="ignoreErrors")
+    ctx.close()
+
+
 def taps(br, pg: Page, want: Callable[[bool, str], None]) -> None:
     """The tap budgets, on an agent's and a job's tile."""
     for sel in ("g.mn.sh-agent", "g.mn.sh-job"):
@@ -317,6 +356,7 @@ def main() -> None:
                 want(not errors, f"no JavaScript error: {errors}")
                 pg.unroute_all(behavior="ignoreErrors")
                 ctx.close()
+                names(br, base, a.web, want)
                 load(br, base, a.web, install(a.job, env, a.apps.resolve()), want)   # installed only now: the checks above run without add-ons
                 br.close()
         finally:

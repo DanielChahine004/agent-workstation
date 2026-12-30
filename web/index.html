@@ -7536,10 +7536,14 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   // A correspondence title stays on one row: shrink it to fit, down to 75% of its size, and past that the CSS cuts it with "…".
   // The full title is the tooltip. Runs on each redraw and, through nameFit, when the title is laid out or resized.
   function fitName(el) {
+    // redone only when the text or a width differs from what the last fit left: each poll rewrote title and style otherwise
+    const fitted = () => `${el.clientWidth} ${el.scrollWidth} ${el.textContent}`;
+    if (el._fitted === fitted()) return;
     el.title = el.textContent;
     el.style.fontSize = "";
     const w = el.clientWidth, need = el.scrollWidth;
     if (w > 0 && need > w) el.style.fontSize = `${Math.max(0.75, (w / need) * 0.97) * 1.05}rem`;   // 3% spare: widths are whole pixels
+    el._fitted = fitted();
   }
   // refit when a title is first laid out or its row changes width (its width comes from the row, not the text, so no feedback loop)
   const nameFit = new ResizeObserver((es) => es.forEach((e) => fitName(e.target)));
