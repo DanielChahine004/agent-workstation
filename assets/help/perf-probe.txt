@@ -1,7 +1,7 @@
 usage: job perf-probe [-h] [--days N] [--json]
 
 What the dashboard page measured of itself, per day and build: the visible minutes; per tab at rest the long-task and
-long-animation-frame milliseconds per visible second, the frame gaps of one 2 s burst a minute and the running CSS
+long-animation-frame milliseconds per visible second, the frame gaps of one 1 s burst every 5 minutes and the running CSS
 animations; per polled route the requests and bytes per visible minute and the durations. Numbers and fixed labels only,
 from perf_probe.jsonl in the state folder, which keeps 14 days and at most 5 MB.
 

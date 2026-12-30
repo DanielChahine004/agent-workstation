@@ -147,7 +147,7 @@ fn the_report_gives_the_rates_of_a_made_up_file() {
     assert!((m.loaf_ms_per_s.unwrap() - 160.0 / 80.0).abs() < 1e-9);
     assert!((m.blocking_ms_per_s.unwrap() - 50.0 / 80.0).abs() < 1e-9);
     assert_eq!(m.bursts, 2);
-    assert!((m.fps.unwrap() - 45.0).abs() < 1e-9); // (120 + 60) gaps in 2 bursts of 2 s
+    assert!((m.fps.unwrap() - 90.0).abs() < 1e-9); // (120 + 60) gaps in 2 bursts of 1 s
     assert!((m.frame_shares.unwrap()[0] - 90.0 / 180.0).abs() < 1e-9);
     assert!((m.animations.unwrap() - 8.0).abs() < 1e-9);
     let s = &g.polls["/api/status"];

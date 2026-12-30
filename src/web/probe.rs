@@ -32,7 +32,7 @@ const TRIM_TO: usize = 4_500_000;
 /// The longest a file goes without a look at the age of its lines.
 const TRIM_EVERY_S: f64 = 86_400.0;
 /// The length of one burst of animation frames (`BURST` in web/index.html).
-const BURST_S: f64 = 2.0;
+const BURST_S: f64 = 1.0;
 /// The tabs (`setTab` in web/index.html). compat/page/probe_smoke.py reads these three lists.
 pub const TABS: [&str; 6] = ["map", "activity", "apps", "storage", "setup", "versions"];
 /// The routes whose polls are told apart; every other `/api/` request is "other".
