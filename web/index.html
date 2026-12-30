@@ -4405,6 +4405,8 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     const n = (a.compactions || []).length;
     return n >= CMP_DUE ? `<span class="acmp due" title="${n} auto-compactions: due to be replaced by a fresh session">Replace (${n})</span>` : "";
   };
+  // A list sent slim (`slim=1`) lacks its heavy fields until the next answer: its cards say what they wait for.
+  const slimList = (ver) => String((window.__lastStatus || {})[ver] || "").endsWith("~s");
   function agentCard(a, T, liveJobs, openSet, picked) {
     const s = agentState(a), jp = a.job_progress;
     const ds = a.doing || (a.activity ? "Using " + tname(a.activity.tool) : "");
@@ -4459,6 +4461,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
         <div class="a-phone">${detail}</div>
         ${last && Array.isArray(last.plan_docs) && last.plan_docs.length ? `<button type="button" class="corrgo" data-corr="${esc(proj || "")}" data-cses="${esc(a.id)}">Correspondence</button>` : ""}
         ${a.last_text ? `<div><h4>Last said</h4><div class="atext md">${md(a.last_text)}</div></div>` : ""}
+        ${slimList("agents_ver") ? `<div class="hint">Loading recent steps…</div>` : ""}
         ${shotsHTML(a, T)}
         ${helpersHTML(a, T)}
         ${rec ? `<div><h4>Recent steps</h4><div class="alist">${rec}</div></div>` : ""}
@@ -7091,7 +7094,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         ${pendLine}
         <details data-id="${esc(j.id)}"${open.has(j.id) ? " open" : ""}>
           <summary>Details</summary>
-          <pre>${j.cmd == null ? "" : esc(j.cmd) + "\n\n"}cwd ${esc(j.cwd)}</pre>
+          <pre>${j.cmd != null ? esc(j.cmd) + "\n\n" : slimList("jobs_ver") ? "Loading the command…\n\n" : ""}cwd ${esc(j.cwd)}</pre>
           ${j.on_script ? `<details class="onscript" data-script="${esc(j.id)}"${openScripts.has(j.id) ? " open" : ""}><summary>What the tool ran on ${esc(j.on)}</summary><pre>${esc(j.on_script)}</pre></details>` : ""}
           <div style="margin-top:8px"><button type="button" data-log="${esc(j.id)}">${logs.has(j.id) ? "Reload log" : "Show last 200 log lines"}</button></div>
           ${logs.has(j.id) ? `<pre class="log" data-id="${esc(j.id)}">${esc(logs.get(j.id))}</pre>` : ""}
@@ -8993,6 +8996,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
           // live jobs first, then the ended ones, whichever way they came
           st.jobs = sentAll ? [...st.jobs.filter((j) => window.JOB_LIVE.includes(j.state)), ...st.jobs.filter((j) => !window.JOB_LIVE.includes(j.state))] : st.jobs.concat(keep.done);
           st.machine.disks = keep.disks;
+          // every job came, so the kept ended ones are renewed: the first ones may be slim
+          if (sentAll) keep.done = st.jobs.filter((j) => !window.JOB_LIVE.includes(j.state));
         } else if (st.static) {
           keep = { key: st.static, done: st.jobs.filter((j) => !window.JOB_LIVE.includes(j.state)), disks: st.machine.disks };
         }
