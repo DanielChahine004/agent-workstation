@@ -973,9 +973,14 @@ pub fn cmd_perf_probe(ctx: &Ctx, p: &Parsed) -> Res<i32> {
         }
     };
     let path = ctx.state.dir().join(probe::FILE);
-    let Some((lines, unreadable)) = probe::read(&path).map_err(|e| Fail::Msg(format!("job perf-probe: {e}")))? else {
-        return Err(Fail::Msg(format!("job perf-probe: no summary has arrived yet: there is no {} (an open dashboard page posts one a minute)", path.display())));
-    };
+    let found = probe::read(&path).map_err(|e| Fail::Msg(format!("job perf-probe: {e}")))?;
+    let none_yet = found.as_ref().is_none_or(|(lines, unreadable)| lines.is_empty() && *unreadable == 0);
+    if none_yet && !p.flag("json") {
+        println!("no summary has arrived yet in {} (an open dashboard page posts one a minute)", path.display());
+        return Ok(0);
+    }
+    // fallback: no file yet is an empty record, which the JSON answer shows as no groups
+    let (lines, unreadable) = found.unwrap_or_default();
     let groups = probe::report(&lines, from, &tz);
     if p.flag("json") {
         println!("{}", serde_json::json!({"unreadable_lines": unreadable, "groups": groups}));
