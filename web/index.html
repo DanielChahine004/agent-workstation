@@ -8807,7 +8807,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         if (pKeep) qs.push(`phave=${pKeep.ver}`);    // and the projects block
         if (pdKeep) qs.push(`pdv=${pdKeep.ver}`);    // and the project plans (correspondence.md)
         if (aKeep) qs.push(`ahave=${aKeep.ver}`, "adelta=1", "afields=1");   // and of the agent list only what changed, field by field
-        if (sKeep) qs.push(`shave=${sKeep.ver}`);    // and the slow parts (SLOW_KEYS in job.py)
+        if (sKeep) qs.push(`shave=${sKeep.ver}`, "vpnslow=1");   // and the slow parts (SLOW_KEYS in job.py), the VPN block with them
         const q = qs.length ? "?" + qs.join("&") : "";
         let r, st;
         const t0 = performance.now();

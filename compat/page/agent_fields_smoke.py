@@ -114,8 +114,10 @@ class Server(PlainServer):
         body["t"] = t = time.time()
         body["agents_ver"] = self.ver
         body.pop("agents", None)
-        body["slow_ver"], body["slow_keys"] = "0123456789ab" if self.stalled is None else "ba9876543210", ["vpn"]
-        if q.get("shave") != body["slow_ver"]:
+        asked = q.get("vpnslow") == "1"   # only a client that asks holds the VPN block with the slow parts
+        ver = "0123456789ab" if self.stalled is None else "ba9876543210"
+        body["slow_ver"], body["slow_keys"] = (ver + "v", ["vpn"]) if asked else (ver, [])
+        if not asked or q.get("shave") != body["slow_ver"]:
             body["vpn"] = self.vpn(t)
         held, kind = q.get("ahave"), "full"
         if held == self.ver:
@@ -237,7 +239,7 @@ def main() -> None:
                 want(any("status pull failed" in x for x in logged[lines:]), f"{what}: it is logged")
             pg.wait_for_timeout(2500)
             v = pg.evaluate("({t: window.__lastStatus.t, vpn: window.__lastStatus.vpn})")
-            want(s.seen[-1][0].get("shave") is not None and abs(v["vpn"]["up_s"] - (v["t"] - s.since)) <= 1,
+            want(s.seen[-1][0].get("vpnslow") == "1" and s.held_vpn and abs(v["vpn"]["up_s"] - (v["t"] - s.since)) <= 1,
                  f"the VPN block left out as held counts up_s from the answer's time: {v['vpn']['up_s']} after {v['t'] - s.since:.0f} s")
             pg.evaluate("location.hash = 'setup'")
             pg.wait_for_selector("#su-vpn", state="attached", timeout=30000)

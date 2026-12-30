@@ -31,6 +31,10 @@ const REFRESH_TICK: Duration = Duration::from_millis(100);
 /// Parts of the status that change rarely: the page sends the version it holds (`shave`) and gets them only when they differ.
 const SLOW_KEYS: [&str; 12] = ["replaced", "auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth", "questions", "analytics_history", "vpn"];
 
+/// The slow part a client has left out only when it asks (`vpnslow=1`): the page that asks works out what counts seconds in it
+/// itself. An older page, still cached, does not ask, and gets the VPN block in every answer.
+const ASKED_KEY: &str = "vpn";
+
 /// How many states of a list (agents, jobs) are kept to send changes from: a client that holds an older one gets the whole list.
 const STATES: usize = 64;
 
@@ -322,6 +326,25 @@ fn cut_jobs(v: &mut Map<String, Value>, now: Option<&[JobVer]>, req: &Req, state
     let delta = field_changes(&held, &base, now, jobs);
     v.remove("jobs");
     v.insert("jobs_delta".into(), delta);
+}
+
+/// In `v`, leave out the slow parts when the client names their version (`shave`). To a client that does not send `vpnslow=1`,
+/// [`ASKED_KEY`] is no slow part: `slow_keys` does not name it and it stays. To one that does, the version is another, so that a
+/// copy it holds from an answer without it (its first request has no query) is not taken to include it.
+fn cut_slow(v: &mut Map<String, Value>, slow_ver: &str, req: &Req) {
+    let asked = req.param("vpnslow").as_deref() == Some("1");
+    let ver = if asked { format!("{slow_ver}v") } else { slow_ver.to_string() };
+    if !asked {
+        v.get_mut("slow_keys").and_then(Value::as_array_mut).expect("a build has its slow keys").retain(|k| k != ASKED_KEY);
+    }
+    if req.param("shave").as_deref() == Some(ver.as_str()) {
+        for k in SLOW_KEYS {
+            if asked || k != ASKED_KEY {
+                v.remove(k);
+            }
+        }
+    }
+    v.insert("slow_ver".into(), json!(ver));
 }
 
 /// One build: the whole answer, and the versions of the parts a client may already hold.
@@ -626,11 +649,7 @@ fn answer(built: &Built, req: &Req, cache: &StatusCache) -> Out {
     }
     cut_agents(&mut v, built.agent_vers.as_ref().map(|a| a.as_slice()), req, &cache.agent_states);
     cut_jobs(&mut v, built.job_vers.as_ref().map(|j| j.as_slice()), req, &cache.job_states);
-    if holds("shave", Some(&built.slow_ver)) {
-        for k in SLOW_KEYS {
-            v.remove(k);
-        }
-    }
+    cut_slow(&mut v, &built.slow_ver, req);
     let mut out = Out::json(200, &Value::Object(v)).gz();
     if since == f64::INFINITY {
         out.body = replace_once(&out.body, b"\"history_since\":null", b"\"history_since\":Infinity");
@@ -773,6 +792,34 @@ mod tests {
         let nudge = |until: u32, t: u32| json!({"nudge": {"wait_until": until, "parked": [{"t": t}]}});
         assert_ne!(version(&nudge(700, 100)), version(&nudge(800, 100)));
         assert_ne!(version(&nudge(700, 100)), version(&nudge(700, 200)));
+    }
+
+    /// What `cut_slow` leaves of an answer with a VPN block, to the query `query`.
+    fn slow_cut(query: &str) -> Value {
+        let mut v = json!({"away": 1, "vpn": {"state": "up"}, "slow_keys": ["away", "vpn"], "slow_ver": "abc"}).as_object().expect("an object").clone();
+        let req = Req { method: "GET".into(), target: format!("/api/status?{query}"), headers: vec![], body: vec![], content_length: None, peer: None };
+        cut_slow(&mut v, "abc", &req);
+        Value::Object(v)
+    }
+
+    #[test]
+    fn the_vpn_block_is_left_out_only_to_a_client_that_asks() {
+        let vpn = json!({"state": "up"});
+        // an older page: the VPN block in every answer, and not named among the slow parts it keeps
+        for query in ["", "shave=abc", "shave=abc&vpnslow=0"] {
+            let got = slow_cut(query);
+            assert_eq!(got["vpn"], vpn, "{query}");
+            assert_eq!((got["slow_keys"].clone(), got["slow_ver"].clone()), (json!(["away"]), json!("abc")), "{query}");
+        }
+        assert_eq!(slow_cut("shave=abc").get("away"), None);
+        // a client that asks, holding the version of an answer that was to no such client: all again, the VPN named
+        let got = slow_cut("shave=abc&vpnslow=1");
+        assert_eq!((got["away"].clone(), got["vpn"].clone()), (json!(1), vpn));
+        assert_eq!((got["slow_keys"].clone(), got["slow_ver"].clone()), (json!(["away", "vpn"]), json!("abcv")));
+        // and then holding that one: left out
+        let got = slow_cut("shave=abcv&vpnslow=1");
+        assert_eq!((got.get("away"), got.get("vpn")), (None, None));
+        assert_eq!(got["slow_keys"], json!(["away", "vpn"]));
     }
 
     #[test]
