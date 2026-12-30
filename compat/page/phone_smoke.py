@@ -6,6 +6,8 @@ measured (7 agents, 5 running jobs) at 390 px with touch:
 - tap: a tap on a tile shows its sheet without restyling the whole page over and over, and without asking the browser for the
   animations of one redrawn part after another. Both are counts, so a loaded machine does not move them.
 - swipe: the swipe back onto the Map, likewise.
+- land: a tap on the Map tab does not ask the Map's cards for their animations one by one (each such call reads every animation
+  of the page, and at that moment every card still counts as off screen: the tab froze for a quarter second). A count.
 The times are checked too, with the CPU slowed 4 times, against limits far above the budgets of the spec (200 ms to paint,
 100 ms a frame, on a quiet machine): they catch a return of the old seconds-long stalls and do not flake on a loaded machine.
 - fetches: a load asks for map.js exactly once, and for no script or stylesheet twice (a preload under another address than the
@@ -84,9 +86,11 @@ def framed(base: str, web: Path) -> Callable[[Route], None]:
 # Before the page's scripts: count the getAnimations calls outside the Map, and time each tap to the frame painted after it.
 COUNTERS = """
 (() => {
-  window.__asked = 0;
+  window.__asked = 0; window.__cards = 0;
   const real = Element.prototype.getAnimations;
-  Element.prototype.getAnimations = function (o) { if (!this.closest('#sec-map')) window.__asked++; return real.call(this, o); };
+  Element.prototype.getAnimations = function (o) {
+    if (!this.closest('#sec-map')) window.__asked++; else if (this.matches('.mn, .mws')) window.__cards++;
+    return real.call(this, o); };
   window.__paint = [];
   document.addEventListener('click', () => { const t = performance.now(); requestAnimationFrame(() => setTimeout(() => __paint.push(performance.now() - t), 0)); }, true);
   // Frames are counted only around a gesture: a requestAnimationFrame loop at rest makes the browser restyle every running
@@ -100,6 +104,7 @@ COUNTERS = """
 """
 WHOLE_MAX = 2       # style recalculations of over half the page, per tap or swipe (before the fix: a dozen or more a tap)
 ASKED_MAX = 4       # getAnimations calls outside the Map per tap (before: over a dozen)
+CARDS_MAX = 2       # per-card getAnimations calls for one tab change onto the Map (before the fix: one per card, twice)
 PAINT_MAX_MS = 2000
 GAP_MAX_MS = 700
 
@@ -307,6 +312,21 @@ def swipes(br, cdp, pg: Page, want: Callable[[bool, str], None]) -> None:
     want(gap <= GAP_MAX_MS, f"swipe onto the Map: longest frame {round(gap)} ms (at most {GAP_MAX_MS})")
 
 
+def land(pg: Page, want: Callable[[bool, str], None]) -> None:
+    """A tap on the Map tab from Activity: the Map's cards are not asked for their animations one at a time."""
+    tab = lambda t: pg.locator(f".tab[data-go={t}]").tap()
+    tab("activity")
+    pg.wait_for_function("document.getElementById('sec-map').hidden")
+    pg.wait_for_timeout(1200)
+    pg.evaluate("window.__cards = 0")
+    tab("map")
+    pg.wait_for_timeout(1500)
+    n, asked, paused = pg.evaluate("""[document.querySelectorAll('#sec-map .mn, #sec-map .mws').length, window.__cards,
+        document.getAnimations().filter((a) => a.playState === 'running' && a.effect.target.closest('#sec-map')).length]""")
+    assert n > 2 * CARDS_MAX and paused, f"land: {n} Map cards and {paused} running animations: the count measures nothing"
+    want(asked <= CARDS_MAX, f"tap onto the Map: {asked} per-card getAnimations calls over {n} cards (at most {CARDS_MAX})")
+
+
 def fonts(pg: Page, seen: list[str], want: Callable[[bool, str], None]) -> None:
     """A tap on an agent's and a job's tile asks for no font the page had not."""
     for sel in ("g.mn.sh-agent", "g.mn.sh-job"):
@@ -380,6 +400,7 @@ def main() -> None:
                 cdp.send("Emulation.setCPUThrottlingRate", {"rate": 4})
                 taps(br, pg, want)
                 swipes(br, cdp, pg, want)
+                land(pg, want)
                 want(not errors, f"no JavaScript error: {errors}")
                 pg.unroute_all(behavior="ignoreErrors")
                 ctx.close()

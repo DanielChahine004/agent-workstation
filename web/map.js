@@ -1828,7 +1828,7 @@
   let gesture = false, covered = false, later = false, allPaused = false;   // allPaused: every animation is paused already
   const DNONE = ".mws .cv, .mws .turn", GATE_ANIM = /^mw[sc]-(v[A-Z]|fq\d|cf\d)/;
   const hid = new Map();   // part -> "d" (display: none) or "o" (opacity 0 right now): what its animations hide
-  let gates = [], offAnims = new Set(), gTimer = 0;
+  let gates = [], gTimer = 0;
   const resume = (a) => {
     try { if (a.effect.getComputedTiming().iterations === Infinity) { a.startTime = 0; return; } } catch (e) { /* play below */ }
     a.play();
@@ -1887,12 +1887,19 @@
     }
     gates = [...byEl.values()].filter((g) => g.used);
   }
+  // Is the animation's target inside a part scrolled out of view? Read from the one list of animations, not asked part by part:
+  // each getAnimations call reads every animation of the page, so one per off-screen card cost ~100 ms per showing of the Map.
+  function inOff(a) {
+    if (!offEls.size) return false;
+    for (let n = a.effect && a.effect.target; n && n !== svg; n = n.parentNode) if (offEls.has(n)) return true;
+    return false;
+  }
   function applyAnims(list, all) {
     // read every state first, then change: reading a CSS animation's playState after a pause() re-styles the page each time
     const pause = [], play = [];
     for (const a of list) {
       if (!("animationName" in a)) continue;   // CSS transitions (fade in / out) carry on
-      const s = a.playState, want = all || offAnims.has(a) || inHidden(a);
+      const s = a.playState, want = all || inOff(a) || inHidden(a);
       if (want && s === "running") pause.push(a); else if (!want && s === "paused") play.push(a);
     }
     for (const a of pause) a.pause();
@@ -1926,8 +1933,6 @@
     allPaused = all;
     clearTimeout(gTimer); gTimer = 0;
     try {
-      offAnims = new Set();
-      for (const e of offEls) for (const a of e.getAnimations({ subtree: true })) offAnims.add(a);
       const list = svg.getAnimations({ subtree: true });
       if (!all) readGates(list);
       applyAnims(list, all);
