@@ -94,7 +94,7 @@ fn server(name: &str) -> (common::Tmp, Server) {
     (tmp, Server { child, port, dir })
 }
 
-/// The body of `GET target`; `gzip` asks for it compressed (then only its length means something).
+/// The body of `GET target`; `gzip` asks for it compressed (then only its length on the wire means something).
 fn get(s: &Server, target: &str, gzip: bool) -> Vec<u8> {
     let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
     let enc = if gzip { "Accept-Encoding: gzip\r\n" } else { "" };
@@ -104,8 +104,14 @@ fn get(s: &Server, target: &str, gzip: bool) -> Vec<u8> {
     let at = raw.windows(4).position(|w| w == b"\r\n\r\n").expect("a header end");
     let head = String::from_utf8_lossy(&raw[..at]).to_lowercase();
     assert!(head.starts_with("http/1.1 200"), "{head}");
-    assert_eq!(head.contains("content-encoding: gzip"), gzip, "{head}");
-    raw[at + 4..].to_vec()
+    let zipped = head.contains("content-encoding: gzip");
+    let body = raw[at + 4..].to_vec();
+    assert!(gzip || !zipped, "compressed though not asked: {head}");
+    // the server compresses a text answer only when it is over 1 KiB, and a quiet poll on a small machine is under that
+    if gzip && !zipped {
+        assert!(body.len() <= 1024, "{} bytes came plain though gzip was asked: {head}", body.len());
+    }
+    body
 }
 
 fn status(s: &Server, target: &str) -> Value {
@@ -156,6 +162,15 @@ fn resent(s: &Server, full: &Value, what: &str) -> Value {
         std::thread::sleep(Duration::from_millis(500));
     }
     panic!("the slow parts were never sent again after {what}");
+}
+
+/// A quiet poll was 1007 bytes on a macOS runner, so it came plain although gzip was asked; here a small answer of this size.
+#[test]
+fn an_answer_too_small_to_compress_is_read_when_gzip_is_asked() {
+    let (_t, s) = server("small");
+    let body = get(&s, "/api/chat", true);
+    assert!(body.len() <= 1024, "not a small answer: {} bytes", body.len());
+    serde_json::from_slice::<Value>(&body).expect("plain JSON");
 }
 
 /// A slow key, a path inside the answer that the change moves, and the change to the made-up state.
