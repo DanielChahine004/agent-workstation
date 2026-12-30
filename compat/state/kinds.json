@@ -331,13 +331,13 @@
  },
  {
   "kind": "mem-series",
-  "pattern": "memseries/<id>.json",
-  "format": "json",
+  "pattern": "memseries/<id>.jsonl",
+  "format": "jsonl",
   "status": "outside-scope",
   "writer": "src/run/memlog.rs, from the memory guard's reading",
   "reader": "a replay of admission rules",
   "schema": null,
-  "about": "Held memory of one job over time {gap_s, points}.",
+  "about": "Held memory of one job over time: {gap_s}, then one [t, bytes] a line.",
   "mode": null
  },
  {

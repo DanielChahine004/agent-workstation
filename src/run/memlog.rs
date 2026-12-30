@@ -13,7 +13,7 @@ use crate::core::state::{self, all_jobs, write_atomic, FileLock, Mode, State};
 use crate::core::{fallback, when};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::io::{BufRead, Read, Seek, SeekFrom};
+use std::io::{BufRead, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -376,11 +376,22 @@ impl Default for Series {
     }
 }
 
+/// What [`Series::push`] did, which says what [`save_series`] has to write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pushed {
+    /// Not due: nothing changed.
+    No,
+    /// One point more at the end.
+    Added,
+    /// The list was thinned, or is new: the whole of it has to be written.
+    Whole,
+}
+
 impl Series {
-    /// Take the reading `held` of time `t` if it is due; true if it was taken.
-    pub fn push(&mut self, t: f64, held: HeldBytes) -> bool {
+    /// Take the reading `held` of time `t` if it is due.
+    pub fn push(&mut self, t: f64, held: HeldBytes) -> Pushed {
         if self.points.last().is_some_and(|p| t - p.0 < self.gap_s) {
-            return false;
+            return Pushed::No;
         }
         self.points.push((tenth(t), held));
         if self.points.len() > MAX_POINTS {
@@ -394,20 +405,38 @@ impl Series {
                 keep
             });
             self.gap_s *= 2.0;
+            return Pushed::Whole;
         }
-        true
+        if self.points.len() == 1 {
+            Pushed::Whole
+        } else {
+            Pushed::Added
+        }
     }
 }
 
 pub fn series_path(dir: &Path, id: &str) -> PathBuf {
-    dir.join(SERIES_DIR).join(format!("{id}.json"))
+    dir.join(SERIES_DIR).join(format!("{id}.jsonl"))
+}
+
+/// The first line of a series file; each further line is one `[t, bytes]` point.
+#[derive(Serialize, Deserialize)]
+struct SeriesHead {
+    gap_s: f64,
+}
+
+fn parse_series(text: &str) -> Result<Series, String> {
+    let mut lines = text.lines();
+    let head: SeriesHead = serde_json::from_str(lines.next().ok_or("an empty file")?).map_err(|e| e.to_string())?;
+    let points = lines.map(serde_json::from_str).collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+    Ok(Series { gap_s: head.gap_s, points })
 }
 
 /// The series kept for job `id`, an empty one when there is none. One that cannot be read is said and counted, and started anew.
 pub fn load_series(dir: &Path, id: &str) -> Series {
     let path = series_path(dir, id);
-    let read = match std::fs::read(&path) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| e.to_string()),
+    let read = match std::fs::read_to_string(&path) {
+        Ok(text) => parse_series(&text),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Series::default(),
         Err(e) => Err(e.to_string()),
     };
@@ -418,10 +447,25 @@ pub fn load_series(dir: &Path, id: &str) -> Series {
     })
 }
 
-pub fn save_series(dir: &Path, id: &str, series: &Series) -> Result<(), String> {
-    state::create_dir_all(&dir.join(SERIES_DIR)).map_err(|e| e.to_string())?;
-    let text = serde_json::to_vec(series).map_err(|e| e.to_string())?;
-    write_atomic(&series_path(dir, id), &text, Mode::Default).map_err(|e| e.to_string())
+/// Write what `pushed` changed: one appended line, or the whole file in place of the old one.
+pub fn save_series(dir: &Path, id: &str, series: &Series, pushed: Pushed) -> Result<(), String> {
+    let path = series_path(dir, id);
+    let line = |v: &(f64, HeldBytes)| serde_json::to_string(v).map(|s| s + "\n").map_err(|e| e.to_string());
+    match (pushed, series.points.last()) {
+        (Pushed::Added, Some(last)) => {
+            let text = line(last)?;
+            state::open_append(&path).map_err(|e| e.to_string())?.write_all(text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+        }
+        (Pushed::Whole, _) => {
+            state::create_dir_all(&dir.join(SERIES_DIR)).map_err(|e| e.to_string())?;
+            let mut text = serde_json::to_string(&SeriesHead { gap_s: series.gap_s }).map_err(|e| e.to_string())? + "\n";
+            for p in &series.points {
+                text += &line(p)?;
+            }
+            write_atomic(&path, text.as_bytes(), Mode::Default).map_err(|e| e.to_string())
+        }
+        (Pushed::No, _) | (Pushed::Added, None) => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -547,12 +591,15 @@ mod tests {
 
     #[test]
     fn a_series_of_a_day_stays_within_360_points_and_keeps_first_last_and_peak() {
+        let dir = scratch("memlog_series");
         let mut s = Series::default();
         let mut taken = Vec::new();
         // one reading a second for 24 h, the peak early in the second hour
         for i in 0..86_400u64 {
             let held = HeldBytes(if i == 4000 { 9 * G } else { G + i });
-            if s.push(1_000_000.0 + i as f64, held) {
+            let pushed = s.push(1_000_000.0 + i as f64, held);
+            if pushed != Pushed::No {
+                save_series(&dir, "x", &s, pushed).unwrap();
                 taken.push((1_000_000.0 + i as f64, held));
                 assert!(s.points.len() <= MAX_POINTS);
                 assert_eq!(s.points.first(), taken.first());
@@ -564,6 +611,7 @@ mod tests {
         assert!(s.points.iter().any(|p| p.1 == HeldBytes(9 * G)));
         assert!(s.points.len() >= 150 && s.points.len() <= 360, "{}", s.points.len());
         assert!(s.points.windows(2).all(|w| w[1].0 - w[0].0 >= GAP_S));
+        assert_eq!(load_series(&dir, "x"), s, "appends and rewrites leave the file as the list");
     }
 
     #[test]

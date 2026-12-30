@@ -450,11 +450,17 @@ impl Guard {
 
     /// The poll's own reading of a job's memory, kept at a lower rate (`memlog::Series`).
     fn keep_series(&mut self, state: &State, id: &str, now: f64, held: HeldBytes) {
-        let series = self.series.entry(id.to_string()).or_insert_with(|| memlog::load_series(state.dir(), id));
-        if series.push(now, held) {
-            if let Err(e) = memlog::save_series(state.dir(), id, series) {
-                fallback::used_once(id, "held-memory series", e, "a series with points missing");
-            }
+        // nothing is built on a poll whose reading is not due: this runs for every job every second
+        if !self.series.contains_key(id) {
+            self.series.insert(id.to_string(), memlog::load_series(state.dir(), id));
+        }
+        let Some(series) = self.series.get_mut(id) else { return };
+        let pushed = series.push(now, held);
+        if pushed == memlog::Pushed::No {
+            return;
+        }
+        if let Err(e) = memlog::save_series(state.dir(), id, series, pushed) {
+            fallback::used_once(id, "held-memory series", e, "a series with points missing");
         }
     }
 

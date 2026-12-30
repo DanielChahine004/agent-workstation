@@ -50,7 +50,7 @@ Each project's `correspondence.md` and `plan/`; `apps.json`; approval packets an
 | refusals | `refusals.jsonl` | jsonl | outside-scope | live job.py after Python main 5223754 (uncommitted work in ~/opt/jobs when 6b was done): one line per refused `job run` | that code | none |
 | mem-log | `mem_log.jsonl` | jsonl | outside-scope | src/run/memlog.rs (Rust only): one line per admission decision and per memory kill | `job mem-log` | none |
 | mem-log-lock | `mem_log.lock` | lock | outside-scope | src/run/memlog.rs (flock) | same | none |
-| mem-series | `memseries/<id>.json` | json | outside-scope | src/run/memlog.rs, from the memory guard's reading | a replay of admission rules | none |
+| mem-series | `memseries/<id>.jsonl` | jsonl | outside-scope | src/run/memlog.rs, from the memory guard's reading | a replay of admission rules | none |
 | cluster-live | `cluster_live.json` | json | outside-scope | tools/cluster_status.py (the cluster status page) | that page | none |
 | doc-views | `doc_views/*` | binary | outside-scope | tools/cluster_status.py via job.note_doc_view (pictures and pages the page shows) | that page | none |
 | reviewer-seen | `.reviewer_seen` | text | outside-scope | a review tool outside job.py/connector.py (one job id per line) | that tool | none |
@@ -130,7 +130,7 @@ Each project's `correspondence.md` and `plan/`; `apps.json`; approval packets an
 - **refusals**: Refused runs {t, how, project, id, why}.
 - **mem-log**: Sizes, job ids and times {kind, t, id, ...}; 30 days, 5 MB.
 - **mem-log-lock**: Empty lock file.
-- **mem-series**: Held memory of one job over time {gap_s, points}.
+- **mem-series**: Held memory of one job over time: {gap_s}, then one [t, bytes] a line.
 - **cluster-live**: Live samples for the cluster status page.
 - **doc-views**: Rendered views of project documents.
 - **reviewer-seen**: Job ids already shown to a reviewer.
