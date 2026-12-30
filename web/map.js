@@ -461,7 +461,11 @@
     `#sec-map .mws .flap { fill: var(--panel); stroke: var(--muted); stroke-width: .6; } #sec-map .mws .flog { fill: var(--muted); stroke: none; }`,
     `@media (prefers-reduced-motion: no-preference) {`,
     `  #sec-map .mws .cfa { animation-duration: ${CP}s; animation-iteration-count: infinite; animation-delay: var(--dl2, 0s); animation-timing-function: ease-in-out; } #sec-map .mws .cf { animation-timing-function: step-end; }`,
-    ...Object.keys(CK).map((k) => `  #sec-map .mws .${k} { animation-name: mwc-${k}; }`), `}`,
+    ...Object.keys(CK).map((k) => `  #sec-map .mws .${k} { animation-name: mwc-${k}; }`),
+    // No animation on a part that is not displayed (the job-side body of a figure in a card; every card scene but the shown one):
+    // Chromium still makes one for each SVG element under a display: none group, and the Map's first style calculation pays for it.
+    `  #sec-map .mws.incard .turn, #sec-map .mws.incard .turn *, #sec-map .mws:not(.incard) .cv *,`,
+    `  #sec-map .mws:not(.st-idle) .cvI *, #sec-map .mws:not(.st-done) .cvD *, #sec-map .mws:not(.st-work) .cvW *, #sec-map .mws:not(.st-compact) .cvC *, #sec-map .mws:not(.st-think) .cvT *, #sec-map .mws:not(.st-needs) .cvN * { animation-name: none; }`, `}`,
     ...Object.entries(CK).map(([nm, pts]) => `@keyframes mwc-${nm} {${kfs(nm, pts, CP)}}`),
     ...Object.entries(FIGK).map(([nm, pts]) => `@keyframes mws-${nm} {${kfs(nm, pts, FIGP)}}`),
   ].join("\n");

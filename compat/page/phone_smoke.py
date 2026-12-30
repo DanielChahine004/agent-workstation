@@ -14,6 +14,8 @@ The times are checked too, with the CPU slowed 4 times, against limits far above
 100 ms a frame, on a quiet machine): they catch a return of the old seconds-long stalls and do not flake on a loaded machine.
 - fetches: a load asks for map.js exactly once, and for no script or stylesheet twice (a preload under another address than the
   tag's downloads the file twice). A count too.
+- unshown: no CSS animation sits on a Map part that is not displayed (display: none). Chromium still makes an animation for every
+  SVG element under such a group, and each one is paid for at the Map's first style calculation. A count.
 - names: a status poll that changes no project's title writes nothing to it (each write restyles), and a changed title is
   still refitted. A count too.
 - load: with the add-ons installed and their scripts run once the Map is visible, they do not restyle the whole page. A count too.
@@ -291,6 +293,17 @@ def taps(br, pg: Page, want: Callable[[bool, str], None]) -> None:
         close(pg)
 
 
+def unshown(pg: Page, want: Callable[[bool, str], None]) -> None:
+    """No CSS animation on a part of the Map that is not displayed (a figure in a card has its job-side body hidden, and each
+    figure has every card scene but one hidden)."""
+    figs, total, hidden = pg.evaluate("""() => {
+        const anims = document.getElementById('sec-map').getAnimations({ subtree: true }).filter((a) => a.animationName);
+        const none = (e) => { for (let n = e; n && n.id !== 'sec-map'; n = n.parentElement) if (getComputedStyle(n).display === 'none') return true; return false; };
+        return [document.querySelectorAll('#sec-map .mws.incard').length, anims.length, anims.filter((a) => none(a.effect.target)).length]; }""")
+    assert figs and total, f"unshown: the made-up Map has {figs} figures in cards and {total} CSS animations, so the check says nothing"
+    want(not hidden, f"unshown: {hidden} of the Map's {total} CSS animations are on parts not displayed (at most 0)")
+
+
 def swipe(cdp, pg: Page, dx: int) -> None:
     """One finger across the Map's middle, `dx` pixels."""
     x = 300 if dx < 0 else 90
@@ -437,6 +450,7 @@ def main() -> None:
                 print(f"made-up state: {pg.evaluate('document.querySelectorAll(\"*\").length')} elements")
                 fetched_once(pg, seen, "fetches", want)
                 fonts(pg, seen, want)
+                unshown(pg, want)
                 cdp.send("Emulation.setCPUThrottlingRate", {"rate": 4})
                 taps(br, pg, want)
                 swipes(br, cdp, pg, want)
