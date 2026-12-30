@@ -1,7 +1,7 @@
 //! Machine-wide readings: boot id, CPU count, memory (`/proc` on Linux; `sysctl` and `vm_stat` on macOS).
 
 use crate::core::config::real_env;
-use crate::core::units::{HostReserve, SliceQuota};
+use crate::core::units::{CpuPct, HostReserve};
 use crate::core::{fallback, Error, Result};
 use std::collections::HashMap;
 
@@ -81,16 +81,19 @@ pub fn jobs_quota_pct(threads: u32) -> u64 {
     u64::from(threads) * 100
 }
 
-/// Why the running jobs slice and the thread budget disagree; None when they agree or the back-end has no slice.
-pub fn quota_mismatch(slice: SliceQuota, ncpu: u32, reserve: u32, host: HostReserve) -> Option<String> {
-    let allows = match slice {
-        SliceQuota::NoSlice => return None,
-        SliceQuota::Unlimited => jobs_quota_pct(ncpu),
-        SliceQuota::Percent(p) => p,
-    };
+/// Why the quota of the jobs slice `slice` and the thread budget disagree, and what to do; None when they agree.
+pub fn quota_mismatch(slice: &str, quota: CpuPct, ncpu: u32, reserve: u32, host: HostReserve) -> Option<String> {
     let threads = thread_budget(ncpu, reserve, host);
-    let want = jobs_quota_pct(threads);
-    (allows != want).then(|| format!("jobs.slice allows {allows}% CPU, jobs are sized for {threads} threads ({want}%): set CPUQuota={want}% in jobs.slice, then `systemctl --user daemon-reload`"))
+    let (CpuPct(allows), want) = (quota, jobs_quota_pct(threads));
+    let (word, fix) = match allows.cmp(&want) {
+        std::cmp::Ordering::Equal => return None,
+        std::cmp::Ordering::Greater => ("more", format!("the threads to stay free are not protected: set CPUQuota={want}% in {slice}, then `systemctl --user daemon-reload`")),
+        std::cmp::Ordering::Less => (
+            "less",
+            format!("jobs get more threads than the slice can run: to keep that quota set host_reserve_threads = {} in config.toml; to drop it set CPUQuota={want}% in {slice}, then `systemctl --user daemon-reload`", u64::from(ncpu).saturating_sub(allows / 100)),
+        ),
+    };
+    Some(format!("{slice} allows {allows}% CPU, {word} than the {want}% jobs are sized for ({threads} threads); {fix}"))
 }
 
 /// [`thread_budget`], naming the clamp: a reserve that leaves no thread of the machine gives 1, a fallback logged and counted

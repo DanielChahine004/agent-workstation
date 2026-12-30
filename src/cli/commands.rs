@@ -275,7 +275,8 @@ pub fn cmd_top(ctx: &Ctx) -> Res<i32> {
     );
     match ctx.be()?.jobs_quota() {
         Ok(q) => {
-            if let Some(cause) = platform::quota_mismatch(q, m.ncpu as u32, ctx.cfg.reserve_threads, ctx.cfg.host_reserve) {
+            let slice = super::status::jobs_slice_name(ctx);
+            if let Some(cause) = q.and_then(|q| platform::quota_mismatch(slice, q, m.ncpu as u32, ctx.cfg.reserve_threads, ctx.cfg.host_reserve)) {
                 // fallback: the slice and the thread budget disagree: the system's quota stays in force
                 crate::core::fallback::used("jobs slice CPU quota", cause, "the slice's quota as it is");
             }

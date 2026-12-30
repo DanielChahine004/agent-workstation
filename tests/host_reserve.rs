@@ -192,15 +192,16 @@ fn a_server_on_port_0_scans_the_made_up_du_root_it_is_given() {
     assert!(calls.lines().all(|l| l.ends_with(&small)), "{calls}");
 }
 
-/// `job top` on a systemd machine whose `jobs.slice` allows `quota` (as `systemctl show` words it). The stand-in `systemctl`
-/// is first on PATH and no user manager is reachable, so no real unit is read or touched.
+/// `job top` of a test run (`JOBRS_TEST_UNITS`) on a systemd machine whose live `jobs.slice` allows `live` and whose test slice
+/// `jobrs.slice` allows `test` (as `systemctl show` words it). The stand-in `systemctl` is first on PATH and no user manager is
+/// reachable, so no real unit is read or touched.
 #[cfg(target_os = "linux")]
-fn top_with_slice(name: &str, quota: &str) -> String {
+fn top_with_slices(name: &str, live: &str, test: &str) -> String {
     let dir = common::tmp(format!("host_reserve/{name}"));
     for d in ["bin", "state", "run"] {
         std::fs::create_dir_all(dir.join(d)).unwrap();
     }
-    let body = format!("#!/bin/sh\ncase \"$*\" in\n*CPUQuotaPerSecUSec*) echo 'CPUQuotaPerSecUSec={quota}' ;;\n*-.slice*) echo / ;;\nesac\n");
+    let body = format!("#!/bin/sh\ncase \"$*\" in\n*'show jobs.slice'*CPUQuotaPerSecUSec*) echo 'CPUQuotaPerSecUSec={live}' ;;\n*'show jobrs.slice'*CPUQuotaPerSecUSec*) echo 'CPUQuotaPerSecUSec={test}' ;;\n*-.slice*) echo / ;;\nesac\n");
     job::core::exe::write_exe(&dir.join("bin/systemctl"), body, 0o755).unwrap();
     let o = common::job(&dir)
         .arg("top")
@@ -208,7 +209,7 @@ fn top_with_slice(name: &str, quota: &str) -> String {
         .env("PATH", format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap()))
         .env("XDG_RUNTIME_DIR", dir.join("run"))
         .env_remove("DBUS_SESSION_BUS_ADDRESS")
-        .env_remove("JOBRS_TEST_UNITS")
+        .env("JOBRS_TEST_UNITS", "1")
         .env("JOBS_STATE", dir.join("state"))
         .env("JOB_BACKEND", "systemd")
         .env("JOB_RESERVE", "2")
@@ -220,15 +221,28 @@ fn top_with_slice(name: &str, quota: &str) -> String {
     text(&o)
 }
 
-/// 24 threads with 4 kept: jobs are sized from 20, so the slice should allow 2000%.
+/// The slice checked is the one the run's own environment names: a test run says nothing about the live `jobs.slice`.
+#[cfg(target_os = "linux")]
+#[test]
+fn job_top_reads_only_the_slice_its_environment_names() {
+    for test in ["infinity", "20s"] {
+        let out = top_with_slices("quota_live_differs", "22s", test);
+        assert!(!out.contains("jobs slice CPU quota"), "{out}");
+    }
+}
+
+/// 24 threads with 4 kept: jobs are sized from 20, so the slice should allow 2000%. A slice allowing more leaves the kept
+/// threads unprotected and is to be lowered; one allowing less was made smaller than the plan, so the plan is to follow it
+/// (24 - 18 = 6 threads kept).
 #[cfg(target_os = "linux")]
 #[test]
 fn job_top_says_once_when_the_slice_quota_and_the_thread_budget_differ() {
-    for (quota, says) in [("22s", "jobs.slice allows 2200% CPU, jobs are sized for 20 threads (2000%)"), ("infinity", "jobs.slice allows 2400% CPU, jobs are sized for 20 threads (2000%)")] {
-        let out = top_with_slice("quota_differs", quota);
+    for (quota, says) in [
+        ("22s", ["jobrs.slice allows 2200% CPU, more than the 2000% jobs are sized for (20 threads)", "set CPUQuota=2000%"]),
+        ("18s", ["jobrs.slice allows 1800% CPU, less than the 2000% jobs are sized for (20 threads)", "set host_reserve_threads = 6"]),
+    ] {
+        let out = top_with_slices("quota_differs", "infinity", quota);
         let named: Vec<&str> = out.lines().filter(|l| l.contains("jobs slice CPU quota")).collect();
-        assert!(named.len() == 1 && named[0].contains("fallback #") && named[0].contains(says), "{out}");
+        assert!(named.len() == 1 && named[0].contains("fallback #") && says.iter().all(|s| named[0].contains(s)), "{out}");
     }
-    let out = top_with_slice("quota_agrees", "20s");
-    assert!(!out.contains("jobs slice CPU quota"), "{out}");
 }

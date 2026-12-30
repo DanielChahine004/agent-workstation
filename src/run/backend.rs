@@ -130,9 +130,10 @@ pub trait Backend {
     fn stats(&self, rec: &JobRecord) -> Option<JobStats>;
     /// Memory the jobs slice may hold. Unreadable is an error.
     fn jobs_cap(&self) -> Result<u64>;
-    /// The CPU quota the system holds for the jobs slice now. Unreadable is an error.
-    fn jobs_quota(&self) -> Result<crate::core::units::SliceQuota> {
-        Ok(crate::core::units::SliceQuota::NoSlice)
+    /// The CPU quota the system holds for this run's jobs slice now; None: no such slice, or no quota of its own.
+    /// Unreadable is an error.
+    fn jobs_quota(&self) -> Result<Option<crate::core::units::CpuPct>> {
+        Ok(None)
     }
     /// Memory the jobs hold now (anon + shmem of the jobs slice).
     fn jobs_held(&self) -> Result<u64>;
