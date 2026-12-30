@@ -1,5 +1,5 @@
 usage: job [-h]
-           {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,mem,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune,loop,away,tell,testproof,features} ...
+           {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,mem,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune,loop,away,tell,testproof,features,perf-probe} ...
 
 job -- shared workload manager for this WSL machine (24 threads, one GPU).
 
@@ -21,7 +21,7 @@ Every long CPU/GPU run from any project or agent goes through here, so that:
   job mem ID SIZE [--force-mem]      (change the memory cap of a running or paused job)
   job wait ID [--through-stall] | top | json | serve | mcp
   (`job wait` exit 97 = the job is STILL RUNNING and may be stuck; see README.md)
-  job prune [DAYS] | du | features [--days N]
+  job prune [DAYS] | du | features [--days N] | perf-probe [--days N]
 
 Jobs run as transient systemd user services (job-<id>.service), so they survive the shell, the
 agent session and Claude restarts; a running or queued job does not survive `wsl --shutdown` (shown as "lost", and
@@ -29,7 +29,7 @@ agent session and Claude restarts; a running or queued job does not survive `wsl
 See README.md next to this file.
 
 positional arguments:
-  {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,mem,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune,loop,away,tell,testproof,features}
+  {run,_exec,ls,list,top,start,hold-ok,needs-ok,auto-held,repoint,again,show,stop,pause,resume,mem,wait,logs,json,du,serve,mcp,connector,who,upstream,approval,workflows,plan,page,nudge,memguard,watchdog,backup,prune,loop,away,tell,testproof,features,perf-probe}
     run                 start a managed job
     ls (list)           running, queued and last-24h jobs
     top                 machine + per-project summary
@@ -46,6 +46,7 @@ positional arguments:
     du                  rescan WSL folder sizes now (the dashboard does this every 6 h)
     serve               dashboard at http://localhost:8765
     features            which dashboard routes, tabs and sheets are used (counts only)
+    perf-probe          what the dashboard page measured of its own speed, per day and build
     mcp                 read-only MCP server on stdio
     connector           MCP connector for a claude.ai voice chat, on 127.0.0.1: read tools, and
                         messages to sessions while the dashboard's Voice may act switch is on (see
