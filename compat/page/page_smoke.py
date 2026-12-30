@@ -147,6 +147,11 @@ def main():
                     pg.keyboard.press("Escape")
                     pg.wait_for_timeout(300)
             apps_report = None
+            stub_tiles = None
+            if a.stub_page:   # the stand-in answers /api/apps with its one recorded tile (golden 023_apps.json): the Apps tab draws it
+                pg.click('.tab[data-go="apps"]')
+                pg.wait_for_timeout(1500)
+                stub_tiles = pg.eval_on_selector_all("#appgrid .appt .appn", "els => els.map(e => e.textContent)")
             voice_report = None
             header_report = None
             if a.job:   # a phone of 390 px with voice and push installed, notifications allowed: header order and fit, the push subscribe, both service workers, and the escape attempt
@@ -297,7 +302,7 @@ def main():
         dropped = sorted({p for p in asked if any(re.search(d, p) for d in DROPPED)})
         go_bad = bool(a.job) and not (go_card and go_card["go"] and go_card["go"]["visible"] and not go_card["go"]["disabled"] and go_card["new_visible"]
                                       and not go_card["new_disabled"] and go_card["fits"] and go_card["title"] == "Smoke test session" and go_card.get("after_dismiss") == 0)
-        apps_bad = False
+        apps_bad = bool(a.stub_page) and stub_tiles != ["Made-up app"]
         if a.job:
             ar = apps_report
             tl = [t for t in ar["tiles"] if t["name"] not in ("Escape test", "Probe")]   # the escape test's own tile is checked in header_390
@@ -322,7 +327,7 @@ def main():
             voice_bad = not (vr["button"]["visible"] and vr["button"]["w"] == 44 and vr["button"]["h"] == 44 and vr["button"]["label"] == "Start a voice call" and vr["button"]["model_btn"]
                              and vr["card"]["shown"] and vr["card"]["pend"] and "New Claude connection waiting" in vr["card"]["text"] and vr["card"]["buttons"] == ["Approve", "Refuse"] and vr["card"]["code_input"]
                              and vr["call"]["shown"] and vr["call"]["audio_loaded"] and "icrophone" in vr["call"]["msg"] and vr["call"]["close"] == "Close" and vr["call_bar_closed"] and vr["gone_with_folder"])
-        report = {"voice": voice_report if a.job else None, "header_390": header_report, "apps": apps_report if a.job else None, "go_card": go_card, "tabs": tabs, "pills": pills, "map_drawn": map_drawn, "service_workers_registered": sw_registered, "js_errors": errors, "asked_dropped_routes": dropped,
+        report = {"voice": voice_report if a.job else None, "header_390": header_report, "apps": apps_report if a.job else {"tiles": stub_tiles}, "go_card": go_card, "tabs": tabs, "pills": pills, "map_drawn": map_drawn, "service_workers_registered": sw_registered, "js_errors": errors, "asked_dropped_routes": dropped,
                   "answered_200_gauge_routes": gauges, "answered_404_not_built": notbuilt}
         if os.environ.get("SMOKE_SHOTS"):   # keep the screenshots (phone view of the voice add-on and of the Apps viewer)
             for png in tmp.glob("*.png"):
