@@ -44,7 +44,7 @@ pub fn guard_dir(base: &Path, to: &[String], message: &str) -> Result<PathBuf, S
 /// WSL binary through wsl.exe. Err on an unsafe path or distro name.
 ///
 /// The guard fails closed: Claude Code blocks a call on hook exit 2 only, so the command turns every failure into exit 2
-/// (`|| exit 2`: no wsl.exe or binary, a crash, a signal, `timeout`'s limit). It exits 0 only when the guard's allow answer is on
+/// (exit 2, saying why: no wsl.exe or binary, a crash, a signal, `timeout`'s limit). It exits 0 only when the guard's allow answer is on
 /// stdout, because Git Bash turns the Windows exit codes 256, 512 and 65536 into 0. And `onFailure: block` (Claude Code 2.1.295 and
 /// later) covers what the command cannot: a shell that does not start and the hook's own time limit.
 pub fn settings(side: Side, exe: &Path, d: &Path, distro: Option<&str>) -> Result<String, String> {
@@ -72,7 +72,7 @@ pub fn settings(side: Side, exe: &Path, d: &Path, distro: Option<&str>) -> Resul
         }
     };
     // the guard's stdin passes into `$(..)`; its answer is printed only if it allows, anything else is exit 2
-    let cmd = format!(r#"out=$({cmd}) && case $out in *'"permissionDecision":"allow"'*) printf '%s\n' "$out";; *) exit 2;; esac || exit 2"#);
+    let cmd = format!(r#"out=$({cmd}) && case $out in *'"permissionDecision":"allow"'*) printf '%s\n' "$out";; *) exit 2;; esac || {{ rc=$?; [ "$rc" = 2 ] || echo "the delivery guard could not run (exit $rc; 124 is its time limit)" >&2; exit 2; }}"#);
     let hook = json!({"type": "command", "command": cmd, "shell": "bash", "timeout": HOOK_LIMIT_S, "onFailure": "block"});
     // a settings file's `disableAllHooks: true` would switch the guard off; `--settings` overrides it
     Ok(json!({"disableAllHooks": false, "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [hook]}]}}).to_string())
@@ -187,12 +187,32 @@ pub fn hook_main(d: &Path, stdin: &mut dyn Read) -> i32 {
     })
 }
 
+/// What a guarded delivery carries: the failure names a voice message only when it was one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Voice,
+    Message,
+}
+
+impl Origin {
+    pub fn altered(self) -> &'static str {
+        match self {
+            Origin::Voice => "voice message altered in delivery (blocked)",
+            Origin::Message => "message altered in delivery (blocked)",
+        }
+    }
+}
+
+/// Whether the guard allowed the one send to the title at `i` of the approved list. `false`: nothing went to it.
+pub fn allowed(d: &Path, i: usize) -> bool {
+    marker(d, i).exists()
+}
+
 /// After a guarded run: a title counts as sent only if the guard allowed its one call ([`marker`]). A denied call of another tool,
-/// or of SendMessage with another recipient or text, marks every title with no allowed call failed ("voice message altered in
-/// delivery"); a title whose call was allowed got exactly the approved text, also when the run had a denied try first. A SendMessage
+/// or of SendMessage with another recipient or text, marks every title with no allowed call failed ([`Origin::altered`]); a title whose call was allowed got exactly the approved text, also when the run had a denied try first. A SendMessage
 /// call with the wrong fields (kind "shape": the run guessed the schema) does not, because nothing was sent and the run may try
 /// again. Each denial is printed to stderr (tool and reason, never the text). Returns `(results, altered)`.
-pub fn check(d: &Path, titles: &[String], res: HashMap<String, Option<String>>) -> Result<(HashMap<String, Option<String>>, bool), String> {
+pub fn check(d: &Path, titles: &[String], origin: Origin, res: HashMap<String, Option<String>>) -> Result<(HashMap<String, Option<String>>, bool), String> {
     let mut altered = false;
     match std::fs::read_to_string(d.join("denied.jsonl")) {
         Ok(t) => {
@@ -215,12 +235,12 @@ pub fn check(d: &Path, titles: &[String], res: HashMap<String, Option<String>>) 
     }
     let mut out = HashMap::new();
     for (i, t) in titles.iter().enumerate() {
-        let allowed = marker(d, i).exists();
+        let allowed = allowed(d, i);
         let r: Option<String> = res.get(t).and_then(|v| v.clone());
         let v = if allowed {
             r
         } else if altered {
-            Some("voice message altered in delivery (blocked)".to_string())
+            Some(origin.altered().to_string())
         } else {
             r.or_else(|| Some("the delivery guard saw no approved send".to_string()))
         };

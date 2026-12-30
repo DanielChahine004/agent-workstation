@@ -14,6 +14,7 @@
 
 use super::http::{Out, Req};
 use super::routes::read_body;
+use super::voice_guard::Origin;
 use super::App;
 use crate::agents::title::is_retired;
 use crate::agents::who::{parse_roster, title_match};
@@ -949,28 +950,63 @@ fn nudge_send(app: &Arc<App>, req: &Outgoing) {
     }
 }
 
+/// Runs one guarded delivery may take: the second only for titles the guard let nothing through to.
+const GUARDED_RUNS: u32 = 2;
+
 /// A guarded delivery (voice, a message to every session, and `job tell`): a PreToolUse guard lets the run send only the approved text, once to each
-/// title, and a title counts as sent only if the guard saw that send (Python's `one` for `edited == "voice"`).
-fn voice_run(app: &Arc<App>, deliver: &dyn Deliver, side: Side, titles: &[String], prompt: &str, message: &str, req: &Outgoing) -> HashMap<String, Option<String>> {
-    let fail = |why: String| titles.iter().map(|t| (t.clone(), Some(why.clone()))).collect::<HashMap<_, _>>();
-    let d = match super::voice_guard::guard_dir(&app.ctx.state.dir().join("voice_guard"), titles, message) {
-        Ok(d) => d,
-        Err(e) => return fail(format!("could not start the delivery guard: {e}")),
-    };
-    let checked = super::voice_guard::check(&d, titles, nudge_parse(titles, &deliver.run(side, prompt, Some(&d))));
-    if let Err(e) = std::fs::remove_dir_all(&d) {
-        eprintln!("job serve: nudge: cannot remove {}: {e}", d.display());
-    }
-    match checked {
-        Ok((res, altered)) => {
-            if altered {
-                // Push alerts are dropped (scope.md): the log line and the failed reason carry it
-                eprintln!("job serve: nudge: voice message altered in delivery (request {}): the delivery run tried a call other than the approved message; the guard blocked it and nothing else was sent", req.id);
+/// title, and a title counts as sent only if the guard saw that send (Python's `one` for `edited == "voice"`). A run's model drops a
+/// line, or the hook's time limit passes (30 Dec 2026), so a finished run is run once more, with its own guard, for the titles that
+/// got nothing and that it did not claim as sent.
+fn guarded_run(app: &Arc<App>, deliver: &dyn Deliver, side: Side, titles: &[String], message: &str, req: &Outgoing) -> HashMap<String, Option<String>> {
+    let origin = if req.edited == Some("voice") { Origin::Voice } else { Origin::Message };
+    let fail = |titles: &[String], why: String| titles.iter().map(|t| (t.clone(), Some(why.clone()))).collect::<HashMap<_, _>>();
+    let mut out: HashMap<String, Option<String>> = HashMap::new();
+    let mut todo = titles.to_vec();
+    for attempt in 1..=GUARDED_RUNS {
+        let d = match super::voice_guard::guard_dir(&app.ctx.state.dir().join("voice_guard"), &todo, message) {
+            Ok(d) => d,
+            Err(e) => {
+                out.extend(fail(&todo, format!("could not start the delivery guard: {e}")));
+                break;
             }
-            res
+        };
+        let run = deliver.run(side, &nudge_prompt(&todo, message), Some(&d));
+        let said = nudge_parse(&todo, &run);
+        // a claimed send the guard did not see is never sent again: it may have gone out
+        let again: Vec<String> = match &run {
+            Run::Done(_, text) if !text.contains("Failed to authenticate") => todo.iter().enumerate().filter(|(i, t)| !super::voice_guard::allowed(&d, *i) && said.get(*t).is_some_and(Option::is_some)).map(|(_, t)| t.clone()).collect(),
+            _ => vec![],
+        };
+        let checked = super::voice_guard::check(&d, &todo, origin, said);
+        if let Err(e) = std::fs::remove_dir_all(&d) {
+            eprintln!("job serve: nudge: cannot remove {}: {e}", d.display());
         }
-        Err(e) => fail(format!("the delivery guard could not be read: {e}")),
+        match checked {
+            Ok((res, altered)) => {
+                if altered {
+                    // Push alerts are dropped (scope.md): the log line and the failed reason carry it
+                    eprintln!("job serve: nudge: {} (request {}): the delivery run tried a call other than the approved message; the guard blocked that call", origin.altered(), req.id);
+                }
+                out.extend(res);
+            }
+            Err(e) => {
+                out.extend(fail(&todo, format!("the delivery guard could not be read: {e}")));
+                break;
+            }
+        }
+        if again.is_empty() || attempt == GUARDED_RUNS {
+            break;
+        }
+        // fallback: the same guarded delivery once more, for the titles nothing went to
+        fallback::used("delivery run", format!("request {} sent nothing to {} title(s)", req.id, again.len()), "a second guarded run");
+        todo = again;
     }
+    for (t, why) in &out {
+        if let Some(why) = why {
+            eprintln!("job serve: nudge: not delivered to {t} (request {}): {}", req.id, why.chars().take(200).collect::<String>());
+        }
+    }
+    out
 }
 
 fn nudge_send_inner(app: &Arc<App>, req: &Outgoing) -> Result<(Vec<String>, Vec<Value>), String> {
@@ -1008,11 +1044,10 @@ fn nudge_send_inner(app: &Arc<App>, req: &Outgoing) -> Result<(Vec<String>, Vec<
             let (results, deliver) = (&results, &deliver);
             s.spawn(move || {
                 let message = req.message.clone().unwrap_or_else(|| nudge_message(req.away_mode, *house)); // fallback: no custom text: the standard text
-                let prompt = nudge_prompt(titles, &message);
                 let res = if req.edited == Some("voice") || req.kind == ALL_KIND || req.kind == TELL_KIND {
-                    voice_run(app, deliver.as_ref(), *side, titles, &prompt, &message, req)
+                    guarded_run(app, deliver.as_ref(), *side, titles, &message, req)
                 } else {
-                    nudge_parse(titles, &deliver.run(*side, &prompt, None))
+                    nudge_parse(titles, &deliver.run(*side, &nudge_prompt(titles, &message), None))
                 };
                 results.lock().expect("results lock").extend(res);
             });

@@ -6,6 +6,7 @@ mod common;
 
 use job::cli::ctx::Ctx;
 use job::core::config::Config;
+use job::web::voice_guard::Origin;
 use job::web::nudge::{say_all_request, voice_deliver, Deliver, Headless, Run, Side};
 use job::web::App;
 use serde_json::{json, Value};
@@ -79,7 +80,7 @@ fn the_hook_decides_as_pythons_voice_guard() {
 
 /// The hook command around `run`: exit 0 only with the guard's allow answer on stdout, else exit 2.
 fn guarded(run: &str) -> String {
-    format!(r#"out=$({run}) && case $out in *'"permissionDecision":"allow"'*) printf '%s\n' "$out";; *) exit 2;; esac || exit 2"#)
+    format!(r#"out=$({run}) && case $out in *'"permissionDecision":"allow"'*) printf '%s\n' "$out";; *) exit 2;; esac || {{ rc=$?; [ "$rc" = 2 ] || echo "the delivery guard could not run (exit $rc; 124 is its time limit)" >&2; exit 2; }}"#)
 }
 
 #[test]
@@ -189,7 +190,7 @@ fn a_list_of_titles_gets_the_text_once_each_and_nobody_else() {
     assert!(send("B", MSG) && send("A", MSG));
     assert!(!send("B", MSG), "once each");
     let said = || to.iter().map(|t| (t.clone(), None)).collect();
-    let (res, altered) = job::web::voice_guard::check(&d, &to, said()).unwrap();
+    let (res, altered) = job::web::voice_guard::check(&d, &to, Origin::Voice, said()).unwrap();
     assert!(!altered && res["A"].is_none() && res["B"].is_none() && res["C"].is_some(), "a title the guard did not see is not sent: {res:?}");
     assert!(!send("D", MSG) && !send("C", "other text"));
 }
@@ -251,7 +252,7 @@ fn a_title_that_got_the_approved_text_after_a_denied_try_reads_sent() {
     };
     assert!(!send("A", "other text") && send("A", MSG) && !send("B", "other text"));
     let said = [("A".to_string(), None), ("B".to_string(), Some("denied".to_string()))].into_iter().collect();
-    let (res, altered) = job::web::voice_guard::check(&d, &to, said).unwrap();
+    let (res, altered) = job::web::voice_guard::check(&d, &to, Origin::Voice, said).unwrap();
     assert!(altered);
     assert_eq!((res["A"].clone(), res["B"].as_deref()), (None, Some("voice message altered in delivery (blocked)")));
 }

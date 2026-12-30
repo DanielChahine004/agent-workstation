@@ -150,7 +150,7 @@ fn the_default_sender_name_of_a_claude_session_can_be_replied_to() {
     *f.rec.answer.lock().unwrap() = Box::new(|_| Run::Done(1, String::new()));
     let id = f.queue("Builder one", "session-aaaa1111", "hello");
     f.pass(T0);
-    assert_eq!(f.calls().len(), 1);
+    assert_eq!(f.calls().len(), 2);
     assert!(f.calls()[0].1.contains("Titles: Alpha."));
     let r = f.request(&id);
     assert_eq!(r["state"], "failed");
@@ -526,7 +526,7 @@ fn a_tell_reaches_the_exact_title_not_its_retired_namesake() {
     let id = f.queue("Alpha", "Net mender", "another tears");
     f.pass(T0 + 1.0);
     assert!(f.request(&id)["why"].as_str().unwrap().contains("did you mean: Net mender (retired 25 Dec)"), "{}", f.request(&id));
-    assert_eq!(f.calls().len(), 1);
+    assert_eq!(f.calls().len(), 2);
 }
 
 /// A chat endpoint that answers each request with the next canned message.
