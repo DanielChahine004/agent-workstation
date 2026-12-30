@@ -17,6 +17,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
 COPY = Path(__file__).resolve().parent.parent / "testcopy.py"
@@ -182,7 +183,10 @@ def main():
             want("question" not in said and "Asked you" not in said and pg.locator(card + ' [aria-label="Needs you"]').count() == 0, f"and it no longer needs you: {said!r}")
             want(status()["headline"]["needs_you"] == 0, f"nor does the headline: {status()['headline']}")
             narrow("answered card")
-            pg.wait_for_timeout(9000)   # the stand-in takes the answer
+            try:   # the stand-in takes the answer after TAKE_S, then the server's next look at the transcript and the page's next poll show it: a fixed wait raced them
+                pg.wait_for_function("(s) => !document.querySelector(s).innerText.includes('waiting for the agent')", arg=card + " summary", timeout=40000)
+            except PlaywrightTimeout:
+                pass   # said by the check below, with what the card shows
             said = text(card + " summary")
             want("waiting for the agent" not in said and pg.locator(card + " .qbadge").count() == 0 and pg.locator(card + ' [aria-label="Needs you"]').count() == 0, f"once the session has moved: {said!r}")
             whole = text(card)
