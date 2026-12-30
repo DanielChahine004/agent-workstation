@@ -260,13 +260,17 @@ fn a_title_that_got_the_approved_text_after_a_denied_try_reads_sent() {
 /// A hook that ends with no word of its own (its time limit, or wsl.exe failing) read "No stderr output" in the run (29 Dec 2026).
 #[test]
 fn a_hook_command_that_cannot_run_the_guard_says_why() {
-    let dir = scratch("cmd_says_why");
-    job::core::exe::write_exe(&dir.join("job"), "#!/bin/sh\nexec /usr/bin/sleep 20\n", 0o755).unwrap();
-    let s: Value = serde_json::from_str(&job::web::voice_guard::settings(Side::Wsl, &dir.join("job"), Path::new("/s/vg/t1"), None).unwrap()).unwrap();
-    let cmd = s["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().replace(" -k 5 30 ", " -k 1 1 ");
-    let o = std::process::Command::new("/bin/bash").args(["-c", &cmd]).stdin(Stdio::null()).output().unwrap();
-    let said = String::from_utf8_lossy(&o.stderr);
-    assert!(o.status.code() == Some(2) && said.contains("could not run (exit 124"), "{said:?}");
+    // macOS has no /usr/bin/timeout, so the command sets no limit of its own there and a hang says nothing
+    let hang = cfg!(target_os = "linux").then_some(("hangs", "command -p sleep 20", "could not run (exit 124;"));
+    for (name, body, want) in [("fails", "exit 1", "could not run (exit 1;")].into_iter().chain(hang) {
+        let dir = scratch(&format!("cmd_says_why_{name}"));
+        job::core::exe::write_exe(&dir.join("job"), format!("#!/bin/sh\n{body}\n"), 0o755).unwrap();
+        let s: Value = serde_json::from_str(&job::web::voice_guard::settings(Side::Wsl, &dir.join("job"), Path::new("/s/vg/t1"), None).unwrap()).unwrap();
+        let cmd = s["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().replace(" -k 5 30 ", " -k 1 1 ");
+        let o = std::process::Command::new("/bin/bash").args(["-c", &cmd]).stdin(Stdio::null()).output().unwrap();
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.code() == Some(2) && said.contains(want), "{name}: {said:?}");
+    }
 }
 
 /// The hook command `settings` builds, run by `bash -c` as Claude Code runs it, with only `path` on PATH. A hang is cut after 1 s
@@ -298,7 +302,7 @@ fn a_hook_command_that_cannot_run_the_guard_denies() {
         ("exit 1", Some(("exit 1", 0o755)), 2),
         ("exit 2", Some(("exit 2", 0o755)), 2),
         ("killed", Some(("kill -KILL $$", 0o755)), 2),
-        ("hangs", Some(("exec /usr/bin/sleep 20", 0o755)), 2),
+        ("hangs", Some(("command -p sleep 20", 0o755)), 2),
         ("not runnable", Some(("exit 0", 0o644)), 2),
         ("absent", None, 2),
         ("allows", Some((&allow, 0o755)), 0),
@@ -308,6 +312,10 @@ fn a_hook_command_that_cannot_run_the_guard_denies() {
         for side in [Side::Windows, Side::Wsl] {
             // the Windows side is Git Bash's /usr/bin/timeout running wsl.exe; a Mac has neither that side nor that program
             if cfg!(target_os = "macos") && matches!(side, Side::Windows) {
+                continue;
+            }
+            // a Mac's command has no limit of its own: a hang there is the hook's to cut, which this run does not have
+            if cfg!(target_os = "macos") && name == "hangs" {
                 continue;
             }
             let dir = scratch(&format!("cmd_{}_{}", name.replace(' ', "_"), matches!(side, Side::Windows)));

@@ -597,7 +597,7 @@ fn commands_not_built_are_hidden_without_python_cli_and_listed_with_it() {
         let o = fx.job(&[c]);
         assert!(!o.status.success() && text(&o.stderr).contains("python_cli"), "{c}: {}", text(&o.stderr));
     }
-    let o = fx.cmd(&["--help"]).env("JOB_PYTHON_CLI", "/usr/bin/true").output().unwrap();
+    let o = fx.cmd(&["--help"]).env("JOB_PYTHON_CLI", "true").output().unwrap();
     assert!(text(&o.stdout).contains(",backup,"), "{}", text(&o.stdout));
 }
 

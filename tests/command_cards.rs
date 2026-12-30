@@ -186,7 +186,7 @@ fn a_card_takes_only_its_short_list_and_nothing_protected() {
         std::os::unix::fs::symlink(f.dir.join(to), f.repo.join(link)).unwrap();
     }
     // programs under another name, as a review got `rm` and `git` past the first rules
-    std::os::unix::fs::symlink("/usr/bin/rm", f.dir.join("ls")).unwrap();
+    std::os::unix::fs::symlink("/bin/rm", f.dir.join("ls")).unwrap();
     git(&f.repo, &["config", "alias.tidy", "!rm -rf out"]);
     git(&f.repo, &["remote", "add", "up", "git@github.com:Blocked/thing.git"]);
     git(&f.repo, &["remote", "add", "port", "ssh://git@github.com:22/blocked/thing.git"]);

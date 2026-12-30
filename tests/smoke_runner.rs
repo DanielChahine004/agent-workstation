@@ -27,7 +27,7 @@ fn the_page_runner_caps_scripts_at_once_and_names_a_killed_one_as_failed() {
     let fake = dir.join("python");
     job::core::exe::write_exe(&fake, FAKE, 0o755).unwrap();
 
-    let run = |cap: &str| Command::new("sh").arg(&runner).arg("/bin/true").env("PAGE_TEST_PYTHON", &fake).env("FAKE_DIR", &dir).env("TMPDIR", &dir).env("SMOKE_JOBS", cap).env_remove("SMOKE_SERIAL").output().unwrap();
+    let run = |cap: &str| Command::new("sh").arg(&runner).arg("/bin/sh").env("PAGE_TEST_PYTHON", &fake).env("FAKE_DIR", &dir).env("TMPDIR", &dir).env("SMOKE_JOBS", cap).env_remove("SMOKE_SERIAL").output().unwrap();
     let out = run("3");
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let seen: Vec<usize> = std::fs::read_to_string(dir.join("seen")).unwrap().lines().map(|l| l.trim().parse().unwrap()).collect();

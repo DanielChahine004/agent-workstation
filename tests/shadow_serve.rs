@@ -282,7 +282,7 @@ fn in_shadow_a_planted_write_and_every_unit_action_of_the_back_end_are_refused()
         _ => None,
     };
     let cfg = Config::parse(None, "test", &env).unwrap();
-    let be = Systemd::new(cfg, dir.join("config.toml"), PathBuf::from("/bin/true"), "jobrs-test-", "jobrs.slice");
+    let be = Systemd::new(cfg, dir.join("config.toml"), PathBuf::from("/x/job"), "jobrs-test-", "jobrs.slice");
     let rec = JobRecord::parse(&std::fs::read_to_string(dir.join("state/jobs").join(format!("{HELD}.json"))).unwrap()).unwrap();
 
     state::set_shadow();

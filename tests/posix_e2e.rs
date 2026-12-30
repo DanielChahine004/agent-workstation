@@ -348,15 +348,16 @@ fn a_missing_working_directory_is_a_refused_start() {
 #[test]
 fn a_runner_that_ends_at_once_is_an_error_and_the_record_does_not_stay_live() {
     let mut fx = Fx::new("not_taken");
-    // `true _exec ID` exits at once, so no runner ever takes over the record
+    // the stand-in `ends _exec ID` exits at once, so no runner ever takes over the record
     let dir = &fx.dir;
+    job::core::exe::write_exe(&dir.join("ends"), "#!/bin/sh\nexit 0\n", 0o755).unwrap();
     let cfg = Config::parse(None, "t", &|n| match n {
         "HOME" => Some(std::env::var("HOME").unwrap()),
         "JOBS_STATE" => Some(dir.join("state").display().to_string()),
         _ => None,
     })
     .unwrap();
-    let dud = Posix::new(cfg, dir.join("config.toml"), PathBuf::from("/bin/true"), PREFIX);
+    let dud = Posix::new(cfg, dir.join("config.toml"), dir.join("ends"), PREFIX);
     let r = fx.submit("echo x", json!({}));
     let e = launch(&fx.state, &dud, &r).unwrap_err();
     let r = fx.rec(r.id());
@@ -488,7 +489,7 @@ fn wait_for(what: &str, secs: u64, f: impl Fn() -> bool) {
 #[test]
 fn finding_1_the_two_back_ends_never_claim_each_others_records() {
     let fx = Fx::new("owns");
-    let sys = Systemd::new(Config::parse(None, "t", &|n| (n == "HOME").then(|| std::env::var("HOME").unwrap())).unwrap(), PathBuf::from("/x/config.toml"), PathBuf::from("/bin/true"), PREFIX, SLICE);
+    let sys = Systemd::new(Config::parse(None, "t", &|n| (n == "HOME").then(|| std::env::var("HOME").unwrap())).unwrap(), PathBuf::from("/x/config.toml"), PathBuf::from("/x/job"), PREFIX, SLICE);
     let posix_rec = JobRecord::parse(&format!(r#"{{"id":"0101-000000-0001","state":"running","unit_prefix":"{PREFIX}","backend":"posix"}}"#)).unwrap();
     let systemd_rec = JobRecord::parse(&format!(r#"{{"id":"0101-000000-0002","state":"running","unit_prefix":"{PREFIX}"}}"#)).unwrap();
     assert!(fx.be.owns(&posix_rec) && !sys.owns(&posix_rec), "a Posix record belongs to Posix alone");

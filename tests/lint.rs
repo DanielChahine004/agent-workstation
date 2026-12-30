@@ -491,3 +491,37 @@ fn no_other_list_of_the_live_states_is_written_out() {
     }
     assert!(found.is_empty(), "lists of live states written out (use JobState::lane, or window.JOB_LANES in the page): {found:?}");
 }
+
+/// Paths a test's stand-in script or `Command` must not name: macOS has `sleep` only in /bin and `true`/`false` only in /usr/bin, so
+/// a test that passes on Linux fails on the Mac CI, or passes there for the wrong reason (30 Dec 2026, `/usr/bin/sleep`).
+const ONE_SYSTEM_PATHS: [&str; 5] = ["/usr/bin/sleep", "/usr/bin/true", "/usr/bin/false", "/bin/true", "/bin/false"];
+
+/// The paths of `ONE_SYSTEM_PATHS` that `line` names (`/bin/true` inside `/usr/bin/true` is not a second one).
+fn one_system_paths(line: &str) -> Vec<&'static str> {
+    ONE_SYSTEM_PATHS.into_iter().filter(|p| line.match_indices(p).any(|(i, _)| !line[..i].ends_with("/usr"))).collect()
+}
+
+#[test]
+fn no_test_names_a_tool_by_a_path_only_one_system_has() {
+    assert_eq!(one_system_paths("exec /usr/bin/sleep 20"), ["/usr/bin/sleep"]);
+    assert_eq!(one_system_paths(r#"PathBuf::from("/bin/true")"#), ["/bin/true"]);
+    assert_eq!(one_system_paths("/usr/bin/true"), ["/usr/bin/true"]);
+    assert!(one_system_paths("command -p sleep 20; /bin/sleep /bin/sh /usr/bin/env").is_empty());
+    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")];
+    let mut bad = vec![];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+                continue;
+            }
+            if p.ends_with("tests/lint.rs") || p.extension().is_none_or(|x| x != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&p).unwrap();
+            bad.extend(text.lines().enumerate().flat_map(|(n, l)| one_system_paths(l).into_iter().map(move |x| (n, x))).map(|(n, x)| format!("{}:{}: {x}", p.display(), n + 1)));
+        }
+    }
+    assert!(bad.is_empty(), "no one path holds these tools on Linux and macOS alike: name the tool through PATH (`command -p sleep` in a script) or write a stand-in: {bad:#?}");
+}
