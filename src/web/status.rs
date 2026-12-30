@@ -735,7 +735,7 @@ mod tests {
     fn a_client_without_a_kept_list_or_not_asking_gets_the_whole_list() {
         let before = vec![agent("a", 1)];
         let now = vec![agent("a", 2)];
-        for query in ["adelta=1&ahave=unknown00000", "adelta=1", "", "ahave=BASE", "adelta=0&ahave=BASE"] {
+        for query in ["adelta=1&ahave=unknown00000", "adelta=1", "", "ahave=BASE", "adelta=0&ahave=BASE", "adelta=1&afields=1", "afields=1&ahave=BASE", "afields=1", "adelta=0&afields=1&ahave=BASE"] {
             let (v, _) = polled(&before, &now, query);
             assert_eq!(v["agents"], Value::Array(now.clone()), "{query}");
             assert!(!v.contains_key("agents_delta"), "{query}");
@@ -833,42 +833,72 @@ mod tests {
         assert!(s.base("v1").is_some() && s.missed == 1);
     }
 
-    /// What the page makes of `held` and a delta of fields (web/index.html `agentsAfter`, `spliced`).
-    fn fields_applied(held: &[Value], delta: &Value) -> Vec<Value> {
-        let find = |list: &Value, id: &Value| list.as_array().unwrap().iter().find(|a| a["id"] == *id).cloned();
-        let order: Vec<Value> = match delta.get("order") {
-            Some(o) => o.as_array().unwrap().clone(),
-            None => held.iter().map(|a| a["id"].clone()).collect(),
+    /// A list field after its changes, as web/index.html `spliced` makes it; a slice past the end panics where the page throws.
+    fn page_spliced(old: &Value, ops: &Value) -> Vec<Value> {
+        let old = old.as_array().expect("a held list");
+        ops.as_array()
+            .expect("a list of ops")
+            .iter()
+            .flat_map(|op| match op.as_array() {
+                Some(run) => {
+                    let (start, count) = (run[0].as_u64().expect("a start") as usize, run[1].as_u64().expect("a count") as usize);
+                    old[start..start + count].to_vec()
+                }
+                None => op["add"].as_array().expect("added items").clone(),
+            })
+            .collect()
+    }
+
+    /// What the page makes of `held` and a delta of fields at the answer's time `t`: web/index.html `agentsAfter`, its throws
+    /// as panics.
+    fn page_applied(held: &[Value], delta: &Value, t: f64) -> Vec<Value> {
+        let id_of = |a: &Value| a["id"].as_str().expect("an id").to_string();
+        let by_id = |list: Option<&Value>| -> HashMap<String, Value> {
+            list.and_then(Value::as_array).into_iter().flatten().map(|a| (id_of(a), a.clone())).collect()
+        };
+        let fields = delta.get("whole").is_some();
+        let kept: HashMap<String, &Value> = held.iter().map(|a| (id_of(a), a)).collect();
+        let (changed, whole) = (by_id(delta.get("changed")), by_id(delta.get("whole")));
+        let none = Map::new();
+        let cuts = match delta.get("splice") {
+            Some(s) => s.as_object().expect("splice is an object"),
+            None => &none,
+        };
+        let order: Vec<String> = match delta.get("order") {
+            Some(o) => o.as_array().expect("an order").iter().map(|i| i.as_str().expect("an id").to_string()).collect(),
+            None => held.iter().map(id_of).collect(),
+        };
+        let named: HashSet<&str> = order.iter().map(String::as_str).collect();
+        for id in changed.keys().chain(whole.keys()).chain(cuts.keys()) {
+            assert!(named.contains(id.as_str()), "a change to a session not in the list: {id}");
+        }
+        let since = |mut a: Value| {
+            let s = (t - a["status_t"].as_f64().expect("a status time")).round().max(0.0) as i64;
+            a["status_since"] = json!(s);
+            a
         };
         order
             .iter()
             .map(|id| {
-                find(&delta["whole"], id).unwrap_or_else(|| {
-                    let old = held.iter().find(|a| a["id"] == *id).expect("held or sent whole");
-                    let mut a = old.clone();
-                    if let Some(patch) = find(&delta["changed"], id) {
-                        a.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+                if let Some(a) = whole.get(id) {
+                    return a.clone();
+                }
+                if !fields {
+                    if let Some(a) = changed.get(id) {
+                        return a.clone();
                     }
-                    if let Some(cuts) = delta.get("splice").and_then(|s| s.get(id.as_str().unwrap())) {
-                        for (k, ops) in cuts.as_object().unwrap() {
-                            let was = old[k.as_str()].as_array().expect("a held list");
-                            let list: Vec<Value> = ops
-                                .as_array()
-                                .unwrap()
-                                .iter()
-                                .flat_map(|op| match op.as_array() {
-                                    Some(run) => {
-                                        let (start, count) = (run[0].as_u64().unwrap() as usize, run[1].as_u64().unwrap() as usize);
-                                        was[start..start + count].to_vec()
-                                    }
-                                    None => op["add"].as_array().unwrap().clone(),
-                                })
-                                .collect();
-                            a[k.as_str()] = Value::Array(list);
-                        }
+                }
+                let a: &Value = kept.get(id).copied().unwrap_or_else(|| panic!("a session that is not held: {id}"));
+                let mut next = a.clone();
+                if let Some(patch) = changed.get(id) {
+                    next.as_object_mut().expect("a record").extend(patch.as_object().expect("a patch").clone());
+                }
+                if let Some(cut) = cuts.get(id) {
+                    for (k, ops) in cut.as_object().expect("cuts by field") {
+                        next[k.as_str()] = Value::Array(page_spliced(&a[k.as_str()], ops));
                     }
-                    a
-                })
+                }
+                since(next)
             })
             .collect()
     }
@@ -900,7 +930,28 @@ mod tests {
             let (v, base) = polled(&before, &now, "adelta=1&afields=1&ahave=BASE");
             assert!(!v.contains_key("agents"), "{now:?}");
             assert_eq!(v["agents_delta"]["base"], json!(base));
-            assert_eq!(fields_applied(&before, &v["agents_delta"]), now);
+            assert_eq!(page_applied(&before, &v["agents_delta"], 6.0), now);
+        }
+        // one field before and after: items equal at several places, lists in items, another kind of value, shrinking, sliding
+        let pairs = [
+            (json!([5, 5, 7, 5]), json!([7, 5, 5, 5, 5])),
+            (json!([1, 2, 1, 2]), json!([2, 1, 2, 1, 1])),
+            (json!([[1, [2, 3]], [1, [2, 3]], [4]]), json!([[4], [1, [2, 3]], [[5]], []])),
+            (json!("text"), json!([1, 2])),
+            (Value::Null, json!([1])),
+            (json!([1, 2]), json!({"0": 1})),
+            (json!([1, 2]), json!("text")),
+            (json!([1, 2, 3, 4, 5]), json!([2, 4])),
+            (json!([1, 2, 3, 4]), json!([3, 4, 5, 6])),
+            (json!([1, 2, 3, 4, 5]), json!([1, 2, 9, 4, 5])),
+            (json!([]), json!([1])),
+            (json!([1]), json!([])),
+            (json!([]), json!([[]])),
+        ];
+        for (was, is) in pairs {
+            let (from, to) = (vec![a(), b(1, was.clone())], vec![a(), b(2, is.clone())]);
+            let (v, _) = polled(&from, &to, "adelta=1&afields=1&ahave=BASE");
+            assert_eq!(page_applied(&from, &v["agents_delta"], 6.0), to, "{was} -> {is}");
         }
         // the changed fields alone, and of a list the run it keeps and the new item
         let (v, _) = polled(&before, &[a(), b(2, json!([11, 12, 13]))], "adelta=1&afields=1&ahave=BASE");
@@ -914,6 +965,239 @@ mod tests {
         // a list that is not kept: the whole list
         let (v, _) = polled(&before, &before, "adelta=1&afields=1&ahave=unknown00000");
         assert_eq!(v["agents"], Value::Array(before.clone()));
+    }
+
+    /// The server's build of `list`, after those `states` holds, as [`build`] keeps it: its version and records.
+    fn build_list(states: &Mutex<States<AgentRec>>, list: &[Value]) -> (String, Option<Arc<Vec<AgentRec>>>) {
+        let vers = list_vers(list);
+        let mut states = states.lock().unwrap();
+        let each = vers.each.map(|each| Arc::new(agent_recs(each, list, states.newest())));
+        states.remember(&vers.list, each.clone());
+        (vers.list, each)
+    }
+
+    /// One poll, at time `t`, of a page that holds `page` (a list's version and its records), answered from the build of `now`;
+    /// the delta it was sent, if one was.
+    fn page_poll(states: &Mutex<States<AgentRec>>, page: &mut Option<(String, Vec<Value>)>, built: &(String, Option<Arc<Vec<AgentRec>>>), now: &[Value], t: f64) -> Option<Value> {
+        if let Some((held, block)) = page.as_mut() {
+            if *held == built.0 {
+                *block = page_applied(block, &json!({"changed": [], "whole": []}), t); // nothing sent: the seconds alone
+                return None;
+            }
+        }
+        let query = match page.as_ref() {
+            Some((held, _)) => format!("adelta=1&afields=1&ahave={held}"),
+            None => "adelta=1&afields=1".to_string(),
+        };
+        let req = Req { method: "GET".into(), target: format!("/api/status?{query}"), headers: vec![], body: vec![], content_length: None, peer: None };
+        let mut v = Map::new();
+        v.insert("agents".into(), Value::Array(now.to_vec()));
+        cut_agents(&mut v, built.1.as_ref().map(|a| a.as_slice()), &req, states);
+        let delta = v.get("agents_delta").cloned();
+        let block = match &delta {
+            Some(d) => page_applied(&page.as_ref().expect("changes go to a page that holds a list").1, d, t),
+            None => v["agents"].as_array().expect("the whole list").clone(),
+        };
+        *page = Some((built.0.clone(), block));
+        delta
+    }
+
+    /// `list` with `projects` as a version reads it: the names, which is all a client is promised of it.
+    fn by_names(list: &[Value]) -> Vec<Value> {
+        list.iter().map(|a| Value::Object(a.as_object().expect("a record").iter().map(|(k, v)| (k.clone(), versioned_field(k, v))).collect())).collect()
+    }
+
+    #[test]
+    fn a_page_several_versions_back_gets_the_changes_since_its_own() {
+        let c = |x: u32| worker("c", x, json!([x, x]));
+        let lists = [
+            vec![worker("a", 1, json!([1])), worker("b", 1, json!([10, 11]))],
+            vec![worker("a", 1, json!([1, 2])), worker("b", 1, json!([10, 11]))],
+            vec![worker("b", 2, json!([11])), worker("a", 1, json!([1, 2])), c(1)],
+            vec![c(2), worker("a", 3, json!([2, 3, 1])), worker("b", 2, Value::Null)],
+            vec![worker("a", 3, json!([3, 1, 4])), c(2)],
+        ];
+        let states = Mutex::new(States::default());
+        let built: Vec<_> = lists.iter().map(|l| build_list(&states, l)).collect();
+        let last = lists.len() - 1;
+        for held in 0..last {
+            let mut page = Some((built[held].0.clone(), lists[held].clone()));
+            let delta = page_poll(&states, &mut page, &built[last], &lists[last], 6.0).expect("its base is kept");
+            assert_eq!(delta["base"], json!(built[held].0), "{held}");
+            assert_eq!(page.expect("a list").1, lists[last], "{held}");
+        }
+    }
+
+    #[test]
+    fn a_base_no_longer_kept_gets_the_whole_list_counted_once() {
+        let states = Mutex::new(States::default());
+        let list = |x: usize| vec![worker("a", x as u32, json!([x]))];
+        let built: Vec<_> = (0..=STATES).map(|x| build_list(&states, &list(x))).collect();
+        let mut page = Some((built[0].0.clone(), list(0)));
+        assert_eq!(page_poll(&states, &mut page, &built[STATES], &list(STATES), 6.0), None);
+        assert_eq!(page.expect("a list").1, list(STATES));
+        assert_eq!(states.lock().unwrap().missed, 1);
+        // the oldest one still kept: its changes, and nothing more counted
+        let mut page = Some((built[1].0.clone(), list(1)));
+        assert!(page_poll(&states, &mut page, &built[STATES], &list(STATES), 6.0).is_some());
+        assert_eq!(states.lock().unwrap().missed, 1);
+    }
+
+    /// A linear congruential generator: the same numbers on every run.
+    struct Lcg(u64);
+
+    impl Lcg {
+        /// A number from 0 to `n - 1`.
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 33) % n
+        }
+    }
+
+    /// Any value, from a few so that equal ones come often; lists and objects to two levels.
+    fn random_item(r: &mut Lcg, depth: u32) -> Value {
+        match r.below(if depth < 2 { 6 } else { 4 }) {
+            0 => Value::from(r.below(3)),
+            1 => Value::from(if r.below(2) == 0 { "a" } else { "b" }),
+            2 => Value::Null,
+            3 => Value::from(true),
+            4 => {
+                let n = r.below(4);
+                Value::Array((0..n).map(|_| random_item(r, depth + 1)).collect())
+            }
+            _ => json!({"p": random_item(r, depth + 1)}),
+        }
+    }
+
+    /// One change of a list field: a sliding window, an item changed, repeated, reordered, emptied, halved or inserted.
+    fn random_list_change(r: &mut Lcg, list: &mut Vec<Value>) {
+        let item = random_item(r, 1);
+        let len = list.len() as u64;
+        match r.below(7) {
+            0 => {
+                if len > 0 {
+                    list.remove(0);
+                }
+                list.push(item);
+            }
+            1 if len > 0 => list[r.below(len) as usize] = item,
+            2 => {
+                let head: Vec<Value> = list.iter().take(3).cloned().collect();
+                list.extend(head);
+            }
+            3 => list.reverse(),
+            4 => list.clear(),
+            5 => list.truncate(list.len() / 2),
+            _ => list.insert(r.below(len + 1) as usize, item),
+        }
+        while list.len() > 12 {
+            list.remove(0);
+        }
+    }
+
+    /// A new session.
+    fn random_record(r: &mut Lcg, next: &mut u32, t: i64) -> Value {
+        *next += 1;
+        let log: Vec<Value> = (0..r.below(6)).map(|_| random_item(r, 1)).collect();
+        json!({"id": format!("s{next}"), "status_t": t - r.below(50) as i64, "status_since": 0, "log": log, "other": random_item(r, 0), "projects": [{"name": "P", "n": 1}]})
+    }
+
+    /// The list a step later: fields changed, set to another kind or lost; a session gone, new or moved.
+    fn random_step(r: &mut Lcg, list: &mut Vec<Value>, next: &mut u32, t: i64) {
+        for a in list.iter_mut() {
+            if r.below(2) == 0 {
+                continue;
+            }
+            let m = a.as_object_mut().expect("a record");
+            for _ in 0..=r.below(3) {
+                match r.below(6) {
+                    0 => {
+                        m.insert("status_t".into(), json!(t));
+                    }
+                    1 => {
+                        let mut projects = Vec::new();
+                        for name in ["P", "Q"] {
+                            if r.below(2) == 0 {
+                                projects.push(json!({"name": name, "n": r.below(9)}));
+                            }
+                        }
+                        m.insert("projects".into(), Value::Array(projects));
+                    }
+                    k => {
+                        let key = ["log", "log", "other", "extra"][k as usize - 2];
+                        let roll = r.below(10);
+                        if roll == 0 {
+                            m.remove(key);
+                        } else if roll < 8 && m.get(key).is_some_and(Value::is_array) {
+                            random_list_change(r, m.get_mut(key).and_then(Value::as_array_mut).expect("a list"));
+                        } else {
+                            m.insert(key.to_string(), random_item(r, 0));
+                        }
+                    }
+                }
+            }
+        }
+        match r.below(10) {
+            0 if list.len() > 1 => {
+                list.remove(r.below(list.len() as u64) as usize);
+            }
+            1 if list.len() < 6 => {
+                let a = random_record(r, next, t);
+                list.insert(r.below(list.len() as u64 + 1) as usize, a);
+            }
+            2 => {
+                let (i, j) = (r.below(list.len() as u64) as usize, r.below(list.len() as u64) as usize);
+                list.swap(i, j);
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn random_runs_of_field_changes_give_the_whole_list() {
+        let (mut deltas, mut splices, mut sent_whole, mut missed) = (0, 0, 0, 0);
+        for seed in 1..=4u64 {
+            let mut r = Lcg(seed);
+            let states = Mutex::new(States::default());
+            let mut next = 0;
+            let mut list: Vec<Value> = (0..3).map(|_| random_record(&mut r, &mut next, 1000)).collect();
+            let mut history = vec![list.clone()];
+            // pages that poll every step, about every fourth, and every hundredth (by then its base is no longer kept)
+            let mut pages: [Option<(String, Vec<Value>)>; 3] = [None, None, None];
+            for step in 0..300i64 {
+                let t = 1000 + step;
+                match r.below(16) {
+                    0 | 1 => {}                                                          // nothing new
+                    2 => list = history[r.below(history.len() as u64) as usize].clone(), // as it was once
+                    _ => random_step(&mut r, &mut list, &mut next, t),
+                }
+                for a in &mut list {
+                    let since = (t - a["status_t"].as_i64().expect("a status time")).max(0);
+                    a["status_since"] = json!(since);
+                }
+                history.push(list.clone());
+                let built = build_list(&states, &list);
+                for (n, page) in pages.iter_mut().enumerate() {
+                    let polls = match n {
+                        0 => true,
+                        1 => r.below(4) == 0,
+                        _ => step % 100 == 0,
+                    };
+                    if !polls {
+                        continue;
+                    }
+                    if let Some(delta) = page_poll(&states, page, &built, &list, t as f64) {
+                        deltas += 1;
+                        splices += u32::from(delta.get("splice").is_some());
+                        sent_whole += u32::from(!delta["whole"].as_array().expect("whole records").is_empty());
+                    }
+                    assert_eq!(by_names(&page.as_ref().expect("a list").1), by_names(&list), "seed {seed}, step {step}, page {n}");
+                }
+            }
+            missed += states.lock().unwrap().missed;
+        }
+        // the runs reached what they are for
+        assert!(deltas > 100 && splices > 10 && sent_whole > 10 && missed > 0, "{deltas} deltas, {splices} with splices, {sent_whole} with whole records, {missed} missed");
     }
 
     /// One job's record as a test needs it.
