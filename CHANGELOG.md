@@ -3,6 +3,8 @@
 ## Unreleased
 
 - The note of a memory kill never advises a `--mem` the manager would refuse: the size is clamped to the jobs cap (or the machine's memory), a job already at the cap gets no size, and where the guard sampled the held memory (without page cache) the size comes from it.
+- `job mem-log [--days N] [--json]` shows what each admission decision counted (per job: held, reserved and why, age) and the same picture at each memory kill (also on the job's record, `mem_kill`): `mem_log.jsonl` in the state folder, 30 days and 5 MB (`mem_log_days`, `mem_log_mb`). The memory guard keeps each job's held memory over time, at most 360 points (`memseries/`). No admission rule changes.
+- The dashboard's self-check is no longer counted as use of `/manifest.webmanifest` in `job features`.
 - The dashboard page times itself where it is used (long tasks, long animation frames, frame gaps, polls; numbers and fixed labels only), and `job perf-probe` prints it per day and build: `perf_probe.jsonl` in the state folder, 14 days, at most 5 MB, nothing sent anywhere else.
 - The Machine tab says under the drives how long ago `analytics_history` (default `analytics/history.jsonl` of the state folder, if there) was last written, once that is over `analytics_history_stale_after` (default `26h`): a collector that stops writing no longer goes unseen.
 - `job top` says when the running `jobs.slice` CPU quota differs from the threads jobs are sized from (a slice written before the host reserve, or edited since). `job install` writes a non-default `host_reserve_threads` into the config, so both read one figure.

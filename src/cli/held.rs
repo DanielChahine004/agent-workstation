@@ -11,6 +11,7 @@ use crate::run::env::{ensure_pyhook, make_env, scrub_env};
 use crate::run::backend::stamp;
 use crate::run::commit::CodeState;
 use crate::run::launch::launch;
+use crate::run::memlog;
 use crate::run::{diskfloor, lockout, memcheck, platform, preflight, review};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -299,7 +300,8 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force: Force, asked: Asked) -> Res
             if !at_once {
                 continue;
             }
-            let need = memcheck::need(r, &jobs, memcheck::SizeRule::of(&ctx.cfg));
+            let (bytes, sized, source) = memcheck::need_from(r, &jobs, memcheck::SizeRule::of(&ctx.cfg));
+            let need = (bytes, sized);
             let kept = memcheck::promised(&jobs, r.id(), when::now(), &|cg| crate::run::cgroup::held_or_gone(cg, be.cgroup_held(cg))) + admitted;
             if let Some(mut why) = memcheck::problem(r, &reading, &need, kept) {
                 if r.id() != id {
@@ -307,6 +309,7 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force: Force, asked: Asked) -> Res
                     let name = r.str("name").filter(|n| !n.is_empty()).unwrap_or_else(|| r.id());
                     why = format!("{name} (needed first): {why}");
                 }
+                memlog::decision(&ctx.state, memlog::Limits::of(&ctx.cfg), be, &jobs, &reading, r, (bytes, source), Some(r.id()), memlog::Outcome::Refused, memlog::Via::Start, None);
                 ctx.state.log_refusal("start", r.str("project"), Some(r.id()), &why);
                 return Ok((
                     false,

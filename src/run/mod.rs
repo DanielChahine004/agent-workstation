@@ -23,6 +23,7 @@ pub mod lockout;
 pub mod memcap;
 pub mod memcheck;
 pub mod memguard;
+pub mod memlog;
 pub mod notmoved;
 pub mod on;
 pub mod oom;

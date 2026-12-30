@@ -11,6 +11,8 @@ use crate::core::record::{JobRecord, LIVE};
 use crate::core::state::{all_jobs, DbGuard, State};
 use crate::core::units::parse_size;
 use crate::core::{when, Error, Result};
+use super::memlog;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 /// Need of a job with no `--mem` and no earlier run of the same command.
@@ -34,7 +36,8 @@ pub const WAIT_S: u64 = 5;
 
 /// Memory a job held at once: `anon + shmem`, what admission and the guard count. Not the cgroup's `memory.peak`
 /// (`mem_peak` on a record), which also counts page cache.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct HeldBytes(pub u64);
 
 /// Record key of the largest [`HeldBytes`] the memory guard sampled.
@@ -46,7 +49,8 @@ pub const HELD_PEAK_KEY: &str = "held_peak";
 pub struct StatedNeed(pub u64);
 
 /// What admission counts a waiting or just-started job at (record key [`MEM_RESERVE_KEY`]), sized by what past runs held.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct Reservation(pub u64);
 
 /// Record key of the [`StatedNeed`].
@@ -219,29 +223,35 @@ pub fn stated_need(rec: &JobRecord, jobs: &[JobRecord]) -> StatedNeed {
 /// `(reservation, how it was found)`: from what like runs held ([`SizeRule::History`], never above `--mem`); else `--mem`;
 /// else the largest peak of the last runs of the same command and directory; else the default for a GPU job or other job.
 pub fn need(rec: &JobRecord, jobs: &[JobRecord], rule: SizeRule) -> (Reservation, String) {
+    let (n, how, _) = need_from(rec, jobs, rule);
+    (n, how)
+}
+
+/// [`need`], with where the figure came from.
+pub fn need_from(rec: &JobRecord, jobs: &[JobRecord], rule: SizeRule) -> (Reservation, String, ReserveSource) {
     if rec.str("on").is_some_and(|o| !o.is_empty()) {
-        return (Reservation(super::on::ON_MEM), "an --on job holds only its ssh client here".into());
+        return (Reservation(super::on::ON_MEM), "an --on job holds only its ssh client here".into(), ReserveSource::Remote);
     }
     if let (SizeRule::History, Some((HeldBytes(peak), n))) = (rule, history(rec, jobs)) {
         let want = ((peak as f64 * HISTORY_MARGIN) as u64).max(HISTORY_FLOOR);
         // fallback: no --mem: nothing caps the estimate
         let bytes = mem_limit(rec).map_or(want, |l| want.min(l));
         let capped = if bytes < want { ", capped at --mem" } else { "" };
-        return (Reservation(bytes), format!("{HISTORY_MARGIN} x the largest of {n} past run{}{capped}", if n > 1 { "s" } else { "" }));
+        return (Reservation(bytes), format!("{HISTORY_MARGIN} x the largest of {n} past run{}{capped}", if n > 1 { "s" } else { "" }), ReserveSource::History);
     }
     if let Some(n) = mem_limit(rec) {
-        return (Reservation(n), "--mem".into());
+        return (Reservation(n), "--mem".into(), ReserveSource::MemLimit);
     }
     let r = runs(rec, jobs);
     if !r.is_empty() {
         // fallback: a past run without a memory peak counts as 0 in the estimate, as Python
         let peak = r.iter().map(|j| j.f64("mem_peak").unwrap_or(0.0) as u64).max().unwrap_or(0);
-        return (Reservation(peak), format!("its largest peak in the last {} run{}; set --mem to change", r.len(), if r.len() > 1 { "s" } else { "" }));
+        return (Reservation(peak), format!("its largest peak in the last {} run{}; set --mem to change", r.len(), if r.len() > 1 { "s" } else { "" }), ReserveSource::PastPeak);
     }
     if rec.bool("gpu") == Some(true) {
-        return (Reservation(NEED_GPU_DEFAULT), format!("default {} for a GPU job; set --mem", gb(NEED_GPU_DEFAULT)));
+        return (Reservation(NEED_GPU_DEFAULT), format!("default {} for a GPU job; set --mem", gb(NEED_GPU_DEFAULT)), ReserveSource::Default);
     }
-    (Reservation(NEED_DEFAULT), format!("default {}; set --mem", gb(NEED_DEFAULT)))
+    (Reservation(NEED_DEFAULT), format!("default {}; set --mem", gb(NEED_DEFAULT)), ReserveSource::Default)
 }
 
 /// A limit no job can be admitted above.
@@ -287,31 +297,92 @@ pub fn never(r: &Reading, rec: &JobRecord, need: &(Reservation, String)) -> Opti
     })
 }
 
+/// Where a counted or asked-for reservation came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReserveSource {
+    /// The claim of a job let past the wait whose command has not started.
+    Claim,
+    /// 1.25 x what past runs like it held.
+    History,
+    /// The `mem_reserve` of its record, not sized by history.
+    Recorded,
+    /// The `mem_need` of a record of an older runner.
+    Need,
+    MemLimit,
+    /// The largest cgroup peak of past runs of the command.
+    PastPeak,
+    Default,
+    /// An `--on` job: its ssh client only.
+    Remote,
+}
+
+/// Which part of a job's reservation admission keeps free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Window {
+    /// All of it: the job is let past and has not started.
+    Claim,
+    /// What it does not hold yet: started in the last [`RESERVE_S`].
+    Young,
+    /// Nothing.
+    Aged,
+}
+
+/// The figure admission has for another job.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Figure {
+    pub age_s: f64,
+    pub reserved: Reservation,
+    pub source: ReserveSource,
+    pub window: Window,
+}
+
+impl Figure {
+    /// What is kept free for the job, which holds `held` (None, no reading: 0, which keeps its whole need reserved).
+    pub fn counted(&self, held: Option<u64>) -> u64 {
+        match self.window {
+            Window::Claim => self.reserved.0,
+            // fallback: a job with no cgroup reading holds 0
+            Window::Young => self.reserved.0.saturating_sub(held.unwrap_or(0)),
+            Window::Aged => 0,
+        }
+    }
+}
+
+/// The figure for a job that runs, is paused or was let past the wait; None for any other.
+pub fn figure(j: &JobRecord, now: f64) -> Option<Figure> {
+    if let Some((at, n)) = claim(j, now) {
+        return Some(Figure { age_s: now - at, reserved: Reservation(n), source: ReserveSource::Claim, window: Window::Claim });
+    }
+    if !matches!(j.state(), "running" | "paused") {
+        return None;
+    }
+    // fallback: a job with no start time counts as started at 0, so it is aged
+    let age_s = now - j.f64("started").unwrap_or(0.0);
+    let set = |key: &str| j.f64(key).filter(|n| *n != 0.0).map(|n| n as u64);
+    let (bytes, source) = if let Some(n) = set(MEM_RESERVE_KEY) {
+        (n, if j.contains(MEM_RESERVE_WHY_KEY) { ReserveSource::History } else { ReserveSource::Recorded })
+    } else if let Some(n) = set(MEM_NEED_KEY) {
+        // fallback: a record of an older runner has one figure for both
+        (n, ReserveSource::Need)
+    } else if let Some(n) = mem_limit(j) {
+        (n, ReserveSource::MemLimit)
+    } else {
+        // fallback: a job with no past peak needs the default amount (documented)
+        (if j.bool("gpu") == Some(true) { NEED_GPU_DEFAULT } else { NEED_DEFAULT }, ReserveSource::Default)
+    };
+    Some(Figure { age_s, reserved: Reservation(bytes), source, window: if age_s > RESERVE_S { Window::Aged } else { Window::Young } })
+}
+
 /// Memory kept for jobs started in the last `RESERVE_S`: each one's need less what its cgroup holds now (not below 0).
 /// `held_of` gives a cgroup's held memory; one that cannot be read counts as 0 held, which keeps its whole need reserved.
 pub fn promised(jobs: &[JobRecord], skip: &str, now: f64, held_of: &dyn Fn(&str) -> Option<u64>) -> u64 {
     let mut tot = 0u64;
-    for j in jobs {
-        if let Some((_, n)) = claim(j, now).filter(|_| j.id() != skip) {
-            tot += n;
-            continue;
-        }
-        // fallback: a job with no start time is treated as just started
-        if j.id() == skip || !matches!(j.state(), "running" | "paused") || now - j.f64("started").unwrap_or(0.0) > RESERVE_S {
-            continue;
-        }
-        let need = j
-            .f64(MEM_RESERVE_KEY)
-            // fallback: a record of an older runner has one figure for both
-            .or_else(|| j.f64(MEM_NEED_KEY))
-            .filter(|n| *n != 0.0)
-            .map(|n| n as u64)
-            .or_else(|| mem_limit(j))
-            // fallback: a job with no past peak needs the default amount (documented)
-            .unwrap_or(if j.bool("gpu") == Some(true) { NEED_GPU_DEFAULT } else { NEED_DEFAULT });
-        // fallback: a job with no cgroup reading holds 0
-        let held = j.str("cgroup").and_then(held_of).unwrap_or(0);
-        tot += need.saturating_sub(held);
+    for j in jobs.iter().filter(|j| j.id() != skip) {
+        let Some(f) = figure(j, now) else { continue };
+        // read only where it changes the sum
+        let held = if f.window == Window::Young { j.str("cgroup").and_then(held_of) } else { None };
+        tot += f.counted(held);
     }
     tot
 }
@@ -390,7 +461,7 @@ fn set_wait(state: &State, id: &str, why: Option<&str>) -> Result<()> {
 }
 
 /// One look at the machine and the other jobs: may the job `me` start now? `gpu` is why the GPU may not be taken.
-fn look(be: &dyn Backend, me: &JobRecord, need_v: &(Reservation, String), jobs: &[JobRecord], use_backfill: bool, gpu: Option<&str>, rule: SizeRule) -> Result<Decision> {
+fn look(be: &dyn Backend, me: &JobRecord, need_v: &(Reservation, String), jobs: &[JobRecord], use_backfill: bool, gpu: Option<&str>, rule: SizeRule) -> Result<(Decision, Reading)> {
     let r = reading(be, jobs)?;
     let now = when::now();
     let held_of = |cg: &str| match be.cgroup_held(cg) {
@@ -402,22 +473,24 @@ fn look(be: &dyn Backend, me: &JobRecord, need_v: &(Reservation, String), jobs: 
             Err(e.to_string())
         }
     };
-    let only = |verdict| Ok(Decision { verdict, reserve: None });
+    let only = |verdict| Decision { verdict, reserve: None };
     if me.bool("force_mem") == Some(true) {
-        return only(Verdict::Start { passed: None });
+        return Ok((only(Verdict::Start { passed: None }), r));
     }
     if use_backfill {
-        return Ok(backfill::decide(me, need_v, jobs, &View { r: &r, now, held_of: &held_of, gpu, rule }));
+        let d = backfill::decide(me, need_v, jobs, &View { r: &r, now, held_of: &held_of, gpu, rule });
+        return Ok((d, r));
     }
     // fallback: an unreadable cgroup keeps its job's whole need reserved
     if let Some(why) = problem(me, &r, need_v, promised(jobs, me.id(), now, &|cg| held_of(cg).ok())) {
-        return only(Verdict::Wait(why));
+        return Ok((only(Verdict::Wait(why)), r));
     }
-    only(match waiters_ahead(me, jobs).first() {
+    let d = only(match waiters_ahead(me, jobs).first() {
         // fallback: a job with no name is shown by its ID
         Some(a) => Verdict::Wait(format!("next in line after {}, which waits for memory too", a.str("name").filter(|n| !n.is_empty()).unwrap_or(a.id()))),
         None => Verdict::Start { passed: None },
-    })
+    });
+    Ok((d, r))
 }
 
 /// Why the GPU may not be taken by a job that would pass, or None: nothing has it open. Read only when a GPU job is `me`
@@ -451,10 +524,10 @@ fn reserve(state: &State, g: &DbGuard, reserve: &Option<(String, f64)>) -> Resul
 
 /// Let the job past the wait, if a fresh look under `db.lock` still says so, and record its claim: two waiters that look at
 /// once must not both take the same memory.
-fn admit(state: &State, be: &dyn Backend, id: &str, need_v: &(Reservation, String), gpu: Option<&str>, rule: SizeRule) -> Result<Verdict> {
+fn admit(state: &State, be: &dyn Backend, id: &str, need_v: &(Reservation, String), gpu: Option<&str>, rule: SizeRule) -> Result<(Verdict, Reading, Vec<JobRecord>)> {
     let g = state.lock_db()?;
     let jobs = all_jobs(state)?.jobs;
-    let decision = look(be, &state.read_job(id)?, need_v, &jobs, true, gpu, rule)?;
+    let (decision, seen) = look(be, &state.read_job(id)?, need_v, &jobs, true, gpu, rule)?;
     reserve(state, &g, &decision.reserve)?;
     if let Verdict::Start { passed } = &decision.verdict {
         let mut me = state.read_job(id)?;
@@ -468,16 +541,17 @@ fn admit(state: &State, be: &dyn Backend, id: &str, need_v: &(Reservation, Strin
         }
         state.write_job(&g, &mut me)?;
     }
-    Ok(decision.verdict)
+    Ok((decision.verdict, seen, jobs))
 }
 
 /// In the job's runner, before the GPU queue and the command: wait (state `waiting`, the reason in `mem_wait`) while
 /// there is too little room or an older job waits for memory (with `use_backfill`, a job that ends in time passes one that
 /// cannot start). Returns both figures to record, or None if a stop arrived.
 #[allow(clippy::too_many_arguments)]
-pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id: &str, rec: &JobRecord, use_backfill: bool, rule: SizeRule, stopped: &dyn Fn() -> bool, pause: Duration) -> Result<Option<(StatedNeed, Reservation)>> {
+pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id: &str, rec: &JobRecord, use_backfill: bool, rule: SizeRule, stopped: &dyn Fn() -> bool, pause: Duration, limits: memlog::Limits) -> Result<Option<(StatedNeed, Reservation)>> {
     let mut jobs = all_jobs(state)?.jobs;
-    let need_v = need(rec, &jobs, rule);
+    let (bytes, how, source) = need_from(rec, &jobs, rule);
+    let need_v = (bytes, how);
     let stated = stated_need(rec, &jobs);
     let line = reservation_line(rec, &jobs, rule);
     if line.is_some() || rec.get(MEM_RESERVE_WHY_KEY).is_some() {
@@ -489,6 +563,7 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id
         })?;
     }
     let mut waited = false;
+    let mut looks = 0u32;
     loop {
         if stopped() {
             return Ok(None);
@@ -498,13 +573,27 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id
         let me = jobs.iter().find(|j| j.id() == id).unwrap_or(rec);
         // read before the lock: it can take seconds
         let gpu = if use_backfill { gpu_state(probe, me, &jobs) } else { None };
-        let decision = look(be, me, &need_v, &jobs, use_backfill, gpu.as_deref(), rule)?;
+        let (decision, mut seen) = look(be, me, &need_v, &jobs, use_backfill, gpu.as_deref(), rule)?;
+        looks += 1;
         if decision.reserve.is_some() {
             reserve(state, &state.lock_db()?, &decision.reserve)?;
         }
         let mut verdict = decision.verdict;
+        let mut fresh = None;
         if use_backfill && rec.bool("force_mem") != Some(true) && matches!(verdict, Verdict::Start { .. }) {
-            verdict = admit(state, be, id, &need_v, gpu.as_deref(), rule)?;
+            let (v, r, j) = admit(state, be, id, &need_v, gpu.as_deref(), rule)?;
+            (verdict, seen, fresh) = (v, r, Some(j));
+        }
+        // one line when the job is first queued and one when it is admitted, none for the looks in between
+        let outcome = match &verdict {
+            Verdict::Start { .. } => Some(memlog::Outcome::Admitted),
+            Verdict::Wait(_) if !waited => Some(memlog::Outcome::Queued),
+            Verdict::Wait(_) => None,
+        };
+        if let Some(o) = outcome {
+            let rechecks = (o == memlog::Outcome::Admitted).then_some(looks - 1);
+            // fallback: without the backfill's second look, the line shows the jobs of this one
+            memlog::decision(state, limits, be, fresh.as_deref().unwrap_or(&jobs), &seen, me, (need_v.0, source), Some(id), o, memlog::Via::Runner, rechecks);
         }
         let why = match verdict {
             Verdict::Start { .. } => break,
@@ -634,6 +723,40 @@ mod tests {
         assert_eq!((r.jobs_used, r.running, r.paused), (900, vec!["r".to_string()], vec!["p".to_string()]));
         be.unreadable.lock().unwrap().insert("/w".into());
         assert!(reading(&be, &jobs).unwrap_err().to_string().contains("unreadable"));
+    }
+
+    #[test]
+    fn a_queued_job_logs_one_line_when_queued_and_one_when_admitted_none_per_look() {
+        for backfill_on in [true, false] {
+            let dir = crate::core::testutil::scratch(if backfill_on { "memlog_wait_bf" } else { "memlog_wait" });
+            let st = State::new(&dir);
+            st.ensure_dirs().unwrap();
+            let be = crate::run::fake::Fake::new();
+            be.set_used(12 << 30);
+            let mut me = j(r#"{"id":"1217-100000-aa01","state":"starting","cmd":"x","cwd":"/w","mem_limit":"1G","queue":true}"#);
+            st.write_job(&st.lock_db().unwrap(), &mut me).unwrap();
+            let probe = crate::run::fake::Probe(Default::default(), Default::default(), Default::default(), Default::default());
+            let looks = std::cell::Cell::new(0);
+            // room appears before the fifth look
+            let stopped = || {
+                looks.set(looks.get() + 1);
+                if looks.get() == 5 {
+                    be.set_used(0);
+                }
+                false
+            };
+            wait_for_memory(&st, &be, &probe, me.id(), &me, backfill_on, SizeRule::Today, &stopped, Duration::from_millis(1), Default::default()).unwrap().expect("admitted");
+            let lines = crate::run::memlog::read(&dir).unwrap().expect("a file").0;
+            let seen: Vec<_> = lines
+                .iter()
+                .map(|l| match l {
+                    crate::run::memlog::Line::Decision(d) => (d.decision, d.rechecks, d.newcomer.queued),
+                    crate::run::memlog::Line::Kill(_) => panic!("no kill"),
+                })
+                .collect();
+            use crate::run::memlog::Outcome;
+            assert_eq!(seen, [(Outcome::Queued, None, true), (Outcome::Admitted, Some(4), true)], "backfill {backfill_on}");
+        }
     }
 
     #[test]

@@ -13,6 +13,7 @@ use crate::run::commit::CodeState;
 use crate::run::diskfloor;
 use crate::run::env::{ensure_pyhook, job_path, make_env, scrub_env};
 use crate::run::lockout;
+use crate::run::memlog;
 use crate::run::memcheck;
 use crate::run::oom::{gb, mem_suggest};
 use crate::run::on;
@@ -781,11 +782,14 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     });
     let force_mem = p.flag("force_mem");
     let be = ctx.be()?;
-    let probe = JobRecord::from_value(json!({"id": "probe", "state": "starting", "name": name, "project": project, "mem_limit": mem, "cmd": cmd, "cwd": cwd.display().to_string(), "on": on_name}))?;
+    let probe = JobRecord::from_value(json!({"id": "probe", "state": "starting", "name": name, "project": project, "mem_limit": mem, "cmd": cmd, "cwd": cwd.display().to_string(), "on": on_name, "queue": queue}))?;
     let jobs = ctx.jobs()?;
     let reading = memcheck::reading(be, &jobs)?;
-    let need = memcheck::need(&probe, &jobs, memcheck::SizeRule::of(&ctx.cfg));
+    let (bytes, sized, source) = memcheck::need_from(&probe, &jobs, memcheck::SizeRule::of(&ctx.cfg));
+    let need = (bytes, sized);
+    let log_refused = || memlog::decision(&ctx.state, memlog::Limits::of(&ctx.cfg), be, &jobs, &reading, &probe, (bytes, source), None, memlog::Outcome::Refused, memlog::Via::Run, None);
     if let Some(never) = memcheck::never(&reading, &probe, &need) {
+        log_refused();
         ctx.state.log_refusal("run", Some(project.as_str()), None, &never);
         return die(format!("job run: refused: {never}."));
     }
@@ -793,6 +797,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         // a queued job (--after, --gpu, --queue) waits for memory instead
         let kept = memcheck::promised(&jobs, "", when::now(), &|cg| crate::run::cgroup::held_or_gone(cg, be.cgroup_held(cg)));
         if let Some(why) = memcheck::problem(&probe, &reading, &need, kept) {
+            log_refused();
             ctx.state.log_refusal("run", Some(project.as_str()), None, &why);
             return die(format!("job run: refused: {why}. Retry later, or add --queue to start it when there is room, --hold or --after ID to register it, or --force-mem to start anyway."));
         }
@@ -853,6 +858,9 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     if force_mem {
         rec.set("force_mem", true);
+    }
+    if queue {
+        rec.set("queue", true);
     }
     if force_disk {
         rec.set(diskfloor::FORCE_KEY, true);

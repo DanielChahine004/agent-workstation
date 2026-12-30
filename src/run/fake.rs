@@ -149,8 +149,8 @@ impl Backend for Fake {
     fn oom_snapshot(&self, _: &str) -> OomSnapshot {
         OomSnapshot::default()
     }
-    fn oom_note(&self, _: &JobRecord, _: &str, _: &OomSnapshot) -> Option<String> {
-        None
+    fn oom_note(&self, rec: &JobRecord, _: &str, _: &OomSnapshot) -> Option<String> {
+        self.oom.lock().unwrap().get(rec.id()).cloned()
     }
     fn oom_killed(&self, rec: &JobRecord) -> Option<String> {
         self.oom.lock().unwrap().get(rec.id()).cloned()

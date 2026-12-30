@@ -230,6 +230,7 @@ fn run(args: &[String]) -> Res<i32> {
         "du" => commands::cmd_du(&ctx, &p),
         "features" => commands::cmd_features(&ctx, &p),
         "perf-probe" => commands::cmd_perf_probe(&ctx, &p),
+        "mem-log" => commands::cmd_mem_log(&ctx, &p),
         "serve" => commands::cmd_serve(ctx, &p),
         "memguard" => commands::cmd_memguard(&ctx),
         "install" => install::cmd_install(&ctx, &p),

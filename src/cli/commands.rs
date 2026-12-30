@@ -889,6 +889,7 @@ pub fn cmd_prune(ctx: &Ctx, p: &Parsed) -> Res<i32> {
             }
             remove_file(&log)?;
             remove_file(&ctx.state.env_path(j.id()))?; // a job lost in a reboot kept its environment
+            remove_file(&crate::run::memlog::series_path(ctx.state.dir(), j.id()))?;
             n += 1;
         }
     }
@@ -1016,6 +1017,74 @@ pub fn cmd_perf_probe(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     Ok(0)
 }
 
+/// `job mem-log [--days N] [--json]`: the admission decisions and memory kills (`run::memlog`), oldest first.
+pub fn cmd_mem_log(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    use crate::run::memlog::{self, Line};
+    let since = match p.int("days") {
+        None => None,
+        Some(n) if n < 1 => return Err(Fail::Msg(format!("job mem-log: --days must be 1 or more, not {n}"))),
+        Some(n) => Some(when::now() - n as f64 * 86_400.0),
+    };
+    let found = memlog::read(ctx.state.dir()).map_err(|e| Fail::Msg(format!("job mem-log: {e}")))?;
+    // fallback: no file yet is an empty log, said below
+    let (mut lines, unreadable) = found.unwrap_or_default();
+    lines.retain(|l| since.is_none_or(|s| l.t() >= s));
+    if p.flag("json") {
+        println!("{}", serde_json::json!({"unreadable_lines": unreadable, "lines": lines}));
+        return Ok(0);
+    }
+    if unreadable > 0 {
+        println!("{unreadable} unreadable lines left out");
+    }
+    if lines.is_empty() {
+        println!("no decision or kill recorded in this period");
+    }
+    let tz = when::local_zone();
+    let gb = crate::run::oom::gb;
+    for l in &lines {
+        let at = when::format_in(l.t(), &tz, "%Y-%m-%d %H:%M:%S")?;
+        let (totals, jobs) = match l {
+            Line::Decision(d) => {
+                let n = &d.newcomer;
+                println!(
+                    "{at}  {} {} by {}{}: asks --mem {}, reserves {} ({}){}",
+                    word(&d.decision),
+                    d.id.as_deref().unwrap_or("-"), // fallback: a refused `job run` made no job, so it has no ID
+                    word(&d.via),
+                    d.rechecks.map(|n| format!(" after {n} re-checks")).unwrap_or_default(), // fallback: only an admission counts re-checks
+                    n.mem_request.map(|b| gb(b.0)).unwrap_or_else(|| "-".into()), // fallback: a job with no --mem shows a dash
+                    gb(n.reserve.0),
+                    word(&n.reserve_source),
+                    if n.queued { ", --queue" } else { "" }
+                );
+                (Some(d.totals), &d.jobs)
+            }
+            Line::Kill(k) => {
+                // fallback: a job the guard never read has no held peak
+                println!("{at}  killed {} ({}), held at most {}", k.id, word(&k.limit), k.held_peak.map(|h| gb(h.0)).unwrap_or_else(|| "-".into()));
+                (k.totals, &k.jobs)
+            }
+        };
+        if let Some(t) = totals {
+            println!("    cap {}, jobs hold {}, machine has {} free", gb(t.cap.0), gb(t.jobs_used.0), gb(t.avail.0));
+        }
+        for j in jobs {
+            // fallback: a reading that failed shows a dash
+            let held = j.held.map(|h| gb(h.0)).unwrap_or_else(|| "-".into());
+            println!("    {}  {:.0} s  holds {held}, reserved {} ({}), counted {}", j.id, j.age_s, gb(j.reserved.0), word(&j.reserve_source), gb(j.counted.0));
+        }
+    }
+    Ok(0)
+}
+
+/// The word a unit variant is written as in the log.
+fn word<T: serde::Serialize>(v: &T) -> String {
+    match serde_json::to_value(v) {
+        Ok(serde_json::Value::String(s)) => s,
+        other => unreachable!("a unit variant serialises as a string, not {other:?}"),
+    }
+}
+
 /// `job serve [--host H] [--port P]`: the dashboard. Defaults come from the config (`host`, `port`); port 0 picks a free one
 /// (the chosen address is printed).
 pub fn cmd_serve(ctx: Ctx, p: &Parsed) -> Res<i32> {
@@ -1045,7 +1114,7 @@ pub fn cmd_memguard(ctx: &Ctx) -> Res<i32> {
     }
     let be = ctx.be()?;
     eprintln!("job memguard: {}", ctx.choice()?.line());
-    crate::run::memguard::main_loop(&ctx.state, be)?;
+    crate::run::memguard::main_loop(&ctx.state, be, crate::run::memlog::Limits::of(&ctx.cfg))?;
     Ok(0)
 }
 

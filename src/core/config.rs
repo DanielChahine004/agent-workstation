@@ -155,6 +155,9 @@ pub struct Config {
     pub backfill: bool,
     /// A job is sized at 1.25 x the most its last runs held (`run::memcheck::need`); false: at `--mem`, else the older estimate.
     pub reserve_from_history: bool,
+    /// Days and megabytes the memory log keeps (`run::memlog`).
+    pub mem_log_days: u32,
+    pub mem_log_mb: u32,
     /// A weighty act asked by voice waits for the user's tap, a question naming a hard-to-undo act needs the tap, and step
     /// approval, a waiting item's Done and the switch "Answer by voice" are closed to voice (`voice_acts_need_tap`; default
     /// false: the spoken yes is enough).
@@ -334,6 +337,8 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("stop_grace", "JOB_STOP_GRACE", Kind::Str),
     ("backfill", "JOB_BACKFILL", Kind::Bool),
     ("reserve_from_history", "JOB_RESERVE_FROM_HISTORY", Kind::Bool),
+    ("mem_log_days", "JOB_MEM_LOG_DAYS", Kind::U32),
+    ("mem_log_mb", "JOB_MEM_LOG_MB", Kind::U32),
     ("voice_acts_need_tap", "JOB_VOICE_ACTS_NEED_TAP", Kind::Bool),
     ("session_needs_go", "JOB_SESSION_NEEDS_GO", Kind::Bool),
     ("session_auto_per_hour", "JOB_SESSION_AUTO_PER_HOUR", Kind::U32),
@@ -686,6 +691,10 @@ impl Config {
             backfill: t.bool("backfill")?.unwrap_or(true),
             // fallback: optional config key: absent means its documented default (on)
             reserve_from_history: t.bool("reserve_from_history")?.unwrap_or(true),
+            // fallback: optional config key: absent means its documented default
+            mem_log_days: t.u32("mem_log_days", 1, 3650)?.unwrap_or(30),
+            // fallback: optional config key: absent means its documented default
+            mem_log_mb: t.u32("mem_log_mb", 1, 1000)?.unwrap_or(5),
             // fallback: optional config key: absent means its documented default (the spoken yes is enough)
             voice_acts_need_tap: t.bool("voice_acts_need_tap")?.unwrap_or(false),
             // fallback: optional config key: absent means its documented default (a proposed session starts by itself)

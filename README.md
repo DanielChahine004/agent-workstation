@@ -73,6 +73,8 @@ A step's `--wait` and `job wait-item add` record the session that filed them (`f
 
 **Field probe.** The open page times itself and posts one summary a minute of visible use, and when it is hidden: long tasks and long animation frames at rest and in use, frame gaps in a 1 s burst every 5 minutes, poll counts, bytes and durations, screen and connection figures; numbers and fixed labels only. The record stays on your machine (`perf_probe.jsonl` in the state folder, 14 days, at most 5 MB); `job perf-probe` prints it.
 
+**Memory log.** Each admission decision (admitted, queued, refused) and each memory kill is one line of `mem_log.jsonl` in the state folder, with what was counted for every job: age, held memory, reservation and its source. `job mem-log [--days N] [--json]` prints it. The memory guard also keeps each job's held memory over time (`memseries/`, at most 360 points a job). Sizes, job IDs and times only.
+
 A job shows live on its dashboard card by printing lines to its log: `PROGRESS 60/300 loss 0.31 acc 0.87` draws a progress bar and one curve per name-number pair (a new pass starts where the step count goes back), and `VIEW plan/preds.png` shows that picture or `.html` page, reloaded each time the job rewrites it (the file must be inside a project folder the dashboard shows).
 
 </details>
@@ -210,6 +212,8 @@ A fallback (a substitute for a step that could not be done) is named on stderr. 
 | `voice_call_url` | `JOB_VOICE_CALL_URL` | none | Says whether a voice call is live. |
 | `backfill` | `JOB_BACKFILL` | `true` | A short job may pass a waiting one. |
 | `reserve_from_history` | `JOB_RESERVE_FROM_HISTORY` | `true` | A job is sized from its past runs. |
+| `mem_log_days` | `JOB_MEM_LOG_DAYS` | `30` | Days the memory log (`job mem-log`) keeps. |
+| `mem_log_mb` | `JOB_MEM_LOG_MB` | `5` | Most megabytes it holds. |
 | `voice_acts_need_tap` | `JOB_VOICE_ACTS_NEED_TAP` | `false` | Weighty voice acts wait for your tap. |
 | `session_needs_go` | `JOB_SESSION_NEEDS_GO` | `false` | A proposed session waits for Go. |
 | `session_auto_per_hour` | `JOB_SESSION_AUTO_PER_HOUR` | `4` | Sessions started by themselves per hour. |

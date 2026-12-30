@@ -23,6 +23,7 @@
 
 use super::backend::Backend;
 use super::control::{pause_job, py_round, resume_guard_paused};
+use super::memlog;
 use super::memcheck::{held_peak, mem_limit, HeldBytes, StatedNeed, HELD_PEAK_KEY, HISTORY_MARGIN, MEM_NEED_KEY};
 use super::oom::gb;
 use crate::cli::status::log_progress;
@@ -89,6 +90,10 @@ pub struct Guard {
     resumed: HashMap<String, f64>,
     /// The job left running at the floor, and when the floor last held.
     floor: Option<(String, f64)>,
+    /// Running job id -> the series of its held memory, as on disk.
+    series: HashMap<String, memlog::Series>,
+    /// What the memory log keeps, for the line of a kill.
+    pub log_limits: memlog::Limits,
 }
 
 impl Default for Guard {
@@ -99,7 +104,7 @@ impl Default for Guard {
 
 impl Guard {
     pub fn new() -> Guard {
-        Guard { hist: HashMap::new(), last_freeze: -1e9, last_thaw: -1e9, last_why: -1e9, unread: HashMap::new(), bad: HashMap::new(), last_wait_said: -1e9, cpu: HashMap::new(), was_paused: HashSet::new(), resumed: HashMap::new(), floor: None }
+        Guard { hist: HashMap::new(), last_freeze: -1e9, last_thaw: -1e9, last_why: -1e9, unread: HashMap::new(), bad: HashMap::new(), last_wait_said: -1e9, cpu: HashMap::new(), was_paused: HashSet::new(), resumed: HashMap::new(), floor: None, series: HashMap::new(), log_limits: Default::default() }
     }
 
     fn growing(&self, id: &str, now: f64) -> bool {
@@ -147,6 +152,7 @@ impl Guard {
                     if held_peak(j).is_none_or(|p| HeldBytes(h) > p) && h > 0 {
                         state.update_job(j.id(), |r| r.set(HELD_PEAK_KEY, h))?;
                     }
+                    self.keep_series(state, j.id(), now, HeldBytes(h));
                     Some(h)
                 }
                 Err(e) => {
@@ -194,6 +200,7 @@ impl Guard {
             }
             running.push(j);
         }
+        self.series.retain(|k, _| jobs.iter().any(|j| j.is_live() && j.id() == k));
         self.was_paused = jobs.iter().filter(|j| j.state() == "paused").map(|j| j.id().to_string()).collect();
         self.resumed.retain(|k, _| jobs.iter().any(|j| j.is_live() && j.id() == k));
         let ids: HashSet<&str> = running.iter().map(|j| j.id()).collect();
@@ -303,6 +310,7 @@ impl Guard {
             // the kernel killed the frozen job at the cap: record it as the memory kill it was
             if let Some(note) = be.oom_killed(j) {
                 if fail_oom(state, j.id(), &note)? {
+                    memlog::kill(state, self.log_limits, be, j.id(), &note);
                     out.push(format!("{} was killed for memory while frozen: recorded as failed", j.id()));
                 }
                 continue;
@@ -440,6 +448,16 @@ impl Guard {
         Ok(out)
     }
 
+    /// The poll's own reading of a job's memory, kept at a lower rate (`memlog::Series`).
+    fn keep_series(&mut self, state: &State, id: &str, now: f64, held: HeldBytes) {
+        let series = self.series.entry(id.to_string()).or_insert_with(|| memlog::load_series(state.dir(), id));
+        if series.push(now, held) {
+            if let Err(e) = memlog::save_series(state.dir(), id, series) {
+                fallback::used_once(id, "held-memory series", e, "a series with points missing");
+            }
+        }
+    }
+
     /// Say that a paused job cannot be thawed: once, and again each minute while no job runs here.
     fn cannot(&mut self, out: &mut Vec<String>, id: &str, line: String, none_here: bool, now: f64) {
         if self.bad.get(id).is_none_or(|t| none_here && now - t >= SAY_EVERY_S) {
@@ -555,9 +573,10 @@ fn begin(be: &dyn Backend) -> Result<Guard> {
 
 /// `job memguard`: poll until an error. Prints one line per action; an unreadable jobs slice ends the process with the
 /// cause (the service restarts it), it is not skipped.
-pub fn main_loop(state: &State, be: &dyn Backend) -> Result<()> {
+pub fn main_loop(state: &State, be: &dyn Backend, log_limits: memlog::Limits) -> Result<()> {
     println!("memory guard: polling every {POLL_S} s; freeze at {:.0}% of the cap", FREEZE_FRAC * 100.0);
     let mut g = begin(be)?;
+    g.log_limits = log_limits;
     loop {
         for line in g.step(state, be, when::now())? {
             println!("{line}");
@@ -609,6 +628,31 @@ mod tests {
         fn rec(&self, id: &str) -> JobRecord {
             self.st.read_job(id).unwrap()
         }
+    }
+
+    /// Not a check: prints the time of one poll of the guard over 1,000 polls of 8 running jobs whose memory changes, one
+    /// simulated second apart. `cargo test --release --lib guard_step_time -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn guard_step_time() {
+        let mut f = fx("mg-time");
+        let ids: Vec<String> = (0..8).map(|i| format!("1217-10000{i}-aa0{i}")).collect();
+        for (i, id) in ids.iter().enumerate() {
+            f.job(id, "running", 100.0 + i as f64);
+        }
+        let mut times = Vec::new();
+        for n in 0..1000u64 {
+            for (i, id) in ids.iter().enumerate() {
+                f.held(id, (100 + (n * 7 + i as u64) % 50) * MB);
+            }
+            f.be.set_used(GB);
+            let t = std::time::Instant::now();
+            f.step(1000.0 + n as f64);
+            times.push(t.elapsed().as_secs_f64() * 1e6);
+        }
+        let mean = times.iter().sum::<f64>() / times.len() as f64;
+        times.sort_by(f64::total_cmp);
+        println!("guard_step_time median {:.1} us, mean {mean:.1} us", (times[499] + times[500]) / 2.0);
     }
 
     const A: &str = "1217-100000-aa01";
@@ -778,6 +822,7 @@ mod tests {
         let r = f.rec(A);
         assert_eq!((r.state(), r.i64("exit"), r.str("note"), r.str("reason")), ("failed", Some(-9), Some("killed: out of memory: test note"), Some("killed: out of memory: test note")));
         assert!(r.get("auto_paused").is_none());
+        assert_eq!(r.get(memlog::KILL_KEY).map(|k| (k["kind"].clone(), k["id"].clone())), Some((json!("kill"), json!(A))), "the kill's picture");
         assert!(f.acts().is_empty());
         assert!(std::fs::read_to_string(f.st.log_path(A)).unwrap().ends_with(" failed (exit -9) killed: out of memory: test note\n"));
     }

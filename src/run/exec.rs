@@ -1,6 +1,7 @@
 //! The runner (`job _exec ID`): runs inside the job's unit. It waits for `--after` jobs, memory and the GPU, runs the command
 //! with its output in the log, and writes the end state (job.py:13429 `cmd_exec`).
 
+use super::memlog;
 use super::gpuauto;
 use super::linklost;
 use super::lockout;
@@ -764,7 +765,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             return Ok(());
         }
         // before the GPU queue: never hold the GPU while waiting for memory
-        let mem_wait = if is_on { Some((memcheck::StatedNeed(on::ON_MEM), memcheck::Reservation(on::ON_MEM))) } else { memcheck::wait_for_memory(state, ctx.be, ctx.probe, id, &rec, ctx.cfg.backfill, memcheck::SizeRule::of(ctx.cfg), &stopped, ctx.timing.mem_wait)? };
+        let mem_wait = if is_on { Some((memcheck::StatedNeed(on::ON_MEM), memcheck::Reservation(on::ON_MEM))) } else { memcheck::wait_for_memory(state, ctx.be, ctx.probe, id, &rec, ctx.cfg.backfill, memcheck::SizeRule::of(ctx.cfg), &stopped, ctx.timing.mem_wait, memlog::Limits::of(ctx.cfg))? };
         let (stated, reserved) = match mem_wait {
             Some(n) => n,
             None => {
@@ -1078,6 +1079,9 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         crate::core::fallback::used("end-of-run readings", format!("no cgroup readings for {id}"), "cpu_sec and mem_peak null");
     }
     let oom_note = ctx.be.oom_note(&cur, &cg, &oom0);
+    if let Some(note) = &oom_note {
+        memlog::kill(state, memlog::Limits::of(ctx.cfg), ctx.be, id, note);
+    }
     let manager = if oom_note.is_some() {
         Manager::OomKilled
     } else if stop.is_set() {
@@ -2368,13 +2372,25 @@ mod tests {
     }
 
     #[test]
+    fn a_job_killed_for_its_own_limit_carries_the_memory_picture() {
+        let f = fx("exec_oom_picture");
+        const OTHER: &str = "1217-120000-aa03";
+        f.submit(OTHER, "true", json!({"state": "running", "started": when::now() - 30.0, "cgroup": "/r", "mem_reserve": 3u64 << 30}));
+        f.submit(A, "true", json!({"mem_limit": "1G", "force_mem": true}));
+        f.fake.oom.lock().unwrap().insert(A.into(), crate::run::oom::kill_note(1, "limit: --mem 1G", ""));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        let k = f.rec(A).get("mem_kill").expect("the picture").clone();
+        assert_eq!((&k["limit"], &k["jobs"][0]["id"], &k["jobs"][0]["reserved"]), (&json!("ownlimit"), &json!(OTHER), &json!(3u64 << 30)), "{k}");
+    }
+
+    #[test]
     fn nothing_but_the_job_files_change() {
         let f = fx("exec_files");
         f.submit(A, "echo x", json!({}));
         run(&f.ctx(), A, &Stop::default()).unwrap();
         let mut names: Vec<String> = std::fs::read_dir(f.state.dir()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();
-        assert_eq!(names, ["db.lock", "env", "jobs", "logs", "pyhook"]);
+        assert_eq!(names, ["db.lock", "env", "jobs", "logs", "mem_log.jsonl", "mem_log.lock", "pyhook"]);
         assert_eq!(all_jobs(&f.state).unwrap().jobs.len(), 1);
     }
 
