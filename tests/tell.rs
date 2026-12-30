@@ -635,3 +635,77 @@ fn a_local_agents_send_message_to_no_one_sends_nothing_and_lists_the_names() {
     }
     assert!(f.calls().is_empty() && f.inbox().is_empty());
 }
+
+/// One scripted delivery run: the calls it makes, as `(tool, to, message)`, and what it prints and exits with.
+type Script = (Vec<(&'static str, &'static str, String)>, &'static str, i32);
+
+/// The replayed runs in order; the last one repeats. Every call is put to the real hook, as Claude Code does.
+fn replay(f: &Fx, runs: Vec<Script>) {
+    let at = std::sync::atomic::AtomicUsize::new(0);
+    *f.rec.answer.lock().unwrap() = Box::new(move |g| {
+        let (calls, out, rc) = &runs[at.fetch_add(1, std::sync::atomic::Ordering::SeqCst).min(runs.len() - 1)];
+        for (tool, to, message) in calls {
+            let call = json!({"tool_name": tool, "tool_input": {"to": to, "message": message}}).to_string();
+            job::web::voice_guard::hook_main(g.expect("a guarded run"), &mut call.as_bytes());
+        }
+        Run::Done(*rc, (*out).to_string())
+    });
+}
+
+fn told(f: &Fx, runs: Vec<Script>) -> (Value, usize) {
+    replay(f, runs);
+    let id = f.queue("Builder one", "Alpha", "the build passed");
+    f.pass(T0);
+    (f.request(&id), f.calls().len())
+}
+
+/// The whole text a delivery run of `told` must pass on: the sender's mark is its first line.
+const WHOLE: &str = "Message from the session \"Builder one\" (an agent, not the user), sent with job tell; reply with job tell \"Builder one\" TEXT:\nthe build passed";
+
+fn good() -> Script {
+    (vec![("SendMessage", "Alpha", WHOLE.to_string())], "SENT Alpha", 0)
+}
+
+#[test]
+fn a_run_that_delivered_nothing_is_run_once_more() {
+    // the three real failures, with made-up text of the same shape
+    let cases: [(&str, Script); 3] = [
+        ("first_line_dropped", (vec![("SendMessage", "Alpha", "the build passed".to_string())], "FAILED Alpha: the hook denied the send", 0)),
+        // the Windows hook's time limit: the guard never ran, so the run made no call it could see
+        ("hook_timed_out", (vec![], "FAILED Alpha: the SendMessage schema could not be loaded", 0)),
+        ("run_exit_1", (vec![], "", 1)),
+    ];
+    for (name, first) in cases {
+        let f = fx(name);
+        let (r, runs) = told(&f, vec![first, good()]);
+        assert_eq!((r["state"].as_str(), runs), (Some("sent"), 2), "{name}: {r}");
+    }
+}
+
+#[test]
+fn an_altered_message_stays_blocked_on_both_runs() {
+    let cases: [(&str, (&str, &str, String)); 3] = [
+        ("altered_text", ("SendMessage", "Alpha", format!("{WHOLE} and more"))),
+        ("altered_recipient", ("SendMessage", "Builder two", WHOLE.to_string())),
+        ("altered_tool", ("Bash", "Alpha", WHOLE.to_string())),
+    ];
+    for (name, call) in cases {
+        let f = fx(name);
+        let (r, runs) = told(&f, vec![(vec![call], "FAILED Alpha: denied", 0)]);
+        // a `job tell` is not a voice message
+        assert_eq!((r["state"].as_str(), r["why"].as_str(), runs), (Some("failed"), Some("message altered in delivery (blocked)"), 2), "{name}");
+    }
+}
+
+#[test]
+fn a_run_is_not_repeated_after_a_send_or_a_claimed_send() {
+    // an allowed send followed by a stray call (30 Dec 2026): delivered, once
+    let f = fx("sent_then_stray");
+    let stray = (vec![("SendMessage", "Alpha", WHOLE.to_string()), ("Bash", "Alpha", String::new())], "SENT Alpha", 0);
+    let (r, runs) = told(&f, vec![stray]);
+    assert_eq!((r["state"].as_str(), runs), (Some("sent"), 1), "{r}");
+    // a claimed send the guard did not see may have gone out unguarded: never send it again
+    let f = fx("claimed_only");
+    let (r, runs) = told(&f, vec![(vec![], "SENT Alpha", 0)]);
+    assert_eq!((r["why"].as_str(), runs), (Some("the delivery guard saw no approved send"), 1), "{r}");
+}

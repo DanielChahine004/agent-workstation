@@ -256,6 +256,18 @@ fn a_title_that_got_the_approved_text_after_a_denied_try_reads_sent() {
     assert_eq!((res["A"].clone(), res["B"].as_deref()), (None, Some("voice message altered in delivery (blocked)")));
 }
 
+/// A hook that ends with no word of its own (its time limit, or wsl.exe failing) read "No stderr output" in the run (29 Dec 2026).
+#[test]
+fn a_hook_command_that_cannot_run_the_guard_says_why() {
+    let dir = scratch("cmd_says_why");
+    job::core::exe::write_exe(&dir.join("job"), "#!/bin/sh\nexec /usr/bin/sleep 20\n".to_string(), 0o755).unwrap();
+    let s: Value = serde_json::from_str(&job::web::voice_guard::settings(Side::Wsl, &dir.join("job"), Path::new("/s/vg/t1"), None).unwrap()).unwrap();
+    let cmd = s["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().replace(" -k 5 30 ", " -k 1 1 ");
+    let o = std::process::Command::new("/bin/bash").args(["-c", &cmd]).stdin(Stdio::null()).output().unwrap();
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.code() == Some(2) && said.contains("could not run (exit 124"), "{said:?}");
+}
+
 /// The hook command `settings` builds, run by `bash -c` as Claude Code runs it, with only `path` on PATH. A hang is cut after 1 s
 /// instead of the real 30. Returns the exit code (-1: a signal) and stdout.
 fn run_command(side: Side, exe: &Path, d: &Path, path: &Path) -> (i32, String) {
