@@ -40,11 +40,21 @@ impl Fx {
 
     /// `cap`: the `MemoryMax` of every unit, in place of the record's.
     fn capped(name: &str, cap: Option<&str>) -> Fx {
+        Fx::build(name, cap, None)
+    }
+
+    /// `jobs_cap`: the jobs cap (`mem_cap`), which the test slice, having no `MemoryMax`, gives way to.
+    fn build(name: &str, cap: Option<&str>, jobs_cap: Option<&str>) -> Fx {
         let dir = common::tmp(format!("e2e/{name}"));
         std::fs::create_dir_all(&dir).unwrap();
         let home = std::env::var("HOME").unwrap();
         let state_dir = dir.join("state");
         let cfg_file = dir.join("config.toml"); // not written: a missing file means defaults
+        if let Some(c) = jobs_cap {
+            // the runner is another process: it reads the cap from the config file, not from this test's environment
+            std::fs::create_dir_all(&*dir).unwrap();
+            std::fs::write(&cfg_file, format!("mem_cap = \"{c}\"\n")).unwrap();
+        }
         let env = {
             let (s, c, h) = (state_dir.display().to_string(), cfg_file.display().to_string(), home);
             move |n: &str| match n {
@@ -276,6 +286,24 @@ fn a_memory_kill_is_recorded_with_its_limit_and_hint() {
     let note = r.str("note").unwrap();
     assert!(note.starts_with("killed: out of memory: the kernel killed "), "{note}");
     assert!(note.contains("(limit: --mem 256M); peak ") && note.contains("rerun with --mem "), "{note}");
+    assert!(r.str("reason").unwrap().starts_with("killed: out of memory"), "{}", r.to_text());
+    assert!(r.str("hint").unwrap().contains("used more RAM than the machine allows"), "{}", r.to_text());
+    assert!(r.f64("mem_peak").is_some());
+}
+
+#[test]
+fn a_memory_kill_at_the_jobs_cap_advises_no_size() {
+    if common::skip_without_systemd("a_memory_kill_at_the_jobs_cap_advises_no_size") {
+        return;
+    }
+    let mut fx = Fx::build("oomcap", None, Some("256M"));
+    // 400 MB of touched pages against a 256M cap
+    let id = fx.start("python3 -c \"b = b'x' * (400 * 1024 * 1024); print(len(b))\"", json!({}));
+    let r = fx.ended(&id);
+    assert_eq!(r.state(), "failed", "{}", r.to_text());
+    let note = r.str("note").unwrap();
+    assert!(note.starts_with("killed: out of memory: the kernel killed "), "{note}");
+    assert!(note.contains("the limit is the machine's cap of 0.2 GB") && !note.contains("rerun with"), "{note}");
     assert!(r.str("reason").unwrap().starts_with("killed: out of memory"), "{}", r.to_text());
     assert!(r.str("hint").unwrap().contains("used more RAM than the machine allows"), "{}", r.to_text());
     assert!(r.f64("mem_peak").is_some());

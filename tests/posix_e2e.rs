@@ -38,10 +38,20 @@ static SEQ: AtomicU32 = AtomicU32::new(0);
 
 impl Fx {
     fn new(name: &str) -> Fx {
+        Fx::capped(name, None)
+    }
+
+    /// `cap`: the jobs cap (`mem_cap`); None: the default.
+    fn capped(name: &str, cap: Option<&str>) -> Fx {
         let dir = common::tmp(format!("e2e-posix/{name}"));
         let home = std::env::var("HOME").unwrap();
         let state_dir = dir.join("state");
         let cfg_file = dir.join("config.toml"); // not written: a missing file means defaults
+        if let Some(c) = cap {
+            // the runner is another process: it reads the cap from the config file, not from this test's environment
+            std::fs::create_dir_all(&*dir).unwrap();
+            std::fs::write(&cfg_file, format!("mem_cap = \"{c}\"\n")).unwrap();
+        }
         let env = {
             let (s, c, h) = (state_dir.display().to_string(), cfg_file.display().to_string(), home);
             move |n: &str| match n {
@@ -295,6 +305,21 @@ fn a_memory_kill_is_recorded_with_its_limit_and_hint() {
     let note = r.str("note").unwrap();
     assert!(note.starts_with("killed: out of memory: the runner stopped the job"), "{note}");
     assert!(note.contains("(limit: --mem 256M); peak ") && note.contains("rerun with --mem "), "{note}");
+    assert!(r.str("reason").unwrap().starts_with("killed: out of memory"), "{}", r.to_text());
+    assert!(r.str("hint").unwrap().contains("used more RAM than the machine allows"), "{}", r.to_text());
+    assert!(r.f64("mem_peak").is_some());
+}
+
+#[test]
+fn a_memory_kill_at_the_jobs_cap_advises_no_size() {
+    let mut fx = Fx::capped("oomcap", Some("256M"));
+    // 400 MB of touched pages against a 256M cap; held until stopped, because the Posix runner reads memory once a second
+    let id = fx.start("python3 -c \"import time; b = b'x' * (400 * 1024 * 1024); print(len(b)); time.sleep(60)\"", json!({"check": true}));
+    let r = fx.ended(&id);
+    assert_eq!(r.state(), "failed", "{}", r.to_text());
+    let note = r.str("note").unwrap();
+    assert!(note.starts_with("killed: out of memory: the runner stopped the job"), "{note}");
+    assert!(note.contains("the limit is the machine's cap of 0.2 GB") && !note.contains("rerun with"), "{note}");
     assert!(r.str("reason").unwrap().starts_with("killed: out of memory"), "{}", r.to_text());
     assert!(r.str("hint").unwrap().contains("used more RAM than the machine allows"), "{}", r.to_text());
     assert!(r.f64("mem_peak").is_some());

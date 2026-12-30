@@ -543,11 +543,13 @@ impl Backend for Posix {
             if held <= limit {
                 return Ok(None);
             }
+            // `peak` is of sampled held memory here: it holds no page cache
+            let facts = oom::KillFacts { peak: Some(oom::PeakBytes(peak)), limit: oom::own_limit(Some(&text)), ceiling: oom::admissible(self.jobs_cap()), ..Default::default() };
             let note = format!(
                 "{}: the runner stopped the job, whose processes held {} over its limit (limit: --mem {text}){}",
                 oom::OOM_NOTE,
                 oom::gb(held),
-                oom::oom_hint(Some(peak), false, &[])
+                oom::oom_hint(&facts, &[])
             );
             self.kills.lock().expect("kill lock").insert(cg.to_string(), note.clone());
             Ok(Some(note))

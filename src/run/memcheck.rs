@@ -244,6 +244,36 @@ pub fn need(rec: &JobRecord, jobs: &[JobRecord], rule: SizeRule) -> (Reservation
     (Reservation(NEED_DEFAULT), format!("default {}; set --mem", gb(NEED_DEFAULT)))
 }
 
+/// A limit no job can be admitted above.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bound {
+    JobsCap(u64),
+    Machine(u64),
+}
+
+impl Bound {
+    pub fn bytes(self) -> u64 {
+        match self {
+            Bound::JobsCap(n) | Bound::Machine(n) => n,
+        }
+    }
+}
+
+/// The limits admission checks, in the order it names them. 0 is a limit that is not there.
+pub fn bounds(jobs_cap: u64, total: u64) -> impl Iterator<Item = Bound> {
+    [Bound::JobsCap(jobs_cap), Bound::Machine(total)].into_iter().filter(|b| b.bytes() > 0)
+}
+
+/// The most memory a job can be admitted with here: the smallest of [`bounds`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemCeiling(pub u64);
+
+impl MemCeiling {
+    pub fn of(jobs_cap: u64, total: u64) -> Option<MemCeiling> {
+        bounds(jobs_cap, total).map(Bound::bytes).min().map(MemCeiling)
+    }
+}
+
 /// Reason the job can never start because its need is above the jobs cap or the machine's memory, or None.
 /// `--force-mem` does not skip this: such a job could only be killed. A stated `--mem` is what is judged here, also where
 /// history sizes the job lower.
@@ -251,13 +281,10 @@ pub fn never(r: &Reading, rec: &JobRecord, need: &(Reservation, String)) -> Opti
     let stated = mem_limit(rec).filter(|_| rec.str("on").is_none_or(str::is_empty)).map(|n| (Reservation(n), "--mem".to_string()));
     // fallback: no --mem: the estimate is all there is to judge
     let (Reservation(n), how) = stated.as_ref().unwrap_or(need);
-    if r.jobs_cap > 0 && *n > r.jobs_cap {
-        return Some(format!("this job needs {} ({how}), so it can never fit under the {} cap", gb(*n), gb(r.jobs_cap)));
-    }
-    if r.total > 0 && *n > r.total {
-        return Some(format!("this job needs {} ({how}), so it can never fit in the machine's {}", gb(*n), gb(r.total)));
-    }
-    None
+    bounds(r.jobs_cap, r.total).find(|b| *n > b.bytes()).map(|b| match b {
+        Bound::JobsCap(c) => format!("this job needs {} ({how}), so it can never fit under the {} cap", gb(*n), gb(c)),
+        Bound::Machine(t) => format!("this job needs {} ({how}), so it can never fit in the machine's {}", gb(*n), gb(t)),
+    })
 }
 
 /// Memory kept for jobs started in the last `RESERVE_S`: each one's need less what its cgroup holds now (not below 0).

@@ -454,8 +454,9 @@ impl Backend for Systemd {
                 PathBuf::new()
             }
         };
+        let cap = self.jobs_cap();
         // fallback: logged each time by fallback::used
-        let cap_text = self.jobs_cap().map(oom::gb).unwrap_or_else(|e| {
+        let cap_text = cap.as_ref().map(|c| oom::gb(*c)).unwrap_or_else(|e| {
             crate::core::fallback::used("memory-kill note", e, "`?` for the jobs cap");
             "?".into()
         });
@@ -463,7 +464,14 @@ impl Backend for Systemd {
         let capped = oom::oom_cap_hit(cg, &before.0, &slice);
         let peak = cgroup::stats(cg).and_then(|s| s.mem_peak);
         let others = if capped { self.others(rec.id()) } else { vec![] };
-        Some(oom::kill_note(kills, &limit, &oom::oom_hint(peak, capped, &others)))
+        let facts = oom::KillFacts {
+            peak: peak.map(oom::PeakBytes),
+            held: super::memcheck::held_peak(rec),
+            limit: oom::own_limit(rec.str("mem_limit")),
+            ceiling: oom::admissible(cap),
+            cap_hit: capped,
+        };
+        Some(oom::kill_note(kills, &limit, &oom::oom_hint(&facts, &others)))
     }
 
     fn own_cgroup(&self) -> Result<String> {

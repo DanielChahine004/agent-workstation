@@ -26,6 +26,14 @@ impl MemCap {
     pub fn parse(s: &str) -> Result<MemCap> {
         Ok(MemCap { mem: JobMem::parse(s)?, text: s.to_string() })
     }
+
+    pub fn bytes(&self) -> u64 {
+        self.mem.bytes()
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
 }
 
 /// Whether a raise must pass the start check (`--force-mem`: it need not).
