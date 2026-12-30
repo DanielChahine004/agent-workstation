@@ -6,7 +6,7 @@
 use super::slots::{SlotDef, SlotName, Slots};
 use super::state::State;
 use crate::run::gpuauto::{CpuMemMax, CPU_MEM_MAX_DEFAULT};
-use super::units::{fmt_bytes, parse_size, typed_size, DiskFloor, DiskWarn, GpuIdleRule, HostReserve, Percent};
+use super::units::{fmt_bytes, parse_size, typed_size, AnalyticsFile, StaleAfter, DiskFloor, DiskWarn, GpuIdleRule, HostReserve, Percent};
 use super::{Error, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -125,6 +125,10 @@ pub struct Config {
     /// A GPU job that starts without the user's OK waits while running CPU jobs hold more than this (`[gpu]
     /// auto_start_max_cpu_mem`, default "12G"; `run::gpuauto`).
     pub gpu_auto_cpu_max: CpuMemMax,
+    /// Another tool's history file, whose age the dashboard shows once it is old (`analytics_history`; `web::analytics`).
+    pub analytics_history: AnalyticsFile,
+    /// `analytics_history_stale_after`, a time such as "26h".
+    pub analytics_stale_after: StaleAfter,
     /// The named slots of `job run --slot` (`[slots.NAME]`: `count`, optional `paths`, one folder per slot).
     pub slots: Slots,
     /// The VPN whose uptime the dashboard shows (`[vpn]`); none means nothing is read and nothing is shown.
@@ -282,6 +286,8 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("ssh_alive_interval", "JOB_SSH_ALIVE_INTERVAL", Kind::U32),
     ("ssh_alive_count", "JOB_SSH_ALIVE_COUNT", Kind::U32),
     ("gpu_idle_after", "JOB_GPU_IDLE_AFTER", Kind::Str),
+    ("analytics_history", "JOB_ANALYTICS_HISTORY", Kind::Path),
+    ("analytics_history_stale_after", "JOB_ANALYTICS_HISTORY_STALE_AFTER", Kind::Str),
     ("gpu_idle_under_pct", "JOB_GPU_IDLE_UNDER_PCT", Kind::U32),
     ("project_roots", "JOB_PROJECT_ROOTS", Kind::PathList),
     ("opt_root", "JOBS_OPT", Kind::Path),
@@ -589,6 +595,19 @@ impl Config {
                 Some(other) => return Err(Error::Config(format!("key `update`: expected \"auto\" or \"stay\", got {other:?}"))),
             },
             versions_dir: t.path("versions_dir")?,
+            analytics_history: match t.path("analytics_history")? {
+                Some(p) => AnalyticsFile::Configured(p),
+                // fallback: optional config key: absent means its documented default, read only if it exists
+                None => AnalyticsFile::Default(absolute(t.path("state_dir")?.unwrap_or_else(|| xdg_state.join("job")), "state_dir")?.join("analytics/history.jsonl")),
+            },
+            analytics_stale_after: match t.str("analytics_history_stale_after")? {
+                Some(s) => crate::core::when::eta_seconds(&s)
+                    .filter(|x| *x > 0.0)
+                    .map(|x| StaleAfter(std::time::Duration::from_secs_f64(x)))
+                    .ok_or_else(|| Error::Config(format!("key `analytics_history_stale_after`: expected a time above 0 such as \"26h\", got {s:?}")))?,
+                // fallback: optional config key: absent means its documented default
+                None => StaleAfter::DEFAULT,
+            },
             sealed_rule: t.path("sealed_rule")?,
             voice_call_url: t.str("voice_call_url")?,
             tap_hold: match t.str("tap_hold")? {
@@ -1254,7 +1273,7 @@ mod tests {
     #[test]
     fn every_key_is_in_the_table_and_the_struct_default_parses() {
         // Each key of the design table can be set from the file with a value of its kind.
-        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nhost_reserve_threads=3\ndu_root=\"/du\"\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\nvpn_warn_before=\"20m\"\nlink_lost_for=\"6h\"\nssh_alive_interval=5\nssh_alive_count=3\ngpu_idle_after=\"5m\"\ngpu_idle_under_pct=20\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
+        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nhost_reserve_threads=3\ndu_root=\"/du\"\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\nvpn_warn_before=\"20m\"\nlink_lost_for=\"6h\"\nssh_alive_interval=5\nssh_alive_count=3\ngpu_idle_after=\"5m\"\ngpu_idle_under_pct=20\nanalytics_history=\"/an\"\nanalytics_history_stale_after=\"2h\"\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
                     win_code=\"/w\"\nclaude_homes=[\"/c\"]\ndesktop_sessions=\"/d\"\nroster=\"/r\"\naway_file=\"/af\"\naway_log=\"/al\"\n\
                     claude_cmd=\"cc\"\nclaude_win_exe=\"e\"\nclaude_win_cwd=\"w\"\nnudge_win_cwd=\"nw\"\nbugs_ledger_cmd=\"b\"\npython_cli=\"p q\"\ntestproof_cmd=\"t {name}\"\nupstream_owner=\"u\"\ngithub_owner=\"go\"\n\
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
@@ -1262,7 +1281,11 @@ mod tests {
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
                     apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\ntap_hold=\"7m\"\nstop_grace=\"5s\"\nbackfill=false\nreserve_from_history=false\n\
                     voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\nscratch_roots=[\"/sc\"]\n";
-        assert_eq!(KEYS.len(), 63);
+        assert_eq!(KEYS.len(), 65);
+        let (set, unset) = (cfg(Some(file), &[HOME]).unwrap(), cfg(None, &[HOME]).unwrap());
+        assert_eq!((set.analytics_history, set.analytics_stale_after.0.as_secs()), (AnalyticsFile::Configured("/an".into()), 7200));
+        assert_eq!((unset.analytics_history, unset.analytics_stale_after.0.as_secs()), (AnalyticsFile::Default(unset.state_dir.join("analytics/history.jsonl")), 93_600));
+        assert!(cfg(Some("analytics_history_stale_after = \"0h\""), &[HOME]).unwrap_err().to_string().contains("analytics_history_stale_after"));
         assert_eq!(cfg(Some(file), &[HOME]).unwrap().host_reserve, HostReserve(3));
         assert_eq!(cfg(Some(file), &[HOME]).unwrap().du_root, PathBuf::from("/du"));
         assert_eq!(cfg(None, &[HOME, ("JOB_HOST_RESERVE", "7")]).unwrap().host_reserve, HostReserve(7));

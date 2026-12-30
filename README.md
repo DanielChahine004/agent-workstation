@@ -155,6 +155,8 @@ A fallback (a substitute for a step that could not be done) is named on stderr. 
 | `mem_cap` | `JOBS_MEM_CAP` | 75 % of RAM | Memory all jobs together may use. |
 | `disk_floor` | `JOB_DISK_FLOOR` | `15G` | No job starts below this much free disk; `0` off. |
 | `disk_warn` | `JOB_DISK_WARN` | `55G` | One low-disk notice below this; `0` off. |
+| `analytics_history` | `JOB_ANALYTICS_HISTORY` | `analytics/history.jsonl` of the state folder, if there | A history file another tool keeps writing. Once it is old, the Machine tab says when it was last written, under the drives. A file set here and missing is named in the dashboard's log. |
+| `analytics_history_stale_after` | `JOB_ANALYTICS_HISTORY_STALE_AFTER` | `26h` | How old the last write of `analytics_history` is before the line shows. |
 | `vpn_warn_before` | `JOB_VPN_WARN_BEFORE` | `30m` | Warning before the `[vpn] limit`. |
 | `link_lost_for` | `JOB_LINK_LOST_FOR` | `12h` | How long a `link-lost` cluster job is retried before it fails. |
 | `ssh_alive_interval` | `JOB_SSH_ALIVE_INTERVAL` | `15` | Seconds of silence before an `--on` run's ssh probes the link. |

@@ -127,6 +127,23 @@ impl DiskWarn {
     }
 }
 
+/// The file whose last write the dashboard shows the age of once it is old (`analytics_history`): another tool's history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnalyticsFile {
+    /// Set by the user: its absence is a fault, said once.
+    Configured(std::path::PathBuf),
+    /// Not set: `analytics/history.jsonl` of the state folder, read only if it is there.
+    Default(std::path::PathBuf),
+}
+
+/// How old the last write of the `analytics_history` file is before the dashboard says so (`analytics_history_stale_after`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StaleAfter(pub std::time::Duration);
+
+impl StaleAfter {
+    pub const DEFAULT: StaleAfter = StaleAfter(std::time::Duration::from_secs(26 * 3600));
+}
+
 /// A job's `--mem`, checked: a size of at least [`JOB_MEM_MIN`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobMem(u64);

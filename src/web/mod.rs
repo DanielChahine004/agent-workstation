@@ -7,6 +7,7 @@
 //! thread also starts held jobs after an idle hour (`idle`), and the timer thread runs the nightly backup (`timers`, `backup`).
 
 pub mod agents_api;
+pub mod analytics;
 pub mod apps;
 pub mod away_wake;
 pub mod assets;

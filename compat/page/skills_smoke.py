@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """The Skills panel at the bottom of the Machine tab, on a made-up Claude home: both groups, the count sentence, the preload label, no
-sideways scroll and no text under 11 px at 390 and 1280 px, scroll position kept and nothing redrawn across the status polls.
+sideways scroll and no text under 11 px at 390 and 1280 px, scroll position kept and nothing redrawn across the status polls. Also on
+the Machine tab: the line that says how old another tool's history file is (`analytics_history`), here last written 62 h ago.
 
     skills_smoke.py --job JOB [--shots DIR]
 """
-import argparse, datetime, json, os, subprocess, sys, tempfile
+import argparse, datetime, json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -54,6 +55,8 @@ def main():
         (t / "home").mkdir()
         (t / "code").mkdir()
         made_up_home(t / "claude")
+        put(t / "state/analytics/history.jsonl", "{}\n")
+        os.utime(t / "state/analytics/history.jsonl", (time.time() - 62 * 3600,) * 2)
         (t / "config.toml").write_text(f'state_dir = "{t}/state"\nproject_roots = ["{t}/code"]\nclaude_homes = ["{t}/claude"]\n')
         env = {k: v for k, v in os.environ.items() if not k.startswith(("JOB_", "JOBS_", "CLAUDE"))}
         env.update(JOBS_STATE=str(t / "state"), JOB_CONFIG=str(t / "config.toml"), HOME=str(t / "home"), JOB_DU_ROOT=str(t))
@@ -68,6 +71,9 @@ def main():
                     pg.on("pageerror", lambda e: errors.append(str(e)))
                     pg.goto(base + "/#storage", wait_until="load")
                     pg.wait_for_selector("#sec-skills .sk-g", timeout=20000)
+                    pg.wait_for_selector("#analytics-age", timeout=20000)
+                    said = pg.inner_text("#analytics-age")
+                    want(said == "Analytics history last written 2 d 14 h ago", f"{width} px: the old history file's age: {said!r}")
                     m = pg.evaluate(JS)
                     want(m["head"].startswith("21 of 22 skills had no load"), f"{width} px: count sentence: {m['head']!r}")
                     want(m["groups"] == ["Loaded, by full size × loads", "No load, by full size"], f"{width} px: both groups: {m['groups']}")
@@ -86,6 +92,7 @@ def main():
                     want(y > 0 and after == [y, 0], f"{width} px: scroll kept at {y} and no redraw across polls: {after}")
                     if a.shots:
                         pg.evaluate("window.scrollTo(0, 0)")
+                        pg.locator("#disks").screenshot(path=str(Path(a.shots) / f"analytics_age_{width}.png"))
                         pg.locator("#sec-skills").screenshot(path=str(Path(a.shots) / f"skills_{width}.png"))
                 br.close()
             want(not errors, f"no page errors: {errors}")

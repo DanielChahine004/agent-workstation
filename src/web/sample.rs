@@ -14,6 +14,7 @@ use crate::core::record::{JobRecord, JobState};
 use crate::core::Error;
 use super::gpu_users::{self, GpuPids, GpuUser};
 use super::machine::Storage;
+use super::analytics::Analytics;
 use super::vpn::Vpn;
 use crate::run::preflight::disk_problem;
 use std::sync::Arc;
@@ -39,6 +40,8 @@ pub struct Sampler {
     storage: Arc<Storage>,
     gpu_pids: GpuPids,
     gpu: GpuCache,
+    /// The age of another tool's history file (`analytics_history`).
+    analytics: Analytics,
     /// The VPN reader, when this server runs one.
     pub vpn: Option<Arc<Vpn>>,
 }
@@ -115,7 +118,7 @@ fn psi_full() -> Res<Value> {
 
 impl Sampler {
     pub fn new(now: f64, storage: Arc<Storage>) -> Self {
-        Sampler { hist: VecDeque::new(), mem: None, fail_lines: HashMap::new(), idle: IdleRunner::new(now), jobs: JobCache::new(), storage, gpu_pids: GpuPids::default(), gpu: GpuCache::default(), vpn: None }
+        Sampler { hist: VecDeque::new(), mem: None, fail_lines: HashMap::new(), idle: IdleRunner::new(now), jobs: JobCache::new(), storage, gpu_pids: GpuPids::default(), gpu: GpuCache::default(), analytics: Analytics::default(), vpn: None }
     }
 
     /// Read the machine and jobs once.
@@ -267,6 +270,9 @@ impl Sampler {
         if !repl.is_empty() {
             // old session id -> the id that replaced it (/clear): correspondence.md markers still name the old one
             v.insert("replaced".into(), Value::Object(repl.into_iter().map(|(k, x)| (k, Value::String(x))).collect()));
+        }
+        if let Some(last) = self.analytics.stale(&ctx.cfg, now) {
+            v.insert("analytics_history".into(), json!({"written": last.0})); // present only while the file is old
         }
         if let Some(vpn) = &self.vpn {
             v.insert("vpn".into(), vpn.status(now)); // not in Python's status: present only with `[vpn]` in the config

@@ -28,7 +28,7 @@ const MAX_AGE: Duration = Duration::from_secs(3);
 /// How often the refresher looks whether a build is due.
 const REFRESH_TICK: Duration = Duration::from_millis(100);
 /// Parts of the status that change rarely: the page sends the version it holds (`shave`) and gets them only when they differ.
-const SLOW_KEYS: [&str; 10] = ["replaced", "auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth", "questions"];
+const SLOW_KEYS: [&str; 11] = ["replaced", "auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth", "questions", "analytics_history"];
 
 /// How many states of a list (agents, jobs) are kept to send changes from: a client that holds an older one gets the whole list.
 const STATES: usize = 64;

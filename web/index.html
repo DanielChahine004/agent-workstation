@@ -6353,7 +6353,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       if (shows("job")) renderJobOne();
       drawSaid();
     } else qLight(st);
-    if (curTab === "storage") { renderStorage(m); loadSkills(); }
+    if (curTab === "storage") { renderStorage(m, st); loadSkills(); }
     if (curTab === "apps") renderApps();
     if (curTab === "activity") renderActivity(st);
     if (curTab === "storage") renderLists(st);
@@ -6789,7 +6789,9 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       }, (e) => console.error("the add-on list was not read, so no add-on is loaded or checked", e));
     setTimeout(addons, 0); setInterval(addons, 20000); }
 
-  function renderStorage(m) {
+  // Another tool's history file that has not been written for a while (status key `analytics_history`, present only then).
+  const analyticsAge = (st) => st.analytics_history ? `<div class="hint" id="analytics-age">Analytics history last written ${paceDur(st.t - st.analytics_history.written)} ago</div>` : "";
+  function renderStorage(m, st) {
     loadWs(); renderWs();
     // Storage: Windows drives, then the Linux side and the disk image it lives in.
     const dk = m.disks;
@@ -6822,7 +6824,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
           <span class="dl"><strong>${esc(v.name)}</strong> ${bytes(v.free)} free</span>
           <span class="dm">${bytes(v.total)} · ${Math.round(f * 100)}% full${label ? " · " + label : ""}</span></button>`;
       });
-      const rows = [`<div class="row"><div class="drives">${sqs.join("")}</div>${keys}${whatIf}</div>`];
+      const rows = [`<div class="row"><div class="drives">${sqs.join("")}</div>${keys}${whatIf}${analyticsAge(st)}</div>`];
       setHTML("disks", rows.join(""));
       renderDriveTree(dk, dk.volumes.find((v) => v.name === selDrive));
     }
