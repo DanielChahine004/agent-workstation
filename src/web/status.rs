@@ -440,8 +440,8 @@ fn hash12(v: &impl serde::Serialize) -> String {
 /// last sent): `auto_held.idle_for_s`; `auto_held.idle_since` (the page does not read it, and it comes and goes as this machine
 /// turns busy and idle); `auto_held.reason` while `starts_at` is set (it words the minutes to the start, which the
 /// page counts down from `starts_at` itself); `nudge.wait_s` and a parked session's `age_s` (the page reads the times
-/// `nudge.wait_until` and `parked[].t`); `vpn.up_s` (the page counts it from `vpn.since`) and the seconds in the reason "no reading
-/// for N s" (a client shows the age it was first sent).
+/// `nudge.wait_until` and `parked[].t`); `vpn.up_s` (the page counts it from `vpn.since`; a stalled reading's age it counts from
+/// `vpn.read_t`, which stands still).
 fn slow_version(slow: &Map<String, Value>) -> String {
     let mut s = slow.clone();
     if let Some(a) = s.get_mut("auto_held").and_then(Value::as_object_mut) {
@@ -459,9 +459,6 @@ fn slow_version(slow: &Map<String, Value>) -> String {
     }
     if let Some(vpn) = s.get_mut("vpn").and_then(Value::as_object_mut) {
         vpn.remove("up_s");
-        if vpn.get("reason").and_then(Value::as_str).is_some_and(|r| r.starts_with("no reading for ")) {
-            vpn.insert("reason".into(), json!("no reading"));
-        }
     }
     hash12(&s)
 }
@@ -752,9 +749,11 @@ mod tests {
         let up = |up_s: u32, since: u32| json!({"vpn": {"state": "up", "since": since, "up_s": up_s}});
         assert_eq!(version(&up(10, 100)), version(&up(11, 100)));
         assert_ne!(version(&up(10, 100)), version(&up(10, 200)));
-        let unknown = |why: &str| json!({"vpn": {"state": "unknown", "up_s": null, "reason": why}});
-        assert_eq!(version(&unknown("no reading for 181 s")), version(&unknown("no reading for 182 s")));
-        assert_ne!(version(&unknown("no reading for 181 s")), version(&unknown("not read yet")));
+        // a stalled reading: its time is part of the version and stands still; the age is the client's to count
+        let stalled = |read_t: u32| json!({"vpn": {"state": "unknown", "up_s": null, "reason": "no reading", "read_t": read_t}});
+        assert_eq!(version(&stalled(100)), version(&stalled(100)));
+        assert_ne!(version(&stalled(100)), version(&stalled(200)));
+        assert_ne!(version(&stalled(100)), version(&json!({"vpn": {"state": "unknown", "up_s": null, "reason": "not read yet"}})));
     }
 
     #[test]

@@ -8874,6 +8874,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
           if (st.vpn && st.vpn.state === "up") st.vpn = { ...st.vpn, up_s: Math.max(0, Math.round(st.t - st.vpn.since)) };
         } else if (st.slow_ver) sKeep = { ver: st.slow_ver, block: Object.fromEntries(st.slow_keys.map((k) => [k, st[k]])) };
         else sKeep = null;
+        // a stalled VPN reading: the server names when the last one was made (`read_t`); its age grows, so it is worded here
+        if (st.vpn && st.vpn.read_t != null) st.vpn = { ...st.vpn, reason: `no reading for ${Math.round(st.t - st.vpn.read_t)} s` };
         // The server sends the full 2-minute history once, then only the new points.
         hist = st.history_since ? hist.concat(st.history) : st.history;
         hist = hist.filter((h) => h.t > st.t - 120);

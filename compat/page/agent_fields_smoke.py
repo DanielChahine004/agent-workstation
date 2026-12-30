@@ -2,14 +2,15 @@
 """The agent list sent as field changes (`?adelta=1&afields=1`): after every change the page holds exactly the list a whole answer
 gives, in the same order; a changed session is its changed fields, a list field is copies of the held list's runs and added items;
 a field a record lost is gone from the page too; a change the page cannot apply is logged and the whole list asked for, never drawn.
-The VPN block, left out as a slow part, still counts its `up_s` from the answer's time.
+The VPN block, left out as a slow part, still counts its `up_s` from the answer's time, and while its reading is stalled the age of
+the last one.
 
     agent_fields_smoke.py [--web DIR]
 
 The server is this script (the page from stub_server.py, /api/status answered here), so it needs no `job` binary. --web takes
 the page from another folder (to run the check on another version of web/index.html).
 """
-import argparse, json, subprocess, sys, time
+import argparse, json, re, subprocess, sys, time
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -28,6 +29,11 @@ def agent(i: int) -> Agent:
             "recent": [{"tool": "Read", "arg": f"file{k}.py", "t": now - 100 + k, "pending": False, "phrase": "read a file"} for k in range(8)],
             "helpers": [{"kind": "subagent", "title": f"helper {k}", "type": "coder", "model": "m", "state": "running", "started": 1, "ended": None, "now": "work", "ctx": 100 + k} for k in range(3)],
             "rel": [{"name": "alpha", "label": "Alpha", "dir": "/made/up/alpha", "path": "/made/up/alpha", "note": None, "n": 3}]}
+
+
+# the least /api/setup answer that draws Machine -> Setup, where the VPN line is
+SETUP = {"items": [{"id": k, "found": True, "version": "1", "error": None} for k in ("claude", "tailscale", "python")], "account": {"signed_in": False},
+         "machines": [], "machines_error": None, "install": None, "can_install": False, "phone": None}
 
 
 def splice(old: list[Any], new: list[Any]) -> Splice:
@@ -56,6 +62,7 @@ class Server(PlainServer):
     def __init__(self) -> None:
         """Four sessions, the VPN up since ten minutes ago, nothing asked yet."""
         self.since = int(time.time()) - 600
+        self.stalled: Seconds | None = None      # when the VPN was last read, once its reading thread stalled
         super().__init__()
         self.set([agent(i) for i in range(4)])
 
@@ -91,6 +98,9 @@ class Server(PlainServer):
 
     def vpn(self, t: Seconds) -> dict[str, Any]:
         """The VPN block at time `t`."""
+        if self.stalled is not None:   # no number in the words: the client works the age out from `read_t`
+            return {"state": "unknown", "since": None, "exact": None, "up_s": None, "limit_s": 36000, "longest_s": None, "last_s": None,
+                    "reason": "no reading", "read_t": self.stalled}
         return {"state": "up", "since": self.since, "exact": True, "up_s": max(0, round(t - self.since)), "limit_s": 36000, "longest_s": None, "last_s": None}
 
     def answer(self, route: Any) -> None:
@@ -104,7 +114,7 @@ class Server(PlainServer):
         body["t"] = t = time.time()
         body["agents_ver"] = self.ver
         body.pop("agents", None)
-        body["slow_ver"], body["slow_keys"] = "0123456789ab", ["vpn"]
+        body["slow_ver"], body["slow_keys"] = "0123456789ab" if self.stalled is None else "ba9876543210", ["vpn"]
         if q.get("shave") != body["slow_ver"]:
             body["vpn"] = self.vpn(t)
         held, kind = q.get("ahave"), "full"
@@ -120,6 +130,7 @@ class Server(PlainServer):
                 kind = "spoilt"
         if kind == "full":
             body["agents"] = self.whole(t)
+        self.held_vpn = "vpn" not in body
         self.seen.append((q, kind))
         route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 
@@ -149,6 +160,7 @@ def main() -> None:
             pg.on("console", lambda m: m.type == "error" and logged.append(m.text))
             s = Server()
             pg.route("**/api/status*", s.answer)
+            pg.route("**/api/setup", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(SETUP)))
             pg.goto(base + "/#map", wait_until="load")
 
             def settled(step: str, kinds: list[str]) -> None:
@@ -227,6 +239,18 @@ def main() -> None:
             v = pg.evaluate("({t: window.__lastStatus.t, vpn: window.__lastStatus.vpn})")
             want(s.seen[-1][0].get("shave") is not None and abs(v["vpn"]["up_s"] - (v["t"] - s.since)) <= 1,
                  f"the VPN block left out as held counts up_s from the answer's time: {v['vpn']['up_s']} after {v['t'] - s.since:.0f} s")
+            pg.evaluate("location.hash = 'setup'")
+            pg.wait_for_selector("#su-vpn", state="attached", timeout=30000)
+            s.stalled = Seconds(time.time() - 200)
+            ages: list[int] = []
+            for n in range(3):
+                pg.wait_for_timeout(2500)
+                t, text = pg.evaluate("[window.__lastStatus.t, document.getElementById('su-vpn').textContent]")
+                got = re.fullmatch(r"VPN state unknown: no reading for (\d+) s", text)
+                want(got is not None and abs(int(got[1]) - (t - s.stalled)) <= 0.6 and s.held_vpn,
+                     f"a stalled VPN reading, poll set {n + 1} (the block held: {s.held_vpn}): the line says the age at the answer's time: {text!r}, age {t - s.stalled:.1f} s")
+                ages.append(int(got[1]) if got else -1)
+            want(ages[0] < ages[1] < ages[2], f"the stalled reading's age grows from poll to poll: {ages}")
             br.close()
     finally:
         srv.kill()

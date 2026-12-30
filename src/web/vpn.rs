@@ -440,11 +440,16 @@ impl Vpn {
         let length = |f: &Finished| f.length_s.round();
         let longest = h.record.history.iter().map(length).max_by(f64::total_cmp);
         let last = h.record.history.last().map(length);
+        // when the last reading was made, once that is too old: the reason has no age, which a client works out from this time
+        let mut read_t = None;
         let why = match (&h.broken, &h.last) {
             (Some(e), _) => Some(e.clone()),
             (None, None) => Some("not read yet".into()),
             (None, Some((_, Err(e)))) => Some(e.clone()),
-            (None, Some((at, Ok(())))) if now - at > STALE_S => Some(format!("no reading for {:.0} s", now - at)),
+            (None, Some((at, Ok(())))) if now - at > STALE_S => {
+                read_t = Some(*at);
+                Some("no reading".into())
+            }
             // fallback: a fresh good reading has no reason
             _ => None,
         };
@@ -461,6 +466,9 @@ impl Vpn {
         });
         if let Some(why) = why {
             v["reason"] = json!(why);
+        }
+        if let Some(t) = read_t {
+            v["read_t"] = json!(t);
         }
         if let Some(url) = &self.cfg.signin_url {
             v["signin_url"] = json!(url.as_str());
@@ -603,5 +611,9 @@ mod tests {
         assert_eq!(vpn.status(1000.0)["state"], json!("up"));
         let old = vpn.status(1000.0 + STALE_S + 1.0);
         assert_eq!((old["state"].clone(), old["up_s"].clone()), (json!("unknown"), Value::Null));
+        // the last reading's time, and words that do not change as it ages
+        assert_eq!((old["reason"].clone(), old["read_t"].clone()), (json!("no reading"), json!(1000.0)));
+        assert_eq!(vpn.status(5000.0)["reason"], old["reason"]);
+        assert_eq!(vpn.status(1000.0).get("read_t"), None);
     }
 }
