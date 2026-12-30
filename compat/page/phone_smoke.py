@@ -16,6 +16,7 @@ The times are checked too, with the CPU slowed 4 times, against limits far above
   tag's downloads the file twice). A count too.
 - unshown: no CSS animation sits on a Map part that is not displayed (display: none). Chromium still makes an animation for every
   SVG element under such a group, and each one is paid for at the Map's first style calculation. A count.
+- trips: after a status change shows other figure parts, every displayed part with an animation rule has its animation.
 - names: a status poll that changes no project's title writes nothing to it (each write restyles), and a changed title is
   still refitted. A count too.
 - load: with the add-ons installed and their scripts run once the Map is visible, they do not restyle the whole page. A count too.
@@ -302,6 +303,54 @@ def unshown(pg: Page, want: Callable[[bool, str], None]) -> None:
         return [document.querySelectorAll('#sec-map .mws.incard').length, anims.length, anims.filter((a) => none(a.effect.target)).length]; }""")
     assert figs and total, f"unshown: the made-up Map has {figs} figures in cards and {total} CSS animations, so the check says nothing"
     want(not hidden, f"unshown: {hidden} of the Map's {total} CSS animations are on parts not displayed (at most 0)")
+
+
+# Displayed figure parts that a stylesheet rule names a keyframe animation for, yet that have none running or paused on them.
+STILL = """() => {
+    const sec = document.getElementById('sec-map'), named = [];
+    const walk = (rs) => { for (const r of rs) {
+        if (r.media && !matchMedia(r.media.mediaText).matches) continue;
+        if (r.selectorText) { if (r.style.animationName && r.style.animationName !== 'none' && r.selectorText.includes('.mws')) named.push(r.selectorText); }
+        else if (r.cssRules) walk(r.cssRules); } };
+    for (const s of document.styleSheets) walk(s.cssRules);
+    const shown = (e) => { for (let n = e; n && n !== sec; n = n.parentElement) if (getComputedStyle(n).display === 'none') return false; return true; };
+    const parts = [...new Set(named.flatMap((s) => [...sec.querySelectorAll(s)]))].filter(shown);
+    return [parts.length, parts.filter((e) => !e.getAnimations().some((a) => a.animationName)).map((e) => e.getAttribute('class'))]; }"""
+
+
+def trips(br, base: str, web: Path | None, want: Callable[[bool, str], None]) -> None:
+    """A figure's part that comes to be displayed by a status change (out to a job, back, another card scene) is animated, and the
+    animations of the parts that stopped being displayed are gone."""
+    step = [0]
+
+    def answer(route: Route) -> None:
+        r = route.fetch(headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"})
+        body = r.json()
+        now = body["t"]
+        ags, jobs = [agent(i, now) for i in range(len(NAMES))], [job(i, now) for i in range(5)]
+        if step[0] == 1:   # one out to a job, one needs the user, one idle
+            ags[0].update(status="busy", waiting_job="j1", waits_on=["j1"])
+            ags[1]["needs_you"] = True
+            ags[2].update(status="idle", status_since=10000, activity=None)
+        body["agents"], body["jobs"] = ags, jobs
+        route.fulfill(response=r, body=json.dumps(body))
+    ctx = br.new_context(viewport=VIEW, device_scale_factor=3, has_touch=True, is_mobile=True, service_workers="block")
+    pg = ctx.new_page()
+    pg.route("**/api/status*", answer)
+    if web:
+        serve_web(pg, base, web)
+    pg.goto(base + "/", wait_until="load")
+    pg.wait_for_function("document.querySelectorAll('#sec-map .mws.incard.st-work').length >= 7", timeout=60000)
+    for n, ready in ((1, "document.querySelector('#sec-map .mws.incard.st-needs')"), (0, "document.querySelectorAll('#sec-map .mws.incard.st-work').length >= 7")):
+        step[0] = n
+        pg.wait_for_function("() => !!(" + ready + ")", timeout=30000)
+        pg.wait_for_timeout(1000)
+        total, still = pg.evaluate(STILL)
+        assert total, "trips: no stylesheet rule names an animation for a displayed figure part, so the check says nothing"
+        want(not still, f"trips step {n}: {len(still)} of {total} displayed figure parts with an animation rule have none (at most 0): {still[:5]}")
+        unshown(pg, want)
+    pg.unroute_all(behavior="ignoreErrors")
+    ctx.close()
 
 
 def swipe(cdp, pg: Page, dx: int) -> None:
