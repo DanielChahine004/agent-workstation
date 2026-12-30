@@ -375,6 +375,15 @@ struct TabAcc {
     has_loaf: bool,
 }
 
+#[derive(Default)]
+struct PollAcc {
+    n: u64,
+    bytes: u64,
+    bad: u64,
+    p50: Vec<u32>,
+    p95: Vec<u32>,
+}
+
 /// The record of the days from `from` on (all of it without), by day of zone `tz` and build, oldest day first.
 pub fn report(lines: &[Line], from: Option<Date>, tz: &TimeZone) -> Vec<Group> {
     let mut by: BTreeMap<(Date, &str), Vec<&Summary>> = BTreeMap::new();
@@ -390,7 +399,7 @@ pub fn report(lines: &[Line], from: Option<Date>, tz: &TimeZone) -> Vec<Group> {
 fn group(day: Date, build: &str, list: &[&Summary]) -> Group {
     let visible_min = list.iter().map(|s| s.visible_s).sum::<f64>() / 60.0;
     let mut tabs: BTreeMap<&str, TabAcc> = BTreeMap::new();
-    let mut polls: BTreeMap<&str, (u64, u64, u64, Vec<u32>, Vec<u32>)> = BTreeMap::new();
+    let mut polls: BTreeMap<&str, PollAcc> = BTreeMap::new();
     for s in list {
         for (name, t) in &s.tabs {
             let a = tabs.entry(name).or_default();
@@ -416,11 +425,11 @@ fn group(day: Date, build: &str, list: &[&Summary]) -> Group {
         }
         for (name, p) in &s.polls {
             let a = polls.entry(name).or_default();
-            a.0 += u64::from(p.0);
-            a.1 += p.1;
-            a.2 += u64::from(p.4);
-            a.3.push(p.2);
-            a.4.push(p.3);
+            a.n += u64::from(p.0);
+            a.bytes += p.1;
+            a.bad += u64::from(p.4);
+            a.p50.push(p.2);
+            a.p95.push(p.3);
         }
     }
     let rate = |has: bool, ms: u64, s: f64| (has && s > 0.0).then(|| ms as f64 / s);
@@ -444,8 +453,8 @@ fn group(day: Date, build: &str, list: &[&Summary]) -> Group {
     let per_min = |x: u64| if visible_min > 0.0 { x as f64 / visible_min } else { 0.0 };
     let polls = polls
         .into_iter()
-        .filter_map(|(name, (n, bytes, bad, p50, p95))| {
-            let row = PollRow { per_min: per_min(n), bytes_per_min: per_min(bytes), p50_ms: median(p50)?, p95_ms: median(p95)?, bad };
+        .filter_map(|(name, a)| {
+            let row = PollRow { per_min: per_min(a.n), bytes_per_min: per_min(a.bytes), p50_ms: median(a.p50)?, p95_ms: median(a.p95)?, bad: a.bad };
             Some((name.to_string(), row))
         })
         .collect();
