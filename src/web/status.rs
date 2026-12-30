@@ -29,10 +29,10 @@ const MAX_AGE: Duration = Duration::from_secs(3);
 /// How often the refresher looks whether a build is due.
 const REFRESH_TICK: Duration = Duration::from_millis(100);
 /// Parts of the status that change rarely: the page sends the version it holds (`shave`) and gets them only when they differ.
-const SLOW_KEYS: [&str; 12] = ["replaced", "auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth", "questions", "analytics_history", "vpn"];
+const SLOW_KEYS: [&str; 11] = ["replaced", "auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth", "questions", "analytics_history"];
 
-/// The slow part a client has left out only when it asks (`vpnslow=1`): the page that asks works out what counts seconds in it
-/// itself. An older page, still cached, does not ask, and gets the VPN block in every answer.
+/// A slow part too, but only to a client that asks (`vpnslow=1`): the page that asks works out what counts seconds in it
+/// itself. An older page, still cached, does not ask: it gets the VPN block in every answer, byte for byte as it did.
 const ASKED_KEY: &str = "vpn";
 
 /// How many states of a list (agents, jobs) are kept to send changes from: a client that holds an older one gets the whole list.
@@ -328,20 +328,45 @@ fn cut_jobs(v: &mut Map<String, Value>, now: Option<&[JobVer]>, req: &Req, state
     v.insert("jobs_delta".into(), delta);
 }
 
-/// In `v`, leave out the slow parts when the client names their version (`shave`). To a client that does not send `vpnslow=1`,
-/// [`ASKED_KEY`] is no slow part: `slow_keys` does not name it and it stays. To one that does, the version is another, so that a
-/// copy it holds from an answer without it (its first request has no query) is not taken to include it.
-fn cut_slow(v: &mut Map<String, Value>, slow_ver: &str, req: &Req) {
-    let asked = req.param("vpnslow").as_deref() == Some("1");
-    let ver = if asked { format!("{slow_ver}v") } else { slow_ver.to_string() };
-    if !asked {
-        v.get_mut("slow_keys").and_then(Value::as_array_mut).expect("a build has its slow keys").retain(|k| k != ASKED_KEY);
+/// A VPN block as a client that asks reads it: a stalled reading (it has a `read_t`) has no age in its words, which that client
+/// counts from `read_t`.
+fn word_without_age(vpn: &mut Value) {
+    if vpn.get("read_t").is_some() {
+        vpn["reason"] = json!("no reading");
     }
-    if req.param("shave").as_deref() == Some(ver.as_str()) {
+}
+
+/// `slow_ver` for a client that asks: its own, so that a copy held from an answer to no such client (the page's first request
+/// has no query) is not taken to include the VPN block. `vpn.up_s` is no part of it: the client counts it from `vpn.since`.
+fn asked_version(slow_ver: &str, vpn: Option<&Value>) -> String {
+    let Some(mut vpn) = vpn.cloned() else { return format!("{slow_ver}v") }; // fallback: no `[vpn]` in the config, so no block to tell
+    word_without_age(&mut vpn);
+    vpn.as_object_mut().expect("the VPN block is an object").remove("up_s");
+    format!("{}v", hash12(&(slow_ver, vpn)))
+}
+
+/// In `v`, leave out the slow parts when the client names their version (`shave`). To a client that does not send `vpnslow=1`,
+/// [`ASKED_KEY`] is no slow part and its block has no `read_t`.
+fn cut_slow(v: &mut Map<String, Value>, slow_ver: &str, asked_ver: &str, req: &Req) {
+    let asked = req.param("vpnslow").as_deref() == Some("1");
+    let ver = if asked { asked_ver } else { slow_ver };
+    if let Some(vpn) = v.get_mut(ASKED_KEY) {
+        if asked {
+            word_without_age(vpn);
+            let keys = v.get_mut("slow_keys").and_then(Value::as_array_mut).expect("a build has its slow keys");
+            let at = keys.partition_point(|k| k.as_str().expect("a key is text") < ASKED_KEY);
+            keys.insert(at, json!(ASKED_KEY));
+        } else {
+            // shift_remove keeps the other keys where they are
+            vpn.as_object_mut().expect("the VPN block is an object").shift_remove("read_t");
+        }
+    }
+    if req.param("shave").as_deref() == Some(ver) {
         for k in SLOW_KEYS {
-            if asked || k != ASKED_KEY {
-                v.remove(k);
-            }
+            v.remove(k);
+        }
+        if asked {
+            v.remove(ASKED_KEY);
         }
     }
     v.insert("slow_ver".into(), json!(ver));
@@ -354,6 +379,8 @@ struct Built {
     etag: String,
     static_key: String,
     slow_ver: String,
+    /// `slow_ver` as a client that sends `vpnslow=1` is told it ([`asked_version`]).
+    asked_ver: String,
     /// What is kept of the records of `agents`, in its order; `None` without a list, or when they cannot be named.
     agent_vers: Option<Arc<Vec<AgentRec>>>,
     /// The same of `jobs`; `None` when they cannot be named.
@@ -463,8 +490,7 @@ fn hash12(v: &impl serde::Serialize) -> String {
 /// last sent): `auto_held.idle_for_s`; `auto_held.idle_since` (the page does not read it, and it comes and goes as this machine
 /// turns busy and idle); `auto_held.reason` while `starts_at` is set (it words the minutes to the start, which the
 /// page counts down from `starts_at` itself); `nudge.wait_s` and a parked session's `age_s` (the page reads the times
-/// `nudge.wait_until` and `parked[].t`); `vpn.up_s` (the page counts it from `vpn.since`; a stalled reading's age it counts from
-/// `vpn.read_t`, which stands still).
+/// `nudge.wait_until` and `parked[].t`). The VPN block is versioned apart ([`asked_version`]).
 fn slow_version(slow: &Map<String, Value>) -> String {
     let mut s = slow.clone();
     if let Some(a) = s.get_mut("auto_held").and_then(Value::as_object_mut) {
@@ -479,9 +505,6 @@ fn slow_version(slow: &Map<String, Value>) -> String {
         for p in n.get_mut("parked").and_then(Value::as_array_mut).into_iter().flatten() { // fallback: a block with no parked list has no ages to leave out
             p.as_object_mut().expect("a parked entry is an object").remove("age_s");
         }
-    }
-    if let Some(vpn) = s.get_mut("vpn").and_then(Value::as_object_mut) {
-        vpn.remove("up_s");
     }
     hash12(&s)
 }
@@ -583,8 +606,9 @@ fn finish(cache: &StatusCache, mut v: Map<String, Value>, static_key: String, sa
     keys.sort();
     v.insert("slow_keys".into(), json!(keys));
     v.insert("slow_ver".into(), json!(slow_ver));
+    let asked_ver = asked_version(&slow_ver, v.get(ASKED_KEY));
     let etag = sha1_hex(&[b"status", &serde_json::to_vec(&v).expect("JSON serialises")])[..16].to_string();
-    Built { v, etag, static_key, slow_ver, agent_vers, job_vers, made: Instant::now(), sample, asks: None, epoch }
+    Built { v, etag, static_key, slow_ver, asked_ver, agent_vers, job_vers, made: Instant::now(), sample, asks: None, epoch }
 }
 
 pub fn get(app: &Arc<App>, req: &Req) -> Out {
@@ -654,7 +678,7 @@ fn answer(built: &Built, req: &Req, cache: &StatusCache) -> Out {
     }
     cut_agents(&mut v, built.agent_vers.as_ref().map(|a| a.as_slice()), req, &cache.agent_states);
     cut_jobs(&mut v, built.job_vers.as_ref().map(|j| j.as_slice()), req, &cache.job_states);
-    cut_slow(&mut v, &built.slow_ver, req);
+    cut_slow(&mut v, &built.slow_ver, &built.asked_ver, req);
     let mut out = Out::json(200, &Value::Object(v)).gz();
     if since == f64::INFINITY {
         out.body = replace_once(&out.body, b"\"history_since\":null", b"\"history_since\":Infinity");
@@ -769,15 +793,18 @@ mod tests {
     }
 
     #[test]
-    fn the_vpn_time_up_and_reading_age_do_not_change_the_slow_version() {
-        let up = |up_s: u32, since: u32| json!({"vpn": {"state": "up", "since": since, "up_s": up_s}});
-        assert_eq!(version(&up(10, 100)), version(&up(11, 100)));
-        assert_ne!(version(&up(10, 100)), version(&up(10, 200)));
+    fn the_vpn_time_up_and_reading_age_do_not_change_the_asked_version() {
+        let version = |vpn: Value| asked_version("abc", Some(&vpn));
+        let up = |up_s: u32, since: u32| json!({"state": "up", "since": since, "up_s": up_s});
+        assert_eq!(version(up(10, 100)), version(up(11, 100)));
+        assert_ne!(version(up(10, 100)), version(up(10, 200)));
         // a stalled reading: its time is part of the version and stands still; the age is the client's to count
-        let stalled = |read_t: u32| json!({"vpn": {"state": "unknown", "up_s": null, "reason": "no reading", "read_t": read_t}});
-        assert_eq!(version(&stalled(100)), version(&stalled(100)));
-        assert_ne!(version(&stalled(100)), version(&stalled(200)));
-        assert_ne!(version(&stalled(100)), version(&json!({"vpn": {"state": "unknown", "up_s": null, "reason": "not read yet"}})));
+        let stalled = |age: u32, read_t: u32| json!({"state": "unknown", "up_s": null, "reason": format!("no reading for {age} s"), "read_t": read_t});
+        assert_eq!(version(stalled(200, 100)), version(stalled(201, 100)));
+        assert_ne!(version(stalled(200, 100)), version(stalled(200, 200)));
+        assert_ne!(version(stalled(200, 100)), version(json!({"state": "unknown", "up_s": null, "reason": "not read yet"})));
+        assert_ne!(asked_version("abd", Some(&up(10, 100))), version(up(10, 100)));
+        assert_eq!(asked_version("abc", None), "abcv");
     }
 
     #[test]
@@ -801,9 +828,9 @@ mod tests {
 
     /// What `cut_slow` leaves of an answer with a VPN block, to the query `query`.
     fn slow_cut(query: &str) -> Value {
-        let mut v = json!({"away": 1, "vpn": {"state": "up"}, "slow_keys": ["away", "vpn"], "slow_ver": "abc"}).as_object().expect("an object").clone();
+        let mut v = json!({"away": 1, "vpn": {"state": "up"}, "slow_keys": ["away", "wait_pill"], "slow_ver": "abc"}).as_object().expect("an object").clone();
         let req = Req { method: "GET".into(), target: format!("/api/status?{query}"), headers: vec![], body: vec![], content_length: None, peer: None };
-        cut_slow(&mut v, "abc", &req);
+        cut_slow(&mut v, "abc", "defv", &req);
         Value::Object(v)
     }
 
@@ -811,20 +838,20 @@ mod tests {
     fn the_vpn_block_is_left_out_only_to_a_client_that_asks() {
         let vpn = json!({"state": "up"});
         // an older page: the VPN block in every answer, and not named among the slow parts it keeps
-        for query in ["", "shave=abc", "shave=abc&vpnslow=0"] {
+        for query in ["", "shave=abc", "shave=abc&vpnslow=0", "shave=defv"] {
             let got = slow_cut(query);
             assert_eq!(got["vpn"], vpn, "{query}");
-            assert_eq!((got["slow_keys"].clone(), got["slow_ver"].clone()), (json!(["away"]), json!("abc")), "{query}");
+            assert_eq!((got["slow_keys"].clone(), got["slow_ver"].clone()), (json!(["away", "wait_pill"]), json!("abc")), "{query}");
         }
         assert_eq!(slow_cut("shave=abc").get("away"), None);
-        // a client that asks, holding the version of an answer that was to no such client: all again, the VPN named
+        // a client that asks, holding the version of an answer that was to no such client: all again, the VPN named in its place
         let got = slow_cut("shave=abc&vpnslow=1");
         assert_eq!((got["away"].clone(), got["vpn"].clone()), (json!(1), vpn));
-        assert_eq!((got["slow_keys"].clone(), got["slow_ver"].clone()), (json!(["away", "vpn"]), json!("abcv")));
+        assert_eq!((got["slow_keys"].clone(), got["slow_ver"].clone()), (json!(["away", "vpn", "wait_pill"]), json!("defv")));
         // and then holding that one: left out
-        let got = slow_cut("shave=abcv&vpnslow=1");
+        let got = slow_cut("shave=defv&vpnslow=1");
         assert_eq!((got.get("away"), got.get("vpn")), (None, None));
-        assert_eq!(got["slow_keys"], json!(["away", "vpn"]));
+        assert_eq!(got["slow_keys"], json!(["away", "vpn", "wait_pill"]));
     }
 
     #[test]
@@ -1168,7 +1195,7 @@ mod tests {
 
     #[test]
     fn random_runs_of_field_changes_give_the_whole_list() {
-        let (mut deltas, mut splices, mut sent_whole, mut missed) = (0, 0, 0, 0);
+        let (mut deltas, mut splices, mut sent_whole, mut missed, mut bases) = (0, 0, 0, 0, 0);
         for seed in 1..=4u64 {
             let mut r = Lcg(seed);
             let states = Mutex::new(States::default());
@@ -1177,6 +1204,8 @@ mod tests {
             let mut history = vec![list.clone()];
             // pages that poll every step, about every fourth, and every hundredth (by then its base is no longer kept)
             let mut pages: [Option<(String, Vec<Value>)>; 3] = [None, None, None];
+            // the last list built of each version: what a client that holds that version holds
+            let mut lists: HashMap<String, Vec<Value>> = HashMap::new();
             for step in 0..300i64 {
                 let t = 1000 + step;
                 match r.below(16) {
@@ -1190,6 +1219,17 @@ mod tests {
                 }
                 history.push(list.clone());
                 let built = build_list(&states, &list);
+                lists.insert(built.0.clone(), list.clone());
+                // from every state still kept, the changes give the list of now
+                if step % 10 == 9 {
+                    let kept: Vec<String> = states.lock().unwrap().kept.iter().map(|s| s.ver.clone()).collect();
+                    for ver in kept {
+                        let mut page = Some((ver.clone(), lists[&ver].clone()));
+                        page_poll(&states, &mut page, &built, &list, t as f64);
+                        assert_eq!(by_names(&page.expect("a list").1), by_names(&list), "seed {seed}, step {step}, base {ver}");
+                        bases += 1;
+                    }
+                }
                 for (n, page) in pages.iter_mut().enumerate() {
                     let polls = match n {
                         0 => true,
@@ -1210,7 +1250,91 @@ mod tests {
             missed += states.lock().unwrap().missed;
         }
         // the runs reached what they are for
-        assert!(deltas > 100 && splices > 10 && sent_whole > 10 && missed > 0, "{deltas} deltas, {splices} with splices, {sent_whole} with whole records, {missed} missed");
+        let counts = format!("{deltas} deltas, {splices} with splices, {sent_whole} with whole records, {missed} missed, {bases} kept bases");
+        println!("{counts}");
+        assert!(deltas > 100 && splices > 10 && sent_whole > 10 && missed > 0 && bases > 1000, "{counts}");
+    }
+
+    /// A build of a made-up state, as [`finish`] keeps it. The VPN reading has stalled.
+    fn built_of(cache: &StatusCache, agents: Value, jobs: Value) -> Built {
+        let vpn = json!({"state": "unknown", "since": null, "up_s": null, "limit_s": 36000, "reason": "no reading for 200 s", "read_t": 1000.0, "signin_url": "https://example.org/in", "notices": []});
+        let v = json!({"history": [{"t": 1.0}, {"t": 2.0}], "machine": {"disks": null}, "jobs": jobs, "agents": agents, "waiting": [], "away": {"on": false}, "vpn": vpn, "questions": {"open": []}});
+        let v = v.as_object().expect("an object").clone();
+        let decision = crate::web::idle::Decision { block: Value::Null, start: None, end_rush: false };
+        finish(cache, v, "abc".into(), Arc::new(Sample { v: Map::new(), t: 0.0, decision }), 0)
+    }
+
+    fn asked(built: &Built, cache: &StatusCache, query: &str) -> String {
+        let req = Req { method: "GET".into(), target: format!("/api/status?{query}"), headers: vec![], body: vec![], content_length: None, peer: None };
+        String::from_utf8(answer(built, &req, cache).body).expect("JSON is text")
+    }
+
+    /// Two builds of the made-up state, and what a client that sends neither `afields` nor `vpnslow` is answered.
+    fn old_client_answers() -> String {
+        let cache = StatusCache::default();
+        let first = built_of(&cache,
+            json!([{"id": "a", "x": 1, "log": [1, 2], "status_t": 1.0, "status_since": 5}, {"id": "b", "x": 1, "status_t": 1.0, "status_since": 5}]),
+            json!([{"id": "j1", "state": "running", "p": 1, "note": "n"}, {"id": "j2", "state": "running", "p": 1}, {"id": "j3", "state": "done"}]));
+        let second = built_of(&cache,
+            json!([{"id": "b", "x": 1, "status_t": 1.0, "status_since": 6}, {"id": "a", "x": 2, "log": [2, 3], "status_t": 1.0, "status_since": 6}, {"id": "c", "status_since": 0}]),
+            json!([{"id": "j2", "state": "running"}, {"id": "j1", "state": "running", "p": 2, "note": "n"}, {"id": "j4", "state": "queued"}]));
+        let (a, j, s) = (first.v["agents_ver"].as_str().expect("a version"), first.v["jobs_ver"].as_str().expect("a version"), second.v["slow_ver"].as_str().expect("a version"));
+        let queries = [String::new(), "since=1".into(), "have=abc".into(), format!("adelta=1&ahave={a}"), format!("jdelta=1&jhave={j}&have=abc"), format!("shave={s}"), format!("adelta=1&ahave={}&vpnslow=0", "0".repeat(12))];
+        let mut out = String::new();
+        for q in queries {
+            out += &format!("?{q}\n{}\n", asked(&second, &cache, &q));
+        }
+        out
+    }
+
+    /// Recorded from the code before `afields` and `vpnslow` existed, from the same two builds (its VPN block had no `read_t`). The bodies only: the ETag is a hash of the build,
+    /// which during a stall holds `read_t`.
+    const OLD_CLIENT_ANSWERS: &str = r#"?
+{"history":[{"t":1.0},{"t":2.0}],"machine":{"disks":null},"jobs":[{"id":"j2","state":"running"},{"id":"j1","state":"running","p":2,"note":"n"},{"id":"j4","state":"queued"}],"agents":[{"id":"b","x":1,"status_t":1.0,"status_since":6},{"id":"a","x":2,"log":[2,3],"status_t":1.0,"status_since":6},{"id":"c","status_since":0}],"waiting":[],"away":{"on":false},"vpn":{"state":"unknown","since":null,"up_s":null,"limit_s":36000,"reason":"no reading for 200 s","signin_url":"https://example.org/in","notices":[]},"questions":{"open":[]},"agents_ver":"5ad6c18fbcdc","jobs_ver":"51745f09b250","slow_keys":["away","questions","waiting"],"slow_ver":"125afefab2ea"}
+?since=1
+{"history":[{"t":2.0}],"machine":{"disks":null},"jobs":[{"id":"j2","state":"running"},{"id":"j1","state":"running","p":2,"note":"n"},{"id":"j4","state":"queued"}],"agents":[{"id":"b","x":1,"status_t":1.0,"status_since":6},{"id":"a","x":2,"log":[2,3],"status_t":1.0,"status_since":6},{"id":"c","status_since":0}],"waiting":[],"away":{"on":false},"vpn":{"state":"unknown","since":null,"up_s":null,"limit_s":36000,"reason":"no reading for 200 s","signin_url":"https://example.org/in","notices":[]},"questions":{"open":[]},"agents_ver":"5ad6c18fbcdc","jobs_ver":"51745f09b250","slow_keys":["away","questions","waiting"],"slow_ver":"125afefab2ea","history_since":1.0}
+?have=abc
+{"history":[{"t":1.0},{"t":2.0}],"machine":{"disks":null},"jobs":[{"id":"j2","state":"running"},{"id":"j1","state":"running","p":2,"note":"n"},{"id":"j4","state":"queued"}],"agents":[{"id":"b","x":1,"status_t":1.0,"status_since":6},{"id":"a","x":2,"log":[2,3],"status_t":1.0,"status_since":6},{"id":"c","status_since":0}],"waiting":[],"away":{"on":false},"vpn":{"state":"unknown","since":null,"up_s":null,"limit_s":36000,"reason":"no reading for 200 s","signin_url":"https://example.org/in","notices":[]},"questions":{"open":[]},"agents_ver":"5ad6c18fbcdc","jobs_ver":"51745f09b250","slow_keys":["away","questions","waiting"],"slow_ver":"125afefab2ea","static_same":true}
+?adelta=1&ahave=043585dd36b0
+{"history":[{"t":1.0},{"t":2.0}],"machine":{"disks":null},"jobs":[{"id":"j2","state":"running"},{"id":"j1","state":"running","p":2,"note":"n"},{"id":"j4","state":"queued"}],"slow_ver":"125afefab2ea","waiting":[],"away":{"on":false},"vpn":{"state":"unknown","since":null,"up_s":null,"limit_s":36000,"reason":"no reading for 200 s","signin_url":"https://example.org/in","notices":[]},"questions":{"open":[]},"agents_ver":"5ad6c18fbcdc","jobs_ver":"51745f09b250","slow_keys":["away","questions","waiting"],"agents_delta":{"base":"043585dd36b0","changed":[{"id":"a","x":2,"log":[2,3],"status_t":1.0,"status_since":6},{"id":"c","status_since":0}],"order":["b","a","c"]}}
+?jdelta=1&jhave=5d61764e974f&have=abc
+{"history":[{"t":1.0},{"t":2.0}],"machine":{"disks":null},"static_same":true,"agents":[{"id":"b","x":1,"status_t":1.0,"status_since":6},{"id":"a","x":2,"log":[2,3],"status_t":1.0,"status_since":6},{"id":"c","status_since":0}],"waiting":[],"away":{"on":false},"vpn":{"state":"unknown","since":null,"up_s":null,"limit_s":36000,"reason":"no reading for 200 s","signin_url":"https://example.org/in","notices":[]},"questions":{"open":[]},"agents_ver":"5ad6c18fbcdc","jobs_ver":"51745f09b250","slow_keys":["away","questions","waiting"],"slow_ver":"125afefab2ea","jobs_delta":{"base":"5d61764e974f","changed":[{"p":2,"id":"j1"}],"whole":[{"id":"j2","state":"running"},{"id":"j4","state":"queued"}],"order":["j2","j1","j4"]}}
+?shave=125afefab2ea
+{"history":[{"t":1.0},{"t":2.0}],"machine":{"disks":null},"jobs":[{"id":"j2","state":"running"},{"id":"j1","state":"running","p":2,"note":"n"},{"id":"j4","state":"queued"}],"agents":[{"id":"b","x":1,"status_t":1.0,"status_since":6},{"id":"a","x":2,"log":[2,3],"status_t":1.0,"status_since":6},{"id":"c","status_since":0}],"slow_keys":["away","questions","waiting"],"slow_ver":"125afefab2ea","vpn":{"state":"unknown","since":null,"up_s":null,"limit_s":36000,"reason":"no reading for 200 s","signin_url":"https://example.org/in","notices":[]},"jobs_ver":"51745f09b250","agents_ver":"5ad6c18fbcdc"}
+?adelta=1&ahave=000000000000&vpnslow=0
+{"history":[{"t":1.0},{"t":2.0}],"machine":{"disks":null},"jobs":[{"id":"j2","state":"running"},{"id":"j1","state":"running","p":2,"note":"n"},{"id":"j4","state":"queued"}],"agents":[{"id":"b","x":1,"status_t":1.0,"status_since":6},{"id":"a","x":2,"log":[2,3],"status_t":1.0,"status_since":6},{"id":"c","status_since":0}],"waiting":[],"away":{"on":false},"vpn":{"state":"unknown","since":null,"up_s":null,"limit_s":36000,"reason":"no reading for 200 s","signin_url":"https://example.org/in","notices":[]},"questions":{"open":[]},"agents_ver":"5ad6c18fbcdc","jobs_ver":"51745f09b250","slow_keys":["away","questions","waiting"],"slow_ver":"125afefab2ea"}
+"#;
+
+    #[test]
+    fn a_client_that_sends_neither_new_parameter_is_answered_byte_for_byte_as_before() {
+        assert_eq!(old_client_answers(), OLD_CLIENT_ANSWERS);
+    }
+
+    #[test]
+    fn a_stalled_reading_is_worded_without_its_age_only_to_a_client_that_asks() {
+        let cache = StatusCache::default();
+        let built = built_of(&cache, json!([]), json!([]));
+        let vpn = |q: &str| serde_json::from_str::<Value>(&asked(&built, &cache, q)).expect("JSON")["vpn"].clone();
+        let old = vpn("");
+        assert_eq!((old["reason"].clone(), old.get("read_t")), (json!("no reading for 200 s"), None));
+        let new = vpn("vpnslow=1");
+        assert_eq!((new["reason"].clone(), new["read_t"].clone()), (json!("no reading"), json!(1000.0)));
+    }
+
+    #[test]
+    fn a_growing_age_resends_the_slow_parts_to_nobody() {
+        let cache = StatusCache::default();
+        let at = |age: u32| {
+            let vpn = json!({"state": "unknown", "up_s": null, "reason": format!("no reading for {age} s"), "read_t": 1000.0});
+            let v = json!({"jobs": [], "away": 1, "vpn": vpn}).as_object().expect("an object").clone();
+            let decision = crate::web::idle::Decision { block: Value::Null, start: None, end_rush: false };
+            finish(&cache, v, "abc".into(), Arc::new(Sample { v: Map::new(), t: 0.0, decision }), 0)
+        };
+        let (a, b) = (at(200), at(201));
+        for query in ["", "vpnslow=1"] {
+            let ver = |built: &Built| serde_json::from_str::<Value>(&asked(built, &cache, query)).expect("JSON")["slow_ver"].clone();
+            assert_eq!(ver(&a), ver(&b), "{query}");
+        }
     }
 
     /// One job's record as a test needs it.
