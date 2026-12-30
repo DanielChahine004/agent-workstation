@@ -101,7 +101,8 @@ pub fn check_subscription(sub: &Value, allow_local: bool) -> Result<(String, Str
     let u = u.map_err(|_| "bad endpoint".to_string())?;
     let host = u.host_str().unwrap_or("").trim_matches(|c| c == '[' || c == ']').to_lowercase();   // fallback: a URL with no host is refused as a bad endpoint just below
     // Python: a bare IP address (or any host of only 0-9a-f and `:` or `.`) is refused
-    let numeric = regex::Regex::new(r"^([0-9.]+|[0-9a-f:]+)$").expect("fixed pattern").is_match(&host);
+    static NUMERIC: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let numeric = NUMERIC.get_or_init(|| regex::Regex::new(r"^([0-9.]+|[0-9a-f:]+)$").expect("fixed pattern")).is_match(&host);
     let local_ok = allow_local && u.scheme() == "http" && host == "127.0.0.1";
     if !local_ok && (u.scheme() != "https" || host.is_empty() || host == "localhost" || numeric) || ep.len() > 1024 || !u.username().is_empty() || u.password().is_some() {
         return Err("bad endpoint".into());

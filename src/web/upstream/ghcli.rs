@@ -51,8 +51,9 @@ fn run(args: &[String]) -> Result<Out3, String> {
     }
 }
 
-fn path_re() -> Regex {
-    Regex::new(r"^repos/[\w.-]+/[\w.-]+/pulls/\d+/files\?per_page=100&page=\d$").expect("static regex")
+fn path_re() -> &'static Regex {
+    static R: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    R.get_or_init(|| Regex::new(r"^repos/[\w.-]+/[\w.-]+/pulls/\d+/files\?per_page=100&page=\d$").expect("static regex"))
 }
 
 impl GhApi for GhCli {

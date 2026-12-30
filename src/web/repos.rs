@@ -112,7 +112,8 @@ fn gh_repo_list(owner: &str) -> Result<Vec<Value>, String> {
         None => PathBuf::from(std::env::var_os("HOME").ok_or("cannot run gh: HOME is not set")?).join(".pixi/bin/gh"),
     };
     let mut fields = vec!["name", "description", "visibility", "pushedAt", "url", "isFork", "parent", "homepageUrl"];
-    let unknown_field = regex::Regex::new(r#"Unknown JSON field: "(\w+)""#).expect("fixed pattern");
+    static UNKNOWN_FIELD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let unknown_field = UNKNOWN_FIELD.get_or_init(|| regex::Regex::new(r#"Unknown JSON field: "(\w+)""#).expect("fixed pattern"));
     for _ in 0..fields.len() {
         let mut c = std::process::Command::new(&exe);
         c.args(["repo", "list", owner, "--limit", "200", "--json", &fields.join(",")]).env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1");

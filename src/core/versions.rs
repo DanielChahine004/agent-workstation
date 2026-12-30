@@ -265,7 +265,8 @@ pub fn base_of(fork: &Release, main: &[Release]) -> Option<String> {
     if let Some(m) = prefix {
         return Some(m.tag.clone());
     }
-    let re = regex::Regex::new(r"(?i)based on `?(v?\d+\.\d+\.\d+)").expect("fixed pattern");
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"(?i)based on `?(v?\d+\.\d+\.\d+)").expect("fixed pattern"));
     let named = re.captures(&fork.notes)?.get(1)?.as_str().to_string();
     main.iter().find(|m| m.tag == named || m.tag == format!("v{named}") || m.tag.strip_prefix('v') == Some(named.as_str())).map(|m| m.tag.clone())
 }

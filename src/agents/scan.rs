@@ -610,7 +610,8 @@ impl Agents {
                 let mut buf = vec![];
                 if f.take(256 << 10).read_to_end(&mut buf).is_ok() { // fallback: a transcript that cannot be read has no first line time
                     let text = String::from_utf8_lossy(&buf);
-                    started = Regex::new(r#""timestamp":"([^"]+)""#).expect("fixed pattern").captures(&text).and_then(|c| ts(Some(&c[1])));
+                    static STAMP: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+                    started = STAMP.get_or_init(|| Regex::new(r#""timestamp":"([^"]+)""#).expect("fixed pattern")).captures(&text).and_then(|c| ts(Some(&c[1])));
                 }
             }
         }

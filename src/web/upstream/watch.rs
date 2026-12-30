@@ -136,7 +136,8 @@ pub fn gql(items: &[(String, String, i64)]) -> Result<String, String> {
         parts.push(format!("r{n}: repository(owner: {}, name: {}) {{ {body} }}", q(owner), q(name)));
     }
     let text = format!("query {{ {} }}", parts.join(" "));
-    if regex::Regex::new(r"(?i)\bmutation\b").expect("static pattern").is_match(&text) {
+    static MUTATION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    if MUTATION.get_or_init(|| regex::Regex::new(r"(?i)\bmutation\b").expect("static pattern")).is_match(&text) {
         return Err("refusing a GraphQL mutation".into());
     }
     Ok(text)
@@ -476,7 +477,8 @@ impl UpstreamWatch {
     // -- Bugzilla
     fn bugzilla(&self, items: &Map<String, Value>, old: &Value, now: f64) -> Result<Parts, String> {
         let (mut snaps, mut events, mut errors) = (Map::new(), vec![], vec![]);
-        let re = regex::Regex::new(r"^(.*/)show_bug\.cgi").expect("static pattern");
+        static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let re = RE.get_or_init(|| regex::Regex::new(r"^(.*/)show_bug\.cgi").expect("static pattern"));
         let mut bases: Vec<(String, Vec<(&String, &Value)>)> = vec![];
         for (key, w) in items {
             if let Some(m) = re.captures(s(get(w, "url"))) {

@@ -384,6 +384,7 @@ pub fn unreachable(cfg: &Config, texts: &[&str]) -> Result<Option<String>, Strin
         return Ok(None);
     }
     let text = texts.join("\n").to_lowercase();
+    // compiles-each-call: host names from the config, on a loop's question
     let says = |pattern: String| Regex::new(&pattern).map(|r| r.is_match(&text)).map_err(|e| format!("bad host name: {e}"));
     for name in &down {
         let n = regex::escape(&name.to_lowercase());

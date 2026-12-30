@@ -534,3 +534,126 @@ fn no_test_names_a_tool_by_a_path_only_one_system_has() {
     }
     assert!(bad.is_empty(), "no one path holds these tools on Linux and macOS alike: name the tool through PATH (`command -p sleep` in a script) or write a stand-in: {bad:#?}");
 }
+
+/// `text` with every comment and the inside of every string and character literal made blank; lines stay where they were.
+fn code_only(text: &str) -> Vec<char> {
+    let c: Vec<char> = text.chars().collect();
+    let mut out = c.clone();
+    let at = |i: usize| c.get(i).copied();
+    let ident = |x: char| x.is_alphanumeric() || x == '_';
+    let mut i = 0;
+    while i < c.len() {
+        let (from, end) = if c[i] == '/' && at(i + 1) == Some('/') {
+            (i, (i..c.len()).find(|&j| c[j] == '\n').unwrap_or(c.len())) // fallback: a comment on the last line ends the file
+        } else if c[i] == '/' && at(i + 1) == Some('*') {
+            let (mut j, mut depth) = (i + 2, 1);
+            while j < c.len() && depth > 0 {
+                let pair = (c[j], at(j + 1));
+                let step = if pair == ('*', Some('/')) || pair == ('/', Some('*')) { 2 } else { 1 };
+                depth += if pair == ('*', Some('/')) { -1 } else if pair == ('/', Some('*')) { 1 } else { 0 };
+                j += step;
+            }
+            (i, j)
+        } else if c[i] == 'r' && matches!(at(i + 1), Some('"' | '#')) && (i == 0 || !ident(c[i - 1]) || c[i - 1] == 'b') {
+            let hashes = (i + 1..c.len()).take_while(|&j| c[j] == '#').count();
+            if at(i + 1 + hashes) != Some('"') {
+                i += 1; // a raw identifier, `r#type`
+                continue;
+            }
+            let body = i + 2 + hashes;
+            let close = (body..c.len()).find(|&j| c[j] == '"' && (1..=hashes).all(|k| at(j + k) == Some('#'))).expect("a raw string ends");
+            (body, close + 1 + hashes)
+        } else if c[i] == '"' {
+            let mut j = i + 1;
+            while c[j] != '"' {
+                j += if c[j] == '\\' { 2 } else { 1 };
+            }
+            (i + 1, j + 1)
+        } else if c[i] == '\'' && at(i + 1) == Some('\\') {
+            (i + 1, (i + 3..c.len()).find(|&j| c[j] == '\'').expect("a character literal ends") + 1)
+        } else if c[i] == '\'' && at(i + 2) == Some('\'') {
+            (i + 1, i + 3)
+        } else {
+            i += 1;
+            continue;
+        };
+        out[from..end].iter_mut().filter(|x| **x != '\n').for_each(|x| *x = ' ');
+        i = end;
+    }
+    out
+}
+
+/// Lines of `text` that compile a pattern each time they run: a `Regex::new` (or a builder's or set's) outside the brackets of a
+/// `get_or_init(` or `LazyLock::new(`, with no `// compiles-each-call: <why>` of four words on its line or the line above.
+fn compiles_each_call(text: &str) -> Vec<usize> {
+    let code = code_only(text);
+    let lines: Vec<&str> = text.lines().collect();
+    let starts = |i: usize, what: &str| what.chars().enumerate().all(|(k, w)| code.get(i + k) == Some(&w));
+    let noted = |n: usize| lines[n].split_once("// compiles-each-call: ").is_some_and(|(_, why)| why.split_whitespace().count() >= 4);
+    // the bracket depth inside each initialiser that is open
+    let (mut depth, mut line, mut once, mut out) = (0usize, 0usize, Vec::new(), vec![]);
+    for i in 0..code.len() {
+        match code[i] {
+            '\n' => line += 1,
+            '(' => {
+                depth += 1;
+                if ["get_or_init", "LazyLock::new"].iter().any(|w| i >= w.len() && starts(i - w.len(), w)) {
+                    once.push(depth);
+                }
+            }
+            ')' => {
+                once.pop_if(|d| *d == depth);
+                depth -= 1;
+            }
+            _ => {}
+        }
+        let compiles = ["Regex::new", "RegexBuilder::new", "RegexSet::new"].iter().any(|w| starts(i, w) && !code.get(i + w.len()).is_some_and(|x| x.is_alphanumeric() || *x == '_'));
+        if compiles && once.is_empty() && !noted(line) && !(line > 0 && noted(line - 1)) {
+            out.push(line + 1);
+        }
+    }
+    out
+}
+
+#[test]
+fn the_pattern_scan_tells_a_compile_per_call_from_a_compile_once() {
+    for caught in [
+        "fn f(s: &str) -> bool {\n    Regex::new(r\"^a\").expect(\"fixed\").is_match(s)\n}",
+        "fn f() {\n    let r = regex::bytes::Regex::new(\"a\");\n}",
+        "fn f(v: &[&str]) {\n    v.iter().map(|p| RegexBuilder::new(p));\n}",
+        "fn f() {\n    static R: OnceLock<Regex> = OnceLock::new();\n    R.get_or_init(|| Regex::new(\"a\"));\n    Regex::new(\"b\");\n}",
+        "fn f() {\n    // compiles-each-call: too short\n    Regex::new(\"a\");\n}",
+    ] {
+        assert_eq!(compiles_each_call(caught).len(), 1, "{caught}");
+    }
+    for passed in [
+        "fn f() {\n    R.get_or_init(|| Regex::new(\"a)\").expect(\"fixed\"));\n}",
+        "fn f() {\n    R.get_or_init(|| {\n        [Regex::new(r#\"\\(\"#), Regex::new(\"b\")]\n    });\n}",
+        "static R: LazyLock<Regex> = LazyLock::new(|| Regex::new(\"a\").expect(\"fixed\"));",
+        "// Regex::new in a comment\nfn f<'a>(x: &'a str) -> char {\n    let _s = \"Regex::new(\";\n    '\"'\n}",
+        "fn f(p: &str) {\n    // compiles-each-call: the pattern is the caller's\n    Regex::new(p);\n}",
+    ] {
+        assert_eq!(compiles_each_call(passed), Vec::<usize>::new(), "{passed}");
+    }
+}
+
+/// A pattern compiled in a function that runs per record made one status build take a quarter of a second (31 Dec 2026).
+#[test]
+fn no_pattern_is_compiled_anew_at_each_call() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut dirs = vec![root.join("src"), root.join("winhelp/src")];
+    let mut bad = vec![];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                let lines = compiles_each_call(&std::fs::read_to_string(&p).unwrap());
+                bad.extend(lines.into_iter().map(|n| format!("{}:{n}", p.strip_prefix(root).unwrap().display())));
+            }
+        }
+    }
+    bad.sort();
+    assert!(bad.is_empty(), "compile once (a OnceLock), or say why not with `// compiles-each-call: <why>`: {bad:#?}");
+}

@@ -598,9 +598,11 @@ impl Notifier {
 fn words(name: &str) -> String {
     let s = name.replace('\\', "/");
     let s = s.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string();   // fallback: rsplit always yields a first piece
-    let re = regex::Regex::new(r"\.[A-Za-z0-9]{1,5}$").expect("fixed pattern");
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"\.[A-Za-z0-9]{1,5}$").expect("fixed pattern"));
     let s = if !s.starts_with('.') && re.is_match(&s) { s.rsplit_once('.').map_or(s.clone(), |(a, _)| a.to_string()) } else { s };   // fallback: a name with no extension stays whole
-    let w = regex::Regex::new(r"[_\-.\s]+").expect("fixed pattern").replace_all(&s, " ").trim().to_string();
+    static SPACED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let w = SPACED.get_or_init(|| regex::Regex::new(r"[_\-.\s]+").expect("fixed pattern")).replace_all(&s, " ").trim().to_string();
     if w.is_empty() { name.to_string() } else { w }
 }
 

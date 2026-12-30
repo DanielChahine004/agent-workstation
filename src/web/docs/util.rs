@@ -303,6 +303,7 @@ fn segment_regex(seg: &str) -> Result<Regex, Error> {
         i += 1;
     }
     re.push('$');
+    // compiles-each-call: the pattern holds a configured glob segment
     Regex::new(&re).map_err(|e| Error::Other(format!("glob segment {seg:?}: {e}")))
 }
 

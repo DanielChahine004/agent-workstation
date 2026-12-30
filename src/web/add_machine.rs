@@ -52,7 +52,8 @@ fn failed(m: impl Into<String>) -> Refusal {
 }
 
 pub fn valid_host(h: &str) -> Result<(), String> {
-    let re = Regex::new(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$").expect("fixed pattern");
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$").expect("fixed pattern"));
     if h.len() > 253 || !re.is_match(h) || h.contains("..") {
         return Err(format!("the address {h:?} is not a machine name or IPv4 address (letters, digits, '.', '-' and '_' only; no spaces or quotes; not starting with '-')"));
     }
@@ -60,7 +61,8 @@ pub fn valid_host(h: &str) -> Result<(), String> {
 }
 
 pub fn valid_user(u: &str) -> Result<(), String> {
-    let re = Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$").expect("fixed pattern");
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$").expect("fixed pattern"));
     if !re.is_match(u) {
         return Err(format!("the user name {u:?} is not valid (letters, digits, '.', '-' and '_' only; up to 64; no spaces or quotes; not starting with '-')"));
     }

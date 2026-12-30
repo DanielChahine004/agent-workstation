@@ -135,7 +135,8 @@ fn note_and_log(file: &Path, log: &Path) -> Result<(String, Vec<String>, Option<
         Err(e) => return Err(Error::io("read", file, e)),
     };
     // Python's `\d` takes any Unicode decimal digit, as the regex crate's does
-    let skip = Regex::new(r"^\d{4}-\d\d-\d\d \d\d:\d\d (chat reply|upstream wake) ").expect("valid");
+    static SKIP: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let skip = SKIP.get_or_init(|| Regex::new(r"^\d{4}-\d\d-\d\d \d\d:\d\d (chat reply|upstream wake) ").expect("valid"));
     match std::fs::read(log) {
         Ok(b) => {
             let t = String::from_utf8_lossy(drop_bom(&b)).into_owned();

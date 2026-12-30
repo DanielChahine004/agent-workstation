@@ -474,6 +474,7 @@ fn split_stmts(cmd: &str) -> Vec<String> {
                 if let Some(d) = doc.take() {
                     let rest: String = c[i + 1..].iter().collect();
                     let pat = format!(r"(?m)^[ \t]*{}[ \t]*$", regex::escape(&d));
+                    // compiles-each-call: the pattern holds the command's heredoc word
                     match Regex::new(&pat).expect("escaped").find(&rest) {
                         Some(m) => i = i + 1 + rest[..m.end()].chars().count(),
                         None => i = n,

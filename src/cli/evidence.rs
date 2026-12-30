@@ -95,6 +95,7 @@ fn bad_file(dir: &Path, path: &str) -> Res<Option<&'static str>> {
 
 /// None when the commit exists, else why not.
 fn commit_missing(dir: &Path, commit: &str) -> Res<Option<String>> {
+    // compiles-each-call: one evidence check of one CLI command
     if !Regex::new("^[0-9a-fA-F]{7,40}$").expect("fixed pattern").is_match(commit) {
         return Ok(Some("a commit is named by 7 to 40 hex digits".into()));
     }

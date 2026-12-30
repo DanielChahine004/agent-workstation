@@ -34,14 +34,17 @@ pub struct Projects {
 impl Projects {
     /// `home` is the user's home folder as it appears in the paths of commands.
     pub fn new(code: Vec<PathBuf>, opt: PathBuf, win_code: Option<PathBuf>, home: &Path) -> Projects {
+        static WIN_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        static NOTE_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
         Projects {
             code,
             opt,
             win_code,
             // the Windows user folder is any user's: no machine name in the pattern (Python names `h`)
-            win_re: Regex::new(&format!(r"(?i)(?:[a-z]:|/mnt/[a-z]|/[a-z])/Users/[^/\s]+/(Code|Desktop)/{PNAME}")).expect("pattern is valid"),
+            win_re: WIN_RE.get_or_init(|| Regex::new(&format!(r"(?i)(?:[a-z]:|/mnt/[a-z]|/[a-z])/Users/[^/\s]+/(Code|Desktop)/{PNAME}")).expect("pattern is valid")).clone(),
+            // compiles-each-call: the pattern holds this caller's home folder
             lnx_re: Regex::new(&format!(r"(?:{}|~|\$HOME|\$\{{HOME\}})/(Code|opt)/{PNAME}", regex::escape(&home.display().to_string()))).expect("pattern is valid"),
-            note_re: Regex::new(r"(?i)correspondence\.md|(?:^|/)(?:plan|\.claude|scratch|scratchpad|tmp|temp)(?:/|$)").expect("pattern is valid"),
+            note_re: NOTE_RE.get_or_init(|| Regex::new(r"(?i)correspondence\.md|(?:^|/)(?:plan|\.claude|scratch|scratchpad|tmp|temp)(?:/|$)").expect("pattern is valid")).clone(),
             homes: std::sync::Mutex::new(None),
         }
     }
@@ -115,7 +118,8 @@ impl Projects {
         }
         let raw = std::fs::read(&gitfile).map_err(|e| format!("cannot read {}: {e}", gitfile.display()))?;
         let text = String::from_utf8_lossy(&raw[..raw.len().min(2000)]).trim().to_string();
-        let re = Regex::new(r"^gitdir:\s*(.+?)\s*$").expect("pattern is valid");
+        static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let re = RE.get_or_init(|| Regex::new(r"^gitdir:\s*(.+?)\s*$").expect("pattern is valid"));
         let Some(m) = re.captures(&text) else { return Ok(name.to_string()) };
         let gd = m[1].to_string();
         let Some(i) = gd.find("/.git/worktrees/").filter(|i| *i > 0) else { return Ok(name.to_string()) };
@@ -143,10 +147,13 @@ impl Projects {
         if let Some(l) = crate::web::labels::known_label(&n, last) {
             return Ok(Some(l));
         }
-        let caps = Regex::new(r"^[A-Z]{2,4}$").expect("pattern is valid");
-        let code = Regex::new(r"^[A-Za-z]{1,2}[0-9]+$").expect("pattern is valid");
-        let mut out: Vec<String> = Regex::new(r"[_\-\s.]+")
-            .expect("pattern is valid")
+        static CAPS: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let caps = CAPS.get_or_init(|| Regex::new(r"^[A-Z]{2,4}$").expect("pattern is valid"));
+        static CODE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let code = CODE.get_or_init(|| Regex::new(r"^[A-Za-z]{1,2}[0-9]+$").expect("pattern is valid"));
+        static BETWEEN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let mut out: Vec<String> = BETWEEN
+            .get_or_init(|| Regex::new(r"[_\-\s.]+").expect("pattern is valid"))
             .split(last)
             .filter(|t| !t.is_empty())
             .map(|t| if caps.is_match(t) || ACRONYMS.contains(&t.to_lowercase().as_str()) || code.is_match(t) { t.to_uppercase() } else { t.to_string() })

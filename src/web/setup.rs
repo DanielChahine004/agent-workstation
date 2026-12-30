@@ -88,7 +88,8 @@ fn is_program(p: &Path) -> bool {
 
 /// The first dotted number of a `--version` answer ("2.1.5 (Claude Code)", "Python 3.12.3", "1.78.1\n  tailscale commit: ...").
 fn version_in(text: &str) -> Option<String> {
-    let re = Regex::new(r"\d+(?:\.\d+)+").expect("fixed pattern");
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"\d+(?:\.\d+)+").expect("fixed pattern"));
     re.find(text).map(|m| m.as_str().to_string())
 }
 

@@ -127,7 +127,8 @@ impl CliAuth {
 
     /// Reads what the sign-in prints: the link, then the end, then the verdict.
     fn read(&self, gen: u64, mut out: Box<dyn std::io::Read + Send>, child: Arc<Mutex<std::process::Child>>) {
-        let re = BytesRegex::new(r"https://[^\s]*oauth/authorize\?[^\s]+").expect("the link pattern is valid");
+        static RE: std::sync::OnceLock<BytesRegex> = std::sync::OnceLock::new();
+        let re = RE.get_or_init(|| BytesRegex::new(r"https://[^\s]*oauth/authorize\?[^\s]+").expect("the link pattern is valid"));
         let (mut buf, mut chunk) = (Vec::<u8>::new(), [0u8; 4096]);
         loop {
             let n = match out.read(&mut chunk) {
@@ -151,7 +152,8 @@ impl CliAuth {
         }
         wait_exit(&child, None);
         let text = String::from_utf8_lossy(&buf).into_owned();
-        let links = regex::Regex::new(r"https://\S+").expect("the pattern is valid");
+        static LINKS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let links = LINKS.get_or_init(|| regex::Regex::new(r"https://\S+").expect("the pattern is valid"));
         let tail: Vec<String> = super::util::py_splitlines(&links.replace_all(&text, "")).iter().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         let ok = self.check(true) == Some(true);
         let mut i = self.0.inner.lock().expect("cli auth lock");
@@ -173,7 +175,8 @@ impl CliAuth {
         let s = &self.0;
         // fallback: a code that is no text is read as empty, so the shape check refuses it as Python does
         let code = code.as_str().map_or("", str::trim);
-        let shape = regex::Regex::new(r"^[A-Za-z0-9_\-#.~]{8,400}$").expect("the code pattern is valid");
+        static SHAPE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let shape = SHAPE.get_or_init(|| regex::Regex::new(r"^[A-Za-z0-9_\-#.~]{8,400}$").expect("the code pattern is valid"));
         if !shape.is_match(code) {
             return (400, "That doesn't look like a sign-in code".into());
         }

@@ -40,7 +40,8 @@ pub fn price_row(model: &str) -> ([f64; 5], bool) {
     if m.starts_with(&format!("{}/", crate::agents::provider::LOCAL)) {
         return ([0.0; 5], true); // a local model (`job agent`) costs no plan share; its tokens still count
     }
-    let undated = Regex::new(r"-[0-9]{8}$").expect("pattern is valid").replace(&m, "").into_owned();
+    static DATE_END: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let undated = DATE_END.get_or_init(|| Regex::new(r"-[0-9]{8}$").expect("pattern is valid")).replace(&m, "").into_owned();
     for k in [m.as_str(), undated.as_str()] {
         if let Some((_, p)) = PRICES.iter().find(|(n, _)| *n == k) {
             return (*p, true);
@@ -150,7 +151,8 @@ impl Kit<'_> {
             None => String::new(),
         };
         let name = cwd.trim_end_matches('/').rsplit('/').next().expect("a split has a last piece").to_string();
-        let dated = Regex::new(r"[0-9]{4}[-_][0-9]{2}[-_][0-9]{2}").expect("pattern is valid");
+        static DATED: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let dated = DATED.get_or_init(|| Regex::new(r"[0-9]{4}[-_][0-9]{2}[-_][0-9]{2}").expect("pattern is valid"));
         if !name.is_empty() && ![self.home_name.as_str(), "Code", "Desktop", "workstation-qm"].contains(&name.as_str()) && !dated.is_match(&name) {
             return Ok(Some(self.projects.main_project(&name)?));
         }
@@ -173,7 +175,8 @@ impl Kit<'_> {
             return t.clone();
         }
         let s = self.sess.get(sid);
-        let hex8 = Regex::new(r"^[0-9a-f]{8}$").expect("pattern is valid");
+        static HEX8: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let hex8 = HEX8.get_or_init(|| Regex::new(r"^[0-9a-f]{8}$").expect("pattern is valid"));
         let named = match self.names.get(sid) {
             Some(Some(n)) if !n.is_empty() && !hex8.is_match(n) => Some(n.clone()),
             // fallback: a session with no usable title has no name, as Python

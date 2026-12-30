@@ -368,7 +368,8 @@ pub fn gh_ci_jobs(api: &dyn GhApi, repo: &str, sha: &str) -> Result<Vec<CiJob>, 
         }
     };
     let runs = parse(api.read(&args(format!("repos/{repo}/commits/{sha}/check-runs?per_page=100"), ".check_runs"))?)?;
-    let actions = Regex::new(r"/actions/runs/\d+/job/\d+").expect("static pattern");
+    static ACTIONS: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let actions = ACTIONS.get_or_init(|| Regex::new(r"/actions/runs/\d+/job/\d+").expect("static pattern"));
     let mut rows: Vec<CiJob> = vec![];
     for r in super::jv::list(&runs) {
         if CI_FAILED.contains(&s(get(r, "conclusion"))) {

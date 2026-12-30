@@ -169,6 +169,7 @@ fn chat_caption(l: &[String], i: usize, alt: &str, f: &str) -> String {
     let nxt = l[i + 1..(i + 3).min(l.len())].iter().map(|x| x.trim_matches(crate::core::away::py_space)).find(|x| !x.is_empty()).unwrap_or("");
     let cap = if nxt.starts_with(['*', '_']) { plain_md(nxt) } else { plain_md(alt) };
     let stem = &f[..f.len() - ext_of(f).len()];
+    // compiles-each-call: the pattern holds the picture's file name
     let re = regex::Regex::new(&format!(r"^{}\s*:\s*", regex::escape(stem))).expect("an escaped stem is a pattern");
     re.replace(&cap, "").into_owned()
 }

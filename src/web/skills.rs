@@ -364,6 +364,7 @@ fn read_skill(dir: &Path, owned: bool, home: &Path, problems: &mut Vec<String>) 
     for f in mds.iter().filter(|f| **f != dir.join("SKILL.md")) {
         // fallback: every file walked is under `dir` and has a name
         let (Ok(rel), Some(file)) = (f.strip_prefix(dir), f.file_name()) else { continue };
+        // compiles-each-call: the pattern holds a file name of the skill
         let word = Regex::new(&format!(r"(^|[^\w-]){}($|[^\w-])", regex::escape(&file.to_string_lossy()))).map_err(|e| e.to_string())?;
         if text.contains(rel.to_string_lossy().as_ref()) || word.is_match(&text) {
             full += read_text(f).map_err(|e| format!("{}: {e}", shown(f, home)))?.chars().count();

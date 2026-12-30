@@ -33,6 +33,7 @@ impl Rule {
         let text = std::fs::read_to_string(path).map_err(|e| bad(format!("cannot read: {e}")))?;
         let v: Value = serde_json::from_str(&text).map_err(|e| bad(format!("not JSON: {e}")))?;
         let re = v.get("folder_regex").and_then(Value::as_str).ok_or_else(|| bad("no text under `folder_regex`".into()))?;
+        // compiles-each-call: the rule file read once per CLI command
         Regex::new(re).map(Rule).map_err(|e| bad(format!("`folder_regex` does not compile: {e}")))
     }
 

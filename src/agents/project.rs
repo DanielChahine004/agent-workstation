@@ -70,12 +70,14 @@ impl Places {
         let code_name = file_name(&code);
         let opt_name = file_name(&cfg.opt_root);
         let h = regex::escape(&home.to_string_lossy());
+        // compiles-each-call: built from the configured folders, once per process
         let re_lnx = Regex::new(&format!(r"(?:{h}|~|\$HOME|\$\{{HOME\}})/({}|{})/{PNAME}", regex::escape(&code_name), regex::escape(&opt_name))).expect("pattern built from escaped names");
         // the Windows user comes from the `Users/<user>` part of the Windows project folder
         let re_win = cfg.win_code.as_ref().and_then(|w| {
             let s = w.to_string_lossy().into_owned();
             let user = s.split("/Users/").nth(1).and_then(|r| r.split('/').next()).map(String::from)?;
             let name = file_name(w);
+            // compiles-each-call: built from the Windows user, once per process
             Some(Regex::new(&format!(r"(?i)(?:[a-z]:|/mnt/[a-z]|/[a-z])/Users/{}/({}|Desktop)/{PNAME}", regex::escape(&user), regex::escape(&name))).expect("pattern built from escaped names"))
         });
         let claude_homes = cfg.claude_homes.iter().map(|p| (host_of_home(p).to_string(), p.clone())).collect();
@@ -133,10 +135,12 @@ impl Places {
     /// Windows, `\\wsl` and `~` paths to the WSL form.
     pub fn norm_path(&self, p: &str) -> String {
         let mut p = p.replace('\\', "/");
-        if let Some(c) = Regex::new(r"^([A-Za-z]):/").expect("fixed pattern").captures(&p) {
+        static DRIVE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        if let Some(c) = DRIVE.get_or_init(|| Regex::new(r"^([A-Za-z]):/").expect("fixed pattern")).captures(&p) {
             p = format!("/mnt/{}/{}", c[1].to_lowercase(), &p[3..]);
         }
-        let p2 = Regex::new(r"(?i)^//wsl[.$a-z]*/Ubuntu/").expect("fixed pattern").replace(&p, "/").into_owned();
+        static WSL_SHARE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let p2 = WSL_SHARE.get_or_init(|| Regex::new(r"(?i)^//wsl[.$a-z]*/Ubuntu/").expect("fixed pattern")).replace(&p, "/").into_owned();
         if let Some(rest) = p2.strip_prefix("~/") {
             return format!("{}/{rest}", self.home.display());
         }
@@ -201,7 +205,8 @@ impl Places {
             }
         };
         let head: String = text.chars().take(2000).collect();
-        let c = Regex::new(r"^gitdir:\s*(.+?)\s*$").expect("fixed pattern").captures(head.trim())?;
+        static GITDIR: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let c = GITDIR.get_or_init(|| Regex::new(r"^gitdir:\s*(.+?)\s*$").expect("fixed pattern")).captures(head.trim())?;
         let gd = c[1].to_string();
         let i = gd.find("/.git/worktrees/").filter(|i| *i > 0)?;
         let main = Path::new(&gd[..i]);
@@ -278,7 +283,8 @@ impl Places {
                 out = (Some("wsl".into()), Some(format!("~/{}/{name}", self.code_name)));
             } else if let Some(w) = self.win_code.as_ref().filter(|w| w.join(name).is_dir()) {
                 let full = w.join(name).to_string_lossy().into_owned();
-                let win = Regex::new(r"^/mnt/([a-z])/(.*)$").expect("fixed pattern").captures(&full).map(|c| format!("{}:\\{}", c[1].to_uppercase(), c[2].replace('/', "\\")));
+                static MNT: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+                let win = MNT.get_or_init(|| Regex::new(r"^/mnt/([a-z])/(.*)$").expect("fixed pattern")).captures(&full).map(|c| format!("{}:\\{}", c[1].to_uppercase(), c[2].replace('/', "\\")));
                 out = (Some("win".into()), Some(win.unwrap_or(full))); // fallback: a Windows path with no drive letter is shown as it is
             }
         }
