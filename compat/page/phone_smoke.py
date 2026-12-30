@@ -8,7 +8,8 @@ measured (7 agents, 5 running jobs) at 390 px with touch:
 - swipe: the swipe back onto the Map, likewise.
 - land: a tap on the Map tab does not ask the Map's cards for their animations one by one (each such call reads every animation
   of the page, and at that moment every card still counts as off screen: the tab froze for a quarter second), and reads and
-  redraws nothing of the Map before its first frame: that frame is the picture as it was left. Counts.
+  redraws nothing of the Map before its first frame: that frame is the picture as it was left. Counts. Within 2 s it shows what
+  changed while it was away (a job ended, one added, a session now needs you), not the picture as it was left.
 The times are checked too, with the CPU slowed 4 times, against limits far above the budgets of the spec (200 ms to paint,
 100 ms a frame, on a quiet machine): they catch a return of the old seconds-long stalls and do not flake on a loaded machine.
 - fetches: a load asks for map.js exactly once, and for no script or stylesheet twice (a preload under another address than the
@@ -332,6 +333,40 @@ def land(pg: Page, want: Callable[[bool, str], None]) -> None:
     want(asked <= CARDS_MAX, f"tap onto the Map: {asked} per-card getAnimations calls over {n} cards (at most {CARDS_MAX})")
 
 
+def changed(route: Route) -> None:
+    """The made-up state a little later: runs 0 and 3 have ended, a new run has started, the second session needs you. Always a
+    whole answer (the query that asks for changes only is dropped), so the page holds exactly this."""
+    r = route.fetch(url=route.request.url.split("?")[0], headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"})
+    body = r.json()
+    now = body["t"]
+    agents = [agent(i, now) for i in range(len(NAMES))]
+    agents[0]["jobs"], agents[1]["needs_you"], agents[3]["jobs"] = [], True, []
+    body["agents"] = agents
+    body["jobs"] = [job(i, now) for i in (1, 2, 4)] + [dict(job(2, now), id="j7", name="added while away")]
+    route.fulfill(response=r, body=json.dumps(body))
+
+
+SHOWN = """() => ({ jobs: [...document.querySelectorAll('#sec-map g.mn.sh-job:not(.exit) > title')].map((t) => t.textContent.split(' – ')[0]).sort(),
+  needs: [...document.querySelectorAll('#sec-map g.mn.sh-agent.needs:not(.exit) > title')].map((t) => t.textContent.split(' – ')[0]),
+  gone: document.getAnimations().filter((a) => a.playState === 'running' && a.effect.target.closest('#sec-map .exit')).length })"""
+
+
+def land_current(pg: Page, want: Callable[[bool, str], None]) -> None:
+    """The data changes while Activity is shown: the Map tapped back onto shows the new data."""
+    tab = lambda t: pg.locator(f".tab[data-go={t}]").tap()
+    tab("activity")
+    pg.wait_for_function("document.getElementById('sec-map').hidden")
+    pg.route("**/api/status*", changed)
+    pg.wait_for_function("window.__lastStatus.jobs.some((j) => j.id === 'j7')", timeout=60000)
+    tab("map")
+    pg.wait_for_timeout(2000)
+    got = pg.evaluate(SHOWN)
+    new = ["added while away", "made up run 1", "made up run 2", "made up run 4"]
+    want(got["jobs"] == new, f"tap onto the Map: within 2 s it shows the runs as they are now: {got['jobs']} (expected {new})")
+    want(got["needs"] == ["Beta builder"], f"tap onto the Map: the session that now needs you is marked: {got['needs']}")
+    want(not got["gone"], f"tap onto the Map: {got['gone']} animations running on cards that left (at most 0)")
+
+
 def fonts(pg: Page, seen: list[str], want: Callable[[bool, str], None]) -> None:
     """A tap on an agent's and a job's tile asks for no font the page had not."""
     for sel in ("g.mn.sh-agent", "g.mn.sh-job"):
@@ -406,6 +441,7 @@ def main() -> None:
                 taps(br, pg, want)
                 swipes(br, cdp, pg, want)
                 land(pg, want)
+                land_current(pg, want)
                 want(not errors, f"no JavaScript error: {errors}")
                 pg.unroute_all(behavior="ignoreErrors")
                 ctx.close()
