@@ -962,6 +962,14 @@ mod tests {
         let (v, _) = polled(&in_project(1), &in_project(2), "adelta=1&afields=1&ahave=BASE");
         assert_eq!(v["agents_delta"]["changed"], json!([]));
         assert!(v["agents_delta"].get("splice").is_none());
+        // names only are compared: not the order either; a new name sends the field whole
+        let of = |ps: Value| vec![json!({"id": "a", "projects": ps})];
+        let was = of(json!([{"name": "alpha", "n": 2}, {"name": "beta", "n": 1}]));
+        let (v, _) = polled(&was, &of(json!([{"name": "beta", "n": 3}, {"name": "alpha", "n": 1}])), "adelta=1&afields=1&ahave=BASE");
+        assert_eq!(v["agents_delta"]["changed"], json!([]));
+        let now = json!([{"name": "gamma", "n": 1}, {"name": "alpha", "n": 2}, {"name": "beta", "n": 1}]);
+        let (v, _) = polled(&was, &of(now.clone()), "adelta=1&afields=1&ahave=BASE");
+        assert_eq!(v["agents_delta"]["changed"], json!([{"id": "a", "projects": now}]));
         // a list that is not kept: the whole list
         let (v, _) = polled(&before, &before, "adelta=1&afields=1&ahave=unknown00000");
         assert_eq!(v["agents"], Value::Array(before.clone()));

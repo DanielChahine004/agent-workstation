@@ -6486,6 +6486,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       if (!n && cwd) { const parts = String(cwd).replace(/\\/g, "/").replace(/\/+$/, "").split("/"); n = parts.pop(); if (parts.includes("opt")) return ["opt:" + n]; }
       return n ? ["wsl-code:" + n, "win-code:" + n] : [];
     };
+    // Of a session's `projects` read the names alone: its `n` and their order may be old, as a change of those is not sent.
     for (const a of st.agents || []) { for (const p of a.projects || []) key(p.name).forEach((k) => ag.add(k)); key("", a.cwd).forEach((k) => ag.add(k)); }
     for (const p of st.projects || []) if ((p.jobs || 0) + (p.queued || 0) + (p.paused || 0) > 0) key(p.project).forEach((k) => jb.add(k));
     return { ag, jb };
