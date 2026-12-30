@@ -121,6 +121,7 @@ fn route_body_limit(path: &str) -> Option<usize> {
         "/api/auto-held" | "/api/pr-seen" | "/api/upstream/tell" => Some(AUTO_HELD_BODY_MAX),
         "/api/cli-auth/code" => Some(CLI_AUTH_BODY_MAX),
         super::usecount::PATH => Some(super::usecount::BODY_MAX),
+        super::probe::PATH => Some(super::probe::BODY_MAX),
         "/api/vpn/view/input" => Some(super::vpn_view::BODY_MAX),
         "/api/aside" | "/api/aside/back" => Some(super::docs::tree::ASIDE_BODY_MAX),
         "/api/setup/install" => Some(super::setup::BODY_MAX),
@@ -429,6 +430,10 @@ fn post(app: &Arc<App>, req: &Req) -> Out {
     // the page's count of a tab or sheet changes nothing the status shows, so it asks for no rebuild
     if req.path() == super::usecount::PATH {
         return super::usecount::post(app, req);
+    }
+    // nor does the page's timing of itself
+    if req.path() == super::probe::PATH {
+        return super::probe::post(app, req);
     }
     let out = act(app, req);
     // whatever the page or voice did shows in the status from the first poll after it

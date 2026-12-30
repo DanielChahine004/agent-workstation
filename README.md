@@ -71,6 +71,8 @@ A step's `--wait` and `job wait-item add` record the session that filed them (`f
 
 **Use counts.** The dashboard keeps, per day, how often each route pattern and each fixed tab, sheet or dialog name was used (never a path, query, body, client or session), for the newest 60 days, in `use_counts.json` in the state folder; they stay on your machine, and `job features` lists them, the never used first.
 
+**Field probe.** The open page times itself and posts one summary a minute of visible use, and when it is hidden: long tasks and long animation frames at rest and in use, frame gaps in a 2 s burst a minute, poll counts, bytes and durations, screen and connection figures; numbers and fixed labels only. The record stays on your machine (`perf_probe.jsonl` in the state folder, 14 days, at most 5 MB); `job perf-probe` prints it.
+
 A job shows live on its dashboard card by printing lines to its log: `PROGRESS 60/300 loss 0.31 acc 0.87` draws a progress bar and one curve per name-number pair (a new pass starts where the step count goes back), and `VIEW plan/preds.png` shows that picture or `.html` page, reloaded each time the job rewrites it (the file must be inside a project folder the dashboard shows).
 
 </details>

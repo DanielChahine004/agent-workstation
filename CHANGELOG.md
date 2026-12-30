@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The dashboard page times itself where it is used (long tasks, long animation frames, frame gaps, polls; numbers and fixed labels only), and `job perf-probe` prints it per day and build: `perf_probe.jsonl` in the state folder, 14 days, at most 5 MB, nothing sent anywhere else.
 - The Machine tab says under the drives how long ago `analytics_history` (default `analytics/history.jsonl` of the state folder, if there) was last written, once that is over `analytics_history_stale_after` (default `26h`): a collector that stops writing no longer goes unseen.
 - `job top` says when the running `jobs.slice` CPU quota differs from the threads jobs are sized from (a slice written before the host reserve, or edited since). `job install` writes a non-default `host_reserve_threads` into the config, so both read one figure.
 - An idle session no longer counts as changed in the status poll as its events pass the 30 minute window: the record's version reads `projects` by name only. The page leaves out an edit over an hour old on its own clock too.

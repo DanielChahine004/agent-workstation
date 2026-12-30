@@ -957,6 +957,60 @@ pub fn cmd_features(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     Ok(0)
 }
 
+/// `job perf-probe [--days N] [--json]`: what the dashboard page measured of itself, per day and build (`web::probe`).
+pub fn cmd_perf_probe(ctx: &Ctx, p: &Parsed) -> Res<i32> {
+    use crate::web::probe;
+    let tz = crate::core::when::local_zone();
+    let from = match p.int("days") {
+        None => None,
+        Some(n) => {
+            if n < 1 {
+                return Err(Fail::Msg(format!("job perf-probe: --days must be 1 or more, not {n}")));
+            }
+            let back = jiff::Span::new().try_days(n - 1).map_err(|e| Fail::Msg(format!("job perf-probe: --days {n}: {e}")))?;
+            let today = crate::web::usecount::day_of(crate::core::when::now(), &tz);
+            Some(today.checked_sub(back).map_err(|e| Fail::Msg(format!("job perf-probe: --days {n}: {e}")))?)
+        }
+    };
+    let path = ctx.state.dir().join(probe::FILE);
+    let Some((lines, unreadable)) = probe::read(&path).map_err(|e| Fail::Msg(format!("job perf-probe: {e}")))? else {
+        return Err(Fail::Msg(format!("job perf-probe: no summary has arrived yet: there is no {} (an open dashboard page posts one a minute)", path.display())));
+    };
+    let groups = probe::report(&lines, from, &tz);
+    if p.flag("json") {
+        println!("{}", serde_json::json!({"unreadable_lines": unreadable, "groups": groups}));
+        return Ok(0);
+    }
+    if unreadable > 0 {
+        println!("{unreadable} unreadable lines left out");
+    }
+    if groups.is_empty() {
+        println!("no summary in this period");
+    }
+    let num = |x: Option<f64>| match x {
+        Some(x) => format!("{x:.1}"),
+        None => "-".to_string(),
+    };
+    for g in &groups {
+        let build = if g.build.is_empty() { "(none)" } else { &g.build[..g.build.len().min(8)] };
+        println!("{}  build {build}  {:.1} visible min, {} summaries, {} sends lost", g.day, g.visible_min, g.summaries, g.lost);
+        for (name, t) in &g.tabs {
+            println!(
+                "  {name:<9} at rest {:.0} s: long tasks {} ms/s, long frames {} ms/s (blocking {} ms/s), {} animations",
+                t.rest_s, num(t.long_ms_per_s), num(t.loaf_ms_per_s), num(t.blocking_ms_per_s), num(t.animations)
+            );
+            if let Some(shares) = t.frame_shares {
+                let parts: Vec<String> = probe::BUCKETS.iter().zip(shares).map(|(b, s)| format!("{b} ms {:.0}%", 100.0 * s)).collect();
+                println!("            {} bursts, {} frames/s; gaps {}", t.bursts, num(t.fps), parts.join(", "));
+            }
+        }
+        for (name, r) in &g.polls {
+            println!("  {name:<19} {:.1}/min  {:.0} B/min  p50 {:.0} ms  p95 {:.0} ms  {} failed", r.per_min, r.bytes_per_min, r.p50_ms, r.p95_ms, r.bad);
+        }
+    }
+    Ok(0)
+}
+
 /// `job serve [--host H] [--port P]`: the dashboard. Defaults come from the config (`host`, `port`); port 0 picks a free one
 /// (the chosen address is printed).
 pub fn cmd_serve(ctx: Ctx, p: &Parsed) -> Res<i32> {

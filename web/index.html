@@ -3695,6 +3695,151 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   // "projects" is hidden for now (the user found it less useful than expected; it also pushed the tab row past phone width).
   let curTab = "map";
   const TABS = ["map", "activity", "apps", "storage", "setup", "versions"];   // the Map is home; its cards open the detail sheet (what the old Now tab showed)
+  // ---------- field probe (src/web/probe.rs): the page times itself and posts numbers and fixed labels, nothing else, once a
+  // minute of visible use and when it is hidden. Nothing is shown. No frame loop but one 2 s burst a minute, at rest.
+  // Returns what setTab calls with the new tab.
+  const probeTab = (() => {
+    const h = location.hostname;
+    if (!(/^https?:$/.test(location.protocol) && (["localhost", "127.0.0.1"].includes(h) || h.endsWith(".ts.net")))) return () => {};
+    try {
+      const EVERY = window.__probeEveryMs || 60000;   // only compat/page/probe_smoke.py sets it; read once
+      const BURST = 2000, QUIET = 5000, ACTIVE = 2000, EDGES = [20, 33, 50, 100, 250];
+      const ROUTES = ["/api/status", "/api/commands", "/api/cluster/nodes", "/api/session-go", "/api/voice-acts"];
+      let tabs = {}, polls = {}, lost = 0, spans = [], lastInput = -1e9, burstAt = -1e9, sendTimer = 0, burstTimer = 0, hides = 0;
+      let since = document.hidden ? null : performance.now();   // the start of the visible time not yet counted
+      let shown = [[0, curTab]];                                 // [from when, tab]
+      const rec = (t) => tabs[t] || (tabs[t] = { rest: 0, active: 0, long: [[0, 0], [0, 0]], loaf: [[0, 0, 0, 0], [0, 0, 0, 0]], frames: null, anims: null });
+      const account = () => {
+        const now = performance.now();
+        if (since === null) return;
+        let active = 0;
+        for (const [s, e] of spans) active += Math.max(0, Math.min(e, now) - Math.max(s, since));
+        const r = rec(shown[shown.length - 1][1]);
+        r.active += active;
+        r.rest += Math.max(0, now - since - active);
+        since = now;
+      };
+      // an input opens (or lengthens) a span of ACTIVE ms; nothing else is done per event
+      const input = () => {
+        const t = performance.now(), s = spans[spans.length - 1];
+        if (s && t <= s[1]) s[1] = t + ACTIVE; else spans.push([t, t + ACTIVE]);
+        lastInput = t;
+      };
+      for (const ev of ["pointerdown", "touchstart", "scroll", "keydown"]) addEventListener(ev, input, { passive: true, capture: true });
+      const at = (e) => { let i = shown.length - 1; while (i > 0 && shown[i][0] > e.startTime) i--; return rec(shown[i][1]); };
+      const side = (e) => (spans.some(([s, end]) => e.startTime < end && e.startTime + e.duration >= s) ? 1 : 0);
+      const kinds = (window.PerformanceObserver && PerformanceObserver.supportedEntryTypes) || [];
+      const watched = [];
+      const watch = (type, take) => {
+        if (!kinds.includes(type)) return false;
+        const o = new PerformanceObserver((list) => { if (!document.hidden) list.getEntries().forEach(take); });
+        o.observe({ type, buffered: true });
+        watched.push([o, take]);
+        return true;
+      };
+      const hasLong = watch("longtask", (e) => { const l = at(e).long[side(e)]; l[0]++; l[1] += e.duration; });
+      const hasLoaf = watch("long-animation-frame", (e) => {
+        const l = at(e).loaf[side(e)];
+        l[0]++; l[1] += e.duration; l[2] += e.blockingDuration;
+        if (e.renderStart > 0) l[3] += e.startTime + e.duration - e.renderStart;
+      });
+      watch("resource", (e) => {
+        if (e.initiatorType !== "fetch") return;
+        const u = new URL(e.name);
+        if (u.origin !== location.origin || !u.pathname.startsWith("/api/") || u.pathname === "/api/probe") return;
+        const key = ROUTES.includes(u.pathname) ? u.pathname : "other";
+        const p = polls[key] || (polls[key] = { n: 0, bytes: 0, ms: [], bad: 0 });
+        p.n++; p.bytes += e.transferSize; p.ms.push(e.duration);
+        if (e.responseStatus !== undefined && (e.responseStatus === 0 || e.responseStatus >= 400)) p.bad++;
+      });
+      const context = () => {
+        const c = navigator.connection;
+        const o = { w: innerWidth, h: innerHeight, dpr: Math.round(devicePixelRatio * 100) / 100, app: matchMedia("(display-mode: standalone)").matches };
+        if (navigator.hardwareConcurrency) o.cores = navigator.hardwareConcurrency;
+        if (navigator.deviceMemory) o.mem = navigator.deviceMemory;
+        if (c && ["slow-2g", "2g", "3g", "4g"].includes(c.effectiveType)) o.net = c.effectiveType;
+        if (c && c.rtt >= 0) o.rtt = Math.round(c.rtt);
+        return o;
+      };
+      const send = () => {
+        account();
+        for (const [o, take] of watched) o.takeRecords().forEach(take);
+        const secs = (ms) => Math.round(ms / 100) / 10;
+        let visible = 0;
+        for (const t in tabs) visible += tabs[t].rest + tabs[t].active;
+        if (visible < 1000) return;   // under a second: it goes with the next one
+        const out = { v: 1, build: document.querySelector('meta[name="build"]')?.content ?? "", visible_s: secs(visible), ctx: context(), tabs: {}, polls: {} };
+        for (const t in tabs) {
+          const r = tabs[t], o = out.tabs[t] = { rest_s: secs(r.rest), active_s: secs(r.active) };
+          if (hasLong) o.long = r.long.map((l) => l.map(Math.round));
+          if (hasLoaf) o.loaf = r.loaf.map((l) => l.map(Math.round));
+          if (r.frames) { o.frames = r.frames; o.anims = r.anims; }
+        }
+        for (const k in polls) {
+          const p = polls[k], ms = p.ms.sort((a, b) => a - b), q = (f) => Math.round(ms[Math.ceil(f * ms.length) - 1]);
+          out.polls[k] = [p.n, p.bytes, q(0.5), q(0.95), p.bad];
+        }
+        const had = lost;
+        if (had) out.lost = had;
+        lost = 0;
+        const now = performance.now();
+        tabs = {}; polls = {}; shown = [[0, shown[shown.length - 1][1]]]; spans = spans.filter((s) => s[1] > now);
+        const failed = () => { lost += had + 1; };
+        let body = JSON.stringify(out);
+        while (body.length > 4096) {   // the server's limit
+          const k = "other" in out.polls ? "other" : Object.keys(out.polls).pop();
+          if (k === undefined) return failed();
+          delete out.polls[k];
+          body = JSON.stringify(out);
+        }
+        try {
+          fetch("/api/probe", { method: "POST", keepalive: true, headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body })
+            .then((r) => { if (!r.ok) failed(); }, failed);
+        } catch (e) { failed(); }
+      };
+      // one burst of BURST ms of animation frames, at rest; input, another tab or hiding the page drops it and it is tried again
+      const arm = (ms) => { clearTimeout(burstTimer); burstTimer = setTimeout(burst, ms); };
+      const burst = () => {
+        if (document.hidden) return;
+        const started = performance.now(), tab = curTab, got = [0, 0, 0, 0, 0, 0], was = hides;
+        if (started - lastInput < QUIET) return arm(QUIET - (started - lastInput));
+        let first = null, prev = null;
+        const step = (ts) => {
+          if (hides !== was) return;   // the page was hidden meanwhile: this burst is over, run() has armed the next
+          if (document.hidden || curTab !== tab || lastInput > started) return arm(QUIET);
+          if (prev === null) first = ts;
+          else { let i = 0; while (i < EDGES.length && ts - prev >= EDGES[i]) i++; got[i]++; }
+          prev = ts;
+          if (ts - first < BURST) return requestAnimationFrame(step);
+          const r = rec(tab);
+          r.frames = got;
+          r.anims = document.getAnimations().filter((a) => a.animationName !== undefined && a.playState === "running").length;
+          burstAt = started;
+          arm(EVERY);
+        };
+        requestAnimationFrame(step);
+      };
+      const start = () => {
+        clearTimeout(sendTimer);
+        sendTimer = setTimeout(() => { send(); start(); }, EVERY);
+      };
+      const run = () => { start(); arm(Math.max(EVERY / 6, burstAt + EVERY - performance.now())); };
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          hides++;
+          clearTimeout(sendTimer); clearTimeout(burstTimer);
+          send();
+          since = null;
+        } else {
+          for (const [o] of watched) o.takeRecords();   // what happened while hidden is not counted
+          since = performance.now();
+          run();
+        }
+      });
+      if (!document.hidden) run();
+      return (t) => { account(); shown.push([performance.now(), t]); };
+    } catch (e) { console.error("the page does not time itself", e); return () => {}; }
+  })();
   // The selected tab's highlight is one pill that slides to the chosen tab (and follows badge and width changes).
   function placePill() {
     const nav = document.querySelector(".tabs"), pill = nav && nav.querySelector(".tabpill");
@@ -3716,7 +3861,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     const keepHash = how === true, was = curTab;
     if (t !== was) tabY[was] = window.scrollY;   // before the tab hides: its height would clamp the position
     curTab = t;
-    if (t !== was) used("tab:" + t);
+    if (t !== was) { used("tab:" + t); probeTab(t); }
     document.querySelectorAll("[data-tab]").forEach((el) => { el.hidden = el.dataset.tab !== t; });
     document.documentElement.toggleAttribute("data-apps", t === "apps");   // what the style sheet reads instead of a root :has()
     document.querySelectorAll(".tab").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.go === t)));

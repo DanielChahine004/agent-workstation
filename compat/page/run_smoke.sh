@@ -98,6 +98,7 @@ step "== the agent list sent as changes, page and server together: made-up sessi
 step "== the job list sent as changes, at 390 px with a job's sheet open: after changed fields, a lost field, an ended, new and gone job and a new order the page holds the whole answer's jobs; a change that does not fit asks for the whole list" "$py" "$d/jobs_delta_smoke.py" --web "$web"
 step "== the job list sent as changes, page and server together: short real jobs that start, progress, are held, end, lose a field and are removed, the page's jobs equal the whole answer after every step" "$py" "$d/jobs_delta_live_smoke.py" --job "$job"
 step "== the use counts at 390 px: each tab switch and sheet posts one name on the server's list and nothing else, a failing post changes nothing seen" "$py" "$d/use_smoke.py" --web "$web"
+step "== the field probe at 390 px: summaries of numbers and fixed labels each minute and on hiding, a missing route changes nothing" "$py" "$d/probe_smoke.py" --web "$web"
 step "== a failed poll at 390 px: one shows no error line and moves nothing, three in a row show it" "$py" "$d/pollerr_smoke.py" --job "$job"
 step "== the hour of edits on a card goes by the status time: an edit over an hour old is left out even when the record holds it" "$py" "$d/edits_age_smoke.py" --web "$web"
 step "== an idle session whose events age past the 30 minute window keeps its list version: no change names it until a new event" "$py" "$d/idle_still_smoke.py" --job "$job"
