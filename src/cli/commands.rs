@@ -273,6 +273,18 @@ pub fn cmd_top(ctx: &Ctx) -> Res<i32> {
         fmt_bytes(Some(m.mem_total as f64)),
         fmt_bytes(Some(m.swap_used as f64))
     );
+    match ctx.be()?.jobs_quota() {
+        Ok(q) => {
+            if let Some(cause) = platform::quota_mismatch(q, m.ncpu as u32, ctx.cfg.reserve_threads, ctx.cfg.host_reserve) {
+                // fallback: the slice and the thread budget disagree: the system's quota stays in force
+                crate::core::fallback::used("jobs slice CPU quota", cause, "the slice's quota as it is");
+            }
+        }
+        // fallback: the rest of `job top` needs no quota
+        Err(e) => {
+            crate::core::fallback::used("jobs slice CPU quota", e, "no check of it");
+        }
+    }
     if let Some(e) = &m.gpu_error {
         println!("GPU not read: {e}");
     }

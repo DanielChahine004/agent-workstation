@@ -99,9 +99,9 @@ fn size_text(bytes: u64) -> String {
 }
 
 /// `jobs.slice`: every job together (design section 9).
-pub fn slice_text(mem_cap: u64, ncpu: usize, reserve: u32) -> String {
-    let threads = crate::run::platform::budget_with_fallback(ncpu as u32, reserve, HostReserve(0));
-    let (quota, free) = (threads as usize * 100, ncpu - threads as usize);
+pub fn slice_text(mem_cap: u64, ncpu: usize, reserve: u32, host: HostReserve) -> String {
+    let threads = crate::run::platform::budget_with_fallback(ncpu as u32, reserve, host);
+    let (quota, free) = (crate::run::platform::jobs_quota_pct(threads), ncpu - threads as usize);
     format!(
         "[Unit]\nDescription=Shared workload manager jobs (written by job install)\n\n[Slice]\n\
          # Every project gets its own child slice (jobs-<project>.slice) with equal CPUWeight.\nCPUWeight=100\n\
@@ -159,8 +159,10 @@ pub fn config_text(a: &Answers) -> String {
     let q = |s: &str| toml::Value::String(s.to_string()).to_string();
     // a new install takes each new release by itself (the user, 18 Dec 2026); the Versions page switches it to "stay"
     let repo = a.update_repo.as_ref().map(|r| format!("update_repo = {}\n", q(r))).unwrap_or_default();  // fallback: no custom update repository means no update_repo line is written
+    // fallback: the default host reserve needs no line: the planner works it out the same way
+    let host = a.host_reserve.map(|h| format!("host_reserve_threads = {}\n", h.0)).unwrap_or_default();
     format!(
-        "# written by job install\nstate_dir = {}\nport = {}\nreserve_threads = {}\nmem_cap = {}\nupdate = \"auto\"\n{repo}",
+        "# written by job install\nstate_dir = {}\nport = {}\nreserve_threads = {}\nmem_cap = {}\nupdate = \"auto\"\n{host}{repo}",
         q(&a.state_dir.display().to_string()),
         a.port,
         a.reserve,
@@ -186,6 +188,8 @@ pub fn linger_step(said: &str, user: &str, tty: bool) -> Result<Option<String>, 
 pub struct Answers {
     pub port: u16,
     pub reserve: u32,
+    /// A host reserve other than this machine's default: written as `host_reserve_threads`.
+    pub host_reserve: Option<HostReserve>,
     pub mem_cap: u64,
     pub state_dir: PathBuf,
     /// A source repository other than the main one (`install.sh --repo`, JOB_UPDATE_REPO): written as `update_repo`.
@@ -223,6 +227,7 @@ fn answers(ctx: &Ctx, tty: Option<&mut std::fs::File>) -> Res<Answers> {
             _ => return Err(bad("port", &port)),
         },
         reserve: reserve.parse().map_err(|_| bad("reserved threads", &reserve))?,
+        host_reserve: (ctx.cfg.host_reserve != crate::core::config::default_host_reserve()?).then_some(ctx.cfg.host_reserve),
         mem_cap: crate::core::units::typed_size("memory cap", &cap)?,
         state_dir: ctx.cfg.state_dir.clone(),
         update_repo: real_env("JOB_UPDATE_REPO").filter(|r| !r.is_empty()),
@@ -366,7 +371,7 @@ pub fn cmd_install(ctx: &Ctx, p: &Parsed) -> Res<i32> {
             }
             let dir = unit_dir(&ctx.home);
             let ncpu = crate::run::platform::ncpu()?;
-            plan.add(dir.join("jobs.slice"), slice_text(a.mem_cap, ncpu, a.reserve.max(ctx.cfg.host_reserve.0)));
+            plan.add(dir.join("jobs.slice"), slice_text(a.mem_cap, ncpu, a.reserve, ctx.cfg.host_reserve));
             plan.add(dir.join("jobs-.slice.d/50-project-memory.conf"), dropin_text());
             let dash = format!("Workload manager dashboard (http://localhost:{})", a.port);
             let (du, mu) = unit_names();
@@ -889,9 +894,11 @@ mod tests {
 
     #[test]
     fn slice_has_the_cap_and_the_quota() {
-        let t = slice_text(12 << 30, 24, 2);
+        // 24 threads: the larger reserve wins, 24 - 4 = 20, else 24 - 2 = 22
+        assert!(slice_text(12 << 30, 24, 2, HostReserve(4)).contains("\nCPUQuota=2000%\n"));
+        let t = slice_text(12 << 30, 24, 2, HostReserve(0));
         assert!(t.contains("\nMemoryMax=12G\n") && t.contains("\nCPUQuota=2200%\n") && t.contains("MemorySwapMax=0"), "{t}");
-        assert!(slice_text(5, 1, 4).contains("CPUQuota=100%"));
+        assert!(slice_text(5, 1, 4, HostReserve(0)).contains("CPUQuota=100%"));
     }
 
     #[test]
@@ -904,7 +911,7 @@ mod tests {
 
     #[test]
     fn config_text_parses_back_to_the_answers() {
-        let a = Answers { port: 9001, reserve: 3, mem_cap: 6 << 30, state_dir: PathBuf::from("/s/st\"x"), update_repo: None };
+        let a = Answers { port: 9001, reserve: 3, host_reserve: None, mem_cap: 6 << 30, state_dir: PathBuf::from("/s/st\"x"), update_repo: None };
         let c = Config::parse(Some(&config_text(&a)), "t", &|n| (n == "HOME").then(|| "/h".to_string())).unwrap();
         assert_eq!((c.port, c.reserve_threads, c.mem_cap_set, c.state_dir), (9001, 3, Some(6 << 30), PathBuf::from("/s/st\"x")));
     }

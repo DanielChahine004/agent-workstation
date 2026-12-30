@@ -150,7 +150,7 @@ A fallback (a substitute for a step that could not be done) is named on stderr. 
 | `host` | `JOB_HOST` | `127.0.0.1` | The dashboard's address. |
 | `port` | `JOB_PORT` | `8765` | The dashboard's port. |
 | `reserve_threads` | `JOB_RESERVE` | `2` | Threads left free when a job's thread count is worked out. |
-| `host_reserve_threads` | `JOB_HOST_RESERVE` | `4` under WSL, else `0` | Threads no job on this machine is handed, kept for Windows (the larger of this and `reserve_threads`); a `--threads` above the rest is lowered to it, with a note. A reserve of all the threads or more leaves 1 for jobs, named as a fallback. |
+| `host_reserve_threads` | `JOB_HOST_RESERVE` | `4` under WSL, else `0` | Threads no job on this machine is handed, kept for Windows (the larger of this and `reserve_threads`); a `--threads` above the rest is lowered to it, with a note. A reserve of all the threads or more leaves 1 for jobs, named as a fallback. `job install` gives `jobs.slice` a CPU quota of the same threads; `job top` names a slice whose quota differs. |
 | `du_root` | `JOB_DU_ROOT` | `/` | The folder the dashboard's disk scan measures. |
 | `mem_cap` | `JOBS_MEM_CAP` | 75 % of RAM | Memory all jobs together may use. |
 | `disk_floor` | `JOB_DISK_FLOOR` | `15G` | No job starts below this much free disk; `0` off. |

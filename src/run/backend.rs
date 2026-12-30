@@ -130,6 +130,10 @@ pub trait Backend {
     fn stats(&self, rec: &JobRecord) -> Option<JobStats>;
     /// Memory the jobs slice may hold. Unreadable is an error.
     fn jobs_cap(&self) -> Result<u64>;
+    /// The CPU quota the system holds for the jobs slice now. Unreadable is an error.
+    fn jobs_quota(&self) -> Result<crate::core::units::SliceQuota> {
+        Ok(crate::core::units::SliceQuota::NoSlice)
+    }
     /// Memory the jobs hold now (anon + shmem of the jobs slice).
     fn jobs_held(&self) -> Result<u64>;
     /// Like `jobs_held`, but a jobs slice with no cgroup is an error: the memory guard must not decide on a reading it never took

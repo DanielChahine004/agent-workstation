@@ -1,7 +1,7 @@
 //! Machine-wide readings: boot id, CPU count, memory (`/proc` on Linux; `sysctl` and `vm_stat` on macOS).
 
 use crate::core::config::real_env;
-use crate::core::units::HostReserve;
+use crate::core::units::{HostReserve, SliceQuota};
 use crate::core::{fallback, Error, Result};
 use std::collections::HashMap;
 
@@ -73,6 +73,24 @@ pub fn parse_cpu_list(text: &str) -> Option<usize> {
 /// The threads a job is sized from: `ncpu` less the larger of `reserve_threads` and the host reserve, at least 1.
 pub fn thread_budget(ncpu: u32, reserve: u32, host: HostReserve) -> u32 {
     ncpu.saturating_sub(reserve.max(host.0)).max(1)
+}
+
+/// The `CPUQuota` of the jobs slice, in percent of one CPU: the threads jobs are sized from. `job install` writes it and
+/// `job top` checks the running slice against it.
+pub fn jobs_quota_pct(threads: u32) -> u64 {
+    u64::from(threads) * 100
+}
+
+/// Why the running jobs slice and the thread budget disagree; None when they agree or the back-end has no slice.
+pub fn quota_mismatch(slice: SliceQuota, ncpu: u32, reserve: u32, host: HostReserve) -> Option<String> {
+    let allows = match slice {
+        SliceQuota::NoSlice => return None,
+        SliceQuota::Unlimited => jobs_quota_pct(ncpu),
+        SliceQuota::Percent(p) => p,
+    };
+    let threads = thread_budget(ncpu, reserve, host);
+    let want = jobs_quota_pct(threads);
+    (allows != want).then(|| format!("jobs.slice allows {allows}% CPU, jobs are sized for {threads} threads ({want}%): set CPUQuota={want}% in jobs.slice, then `systemctl --user daemon-reload`"))
 }
 
 /// [`thread_budget`], naming the clamp: a reserve that leaves no thread of the machine gives 1, a fallback logged and counted

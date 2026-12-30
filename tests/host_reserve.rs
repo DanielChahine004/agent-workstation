@@ -191,3 +191,44 @@ fn a_server_on_port_0_scans_the_made_up_du_root_it_is_given() {
     let small = s.dir.join("small").display().to_string();
     assert!(calls.lines().all(|l| l.ends_with(&small)), "{calls}");
 }
+
+/// `job top` on a systemd machine whose `jobs.slice` allows `quota` (as `systemctl show` words it). The stand-in `systemctl`
+/// is first on PATH and no user manager is reachable, so no real unit is read or touched.
+#[cfg(target_os = "linux")]
+fn top_with_slice(name: &str, quota: &str) -> String {
+    let dir = common::tmp(format!("host_reserve/{name}"));
+    for d in ["bin", "state", "run"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    let body = format!("#!/bin/sh\ncase \"$*\" in\n*CPUQuotaPerSecUSec*) echo 'CPUQuotaPerSecUSec={quota}' ;;\n*-.slice*) echo / ;;\nesac\n");
+    job::core::exe::write_exe(&dir.join("bin/systemctl"), body, 0o755).unwrap();
+    let o = common::job(&dir)
+        .arg("top")
+        .current_dir(&*dir)
+        .env("PATH", format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap()))
+        .env("XDG_RUNTIME_DIR", dir.join("run"))
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .env_remove("JOBRS_TEST_UNITS")
+        .env("JOBS_STATE", dir.join("state"))
+        .env("JOB_BACKEND", "systemd")
+        .env("JOB_RESERVE", "2")
+        .env("JOB_HOST_RESERVE", "4")
+        .env("JOBRS_TEST_NCPU", "24")
+        .output()
+        .expect("run job");
+    assert!(o.status.success(), "{}", text(&o));
+    text(&o)
+}
+
+/// 24 threads with 4 kept: jobs are sized from 20, so the slice should allow 2000%.
+#[cfg(target_os = "linux")]
+#[test]
+fn job_top_says_once_when_the_slice_quota_and_the_thread_budget_differ() {
+    for (quota, says) in [("22s", "jobs.slice allows 2200% CPU, jobs are sized for 20 threads (2000%)"), ("infinity", "jobs.slice allows 2400% CPU, jobs are sized for 20 threads (2000%)")] {
+        let out = top_with_slice("quota_differs", quota);
+        let named: Vec<&str> = out.lines().filter(|l| l.contains("jobs slice CPU quota")).collect();
+        assert!(named.len() == 1 && named[0].contains("fallback #") && named[0].contains(says), "{out}");
+    }
+    let out = top_with_slice("quota_agrees", "20s");
+    assert!(!out.contains("jobs slice CPU quota"), "{out}");
+}

@@ -41,6 +41,16 @@ impl HostReserve {
     }
 }
 
+/// The CPU quota of the slice that holds every job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SliceQuota {
+    /// This back-end puts jobs in no slice with a quota of its own.
+    NoSlice,
+    Unlimited,
+    /// Percent of one CPU.
+    Percent(u64),
+}
+
 /// The smallest memory limit a job can start under.
 pub const JOB_MEM_MIN: u64 = 16 << 20;
 

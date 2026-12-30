@@ -722,3 +722,17 @@ fn install_sh_takes_a_version_and_a_repository_and_names_no_fixed_one_in_a_fork(
         assert!(!o.status.success() && asked.is_empty() && text(&o.stderr).contains("install.sh:"), "{bad:?}: {}", text(&o.stderr));
     }
 }
+
+/// The planner reads the config file, not the shell `job install` ran in: a host reserve given to install is written there,
+/// so the slice's quota and the threads jobs are sized from stay one figure.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_host_reserve_the_slice_was_sized_with_is_written_to_the_config() {
+    let fx = Fx::new("reserve-kept");
+    let o = fx.cmd(&["install", "--yes", "--dry-run", "--kind", "systemd"]).env("JOB_HOST_RESERVE", "7").env("JOBRS_TEST_NCPU", "16").output().unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let slice = std::fs::read_to_string(fx.home.join(".config/systemd/user/jobs.slice")).unwrap();
+    assert!(slice.contains("\nCPUQuota=900%\n"), "{slice}");
+    let cfg = std::fs::read_to_string(fx.config()).unwrap();
+    assert!(cfg.contains("\nhost_reserve_threads = 7\n"), "{cfg}");
+}

@@ -4,6 +4,7 @@ use super::backend::{Backend, JobStats, LaunchError, OomSnapshot, StartFailure};
 use super::proc;
 use super::survivors::{self, Survivor};
 use super::{cgroup, lockout, oom};
+use crate::core::units::SliceQuota;
 use crate::core::config::Config;
 use crate::core::record::JobRecord;
 use crate::core::state::{guard_unit, State};
@@ -193,6 +194,33 @@ fn parse_slice_props(text: &str, slice: &str) -> Result<(Option<PathBuf>, Option
     Ok((cg, max))
 }
 
+/// `CPUQuotaPerSecUSec=` of `systemctl show`: `infinity`, or a time span of CPU time per second (`20s`, `1min 36s`, `500ms`).
+fn parse_quota(text: &str, slice: &str) -> Result<SliceQuota> {
+    let bad = || Error::Other(format!("systemctl show {slice}: bad CPUQuotaPerSecUSec in {:?}", text.trim()));
+    let v = text.trim().strip_prefix("CPUQuotaPerSecUSec=").ok_or_else(bad)?;
+    if v == "infinity" {
+        return Ok(SliceQuota::Unlimited);
+    }
+    let mut usec = 0.0;
+    for part in v.split_whitespace() {
+        let at = part.find(|c: char| c.is_ascii_alphabetic()).ok_or_else(bad)?;
+        let unit = match &part[at..] {
+            "us" => 1.0,
+            "ms" => 1e3,
+            "s" => 1e6,
+            "min" => 60e6,
+            "h" => 3600e6,
+            _ => return Err(bad()),
+        };
+        usec += part[..at].parse::<f64>().map_err(|_| bad())? * unit;
+    }
+    if usec <= 0.0 {
+        return Err(bad());
+    }
+    // 100 % of one CPU is 1 s (1e6 us) of CPU time per second
+    Ok(SliceQuota::Percent((usec / 1e4).round() as u64))
+}
+
 /// The `UNIT_RESULT` the user manager logged for a unit, from `journalctl -o json` lines.
 fn cause_from_journal(lines: &str, limit: Option<&str>) -> StartFailure {
     let mut result = None;
@@ -378,6 +406,18 @@ impl Backend for Systemd {
             None if self.unlimited_slice_by_design => self.config.mem_cap(),
             None => unlimited_slice_cap(&self.config, &self.jobs_slice),
         }
+    }
+
+    fn jobs_quota(&self) -> Result<SliceQuota> {
+        // the test jobs slice has no limit by design
+        if self.unlimited_slice_by_design {
+            return Ok(SliceQuota::NoSlice);
+        }
+        let o = self.systemctl(&["show", &self.jobs_slice, "-p", "CPUQuotaPerSecUSec"], Some(Duration::from_secs(10)))?;
+        if !o.succeeded() {
+            return Err(Error::Other(format!("systemctl show {}: {}", self.jobs_slice, o.stderr.trim())));
+        }
+        parse_quota(&o.stdout, &self.jobs_slice)
     }
 
     fn jobs_held(&self) -> Result<u64> {
@@ -613,6 +653,19 @@ mod tests {
         let mut v: Vec<_> = ids.into_iter().collect();
         v.sort();
         assert_eq!(v, ["1217-101344-08fc", "1217-101346-8958"]);
+    }
+
+    /// The spellings are systemd.time(7)'s; 100 % of one CPU is 1 s of CPU time per second.
+    #[test]
+    fn slice_quota_spellings() {
+        let q = |v: &str| parse_quota(&format!("CPUQuotaPerSecUSec={v}\n"), "jobs.slice");
+        assert_eq!(q("infinity").unwrap(), SliceQuota::Unlimited);
+        for (v, pct) in [("20s", 2000), ("1min 36s", 9600), ("1.5s", 150), ("500ms", 50)] {
+            assert_eq!(q(v).unwrap(), SliceQuota::Percent(pct), "{v}");
+        }
+        for bad in ["", "20", "2d", "x"] {
+            assert!(q(bad).unwrap_err().to_string().contains("jobs.slice"), "{bad:?}");
+        }
     }
 
     #[test]

@@ -381,14 +381,14 @@ fn absolute(p: PathBuf, what: &str) -> Result<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn default_host_reserve() -> Result<HostReserve> {
+pub fn default_host_reserve() -> Result<HostReserve> {
     let p = Path::new("/proc/sys/kernel/osrelease");
     Ok(HostReserve::default_for(&std::fs::read_to_string(p).map_err(|e| Error::io("read", p, e))?))
 }
 
 /// WSL's kernel is Linux: any other system is no guest of a host.
 #[cfg(not(target_os = "linux"))]
-fn default_host_reserve() -> Result<HostReserve> {
+pub fn default_host_reserve() -> Result<HostReserve> {
     Ok(HostReserve(0))
 }
 
