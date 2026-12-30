@@ -153,7 +153,7 @@ fn probe(addr: SocketAddr) -> bool {
         let mut s = TcpStream::connect_timeout(&target, Duration::from_secs(ANSWER_TIMEOUT_S))?;
         s.set_read_timeout(Some(Duration::from_secs(ANSWER_TIMEOUT_S)))?;
         s.set_write_timeout(Some(Duration::from_secs(ANSWER_TIMEOUT_S)))?;
-        s.write_all(format!("GET /manifest.webmanifest HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", target.port()).as_bytes())?;
+        s.write_all(format!("GET /manifest.webmanifest HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Not-A-Viewer: 1\r\nConnection: close\r\n\r\n", target.port()).as_bytes())?;
         let mut head = [0u8; 12];
         s.read_exact(&mut head)?;
         Ok(&head == b"HTTP/1.1 200")
@@ -321,6 +321,8 @@ mod tests {
             let mut b = [0u8; 512];
             let n = s.read(&mut b).unwrap();
             assert!(String::from_utf8_lossy(&b[..n]).starts_with("GET /manifest.webmanifest HTTP/1.1\r\nHost: 127.0.0.1:"));
+            // the self-check is no use of the dashboard: the use counter leaves a request with this header out
+            assert!(String::from_utf8_lossy(&b[..n]).contains("\r\nX-Not-A-Viewer: 1\r\n"));
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
         });
         assert!(probe(addr));
