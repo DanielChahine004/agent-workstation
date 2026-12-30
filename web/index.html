@@ -8870,6 +8870,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         if (st.slow_ver && !(st.slow_keys || []).every((k) => k in st)) {   // left out: the same parts as the held copy
           if (!sKeep || sKeep.ver !== st.slow_ver) throw new Error("slow parts left out but not held: " + st.slow_ver);
           Object.assign(st, sKeep.block);
+          // the VPN's `up_s` grows every second and is not part of the slow parts' version, so it is recomputed
+          if (st.vpn && st.vpn.state === "up") st.vpn = { ...st.vpn, up_s: Math.max(0, Math.round(st.t - st.vpn.since)) };
         } else if (st.slow_ver) sKeep = { ver: st.slow_ver, block: Object.fromEntries(st.slow_keys.map((k) => [k, st[k]])) };
         else sKeep = null;
         // The server sends the full 2-minute history once, then only the new points.

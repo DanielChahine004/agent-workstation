@@ -2,6 +2,7 @@
 """The agent list sent as field changes (`?adelta=1&afields=1`): after every change the page holds exactly the list a whole answer
 gives, in the same order; a changed session is its changed fields, a list field is copies of the held list's runs and added items;
 a field a record lost is gone from the page too; a change the page cannot apply is logged and the whole list asked for, never drawn.
+The VPN block, left out as a slow part, still counts its `up_s` from the answer's time.
 
     agent_fields_smoke.py [--web DIR]
 
@@ -50,10 +51,11 @@ def splice(old: list[Any], new: list[Any]) -> Splice:
 
 
 class Server(PlainServer):
-    """delta_smoke's scripted `/api/status`, answering as a server that knows `afields=1`."""
+    """delta_smoke's scripted `/api/status`, answering as a server that knows `afields=1` and holds the VPN with the slow parts."""
 
     def __init__(self) -> None:
-        """Four sessions, nothing asked yet."""
+        """Four sessions, the VPN up since ten minutes ago, nothing asked yet."""
+        self.since = int(time.time()) - 600
         super().__init__()
         self.set([agent(i) for i in range(4)])
 
@@ -87,17 +89,24 @@ class Server(PlainServer):
             d["splice"] = cuts
         return d
 
+    def vpn(self, t: Seconds) -> dict[str, Any]:
+        """The VPN block at time `t`."""
+        return {"state": "up", "since": self.since, "exact": True, "up_s": max(0, round(t - self.since)), "limit_s": 36000, "longest_s": None, "last_s": None}
+
     def answer(self, route: Any) -> None:
         """Answer one poll, a Playwright route, as the server is specified to."""
         q = {k: v[0] for k, v in parse_qs(urlsplit(route.request.url).query).items()}
         if self.base is None:
             self.base = route.fetch().json()
         body = json.loads(json.dumps(self.base))
-        for k in ("static", "static_same", "slow_ver", "slow_keys", "history_since"):
+        for k in ("static", "static_same", "slow_ver", "slow_keys", "history_since", "vpn"):
             body.pop(k, None)
         body["t"] = t = time.time()
         body["agents_ver"] = self.ver
         body.pop("agents", None)
+        body["slow_ver"], body["slow_keys"] = "0123456789ab", ["vpn"]
+        if q.get("shave") != body["slow_ver"]:
+            body["vpn"] = self.vpn(t)
         held, kind = q.get("ahave"), "full"
         if held == self.ver:
             kind = "none"
@@ -214,6 +223,10 @@ def main() -> None:
                 after = s.seen[at + 1] if at is not None and at + 1 < len(s.seen) else None
                 want(after is not None and "ahave" not in after[0] and after[1] == "full", f"{what}: the next poll asks for the whole list: {after}")
                 want(any("status pull failed" in x for x in logged[lines:]), f"{what}: it is logged")
+            pg.wait_for_timeout(2500)
+            v = pg.evaluate("({t: window.__lastStatus.t, vpn: window.__lastStatus.vpn})")
+            want(s.seen[-1][0].get("shave") is not None and abs(v["vpn"]["up_s"] - (v["t"] - s.since)) <= 1,
+                 f"the VPN block left out as held counts up_s from the answer's time: {v['vpn']['up_s']} after {v['t'] - s.since:.0f} s")
             br.close()
     finally:
         srv.kill()

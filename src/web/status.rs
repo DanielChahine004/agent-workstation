@@ -29,7 +29,7 @@ const MAX_AGE: Duration = Duration::from_secs(3);
 /// How often the refresher looks whether a build is due.
 const REFRESH_TICK: Duration = Duration::from_millis(100);
 /// Parts of the status that change rarely: the page sends the version it holds (`shave`) and gets them only when they differ.
-const SLOW_KEYS: [&str; 11] = ["replaced", "auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth", "questions", "analytics_history"];
+const SLOW_KEYS: [&str; 12] = ["replaced", "auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth", "questions", "analytics_history", "vpn"];
 
 /// How many states of a list (agents, jobs) are kept to send changes from: a client that holds an older one gets the whole list.
 const STATES: usize = 64;
@@ -440,7 +440,8 @@ fn hash12(v: &impl serde::Serialize) -> String {
 /// last sent): `auto_held.idle_for_s`; `auto_held.idle_since` (the page does not read it, and it comes and goes as this machine
 /// turns busy and idle); `auto_held.reason` while `starts_at` is set (it words the minutes to the start, which the
 /// page counts down from `starts_at` itself); `nudge.wait_s` and a parked session's `age_s` (the page reads the times
-/// `nudge.wait_until` and `parked[].t`).
+/// `nudge.wait_until` and `parked[].t`); `vpn.up_s` (the page counts it from `vpn.since`) and the seconds in the reason "no reading
+/// for N s" (a client shows the age it was first sent).
 fn slow_version(slow: &Map<String, Value>) -> String {
     let mut s = slow.clone();
     if let Some(a) = s.get_mut("auto_held").and_then(Value::as_object_mut) {
@@ -454,6 +455,12 @@ fn slow_version(slow: &Map<String, Value>) -> String {
         n.remove("wait_s");
         for p in n.get_mut("parked").and_then(Value::as_array_mut).into_iter().flatten() { // fallback: a block with no parked list has no ages to leave out
             p.as_object_mut().expect("a parked entry is an object").remove("age_s");
+        }
+    }
+    if let Some(vpn) = s.get_mut("vpn").and_then(Value::as_object_mut) {
+        vpn.remove("up_s");
+        if vpn.get("reason").and_then(Value::as_str).is_some_and(|r| r.starts_with("no reading for ")) {
+            vpn.insert("reason".into(), json!("no reading"));
         }
     }
     hash12(&s)
@@ -738,6 +745,16 @@ mod tests {
         let slow = |since: Value| json!({"auto_held": {"on": true, "idle_since": since, "starts_at": null, "reason": "Nothing eligible: all held jobs need your OK."}});
         assert_eq!(version(&slow(json!(1000.5))), version(&slow(Value::Null)));
         assert_eq!(version(&slow(json!(1000.5))), version(&slow(json!(2000.5))));
+    }
+
+    #[test]
+    fn the_vpn_time_up_and_reading_age_do_not_change_the_slow_version() {
+        let up = |up_s: u32, since: u32| json!({"vpn": {"state": "up", "since": since, "up_s": up_s}});
+        assert_eq!(version(&up(10, 100)), version(&up(11, 100)));
+        assert_ne!(version(&up(10, 100)), version(&up(10, 200)));
+        let unknown = |why: &str| json!({"vpn": {"state": "unknown", "up_s": null, "reason": why}});
+        assert_eq!(version(&unknown("no reading for 181 s")), version(&unknown("no reading for 182 s")));
+        assert_ne!(version(&unknown("no reading for 181 s")), version(&unknown("not read yet")));
     }
 
     #[test]
