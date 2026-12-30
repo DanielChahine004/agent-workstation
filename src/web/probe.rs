@@ -12,9 +12,13 @@ use crate::core::state::{self, write_atomic, Mode};
 use crate::core::when;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use serde::{Deserialize, Serialize};
+use serde::de::{Error as _, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::fmt;
+use std::io::{Read, Seek, SeekFrom};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -94,7 +98,9 @@ pub struct Summary {
     build: String,
     visible_s: f64,
     ctx: Context,
+    #[serde(deserialize_with = "once_each")]
     tabs: BTreeMap<String, TabSum>,
+    #[serde(deserialize_with = "once_each")]
     polls: BTreeMap<String, Poll>,
     /// Sends of earlier summaries that failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +114,27 @@ pub struct Line {
     /// Unix seconds, the server's receive time.
     pub t: u64,
     pub s: Summary,
+}
+
+/// A map in which each key comes once; serde's own map keeps the last of two without a word.
+fn once_each<'de, D: Deserializer<'de>, V: Deserialize<'de>>(d: D) -> Result<BTreeMap<String, V>, D::Error> {
+    struct Once<V>(PhantomData<V>);
+    impl<'de, V: Deserialize<'de>> Visitor<'de> for Once<V> {
+        type Value = BTreeMap<String, V>;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a map with each key once")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some((k, v)) = map.next_entry::<String, V>()? {
+                if out.insert(k, v).is_some() {
+                    return Err(A::Error::custom("a key twice"));
+                }
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_map(Once(PhantomData))
 }
 
 fn within(what: &str, x: f64, max: f64) -> Result<(), String> {
@@ -131,7 +158,8 @@ pub fn parse(body: &[u8]) -> Result<Summary, String> {
     if body.len() > BODY_MAX {
         return Err(format!("over {BODY_MAX} bytes"));
     }
-    let s: Summary = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    // serde's own message quotes what the client sent (an unknown field's name, a string where a number belongs): only the place is said
+    let s: Summary = serde_json::from_slice(body).map_err(|e| format!("not the summary's JSON, at line {} column {}", e.line(), e.column()))?;
     if s.v != 1 {
         return Err("v is not 1".into());
     }
@@ -213,16 +241,52 @@ pub enum Refusal {
 
 pub struct Probe {
     path: PathBuf,
-    /// When the age of the lines was last looked at (Unix seconds); held while the file is written.
-    trimmed: Mutex<f64>,
+    /// Held while the file is written.
+    file: Mutex<FileState>,
+}
+
+#[derive(Default)]
+struct FileState {
+    /// When the age of the lines was last looked at (Unix seconds).
+    trimmed: f64,
+    /// Trims that failed since the start.
+    failed_trims: u64,
+}
+
+/// Whether the file of `len` bytes ends inside a line: a write cut by a crash, to which the next line must not be glued.
+fn torn(path: &Path, len: u64) -> std::io::Result<bool> {
+    if len == 0 {
+        return Ok(false);
+    }
+    let mut f = std::fs::File::open(path)?;
+    f.seek(SeekFrom::End(-1))?;
+    let mut last = [0u8];
+    f.read_exact(&mut last)?;
+    Ok(last != *b"\n")
+}
+
+fn size_of(path: &Path) -> Result<u64, Refusal> {
+    match std::fs::metadata(path) {
+        Ok(m) => Ok(m.len()),
+        // fallback: no file yet holds no bytes
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(Refusal::Failed(format!("cannot stat {}: {e}", path.display()))),
+    }
 }
 
 impl Probe {
     pub fn new(state_dir: &Path) -> Probe {
-        Probe { path: state_dir.join(FILE), trimmed: Mutex::new(0.0) }
+        Probe { path: state_dir.join(FILE), file: Mutex::new(FileState::default()) }
     }
 
-    /// Check `body` and append it as one line received at `now`. Nothing is written in shadow mode.
+    /// The trims that failed since the start.
+    pub fn failed_trims(&self) -> u64 {
+        // fallback: a lock poisoned by a panic guards only a time and a count, both still usable
+        self.file.lock().unwrap_or_else(PoisonError::into_inner).failed_trims
+    }
+
+    /// Check `body` and append it as one line received at `now`. Nothing is written in shadow mode. The file is trimmed before
+    /// the append, so it never holds more than [`FILE_MAX`] bytes: when the trim fails and there is no room, the summary is not kept.
     pub fn record(&self, body: &[u8], now: f64) -> Result<(), Refusal> {
         let s = parse(body).map_err(Refusal::Bad)?;
         if state::is_shadow() {
@@ -230,15 +294,28 @@ impl Probe {
         }
         let mut line = serde_json::to_string(&Line { t: now as u64, s }).map_err(|e| Refusal::Failed(e.to_string()))?;
         line.push('\n');
-        // fallback: a lock poisoned by a panic guards only a time, which is still usable
-        let mut trimmed = self.trimmed.lock().unwrap_or_else(PoisonError::into_inner);
-        state::append(&self.path, line.as_bytes()).map_err(|e| Refusal::Failed(e.to_string()))?;
-        let len = std::fs::metadata(&self.path).map_err(|e| Refusal::Failed(format!("cannot stat {}: {e}", self.path.display())))?.len();
-        if len > FILE_MAX || now - *trimmed >= TRIM_EVERY_S {
-            trim(&self.path, now).map_err(Refusal::Failed)?;
-            *trimmed = now;
+        // fallback: a lock poisoned by a panic guards only a time and a count, both still usable
+        let mut g = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        let len = size_of(&self.path)?;
+        let full = len + line.len() as u64 > FILE_MAX;
+        if len > 0 && (full || now - g.trimmed >= TRIM_EVERY_S) {
+            match trim(&self.path, now, line.len()) {
+                Ok(()) => g.trimmed = now,
+                Err(why) => {
+                    g.failed_trims += 1;
+                    let n = g.failed_trims;
+                    eprintln!("job serve: probe record: FALLBACK probe-trim ({n} so far): {why}");
+                    if full {
+                        return Err(Refusal::Failed(format!("the file is full and cannot be trimmed: {why}")));
+                    }
+                }
+            }
         }
-        Ok(())
+        let len = size_of(&self.path)?;
+        if torn(&self.path, len).map_err(|e| Refusal::Failed(format!("cannot read {}: {e}", self.path.display())))? {
+            line.insert(0, '\n');
+        }
+        state::append(&self.path, line.as_bytes()).map_err(|e| Refusal::Failed(e.to_string()))
     }
 }
 
@@ -259,21 +336,22 @@ fn lines_of(bytes: &[u8]) -> (Vec<(Line, &[u8])>, usize) {
     (good, bad)
 }
 
-/// Rewrite the file without the lines older than [`DAYS_KEPT`] days and, when it is over [`FILE_MAX`], without its oldest ones.
-fn trim(path: &Path, now: f64) -> Result<(), String> {
+/// Rewrite the file without the lines older than [`DAYS_KEPT`] days and, when `incoming` more bytes would take it over
+/// [`FILE_MAX`], without its oldest ones.
+fn trim(path: &Path, now: f64, incoming: usize) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let (lines, bad) = lines_of(&bytes);
     let oldest = (now as u64).saturating_sub(DAYS_KEPT * 86_400);
     let kept: Vec<&[u8]> = lines.iter().filter(|(l, _)| l.t >= oldest).map(|(_, raw)| *raw).collect();
     let mut size: usize = kept.iter().map(|l| l.len() + 1).sum();
     let mut from = 0;
-    if size as u64 > FILE_MAX {
+    if (size + incoming) as u64 > FILE_MAX {
         while size > TRIM_TO && from < kept.len() {
             size -= kept[from].len() + 1;
             from += 1;
         }
     }
-    if from == 0 && kept.len() == lines.len() && bad == 0 {
+    if from == 0 && kept.len() == lines.len() && bad == 0 && size == bytes.len() {
         return Ok(());
     }
     if bad > 0 {
