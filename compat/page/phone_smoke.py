@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 import json
 
 from playwright.sync_api import Page, Route, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 VIEW = {"width": 390, "height": 844}
 NAMES = ["Alpha manager", "Beta builder", "Gamma model", "Delta coordinator", "Epsilon optimiser", "Zeta reviewer", "Eta writer"]
@@ -207,6 +208,20 @@ def restyles(br, pg: Page, act: Callable[[], None]) -> list[int]:
 LONG = "A made-up project whose title is far too long to stay on one row of a phone"
 NAME_WRITES = """() => new Promise((done) => { let n = 0; const o = new MutationObserver((rs) => { n += rs.length; });
   o.observe(document.querySelector('#plan-docs .plname'), { attributes: true }); setTimeout(() => { o.disconnect(); done(n); }, 4000); })"""
+PART = """(t) => { const e = document.querySelector('#plan-docs .plname'), g = document.createElement('canvas').getContext('2d'), c = getComputedStyle(e);
+  g.font = `${c.fontWeight} 16.8px ${c.fontFamily}`;   // 1.05rem, the unshrunk size
+  let n = t.length; while (n > 1 && g.measureText(t.slice(0, n)).width > e.clientWidth * 1.15) n--; return t.slice(0, n); }"""
+NARROW_FONT = """() => { const s = document.createElement('style'); s.textContent = '.plname { letter-spacing: -0.3em }'; document.head.appendChild(s);
+  const f = new FontFace('late', 'url(/fonts/space-grotesk-500-latin-ext.woff2)'); document.fonts.add(f); return f.load().then(() => true); }"""
+
+
+def becomes(pg: Page, js: str) -> bool:
+    """Whether the page's condition holds within 10 s."""
+    try:
+        pg.wait_for_function(js, timeout=10000)
+    except PlaywrightTimeout:
+        return False
+    return True
 
 
 def names(br, base: str, web: Path | None, want: Callable[[bool, str], None]) -> None:
@@ -228,6 +243,7 @@ def names(br, base: str, web: Path | None, want: Callable[[bool, str], None]) ->
     pg.goto(base + "/", wait_until="load")
     pg.evaluate("document.querySelector('.tab[data-go=activity]').click()")
     pg.wait_for_function("(t) => { const e = document.querySelector('#plan-docs .plname'); return e && e.title === t && e.style.fontSize; }", arg=LONG, timeout=60000)
+    pg.evaluate("window.sheetFonts(); document.fonts.ready.then(() => true)")   # the page's late fonts (5 s after load): a font's arrival is a refit, not a poll
     pg.wait_for_timeout(2000)
     before = len(answered)
     writes = pg.evaluate(NAME_WRITES)
@@ -237,6 +253,17 @@ def names(br, base: str, web: Path | None, want: Callable[[bool, str], None]) ->
     label[0] = "Short"
     pg.wait_for_function("() => { const e = document.querySelector('#plan-docs .plname'); return e.title === 'Short' && !e.style.fontSize; }", timeout=30000)
     want(True, "names: a changed title is refitted")
+    # a title shrunk yet fitting, then smaller text or a narrower font: the row's width and the title's scroll width both stay as they were
+    label[0] = pg.evaluate(PART, LONG)
+    pg.wait_for_function("(t) => { const e = document.querySelector('#plan-docs .plname'); return e.title === t && e.style.fontSize && e.scrollWidth <= e.clientWidth; }",
+                         arg=label[0], timeout=30000)
+    unshrunk = "() => !document.querySelector('#plan-docs .plname').style.fontSize"
+    pg.evaluate("document.documentElement.style.fontSize = '12px'")
+    want(becomes(pg, unshrunk), "names: a smaller text size refits the title")
+    pg.evaluate("document.documentElement.style.fontSize = ''")
+    assert becomes(pg, f"() => !({unshrunk})()"), "names: the title is not shrunk again at the first text size: the font check would measure nothing"
+    pg.evaluate(NARROW_FONT)
+    want(becomes(pg, unshrunk), "names: a font that arrives after the fit refits the title")
     pg.unroute_all(behavior="ignoreErrors")
     ctx.close()
 

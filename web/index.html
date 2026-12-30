@@ -7536,8 +7536,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   // A correspondence title stays on one row: shrink it to fit, down to 75% of its size, and past that the CSS cuts it with "…".
   // The full title is the tooltip. Runs on each redraw and, through nameFit, when the title is laid out or resized.
   function fitName(el) {
-    // redone only when the text or a width differs from what the last fit left: each poll rewrote title and style otherwise
-    const fitted = () => `${el.clientWidth} ${el.scrollWidth} ${el.textContent}`;
+    // redone only when the text, a width or the height differs from what the last fit left: each poll rewrote title and style otherwise. The height follows the phone's text size, which the widths of a shrunk title do not.
+    const fitted = () => `${el.clientWidth} ${el.scrollWidth} ${el.clientHeight} ${el.textContent}`;
     if (el._fitted === fitted()) return;
     el.title = el.textContent;
     el.style.fontSize = "";
@@ -7545,6 +7545,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     if (w > 0 && need > w) el.style.fontSize = `${Math.max(0.75, (w / need) * 0.97) * 1.05}rem`;   // 3% spare: widths are whole pixels
     el._fitted = fitted();
   }
+  // A font that arrives after a fit changes the text's width without the row's: a title shrunk to the fallback font would keep that size (the fit above reads as unchanged).
+  if (document.fonts) document.fonts.addEventListener("loadingdone", () => document.querySelectorAll("#plan-docs .plname").forEach((el) => { el._fitted = ""; fitName(el); }));
   // refit when a title is first laid out or its row changes width (its width comes from the row, not the text, so no feedback loop)
   const nameFit = new ResizeObserver((es) => es.forEach((e) => fitName(e.target)));
   function pdNew(name) {
