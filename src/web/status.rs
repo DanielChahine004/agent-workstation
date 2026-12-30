@@ -1614,6 +1614,143 @@ mod tests {
         assert!(st.get("agents_delta").is_none());
     }
 
+    /// Sets, empties, nulls, changes or takes away each of the fields `heavy` of `m`, about half of them.
+    fn random_heavy(r: &mut Lcg, m: &mut Map<String, Value>, heavy: &[&str]) {
+        for k in heavy {
+            match r.below(12) {
+                0 => {
+                    m.shift_remove(*k);
+                }
+                1 => {
+                    m.insert(k.to_string(), Value::Null);
+                }
+                2 => {
+                    m.insert(k.to_string(), json!(""));
+                }
+                3 => {
+                    m.insert(k.to_string(), json!([]));
+                }
+                4 => {
+                    m.insert(k.to_string(), random_item(r, 0));
+                }
+                5 if m.get(*k).is_some_and(Value::is_array) => random_list_change(r, m.get_mut(*k).and_then(Value::as_array_mut).expect("a list")),
+                _ => {}
+            }
+        }
+    }
+
+    /// A job's list a step later: fields and heavy fields changed or lost; a job gone, new or moved.
+    fn random_jobs_step(r: &mut Lcg, jobs: &mut Vec<Value>, next: &mut u32) {
+        for j in jobs.iter_mut() {
+            if r.below(2) == 0 {
+                continue;
+            }
+            let m = j.as_object_mut().expect("a record");
+            random_heavy(r, m, &JOB_SLIM);
+            let key = ["state", "why", "extra"][r.below(3) as usize];
+            if r.below(8) == 0 && key != "state" {
+                m.shift_remove(key);
+            } else {
+                m.insert(key.to_string(), if key == "state" { json!(["running", "done", "queued"][r.below(3) as usize]) } else { random_item(r, 0) });
+            }
+        }
+        match r.below(6) {
+            0 if !jobs.is_empty() => {
+                jobs.remove(r.below(jobs.len() as u64) as usize);
+            }
+            1 if jobs.len() < 6 => {
+                *next += 1;
+                let mut j = Map::new();
+                j.insert("id".into(), json!(format!("j{next}")));
+                j.insert("state".into(), json!("running"));
+                random_heavy(r, &mut j, &JOB_SLIM);
+                random_heavy(r, &mut j, &JOB_SLIM);
+                jobs.insert(r.below(jobs.len() as u64 + 1) as usize, Value::Object(j));
+            }
+            2 if jobs.len() > 1 => {
+                let (i, k) = (r.below(jobs.len() as u64) as usize, r.below(jobs.len() as u64) as usize);
+                jobs.swap(i, k);
+            }
+            _ => {}
+        }
+    }
+
+    /// Over random runs: two clients (two tabs) take slim answers at random times; after 0 to 3 more builds, sometimes more than
+    /// are kept, one poll with their slim versions gives every session and job whole, and the next needs nothing.
+    #[test]
+    fn random_slim_clients_hold_whole_records_after_one_poll() {
+        let (mut polls, mut evicted, mut patched) = (0, 0, 0);
+        for seed in 1..=6u64 {
+            let mut r = Lcg(seed);
+            let cache = StatusCache::default();
+            let (mut next, mut jnext) = (0, 0);
+            let mut agents: Vec<Value> = (0..3).map(|_| random_record(&mut r, &mut next, 1000)).collect();
+            let mut jobs: Vec<Value> = Vec::new();
+            let mut t = 1000i64;
+            let mut tick = |r: &mut Lcg, agents: &mut Vec<Value>, jobs: &mut Vec<Value>, t: &mut i64| {
+                *t += 1;
+                random_step(r, agents, &mut next, *t);
+                random_jobs_step(r, jobs, &mut jnext);
+                for a in agents.iter_mut() {
+                    let m = a.as_object_mut().expect("a record");
+                    random_heavy(r, m, &AGENT_SLIM);
+                    let since = (*t - m["status_t"].as_i64().expect("a status time")).max(0);
+                    m.insert("status_since".into(), json!(since));
+                }
+            };
+            for round in 0..150 {
+                tick(&mut r, &mut agents, &mut jobs, &mut t);
+                let first = built_of(&cache, json!(agents), json!(jobs));
+                let slims = [parsed(&first, &cache, "slim=1"), parsed(&first, &cache, "slim=1&slim=1")];
+                assert_eq!(slims[0], slims[1]);
+                let slim = &slims[0];
+                for (list, heavy) in [("agents", &AGENT_SLIM[..]), ("jobs", &JOB_SLIM[..])] {
+                    assert!(slim[list].as_array().expect("a list").iter().all(|x| heavy.iter().all(|k| x.get(*k).is_none())), "{slim}");
+                }
+                let gap = if r.below(25) == 0 { STATES as u64 + 5 } else { r.below(4) };
+                let mut now = first;
+                for _ in 0..gap {
+                    tick(&mut r, &mut agents, &mut jobs, &mut t);
+                    now = built_of(&cache, json!(agents), json!(jobs));
+                }
+                let ask = format!("jdelta=1&adelta=1&afields=1&ahave={}&jhave={}", slim["agents_ver"].as_str().expect("a version"), slim["jobs_ver"].as_str().expect("a version"));
+                let st = parsed(&now, &cache, &ask);
+                let got_agents = match st.get("agents_delta") {
+                    Some(d) => {
+                        patched += d["changed"].as_array().expect("changes").len();
+                        page_applied(slim["agents"].as_array().expect("a list"), d, t as f64)
+                    }
+                    None => st["agents"].as_array().expect("a list").clone(),
+                };
+                let got_jobs = match st.get("jobs_delta") {
+                    Some(d) => jobs_applied(slim["jobs"].as_array().expect("a list"), d),
+                    None => st["jobs"].as_array().expect("a list").clone(),
+                };
+                evicted += u32::from(st.get("agents_delta").is_none());
+                assert_eq!(by_names(&got_agents), by_names(&agents), "seed {seed}, round {round}, gap {gap}");
+                assert_eq!(got_jobs, jobs, "seed {seed}, round {round}, gap {gap}");
+                // whole now: the versions it was given carry no slim mark, so no later poll depends on the slim lists
+                for ver in ["agents_ver", "jobs_ver"] {
+                    assert!(!st[ver].as_str().expect("a version").ends_with(SLIM_MARK), "{st}");
+                }
+                polls += 1;
+            }
+        }
+        assert!(polls == 900 && evicted > 5 && patched > 500, "{polls} polls, {evicted} evicted, {patched} patched records");
+    }
+
+    #[test]
+    fn a_client_that_does_not_ask_for_slim_gets_every_heavy_field() {
+        let cache = StatusCache::default();
+        let (agents, jobs) = heavy_lists(1);
+        let built = built_of(&cache, agents.clone(), jobs.clone());
+        for q in ["", "since=1", "slim=0", "slim=", "slim=true", "have=abc"] {
+            let st = parsed(&built, &cache, q);
+            assert_eq!((&st["agents"], &st["jobs"]), (&agents, &jobs), "{q}");
+            assert!(!st["agents_ver"].as_str().expect("a version").ends_with(SLIM_MARK), "{q}");
+        }
+    }
+
     #[test]
     fn one_replacement_exactly() {
         assert_eq!(replace_once(b"{\"a\":null,\"b\":1}", b"\"a\":null", b"\"a\":Infinity"), b"{\"a\":Infinity,\"b\":1}");

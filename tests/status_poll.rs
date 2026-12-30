@@ -162,3 +162,20 @@ fn one_shared_build_gives_each_client_the_job_changes_from_its_own_list() {
     assert!(whole.get("jobs_delta").is_none());
     assert_eq!(app.status.builds(), builds, "all of these cut one build");
 }
+
+#[test]
+fn a_slim_answer_is_never_a_304_and_leaves_the_304s_of_others_as_they_were() {
+    let (_d, app) = app("slim_tags");
+    let full = get(&app, "/api/status", None);
+    let tag = etag(&full);
+    // the same quiet build asked again and again: a normal client gets a 304 each time, a slim request never
+    for _ in 0..5 {
+        assert_eq!(get(&app, "/api/status", Some(&tag)).code, 304);
+        for held in [Some(tag.as_str()), Some("*"), None] {
+            let slim = get(&app, "/api/status?slim=1", held);
+            assert_eq!(slim.code, 200, "{held:?}");
+            assert!(!slim.body.is_empty() && slim.headers.iter().all(|(k, _)| k != "ETag"), "{held:?}: {:?}", slim.headers);
+        }
+    }
+    assert_eq!(app.status.builds(), 1);
+}
