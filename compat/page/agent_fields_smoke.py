@@ -66,6 +66,11 @@ class Server(PlainServer):
         super().__init__()
         self.set([agent(i) for i in range(4)])
 
+    def set(self, agents: list[Agent]) -> None:
+        """The list from now on; `mark`: how many polls were answered before it."""
+        super().set(agents)
+        self.mark = len(self.seen)
+
     def delta(self, ver: ListVer, t: Seconds, fields: bool) -> dict[str, Any]:
         """The `agents_delta` from the list `ver` to the one now; `fields` when the client sent `afields=1`."""
         old = {a["id"]: a for a in self.known[ver]}
@@ -166,8 +171,9 @@ def main() -> None:
             pg.goto(base + "/#map", wait_until="load")
 
             def settled(step: str, kinds: list[str]) -> None:
-                """The page draws the server's version, then holds the whole answer's list; `kinds`: what the polls in between got."""
-                first = len(s.seen)
+                """The page draws the server's version, then holds the whole answer's list; `kinds`: what the polls since the list
+                was changed got."""
+                first = s.mark
                 try:
                     pg.wait_for_function("(v) => (window.__lastStatus || {}).agents_ver === v", arg=s.ver, timeout=15000)
                 except Exception as e:
@@ -182,7 +188,7 @@ def main() -> None:
                 differ = [(g.get("id", "")[-2:], sorted(k for k in set(g) | set(e) if g.get(k) != e.get(k))) for g, e in zip(strip(got), strip(expect)) if g != e]
                 want(strip(got) == strip(expect) and near and not held["left"], f"{step}: the page holds the whole answer's {len(expect)} agents, field by field and in order {differ[:3]}")
                 for k in kinds:
-                    want(any(kind == k for _, kind in s.seen[max(0, first - 2):]), f"{step}: a poll was answered '{k}': {[kind for _, kind in s.seen[first:]]}")
+                    want(any(kind == k for _, kind in s.seen[first:]), f"{step}: a poll was answered '{k}': {[kind for _, kind in s.seen[first:]]}")
 
             def change(i: int, drop: tuple[str, ...] = (), **fields: Any) -> None:
                 """Session number `i` (by its id) gets `fields` and loses the fields `drop`."""
