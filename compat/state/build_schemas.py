@@ -191,6 +191,11 @@ kind("tokenlog-state", "tokenlog/state.json", "json", "tools/tokenlog.py (standi
      "Read positions and titles of the standing token log.", status="outside-scope")
 kind("refusals", "refusals.jsonl", "jsonl", "live job.py after Python main 5223754 (uncommitted work in ~/opt/jobs when 6b was done): one line per refused `job run`", "that code", None,
      "Refused runs {t, how, project, id, why}.", status="outside-scope")
+kind("mem-log", "mem_log.jsonl", "jsonl", "src/run/memlog.rs (Rust only): one line per admission decision and per memory kill", "`job mem-log`", None,
+     "Sizes, job ids and times {kind, t, id, ...}; 30 days, 5 MB.", status="outside-scope")
+kind("mem-log-lock", "mem_log.lock", "lock", "src/run/memlog.rs (flock)", "same", None, "Empty lock file.", status="outside-scope")
+kind("mem-series", "memseries/<id>.json", "json", "src/run/memlog.rs, from the memory guard's reading", "a replay of admission rules", None,
+     "Held memory of one job over time {gap_s, points}.", status="outside-scope")
 kind("cluster-live", "cluster_live.json", "json", "tools/cluster_status.py (the cluster status page)", "that page", None, "Live samples for the cluster status page.", status="outside-scope")
 kind("doc-views", "doc_views/*", "binary", "tools/cluster_status.py via job.note_doc_view (pictures and pages the page shows)", "that page", None, "Rendered views of project documents.", status="outside-scope")
 kind("reviewer-seen", ".reviewer_seen", "text", "a review tool outside job.py/connector.py (one job id per line)", "that tool", None, "Job ids already shown to a reviewer.", status="outside-scope")

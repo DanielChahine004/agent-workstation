@@ -308,6 +308,39 @@
   "mode": null
  },
  {
+  "kind": "mem-log",
+  "pattern": "mem_log.jsonl",
+  "format": "jsonl",
+  "status": "outside-scope",
+  "writer": "src/run/memlog.rs (Rust only): one line per admission decision and per memory kill",
+  "reader": "`job mem-log`",
+  "schema": null,
+  "about": "Sizes, job ids and times {kind, t, id, ...}; 30 days, 5 MB.",
+  "mode": null
+ },
+ {
+  "kind": "mem-log-lock",
+  "pattern": "mem_log.lock",
+  "format": "lock",
+  "status": "outside-scope",
+  "writer": "src/run/memlog.rs (flock)",
+  "reader": "same",
+  "schema": null,
+  "about": "Empty lock file.",
+  "mode": null
+ },
+ {
+  "kind": "mem-series",
+  "pattern": "memseries/<id>.json",
+  "format": "json",
+  "status": "outside-scope",
+  "writer": "src/run/memlog.rs, from the memory guard's reading",
+  "reader": "a replay of admission rules",
+  "schema": null,
+  "about": "Held memory of one job over time {gap_s, points}.",
+  "mode": null
+ },
+ {
   "kind": "cluster-live",
   "pattern": "cluster_live.json",
   "format": "json",

@@ -1279,6 +1279,11 @@ mod tests {
         assert_eq!(p(&[HOME, ("XDG_CONFIG_HOME", "/x"), ("JOB_CONFIG", "~/c.toml")]), Path::new("/h/c.toml"));
     }
 
+    fn set_days_mb(file: Option<&str>) -> (u32, u32) {
+        let c = cfg(file, &[HOME]).unwrap();
+        (c.mem_log_days, c.mem_log_mb)
+    }
+
     #[test]
     fn every_key_is_in_the_table_and_the_struct_default_parses() {
         // Each key of the design table can be set from the file with a value of its kind.
@@ -1289,14 +1294,15 @@ mod tests {
                     backups_dir=\"/bd\"\nbackups_keep=3\nmachines_file=\"/m.toml\"\n\
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
                     apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\ntap_hold=\"7m\"\nstop_grace=\"5s\"\nbackfill=false\nreserve_from_history=false\n\
-                    voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\nscratch_roots=[\"/sc\"]\n";
-        assert_eq!(KEYS.len(), 65);
+                    voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\nscratch_roots=[\"/sc\"]\nmem_log_days=7\nmem_log_mb=2\n";
+        assert_eq!(KEYS.len(), 67);
         let (set, unset) = (cfg(Some(file), &[HOME]).unwrap(), cfg(None, &[HOME]).unwrap());
         assert_eq!((set.analytics_history, set.analytics_stale_after.0.as_secs()), (AnalyticsFile::Configured("/an".into()), 7200));
         assert_eq!((unset.analytics_history, unset.analytics_stale_after.0.as_secs()), (AnalyticsFile::Default(unset.state_dir.join("analytics/history.jsonl")), 93_600));
         assert!(cfg(Some("analytics_history_stale_after = \"0h\""), &[HOME]).unwrap_err().to_string().contains("analytics_history_stale_after"));
         assert_eq!(cfg(Some(file), &[HOME]).unwrap().host_reserve, HostReserve(3));
         assert_eq!(cfg(Some(file), &[HOME]).unwrap().du_root, PathBuf::from("/du"));
+        assert_eq!((set_days_mb(Some(file)), set_days_mb(None)), ((7, 2), (30, 5)));
         assert_eq!(cfg(None, &[HOME, ("JOB_HOST_RESERVE", "7")]).unwrap().host_reserve, HostReserve(7));
         assert_eq!(cfg(None, &[HOME]).unwrap().du_root, PathBuf::from("/"));
         assert_eq!(cfg(Some(file), &[HOME]).unwrap().tap_hold.as_secs(), 420);

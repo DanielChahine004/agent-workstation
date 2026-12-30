@@ -11,7 +11,8 @@ use crate::core::config::Config;
 use crate::core::record::JobRecord;
 use crate::core::state::{self, all_jobs, write_atomic, FileLock, Mode, State};
 use crate::core::{fallback, when};
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -144,7 +145,6 @@ pub struct Decision {
     pub via: Via,
     /// Looks after the first, up to the one that admitted; on admissions only.
     pub rechecks: Option<u32>,
-    #[serde(flatten)]
     pub totals: Totals,
     pub jobs: Vec<JobPicture>,
     pub newcomer: Newcomer,
@@ -162,11 +162,24 @@ pub struct Kill {
     pub jobs: Vec<JobPicture>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Line {
     Decision(Decision),
     Kill(Kill),
+}
+
+/// By hand: a derived tagged enum reads numbers through a buffer that `arbitrary_precision` (Cargo.toml) breaks.
+impl<'de> Deserialize<'de> for Line {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Line, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        match v.get("kind").and_then(serde_json::Value::as_str) {
+            Some("decision") => serde_json::from_value(v).map(Line::Decision),
+            Some("kill") => serde_json::from_value(v).map(Line::Kill),
+            other => return Err(D::Error::custom(format!("no line of the memory log: kind {other:?}"))),
+        }
+        .map_err(D::Error::custom)
+    }
 }
 
 impl Line {

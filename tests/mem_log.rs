@@ -28,7 +28,7 @@ fn a_refused_job_run_is_one_line_that_mem_log_prints() {
     let l = &lines[0];
     assert_eq!((&l["kind"], &l["decision"], &l["via"], &l["id"]), (&json!("decision"), &json!("refused"), &json!("run"), &Value::Null), "{v}");
     assert_eq!(l["newcomer"], json!({"mem_request": 999u64 << 30, "reserve": 999u64 << 30, "reserve_source": "mem_limit", "queued": false}));
-    assert_eq!(l["cap"], json!(12u64 << 30));
+    assert_eq!(l["totals"]["cap"], json!(12u64 << 30));
     let file = std::fs::read_to_string(state.join("mem_log.jsonl")).unwrap();
     assert!(!file.contains("unlogged-word") && !file.contains("mem log test"), "{file}");
     let text = String::from_utf8_lossy(&job(&["mem-log"]).stdout).into_owned();
