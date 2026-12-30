@@ -261,7 +261,7 @@ fn a_title_that_got_the_approved_text_after_a_denied_try_reads_sent() {
 #[test]
 fn a_hook_command_that_cannot_run_the_guard_says_why() {
     let dir = scratch("cmd_says_why");
-    job::core::exe::write_exe(&dir.join("job"), "#!/bin/sh\nexec /usr/bin/sleep 20\n".to_string(), 0o755).unwrap();
+    job::core::exe::write_exe(&dir.join("job"), "#!/bin/sh\nexec /usr/bin/sleep 20\n", 0o755).unwrap();
     let s: Value = serde_json::from_str(&job::web::voice_guard::settings(Side::Wsl, &dir.join("job"), Path::new("/s/vg/t1"), None).unwrap()).unwrap();
     let cmd = s["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().replace(" -k 5 30 ", " -k 1 1 ");
     let o = std::process::Command::new("/bin/bash").args(["-c", &cmd]).stdin(Stdio::null()).output().unwrap();

@@ -468,7 +468,8 @@ impl Deliver for Sent {
     fn run(&self, _side: Side, prompt: &str, _guard: Option<&std::path::Path>) -> Run {
         self.0.lock().unwrap().push(prompt.to_string());
         let t = prompt.split_once("Titles: ").unwrap().1.split_once(". <msg>").unwrap().0.to_string();
-        Run::Done(0, format!("SENT {t}\n"))
+        // one answer per title, as the prompt asks: a title with no answer would get a second run
+        Run::Done(0, t.split(" | ").map(|t| format!("SENT {t}\n")).collect())
     }
 }
 
