@@ -3,6 +3,8 @@
 //! A client that sends `adelta=1` with the list version it holds (`ahave`) gets `agents_delta` in place of a changed `agents`:
 //! the changed records whole, or with `afields=1` their changed fields, and of a list field the runs it keeps and its new items.
 //! One that sends `jdelta=1` gets every job whatever `have` says, and with `jhave` gets `jobs_delta` in place of `jobs`.
+//! One that holds no list and sends `slim=1` gets the records without [`AGENT_SLIM`] and [`JOB_SLIM`], under list versions marked
+//! [`SLIM_MARK`]; the changes from such a version hold those fields.
 //! The build reads many files (the project folders, some on the Windows drive): [`refresh_loop`] makes it beside the requests
 //! while someone watches, so a poll does not wait for it.
 
@@ -37,6 +39,15 @@ const ASKED_KEY: &str = "vpn";
 
 /// How many states of a list (agents, jobs) are kept to send changes from: a client that holds an older one gets the whole list.
 const STATES: usize = 64;
+
+/// Fields of a session's record that the Map's first draw does not read (web/map.js never does; the page reads them only in a
+/// session's open card, which fills in when they come): a slim answer leaves them out.
+const AGENT_SLIM: [&str; 3] = ["recent", "ctx_hist", "last_text"];
+/// The same of a job's record: the page reads `cmd` and `on_script` only under an open card's Details; nothing on the page reads
+/// the other three.
+const JOB_SLIM: [&str; 5] = ["on_script", "review", "cmd", "sealed_hidden", "cgroup"];
+/// Ends the version of a list sent slim: a client that names it holds the list `VER` without the slim fields. No hash has it.
+const SLIM_MARK: &str = "~s";
 
 /// What changes are told from, of one field of a record: a hash of its value, or of each item of a list.
 #[derive(Debug, PartialEq, Eq)]
@@ -253,8 +264,8 @@ fn list_ops(old: &[u64], new: &[u64], items: &[Value]) -> Value {
 /// What `records` (whose hashes are `now`, in its order) became since the list `base_ver` with the records `base`: `changed`,
 /// for each record with other values its id and those fields; `whole`, the new records and those that lost a field (a patch
 /// cannot say that, null being a value); `splice`, by id, each field that was and is a list as [`list_ops`]; and `order` as in
-/// [`agents_delta`].
-fn field_changes<T: Listed>(base_ver: &str, base: &[T], now: &[T], records: &[Value]) -> Value {
+/// [`agents_delta`]. The fields `lacks` are no part of the held records (a slim list): each one a record has is sent.
+fn field_changes<T: Listed>(base_ver: &str, base: &[T], now: &[T], records: &[Value], lacks: &[&str]) -> Value {
     let held: HashMap<&str, &T> = base.iter().map(|r| (r.id(), r)).collect();
     let (mut changed, mut whole, mut splice) = (Vec::new(), Vec::new(), Map::new());
     for (record, n) in records.iter().zip(now) {
@@ -262,7 +273,7 @@ fn field_changes<T: Listed>(base_ver: &str, base: &[T], now: &[T], records: &[Va
             whole.push(record.clone());
             continue;
         };
-        let was: HashMap<&str, &FieldVer> = old.fields().iter().map(|(k, f)| (k.as_str(), f)).collect();
+        let was: HashMap<&str, &FieldVer> = old.fields().iter().filter(|(k, _)| !lacks.contains(&k.as_str())).map(|(k, f)| (k.as_str(), f)).collect();
         if n.fields().iter().filter(|(k, _)| was.contains_key(k.as_str())).count() < was.len() {
             whole.push(record.clone());
             continue;
@@ -297,6 +308,35 @@ fn field_changes<T: Listed>(base_ver: &str, base: &[T], now: &[T], records: &[Va
     delta
 }
 
+/// The kept state a client's list version names, and the fields its copy lacks: `slim` when it was sent slim, else none.
+fn held_list<'a>(held: &'a str, slim: &'static [&'static str]) -> (&'a str, &'static [&'static str]) {
+    match held.strip_suffix(SLIM_MARK) {
+        Some(kept) => (kept, slim),
+        None => (held, &[]),
+    }
+}
+
+/// Whether the request is for a slim answer: `slim=1` from a client that names no list it holds (one that does gets changes).
+fn wants_slim(req: &Req) -> bool {
+    req.param("slim").as_deref() == Some("1") && req.param("ahave").is_none() && req.param("jhave").is_none()
+}
+
+/// In `v`, the answer to a client that asked for a slim one, take the slim fields out of every record and mark the lists'
+/// versions.
+fn cut_heavy(v: &mut Map<String, Value>) {
+    for (list, ver, heavy) in [("agents", "agents_ver", &AGENT_SLIM[..]), ("jobs", "jobs_ver", &JOB_SLIM[..])] {
+        let Some(Value::Array(records)) = v.get_mut(list) else { continue }; // fallback: an answer with no such list has nothing to leave out
+        for r in records.iter_mut().filter_map(Value::as_object_mut) {
+            for k in heavy {
+                // shift_remove keeps the other keys where they are
+                r.shift_remove(*k);
+            }
+        }
+        let Some(marked) = v.get(ver).and_then(Value::as_str).map(|s| format!("{s}{SLIM_MARK}")) else { continue }; // fallback: a list with no version is sent whole next time
+        v.insert(ver.to_string(), json!(marked));
+    }
+}
+
 /// In `v`, the answer to a client that asked for changes (`adelta=1`), put `agents_delta` in place of the `agents` it
 /// does not hold, when the list it names (`ahave`) is kept: with `afields=1` as [`field_changes`], else as [`agents_delta`].
 /// Otherwise the whole list stays.
@@ -306,9 +346,15 @@ fn cut_agents(v: &mut Map<String, Value>, now: Option<&[AgentRec]>, req: &Req, s
     }
     // a client that holds no list names none; a list whose records cannot be named was said when first built
     let (Some(held), Some(now)) = (req.param("ahave"), now) else { return };
-    let Some(base) = states.lock().expect("agent states lock").base(&held) else { return };
+    let (kept, lacks) = held_list(&held, &AGENT_SLIM);
+    let fields = req.param("afields").as_deref() == Some("1");
+    // whole records cannot bring the fields a slim list lacks to a record that did not change: the whole list
+    if !fields && !lacks.is_empty() {
+        return;
+    }
+    let Some(base) = states.lock().expect("agent states lock").base(kept) else { return };
     let Some(Value::Array(agents)) = v.get("agents") else { return }; // fallback: an `agents` that is no list is sent as it is
-    let delta = if req.param("afields").as_deref() == Some("1") { field_changes(&held, &base, now, agents) } else { agents_delta(&held, &base, now, agents) };
+    let delta = if fields { field_changes(&held, &base, now, agents, lacks) } else { agents_delta(&held, &base, now, agents) };
     v.remove("agents");
     v.insert("agents_delta".into(), delta);
 }
@@ -321,9 +367,10 @@ fn cut_jobs(v: &mut Map<String, Value>, now: Option<&[JobVer]>, req: &Req, state
     }
     // a client that holds no list names none; a list whose records cannot be named was said when first built
     let (Some(held), Some(now)) = (req.param("jhave"), now) else { return };
-    let Some(base) = states.lock().expect("job states lock").base(&held) else { return };
+    let (kept, lacks) = held_list(&held, &JOB_SLIM);
+    let Some(base) = states.lock().expect("job states lock").base(kept) else { return };
     let Some(Value::Array(jobs)) = v.get("jobs") else { return }; // fallback: a `jobs` that is no list is sent as it is
-    let delta = field_changes(&held, &base, now, jobs);
+    let delta = field_changes(&held, &base, now, jobs, lacks);
     v.remove("jobs");
     v.insert("jobs_delta".into(), delta);
 }
@@ -636,6 +683,10 @@ pub fn get(app: &Arc<App>, req: &Req) -> Out {
             }
         }
     };
+    // A slim answer is not the build it was cut from: it gets no ETag, else the next poll would be told it holds that build.
+    if wants_slim(req) {
+        return answer(&built, req, &app.status);
+    }
     let tag = format!("\"{}\"", built.etag);
     if etag_matches(req.header("If-None-Match"), &built.etag) {
         return Out { code: 304, body: vec![], ctype: None, gz: false, encoded: false, headers: vec![("ETag".into(), tag)], bare: None };
@@ -678,6 +729,9 @@ fn answer(built: &Built, req: &Req, cache: &StatusCache) -> Out {
     }
     cut_agents(&mut v, built.agent_vers.as_ref().map(|a| a.as_slice()), req, &cache.agent_states);
     cut_jobs(&mut v, built.job_vers.as_ref().map(|j| j.as_slice()), req, &cache.job_states);
+    if wants_slim(req) {
+        cut_heavy(&mut v);
+    }
     cut_slow(&mut v, &built.slow_ver, &built.asked_ver, req);
     let mut out = Out::json(200, &Value::Object(v)).gz();
     if since == f64::INFINITY {
@@ -1445,6 +1499,119 @@ mod tests {
             let (v, _) = jobs_polled(&[&unnamed, &now], "jdelta=1&jhave=BASE");
             assert_eq!(v["jobs"], Value::Array(now.clone()));
         }
+    }
+
+    /// Sessions and jobs with every slim field, each beside fields that stay.
+    fn heavy_lists(x: u32) -> (Value, Value) {
+        let a = |id: &str| json!({"id": id, "x": x, "recent": [x], "ctx_hist": [[1, x]], "last_text": format!("said {x}"), "log": [x], "status_t": 1.0, "status_since": 5});
+        let j = |id: &str| json!({"id": id, "state": "running", "x": x, "on_script": "s", "review": "r", "cmd": format!("run {x}"), "sealed_hidden": [], "cgroup": "g", "why": "w"});
+        (json!([a("a"), a("b")]), json!([j("j1"), j("j2")]))
+    }
+
+    /// The answer of `built` to `query`, parsed.
+    fn parsed(built: &Built, cache: &StatusCache, query: &str) -> Value {
+        serde_json::from_str(&asked(built, cache, query)).expect("JSON")
+    }
+
+    #[test]
+    fn a_slim_answer_lacks_the_listed_fields_and_nothing_else() {
+        let cache = StatusCache::default();
+        let (agents, jobs) = heavy_lists(1);
+        let built = built_of(&cache, agents, jobs);
+        let mut want = parsed(&built, &cache, "");
+        for (list, heavy) in [("agents", &AGENT_SLIM[..]), ("jobs", &JOB_SLIM[..])] {
+            for r in want[list].as_array_mut().expect("a list") {
+                for k in heavy {
+                    assert!(r.as_object_mut().expect("a record").shift_remove(*k).is_some(), "{list} {k} is in the made-up record");
+                }
+            }
+        }
+        for ver in ["agents_ver", "jobs_ver"] {
+            want[ver] = json!(format!("{}~s", want[ver].as_str().expect("a version")));
+        }
+        assert_eq!(parsed(&built, &cache, "slim=1").to_string(), want.to_string());
+        assert_eq!(asked(&built, &cache, "slim=0"), asked(&built, &cache, ""));
+    }
+
+    #[test]
+    fn a_client_that_holds_a_list_gets_no_slim_answer() {
+        let cache = StatusCache::default();
+        let (agents, jobs) = heavy_lists(1);
+        let built = built_of(&cache, agents, jobs);
+        for held in ["adelta=1&afields=1&ahave=000000000000", "jdelta=1&jhave=000000000000"] {
+            assert_eq!(asked(&built, &cache, &format!("slim=1&{held}")), asked(&built, &cache, held), "{held}");
+        }
+    }
+
+    /// What a page that took a slim answer from the first build holds after its next poll, answered from `now`, and that answer.
+    fn after_slim(cache: &StatusCache, first: &Built, now: &Built) -> (Value, Value, Value) {
+        let slim = parsed(first, cache, "slim=1");
+        let st = parsed(now, cache, &format!("jdelta=1&adelta=1&afields=1&ahave={}&jhave={}", slim["agents_ver"].as_str().expect("a version"), slim["jobs_ver"].as_str().expect("a version")));
+        let agents = match st.get("agents_delta") {
+            Some(d) => {
+                assert_eq!(d["base"], slim["agents_ver"]);
+                Value::Array(page_applied(slim["agents"].as_array().expect("a list"), d, 6.0))
+            }
+            None => st["agents"].clone(),
+        };
+        let jobs = match st.get("jobs_delta") {
+            Some(d) => {
+                assert_eq!(d["base"], slim["jobs_ver"]);
+                Value::Array(jobs_applied(slim["jobs"].as_array().expect("a list"), d))
+            }
+            None => st["jobs"].clone(),
+        };
+        (agents, jobs, st)
+    }
+
+    #[test]
+    fn the_changes_from_a_slim_list_give_the_whole_list() {
+        let (agents, jobs) = heavy_lists(1);
+        let (changed_agents, changed_jobs) = heavy_lists(2);
+        let cases = [
+            (agents.clone(), jobs.clone()),                                                       // nothing changed: the slim fields alone
+            (changed_agents.clone(), changed_jobs.clone()),                                       // every record changed
+            (json!([agents[1], agents[0]]), json!([jobs[1], jobs[0]])),                           // reordered
+            (json!([agents[1], {"id": "c", "status_t": 1.0, "status_since": 5}]), json!([jobs[0], {"id": "j3", "state": "queued"}])), // gone and new
+            (json!([{"id": "a", "status_t": 1.0, "status_since": 5}]), json!([{"id": "j1", "state": "done"}])), // fields lost, slim ones among them
+        ];
+        for (now_agents, now_jobs) in cases {
+            let cache = StatusCache::default();
+            let first = built_of(&cache, agents.clone(), jobs.clone());
+            let now = built_of(&cache, now_agents.clone(), now_jobs.clone());
+            let (a, j, st) = after_slim(&cache, &first, &now);
+            assert!(st.get("agents_delta").is_some() && st.get("jobs_delta").is_some(), "{st}");
+            assert_eq!(a, now_agents);
+            assert_eq!(j, now_jobs);
+        }
+    }
+
+    #[test]
+    fn a_slim_list_no_longer_kept_gets_the_whole_list() {
+        let cache = StatusCache::default();
+        let (agents, jobs) = heavy_lists(0);
+        let first = built_of(&cache, agents, jobs);
+        let mut now = None;
+        for x in 1..=STATES as u32 {
+            let (agents, jobs) = heavy_lists(x);
+            now = Some(built_of(&cache, agents, jobs));
+        }
+        let (agents, jobs) = heavy_lists(STATES as u32);
+        let (a, j, st) = after_slim(&cache, &first, &now.expect("builds"));
+        assert!(st.get("agents_delta").is_none() && st.get("jobs_delta").is_none(), "{st}");
+        assert_eq!((a, j), (agents, jobs));
+        assert_eq!((cache.agent_states.lock().unwrap().missed, cache.job_states.lock().unwrap().missed), (1, 1));
+    }
+
+    #[test]
+    fn whole_records_are_not_told_from_a_slim_list() {
+        let cache = StatusCache::default();
+        let (agents, jobs) = heavy_lists(1);
+        let built = built_of(&cache, agents.clone(), jobs);
+        let slim = parsed(&built, &cache, "slim=1");
+        let st = parsed(&built, &cache, &format!("adelta=1&ahave={}", slim["agents_ver"].as_str().expect("a version")));
+        assert_eq!(st["agents"], agents);
+        assert!(st.get("agents_delta").is_none());
     }
 
     #[test]
