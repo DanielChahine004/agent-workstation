@@ -548,10 +548,15 @@ fn build(app: &Arc<App>, epoch: u64) -> Result<Built, Out> {
         questions["answered"] = Value::Array(answered);
     }
     v.insert("questions".into(), questions);
+    Ok(finish(&app.status, v, static_key, sample, epoch))
+}
+
+/// The versions of a build's parts, and what is kept of its lists to send changes from.
+fn finish(cache: &StatusCache, mut v: Map<String, Value>, static_key: String, sample: Arc<Sample>, epoch: u64) -> Built {
     let mut agent_vers = None;
     if let Some(list) = v.get("agents").and_then(Value::as_array) {
         let vers = list_vers(list);
-        let mut states = app.status.agent_states.lock().expect("agent states lock");
+        let mut states = cache.agent_states.lock().expect("agent states lock");
         agent_vers = vers.each.map(|each| Arc::new(agent_recs(each, list, states.newest())));
         let new = states.remember(&vers.list, agent_vers.clone());
         if new && agent_vers.is_none() {
@@ -563,7 +568,7 @@ fn build(app: &Arc<App>, epoch: u64) -> Result<Built, Out> {
     let (jobs_ver, job_vers) = (hash12(jobs), job_vers(jobs).map(Arc::new));
     {
         // said and counted once, when the list stops being nameable: a running job gives a new list every second
-        let mut states = app.status.job_states.lock().expect("job states lock");
+        let mut states = cache.job_states.lock().expect("job states lock");
         let was_named = states.last_named();
         if states.remember(&jobs_ver, job_vers.clone()) && job_vers.is_none() && was_named {
             states.missed += 1;
@@ -579,7 +584,7 @@ fn build(app: &Arc<App>, epoch: u64) -> Result<Built, Out> {
     v.insert("slow_keys".into(), json!(keys));
     v.insert("slow_ver".into(), json!(slow_ver));
     let etag = sha1_hex(&[b"status", &serde_json::to_vec(&v).expect("JSON serialises")])[..16].to_string();
-    Ok(Built { v, etag, static_key, slow_ver, agent_vers, job_vers, made: Instant::now(), sample, asks: None, epoch })
+    Built { v, etag, static_key, slow_ver, agent_vers, job_vers, made: Instant::now(), sample, asks: None, epoch }
 }
 
 pub fn get(app: &Arc<App>, req: &Req) -> Out {
