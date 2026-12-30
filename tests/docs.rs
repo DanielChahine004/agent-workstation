@@ -368,6 +368,26 @@ fn files_photos_and_the_project_page() {
     fx.until("no tree flag", |s| s["plan_docs"][0].get("tree").is_none());
 }
 
+/// Nothing keeps a tree from one build to the next: a tree changed on disk shows in the loop's card of a later status.
+#[test]
+fn a_tree_changed_between_two_builds_shows_on_the_loop_card() {
+    let fx = Fx::with("loop_tree", |dir| {
+        let a = std::fs::canonicalize(dir.join("code/alpha")).unwrap();
+        let l = json!({"dir": a, "on": false, "since": 0.0, "until": 0.0, "passes": 40, "used": 0});
+        std::fs::write(dir.join("state/loops.json"), json!({"projects": {"alpha": l}}).to_string()).unwrap();
+        vec![]
+    });
+    let tree = fx.dir.join("code/alpha/plan/tree.jsonl");
+    let good = json!({"id": "a", "parent": null, "state": "kept", "short": "Holds?", "title": "Holds", "result": "yes", "question": "Does it hold?"}).to_string() + "\n";
+    std::fs::write(&tree, &good).unwrap();
+    let card = |s: &Value| s["plan_docs"][0]["loop"].clone();
+    fx.until("the loop's card", |s| card(s)["passes"] == 40);
+    std::fs::write(&tree, "not a step\n").unwrap();
+    fx.until("the card names the broken tree", |s| card(s)["error"].is_string());
+    std::fs::write(&tree, &good).unwrap();
+    fx.until("the card again", |s| card(s)["passes"] == 40);
+}
+
 #[test]
 fn a_plan_that_cannot_be_read_is_a_row_with_its_error() {
     if common::skip_without_systemd("a_plan_that_cannot_be_read_is_a_row_with_its_error") {

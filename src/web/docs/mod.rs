@@ -340,7 +340,7 @@ impl Docs {
             if !is_shadow() {
                 // the low-disk warnings, the VPN and the open questions are announced by their own alerts
                 let disks = crate::run::diskwarn::raised_in(v.get("machine").and_then(|m| m.get("disks")))?;
-                let list = self.waiting_list(ctx, v, &disks, &[])?;
+                let list = self.waiting_list(ctx, v, &rows, &disks, &[])?;
                 let mut news = l.news.lock().expect("news lock");
                 news.note(&list, now)?;
                 l.chat.waiting_notices(&news.recent(now))?;
@@ -358,15 +358,15 @@ impl Docs {
     /// The one list of what waits on the user (status `waiting`): the low-disk warnings `disks` and the VPN item first (a list cut
     /// short at the end keeps them), the correspondence files' items, `questions` (the open ones of the status), every project's
     /// tree steps and `plan/waiting.jsonl` items that are not put aside, and the command cards that wait for a tap. `v` is the
-    /// status or the sample: its `agents`, `jobs`, `vpn` and `replaced` are read.
-    pub fn waiting_list(&self, ctx: &Ctx, v: &Map<String, Value>, disks: &[Raised], questions: &[Value]) -> Result<Vec<Value>, Error> {
-        let (_, rows) = self.snapshot()?;
+    /// status or the sample: its `agents`, `jobs`, `vpn` and `replaced` are read. `rows` are the plan rows the caller's own
+    /// [`Docs::snapshot`] gave: a second one would read every project's tree again.
+    pub fn waiting_list(&self, ctx: &Ctx, v: &Map<String, Value>, rows: &[Value], disks: &[Raised], questions: &[Value]) -> Result<Vec<Value>, Error> {
         let empty = vec![];
         let agents = v.get("agents").and_then(Value::as_array).unwrap_or(&empty); // fallback: a sample with no agents list has none
         let jobs = v.get("jobs").and_then(Value::as_array).unwrap_or(&empty); // fallback: a sample with no jobs list has none
         let mut out: Vec<Value> = disks.iter().map(Self::disk_item).collect();
         out.extend(Self::vpn_item(v));
-        out.extend(Self::waiting_items(&rows, agents, v.get("replaced")).into_iter().map(|mut w| {
+        out.extend(Self::waiting_items(rows, agents, v.get("replaced")).into_iter().map(|mut w| {
             w["kind"] = json!(waiting::Kind::Item);
             w
         }));
@@ -384,8 +384,8 @@ impl Docs {
 
     /// The status keys of the docs part, added to the status answer: `plan_docs_ver`, `plan_docs` (unless the page holds this version,
     /// `pdv`), `wait_pill`, `wait_notices` (the new waiting items to push, when there are any), `spec_projects_ver`,
-    /// `spec_projects` (unless `phave` is this version), `chat`.
-    pub fn add_status(&self, v: &mut Map<String, Value>, pdv: Option<&str>, phave: Option<&str>) -> Result<(), Error> {
+    /// `spec_projects` (unless `phave` is this version), `chat`. Returns the plan rows, for [`Docs::waiting_list`] of this build.
+    pub fn add_status(&self, v: &mut Map<String, Value>, pdv: Option<&str>, phave: Option<&str>) -> Result<Vec<Value>, Error> {
         let (dver, rows) = self.snapshot()?;
         v.insert("plan_docs_ver".into(), json!(dver));
         v.insert("wait_pill".into(), json!(false)); // the push for a new Waiting item is switched off, as Python (WAITING_ALERTS)
@@ -402,7 +402,7 @@ impl Docs {
             v.insert("spec_projects".into(), block);
         }
         v.insert("chat".into(), self.l().chat.status());
-        Ok(())
+        Ok(rows)
     }
 
     /// The JSON of `GET /api/project-page`, or None for a project that does not exist.

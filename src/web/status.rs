@@ -545,7 +545,7 @@ fn build(app: &Arc<App>, epoch: u64) -> Result<Built, Out> {
     v.insert("web_ver".into(), json!(app.assets.web_ver));
     v.insert("server_started".into(), json!(app.started));
     // the project docs: plans, Waiting items, spec checklists, chat
-    app.docs.add_status(&mut v, None, None).map_err(|e| fail(e.to_string()))?;
+    let rows = app.docs.add_status(&mut v, None, None).map_err(|e| fail(e.to_string()))?;
     // the agents: the open selector questions
     let agents: Vec<Value> = v.get("agents").and_then(Value::as_array).cloned().unwrap_or_default(); // fallback: a sample with no agent list has none
     let mut open = open_questions(&agents);
@@ -561,7 +561,7 @@ fn build(app: &Arc<App>, epoch: u64) -> Result<Built, Out> {
         }
     }
     // the one list of what waits on the user, and each session's share of it
-    let waiting = app.docs.waiting_list(&app.ctx, &v, &disk_warned, &open).map_err(|e| fail(e.to_string()))?;
+    let waiting = app.docs.waiting_list(&app.ctx, &v, &rows, &disk_warned, &open).map_err(|e| fail(e.to_string()))?;
     if let Some(list) = v.get_mut("agents").and_then(Value::as_array_mut) {
         super::waiting::mark_agents(list, &waiting);
     }

@@ -62,8 +62,8 @@ fn in_shadow_mode_the_docs_part_changes_no_file_and_runs_no_check() {
 
     // the reads work: the rows, the Waiting items, the chat step, the checklist scan (which never runs a check in shadow mode)
     let mut v = serde_json::Map::new();
-    app.docs.add_status(&mut v, None, None).unwrap();
-    let waiting = app.docs.waiting_list(&app.ctx, &v, &[], &[]).unwrap();
+    let rows = app.docs.add_status(&mut v, None, None).unwrap();
+    let waiting = app.docs.waiting_list(&app.ctx, &v, &rows, &[], &[]).unwrap();
     v.insert("waiting".into(), serde_json::Value::Array(waiting));
     assert_eq!(v["plan_docs"][0]["name"], "alpha");
     assert_eq!(v["waiting"].as_array().unwrap().len(), 1);
