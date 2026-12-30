@@ -206,6 +206,53 @@ def main() -> None:
             got = arrives(n + 1, EVERY_MS + 6000)
             frames = json.loads(posts[-1][2])["tabs"]["map"].get("frames") if got else None
             want(got and frames is not None and frames[5] == 0 and frames[4] == 0, f"a burst cut by hiding leaves no gap of the hidden time: {frames}")
+            held.close()
+
+            # three shortened minutes against a route that is missing, broken or never answers: one post a minute at most, the
+            # page's own polls go on, and a post that never ends is given up (a browser has few connections to one server)
+            for mode in (404, 500, "hang"):
+                sent: list[str] = []
+                given_up: list[str] = []
+
+                def answer_as(route) -> None:
+                    """Answer with the mode's status, or never."""
+                    sent.append(route.request.post_data or "")
+                    if mode != "hang":
+                        route.fulfill(status=mode, body="")
+
+                c = br.new_context(viewport={"width": 390, "height": 800}, service_workers="block")
+                c.route("**/api/probe", answer_as)
+                c.add_init_script(f"window.__probeEveryMs = {EVERY_MS};")
+                pg = c.new_page()
+                pg.on("pageerror", lambda e: errors.append(str(e)))
+                pg.on("requestfailed", lambda r: r.url.endswith("/api/probe") and given_up.append(r.url))
+                pg.goto(base + "/#map", wait_until="load")
+                pg.wait_for_timeout(3 * EVERY_MS + 2000)
+                want(2 <= len(sent) <= 3, f"{mode}: {len(sent)} posts in 3 minutes")
+                late = pg.evaluate("(t) => performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/status') && e.startTime > t).length", 2 * EVERY_MS)
+                want(late >= 1, f"{mode}: the status is still polled in the third minute ({late})")
+                if mode == "hang":
+                    want(len(given_up) >= 1, f"a post that is never answered is given up ({len(given_up)} of {len(sent)})")
+                if len(sent) > 1:
+                    want(json.loads(sent[-1]).get("lost", 0) >= 1, f"{mode}: the lost sends are counted: {sent[-1][:100]}")
+                c.close()
+            # no burst while hidden: hidden before the first one is due, then shown
+            c = br.new_context(viewport={"width": 390, "height": 800}, service_workers="block")
+            c.route("**/api/probe", probe)
+            c.add_init_script(f"""window.__probeEveryMs = {EVERY_MS}; window.__steps = 0;
+                const raf = window.requestAnimationFrame.bind(window);
+                window.requestAnimationFrame = (cb) => {{ if (cb.name === 'step') window.__steps++; return raf(cb); }};""")
+            pg = c.new_page()
+            pg.on("pageerror", lambda e: errors.append(str(e)))
+            pg.goto(base + "/#map", wait_until="load")
+            hide(True)
+            pg.wait_for_timeout(EVERY_MS)
+            frames_hidden = pg.evaluate("window.__steps")
+            want(frames_hidden == 0, f"no burst while hidden: {frames_hidden} frames asked")
+            hide(False)
+            pg.wait_for_timeout(EVERY_MS / 6 + 2500)
+            frames_shown = pg.evaluate("window.__steps")
+            want(frames_shown > 10, f"the burst runs once shown: {frames_shown} frames asked")
             br.close()
     finally:
         srv.kill()

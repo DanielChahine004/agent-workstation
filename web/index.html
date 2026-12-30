@@ -3696,7 +3696,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   let curTab = "map";
   const TABS = ["map", "activity", "apps", "storage", "setup", "versions"];   // the Map is home; its cards open the detail sheet (what the old Now tab showed)
   // ---------- field probe (src/web/probe.rs): the page times itself and posts numbers and fixed labels, nothing else, once a
-  // minute of visible use and when it is hidden. Nothing is shown. No frame loop but one 2 s burst a minute, at rest.
+  // minute of visible use and when it is hidden. Nothing is shown. No frame loop but one 1 s burst every 5 minutes, at rest.
   // Returns what setTab calls with the new tab.
   const probeTab = (() => {
     const h = location.hostname;
@@ -3793,7 +3793,8 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
           body = JSON.stringify(out);
         }
         try {
-          fetch("/api/probe", { method: "POST", keepalive: true, headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body })
+          // given up after 10 s: a browser has few connections to one server, and posts that never end would hold them all
+          fetch("/api/probe", { method: "POST", keepalive: true, signal: AbortSignal.timeout(10000), headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body })
             .then((r) => { if (!r.ok) failed(); }, failed);
         } catch (e) { failed(); }
       };
