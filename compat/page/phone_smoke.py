@@ -7,7 +7,8 @@ measured (7 agents, 5 running jobs) at 390 px with touch:
   animations of one redrawn part after another. Both are counts, so a loaded machine does not move them.
 - swipe: the swipe back onto the Map, likewise.
 - land: a tap on the Map tab does not ask the Map's cards for their animations one by one (each such call reads every animation
-  of the page, and at that moment every card still counts as off screen: the tab froze for a quarter second). A count.
+  of the page, and at that moment every card still counts as off screen: the tab froze for a quarter second), and reads and
+  redraws nothing of the Map before its first frame: that frame is the picture as it was left. Counts.
 The times are checked too, with the CPU slowed 4 times, against limits far above the budgets of the spec (200 ms to paint,
 100 ms a frame, on a quiet machine): they catch a return of the old seconds-long stalls and do not flake on a loaded machine.
 - fetches: a load asks for map.js exactly once, and for no script or stylesheet twice (a preload under another address than the
@@ -86,10 +87,10 @@ def framed(base: str, web: Path) -> Callable[[Route], None]:
 # Before the page's scripts: count the getAnimations calls outside the Map, and time each tap to the frame painted after it.
 COUNTERS = """
 (() => {
-  window.__asked = 0; window.__cards = 0;
+  window.__asked = 0; window.__cards = 0; window.__map = 0;
   const real = Element.prototype.getAnimations;
   Element.prototype.getAnimations = function (o) {
-    if (!this.closest('#sec-map')) window.__asked++; else if (this.matches('.mn, .mws')) window.__cards++;
+    if (!this.closest('#sec-map')) window.__asked++; else { window.__map++; if (this.matches('.mn, .mws')) window.__cards++; }
     return real.call(this, o); };
   window.__paint = [];
   document.addEventListener('click', () => { const t = performance.now(); requestAnimationFrame(() => setTimeout(() => __paint.push(performance.now() - t), 0)); }, true);
@@ -318,9 +319,13 @@ def land(pg: Page, want: Callable[[bool, str], None]) -> None:
     tab("activity")
     pg.wait_for_function("document.getElementById('sec-map').hidden")
     pg.wait_for_timeout(1200)
-    pg.evaluate("window.__cards = 0")
+    pg.evaluate("""() => { window.__cards = 0; window.__first = null; const sec = document.getElementById('sec-map');
+      const o = new MutationObserver(() => { o.disconnect(); window.__map = 0; requestAnimationFrame(() => { window.__first = window.__map; }); });
+      o.observe(sec, { attributes: true, attributeFilter: ['hidden'] }); }""")   # made after the page's observer: runs after it, and after its frame's redraw
     tab("map")
     pg.wait_for_timeout(1500)
+    first = pg.evaluate("window.__first")
+    want(first == 0, f"tap onto the Map: {first} getAnimations calls on the Map before its first frame (at most 0)")
     n, asked, paused = pg.evaluate("""[document.querySelectorAll('#sec-map .mn, #sec-map .mws').length, window.__cards,
         document.getAnimations().filter((a) => a.playState === 'running' && a.effect.target.closest('#sec-map')).length]""")
     assert n > 2 * CARDS_MAX and paused, f"land: {n} Map cards and {paused} running animations: the count measures nothing"

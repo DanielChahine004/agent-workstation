@@ -1951,7 +1951,14 @@
   window.mapCover = (on) => { if (covered === !!on) return; covered = !!on; pauseAnims(); };   // a sheet is open over the Map (or closed again)
   // The page parks the hidden Map (#sec-map[hidden] in its CSS: content-visibility, not display: none), so its elements keep
   // their styles and layout and showing it again is cheap. Nothing is drawn while it is parked.
-  new MutationObserver(() => { pauseAnims(); refresh(); }).observe(sec, { attributes: true, attributeFilter: ["hidden"] });
+  // Shown again, a drawn Map's first frame is the parked picture as it stands (what a swipe shows, too); the redraw and the
+  // animations follow it, so the frame is not held up by them. A Map not yet drawn is drawn before its first frame.
+  let settling = false;
+  new MutationObserver(() => {
+    if (sec.hidden || !nodeEls.size) { settling = false; pauseAnims(); refresh(); return; }
+    settling = true;
+    requestAnimationFrame(() => setTimeout(() => { settling = false; pauseAnims(); refresh(); }, 0));
+  }).observe(sec, { attributes: true, attributeFilter: ["hidden"] });
   const io = typeof IntersectionObserver === "function"
     ? new IntersectionObserver((es) => { for (const e of es) { if (e.isIntersecting) offEls.delete(e.target); else offEls.add(e.target); } pauseAnims(); }, { rootMargin: "120px 0px" }) : null;
   function watchAnims() {
@@ -1970,6 +1977,7 @@
     raf = 0;
     if (sec.hidden) return;   // parked on another tab: drawn when it shows (the mutation observer above)
     if (gesture) { later = true; return; }
+    if (settling) return;   // just shown: refresh() draws after the first frame
     if (!snap || !snap.machine || !Array.isArray(snap.jobs)) return;
     if (famStale) try { const f = getComputedStyle(svg).fontFamily; if (f) { FAM = f; famStale = false; } } catch (e) { /* keep */ }
     const W = Math.floor(box.clientWidth - 4);   // the box has 2 px side padding (room for edge strokes)
