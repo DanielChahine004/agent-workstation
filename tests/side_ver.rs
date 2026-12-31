@@ -95,6 +95,13 @@ impl World {
         self.d.join(rel)
     }
 
+    /// A second server over the same state, started with another config.
+    fn other(&self, name: &str, label: &str, new_dir: &str) -> World {
+        let d = common::tmp(format!("side_ver/{name}"));
+        std::fs::create_dir_all(d.join("state/jobs")).unwrap();
+        World { d, app: build_app(&self.d, label, new_dir), agents: vec![] }
+    }
+
     /// Write a file as the writers do: a new file moved into place.
     fn put(&self, rel: &str, text: &str) {
         let p = self.path(rel);
@@ -221,7 +228,7 @@ fn session_go_every_input() {
     // the new-session folder is fixed at start: a server with another one names another version
     w.json("state/session_go.json", json!([]));
     let one = w.seen(r);
-    let other = World { d: common::tmp("side_ver/session_go_other"), app: build_app(&w.d, "CLUSTER", "/made/other"), agents: vec![] };
+    let other = w.other("session_go_other", "CLUSTER", "/made/other");
     let two = other.seen(r);
     assert!(one.body != two.body && one.ver != two.ver, "{one:?} {two:?}");
 }
@@ -246,7 +253,7 @@ fn nodes_every_input() {
     w.changes(r, "the sample goes", |w| w.drop_file("state/cluster_nodes.json"));
     // the label is fixed at start: a server with another one names another version
     let one = w.seen(r);
-    let other = World { d: common::tmp("side_ver/nodes_other"), app: build_app(&w.d, "OTHER", "/made/up"), agents: vec![] };
+    let other = w.other("nodes_other", "OTHER", "/made/up");
     other.app.nodes.write().unwrap().extend(["alpha".to_string(), "beta".to_string()]);
     let two = other.seen(r);
     assert!(one.body != two.body && one.ver != two.ver, "{one:?} {two:?}");
