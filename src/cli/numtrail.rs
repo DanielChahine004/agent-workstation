@@ -185,7 +185,7 @@ fn value_slot(body: &str) -> Option<Request> {
         let place = match key {
             "where" if v.contains(':') => &mut select,
             "tag" => &mut tag,
-            "rows" if v.bytes().all(|b| b.is_ascii_digit()) => &mut rows,
+            "rows" => &mut rows,
             "col" => &mut col,
             "fmt" => &mut fmt,
             _ => return None,
@@ -194,7 +194,7 @@ fn value_slot(body: &str) -> Option<Request> {
             return None;
         }
     }
-    if [&select, &tag, &rows].iter().filter(|s| s.is_some()).count() != 1 {
+    if select.is_some() == tag.is_some() {
         return None;
     }
     Some(Request { slot: format!("{{{body}}}"), file: file.to_string(), select, tag, rows, col: col?, fmt })
@@ -226,7 +226,7 @@ fn pieces(text: &str) -> Result<Vec<Piece>, String> {
             (Some(shown), _) => Piece::Mark(shown.to_string()),
             (None, Some(request)) => Piece::Value(request),
             (None, None) => {
-                return Err(format!("unknown slot {{{body}}}: a slot is {{FILE|where=COL:VALUE (or tag=NAME, rows=N)|col=COLUMN|fmt=SPEC}}, {{count:}}, {{date:}}, {{setting:}} or {{paper:DOI|PLACE|VALUE}}"));
+                return Err(format!("unknown slot {{{body}}}: a slot is {{FILE|where=COL:VALUE (or tag=NAME)|rows=KEY|col=COLUMN|fmt=SPEC}} (rows and fmt optional), {{count:}}, {{date:}}, {{setting:}} or {{paper:DOI|PLACE|VALUE}}"));
             }
         };
         out.push(Piece::Text(std::mem::take(&mut literal)));
@@ -259,9 +259,18 @@ fn shapes() -> &'static [Regex; 6] {
     })
 }
 
+/// A step id or file name: letters, digits and `_ . / -`, a letter first, one of `_ . /`, and no dot between two digits.
+fn name(word: &str) -> bool {
+    static DECIMAL: OnceLock<Regex> = OnceLock::new();
+    word.starts_with(char::is_alphabetic)
+        && word.chars().all(|c| c.is_alphanumeric() || "_./-".contains(c))
+        && word.contains(['_', '.', '/'])
+        && !DECIMAL.get_or_init(|| Regex::new(r"[0-9]\.[0-9]").expect("a fixed pattern")).is_match(word)
+}
+
 /// A word without the punctuation around it.
 fn trimmed(word: &str) -> &str {
-    word.trim_matches(|c| ".,;:!?()[]{}\"'\u{201c}\u{201d}\u{2018}\u{2019}".contains(c))
+    word.trim_matches(|c| ".,;:()[]\"'\u{201c}\u{201d}\u{2018}\u{2019}".contains(c))
 }
 
 fn integer(word: &str) -> bool {
@@ -295,20 +304,11 @@ fn bare_number(text: &str, s: &Switch) -> Option<String> {
         if day_month(t, words.get(i + 1)) || year_of_a_date {
             continue;
         }
-        let after_noun = before(1).is_some_and(|p| {
-            let p = p.trim_start_matches(['(', '[', '"', '\'']);
-            s.nouns.iter().any(|n| n == p)
-        });
+        let after_noun = before(1).is_some_and(|p| s.nouns.iter().any(|n| n.to_lowercase() == trimmed(p).to_lowercase()));
         if integer(t) && after_noun {
             continue;
         }
-        if t.chars().any(char::is_alphabetic) && t.contains(['_', '.', '/']) {
-            // a step id or file name by its shape; one that reads as a number with a unit or a decimal is claimed by both rules
-            static DECIMAL: OnceLock<Regex> = OnceLock::new();
-            let number_first = t.trim_start_matches(['+', '-', '\u{b1}', '~', '<', '>', '=']).starts_with(|c: char| c.is_ascii_digit());
-            if number_first || DECIMAL.get_or_init(|| Regex::new(r"[0-9]\.[0-9]").expect("a fixed pattern")).is_match(t) {
-                return Some(format!("\"{t}\" is not settled: the number trail's rules call it both a file name and a number. A file or step name goes in backticks; for a number {instead}"));
-            }
+        if name(t) {
             continue;
         }
         return Some(format!("bare number \"{t}\": {instead}"));
@@ -478,10 +478,34 @@ mod tests {
         }
     }
 
+    /// The owner's ruling: a file or step name has only letters, digits and `_ . / -`, starts with a letter and has no dot
+    /// between two digits.
     #[test]
-    fn a_number_that_also_reads_as_a_file_name_is_left_to_the_contract() {
-        for text in ["0.31mm", "2.5x", "1.5e-5", "sigma=0.5", "10mm/s"] {
-            assert!(bare_number(text, &s()).is_some_and(|g| g.contains("is not settled")), "{text}");
+    fn a_name_is_told_from_a_number_by_its_first_letter_and_its_dots() {
+        for text in ["0.31mm", "sigma=0.5", "1e-5", "2.5x", "10mm/s", "a1.5"] {
+            let got = bare_number(text, &s());
+            assert!(got.as_ref().is_some_and(|g| g.starts_with(&format!("bare number \"{text}\""))), "{text}: {got:?}");
+        }
+        for text in ["run3.json", "g2_set", "results/a1.csv", "scan-2/b_1.csv"] {
+            assert_eq!(bare_number(text, &s()), None, "{text}");
+        }
+    }
+
+    /// The owner's ruling: only `. , ; : ( ) [ ]` and quotes are stripped before a token is judged, and a noun matches in
+    /// any case.
+    #[test]
+    fn tokens_are_stripped_and_nouns_match_in_any_case() {
+        for text in ["(0.31)", "0.31,", "[0.31];", "'0.31':"] {
+            let got = bare_number(text, &s());
+            assert!(got.as_ref().is_some_and(|g| g.starts_with("bare number \"0.31\"")), "{text}: {got:?}");
+        }
+        for text in ["Paper 1", "Step 3", "pr 2717", "(Step: 3)", "\"run3.json\","] {
+            assert_eq!(bare_number(text, &s()), None, "{text}");
+        }
+        // not among the stripped marks
+        for (text, token) in [("paper 1?", "1?"), ("{run3.json}", "{run3.json}")] {
+            let got = bare_number(text, &s());
+            assert!(got.as_ref().is_some_and(|g| g.starts_with(&format!("bare number \"{token}\""))), "{text}: {got:?}");
         }
     }
 }

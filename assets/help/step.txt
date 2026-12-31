@@ -46,15 +46,16 @@ fields:
 
 Number trail, only in a project with plan/number_trail.toml (keys, all needed: resolver = the argv of a
 program run in the project folder; refuse; terms; nouns). --result and --found may then hold slots:
-  {FILE|where=COL:VALUE|col=COLUMN|fmt=.2f}   read by the resolver; tag=NAME or rows=N in place of where;
-                                              fmt is optional
+  {FILE|where=COL:VALUE|col=COLUMN|fmt=.2f}   read by the resolver; tag=NAME in place of where; rows=KEY, the
+                                              key of a JSON file's row list, may be added; fmt is optional
   {count:12} {date:2026-12-27} {setting:150 MeV} {paper:DOI|Table 2|0.31}   marked, printed as written
   {{ and }}                                   a literal brace
 The limits apply to the filled text. The step keeps the template and each number's source
 (job step sources ID --json); after the write each filled text is printed, then each number's column,
 row and file. The resolver is called once a command (20 s): one JSON line a slot on stdin, one on stdout.
 With refuse = true a number written by hand is refused, except a term, a noun followed by an integer,
-#N, a commit, job id, file or step name, URL, DOI, `backticks`, a version, date, time, 1D, 2D or 3D.
+#N, a commit, job id, file or step name (letter first, no decimal in it), URL, DOI, `backticks`, a version,
+date, time, 1D, 2D or 3D.
 Without that file a slot is refused.
 
 A step is answered when it is kept or dead. Writing an answered step needs evidence that exists:

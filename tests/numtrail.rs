@@ -97,7 +97,7 @@ fn calls(dir: &Path) -> Vec<Value> {
 #[test]
 fn slots_are_filled_by_one_call_stored_and_printed() {
     let d = with("fill", true);
-    let found = "{out/t.csv|tag=base|col=count_col} of {count:20} at {setting:150 MeV} from {{x}} {out/t.csv|rows=4|col=name}";
+    let found = "{out/t.csv|tag=base|col=count_col} of {count:20} at {setting:150 MeV} from {{x}} {out/t.csv|tag=base|rows=data.rows|col=name}";
     // the template is over the 32 characters of a result; the filled text is under them
     let out = good(&d, &add("a", "yield {out/t.csv|where=arm:a|col=yield|fmt=.2f} mm", &["--found", found]));
     assert_eq!(out, "added a\n\
@@ -105,7 +105,7 @@ fn slots_are_filled_by_one_call_stored_and_printed() {
         0.31  <-  yield, arm=a  (out/t.csv)\n\
         13 of 20 at 150 MeV from {x} north\n\
         13  <-  count_col, tag base  (out/t.csv)\n\
-        north  <-  name, rows 4  (out/t.csv)\n");
+        north  <-  name, tag base  (out/t.csv)\n");
     let s = step(&d, "a");
     assert_eq!((s["result"].as_str(), s["found"].as_str()), (Some("yield 0.31 mm"), Some("13 of 20 at 150 MeV from {x} north")));
     assert_eq!(s["number_trail"]["result"]["template"], "yield {out/t.csv|where=arm:a|col=yield|fmt=.2f} mm");
@@ -115,7 +115,7 @@ fn slots_are_filled_by_one_call_stored_and_printed() {
         [json!([
             {"slot": Y, "file": "out/t.csv", "where": "arm:a", "col": "yield", "fmt": ".2f"},
             {"slot": "{out/t.csv|tag=base|col=count_col}", "file": "out/t.csv", "tag": "base", "col": "count_col"},
-            {"slot": "{out/t.csv|rows=4|col=name}", "file": "out/t.csv", "rows": "4", "col": "name"},
+            {"slot": "{out/t.csv|tag=base|rows=data.rows|col=name}", "file": "out/t.csv", "tag": "base", "rows": "data.rows", "col": "name"},
         ])]
     );
 }
@@ -141,13 +141,27 @@ fn an_unknown_slot_writes_nothing() {
 }
 
 #[test]
+fn rows_is_a_key_that_only_adds_to_where_or_tag() {
+    let d = with("rows", false);
+    for bad in ["{out/t.csv|rows=data.rows|col=yield}", "{out/t.csv|where=arm:a|tag=t|col=yield}", "{out/t.csv|where=arm:a|tag=t|rows=data.rows|col=yield}"] {
+        refused(&d, &add("a", bad, &[]), "unknown slot");
+    }
+    assert!(calls(&d).is_empty());
+    let slot = "{out/t.csv|where=arm:a|rows=data.rows|col=count_col}";
+    good(&d, &add("a", slot, &[]));
+    assert_eq!(calls(&d), [json!([{"slot": slot, "file": "out/t.csv", "where": "arm:a", "rows": "data.rows", "col": "count_col"}])]);
+}
+
+#[test]
 fn a_bare_number_is_refused_only_when_the_file_says_so() {
     let d = with("bare", true);
     refused(&d, &add("a", "error 0.31 mm", &[]), "bare number \"0.31\"");
     refused(&d, &add("a", "fine", &["--found", "3x faster"]), "bare number \"3x\"");
     refused(&d, &add("a", "about 40 %", &[]), "{count:}, {date:}, {setting:} or {paper:}");
-    // the contract's lines on file names and on numbers with units both claim this token
-    refused(&d, &add("a", "0.31mm", &[]), "not settled");
+    for text in ["(0.31)", "0.31,", "0.31mm", "sigma=0.5", "1e-5"] {
+        refused(&d, &add("a", text, &[]), "bare number");
+    }
+    good(&d, &add("n", "Paper 1", &["--found", "run3.json g2_set results/a1.csv"]));
     good(&d, &add("a", "X-7 in step 3, `9` runs", &[]));
     refused(&d, &["step", "set", "a", "--result", "9 of 13"], "bare number \"9\"");
     // only --result and --found are checked
