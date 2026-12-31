@@ -90,6 +90,8 @@ fn serve_leaves_alone_what_the_environment_sets() {
     assert_eq!(c, [(M_TRIM_THRESHOLD, 1 << 20, 1)]);
     let (c, _) = start("env-trim", &[("MALLOC_TRIM_THRESHOLD_", "131072")]);
     assert_eq!(c, [(M_MMAP_THRESHOLD, 1 << 20, 1)]);
+    let (c, _) = start("tunables", &[("GLIBC_TUNABLES", "glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072")]);
+    assert_eq!(c, []);
 }
 
 #[test]

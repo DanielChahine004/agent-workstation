@@ -44,11 +44,17 @@ const HEADERS_MAX: usize = 100;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const MALLOC_THRESHOLD: libc::c_int = 1 << 20;
 
-/// Fixes both thresholds at [`MALLOC_THRESHOLD`]. `MALLOC_MMAP_THRESHOLD_` or `MALLOC_TRIM_THRESHOLD_` in the environment wins.
+/// Fixes both thresholds at [`MALLOC_THRESHOLD`]. One set in the environment wins: `MALLOC_MMAP_THRESHOLD_` or
+/// `MALLOC_TRIM_THRESHOLD_`, or `glibc.malloc.mmap_threshold` or `glibc.malloc.trim_threshold` in `GLIBC_TUNABLES`.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn fix_malloc_thresholds() {
-    for (param, name, env) in [(libc::M_MMAP_THRESHOLD, "M_MMAP_THRESHOLD", "MALLOC_MMAP_THRESHOLD_"), (libc::M_TRIM_THRESHOLD, "M_TRIM_THRESHOLD", "MALLOC_TRIM_THRESHOLD_")] {
-        if std::env::var_os(env).is_some() {
+    let tunables = std::env::var_os("GLIBC_TUNABLES");
+    let tuned = |name: &str| tunables.as_ref().is_some_and(|all| all.to_string_lossy().split(':').any(|t| t.split_once('=').is_some_and(|(k, _)| k == name)));
+    for (param, name, env, tunable) in [
+        (libc::M_MMAP_THRESHOLD, "M_MMAP_THRESHOLD", "MALLOC_MMAP_THRESHOLD_", "glibc.malloc.mmap_threshold"),
+        (libc::M_TRIM_THRESHOLD, "M_TRIM_THRESHOLD", "MALLOC_TRIM_THRESHOLD_", "glibc.malloc.trim_threshold"),
+    ] {
+        if std::env::var_os(env).is_some() || tuned(tunable) {
             continue;
         }
         // SAFETY: mallopt sets one limit of the allocator; no pointer is passed
@@ -744,7 +750,7 @@ mod tests {
 
     #[test]
     fn a_trim_threshold_from_the_environment_wins() {
-        for env in [("MALLOC_TRIM_THRESHOLD_", "33554432")] {
+        for env in [("MALLOC_TRIM_THRESHOLD_", "33554432"), ("GLIBC_TUNABLES", "glibc.malloc.trim_threshold=33554432")] {
             let s = probe("fix", &[env]);
             assert!(s.kept >= 7 << 20, "{env:?}: only {} bytes kept", s.kept);
             assert!(s.mapped, "{env:?}: the mmap threshold is still fixed");
@@ -753,7 +759,7 @@ mod tests {
 
     #[test]
     fn an_mmap_threshold_from_the_environment_wins() {
-        for env in [("MALLOC_MMAP_THRESHOLD_", "33554432")] {
+        for env in [("MALLOC_MMAP_THRESHOLD_", "33554432"), ("GLIBC_TUNABLES", "glibc.malloc.check=0:glibc.malloc.mmap_threshold=33554432")] {
             let s = probe("fix", &[env]);
             assert!(!s.mapped, "{env:?}: a 3 MB block was mapped");
             assert!(s.kept <= 2 << 20, "{env:?}: the trim threshold is still fixed, {} bytes kept", s.kept);
