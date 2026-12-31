@@ -59,11 +59,8 @@ def goldens():
     return out
 
 
-def main():
-    page = Path(sys.argv[1])
-    port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 0
-    gold = goldens()
-
+def handler(page: Path, gold: dict) -> type:
+    """The stand-in's request handler over the page folder `page`, answering the API from `gold`."""
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -117,8 +114,15 @@ def main():
                         r.setdefault("subjects", ["made-up commit"])
                 return self.send(200, json.dumps(body).encode(), "application/json")
             return self.send(404, b"not found", "text/plain")
+    return H
 
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), H)
+
+def main():
+    page = Path(sys.argv[1])
+    port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 0
+    gold = goldens()
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler(page, gold))
     print(f"serving on http://127.0.0.1:{srv.server_address[1]}", flush=True)
     srv.serve_forever()
 

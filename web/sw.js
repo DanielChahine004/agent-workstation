@@ -6,6 +6,7 @@
 // copy. A new build is therefore stored after the visit that finds it, and the page's own build check (web_ver in the status
 // answer) reloads once; a page request that finds that fetch still running waits for it (up to 3 s), so the reload gets the
 // new build.
+// First status (FIRST_STATUS): asked for when a navigation to the page starts, handed to that page's first request, never stored.
 // Fonts (/fonts/): stored on first use, then answered from the store (the name changes if the file does).
 // The rest (icons, Apps lists, previews): fetched live as before (network first) and the stored copy follows. When the
 // PC can't be reached (no connection, no answer within 4 s, or a 5xx from Tailscale in front of a stopped service), the
@@ -106,9 +107,30 @@ self.addEventListener("message", (e) => {
     e.ports[0].postMessage("done");
   })());
 });
+// The first status answer travels while the page is read: the navigation asks for what the page's first script will ask for
+// (FIRST_STATUS, web/index.html) and the answer is handed to that one request, so it is as new as this opening of the page and no
+// other. It is never stored. A failed one fails the page's request, and the page then asks itself.
+const FIRST_STATUS = "/api/status?slim=1";
+const early = new Map();   // client id of the page being opened -> its first status answer, on the way
+function askEarly(e) {
+  const id = e.resultingClientId;
+  if (!id) { console.warn("no client id at navigation: the page asks for its first status itself"); return; }
+  const answer = fetch(FIRST_STATUS, { cache: "no-store", signal: AbortSignal.timeout(15000) });
+  early.set(id, answer);
+  e.waitUntil(answer.then(() => {}, (err) => console.error("first status not fetched ahead", err)));
+  setTimeout(() => early.delete(id), 15000);   // a page that never asks (framed, hidden): the answer is dropped
+}
 self.addEventListener("fetch", (e) => {
   const r = e.request, u = new URL(r.url);
   const key = u.pathname === "/index.html" ? "/" : SCRIPTS.has(u.pathname) ? u.pathname + u.search : u.pathname;
+  if (r.method === "GET" && u.origin === self.location.origin) {
+    if (r.mode === "navigate" && key === "/") askEarly(e);
+    else if (u.pathname + u.search === FIRST_STATUS && early.has(e.clientId)) {
+      const answer = early.get(e.clientId);
+      early.delete(e.clientId);
+      return e.respondWith(answer);
+    }
+  }
   if (r.method === "GET" && u.origin === self.location.origin && key.startsWith("/fonts/")) {   // fonts never change under their name: stored once, then from the store
     return e.respondWith(caches.open(KEEP_CACHE).then(async (cache) => {
       const kept = await cache.match(key);
