@@ -146,15 +146,19 @@ pub fn suggest_within(need: u64, ceiling: Option<MemCeiling>) -> MemCap {
 fn advice(peak: u64, facts: &KillFacts) -> String {
     let own = facts.limit.as_ref().map(MemCap::bytes);
     let size = |b: u64| MemCap::parse(&mem_suggest(b)).expect("mem_suggest writes a --mem size of at least 0.5G");
-    // The held memory sizes the advice. Where the job's own limit killed it and the held size is no more than that limit, the
-    // samples missed the top, so the peak does.
+    // The held memory sizes the advice, unless its size is no more than the limit the job had: the samples then missed the top
+    // (or, at a cap kill, say nothing of what the job was about to take), so the peak does.
     let (basis, held_words, from_held) = match facts.held {
-        Some(HeldBytes(h)) if facts.cap_hit || own.is_none_or(|l| size(h).bytes() > l) => (h, format!(" ({} held without page cache)", gb(h)), ", sized from the held memory"),
+        Some(HeldBytes(h)) if own.is_none_or(|l| size(h).bytes() > l) => (h, format!(" ({} held without page cache)", gb(h)), ", sized from the held memory"),
         Some(HeldBytes(h)) => (peak, format!(" (only {} held in the samples, so sized from the peak)", gb(h)), ""),
         None => (peak, String::new(), ""),
     };
     let head = format!("; peak {}", gb(peak));
-    let want = size(basis);
+    // never below the --mem the job asked for
+    let want = match &facts.limit {
+        Some(l) if l.bytes() > size(basis).bytes() => l.clone(),
+        _ => size(basis),
+    };
     match facts.ceiling {
         Some(MemCeiling(c)) if own.is_some_and(|l| l >= c) || basis >= c => format!("{head}; the limit is the machine's cap of {}, so no larger --mem helps", gb(c)),
         Some(MemCeiling(c)) if want.bytes() > c => {
@@ -272,10 +276,13 @@ mod tests {
     }
 
     #[test]
-    fn a_cap_kill_is_sized_from_the_held_memory_not_the_page_cache() {
-        // the jobs cap was hit: the job never reached its 5G, so its 5 GB peak is no sign it needs more; 1.5 x 2.5 GB = 3.75 -> 4G
-        let f = KillFacts { held: Some(HeldBytes(5 * G / 2)), cap_hit: true, ..facts(5 * G, Some("5G"), 12 * G) };
-        assert_eq!(oom_hint(&f, &[]), "; peak 5.0 GB (2.5 GB held without page cache); rerun with --mem 4G, sized from the held memory; the jobs cap was hit, not this job's own limit");
+    fn a_cap_kill_never_advises_below_the_jobs_own_mem() {
+        // --mem 10G, the last sample saw 0.5 GB, the job was at 9.5 GB when the jobs cap killed it: 1.5 x 9.5 GB is over the cap
+        let f = KillFacts { held: Some(HeldBytes(G / 2)), cap_hit: true, ..facts(19 * G / 2, Some("10G"), 12 * G) };
+        assert_eq!(oom_hint(&f, &[]), "; peak 9.5 GB (only 0.5 GB held in the samples, so sized from the peak); the most a job can get here is 12.0 GB (--mem 12G); the jobs cap was hit, not this job's own limit");
+        // 1.5 x 5 GB = 7.5 GB is under the 11G the job asked for
+        let f = KillFacts { cap_hit: true, ..facts(5 * G, Some("11G"), 12 * G) };
+        assert_eq!(oom_hint(&f, &[]), "; peak 5.0 GB; rerun with --mem 11G; the jobs cap was hit, not this job's own limit");
     }
 
     #[test]
