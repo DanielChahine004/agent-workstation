@@ -18,6 +18,9 @@ const OUTPUT_MAX: u64 = 1_048_576;
 /// The paths [`post`] serves.
 pub const POSTS: [&str; 9] = ["/api/command/arm", "/api/command/delete-frozen", "/api/command/run", "/api/command/run-all", "/api/command/ran", "/api/command/start", "/api/command/wait-off", "/api/command/dismiss", "/api/command/job-dismiss"];
 
+/// The ended desk jobs the user dismissed, by id.
+pub(super) const HIDDEN_FILE: &str = "desk_jobs_dismissed.json";
+
 /// The job records [`list`] needs, of all there are: those a card may wait for, and the desk commands.
 pub fn list_jobs() -> PickCache {
     PickCache::new(|j| j.is_live() || j.contains(desk::KEY))
@@ -83,7 +86,7 @@ fn waiting_job(j: &JobRecord, named: &dyn Fn(&Value) -> Option<Value>) -> Value 
 
 /// The ended desk jobs the user dismissed from the view (the job records themselves stay).
 fn desk_hidden(store: &Store) -> Result<Vec<String>, CardError> {
-    let p = store.state.dir().join("desk_jobs_dismissed.json");
+    let p = store.state.dir().join(HIDDEN_FILE);
     match std::fs::read_to_string(&p) {
         Ok(t) => serde_json::from_str(&t).map_err(|e| CardError::new(500, format!("{} is not a list of job IDs: {e}", p.display()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
@@ -218,7 +221,7 @@ fn job_dismiss(app: &Arc<App>, store: &Store, id: &str) -> Result<Value, CardErr
     ids.retain(|i| app.ctx.state.job_path(i).exists());
     ids.push(id.to_string());
     let t = serde_json::to_string(&ids).expect("JSON serialises");
-    crate::core::state::write_atomic(&store.state.dir().join("desk_jobs_dismissed.json"), t.as_bytes(), crate::core::state::Mode::Default).map_err(|e| CardError::new(500, e.to_string()))?;
+    crate::core::state::write_atomic(&store.state.dir().join(HIDDEN_FILE), t.as_bytes(), crate::core::state::Mode::Default).map_err(|e| CardError::new(500, e.to_string()))?;
     Ok(json!({"id": id}))
 }
 

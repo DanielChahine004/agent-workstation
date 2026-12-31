@@ -127,7 +127,9 @@ fn commands(c: &mut Versions, app: &App, status: &Map<String, Value>, now: f64) 
     let names: Vec<Option<&Value>> = cards.iter().map(|r| agents.into_iter().flatten().find(|a| r["session"].is_string() && a["id"] == r["session"]).map(|a| &a["name"])).collect(); // fallback: no agent list means no card's session has a name, as in the route
     // whether a card's output is there to link to (`has_output`): one stat per kept card
     let outputs: Vec<bool> = cards.iter().map(|r| run::kept(&store.log(r["id"].as_str().unwrap_or(""))).is_file()).collect(); // fallback: a card without an id has no output file, as in the route
-    Ok(Some(hash(&(&cards, names, outputs))))
+    // the dismissed desk jobs: with none in view they change the answer only when the file cannot be read
+    let hidden = stamp(&app.ctx.state.dir().join(super::commands::HIDDEN_FILE))?;
+    Ok(Some(hash(&(&cards, names, hidden, outputs))))
 }
 
 /// Put the four versions into the status `v`.
