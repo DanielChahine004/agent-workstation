@@ -667,22 +667,96 @@ pub fn serve(mut ctx: Ctx, host: &str, port: u16) -> Res<i32> {
     Ok(0)
 }
 
-#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+#[cfg(test)]
+#[cfg(all(target_os = "linux", target_env = "gnu"))] // apart, so that tools/check_fallbacks.py sees test code
 mod tests {
-    /// Whether glibc gave this block its own mapping: the `IS_MMAPPED` bit of the chunk's size word, just before the block.
-    fn mapped(block: &[u8]) -> bool {
-        // SAFETY: a block of glibc's malloc (what a Vec of bytes holds) is preceded by its chunk's size word
-        unsafe { *block.as_ptr().cast::<usize>().sub(1) & 2 != 0 }
+    use std::hint::black_box;
+
+    /// Set in the child process that measures: `fix` calls the function under test first, `default` does not.
+    const PROBE: &str = "JOB_TEST_MALLOC_PROBE";
+
+    /// What glibc's allocator did in a fresh process, from `mallinfo2`.
+    struct Seen {
+        /// Bytes still held from the system after 8 MB in 64 kB blocks were allocated and freed: the arena's free tail.
+        kept: usize,
+        /// Whether a 3 MB block got its own mapping.
+        mapped: bool,
     }
 
-    /// Without the call, freeing the 8 MB block raises the threshold past 3 MB and the second block comes from an arena.
+    /// The child's side of [`probe`]; does nothing in an ordinary run.
     #[test]
-    fn a_big_block_stays_mapped_after_a_bigger_one_was_freed() {
-        super::fix_malloc_thresholds();
-        let first = std::hint::black_box(Vec::<u8>::with_capacity(8 << 20));
-        assert!(mapped(&first), "an 8 MB block has its own mapping");
-        drop(first);
-        let second = std::hint::black_box(Vec::<u8>::with_capacity(3 << 20));
-        assert!(mapped(&second), "a 3 MB block came from an arena: the threshold moved");
+    fn allocator_probe() {
+        let Ok(mode) = std::env::var(PROBE) else { return };
+        if mode == "fix" {
+            super::fix_malloc_thresholds();
+        }
+        // a thread of its own, as each connection has: its arena is not the main one
+        let line = std::thread::spawn(|| {
+            // glibc's defaults raise both thresholds when a mapped block is freed
+            drop(black_box(Vec::<u8>::with_capacity(8 << 20)));
+            // SAFETY (all three calls): mallinfo2 only reads the allocator's own counters
+            let before = unsafe { libc::mallinfo2() };
+            // before the small blocks: a request that fits an arena's free space is never mapped
+            let big = black_box(Vec::<u8>::with_capacity(3 << 20));
+            let mapped = unsafe { libc::mallinfo2() }.hblks > before.hblks;
+            drop(big);
+            let blocks: Vec<Vec<u8>> = (0..128).map(|_| black_box(Vec::with_capacity(64 << 10))).collect();
+            drop(blocks);
+            let after = unsafe { libc::mallinfo2() };
+            format!("PROBE kept={} mapped={mapped}", after.arena.saturating_sub(before.arena))
+        })
+        .join()
+        .expect("probe thread");
+        println!("{line}");
+    }
+
+    /// Runs [`allocator_probe`] alone in a new process (the thresholds are process-wide), with no allocator setting but `env`.
+    fn probe(mode: &str, env: &[(&str, &str)]) -> Seen {
+        let mut c = std::process::Command::new(std::env::current_exe().expect("the test binary"));
+        c.args(["--exact", "web::server::tests::allocator_probe", "--nocapture", "--test-threads=1"]).env(PROBE, mode);
+        for k in ["MALLOC_MMAP_THRESHOLD_", "MALLOC_TRIM_THRESHOLD_", "GLIBC_TUNABLES"] {
+            c.env_remove(k);
+        }
+        let out = c.envs(env.iter().copied()).output().expect("run the probe");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success(), "probe failed: {text}{}", String::from_utf8_lossy(&out.stderr));
+        let line = &text[text.find("PROBE kept=").unwrap_or_else(|| panic!("the probe did not run: {text}"))..];
+        let mut words = line.split_whitespace().skip(1).map(|w| w.split_once('=').expect("name=value").1);
+        Seen { kept: words.next().expect("kept").parse().expect("bytes"), mapped: words.next().expect("mapped") == "true" }
+    }
+
+    // The expected figures are mallopt(3)'s: a block from the mmap threshold up is mapped on its own; a free tail above the
+    // trim threshold is given back; both thresholds rise on freeing a mapped block unless one of them was set.
+
+    #[test]
+    fn without_the_call_the_free_tail_stays_and_a_3_mb_block_comes_from_an_arena() {
+        let s = probe("default", &[]);
+        assert!(s.kept >= 7 << 20, "glibc kept only {} bytes: these probes no longer tell the two apart", s.kept);
+        assert!(!s.mapped);
+    }
+
+    #[test]
+    fn with_the_call_the_free_tail_is_trimmed_and_a_3_mb_block_is_mapped() {
+        let s = probe("fix", &[]);
+        assert!(s.kept <= 2 << 20, "{} bytes kept", s.kept);
+        assert!(s.mapped, "a 3 MB block came from an arena: the threshold moved");
+    }
+
+    #[test]
+    fn a_trim_threshold_from_the_environment_wins() {
+        for env in [("MALLOC_TRIM_THRESHOLD_", "33554432")] {
+            let s = probe("fix", &[env]);
+            assert!(s.kept >= 7 << 20, "{env:?}: only {} bytes kept", s.kept);
+            assert!(s.mapped, "{env:?}: the mmap threshold is still fixed");
+        }
+    }
+
+    #[test]
+    fn an_mmap_threshold_from_the_environment_wins() {
+        for env in [("MALLOC_MMAP_THRESHOLD_", "33554432")] {
+            let s = probe("fix", &[env]);
+            assert!(!s.mapped, "{env:?}: a 3 MB block was mapped");
+            assert!(s.kept <= 2 << 20, "{env:?}: the trim threshold is still fixed, {} bytes kept", s.kept);
+        }
     }
 }
