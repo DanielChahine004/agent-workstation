@@ -428,6 +428,40 @@ fn a_fork_line_updates_within_its_own_releases_and_a_failed_check_is_an_error() 
     assert!(!cfg2.state_dir.join("versions_auto.json").exists());
 }
 
+/// A POSIX `TZ` value under which a five-minute boundary of the clock passed `ago` seconds ago, so an every-5-minutes timer is
+/// due now whatever the time of the run.
+fn tz_with_a_boundary_ago(ago: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let ahead = (ago + 300 - now % 300) % 300; // local time = UTC + ahead
+    format!("TST-0:{:02}:{:02}", ahead / 60, ahead % 60)
+}
+
+/// The restart after a switch starts a new dashboard before anybody has asked it for the page, and the update timer may be due at
+/// its first look (a five-minute boundary passed since the old dashboard stamped it). It must not switch again: the next switch
+/// the user asks for would be refused as "still being started".
+#[test]
+fn a_dashboard_that_has_just_started_does_not_update_by_itself() {
+    let m = Machine::new("justup");
+    let build = std::fs::read(lean_build().join("job")).unwrap();
+    m.publish(&[("v0.2.0", "2026-02-01", "in use", &build), ("v0.3.0", "2026-03-01", "newer", &script("v0.3.0", "1"))]);
+    m.dry_install();
+    let o = m.job(&["use", "v0.2.0", "--no-restart"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let in_use = std::fs::read_link(m.installed()).unwrap();
+    let state = m.home.join(".local/state/job");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("timers.json"), r#"{"update":{"last":1}}"#).unwrap();
+    let mut c = m.cmd(&m.installed(), &["serve", "--port", "0"]);
+    c.env("TZ", tz_with_a_boundary_ago(10)).env("JOB_BACKUPS", m.dir.join("backups")).stdout(Stdio::null()).stderr(Stdio::inherit());
+    let server = Server { child: c.spawn().unwrap(), port: 0 };
+    let json_of = |name: &str| std::fs::read_to_string(state.join(name)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    wait_until("the update timer to have run", 60, || json_of("timers.json").is_some_and(|t| t["update"]["last"].as_f64() > Some(1.0)));
+    drop(server); // before the restart a switch would start a second later
+    let auto = json_of("versions_auto.json").unwrap_or_default();
+    assert_eq!((auto["switched"].clone(), std::fs::read_link(m.installed()).unwrap()), (Value::Null, in_use));
+    assert!(!m.versions().join("pending.json").exists());
+}
+
 // ------------------------------------------------------------------------------------------------ the server
 
 struct Server {
