@@ -340,7 +340,9 @@ pub fn auto_timer(app: &Arc<App>) -> Result<String, String> {
     let (cfg, home) = setup(app).map_err(|o| String::from_utf8_lossy(&o.body).into_owned())?;
     let now = crate::core::when::now();
     let run = cv::running(&cfg, &home)?;
-    let r = auto_step(&cfg, &home, &run, now, app.idle_for(now), &cv::switch_release)?;
+    // a server that has just started (after a switch, say) cannot know that nobody is looking: it is idle only since its start
+    let idle = app.idle_for(now).min(now - app.started);
+    let r = auto_step(&cfg, &home, &run, now, idle, &cv::switch_release)?;
     if let Auto::Switched(tag) = &r {
         cv::restart_later(&cfg, &home)?;
         return Ok(format!("update: switched to {tag}; the services restart"));

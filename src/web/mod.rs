@@ -175,10 +175,9 @@ impl App {
         stale
     }
 
-    /// Seconds since anybody last asked for the page's status, or since this server started when nobody has since: a server
-    /// that has just started (after a switch, say) cannot know that nobody is looking, so it is not idle yet.
+    /// Seconds since anybody last asked for the page's status; a very large number when nobody has.
     pub fn idle_for(&self, now: f64) -> f64 {
-        now - self.viewed.lock().expect("viewed lock").max(self.started)
+        now - *self.viewed.lock().expect("viewed lock")
     }
 
     pub fn watched(&self, now: f64) -> bool {
