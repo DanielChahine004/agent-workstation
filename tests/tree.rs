@@ -69,7 +69,8 @@ fn good_trees_parse() {
 }
 
 /// The status parses every loop project's tree at each build, so a time must cost a match and not a pattern compiled anew:
-/// 4000 timed steps (8000 time fields) took many seconds when each compiled its own.
+/// 4000 timed steps (8000 time fields) took many seconds when each compiled its own. The limit is about 5 times the
+/// slowest of five debug runs on a 24-thread desktop (0.24 s), for a runner with 3 slow CPUs.
 #[test]
 fn a_long_tree_of_timed_steps_parses_fast() {
     let timed = |i: usize| child(json!({"id": format!("c{i}"), "written": "2026-01-02T03:04:05+11:00", "date": "2026-01-02"}));
@@ -79,7 +80,7 @@ fn a_long_tree_of_timed_steps_parses_fast() {
     let began = std::time::Instant::now();
     assert_eq!(tree::parse(&text).unwrap().steps.len(), 4001);
     let took = began.elapsed();
-    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    assert!(took < std::time::Duration::from_millis(1200), "{took:?}");
 }
 
 /// The shapes of `written` and `date`, one call after another (each shape is compiled once and shared).
