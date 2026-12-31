@@ -335,3 +335,54 @@ fn an_owed_build_is_dropped_when_no_reading_comes_within_10_s() {
     assert!(turn(2009.9));
     assert_eq!(app.status.builds(), 1);
 }
+
+#[test]
+fn an_early_request_while_watched_owes_no_build() {
+    let (_d, app) = app("early_watched");
+    assert_eq!(get(&app, "/api/status", None).code, 200);
+    assert_eq!(ask_as(&app, EARLY).code, 200);
+    // the kept build is younger than the build interval: the next reading waits for the watched rhythm, as without the request
+    app.set_latest(Ok(Arc::new(sample(55.0))));
+    assert!(!refreshed(&app));
+    assert_eq!(app.status.builds(), 1);
+}
+
+#[test]
+fn the_early_mark_without_not_a_viewer_is_an_ordinary_viewers_request() {
+    let (_d, app) = app("mark_alone");
+    assert_eq!(ask_as(&app, &["X-Early-Status"]).code, 200);
+    let now = job::core::when::now();
+    assert!(app.watched(now));
+    assert_eq!(app.pace(now), Pace::Watched);
+    app.set_latest(Ok(Arc::new(sample(55.0))));
+    assert!(!refreshed(&app));
+    assert_eq!(app.status.builds(), 1);
+}
+
+#[test]
+fn a_hundred_cores_and_early_requests_count_no_use_and_no_viewer_and_leave_one_build() {
+    let (_d, app) = app("hundred");
+    let now = job::core::when::now;
+    for i in 0..200 {
+        let (target, marks): (&str, &[&str]) = if i % 2 == 0 { ("/api/cores", &["X-Not-A-Viewer"]) } else { ("/api/status?slim=1", EARLY) };
+        let mut headers = vec![("Host".to_string(), "127.0.0.1:1".to_string())];
+        headers.extend(marks.iter().map(|h| (h.to_string(), "1".to_string())));
+        let req = Req { method: "GET".into(), target: target.into(), headers, content_length: None, body: vec![], peer: None };
+        // the counter sees each request as the server's socket loop hands it over
+        app.uses.request(&req, now());
+        assert_eq!(handle(&app, &req).code, 200, "{target}");
+    }
+    assert_eq!(app.uses.flush_due(now()), Ok(false), "a use was counted");
+    assert!(!app.watched(now()));
+    assert!(app.idle_for(now()) > 1e9, "{}", app.idle_for(now()));
+    app.set_latest(Ok(Arc::new(sample(55.0))));
+    let before = app.status.builds();
+    assert!(refreshed(&app));
+    // the refresher's ticks after that, over further readings, build nothing
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        app.set_latest(Ok(Arc::new(sample(66.0))));
+        assert!(!refreshed(&app));
+    }
+    assert_eq!(app.status.builds(), before + 1);
+}

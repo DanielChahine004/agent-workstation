@@ -185,10 +185,13 @@ impl App {
     }
 
     /// Note the offline copy's early status request (a page is being opened, maybe never shown): as [`App::cores_asked`], and
-    /// the refresher owes one build from the next reading. No viewer is marked.
+    /// the refresher owes one build from the next reading, unless someone watches (it then builds each second anyway). No
+    /// viewer is marked.
     pub fn early_status_asked(&self, now: f64) {
         // before the wake: the reading noted as old must not already be the one the wake brings
-        self.status.owe(self.latest(), now);
+        if !self.watched(now) {
+            self.status.owe(self.latest(), now);
+        }
         self.cores_asked(now);
     }
 
