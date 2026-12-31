@@ -252,7 +252,7 @@ impl Drop for Served {
 }
 
 #[test]
-fn a_burst_of_ls_on_an_unviewed_server_sleeps_at_most_once() {
+fn ten_ls_on_an_unviewed_server_take_its_reading() {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
     let two = Two::new("cores_burst");
@@ -263,7 +263,7 @@ fn a_burst_of_ls_on_an_unviewed_server_sleeps_at_most_once() {
     out.read_line(&mut first).unwrap();
     let port: u16 = first.trim().rsplit(':').next().unwrap().parse().unwrap_or_else(|e| panic!("no port in {first:?}: {e}"));
     two.port(port);
-    // 10 calls 1.7 s apart span three slow periods: a server that stayed slow would hand out readings of every age up to 5 s
+    // 10 calls 1.7 s apart span three slow periods, so the readings have every age up to 5 s, all within the 7.5 s limit
     let took: Vec<std::time::Duration> = (0..10)
         .map(|_| {
             std::thread::sleep(std::time::Duration::from_millis(1700));

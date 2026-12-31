@@ -76,7 +76,7 @@ pub static ROUTES: &[Route] = &[
     g("/icon-maskable-512.png", "asset", "App icon, 512 px, maskable.", "/icon-maskable-512.png"),
     g("/api/routes", "view", "This list: every route the dashboard serves.", "/api/routes"),
     g("/api/versions", "view", "The Versions page: releases with forks, the version in use, the update mode.", "/api/versions"),
-    gn("/api/cores", "The latest CPU reading, which `job ls` and `job top` on this PC take; asking makes the server read each second for 10 s.", "/api/cores"),
+    gn("/api/cores", "The latest CPU reading, which `job ls` and `job top` on this PC take.", "/api/cores"),
     g("/api/status", "view", "The whole dashboard state: jobs, sessions, machine, gauges, and `waiting`, everything that waits on the user.", "/api/status"),
     gq("/api/voice-question/next", "Wait for the next question held for voice: the status' held entries once one was asked after `after`, 204 after `wait` seconds (0 to 50).", &["wait", "after"], "/api/voice-question/next"),
     g("/api/apps", "view", "The Apps tab's tiles: link tiles, then folder apps.", "/api/apps"),

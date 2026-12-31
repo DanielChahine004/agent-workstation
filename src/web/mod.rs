@@ -2,7 +2,7 @@
 //! can press), `run` and `core`.
 //!
 //! One process: an HTTP pool answers from the latest sample; one sampler thread reads the machine and the jobs (every 0.5 s
-//! while someone watches, every second while `job ls` or `job top` ask or a page is being opened, every 5 s otherwise: `pace`). Built so far: the page and its files, `/api/status` (jobs, machine, history,
+//! while someone watches, every second for a while as a page is being opened, every 5 s otherwise: `pace`). Built so far: the page and its files, `/api/status` (jobs, machine, history,
 //! headline, `auto_held`, `bad_records`, the `have` and `shave` deltas), the job buttons, `/api/log/`, `/api/job-news`. The sampler
 //! thread also starts held jobs after an idle hour (`idle`), and the timer thread runs the nightly backup (`timers`, `backup`).
 
@@ -106,7 +106,7 @@ pub struct App {
     /// The job records `/api/commands` needs, kept from request to request.
     pub card_jobs: Mutex<crate::core::state::PickCache>,
     viewed: Mutex<f64>,
-    /// The last request for the sample's reading that is no viewer's.
+    /// The last early status request of a page being opened, which is no viewer's.
     interest: pace::Interest,
     wake: (Mutex<bool>, Condvar),
     /// The upstream watch: GitHub poll, bug ledger, experimental build, CI triage (stage 5, part E).
@@ -184,20 +184,17 @@ impl App {
         now - *self.viewed.lock().expect("viewed lock") < VIEWER_S
     }
 
-    /// Note the offline copy's early status request (a page is being opened, maybe never shown): as [`App::cores_asked`], and
-    /// the refresher owes one build from the next reading, unless someone watches (it then builds each second anyway). No
-    /// viewer is marked.
+    /// Note the offline copy's early status request (a page is being opened, maybe never shown): the sampler reads each second
+    /// for a while (`pace`), and the refresher owes one build from the next reading, unless someone watches (it then builds
+    /// each second anyway). No viewer is marked.
     pub fn early_status_asked(&self, now: f64) {
+        let watched = self.watched(now);
         // before the wake: the reading noted as old must not already be the one the wake brings
-        if !self.watched(now) {
+        if !watched {
             self.status.owe(self.latest(), now);
         }
-        self.cores_asked(now);
-    }
-
-    /// Note a command's request for the sample's reading; wakes a sampler on its slow sleep. No viewer is marked.
-    pub fn cores_asked(&self, now: f64) {
-        if self.interest.ask(now) && !self.watched(now) {
+        // wakes a sampler on its slow sleep
+        if self.interest.ask(now) && !watched {
             self.wake();
         }
     }

@@ -1,7 +1,6 @@
 //! How often the sampler reads: fast while someone views the page, each second while there has lately been interest in its
-//! next reading (`GET /api/cores`: `job ls`, `job top`; or the first status request of a page being opened), else slowly.
-//! Interest is not viewing: it leaves `App`'s viewer mark alone. Only an opening page is owed a status build for it
-//! (`status::Owed`).
+//! next reading (the first status request of a page being opened), else slowly. Interest is not viewing: it leaves `App`'s
+//! viewer mark alone. An opening page is also owed one status build (`status::Owed`).
 
 use std::sync::Mutex;
 
@@ -31,12 +30,12 @@ impl Pace {
     }
 }
 
-/// Until when the last question holds, in seconds since the epoch.
+/// Until when the last request holds, in seconds since the epoch.
 #[derive(Default)]
 pub struct Interest(Mutex<f64>);
 
 impl Interest {
-    /// Note a question; true if none was holding (a sleeping sampler should wake).
+    /// Note a request; true if none was holding (a sleeping sampler should wake).
     pub fn ask(&self, now: f64) -> bool {
         let mut until = self.0.lock().expect("interest lock");
         let lapsed = !holds(*until, now);
