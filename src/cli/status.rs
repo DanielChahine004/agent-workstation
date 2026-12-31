@@ -559,6 +559,11 @@ fn in_window<T>(gone: impl Fn() -> Duration, sleep: impl Fn(Duration), lead: Dur
     out
 }
 
+/// A scoped thread's result; its panic carries on in the caller as itself, so it reads as the same error as on one thread.
+fn joined<T>(h: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
+}
+
 /// Take two samples 0.6 s apart and work out what every job and the machine are doing right now.
 pub fn status(ctx: &Ctx) -> Res<Status> {
     status_with(ctx, &mut JobCache::new(), Some(&mut GpuCache::default()))
@@ -590,7 +595,7 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: Option<&mut GpuCache>) 
     let (list, reading) = std::thread::scope(|s| {
         let gpu = gpu.map(|g| s.spawn(move || g.read(when::now())));
         let list = in_window(|| first.at.elapsed(), std::thread::sleep, lead, || listing(ctx, be, false, cache));
-        (list, gpu.map(|h| h.join().expect("the GPU reading thread does not panic")))
+        (list, gpu.map(joined))
     });
     let cur = readings(be, list?)?;
     let dt = cur.at.duration_since(first.at).as_secs_f64().max(1e-3);
