@@ -699,3 +699,32 @@ fn page_and_offline_copy_ask_for_the_same_first_status() {
         assert!(first_status_request(&p, &w).is_err());
     }
 }
+
+/// Bullet lines of a changelog that another bullet repeats: the same text, or the same text with more added (an auto-merge of an
+/// edited line keeps both). Each is given once, by its 1-based line numbers.
+fn repeated_bullets(text: &str) -> Vec<(usize, usize)> {
+    let bullets: Vec<(usize, &str)> = text.lines().enumerate().map(|(n, l)| (n + 1, l.trim())).filter(|(_, l)| l.starts_with("- ")).collect();
+    let mut found = vec![];
+    for (i, (n, a)) in bullets.iter().enumerate() {
+        for (m, b) in &bullets[i + 1..] {
+            if a.starts_with(b) || b.starts_with(a) {
+                found.push((*n, *m));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_doubled_changelog_bullet_is_found() {
+    assert_eq!(repeated_bullets("- one thing.\n- another.\n  - one thing.\n"), vec![(1, 3)]);
+    assert_eq!(repeated_bullets("- one thing.\n- another.\n- one thing. And more.\n"), vec![(1, 3)]);
+    assert_eq!(repeated_bullets("- one thing.\n- one other thing.\n"), vec![]);
+}
+
+#[test]
+fn the_changelog_holds_no_bullet_twice() {
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("CHANGELOG.md")).unwrap();
+    let found = repeated_bullets(&text);
+    assert!(found.is_empty(), "CHANGELOG.md holds the same bullet twice, at these line pairs: {found:?}");
+}
