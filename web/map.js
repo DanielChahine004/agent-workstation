@@ -2479,10 +2479,13 @@
   det.addEventListener("click", (ev) => { const jb = ev.target.closest && ev.target.closest(".cl-job"); if (jb) openJob(jb.dataset.jid); });
   det.addEventListener("keydown", (ev) => { const jb = ev.target.closest && ev.target.closest(".cl-job"); if (jb && ev.target === jb && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); openJob(jb.dataset.jid); } });
 
-  // ---------- feed: the status snapshot (jobs) and the node sample, every POLL_MS while the Map is showing
+  // ---------- feed: the status snapshot (jobs) and the node sample. While the Map is showing the sample is fetched when the status
+  // names a new one (index.html `sideFeed`), and at least every ALIVE_S: each fetch keeps the server's sampler running (it stops
+  // 15 s after the last one).
+  const ALIVE_S = 10;
   let busy = false;
   async function poll() {
-    if (busy || sec.hidden || document.hidden) return;
+    if (busy || sec.hidden || document.hidden) return false;
     busy = true;
     try {
       const r = await fetch("/api/cluster/nodes", { cache: "no-store" });
@@ -2496,10 +2499,17 @@
     } catch (e) { fetchErr = true; }
     busy = false;
     draw();
+    return !fetchErr;
   }
   window.addEventListener("status", (ev) => { snap = ev.detail || snap; draw(); });
   window.addEventListener("vpnre", () => draw());   // the Reconnect button's place changed
   // no cluster configured: the first answer says so and the polling stops (a reload picks up a cluster added later)
-  const pollT = setInterval(() => { if (doc && Array.isArray(doc.cluster_nodes) && !doc.cluster_nodes.length) { clearInterval(pollT); return; } poll(); }, POLL_MS);
-  poll();
+  const none = () => doc && Array.isArray(doc.cluster_nodes) && !doc.cluster_nodes.length;
+  const feed = window.sideFeed("nodes_ver", ALIVE_S, () => !sec.hidden && !none(), poll);
+  const pollT = setInterval(() => {
+    if (none()) { clearInterval(pollT); return; }
+    feed.tick();
+    if (!sec.hidden && !document.hidden) draw();   // the sample's age (STALE_S) is looked at as often as before
+  }, POLL_MS);
+  feed.tick(true);
 })();
