@@ -95,6 +95,7 @@ async function store_(cache, key, res) {
 }
 // The page asks (before a reload for a new build): fetch the page and its scripts now, answer when stored.
 self.addEventListener("message", (e) => {
+  if (e.data && e.data.type === "no-first-status") return void early.delete(e.source.id);   // opened hidden: it asks when shown
   if (!e.data || e.data.type !== "refresh" || !e.ports[0]) return;
   e.waitUntil((async () => {
     try {
@@ -120,7 +121,7 @@ function askEarly(e) {
   const answer = fetch(FIRST_STATUS, { cache: "no-store", signal: AbortSignal.timeout(15000), headers: { "X-Not-A-Viewer": "1" } });
   early.set(id, answer);
   e.waitUntil(answer.then(() => {}, (err) => console.error("first status not fetched ahead", err)));
-  setTimeout(() => early.delete(id), 15000);   // a page that never asks (framed, hidden): the answer is dropped
+  setTimeout(() => early.delete(id), 15000);   // a page that never asks (closed, framed): the answer is dropped
 }
 self.addEventListener("fetch", (e) => {
   const r = e.request, u = new URL(r.url);

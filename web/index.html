@@ -19,7 +19,9 @@
   const build = document.querySelector('meta[name="build"]');
   if (build) document.head.appendChild(Object.assign(document.createElement("link"), { rel: "preload", as: "script", href: "/map.js?v=" + build.content }));
   if (!document.hidden)
-    try { window.__status0 = fetch("/api/status?slim=1", { cache: "no-store", signal: AbortSignal.timeout(15000) }); window.__status0.catch(() => {}); } catch (e) { /* the first pull asks */ } })();
+    try { window.__status0 = fetch("/api/status?slim=1", { cache: "no-store", signal: AbortSignal.timeout(15000) }); window.__status0.catch(() => {}); } catch (e) { /* the first pull asks */ }
+  // Opened hidden: the answer the offline copy asked for at the navigation would be old by the time the page is shown.
+  else navigator.serviceWorker?.controller?.postMessage({ type: "no-first-status" }); })();
 </script>
 <title>Workstation Jobs</title>
 <meta name="claude:viewport-fit-sides" content="cover">
