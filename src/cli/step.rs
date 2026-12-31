@@ -1,10 +1,11 @@
-//! `job step add|set|list|show`: a session's way to write its project's decision tree (`core/tree.rs`), and to survey every
+//! `job step add|set|list|show|sources`: a session's way to write its project's decision tree (`core/tree.rs`), and to survey every
 //! project's (`list --all`). `ok` and `reply` are the user's; this command never writes them.
 
 use crate::core::session::SessionId;
-use super::args::{parse, Parsed, Stop, STEP_ADD, STEP_LIST, STEP_SET, STEP_SHOW};
+use super::args::{parse, Parsed, Stop, STEP_ADD, STEP_LIST, STEP_SET, STEP_SHOW, STEP_SOURCES};
 use super::ctx::{Fail, Res};
 use super::help;
+use super::numtrail;
 use super::ctx::Ctx;
 use super::held::needs_ok;
 use super::register::main_checkout;
@@ -39,12 +40,13 @@ pub fn cmd_step(args: &[String]) -> Res<i32> {
         Some("set") => &STEP_SET,
         Some("list") => &STEP_LIST,
         Some("show") => &STEP_SHOW,
+        Some("sources") => &STEP_SOURCES,
         Some("-h" | "--help") => {
             print!("{}", help::help("step").expect("step has a help text"));
             return Ok(0);
         }
         _ => {
-            eprint!("{}\njob step: error: choose add, set, list or show\n", help::help("step").expect("step has a help text").split("\n\n").next().expect("a split has a first piece"));
+            eprint!("{}\njob step: error: choose add, set, list, show or sources\n", help::help("step").expect("step has a help text").split("\n\n").next().expect("a split has a first piece"));
             return Err(Fail::Code(2));
         }
     };
@@ -70,6 +72,7 @@ pub fn cmd_step(args: &[String]) -> Res<i32> {
         "step add" => add(&dir, &p),
         "step set" => set(&dir, &p),
         "step list" => list(&dir, &p),
+        "step sources" => sources(&dir, &p),
         _ => show(&dir, &p),
     }
 }
@@ -208,8 +211,11 @@ fn add(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     let (Some(id), Some(_)) = (p.val("id"), p.val("parent")) else { return Err(fail("add needs --id and --parent (the first step takes --parent none)")) };
     let mut o = Map::new();
     o.insert("id".into(), json!(id));
-    let (new, mut bad) = fields(p)?;
+    let (mut new, mut bad) = fields(p)?;
+    // before the tree's lock is taken: the resolver may run for seconds
+    let mut trail = numtrail::fill(dir, &mut new).map_err(fail)?;
     o.extend(new);
+    trail.keep(&mut o).map_err(fail)?;
     let given = take_notes(&mut o);
     if o.contains_key("wait") {
         set_filer(&mut o);
@@ -229,6 +235,7 @@ fn add(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
         would_write(&line);
     } else {
         println!("added {id}");
+        trail.report.iter().for_each(|l| println!("{l}"));
         name_the_commit(dir);
     }
     Ok(0)
@@ -315,6 +322,7 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
     if new.is_empty() && bad.is_empty() && !clear_wait && !clear_reply && !clear_after && !clear_revises {
         return Err(fail("nothing to change"));
     }
+    let mut trail = numtrail::fill(dir, &mut new).map_err(fail)?;
     let notes = take_notes(&mut new);
     let mut removed: Vec<&str> = vec![];
     let mut held_on: Vec<String> = vec![];
@@ -379,6 +387,7 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
             set_filer(o);
         }
         o.extend(new.clone());
+        trail.keep(o).map_err(TreeError::Refused)?;
         if new.contains_key("runs") {
             let found = Ctx::load().and_then(|ctx| records(&ctx)).map_err(|f| TreeError::Refused(super::ctx::describe(&f)))?;
             let runs = o.get_mut("runs").and_then(Value::as_array_mut).expect("--run makes a list");
@@ -417,6 +426,7 @@ fn set(dir: &std::path::Path, p: &Parsed) -> Res<i32> {
         println!("set {id}; removed {}", removed.join(", "));
     }
     held_on.iter().for_each(|k| println!("{k}"));
+    trail.report.iter().for_each(|l| println!("{l}"));
     name_the_commit(dir);
     Ok(0)
 }
@@ -743,6 +753,18 @@ fn list_all(p: &Parsed) -> Res<i32> {
         println!("no tree: {}; no Objective: {}", names(&survey.no_tree), names(&survey.no_objective));
     }
     Ok(i32::from(broken))
+}
+
+/// The stored sources of a step's numbers, one JSON list.
+fn sources(dir: &Path, p: &Parsed) -> Res<i32> {
+    if !p.flag("json") {
+        return Err(fail("sources is data only: give --json"));
+    }
+    let tree = tree::load(dir).map_err(fail)?;
+    let s = tree.step(p.id()).ok_or_else(|| fail(TreeError::NoStep(p.id().to_string())))?;
+    let listed = numtrail::sources(&s.obj).map_err(fail)?;
+    println!("{}", serde_json::to_string(&listed).map_err(fail)?);
+    Ok(0)
 }
 
 fn show(dir: &std::path::Path, p: &Parsed) -> Res<i32> {

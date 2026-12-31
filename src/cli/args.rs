@@ -151,6 +151,18 @@ pub static STEP_SHOW: Spec = Spec {
     remainder: false,
 };
 
+pub static STEP_SOURCES: Spec = Spec {
+    cmd: "step sources",
+    opts: &[
+        HELP,
+        o(&["--json"], "json", Kind::Flag),
+        o(&["--project"], "project", Kind::Value),
+    ],
+    pos: &["id"],
+    optional_pos: 0,
+    remainder: false,
+};
+
 pub static WAIT_ITEM_ADD: Spec = Spec {
     cmd: "wait-item add",
     opts: &[

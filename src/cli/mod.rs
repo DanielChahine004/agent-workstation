@@ -13,6 +13,7 @@ pub mod held;
 pub mod help;
 pub mod install;
 pub mod loops;
+pub mod numtrail;
 pub mod out;
 pub mod register;
 pub mod sealed;

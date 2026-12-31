@@ -1,7 +1,7 @@
 //! Subprocess helper: run a command, capture its output, give up after a time limit.
 
 use crate::core::{Error, Result};
-use std::io::Read;
+use std::io::{ErrorKind, Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -23,25 +23,34 @@ impl Out {
 /// Run `cmd`, wait at most `limit` (None = no limit). A command that cannot start, or that is still running at the limit
 /// (it is killed), is an error naming the command.
 pub fn run(cmd: &mut Command, limit: Option<Duration>) -> Result<Out> {
-    run_as(cmd, limit, false)
+    start(cmd, None, limit, false)
 }
 
 /// As [`run`], in a process group of its own that is killed whole at the limit: nothing the command started is left behind.
 pub fn run_group(cmd: &mut Command, limit: Duration) -> Result<Out> {
     use std::os::unix::process::CommandExt;
-    run_as(cmd.process_group(0), Some(limit), true)
+    start(cmd.process_group(0), None, Some(limit), true)
 }
 
-fn run_as(cmd: &mut Command, limit: Option<Duration>, group: bool) -> Result<Out> {
+/// `run`, with `input` on the command's stdin.
+pub fn run_with_input(cmd: &mut Command, input: Vec<u8>, limit: Option<Duration>) -> Result<Out> {
+    start(cmd, Some(input), limit, false)
+}
+
+fn start(cmd: &mut Command, input: Option<Vec<u8>>, limit: Option<Duration>, group: bool) -> Result<Out> {
     let what = format!("{:?}", cmd.get_program());
     let mut child = cmd
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| Error::Other(format!("cannot run {what}: {e}")))?;
     let mut so = child.stdout.take().expect("piped");
     let mut se = child.stderr.take().expect("piped");
+    let t_in = input.map(|bytes| {
+        let mut si = child.stdin.take().expect("piped");
+        std::thread::spawn(move || si.write_all(&bytes))
+    });
     let t_out = std::thread::spawn(move || {
         let mut b = Vec::new();
         so.read_to_end(&mut b).map(|_| b)
@@ -74,6 +83,13 @@ fn run_as(cmd: &mut Command, limit: Option<Duration>, group: bool) -> Result<Out
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    if let Some(t) = t_in {
+        match t.join().map_err(|_| Error::Other(format!("the writer of {what}'s stdin panicked")))? {
+            // a command that ends without reading all of it breaks the pipe; its output and exit code are what it answered
+            Err(e) if e.kind() != ErrorKind::BrokenPipe => return Err(Error::Other(format!("cannot write {what}'s stdin: {e}"))),
+            _ => {}
+        }
+    }
     let so = t_out.join().map_err(|_| Error::Other(format!("the reader of {what}'s stdout panicked")))?.map_err(|e| Error::Other(format!("cannot read {what}'s stdout: {e}")))?;
     let se = t_err.join().map_err(|_| Error::Other(format!("the reader of {what}'s stderr panicked")))?.map_err(|e| Error::Other(format!("cannot read {what}'s stderr: {e}")))?;
     Ok(Out {

@@ -36,7 +36,7 @@ pub fn help(cmd: &str) -> Option<&'static str> {
         "update" => include_str!("../../assets/help/update.txt"),
         "version" => include_str!("../../assets/help/version.txt"),
         "_restart" => include_str!("../../assets/help/_restart.txt"),
-        "step" | "step add" | "step set" | "step list" | "step show" => include_str!("../../assets/help/step.txt"),
+        "step" | "step add" | "step set" | "step list" | "step show" | "step sources" => include_str!("../../assets/help/step.txt"),
         "wait-item" | "wait-item add" | "wait-item set" | "wait-item done" => include_str!("../../assets/help/wait-item.txt"),
         "tell" => include_str!("../../assets/help/tell.txt"),
         "testproof" => include_str!("../../assets/help/testproof.txt"),
