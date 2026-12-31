@@ -5,7 +5,7 @@ their answer, not at every tick.
     side_smoke.py [--web DIR]
 
 The server is stub_server.py in this process, so it needs no `job` binary. Checked at 390 px:
-- the load fetches each route once;
+- the load fetches each route once, and with a status that is slow or fails, asks each within a second;
 - a version that changes, or changes and comes back, while a fetch of its route travels is fetched again;
 - a failed fetch is retried at the next tick, not after the fallback period;
 - a redraw after a fetch keeps what the user opened;
@@ -177,6 +177,24 @@ def main() -> None:
         want(not errors, f"no JavaScript error {errors}")
         pg.context.close()
         del lag["/api/status"]
+
+        # at load, a status that does not come in time, or fails: the routes are asked directly
+        for what, held, fail in (("slow status", 10.0, 0), ("failing status", 0.0, 1000)):
+            if held:
+                lag["/api/status"] = held
+            failing["/api/status"] = fail
+            pg = br.new_context(viewport={"width": 390, "height": 800}, service_workers="block").new_page()
+            asked: dict[str, float] = {}
+            pg.on("request", lambda r: asked.setdefault(urlsplit(r.url).path, time.monotonic()))
+            pg.goto(url, wait_until="commit")
+            pg.wait_for_timeout(4000)
+            for route in AT_REST:
+                after = asked.get(route, float("inf")) - asked["/"]
+                # a second of waiting, and the page's own load
+                want(after <= 1.6, f"{what} at load: {route} asked {after:.2f} s after the page (at most 1.6 s)")
+            pg.context.close()
+            lag.pop("/api/status", None)
+            failing["/api/status"] = 0
 
         stub_server.SIDE_VERS = None   # an older server
         pg, seen, errors = open_page()

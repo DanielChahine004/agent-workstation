@@ -4023,19 +4023,19 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   function failed(name) { const n = (misses.get(name) || 0) + 1; misses.set(name, n); return n >= FAILS_SHOWN; }
   function answered(name) { misses.delete(name); }
   // ---------- Side routes. The status names a version of each one's answer (`session_go_ver` ...): a route is fetched once at load (when the
-  // first status has named its version), then when that version changed, when `everyS` passed all the same (a version that missed a change),
+  // first status has named its version, or after SIDE_WAIT_MS without one), then when that version changed, when `everyS` passed all the same (a version that missed a change),
   // and once the page shows again. It is polled at every tick, as before versions, while there is no version (an older server, something
   // waiting on the route, the status not answering) and while the status is polled slowly (`sideMode`).
-  const sideFeeds = [], sideFrom = performance.now(), SIDE_WAIT_MS = 6000;   // no status by then: fetch without one
+  const sideFeeds = [], SIDE_WAIT_MS = 1000;   // no status by then: the load fetches without one
   let sideSt = null, sideHeard = false, sideSlow = false;
   function sideFeed(key, everyS, shown, load) {   // load: fetches and draws; false when it did not
     // `seq` counts the version's changes and `had` is the count the last fetch began under: a change seen in flight is not lost, even one
     // that went and came back
     const f = { key, ver: (sideSt && sideSt[key]) || null, seq: 0, had: -1, at: 0, busy: false };
-    f.tick = async () => {
+    f.tick = async (due) => {   // due: the load has waited long enough for the status
       const now = performance.now(), ver = sideSlow ? null : f.ver;
       if (ver !== null && f.busy && now - f.at < 15000) return;   // one at a time; a request that hangs is given up on
-      if (f.at === 0) { if (!sideHeard && now - sideFrom < SIDE_WAIT_MS) return; }
+      if (f.at === 0) { if (!sideHeard && !due) return; }
       else if (document.hidden || !shown() || (ver !== null && f.had === f.seq && now - f.at < everyS * 1000)) return;
       const seq = f.seq;
       f.busy = true; f.at = now;
@@ -4045,6 +4045,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     };
     sideFeeds.push(f);
     if (sideHeard) f.tick();
+    else setTimeout(() => { if (f.at === 0) f.tick(true); }, SIDE_WAIT_MS);
     return f;
   }
   function sideSay(st) {
