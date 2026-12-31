@@ -45,6 +45,10 @@ def main():
                     time.sleep(0.2)
             else:
                 raise SystemExit("offline_check: the server never answered")
+            # the worker under test is this checkout's: a binary built before a change of web/sw.js would test the old one
+            served = pg.evaluate("fetch('/sw.js', { cache: 'no-store' }).then((r) => r.text())")
+            if served != (HERE.parents[1] / "web" / "sw.js").read_text():
+                raise SystemExit("offline_check: the server's /sw.js is not this checkout's web/sw.js: build the job binary again")
             registered = pg.evaluate("navigator.serviceWorker.getRegistrations().then((r) => r.length)")
             kept = []
             for _ in range(60):   # the worker has stored the page and the Apps list
@@ -62,6 +66,8 @@ def main():
             try:
                 pg.goto(base + "/", timeout=15000)
                 report["page_opened"] = pg.title() != "" and pg.eval_on_selector("#sec-map", "e => e.children.length >= 0") is True
+                # the page asked for its status (through the worker, with no server) and says so
+                pg.wait_for_function("document.body.textContent.includes('Not answering')", timeout=30000)
                 report["tiles_offline"] = tiles(pg)
             except Exception as e:
                 report["page_opened"] = False
