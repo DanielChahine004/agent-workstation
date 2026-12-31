@@ -461,11 +461,12 @@ pub fn mem_submit_hint(rec: &JobRecord, jobs: &[JobRecord], rule: memcheck::Size
     let limit = memcheck::mem_limit(rec);
     let runs = memcheck::runs(rec, jobs);
     if let (Some(limit), false) = (limit, runs.is_empty()) {
-        if let (Some(peak), _) = memcheck::sized_by(memcheck::FallbackUse::Hint, &runs, ceiling, |n| n.bytes, |n| n.filter(|n| limit < *n)) {
+        if let (Some(peak), winner) = memcheck::sized_by(memcheck::FallbackUse::Hint, &runs, ceiling, |n| n.bytes, |n| n.filter(|n| limit < *n)) {
             let advised = suggest_within(peak, ceiling);
             // a cap just above --mem rounds down to no more than it: then there is no size to advise
+            let had = if winner.is_some_and(|w| w.source == memcheck::NeedSource::HeldPeak) { "held" } else { "peaked at" };
             let consider = match ceiling {
-                Some(memcheck::MemCeiling(c)) if peak > c => format!("; this job needs {}, so it can never fit under the {} cap", gb(peak), gb(c)),
+                Some(memcheck::MemCeiling(c)) if peak > c => format!("; this job {had} {}, so it can never fit under the {} cap", gb(peak), gb(c)),
                 _ if advised.bytes() > limit => format!("; consider --mem {}", advised.text()),
                 // fallback: a cap just above --mem leaves no size to advise
                 _ => String::new(),
@@ -480,7 +481,7 @@ pub fn mem_submit_hint(rec: &JobRecord, jobs: &[JobRecord], rule: memcheck::Size
             ));
         }
     }
-    if limit.is_none() && runs.is_empty() && memcheck::reservation_line(rec, jobs, rule).is_none() {
+    if limit.is_none() && runs.is_empty() && memcheck::reservation_line(rec, jobs, rule, ceiling).is_none() {
         let (guess, kind) = if rec.bool("gpu") == Some(true) { (memcheck::NEED_GPU_DEFAULT, " for a GPU job") } else { (memcheck::NEED_DEFAULT, "") };
         return Some(format!(
             "warning: no --mem and no earlier run of this command in this directory, so memory is only the {} default guess{kind}; if the job needs more, pass --mem (e.g. --mem {})",
@@ -1063,7 +1064,15 @@ mod tests {
     #[test]
     fn the_hint_says_a_held_need_above_the_cap_cannot_fit() {
         let hint = mem_submit_hint(&asks("1G"), &[ran(14 * G, 14 * G)], memcheck::SizeRule::History, Some(memcheck::MemCeiling(12 * G))).unwrap();
-        assert!(hint.contains("(14.0 GB, last 1 run)") && hint.ends_with("; this job needs 14.0 GB, so it can never fit under the 12.0 GB cap"), "{hint}");
+        assert!(hint.contains("(14.0 GB, last 1 run)") && hint.ends_with("; this job held 14.0 GB, so it can never fit under the 12.0 GB cap"), "{hint}");
         assert!(!hint.contains("consider --mem"), "{hint}");
+    }
+
+    #[test]
+    fn the_hint_says_peaked_at_for_a_cgroup_peak() {
+        // killed for memory, so sized by its cgroup peak, under a cap that is now smaller than that
+        let run = JobRecord::parse(r#"{"id":"o","state":"failed","cmd":"c","cwd":"/w","cause":"out of memory","held_peak":1073741824,"mem_peak":15032385536,"ended":5.0}"#).unwrap();
+        let hint = mem_submit_hint(&asks("1G"), &[run], memcheck::SizeRule::History, Some(memcheck::MemCeiling(12 * G))).unwrap();
+        assert!(hint.ends_with("; this job peaked at 14.0 GB, so it can never fit under the 12.0 GB cap"), "{hint}");
     }
 }

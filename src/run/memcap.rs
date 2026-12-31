@@ -148,7 +148,7 @@ pub fn set_cap(state: &State, be: &dyn Backend, id: &JobId, cap: &MemCap, admiss
     if rec.contains(MEM_RESERVE_KEY) {
         let n = memcheck::need(&rec, &jobs, rule, reading.ceiling()).0 .0;
         rec.set(MEM_RESERVE_KEY, n);
-        match memcheck::reservation_line(&rec, &jobs, rule) {
+        match memcheck::reservation_line(&rec, &jobs, rule, reading.ceiling()) {
             Some(l) => rec.set(MEM_RESERVE_WHY_KEY, l),
             None => {
                 rec.remove(MEM_RESERVE_WHY_KEY);

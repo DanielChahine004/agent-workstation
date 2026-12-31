@@ -222,13 +222,12 @@ fn history(rec: &JobRecord, jobs: &[JobRecord]) -> Option<(HeldBytes, usize)> {
 }
 
 /// The phrase saying what history sized a job at and why, or None when history does not size it.
-pub fn reservation_line(rec: &JobRecord, jobs: &[JobRecord], rule: SizeRule) -> Option<String> {
+pub fn reservation_line(rec: &JobRecord, jobs: &[JobRecord], rule: SizeRule, ceiling: Option<MemCeiling>) -> Option<String> {
     if rule == SizeRule::Today || rec.str("on").is_some_and(|o| !o.is_empty()) {
         return None;
     }
     history(rec, jobs)?;
-    // history sizes it (above), so no ceiling is read
-    let (Reservation(n), how) = need(rec, jobs, rule, None);
+    let (Reservation(n), how) = need(rec, jobs, rule, ceiling);
     // fallback: the words for a job with no --mem
     let limit = mem_limit(rec).map_or_else(|| "no --mem limit".to_string(), |l| format!("limit {}", gb(l)));
     Some(format!("reserves {} ({how}); {limit}", gb(n)))
@@ -325,7 +324,8 @@ pub fn stated_need(rec: &JobRecord, jobs: &[JobRecord], ceiling: Option<MemCeili
     StatedNeed(need(rec, jobs, SizeRule::Today, ceiling).0 .0)
 }
 
-/// `(reservation, how it was found)`: from what like runs held ([`SizeRule::History`], never above `--mem`); else `--mem`;
+/// `(reservation, how it was found)`: from what like runs held ([`SizeRule::History`], never above `--mem`, the margin alone
+/// never above `ceiling`); else `--mem`;
 /// else the largest peak of the last runs of the same command and directory; else the default for a GPU job or other job.
 pub fn need(rec: &JobRecord, jobs: &[JobRecord], rule: SizeRule, ceiling: Option<MemCeiling>) -> (Reservation, String) {
     let (n, how, _) = need_from(rec, jobs, rule, ceiling);
@@ -339,10 +339,20 @@ pub fn need_from(rec: &JobRecord, jobs: &[JobRecord], rule: SizeRule, ceiling: O
     }
     if let (SizeRule::History, Some((HeldBytes(peak), n))) = (rule, history(rec, jobs)) {
         let want = margined(peak);
-        // fallback: no --mem: nothing caps the estimate
-        let bytes = mem_limit(rec).map_or(want, |l| want.min(l));
-        let capped = if bytes < want { ", capped at --mem" } else { "" };
-        return (Reservation(bytes), format!("{HISTORY_MARGIN} x the largest of {n} past run{}{capped}", if n > 1 { "s" } else { "" }), ReserveSource::History);
+        let sized = estimate_of(MemNeed { bytes: peak, source: NeedSource::HeldPeak }, ceiling);
+        // fallback: no --mem: only the machine caps the margin
+        let bytes = mem_limit(rec).map_or(sized, |l| sized.min(l));
+        let runs = format!("{n} past run{}", if n > 1 { "s" } else { "" });
+        let how = if bytes == want {
+            format!("{HISTORY_MARGIN} x the largest of {runs}")
+        } else if mem_limit(rec) == Some(bytes) {
+            format!("{HISTORY_MARGIN} x the largest of {runs}, capped at --mem")
+        } else if ceiling.is_some_and(|MemCeiling(c)| bytes > c) {
+            format!("the largest held peak of {runs}")
+        } else {
+            format!("{HISTORY_MARGIN} x the largest of {runs}, capped at what the machine admits")
+        };
+        return (Reservation(bytes), how, ReserveSource::History);
     }
     if let Some(n) = mem_limit(rec) {
         return (Reservation(n), "--mem".into(), ReserveSource::MemLimit);
@@ -668,7 +678,7 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id
     let (bytes, how, source) = need_from(rec, &jobs, rule, ceiling);
     let need_v = (bytes, how);
     let stated = stated_need(rec, &jobs, ceiling);
-    let line = reservation_line(rec, &jobs, rule);
+    let line = reservation_line(rec, &jobs, rule, ceiling);
     if line.is_some() || rec.get(MEM_RESERVE_WHY_KEY).is_some() {
         state.update_job(id, |r| match &line {
             Some(l) => r.set(MEM_RESERVE_WHY_KEY, l.as_str()),
@@ -983,7 +993,7 @@ mod tests {
     fn the_switch_restores_todays_numbers_and_a_mem_over_the_cap_stays_refused() {
         let hist = [past(1, "done", "g", "/w", "fast.sh", GIB)];
         assert_eq!(need(&asks("g", "/w", "fast.sh", "6G"), &hist, SizeRule::Today, None), (Reservation(6 * GIB), "--mem".into()));
-        assert_eq!(reservation_line(&asks("g", "/w", "fast.sh", "6G"), &hist, SizeRule::Today), None);
+        assert_eq!(reservation_line(&asks("g", "/w", "fast.sh", "6G"), &hist, SizeRule::Today, None), None);
         let big = asks("g", "/w", "fast.sh", "16G");
         let n = need(&big, &hist, SizeRule::History, None);
         assert!(never(&reading_of(60 * GIB, 0, 12 * GIB), &big, &n).unwrap().contains("needs 16.0 GB (--mem)"));
@@ -993,7 +1003,7 @@ mod tests {
     fn the_reservation_line_and_the_waiting_text_say_the_same_figure() {
         let hist = [past(1, "done", "g", "/w", "fast.sh", 2 * GIB)];
         let me = asks("g", "/w", "fast.sh", "6.5G");
-        assert_eq!(reservation_line(&me, &hist, SizeRule::History).unwrap(), "reserves 2.5 GB (1.25 x the largest of 1 past run); limit 6.5 GB");
+        assert_eq!(reservation_line(&me, &hist, SizeRule::History, None).unwrap(), "reserves 2.5 GB (1.25 x the largest of 1 past run); limit 6.5 GB");
         let why = problem(&me, &reading_of(GIB, 0, 12 * GIB), &need(&me, &hist, SizeRule::History, None), 0).unwrap();
         assert!(why.contains("this job needs 2.5 GB (1.25 x the largest of 1 past run)"), "{why}");
     }
@@ -1123,5 +1133,22 @@ mod tests {
         // the margin alone never makes a run that fitted refused: 1.25 x 11 GB stops at the 12 GB cap
         let run = [past(1, "failed", "g", "/w", "fast.sh", 11 * GIB)];
         assert_eq!(need(&bare, &run, SizeRule::Today, Some(MemCeiling(12 * GIB))).0, Reservation(12 * GIB));
+    }
+
+    #[test]
+    fn the_history_margin_alone_never_refuses_a_job_that_fits() {
+        let bare = j(r#"{"id":"me","state":"starting","cmd":"g","cwd":"/w"}"#);
+        let cap = Some(MemCeiling(12 * GIB));
+        // 1.25 x the 10 GB a done run held is 12.5 GB, over the 12 GB cap
+        let run = [past(1, "done", "g", "/w", "fast.sh", 10 * GIB)];
+        let n = need(&bare, &run, SizeRule::History, cap);
+        assert_eq!(n.0, Reservation(12 * GIB));
+        assert_eq!(never(&reading_of(60 * GIB, 0, 12 * GIB), &bare, &n), None);
+        assert_eq!(reservation_line(&bare, &run, SizeRule::History, cap).unwrap(), "reserves 12.0 GB (1.25 x the largest of 1 past run, capped at what the machine admits); no --mem limit");
+        // 14 GB held is above the cap without any margin: refused, with that figure
+        let run = [past(1, "done", "g", "/w", "fast.sh", 14 * GIB)];
+        let n = need(&bare, &run, SizeRule::History, cap);
+        assert_eq!(n.0, Reservation(14 * GIB));
+        assert!(never(&reading_of(60 * GIB, 0, 12 * GIB), &bare, &n).unwrap().starts_with("this job needs 14.0 GB ("));
     }
 }
