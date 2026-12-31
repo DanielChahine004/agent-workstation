@@ -518,23 +518,22 @@ fn build_and_keep(app: &Arc<App>) -> Result<Arc<Built>, Out> {
     Ok(b)
 }
 
-/// Is the owed build due: a newer reading than the one the opening page was answered from? Settles the debt then, and drops
-/// one past its time.
-fn owed_due(app: &App, now: f64) -> bool {
+/// The reading the owed build is due from: a newer one than the opening page was answered from. Settles the debt then, and
+/// drops one past its time.
+fn owed_due(app: &App, now: f64) -> Option<Arc<Sample>> {
     let mut owed = app.status.owed.lock().expect("owed lock");
-    let Some(o) = owed.as_ref() else { return false };
+    let o = owed.as_ref()?;
     if !pace::holds(o.until, now) {
         *owed = None;
-        return false;
+        return None;
     }
     // a failed or missing sample is the request's to report
-    let Some(Ok(s)) = app.latest() else { return false };
+    let Some(Ok(s)) = app.latest() else { return None };
     if matches!(&o.had, Some(Ok(had)) if Arc::ptr_eq(had, &s)) {
-        return false;
+        return None;
     }
     *owed = None;
-    // a request may have built from it already
-    !app.status.built.lock().expect("status lock").as_ref().is_some_and(|b| Arc::ptr_eq(&b.sample, &s))
+    Some(s)
 }
 
 /// One turn of the refresher: build if a build is due at `now`, and say whether one was made. While someone watches, the kept
@@ -543,10 +542,15 @@ pub fn refresh_step(app: &Arc<App>, now: f64) -> Result<bool, Out> {
     // asked first: a watched turn must settle the debt too
     let owed = owed_due(app, now);
     // a failed or missing sample is the request's to report
-    if !owed && (!app.watched(now) || !matches!(app.latest(), Some(Ok(_))) || app.status.built.lock().expect("status lock").as_ref().is_some_and(|b| b.made.elapsed() < BUILD_S && !misses_an_act(app, b))) {
+    let renew = app.watched(now) && matches!(app.latest(), Some(Ok(_))) && !app.status.built.lock().expect("status lock").as_ref().is_some_and(|b| b.made.elapsed() < BUILD_S && !misses_an_act(app, b));
+    if !renew && owed.is_none() {
         return Ok(false);
     }
     let _one = app.status.building.lock().expect("status build lock");
+    // a request may have built from the owed reading, also while this turn waited for it
+    if !renew && owed.is_some_and(|s| app.status.built.lock().expect("status lock").as_ref().is_some_and(|b| Arc::ptr_eq(&b.sample, &s))) {
+        return Ok(false);
+    }
     build_and_keep(app).map(|_| true)
 }
 
@@ -799,6 +803,35 @@ fn replace_once(body: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_owed_build_behind_a_request_building_from_its_reading_is_skipped() {
+        let dir = crate::core::testutil::scratch("status_owed_race");
+        let home = dir.display().to_string();
+        let cfg = format!("state_dir = \"{home}/state\"\naway_file = \"{home}/away-mode.md\"\naway_log = \"{home}/away-log.md\"\nroster = \"{home}/roster.md\"\nproject_roots = [\"{home}/code\"]\n");
+        let cfg = crate::core::config::Config::parse(Some(&cfg), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
+        let app = Arc::new(App::new(crate::cli::ctx::Ctx::with_config(cfg, dir.to_path_buf())));
+        app.docs.load().unwrap();
+        let sample = |cpu: f64| {
+            let v = json!({"t": 1000.0, "jobs": [], "history": [], "machine": {"cpu_busy": cpu}, "headline": {"needs_you": 0, "working": 0}});
+            Arc::new(Sample { v: v.as_object().unwrap().clone(), t: 1000.0, rates: Default::default(), decision: crate::web::idle::Decision { block: json!({}), start: None, end_rush: false } })
+        };
+        app.set_latest(Ok(sample(10.0)));
+        let now = when::now();
+        app.early_status_asked(now);
+        app.set_latest(Ok(sample(55.0)));
+        // the request holds the build lock while the refresher's turn starts, and builds from the new reading
+        let request = app.status.building.lock().expect("status build lock");
+        let turn = {
+            let app = app.clone();
+            std::thread::spawn(move || matches!(refresh_step(&app, now), Ok(false)))
+        };
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(build_and_keep(&app).is_ok());
+        drop(request);
+        assert!(turn.join().expect("the turn ran"), "built a second time from the same reading");
+        assert_eq!(app.status.builds(), 1);
+    }
 
     #[test]
     fn a_build_from_before_an_act_gives_way_to_the_first_reading_after_it() {
