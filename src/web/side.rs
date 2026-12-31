@@ -74,18 +74,20 @@ fn session_go(c: &mut Versions, app: &App, now: f64) -> Result<Option<String>, S
     let records = c.sessions.get(&store.file(), now, || store.load().map_err(|e| e.msg))?;
     // the version the route names comes from the file names and modes in this folder: a `chmod` shows in a file's own ctime
     let dir = &app.go_paths.cli_dir;
-    let mut cli: Vec<(String, Option<Stamp>)> = vec![];
-    match std::fs::read_dir(dir) {
+    // None: no such folder, which the answer words otherwise than an empty one
+    let cli: Option<Vec<(String, Option<Stamp>)>> = match std::fs::read_dir(dir) {
         Ok(rd) => {
+            let mut cli = vec![];
             for e in rd {
                 let e = e.map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
                 cli.push((e.file_name().to_string_lossy().into_owned(), stamp(&e.path())?));
             }
+            cli.sort_by(|a: &(String, Option<Stamp>), b| a.0.cmp(&b.0));
+            Some(cli)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("cannot list {}: {e}", dir.display())),
-    }
-    cli.sort_by(|a, b| a.0.cmp(&b.0));
+    };
     Ok(Some(hash(&(gocard::Store::sweep(records, now).0, cli, &app.go_paths.new_dir))))
 }
 
