@@ -36,6 +36,32 @@ const WRITE_S: u64 = 30;
 const LINE_MAX: usize = 65536;
 const HEADERS_MAX: usize = 100;
 
+/// glibc's mmap threshold (allocations from this size up are mapped on their own and unmapped when freed) and trim threshold (the
+/// free tail an arena may keep), fixed. Left alone, glibc raises the first to the largest mapped block it has freed (here 4 MB) and
+/// the second to twice that, and every connection has its own thread and arena, whose free tail `malloc_trim` does not return.
+/// Measured under 48 connections: 56 arenas holding 270 MB by default, 52 MB at 1 MB, with `/api/status` p95 within noise of the
+/// default; 128 kB saved little more and was about 10% slower.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const MALLOC_THRESHOLD: libc::c_int = 1 << 20;
+
+/// Fixes both thresholds at [`MALLOC_THRESHOLD`]. `MALLOC_MMAP_THRESHOLD_` or `MALLOC_TRIM_THRESHOLD_` in the environment wins.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn fix_malloc_thresholds() {
+    for (param, name, env) in [(libc::M_MMAP_THRESHOLD, "M_MMAP_THRESHOLD", "MALLOC_MMAP_THRESHOLD_"), (libc::M_TRIM_THRESHOLD, "M_TRIM_THRESHOLD", "MALLOC_TRIM_THRESHOLD_")] {
+        if std::env::var_os(env).is_some() {
+            continue;
+        }
+        // SAFETY: mallopt sets one limit of the allocator; no pointer is passed
+        if unsafe { libc::mallopt(param, MALLOC_THRESHOLD) } != 1 {
+            crate::core::fallback::used("allocator thresholds", format!("mallopt({name}) was refused"), "glibc's own moving threshold");
+        }
+    }
+}
+
+/// Only glibc has these thresholds (the released Linux binaries use musl).
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn fix_malloc_thresholds() {}
+
 /// A socket whose every read waits at most until the deadline (or, with none set, the idle time).
 struct Timed {
     s: TcpStream,
@@ -553,6 +579,7 @@ fn timers_loop(timers: Timers, app: Arc<App>) {
 
 /// `job serve`: bind, take the first sample (a failure stops the start), then answer until killed.
 pub fn serve(mut ctx: Ctx, host: &str, port: u16) -> Res<i32> {
+    fix_malloc_thresholds();
     // a test server run with the account's own home would read the real projects, sessions and add-on apps in the background
     if ctx.test_units && testrun::account_home().map_err(|e| Fail::Msg(format!("job serve: {e}")))? == ctx.home {
         let scratch = ctx.state.dir().join("test-home");
@@ -638,4 +665,24 @@ pub fn serve(mut ctx: Ctx, host: &str, port: u16) -> Res<i32> {
     }
     sampler_loop(app, sampler);
     Ok(0)
+}
+
+#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+mod tests {
+    /// Whether glibc gave this block its own mapping: the `IS_MMAPPED` bit of the chunk's size word, just before the block.
+    fn mapped(block: &[u8]) -> bool {
+        // SAFETY: a block of glibc's malloc (what a Vec of bytes holds) is preceded by its chunk's size word
+        unsafe { *block.as_ptr().cast::<usize>().sub(1) & 2 != 0 }
+    }
+
+    /// Without the call, freeing the 8 MB block raises the threshold past 3 MB and the second block comes from an arena.
+    #[test]
+    fn a_big_block_stays_mapped_after_a_bigger_one_was_freed() {
+        super::fix_malloc_thresholds();
+        let first = std::hint::black_box(Vec::<u8>::with_capacity(8 << 20));
+        assert!(mapped(&first), "an 8 MB block has its own mapping");
+        drop(first);
+        let second = std::hint::black_box(Vec::<u8>::with_capacity(3 << 20));
+        assert!(mapped(&second), "a 3 MB block came from an arena: the threshold moved");
+    }
 }
