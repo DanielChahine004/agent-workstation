@@ -117,6 +117,168 @@ fn ls_starts_no_nvidia_smi_and_top_starts_one() {
     assert_eq!(readings(), 1);
 }
 
+// ---------------------------------------------------------------- CORES from the dashboard server's last reading
+
+/// A stand-in dashboard: `answer` is the body of every `200` (None: it accepts and never answers). Returns its port and the
+/// request heads it got.
+fn fake_dashboard(answer: Option<String>) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for s in listener.incoming() {
+            let mut s = s.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            log.lock().unwrap().push(text(&buf[..n]));
+            match &answer {
+                Some(body) => write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap(),
+                None => held.push(s),
+            }
+        }
+    });
+    (port, seen)
+}
+
+/// The state folder's name on the wire: the SHA-1 of its canonical path.
+fn state_id(fx: &Fx) -> String {
+    let dir = std::fs::canonicalize(&fx.state).unwrap();
+    job::web::assets::sha1_hex(&[dir.as_os_str().as_encoded_bytes()])
+}
+
+/// A reading that gives job `id` 3.7 cores, the machine 42 % and one process outside any job 2.5 cores.
+fn reading(state: &str, age_ms: u64, id: &str) -> String {
+    serde_json::json!({"state": state, "age_ms": age_ms, "rates": {
+        "jobs": {id: {"cpu_now": 370, "runnable": null, "oversub": false, "io_read": null, "io_write": null}},
+        "unmanaged": [{"pid": 4242, "cpu_now": 250, "rss": 1024, "project": "fakeproj", "cmd": "a fake"}],
+        "cpu_busy": 42.0}})
+    .to_string()
+}
+
+/// Two running jobs that use no CPU, with the server's reading allowed.
+struct Two {
+    fx: Fx,
+    known: String,
+    newer: String,
+}
+
+impl Two {
+    fn new(name: &str) -> Two {
+        let mut fx = Fx::new(name, &[("JOB_BACKEND", "posix"), ("JOB_CORES_LOCAL", "0")]);
+        let ids: Vec<String> = (0..2).map(|_| fx.run(&["--threads", "1"], &["sleep", "60"]).1).collect();
+        // no dashboard listens yet: the config names a port nothing holds
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let t = Two { fx, known: ids[0].clone(), newer: ids[1].clone() };
+        t.port(free);
+        for _ in 0..60 {
+            if text(&t.fx.job(&["ls"]).stdout).matches(" running ").count() == 2 {
+                return t;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        panic!("the two jobs did not start: {}", text(&t.fx.job(&["ls"]).stdout));
+    }
+
+    fn port(&self, port: u16) {
+        std::fs::write(self.fx.state.parent().unwrap().join("config.toml"), format!("mem_cap = \"12G\"\nport = {port}\n")).unwrap();
+    }
+
+    /// `job ls`: its output, stderr and the shortest wall time of three runs.
+    fn ls(&self) -> (String, String, std::time::Duration) {
+        let mut best: Option<(String, String, std::time::Duration)> = None;
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let o = self.fx.job(&["ls"]);
+            let took = t.elapsed();
+            assert!(o.status.success(), "{}", text(&o.stderr));
+            if best.as_ref().is_none_or(|b| took < b.2) {
+                best = Some((text(&o.stdout), text(&o.stderr), took));
+            }
+        }
+        best.unwrap()
+    }
+}
+
+/// The CORES cell of job `id`: the column after TIME, itself after the state.
+fn cores(out: &str, id: &str) -> String {
+    let line = out.lines().find(|l| l.starts_with(id)).unwrap_or_else(|| panic!("{id} not listed: {out}"));
+    line.split_once(" running ").unwrap().1.split_whitespace().nth(1).unwrap().to_string()
+}
+
+const WINDOW: std::time::Duration = std::time::Duration::from_millis(600);
+
+#[test]
+fn ls_and_top_print_a_fresh_server_reading_without_sleeping() {
+    let two = Two::new("cores_fresh");
+    let (port, seen) = fake_dashboard(Some(reading(&state_id(&two.fx), 2900, &two.known)));
+    two.port(port);
+    let (out, err, took) = two.ls();
+    assert_eq!(cores(&out, &two.known), "3.7", "{out}");
+    // a job the reading has not seen shows what a job with no second reading shows
+    assert_eq!(cores(&out, &two.newer), "-", "{out}");
+    assert!(out.contains("unmanaged heavy processes (not under `job`): fakeproj pid 4242 2.5 cores"), "{out}");
+    assert_eq!(err, "");
+    assert!(took < std::time::Duration::from_millis(300), "{took:?}");
+    let head = seen.lock().unwrap()[0].clone();
+    assert!(head.starts_with("GET /api/cores HTTP/1.1\r\n") && head.contains("X-Not-A-Viewer: 1\r\n"), "{head}");
+    let top = text(&two.fx.job(&["top"]).stdout);
+    assert!(top.starts_with("CPU 42% of "), "{top}");
+    assert_eq!(cores(&top, &two.known), "3.7", "{top}");
+}
+
+#[test]
+fn ls_takes_its_own_readings_when_the_servers_is_of_no_use() {
+    let two = Two::new("cores_unused");
+    let mine = state_id(&two.fx);
+    // older than 3 s, and a dashboard of another state folder: both quiet, both measured
+    for body in [reading(&mine, 3001, &two.known), reading("0000", 0, &two.known)] {
+        let (port, seen) = fake_dashboard(Some(body));
+        two.port(port);
+        let (out, err, took) = two.ls();
+        assert_eq!((cores(&out, &two.known).as_str(), err.as_str()), ("0.0", ""), "{out}");
+        assert!(took >= WINDOW, "{took:?}");
+        assert!(!seen.lock().unwrap().is_empty());
+    }
+    // an answer that cannot be read is named
+    let (port, _) = fake_dashboard(Some("{\"state\": 1}".into()));
+    two.port(port);
+    let (out, err, _) = two.ls();
+    assert_eq!(cores(&out, &two.known), "0.0", "{out}");
+    assert_eq!(err.matches("job: fallback #1 (dashboard CPU reading): ").count(), 1, "{err}");
+}
+
+#[test]
+fn a_hung_dashboard_costs_ls_no_more_than_the_timeout_and_is_counted_once() {
+    let two = Two::new("cores_hung");
+    // nothing listens: today's path, and nothing said
+    let (out, err, none) = two.ls();
+    assert_eq!((cores(&out, &two.known).as_str(), err.as_str()), ("0.0", ""), "{out}");
+    assert!(none >= WINDOW, "{none:?}");
+    let (port, seen) = fake_dashboard(None);
+    two.port(port);
+    let (out, err, hung) = two.ls();
+    assert_eq!(cores(&out, &two.known), "0.0", "{out}");
+    assert_eq!(err, "job: fallback #1 (dashboard CPU reading): no answer within 150 ms; using two readings 0.6 s apart\n");
+    assert!(!seen.lock().unwrap().is_empty());
+    // the 150 ms timeout, and as much again for a busy machine
+    assert!(hung < none + std::time::Duration::from_millis(300), "{hung:?} against {none:?}");
+}
+
+#[test]
+fn the_switch_keeps_ls_from_asking_the_dashboard() {
+    let two = Two::new("cores_switch");
+    let (port, seen) = fake_dashboard(Some(reading(&state_id(&two.fx), 0, &two.known)));
+    two.port(port);
+    let o = two.fx.cmd(&["ls"]).env("JOB_CORES_LOCAL", "1").output().unwrap();
+    assert_eq!(cores(&text(&o.stdout), &two.known), "0.0");
+    assert!(seen.lock().unwrap().is_empty());
+    let o = two.fx.cmd(&["ls"]).env("JOB_CORES_LOCAL", "yes").output().unwrap();
+    assert!(!o.status.success() && text(&o.stderr).contains("JOB_CORES_LOCAL"), "{}", text(&o.stderr));
+}
+
 #[test]
 fn forced_posix_runs_waits_shows_and_lists() {
     let mut fx = Fx::new("forced", &[("JOB_BACKEND", "posix")]);

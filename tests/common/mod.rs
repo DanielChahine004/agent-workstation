@@ -149,6 +149,8 @@ fn without_the_callers_settings(program: &str) -> Command {
     }
     // a result must not depend on how full this machine's disks are; the disk floor's own tests set it again
     c.env("JOB_DISK_FLOOR", "0").env("JOB_DISK_WARN", "0");
+    // no test asks a dashboard of this machine for its CPU reading; the tests of that path set it to 0
+    c.env("JOB_CORES_LOCAL", "1");
     c
 }
 

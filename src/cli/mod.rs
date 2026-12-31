@@ -5,6 +5,7 @@ pub mod away;
 pub mod args;
 pub mod cluster;
 pub mod commands;
+pub mod cores;
 pub mod ctx;
 pub mod evidence;
 pub mod facts;

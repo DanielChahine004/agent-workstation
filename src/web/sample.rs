@@ -5,6 +5,7 @@ use super::idle::{Decision, IdleRunner, Load};
 use super::labels::{headline, held_chips, last_log_line};
 use crate::agents::scan::Agents;
 use crate::agents::status::job_owner_now;
+use crate::cli::cores::Rates;
 use crate::cli::ctx::{Ctx, Res};
 use crate::cli::held::{auto_held_get, disk_getter};
 use crate::cli::status::{warn_note, status_with, to_json, GpuCache, Status};
@@ -50,6 +51,8 @@ pub struct Sample {
     /// The whole status object (no per-request parts).
     pub v: Map<String, Value>,
     pub t: f64,
+    /// The sample's CPU rates, for `GET /api/cores` (`job ls`, `job top`).
+    pub rates: Rates,
     pub decision: Decision,
 }
 
@@ -277,7 +280,7 @@ impl Sampler {
         if let Some(vpn) = &self.vpn {
             v.insert("vpn".into(), vpn.status(now)); // not in Python's status: present only with `[vpn]` in the config
         }
-        Ok(Sample { v, t: now, decision })
+        Ok(Sample { v, t: now, rates: std::mem::take(&mut st.rates), decision })
     }
 }
 
@@ -297,6 +300,7 @@ mod tests {
             unmanaged: vec![],
             bad_records: 0,
             bad_files: vec![],
+            rates: Default::default(),
         }
     }
 

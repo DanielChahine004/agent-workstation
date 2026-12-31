@@ -1315,7 +1315,7 @@ mod tests {
         let v = json!({"history": [{"t": 1.0}, {"t": 2.0}], "machine": {"disks": null}, "jobs": jobs, "agents": agents, "waiting": [], "away": {"on": false}, "vpn": vpn, "questions": {"open": []}});
         let v = v.as_object().expect("an object").clone();
         let decision = crate::web::idle::Decision { block: Value::Null, start: None, end_rush: false };
-        finish(cache, v, "abc".into(), Arc::new(Sample { v: Map::new(), t: 0.0, decision }), 0)
+        finish(cache, v, "abc".into(), Arc::new(Sample { v: Map::new(), t: 0.0, rates: Default::default(), decision }), 0)
     }
 
     fn asked(built: &Built, cache: &StatusCache, query: &str) -> String {
@@ -1382,7 +1382,7 @@ mod tests {
             let vpn = json!({"state": "unknown", "up_s": null, "reason": format!("no reading for {age} s"), "read_t": 1000.0});
             let v = json!({"jobs": [], "away": 1, "vpn": vpn}).as_object().expect("an object").clone();
             let decision = crate::web::idle::Decision { block: Value::Null, start: None, end_rush: false };
-            finish(&cache, v, "abc".into(), Arc::new(Sample { v: Map::new(), t: 0.0, decision }), 0)
+            finish(&cache, v, "abc".into(), Arc::new(Sample { v: Map::new(), t: 0.0, rates: Default::default(), decision }), 0)
         };
         let (a, b) = (at(200), at(201));
         for query in ["", "vpnslow=1"] {

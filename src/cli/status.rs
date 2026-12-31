@@ -1,6 +1,7 @@
 //! The one-shot status the CLI prints (`ls`, `top`, `json`): job records with live readings, the machine, the projects.
 //! Python's `Sampler().status()` (job.py:12448-12900), without the agents scan (stage 4) and the disk reading.
 
+use super::cores::{self, CorePct, JobRates, Rates};
 use super::ctx::{Ctx, Res};
 use super::held::{dead_dep, disk_getter};
 use super::text::{fail_kind, job_name, show_on};
@@ -14,7 +15,7 @@ use crate::run::proc;
 use crate::run::platform;
 use regex::Regex;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -372,7 +373,7 @@ pub struct ProjectRow {
     pub unmanaged_cpu: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Unmanaged {
     pub pid: u32,
     pub cpu_now: i64,
@@ -393,6 +394,8 @@ pub struct Status {
     pub bad_records: usize,
     /// `(file name, cause)` of each unreadable record file.
     pub bad_files: Vec<(String, String)>,
+    /// What the two readings gave, for the server to hand on (`cores`).
+    pub rates: Rates,
 }
 
 struct Take {
@@ -572,75 +575,130 @@ pub fn status(ctx: &Ctx) -> Res<Status> {
     status_with(ctx, &mut JobCache::new(), Some(&mut GpuCache::default()))
 }
 
-/// [`status`] for a listing that shows no GPU figure (`job ls`): `nvidia-smi` (0.2 s under WSL) is not run.
-pub fn status_without_gpu(ctx: &Ctx) -> Res<Status> {
-    status_with(ctx, &mut JobCache::new(), None)
+/// The status `job ls` prints: with the server's rates where it has fresh ones, and no GPU figure, so `nvidia-smi`
+/// (0.2 s under WSL) is not run.
+pub fn status_for_listing(ctx: &Ctx) -> Res<Status> {
+    sampled(ctx, &mut JobCache::new(), None, cores::allowed()?)
+}
+
+/// The status `job top` prints: as [`status_for_listing`], with the GPU read here.
+pub fn status_for_top(ctx: &Ctx) -> Res<Status> {
+    sampled(ctx, &mut JobCache::new(), Some(&mut GpuCache::default()), cores::allowed()?)
 }
 
 /// [`status`] with a job cache that outlives the call: the server keeps one, so a record caught half-written between two samples
 /// is shown from its last good copy, and the GPU's last good reading outlasts a slow `nvidia-smi`.
-/// Without a `gpu` cache the GPU is not read, and the machine's `gpu_error` says so.
 pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: Option<&mut GpuCache>) -> Res<Status> {
+    sampled(ctx, cache, gpu, false)
+}
+
+/// The readings of one status, and its rates from the server (`ask`) or from a second reading 0.6 s later.
+/// Without a `gpu` cache the GPU is not read, and the machine's `gpu_error` says so.
+fn sampled(ctx: &Ctx, cache: &mut JobCache, gpu: Option<&mut GpuCache>, ask: bool) -> Res<Status> {
     let be = ctx.be()?;
-    // the preview server marks no job lost: it writes nothing
-    let began = Instant::now();
-    let list = listing(ctx, be, !crate::core::state::is_shadow(), cache)?;
-    // the second listing reads no more than this one did, so it is started this long before the window ends
-    let lead = began.elapsed();
-    let first = readings(be, list)?;
-    let mut runs: HashMap<String, Vec<f64>> = HashMap::new();
-    for (id, s) in &first.cg {
-        if let Some(r) = s.runnable {
-            runs.insert(id.clone(), vec![r as f64]);
+    let (cur, rates, reading) = std::thread::scope(|s| -> Res<(Take, Rates, Option<GpuReading>)> {
+        let asked = ask.then(|| cores::ask(ctx));
+        // a command that asks the server may have no window, so its `nvidia-smi` starts at once
+        let (late, early) = match gpu {
+            Some(g) if ask => (None, Some(s.spawn(move || g.read(when::now())))),
+            g => (g, None),
+        };
+        // the preview server marks no job lost: it writes nothing
+        let began = Instant::now();
+        let list = listing(ctx, be, !crate::core::state::is_shadow(), cache)?;
+        // the second listing reads no more than this one did, so it is started this long before the window ends
+        let lead = began.elapsed();
+        // taken before the server's answer is waited for, so that a late answer costs the window nothing
+        let first = readings(be, list)?;
+        if let Some(rates) = asked.and_then(|a| a.wait(ctx.state.dir())) {
+            return Ok((first, rates, early.map(joined)));
+        }
+        // the second listing and `nvidia-smi` run while the window passes, not before or after it
+        let late = late.map(|g| s.spawn(move || g.read(when::now())));
+        let list = in_window(|| first.at.elapsed(), std::thread::sleep, lead, || listing(ctx, be, false, cache));
+        let cur = readings(be, list?)?;
+        let rates = measure(ctx, &first, &cur)?;
+        Ok((cur, rates, early.or(late).map(joined)))
+    })?;
+    assemble(ctx, cur, rates, reading)
+}
+
+/// What two readings say about each job, the processes outside the jobs and the machine's CPU: the only place that
+/// divides a difference of readings by the time between them.
+fn measure(ctx: &Ctx, first: &Take, cur: &Take) -> Res<Rates> {
+    let dt = cur.at.duration_since(first.at).as_secs_f64().max(1e-3);
+    let ncpu = platform::ncpu()?;
+    let mut jobs = BTreeMap::new();
+    for j in &cur.jobs {
+        let Some(s) = cur.cg.get(j.id()) else { continue };
+        let p = first.cg.get(j.id());
+        let mut r = JobRates { cpu_now: p.map(|p| CorePct(((s.cpu_usec as f64 - p.cpu_usec as f64) / 1e6 / dt * 100.0).round_ties_even() as i64)), ..JobRates::default() };
+        if let (Some(a), Some(b)) = (s.io, p.and_then(|p| p.io)) {
+            r.io_read = Some(((a.0 as f64 - b.0 as f64) / dt).round_ties_even().max(0.0) as i64);
+            r.io_write = Some(((a.1 as f64 - b.1 as f64) / dt).round_ties_even().max(0.0) as i64);
+        }
+        // oversubscription: ready-to-run threads well above the allowance
+        if let Some(n) = s.runnable {
+            let seen: Vec<f64> = p.and_then(|p| p.runnable).into_iter().chain([n]).map(|x| x as f64).collect();
+            let avg = seen.iter().sum::<f64>() / seen.len() as f64;
+            // fallback: a job with no thread count uses the CPU count, as Python
+            let thr = j.f64("threads").filter(|t| *t != 0.0).unwrap_or(ncpu as f64);
+            r.runnable = Some(avg.round_ties_even() as i64);
+            r.oversub = seen.len() >= 2 && avg > (2.0 * thr).max(thr + 8.0);
+        }
+        jobs.insert(j.id().to_string(), r);
+    }
+    // unmanaged heavy processes: anything burning CPU outside the jobs slice
+    let clk = rustix::param::clock_ticks_per_second() as f64;
+    let jobs_cg = format!("/{}/", jobs_slice_name(ctx));
+    let mut unmanaged: Vec<Unmanaged> = Vec::new();
+    for (pid, (ticks, rss)) in &cur.procs {
+        let Some(prev) = first.procs.get(pid) else { continue };
+        let pct = (ticks.saturating_sub(prev.0)) as f64 / clk / dt * 100.0;
+        if pct < 40.0 || *pid == std::process::id() {
+            continue;
+        }
+        if let Some((managed, cmd, project)) = proc_detail(ctx, *pid, &jobs_cg) {
+            if !managed {
+                unmanaged.push(Unmanaged { pid: *pid, cpu_now: pct.round_ties_even() as i64, rss: *rss, project, cmd: cmd.chars().take(200).collect() });
+            }
         }
     }
-    // the second listing and `nvidia-smi` run while the window passes, not before or after it
-    let (list, reading) = std::thread::scope(|s| {
-        let gpu = gpu.map(|g| s.spawn(move || g.read(when::now())));
-        let list = in_window(|| first.at.elapsed(), std::thread::sleep, lead, || listing(ctx, be, false, cache));
-        (list, gpu.map(joined))
-    });
-    let cur = readings(be, list?)?;
-    let dt = cur.at.duration_since(first.at).as_secs_f64().max(1e-3);
+    unmanaged.sort_by_key(|u| std::cmp::Reverse(u.cpu_now));
+    let (t1, i1) = first.cpu;
+    let (t2, i2) = cur.cpu;
+    let cpu_busy = 100.0 * (1.0 - (i2.saturating_sub(i1)) as f64 / (t2.saturating_sub(t1)).max(1) as f64);
+    Ok(Rates { jobs, unmanaged, cpu_busy })
+}
+
+/// The status of the readings `cur` with the rates `rates`.
+fn assemble(ctx: &Ctx, cur: Take, rates: Rates, reading: Option<GpuReading>) -> Res<Status> {
     let now = when::now();
     let ncpu = platform::ncpu()?;
     let mut jobs = cur.jobs;
     for j in jobs.iter_mut() {
         let id = j.id().to_string();
         if let Some(s) = cur.cg.get(&id) {
-            let p = first.cg.get(&id);
-            match p {
-                Some(p) => j.set("cpu_now", ((s.cpu_usec as f64 - p.cpu_usec as f64) / 1e6 / dt * 100.0).round_ties_even() as i64),
-                None => j.set("cpu_now", Value::Null),
-            }
+            let r = rates.jobs.get(&id);
+            // fallback: a job with no second reading shows null, as Python None
+            j.set("cpu_now", r.and_then(|r| r.cpu_now).map(|c| Value::from(c.0)).unwrap_or(Value::Null));
             // fallback: an unmeasured value is shown as null, as Python None
             j.set("mem_now", s.mem.map(Value::from).unwrap_or(Value::Null));
             // fallback: an unmeasured value is shown as null, as Python None
             j.set("pids", s.pids.map(Value::from).unwrap_or(Value::Null));
             // fallback: an unmeasured value is shown as null, as Python None
             j.set("mem_peak", s.mem_peak.map(Value::from).unwrap_or(Value::Null));
-            if let (Some(a), Some(b)) = (s.io, p.and_then(|p| p.io)) {
-                j.set("io_read", ((a.0 as f64 - b.0 as f64) / dt).round_ties_even().max(0.0) as i64);
-                j.set("io_write", ((a.1 as f64 - b.1 as f64) / dt).round_ties_even().max(0.0) as i64);
+            if let Some((read, write)) = r.and_then(|r| r.io_read.zip(r.io_write)) {
+                j.set("io_read", read);
+                j.set("io_write", write);
             }
             j.set("cpu_sec", round_to(s.cpu_usec as f64 / 1e6, 1));
-            // oversubscription: ready-to-run threads well above the allowance
-            match s.runnable {
-                None => {
-                    runs.remove(&id);
+            if let Some(r) = r {
+                if let Some(n) = r.runnable {
+                    j.set("runnable", n);
                 }
-                Some(n) => {
-                    let r = runs.entry(id.clone()).or_default();
-                    r.push(n as f64);
-                    let keep = r.len().saturating_sub(20);
-                    r.drain(..keep);
-                    let avg = r.iter().sum::<f64>() / r.len() as f64;
-                    // fallback: a job with no thread count uses the CPU count, as Python
-                    let thr = j.f64("threads").filter(|t| *t != 0.0).unwrap_or(ncpu as f64);
-                    j.set("runnable", avg.round_ties_even() as i64);
-                    if r.len() >= 2 && avg > (2.0 * thr).max(thr + 8.0) {
-                        j.set("oversub", true);
-                    }
+                if r.oversub {
+                    j.set("oversub", true);
                 }
             }
         }
@@ -750,27 +808,7 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: Option<&mut GpuCache>) 
         }
     }
     refs.sort_by(|a, b| a.id().cmp(b.id()));
-    // unmanaged heavy processes: anything burning CPU outside the jobs slice
-    let clk = rustix::param::clock_ticks_per_second() as f64;
-    let jobs_cg = format!("/{}/", jobs_slice_name(ctx));
-    let mut unmanaged: Vec<Unmanaged> = Vec::new();
-    for (pid, (ticks, rss)) in &cur.procs {
-        let Some(prev) = first.procs.get(pid) else { continue };
-        let pct = (ticks.saturating_sub(prev.0)) as f64 / clk / dt * 100.0;
-        if pct < 40.0 || *pid == std::process::id() {
-            continue;
-        }
-        if let Some((managed, cmd, project)) = proc_detail(ctx, *pid, &jobs_cg) {
-            if !managed {
-                unmanaged.push(Unmanaged { pid: *pid, cpu_now: pct.round_ties_even() as i64, rss: *rss, project, cmd: cmd.chars().take(200).collect() });
-            }
-        }
-    }
-    unmanaged.sort_by_key(|u| std::cmp::Reverse(u.cpu_now));
-    // machine
-    let (t1, i1) = first.cpu;
-    let (t2, i2) = cur.cpu;
-    let busy = 100.0 * (1.0 - (i2.saturating_sub(i1)) as f64 / (t2.saturating_sub(t1)).max(1) as f64);
+    let mut unmanaged = rates.unmanaged.clone();
     let (mem_total, mem_avail, swap_total, swap_free, lv) = mem_and_load()?;
     let GpuReading { gpu, stale_s: gpu_stale_s, error: gpu_error } =
         // fallback: a caller that asked for no reading gets none, and the reason why
@@ -778,7 +816,7 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: Option<&mut GpuCache>) 
     let machine = Machine {
         ncpu,
         load: [round_to(lv[0], 2), round_to(lv[1], 2), round_to(lv[2], 2)],
-        cpu_busy: round_to(busy, 1),
+        cpu_busy: round_to(rates.cpu_busy, 1),
         mem_total,
         mem_avail,
         swap_used: swap_total.saturating_sub(swap_free),
@@ -823,7 +861,7 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: Option<&mut GpuCache>) 
             j.set("on_script", script);
         }
     }
-    Ok(Status { t: now, machine, jobs: shown, refs, gpu_queue, projects, unmanaged, bad_records: cur.bad, bad_files: cur.bad_files.clone() })
+    Ok(Status { t: now, machine, jobs: shown, refs, gpu_queue, projects, unmanaged, bad_records: cur.bad, bad_files: cur.bad_files, rates })
 }
 
 pub(crate) fn jobs_slice_name(ctx: &Ctx) -> &'static str {

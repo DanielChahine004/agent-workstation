@@ -6,7 +6,7 @@ use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res};
 use super::held::{self, after_of};
 use super::out::{after_note, expect_note, ls_row, Columns, paused_note, print_jobs, py_json, queue_notes, score_note, state_word, unreviewed_note};
 use super::register::{failure_of, mem_submit_hint, register};
-use super::status::{project_now, record_value, stall_note, status, status_without_gpu, to_json};
+use super::status::{project_now, record_value, stall_note, status, status_for_listing, status_for_top, to_json};
 use super::text::{show_on, CHECK_SAID_NO, PASSED_UNEXPECTEDLY, SAID_NO_AS_EXPECTED, SETUP_BROKEN};
 use crate::core::record::{JobRecord, JobState};
 use crate::core::state::remove_file;
@@ -212,7 +212,7 @@ pub fn cmd_ls(ctx: &Ctx, p: &Parsed) -> Res<i32> {
         }
         return Ok(0);
     }
-    let st = status_without_gpu(ctx)?;
+    let st = status_for_listing(ctx)?;
     if !p.flag("all") {
         print_jobs(ctx, &st.jobs, Columns::List)?;
     } else {
@@ -247,7 +247,7 @@ pub fn cmd_ls(ctx: &Ctx, p: &Parsed) -> Res<i32> {
 }
 
 pub fn cmd_top(ctx: &Ctx) -> Res<i32> {
-    let st = status(ctx)?;
+    let st = status_for_top(ctx)?;
     let m = &st.machine;
     let mut gpu = String::new();
     if let Some(g) = &m.gpu {
@@ -718,35 +718,44 @@ fn dashboard_is_down(e: &std::io::Error) -> bool {
     matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::TimedOut)
 }
 
-/// `GET /api/status?since=<now>` on the dashboard, 3 s at most; its `auto_held` block. `Ok(None)`: no dashboard accepted the
-/// connection (it is not running). `Err`: it answered, or the exchange failed, in a way this command cannot read.
-fn ask_server(ctx: &Ctx) -> Result<Option<Value>, String> {
+/// One `GET target` of the dashboard at `host:port` (`headers`: more lines, each ending `\r\n`), each step within `to`: the
+/// status line and the body. `Ok(None)`: no dashboard accepted the connection (it is not running).
+pub(crate) fn dashboard_get(host: &str, port: u16, target: &str, headers: &str, to: Duration) -> Result<Option<(String, String)>, String> {
     use std::net::{TcpStream, ToSocketAddrs};
-    let to = Duration::from_secs(3);
-    let addr = (ctx.cfg.host.as_str(), ctx.cfg.port)
+    // a server that listens on every address is reached on this PC's own
+    let host = if host == "0.0.0.0" || host.is_empty() { "127.0.0.1" } else { host };
+    let addr = (host, port)
         .to_socket_addrs()
-        .map_err(|e| format!("cannot resolve the dashboard address {}:{}: {e}", ctx.cfg.host, ctx.cfg.port))?
+        .map_err(|e| format!("cannot resolve the dashboard address {host}:{port}: {e}"))?
         .next()
-        .ok_or_else(|| format!("the dashboard address {}:{} has no IP address", ctx.cfg.host, ctx.cfg.port))?;
+        .ok_or_else(|| format!("the dashboard address {host}:{port} has no IP address"))?;
     let mut s = match TcpStream::connect_timeout(&addr, to) {
         Ok(s) => s,
-        // fallback: a dashboard that is not running or does not accept in time has no idle clock to show
+        // fallback: a dashboard that is not running or does not accept in time gives no answer; the caller says what that means
         Err(e) if dashboard_is_down(&e) => return Ok(None),
         Err(e) => return Err(format!("cannot connect to the dashboard at {addr}: {e}")),
     };
     s.set_read_timeout(Some(to)).map_err(|e| format!("socket: {e}"))?;
     s.set_write_timeout(Some(to)).map_err(|e| format!("socket: {e}"))?;
-    let req = format!("GET /api/status?since={} HTTP/1.1\r\nHost: {}:{}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n", when::now(), ctx.cfg.host, ctx.cfg.port);
+    let req = format!("GET {target} HTTP/1.1\r\nHost: {host}:{port}\r\n{headers}Accept-Encoding: identity\r\nConnection: close\r\n\r\n");
     s.write_all(req.as_bytes()).map_err(|e| format!("sending the request: {e}"))?;
     let mut raw = Vec::new();
     s.read_to_end(&mut raw).map_err(|e| format!("reading the answer: {e}"))?;
     let text = String::from_utf8_lossy(&raw).into_owned();
     let (head, body) = text.split_once("\r\n\r\n").ok_or("the answer has no header end")?;
     let status = head.lines().next().ok_or("the answer has no status line")?;
+    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { dechunk(body)? } else { body.to_string() };
+    Ok(Some((status.to_string(), body)))
+}
+
+/// `GET /api/status?since=<now>` on the dashboard, 3 s at most; its `auto_held` block. `Ok(None)`: no dashboard accepted the
+/// connection (it is not running). `Err`: it answered, or the exchange failed, in a way this command cannot read.
+fn ask_server(ctx: &Ctx) -> Result<Option<Value>, String> {
+    let target = format!("/api/status?since={}", when::now());
+    let Some((status, body)) = dashboard_get(&ctx.cfg.host, ctx.cfg.port, &target, "", Duration::from_secs(3))? else { return Ok(None) };
     if !status.contains(" 200") {
         return Err(format!("the answer was {status:?}, not 200"));
     }
-    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { dechunk(body)? } else { body.to_string() };
     let v: Value = serde_json::from_str(&body).map_err(|e| format!("the answer is not JSON: {e}"))?;
     Ok(v.get("auto_held").filter(|v| !v.is_null()).cloned())
 }

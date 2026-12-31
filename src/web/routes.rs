@@ -167,6 +167,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         "/map.js" => asset_reply(req, &a.map_js.body, &a.map_js.etag, "text/javascript; charset=utf-8", "no-cache", true, &[]),
         "/sw.js" => asset_reply(req, &a.sw_js.body, &a.sw_js.etag, "text/javascript; charset=utf-8", "no-cache", true, &[("Service-Worker-Allowed", "/")]),
         "/api/status" => super::status::get(app, req),
+        crate::cli::cores::PATH => cores(app),
         super::voice_question::NEXT_PATH => {
             let mut caller = super::voice_question::Captured::default();
             match super::voice_question::next(app, req, &mut caller) {
@@ -218,6 +219,19 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
             Some((_, bytes, ..)) => Out::new(200, *bytes, "image/png").header("Cache-Control", "max-age=86400"),
             None => Out::text(404, "not found"),
         },
+    }
+}
+
+/// The last sample's CPU rates and their age, for `job ls` and `job top` on this PC.
+fn cores(app: &Arc<App>) -> Out {
+    let sample = match app.latest() {
+        Some(Ok(s)) => s,
+        Some(Err(e)) => return Out::text(500, &format!("the latest sample failed: {e}")),
+        None => return Out::text(503, "no sample yet"),
+    };
+    match crate::cli::cores::answer(app.ctx.state.dir(), &sample.rates, sample.t, when::now()) {
+        Ok(v) => Out::json(200, &v).header("Cache-Control", "no-store"),
+        Err(f) => fail("cores", f),
     }
 }
 
