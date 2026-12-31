@@ -166,6 +166,11 @@ pub fn at_spawn(rec: &JobRecord, state: &crate::core::state::State) -> Result<()
     Ok(())
 }
 
+/// Is a desk job in this state in the view: waiting, live, or ended not long ago?
+pub(crate) fn in_view(state: &str, ended: Option<f64>, now: f64) -> bool {
+    state == "held" || (state != "done" && crate::core::record::LIVE.contains(&state)) || ended.is_some_and(|t| now - t <= KEEP_S)
+}
+
 /// What the view shows of a desk job; None for a job that is no desk command or ended long ago. A waiting job whose card cannot be made
 /// (a script grew too long, now holds sudo, cannot be read) is shown with the reason and cannot be started.
 pub fn view(rec: &JobRecord, state: &crate::core::state::State, now: f64) -> Result<Option<Value>, CardError> {
@@ -176,7 +181,7 @@ pub fn view(rec: &JobRecord, state: &crate::core::state::State, now: f64) -> Res
         _ if rec.is_live() => "running",
         _ => "failed",
     };
-    if matches!(status, "done" | "failed") && rec.f64("ended").is_none_or(|t| now - t > KEEP_S) {
+    if !in_view(rec.state(), rec.f64("ended"), now) {
         return Ok(None);
     }
     let s = |k: &str| rec.str(k).unwrap_or(""); // fallback: a record without the field shows it empty

@@ -463,6 +463,7 @@ pub struct StatusCache {
     owed: Mutex<Option<Owed>>,
     agent_states: Mutex<States<AgentRec>>,
     job_states: Mutex<States<JobVer>>,
+    side: Mutex<super::side::Versions>,
 }
 
 impl StatusCache {
@@ -664,6 +665,7 @@ fn build(app: &Arc<App>, epoch: u64) -> Result<Built, Out> {
         questions["answered"] = Value::Array(answered);
     }
     v.insert("questions".into(), questions);
+    super::side::insert(&app.status.side, app, &mut v, when::now());
     Ok(finish(&app.status, v, static_key, sample, epoch))
 }
 

@@ -253,10 +253,45 @@ pub(super) fn log_run(app: &Arc<App>, title: &str, path: &str, body: &Map<String
 fn recent_runs(app: &Arc<App>, now: f64) -> Result<Vec<Value>, String> {
     let s = Store::new(app.ctx.state.dir());
     let _lock = s.lock()?;
-    let f = s.read(RUNS_FILE)?;
-    let mut runs: Vec<Value> = f.get("runs").and_then(Value::as_array).cloned().unwrap_or_default().into_iter().filter(|r| r["t"].as_f64().is_some_and(|t| now - t <= RECENT_S)).collect(); // fallback: no log yet has no runs
+    Ok(recent_of(stored_runs(&s)?, now))
+}
+
+/// The runs log as stored.
+pub(super) fn stored_runs(s: &Store) -> Result<Vec<Value>, String> {
+    Ok(s.read(RUNS_FILE)?.get("runs").and_then(Value::as_array).cloned().unwrap_or_default()) // fallback: no log yet has no runs
+}
+
+/// Of the logged runs, those of the last [`RECENT_S`], newest first.
+pub(super) fn recent_of(runs: Vec<Value>, now: f64) -> Vec<Value> {
+    let mut runs: Vec<Value> = runs.into_iter().filter(|r| r["t"].as_f64().is_some_and(|t| now - t <= RECENT_S)).collect();
     runs.sort_by(|a, b| b["t"].as_f64().unwrap_or(0.0).total_cmp(&a["t"].as_f64().unwrap_or(0.0))); // fallback: an entry without a time was filtered out above, so none is missing
-    Ok(runs)
+    runs
+}
+
+pub(super) fn runs_file(s: &Store) -> PathBuf {
+    s.dir().join(RUNS_FILE)
+}
+
+pub(super) fn pending_dir(s: &Store) -> PathBuf {
+    Acts { s }.dir()
+}
+
+/// Is any stored act waiting for a tap or running? Reads only: nothing is marked expired or removed.
+pub(super) fn any_live(s: &Store) -> Result<bool, String> {
+    let dir = pending_dir(s);
+    let rd = match std::fs::read_dir(&dir) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("{} cannot be read: {e}", dir.display())),
+    };
+    for e in rd {
+        let p = e.map_err(|e| e.to_string())?.path();
+        let Some(id) = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")).filter(|i| id_ok(i)) else { continue };
+        if Acts { s }.read(id)?.is_some_and(|r| matches!(state_of(&r), "waiting" | "running")) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The body for the route: no `token`, `typed` or `secret` from the connector; unknown keys and missing required keys refused.

@@ -87,6 +87,65 @@ fn clients_that_arrive_together_share_one_build_and_a_page_post_starts_a_new_one
     assert_eq!(app.status.builds(), 2);
 }
 
+const SIDE_VERS: [&str; 4] = ["session_go_ver", "nodes_ver", "voice_acts_ver", "commands_ver"];
+
+fn side_vers(v: &Value) -> [Value; 4] {
+    SIDE_VERS.map(|k| v.get(k).unwrap_or_else(|| panic!("no {k} in the status")).clone())
+}
+
+/// Which of the four differ, by name.
+fn differ(a: &[Value; 4], b: &[Value; 4]) -> Vec<&'static str> {
+    (0..4).filter(|i| a[*i] != b[*i]).map(|i| SIDE_VERS[i]).collect()
+}
+
+#[test]
+fn each_side_routes_version_changes_with_its_inputs_and_not_otherwise() {
+    let (d, app) = app("side_vers");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let put = |name: &str, v: Value| {
+        let p = d.join("state").join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        // as the writers do: a new file moved into place
+        let tmp = p.with_extension("tmp");
+        std::fs::write(&tmp, v.to_string()).unwrap();
+        std::fs::rename(tmp, p).unwrap();
+    };
+    let build = || side_vers(&next_build(&app, sample(10.0)));
+    let one = build();
+    assert!(one.iter().all(Value::is_string), "{one:?}");
+    assert_eq!(build(), one, "nothing changed");
+    put("session_go.json", json!([{"id": "g1", "status": "ready", "title": "t", "created": now}]));
+    let two = build();
+    assert_eq!(differ(&one, &two), ["session_go_ver"]);
+    app.nodes.write().unwrap().push("alpha".into());
+    let three = build();
+    assert_eq!(differ(&two, &three), ["nodes_ver"]);
+    put("cluster_nodes.json", json!({"t": 1, "nodes": {}}));
+    let four = build();
+    assert_eq!(differ(&three, &four), ["nodes_ver"]);
+    put("connector/voice_runs.json", json!({"runs": [{"t": now, "title": "stop a job", "by": "voice"}]}));
+    let five = build();
+    assert_eq!(differ(&four, &five), ["voice_acts_ver"]);
+    // an act that waits for its tap: the page polls
+    put("connector/pending/0000000000000000.json", json!({"id": "0000000000000000", "state": "waiting", "created": now, "expires": now + 300.0}));
+    let six = build();
+    assert_eq!((differ(&five, &six), &six[2]), (vec!["voice_acts_ver"], &Value::Null));
+    put("connector/pending/0000000000000000.json", json!({"id": "0000000000000000", "state": "refused", "created": now, "expires": now + 300.0}));
+    assert_eq!(build()[2], five[2]);
+    put("command_cards.json", json!([{"id": "c1", "status": "done", "done_t": now}]));
+    let seven = build();
+    assert_eq!(differ(&five, &seven), ["commands_ver"]);
+    put("command_cards.json", json!([{"id": "c1", "status": "ready"}]));
+    assert_eq!(build()[3], Value::Null);
+    // a card ended over a day ago is gone from the answer: as with no card at all
+    put("command_cards.json", json!([{"id": "c1", "status": "done", "done_t": now - 90000.0}]));
+    assert_eq!(build()[3], one[3]);
+    // a desk command that waits for its tap: the page polls
+    let mut desk = sample(10.0);
+    desk.v.insert("jobs".into(), json!([{"id": "0101-000000-abcd", "state": "held", "desk": {"does": "d", "risk": "r"}}]));
+    assert_eq!(next_build(&app, desk)["commands_ver"], Value::Null);
+}
+
 /// A sample whose agents are these `(id, work)`, every record `since` seconds in its state.
 fn with_agents(agents: &[(&str, &str)], since: u32) -> Sample {
     let mut s = sample(10.0);
