@@ -6,12 +6,12 @@
 //! One that holds no list and sends `slim=1` gets the records without [`AGENT_SLIM`] and [`JOB_SLIM`], under list versions marked
 //! [`SLIM_MARK`]; the changes from such a version hold those fields.
 //! The build reads many files (the project folders, some on the Windows drive): [`refresh_loop`] makes it beside the requests
-//! while someone watches, so a poll does not wait for it.
+//! while someone watches, so a poll does not wait for it, and once for a page being opened ([`Owed`]).
 
 use super::http::{etag_matches, Out, Req};
 use super::pyurl::py_float;
 use super::sample::Sample;
-use super::{assets::sha1_hex, App};
+use super::{assets::sha1_hex, pace, App};
 use crate::agents::status::{list_vers, open_questions, versioned_field, AgentVer};
 use crate::core::record::LIVE;
 use crate::core::when;
@@ -442,6 +442,14 @@ struct Built {
     epoch: u64,
 }
 
+/// The one build the refresher owes a page being opened, watched or not: from the first reading that is not `had`.
+struct Owed {
+    /// The latest reading when the page asked; its early answer is built from this or an older one.
+    had: Option<Result<Arc<Sample>, String>>,
+    /// Dropped then if no newer reading came; seconds since 1970.
+    until: f64,
+}
+
 #[derive(Default)]
 pub struct StatusCache {
     built: Mutex<Option<Arc<Built>>>,
@@ -452,6 +460,7 @@ pub struct StatusCache {
     posted: AtomicU64,
     builds: AtomicU64,
     refreshing: std::sync::atomic::AtomicBool,
+    owed: Mutex<Option<Owed>>,
     agent_states: Mutex<States<AgentRec>>,
     job_states: Mutex<States<JobVer>>,
 }
@@ -462,6 +471,11 @@ impl StatusCache {
     pub fn changed(&self) {
         self.posted.store(when::now().to_bits(), Ordering::SeqCst);
         self.epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A page is being opened: owe it one build from a reading newer than `had`. A second page before that build shares it.
+    pub(super) fn owe(&self, had: Option<Result<Arc<Sample>, String>>, now: f64) {
+        *self.owed.lock().expect("owed lock") = Some(Owed { had, until: now + pace::ASKED_FOR_S });
     }
 
     /// How many times the status was built.
@@ -504,19 +518,48 @@ fn build_and_keep(app: &Arc<App>) -> Result<Arc<Built>, Out> {
     Ok(b)
 }
 
-/// Keep a fresh build at hand while someone watches. Never returns; `serve` runs it on a thread of its own.
+/// Is the owed build due: a newer reading than the one the opening page was answered from? Settles the debt then, and drops
+/// one past its time.
+fn owed_due(app: &App, now: f64) -> bool {
+    let mut owed = app.status.owed.lock().expect("owed lock");
+    let Some(o) = owed.as_ref() else { return false };
+    if !pace::holds(o.until, now) {
+        *owed = None;
+        return false;
+    }
+    // a failed or missing sample is the request's to report
+    let Some(Ok(s)) = app.latest() else { return false };
+    if matches!(&o.had, Some(Ok(had)) if Arc::ptr_eq(had, &s)) {
+        return false;
+    }
+    *owed = None;
+    // a request may have built from it already
+    !app.status.built.lock().expect("status lock").as_ref().is_some_and(|b| Arc::ptr_eq(&b.sample, &s))
+}
+
+/// One turn of the refresher: build if a build is due at `now`, and say whether one was made. While someone watches, the kept
+/// build is renewed once it is [`BUILD_S`] old; an [`Owed`] build is made at once, however young the kept one is.
+pub fn refresh_step(app: &Arc<App>, now: f64) -> Result<bool, Out> {
+    // asked first: a watched turn must settle the debt too
+    let owed = owed_due(app, now);
+    // a failed or missing sample is the request's to report
+    if !owed && (!app.watched(now) || !matches!(app.latest(), Some(Ok(_))) || app.status.built.lock().expect("status lock").as_ref().is_some_and(|b| b.made.elapsed() < BUILD_S && !misses_an_act(app, b))) {
+        return Ok(false);
+    }
+    let _one = app.status.building.lock().expect("status build lock");
+    build_and_keep(app).map(|_| true)
+}
+
+/// Keep a fresh build at hand while someone watches, and make the owed one. Never returns; `serve` runs it on a thread of its
+/// own.
 pub fn refresh_loop(app: Arc<App>) {
     app.status.refreshing.store(true, Ordering::SeqCst);
     let mut said = String::new();
     loop {
         std::thread::sleep(REFRESH_TICK);
-        // a failed or missing sample is the request's to report
-        if !app.watched(when::now()) || !matches!(app.latest(), Some(Ok(_))) || app.status.built.lock().expect("status lock").as_ref().is_some_and(|b| b.made.elapsed() < BUILD_S && !misses_an_act(&app, b)) {
-            continue;
-        }
-        let _one = app.status.building.lock().expect("status build lock");
-        match build_and_keep(&app) {
-            Ok(_) => said.clear(),
+        match refresh_step(&app, when::now()) {
+            Ok(true) => said.clear(),
+            Ok(false) => {}
             Err(o) => {
                 // each request then fails with this cause too; the log gets it once
                 let why = String::from_utf8_lossy(&o.body).into_owned();
@@ -660,9 +703,15 @@ fn finish(cache: &StatusCache, mut v: Map<String, Value>, static_key: String, sa
 
 pub fn get(app: &Arc<App>, req: &Req) -> Out {
     // an add-on that only reads the status (push alerts) says so: it is not someone looking, so it must not keep the sampler fast
-    if req.header("X-Not-A-Viewer").is_none() && app.viewer_seen(when::now()) {
-        app.wake();
-        app.upstream.wake_gh();
+    if req.header("X-Not-A-Viewer").is_none() {
+        if app.viewer_seen(when::now()) {
+            app.wake();
+            app.upstream.wake_gh();
+        }
+    } else if req.header("X-Early-Status").is_some() {
+        // the offline copy, as a page is being opened: it is answered at once from the reading at hand, however old (waiting
+        // for a new one would lose what asking early gains); the wake and the owed build make the next answer new sooner
+        app.early_status_asked(when::now());
     }
     match app.latest() {
         Some(Ok(_)) => {}

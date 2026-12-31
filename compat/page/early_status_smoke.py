@@ -8,6 +8,7 @@ navigation starts and hands that answer to the page's first request. Orders and 
 - lost: when that request fails, the page asks itself and draws the Map.
 - first visit (no worker yet): one request, the page's own.
 - viewer: the worker's request says X-Not-A-Viewer (the page may never ask); a shown page's next poll counts it.
+- mark: the worker's requests also say X-Early-Status (the server then reads and builds once more); none of the page's does.
 - hidden: a page opened hidden takes no answer, the worker drops it, and shown later it asks then.
 - bad: a 500 or a cut body is not handed over; like a dropped connection it makes the page ask at once, with no failed poll.
 - late and hung answers, two tabs, reload, back, a redirect, no stored copy: one request a page load, the Map drawn.
@@ -59,6 +60,7 @@ def main() -> None:
     asked: list[float] = []
     viewer: list[bool] = []   # of each first status request: does the server count its sender as someone looking
     polls: list[bool] = []    # the same of every other status request
+    marks: list[tuple[bool, str | None]] = []   # of every status request: (counted as a viewer, its X-Early-Status)
     fault = [""]              # what happens to the next first status request
     gold = stub_server.goldens()
 
@@ -82,6 +84,8 @@ def main() -> None:
                     self.end_headers()
                     return None
                 counted = self.headers.get("X-Not-A-Viewer") is None
+                if self.path.startswith("/api/status"):
+                    marks.append((counted, self.headers.get("X-Early-Status")))
                 if self.path != FIRST:
                     if self.path.startswith("/api/status"):
                         polls.append(counted)
@@ -265,6 +269,11 @@ def main() -> None:
             other_srv.shutdown()
         br.close()
     srv.shutdown()
+    # only the worker asks as no viewer here, so the mark goes exactly with that
+    worker = [m for counted, m in marks if not counted]
+    page = [m for counted, m in marks if counted]
+    want(bool(worker) and set(worker) == {"1"}, f"mark: each of the worker's {len(worker)} requests says X-Early-Status: 1 (seen {set(worker)})")
+    want(bool(page) and set(page) == {None}, f"mark: none of the page's {len(page)} requests says X-Early-Status (seen {set(page)})")
     print("early_status_smoke: " + ("passed" if not bad else f"{len(bad)} failed"))
     sys.exit(1 if bad else 0)
 

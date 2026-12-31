@@ -660,6 +660,7 @@ fn no_pattern_is_compiled_anew_at_each_call() {
 
 /// How the page and its offline copy name the first status request: web/index.html twice (the first lines' request and the first
 /// poll's query) and web/sw.js once. `Err` when one is missing or they differ: the worker would then fetch an answer nobody takes.
+/// Also `Err` when the worker's request lacks a header the server reads: not a viewer, and the mark of an opening page.
 fn first_status_request(page: &str, worker: &str) -> Result<String, String> {
     let one = |text: &str, pattern: &str, what: &str| -> Result<String, String> {
         let re = regex::Regex::new(pattern).expect("fixed pattern"); // compiles-each-call: the pattern is the caller's
@@ -674,7 +675,7 @@ fn first_status_request(page: &str, worker: &str) -> Result<String, String> {
     let query = one(page, r#"first \? "(\?[^"]*)" : """#, "the first poll's query")?;
     let path = one(page, r#"await fetch\(`(/api/[a-z]+)\$\{q\}`"#, "the poll's path")?;
     let early = one(worker, r#"const FIRST_STATUS = "([^"]*)";"#, "the worker's FIRST_STATUS")?;
-    one(worker, r#"fetch\((FIRST_STATUS), \{ cache: "no-store", signal: AbortSignal\.timeout\(15000\), headers: \{ "X-Not-A-Viewer": "1" \} \}\)"#, "the worker's request (no header but X-Not-A-Viewer)")?;
+    one(worker, r#"fetch\((FIRST_STATUS), \{ cache: "no-store", signal: AbortSignal\.timeout\(15000\), headers: \{ "X-Not-A-Viewer": "1", "X-Early-Status": "1" \} \}\)"#, "the worker's request (no header but X-Not-A-Viewer and X-Early-Status)")?;
     if inline != early || format!("{path}{query}") != early {
         return Err(format!("the page asks {inline} and then {path}{query}, the worker {early}"));
     }
@@ -686,12 +687,13 @@ fn page_and_offline_copy_ask_for_the_same_first_status() {
     let read = |f: &str| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("web").join(f)).unwrap();
     let (page, worker) = (read("index.html"), read("sw.js"));
     first_status_request(&page, &worker).unwrap();
-    // each side drifting is caught: the worker's address, the page's two, a header on the page's request
+    // each side drifting is caught: the worker's address and mark, the page's two, a header on the page's request
     for (p, w) in [
         (page.clone(), worker.replace("const FIRST_STATUS = \"/api/status?slim=1\"", "const FIRST_STATUS = \"/api/status?slim=2\"")),
         (page.replace("fetch(\"/api/status?slim=1\"", "fetch(\"/api/status?slim=1&x=1\""), worker.clone()),
         (page.replace("first ? \"?slim=1\"", "first ? \"?slim=1&x=1\""), worker.clone()),
         (page.replace("fetch(\"/api/status?slim=1\", { cache: \"no-store\",", "fetch(\"/api/status?slim=1\", { headers: { \"X-A\": \"1\" }, cache: \"no-store\","), worker.clone()),
+        (page.clone(), worker.replace(", \"X-Early-Status\": \"1\"", "")),
     ] {
         assert!((&p, &w) != (&page, &worker), "a planted drift changed nothing");
         assert!(first_status_request(&p, &w).is_err());

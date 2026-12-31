@@ -10,6 +10,7 @@ use job::web::idle::Decision;
 use job::web::routes::handle;
 use job::web::pace::Pace;
 use job::web::sample::Sample;
+use job::web::status::refresh_step;
 use job::web::App;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -223,4 +224,114 @@ fn the_first_cores_request_wakes_a_sleeping_sampler() {
     let t = std::time::Instant::now();
     app.wait(0.3);
     assert!(t.elapsed() >= std::time::Duration::from_millis(300), "{:?}", t.elapsed());
+}
+
+/// A status request with these headers besides `Host`, as a program that is no viewer sends it.
+fn ask_as(app: &Arc<App>, extra: &[&str]) -> Out {
+    let mut headers = vec![("Host".to_string(), "127.0.0.1:1".to_string())];
+    headers.extend(extra.iter().map(|h| (h.to_string(), "1".to_string())));
+    handle(app, &Req { method: "GET".into(), target: "/api/status?slim=1".into(), headers, content_length: None, body: vec![], peer: None })
+}
+
+/// What the offline copy sends (web/sw.js).
+const EARLY: &[&str] = &["X-Not-A-Viewer", "X-Early-Status"];
+
+/// Whether the sampler, asleep for `secs`, was woken before that.
+fn woken(app: &App, secs: f64) -> bool {
+    let t = std::time::Instant::now();
+    app.wait(secs);
+    t.elapsed() < std::time::Duration::from_secs_f64(secs)
+}
+
+/// A turn of the refresher now: was a build made?
+fn refreshed(app: &Arc<App>) -> bool {
+    match refresh_step(app, job::core::when::now()) {
+        Ok(built) => built,
+        Err(o) => panic!("{}: {}", o.code, String::from_utf8_lossy(&o.body)),
+    }
+}
+
+#[test]
+fn an_early_status_request_wakes_the_sampler_and_owes_one_build_with_no_viewer() {
+    let (_d, app) = app("early_owes");
+    assert_eq!(ask_as(&app, EARLY).code, 200);
+    assert!(woken(&app, 30.0));
+    let now = job::core::when::now();
+    assert_eq!(app.pace(now), Pace::Asked);
+    assert!(!app.watched(now));
+    assert!(app.idle_for(now) > 1e9, "{}", app.idle_for(now));
+    // it was answered from the reading at hand, and there is nothing newer to build from yet
+    assert_eq!(app.status.builds(), 1);
+    assert!(!refreshed(&app));
+    // the next reading: one build, although the kept one is younger than the build interval
+    app.set_latest(Ok(Arc::new(sample(55.0))));
+    assert!(refreshed(&app));
+    assert_eq!(app.status.builds(), 2);
+    // still nobody watching: later readings are not built
+    app.set_latest(Ok(Arc::new(sample(77.0))));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(!refreshed(&app));
+    assert_eq!(app.status.builds(), 2);
+}
+
+#[test]
+fn the_shown_pages_poll_before_the_next_reading_leaves_the_build_owed() {
+    let (_d, app) = app("early_then_poll");
+    assert_eq!(ask_as(&app, EARLY).code, 200);
+    assert_eq!(get(&app, "/api/status", None).code, 200);
+    assert_eq!(app.status.builds(), 1);
+    app.set_latest(Ok(Arc::new(sample(55.0))));
+    assert!(refreshed(&app));
+    let v: Value = serde_json::from_slice(&get(&app, "/api/status", None).body).unwrap();
+    assert_eq!(v["machine"]["cpu_busy"], json!(55.0));
+    assert_eq!(app.status.builds(), 2);
+}
+
+#[test]
+fn a_request_that_built_from_the_next_reading_settles_the_owed_build() {
+    let (_d, app) = app("early_settled");
+    assert_eq!(ask_as(&app, EARLY).code, 200);
+    app.set_latest(Ok(Arc::new(sample(55.0))));
+    assert_eq!(ask_as(&app, &["X-Not-A-Viewer"]).code, 200);
+    assert_eq!(app.status.builds(), 2);
+    assert!(!refreshed(&app));
+}
+
+#[test]
+fn a_status_request_that_is_no_viewers_and_unmarked_wakes_nothing_and_owes_nothing() {
+    let (_d, app) = app("plain_tool");
+    assert_eq!(ask_as(&app, &["X-Not-A-Viewer"]).code, 200);
+    assert!(!woken(&app, 0.3));
+    assert_eq!(app.pace(job::core::when::now()), Pace::Unwatched);
+    app.set_latest(Ok(Arc::new(sample(55.0))));
+    assert!(!refreshed(&app));
+    assert_eq!(app.status.builds(), 1);
+}
+
+#[test]
+fn a_cores_request_owes_no_build() {
+    let (_d, app) = app("cores_owes_nothing");
+    assert_eq!(get(&app, "/api/cores", None).code, 200);
+    assert!(woken(&app, 30.0));
+    app.set_latest(Ok(Arc::new(sample(55.0))));
+    assert!(!refreshed(&app));
+    assert_eq!(app.status.builds(), 0);
+}
+
+#[test]
+fn an_owed_build_is_dropped_when_no_reading_comes_within_10_s() {
+    let (_d, app) = app("early_expiry");
+    let turn = |now: f64| matches!(refresh_step(&app, now), Ok(true));
+    app.early_status_asked(1000.0);
+    assert!(!turn(1005.0));
+    app.set_latest(Ok(Arc::new(sample(55.0))));
+    assert!(!turn(1010.1));
+    // dropped, not put off: an earlier time does not bring it back
+    assert!(!turn(1009.0));
+    assert_eq!(app.status.builds(), 0);
+    // within the 10 s it is made
+    app.early_status_asked(2000.0);
+    app.set_latest(Ok(Arc::new(sample(66.0))));
+    assert!(turn(2009.9));
+    assert_eq!(app.status.builds(), 1);
 }

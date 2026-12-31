@@ -114,9 +114,10 @@ self.addEventListener("message", (e) => {
 const FIRST_STATUS = "/api/status?slim=1";
 const early = new Map();   // client id of the page being opened -> its first status answer, on the way
 // Asked as not from a viewer: the page may open hidden and never ask. A shown page polls again at once after this slim answer,
-// and that poll counts it.
+// and that poll counts it. X-Early-Status tells this request from a tool's: a page is opening, so the server reads at once and
+// builds the status once more from that reading.
 async function firstStatus() {
-  const res = await fetch(FIRST_STATUS, { cache: "no-store", signal: AbortSignal.timeout(15000), headers: { "X-Not-A-Viewer": "1" } });
+  const res = await fetch(FIRST_STATUS, { cache: "no-store", signal: AbortSignal.timeout(15000), headers: { "X-Not-A-Viewer": "1", "X-Early-Status": "1" } });
   if (!res.ok) throw new Error(FIRST_STATUS + ": HTTP " + res.status);
   return new Response(await res.arrayBuffer(), res);   // the whole body first: a cut one fails here, not in the page
 }

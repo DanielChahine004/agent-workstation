@@ -1,14 +1,15 @@
-//! How often the sampler reads: fast while someone views the page, each second while a command has lately asked for its
-//! reading (`GET /api/cores`: `job ls`, `job top`), else slowly. Asking is not viewing: it leaves `App`'s viewer mark
-//! alone, so the status is not built for it.
+//! How often the sampler reads: fast while someone views the page, each second while there has lately been interest in its
+//! next reading (`GET /api/cores`: `job ls`, `job top`; or the first status request of a page being opened), else slowly.
+//! Interest is not viewing: it leaves `App`'s viewer mark alone. Only an opening page is owed a status build for it
+//! (`status::Owed`).
 
 use std::sync::Mutex;
 
-/// Seconds between samples while someone watches, while a command has asked, and while neither.
+/// Seconds between samples while someone watches, while there is interest, and while neither.
 pub const FAST_S: f64 = 0.5;
 pub const ASKED_S: f64 = 1.0;
 pub const SLOW_S: f64 = 5.0;
-/// One question keeps the sampler at [`ASKED_S`] this long.
+/// One request keeps the sampler at [`ASKED_S`] this long.
 pub const ASKED_FOR_S: f64 = 10.0;
 
 /// The sampler's rhythm at one moment.
@@ -50,7 +51,7 @@ impl Interest {
 
 /// Far more than [`ASKED_FOR_S`] left means the clock was set back: not held. The second of slack covers the rounding of
 /// `now + ASKED_FOR_S - now`.
-fn holds(until: f64, now: f64) -> bool {
+pub(super) fn holds(until: f64, now: f64) -> bool {
     let left = until - now;
     left > 0.0 && left <= ASKED_FOR_S + 1.0
 }
