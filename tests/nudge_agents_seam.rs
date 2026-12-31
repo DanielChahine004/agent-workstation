@@ -55,7 +55,7 @@ fn nudge_and_say_use_the_agents_of_the_scan_and_the_roster_of_who() {
     let (agents, _) = app.agents.scan(&[], NOW + 3.0);
     let mut v = Map::new();
     v.insert("agents".into(), json!(agents));
-    app.set_latest(Ok(Arc::new(Sample { v, t: NOW, decision: Decision { block: json!({}), start: None, end_rush: false } })));
+    app.set_latest(Ok(Arc::new(Sample { v, t: NOW, rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
     let beta = agents.iter().find(|a| a["name"] == "beta").expect("beta is in the scan");
     assert_eq!(beta["status"], "idle");
 

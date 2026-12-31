@@ -90,7 +90,7 @@ impl Fx {
         app.nudge.set_deliver(sent.clone());
         let mut v = serde_json::Map::new();
         v.insert("agents".into(), json!([{"id": "s1", "name": "Alpha", "status": "idle", "host": "wsl", "status_t": 1.0, "jobs": [], "user_t": 0, "git_t": 0}]));
-        app.set_latest(Ok(Arc::new(Sample { v, t: 1.0, decision: Decision { block: json!({}), start: None, end_rush: false } })));
+        app.set_latest(Ok(Arc::new(Sample { v, t: 1.0, rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
         (app, sent)
     }
 }

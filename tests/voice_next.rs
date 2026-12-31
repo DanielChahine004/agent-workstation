@@ -66,7 +66,7 @@ fn fx(name: &str) -> Fx {
     v.insert("jobs".into(), json!([]));
     v.insert("machine".into(), json!({}));
     v.insert("history".into(), json!([]));
-    app.set_latest(Ok(Arc::new(Sample { v, t: 1000.0, decision: Decision { block: json!({}), start: None, end_rush: false } })));
+    app.set_latest(Ok(Arc::new(Sample { v, t: 1000.0, rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
     Fx { app, clock, _dir: dir }
 }
 

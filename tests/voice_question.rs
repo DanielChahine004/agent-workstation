@@ -110,7 +110,7 @@ impl Fx {
         v.insert("jobs".into(), json!([]));
         v.insert("machine".into(), json!({}));
         v.insert("history".into(), json!([]));
-        self.app.set_latest(Ok(Arc::new(Sample { v, t: now(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
+        self.app.set_latest(Ok(Arc::new(Sample { v, t: now(), rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
     }
     /// The request the hook sends: this PC, plain JSON, no token, no special header.
     fn ask_req(body: &Value, extra: &[(&str, &str)]) -> Req {
@@ -704,7 +704,7 @@ fn a_taken_answer_is_still_told_an_hour_later_while_the_session_has_not_moved() 
     v.insert("machine".into(), json!({}));
     v.insert("history".into(), json!([]));
     v.insert("headline".into(), json!({"needs_you": 1, "working": 0}));
-    f.app.set_latest(Ok(Arc::new(Sample { v, t: now(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
+    f.app.set_latest(Ok(Arc::new(Sample { v, t: now(), rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
     let (c, v) = f.send(request("GET", "/api/status", None, vec![("Host", "127.0.0.1:8765")], None));
     assert_eq!(c, 200, "{v}");
     assert_eq!((v["agents"][0]["answered_tap"].clone(), v["agents"][0]["needs_you"].clone()), (json!("Keep; B, and C, D"), json!(false)), "{v}");
@@ -774,7 +774,7 @@ fn sampled(f: &Fx, pending: bool) {
     v.insert("machine".into(), json!({}));
     v.insert("history".into(), json!([]));
     v.insert("headline".into(), json!({"needs_you": 1, "working": 0}));
-    f.app.set_latest(Ok(Arc::new(Sample { v, t: now(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
+    f.app.set_latest(Ok(Arc::new(Sample { v, t: now(), rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
 }
 
 /// The mark of an answered ask is no timer's: it stands while the transcript shows the ask unanswered, whoever answered and

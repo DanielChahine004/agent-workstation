@@ -81,7 +81,7 @@ impl Fx {
     fn agents(&self, agents: &[Value]) {
         let mut v = Map::new();
         v.insert("agents".into(), json!(agents));
-        self.app.set_latest(Ok(Arc::new(Sample { v, t: T0, decision: Decision { block: json!({}), start: None, end_rush: false } })));
+        self.app.set_latest(Ok(Arc::new(Sample { v, t: T0, rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
     }
     /// A request as the connector sends it: loopback peer, Host with the port, the secret.
     fn guarded(&self, path: &str, body: &Value, extra: &[(&str, &str)]) -> (u16, Value) {

@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 fn sample(cpu: f64) -> Sample {
     let v = json!({"t": 1000.0, "jobs": [], "history": [{"t": 999.0, "cpu": cpu}], "machine": {"cpu_busy": cpu}, "headline": {"needs_you": 0, "working": 0}});
-    Sample { v: v.as_object().unwrap().clone(), t: 1000.0, decision: Decision { block: json!({}), start: None, end_rush: false } }
+    Sample { v: v.as_object().unwrap().clone(), t: 1000.0, rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } }
 }
 
 fn app(name: &str) -> (common::Tmp, Arc<App>) {

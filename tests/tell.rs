@@ -68,7 +68,7 @@ impl Fx {
     fn sessions(&self, agents: &[Value]) {
         let mut v = Map::new();
         v.insert("agents".into(), json!(agents));
-        self.app.set_latest(Ok(Arc::new(Sample { v, t: T0, decision: Decision { block: json!({}), start: None, end_rush: false } })));
+        self.app.set_latest(Ok(Arc::new(Sample { v, t: T0, rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
     }
     fn job(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         let mut c = common::job(&self.dir);
@@ -459,7 +459,7 @@ fn only_a_local_sessions_open_question_is_marked_local() {
     v.insert("jobs".into(), json!([]));
     v.insert("machine".into(), json!({}));
     v.insert("history".into(), json!([]));
-    f.app.set_latest(Ok(Arc::new(Sample { v, t: T0, decision: Decision { block: json!({}), start: None, end_rush: false } })));
+    f.app.set_latest(Ok(Arc::new(Sample { v, t: T0, rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
     let headers = vec![("Host".to_string(), "127.0.0.1:1".to_string())];
     let out = job::web::routes::handle(&f.app, &Req { method: "GET".into(), target: "/api/status".into(), headers, content_length: None, body: vec![], peer: None });
     assert_eq!(out.code, 200);

@@ -68,7 +68,7 @@ fn fx_launch(name: &str, extra: &str, launch: fn(&std::path::Path)) -> Fx {
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
     app.docs.load().unwrap();
-    app.set_latest(Ok(Arc::new(Sample { v, t: now, decision: Decision { block: json!({}), start: None, end_rush: false } })));
+    app.set_latest(Ok(Arc::new(Sample { v, t: now, rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
     std::fs::write(dir.join("state/connector/deliver.json"), json!({"secret": SECRET}).to_string()).unwrap();
     std::fs::write(dir.join("state/connector/act.json"), json!({"on": true}).to_string()).unwrap();
     Fx { app, dir }

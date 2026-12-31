@@ -85,7 +85,7 @@ impl Fx {
     fn set_sample(&self, agents: &[Value]) {
         let mut v = Map::new();
         v.insert("agents".into(), json!(agents));
-        self.app.set_latest(Ok(Arc::new(Sample { v, t: T0, decision: Decision { block: json!({}), start: None, end_rush: false } })));
+        self.app.set_latest(Ok(Arc::new(Sample { v, t: T0, rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
     }
     fn nudge(&self, agents: &[Value], auto: bool, message: Option<&str>, typed: bool, now: f64) -> (u16, Value) {
         let r = nudge_request(&self.app, agents, &HashMap::new(), auto, message, typed, now);
