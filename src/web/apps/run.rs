@@ -9,6 +9,7 @@
 //! sends with every call; the command refuses a call without it. A server stops only the units it started itself: the unit prefix holds an
 //! id of this server's state folder, so another server (a test, a second copy) never stops them.
 
+use crate::core::loginenv;
 use crate::run::choose::{self, Kind};
 use crate::core::userbus;
 use crate::run::proc;
@@ -278,7 +279,12 @@ struct Slot {
     endpoint: Option<(u16, String)>,
 }
 
+/// Reads one variable of this process.
+pub type ServiceEnv = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 pub struct Manager {
+    /// This process's variables (replaced in tests): an add-on command gets the user's login `PATH` from them.
+    pub service_env: ServiceEnv,
     runner: Mutex<Option<Arc<dyn Runner>>>,
     slots: Mutex<HashMap<String, Slot>>,
     /// The cause that no runner could be chosen, kept for the list.
@@ -313,12 +319,22 @@ fn new_secret() -> Result<String, String> {
 
 impl Manager {
     pub fn new(log_dir: PathBuf, env: Vec<(String, String)>) -> Manager {
-        Manager { runner: Mutex::new(None), slots: Mutex::new(HashMap::new()), runner_error: Mutex::new(None), wake: (Mutex::new(false), Condvar::new()), log_dir, env: Mutex::new(env) }
+        Manager { service_env: Box::new(|k| std::env::var(k).ok()), // fallback: a variable that is not set or not text is absent
+            runner: Mutex::new(None), slots: Mutex::new(HashMap::new()), runner_error: Mutex::new(None), wake: (Mutex::new(false), Condvar::new()), log_dir, env: Mutex::new(env) }
     }
 
     /// What every command is told about the core (set once the server knows the address it listens on).
     pub fn set_env(&self, env: Vec<(String, String)>) {
         *self.env.lock().expect("env lock") = env;
+    }
+
+    /// `env` with the user's login `PATH`: a command inherits this service's bare one (or the user manager's).
+    fn with_login_path(&self, env: &[(String, String)]) -> Vec<(String, String)> {
+        let mut env = env.to_vec();
+        if let Some(own) = (self.service_env)("PATH").filter(|_| env.iter().all(|(k, _)| k != "PATH")) {
+            env.push(("PATH".into(), loginenv::path(&own, &*self.service_env, loginenv::LIMIT)));
+        }
+        env
     }
 
     /// Replace the runner (tests).
@@ -445,6 +461,7 @@ impl Manager {
                     let port = if w.api { Some(free_port()?) } else { None };
                     let data = self.log_dir.with_file_name("apps-data").join(&w.name);
                     std::fs::create_dir_all(&data).map_err(|e| format!("cannot make {}: {e}", data.display()))?;
+                    let env = self.with_login_path(&env);
                     r.start(&Unit { name: &w.name, dir: &w.dir, command: &w.command, port, secret: &secret, data: &data, env: &env })?;
                     Ok((port, secret))
                 })();
@@ -489,12 +506,14 @@ mod tests {
     struct Fake {
         up: Mutex<HashSet<String>>,
         calls: Mutex<Vec<String>>,
+        envs: Mutex<Vec<Vec<(String, String)>>>,
         fail: Mutex<Option<String>>,
     }
 
     impl Runner for Fake {
         fn start(&self, u: &Unit) -> Result<(), String> {
             self.calls.lock().unwrap().push(format!("start {}", u.name));
+            self.envs.lock().unwrap().push(u.env.to_vec());
             if let Some(e) = self.fail.lock().unwrap().clone() {
                 return Err(e);
             }
@@ -524,6 +543,22 @@ mod tests {
         let f = Arc::new(Fake::default());
         m.set_runner(f.clone());
         (m, f)
+    }
+
+    #[test]
+    fn a_command_gets_the_login_shells_path() {
+        let (mut m, f) = setup();
+        let home = crate::core::testutil::scratch("apps-login");
+        std::fs::write(home.join(".profile"), "export PATH=/from/profile:/usr/bin:/bin\n").unwrap();
+        let home = home.display().to_string();
+        m.service_env = Box::new(move |k| match k {
+            "HOME" => Some(home.clone()),
+            "PATH" => Some("/usr/bin:/bin".into()),
+            "SHELL" => Some("/bin/bash".into()),
+            _ => None,
+        });
+        m.tick(&[want("a", true)], 100.0);
+        assert_eq!(f.envs.lock().unwrap()[0], [("PATH".to_string(), "/from/profile:/usr/bin:/bin".to_string())]);
     }
 
     #[test]

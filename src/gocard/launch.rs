@@ -3,7 +3,7 @@
 //! control group) does not end it; a Windows session is a cmd.exe window running PowerShell.
 
 use super::{err, validate, GoPaths, Hooks, SgError, Store};
-use crate::core::userbus;
+use crate::core::{loginenv, userbus};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -38,8 +38,9 @@ fn bin_re() -> &'static Regex {
 /// The environment of a process the card starts, as `(name, value)`.
 pub type Env = Vec<(String, String)>;
 
-/// The only variables the started Claude sees: no `CLAUDE_*` from the dashboard. HOME, PATH and USER come from the dashboard; LANG and
-/// TERM are fixed (a systemd service has no TERM, and tmux gives the session its own terminal).
+/// What the start runs its commands with and the base of what the started Claude sees: no `CLAUDE_*` from the dashboard. HOME, PATH
+/// and USER come from the dashboard; LANG and TERM are fixed (a systemd service has no TERM, and tmux gives the session its own
+/// terminal). [`launch`] gives the session the login shell's PATH and XDG_RUNTIME_DIR on top.
 pub fn clean_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Env, SgError> {
     let mut env = vec![];
     for k in ["HOME", "PATH", "USER"] {
@@ -179,7 +180,15 @@ pub fn launch(rec: &Value, paths: &GoPaths, run: &dyn Runner, get_env: &dyn Fn(&
         let mut env = clean_env(get_env)?;
         env.extend(get_env("XDG_RUNTIME_DIR").filter(|x| !x.is_empty()).map(|x| ("XDG_RUNTIME_DIR".to_string(), x)));
         env.extend(filled.into_iter().map(|(k, v)| (k.to_string(), v)));
-        let argv = wsl_argv(rec, &binary.to_string_lossy(), &clean_env(get_env)?);
+        // the session itself: the login shell's PATH, and the runtime folder `systemctl --user` and `job` need
+        let mut session = clean_env(get_env)?;
+        for (k, v) in &mut session {
+            if k == "PATH" {
+                *v = loginenv::path(v, get_env, loginenv::LIMIT);
+            }
+        }
+        session.extend(env.iter().filter(|(k, _)| k == "XDG_RUNTIME_DIR").cloned());
+        let argv = wsl_argv(rec, &binary.to_string_lossy(), &session);
         match run.run(&argv, &env, 30) {
             Ok((0, ..)) => {}
             Ok((code, out, e)) => return err(500, format!("tmux failed ({code}): {}", if e.is_empty() { out.trim() } else { e.trim() })),

@@ -23,6 +23,16 @@ impl Out {
 /// Run `cmd`, wait at most `limit` (None = no limit). A command that cannot start, or that is still running at the limit
 /// (it is killed), is an error naming the command.
 pub fn run(cmd: &mut Command, limit: Option<Duration>) -> Result<Out> {
+    run_as(cmd, limit, false)
+}
+
+/// As [`run`], in a process group of its own that is killed whole at the limit: nothing the command started is left behind.
+pub fn run_group(cmd: &mut Command, limit: Duration) -> Result<Out> {
+    use std::os::unix::process::CommandExt;
+    run_as(cmd.process_group(0), Some(limit), true)
+}
+
+fn run_as(cmd: &mut Command, limit: Option<Duration>, group: bool) -> Result<Out> {
     let what = format!("{:?}", cmd.get_program());
     let mut child = cmd
         .stdin(Stdio::null())
@@ -51,6 +61,10 @@ pub fn run(cmd: &mut Command, limit: Option<Duration>) -> Result<Out> {
             break s;
         }
         if limit.is_some_and(|l| start.elapsed() > l) {
+            if group {
+                // fallback: the group may be gone already; the timeout error that follows is the result
+                let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(&child), rustix::process::Signal::KILL);
+            }
             // fallback: the child may have exited already; the timeout error that follows is the result
             let _ = child.kill();
             // fallback: the child is being killed for a timeout; the timeout error that follows is the result

@@ -8,6 +8,7 @@ pub mod error;
 pub mod exe;
 pub mod exit_cause;
 pub mod fallback;
+pub mod loginenv;
 pub mod pyjson;
 pub mod random;
 pub mod record;

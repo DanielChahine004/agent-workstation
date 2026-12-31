@@ -788,6 +788,89 @@ fn binary(d: &Path, name: &str, elf: bool, exe: bool) {
     crate::core::exe::write_exe(&f, b, if exe { 0o755 } else { 0o644 }).unwrap();
 }
 
+/// Runs what the pane's first shell would run: the `env -i K=V ...` words of the start, with `/bin/sh -c` in place of Claude.
+struct FirstShell {
+    script: &'static str,
+    said: Mutex<Vec<(String, Vec<String>)>>,
+}
+
+impl Runner for Arc<FirstShell> {
+    fn run(&self, argv: &[String], _env: &Env, _t: u64) -> std::io::Result<(i32, String, String)> {
+        let at = argv.windows(2).position(|w| w == ["env", "-i"]).expect("an env -i in the start");
+        let vars: Vec<String> = argv[at + 2..].iter().take_while(|a| !a.starts_with('/')).cloned().collect();
+        let o = std::process::Command::new("/usr/bin/env").arg("-i").args(&vars).args(["/bin/sh", "-c", self.script]).output()?;
+        self.said.lock().unwrap().push((String::from_utf8_lossy(&o.stdout).into_owned(), vars));
+        Ok((0, String::new(), String::new()))
+    }
+    fn spawn_detached(&self, _: &[String], _: &Path) -> std::io::Result<()> {
+        unreachable!("a WSL start spawns nothing detached")
+    }
+}
+
+/// A temp HOME whose login profile is `profile`, with stubs `job` and `node` in `HOME/tools`, and a runtime folder for this user:
+/// what a service with a bare PATH and no XDG_RUNTIME_DIR would start a session with.
+fn bare_service(name: &str, profile: &str) -> (Fx, Vec<(String, String)>) {
+    let f = fx(name);
+    binary(&f.paths.cli_dir, "2.1.1-abc", true, true);
+    let home = scratch(&format!("home-{name}"));
+    std::fs::create_dir_all(home.join("tools")).unwrap();
+    for tool in ["job", "node"] {
+        crate::core::exe::write_exe(&home.join("tools").join(tool), "#!/bin/sh\n", 0o755).unwrap();
+    }
+    std::fs::write(home.join(".profile"), profile).unwrap();
+    let base = scratch(&format!("run-{name}"));
+    std::fs::create_dir_all(base.join(crate::core::userbus::uid().to_string())).unwrap();
+    let env = [("HOME", home.to_str().unwrap()), ("PATH", "/usr/bin:/bin"), ("USER", "u"), ("SHELL", "/bin/bash"), ("JOBRS_TEST_UNITS", "1"), ("JOBRS_TEST_RUNTIME_BASE", base.to_str().unwrap())];
+    let env = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    (f, env)
+}
+
+fn lookup(env: &[(String, String)]) -> impl Fn(&str) -> Option<String> + '_ {
+    move |k| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
+}
+
+const FIND: &str = "command -v job; command -v node; echo \"$XDG_RUNTIME_DIR\"";
+
+#[test]
+fn a_started_sessions_first_shell_finds_the_login_tools_and_the_runtime_dir() {
+    let (f, env) = bare_service("logintools", "export PATH=\"$HOME/tools:$PATH\"\n");
+    let rec = f.ok();
+    let sh = Arc::new(FirstShell { script: FIND, said: Default::default() });
+    launch(&rec, &f.paths, &sh, &lookup(&env)).unwrap();
+    let get = lookup(&env);
+    let (home, base) = (get("HOME").unwrap(), get("JOBRS_TEST_RUNTIME_BASE").unwrap());
+    let said = sh.said.lock().unwrap()[0].0.clone();
+    assert_eq!(said, format!("{home}/tools/job\n{home}/tools/node\n{base}/{}\n", crate::core::userbus::uid()));
+}
+
+#[test]
+fn the_variables_the_start_sets_win_over_the_login_profile() {
+    let profile = "export PATH=\"$HOME/tools:$PATH\" HOME=/elsewhere USER=other LANG=xx TERM=dumb CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=0 CLAUDE_CONFIG_DIR=/x MY_TOKEN=s3cret\n";
+    let (f, mut env) = bare_service("loginwins", profile);
+    env.push(("JOB_SERVICE_SECRET".into(), "s3cret".into()));
+    let rec = f.ok();
+    let sh = Arc::new(FirstShell { script: "true", said: Default::default() });
+    launch(&rec, &f.paths, &sh, &lookup(&env)).unwrap();
+    let vars = sh.said.lock().unwrap()[0].1.clone();
+    let home = lookup(&env)("HOME").unwrap();
+    for want in [format!("HOME={home}"), "USER=u".into(), "LANG=C.UTF-8".into(), "TERM=xterm-256color".into(), "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1".into()] {
+        assert!(vars.contains(&want), "{want}: {vars:?}");
+    }
+    assert!(!vars.iter().any(|v| v.contains("s3cret") || v.starts_with("CLAUDE_CONFIG_DIR")), "nothing but PATH comes from the profile, nothing of the service: {vars:?}");
+}
+
+#[test]
+fn a_login_shell_that_fails_is_a_counted_fallback_to_the_service_path() {
+    let (f, mut env) = bare_service("loginfails", "exit 7\n");
+    env.push(("XDG_RUNTIME_DIR".into(), "/run/user/1".into()));
+    let rec = f.ok();
+    let sh = Arc::new(FirstShell { script: "true", said: Default::default() });
+    let before = crate::core::fallback::own::count();
+    launch(&rec, &f.paths, &sh, &lookup(&env)).unwrap();
+    assert!(sh.said.lock().unwrap()[0].1.contains(&"PATH=/usr/bin:/bin".to_string()));
+    assert_eq!(crate::core::fallback::own::count() - before, 1, "the login environment");
+}
+
 const ENV3: [(&str, &str); 4] = [("HOME", "/h"), ("PATH", "/p"), ("USER", "u"), ("XDG_RUNTIME_DIR", "/run/user/1")];
 
 #[test]
