@@ -127,6 +127,63 @@ impl Drop for Server {
     }
 }
 
+/// glibc arena heaps of process `pid`: runs of adjacent unnamed mappings that start on a 64 MB boundary and add up to 64 MB.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn arena_heaps(pid: u32) -> usize {
+    const HEAP: u64 = 64 << 20;
+    let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).unwrap();
+    let unnamed: Vec<(u64, u64)> = maps
+        .lines()
+        .filter(|l| l.split_whitespace().count() == 5)
+        .map(|l| {
+            let (a, b) = l.split_whitespace().next().unwrap().split_once('-').unwrap();
+            (u64::from_str_radix(a, 16).unwrap(), u64::from_str_radix(b, 16).unwrap())
+        })
+        .collect();
+    (0..unnamed.len())
+        .filter(|&i| {
+            let (start, mut end) = unnamed[i];
+            let mut j = i + 1;
+            while end - start < HEAP && j < unnamed.len() && unnamed[j].0 == end {
+                end = unnamed[j].1;
+                j += 1;
+            }
+            start % HEAP == 0 && end - start == HEAP
+        })
+        .count()
+}
+
+/// Every connection has its own thread; without the cap glibc gives each one an arena of its own.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn connections_held_at_once_share_a_few_malloc_arenas() {
+    const HELD_OPEN: usize = 32;
+    let dir = scratch("arenas");
+    fixture(&dir.join("state"));
+    let srv = Server::start(&dir, &["--shadow"], &[]);
+    let held: Vec<TcpStream> = (0..HELD_OPEN)
+        .map(|_| {
+            let mut s = TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+            s.write_all(b"G").unwrap(); // a request begun and not finished: the thread stays, its read buffer allocated
+            s
+        })
+        .collect();
+    let threads = || {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", srv.child.id())).unwrap();
+        status.lines().find_map(|l| l.strip_prefix("Threads:")).unwrap().trim().parse::<usize>().unwrap()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while threads() <= HELD_OPEN {
+        assert!(std::time::Instant::now() < deadline, "only {} threads for {HELD_OPEN} connections", threads());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let heaps = arena_heaps(srv.child.id());
+    drop(held);
+    // the cap of 4 counts the main arena, which is the [heap] mapping and not one of these
+    assert!(heaps <= 3, "{heaps} malloc arena heaps for {HELD_OPEN} connections");
+}
+
 #[test]
 fn the_preview_server_answers_every_route_and_changes_nothing() {
     if common::skip_without_systemd("the_preview_server_answers_every_route_and_changes_nothing") {

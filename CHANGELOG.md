@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The dashboard server holds less memory under many viewers: with glibc it uses at most 4 malloc arenas (before: up to 8 per CPU, 32 and about 200 MB on a 24-thread PC in daily use). `MALLOC_ARENA_MAX` overrides it.
 - `job ls` and `job top` are faster. They take CORES, the processes outside any job and the machine's CPU from the dashboard's last sample when it is at most 7.5 s old (`GET /api/cores`), and otherwise read twice 0.6 s apart as before, with the second listing inside that time; `job ls` starts no `nvidia-smi`. A dashboard that does not answer within 150 ms is a named fallback. `JOB_CORES_LOCAL=1` never asks it.
 - A repeat visit to the dashboard draws the Map sooner: the offline copy asks for the first status when the page is opened, while the page is still being read. The answer is handed to that page load only and never stored.
 - The note of a memory kill never advises a `--mem` the manager would refuse: the size is clamped to the jobs cap (or the machine's memory), a job already at the cap gets no size, and where the guard sampled the held memory (without page cache) the size comes from it.

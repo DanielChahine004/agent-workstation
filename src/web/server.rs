@@ -38,6 +38,29 @@ const HEADERS_MAX: usize = 100;
 /// Seconds between samples while someone watches, and while nobody does.
 const FAST_S: f64 = 0.5;
 const SLOW_S: f64 = 5.0;
+/// Most glibc malloc arenas the server may use, the main one included. glibc gives threads that allocate beside each other arenas of
+/// their own, up to 8 per CPU, and an arena keeps what was freed in it; here every connection has its own thread. Measured on a
+/// 24-thread PC: a server in daily use held 32 arenas with 160 rising to 210 MB of RSS in 10 minutes; 32 connections held open at
+/// once made 37 arena heaps without this cap and 3 with it; 12 viewers polling for 200 s ended at 375 and 390 MB without it
+/// (two runs) and 343 MB with it.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const ARENA_MAX: libc::c_int = 4;
+
+/// Caps glibc's malloc arenas at [`ARENA_MAX`]; call before the server starts a thread. A `MALLOC_ARENA_MAX` in the environment wins.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn cap_arenas() {
+    if std::env::var_os("MALLOC_ARENA_MAX").is_some() {
+        return;
+    }
+    // SAFETY: mallopt sets one limit of the allocator; no pointer is passed
+    if unsafe { libc::mallopt(libc::M_ARENA_MAX, ARENA_MAX) } != 1 {
+        crate::core::fallback::used("allocator arena cap", "mallopt(M_ARENA_MAX) was refused", "glibc's own limit of 8 arenas per CPU");
+    }
+}
+
+/// Only glibc has these arenas (the released Linux binaries use musl).
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn cap_arenas() {}
 
 /// A socket whose every read waits at most until the deadline (or, with none set, the idle time).
 struct Timed {
@@ -556,6 +579,7 @@ fn timers_loop(timers: Timers, app: Arc<App>) {
 
 /// `job serve`: bind, take the first sample (a failure stops the start), then answer until killed.
 pub fn serve(mut ctx: Ctx, host: &str, port: u16) -> Res<i32> {
+    cap_arenas();
     // a test server run with the account's own home would read the real projects, sessions and add-on apps in the background
     if ctx.test_units && testrun::account_home().map_err(|e| Fail::Msg(format!("job serve: {e}")))? == ctx.home {
         let scratch = ctx.state.dir().join("test-home");
