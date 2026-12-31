@@ -17,7 +17,7 @@ use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Jobs that ended this long ago still show in `job ls`.
@@ -401,6 +401,8 @@ pub struct Status {
 struct Take {
     at: Instant,
     jobs: Vec<JobRecord>,
+    /// Records that ended too long ago to be listed: shared with the cache, read only when a chain names one.
+    old: Vec<Arc<JobRecord>>,
     cg: HashMap<String, JobStats>,
     procs: HashMap<u32, (u64, u64)>,
     cpu: (u64, u64),
@@ -507,13 +509,22 @@ fn scan_procs() -> Res<HashMap<u32, (u64, u64)>> {
 /// The job records of one sample, reconciled or not, with what could not be read.
 struct Listing {
     jobs: Vec<JobRecord>,
+    old: Vec<Arc<JobRecord>>,
     bad: usize,
     bad_files: Vec<(String, String)>,
 }
 
 fn listing(ctx: &Ctx, be: &dyn Backend, do_reconcile: bool, cache: &mut JobCache) -> Res<Listing> {
-    let scan = cache.scan(&ctx.state)?;
-    let mut jobs = scan.jobs;
+    let scan = cache.scan_shared(&ctx.state)?;
+    let now = when::now();
+    let (mut jobs, mut old) = (Vec::new(), Vec::new());
+    for r in scan.jobs {
+        if r.is_live() || r.state() == "held" || ended_recently(&r, now) {
+            jobs.push(JobRecord::clone(&r));
+        } else {
+            old.push(r);
+        }
+    }
     if do_reconcile {
         reconcile(&ctx.state, be, &mut jobs)?;
     }
@@ -524,13 +535,13 @@ fn listing(ctx: &Ctx, be: &dyn Backend, do_reconcile: bool, cache: &mut JobCache
             bad_files.push((file, cause));
         }
     }
-    Ok(Listing { jobs, bad, bad_files })
+    Ok(Listing { jobs, old, bad, bad_files })
 }
 
 /// The live readings of a listing's jobs, the processes and the CPU, all taken now.
 fn readings(be: &dyn Backend, list: Listing) -> Res<Take> {
     let at = Instant::now();
-    let Listing { jobs, bad, bad_files } = list;
+    let Listing { jobs, old, bad, bad_files } = list;
     let mut cg = HashMap::new();
     for j in &jobs {
         if matches!(j.state(), "running" | "paused") && j.str("cgroup").is_some_and(|c| !c.is_empty()) {
@@ -542,7 +553,7 @@ fn readings(be: &dyn Backend, list: Listing) -> Res<Take> {
             }
         }
     }
-    Ok(Take { at, jobs, cg, procs: scan_procs()?, cpu: cpu_ticks()?, bad, bad_files })
+    Ok(Take { at, jobs, old, cg, procs: scan_procs()?, cpu: cpu_ticks()?, bad, bad_files })
 }
 
 fn round_to(x: f64, places: i32) -> f64 {
@@ -671,6 +682,45 @@ fn measure(ctx: &Ctx, first: &Take, cur: &Take) -> Res<Rates> {
     Ok(Rates { jobs, unmanaged, cpu_busy })
 }
 
+/// Whether an ended record is recent enough to be listed.
+fn ended_recently(j: &JobRecord, now: f64) -> bool {
+    // fallback: a job with no such time counts as now, as Python
+    now - j.f64("ended").filter(|x| *x != 0.0).unwrap_or(now) < RECENT_S
+}
+
+/// The fields a status adds to a record from the record alone (no reading of the system).
+fn decorate(j: &mut JobRecord, now: f64) {
+    j.remove("env_file");
+    if j.bool("name_set") != Some(true) && j.str("cmd").is_some_and(|c| !c.is_empty()) {
+        let n = job_name(j.str("cmd").expect("checked"));
+        j.set("name", n);
+    }
+    // fallback: an absent figure counts as 0, as Python
+    let paused = j.f64("paused_sec").unwrap_or(0.0) + if j.state() == "paused" { j.f64("paused_at").filter(|x| *x != 0.0).map(|a| now - a).unwrap_or(0.0) } else { 0.0 };
+    if j.state() == "held" {
+        j.set("elapsed", Value::Null);
+    } else {
+        // fallback: a job with no such time counts as now, as Python
+        let end = j.f64("ended").filter(|x| *x != 0.0).unwrap_or(now);
+        // fallback: a job with no such time counts as now, as Python
+        let start = j.f64("started").filter(|x| *x != 0.0).or_else(|| j.f64("submitted").filter(|x| *x != 0.0)).unwrap_or(now);
+        j.set("elapsed", (end - start - paused).round_ties_even() as i64);
+    }
+    let fk = fail_kind(j.state(), j.str("note"), j.get("exit"), j.str("cmd"), j.bool("check") == Some(true), j.get(crate::core::exit_cause::KEY).is_some());
+    // fallback: an unmeasured value is shown as null, as Python None
+    j.set("fail_kind", fk.map(Value::from).unwrap_or(Value::Null));
+    j.set("has_ended", j.has_ended_value());
+}
+
+/// The cluster node a record runs on, as its `node` field.
+fn set_node(ctx: &Ctx, j: &mut JobRecord) {
+    let on = j.str("on").filter(|o| !o.is_empty()).map(String::from);
+    // fallback: older records and hand-built ssh runs have no `on`; the machine is read from the ssh command, as Python's Map does
+    let node = on.or_else(|| j.str("cmd").and_then(|c| super::cluster::job_node(c, &ctx.cfg.cluster_nodes)).map(String::from));
+    // fallback: a job that runs on no cluster node has node null, as Python None
+    j.set("node", node.map(Value::from).unwrap_or(Value::Null));
+}
+
 /// The status of the readings `cur` with the rates `rates`.
 fn assemble(ctx: &Ctx, cur: Take, rates: Rates, reading: Option<GpuReading>) -> Res<Status> {
     let now = when::now();
@@ -702,26 +752,7 @@ fn assemble(ctx: &Ctx, cur: Take, rates: Rates, reading: Option<GpuReading>) -> 
                 }
             }
         }
-        j.remove("env_file");
-        if j.bool("name_set") != Some(true) && j.str("cmd").is_some_and(|c| !c.is_empty()) {
-            let n = job_name(j.str("cmd").expect("checked"));
-            j.set("name", n);
-        }
-        // fallback: an absent figure counts as 0, as Python
-        let paused = j.f64("paused_sec").unwrap_or(0.0) + if j.state() == "paused" { j.f64("paused_at").filter(|x| *x != 0.0).map(|a| now - a).unwrap_or(0.0) } else { 0.0 };
-        if j.state() == "held" {
-            j.set("elapsed", Value::Null);
-        } else {
-            // fallback: a job with no such time counts as now, as Python
-            let end = j.f64("ended").filter(|x| *x != 0.0).unwrap_or(now);
-            // fallback: a job with no such time counts as now, as Python
-            let start = j.f64("started").filter(|x| *x != 0.0).or_else(|| j.f64("submitted").filter(|x| *x != 0.0)).unwrap_or(now);
-            j.set("elapsed", (end - start - paused).round_ties_even() as i64);
-        }
-        let fk = fail_kind(j.state(), j.str("note"), j.get("exit"), j.str("cmd"), j.bool("check") == Some(true), j.get(crate::core::exit_cause::KEY).is_some());
-        // fallback: an unmeasured value is shown as null, as Python None
-        j.set("fail_kind", fk.map(Value::from).unwrap_or(Value::Null));
-        j.set("has_ended", j.has_ended_value());
+        decorate(j, now);
         if matches!(lane_of(j.state()), Some(Lane::Running | Lane::Paused)) {
             if let Some(log) = j.str("log").filter(|l| !l.is_empty()).map(String::from) {
                 if let Some(pr) = log_progress(&log) {
@@ -750,20 +781,14 @@ fn assemble(ctx: &Ctx, cur: Take, rates: Rates, reading: Option<GpuReading>) -> 
     // a cluster job belongs to its node's column on the Map, not to this PC's gauges (job.py 12846);
     // a job run with `job run --on MACHINE` names its machine in its record, which wins
     for j in jobs.iter_mut() {
-        let on = j.str("on").filter(|o| !o.is_empty()).map(String::from);
-        // fallback: older records and hand-built ssh runs have no `on`; the machine is read from the ssh command, as Python's Map does
-        let node = on.or_else(|| j.str("cmd").and_then(|c| super::cluster::job_node(c, &ctx.cfg.cluster_nodes)).map(String::from));
-        // fallback: a job that runs on no cluster node has node null, as Python None
-        j.set("node", node.map(Value::from).unwrap_or(Value::Null));
+        set_node(ctx, j);
     }
     for (jid, n) in super::cluster::node_queue_order(&jobs, &ctx.cfg.cluster_nodes) {
         let j = jobs.iter_mut().find(|j| j.id() == jid).expect("an id from the list");
         j.set("node_place", n);
     }
     // jobs shown: live and held ones, then the last 30 that ended in the last 24 h
-    // fallback: a job with no such time counts as now, as Python
-    let recent = |j: &JobRecord| now - j.f64("ended").filter(|x| *x != 0.0).unwrap_or(now) < RECENT_S;
-    let keep: Vec<&JobRecord> = jobs.iter().filter(|j| j.is_live() || j.state() == "held" || recent(j)).collect();
+    let keep: Vec<&JobRecord> = jobs.iter().filter(|j| j.is_live() || j.state() == "held" || ended_recently(j, now)).collect();
     let mut shown: Vec<JobRecord> = keep.iter().filter(|j| j.is_live() || j.state() == "held").map(|j| (*j).clone()).collect();
     let ended: Vec<&JobRecord> = keep.iter().filter(|j| !j.is_live() && j.state() != "held").copied().collect();
     shown.extend(ended[ended.len().saturating_sub(30)..].iter().map(|j| (*j).clone()));
@@ -778,8 +803,18 @@ fn assemble(ctx: &Ctx, cur: Take, rates: Rates, reading: Option<GpuReading>) -> 
     }
     // borrowed: a copy of every record ever kept is work for the few a chain asks for
     let by_id: HashMap<&str, &JobRecord> = jobs.iter().map(|j| (j.id(), j)).collect();
+    let old_by_id: HashMap<&str, &JobRecord> = cur.old.iter().map(|j| (j.id(), &**j)).collect();
     let disk = disk_getter(ctx);
-    let get = |id: &str| by_id.get(id).map(|j| (*j).clone()).or_else(|| disk(id));
+    // a long-ended record gets its status fields only here, when a chain names it
+    let long_ended = |id: &str| {
+        old_by_id.get(id).map(|j| {
+            let mut j = (*j).clone();
+            decorate(&mut j, now);
+            set_node(ctx, &mut j);
+            j
+        })
+    };
+    let get = |id: &str| by_id.get(id).map(|j| (*j).clone()).or_else(|| long_ended(id)).or_else(|| disk(id));
     for j in shown.iter_mut() {
         if j.state() == "held" {
             // fallback: an unmeasured value is shown as null, as Python None
@@ -978,6 +1013,91 @@ mod tests {
             );
             assert_eq!((started, clock.get()), (ms(starts), ms(ends)), "lead {lead}, work {takes}");
         }
+    }
+
+    /// A context over a fresh scratch state folder.
+    fn scratch_ctx(name: &str) -> Ctx {
+        let d = crate::core::testutil::scratch(name);
+        let home = d.display().to_string();
+        let cfg = crate::core::config::Config::parse(Some(&format!("state_dir = \"{home}/state\"\n")), "test", &|k| (k == "HOME").then(|| home.clone())).unwrap();
+        let ctx = Ctx::with_config(cfg, d);
+        ctx.state.ensure_dirs().unwrap();
+        ctx
+    }
+
+    /// Write a record the way the job manager does (temp file, rename). `unit_prefix` is another build's, so no status marks it lost.
+    fn put(ctx: &Ctx, id: &str, fields: Value) {
+        let mut v = json!({"id": id, "unit_prefix": "other-"});
+        v.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        let g = ctx.state.lock_db().unwrap();
+        ctx.state.write_job(&g, &mut JobRecord::from_value(v).unwrap()).unwrap();
+    }
+
+    /// The job lists of a status, without the running jobs' clock.
+    fn lists(s: &Status) -> Value {
+        let mut v = to_json(s);
+        for j in v["jobs"].as_array_mut().unwrap() {
+            if j["state"] == "running" {
+                j.as_object_mut().unwrap().remove("elapsed");
+            }
+        }
+        json!([v["jobs"], v["refs"], v["gpu_queue"], s.bad_records])
+    }
+
+    /// The status through the long-lived cache, after checking it against one that reads every file.
+    fn same_as_fresh(ctx: &Ctx, cache: &mut JobCache, step: &str) -> Value {
+        let kept = lists(&status_with(ctx, cache, None).unwrap());
+        assert_eq!(kept, lists(&status_with(ctx, &mut JobCache::new(), None).unwrap()), "{step}");
+        kept
+    }
+
+    fn row<'a>(list: &'a Value, id: &str) -> Option<&'a Value> {
+        list.as_array().unwrap().iter().find(|j| j["id"] == id)
+    }
+
+    // Expected values: read off the records written here (elapsed = ended - started) and the listing rule (live, held, ended < 24 h).
+    #[test]
+    fn a_kept_cache_shows_what_a_full_read_shows() {
+        let ctx = scratch_ctx("status_cache");
+        let mut c = JobCache::new();
+        let now = when::now();
+        let (old, held, run) = ("0101-000000-0001", "0101-000000-0002", "0101-000000-0003");
+        put(&ctx, old, json!({"state": "failed", "why": "the fit", "cmd": "python fit.py", "submitted": 1000.0, "started": 1000.0, "ended": 1040.0, "exit": 1}));
+        put(&ctx, held, json!({"state": "held", "submitted": 2000.0, "after": [old]}));
+        let v = same_as_fresh(&ctx, &mut c, "first");
+        assert!(row(&v[0], old).is_none(), "ended long ago: not listed");
+        let r = row(&v[1], old).expect("named by the held job's chain");
+        assert_eq!((&r["name"], &r["elapsed"], &r["fail_kind"], &r["has_ended"]), (&json!("fit.py"), &json!(40), &json!("broke"), &json!(true)));
+
+        put(&ctx, run, json!({"state": "running", "submitted": now, "started": now}));
+        assert!(row(&same_as_fresh(&ctx, &mut c, "a job added")[0], run).is_some());
+        put(&ctx, run, json!({"state": "running", "why": "changed", "submitted": now, "started": now}));
+        assert_eq!(row(&same_as_fresh(&ctx, &mut c, "a live record changed")[0], run).unwrap()["why"], "changed");
+        put(&ctx, run, json!({"state": "done", "submitted": now, "started": now, "ended": now, "exit": 0}));
+        assert_eq!(row(&same_as_fresh(&ctx, &mut c, "a job ended")[0], run).unwrap()["state"], "done");
+        put(&ctx, old, json!({"state": "failed", "why": "reviewed", "submitted": 1000.0, "started": 1000.0, "ended": 1040.0, "exit": 1}));
+        assert_eq!(row(&same_as_fresh(&ctx, &mut c, "an ended record rewritten")[1], old).unwrap()["why"], "reviewed");
+        crate::core::state::remove_file(&ctx.state.job_path(old)).unwrap();
+        assert!(row(&same_as_fresh(&ctx, &mut c, "a record deleted")[1], old).is_none());
+
+        std::fs::write(ctx.state.job_path("0101-000000-0009"), "not a record").unwrap();
+        assert_eq!(same_as_fresh(&ctx, &mut c, "a new unreadable record")[3], 1);
+        std::fs::write(ctx.state.job_path(run), "torn").unwrap();
+        let kept = lists(&status_with(&ctx, &mut c, None).unwrap());
+        assert_eq!(row(&kept[0], run).unwrap()["state"], "done", "its last good copy");
+    }
+
+    #[test]
+    fn a_second_sample_parses_no_unchanged_record() {
+        let ctx = scratch_ctx("status_parses");
+        let mut c = JobCache::new();
+        for n in 0..20 {
+            put(&ctx, &format!("0101-000000-{n:04x}"), json!({"state": "done", "submitted": 1000.0, "ended": 1001.0, "exit": 0}));
+        }
+        status_with(&ctx, &mut c, None).unwrap();
+        assert_eq!(c.parses(), 20, "each file once, though a status lists twice");
+        status_with(&ctx, &mut c, None).unwrap();
+        assert_eq!(c.parses(), 20);
     }
 
     #[test]

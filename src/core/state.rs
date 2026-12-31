@@ -13,6 +13,7 @@ use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static SHADOW: AtomicBool = AtomicBool::new(false);
@@ -342,9 +343,10 @@ type FileKey = (u64, i64, u64);
 #[derive(Debug, Default)]
 pub struct JobCache {
     dir: Option<PathBuf>,
-    files: HashMap<String, (FileKey, String)>,
+    files: HashMap<String, (FileKey, Arc<JobRecord>)>,
     /// Consecutive scans in which a file that read well before failed to read; a file in this map is shown from its last good copy.
     failing: HashMap<String, u32>,
+    parses: u64,
 }
 
 /// Scans in a row that a once-good record may fail before the scan reports it: one is a record caught half-written, two is damage.
@@ -352,9 +354,9 @@ const TORN_SCANS: u32 = 2;
 
 /// Result of one scan of `jobs/`.
 #[derive(Debug)]
-pub struct Scan {
+pub struct Scan<R = JobRecord> {
     /// Every readable record, oldest submitted first.
-    pub jobs: Vec<JobRecord>,
+    pub jobs: Vec<R>,
     /// Files ending in `.json` that could not be read or are not job records.
     pub bad_records: usize,
     /// `(file name, cause)` of each of those files.
@@ -366,8 +368,20 @@ impl JobCache {
         Self::default()
     }
 
-    /// Scan `jobs/`. A missing folder is an empty list (a fresh state); any other failure is an error.
+    /// How many record files were parsed so far (a file that fails to read counts each scan).
+    pub fn parses(&self) -> u64 {
+        self.parses
+    }
+
+    /// [`JobCache::scan_shared`] with a copy of every record for the caller to change.
     pub fn scan(&mut self, state: &State) -> Result<Scan> {
+        let s = self.scan_shared(state)?;
+        Ok(Scan { jobs: s.jobs.iter().map(|r| JobRecord::clone(r)).collect(), bad_records: s.bad_records, bad_files: s.bad_files })
+    }
+
+    /// Scan `jobs/`. A missing folder is an empty list (a fresh state); any other failure is an error. A file unchanged since the
+    /// last scan costs one `stat`: its parsed record is shared, not parsed or copied again.
+    pub fn scan_shared(&mut self, state: &State) -> Result<Scan<Arc<JobRecord>>> {
         let dir = state.jobs_dir();
         if self.dir.as_deref() != Some(&dir) {
             self.files.clear();
@@ -383,7 +397,7 @@ impl JobCache {
             }
             Err(e) => return Err(Error::io("list", &dir, e)),
         };
-        let mut new: HashMap<String, (FileKey, String)> = HashMap::new();
+        let mut new: HashMap<String, (FileKey, Arc<JobRecord>)> = HashMap::with_capacity(self.files.len());
         let mut failing: HashMap<String, u32> = HashMap::new();
         let (mut jobs, mut bad) = (Vec::new(), Vec::new());
         for e in entries {
@@ -392,7 +406,7 @@ impl JobCache {
             if !name.ends_with(".json") {
                 continue;
             }
-            let read = || -> std::io::Result<((u64, i64, u64), Option<String>)> {
+            let read = || -> std::io::Result<(FileKey, Option<String>)> {
                 let md = e.metadata()?;
                 let key = (md.ino(), md.mtime() * 1_000_000_000 + md.mtime_nsec(), md.len());
                 match self.files.get(&name) {
@@ -400,30 +414,32 @@ impl JobCache {
                     _ => Ok((key, Some(fs::read_to_string(e.path())?))),
                 }
             };
-            let parsed = read().map_err(|e| e.to_string()).and_then(|(key, fresh)| {
-                // fallback: the last good parse of a record caught half-written; logged each time by fallback::used
-                let text = fresh.unwrap_or_else(|| self.files[&name].1.clone());
-                JobRecord::parse(&text).map(|rec| (key, text, rec)).map_err(|e| e.to_string())
+            let got = read();
+            // every file that is not the unchanged one already held is a parse (or a failed try)
+            self.parses += u64::from(!matches!(got, Ok((_, None))));
+            let parsed = got.map_err(|e| e.to_string()).and_then(|(key, fresh)| match fresh {
+                Some(text) => JobRecord::parse(&text).map(|rec| (key, Arc::new(rec))).map_err(|e| e.to_string()),
+                None => Ok((key, Arc::clone(&self.files[&name].1))),
             });
             match parsed {
-                Ok((key, text, rec)) => {
-                    jobs.push(rec);
-                    new.insert(name, (key, text));
+                Ok((key, rec)) => {
+                    jobs.push(Arc::clone(&rec));
+                    new.insert(name, (key, rec));
                 }
                 Err(cause) => match self.files.get(&name) {
                     // A file caught half-written (or briefly unreadable): the last good copy stands in until the file reads again;
                     // its old identity stays in the cache, so the next scan reads the file afresh. A file that never read well, or
                     // that has failed TORN_SCANS scans in a row, counts as a bad record (the stale copy is still listed, and the
                     // cause says so).
-                    Some((old_key, old_text)) => {
+                    Some((old_key, old_rec)) => {
                         crate::core::fallback::used("job record", format!("{name}: {cause}"), "its last good copy");
                         let n = self.failing.get(&name).copied().unwrap_or(0) + 1; // fallback: a file not failing before has failed no scan yet
                         failing.insert(name.clone(), n);
                         if n >= TORN_SCANS {
                             bad.push((name.clone(), format!("{cause} (failed {n} scans in a row; the job is shown from its last good copy)")));
                         }
-                        jobs.push(JobRecord::parse(old_text).expect("the cache holds only text that parsed"));
-                        new.insert(name, (*old_key, old_text.clone()));
+                        jobs.push(Arc::clone(old_rec));
+                        new.insert(name, (*old_key, Arc::clone(old_rec)));
                     }
                     None => bad.push((name, cause)),
                 },
@@ -438,7 +454,10 @@ impl JobCache {
 
 /// Every job record, oldest first, with the count of unreadable files (one-shot scan, no cache).
 pub fn all_jobs(state: &State) -> Result<Scan> {
-    JobCache::new().scan(state)
+    let mut cache = JobCache::new();
+    let s = cache.scan_shared(state)?;
+    drop(cache); // each record now has one holder, so it moves out without a copy
+    Ok(Scan { jobs: s.jobs.into_iter().map(Arc::unwrap_or_clone).collect(), bad_records: s.bad_records, bad_files: s.bad_files })
 }
 
 /// Identity of a file whose record [`PickCache`] keeps. The change time is in it because a write in place can keep inode, size and
