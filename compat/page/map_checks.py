@@ -26,12 +26,16 @@ def _polls(v, n):
 
 
 def _status_patch(v, patch):
+    """Every poll of the page `v` is answered with a whole answer (the query is left off: changes have no lists to patch),
+    changed by `patch`."""
+    from playwright.sync_api import Error
+
     def status(route):
         try:
-            d = route.fetch(headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"}).json()
+            d = route.fetch(url=route.request.url.split("?")[0], headers={k: v for k, v in route.request.headers.items() if k != "if-none-match"}).json()
             patch(d)
             route.fulfill(status=200, body=json.dumps(d), content_type="application/json")
-        except Exception:
+        except Error:
             pass   # a poll answered while the page closes
     v.route("**/api/status*", status)
 
