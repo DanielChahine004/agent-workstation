@@ -115,7 +115,9 @@ const early = new Map();   // client id of the page being opened -> its first st
 function askEarly(e) {
   const id = e.resultingClientId;
   if (!id) { console.warn("no client id at navigation: the page asks for its first status itself"); return; }
-  const answer = fetch(FIRST_STATUS, { cache: "no-store", signal: AbortSignal.timeout(15000) });
+  // Not from a viewer: the page may open hidden and never ask. A shown page polls again at once after this slim answer, and that
+  // poll counts it.
+  const answer = fetch(FIRST_STATUS, { cache: "no-store", signal: AbortSignal.timeout(15000), headers: { "X-Not-A-Viewer": "1" } });
   early.set(id, answer);
   e.waitUntil(answer.then(() => {}, (err) => console.error("first status not fetched ahead", err)));
   setTimeout(() => early.delete(id), 15000);   // a page that never asks (framed, hidden): the answer is dropped
