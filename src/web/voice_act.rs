@@ -287,7 +287,8 @@ pub(super) fn any_live(s: &Store) -> Result<bool, String> {
     for e in rd {
         let p = e.map_err(|e| e.to_string())?.path();
         let Some(id) = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")).filter(|i| id_ok(i)) else { continue };
-        if Acts { s }.read(id)?.is_some_and(|r| matches!(state_of(&r), "waiting" | "running")) {
+        let rec = Acts { s }.read(id)?;
+        if rec.is_some_and(|r| matches!(state_of(&r), "waiting" | "running")) {
             return Ok(true);
         }
     }
