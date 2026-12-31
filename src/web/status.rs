@@ -527,8 +527,7 @@ fn owed_due(app: &App, now: f64) -> Option<Arc<Sample>> {
         *owed = None;
         return None;
     }
-    // a failed or missing sample is the request's to report
-    let Some(Ok(s)) = app.latest() else { return None };
+    let Some(Ok(s)) = app.latest() else { return None }; // fallback: a failed or missing sample is the request's to report; the debt stays until its time
     if matches!(&o.had, Some(Ok(had)) if Arc::ptr_eq(had, &s)) {
         return None;
     }
