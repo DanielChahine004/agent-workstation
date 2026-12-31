@@ -1051,8 +1051,12 @@ mod tests {
         kept
     }
 
+    /// The row of `id`; `refs` is left out of a status that has none.
     fn row<'a>(list: &'a Value, id: &str) -> Option<&'a Value> {
-        list.as_array().unwrap().iter().find(|j| j["id"] == id)
+        match list {
+            Value::Null => None,
+            _ => list.as_array().expect("a list").iter().find(|j| j["id"] == id),
+        }
     }
 
     // Expected values: read off the records written here (elapsed = ended - started) and the listing rule (live, held, ended < 24 h).
