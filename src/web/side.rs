@@ -118,9 +118,10 @@ fn commands(c: &mut Versions, app: &App, status: &Map<String, Value>, now: f64) 
     if cards.iter().any(|r| !matches!(r["status"].as_str(), Some("done" | "failed" | "dismissed"))) {
         return Ok(None);
     }
-    // the desk jobs in view; fallback: a record with no state is in no view
-    let desk_jobs: Vec<&Value> = status["jobs"].as_array().expect("jobs is a list").iter().filter(|j| j[desk::KEY].is_object() && desk::in_view(j["state"].as_str().unwrap_or(""), j["ended"].as_f64(), now)).collect();
-    if desk_jobs.iter().any(|j| desk::open(j["state"].as_str().unwrap_or(""))) { // fallback: as above
+    // the desk jobs in view
+    let desk_jobs: Vec<&Value> = status["jobs"].as_array().expect("jobs is a list").iter().filter(|j| j[desk::KEY].is_object() && desk::in_view(j["state"].as_str().unwrap_or(""), j["ended"].as_f64(), now)).collect(); // fallback: a record with no state is in no view
+    let waits = desk_jobs.iter().any(|j| desk::open(j["state"].as_str().unwrap_or(""))); // fallback: a record with no state has ended
+    if waits {
         return Ok(None);
     }
     // of an ended desk job the card shows its record and the first line of its log
