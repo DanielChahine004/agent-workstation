@@ -4022,35 +4022,43 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   const FAILS_SHOWN = 3, misses = new Map();
   function failed(name) { const n = (misses.get(name) || 0) + 1; misses.set(name, n); return n >= FAILS_SHOWN; }
   function answered(name) { misses.delete(name); }
-  // ---------- Side routes. The status names a version of each one's answer (`session_go_ver` ...): a route is fetched when that differs from
-  // the one it was last fetched under, when `everyS` passed all the same (a version that missed a change), and once the page shows again.
-  // No version (an older server, something waiting on the route, the status not answering): fetched at every tick, as before versions.
-  const sideFeeds = [];
-  let sideSt = null;
+  // ---------- Side routes. The status names a version of each one's answer (`session_go_ver` ...): a route is fetched once at load (when the
+  // first status has named its version), then when that version changed, when `everyS` passed all the same (a version that missed a change),
+  // and once the page shows again. It is polled at every tick, as before versions, while there is no version (an older server, something
+  // waiting on the route, the status not answering) and while the status is polled slowly (`sideMode`).
+  const sideFeeds = [], sideFrom = performance.now(), SIDE_WAIT_MS = 6000;   // no status by then: fetch without one
+  let sideSt = null, sideHeard = false, sideSlow = false;
   function sideFeed(key, everyS, shown, load) {   // load: fetches and draws; false when it did not
-    const f = { key, ver: (sideSt && sideSt[key]) || null, had: null, at: 0, busy: false };
-    f.tick = async (first) => {
-      const now = performance.now();
-      if (f.busy && now - f.at < 15000) return;   // one at a time; a request that hangs is given up on
-      if (!first && (document.hidden || !shown() || (f.ver !== null && f.ver === f.had && now - f.at < everyS * 1000))) return;
-      const ver = f.ver;
+    // `seq` counts the version's changes and `had` is the count the last fetch began under: a change seen in flight is not lost, even one
+    // that went and came back
+    const f = { key, ver: (sideSt && sideSt[key]) || null, seq: 0, had: -1, at: 0, busy: false };
+    f.tick = async () => {
+      const now = performance.now(), ver = sideSlow ? null : f.ver;
+      if (ver !== null && f.busy && now - f.at < 15000) return;   // one at a time; a request that hangs is given up on
+      if (f.at === 0) { if (!sideHeard && now - sideFrom < SIDE_WAIT_MS) return; }
+      else if (document.hidden || !shown() || (ver !== null && f.had === f.seq && now - f.at < everyS * 1000)) return;
+      const seq = f.seq;
       f.busy = true; f.at = now;
       const ok = await load();
-      f.had = ok ? ver : null; f.busy = false;
-      if (f.ver !== ver) f.tick();   // it changed while this one travelled
+      f.had = ok ? seq : -1; f.busy = false;
+      if (f.seq !== seq && !sideSlow) f.tick();   // it changed while this one travelled
     };
     sideFeeds.push(f);
+    if (sideHeard) f.tick();
     return f;
   }
   function sideSay(st) {
-    sideSt = st;
+    const first = !sideHeard;
+    sideSt = st; sideHeard = true;
     for (const f of sideFeeds) {
-      const ver = (st && st[f.key]) || null;
-      if (ver !== f.ver) { f.ver = ver; f.tick(); }
+      const ver = (st && st[f.key]) || null, moved = ver !== f.ver;
+      if (moved) { f.ver = ver; f.seq++; }
+      if ((first && f.at === 0) || (moved && !sideSlow)) f.tick();
     }
   }
+  function sideMode(slow) { sideSlow = slow; }
   window.sideFeed = sideFeed;   // map.js: the machines
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) for (const f of sideFeeds) f.had = null; });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) for (const f of sideFeeds) f.had = -1; });
   function notice(html) {
     const n = $("notice");
     if (!html) { setHide(n, true); if (n.firstChild) { n.innerHTML = ""; innerMemo.delete(n); } return; }
@@ -5562,7 +5570,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     await sgLoad();
   });
   const sgFeed = sideFeed("session_go_ver", 30, () => !$("sg").hidden, sgLoad);
-  sgFeed.tick(true); setInterval(() => sgFeed.tick(), 2000);
+  setInterval(() => sgFeed.tick(), 2000);
   // ---------- At the desk: every command that waits for the user's hand, one row each; a tap on a row opens its card. Three kinds: a command
   // card (Run: POST /api/command/run with a one-use token), a paste-only card (Copy, then "I ran it"), and a held job filed as a desk command
   // (Start: POST /api/command/start). Nothing runs without the tap, and the server runs only what the card drew (the `shown` hash).
@@ -5741,7 +5749,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     await ccLoad();
   });
   const ccFeed = sideFeed("commands_ver", 30, () => !$("sg").hidden, ccLoad);
-  ccFeed.tick(true); setInterval(() => ccFeed.tick(), 2000);
+  setInterval(() => ccFeed.tick(), 2000);
   // ---------- Voice asks: acts the voice tool wants to run wait here for a tap (GET /api/voice-acts; the buttons POST /api/voice-acts/<id>/approve|refuse
   // with a one-use token from GET /api/nudge-template). The card is its own element, so the status redraw does not touch it; the list is
   // redrawn only when the set of acts changes, and the time left is a text update once a second from the server's clock.
@@ -5799,7 +5807,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     await vaLoad();
   });
   const vaFeed = sideFeed("voice_acts_ver", 30, () => !$("vacts").hidden, vaLoad);
-  vaFeed.tick(true); setInterval(() => vaFeed.tick(), 2000); setInterval(vaDraw, 1000);
+  setInterval(() => vaFeed.tick(), 2000); setInterval(vaDraw, 1000);
   // ---------- Waiting on you: `waiting`, the server's one list of what waits on the user (each record has a `kind`). The open selector questions have their own pill.
   // The kinds drawn by project and session, below the groups: correspondence items and the disk and VPN warnings.
   const W_LINES = new Set(["item", "disk", "vpn"]);
@@ -9016,6 +9024,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         if (rts.length === 5) {
           const m = [...rts].sort((a, b) => a - b)[2], want = periodMs === POLL_FAST ? (m > 300 ? POLL_SLOW : POLL_FAST) : (m < 150 ? POLL_FAST : POLL_SLOW);
           if (want !== periodMs) { periodMs = want; if (timer) { clearInterval(timer); timer = setInterval(pull, periodMs); } }
+          sideMode(periodMs === POLL_SLOW);   // a slow link: the side routes are polled as before
         }
         // 304: the server holds nothing newer than what is drawn. Nothing is redrawn; the age mark still counts from the data's own time.
         if (r.status === 304) { answered("status"); notice(null); reach(true); tick(false); return; }

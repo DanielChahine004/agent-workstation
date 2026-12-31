@@ -2505,11 +2505,10 @@
   window.addEventListener("vpnre", () => draw());   // the Reconnect button's place changed
   // no cluster configured: the first answer says so and the polling stops (a reload picks up a cluster added later)
   const none = () => doc && Array.isArray(doc.cluster_nodes) && !doc.cluster_nodes.length;
-  const feed = window.sideFeed("nodes_ver", ALIVE_S, () => !sec.hidden && !none(), poll);
+  const feed = window.sideFeed("nodes_ver", ALIVE_S, () => !sec.hidden && !none(), poll);   // the first fetch is the feed's
   const pollT = setInterval(() => {
     if (none()) { clearInterval(pollT); return; }
     feed.tick();
     if (!sec.hidden && !document.hidden) draw();   // the sample's age (STALE_S) is looked at as often as before
   }, POLL_MS);
-  feed.tick(true);
 })();

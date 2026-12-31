@@ -5,6 +5,11 @@ their answer, not at every tick.
     side_smoke.py [--web DIR]
 
 The server is stub_server.py in this process, so it needs no `job` binary. Checked at 390 px:
+- the load fetches each route once;
+- a version that changes, or changes and comes back, while a fetch of its route travels is fetched again;
+- a failed fetch is retried at the next tick, not after the fallback period;
+- a redraw after a fetch keeps what the user opened;
+- with the status polled 5 s apart (round trips over 300 ms) the routes are polled every 2 s as before;
 - at rest for 30 s each route is fetched at most as often as its fallback period says (30 s: twice; the machines, 10 s: four times);
 - a new version of one route fetches that route within a status poll, and draws the new answer;
 - the page shown again fetches them;
@@ -46,11 +51,19 @@ def main() -> None:
     from playwright.sync_api import sync_playwright
     base_handler = stub_server.handler(Path(a.web), stub_server.goldens())
     down = threading.Event()
+    lag: dict[str, float] = {}   # path: seconds its answer is held back
+    failing: Counter = Counter()   # path: how many of its next answers fail
 
     class H(base_handler):
         def do_GET(self):
-            if down.is_set() and self.path.startswith("/api/status"):
+            path = urlsplit(self.path).path
+            if down.is_set() and path == "/api/status":
                 return self.send(500, b"made-up failure", "text/plain")
+            if failing[path] > 0:
+                failing[path] -= 1
+                return self.send(500, b"made-up failure", "text/plain")
+            if path in lag:
+                time.sleep(lag[path])
             return super().do_GET()
 
     stub_server.SIDE["/api/cluster/nodes"] = NODES
@@ -67,6 +80,8 @@ def main() -> None:
     with sync_playwright() as p:
         br = p.chromium.launch()
 
+        load: Counter = Counter()   # the requests of the last page's first 5 s
+
         def open_page():
             pg = br.new_context(viewport={"width": 390, "height": 800}, service_workers="block").new_page()
             seen: Counter = Counter()
@@ -75,6 +90,8 @@ def main() -> None:
             pg.on("pageerror", lambda e: errors.append(str(e)))
             pg.goto(url)
             pg.wait_for_timeout(5000)
+            load.clear()
+            load.update(seen)
             return pg, seen, errors
 
         def over(pg, seen, ms) -> Counter:
@@ -83,6 +100,8 @@ def main() -> None:
             return Counter(seen)
 
         pg, seen, errors = open_page()
+        for route in AT_REST:
+            want(load[route] == 1, f"the load fetches {route} once ({load[route]})")
         rest = over(pg, seen, REST_S * 1000)
         want(rest["/api/status"] >= REST_S // 2, f"the status is still polled: {rest['/api/status']} in {REST_S} s")
         for route, most in AT_REST.items():
@@ -98,14 +117,43 @@ def main() -> None:
             except Exception:
                 drawn = False
             want(drawn and seen[route] >= 1, f"a new {field}: {route} fetched ({seen[route]}) and drawn within 2.5 s")
+        # what the user opened stays open over a redraw
+        pg.click("#sg-list [data-sg-read]")
+        stub_server.SIDE["/api/session-go"]["records"][0]["why"] = "a second reason"
+        stub_server.SIDE_VERS["session_go_ver"] = "v3"
+        pg.wait_for_function("() => document.querySelector('#sg-list').textContent.includes('a second reason')", timeout=3000)
+        want(pg.evaluate("() => !!document.querySelector('#sg-list pre.sgp.open')"), "the prompt the user opened is still open after the redraw")
+        # changes while a fetch travels: to a new version, and there and back
+        for what, versions in (("changed", ["v4", "v5"]), ("changed and came back", ["v6", "v7", "v6"])):
+            lag["/api/commands"] = 5
+            seen.clear()
+            stub_server.SIDE_VERS["commands_ver"] = versions[0]
+            with pg.expect_request("**/api/commands"):
+                pass
+            for v in versions[1:]:
+                pg.wait_for_timeout(1300)   # one status poll names it
+                stub_server.SIDE_VERS["commands_ver"] = v
+            pg.wait_for_timeout(1300)
+            del lag["/api/commands"]
+            pg.wait_for_timeout(4000)
+            want(seen["/api/commands"] == 2, f"a version that {what} in flight: fetched again ({seen['/api/commands']} fetches, 2 expected)")
+        # a failed fetch is retried
+        failing["/api/voice-acts"] = 1
+        seen.clear()
+        stub_server.SIDE_VERS["voice_acts_ver"] = "v3"
+        pg.wait_for_timeout(4000)
+        want(seen["/api/voice-acts"] == 2, f"a failed fetch is retried within 4 s ({seen['/api/voice-acts']} fetches, 2 expected)")
         # hidden, then shown again: each route is fetched without waiting for its fallback
         hide = "(h) => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => h }); document.dispatchEvent(new Event('visibilitychange')); }"
         pg.evaluate(hide, True)
         hidden = over(pg, seen, 4000)
         want(not any(hidden[r] for r in AT_REST), f"hidden: no side route is fetched ({dict(hidden)})")
+        stub_server.SIDE_VERS["commands_ver"] = "v8"
         seen.clear()
         pg.evaluate(hide, False)
-        pg.wait_for_timeout(2600)
+        pg.wait_for_timeout(900)
+        want(seen["/api/commands"] >= 1, f"shown again after its version moved: fetched at once ({seen['/api/commands']} within 0.9 s)")
+        pg.wait_for_timeout(1700)
         for route in AT_REST:
             want(seen[route] >= 1, f"shown again: {route} fetched within 2.6 s")
         down.set()
@@ -116,6 +164,19 @@ def main() -> None:
             want(lost[route] >= 3, f"status not answering: {route} polled, {lost[route]} in 8 s")
         want(not errors, f"no JavaScript error {errors}")
         pg.context.close()
+
+        # a slow link: round trips over 300 ms space the status polls 5 s apart, and the side routes are polled every 2 s as before
+        lag["/api/status"] = 0.4
+        pg, seen, errors = open_page()
+        pg.wait_for_timeout(5000)
+        slow = over(pg, seen, 20000)
+        want(slow["/api/status"] <= 5, f"the status is polled 5 s apart: {slow['/api/status']} in 20 s")
+        for route in AT_REST:
+            want(slow[route] >= 9, f"slow link: {route} polled every 2 s ({slow[route]} in 20 s)")
+        print(f"slow link, side requests in 20 s: {sum(slow[r] for r in AT_REST)}")
+        want(not errors, f"no JavaScript error {errors}")
+        pg.context.close()
+        del lag["/api/status"]
 
         stub_server.SIDE_VERS = None   # an older server
         pg, seen, errors = open_page()
