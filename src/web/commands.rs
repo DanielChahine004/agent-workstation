@@ -47,7 +47,9 @@ pub fn list(app: &Arc<App>, req: &Req) -> Out {
             r["session_name"] = json!(named(&r["session"]));
             // the jobs a card waits for, by the session that runs each
             let when = When::parse(r["when"].as_str().unwrap_or(""))?; // fallback: a card without the field waits for nothing
-            r["waits_on"] = json!(when.blocking(&live).iter().map(|j| waiting_job(j, &named)).collect::<Vec<_>>());
+            // only a ready card waits: an ended one's answer does not change with the jobs, so its version need not
+            let blocking = if r["status"] == "ready" { when.blocking(&live) } else { vec![] };
+            r["waits_on"] = json!(blocking.iter().map(|j| waiting_job(j, &named)).collect::<Vec<_>>());
             r["has_output"] = json!(run::kept(&store.log(r["id"].as_str().unwrap_or(""))).is_file()); // fallback: a card without an id has no output file
         }
         // the held jobs filed as desk commands, and those that ran in the last day
