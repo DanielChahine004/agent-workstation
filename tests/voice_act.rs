@@ -481,7 +481,7 @@ fn a_nudge_text_sent_by_voice_carries_the_voice_line_and_is_logged_from_the_voic
     let agent = json!({"id": "s1", "name": "Alpha", "status": "idle", "host": "wsl", "status_t": 1.0, "jobs": [], "user_t": 0, "git_t": 0});
     let mut v = serde_json::Map::new();
     v.insert("agents".into(), json!([agent]));
-    f.app.set_latest(Ok(Arc::new(Sample { v, t: now(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
+    f.app.set_latest(Ok(Arc::new(Sample { v, t: now(), rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
     let (c, v) = f.run("POST", "/api/nudge", json!({"message": "please look at the plan"}));
     assert_eq!((c, v["state"].clone(), v["status"].clone()), (200, json!("done"), json!(200)), "{v}");
     assert!(f.app.nudge.wait_sent(20.0));
@@ -501,7 +501,7 @@ fn a_message_to_all_by_voice_goes_at_once_with_the_voice_line_to_busy_and_idle_s
     let agent = |id: &str, name: &str, status: &str| json!({"id": id, "name": name, "status": status, "host": "wsl", "status_t": 1.0, "jobs": [], "user_t": 0, "git_t": 0});
     let mut v = serde_json::Map::new();
     v.insert("agents".into(), json!([agent("s1", "Alpha", "idle"), agent("s2", "Beta", "busy")]));
-    f.app.set_latest(Ok(Arc::new(Sample { v, t: now(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
+    f.app.set_latest(Ok(Arc::new(Sample { v, t: now(), rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
     let (c, v) = f.run("POST", "/api/say-all", json!({"message": "the PC restarts at nine"}));
     assert_eq!((c, v["state"].clone(), v["status"].clone()), (200, json!("done"), json!(200)), "{v}");
     assert!(f.app.nudge.wait_sent(20.0));
