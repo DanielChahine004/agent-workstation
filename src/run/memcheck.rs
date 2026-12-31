@@ -85,6 +85,8 @@ pub enum NeedSource {
     HeldPeak,
     /// The cgroup's `memory.peak` (page cache included), for a run with no held peak.
     CgroupPeak,
+    /// The cgroup's `memory.peak` of a run killed for memory: the last 1 s sample can be far below what it grew to.
+    KilledPeak,
 }
 
 /// What a run is known to have needed. Every hint, advice and estimate that sizes by a past run takes it from here
@@ -114,8 +116,17 @@ fn recorded_peak(j: &JobRecord) -> Option<u64> {
     j.f64("mem_peak").filter(|p| *p > 0.0).map(|p| p as u64) // the accessor's read
 }
 
-/// [`held_or_peak`] of a record.
+/// The run ended by a memory kill, at its own limit or the jobs cap (a record of an older runner says so in its note only).
+fn memory_killed(j: &JobRecord) -> bool {
+    let cause = crate::core::exit_cause::ExitCause::OutOfMemory.words();
+    j.str(crate::core::exit_cause::KEY) == Some(cause.as_str()) || j.str("note").is_some_and(|n| n.starts_with(super::oom::OOM_NOTE))
+}
+
+/// The cgroup peak of a run killed for memory, else [`held_or_peak`] of the record.
 pub fn mem_need(j: &JobRecord, ceiling: Option<MemCeiling>) -> Option<MemNeed> {
+    if let (true, Some(bytes)) = (memory_killed(j), recorded_peak(j)) {
+        return Some(MemNeed { bytes, source: NeedSource::KilledPeak });
+    }
     held_or_peak(held_peak(j), recorded_peak(j), ceiling)
 }
 
@@ -125,16 +136,32 @@ pub fn say_cgroup_peak(n: usize) {
     crate::core::fallback::say_once("", "memory need of a run", format!("{records} no held_peak"), "mem_peak, which counts page cache");
 }
 
-/// `outcome` of the largest [`mem_need`] of `runs`. Where the held peaks alone would give another outcome, the fallback is said.
-pub fn sized_by<T: PartialEq>(runs: &[&JobRecord], ceiling: Option<MemCeiling>, outcome: impl Fn(Option<u64>) -> T) -> T {
+/// A held peak is a sample, so what is sized from it gets a margin and a floor.
+fn margined(held: u64) -> u64 {
+    ((held as f64 * HISTORY_MARGIN) as u64).max(HISTORY_FLOOR)
+}
+
+/// What to reserve for `need`: a held one [`margined`], the margin alone never taking it above `ceiling`.
+fn estimate_of(need: MemNeed, ceiling: Option<MemCeiling>) -> u64 {
+    if need.source != NeedSource::HeldPeak {
+        return need.bytes;
+    }
+    let want = margined(need.bytes);
+    // fallback: no ceiling was read (admissible logs why), so nothing caps the margin
+    ceiling.map_or(want, |MemCeiling(c)| want.min(c.max(need.bytes)))
+}
+
+/// `outcome` of the largest `value` of the [`mem_need`]s of `runs`, with that need. Where the runs that are no fallback would
+/// give another outcome alone, the fallback is said.
+pub fn sized_by<T: PartialEq>(runs: &[&JobRecord], ceiling: Option<MemCeiling>, value: impl Fn(MemNeed) -> u64, outcome: impl Fn(Option<u64>) -> T) -> (T, Option<MemNeed>) {
     let needs: Vec<MemNeed> = runs.iter().filter_map(|j| mem_need(j, ceiling)).collect();
-    let largest = |source: Option<NeedSource>| needs.iter().filter(|n| source.is_none_or(|s| n.source == s)).map(|n| n.bytes).max();
-    let result = outcome(largest(None));
+    let winner = needs.iter().copied().max_by_key(|n| value(*n));
+    let result = outcome(winner.map(&value));
     let fell = needs.iter().filter(|n| n.source == NeedSource::CgroupPeak).count();
-    if fell > 0 && outcome(largest(Some(NeedSource::HeldPeak))) != result {
+    if fell > 0 && outcome(needs.iter().filter(|n| n.source != NeedSource::CgroupPeak).map(|n| value(*n)).max()) != result {
         say_cgroup_peak(fell);
     }
-    result
+    (result, winner)
 }
 
 /// `.worktrees/REPO/NAME` in a path or command, as the main checkout `REPO`.
@@ -300,7 +327,7 @@ pub fn need_from(rec: &JobRecord, jobs: &[JobRecord], rule: SizeRule, ceiling: O
         return (Reservation(super::on::ON_MEM), "an --on job holds only its ssh client here".into(), ReserveSource::Remote);
     }
     if let (SizeRule::History, Some((HeldBytes(peak), n))) = (rule, history(rec, jobs)) {
-        let want = ((peak as f64 * HISTORY_MARGIN) as u64).max(HISTORY_FLOOR);
+        let want = margined(peak);
         // fallback: no --mem: nothing caps the estimate
         let bytes = mem_limit(rec).map_or(want, |l| want.min(l));
         let capped = if bytes < want { ", capped at --mem" } else { "" };
@@ -314,8 +341,15 @@ pub fn need_from(rec: &JobRecord, jobs: &[JobRecord], rule: SizeRule, ceiling: O
         // fallback: what the estimate would be with no run to go by
         let default = if rec.bool("gpu") == Some(true) { NEED_GPU_DEFAULT } else { NEED_DEFAULT };
         // fallback: every run of `runs` has a peak, so only the held-only trial takes the default
-        let peak = sized_by(&r, ceiling, |n| n.unwrap_or(default));
-        return (Reservation(peak), format!("its largest peak in the last {} run{}; set --mem to change", r.len(), if r.len() > 1 { "s" } else { "" }), ReserveSource::PastPeak);
+        let (bytes, winner) = sized_by(&r, ceiling, |n| estimate_of(n, ceiling), |n| n.unwrap_or(default));
+        let by = match winner {
+            Some(n) if n.source == NeedSource::HeldPeak && bytes > n.bytes => {
+                let capped = if bytes < margined(n.bytes) { ", capped at what the machine admits" } else { "" };
+                format!("{HISTORY_MARGIN} x its largest held peak in the last {} run{}{capped}", r.len(), if r.len() > 1 { "s" } else { "" })
+            }
+            _ => format!("its largest peak in the last {} run{}", r.len(), if r.len() > 1 { "s" } else { "" }),
+        };
+        return (Reservation(bytes), format!("{by}; set --mem to change"), ReserveSource::PastPeak);
     }
     if rec.bool("gpu") == Some(true) {
         return (Reservation(NEED_GPU_DEFAULT), format!("default {} for a GPU job; set --mem", gb(NEED_GPU_DEFAULT)), ReserveSource::Default);
@@ -991,7 +1025,7 @@ mod tests {
         run.set("mem_peak", 5 * GIB);
         let bare = j(r#"{"id":"me","state":"starting","cmd":"g","cwd":"/w"}"#);
         for rule in [SizeRule::Today, SizeRule::History] {
-            assert_eq!(need(&bare, std::slice::from_ref(&run), rule, None).0, Reservation(3 * GIB));
+            assert_eq!(need(&bare, std::slice::from_ref(&run), rule, None).0, Reservation(15 * GIB / 4));
         }
     }
 
@@ -1016,12 +1050,12 @@ mod tests {
 
     #[test]
     fn a_run_without_a_held_peak_that_decides_nothing_is_counted_and_not_said() {
-        // the estimate is the 3 GB a run held, with or without the short run that only has a 1 GB cgroup peak
+        // the estimate is 1.25 x the 3 GB a run held, with or without the short run that only has a 1 GB cgroup peak
         let mut short = past(2, "failed", "g", "/w", "fast.sh", 0);
         short.set("mem_peak", GIB);
         let hist = [past(1, "failed", "g", "/w", "fast.sh", 3 * GIB), short];
         let bare = j(r#"{"id":"me","state":"starting","cmd":"g","cwd":"/w"}"#);
-        let (counted, said) = fallbacks_of(|| assert_eq!(need(&bare, &hist, SizeRule::Today, None).0, Reservation(3 * GIB)));
+        let (counted, said) = fallbacks_of(|| assert_eq!(need(&bare, &hist, SizeRule::Today, None).0, Reservation(15 * GIB / 4)));
         assert_eq!((counted, said), (1, vec![]));
     }
 
@@ -1037,5 +1071,33 @@ mod tests {
         assert_eq!(counted, 4);
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].ends_with("(memory need of a run): 2 records have no held_peak; using mem_peak, which counts page cache"), "{said:?}");
+    }
+
+    #[test]
+    fn a_memory_killed_run_is_sized_by_its_cgroup_peak() {
+        // 0.3 GB at the last 1 s sample, killed at 9 GB
+        let mut killed = past(1, "failed", "g", "/w", "fast.sh", 3 * GIB / 10);
+        killed.set("mem_peak", 9 * GIB);
+        let bare = j(r#"{"id":"me","state":"starting","cmd":"g","cwd":"/w"}"#);
+        for (key, words) in [("cause", "out of memory"), ("note", "killed: out of memory: the kernel killed 1 process(es)")] {
+            let mut run = killed.clone();
+            run.set(key, words);
+            let (counted, said) = fallbacks_of(|| {
+                assert_eq!(need(&bare, std::slice::from_ref(&run), SizeRule::Today, None).0, Reservation(9 * GIB), "{key}");
+                assert_eq!(stated_need(&bare, std::slice::from_ref(&run), None).0, 9 * GIB, "the guard's figure, by {key}");
+            });
+            assert_eq!((counted, said), (0, vec![]), "no page-cache fallback");
+        }
+    }
+
+    #[test]
+    fn a_need_from_held_samples_has_the_history_margin_and_floor() {
+        let bare = j(r#"{"id":"me","state":"starting","cmd":"g","cwd":"/w"}"#);
+        // 1.25 x 4 GB; 1.25 x 1 MB is under the 256 MB floor
+        for (held, want) in [(4 * GIB, 5 * GIB), (1 << 20, 256 << 20)] {
+            let run = [past(1, "failed", "g", "/w", "fast.sh", held)];
+            assert_eq!(need(&bare, &run, SizeRule::Today, None).0, Reservation(want));
+            assert_eq!(stated_need(&bare, &run, None).0, want, "the guard's figure");
+        }
     }
 }
