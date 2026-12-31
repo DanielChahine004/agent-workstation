@@ -464,7 +464,11 @@ impl Backend for Systemd {
         let capped = oom::oom_cap_hit(cg, &before.0, &slice);
         let live_peak = cgroup::stats(cg).and_then(|s| s.mem_peak);
         // unclamped: the advice itself says when the need is above the cap
-        let need = super::memcheck::held_or_peak(rec.id(), super::memcheck::held_peak(rec), live_peak, None);
+        let need = super::memcheck::held_or_peak(super::memcheck::held_peak(rec), live_peak, None);
+        if need.is_some_and(|n| n.source == super::memcheck::NeedSource::CgroupPeak) {
+            // with no held peak, the cgroup's sizes the note's advice
+            super::memcheck::say_cgroup_peak(1);
+        }
         let others = if capped { self.others(rec.id()) } else { vec![] };
         let facts = oom::KillFacts {
             peak: live_peak.map(oom::PeakBytes),

@@ -91,6 +91,11 @@ pub(crate) mod own {
     pub(crate) fn count() -> u64 {
         USED.with(Cell::get)
     }
+    thread_local!(pub(super) static SAID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) });
+    /// The lines the calling thread put on stderr.
+    pub(crate) fn said() -> Vec<String> {
+        SAID.with(|s| s.borrow().clone())
+    }
 }
 
 /// Count one use of a fallback and log it on stderr: `job: fallback #N (what): cause; using <substitute>`, or under
@@ -101,9 +106,32 @@ pub fn used(what: &str, cause: impl std::fmt::Display, substitute: &str) -> u64 
     own::USED.with(|c| c.set(c.get() + 1));
     let line = TALLY.lock().expect("fallback lock").line(n, what, cause, substitute);
     if let Some(line) = line {
+        #[cfg(test)]
+        own::SAID.with(|s| s.borrow_mut().push(line.clone()));
         eprintln!("{line}");
     }
     n
+}
+
+/// Count `n` uses without a line: the caller says one with [`say_once`] if the substitute changed what it did.
+pub fn counted(n: u64) {
+    COUNT.fetch_add(n, Ordering::SeqCst);
+    #[cfg(test)]
+    own::USED.with(|c| c.set(c.get() + n));
+}
+
+/// The line of uses already [`counted`], only the first time `key` is seen in this process.
+pub fn say_once(key: &str, what: &str, cause: impl std::fmt::Display, substitute: &str) {
+    let key = format!("say\0{what}\0{key}");
+    // each test is a thread, and says its own line
+    #[cfg(test)]
+    let key = format!("{key}\0{:?}", std::thread::current().id());
+    if SEEN.lock().expect("fallback lock").get_or_insert_with(HashSet::new).insert(key) {
+        let line = format!("job: fallback #{} ({what}): {cause}; using {substitute}", count());
+        #[cfg(test)]
+        own::SAID.with(|s| s.borrow_mut().push(line.clone()));
+        eprintln!("{line}");
+    }
 }
 
 /// Like [`used`], but logs only the first time `key` is seen in this process. Returns whether it logged.

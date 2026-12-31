@@ -461,7 +461,7 @@ pub fn mem_submit_hint(rec: &JobRecord, jobs: &[JobRecord], rule: memcheck::Size
     let limit = memcheck::mem_limit(rec);
     let runs = memcheck::runs(rec, jobs);
     if let (Some(limit), false) = (limit, runs.is_empty()) {
-        if let Some(memcheck::MemNeed { bytes: peak, .. }) = memcheck::largest_need(&runs, ceiling).filter(|n| limit < n.bytes) {
+        if let Some(peak) = memcheck::sized_by(&runs, ceiling, |n| n.filter(|n| limit < *n)) {
             let advised = suggest_within(peak, ceiling);
             // a cap just above --mem rounds down to no more than it: then there is no size to advise
             let consider = if advised.bytes() > limit { format!("; consider --mem {}", advised.text()) } else { String::new() };
@@ -1040,5 +1040,18 @@ mod tests {
         let none = JobRecord::parse(r#"{"id":"n","state":"starting","cmd":"c","cwd":"/w"}"#).unwrap();
         let hint = mem_submit_hint(&none, &[], memcheck::SizeRule::History, Some(memcheck::MemCeiling(5 * G / 2))).unwrap();
         assert!(hint.ends_with("(e.g. --mem 2.5G)"), "{hint}");
+    }
+
+    #[test]
+    fn the_hint_says_the_fallback_only_when_it_changes_the_hint() {
+        use crate::core::fallback::own;
+        let old = JobRecord::parse(r#"{"id":"s","state":"done","cmd":"c","cwd":"/w","mem_peak":2147483648,"ended":6.0}"#).unwrap();
+        let said = own::said().len();
+        // --mem 4G is above both the 1 GB held and the old record's 2 GB: no warning either way
+        assert_eq!(mem_submit_hint(&asks("4G"), &[ran(G, G), old.clone()], memcheck::SizeRule::History, None), None);
+        assert_eq!(own::said().len(), said);
+        // --mem 1.5G: only the old record makes the warning
+        assert!(mem_submit_hint(&asks("1.5G"), &[ran(G, G), old], memcheck::SizeRule::History, None).is_some());
+        assert_eq!(own::said().len(), said + 1);
     }
 }

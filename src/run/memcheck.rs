@@ -95,12 +95,13 @@ pub struct MemNeed {
     pub source: NeedSource,
 }
 
-/// The held peak, else the cgroup peak (a fallback, logged and counted each time), never above `ceiling`; None: neither.
-pub fn held_or_peak(id: &str, held: Option<HeldBytes>, peak: Option<u64>, ceiling: Option<MemCeiling>) -> Option<MemNeed> {
+/// The held peak, else the cgroup peak (a fallback, counted each time; [`say_cgroup_peak`] says it where it decided
+/// something), never above `ceiling`; None: neither.
+pub fn held_or_peak(held: Option<HeldBytes>, peak: Option<u64>, ceiling: Option<MemCeiling>) -> Option<MemNeed> {
     let (bytes, source) = match (held, peak) {
         (Some(HeldBytes(h)), _) => (h, NeedSource::HeldPeak),
         (None, Some(p)) => {
-            crate::core::fallback::used("memory need of a run", format!("{id} has no held_peak"), "its mem_peak, which counts page cache");
+            crate::core::fallback::counted(1);
             (p, NeedSource::CgroupPeak)
         }
         (None, None) => return None,
@@ -115,12 +116,25 @@ fn recorded_peak(j: &JobRecord) -> Option<u64> {
 
 /// [`held_or_peak`] of a record.
 pub fn mem_need(j: &JobRecord, ceiling: Option<MemCeiling>) -> Option<MemNeed> {
-    held_or_peak(j.id(), held_peak(j), recorded_peak(j), ceiling)
+    held_or_peak(held_peak(j), recorded_peak(j), ceiling)
 }
 
-/// The largest [`mem_need`] of `runs`.
-pub fn largest_need(runs: &[&JobRecord], ceiling: Option<MemCeiling>) -> Option<MemNeed> {
-    runs.iter().filter_map(|j| mem_need(j, ceiling)).max_by_key(|n| n.bytes)
+/// The one line a command says when the cgroup peak of `n` records decided what it told or reserved.
+pub fn say_cgroup_peak(n: usize) {
+    let records = if n == 1 { "1 record has".to_string() } else { format!("{n} records have") };
+    crate::core::fallback::say_once("", "memory need of a run", format!("{records} no held_peak"), "mem_peak, which counts page cache");
+}
+
+/// `outcome` of the largest [`mem_need`] of `runs`. Where the held peaks alone would give another outcome, the fallback is said.
+pub fn sized_by<T: PartialEq>(runs: &[&JobRecord], ceiling: Option<MemCeiling>, outcome: impl Fn(Option<u64>) -> T) -> T {
+    let needs: Vec<MemNeed> = runs.iter().filter_map(|j| mem_need(j, ceiling)).collect();
+    let largest = |source: Option<NeedSource>| needs.iter().filter(|n| source.is_none_or(|s| n.source == s)).map(|n| n.bytes).max();
+    let result = outcome(largest(None));
+    let fell = needs.iter().filter(|n| n.source == NeedSource::CgroupPeak).count();
+    if fell > 0 && outcome(largest(Some(NeedSource::HeldPeak))) != result {
+        say_cgroup_peak(fell);
+    }
+    result
 }
 
 /// `.worktrees/REPO/NAME` in a path or command, as the main checkout `REPO`.
@@ -296,7 +310,11 @@ pub fn need_from(rec: &JobRecord, jobs: &[JobRecord], rule: SizeRule, ceiling: O
         return (Reservation(n), "--mem".into(), ReserveSource::MemLimit);
     }
     let r = runs(rec, jobs);
-    if let Some(MemNeed { bytes: peak, .. }) = largest_need(&r, ceiling) {
+    if !r.is_empty() {
+        // fallback: what the estimate would be with no run to go by
+        let default = if rec.bool("gpu") == Some(true) { NEED_GPU_DEFAULT } else { NEED_DEFAULT };
+        // fallback: every run of `runs` has a peak, so only the held-only trial takes the default
+        let peak = sized_by(&r, ceiling, |n| n.unwrap_or(default));
         return (Reservation(peak), format!("its largest peak in the last {} run{}; set --mem to change", r.len(), if r.len() > 1 { "s" } else { "" }), ReserveSource::PastPeak);
     }
     if rec.bool("gpu") == Some(true) {
@@ -986,5 +1004,38 @@ mod tests {
         assert_eq!(crate::core::fallback::own::count(), before + 1);
         // and never above what the machine admits
         assert_eq!(need(&bare, std::slice::from_ref(&old), SizeRule::Today, Some(MemCeiling(4 * GIB))).0, Reservation(4 * GIB));
+    }
+
+    /// `(uses counted, lines said)` by `f`.
+    fn fallbacks_of(f: impl FnOnce()) -> (u64, Vec<String>) {
+        use crate::core::fallback::own;
+        let (count, said) = (own::count(), own::said().len());
+        f();
+        (own::count() - count, own::said().split_off(said))
+    }
+
+    #[test]
+    fn a_run_without_a_held_peak_that_decides_nothing_is_counted_and_not_said() {
+        // the estimate is the 3 GB a run held, with or without the short run that only has a 1 GB cgroup peak
+        let mut short = past(2, "failed", "g", "/w", "fast.sh", 0);
+        short.set("mem_peak", GIB);
+        let hist = [past(1, "failed", "g", "/w", "fast.sh", 3 * GIB), short];
+        let bare = j(r#"{"id":"me","state":"starting","cmd":"g","cwd":"/w"}"#);
+        let (counted, said) = fallbacks_of(|| assert_eq!(need(&bare, &hist, SizeRule::Today, None).0, Reservation(3 * GIB)));
+        assert_eq!((counted, said), (1, vec![]));
+    }
+
+    #[test]
+    fn a_history_of_runs_without_a_held_peak_says_one_line_with_their_number() {
+        let hist = [past(1, "failed", "g", "/w", "fast.sh", 0), past(2, "failed", "g", "/w", "fast.sh", 0)];
+        let bare = j(r#"{"id":"me","state":"starting","cmd":"g","cwd":"/w"}"#);
+        // sized twice, as a runner does: the reservation and the guard's figure
+        let (counted, said) = fallbacks_of(|| {
+            need(&bare, &hist, SizeRule::Today, None);
+            stated_need(&bare, &hist, None);
+        });
+        assert_eq!(counted, 4);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].ends_with("(memory need of a run): 2 records have no held_peak; using mem_peak, which counts page cache"), "{said:?}");
     }
 }
