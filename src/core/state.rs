@@ -678,7 +678,7 @@ mod tests {
         assert_eq!(state_of(&mut c).as_deref(), Some("done"));
         // unreadable, then readable: the last good copy, then the new text
         put("a", "lost");
-        fs::set_permissions(st.job_path("a"), fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(st.job_path("a"), fs::Permissions::from_mode(0o000)).unwrap();
         if File::open(st.job_path("a")).is_err() {
             // (a superuser reads it all the same: then there is nothing to see here)
             assert_eq!(state_of(&mut c).as_deref(), Some("done"));
