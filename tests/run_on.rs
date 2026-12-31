@@ -1184,6 +1184,24 @@ impl Fx {
         self.touch("go");
         self.wait_file(&self.remote.join("w/proj/.job").join(id).join("exit"));
     }
+
+    /// Kill the run of `id` on the machine, its wrapper shell too (`pid` in its run folder leads a session of its own), and wait
+    /// until nothing of it is left. The wrapper writes `exit` there after its command ends, a killed one too: killing the command
+    /// alone leaves a writer in a folder the test is about to remove.
+    fn end_run(&self, id: &str) {
+        let dir = self.remote.join("w/proj/.job").join(id);
+        let leader = std::fs::read_to_string(dir.join("pid")).unwrap().trim().to_string();
+        let o = Command::new("kill").args(["-KILL", "--", &format!("-{leader}")]).output().unwrap();
+        assert!(o.status.success(), "kill -{leader}: {}", text(&o.stderr));
+        for _ in 0..800 {
+            if session(&leader).is_empty() {
+                assert!(!dir.join("exit").exists(), "the run's wrapper lived on and wrote its exit code");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the run of {id} is still there after kill -KILL: {:?}", session(&leader));
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1252,8 +1270,7 @@ fn after_a_link_drop_a_run_gone_from_the_machine_fails_as_not_found_and_is_not_s
     let id = fx.held_run(&[], "echo again >> \"$HOME/ran\"");
     fx.touch("no_link");
     fx.wait_state(&id, "link-lost");
-    let pid = std::fs::read_to_string(fx.remote.join("run_pid")).unwrap().trim().to_string();
-    Command::new("kill").args(["-KILL", &pid]).output().unwrap();
+    fx.end_run(&id);
     std::fs::remove_dir_all(fx.remote.join("w/proj/.job").join(&id)).unwrap();
     fx.touch("go");
     fx.link_up();

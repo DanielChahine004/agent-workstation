@@ -9,7 +9,7 @@ tables, a long session name, 24-hour times, Back closing one layer at a time and
 
     chat_smoke.py --job JOB [--shots DIR]
 """
-import argparse, json, os, re, signal, subprocess, sys, tempfile, threading, time, uuid
+import argparse, json, os, re, signal, subprocess, sys, tempfile, threading, time, urllib.request, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
@@ -155,7 +155,14 @@ def main():
             base = "http://127.0.0.1:" + srv.stdout.readline().strip().rsplit(":", 1)[1]
             assert not base.endswith(":8765")
             peer_proc, peer = agent(PEER, theirs)
-            time.sleep(6)   # the dashboard's next sample lists the peer, so the first message can name it
+            # a message is resolved against the dashboard's latest sample: wait until it lists the peer, so the first one can name it
+            until = time.time() + 40
+            while True:
+                with urllib.request.urlopen(base + "/api/status", timeout=30) as r:
+                    if any(x.get("name") == PEER for x in json.load(r).get("agents") or []):
+                        break
+                assert time.time() < until, "the dashboard never listed the peer"
+                time.sleep(0.5)
             me_proc, me = agent(ME, mine)
 
             errors = []

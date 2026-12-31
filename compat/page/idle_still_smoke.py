@@ -72,7 +72,11 @@ def main() -> int:
             while time.time() < now + AGE_S + 10:
                 poll()
                 time.sleep(1)
-            aged = get(base)
+            # a loaded machine samples the sessions late: the event leaves at the first sample after its window
+            late = time.time() + 40
+            while counts(aged := get(base)) != [1] and time.time() < late:
+                poll()
+                time.sleep(1)
             want(counts(aged) == [1], f"an event left the 30 minute window: {record(aged)['projects']}")
             want(sid not in named and ver == first["agents_ver"], f"the idle session kept its version as its event aged: named {len(named)} times")
             with tx.open("a") as f:
