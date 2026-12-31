@@ -94,6 +94,29 @@ impl Drop for Fx {
     }
 }
 
+/// `job ls` shows no GPU figure, so it starts no `nvidia-smi` (0.2 s under WSL); `job top` shows one and starts it once.
+/// Also: a held job's dead dependency, a record too old to be listed, is still named (`held::dead_dep`'s words).
+#[test]
+fn ls_starts_no_nvidia_smi_and_top_starts_one() {
+    let fx = Fx::new("smi_count", &[("JOB_BACKEND", "posix"), ("PATH", "@BIN@:/usr/bin:/bin")]);
+    let calls = fx.work.join("smi-calls");
+    let script = format!("#!/bin/sh\necho \"$1\" >> '{}'\necho 'Fake GPU, 12, 1024, 11264, 41, 30, 20.5, 250.0, 0x0'\n", calls.display());
+    job::core::exe::write_exe(&fx.bin.join("nvidia-smi"), script, 0o755).unwrap();
+    let readings = || std::fs::read_to_string(&calls).map_or(0, |t| t.lines().filter(|l| l.starts_with("--query-gpu=name")).count());
+    fx.write_record("0101-000000-aaaa", r#"{"id":"0101-000000-aaaa","state":"failed","why":"the old fit","submitted":1000.0,"ended":1001.0,"exit":1}"#);
+    fx.write_record("0101-000000-bbbb", r#"{"id":"0101-000000-bbbb","state":"held","why":"the plot","submitted":2000.0,"after":["0101-000000-aaaa"]}"#);
+    for args in [&["ls"][..], &["ls", "--all"]] {
+        let o = fx.job(args);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        assert!(text(&o.stdout).contains("[Blocked: waits for a run that failed: the old fit] "), "{}", text(&o.stdout));
+        assert_eq!(readings(), 0, "{args:?}");
+    }
+    let o = fx.job(&["top"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(text(&o.stdout).contains("GPU 12% "), "{}", text(&o.stdout));
+    assert_eq!(readings(), 1);
+}
+
 #[test]
 fn forced_posix_runs_waits_shows_and_lists() {
     let mut fx = Fx::new("forced", &[("JOB_BACKEND", "posix")]);

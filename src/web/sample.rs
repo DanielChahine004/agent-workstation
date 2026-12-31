@@ -123,7 +123,7 @@ impl Sampler {
 
     /// Read the machine and jobs once.
     pub fn sample(&mut self, ctx: &Ctx, agents: &Agents) -> Res<Sample> {
-        let mut st = status_with(ctx, &mut self.jobs, &mut self.gpu)?;
+        let mut st = status_with(ctx, &mut self.jobs, Some(&mut self.gpu))?;
         let now = st.t;
         let disks = self.storage.disks()?;
         // who has the GPU open: managed jobs by cgroup, other processes by project (no GPU, no users)

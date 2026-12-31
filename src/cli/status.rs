@@ -501,13 +501,33 @@ fn scan_procs() -> Res<HashMap<u32, (u64, u64)>> {
     Ok(out)
 }
 
-fn take(ctx: &Ctx, be: &dyn Backend, do_reconcile: bool, cache: &mut JobCache) -> Res<Take> {
-    let at = Instant::now();
+/// The job records of one sample, reconciled or not, with what could not be read.
+struct Listing {
+    jobs: Vec<JobRecord>,
+    bad: usize,
+    bad_files: Vec<(String, String)>,
+}
+
+fn listing(ctx: &Ctx, be: &dyn Backend, do_reconcile: bool, cache: &mut JobCache) -> Res<Listing> {
     let scan = cache.scan(&ctx.state)?;
     let mut jobs = scan.jobs;
     if do_reconcile {
         reconcile(&ctx.state, be, &mut jobs)?;
     }
+    let (mut bad, mut bad_files) = (scan.bad_records, scan.bad_files);
+    if do_reconcile {
+        for (file, cause) in be.damaged()? {
+            bad += 1;
+            bad_files.push((file, cause));
+        }
+    }
+    Ok(Listing { jobs, bad, bad_files })
+}
+
+/// The live readings of a listing's jobs, the processes and the CPU, all taken now.
+fn readings(be: &dyn Backend, list: Listing) -> Res<Take> {
+    let at = Instant::now();
+    let Listing { jobs, bad, bad_files } = list;
     let mut cg = HashMap::new();
     for j in &jobs {
         if matches!(j.state(), "running" | "paused") && j.str("cgroup").is_some_and(|c| !c.is_empty()) {
@@ -519,13 +539,6 @@ fn take(ctx: &Ctx, be: &dyn Backend, do_reconcile: bool, cache: &mut JobCache) -
             }
         }
     }
-    let (mut bad, mut bad_files) = (scan.bad_records, scan.bad_files);
-    if do_reconcile {
-        for (file, cause) in be.damaged()? {
-            bad += 1;
-            bad_files.push((file, cause));
-        }
-    }
     Ok(Take { at, jobs, cg, procs: scan_procs()?, cpu: cpu_ticks()?, bad, bad_files })
 }
 
@@ -534,25 +547,52 @@ fn round_to(x: f64, places: i32) -> f64 {
     (x * m).round_ties_even() / m
 }
 
+/// The time between the two readings of a status.
+const SAMPLE_WINDOW: Duration = Duration::from_millis(600);
+
+/// Do `work`, expected to take `lead`, inside the sampling window that is `gone()` old, and return once the window has passed.
+/// The work starts `lead` before the window's end, so what it reads is as new as it can be without making the window longer.
+fn in_window<T>(gone: impl Fn() -> Duration, sleep: impl Fn(Duration), lead: Duration, work: impl FnOnce() -> T) -> T {
+    sleep(SAMPLE_WINDOW.saturating_sub(lead).saturating_sub(gone()));
+    let out = work();
+    sleep(SAMPLE_WINDOW.saturating_sub(gone()));
+    out
+}
+
 /// Take two samples 0.6 s apart and work out what every job and the machine are doing right now.
 pub fn status(ctx: &Ctx) -> Res<Status> {
-    status_with(ctx, &mut JobCache::new(), &mut GpuCache::default())
+    status_with(ctx, &mut JobCache::new(), Some(&mut GpuCache::default()))
+}
+
+/// [`status`] for a listing that shows no GPU figure (`job ls`): `nvidia-smi` (0.2 s under WSL) is not run.
+pub fn status_without_gpu(ctx: &Ctx) -> Res<Status> {
+    status_with(ctx, &mut JobCache::new(), None)
 }
 
 /// [`status`] with a job cache that outlives the call: the server keeps one, so a record caught half-written between two samples
 /// is shown from its last good copy, and the GPU's last good reading outlasts a slow `nvidia-smi`.
-pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: &mut GpuCache) -> Res<Status> {
+/// Without a `gpu` cache the GPU is not read, and the machine's `gpu_error` says so.
+pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: Option<&mut GpuCache>) -> Res<Status> {
     let be = ctx.be()?;
     // the preview server marks no job lost: it writes nothing
-    let first = take(ctx, be, !crate::core::state::is_shadow(), cache)?;
+    let began = Instant::now();
+    let list = listing(ctx, be, !crate::core::state::is_shadow(), cache)?;
+    // the second listing reads no more than this one did, so it is started this long before the window ends
+    let lead = began.elapsed();
+    let first = readings(be, list)?;
     let mut runs: HashMap<String, Vec<f64>> = HashMap::new();
     for (id, s) in &first.cg {
         if let Some(r) = s.runnable {
             runs.insert(id.clone(), vec![r as f64]);
         }
     }
-    std::thread::sleep(Duration::from_millis(600));
-    let cur = take(ctx, be, false, cache)?;
+    // the second listing and `nvidia-smi` run while the window passes, not before or after it
+    let (list, reading) = std::thread::scope(|s| {
+        let gpu = gpu.map(|g| s.spawn(move || g.read(when::now())));
+        let list = in_window(|| first.at.elapsed(), std::thread::sleep, lead, || listing(ctx, be, false, cache));
+        (list, gpu.map(|h| h.join().expect("the GPU reading thread does not panic")))
+    });
+    let cur = readings(be, list?)?;
     let dt = cur.at.duration_since(first.at).as_secs_f64().max(1e-3);
     let now = when::now();
     let ncpu = platform::ncpu()?;
@@ -657,10 +697,10 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: &mut GpuCache) -> Res<S
     // jobs shown: live and held ones, then the last 30 that ended in the last 24 h
     // fallback: a job with no such time counts as now, as Python
     let recent = |j: &JobRecord| now - j.f64("ended").filter(|x| *x != 0.0).unwrap_or(now) < RECENT_S;
-    let keep: Vec<JobRecord> = jobs.iter().filter(|j| j.is_live() || j.state() == "held" || recent(j)).cloned().collect();
-    let mut shown: Vec<JobRecord> = keep.iter().filter(|j| j.is_live() || j.state() == "held").cloned().collect();
-    let ended: Vec<JobRecord> = keep.iter().filter(|j| !j.is_live() && j.state() != "held").cloned().collect();
-    shown.extend(ended[ended.len().saturating_sub(30)..].iter().cloned());
+    let keep: Vec<&JobRecord> = jobs.iter().filter(|j| j.is_live() || j.state() == "held" || recent(j)).collect();
+    let mut shown: Vec<JobRecord> = keep.iter().filter(|j| j.is_live() || j.state() == "held").map(|j| (*j).clone()).collect();
+    let ended: Vec<&JobRecord> = keep.iter().filter(|j| !j.is_live() && j.state() != "held").copied().collect();
+    shown.extend(ended[ended.len().saturating_sub(30)..].iter().map(|j| (*j).clone()));
     for j in shown.iter_mut() {
         let now_p = project_now(ctx, j.str("cwd"), j.str("project"));
         if Some(now_p.as_str()) != j.str("project") {
@@ -670,9 +710,10 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: &mut GpuCache) -> Res<S
             j.set("project", now_p);
         }
     }
-    let by_id: HashMap<String, JobRecord> = jobs.iter().map(|j| (j.id().to_string(), j.clone())).collect();
+    // borrowed: a copy of every record ever kept is work for the few a chain asks for
+    let by_id: HashMap<&str, &JobRecord> = jobs.iter().map(|j| (j.id(), j)).collect();
     let disk = disk_getter(ctx);
-    let get = |id: &str| by_id.get(id).cloned().or_else(|| disk(id));
+    let get = |id: &str| by_id.get(id).map(|j| (*j).clone()).or_else(|| disk(id));
     for j in shown.iter_mut() {
         if j.state() == "held" {
             // fallback: an unmeasured value is shown as null, as Python None
@@ -723,7 +764,9 @@ pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: &mut GpuCache) -> Res<S
     let (t2, i2) = cur.cpu;
     let busy = 100.0 * (1.0 - (i2.saturating_sub(i1)) as f64 / (t2.saturating_sub(t1)).max(1) as f64);
     let (mem_total, mem_avail, swap_total, swap_free, lv) = mem_and_load()?;
-    let GpuReading { gpu, stale_s: gpu_stale_s, error: gpu_error } = gpu.read(now);
+    let GpuReading { gpu, stale_s: gpu_stale_s, error: gpu_error } =
+        // fallback: a caller that asked for no reading gets none, and the reason why
+        reading.unwrap_or_else(|| GpuReading { gpu: None, stale_s: None, error: Some("not read: this command shows no GPU".into()) });
     let machine = Machine {
         ncpu,
         load: [round_to(lv[0], 2), round_to(lv[1], 2), round_to(lv[2], 2)],
@@ -869,6 +912,27 @@ pub fn record_value(j: &JobRecord) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Expected values: a 600 ms window, the work started `lead` before its end and never a longer wait than the window.
+    #[test]
+    fn work_inside_the_window_adds_nothing_to_it() {
+        let ms = Duration::from_millis;
+        // (lead, how long the work takes) -> (when the work starts, when the call returns)
+        for (lead, takes, starts, ends) in [(200, 150, 400, 600), (200, 900, 400, 1300), (700, 100, 0, 600), (0, 0, 600, 600)] {
+            let clock = std::cell::Cell::new(Duration::ZERO);
+            let started = in_window(
+                || clock.get(),
+                |d| clock.set(clock.get() + d),
+                ms(lead),
+                || {
+                    let at = clock.get();
+                    clock.set(at + ms(takes));
+                    at
+                },
+            );
+            assert_eq!((started, clock.get()), (ms(starts), ms(ends)), "lead {lead}, work {takes}");
+        }
+    }
 
     #[test]
     fn damaged_progress_file_is_empty_and_logged_once() {

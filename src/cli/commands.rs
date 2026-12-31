@@ -6,7 +6,7 @@ use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res};
 use super::held::{self, after_of};
 use super::out::{after_note, expect_note, ls_row, Columns, paused_note, print_jobs, py_json, queue_notes, score_note, state_word, unreviewed_note};
 use super::register::{failure_of, mem_submit_hint, register};
-use super::status::{project_now, record_value, stall_note, status, to_json};
+use super::status::{project_now, record_value, stall_note, status, status_without_gpu, to_json};
 use super::text::{show_on, CHECK_SAID_NO, PASSED_UNEXPECTEDLY, SAID_NO_AS_EXPECTED, SETUP_BROKEN};
 use crate::core::record::{JobRecord, JobState};
 use crate::core::state::remove_file;
@@ -212,7 +212,7 @@ pub fn cmd_ls(ctx: &Ctx, p: &Parsed) -> Res<i32> {
         }
         return Ok(0);
     }
-    let st = status(ctx)?;
+    let st = status_without_gpu(ctx)?;
     if !p.flag("all") {
         print_jobs(ctx, &st.jobs, Columns::List)?;
     } else {
