@@ -1,0 +1,154 @@
+//! The versions of the side routes' answers, carried by the status (`session_go_ver`, `nodes_ver`, `voice_acts_ver`, `commands_ver`),
+//! so the page fetches such a route only when its answer changed. A version is a hash of the inputs of the answer the page draws; it
+//! is null where that cannot be told cheaply (something waits on the route, or an input cannot be read), and the page then polls the
+//! route as it did. A build costs one `stat` per input file or folder; a file is read only when its `stat` changed.
+
+use super::{assets::sha1_hex, voice_act, App};
+use crate::cmdcard::{self, desk};
+use crate::gocard;
+use serde_json::{json, Map, Value};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+/// A file or folder changed less than this ago is read again at the next build: two writes within one tick of the file system's
+/// clock can leave the same stamp (as `core::state::PickCache`).
+const SETTLE_S: f64 = 2.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+struct Stamp {
+    ino: u64,
+    mtime_ns: i64,
+    ctime_ns: i64,
+    len: u64,
+}
+
+fn stamp(p: &Path) -> Result<Option<Stamp>, String> {
+    match std::fs::metadata(p) {
+        Ok(m) => Ok(Some(Stamp { ino: m.ino(), mtime_ns: m.mtime() * 1_000_000_000 + m.mtime_nsec(), ctime_ns: m.ctime() * 1_000_000_000 + m.ctime_nsec(), len: m.len() })),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot stat {}: {e}", p.display())),
+    }
+}
+
+/// What was last read from a file or folder, held while its stamp stands.
+struct Kept<T>(Option<(Option<Stamp>, T)>);
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Kept(None)
+    }
+}
+
+impl<T: Clone> Kept<T> {
+    fn get(&mut self, p: &Path, now: f64, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let s = stamp(p)?;
+        if let Some((k, v)) = &self.0 {
+            if *k == s {
+                return Ok(v.clone());
+            }
+        }
+        let v = read()?;
+        let settled = s.is_none_or(|s| now - s.ctime_ns as f64 / 1e9 > SETTLE_S);
+        self.0 = settled.then(|| (s, v.clone()));
+        Ok(v)
+    }
+}
+
+#[derive(Default)]
+pub struct Versions {
+    sessions: Kept<Vec<Value>>,
+    acts_live: Kept<bool>,
+    runs: Kept<Vec<Value>>,
+    cards: Kept<Vec<Value>>,
+    /// The causes already logged, by field.
+    said: std::collections::HashMap<&'static str, String>,
+}
+
+fn hash(v: &impl serde::Serialize) -> String {
+    sha1_hex(&[&serde_json::to_vec(v).expect("JSON serialises")])[..12].to_string()
+}
+
+/// `GET /api/session-go`: the records as the route's sweep at `now` leaves them, the Claude binaries' folder, the new-session folder.
+fn session_go(c: &mut Versions, app: &App, now: f64) -> Result<Option<String>, String> {
+    let store = gocard::Store { paths: &app.go_paths };
+    let records = c.sessions.get(&store.file(), now, || store.load().map_err(|e| e.msg))?;
+    // the version the route names comes from the file names and modes in this folder: a `chmod` shows in a file's own ctime
+    let dir = &app.go_paths.cli_dir;
+    let mut cli: Vec<(String, Option<Stamp>)> = vec![];
+    match std::fs::read_dir(dir) {
+        Ok(rd) => {
+            for e in rd {
+                let e = e.map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
+                cli.push((e.file_name().to_string_lossy().into_owned(), stamp(&e.path())?));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot list {}: {e}", dir.display())),
+    }
+    cli.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(Some(hash(&(gocard::Store::sweep(records, now).0, cli, &app.go_paths.new_dir))))
+}
+
+/// `GET /api/cluster/nodes`: the machine list, the label, the sampler's file.
+fn nodes(app: &App) -> Result<Option<String>, String> {
+    let nodes = app.nodes.read().expect("the nodes list lock").clone();
+    let file = if nodes.is_empty() { None } else { stamp(&app.ctx.state.dir().join("cluster_nodes.json"))? };
+    Ok(Some(hash(&(nodes, &app.ctx.cfg.cluster_label, file.map(|s| (s.ino, s.mtime_ns, s.len))))))
+}
+
+/// `GET /api/voice-acts`: null while an act waits or runs (its card holds job states and times), else the recent runs.
+fn voice_acts(c: &mut Versions, app: &App, now: f64) -> Result<Option<String>, String> {
+    let store = super::connector::Store::new(app.ctx.state.dir());
+    if c.acts_live.get(&voice_act::pending_dir(&store), now, || voice_act::any_live(&store))? {
+        return Ok(None);
+    }
+    let runs = c.runs.get(&voice_act::runs_file(&store), now, || voice_act::stored_runs(&store))?;
+    Ok(Some(hash(&voice_act::recent_of(runs, now))))
+}
+
+/// `GET /api/commands`: null while a card is ready or running, or a desk job is in the view (they show running jobs, taps, scripts and
+/// logs), else the ended cards still kept and their sessions' names. `status` is the build: its `jobs` and `agents`.
+fn commands(c: &mut Versions, app: &App, status: &Map<String, Value>, now: f64) -> Result<Option<String>, String> {
+    let store = cmdcard::Store::of(&app.ctx);
+    let mut cards = c.cards.get(&store.file(), now, || store.load().map_err(|e| e.msg))?;
+    cards.retain(|r| !cmdcard::expired(r, now));
+    if cards.iter().any(|r| !matches!(r["status"].as_str(), Some("done" | "failed" | "dismissed"))) {
+        return Ok(None);
+    }
+    let jobs = status["jobs"].as_array().expect("jobs is a list");
+    // fallback: a record with no state is in no view
+    if jobs.iter().any(|j| j[desk::KEY].is_object() && desk::in_view(j["state"].as_str().unwrap_or(""), j["ended"].as_f64(), now)) {
+        return Ok(None);
+    }
+    let agents = status.get("agents").and_then(Value::as_array);
+    let names: Vec<Option<&Value>> = cards.iter().map(|r| agents.into_iter().flatten().find(|a| r["session"].is_string() && a["id"] == r["session"]).map(|a| &a["name"])).collect(); // fallback: no agent list means no card's session has a name, as in the route
+    Ok(Some(hash(&(&cards, names))))
+}
+
+/// Put the four versions into the status `v`.
+pub(super) fn insert(cache: &std::sync::Mutex<Versions>, app: &App, v: &mut Map<String, Value>, now: f64) {
+    let c = &mut *cache.lock().expect("side versions lock");
+    let each = [
+        ("session_go_ver", session_go(c, app, now)),
+        ("nodes_ver", nodes(app)),
+        ("voice_acts_ver", voice_acts(c, app, now)),
+        ("commands_ver", commands(c, app, v, now)),
+    ];
+    for (key, ver) in each {
+        let ver = match ver {
+            Ok(ver) => {
+                c.said.remove(key);
+                json!(ver)
+            }
+            // fallback: not silent: the page polls the route, which shows the cause; the log gets it once
+            Err(why) => {
+                if c.said.get(key) != Some(&why) {
+                    eprintln!("job serve: status: {key}: {why}");
+                    c.said.insert(key, why);
+                }
+                Value::Null
+            }
+        };
+        v.insert(key.into(), ver);
+    }
+}

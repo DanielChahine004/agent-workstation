@@ -57,6 +57,11 @@ pub fn refuse<T>(code: u16, msg: impl Into<String>) -> Result<T, CardError> {
     Err(CardError::new(code, msg))
 }
 
+/// Has this card ended so long ago that it goes?
+pub(crate) fn expired(r: &Value, now: f64) -> bool {
+    r["done_t"].as_f64().is_some_and(|t| now - t > KEEP_S)
+}
+
 /// What an agent files.
 pub struct Ask<'a> {
     pub title: &'a str,
@@ -271,7 +276,7 @@ impl Store {
         Store { own, state: ctx.state.clone(), keep: std::iter::once(&ctx.home).chain(&ctx.cfg.project_roots).cloned().collect(), never: ctx.cfg.command_never.clone(), scratch: ctx.cfg.scratch_roots.clone() }
     }
 
-    fn file(&self) -> PathBuf {
+    pub(crate) fn file(&self) -> PathBuf {
         self.state.dir().join("command_cards.json")
     }
 
@@ -279,7 +284,7 @@ impl Store {
         FileLock::acquire(&self.state.dir().join("command_cards.lock")).map_err(|e| CardError::new(500, e.to_string()))
     }
 
-    fn load(&self) -> Result<Vec<Value>, CardError> {
+    pub(crate) fn load(&self) -> Result<Vec<Value>, CardError> {
         let p = self.file();
         let t = match std::fs::read_to_string(&p) {
             Ok(t) => t,
@@ -364,7 +369,7 @@ impl Store {
                 r["result"] = json!("The dashboard stopped while it ran, so part of it may be done.");
             }
         }
-        let old = |r: &Value| r["done_t"].as_f64().is_some_and(|t| now - t > KEEP_S);
+        let old = |r: &Value| expired(r, now);
         // a card's lock file goes with its record, never before: a file replaced under a run would read as a free lock
         for r in recs.iter().filter(|r| _l.is_some() && old(r)) {
             for p in [self.run_lock(text(r, "id")?), self.log(text(r, "id")?), run::kept(&self.log(text(r, "id")?))] {

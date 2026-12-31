@@ -229,7 +229,7 @@ pub struct Store<'a> {
 }
 
 impl Store<'_> {
-    fn file(&self) -> std::path::PathBuf {
+    pub(crate) fn file(&self) -> std::path::PathBuf {
         self.paths.state.dir().join("session_go.json")
     }
 
@@ -237,7 +237,7 @@ impl Store<'_> {
         FileLock::acquire(&self.paths.state.dir().join("session_go.lock")).map_err(|e| SgError { code: 500, msg: e.to_string() })
     }
 
-    fn load(&self) -> Result<Vec<Value>, SgError> {
+    pub(crate) fn load(&self) -> Result<Vec<Value>, SgError> {
         let p = self.file();
         let text = match std::fs::read_to_string(&p) {
             Ok(t) => t,
@@ -269,7 +269,7 @@ impl Store<'_> {
     }
 
     /// Fail records stuck in `starting`; drop the ones that ended more than 24 h ago. `(records, changed)`.
-    fn sweep(recs: Vec<Value>, now: f64) -> (Vec<Value>, bool) {
+    pub(crate) fn sweep(recs: Vec<Value>, now: f64) -> (Vec<Value>, bool) {
         let mut changed = false;
         let mut recs = recs;
         for r in recs.iter_mut() {

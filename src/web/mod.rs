@@ -35,6 +35,7 @@ pub mod route_list;
 pub mod routes;
 pub mod sample;
 pub mod server;
+pub mod side;
 pub mod setup;
 pub mod skills;
 pub mod status;

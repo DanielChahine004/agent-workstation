@@ -64,6 +64,7 @@ ALWAYS_KEYS = {   # key name -> placeholder name, replaced when not null: timing
     "call_ms_avg": "ms", "first_ms": "ms", "refresh_ms": "ms", "refresh_ms_max": "ms", "sum_ms": "ms",
     "github_ver": "hash", "plan_docs_ver": "hash", "slow_ver": "hash", "static": "hash", "sv": "hash",
     "agents_ver": "hash", "spec_projects_ver": "hash",
+    "session_go_ver": "hash", "nodes_ver": "hash", "voice_acts_ver": "hash", "commands_ver": "hash",
 }
 BANDS = {"elapsed": 1e4, "idle_for_s": 1e3, "age_s": 1e3}   # known-seconds fields: limit in seconds; a value over it reads "ge<limit>"
 ROUTE_KEYS = {"/api/push/key": {"key": "key"}, "/api/chat": {"v": "hash"}}   # route -> volatile key names that matter on that route only
