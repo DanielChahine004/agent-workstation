@@ -95,7 +95,8 @@ fn session_go(c: &mut Versions, app: &App, now: f64) -> Result<Option<String>, S
 fn nodes(app: &App) -> Result<Option<String>, String> {
     let nodes = app.nodes.read().expect("the nodes list lock").clone();
     let file = if nodes.is_empty() { None } else { stamp(&app.ctx.state.dir().join("cluster_nodes.json"))? };
-    Ok(Some(hash(&(nodes, &app.ctx.cfg.cluster_label, file.map(|s| (s.ino, s.mtime_ns, s.len))))))
+    // the whole stamp: a `chmod` alone, after which the route cannot read the file, shows in the ctime
+    Ok(Some(hash(&(nodes, &app.ctx.cfg.cluster_label, file))))
 }
 
 /// `GET /api/voice-acts`: null while an act waits or runs (its card holds job states and times), else the recent runs.
