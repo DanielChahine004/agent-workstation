@@ -464,7 +464,12 @@ pub fn mem_submit_hint(rec: &JobRecord, jobs: &[JobRecord], rule: memcheck::Size
         if let (Some(peak), _) = memcheck::sized_by(&runs, ceiling, |n| n.bytes, |n| n.filter(|n| limit < *n)) {
             let advised = suggest_within(peak, ceiling);
             // a cap just above --mem rounds down to no more than it: then there is no size to advise
-            let consider = if advised.bytes() > limit { format!("; consider --mem {}", advised.text()) } else { String::new() };
+            let consider = match ceiling {
+                Some(memcheck::MemCeiling(c)) if peak > c => format!("; this job needs {}, so it can never fit under the {} cap", gb(peak), gb(c)),
+                _ if advised.bytes() > limit => format!("; consider --mem {}", advised.text()),
+                // fallback: a cap just above --mem leaves no size to advise
+                _ => String::new(),
+            };
             return Some(format!(
                 "warning: --mem {} is below the largest peak of this command in this directory ({}, last {} run{}); the job may be killed{consider}",
                 // fallback: a past run without a memory limit has none to show
@@ -1053,5 +1058,12 @@ mod tests {
         // --mem 1.5G: only the old record makes the warning
         assert!(mem_submit_hint(&asks("1.5G"), &[ran(G, G), old], memcheck::SizeRule::History, None).is_some());
         assert_eq!(own::said().len(), said + 1);
+    }
+
+    #[test]
+    fn the_hint_says_a_held_need_above_the_cap_cannot_fit() {
+        let hint = mem_submit_hint(&asks("1G"), &[ran(14 * G, 14 * G)], memcheck::SizeRule::History, Some(memcheck::MemCeiling(12 * G))).unwrap();
+        assert!(hint.contains("(14.0 GB, last 1 run)") && hint.ends_with("; this job needs 14.0 GB, so it can never fit under the 12.0 GB cap"), "{hint}");
+        assert!(!hint.contains("consider --mem"), "{hint}");
     }
 }

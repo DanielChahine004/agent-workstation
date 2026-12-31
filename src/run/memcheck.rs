@@ -90,7 +90,7 @@ pub enum NeedSource {
 }
 
 /// What a run is known to have needed. Every hint, advice and estimate that sizes by a past run takes it from here
-/// (tests/lint.rs refuses another read of `mem_peak`).
+/// (tests/lint.rs refuses another read of `mem_peak`). Held memory is never clamped: above the cap, the job cannot fit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemNeed {
     pub bytes: u64,
@@ -98,18 +98,19 @@ pub struct MemNeed {
 }
 
 /// The held peak, else the cgroup peak (a fallback, counted each time; [`say_cgroup_peak`] says it where it decided
-/// something), never above `ceiling`; None: neither.
+/// something), a cgroup peak
+/// never above `ceiling` (its page cache can exceed what is admissible); None: neither.
 pub fn held_or_peak(held: Option<HeldBytes>, peak: Option<u64>, ceiling: Option<MemCeiling>) -> Option<MemNeed> {
     let (bytes, source) = match (held, peak) {
         (Some(HeldBytes(h)), _) => (h, NeedSource::HeldPeak),
         (None, Some(p)) => {
             crate::core::fallback::counted(1);
-            (p, NeedSource::CgroupPeak)
+            // fallback: no ceiling was read (admissible logs why), so nothing clamps
+            (ceiling.map_or(p, |MemCeiling(c)| p.min(c)), NeedSource::CgroupPeak)
         }
         (None, None) => return None,
     };
-    // fallback: no ceiling was read (admissible logs why), so nothing clamps
-    Some(MemNeed { bytes: ceiling.map_or(bytes, |MemCeiling(c)| bytes.min(c)), source })
+    Some(MemNeed { bytes, source })
 }
 
 fn recorded_peak(j: &JobRecord) -> Option<u64> {
@@ -1099,5 +1100,18 @@ mod tests {
             assert_eq!(need(&bare, &run, SizeRule::Today, None).0, Reservation(want));
             assert_eq!(stated_need(&bare, &run, None).0, want, "the guard's figure");
         }
+    }
+
+    #[test]
+    fn a_held_need_above_the_cap_is_refused_with_the_true_figure() {
+        let bare = j(r#"{"id":"me","state":"starting","cmd":"g","cwd":"/w"}"#);
+        let run = [past(1, "failed", "g", "/w", "fast.sh", 14 * GIB)];
+        let n = need(&bare, &run, SizeRule::Today, Some(MemCeiling(12 * GIB)));
+        assert_eq!(n.0, Reservation(14 * GIB));
+        let why = never(&reading_of(60 * GIB, 0, 12 * GIB), &bare, &n).expect("refused");
+        assert!(why.starts_with("this job needs 14.0 GB (") && why.ends_with("so it can never fit under the 12.0 GB cap"), "{why}");
+        // the margin alone never makes a run that fitted refused: 1.25 x 11 GB stops at the 12 GB cap
+        let run = [past(1, "failed", "g", "/w", "fast.sh", 11 * GIB)];
+        assert_eq!(need(&bare, &run, SizeRule::Today, Some(MemCeiling(12 * GIB))).0, Reservation(12 * GIB));
     }
 }
