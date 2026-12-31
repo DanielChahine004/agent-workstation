@@ -105,6 +105,7 @@
    "signing_in": false,
    "url": null
   },
+  "commands_ver": "<hash:str>",
   "connector": {
    "act": {
     "by": "a page over Tailscale",
@@ -438,6 +439,7 @@
    "swap_total": "<num:int>",
    "swap_used": "<num:int>"
   },
+  "nodes_ver": "<hash:str>",
   "nudge": {
    "failed": [],
    "idle_now": [],
@@ -535,6 +537,7 @@
   },
   "scheduled": [],
   "server_started": "<epoch-s:float:+0h#1>",
+  "session_go_ver": "<hash:str>",
   "slow_keys": [
    "agent_collisions",
    "auto_held",
@@ -624,6 +627,7 @@
   "voice": {
    "url": "https://fixture.example.ts.net:8445"
   },
+  "voice_acts_ver": "<hash:str>",
   "wait_pill": false,
   "waiting": [
    {

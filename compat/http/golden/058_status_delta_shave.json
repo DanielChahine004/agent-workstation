@@ -50,6 +50,7 @@
    },
    "v": "3366526a"
   },
+  "commands_ver": "<hash:str>",
   "github": {
    "checked": "<epoch-s:int:+0h#1>",
    "ci": [],
@@ -353,6 +354,7 @@
    "swap_total": "<num:int>",
    "swap_used": "<num:int>"
   },
+  "nodes_ver": "<hash:str>",
   "plan_docs": [
    {
     "chg": [],
@@ -439,6 +441,7 @@
    "open": []
   },
   "server_started": "<epoch-s:float:+0h#1>",
+  "session_go_ver": "<hash:str>",
   "slow_keys": [
    "agent_collisions",
    "auto_held",
@@ -503,6 +506,7 @@
   "static": "<hash:str>",
   "t": "<epoch-s:float:+0h#2>",
   "unmanaged": [],
+  "voice_acts_ver": "<hash:str>",
   "web_ver": "<HEX>"
  },
  "headers": {
