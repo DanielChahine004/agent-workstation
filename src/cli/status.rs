@@ -1087,6 +1087,54 @@ mod tests {
         assert_eq!(row(&kept[0], run).unwrap()["state"], "done", "its last good copy");
     }
 
+    // A record that ended long ago gets its fields only when something names it: every way of coming to be named, or to stop
+    // being long ended, between two statuses of one kept cache. Expected values: read off the records written here.
+    #[test]
+    fn a_long_ended_record_named_later_shows_what_it_showed_before() {
+        let ctx = scratch_ctx("status_named_later");
+        let mut c = JobCache::new();
+        let id = |n: u32| format!("0101-000000-{n:04}");
+        let (older, skipped, other, held) = (id(1), id(2), id(3), id(4));
+        put(&ctx, &older, json!({"state": "stopped", "why": "older", "submitted": 1000.0, "started": 1000.0, "ended": 1010.0, "env_file": "/x"}));
+        put(&ctx, &skipped, json!({"state": "skipped", "why": "skipped", "submitted": 2000.0, "ended": 2005.0, "after": [older]}));
+        put(&ctx, &other, json!({"state": "done", "why": "other", "submitted": 3000.0, "started": 3000.0, "ended": 3007.0, "paused_sec": 2.0, "on": "m1", "exit": 0}));
+        let v = same_as_fresh(&ctx, &mut c, "warm, nothing named");
+        assert_eq!((&v[0], &v[1]), (&json!([]), &Value::Null));
+
+        put(&ctx, &held, json!({"state": "held", "submitted": 4000.0, "after": [skipped]}));
+        let v = same_as_fresh(&ctx, &mut c, "a new held job names a cached old record");
+        assert_eq!(v[1].as_array().unwrap().len(), 2, "the chain goes on through the old record");
+        let r = row(&v[1], &older).unwrap();
+        assert_eq!((&r["elapsed"], &r["has_ended"], &r["node"], r.get("env_file")), (&json!(10), &json!(true), &Value::Null, None));
+        assert!(row(&v[0], &held).unwrap()["dead_dep"].as_str().unwrap().contains("was skipped: skipped"));
+
+        put(&ctx, &held, json!({"state": "held", "submitted": 4000.0, "after": [other]}));
+        let v = same_as_fresh(&ctx, &mut c, "repointed");
+        assert!(row(&v[1], &older).is_none());
+        let r = row(&v[1], &other).unwrap();
+        assert_eq!((&r["elapsed"], &r["node"], &r["fail_kind"]), (&json!(5), &json!("m1"), &Value::Null));
+
+        let now = when::now();
+        put(&ctx, &other, json!({"state": "running", "why": "again", "submitted": 3000.0, "started": now}));
+        let v = same_as_fresh(&ctx, &mut c, "a long-ended record rewritten to live");
+        assert_eq!(row(&v[0], &other).unwrap()["state"], "running");
+        assert!(row(&v[1], &other).is_none());
+
+        // it ends just short of 24 h ago and crosses the line between two statuses
+        put(&ctx, &other, json!({"state": "done", "why": "edge", "submitted": 3000.0, "started": 3000.0, "ended": when::now() - RECENT_S + 3.0, "exit": 0}));
+        let v = same_as_fresh(&ctx, &mut c, "ended just short of 24 h ago");
+        assert!(row(&v[0], &other).is_some());
+        std::thread::sleep(Duration::from_secs(4));
+        let v = same_as_fresh(&ctx, &mut c, "now over 24 h ago, file unchanged");
+        assert!(row(&v[0], &other).is_none());
+        assert_eq!(row(&v[1], &other).unwrap()["why"], "edge");
+
+        crate::core::state::remove_file(&ctx.state.job_path(&other)).unwrap();
+        let v = same_as_fresh(&ctx, &mut c, "a named old record deleted");
+        assert!(row(&v[1], &other).is_none());
+        assert!(row(&v[0], &held).unwrap()["dead_dep"].as_str().unwrap().contains("record is gone"));
+    }
+
     #[test]
     fn a_second_sample_parses_no_unchanged_record() {
         let ctx = scratch_ctx("status_parses");

@@ -339,7 +339,7 @@ impl FileLock {
 /// Identity of a record file, as Python's cache key: (inode, mtime ns, size). Every write is a rename, so a new inode.
 type FileKey = (u64, i64, u64);
 
-/// Cache of the job directory: a file is read again only when its identity changes. Keeps the text, not the parsed record.
+/// Cache of the job directory: a file is read again only when its identity changes. Keeps the parsed record, shared through an `Arc`.
 #[derive(Debug, Default)]
 pub struct JobCache {
     dir: Option<PathBuf>,
@@ -647,6 +647,51 @@ mod tests {
                 s.spawn(|| assert_eq!(cache.lock().unwrap().scan(&st).unwrap().len(), 200));
             }
         });
+    }
+
+    // Expected values: the records written here; a shared record is the same allocation while its file is unchanged.
+    #[test]
+    fn a_kept_cache_drops_deleted_records_and_rereads_every_replaced_one() {
+        let st = State::new(scratch("cache_churn"));
+        st.ensure_dirs().unwrap();
+        let mut c = JobCache::new();
+        let put = |id: &str, state: &str| write_atomic(&st.job_path(id), format!(r#"{{"id":"{id}","state":"{state}","submitted":1}}"#).as_bytes(), Mode::Default).unwrap();
+        for round in 0..50 {
+            put(&format!("new{round}"), "done");
+            if round > 0 {
+                remove_file(&st.job_path(&format!("new{}", round - 1))).unwrap();
+            }
+            assert_eq!(c.scan_shared(&st).unwrap().jobs.len(), 1);
+            assert_eq!(c.files.len(), 1, "round {round}: a deleted record leaves the cache");
+        }
+        // same size and modification time, replaced by rename (another inode): read again
+        put("a", "done");
+        let mtime = fs::metadata(st.job_path("a")).unwrap().modified().unwrap();
+        c.scan_shared(&st).unwrap();
+        put("a", "lost");
+        File::options().write(true).open(st.job_path("a")).unwrap().set_times(fs::FileTimes::new().set_modified(mtime)).unwrap();
+        let state_of = |c: &mut JobCache| c.scan_shared(&st).unwrap().jobs.iter().find(|j| j.id() == "a").map(|j| j.state().to_string());
+        assert_eq!(state_of(&mut c).as_deref(), Some("lost"));
+        // a clock gone backwards: an older modification time is still a change
+        put("a", "done");
+        File::options().write(true).open(st.job_path("a")).unwrap().set_times(fs::FileTimes::new().set_modified(mtime - Duration::from_secs(3600))).unwrap();
+        assert_eq!(state_of(&mut c).as_deref(), Some("done"));
+        // unreadable, then readable: the last good copy, then the new text
+        put("a", "lost");
+        fs::set_permissions(st.job_path("a"), fs::Permissions::from_mode(0)).unwrap();
+        if File::open(st.job_path("a")).is_err() {
+            // (a superuser reads it all the same: then there is nothing to see here)
+            assert_eq!(state_of(&mut c).as_deref(), Some("done"));
+            assert_eq!(c.scan_shared(&st).unwrap().bad_records, 1, "failed twice in a row");
+        }
+        fs::set_permissions(st.job_path("a"), fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(state_of(&mut c).as_deref(), Some("lost"));
+        // an unchanged file is shared, not parsed or copied again
+        let one = c.scan_shared(&st).unwrap().jobs;
+        let parses = c.parses();
+        let two = c.scan_shared(&st).unwrap().jobs;
+        assert!(one.iter().zip(&two).all(|(a, b)| Arc::ptr_eq(a, b)));
+        assert_eq!(c.parses(), parses);
     }
 
     #[test]
