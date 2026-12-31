@@ -104,6 +104,8 @@ def handler(page: Path, gold: dict) -> type:
                 body["agents"] = [{"id": "00000000-0000-4000-8000-0000000000a1", "name": "Alpha session", "cwd": "/home/x/Code/alpha", "host": "pc", "entrypoint": "cli",
                                    "pid": 123, "started": now - 3600, "status_t": now, "model": "claude-opus-4", "ctx": 50000, "ctx_limit": 200000, "state": "working",
                                    "activity": {}, "jobs": [], "summary": "made-up work", "closed": False, "project": "alpha", "last_t": now - 5}]
+                for k in ("session_go_ver", "nodes_ver", "voice_acts_ver", "commands_ver"):
+                    body.pop(k, None)   # the golden's own: a test names them, or none does (an older server)
                 body.update(SIDE_VERS or {})
                 return self.send(200, json.dumps(body).encode(), "application/json")
             if path == "/api/say-all":   # the message to every session (Rust only)

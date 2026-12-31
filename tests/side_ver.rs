@@ -252,6 +252,7 @@ fn nodes_every_input() {
     w.changes(r, "the sample is damaged", |w| w.put("state/cluster_nodes.json", "["));
     w.changes(r, "the sample goes", |w| w.drop_file("state/cluster_nodes.json"));
     // the label is fixed at start: a server with another one names another version
+    w.json("state/cluster_nodes.json", json!({"t": 4, "nodes": {}}));
     let one = w.seen(r);
     let other = w.other("nodes_other", "OTHER", "/made/up");
     other.app.nodes.write().unwrap().extend(["alpha".to_string(), "beta".to_string()]);
