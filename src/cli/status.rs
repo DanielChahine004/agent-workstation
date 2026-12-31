@@ -561,7 +561,10 @@ fn in_window<T>(gone: impl Fn() -> Duration, sleep: impl Fn(Duration), lead: Dur
 
 /// A scoped thread's result; its panic carries on in the caller as itself, so it reads as the same error as on one thread.
 fn joined<T>(h: std::thread::ScopedJoinHandle<'_, T>) -> T {
-    h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
+    match h.join() {
+        Ok(v) => v,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
 }
 
 /// Take two samples 0.6 s apart and work out what every job and the machine are doing right now.
