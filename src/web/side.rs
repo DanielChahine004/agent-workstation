@@ -4,7 +4,7 @@
 //! route as it did. A build costs one `stat` per input file or folder; a file is read only when its `stat` changed.
 
 use super::{assets::sha1_hex, voice_act, App};
-use crate::cmdcard::{self, desk};
+use crate::cmdcard::{self, desk, run};
 use crate::gocard;
 use serde_json::{json, Map, Value};
 use std::os::unix::fs::MetadataExt;
@@ -125,7 +125,9 @@ fn commands(c: &mut Versions, app: &App, status: &Map<String, Value>, now: f64) 
     }
     let agents = status.get("agents").and_then(Value::as_array);
     let names: Vec<Option<&Value>> = cards.iter().map(|r| agents.into_iter().flatten().find(|a| r["session"].is_string() && a["id"] == r["session"]).map(|a| &a["name"])).collect(); // fallback: no agent list means no card's session has a name, as in the route
-    Ok(Some(hash(&(&cards, names))))
+    // whether a card's output is there to link to (`has_output`): one stat per kept card
+    let outputs: Vec<bool> = cards.iter().map(|r| run::kept(&store.log(r["id"].as_str().unwrap_or(""))).is_file()).collect(); // fallback: a card without an id has no output file, as in the route
+    Ok(Some(hash(&(&cards, names, outputs))))
 }
 
 /// Put the four versions into the status `v`.
