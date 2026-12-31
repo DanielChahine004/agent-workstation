@@ -142,11 +142,11 @@ pub fn set_cap(state: &State, be: &dyn Backend, id: &JobId, cap: &MemCap, admiss
     }
     // the figures the start wrote from the old cap: the guard reads the first, admission the second
     if rec.contains(MEM_NEED_KEY) {
-        let n = memcheck::stated_need(&rec, &jobs).0;
+        let n = memcheck::stated_need(&rec, &jobs, reading.ceiling()).0;
         rec.set(MEM_NEED_KEY, n);
     }
     if rec.contains(MEM_RESERVE_KEY) {
-        let n = memcheck::need(&rec, &jobs, rule).0 .0;
+        let n = memcheck::need(&rec, &jobs, rule, reading.ceiling()).0 .0;
         rec.set(MEM_RESERVE_KEY, n);
         match memcheck::reservation_line(&rec, &jobs, rule) {
             Some(l) => rec.set(MEM_RESERVE_WHY_KEY, l),

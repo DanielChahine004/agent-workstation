@@ -109,12 +109,12 @@ pub fn own_limit(text: Option<&str>) -> Option<MemCap> {
 pub fn admissible(jobs_cap: Result<u64>) -> Option<MemCeiling> {
     // fallback: logged each time by fallback::used
     let cap = jobs_cap.unwrap_or_else(|e| {
-        fallback::used("memory-kill advice", e, "not clamped to the jobs cap");
+        fallback::used("memory ceiling", e, "not clamped to the jobs cap");
         0
     });
     // fallback: logged each time by fallback::used
     let total = platform::mem_avail_total().map(|m| m.1).unwrap_or_else(|e| {
-        fallback::used("memory-kill advice", e, "not clamped to the machine's memory");
+        fallback::used("memory ceiling", e, "not clamped to the machine's memory");
         0
     });
     MemCeiling::of(cap, total)
@@ -133,13 +133,23 @@ fn mem_within(bytes: u64) -> String {
     }
 }
 
+/// The `--mem` to advise for a job that needed `need`: [`mem_suggest`], never above `ceiling`.
+pub fn suggest_within(need: u64, ceiling: Option<MemCeiling>) -> MemCap {
+    let text = match ceiling {
+        Some(MemCeiling(c)) if MemCap::parse(&mem_suggest(need)).expect("mem_suggest writes a --mem size").bytes() > c => mem_within(c),
+        _ => mem_suggest(need),
+    };
+    MemCap::parse(&text).expect("a size of this module is a --mem size")
+}
+
 /// The peak and what to do about it: never a size the manager would refuse.
 fn advice(peak: u64, facts: &KillFacts) -> String {
     let own = facts.limit.as_ref().map(MemCap::bytes);
     let size = |b: u64| MemCap::parse(&mem_suggest(b)).expect("mem_suggest writes a --mem size of at least 0.5G");
-    // The held memory sizes the advice, unless its size is no more than the limit the job had: the samples then missed the top.
+    // The held memory sizes the advice. Where the job's own limit killed it and the held size is no more than that limit, the
+    // samples missed the top, so the peak does.
     let (basis, held_words, from_held) = match facts.held {
-        Some(HeldBytes(h)) if own.is_none_or(|l| size(h).bytes() > l) => (h, format!(" ({} held without page cache)", gb(h)), ", sized from the held memory"),
+        Some(HeldBytes(h)) if facts.cap_hit || own.is_none_or(|l| size(h).bytes() > l) => (h, format!(" ({} held without page cache)", gb(h)), ", sized from the held memory"),
         Some(HeldBytes(h)) => (peak, format!(" (only {} held in the samples, so sized from the peak)", gb(h)), ""),
         None => (peak, String::new(), ""),
     };
@@ -259,6 +269,13 @@ mod tests {
         // held and clamped: 1.5 x 9307852800 B = 13 GB
         let f = KillFacts { held: Some(HeldBytes(9307852800)), ..facts(10 * G, Some("10G"), 12 * G) };
         assert_eq!(oom_hint(&f, &[]), "; peak 10.0 GB (8.7 GB held without page cache) reached the 10G limit; the most a job can get here is 12.0 GB (--mem 12G)");
+    }
+
+    #[test]
+    fn a_cap_kill_is_sized_from_the_held_memory_not_the_page_cache() {
+        // the jobs cap was hit: the job never reached its 5G, so its 5 GB peak is no sign it needs more; 1.5 x 2.5 GB = 3.75 -> 4G
+        let f = KillFacts { held: Some(HeldBytes(5 * G / 2)), cap_hit: true, ..facts(5 * G, Some("5G"), 12 * G) };
+        assert_eq!(oom_hint(&f, &[]), "; peak 5.0 GB (2.5 GB held without page cache); rerun with --mem 4G, sized from the held memory; the jobs cap was hit, not this job's own limit");
     }
 
     #[test]

@@ -74,7 +74,7 @@ pub fn cmd_run(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let after = after_of(&rec);
     // an --on job holds no memory on this PC: the hint about this PC's memory does not apply
     if rec.str("on").is_none() {
-        if let Some(h) = mem_submit_hint(&rec, &ctx.jobs()?, memcheck::SizeRule::of(&ctx.cfg)) {
+        if let Some(h) = mem_submit_hint(&rec, &ctx.jobs()?, memcheck::SizeRule::of(&ctx.cfg), crate::run::oom::admissible(ctx.be()?.jobs_cap())) {
             eprintln!("{h}");
         }
         if let Some(line) = memcheck::reservation_line(&rec, &ctx.jobs()?, memcheck::SizeRule::of(&ctx.cfg)) {

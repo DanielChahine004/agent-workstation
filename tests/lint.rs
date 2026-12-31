@@ -728,3 +728,54 @@ fn the_changelog_holds_no_bullet_twice() {
     let found = repeated_bullets(&text);
     assert!(found.is_empty(), "CHANGELOG.md holds the same bullet twice, at these line pairs: {found:?}");
 }
+
+/// A read of a record's or a cgroup sample's `mem_peak`, which counts page cache: fit for display, not for sizing.
+const MEM_PEAK_READ: &str = r#"(\b(f64|i64|u64|get|str|contains)\(\s*"mem_peak"|\["mem_peak"\]|\.mem_peak\b)"#;
+
+/// The reads that are allowed: `(file under src/, part of the line, why)`. All else must ask `run::memcheck::mem_need`.
+const MEM_PEAK_DISPLAY: [(&str, &str, &str); 5] = [
+    ("cli/status.rs", r#"j.set("mem_peak", s.mem_peak"#, "the listing shows the peak"),
+    ("cli/commands.rs", r#"j.f64("mem_peak")"#, "`job show` shows the peak"),
+    ("run/exec.rs", "s.as_ref().and_then(|s| s.mem_peak)", "writes the record"),
+    ("run/systemd.rs", "mem_peak: s.mem_peak", "copies the sample"),
+    ("run/systemd.rs", "let live_peak = ", "the live peak, handed to the accessor"),
+];
+
+/// `line: text` of each `mem_peak` read of `text`, the file `file` under src/, above its tests, that the list does not allow.
+fn unsized_peak_reads(file: &str, text: &str) -> Vec<String> {
+    let read = regex::Regex::new(MEM_PEAK_READ).expect("fixed pattern"); // compiles-each-call: a test helper over few files
+    text.lines()
+        .take_while(|l| !l.starts_with("#[cfg(test)]"))
+        .enumerate()
+        .filter(|(_, l)| !l.trim_start().starts_with("//") && read.is_match(l))
+        // the accessor's own read is the one line marked as such, in its own file
+        .filter(|(_, l)| !(file == "run/memcheck.rs" && l.contains("// the accessor's read")))
+        .filter(|(_, l)| !MEM_PEAK_DISPLAY.iter().any(|(f, part, _)| *f == file && l.contains(part)))
+        .map(|(n, l)| format!("{file}:{}: {}", n + 1, l.trim()))
+        .collect()
+}
+
+#[test]
+fn mem_peak_is_read_for_display_only() {
+    // the three sizing reads it was written for
+    for planted in [r#"let peak = runs.iter().map(|j| j.f64("mem_peak"));"#, "let peak = stats(cg).and_then(|s| s.mem_peak);", r#"r["mem_peak"]"#] {
+        assert_eq!(unsized_peak_reads("cli/register.rs", planted).len(), 1, "{planted}");
+    }
+    assert!(unsized_peak_reads("run/exec.rs", r#"r.set("mem_peak", mem_peak);"#).is_empty(), "a write is no read");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut dirs = vec![src.clone()];
+    let mut bad = vec![];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                let file = p.strip_prefix(&src).unwrap().to_string_lossy().into_owned();
+                bad.extend(unsized_peak_reads(&file, &std::fs::read_to_string(&p).unwrap()));
+            }
+        }
+    }
+    bad.sort();
+    assert!(bad.is_empty(), "`mem_peak` counts page cache: size with run::memcheck::mem_need, or list a display read above: {bad:#?}");
+}

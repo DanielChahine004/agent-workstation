@@ -266,7 +266,7 @@ pub fn preflight(state: &State, be: &dyn Backend, rec: &JobRecord, disks: Option
     }
     let jobs = crate::core::state::all_jobs(state)?.jobs;
     let r = memcheck::reading(be, &jobs)?;
-    if let Some(why) = memcheck::never(&r, rec, &memcheck::need(rec, &jobs, rule)) {
+    if let Some(why) = memcheck::never(&r, rec, &memcheck::need(rec, &jobs, rule, r.ceiling())) {
         return Ok(Some(why));
     }
     Ok(disks.and_then(|d| disk_problem(rec, d, floor)))

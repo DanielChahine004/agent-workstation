@@ -15,7 +15,7 @@ use crate::run::env::{ensure_pyhook, job_path, make_env, scrub_env};
 use crate::run::lockout;
 use crate::run::memlog;
 use crate::run::memcheck;
-use crate::run::oom::{gb, mem_suggest};
+use crate::run::oom::{gb, suggest_within};
 use crate::run::on;
 use crate::run::platform;
 use crate::run::progcheck;
@@ -455,23 +455,23 @@ fn retry_guard(ctx: &Ctx, cmd: &str, cwd: &Path, on: Option<&str>) -> Res<Option
     Ok(Some((hits.len(), if reason.is_empty() { "see its log".into() } else { reason })))
 }
 
-/// One warning line for `job run`, or None: `--mem` below the largest peak of the same command and directory, or no `--mem`
+/// One warning line for `job run`, or None: `--mem` below the largest held peak of the same command and directory, or no `--mem`
 /// and no earlier run. Advice only.
-pub fn mem_submit_hint(rec: &JobRecord, jobs: &[JobRecord], rule: memcheck::SizeRule) -> Option<String> {
+pub fn mem_submit_hint(rec: &JobRecord, jobs: &[JobRecord], rule: memcheck::SizeRule, ceiling: Option<memcheck::MemCeiling>) -> Option<String> {
     let limit = memcheck::mem_limit(rec);
     let runs = memcheck::runs(rec, jobs);
     if let (Some(limit), false) = (limit, runs.is_empty()) {
-        // fallback: a past run without a memory peak counts as 0 in the estimate, as Python
-        let peak = runs.iter().map(|j| j.f64("mem_peak").unwrap_or(0.0) as u64).max().unwrap_or(0);
-        if limit < peak {
+        if let Some(memcheck::MemNeed { bytes: peak, .. }) = memcheck::largest_need(&runs, ceiling).filter(|n| limit < n.bytes) {
+            let advised = suggest_within(peak, ceiling);
+            // a cap just above --mem rounds down to no more than it: then there is no size to advise
+            let consider = if advised.bytes() > limit { format!("; consider --mem {}", advised.text()) } else { String::new() };
             return Some(format!(
-                "warning: --mem {} is below the largest peak of this command in this directory ({}, last {} run{}); the job may be killed; consider --mem {}",
+                "warning: --mem {} is below the largest peak of this command in this directory ({}, last {} run{}); the job may be killed{consider}",
                 // fallback: a past run without a memory limit has none to show
                 rec.str("mem_limit").unwrap_or(""),
                 gb(peak),
                 runs.len(),
                 if runs.len() > 1 { "s" } else { "" },
-                mem_suggest(peak)
             ));
         }
     }
@@ -480,7 +480,7 @@ pub fn mem_submit_hint(rec: &JobRecord, jobs: &[JobRecord], rule: memcheck::Size
         return Some(format!(
             "warning: no --mem and no earlier run of this command in this directory, so memory is only the {} default guess{kind}; if the job needs more, pass --mem (e.g. --mem {})",
             gb(guess),
-            mem_suggest(guess)
+            suggest_within(guess, ceiling).text()
         ));
     }
     None
@@ -785,7 +785,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     let probe = JobRecord::from_value(json!({"id": "probe", "state": "starting", "name": name, "project": project, "mem_limit": mem, "cmd": cmd, "cwd": cwd.display().to_string(), "on": on_name, "queue": queue}))?;
     let jobs = ctx.jobs()?;
     let reading = memcheck::reading(be, &jobs)?;
-    let (bytes, sized, source) = memcheck::need_from(&probe, &jobs, memcheck::SizeRule::of(&ctx.cfg));
+    let (bytes, sized, source) = memcheck::need_from(&probe, &jobs, memcheck::SizeRule::of(&ctx.cfg), reading.ceiling());
     let need = (bytes, sized);
     let log_refused = || memlog::decision(&ctx.state, memlog::Limits::of(&ctx.cfg), be, &jobs, &reading, &probe, (bytes, source), None, memlog::Outcome::Refused, memlog::Via::Run, None);
     if let Some(never) = memcheck::never(&reading, &probe, &need) {
@@ -996,20 +996,49 @@ mod tests {
     fn mem_hint_words() {
         let j = |s: &str| JobRecord::parse(s).unwrap();
         let rec = j(r#"{"id":"n","state":"starting","cmd":"c","cwd":"/w","mem_limit":null}"#);
-        let hint = mem_submit_hint(&rec, &[], memcheck::SizeRule::History).unwrap();
+        let hint = mem_submit_hint(&rec, &[], memcheck::SizeRule::History, None).unwrap();
         assert_eq!(hint, "warning: no --mem and no earlier run of this command in this directory, so memory is only the 2.0 GB default guess; if the job needs more, pass --mem (e.g. --mem 3G)");
         let past = j(r#"{"id":"o","state":"done","cmd":"c","cwd":"/w","mem_peak":4294967296,"ended":5.0}"#);
         let small = j(r#"{"id":"n","state":"starting","cmd":"c","cwd":"/w","mem_limit":"1G"}"#);
         assert_eq!(
-            mem_submit_hint(&small, std::slice::from_ref(&past), memcheck::SizeRule::History).unwrap(),
+            mem_submit_hint(&small, std::slice::from_ref(&past), memcheck::SizeRule::History, None).unwrap(),
             "warning: --mem 1G is below the largest peak of this command in this directory (4.0 GB, last 1 run); the job may be killed; consider --mem 6G"
         );
         let fine = j(r#"{"id":"n","state":"starting","cmd":"c","cwd":"/w","mem_limit":"8G"}"#);
-        assert_eq!(mem_submit_hint(&fine, &[past], memcheck::SizeRule::History), None);
+        assert_eq!(mem_submit_hint(&fine, &[past], memcheck::SizeRule::History, None), None);
         // history under the same name sizes the job, so it is not said to rest on the default guess
         let named = j(r#"{"id":"o","state":"done","cmd":"old","cwd":"/w","name":"gate","project":"p","held_peak":1000,"ended":5.0}"#);
         let new = j(r#"{"id":"n","state":"starting","cmd":"new","cwd":"/w","name":"gate","project":"p"}"#);
-        assert_eq!(mem_submit_hint(&new, std::slice::from_ref(&named), memcheck::SizeRule::History), None);
-        assert!(mem_submit_hint(&new, &[named], memcheck::SizeRule::Today).expect("a warning").contains("default guess"));
+        assert_eq!(mem_submit_hint(&new, std::slice::from_ref(&named), memcheck::SizeRule::History, None), None);
+        assert!(mem_submit_hint(&new, &[named], memcheck::SizeRule::Today, None).expect("a warning").contains("default guess"));
+    }
+
+    const G: u64 = 1 << 30;
+
+    /// An ended run of the command of `asks` that held `held` at most and whose cgroup peaked at `peak`.
+    fn ran(held: u64, peak: u64) -> JobRecord {
+        JobRecord::from_value(serde_json::json!({"id": "o", "state": "done", "cmd": "c", "cwd": "/w", "held_peak": held, "mem_peak": peak, "ended": 5.0})).unwrap()
+    }
+
+    fn asks(mem: &str) -> JobRecord {
+        JobRecord::from_value(serde_json::json!({"id": "n", "state": "starting", "cmd": "c", "cwd": "/w", "mem_limit": mem})).unwrap()
+    }
+
+    #[test]
+    fn page_cache_does_not_raise_a_mem_warning() {
+        // the daily audit's case: --mem 5G, mem_peak 5.37e9 (page cache at the limit), held_peak 3.07e9
+        assert_eq!(mem_submit_hint(&asks("5G"), &[ran(3_070_000_000, 5_370_000_000)], memcheck::SizeRule::History, None), None);
+    }
+
+    #[test]
+    fn a_hint_never_advises_above_the_cap() {
+        let ceiling = Some(memcheck::MemCeiling(12 * G));
+        let hint = mem_submit_hint(&asks("1G"), &[ran(10 * G, 10 * G)], memcheck::SizeRule::History, ceiling).unwrap();
+        // 1.5 x 10 GB is 15G, above the 12 GB the machine admits
+        assert!(hint.ends_with("; consider --mem 12G"), "{hint}");
+        // the default guess: 1.5 x 2 GB is 3G, above a 2.5 GB cap
+        let none = JobRecord::parse(r#"{"id":"n","state":"starting","cmd":"c","cwd":"/w"}"#).unwrap();
+        let hint = mem_submit_hint(&none, &[], memcheck::SizeRule::History, Some(memcheck::MemCeiling(5 * G / 2))).unwrap();
+        assert!(hint.ends_with("(e.g. --mem 2.5G)"), "{hint}");
     }
 }
