@@ -230,11 +230,22 @@ fn ls_and_top_print_a_fresh_server_reading_without_sleeping() {
 }
 
 #[test]
+fn ls_takes_a_reading_7_4_s_old() {
+    // 7.4 s: more than the server's slow period of 5 s plus its 0.6 s sample, under the 7.5 s limit
+    let two = Two::new("cores_old_enough");
+    let (port, _) = fake_dashboard(Some(reading(&state_id(&two.fx), 7400, &two.known)));
+    two.port(port);
+    let (out, err, took) = two.ls();
+    assert_eq!((cores(&out, &two.known).as_str(), err.as_str()), ("3.7", ""), "{out}");
+    assert!(took < std::time::Duration::from_millis(300), "{took:?}");
+}
+
+#[test]
 fn ls_takes_its_own_readings_when_the_servers_is_of_no_use() {
     let two = Two::new("cores_unused");
     let mine = state_id(&two.fx);
-    // older than 3 s, and a dashboard of another state folder: both quiet, both measured
-    for body in [reading(&mine, 3001, &two.known), reading("0000", 0, &two.known)] {
+    // older than 7.5 s, and a dashboard of another state folder: both quiet, both measured
+    for body in [reading(&mine, 7600, &two.known), reading("0000", 0, &two.known)] {
         let (port, seen) = fake_dashboard(Some(body));
         two.port(port);
         let (out, err, took) = two.ls();

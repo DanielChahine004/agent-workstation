@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 
 /// The server's route for its last reading.
 pub const PATH: &str = "/api/cores";
-/// A reading older than this is not used.
-pub const MAX_AGE: AgeMs = AgeMs(3000);
+/// A reading older than this is not used: the server's slow period of 5 s with nobody watching, the 0.6 s its sample takes,
+/// and margin (1 of 7 live readings was 6.66 s old).
+pub const MAX_AGE: AgeMs = AgeMs(7500);
 /// How long after asking a command waits for the answer.
 const TIMEOUT: Duration = Duration::from_millis(150);
 /// `1`: never ask the server (tests and the comparison harness, which have none of their own).
