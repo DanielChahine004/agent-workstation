@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""The side routes (Go card, desk commands, voice acts, cluster machines) are fetched when the status names a new version of
+their answer, not at every tick.
+
+    side_smoke.py [--web DIR]
+
+The server is stub_server.py in this process, so it needs no `job` binary. Checked at 390 px:
+- at rest for 30 s each route is fetched at most as often as its fallback period says (30 s: twice; the machines, 10 s: four times);
+- a new version of one route fetches that route within a status poll, and draws the new answer;
+- the page shown again fetches them;
+- a status that stops answering, and a server that names no version, leave the page polling every 2 s as before.
+"""
+import argparse, sys, threading, time
+from collections import Counter
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import stub_server
+
+REST_S = 30
+# the fallback periods of web/index.html and web/map.js give these many fetches at most in REST_S
+AT_REST = {"/api/session-go": 2, "/api/commands": 2, "/api/voice-acts": 2, "/api/cluster/nodes": 4}
+NOW = time.time()
+# a cluster of one made-up machine: with none the Map stops asking
+NODES = {"t": NOW, "cluster_nodes": ["quietnode"], "cluster_label": "CLUSTER", "nodes": {"quietnode": {"ok": False, "err": "timed out"}}}
+# per route: its version field, a new answer, where the page draws it, and a text of that answer
+CHANGES = {
+    "/api/session-go": ("session_go_ver", {"records": [{"id": "g1", "status": "ready", "title": "Made-up proposal", "prompt": "do it", "place": "wsl", "dir": "/made/up",
+                        "model": "claude-opus-5-5", "mode": "auto", "why": "a test", "by": "a test", "created": NOW}], "wsl_cli": {"version": "2.1.345"}, "new_dir": "/made/up/folder"},
+                        "#sg-list", "Made-up proposal"),
+    "/api/commands": ("commands_ver", {"cards": [{"id": "c1", "status": "done", "title": "Made-up card", "by": "a test", "done_t": NOW, "created": NOW, "result": "done"}], "jobs": []},
+                      "#cc-list", "Made-up card"),
+    "/api/voice-acts": ("voice_acts_ver", {"acts": [], "recent": [{"title": "made-up voice act", "t": NOW, "by": "voice"}], "now": NOW}, "#vruns", "made-up voice act"),
+    # a machine that does not answer is one line, which says when it was last seen
+    "/api/cluster/nodes": ("nodes_ver", {**NODES, "nodes": {"quietnode": {"ok": False, "err": "timed out", "last_seen": NOW}}}, "#cl-map", "last seen"),
+}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--web", default=str(HERE.parents[1] / "web"))
+    a = ap.parse_args()
+    from playwright.sync_api import sync_playwright
+    base_handler = stub_server.handler(Path(a.web), stub_server.goldens())
+    down = threading.Event()
+
+    class H(base_handler):
+        def do_GET(self):
+            if down.is_set() and self.path.startswith("/api/status"):
+                return self.send(500, b"made-up failure", "text/plain")
+            return super().do_GET()
+
+    stub_server.SIDE["/api/cluster/nodes"] = NODES
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}/"
+    fails: list[str] = []
+
+    def want(ok: bool, what: str) -> None:
+        print(("ok    " if ok else "FAIL  ") + what, flush=True)
+        if not ok:
+            fails.append(what)
+
+    with sync_playwright() as p:
+        br = p.chromium.launch()
+
+        def open_page():
+            pg = br.new_context(viewport={"width": 390, "height": 800}, service_workers="block").new_page()
+            seen: Counter = Counter()
+            errors: list[str] = []
+            pg.on("request", lambda r: seen.update([urlsplit(r.url).path]))
+            pg.on("pageerror", lambda e: errors.append(str(e)))
+            pg.goto(url)
+            pg.wait_for_timeout(5000)
+            return pg, seen, errors
+
+        def over(pg, seen, ms) -> Counter:
+            seen.clear()
+            pg.wait_for_timeout(ms)
+            return Counter(seen)
+
+        pg, seen, errors = open_page()
+        rest = over(pg, seen, REST_S * 1000)
+        want(rest["/api/status"] >= REST_S // 2, f"the status is still polled: {rest['/api/status']} in {REST_S} s")
+        for route, most in AT_REST.items():
+            want(rest[route] <= most, f"at rest {route}: {rest[route]} fetches in {REST_S} s (at most {most})")
+        for route, (field, answer, where, text) in CHANGES.items():
+            stub_server.SIDE[route] = answer
+            seen.clear()
+            stub_server.SIDE_VERS[field] = "v2"
+            try:
+                # one status poll (1 s) and the fetch; textContent: the text counts also in a part that is scrolled away
+                pg.wait_for_function("([w, t]) => (document.querySelector(w)?.textContent || '').includes(t)", arg=[where, text], timeout=2500)
+                drawn = True
+            except Exception:
+                drawn = False
+            want(drawn and seen[route] >= 1, f"a new {field}: {route} fetched ({seen[route]}) and drawn within 2.5 s")
+        # hidden, then shown again: each route is fetched without waiting for its fallback
+        hide = "(h) => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => h }); document.dispatchEvent(new Event('visibilitychange')); }"
+        pg.evaluate(hide, True)
+        hidden = over(pg, seen, 4000)
+        want(not any(hidden[r] for r in AT_REST), f"hidden: no side route is fetched ({dict(hidden)})")
+        seen.clear()
+        pg.evaluate(hide, False)
+        pg.wait_for_timeout(2600)
+        for route in AT_REST:
+            want(seen[route] >= 1, f"shown again: {route} fetched within 2.6 s")
+        down.set()
+        pg.wait_for_timeout(2000)
+        lost = over(pg, seen, 8000)
+        down.clear()
+        for route in AT_REST:
+            want(lost[route] >= 3, f"status not answering: {route} polled, {lost[route]} in 8 s")
+        want(not errors, f"no JavaScript error {errors}")
+        pg.context.close()
+
+        stub_server.SIDE_VERS = None   # an older server
+        pg, seen, errors = open_page()
+        old = over(pg, seen, 10000)
+        for route in AT_REST:
+            want(old[route] >= 4, f"a server with no versions: {route} polled as before, {old[route]} in 10 s")
+        want(not errors, f"no JavaScript error {errors}")
+        br.close()
+    srv.shutdown()
+    print("side_smoke: " + (f"{len(fails)} FAILED" if fails else "ok"))
+    sys.exit(1 if fails else 0)
+
+
+if __name__ == "__main__":
+    main()

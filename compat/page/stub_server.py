@@ -17,6 +17,15 @@ SERVED = ("006_manifest.json", "023_apps.json", "025_repos.json", "026_workspace
           "041_pr_view_waiting.json", "049_nudge_template.json", "050_status.json", "070_project_page.json", "072_chat.json",
           "074_job_news.json", "244_session_go_list.json")
 
+# The versions /api/status names of the side routes' answers (`session_go_ver` ...); None: a server that names none. A test sets
+# these, and SIDE, on the imported module.
+SIDE_VERS = {"session_go_ver": "v1", "nodes_ver": "v1", "voice_acts_ver": "v1", "commands_ver": "v1"}
+# The answers of the side routes (Rust only, so no golden): nothing waits.
+SIDE = {"/api/commands": {"cards": []},   # the command cards: none
+        "/api/session-go": {"records": [], "wsl_cli": {"version": "2.1.345"}, "new_dir": "/made/up/folder"},   # the Go card: none proposed
+        "/api/voice-acts": {"acts": [], "recent": [], "now": 0},   # the acts voice waits to run: none
+        "/api/cluster/nodes": {"cluster_nodes": [], "cluster_label": "CLUSTER"}}   # no cluster
+
 
 def unmask(v, now):
     if isinstance(v, dict):
@@ -95,13 +104,13 @@ def handler(page: Path, gold: dict) -> type:
                 body["agents"] = [{"id": "00000000-0000-4000-8000-0000000000a1", "name": "Alpha session", "cwd": "/home/x/Code/alpha", "host": "pc", "entrypoint": "cli",
                                    "pid": 123, "started": now - 3600, "status_t": now, "model": "claude-opus-4", "ctx": 50000, "ctx_limit": 200000, "state": "working",
                                    "activity": {}, "jobs": [], "summary": "made-up work", "closed": False, "project": "alpha", "last_t": now - 5}]
+                body.update(SIDE_VERS or {})
                 return self.send(200, json.dumps(body).encode(), "application/json")
             if path == "/api/say-all":   # the message to every session (Rust only)
                 return self.send(200, b'{"to": [], "not": [], "last": null}', "application/json")
-            if path == "/api/commands":   # the command cards (Rust only): none waiting
-                return self.send(200, b'{"cards": []}', "application/json")
-            if path == "/api/session-go":   # the Go card's list (a route of Python's main, not in the 36e2476 goldens): none proposed
-                return self.send(200, json.dumps({"records": [], "wsl_cli": {"version": "2.1.345"}, "new_dir": "/made/up/folder"}).encode(), "application/json")
+            if path in SIDE:
+                body = dict(SIDE[path], **({"now": time.time()} if path == "/api/voice-acts" else {}))
+                return self.send(200, json.dumps(body).encode(), "application/json")
             if path == "/api/addons":   # the add-ons list (apps branch, not in the goldens): none installed
                 return self.send(200, b"[]", "application/json")
             if path == "/api/skills":   # the Skills panel (Rust only): not counted yet
