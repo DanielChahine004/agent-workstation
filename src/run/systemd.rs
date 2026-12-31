@@ -467,7 +467,7 @@ impl Backend for Systemd {
         let need = super::memcheck::held_or_peak(super::memcheck::held_peak(rec), live_peak, None);
         if need.is_some_and(|n| n.source == super::memcheck::NeedSource::CgroupPeak) {
             // with no held peak, the cgroup's sizes the note's advice
-            super::memcheck::say_cgroup_peak(1);
+            super::memcheck::say_cgroup_peak(1, super::memcheck::FallbackUse::KillNote);
         }
         let others = if capped { self.others(rec.id()) } else { vec![] };
         let facts = oom::KillFacts {
@@ -716,5 +716,31 @@ mod tests {
         } else {
             eprintln!("skipped this_machine_supports_the_backend: needs a systemd user manager (systemctl --user), and none answers here");
         }
+    }
+
+    #[test]
+    fn the_kill_note_says_its_fallback_after_admission_said_one() {
+        use crate::core::fallback::own;
+        // a stand-in cgroup with one oom_kill and a 5 GB peak; `dir` joins it to /sys/fs/cgroup, so the path climbs out
+        let tmp = std::env::temp_dir().join(format!("jobrs-oomnote-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        for (file, text) in [("memory.events", "oom_kill 1\n"), ("cpu.stat", "usage_usec 1\n"), ("memory.peak", "5368709120\n")] {
+            std::fs::write(tmp.join(file), text).unwrap();
+        }
+        let cg = format!("/../../..{}", tmp.display());
+        let past = JobRecord::parse(r#"{"id":"o","state":"failed","cmd":"c","cwd":"/w","mem_peak":6442450944,"ended":5.0}"#).unwrap();
+        let bare = JobRecord::parse(r#"{"id":"n","state":"starting","cmd":"c","cwd":"/w"}"#).unwrap();
+        crate::run::memcheck::need(&bare, &[past], crate::run::memcheck::SizeRule::Today, None);
+        let said = own::said().len();
+        let note = sd().oom_note(&rec(""), &cg, &OomSnapshot::default()).expect("a kill");
+        assert!(note.contains("; peak 5.0 GB; rerun with --mem 7.5G"), "{note}");
+        let lines = own::said().split_off(said);
+        assert_eq!(lines.iter().filter(|l| l.contains("(memory need of a run): 1 record has no held_peak")).count(), 1, "{lines:?}");
+        // with a held peak the note is sized by it and says no fallback
+        let said = own::said().len();
+        let note = sd().oom_note(&rec(r#","held_peak":4294967296"#), &cg, &OomSnapshot::default()).expect("a kill");
+        assert!(note.contains("(4.0 GB held without page cache)"), "{note}");
+        assert!(!own::said().split_off(said).iter().any(|l| l.contains("memory need of a run")));
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

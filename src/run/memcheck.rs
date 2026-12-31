@@ -131,10 +131,20 @@ pub fn mem_need(j: &JobRecord, ceiling: Option<MemCeiling>) -> Option<MemNeed> {
     held_or_peak(held_peak(j), recorded_peak(j), ceiling)
 }
 
-/// The one line a command says when the cgroup peak of `n` records decided what it told or reserved.
-pub fn say_cgroup_peak(n: usize) {
+/// What the fallback decided. Each says its own line: a runner that said it at admission still says it in its kill note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FallbackUse {
+    /// The reservation and the guard's figure.
+    Estimate,
+    /// The `job run` warning.
+    Hint,
+    KillNote,
+}
+
+/// The line said when the cgroup peak of `n` records decided `used_in`, once per use and command.
+pub fn say_cgroup_peak(n: usize, used_in: FallbackUse) {
     let records = if n == 1 { "1 record has".to_string() } else { format!("{n} records have") };
-    crate::core::fallback::say_once("", "memory need of a run", format!("{records} no held_peak"), "mem_peak, which counts page cache");
+    crate::core::fallback::say_once(&format!("{used_in:?}"), "memory need of a run", format!("{records} no held_peak"), "mem_peak, which counts page cache");
 }
 
 /// A held peak is a sample, so what is sized from it gets a margin and a floor.
@@ -154,13 +164,13 @@ fn estimate_of(need: MemNeed, ceiling: Option<MemCeiling>) -> u64 {
 
 /// `outcome` of the largest `value` of the [`mem_need`]s of `runs`, with that need. Where the runs that are no fallback would
 /// give another outcome alone, the fallback is said.
-pub fn sized_by<T: PartialEq>(runs: &[&JobRecord], ceiling: Option<MemCeiling>, value: impl Fn(MemNeed) -> u64, outcome: impl Fn(Option<u64>) -> T) -> (T, Option<MemNeed>) {
+pub fn sized_by<T: PartialEq>(used_in: FallbackUse, runs: &[&JobRecord], ceiling: Option<MemCeiling>, value: impl Fn(MemNeed) -> u64, outcome: impl Fn(Option<u64>) -> T) -> (T, Option<MemNeed>) {
     let needs: Vec<MemNeed> = runs.iter().filter_map(|j| mem_need(j, ceiling)).collect();
     let winner = needs.iter().copied().max_by_key(|n| value(*n));
     let result = outcome(winner.map(&value));
     let fell = needs.iter().filter(|n| n.source == NeedSource::CgroupPeak).count();
     if fell > 0 && outcome(needs.iter().filter(|n| n.source != NeedSource::CgroupPeak).map(|n| value(*n)).max()) != result {
-        say_cgroup_peak(fell);
+        say_cgroup_peak(fell, used_in);
     }
     (result, winner)
 }
@@ -342,7 +352,7 @@ pub fn need_from(rec: &JobRecord, jobs: &[JobRecord], rule: SizeRule, ceiling: O
         // fallback: what the estimate would be with no run to go by
         let default = if rec.bool("gpu") == Some(true) { NEED_GPU_DEFAULT } else { NEED_DEFAULT };
         // fallback: every run of `runs` has a peak, so only the held-only trial takes the default
-        let (bytes, winner) = sized_by(&r, ceiling, |n| estimate_of(n, ceiling), |n| n.unwrap_or(default));
+        let (bytes, winner) = sized_by(FallbackUse::Estimate, &r, ceiling, |n| estimate_of(n, ceiling), |n| n.unwrap_or(default));
         let by = match winner {
             Some(n) if n.source == NeedSource::HeldPeak && bytes > n.bytes => {
                 let capped = if bytes < margined(n.bytes) { ", capped at what the machine admits" } else { "" };

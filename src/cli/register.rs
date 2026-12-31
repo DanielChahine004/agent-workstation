@@ -461,7 +461,7 @@ pub fn mem_submit_hint(rec: &JobRecord, jobs: &[JobRecord], rule: memcheck::Size
     let limit = memcheck::mem_limit(rec);
     let runs = memcheck::runs(rec, jobs);
     if let (Some(limit), false) = (limit, runs.is_empty()) {
-        if let (Some(peak), _) = memcheck::sized_by(&runs, ceiling, |n| n.bytes, |n| n.filter(|n| limit < *n)) {
+        if let (Some(peak), _) = memcheck::sized_by(memcheck::FallbackUse::Hint, &runs, ceiling, |n| n.bytes, |n| n.filter(|n| limit < *n)) {
             let advised = suggest_within(peak, ceiling);
             // a cap just above --mem rounds down to no more than it: then there is no size to advise
             let consider = match ceiling {
