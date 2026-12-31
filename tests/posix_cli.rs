@@ -240,6 +240,43 @@ fn ls_takes_a_reading_7_4_s_old() {
     assert!(took < std::time::Duration::from_millis(300), "{took:?}");
 }
 
+/// A running `job serve`, killed when dropped.
+struct Served(std::process::Child);
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        // fallback: a server that already ended needs no kill
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_burst_of_ls_on_an_unviewed_server_sleeps_at_most_once() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let two = Two::new("cores_burst");
+    // `job serve` on an ephemeral port; its first stdout line is its address, and nobody views it
+    let mut serve = Served(two.fx.cmd(&["serve", "--port", "0"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+    let mut out = BufReader::new(serve.0.stdout.take().unwrap());
+    let mut first = String::new();
+    out.read_line(&mut first).unwrap();
+    let port: u16 = first.trim().rsplit(':').next().unwrap().parse().unwrap_or_else(|e| panic!("no port in {first:?}: {e}"));
+    two.port(port);
+    // 10 calls 1.7 s apart span three slow periods: a server that stayed slow would hand out readings of every age up to 5 s
+    let took: Vec<std::time::Duration> = (0..10)
+        .map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(1700));
+            let t = std::time::Instant::now();
+            let o = two.fx.job(&["ls"]);
+            let took = t.elapsed();
+            assert!(o.status.success() && o.stderr.is_empty(), "{}", text(&o.stderr));
+            took
+        })
+        .collect();
+    assert!(took.iter().filter(|t| **t >= WINDOW).count() <= 1, "{took:?}");
+}
+
 #[test]
 fn ls_takes_its_own_readings_when_the_servers_is_of_no_use() {
     let two = Two::new("cores_unused");

@@ -2,7 +2,7 @@
 //! can press), `run` and `core`.
 //!
 //! One process: an HTTP pool answers from the latest sample; one sampler thread reads the machine and the jobs (every 0.5 s
-//! while someone watches, every 5 s otherwise). Built so far: the page and its files, `/api/status` (jobs, machine, history,
+//! while someone watches, every second while `job ls` or `job top` ask, every 5 s otherwise: `pace`). Built so far: the page and its files, `/api/status` (jobs, machine, history,
 //! headline, `auto_held`, `bad_records`, the `have` and `shave` deltas), the job buttons, `/api/log/`, `/api/job-news`. The sampler
 //! thread also starts held jobs after an idle hour (`idle`), and the timer thread runs the nightly backup (`timers`, `backup`).
 
@@ -27,6 +27,7 @@ pub mod labels;
 pub mod local_chat;
 pub mod machine;
 pub mod nudge;
+pub mod pace;
 pub mod pagetoken;
 pub mod plan;
 pub mod pyurl;
@@ -105,6 +106,8 @@ pub struct App {
     /// The job records `/api/commands` needs, kept from request to request.
     pub card_jobs: Mutex<crate::core::state::PickCache>,
     viewed: Mutex<f64>,
+    /// The commands' questions for the sample's reading.
+    interest: pace::Interest,
     wake: (Mutex<bool>, Condvar),
     /// The upstream watch: GitHub poll, bug ledger, experimental build, CI triage (stage 5, part E).
     pub upstream: upstream::Upstream,
@@ -138,7 +141,7 @@ impl App {
             let places = places.clone();
             labels::set_main_project(Arc::new(move |n| places.main_project(n)));
         }
-        App { status: Default::default(), card_jobs: Mutex::new(commands::list_jobs()), stop: Default::default(), nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), skills: skills::Skills::new(ctx.state.dir()), uses: usecount::Uses::load(ctx.state.dir()), probe: probe::Probe::new(ctx.state.dir()), apps: apps::Apps::new(&ctx.cfg), voice_q: voice_question::Held::new(ctx.cfg.tap_hold), voice_unsaved: Default::default(), away_sending: Default::default(), vpn: vpn::Vpn::new(&ctx.cfg).map(Arc::new), nodes: std::sync::RwLock::new(ctx.cfg.cluster_nodes.clone()), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), wake: (Mutex::new(false), Condvar::new()) }
+        App { status: Default::default(), card_jobs: Mutex::new(commands::list_jobs()), stop: Default::default(), nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), skills: skills::Skills::new(ctx.state.dir()), uses: usecount::Uses::load(ctx.state.dir()), probe: probe::Probe::new(ctx.state.dir()), apps: apps::Apps::new(&ctx.cfg), voice_q: voice_question::Held::new(ctx.cfg.tap_hold), voice_unsaved: Default::default(), away_sending: Default::default(), vpn: vpn::Vpn::new(&ctx.cfg).map(Arc::new), nodes: std::sync::RwLock::new(ctx.cfg.cluster_nodes.clone()), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), interest: Default::default(), wake: (Mutex::new(false), Condvar::new()) }
     }
 
     /// Plugs the parts that need the whole app into each other: the upstream part sends its messages (CI triage, the wake-up, the Tell
@@ -179,6 +182,24 @@ impl App {
 
     pub fn watched(&self, now: f64) -> bool {
         now - *self.viewed.lock().expect("viewed lock") < VIEWER_S
+    }
+
+    /// Note a command's request for the sample's reading; wakes a sampler on its slow sleep. No viewer is marked.
+    pub fn cores_asked(&self, now: f64) {
+        if self.interest.ask(now) && !self.watched(now) {
+            self.wake();
+        }
+    }
+
+    /// How often the sampler should read now.
+    pub fn pace(&self, now: f64) -> pace::Pace {
+        if self.watched(now) {
+            pace::Pace::Watched
+        } else if self.interest.live(now) {
+            pace::Pace::Asked
+        } else {
+            pace::Pace::Unwatched
+        }
     }
 
     pub fn wake(&self) {

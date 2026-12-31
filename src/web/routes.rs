@@ -222,8 +222,10 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
     }
 }
 
-/// The last sample's CPU rates and their age, for `job ls` and `job top` on this PC.
+/// The last sample's CPU rates and their age, for `job ls` and `job top` on this PC. Asking makes the sampler read each
+/// second for a while (`pace`).
 fn cores(app: &Arc<App>) -> Out {
+    app.cores_asked(when::now());
     let sample = match app.latest() {
         Some(Ok(s)) => s,
         Some(Err(e)) => return Out::text(500, &format!("the latest sample failed: {e}")),

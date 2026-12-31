@@ -35,9 +35,6 @@ const WRITE_S: u64 = 30;
 /// header lines, the blank line that ends them included (Python `_MAXHEADERS`: more than 100 is refused).
 const LINE_MAX: usize = 65536;
 const HEADERS_MAX: usize = 100;
-/// Seconds between samples while someone watches, and while nobody does.
-const FAST_S: f64 = 0.5;
-const SLOW_S: f64 = 5.0;
 
 /// A socket whose every read waits at most until the deadline (or, with none set, the idle time).
 struct Timed {
@@ -440,7 +437,7 @@ fn stop_on_sigterm(app: Arc<App>, addr: std::net::SocketAddr) -> Res<()> {
 fn sampler_loop(app: Arc<App>, mut sampler: Sampler) {
     let (done_tx, done_rx) = mpsc::channel::<f64>();
     loop {
-        app.wait(if app.watched(when::now()) { FAST_S } else { SLOW_S });
+        app.wait(app.pace(when::now()).secs());
         for at in done_rx.try_iter() {
             sampler.idle.finished(at);
         }

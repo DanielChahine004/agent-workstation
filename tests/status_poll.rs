@@ -8,6 +8,7 @@ use job::core::config::Config;
 use job::web::http::{Out, Req};
 use job::web::idle::Decision;
 use job::web::routes::handle;
+use job::web::pace::Pace;
 use job::web::sample::Sample;
 use job::web::App;
 use serde_json::{json, Value};
@@ -178,4 +179,48 @@ fn a_slim_answer_is_never_a_304_and_leaves_the_304s_of_others_as_they_were() {
         }
     }
     assert_eq!(app.status.builds(), 1);
+}
+
+#[test]
+fn a_cores_request_speeds_the_sampler_and_marks_no_viewer() {
+    let (_d, app) = app("cores_no_viewer");
+    assert_eq!(app.pace(job::core::when::now()), Pace::Unwatched);
+    assert_eq!(get(&app, "/api/cores", None).code, 200);
+    let now = job::core::when::now();
+    assert_eq!(app.pace(now), Pace::Asked);
+    // what the status refresher and the other work for viewers go by
+    assert!(!app.watched(now));
+    assert!(app.idle_for(now) > 1e9, "{}", app.idle_for(now));
+    assert_eq!(app.status.builds(), 0);
+    // the first real viewer is still news
+    assert!(app.viewer_seen(now));
+    assert_eq!(app.pace(now), Pace::Watched);
+}
+
+#[test]
+fn a_cores_request_holds_for_10_s_and_the_sampler_then_returns_to_5_s() {
+    let (_d, app) = app("cores_expiry");
+    app.cores_asked(1000.0);
+    assert_eq!((app.pace(1009.9), app.pace(1009.9).secs()), (Pace::Asked, 1.0));
+    assert_eq!((app.pace(1010.1), app.pace(1010.1).secs()), (Pace::Unwatched, 5.0));
+    // another question starts the 10 s again
+    app.cores_asked(1008.0);
+    assert_eq!(app.pace(1017.9), Pace::Asked);
+    assert_eq!(app.pace(1018.1), Pace::Unwatched);
+    // a clock set back does not hold the fast rhythm
+    assert_eq!(app.pace(500.0), Pace::Unwatched);
+}
+
+#[test]
+fn the_first_cores_request_wakes_a_sleeping_sampler() {
+    let (_d, app) = app("cores_wake");
+    app.cores_asked(1000.0);
+    let t = std::time::Instant::now();
+    app.wait(30.0);
+    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+    // while it holds, further requests leave the sampler to its own rhythm
+    app.cores_asked(1001.0);
+    let t = std::time::Instant::now();
+    app.wait(0.3);
+    assert!(t.elapsed() >= std::time::Duration::from_millis(300), "{:?}", t.elapsed());
 }
