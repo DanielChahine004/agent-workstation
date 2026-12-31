@@ -318,6 +318,41 @@ fn commands_every_input() {
     w.changes(r, "a damaged card file", |w| w.put("state/command_cards.json", "{"));
 }
 
+/// A desk command that ended shows nothing that moves with time, so its version is named (the page stops polling), and every input
+/// of its card moves it.
+#[test]
+fn an_ended_desk_command_has_a_named_version() {
+    let mut w = world("desk_ended");
+    let (r, t) = (Route::Commands, now());
+    let file = "state/jobs/0101-000000-aaaa.json";
+    let log = "state/logs/0101-000000-aaaa.log";
+    let ended = |state: &str, t: f64| {
+        let mut j = job_rec("0101-000000-aaaa", state, true, Some(t));
+        j["session"] = json!("s1");
+        j
+    };
+    w.json(file, ended("done", t));
+    let one = w.seen(r);
+    assert!(one.ver.is_string() && one.body.contains("made-up"), "{one:?}");
+    assert_eq!(w.seen(r), one, "nothing moves with time alone");
+    let named = |s: Seen| assert!(s.ver.is_string(), "{s:?}");
+    named(w.changes(r, "its log gets a first line", |w| w.put(log, "made-up first line\n")));
+    named(w.changes(r, "the line changes", |w| w.put(log, "another line\n")));
+    named(w.changes(r, "its record changes", |w| w.json(file, ended("failed", t))));
+    let before = w.seen(r);
+    w.agents = vec![("s1".into(), "Alpha".into())];
+    let after = w.seen(r);
+    assert!(before.body != after.body && before.ver != after.ver && after.ver.is_string(), "its session gets a name: {before:?} {after:?}");
+    named(w.changes(r, "it is dismissed", |w| w.json("state/desk_jobs_dismissed.json", json!(["0101-000000-aaaa"]))));
+    w.drop_file("state/desk_jobs_dismissed.json");
+    // it leaves the view a day after it ended: by the clock alone
+    w.json(file, ended("done", now() - 86400.0 + 3.0));
+    let before = w.seen(r);
+    std::thread::sleep(Duration::from_millis(3500));
+    let after = w.seen(r);
+    assert!(before.body != after.body && before.ver != after.ver, "{before:?} {after:?}");
+}
+
 #[test]
 fn a_cards_output_file_is_an_input() {
     let w = world("has_output");
@@ -454,7 +489,7 @@ fn random_step(w: &mut World, r: Route, g: &mut Rng, t: f64) {
             3 => w.drop_file(&format!("state/connector/pending/{}.json", g.pick::<&str>(&["0000000000000000", "1111111111111111"]))),
             _ => {}
         },
-        Route::Commands => match g.n(8) {
+        Route::Commands => match g.n(9) {
             0..=2 => {
                 let n = g.n(3);
                 let cards: Vec<Value> = (0..n)
@@ -484,6 +519,7 @@ fn random_step(w: &mut World, r: Route, g: &mut Rng, t: f64) {
                 let (desk, age) = (g.n(3) == 0, *g.pick(&AGES));
                 w.json(&format!("state/jobs/{id}.json"), job_rec(id, state, desk, matches!(state, "done" | "failed").then_some(t - age)));
             }
+            7 => w.put(&format!("state/logs/{}.log", g.pick::<&str>(&["0101-000000-aaaa", "0101-000000-bbbb"])), g.pick::<&str>(&["one\n", "two\n", ""])),
             6 => w.put("state/desk_jobs_dismissed.json", g.pick::<&str>(&["[]", "[\"0101-000000-aaaa\"]", "{"])),
             _ => {}
         },

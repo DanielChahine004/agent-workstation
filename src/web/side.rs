@@ -109,8 +109,8 @@ fn voice_acts(c: &mut Versions, app: &App, now: f64) -> Result<Option<String>, S
     Ok(Some(hash(&voice_act::recent_of(runs, now))))
 }
 
-/// `GET /api/commands`: null while a card is ready or running, or a desk job is in the view (they show running jobs, taps, scripts and
-/// logs), else the ended cards still kept and their sessions' names. `status` is the build: its `jobs` and `agents`.
+/// `GET /api/commands`: null while a card is ready or running, or a desk job waits or runs (they show running jobs, taps, scripts and a
+/// growing log), else the ended cards and desk jobs still kept and their sessions' names. `status` is the build: its `jobs` and `agents`.
 fn commands(c: &mut Versions, app: &App, status: &Map<String, Value>, now: f64) -> Result<Option<String>, String> {
     let store = cmdcard::Store::of(&app.ctx);
     let mut cards = c.cards.get(&store.file(), now, || store.load().map_err(|e| e.msg))?;
@@ -118,18 +118,24 @@ fn commands(c: &mut Versions, app: &App, status: &Map<String, Value>, now: f64) 
     if cards.iter().any(|r| !matches!(r["status"].as_str(), Some("done" | "failed" | "dismissed"))) {
         return Ok(None);
     }
-    let jobs = status["jobs"].as_array().expect("jobs is a list");
-    // fallback: a record with no state is in no view
-    if jobs.iter().any(|j| j[desk::KEY].is_object() && desk::in_view(j["state"].as_str().unwrap_or(""), j["ended"].as_f64(), now)) {
+    // the desk jobs in view; fallback: a record with no state is in no view
+    let desk_jobs: Vec<&Value> = status["jobs"].as_array().expect("jobs is a list").iter().filter(|j| j[desk::KEY].is_object() && desk::in_view(j["state"].as_str().unwrap_or(""), j["ended"].as_f64(), now)).collect();
+    if desk_jobs.iter().any(|j| desk::open(j["state"].as_str().unwrap_or(""))) { // fallback: as above
         return Ok(None);
     }
+    // of an ended desk job the card shows its record and the first line of its log
+    let mut logs: Vec<Option<Stamp>> = vec![];
+    for j in &desk_jobs {
+        logs.push(stamp(&app.ctx.state.log_path(j["id"].as_str().ok_or("a job with no id")?))?);
+    }
     let agents = status.get("agents").and_then(Value::as_array);
-    let names: Vec<Option<&Value>> = cards.iter().map(|r| agents.into_iter().flatten().find(|a| r["session"].is_string() && a["id"] == r["session"]).map(|a| &a["name"])).collect(); // fallback: no agent list means no card's session has a name, as in the route
+    let name = |r: &Value| agents.into_iter().flatten().find(|a| r["session"].is_string() && a["id"] == r["session"]).map(|a| &a["name"]); // fallback: no agent list means no card's session has a name, as in the route
+    let names: Vec<Option<&Value>> = cards.iter().chain(desk_jobs.iter().copied()).map(name).collect();
     // whether a card's output is there to link to (`has_output`): one stat per kept card
     let outputs: Vec<bool> = cards.iter().map(|r| run::kept(&store.log(r["id"].as_str().unwrap_or(""))).is_file()).collect(); // fallback: a card without an id has no output file, as in the route
-    // the dismissed desk jobs: with none in view they change the answer only when the file cannot be read
+    // the dismissed desk jobs, which leave the view
     let hidden = stamp(&app.ctx.state.dir().join(super::commands::HIDDEN_FILE))?;
-    Ok(Some(hash(&(&cards, names, hidden, outputs))))
+    Ok(Some(hash(&(&cards, desk_jobs, logs, names, outputs, hidden))))
 }
 
 /// Put the four versions into the status `v`.

@@ -166,9 +166,14 @@ pub fn at_spawn(rec: &JobRecord, state: &crate::core::state::State) -> Result<()
     Ok(())
 }
 
+/// Has a job in this state yet to end: waiting or live?
+pub(crate) fn open(state: &str) -> bool {
+    state == "held" || (state != "done" && crate::core::record::LIVE.contains(&state))
+}
+
 /// Is a desk job in this state in the view: waiting, live, or ended not long ago?
 pub(crate) fn in_view(state: &str, ended: Option<f64>, now: f64) -> bool {
-    state == "held" || (state != "done" && crate::core::record::LIVE.contains(&state)) || ended.is_some_and(|t| now - t <= KEEP_S)
+    open(state) || ended.is_some_and(|t| now - t <= KEEP_S)
 }
 
 /// What the view shows of a desk job; None for a job that is no desk command or ended long ago. A waiting job whose card cannot be made
