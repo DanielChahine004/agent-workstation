@@ -158,7 +158,7 @@ fn reading(state: &str, age_ms: u64, id: &str) -> String {
     .to_string()
 }
 
-/// Two running jobs that use no CPU, with the server's reading allowed.
+/// Two running jobs whose command only sleeps, with the server's reading allowed.
 struct Two {
     fx: Fx,
     known: String,
@@ -206,6 +206,13 @@ impl Two {
 fn cores(out: &str, id: &str) -> String {
     let line = out.lines().find(|l| l.starts_with(id)).unwrap_or_else(|| panic!("{id} not listed: {out}"));
     line.split_once(" running ").unwrap().1.split_whitespace().nth(1).unwrap().to_string()
+}
+
+/// The CORES cell shows that `job ls` measured job `id` itself: a number, and not the 3.7 of [`reading`]. The number is not
+/// compared: the job is its runner and `sleep`, and the runner's own wake-ups and readings can show as 0.1 on a busy machine.
+fn assert_measured(out: &str, id: &str) {
+    let c = cores(out, id);
+    assert!(c.parse::<f64>().is_ok() && c != "3.7", "CORES {c:?} is not a local measurement: {out}");
 }
 
 const WINDOW: std::time::Duration = std::time::Duration::from_millis(600);
@@ -286,7 +293,8 @@ fn ls_takes_its_own_readings_when_the_servers_is_of_no_use() {
         let (port, seen) = fake_dashboard(Some(body));
         two.port(port);
         let (out, err, took) = two.ls();
-        assert_eq!((cores(&out, &two.known).as_str(), err.as_str()), ("0.0", ""), "{out}");
+        assert_measured(&out, &two.known);
+        assert_eq!(err, "", "{out}");
         assert!(took >= WINDOW, "{took:?}");
         assert!(!seen.lock().unwrap().is_empty());
     }
@@ -294,7 +302,7 @@ fn ls_takes_its_own_readings_when_the_servers_is_of_no_use() {
     let (port, _) = fake_dashboard(Some("{\"state\": 1}".into()));
     two.port(port);
     let (out, err, _) = two.ls();
-    assert_eq!(cores(&out, &two.known), "0.0", "{out}");
+    assert_measured(&out, &two.known);
     assert_eq!(err.matches("job: fallback #1 (dashboard CPU reading): ").count(), 1, "{err}");
 }
 
@@ -303,12 +311,13 @@ fn a_hung_dashboard_costs_ls_no_more_than_the_timeout_and_is_counted_once() {
     let two = Two::new("cores_hung");
     // nothing listens: today's path, and nothing said
     let (out, err, none) = two.ls();
-    assert_eq!((cores(&out, &two.known).as_str(), err.as_str()), ("0.0", ""), "{out}");
+    assert_measured(&out, &two.known);
+    assert_eq!(err, "", "{out}");
     assert!(none >= WINDOW, "{none:?}");
     let (port, seen) = fake_dashboard(None);
     two.port(port);
     let (out, err, hung) = two.ls();
-    assert_eq!(cores(&out, &two.known), "0.0", "{out}");
+    assert_measured(&out, &two.known);
     assert_eq!(err, "job: fallback #1 (dashboard CPU reading): no answer within 150 ms; using two readings 0.6 s apart\n");
     assert!(!seen.lock().unwrap().is_empty());
     // the 150 ms timeout, and as much again for a busy machine
@@ -321,7 +330,7 @@ fn the_switch_keeps_ls_from_asking_the_dashboard() {
     let (port, seen) = fake_dashboard(Some(reading(&state_id(&two.fx), 0, &two.known)));
     two.port(port);
     let o = two.fx.cmd(&["ls"]).env("JOB_CORES_LOCAL", "1").output().unwrap();
-    assert_eq!(cores(&text(&o.stdout), &two.known), "0.0");
+    assert_measured(&text(&o.stdout), &two.known);
     assert!(seen.lock().unwrap().is_empty());
     let o = two.fx.cmd(&["ls"]).env("JOB_CORES_LOCAL", "yes").output().unwrap();
     assert!(!o.status.success() && text(&o.stderr).contains("JOB_CORES_LOCAL"), "{}", text(&o.stderr));
