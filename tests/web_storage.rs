@@ -111,9 +111,13 @@ fn the_storage_routes_and_the_disks_block() {
     assert_eq!(g4["pins"], serde_json::json!([{"package": "geant4", "version": "11.4.3", "env": "install"}]));
 
     // /api/disk-tree: a drive that was never measured, and names that are no drive
-    for q in ["d=Z:", "d=nope", "d=", ""] {
+    for q in ["d=Z:", "d=nope"] {
         let (code, body) = srv.call("GET", &format!("/api/disk-tree?{q}"));
         assert_eq!((code, body.as_str()), (404, "not measured yet"), "{q}");
+    }
+    for q in ["d=", ""] {
+        let (code, body) = srv.call("GET", &format!("/api/disk-tree?{q}"));
+        assert_eq!((code, body.as_str()), (400, "send d, a drive: none has been measured yet"), "{q}");
     }
     // a scan file Python wrote is served, the system folders marked
     std::fs::write(dir.join("state/windu-Y.json"), r#"{"t": 5.0, "took": 1.0, "tree": {"n": "Y:", "s": 10, "c": [{"n": "Windows", "s": 4}]}}"#).unwrap();

@@ -590,6 +590,11 @@ enum Approve<'a> {
     StandIn { judged: &'a Map<String, Value> },
 }
 
+/// The label a step is named by wherever the user reads it: its question, else its short label, else its title.
+pub fn label(step: &serde_json::Map<String, Value>) -> Option<&str> {
+    ["question", "short", "title"].iter().find_map(|k| step.get(*k).and_then(Value::as_str))
+}
+
 /// The user's Approve tap: `ok` on a planned step. Only the page's route calls this.
 pub fn approve(dir: &Path, id: &str, by: By) -> Result<(), TreeError> {
     set_ok(dir, id, Approve::Tap { seen: None }, by)

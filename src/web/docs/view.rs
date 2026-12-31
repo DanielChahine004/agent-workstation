@@ -603,7 +603,7 @@ pub(crate) fn tree_waits(path: &std::path::Path, today: AsideDate, aside: &mut V
         .filter_map(|o| {
             let has = |k: &str| o.get(k).is_some_and(|v| !v.is_null());
             let step = o.as_object().filter(|s| tree::asks_user(s))?;
-            let q = ["question", "short", "title", "id"].iter().find_map(|k| o[*k].as_str());
+            let q = tree::label(step).or_else(|| o["id"].as_str()); // fallback: a step with no wording is named by its id
             // fallback: a bad record hides nothing; the map names the bad line
             let record = step.get("aside").and_then(|v| crate::core::aside::from_value(v).ok());
             // fallback: a step with no id or title is named by the map's error; its row shows empty text

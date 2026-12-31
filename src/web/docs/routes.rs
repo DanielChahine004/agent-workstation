@@ -126,7 +126,11 @@ pub fn get(app: &Arc<App>, req: &Req) -> Out {
         return super::tree::get(&app.ctx, docs, &path);
     }
     if path == "/api/project-page" {
-        let name = req.param("project").unwrap_or_default(); // fallback: no project parameter is the empty name, which no project has
+        let Some(name) = req.param("project") else {
+            let names = docs.roots.names().0;
+            let which = if names.is_empty() { "there is none yet".to_string() } else { format!("one of {}", names.join(", ")) };
+            return Out::text(400, &format!("send project, a project's name: {which}"));
+        };
         let (agents, replaced) = agents_of(app);
         return match docs.project_page(&name, &agents, replaced.as_ref()) {
             Ok(Some(v)) => Out::json(200, &v).header("Cache-Control", "no-cache"),

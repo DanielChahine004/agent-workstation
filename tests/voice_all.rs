@@ -467,3 +467,28 @@ fn a_steps_get_carries_the_rev_voice_approves_it_by() {
     assert_eq!(v["status"], json!(200), "{v}");
     assert_eq!(step_c(&tree)["ok"]["via"], json!("voice"));
 }
+
+// ---------------------------------------------------------------- what an act is called (31 Dec 2026)
+
+/// The line that says which act ran names a step by the label the waiting list shows and an item by its title, not by an id.
+#[test]
+fn an_approval_by_voice_names_the_step_by_the_waiting_lists_label() {
+    let f = fx("label_approve", "");
+    let step = json!({"id": "c", "parent": "r", "state": "planned", "short": "Finer grid?", "title": "A made-up plan", "plan": "Rerun the made-up fit.", "decides": "which grid", "in_repo": true});
+    f.tree(step.clone());
+    let waiting = f.get("/api/status")["waiting"].as_array().unwrap().iter().find(|w| w["id"] == "c").unwrap()["q"].clone();
+    assert_eq!(waiting, json!("Finer grid?"));
+    let v = f.run("/api/tree/demo/step/c/approve", json!({"rev": rev_of(&step)}));
+    assert_eq!(v["status"], json!(200), "{v}");
+    assert_eq!(f.get("/api/voice-acts")["recent"][0]["title"], json!("approve the plan \u{201c}Finer grid?\u{201d} of demo"));
+}
+
+#[test]
+fn a_waiting_item_marked_done_by_voice_is_named_by_its_title() {
+    let f = fx("label_item", "");
+    let item = json!({"id": "i", "kind": "review", "title": "Read the made-up draft", "reaches_others": false, "t": 1.0});
+    std::fs::write(f.dir.join("Code/demo/plan/waiting.jsonl"), format!("{item}\n")).unwrap();
+    let v = f.run("/api/wait-item/demo/i/done", json!({}));
+    assert_eq!(v["status"], json!(200), "{v}");
+    assert_eq!(f.get("/api/voice-acts")["recent"][0]["title"], json!("mark \u{201c}Read the made-up draft\u{201d} of demo done"));
+}

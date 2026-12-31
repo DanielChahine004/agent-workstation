@@ -15,11 +15,13 @@
 //! with `routes::actor` ("voice", or "voice, approved on the dashboard page").
 
 use super::connector::{act_switch, answer, guard_checks, odd_chars, voice_text, Store};
+use super::docs::util::unquote_strict;
 use super::http::{Out, Req};
 use super::route_list::{waits_for_tap, weight, Route, ROUTES};
 use super::routes::{read_body, VOICE_HEADER};
 use super::App;
 use crate::core::state::{remove_file, write_atomic, Mode};
+use crate::core::{tree, waititem};
 use crate::core::when;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -152,13 +154,47 @@ fn title_for(path: &str, purpose: &str, body: &Map<String, Value>) -> String {
     }
 }
 
+/// The project's name and what the page calls the thing `id` of it (`find` reads that from the project's folder); the path's segments
+/// as the route decodes them. An error, with the cause, for a project or thing that is not there: the route then refuses the act.
+fn named(app: &Arc<App>, project: &str, id: &str, find: fn(&std::path::Path, &str) -> Result<String, String>) -> Result<(String, String), String> {
+    let (Some(project), Some(id)) = (unquote_strict(project), unquote_strict(id)) else { return Err("the path cannot be decoded".into()) };
+    let dir = app.docs.roots.doc_dir(&project).map_err(|e| e.to_string())?.ok_or_else(|| format!("there is no project {project:?}"))?;
+    let name = find(&dir, &id)?;
+    Ok((project, name))
+}
+
+fn step_name(dir: &std::path::Path, id: &str) -> Result<String, String> {
+    let t = tree::load(dir).map_err(|e| e.to_string())?;
+    t.step(id).and_then(|s| tree::label(&s.obj)).map(str::to_string).ok_or_else(|| format!("there is no step {id:?} with a label"))
+}
+
+fn item_name(dir: &std::path::Path, id: &str) -> Result<String, String> {
+    waititem::load(dir)?.into_iter().find(|i| i.id == id).map(|i| i.title).ok_or_else(|| format!("there is no item {id:?}"))
+}
+
 /// The card's title for an act now: `title_for`; a held job named by a stop reads "cancel a held job", and a step or waiting item
 /// is named.
 fn card_title(app: &Arc<App>, target: &str, purpose: &str, body: &Map<String, Value>) -> String {
     let path = target.split('?').next().expect("a split has a first piece");
     match path.split('/').collect::<Vec<_>>().as_slice() {
-        ["", "api", "tree", project, "step", id, "approve"] => return format!("approve the plan {project}/{id}"),
-        ["", "api", "wait-item", project, id, "done"] => return format!("mark {project}/{id} done"),
+        ["", "api", "tree", project, "step", id, "approve"] => {
+            return match named(app, project, id, step_name) {
+                Ok((pj, label)) => format!("approve the plan \u{201c}{label}\u{201d} of {pj}"),
+                Err(why) => {
+                    crate::core::fallback::used("voice act title", why, "the project and step id");
+                    format!("approve the plan {project}/{id}")
+                }
+            }
+        }
+        ["", "api", "wait-item", project, id, "done"] => {
+            return match named(app, project, id, item_name) {
+                Ok((pj, title)) => format!("mark \u{201c}{title}\u{201d} of {pj} done"),
+                Err(why) => {
+                    crate::core::fallback::used("voice act title", why, "the project and item id");
+                    format!("mark {project}/{id} done")
+                }
+            }
+        }
         _ => {}
     }
     if path.starts_with("/api/stop/") {

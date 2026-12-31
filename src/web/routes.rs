@@ -364,8 +364,8 @@ fn workspaces(app: &Arc<App>) -> Out {
 
 /// `GET /api/disk-tree?d=C:`: a Windows drive's saved scan, with the Linux tree in the WSL disk image.
 fn disk_tree(app: &Arc<App>, req: &Req) -> Out {
-    // fallback: no drive parameter is an empty name, which is no drive and answers not measured, as Python
-    let d = req.param("d").unwrap_or_default().to_uppercase();
+    let Some(d) = req.param("d") else { return no_drive_named(app) };
+    let d = d.to_uppercase();
     let valid = d.len() == 2 && d.as_bytes()[0].is_ascii_uppercase() && d.ends_with(':');
     if !valid {
         return Out::text(404, "not measured yet");
@@ -375,6 +375,17 @@ fn disk_tree(app: &Arc<App>, req: &Req) -> Out {
         Ok(None) => Out::text(404, "not measured yet"),
         Err(e) => fail("disk tree", e.into()),
     }
+}
+
+/// 400 for a disk tree asked of no drive: what to send, and the drives that have a saved scan.
+fn no_drive_named(app: &Arc<App>) -> Out {
+    let scans = match app.storage.windu_status() {
+        Ok(v) => v,
+        Err(e) => return fail("disk tree", e.into()),
+    };
+    let drives: Vec<&str> = scans.as_object().expect("the scans are an object").keys().map(String::as_str).collect();
+    let which = if drives.is_empty() { "none has been measured yet".to_string() } else { format!("one of {}", drives.join(", ")) };
+    Out::text(400, &format!("send d, a drive: {which}"))
 }
 
 /// `POST /api/du/rescan[?d=C:]`: measure the Windows drives again now (one drive, or all).

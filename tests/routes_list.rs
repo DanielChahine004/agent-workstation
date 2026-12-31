@@ -29,6 +29,8 @@ fn app(name: &str) -> (Arc<App>, common::Tmp) {
     std::fs::write(dir.join("demo/plan/x.md"), "x\n").unwrap();
     std::fs::copy(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/icons/icon-192.png"), dir.join("demo/plan/x.png")).unwrap();
     std::fs::write(dir.join(format!("state/jobs/{JOB}.json")), rec.to_string()).unwrap();
+    // the watched pull request the view's example asks for (unwatched, the view answers the router's own "not found")
+    std::fs::write(dir.join("state/github.json"), r#"{"needs": [{"repo": "owner/name", "number": 1, "stamp": "s"}], "waiting": [], "recent": [], "ci": [], "counts": {}}"#).unwrap();
     let toml = format!("state_dir = \"{0}/state\"\naway_file = \"{0}/away-mode.md\"\naway_log = \"{0}/away-log.md\"\nroster = \"{0}/roster.md\"\nproject_roots = [\"{0}\"]\n", dir.display());
     let home = dir.display().to_string();
     let cfg = Config::parse(Some(&toml), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
@@ -159,4 +161,101 @@ fn the_server_reads_the_body_of_every_route_that_takes_one() {
         .map(|r| r.path)
         .collect();
     assert!(unread.is_empty(), "{unread:?}");
+}
+
+/// The GET examples that made-up state cannot answer with 200, each with the whole answer expected: a made-up id that nothing has, a
+/// part no fresh install has, or a route that is not the page's. A new route whose example does not answer 200 is added here only when
+/// its answer is not about a query parameter.
+const NOT_200: [(&str, u16, &str); 14] = [
+    ("/api/cores", 503, "no sample yet"),
+    ("/api/status", 503, "no sample yet"),
+    ("/api/voice-question/next", 204, ""),
+    ("/api/app-preview/<slug>", 404, "no preview"),
+    ("/apps/<name>/", 404, "no app none"),
+    ("/api/command-files/<id>", 404, "no command card 00000000 is waiting"),
+    ("/api/command-output/<id>", 404, "no command card 00000000"),
+    ("/api/cluster", 404, "no sample yet"),
+    ("/api/cluster/live", 404, "no sample yet"),
+    ("/api/plan-doc/<project>/overview", 404, "This project has no plan/overview.html."),
+    ("/api/vpn/reconnect", 404, r#"{"error":"not set up: [vpn] reconnect_cmd is not set"}"#),
+    ("/api/vpn/view", 404, r#"{"error":"not set up: [vpn] view_cmd is not set"}"#),
+    ("/api/local-chat/<id>", 404, r#"{"ok":false,"why":"no local agent session has this id"}"#),
+    ("/api/connector/pending/<id>", 403, r#"{"state":"refused","why":"forbidden"}"#),
+];
+
+/// Made-up state on which the examples have something to show: a drive's saved scan under the letter the disk-tree example asks.
+fn seed(dir: &std::path::Path) {
+    let step = serde_json::json!({"id": "root", "parent": null, "state": "kept", "short": "Start", "title": "Start", "result": "ok"});
+    std::fs::write(dir.join("demo/plan/tree.jsonl"), format!("{step}\n")).unwrap();
+    let example = ROUTES.iter().find(|r| r.path == "/api/disk-tree").unwrap().example;
+    if let Some((_, drive)) = example.split_once("?d=") {
+        let letter = &drive[..1];
+        let scan = serde_json::json!({"t": 1.0, "took": 1.0, "tree": {"n": drive, "s": 1, "c": []}});
+        std::fs::write(dir.join(format!("state/windu-{letter}.json")), scan.to_string()).unwrap();
+    }
+}
+
+#[test]
+fn every_get_example_is_answered() {
+    let (a, dir) = app("examples");
+    seed(&dir);
+    let mut wrong = vec![];
+    for r in ROUTES.iter().filter(|r| r.method == "GET" && !UNPROBED.contains(&r.path)) {
+        let (code, body) = ask(&a, "GET", r.example, "");
+        match NOT_200.iter().find(|(p, ..)| *p == r.path) {
+            Some((_, c, b)) if (code, body.as_str()) == (*c, *b) => {}
+            None if code == 200 => {}
+            _ => wrong.push(format!("{} -> {code} {:.120}", r.example, body)),
+        }
+    }
+    assert!(wrong.is_empty(), "examples not answered:\n{}", wrong.join("\n"));
+}
+
+/// A query key the handler requires is in the route's `query`, its example carries it, and a request without it is refused by an
+/// error that names it (never a bare "not found").
+#[test]
+fn every_required_query_key_is_listed_and_named_when_left_out() {
+    let (a, dir) = app("required");
+    seed(&dir);
+    let mut wrong = vec![];
+    for r in ROUTES.iter().filter(|r| r.method == "GET" && !UNPROBED.contains(&r.path)) {
+        let Some((path, query)) = r.example.split_once('?') else {
+            // an example that asks no query must be answered without one
+            let (code, body) = ask(&a, "GET", r.example, "");
+            if code == 400 || (code == 404 && !NOT_200.iter().any(|(p, ..)| *p == r.path)) {
+                wrong.push(format!("{}: {code} {body:.120}", r.example));
+            }
+            continue;
+        };
+        let pairs: Vec<&str> = query.split('&').collect();
+        for (i, pair) in pairs.iter().enumerate() {
+            let key = pair.split('=').next().unwrap();
+            let rest: Vec<&str> = pairs.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, p)| *p).collect();
+            let (with, _) = ask(&a, "GET", r.example, "");
+            let (code, body) = ask(&a, "GET", &format!("{path}?{}", rest.join("&")), "");
+            if code == with {
+                continue; // optional: the answer's kind does not depend on it
+            }
+            if !r.query.contains(&key) {
+                wrong.push(format!("{} requires {key:?}, which its query does not name", r.path));
+            }
+            if !(400..500).contains(&code) || !body.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == key) {
+                wrong.push(format!("{} without {key:?}: {code} {body:?} does not name it", r.path));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_disk_tree_of_no_drive_says_what_to_send_and_which_drives_there_are() {
+    let (a, dir) = app("no_drive");
+    assert_eq!(ask(&a, "GET", "/api/disk-tree", ""), (400, "send d, a drive: none has been measured yet".to_string()));
+    seed(&dir);
+    std::fs::write(dir.join("state/windu-Y.json"), r#"{"t": 1.0, "took": 1.0, "tree": {"n": "Y:", "s": 1, "c": []}}"#).unwrap();
+    let example = ROUTES.iter().find(|r| r.path == "/api/disk-tree").unwrap().example;
+    let drive = example.split_once("?d=").unwrap().1;
+    for target in ["/api/disk-tree", "/api/disk-tree?d="] {
+        assert_eq!(ask(&a, "GET", target, ""), (400, format!("send d, a drive: one of {drive}, Y:")), "{target}");
+    }
 }
