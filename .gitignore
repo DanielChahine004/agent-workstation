@@ -8,3 +8,4 @@ plan/
 *.o
 /scratch/
 /scratchpad/
+/.pixi/
