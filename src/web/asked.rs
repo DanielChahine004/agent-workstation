@@ -9,6 +9,7 @@
 //! 2. box or voice: `origin.kind` "peer" whose `origin.body` starts with one of the dashboard's own marks (`web::nudge`,
 //!    `web::connector`). Every other peer message is another agent's, and is counted (`agent_messages_excluded`).
 //!    The dashboard cannot prove who sent a marked message (see the marks' own words).
+//!
 //! Left out: slash commands, harness tags (`<command-`, `<local-command-`, `<bash-`, `<task-notification`, `<system-reminder`),
 //! interrupt and continuation notes, tool results, and side chains (subagents).
 //!
@@ -371,7 +372,7 @@ impl FileState {
         let (text, kind) = if !asked.is_empty() {
             (asked.join("\n"), AnswerKind::Selector)
         } else if m["stop_reason"] == "end_turn" {
-            let last = blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).map(str::trim).filter(|x| !x.is_empty()).next_back();
+            let last = blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).map(str::trim).rfind(|x| !x.is_empty());
             let Some(last) = last else { return };
             (last.to_string(), AnswerKind::Reply)
         } else {
