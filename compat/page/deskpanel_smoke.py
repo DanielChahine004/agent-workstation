@@ -15,7 +15,8 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 LONG = "Windows Session Manager and workstation coordination of runs"   # 60 characters
-BADGED, SHORT = "Badged " + LONG[7:], "Quiet one"
+BADGED, SHORT, MID = "Badged " + LONG[7:], "Quiet one", "Middling name of a session"
+WIDE_LABEL = "a made up project label"
 assert len(LONG) == len(BADGED) == 60
 UUID = "00000000-0000-4000-8000-{:012d}"
 
@@ -23,7 +24,8 @@ FITS = """() => { const sh = document.getElementById('sh'), a1 = sh.querySelecto
   pill = b.querySelector('.aoi'), l = b.querySelector('.aol'), s = sh.getBoundingClientRect(), p = pill.getBoundingClientRect(),
   n = a1.querySelector('.aname').getBoundingClientRect(), shown = getComputedStyle(l).display !== 'none';
   return { panel: [s.left, s.right], pill: [p.left, p.right], shown, cut: shown && (l.scrollWidth > l.clientWidth || pill.scrollWidth > pill.clientWidth + 1),
-    state: (() => { const g = a1.querySelector('.aago'); return g && g.scrollWidth > g.clientWidth; })(), text: l.textContent, over: a1.scrollWidth - a1.clientWidth, name: n.width }; }"""
+    crowded: (() => { const e = a1.querySelector('.aname'), j = a1.querySelector('.aproj').getBoundingClientRect().width; return e.scrollWidth > e.clientWidth && j > 1; })(),
+  state: (() => { const g = a1.querySelector('.aago'); return g && g.scrollWidth > g.clientWidth; })(), text: l.textContent, over: a1.scrollWidth - a1.clientWidth, name: n.width }; }"""
 POS = "() => [Math.round(scrollY), Math.round(document.getElementById('sh-body').scrollTop)]"
 
 
@@ -39,7 +41,7 @@ def made_up(body: dict) -> dict:
     done = dict(status="idle", status_since=480, open_url="https://claude.ai/code/made-up", asked="please do the made-up thing")
     text = "\n\n".join(f"Made-up paragraph {i} of the last answer." for i in range(60))
     body["agents"] = [agent(1, LONG, last_text=text, **done), agent(2, BADGED, open_questions=12, compactions=[now - i for i in range(13)], **done),
-                      agent(3, SHORT, **done)] + [agent(i, f"Filler session {i}") for i in range(4, 40)]
+                      agent(3, SHORT, **done), agent(40, MID, project_label=WIDE_LABEL, **done)] + [agent(i, f"Filler session {i}") for i in range(4, 40)]
     body["jobs"] = []
     for k in ("agents_ver", "static", "static_same", "slow_ver", "slow_keys"):
         body.pop(k, None)
@@ -121,11 +123,12 @@ def walk(br, base, status, w, h, want, shots) -> None:
         pg.keyboard.press("Escape") if how == "Esc" else pg.click("#sh-x")
         pg.wait_for_selector("#sh", state="hidden", timeout=8000)
 
-    for name in (LONG, BADGED):
+    for name in (LONG, BADGED, MID):
         open_panel(name)
         f = pg.evaluate(FITS)
         want(f["panel"][0] <= f["pill"][0] and f["pill"][1] <= min(f["panel"][1], w) and f["over"] <= 0, f"{w}: {name[:6]}: the button is inside the panel, the header not wider than it: {f}")
         want(not f["cut"] and f["text"] == "Open in Claude" and f["name"] >= 30, f"{w}: {name[:6]}: the label is whole and the name still shows: {f}")
+        want(not f["crowded"], f"{w}: {name[:6]}: the name is not cut while the project label still takes room: {f}")
         if name == LONG:
             want(not f["state"] or w < 390, f"{w}: {name[:6]}: with room for them the state words are whole: {f}")
         if shots and name == LONG:

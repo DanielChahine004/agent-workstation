@@ -830,7 +830,7 @@ details.agent > summary::before, details.agent[open] > summary::before { content
 .aproj { margin-left: auto; padding-left: 8px; color: var(--muted); font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 4 auto; max-width: 38%; }
 /* a card's header never pushes its button out: the project label gives way first, then the name, then the state words and badges
    (shrink factors far apart, so nothing is cut while something before it can still give) */
-.agent .a1 > .aproj { flex-shrink: 1000000000; }
+.agent .a1 > .aproj { flex-shrink: 1000000000000; }
 .agent .a1 > .aname { flex-shrink: 1000000; min-width: 3.5em; }
 .agent .a1 > :is(.aago, .qbadge, .acmp) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sh .agent .a1 { gap: 8px; }
