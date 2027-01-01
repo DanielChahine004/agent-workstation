@@ -113,7 +113,7 @@ struct Fx {
 impl Fx {
     fn new(name: &str) -> Fx {
         let n = SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = common::tmp(format!("run_on/{name}-{}-{n}", std::process::id()));
+        let dir = common::tmp_outside_checkout(format!("run_on/{name}-{}-{n}", std::process::id()));
         let (state, repo, remote, out, bare) = (dir.join("state"), dir.join("proj"), dir.join("remote"), dir.join("out"), dir.join("bare.git"));
         for d in [&state, &remote] {
             std::fs::create_dir_all(d).unwrap();
