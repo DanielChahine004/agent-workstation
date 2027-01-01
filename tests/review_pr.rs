@@ -131,6 +131,7 @@ impl Fx {
     fn ver(&self) -> Value {
         let v = json!({"t": 1000.0, "jobs": [], "agents": [], "history": [], "machine": {}, "headline": {"needs_you": 0, "working": 0}});
         let s = Sample { v: v.as_object().unwrap().clone(), t: 1000.0, rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } };
+        self.app.docs.load().unwrap(); // `serve` loads the project docs before it answers the status
         self.app.set_latest(Ok(Arc::new(s)));
         let (code, status) = self.http("GET", "/api/status", &json!({}), &[("X-Not-A-Viewer", "1")]);
         assert_eq!(code, 200, "{status}");

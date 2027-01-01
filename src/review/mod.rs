@@ -380,12 +380,14 @@ pub fn parse(file: &str, bytes: &[u8]) -> Result<Review, String> {
     }
     let v: Value = serde_json::from_slice(bytes).map_err(|e| format!("not JSON: {e}"))?;
     let Value::Object(top) = &v else { return Err("the file is not a JSON object".into()) };
+    // the format first: a file of another format is told so, not that its fields are unknown
     match top.get("format") {
         Some(f) if f.as_u64() == Some(FORMAT) => {}
         Some(f) => return Err(format!("`format` is {f}: this server reads format {FORMAT} only")),
         None => return Err("missing field `format`".into()),
     }
     let head: Head = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+    assert_eq!(head.format, FORMAT, "checked above");
     let example = head.example == Some(true);
     let named_example = name.ends_with(EXAMPLE_MARK);
     if example != named_example {
