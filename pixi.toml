@@ -9,3 +9,7 @@ rust = "==1.100.1"   # ships cargo-clippy
 c-compiler = "*"     # rusqlite (bundled SQLite) and ring build C code
 python = "3.12.*"    # tools/*.py and the tests that run scripts
 git = "*"
+sysroot_linux-64 = "2.34.*"   # the default, 2.28, lacks mallinfo2 (glibc 2.33), which the server's tests link
+
+[system-requirements]
+libc = "2.34"
