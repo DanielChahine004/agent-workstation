@@ -1629,7 +1629,7 @@ mod tests {
         }
         let used = tenth_gb(r.2) + tenth_gb(p.2);
         f.be.set_used(used);
-        let jobs = all_jobs(&f.st).unwrap().jobs;
+        let jobs = crate::core::state::all_jobs(&f.st).unwrap().jobs;
         let held = |cg: &str| f.be.cgroup_held(cg).ok();
         let room = f.be.cap as i128 - used as i128 - crate::run::memcheck::kept(&jobs, "", 1000.0, &held).of_cap().0 as i128;
         (thawed(&f.step(1000.0)), room)
