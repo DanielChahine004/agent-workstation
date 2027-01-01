@@ -50,6 +50,15 @@ fn page_has_no_dead_code() {
     }
 }
 
+/// No colour the page gives our own sessions, projects and jobs looks like other users' grey (tools/check_palette.py), and the check's own cases.
+#[test]
+fn own_colours_are_never_near_grey() {
+    for script in ["tools/check_palette.py", "tools/test_check_palette.py"] {
+        let o = Command::new("python3").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(script)).output().expect("python3 runs");
+        assert!(o.status.success(), "{script}:\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
+}
+
 /// No route reads every job record for itself (tools/check_record_scans.py): the check on src/web, and the lines it must refuse.
 #[test]
 fn web_reads_job_records_only_through_the_shared_cache() {
