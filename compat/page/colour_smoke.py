@@ -106,10 +106,13 @@ def main() -> None:
                 pg.wait_for_timeout(1500)
 
                 def lab(css: str) -> tuple[float, float, float]:
+                    if not css:
+                        raise RuntimeError("no CSS colour to measure: the browser would paint the default ink for it")
                     return oklab_rgb(*pg.evaluate(PAINT, css))
 
                 def css_of(selector: str, prop: str) -> str:
-                    return pg.eval_on_selector(selector, "(e, p) => getComputedStyle(e)[p]", prop)
+                    # found and read in one page task: the page redraws on each poll, and an element replaced between two calls reads as ''
+                    return pg.evaluate("([s, p]) => getComputedStyle(document.querySelector(s)).getPropertyValue(p)", [selector, prop])
 
                 others = lab(css_of('#cl-map g[data-node="node1"] rect.cl-oth', "fill"))
 
@@ -127,8 +130,8 @@ def main() -> None:
                     ours(css_of(stripe, "fill"), "the waiting job's stripe")
                     want(math.dist(lab(css_of(stripe, "fill")), lab(card(TIED))) < 0.01, f"{scheme}: the waiting job has its session's colour")
                 for node in ("node1", "node2", "node3"):
-                    segs = pg.eval_on_selector_all(f'#cl-map g[data-node="{node}"] rect[height="7"]:not(.cl-trk)',
-                                                   "es => es.filter((e, i) => i === 0 || e.previousElementSibling.classList.contains('cl-trk')).map((e) => getComputedStyle(e).fill)")
+                    segs = pg.evaluate("s => [...document.querySelectorAll(s)].filter((e, i) => i === 0 || e.previousElementSibling.classList.contains('cl-trk')).map((e) => getComputedStyle(e).fill)",
+                                       f'#cl-map g[data-node="{node}"] rect[height="7"]:not(.cl-trk)')
                     for i, s in enumerate(segs):
                         ours(s, f"our part of bar {i + 1} on {node}")
                 if a.shots:
@@ -143,7 +146,7 @@ def main() -> None:
                 for sid, jid, who in ((IDLE, TIED, "idle"), (BUSY, BUSYJOB, "busy")):
                     pg.evaluate("(id) => window.openSheet({ t: 'agent', id })", sid)
                     pg.wait_for_selector(f'[id="agent-{sid}"]', state="attached", timeout=10000)
-                    mine = pg.eval_on_selector(f'[id="agent-{sid}"]', "e => getComputedStyle(e).getPropertyValue('--ac')")
+                    mine = css_of(f'[id="agent-{sid}"]', "--ac")
                     ours(mine, f"the {who} session's card")
                     apart = math.dist(lab(mine), lab(card(jid)))
                     want(apart < 0.01, f"{scheme}: the {who} session's job has its card's colour ({apart:.3f} apart)")

@@ -104,7 +104,7 @@ def cluster_columns(ctx, base):
         return [f"cluster columns: no column drawn within 15 s ({type(e).__name__})"]
     _polls(v, 2)
     out["cols"] = v.evaluate("() => [...document.querySelectorAll('#cl-map .cln')].map((g) => g.dataset.node)")
-    out["queue"] = v.evaluate("() => [...document.querySelectorAll('#cl-map .cln[data-node=node1] .cl-wait + text')].map((t) => [t.textContent.trim().split(/\\s+/)[0], +t.getAttribute('y')])")
+    out["queue"] = v.evaluate("() => [...document.querySelectorAll('#cl-map .cln[data-node=node1] .cl-wait ~ text')].map((t) => [t.textContent.trim().split(/\\s+/)[0], +t.getAttribute('y')])")
     out["in_pc"] = v.evaluate("() => document.getElementById('map-svg').textContent.includes('clusterjob')")
     out["no_overflow"] = v.evaluate("() => document.documentElement.scrollWidth <= document.documentElement.clientWidth")
     out["wider"] = v.evaluate(WIDER_JS)
