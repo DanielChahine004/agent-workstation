@@ -177,7 +177,7 @@ fn a_card_that_waits_for_no_jobs_runs_once_none_runs_and_only_if_it_was_tapped()
         r["armed"] = json!({"t": job::core::when::now(), "shown": shown_hash(r).unwrap()});
     }
     std::fs::write(&file, all.to_string()).unwrap();
-    assert!(f.card(&tapped)["armed"].is_null() && f.store().due(job::core::when::now()).unwrap().is_empty(), "a tap is kept in the server's memory, never read from a file");
+    assert!(f.card(&tapped)["armed"].is_null() && f.store().due(job::core::when::now(), &f.app.jobs).unwrap().is_empty(), "a tap is kept in the server's memory, never read from a file");
     // a tap while the job runs arms the card and runs nothing
     let (c, b) = f.tap(&tapped);
     assert_eq!(c, 200, "{b}");
@@ -211,7 +211,7 @@ fn a_card_that_waits_for_one_projects_jobs_ignores_the_others() {
     job::web::commands::tick(&f.app);
     assert!(f.work.join("b/one.bin").exists());
     f.job(JOB, "done", "alpha");
-    assert!(f.store().due(job::core::when::now()).is_err(), "no-jobs cannot be said while a record is unreadable");
+    assert!(f.store().due(job::core::when::now(), &f.app.jobs).is_err(), "no-jobs cannot be said while a record is unreadable");
     for bad in ["sometime", "no-jobs-of", "no-jobs-of a/b", "no-jobs-of a b"] {
         assert!(When::parse(bad).is_err(), "{bad}");
     }
@@ -241,7 +241,7 @@ fn a_waiting_card_that_changed_since_the_tap_does_not_run_and_a_tap_lasts_a_day(
     assert_eq!(f.tap(&r).0, 200);
     let late = job::core::when::now() + ARM_S + 60.0;
     f.job(JOB, "done", "alpha");
-    assert!(f.store().due(late).unwrap().is_empty(), "the tap is too old");
+    assert!(f.store().due(late, &f.app.jobs).unwrap().is_empty(), "the tap is too old");
     assert!(f.work.join("b/one.bin").exists());
 }
 
