@@ -4,7 +4,7 @@
 mod common;
 
 use job::cli::ctx::Ctx;
-use job::cmdcard::{shown_hash, Ask, CardError, Store};
+use job::cmdcard::{shown_hash, Ask, CardError, More, Store, When};
 use job::core::config::Config;
 use job::web::http::Req;
 use job::web::route_list::ROUTES;
@@ -583,4 +583,32 @@ fn a_push_changes_no_branch_here_and_a_lease_names_what_it_replaces() {
     assert_eq!(f.ended(&r)["status"], "done");
     assert_eq!(out(&bare, &["for-each-ref", "--format=%(refname)"]), "refs/heads/main\n");
     assert!(out(&f.repo, &["for-each-ref", "--format=%(refname)", "refs/heads"]).contains("refs/heads/gone"), "the branch here stays");
+}
+
+/// Expected values: the three records written here. The sampler calls `tick` at every sample while a card waits for jobs.
+#[test]
+fn a_waiting_card_reads_unchanged_job_records_once_and_still_fires_when_its_jobs_end() {
+    let f = fx("armed");
+    let job = |id: &str, state: &str| put(&f.dir.join(format!("state/jobs/{id}.json")), &json!({"id": id, "state": state, "submitted": 1_790_000_000.0, "backend": "posix"}).to_string());
+    job("0101-100000-0001", "done");
+    job("0101-100000-0002", "done");
+    job("0101-100000-0003", "queued");
+    let r = f.store().propose_with(&Ask { title: "Clean up", why: "frees space", back: "rebuild", by: "test", session: None, dir: &f.repo, cmd: &words("rm out/three.o") }, &More { when: When::NoJobs, ..More::default() }, job::core::when::now()).unwrap();
+    f.store().arm(r["id"].as_str().unwrap(), &shown_hash(&r).unwrap(), job::core::when::now()).unwrap();
+    // past the time a just-written record is read again
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    for _ in 0..5 {
+        job::web::commands::tick(&f.app);
+    }
+    assert_eq!(f.card(&r)["status"], "ready", "a job is queued");
+    assert_eq!(f.app.jobs.parses(), 3, "five ticks read the three records once, through the server's cache");
+    put(&f.dir.join("state/jobs/0101-100000-0005.json"), "{");
+    job("0101-100000-0003", "done");
+    job::web::commands::tick(&f.app);
+    assert_eq!(f.card(&r)["status"], "ready", "an unreadable record may be a running job");
+    assert!(f.repo.join("out/three.o").exists());
+    std::fs::remove_file(f.dir.join("state/jobs/0101-100000-0005.json")).unwrap();
+    job::web::commands::tick(&f.app);
+    assert_eq!(f.ended(&r)["status"], "done");
+    assert!(!f.repo.join("out/three.o").exists());
 }

@@ -504,12 +504,17 @@ impl Store {
 
     /// The jobs running or about to run, for the cards that wait for none.
     pub fn live_jobs(&self) -> Result<Vec<JobRecord>, CardError> {
-        let scan = crate::core::state::all_jobs(&self.state).map_err(|e| CardError::new(500, format!("cannot read the jobs: {e}")))?;
+        Self::live_of(crate::core::state::all_jobs(&self.state))
+    }
+
+    /// The live jobs of a scan of the records, or the refusal when a record could not be read.
+    fn live_of<R: std::borrow::Borrow<JobRecord>>(scan: crate::core::Result<crate::core::state::Scan<R>>) -> Result<Vec<JobRecord>, CardError> {
+        let scan = scan.map_err(|e| CardError::new(500, format!("cannot read the jobs: {e}")))?;
         // a record that cannot be read may be a running job: nothing that waits for jobs runs until it reads again
         if let Some((name, why)) = scan.bad_files.first() {
             return refuse(409, format!("the job record {name} cannot be read ({why}), so it cannot be said that no job runs"));
         }
-        Ok(scan.jobs.into_iter().filter(JobRecord::is_live).collect())
+        Ok(scan.jobs.iter().map(std::borrow::Borrow::borrow).filter(|j| j.is_live()).cloned().collect())
     }
 
     /// The user's tap on a card whose condition does not hold yet: the card runs by itself once it holds, if it is then still what the user
@@ -550,14 +555,15 @@ impl Store {
         })
     }
 
-    /// The tapped cards whose condition holds now, oldest first: `(id, what the user saw)`.
-    pub fn due(&self, now: f64) -> Result<Vec<(String, String)>, CardError> {
+    /// The tapped cards whose condition holds now, oldest first: `(id, what the user saw)`. The server asks at every sample, so the
+    /// records come from its kept cache.
+    pub fn due(&self, now: f64, jobs: &crate::core::state::SharedJobs) -> Result<Vec<(String, String)>, CardError> {
         let recs = self.records(now)?;
         let armed: Vec<&Value> = recs.iter().filter(|r| r["status"] == "ready" && r["frozen"] != true && r["armed"].is_object()).collect();
         if armed.is_empty() {
             return Ok(vec![]);
         }
-        let live = self.live_jobs()?;
+        let live = Self::live_of(jobs.current(&self.state))?;
         let mut out = vec![];
         for r in armed {
             if When::parse(text(r, "when")?)?.blocking(&live).is_empty() {
@@ -789,7 +795,7 @@ mod tests {
         let (id, shown) = (r["id"].as_str().unwrap(), shown_hash(&r).unwrap());
         store.arm_frozen(id, &shown, 1000.0).unwrap();
         assert!(store.records(1599.0).unwrap()[0]["frozen_armed"].is_object());
-        assert!(store.due(1599.0).unwrap().is_empty(), "the tick never sees a frozen arm");
+        assert!(store.due(1599.0, &Default::default()).unwrap().is_empty(), "the tick never sees a frozen arm");
         assert!(store.records(1600.0).unwrap()[0].get("frozen_armed").is_none(), "expired: waiting again");
         assert!(store.claim_frozen(id, &shown, 1601.0).is_err(), "and the second tap finds no arm");
         store.arm_frozen(id, &shown, 2000.0).unwrap();

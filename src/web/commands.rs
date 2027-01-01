@@ -324,7 +324,7 @@ fn start(app: &Arc<App>, store: Store, id: String, job: run::Job) -> Result<(), 
 /// loses the tap and says why.
 pub fn tick(app: &Arc<App>) {
     let store = Store::of(&app.ctx);
-    let due = match store.due(when::now()) {
+    let due = match store.due(when::now(), &app.jobs) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("command cards: the waiting cards could not be checked: {e}");
