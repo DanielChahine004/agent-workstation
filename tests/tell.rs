@@ -182,7 +182,7 @@ fn the_21st_tell_in_10_minutes_from_one_sender_fails() {
     let id = f.queue("Alpha", "Local", "one too many");
     f.pass(T0 + 30.0);
     let r = f.request(&id);
-    assert_eq!((r["state"].as_str(), r["why"].as_str()), (Some("failed"), Some("too many messages from Alpha in 10 minutes")));
+    assert_eq!((r["state"].as_str(), r["why"].as_str()), (Some("failed"), Some(format!("too many messages from Alpha in 10 minutes (20 of 20); next send allowed at {}", clock(T0 + 600.0)).as_str())));
     assert_eq!(f.inbox().len(), 20);
     *f.rec.answer.lock().unwrap() = Box::new(|_| Run::Done(1, String::new()));
     let other = f.queue("Builder one", "Alpha", "another sender");
@@ -342,25 +342,29 @@ fn one_receiver_takes_20_and_all_tells_together_60_in_10_minutes() {
     for n in 0..20 {
         assert_eq!(tell(if n % 2 == 0 { "a" } else { "b" }, "One", n)["state"], "sent", "{n}");
     }
-    assert_eq!(tell("c", "r1", 20)["why"], "too many messages to One in 10 minutes", "by id it is the same receiver");
+    assert_eq!(tell("c", "r1", 20)["why"], format!("too many messages to One in 10 minutes (20 of 20); next send allowed at {}", clock(T0 + 600.0)), "by id it is the same receiver");
     for n in 21..41 {
         assert_eq!(tell("d", "Two", n)["state"], "sent", "{n}");
     }
     for n in 41..61 {
         assert_eq!(tell("e", "Three", n)["state"], "sent", "{n}");
     }
-    assert_eq!(tell("g", "Four", 61)["why"], "too many messages in 10 minutes");
+    assert_eq!(tell("g", "Four", 61)["why"], format!("too many messages in 10 minutes (60 of 60); next send allowed at {}", clock(T0 + 600.0)));
 }
 
 #[test]
 fn the_same_message_is_not_sent_twice_in_10_minutes() {
     let f = fx("dedupe");
-    let (a, b) = (f.queue("x", "Local", "done"), f.queue("x", "Local", "done"));
+    let a = f.queue("x", "Local", "done");
+    let o = f.job(&["tell", "Local", "done", "--no-wait"], &[("JOB_BY", "x")]);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("the same message to Local is already queued"), "{o:?}");
+    f.pass(T0);
+    let b = f.queue("x", "Local", "done"); // the CLI's clock is the real one, so only the dashboard sees the one at T0
     f.pass(T0);
     let at = job::core::when::format_in(T0, &job::core::when::local_zone(), "%H:%M").unwrap();
     let states: Vec<Value> = [&a, &b].iter().map(|i| f.request(i)).collect();
     assert_eq!(states.iter().filter(|r| r["state"] == "sent").count(), 1, "{states:?}");
-    assert!(states.iter().any(|r| r["why"] == format!("the same message went to Local at {at}")), "{states:?}");
+    assert!(states.iter().any(|r| r["why"] == format!("the same message went to Local at {at}; next send allowed at {}", clock(T0 + 600.0))), "{states:?}");
     assert_eq!(f.inbox().len(), 1);
     let other = f.queue("x", "Local", "done too");
     let later = f.queue("x", "Local", "done");
@@ -708,4 +712,128 @@ fn a_run_is_not_repeated_after_a_send_or_a_claimed_send() {
     let f = fx("claimed_only");
     let (r, runs) = told(&f, vec![(vec![], "SENT Alpha", 0)]);
     assert_eq!((r["why"].as_str(), runs), (Some("the delivery guard saw no approved send"), 1), "{r}");
+}
+
+/// Runs `job tell` as `by`, to `to[0]` and `--also` the rest, with `--no-wait`.
+fn tell_as(f: &Fx, by: &str, to: &[&str], text: &str) -> Output {
+    let mut args = vec!["tell", to[0]];
+    for t in &to[1..] {
+        args.extend(["--also", t]);
+    }
+    args.extend([text, "--no-wait"]);
+    f.job(&args, &[("JOB_BY", by)])
+}
+
+fn clock(t: f64) -> String {
+    job::core::when::format_in(t, &job::core::when::local_zone(), "%H:%M:%S").unwrap()
+}
+
+fn said(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).trim().to_string()
+}
+
+fn files(f: &Fx) -> usize {
+    std::fs::read_dir(f.dir.join("state/tell")).unwrap().count()
+}
+
+/// `n` local sessions titled `S0`.. besides the fixture's own, and their titles.
+fn many(f: &Fx, n: usize) -> Vec<String> {
+    let mut agents = vec![agent("l1", "Local")];
+    let names: Vec<String> = (0..n).map(|i| format!("S{i}")).collect();
+    for (i, name) in names.iter().enumerate() {
+        std::fs::write(f.dir.join(format!("state/agents/local/inbox/s{i}.jsonl")), "").unwrap();
+        agents.push(agent(&format!("s{i}"), name));
+    }
+    f.sessions(&agents);
+    names
+}
+
+/// 20 per sender in 10 minutes: the 21st is refused by `job tell` itself, sent or still queued.
+#[test]
+fn the_21st_no_wait_tell_is_refused_to_the_sender() {
+    let f = fx("refused_now");
+    let first = f.queue("Alpha", "Local", "m0");
+    for i in 1..20 {
+        f.queue("Alpha", "Local", &format!("m{i}"));
+    }
+    let line = |free: f64| format!("job tell: too many messages from Alpha in 10 minutes (20 of 20); next send allowed at {}", clock(free));
+    let o = tell_as(&f, "Alpha", &["Local"], "queued, one too many");
+    assert_eq!((o.status.code(), said(&o)), (Some(1), line(f.request(&first)["t"].as_f64().unwrap() + 600.0)));
+    let now = job::core::when::now();
+    f.pass(now);
+    let o = tell_as(&f, "Alpha", &["Local"], "sent, one too many");
+    assert_eq!((o.status.code(), said(&o)), (Some(1), line(now + 600.0)));
+    assert_eq!(files(&f), 20, "a refused message leaves no request");
+    assert!(tell_as(&f, "Beta", &["Alpha"], "another sender").status.success());
+}
+
+/// One call to many sessions counts as one message of its sender; each recipient has its own record.
+#[test]
+fn a_broadcast_to_19_sessions_counts_as_one() {
+    let f = fx("broadcast");
+    let names = many(&f, 19);
+    let to: Vec<&str> = names.iter().map(String::as_str).collect();
+    let o = tell_as(&f, "Alpha", &to, "Linux is back");
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!((String::from_utf8_lossy(&o.stdout).lines().count(), files(&f)), (19, 19));
+    for i in 0..19 {
+        let o = tell_as(&f, "Alpha", &["Local"], &format!("m{i}"));
+        assert!(o.status.success(), "{i}: {}", said(&o));
+    }
+    assert!(!tell_as(&f, "Alpha", &["Local"], "the 21st").status.success());
+    f.pass(job::core::when::now());
+    assert_eq!(f.inbox().len(), 19);
+    for i in 0..19 {
+        assert_eq!(std::fs::read_to_string(f.dir.join(format!("state/agents/local/inbox/s{i}.jsonl"))).unwrap().lines().count(), 1, "S{i}");
+    }
+}
+
+#[test]
+fn two_broadcasts_count_two_and_a_fourth_is_refused() {
+    let f = fx("broadcasts");
+    let names = many(&f, 2);
+    let to: Vec<&str> = names.iter().map(String::as_str).collect();
+    for text in ["one", "two"] {
+        assert!(tell_as(&f, "Alpha", &to, text).status.success(), "{text}");
+    }
+    f.pass(job::core::when::now());
+    for i in 0..18 {
+        let o = tell_as(&f, "Alpha", &["Local"], &format!("m{i}"));
+        assert!(o.status.success(), "{i}: {}", said(&o));
+    }
+    let o = tell_as(&f, "Alpha", &["Local"], "one too many");
+    assert!(said(&o).contains("too many messages from Alpha in 10 minutes (20 of 20)"), "{o:?}");
+    assert!(tell_as(&f, "Beta", &to, "three").status.success());
+    let o = tell_as(&f, "Gamma", &to, "four");
+    assert!(said(&o).contains("too many broadcasts in 10 minutes (3 of 3)"), "{o:?}");
+}
+
+#[test]
+fn a_broadcast_obeys_each_receiver_and_is_capped() {
+    let f = fx("broadcast_rules");
+    let names = many(&f, 33);
+    let to: Vec<&str> = names.iter().map(String::as_str).collect();
+    let o = tell_as(&f, "Alpha", &to, "too wide");
+    assert!(said(&o).contains("one call reaches at most 32 sessions, not 33"), "{o:?}");
+    let o = tell_as(&f, "Alpha", &["S0", "S0"], "twice");
+    assert!(said(&o).contains("S0 is named twice"), "{o:?}");
+    for i in 0..20 {
+        assert!(tell_as(&f, if i % 2 == 0 { "a" } else { "b" }, &["S0"], &format!("m{i}")).status.success());
+    }
+    let o = tell_as(&f, "Alpha", &["S1", "S0"], "to both");
+    assert!(!o.status.success() && said(&o).contains("too many messages to S0 in 10 minutes (20 of 20)"), "{o:?}");
+    assert_eq!(files(&f), 20, "none of the call's messages was queued");
+}
+
+/// A `--no-wait` message the dashboard could not send is reported at the sender's next `job tell`, once.
+#[test]
+fn a_later_failure_is_told_at_the_next_tell() {
+    let f = fx("told_later");
+    f.queue("Alpha", "Zed", "are you there");
+    f.pass(job::core::when::now());
+    assert_eq!(said(&tell_as(&f, "Beta", &["Local"], "hi")), "", "not another sender's business");
+    let o = tell_as(&f, "Alpha", &["Local"], "next");
+    assert!(o.status.success(), "{o:?}");
+    assert!(said(&o).starts_with("job tell: your earlier message to Zed was not sent: no open session named Zed"), "{o:?}");
+    assert_eq!(said(&tell_as(&f, "Alpha", &["Local"], "again")), "", "told once");
 }

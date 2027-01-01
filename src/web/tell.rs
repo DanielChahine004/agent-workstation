@@ -3,14 +3,17 @@
 //! [`queue`] and reads its fate with [`outcome`]; a thread of the dashboard
 //! claims it, finds the open session `to` names, and delivers: a local-model session through its inbox (`agents::provider`), a
 //! Claude session through one guarded delivery run (`nudge::send_tell`). Finished requests are removed after 7 days, queued ones
-//! expire after 30 minutes. The folder is a file of this account: a process of the same user can forge a request (out of scope).
+//! expire after 30 minutes. The limits are checked twice by one rule ([`Seen`]): by [`queue_all`], so the sender is refused at
+//! once, and again by the dashboard, which also knows which session each name means. A failure the sender did not hear
+//! (`owed`) is reported at its next `job tell` ([`unheard`]). The folder is a file of this account: a process of the same user can forge a request (out of scope).
 
 use super::nudge::{self, Side};
 use super::{connector, App};
 use crate::agents::provider;
-use crate::core::state::{create_dir_all, is_shadow, remove_file, write_atomic, Mode};
+use crate::core::state::{create_dir_all, is_shadow, remove_file, write_atomic, FileLock, Mode};
 use crate::core::{random, when};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,6 +24,10 @@ const KEEP_S: f64 = 7.0 * 86400.0;
 const SENDER_MAX: usize = 20;
 const RECEIVER_MAX: usize = 20;
 const ALL_MAX: usize = 60;
+/// One call to several sessions counts as one message in [`SENDER_MAX`] and [`ALL_MAX`] (each recipient still counts in
+/// [`RECEIVER_MAX`]), so such calls have a limit of their own, and each a widest reach.
+const BROADCAST_MAX: usize = 3;
+const RECIPIENTS_MAX: usize = 32;
 /// Also how long the same message to the same name is not sent again.
 const RATE_WINDOW_S: f64 = 600.0;
 const EXPIRE_S: f64 = 1800.0;
@@ -63,17 +70,71 @@ pub fn wait() -> Result<Duration, String> {
 
 /// Queues one message for the dashboard, or says why it may not be sent. Returns the request's id and file.
 pub fn queue(state_dir: &Path, from: &str, to: &str, text: &str) -> Result<(String, PathBuf), String> {
+    Ok(queue_all(state_dir, from, &[to.to_string()], text)?.remove(0))
+}
+
+/// Queues one request per name in `to`, all or none: a text, a sender or a limit that refuses leaves no request. Several
+/// names share a `batch`, which the limits count as one message. Returns each request's id and file, in the order of `to`.
+pub fn queue_all(state_dir: &Path, from: &str, to: &[String], text: &str) -> Result<Vec<(String, PathBuf)>, String> {
     if let Some(why) = refusal(from, text) {
         return Err(why);
     }
-    let mut b = [0u8; 6];
-    random::fill(&mut b).map_err(|e| format!("cannot read random bytes: {e}"))?;
-    let id: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    if to.len() > RECIPIENTS_MAX {
+        return Err(format!("one call reaches at most {RECIPIENTS_MAX} sessions, not {}", to.len()));
+    }
+    if let Some((_, t)) = to.iter().enumerate().find(|(i, t)| to[..*i].contains(t)) {
+        return Err(format!("{t} is named twice"));
+    }
+    let ids = to.iter().map(|_| new_id()).collect::<Result<Vec<_>, _>>()?;
+    let batch = (to.len() > 1).then(|| ids[0].clone());
     let d = dir(state_dir);
     create_dir_all(&d).map_err(|e| e.to_string())?;
-    let path = d.join(format!("{id}.json"));
-    save(&path, &json!({"id": id, "t": when::now(), "from": from, "to": to, "text": text, "state": "queued"}))?;
-    Ok((id, path))
+    // two senders at once must not both take the last place
+    let _one = FileLock::acquire(&state_dir.join("tell.lock")).map_err(|e| e.to_string())?;
+    let now = when::now();
+    let mut seen = vec![];
+    for (p, rec) in requests(state_dir)? {
+        seen.extend(Seen::of(&p, &rec, now));
+    }
+    let unit = batch.as_deref().unwrap_or(&ids[0]); // fallback: a message to one session is a unit of its own
+    sender_limits(&seen, from, unit, batch.is_some(), now)?;
+    for name in to {
+        same_message(&seen, from, name, text, now)?;
+        receiver_limit(&seen, name, |s| s.to == *name || s.sid.as_deref() == Some(name) || s.title.as_deref() == Some(name), now)?;
+    }
+    let mut out = vec![];
+    for (id, name) in ids.into_iter().zip(to) {
+        let path = d.join(format!("{id}.json"));
+        let mut rec = json!({"id": id, "t": now, "from": from, "to": name, "text": text, "state": "queued", "owed": true});
+        if let Some(b) = &batch {
+            rec["batch"] = json!(b);
+        }
+        save(&path, &rec)?;
+        out.push((id, path));
+    }
+    Ok(out)
+}
+
+fn new_id() -> Result<String, String> {
+    let mut b = [0u8; 6];
+    random::fill(&mut b).map_err(|e| format!("cannot read random bytes: {e}"))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// The failures of `from`'s messages that it has not heard, one line each; each is reported once.
+pub fn unheard(state_dir: &Path, from: &str) -> Result<Vec<String>, String> {
+    let mut out = vec![];
+    for (path, mut rec) in requests(state_dir)? {
+        if rec["from"] != from || rec["state"] != "failed" || rec["owed"] != true {
+            continue;
+        }
+        let at = when::format_in(rec["t"].as_f64().expect("checked by requests"), &when::local_zone(), "%H:%M").map_err(|e| e.to_string())?;
+        let why = rec["why"].as_str().unwrap_or("no reason was recorded").to_string(); // fallback: a failure with no reason says so
+        out.push(format!("your earlier message to {} was not sent: {why} (queued {at})", rec["to"].as_str().expect("checked by requests")));
+        rec["owed"] = json!(false);
+        save(&path, &rec)?;
+    }
+    Ok(out)
 }
 
 /// What became of a queued message by the end of the wait.
@@ -94,7 +155,13 @@ pub fn outcome(path: &Path, wait: Duration) -> Result<Outcome, String> {
         let r: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         match r["state"].as_str() {
             Some("sent") => return Ok(Outcome::Sent(r["title"].as_str().map(String::from))),
-            Some("failed") => return Ok(Outcome::Failed(r["why"].as_str().unwrap_or("no reason was recorded").to_string())), // fallback: a failure with no reason says so
+            Some("failed") => {
+                let why = r["why"].as_str().unwrap_or("no reason was recorded").to_string(); // fallback: a failure with no reason says so
+                let mut heard = r.clone();
+                heard["owed"] = json!(false); // the caller is told now, not again by `unheard`
+                save(path, &heard)?;
+                return Ok(Outcome::Failed(why));
+            }
             state if t0.elapsed() >= wait => {
                 let s = wait.as_secs();
                 return Ok(Outcome::Pending(if state == Some("sending") {
@@ -135,7 +202,11 @@ fn requests(state_dir: &Path) -> Result<Vec<(PathBuf, Value)>, String> {
         if p.extension().is_none_or(|x| x != "json") {
             continue; // a file being written, or one set aside
         }
-        let text = std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+        let text = match std::fs::read_to_string(&p) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue, // removed as old since the folder was listed
+            Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
+        };
         match serde_json::from_str::<Value>(&text) {
             Ok(v) if ["from", "to", "text", "state"].iter().all(|k| v[*k].is_string()) && v["t"].is_number() => out.push((p, v)),
             got => {
@@ -206,16 +277,96 @@ fn resolve<'a>(agents: &'a [Value], to: &str) -> Result<Session<'a>, String> {
     }
 }
 
-/// An accepted tell inside the rate window.
+/// A tell that counts against the limits: one the dashboard claimed inside the rate window, or one still queued.
 struct Seen {
     from: String,
     to: String,
     text: String,
-    /// The receiving session, once found.
+    /// The receiving session and its title, once found.
     sid: Option<String>,
+    title: Option<String>,
+    /// The message it belongs to: the `batch` of a call to several sessions, else its own file.
+    unit: String,
+    broadcast: bool,
+    /// When it was claimed; of a queued one, when it was queued.
     at: f64,
-    /// Still being sent, or sent: the same message is then not sent again.
+    queued: bool,
+    /// Queued, being sent, or sent: the same message is then not sent again.
     live: bool,
+}
+
+impl Seen {
+    fn of(path: &Path, rec: &Value, now: f64) -> Option<Seen> {
+        let claimed = rec["claimed_t"].as_f64().filter(|t| now - t < RATE_WINDOW_S && rec["limited"] != true);
+        let waiting = rec["t"].as_f64().filter(|t| rec["state"] == "queued" && now - t <= EXPIRE_S);
+        let at = claimed.or(waiting)?;
+        let field = |k: &str| rec[k].as_str().expect("checked by requests").to_string();
+        let opt = |k: &str| rec[k].as_str().map(String::from);
+        Some(Seen {
+            from: field("from"),
+            to: field("to"),
+            text: field("text"),
+            sid: opt("sid"),
+            title: opt("title"),
+            unit: unit_of(path, rec),
+            broadcast: rec["batch"].is_string(),
+            at,
+            queued: claimed.is_none(),
+            live: rec["state"] != "failed",
+        })
+    }
+}
+
+fn unit_of(path: &Path, rec: &Value) -> String {
+    // fallback: a message to one session has no batch and is a unit of its own
+    rec["batch"].as_str().map_or_else(|| path.file_stem().expect("a request file").to_string_lossy().into_owned(), String::from)
+}
+
+/// When a refused sender may send again, said for the refusal.
+fn next_at(free: f64, now: f64) -> Result<String, String> {
+    if free <= now {
+        return Ok("10 minutes after the dashboard sends the queued messages (is `job serve` running?)".into());
+    }
+    when::format_in(free, &when::local_zone(), "%H:%M:%S").map_err(|e| e.to_string())
+}
+
+/// Refuses when `times` already holds `max` messages.
+fn at_most(what: &str, mut times: Vec<f64>, max: usize, now: f64) -> Result<(), String> {
+    if times.len() < max {
+        return Ok(());
+    }
+    times.sort_by(f64::total_cmp);
+    let free = next_at(times[times.len() - max] + RATE_WINDOW_S, now)?;
+    Err(format!("too many {what} in 10 minutes ({} of {max}); next send allowed at {free}", times.len()))
+}
+
+/// One time for each message that `keep` picks, leaving out the message being judged.
+fn units(seen: &[Seen], unit: &str, keep: impl Fn(&Seen) -> bool) -> Vec<f64> {
+    seen.iter().filter(|s| s.unit != unit && keep(s)).map(|s| (s.unit.as_str(), s.at)).collect::<HashMap<_, _>>().into_values().collect()
+}
+
+/// The limits of the sender and of all tells.
+fn sender_limits(seen: &[Seen], from: &str, unit: &str, broadcast: bool, now: f64) -> Result<(), String> {
+    at_most(&format!("messages from {from}"), units(seen, unit, |s| s.from == from), SENDER_MAX, now)?;
+    at_most("messages", units(seen, unit, |_| true), ALL_MAX, now)?;
+    if broadcast {
+        at_most("broadcasts", units(seen, unit, |s| s.broadcast), BROADCAST_MAX, now)?;
+    }
+    Ok(())
+}
+
+fn same_message(seen: &[Seen], from: &str, to: &str, text: &str, now: f64) -> Result<(), String> {
+    let Some(s) = seen.iter().find(|s| s.live && s.from == from && s.to == to && s.text == text) else { return Ok(()) };
+    if s.queued {
+        return Err(format!("the same message to {to} is already queued"));
+    }
+    let at = when::format_in(s.at, &when::local_zone(), "%H:%M").map_err(|e| e.to_string())?;
+    Err(format!("the same message went to {to} at {at}; next send allowed at {}", next_at(s.at + RATE_WINDOW_S, now)?))
+}
+
+/// The limit of one receiver, whose messages `is_it` picks.
+fn receiver_limit(seen: &[Seen], name: &str, is_it: impl Fn(&Seen) -> bool, now: f64) -> Result<(), String> {
+    at_most(&format!("messages to {name}"), seen.iter().filter(|s| is_it(s)).map(|s| s.at).collect(), RECEIVER_MAX, now)
 }
 
 /// A refusal by a limit: it does not count against any limit.
@@ -238,11 +389,9 @@ pub fn pass(app: &Arc<App>, now: f64) -> Result<(), String> {
             remove_file(&p).map_err(|e| e.to_string())?;
             continue;
         }
-        let field = |k: &str| rec[k].as_str().expect("checked by requests").to_string();
-        if let Some(at) = rec["claimed_t"].as_f64().filter(|t| now - t < RATE_WINDOW_S && rec["limited"] != true) {
-            seen.push(Seen { from: field("from"), to: field("to"), text: field("text"), sid: rec["sid"].as_str().map(String::from), at, live: rec["state"] != "failed" });
-        }
-        if rec["state"] == "queued" {
+        if rec["state"] != "queued" {
+            seen.extend(Seen::of(&p, &rec, now)); // a queued one is counted when it is claimed, below
+        } else {
             if now - rec["t"].as_f64().expect("checked by requests") > EXPIRE_S {
                 finish(&p, &mut rec, Some("expired: no dashboard sent it within 30 minutes".into()), now)?;
             } else {
@@ -264,17 +413,9 @@ pub fn pass(app: &Arc<App>, now: f64) -> Result<(), String> {
         let (from, to, text) = (field("from"), field("to"), field("text"));
         rec["state"] = json!("sending");
         rec["claimed_t"] = json!(now);
-        if seen.iter().filter(|s| s.from == from).count() >= SENDER_MAX {
-            limit(&path, &mut rec, format!("too many messages from {from} in 10 minutes"), now)?;
-            continue;
-        }
-        if seen.len() >= ALL_MAX {
-            limit(&path, &mut rec, "too many messages in 10 minutes".into(), now)?;
-            continue;
-        }
-        if let Some(s) = seen.iter().find(|s| s.live && s.from == from && s.to == to && s.text == text) {
-            let at = when::format_in(s.at, &when::local_zone(), "%H:%M").map_err(|e| e.to_string())?;
-            limit(&path, &mut rec, format!("the same message went to {to} at {at}"), now)?;
+        let (unit, broadcast) = (unit_of(&path, &rec), rec["batch"].is_string());
+        if let Err(why) = sender_limits(&seen, &from, &unit, broadcast, now).and_then(|()| same_message(&seen, &from, &to, &text, now)) {
+            limit(&path, &mut rec, why, now)?;
             continue;
         }
         save(&path, &rec)?;
@@ -282,7 +423,7 @@ pub fn pass(app: &Arc<App>, now: f64) -> Result<(), String> {
             Some(why) => Err(why),
             None => resolve(&agents, &to),
         };
-        let mut this = Seen { from: from.clone(), to: to.clone(), text: text.clone(), sid: None, at: now, live: false };
+        let mut this = Seen { from: from.clone(), to: to.clone(), text: text.clone(), sid: None, title: None, unit, broadcast, at: now, queued: false, live: false };
         let s = match found {
             Ok(s) => s,
             Err(why) => {
@@ -291,11 +432,12 @@ pub fn pass(app: &Arc<App>, now: f64) -> Result<(), String> {
                 continue;
             }
         };
-        if seen.iter().filter(|x| x.sid.as_deref() == Some(s.id)).count() >= RECEIVER_MAX {
-            limit(&path, &mut rec, format!("too many messages to {} in 10 minutes", s.name), now)?;
+        if let Err(why) = receiver_limit(&seen, s.name, |x| x.sid.as_deref() == Some(s.id), now) {
+            limit(&path, &mut rec, why, now)?;
             continue;
         }
         this.sid = Some(s.id.to_string());
+        this.title = Some(s.name.to_string());
         this.live = true;
         seen.push(this);
         rec["title"] = json!(s.name);
