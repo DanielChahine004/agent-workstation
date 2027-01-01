@@ -5,7 +5,7 @@
 use super::backend::Backend;
 use super::oom::gb;
 use crate::core::record::JobRecord;
-use crate::core::state::{all_jobs, State};
+use crate::core::state::State;
 use crate::core::{Error, Result};
 use std::time::Duration;
 
@@ -28,7 +28,7 @@ pub fn applies(rec: &JobRecord) -> bool {
 pub fn block(state: &State, be: &dyn Backend, id: &str, max: CpuMemMax) -> Result<Option<String>> {
     let unread = |job: &str, why: String| Ok(Some(format!("waits: the memory running jobs hold cannot be read: {job}: {why}")));
     let mut total = 0u64;
-    for j in all_jobs(state)?.jobs {
+    for j in super::jobscan::runner_jobs(state, None)?.jobs {
         // a paused job still holds its memory; an `--on` job holds only its ssh client here
         let cpu_here = j.id() != id && matches!(j.state(), "running" | "paused") && j.bool("gpu") != Some(true) && j.str("on").is_none_or(str::is_empty);
         // a job paused while it waited has started nothing

@@ -83,6 +83,18 @@ fn web_reads_job_records_only_through_the_shared_cache() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A job's runner reads no record it does not need: the same check on src/run, where a full read is allowed only marked.
+#[test]
+fn the_runner_reads_job_records_only_through_its_own_reader() {
+    let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/check_record_scans.py");
+    let run = |root: &Path| Command::new("python3").arg(&tool).arg(root).output().expect("python3 runs");
+    let o = run(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/run"));
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let d = scratch("scan_tests_only", "#[cfg(test)]\nmod tests {\n    fn f() { all_jobs(&st); }\n}\n");
+    assert!(run(&d).status.success(), "a test module is not looked at");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 fn scratch(name: &str, text: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("jobrs-test-lint-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();

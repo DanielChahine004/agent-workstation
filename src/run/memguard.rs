@@ -29,7 +29,7 @@ use super::oom::gb;
 use crate::cli::status::log_progress;
 use crate::core::exit_cause;
 use crate::core::record::JobRecord;
-use crate::core::state::{all_jobs, append, State};
+use crate::core::state::{all_jobs, append, State}; // record-scan: for the memory guard below
 use crate::core::{fallback, when, Error, Result};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -141,7 +141,7 @@ impl Guard {
         let (cap, used, avail) = (be.jobs_cap()?, be.jobs_held_strict()?, be.mem_avail()?);
         let floor = avail < FLOOR_AVAIL || cap.saturating_sub(used) < FLOOR_ROOM.min(cap / 20);
         let mut out = Vec::new();
-        let jobs: Vec<JobRecord> = all_jobs(state)?.jobs.into_iter().filter(|j| be.owns(j)).collect();
+        let jobs: Vec<JobRecord> = all_jobs(state)?.jobs.into_iter().filter(|j| be.owns(j)).collect(); // record-scan: the memory guard, one process a machine, not a job's runner
         let mut running: Vec<&JobRecord> = Vec::new();
         for j in jobs.iter().filter(|j| j.state() == "running" && j.str("cgroup").is_some_and(|c| !c.is_empty())) {
             let cg = j.str("cgroup").expect("filtered on a cgroup");

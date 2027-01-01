@@ -497,7 +497,7 @@ impl Backend for Systemd {
 impl Systemd {
     /// `(name, bytes held)` of the other live jobs with a readable cgroup, largest first.
     fn others(&self, skip: &str) -> Vec<(String, u64)> {
-        let scan = match crate::core::state::all_jobs(&self.state) {
+        let scan = match super::jobscan::runner_jobs(&self.state, None) {
             Ok(s) => s,
             Err(e) => {
                 // the hint is only advice added to a kill note: leave the list out and say why

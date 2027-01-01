@@ -339,11 +339,22 @@ impl FileLock {
 /// Identity of a record file. The change time is in it because a write in place can keep inode, size and (put back by `cp -p` and
 /// the like) modification time; nothing can set the change time back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileKey {
+pub(crate) struct FileKey {
     ino: u64,
     mtime_ns: i64,
     ctime_ns: i64,
     size: u64,
+}
+
+impl FileKey {
+    pub(crate) fn of(md: &fs::Metadata) -> FileKey {
+        FileKey { ino: md.ino(), mtime_ns: md.mtime() * 1_000_000_000 + md.mtime_nsec(), ctime_ns: md.ctime() * 1_000_000_000 + md.ctime_nsec(), size: md.len() }
+    }
+
+    /// Whether the file had not changed for [`SETTLE`] before `now_ns`, so the same key read then means the same text.
+    pub(crate) fn settled_at(&self, now_ns: i64) -> bool {
+        self.ctime_ns <= now_ns - SETTLE.as_nanos() as i64
+    }
 }
 
 /// A file changed less than this ago is read again at the next scan: two writes within one tick of the file system's clock can leave
@@ -455,8 +466,7 @@ impl JobCache {
                 continue;
             }
             let read = || -> std::io::Result<(FileKey, Option<String>)> {
-                let md = e.metadata()?;
-                let key = FileKey { ino: md.ino(), mtime_ns: md.mtime() * 1_000_000_000 + md.mtime_nsec(), ctime_ns: md.ctime() * 1_000_000_000 + md.ctime_nsec(), size: md.len() };
+                let key = FileKey::of(&e.metadata()?);
                 match self.files.get(&name) {
                     Some(k) if k.settled && k.key == key => Ok((key, None)),
                     _ => Ok((key, Some(fs::read_to_string(e.path())?))),

@@ -18,7 +18,7 @@
 use super::backend::Backend;
 use super::control::reconcile;
 use crate::core::record::{lane_of, Lane, JobRecord, JOB_FAULT_EXIT, SCORE_ENV, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
-use crate::core::state::{all_jobs, State};
+use crate::core::state::State;
 use crate::core::{when, Error, Result};
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -1460,7 +1460,7 @@ pub fn queue_wait(state: &State, be: &dyn Backend, id: &str, rec: &JobRecord, st
         if stopped() {
             return Ok(false);
         }
-        let mut jobs = all_jobs(state)?.jobs;
+        let mut jobs = super::jobscan::runner_jobs(state, None)?.jobs;
         reconcile(state, be, &mut jobs)?;
         let me = state.read_job(id)?;
         let (go, want) = queue_state(&jobs, &me);

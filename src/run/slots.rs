@@ -5,7 +5,8 @@
 use super::backend::Backend;
 use crate::core::record::JobRecord;
 use crate::core::slots::{SlotIndex, SlotName, Slots};
-use crate::core::state::{all_jobs, State};
+use super::jobscan::runner_jobs;
+use crate::core::state::State;
 use crate::core::{when, Error, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -117,11 +118,11 @@ pub fn wait_for_slots(state: &State, be: &dyn Backend, id: &str, slots: &Slots, 
         if stopped() {
             return Ok(None);
         }
-        let mut jobs = all_jobs(state)?.jobs;
+        let mut jobs = runner_jobs(state, None)?.jobs;
         super::control::reconcile(state, be, &mut jobs)?;
         {
             let g = state.lock_db()?;
-            let jobs = all_jobs(state)?.jobs;
+            let jobs = runner_jobs(state, None)?.jobs;
             let mut me = state.read_job(id)?;
             let before = me.to_text();
             if me.f64(QUEUED_KEY).is_none() {

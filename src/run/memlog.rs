@@ -9,7 +9,7 @@ use super::backend::Backend;
 use super::memcheck::{self, HeldBytes, ReserveSource, Reservation, Reading};
 use crate::core::config::Config;
 use crate::core::record::JobRecord;
-use crate::core::state::{self, all_jobs, write_atomic, FileLock, Mode, State};
+use crate::core::state::{self, write_atomic, FileLock, Mode, State};
 use crate::core::{fallback, when};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -235,7 +235,15 @@ pub fn decision(state: &State, limits: Limits, be: &dyn Backend, jobs: &[JobReco
 
 /// Log the memory kill of job `id`, told by `note`, and put the same line on its record.
 pub fn kill(state: &State, limits: Limits, be: &dyn Backend, id: &str, note: &str) {
-    let jobs = match all_jobs(state) {
+    // the memory guard calls this after the record says `failed`: named as `me`, so the list holds it either way
+    let killed = match state.read_job_opt(id) {
+        Ok(r) => r,
+        Err(e) => {
+            fallback::used("memory log", format!("{id}: {e}"), "a kill line without its held peak");
+            None
+        }
+    };
+    let jobs = match super::jobscan::runner_jobs(state, killed.as_ref()) {
         Ok(a) => a.jobs,
         Err(e) => {
             fallback::used("memory log", format!("{id}: the job records cannot be read: {e}"), "no line for this kill");
@@ -587,6 +595,19 @@ mod tests {
         let rec = st.read_job("1217-100000-aa01").unwrap();
         let on: Line = serde_json::from_value(rec.get(KILL_KEY).expect("on the record").clone()).unwrap();
         assert_eq!(on, Line::Kill(k));
+    }
+
+    /// The memory guard logs the kill of a frozen job after its record says `failed`.
+    #[test]
+    fn the_kill_line_of_an_ended_job_keeps_its_held_peak() {
+        let dir = scratch("memlog_kill_ended");
+        let st = State::new(&dir);
+        st.ensure_dirs().unwrap();
+        let mut r = JobRecord::from_value(serde_json::json!({"id": "1217-100000-aa01", "state": "failed", "ended": when::now(), "held_peak": 3 * G})).unwrap();
+        st.write_job(&st.lock_db().unwrap(), &mut r).unwrap();
+        kill(&st, Limits::default(), &Fake::new(), "1217-100000-aa01", &crate::run::oom::kill_note(1, "limit: --mem 4G", ""));
+        let Line::Kill(k) = lines(&dir).remove(0) else { panic!("a kill") };
+        assert_eq!(k.held_peak, Some(HeldBytes(3 * G)));
     }
 
     #[test]

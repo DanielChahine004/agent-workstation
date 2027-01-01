@@ -6,7 +6,7 @@ use super::exec::append_log;
 use super::memcheck::{self, Reservation, SizeRule, MEM_NEED_KEY, MEM_RESERVE_KEY, MEM_RESERVE_WHY_KEY};
 use super::oom::gb;
 use crate::core::record::JobRecord;
-use crate::core::state::{all_jobs, State};
+use crate::core::state::{all_jobs, State}; // record-scan: for `job set-mem` below
 use crate::core::units::JobMem;
 use crate::core::{when, Error, Result};
 use serde_json::json;
@@ -107,7 +107,7 @@ pub fn set_cap(state: &State, be: &dyn Backend, id: &JobId, cap: &MemCap, admiss
     let new = cap.mem.bytes();
     let old = memcheck::mem_limit(&rec);
     let old_text = rec.str("mem_limit").filter(|m| !m.is_empty()).unwrap_or("none").to_string(); // fallback: a job with no --mem is logged as `none`
-    let jobs = all_jobs(state)?.jobs;
+    let jobs = all_jobs(state)?.jobs; // record-scan: `job set-mem`, a command that ends at once
     let reading = memcheck::reading(be, &jobs)?;
     let mut changed = rec.clone();
     changed.set("mem_limit", cap.text.as_str());

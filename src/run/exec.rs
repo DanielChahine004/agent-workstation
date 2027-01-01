@@ -18,7 +18,8 @@ use super::systemd::{jobs_slice_of, Systemd};
 use super::{cgroup, commit::{self, CodeState}, diskfloor, diskio, env, memcheck, notmoved, preflight, quiet, reason, review, sealstat, slots, survivors};
 use crate::core::config::{config_path, Config};
 use crate::core::record::{JobRecord, JobState, JOB_FAULT_EXIT, EXPECTED_NO_KEY, EXPECT_FAIL_KEY, LIVE, SCORE_ENV, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
-use crate::core::state::{all_jobs, create_dir_all, open_append, remove_file, write_atomic, FileLock, Mode, State};
+use super::jobscan::runner_jobs;
+use crate::core::state::{create_dir_all, open_append, remove_file, write_atomic, FileLock, Mode, State};
 use crate::core::units::fmt_dur;
 use crate::core::{when, Error, Result};
 use rustix::process::{kill_process_group, Pid, Signal};
@@ -447,7 +448,7 @@ fn gpu_sample(ctx: &Ctx, id: &str, hold: &mut Option<GpuHold>) {
 fn note_gpu(ctx: &Ctx, id: &str, h: &mut GpuHold, idle: Option<(f64, f64)>) -> Result<()> {
     let mark = match idle.filter(|_| !h.marked) {
         Some(window) => {
-            let waiting = gpuidle::waiters(&all_jobs(ctx.state)?.jobs, id);
+            let waiting = gpuidle::waiters(&runner_jobs(ctx.state, None)?.jobs, id);
             (!waiting.is_empty()).then(|| gpuidle::idle_value(when::now(), window, &waiting))
         }
         None => None,

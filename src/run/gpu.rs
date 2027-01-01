@@ -5,7 +5,8 @@ use super::backend::Backend;
 use super::survivors;
 use crate::core::config::Config;
 use crate::core::record::JobRecord;
-use crate::core::state::{all_jobs, FileLock, State};
+use super::jobscan::runner_jobs;
+use crate::core::state::{FileLock, State};
 use crate::core::{Error, Result};
 use std::path::Path;
 use std::process::Command;
@@ -172,12 +173,12 @@ pub fn wait_for_gpu(
         if stopped() {
             return Ok(Turn::Stopped);
         }
-        let mut jobs = all_jobs(state)?.jobs;
+        let mut jobs = runner_jobs(state, None)?.jobs;
         super::control::reconcile(state, be, &mut jobs)?;
         if head_of_queue(&jobs, id) == id {
             if let Some(lock) = FileLock::try_acquire(&lock_path)? {
                 // read again under the lock: a runner names what outlived SIGKILL before it gives the lock back
-                let mut left = left_over(&all_jobs(state)?.jobs)?;
+                let mut left = left_over(&runner_jobs(state, None)?.jobs)?;
                 let others = match probe.others() {
                     Ok(o) => {
                         left.extend(o);

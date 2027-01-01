@@ -18,7 +18,7 @@ use super::survivors::{self, Survivor};
 use super::{oom, proc};
 use crate::core::config::Config;
 use crate::core::record::{is_job_id, JobRecord};
-use crate::core::state::{all_jobs, create_dir_all, guard_unit, remove_file, write_atomic, Mode, State};
+use crate::core::state::{create_dir_all, guard_unit, remove_file, write_atomic, Mode, State};
 use crate::core::{fallback, units, Error, Result};
 use rustix::process::{kill_process, Pid, Signal};
 use std::collections::{HashMap, HashSet};
@@ -499,7 +499,7 @@ impl Backend for Posix {
             counted.extend(Self::tree(&all, r.pid).into_iter().map(|p| (p.pid, p)));
         }
         // what outlived SIGKILL after its runner ended is in no tree: the record names it
-        let left = survivors::alive(&all_jobs(&self.state)?.jobs)?;
+        let left = survivors::alive(&super::jobscan::runner_jobs(&self.state, None)?.jobs)?;
         counted.extend(left.iter().map(|(_, _, p)| (p.pid, p)));
         let mut n = 0;
         for p in counted.values() {

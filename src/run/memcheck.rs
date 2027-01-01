@@ -8,7 +8,8 @@ use super::oom::gb;
 use super::platform;
 use crate::core::config::Config;
 use crate::core::record::{JobRecord, LIVE};
-use crate::core::state::{all_jobs, DbGuard, State};
+use super::jobscan::runner_jobs;
+use crate::core::state::{DbGuard, State};
 use crate::core::units::parse_size;
 use crate::core::{when, Error, Result};
 use super::memlog;
@@ -196,24 +197,38 @@ fn telling_name(j: &JobRecord) -> Option<&str> {
     j.str("name").filter(|n| !n.is_empty() && !n.starts_with(['"', '\'']) && !GENERIC_NAMES.contains(n))
 }
 
+/// A past run [`history`] may size a job from. An --on job's peak is its ssh client's.
+pub(crate) fn sizes_history(j: &JobRecord) -> bool {
+    j.state() == "done" && held_peak(j).is_some() && j.str("on").is_none_or(str::is_empty)
+}
+
+/// Runs with the same command and directory, a worktree counted as its main checkout.
+pub(crate) fn command_key(j: &JobRecord) -> Option<(String, String)> {
+    Some((main_checkout(j.str("cmd")?).into_owned(), main_checkout(j.str("cwd")?).into_owned()))
+}
+
+/// Runs of the same project and telling job name.
+pub(crate) fn named_key(j: &JobRecord) -> Option<(String, String)> {
+    Some((project_of(j)?, telling_name(j)?.to_string()))
+}
+
+/// A past run [`runs`] may count, for a job with the same `cmd` and `cwd`.
+pub(crate) fn sizes_runs(j: &JobRecord) -> bool {
+    (held_peak(j).is_some() || recorded_peak(j).is_some()) && j.f64("ended").is_some_and(|e| e != 0.0) && !LIVE.contains(&j.state())
+}
+
 /// `(largest held peak, runs)` of the last [`HISTORY_RUNS`] `done` runs like `rec` that have a held peak: of the same
 /// command and directory, else of the same project and job name. A worktree counts as its main checkout.
 fn history(rec: &JobRecord, jobs: &[JobRecord]) -> Option<(HeldBytes, usize)> {
-    let past: Vec<&JobRecord> = jobs
-        .iter()
-        // an --on job's peak is its ssh client's
-        .filter(|j| j.state() == "done" && j.id() != rec.id() && held_peak(j).is_some() && j.str("on").is_none_or(str::is_empty))
-        .collect();
-    let command = |j: &JobRecord| Some((main_checkout(j.str("cmd")?).into_owned(), main_checkout(j.str("cwd")?).into_owned()));
-    let named = |j: &JobRecord| Some((project_of(j)?, telling_name(j)?.to_string()));
+    let past: Vec<&JobRecord> = jobs.iter().filter(|j| sizes_history(j) && j.id() != rec.id()).collect();
     let like = |key: &dyn Fn(&JobRecord) -> Option<(String, String)>| -> Vec<&JobRecord> {
         // fallback: a job without the fields of this key matches no run by it
         let Some(mine) = key(rec) else { return Vec::new() };
         past.iter().copied().filter(|j| key(j).as_ref() == Some(&mine)).collect()
     };
-    let mut same = like(&command);
+    let mut same = like(&command_key);
     if same.is_empty() {
-        same = like(&named);
+        same = like(&named_key);
     }
     // fallback: a job with no end time sorts first, as `runs`
     same.sort_by(|a, b| a.f64("ended").unwrap_or(0.0).total_cmp(&b.f64("ended").unwrap_or(0.0)));
@@ -305,9 +320,7 @@ pub fn runs<'a>(rec: &JobRecord, jobs: &'a [JobRecord]) -> Vec<&'a JobRecord> {
     let mut v: Vec<&JobRecord> = jobs
         .iter()
         .filter(|j| {
-            (held_peak(j).is_some() || recorded_peak(j).is_some())
-                && j.f64("ended").is_some_and(|e| e != 0.0)
-                && !LIVE.contains(&j.state())
+            sizes_runs(j)
                 && j.id() != rec.id()
                 && j.get("cmd") == rec.get("cmd")
                 && j.get("cwd") == rec.get("cwd")
@@ -650,7 +663,7 @@ fn reserve(state: &State, g: &DbGuard, reserve: &Option<(String, f64)>) -> Resul
 /// once must not both take the same memory.
 fn admit(state: &State, be: &dyn Backend, id: &str, need_v: &(Reservation, String), gpu: Option<&str>, rule: SizeRule) -> Result<(Verdict, Reading, Vec<JobRecord>)> {
     let g = state.lock_db()?;
-    let jobs = all_jobs(state)?.jobs;
+    let jobs = runner_jobs(state, None)?.jobs;
     let (decision, seen) = look(be, &state.read_job(id)?, need_v, &jobs, true, gpu, rule)?;
     reserve(state, &g, &decision.reserve)?;
     if let Verdict::Start { passed } = &decision.verdict {
@@ -673,7 +686,7 @@ fn admit(state: &State, be: &dyn Backend, id: &str, need_v: &(Reservation, Strin
 /// cannot start). Returns both figures to record, or None if a stop arrived.
 #[allow(clippy::too_many_arguments)]
 pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id: &str, rec: &JobRecord, use_backfill: bool, rule: SizeRule, stopped: &dyn Fn() -> bool, pause: Duration, limits: memlog::Limits) -> Result<Option<(StatedNeed, Reservation)>> {
-    let mut jobs = all_jobs(state)?.jobs;
+    let mut jobs = runner_jobs(state, Some(rec))?.jobs;
     let ceiling = super::oom::admissible(be.jobs_cap());
     let (bytes, how, source) = need_from(rec, &jobs, rule, ceiling);
     let need_v = (bytes, how);
@@ -729,8 +742,9 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id
             waited = true;
         }
         set_wait(state, id, Some(&why))?;
+        drop((jobs, fresh));
         std::thread::sleep(pause);
-        jobs = all_jobs(state)?.jobs;
+        jobs = runner_jobs(state, Some(rec))?.jobs;
     }
     if waited {
         set_wait(state, id, None)?;
@@ -741,6 +755,7 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::state::all_jobs; // record-scan: the ignored gate_sample test reads a state folder once
 
     fn j(s: &str) -> JobRecord {
         JobRecord::parse(s).unwrap()
