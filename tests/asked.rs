@@ -148,6 +148,26 @@ fn typed_box_and_voice_messages_are_rows_and_agents_messages_are_not() {
     assert_eq!((first["state"].as_str(), first["answer_kind"].as_str(), first["name"].as_str()), (Some("answered"), Some("reply"), Some("name of s1")));
 }
 
+/// The prompt a program launched a session with: the first message of a remote-controlled `cli` session, given at the command line.
+#[test]
+fn the_brief_a_session_was_launched_with_is_not_a_row() {
+    let w = World::new("launch");
+    let t = *NOW - 3000.0;
+    let bridge = json!({"type": "bridge-session", "sessionId": "s", "bridgeSessionId": "cse_made_up"});
+    let cli = |id: &str, t: f64, source: &str, text: &str| {
+        let mut l = typed(id, t, text);
+        l["entrypoint"] = json!("cli");
+        l["promptSource"] = json!(source);
+        l
+    };
+    w.add("launched", &[bridge.clone(), cli("u1", t, "typed", "Read and carry out this brief"), said(t + 1.0, "end_turn", "Done."), cli("u2", t + 10.0, "typed", "typed there later")]);
+    w.add("phone", &[bridge, cli("u3", t + 20.0, "queued", "the first message, from the app")]);
+    w.add("terminal", &[cli("u4", t + 30.0, "typed", "the first message, at a terminal with no remote control")]);
+    let snap = w.index().refresh(*NOW);
+    assert_eq!(col(&rows(&snap, &[], &HashMap::new()), "id"), ["terminal:u4", "phone:u3", "launched:u2"].map(|s| json!(s)));
+    assert_eq!(snap.start_prompts_excluded, 1);
+}
+
 #[test]
 fn a_turn_still_working_interrupted_or_left_by_its_session() {
     let w = World::new("working");
@@ -338,10 +358,13 @@ fn the_status_names_the_version_and_the_unread_count() {
     let empty = sample();
     assert_eq!(empty["asked_unread"], 0);
     let now = wall();
+    // one answer of a minute ago and one of two days ago, both unread: the status counts the last day's, the list both
     w.add("s", &[typed("u1", now - 60.0, "q"), said(now - 50.0, "end_turn", "a")]);
+    w.add("old", &[typed("u2", now - 2.0 * 86400.0, "p"), said(now - 2.0 * 86400.0 + 5.0, "end_turn", "b")]);
     app.asked.refresh_now(wall());
     app.status.changed();
     let one = sample();
     assert_eq!(one["asked_unread"], 1);
     assert!(one["asked_ver"].is_string() && one["asked_ver"] != empty["asked_ver"], "{} {}", one["asked_ver"], empty["asked_ver"]);
+    assert_eq!(get(&app, "/api/asked")["counts"]["unread"], 2);
 }

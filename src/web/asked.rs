@@ -1,5 +1,5 @@
 //! What the user asked each session and what it answered, over the last [`WINDOW_DAYS`] days (`GET /api/asked`,
-//! `POST /api/asked/seen`; `asked_ver` and `asked_unread` of the status). Read from the sessions' main transcripts
+//! `POST /api/asked/seen`; `asked_ver` and `asked_unread` (unread answers of the last day) of the status). Read from the sessions' main transcripts
 //! (`<claude home>/projects/*/<session id>.jsonl`), each one once and then only the bytes added (an offset per file). Only small
 //! rows are kept: the question cut to [`QUESTION_CAP`] characters, the answer to [`ANSWER_CAP`].
 //!
@@ -11,6 +11,12 @@
 //!    The dashboard cannot prove who sent a marked message (see the marks' own words).
 //! Left out: slash commands, harness tags (`<command-`, `<local-command-`, `<bash-`, `<task-notification`, `<system-reminder`),
 //! interrupt and continuation notes, tool results, and side chains (subagents).
+//!
+//! Also left out, and counted (`start_prompts_excluded`): the prompt a session was launched with, which is how a program (a
+//! session manager, a start card) hands a helper session its brief. The transcript has no field for who wrote it, so this is a
+//! rule: the first message of a `cli` session that had remote control from its start, marked `promptSource` "typed" (given at
+//! the command line). The person's own messages to such a session arrive through remote control, marked "queued". A person who
+//! types the first message of such a session at its terminal loses that one row.
 //!
 //! Its answer is the last text block of the first main-chain assistant line after it whose `stop_reason` is `end_turn` (as
 //! `connector::transcript_reply`). A turn that stops at a selector question shows the question until that reply comes. An
@@ -42,6 +48,8 @@ pub const QUESTION_CAP: usize = 600;
 pub const ANSWER_CAP: usize = 2000;
 /// A new pass over the transcripts starts when the last one is this old and something asks.
 const REFRESH_S: f64 = 10.0;
+/// `asked_unread`, the number beside the page's way in, counts unread answers no older than this.
+const PILL_S: f64 = 86400.0;
 /// A question younger than this counts as being worked on, whatever the session's last reading says.
 const JUST_ASKED_S: f64 = 120.0;
 const SEEN_FILE: &str = "asked_seen.json";
@@ -124,6 +132,11 @@ struct FileState {
     cwd: Option<String>,
     agent_messages: u64,
     bad_lines: u64,
+    /// A message to the session has been met.
+    prompted: bool,
+    /// Remote control was on before the first message.
+    remote_start: bool,
+    start_prompts: u64,
 }
 
 /// One row as merged from every copy of a session's transcript, before the live sessions and the seen marks are applied.
@@ -149,6 +162,7 @@ pub struct Snapshot {
     pub agent_messages_excluded: u64,
     pub unreadable: Vec<Unreadable>,
     pub bad_lines: u64,
+    pub start_prompts_excluded: u64,
     /// What the pass cost: its wall time and the bytes of transcripts it read.
     pub pass_ms: u64,
     pub pass_bytes: u64,
@@ -232,8 +246,9 @@ impl FileState {
     /// Take one complete line. `since`: rows older than this are not kept.
     fn line(&mut self, ln: &[u8], since: f64) {
         let f = finds();
-        let titled = ln.starts_with(br#"{"type":"custom-title""#) || ln.starts_with(br#"{"type":"agent-name""#) || ln.starts_with(br#"{"type":"ai-title""#);
-        if !titled {
+        // lines that carry the session itself, not a message: told apart by their first field
+        let of_session = [&br#"{"type":"custom-title""#[..], br#"{"type":"agent-name""#, br#"{"type":"ai-title""#, br#"{"type":"bridge-session""#].iter().any(|p| ln.starts_with(p));
+        if !of_session {
             if f.assistant.is_match(ln) {
                 if !(self.rows.iter().any(Row::open) && f.ends.is_match(ln)) {
                     return;
@@ -260,6 +275,7 @@ impl FileState {
             Some("custom-title") => self.custom_title = d["customTitle"].as_str().map(String::from),
             Some("agent-name") => self.agent_name = d["agentName"].as_str().map(String::from),
             Some("ai-title") => self.ai_title = d["aiTitle"].as_str().map(String::from),
+            Some("bridge-session") => self.remote_start |= !self.prompted,
             Some("assistant") => self.reply(&d),
             Some("user") => self.user(&d, since),
             Some("attachment") if d["attachment"]["type"] == "queued_command" => {
@@ -311,6 +327,7 @@ impl FileState {
             }
             (Via::Typed, false, if t.is_empty() { "[picture]" } else { t })
         } else if kind == Some("peer") {
+            self.prompted = true;
             let Some(m) = origin["body"].as_str().and_then(marked) else {
                 self.agent_messages += u64::from(ts(d["timestamp"].as_str()).is_some_and(|t| t >= since));
                 return;
@@ -323,7 +340,13 @@ impl FileState {
             self.bad_lines += 1; // a user message with no time or id cannot be a row: counted
             return;
         };
+        let first = !std::mem::replace(&mut self.prompted, true);
+        let launch = first && via == Via::Typed && self.remote_start && d["entrypoint"] == "cli" && d["promptSource"] == "typed";
         if t < since {
+            return;
+        }
+        if launch { // fallback: the rule for a launch brief in the module's doc, counted and named in the response
+            self.start_prompts += 1;
             return;
         }
         let (question, question_cut) = cap(words, QUESTION_CAP);
@@ -473,7 +496,8 @@ impl Index {
         // one row per (session, line): a session's transcript can be copied (both sides of the machine), and the copy that got
         // furthest wins
         let mut rows: BTreeMap<String, Merged> = BTreeMap::new();
-        let mut agents: HashMap<&str, u64> = HashMap::new();
+        // by session: (agents' messages, launch prompts), the most any copy of its transcript holds
+        let mut excluded: HashMap<&str, (u64, u64)> = HashMap::new();
         for (path, st) in &mut self.files {
             st.rows.retain(|r| r.t >= since);
             snap.bad_lines += st.bad_lines;
@@ -481,8 +505,8 @@ impl Index {
                 snap.unreadable.push(Unreadable { file: path.display().to_string(), cause: "its name is not text".into() });
                 continue;
             };
-            let n = agents.entry(sid).or_default();
-            *n = (*n).max(st.agent_messages);
+            let n = excluded.entry(sid).or_default();
+            *n = (n.0.max(st.agent_messages), n.1.max(st.start_prompts));
             let title = st.custom_title.as_ref().or(st.agent_name.as_ref()).or(st.ai_title.as_ref());
             for r in &st.rows {
                 let id = format!("{sid}:{}", r.uuid);
@@ -492,7 +516,8 @@ impl Index {
                 }
             }
         }
-        snap.agent_messages_excluded = agents.values().sum();
+        snap.agent_messages_excluded = excluded.values().map(|n| n.0).sum();
+        snap.start_prompts_excluded = excluded.values().map(|n| n.1).sum();
         snap.rows = rows.into_values().collect();
         snap.rows.sort_by(|a, b| b.row.t.total_cmp(&a.row.t).then_with(|| b.id.cmp(&a.id)));
         snap.pass_ms = start.elapsed().as_millis() as u64;
@@ -679,11 +704,13 @@ pub fn status_keys(app: &Arc<App>, v: &mut Map<String, Value>) {
     Asked::kick(app);
     let (mut ver, mut unread) = (Value::Null, Value::Null);
     if let Some(snap) = app.asked.snapshot() {
-        match app_view(app, &snap, when::now()) {
+        let now = when::now();
+        match app_view(app, &snap, now) {
             Ok(rows) => {
+                let recent = rows.iter().filter(|r| r.unread && r.answer_t.is_some_and(|t| now - t <= PILL_S)).count();
                 let key: Vec<_> = rows.iter().map(|r| (&r.id, &r.name, &r.project, r.state, r.answer_t, r.seen)).collect();
-                ver = json!(super::assets::sha1_hex(&[&serde_json::to_vec(&(key, snap.unreadable.len())).expect("JSON serialises")])[..12]);
-                unread = json!(rows.iter().filter(|r| r.unread).count());
+                ver = json!(super::assets::sha1_hex(&[&serde_json::to_vec(&(key, snap.unreadable.len(), recent)).expect("JSON serialises")])[..12]);
+                unread = json!(recent);
             }
             // fallback: not silent: the page's call to the route shows the same cause
             Err(e) => eprintln!("job serve: status: asked_ver: {e}"),
@@ -724,7 +751,7 @@ pub fn get(app: &Arc<App>, req: &Req) -> Out {
     let more = rows.len() > from + limit;
     let page: Vec<&ViewRow> = rows.iter().skip(from).take(limit).collect();
     let v = json!({"ready": true, "t": now, "days": days, "rows": page, "more": more, "counts": counts,
-        "unreadable": snap.unreadable, "bad_lines": snap.bad_lines, "agent_messages_excluded": snap.agent_messages_excluded, "pass_ms": snap.pass_ms, "pass_bytes": snap.pass_bytes});
+        "unreadable": snap.unreadable, "bad_lines": snap.bad_lines, "agent_messages_excluded": snap.agent_messages_excluded, "start_prompts_excluded": snap.start_prompts_excluded, "pass_ms": snap.pass_ms, "pass_bytes": snap.pass_bytes});
     Out::json(200, &v).header("Cache-Control", "no-cache")
 }
 

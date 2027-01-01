@@ -111,7 +111,8 @@ def main() -> None:
                       *[(k, {"t": "machine", "key": k}) for k in ("cpu", "mem", "gpu")],
                       ("project", {"t": "project", "label": "alpha"}), ("bp", {"t": "bp"}),
                       *[(k, {"t": k}) for k in ("jobs", "q", "held", "plan", "wait", "ws", "away", "tok", "chat")],
-                      ("page", {"t": "page", "name": "none", "label": "None"}), ("node", {"t": "node", "name": "made-up"})]
+                      ("page", {"t": "page", "name": "none", "label": "None"}), ("node", {"t": "node", "name": "made-up"}),
+                      ("asked", {"t": "asked"})]
             for kind, nav in sheets:
                 if kind == "node":   # the stand-in has no cluster machine for map.js to draw: its drawing is not under test here
                     pg.evaluate("window.nodeSheetDraw = () => {}")

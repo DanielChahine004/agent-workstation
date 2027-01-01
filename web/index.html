@@ -1494,6 +1494,42 @@ button.qbadge { flex: none; min-height: 0; padding: 1px 9px; border-radius: 999p
 .sh[data-k="away"] #sec-away { display: block; }
 .sh[data-k="node"] #sec-node { display: block; }
 
+/* Asked (GET /api/asked): what you asked each session and what it answered. The way in is a pill beside the tabs; on a narrow
+   screen it starts a second header row of its own, so the tabs are never squeezed. */
+.askedpill { position: relative; flex: none; display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 14px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: 500 0.82rem var(--f-body); cursor: pointer; }
+.askedpill::after { content: ""; position: absolute; inset: -6px 0; }   /* 44 px to tap */
+.askedpill i { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+body.pcdown .askedpill { display: none; }
+@media (max-width: 899px) {
+  .hdr.has-asked { flex-wrap: wrap; row-gap: 4px; }
+  .hdr.has-asked .tabs { flex-basis: 100%; }
+  .hdr.has-asked .topright { margin-left: auto; }
+}
+.sh[data-k="asked"] #sec-asked { display: block; }
+.ak-sum { font: 400 0.75rem var(--f-body); color: var(--muted); margin-left: 10px; }
+.ak-h2 { margin: 8px 2px 4px; font-size: 0.75rem; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+.ak-note { margin: 0 2px 6px; font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
+.ak-g { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.ak-r + .ak-r { border-top: 1px solid var(--line); }
+.ak-r.open { background: var(--soft); }
+.ak-h { display: grid; grid-template-columns: 24px minmax(0, 1fr); width: 100%; min-height: 44px; padding: 9px 12px 9px 0; border: 0; background: none; color: var(--ink); font: 0.94rem/1.35 var(--f-body); text-align: left; cursor: pointer; }
+.ak-dot { grid-row: span 2; width: 9px; height: 9px; margin: 7px auto 0; border-radius: 50%; }
+.ak-dot.on { background: var(--accent); }
+.ak-q { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.ak-r.open.more .ak-q { -webkit-line-clamp: unset; }
+.ak-r.seen .ak-q { color: var(--muted); }
+.ak-m { display: flex; gap: 6px; min-width: 0; margin-top: 2px; font-size: 0.75rem; color: var(--faint); white-space: nowrap; }
+.ak-s { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.ak-t { margin-left: auto; }
+.ak-b { padding: 0 12px 10px 24px; }
+.ak-who { margin: 8px 0 2px; font-size: 0.75rem; color: var(--muted); }
+.ak-a { border-left: 2px solid var(--accent); padding-left: 10px; font-size: 0.88rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 12; overflow: hidden; }
+.ak-r.more .ak-a { display: block; }
+.ak-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.ak-btns > * { display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); color: var(--ink); font: 0.82rem var(--f-body); text-decoration: none; cursor: pointer; }
+.ak-btns > [hidden] { display: none; }
+
 /* Chat: what changed, as messages per project. Three type sizes: the sheet title, 0.9rem text, 0.78rem meta. */
 .sh[data-k="chat"] #sec-chat { display: block; }
 
@@ -2006,6 +2042,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       <button type="button" class="tab" role="tab" data-go="apps" aria-selected="false">Apps</button>
       <button type="button" class="tab" role="tab" data-go="storage" aria-selected="false">Machine <span class="badge" id="b-storage"></span></button>
     </nav>
+    <button type="button" class="askedpill" id="askedpill" data-sh="asked" hidden>Asked<i id="askedpill-dot" aria-hidden="true" hidden></i><span id="askedpill-n"></span></button>
     <div class="topright">
       <span class="live" id="live" role="status"><span class="dot"></span><span id="livetext">Connecting</span><button type="button" class="livebtn" id="livebtn" aria-label="Connecting" title="Connecting" aria-controls="livepop" aria-expanded="false"></button></span>
       <div class="avpop livepop" id="livepop" hidden></div>
@@ -2153,6 +2190,11 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   <section id="sec-wait" aria-label="Waiting on you">
     <div class="sechead"><h2>Waiting on you</h2></div>
     <div id="wait-body"></div>
+  </section>
+
+  <section id="sec-asked" aria-label="Asked">
+    <div class="sechead"><h2>Asked</h2></div>
+    <div id="asked-body"></div>
   </section>
 
   <section id="sec-away" aria-label="Away mode">
@@ -2913,7 +2955,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   };
   document.addEventListener("visibilitychange", tryReload);
   const mqWide = window.matchMedia("(min-width: 720px)");
-  const SH_TITLE = { cpu: "CPU", mem: "Memory", gpu: "GPU", bp: "Bugs & PRs", held: "Held jobs", q: "Open questions", wait: "Waiting on you", ws: "Workspaces", away: "Away mode", chat: "Chat", jobs: "Running jobs", job: "Job", plan: "Claude plan", tok: "Token use this week" };
+  const SH_TITLE = { cpu: "CPU", mem: "Memory", gpu: "GPU", bp: "Bugs & PRs", held: "Held jobs", q: "Open questions", wait: "Waiting on you", ws: "Workspaces", away: "Away mode", chat: "Chat", jobs: "Running jobs", job: "Job", plan: "Claude plan", tok: "Token use this week", asked: "Asked" };
   // A count of which tabs, sheets and dialogs are opened, so that unused ones can be pruned: the name only (the server keeps no name that is
   // not on its list, src/web/usecount.rs), at most one post a name in 2 s, never awaited. Only on a page `job serve` serves (the
   // rule of the early status request).
@@ -2937,7 +2979,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     else if (nav.t === "machine") sel = { k: nav.key };
     else if (nav.t === "project") sel = { k: "project", label: nav.label || "" };
     else if (nav.t === "prs" || nav.t === "bp") sel = { k: "bp" };   // (prs: the old pull-request sheet, now part of Bugs & PRs)
-    else if (["jobs", "q", "held", "plan", "wait", "ws", "away", "tok"].includes(nav.t)) sel = { k: nav.t };
+    else if (["jobs", "q", "held", "plan", "wait", "ws", "away", "tok", "asked"].includes(nav.t)) sel = { k: nav.t };
     else if (nav.t === "page") {
       const doc = pdDoc(nav.name);
       if (doc && doc.tree) { tr.label = nav.label || doc.label || doc.name; trProbe(doc.name).then(trOpen); return; }   // a project with a tree opens on its map
@@ -2961,6 +3003,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     if (sel.k === "bp" && Date.now() - bp.at > 5000) bgPull();   // fresh ledger on open (the 30 s poll keeps it fresh while open)
     if (sel.k === "plan") { planDraw(); if (Date.now() - plan.at > 5000) planLoad(); }
     if (sel.k === "tok") { tokDraw(); if (Date.now() - tok.at > 5000) tokLoad(); }
+    if (sel.k === "asked") askedOpen();
     if (sel.k === "page") { $("sh-title").textContent = sel.label; ppOpen(sel); }
     if (sel.k === "chat") chatOpen(sel);
     if (sel.k === "node") window.nodeSheetDraw();   // map.js draws the machine page into the sheet (every status and node poll redraws it while open)
@@ -5842,6 +5885,137 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   });
   const vaFeed = sideFeed("voice_acts_ver", 30, () => !$("vacts").hidden, vaLoad);
   setInterval(() => vaFeed.tick(), 2000); setInterval(vaDraw, 1000);
+  // ---------- Asked: what you asked each session and what it answered (GET /api/asked; POST /api/asked/seen). The list is fetched
+  // while its sheet is open, when the status's `asked_ver` changes; the open row and More live here, so a redraw keeps them.
+  const AK_SAME_S = 300;   // copies of one message to every session reach them within this
+  const ak = { d: null, open: null, more: false, pin: new Set(), err: "" };
+  const akShown = () => shOpen && shSel && shSel.k === "asked";
+  function askedPill(st) {
+    const has = "asked_ver" in st, n = st.asked_unread;   // no key: a server without the list
+    setHide($("askedpill"), !has);
+    document.querySelector(".hdr").classList.toggle("has-asked", has);
+    setHide($("askedpill-dot"), !n);
+    setText($("askedpill-n"), n ? String(n) : "");
+    $("askedpill").setAttribute("aria-label", n ? `Asked: ${n} unread` : "Asked");
+  }
+  // Rows that were unread while the sheet has been open stay under Unread until it is closed: a tap never moves the row away.
+  function akPin() { for (const r of (ak.d && ak.d.rows) || []) if (r.unread) ak.pin.add(r.id); }
+  function askedOpen() { ak.open = null; ak.more = false; ak.pin = new Set(); akPin(); askedDraw(); akLoad(); }
+  async function akLoad() {
+    try {
+      const r = await fetch("/api/asked?limit=500", { cache: "no-store" });
+      if (!r.ok) throw new Error((await r.text()) || "HTTP " + r.status);
+      const d = await r.json();
+      answered("asked"); ak.err = ""; ak.d = d; akPin(); askedDraw();
+      return !!d.ready;   // not ready: ask again at the next tick
+    } catch (e) {
+      if (failed("asked") || !ak.d) { ak.err = "The list could not be read: " + e.message; askedDraw(); }
+      return false;
+    }
+  }
+  const akFeed = sideFeed("asked_ver", 30, akShown, () => (akShown() ? akLoad() : Promise.resolve(true)));
+  setInterval(() => akFeed.tick(), 2000);
+  function akEntries(rows) {   // newest first; a message to every session is one entry
+    const out = [];
+    for (const r of rows) {
+      const g = r.to_all && out.find((x) => x.rows[0].to_all && x.rows[0].question === r.question && Math.abs(x.rows[0].t - r.t) < AK_SAME_S);
+      if (g) g.rows.push(r); else out.push({ rows: [r] });
+    }
+    for (const g of out) g.key = g.rows[g.rows.length - 1].id;   // the oldest copy: a later one does not rename the entry
+    return out;
+  }
+  const akPlain = (s) => String(s || "").replace(/^#{1,6}\s+/gm, "").replace(/\*\*|`/g, "").trim();
+  const akDate = (t) => new Date(t * 1000).toDateString();
+  function akDay(t) {
+    if (akDate(t) === new Date().toDateString()) return "Today";
+    const y = new Date(); y.setDate(y.getDate() - 1);
+    return akDate(t) === y.toDateString() ? "Yesterday" : new Date(t * 1000).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+  }
+  function akAnswer(r, named) {
+    const who = named ? `<div class="ak-who">${esc(r.name)}</div>` : "";
+    const none = r.state === "working" ? "working…" : "No reply was written.";
+    const cut = r.answer_cut ? `<div class="ak-who">Cut here; the rest is in the session.</div>` : "";
+    const link = /^https:\/\//.test(r.open_url || "") ? `<a href="${esc(r.open_url)}" target="_blank" rel="noopener">Open in Claude</a>` : "";
+    return { who, text: r.answer == null ? `<div class="ak-who">${none}</div>` : `<div class="ak-a">${esc(akPlain(r.answer))}</div>${cut}`, link };
+  }
+  function akEntry(g, unreadList) {
+    const first = g.rows[0], all = first.to_all, unread = g.rows.some((r) => r.unread), working = g.rows.some((r) => r.state === "working"), open = ak.open === g.key;
+    const who = all ? `to all · ${g.rows.filter((r) => r.state === "answered").length} of ${g.rows.length} answered` : first.name;
+    const state = all ? "" : first.state === "working" ? "working…" : first.state === "no_answer" ? "no answer" : first.answer_kind === "selector" && unread ? "asks you" : "";
+    const when = unreadList && akDay(first.t) !== "Today" ? `${plDay(first.t)} ${plHm(first.t)}` : plHm(first.t);
+    let body = "";
+    if (open) {
+      const parts = g.rows.map((r) => akAnswer(r, all));
+      const more = `<button type="button" data-ak-more aria-pressed="${ak.more}">${ak.more ? "Less" : "More"}</button>`;
+      body = `<div class="ak-b">` + (all ? parts.map((p) => p.who + p.text + (p.link ? `<div class="ak-btns">${p.link}</div>` : "")).join("") + `<div class="ak-btns">${more}</div>`
+        : parts[0].text + `<div class="ak-btns">${more}${parts[0].link}</div>`) + `</div>`;
+    }
+    return `<div class="ak-r${unread || working ? "" : " seen"}${open ? " open" : ""}${open && ak.more ? " more" : ""}" data-ak="${esc(g.key)}">`
+      + `<button type="button" class="ak-h" data-ak-open="${esc(g.key)}" aria-expanded="${open}"><i class="ak-dot${unread ? " on" : ""}"></i><span class="ak-q">${esc(akPlain(first.question))}</span>`
+      + `<span class="ak-m"><span class="ak-s">${esc(who)}</span>${first.via === "voice" ? "<span>· voice</span>" : ""}${state ? `<span>· ${state}</span>` : ""}<span class="ak-t">${esc(when)}</span></span></button>${body}</div>`;
+  }
+  function akList() {
+    const d = ak.d, note = (t) => `<p class="ak-note">${esc(t)}</p>`;
+    let html = ak.err ? note(ak.err) : "";
+    if (!d || !d.ready) return html || note("building the list…");
+    const bad = d.unreadable.length;
+    if (bad) html += note(`${bad} transcript${bad > 1 ? "s" : ""} could not be read: ${d.unreadable[0].cause}`);
+    if (!d.rows.length) return html + note(`Nothing asked in the last ${d.days} days.`);
+    const entries = akEntries(d.rows), top = entries.filter((g) => g.rows.some((r) => ak.pin.has(r.id)));
+    const group = (title, list, unreadList) => `<h2 class="ak-h2">${esc(title)}</h2><div class="ak-g">${list.map((g) => akEntry(g, unreadList)).join("")}</div>`;
+    if (top.length) html += group(`Unread · ${d.rows.filter((r) => r.unread).length}`, top, true);
+    const days = new Map();
+    for (const g of entries) if (!top.includes(g)) {
+      const k = akDay(g.rows[0].t);
+      if (!days.has(k)) days.set(k, []);
+      days.get(k).push(g);
+    }
+    for (const [k, list] of days) html += group(k, list, false);
+    return html + (d.more ? note(`Only the newest ${d.rows.length} are listed.`) : "");
+  }
+  function askedDraw() {
+    if (!akShown()) return;
+    const rows = ak.d && ak.d.ready ? ak.d.rows : null;
+    if (rows) {
+      const unread = rows.filter((r) => r.unread).length, working = rows.filter((r) => r.state === "working").length;
+      const head = `Asked<span class="ak-sum">${unread} unread${working ? ` · ${working} working` : ""}</span>`;
+      if ($("sh-title").innerHTML !== head) $("sh-title").innerHTML = head;
+    }
+    // hold the row at the top of the view where it is: a new question above it must not push the reading away
+    const top = shBody.getBoundingClientRect().top;
+    const at = shBody.scrollTop > 0 ? [...$("asked-body").querySelectorAll("[data-ak]")].find((e) => e.getBoundingClientRect().bottom > top) : null;
+    const key = at && at.dataset.ak, was = at && at.getBoundingClientRect().top;
+    setHTML("asked-body", akList());
+    const now = key && $("asked-body").querySelector(`[data-ak="${CSS.escape(key)}"]`);
+    if (now) { const by = now.getBoundingClientRect().top - was; if (Math.abs(by) > 1) shBody.scrollTop += by; }
+    // More is offered only where something is cut
+    const o = $("asked-body").querySelector(".ak-r.open"), b = o && o.querySelector("[data-ak-more]");
+    if (b && !ak.more) setHide(b, ![...o.querySelectorAll(".ak-a, .ak-q")].some((e) => e.scrollHeight > e.clientHeight + 1));
+  }
+  async function akSeen(rows) {
+    const unread = rows.filter((r) => r.unread);
+    if (!unread.length) return;
+    for (const r of unread) { r.unread = false; r.seen = true; }
+    askedDraw();
+    try {
+      const r = await fetch("/api/asked/seen", { method: "POST", headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body: JSON.stringify({ ids: unread.map((x) => x.id) }) });
+      if (!r.ok) throw new Error((await r.text()) || "HTTP " + r.status);
+    } catch (e) {
+      for (const r of unread) { r.unread = true; r.seen = false; }
+      toast("Not marked read: " + e.message);
+      askedDraw();
+    }
+  }
+  $("asked-body").addEventListener("click", (ev) => {
+    const h = ev.target.closest("[data-ak-open]");
+    if (h) {
+      const g = akEntries(ak.d.rows).find((x) => x.key === h.dataset.akOpen);
+      if (ak.open === g.key) { ak.open = null; askedDraw(); return; }
+      ak.open = g.key; ak.more = false;
+      askedDraw();
+      akSeen(g.rows);
+    } else if (ev.target.closest("[data-ak-more]")) { ak.more = !ak.more; askedDraw(); }
+  });
   // ---------- Waiting on you: `waiting`, the server's one list of what waits on the user (each record has a `kind`). The open selector questions have their own pill.
   // The kinds drawn by project and session, below the groups: correspondence items and the disk and VPN warnings.
   const W_LINES = new Set(["item", "disk", "vpn"]);
@@ -6525,6 +6699,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   }
   function renderAll(st) {
     wsColors.update(st);
+    askedPill(st);
     last = st;
     window.__lastStatus = st;
     try { window.dispatchEvent(new CustomEvent("status", { detail: st })); } catch (e) {}
