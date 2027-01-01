@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 LONG = "Windows Session Manager and workstation coordination of runs"   # 60 characters
+# the button's margin hangs 6 px into the card's padding, so a header that fits reads 6 px wider than its box
 BADGED, SHORT, MID = "Badged " + LONG[7:], "Quiet one", "Middling name of a session"
 WIDE_LABEL = "a made up project label"
 assert len(LONG) == len(BADGED) == 60
@@ -116,7 +117,14 @@ def walk(br, base, status, w, h, want, shots) -> None:
         pg.wait_for_timeout(500)
 
     def drag(x, y, dy):   # a finger moving up by dy: scrolls down
-        cdp.send("Input.synthesizeScrollGesture", {"x": x, "y": y, "yDistance": -dy, "gestureSourceType": "touch", "speed": 1200})
+        def touch(kind, at):   # real touch events: Input.synthesizeScrollGesture moves nothing in headless Chromium
+            cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [] if kind == "touchEnd" else [{"x": x, "y": at}]})
+        touch("touchStart", y)
+        for i in range(1, 11):
+            touch("touchMove", y - dy * i / 10)
+        pg.wait_for_timeout(200)
+        touch("touchMove", y - dy)   # the finger rests before it lifts: no fling running on under the next step
+        touch("touchEnd", 0)
         pg.wait_for_timeout(500)
 
     def close(how):
@@ -126,7 +134,7 @@ def walk(br, base, status, w, h, want, shots) -> None:
     for name in (LONG, BADGED, MID):
         open_panel(name)
         f = pg.evaluate(FITS)
-        want(f["panel"][0] <= f["pill"][0] and f["pill"][1] <= min(f["panel"][1], w) and f["over"] <= 0, f"{w}: {name[:6]}: the button is inside the panel, the header not wider than it: {f}")
+        want(f["panel"][0] <= f["pill"][0] and f["pill"][1] <= min(f["panel"][1], w) and f["over"] <= 6, f"{w}: {name[:6]}: the button is inside the panel, the header not wider than it: {f}")
         want(not f["cut"] and f["text"] == "Open in Claude" and f["name"] >= 30, f"{w}: {name[:6]}: the label is whole and the name still shows: {f}")
         want(not f["crowded"], f"{w}: {name[:6]}: the name is not cut while the project label still takes room: {f}")
         if name == LONG:
