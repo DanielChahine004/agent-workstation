@@ -793,7 +793,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     let reading = memcheck::reading(be, &jobs)?;
     let (bytes, sized, source) = memcheck::need_from(&probe, &jobs, memcheck::SizeRule::of(&ctx.cfg), reading.ceiling());
     let need = (bytes, sized);
-    let log_refused = || memlog::decision(&ctx.state, memlog::Limits::of(&ctx.cfg), be, &jobs, &reading, &probe, (bytes, source), None, memlog::Outcome::Refused, memlog::Via::Run, None);
+    let log_refused = || memlog::decision(&ctx.state, memlog::Limits::of(&ctx.cfg), be, &jobs, &reading, &probe, (bytes, source), None, memlog::Outcome::Refused, memlog::Via::Run, None, None);
     if let Some(never) = memcheck::never(&reading, &probe, &need) {
         log_refused();
         ctx.state.log_refusal("run", Some(project.as_str()), None, &never);

@@ -220,7 +220,7 @@ A fallback (a substitute for a step that could not be done) is named on stderr. 
 | `scratch_roots` | `JOB_SCRATCH_ROOTS` | none | Sessions' scratch folders. |
 | `sealed_rule` | `JOB_SEALED_RULE` | none | Which folders are sealed. |
 | `voice_call_url` | `JOB_VOICE_CALL_URL` | none | Says whether a voice call is live. |
-| `backfill` | `JOB_BACKFILL` | `true` | A short job may pass a waiting one. |
+| `backfill` | `JOB_BACKFILL` | `true` | A later job may pass a waiting one. |
 | `reserve_from_history` | `JOB_RESERVE_FROM_HISTORY` | `true` | A job is sized from its past runs. |
 | `mem_log_days` | `JOB_MEM_LOG_DAYS` | `30` | Days the memory log (`job mem-log`) keeps. |
 | `mem_log_mb` | `JOB_MEM_LOG_MB` | `5` | Most megabytes it holds. |
@@ -262,7 +262,7 @@ A held `--gpu` job of this PC marked `--auto-ok` (or released by `job hold-ok`) 
 
 Each job's record holds the bytes its processes read from and wrote to disk (`read_bytes`, `written_bytes`, with `io_source`): `job show ID` prints them and `job top` has a `WRITTEN` column. Where they cannot be measured (macOS, `--on`, the posix back-end), it says why.
 
-Jobs waiting for memory start first come, first served, with one exception (`backfill`, `JOB_BACKFILL`; default `true`): while the first of them cannot start, a later job that fits now and whose `--eta` ends before the first one's expected start (reckoned from the running jobs' etas, and never moved later once reckoned) starts ahead of it. Nothing passes while a job holding memory has no eta, is past it, is paused or cannot be read, and a `--gpu` job does not pass while the GPU is in use. `backfill = false` keeps strict order.
+Jobs waiting for memory start first come, first served, with one exception (`backfill`, `JOB_BACKFILL`; default `true`): while the first of them cannot start, a later job that fits now and whose `--eta` ends before the first one's expected start (reckoned from the running jobs' etas, and never moved later once reckoned) starts ahead of it. Where that start cannot be estimated (a job holding memory has no eta, is past it, is paused or cannot be read), any later job that fits now starts ahead of it, oldest first; after 20 minutes of this only a job with an `--eta` of 10 minutes or less does. The first job's waiting line says how many passed it, and `job mem-log` which jobs passed. A `--gpu` job does not pass while the GPU is in use. `backfill = false` keeps strict order.
 
 A job that has waited 2 minutes for memory or the GPU says why it stays on this PC and would not move to a cluster machine (`job ls`, `job show`, its card; looked at again every 5 minutes; nothing is moved yet): `[autoon]` `reasons = false` turns this off. A job moves only with `--fetch`, never with `--here`, `--check`, `--score`, `--review` or `--timing` or when it names a `sealed` folder; its commit must be in its upstream branch and its tracked files unchanged. Files that do not matter to runs are listed in `job.toml` at the root of the project's repository:
 ```

@@ -814,7 +814,7 @@ fn look(be: &dyn Backend, me: &JobRecord, need_v: &(Reservation, String), jobs: 
             Err(e.to_string())
         }
     };
-    let only = |verdict| Decision { verdict, reserve: None };
+    let only = |verdict| Decision { verdict, reserve: None, unestimated: None };
     if me.bool("force_mem") == Some(true) {
         return Ok((only(Verdict::Start { passed: None }), r));
     }
@@ -852,13 +852,35 @@ fn gpu_state(probe: &dyn GpuProbe, me: &JobRecord, jobs: &[JobRecord]) -> Option
     }
 }
 
-/// Keep the head's start on its record, unless an earlier one is there.
-fn reserve(state: &State, g: &DbGuard, reserve: &Option<(String, f64)>) -> Result<()> {
-    let Some((head, at)) = reserve else { return Ok(()) };
-    let Some(mut rec) = state.read_job_opt(head)? else { return Ok(()) };
-    if rec.is_live() && rec.f64("backfill_start").is_none_or(|kept| *at < kept) {
-        rec.set("backfill_start", *at);
+/// Change the record of the live job `id` where `change` says it has to; a job that is gone or ended is left.
+fn change_live(state: &State, g: &DbGuard, id: &str, change: impl FnOnce(&mut JobRecord) -> bool) -> Result<()> {
+    let Some(mut rec) = state.read_job_opt(id)? else { return Ok(()) };
+    if rec.is_live() && change(&mut rec) {
         state.write_job(g, &mut rec)?;
+    }
+    Ok(())
+}
+
+/// Keep on the head's record what this look found: its start, unless an earlier one is there, and since when it has had no
+/// estimate.
+fn note_head(state: &State, g: &DbGuard, d: &Decision) -> Result<()> {
+    if let Some((head, at)) = &d.reserve {
+        change_live(state, g, head, |rec| {
+            let earlier = rec.f64("backfill_start").is_none_or(|kept| *at < kept);
+            if earlier {
+                rec.set("backfill_start", *at);
+            }
+            earlier
+        })?;
+    }
+    if let Some(head) = &d.unestimated {
+        change_live(state, g, head, |rec| {
+            let first = !rec.contains(backfill::UNKNOWN_SINCE_KEY);
+            if first {
+                rec.set(backfill::UNKNOWN_SINCE_KEY, when::now());
+            }
+            first
+        })?;
     }
     Ok(())
 }
@@ -869,7 +891,7 @@ fn admit(state: &State, be: &dyn Backend, id: &str, need_v: &(Reservation, Strin
     let g = state.lock_db()?;
     let jobs = runner_jobs(state, None)?.jobs;
     let (decision, seen) = look(be, &state.read_job(id)?, need_v, &jobs, true, gpu, rule)?;
-    reserve(state, &g, &decision.reserve)?;
+    note_head(state, &g, &decision)?;
     if let Verdict::Start { passed } = &decision.verdict {
         let mut me = state.read_job(id)?;
         me.remove("mem_wait");
@@ -878,7 +900,14 @@ fn admit(state: &State, be: &dyn Backend, id: &str, need_v: &(Reservation, Strin
         me.set("mem_claim", need_v.0 .0);
         if let Some(p) = passed {
             me.set("backfill_past", p.id.clone());
-            me.set("backfill_note", backfill::passed_note(&p.name));
+            me.set("backfill_note", backfill::passed_note(p));
+            if !p.start_known {
+                change_live(state, &g, &p.id, |head| {
+                    // fallback: the first pass starts the count
+                    head.set(backfill::PASSED_BY_KEY, head.i64(backfill::PASSED_BY_KEY).unwrap_or(0) + 1);
+                    true
+                })?;
+            }
         }
         state.write_job(&g, &mut me)?;
     }
@@ -913,8 +942,8 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id
         let gpu = if use_backfill { gpu_state(probe, me, &jobs) } else { None };
         let (decision, mut seen) = look(be, me, &need_v, &jobs, use_backfill, gpu.as_deref(), rule)?;
         looks += 1;
-        if decision.reserve.is_some() {
-            reserve(state, &state.lock_db()?, &decision.reserve)?;
+        if decision.reserve.is_some() || decision.unestimated.is_some() {
+            note_head(state, &state.lock_db()?, &decision)?;
         }
         let mut verdict = decision.verdict;
         let mut fresh = None;
@@ -931,7 +960,11 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id
         if let Some(o) = outcome {
             let rechecks = (o == memlog::Outcome::Admitted).then_some(looks - 1);
             // fallback: without the backfill's second look, the line shows the jobs of this one
-            memlog::decision(state, limits, be, fresh.as_deref().unwrap_or(&jobs), &seen, me, (need_v.0, basis), Some(id), o, memlog::Via::Runner, rechecks);
+            let passed = match &verdict {
+                Verdict::Start { passed } => passed.as_ref(),
+                Verdict::Wait(_) => None,
+            };
+            memlog::decision(state, limits, be, fresh.as_deref().unwrap_or(&jobs), &seen, me, (need_v.0, basis), Some(id), o, memlog::Via::Runner, rechecks, passed);
         }
         let why = match verdict {
             Verdict::Start { .. } => break,

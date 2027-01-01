@@ -309,7 +309,7 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force: Force, asked: Asked) -> Res
                     let name = r.str("name").filter(|n| !n.is_empty()).unwrap_or_else(|| r.id());
                     why = format!("{name} (needed first): {why}");
                 }
-                memlog::decision(&ctx.state, memlog::Limits::of(&ctx.cfg), be, &jobs, &reading, r, (bytes, source), Some(r.id()), memlog::Outcome::Refused, memlog::Via::Start, None);
+                memlog::decision(&ctx.state, memlog::Limits::of(&ctx.cfg), be, &jobs, &reading, r, (bytes, source), Some(r.id()), memlog::Outcome::Refused, memlog::Via::Start, None, None);
                 ctx.state.log_refusal("start", r.str("project"), Some(r.id()), &why);
                 return Ok((
                     false,
