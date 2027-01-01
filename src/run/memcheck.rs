@@ -50,7 +50,7 @@ pub const HELD_PEAK_KEY: &str = "held_peak";
 pub struct StatedNeed(pub u64);
 
 /// What admission counts a waiting or just-started job at (record key [`MEM_RESERVE_KEY`]), sized by what past runs held.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Reservation(pub u64);
 
@@ -258,8 +258,10 @@ pub struct Reading {
     pub jobs_used: u64,
     /// Ids of the jobs whose command has started, has not ended and is not paused, sorted.
     pub running: Vec<String>,
-    /// Names (else ids) of the started jobs that are paused, in id order. Their memory is resident, so `jobs_used` counts it.
+    /// Names (else ids) of the started jobs that are paused, in id order. What they hold is part of `jobs_used`.
     pub paused: Vec<String>,
+    /// What those paused jobs hold.
+    pub paused_held: HeldBytes,
 }
 
 impl Reading {
@@ -279,20 +281,26 @@ fn started(j: &JobRecord) -> bool {
 /// What the runners of waiting jobs hold (about 0.1 GB each) does not count: counted, it would keep a job that needs the
 /// whole cap waiting with nothing running, and every job queued behind it.
 pub fn reading(be: &dyn Backend, jobs: &[JobRecord]) -> Result<Reading> {
-    let (avail, total) = platform::mem_avail_total()?;
+    let (avail, total) = (be.mem_avail()?, platform::mem_avail_total()?.1);
     let jobs_used = be.jobs_held()?.saturating_sub(waiting_held(be, jobs)?);
     let mut live: Vec<&JobRecord> = jobs.iter().filter(|j| j.is_live() && started(j)).collect();
     live.sort_by(|a, b| a.id().cmp(b.id()));
     let running = live.iter().filter(|j| j.state() != "paused").map(|j| j.id().to_string()).collect();
     // fallback: a job with no name is shown by its ID
     let paused = live.iter().filter(|j| j.state() == "paused").map(|j| j.str("name").filter(|n| !n.is_empty()).unwrap_or(j.id()).to_string()).collect();
-    Ok(Reading { avail, total, jobs_cap: be.jobs_cap()?, jobs_used, running, paused })
+    let paused_held = HeldBytes(held_by(be, live.iter().filter(|j| j.state() == "paused").copied())?);
+    Ok(Reading { avail, total, jobs_cap: be.jobs_cap()?, jobs_used, running, paused, paused_held })
 }
 
 /// Memory held by the live jobs whose command has not started. A cgroup that is gone holds nothing.
 fn waiting_held(be: &dyn Backend, jobs: &[JobRecord]) -> Result<u64> {
+    held_by(be, jobs.iter().filter(|j| j.is_live() && !started(j)))
+}
+
+/// Memory these jobs' cgroups hold together.
+fn held_by<'a>(be: &dyn Backend, jobs: impl Iterator<Item = &'a JobRecord>) -> Result<u64> {
     let mut tot = 0u64;
-    for j in jobs.iter().filter(|j| j.is_live() && !started(j)) {
+    for j in jobs {
         let Some(cg) = j.str("cgroup").filter(|c| !c.is_empty()) else { continue };
         match be.cgroup_held(cg) {
             Ok(n) => tot += n,
@@ -454,15 +462,17 @@ pub enum ReserveSource {
     Remote,
 }
 
-/// Which part of a job's reservation admission keeps free.
+/// Which part of a job's reservation admission keeps free (the part it does not hold yet counts as taken).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Window {
     /// All of it: the job is let past and has not started.
     Claim,
-    /// What it does not hold yet: started in the last [`RESERVE_S`].
+    /// What it does not hold yet, off the machine's free memory and the cap: started in the last [`RESERVE_S`].
     Young,
-    /// Nothing.
-    Aged,
+    /// What it does not hold yet, off the cap only: it has run longer than that.
+    Running,
+    /// Nothing: paused longer than that, so only what it holds counts.
+    Paused,
 }
 
 /// The figure admission has for another job.
@@ -480,8 +490,8 @@ impl Figure {
         match self.window {
             Window::Claim => self.reserved.0,
             // fallback: a job with no cgroup reading holds 0
-            Window::Young => self.reserved.0.saturating_sub(held.unwrap_or(0)),
-            Window::Aged => 0,
+            Window::Young | Window::Running => self.reserved.0.saturating_sub(held.unwrap_or(0)),
+            Window::Paused => 0,
         }
     }
 }
@@ -494,7 +504,7 @@ pub fn figure(j: &JobRecord, now: f64) -> Option<Figure> {
     if !matches!(j.state(), "running" | "paused") {
         return None;
     }
-    // fallback: a job with no start time counts as started at 0, so it is aged
+    // fallback: a job with no start time counts as started at 0, so it is not young
     let age_s = now - j.f64("started").unwrap_or(0.0);
     let set = |key: &str| j.f64(key).filter(|n| *n != 0.0).map(|n| n as u64);
     let (bytes, source) = if let Some(n) = set(MEM_RESERVE_KEY) {
@@ -508,20 +518,48 @@ pub fn figure(j: &JobRecord, now: f64) -> Option<Figure> {
         // fallback: a job with no past peak needs the default amount (documented)
         (if j.bool("gpu") == Some(true) { NEED_GPU_DEFAULT } else { NEED_DEFAULT }, ReserveSource::Default)
     };
-    Some(Figure { age_s, reserved: Reservation(bytes), source, window: if age_s > RESERVE_S { Window::Aged } else { Window::Young } })
+    let window = match (age_s > RESERVE_S, j.state()) {
+        (false, _) => Window::Young,
+        (true, "paused") => Window::Paused,
+        (true, _) => Window::Running,
+    };
+    Some(Figure { age_s, reserved: Reservation(bytes), source, window })
 }
 
-/// Memory kept for jobs started in the last `RESERVE_S`: each one's need less what its cgroup holds now (not below 0).
-/// `held_of` gives a cgroup's held memory; one that cannot be read counts as 0 held, which keeps its whole need reserved.
-pub fn promised(jobs: &[JobRecord], skip: &str, now: f64, held_of: &dyn Fn(&str) -> Option<u64>) -> u64 {
-    let mut tot = 0u64;
+/// Memory spoken for that no cgroup holds yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// For jobs that were just admitted or started: off the machine's free memory and the jobs cap.
+    pub young: Reservation,
+    /// The rest of the reservations of jobs that run longer: off the jobs cap, which every running job may fill.
+    pub aged: Reservation,
+}
+
+impl Kept {
+    /// With `more` for jobs about to start: off both limits.
+    pub fn plus(self, more: Reservation) -> Kept {
+        Kept { young: Reservation(self.young.0 + more.0), ..self }
+    }
+
+    /// Everything off the jobs cap.
+    pub fn of_cap(self) -> Reservation {
+        Reservation(self.young.0 + self.aged.0)
+    }
+}
+
+/// What is kept for every job but `skip`: each one's reservation less what its cgroup holds now (not below 0). So a running
+/// job counts at the larger of the two. `held_of` gives a cgroup's held memory; one that cannot be read counts as 0 held,
+/// which keeps its whole need reserved.
+pub fn kept(jobs: &[JobRecord], skip: &str, now: f64, held_of: &dyn Fn(&str) -> Option<u64>) -> Kept {
+    let mut k = Kept::default();
     for j in jobs.iter().filter(|j| j.id() != skip) {
         let Some(f) = figure(j, now) else { continue };
         // read only where it changes the sum
-        let held = if f.window == Window::Young { j.str("cgroup").and_then(held_of) } else { None };
-        tot += f.counted(held);
+        let held = if matches!(f.window, Window::Young | Window::Running) { j.str("cgroup").and_then(held_of) } else { None };
+        let sum = if f.window == Window::Running { &mut k.aged } else { &mut k.young };
+        sum.0 += f.counted(held);
     }
-    tot
+    k
 }
 
 /// `(when, bytes)` of a job let past the memory wait whose command has not started: all of it is kept for the job, as what
@@ -541,24 +579,30 @@ pub fn paused_in_run(j: &JobRecord) -> f64 {
 }
 
 /// Plain-words reason there is too little memory to start the job now, or None. Room is the smaller of free memory and what
-/// is left under the jobs cap, both less `kept` (what recently started jobs may still take). `force_mem` skips the check.
-pub fn problem(rec: &JobRecord, r: &Reading, need: &(Reservation, String), kept: u64) -> Option<String> {
+/// is left under the jobs cap, each less what is [`Kept`] from it. `force_mem` skips the check.
+pub fn problem(rec: &JobRecord, r: &Reading, need: &(Reservation, String), kept: Kept) -> Option<String> {
     if rec.bool("force_mem") == Some(true) || rec.str("on").is_some_and(|o| !o.is_empty()) {
         return None;
     }
     let (Reservation(n), how) = need;
     let mut bits = Vec::new();
-    if (r.avail as i128) - (kept as i128) < *n as i128 {
+    if (r.avail as i128) - (kept.young.0 as i128) < *n as i128 {
         bits.push(format!("free {}", gb(r.avail)));
     }
-    if r.jobs_cap > 0 && (r.jobs_cap as i128) - (r.jobs_used as i128) - (kept as i128) < *n as i128 {
+    if r.jobs_cap > 0 && (r.jobs_cap as i128) - (r.jobs_used as i128) - (kept.of_cap().0 as i128) < *n as i128 {
         bits.push(format!("jobs hold {} of their {} cap", gb(r.jobs_used), gb(r.jobs_cap)));
+        if r.paused_held.0 > 0 {
+            bits.push(format!("{} of it held by paused jobs", gb(r.paused_held.0)));
+        }
+        if kept.aged.0 > 0 {
+            bits.push(format!("{} reserved by running jobs and not held yet", gb(kept.aged.0)));
+        }
     }
     if bits.is_empty() {
         return None;
     }
-    if kept > 0 {
-        bits.push(format!("{} kept for jobs that just started", gb(kept)));
+    if kept.young.0 > 0 {
+        bits.push(format!("{} kept for jobs that just started", gb(kept.young.0)));
     }
     let mut held_by = if r.running.is_empty() { "no job is running".to_string() } else { format!("held by running {}", r.running.join(", ")) };
     if !r.paused.is_empty() {
@@ -619,7 +663,7 @@ fn look(be: &dyn Backend, me: &JobRecord, need_v: &(Reservation, String), jobs: 
         return Ok((d, r));
     }
     // fallback: an unreadable cgroup keeps its job's whole need reserved
-    if let Some(why) = problem(me, &r, need_v, promised(jobs, me.id(), now, &|cg| held_of(cg).ok())) {
+    if let Some(why) = problem(me, &r, need_v, kept(jobs, me.id(), now, &|cg| held_of(cg).ok())) {
         return Ok((only(Verdict::Wait(why)), r));
     }
     let d = only(match waiters_ahead(me, jobs).first() {
@@ -762,7 +806,7 @@ mod tests {
     }
 
     fn reading_of(avail: u64, used: u64, cap: u64) -> Reading {
-        Reading { avail, total: 64 << 30, jobs_cap: cap, jobs_used: used, running: vec![], paused: vec![] }
+        Reading { avail, total: 64 << 30, jobs_cap: cap, jobs_used: used, running: vec![], paused: vec![], paused_held: HeldBytes(0) }
     }
 
     #[test]
@@ -794,7 +838,7 @@ mod tests {
         let n = need(&rec, &[], SizeRule::Today, None);
         assert_eq!(n.0, Reservation(100 << 20));
         assert_eq!(never(&reading_of(1, 0, 12 << 30), &rec, &n), None);
-        assert_eq!(problem(&rec, &reading_of(0, 12 << 30, 12 << 30), &n, 0), None);
+        assert_eq!(problem(&rec, &reading_of(0, 12 << 30, 12 << 30), &n, Kept::default()), None);
         let local = j(r#"{"id":"b","state":"starting","cmd":"x","cwd":"/w","mem_limit":"999G"}"#);
         assert_eq!(need(&local, &[], SizeRule::Today, None).0, Reservation(999 << 30), "a local job is unchanged");
     }
@@ -807,7 +851,7 @@ mod tests {
             never(&r, &bare, &(Reservation(13 << 30), "--mem".into())).unwrap(),
             "this job needs 13.0 GB (--mem), so it can never fit under the 12.0 GB cap"
         );
-        let r = Reading { avail: 1, total: 8 << 30, jobs_cap: 0, jobs_used: 0, running: vec![], paused: vec![] };
+        let r = Reading { avail: 1, total: 8 << 30, jobs_cap: 0, jobs_used: 0, running: vec![], paused: vec![], paused_held: HeldBytes(0) };
         assert!(never(&r, &bare, &(Reservation(9 << 30), "x".into())).unwrap().contains("in the machine's 8.0 GB"));
         assert!(never(&reading_of(1, 0, 12 << 30), &bare, &(Reservation(12 << 30), "x".into())).is_none());
     }
@@ -816,24 +860,24 @@ mod tests {
     fn problem_uses_the_smaller_room_and_the_reserve() {
         let rec = j(r#"{"id":"b","state":"starting"}"#);
         let need2 = (Reservation(2u64 << 30), "default 2.0 GB; set --mem".to_string());
-        assert_eq!(problem(&rec, &reading_of(30 << 30, 1 << 30, 12 << 30), &need2, 0), None);
-        let w = problem(&rec, &reading_of(1 << 30, 1 << 30, 12 << 30), &need2, 0).unwrap();
+        assert_eq!(problem(&rec, &reading_of(30 << 30, 1 << 30, 12 << 30), &need2, Kept::default()), None);
+        let w = problem(&rec, &reading_of(1 << 30, 1 << 30, 12 << 30), &need2, Kept::default()).unwrap();
         assert_eq!(w, "too little memory: free 1.0 GB; this job needs 2.0 GB (default 2.0 GB; set --mem); no job is running");
-        let w = problem(&rec, &reading_of(30 << 30, 11 << 30, 12 << 30), &need2, 1 << 30).unwrap();
+        let w = problem(&rec, &reading_of(30 << 30, 11 << 30, 12 << 30), &need2, Kept::default().plus(Reservation(1 << 30))).unwrap();
         assert_eq!(
             w,
             "too little memory: jobs hold 11.0 GB of their 12.0 GB cap, 1.0 GB kept for jobs that just started; this job needs 2.0 GB (default 2.0 GB; set --mem); no job is running"
         );
         let forced = j(r#"{"id":"b","state":"starting","force_mem":true}"#);
-        assert_eq!(problem(&forced, &reading_of(0, 12 << 30, 12 << 30), &need2, 0), None);
+        assert_eq!(problem(&forced, &reading_of(0, 12 << 30, 12 << 30), &need2, Kept::default()), None);
     }
 
     #[test]
-    fn promised_reserves_the_unheld_part_of_recent_jobs() {
+    fn the_unheld_part_of_each_reservation_is_kept() {
         let now = 1000.0;
         let jobs = [
             j(r#"{"id":"a","state":"running","started":950.0,"mem_need":4000,"cgroup":"/a"}"#), // recent: 4000 - 1500
-            j(r#"{"id":"b","state":"running","started":100.0,"mem_need":4000,"cgroup":"/b"}"#), // old: ignored
+            j(r#"{"id":"b","state":"running","started":100.0,"mem_need":4000,"cgroup":"/b"}"#), // old: 4000 off the cap only
             j(r#"{"id":"c","state":"running","started":990.0,"mem_limit":"1K","cgroup":"/c"}"#), // 1024 - 9000 -> 0
             j(r#"{"id":"d","state":"running","started":990.0,"cgroup":"/gone"}"#),               // default 2 GB, unreadable held
             j(r#"{"id":"s","state":"running","started":990.0,"mem_need":777}"#),                  // skipped by id
@@ -843,9 +887,11 @@ mod tests {
             "/c" => Some(9000),
             _ => None,
         };
-        assert_eq!(promised(&jobs, "s", now, &held), 2500 + NEED_DEFAULT);
+        assert_eq!(kept(&jobs, "s", now, &held), Kept { young: Reservation(2500 + NEED_DEFAULT), aged: Reservation(4000) });
+        let paused = [j(r#"{"id":"p","state":"paused","started":100.0,"mem_need":4000,"cgroup":"/a"}"#)];
+        assert_eq!(kept(&paused, "", now, &held), Kept::default(), "a job paused for long counts what it holds, no more");
         let two = [j(r#"{"id":"e","state":"running","started":990.0,"mem_need":9000,"mem_reserve":4000,"cgroup":"/a"}"#)];
-        assert_eq!(promised(&two, "", now, &held), 2500, "its reservation, not its stated need");
+        assert_eq!(kept(&two, "", now, &held).young, Reservation(2500), "its reservation, not its stated need");
     }
 
     #[test]
@@ -925,10 +971,10 @@ mod tests {
         let need = (Reservation(2u64 << 30), "--mem".to_string());
         let r = reading(&be, &jobs).unwrap();
         assert_eq!(r.jobs_used, 11 << 30, "paused memory is resident: it still counts against the cap");
-        let w = problem(&rec, &Reading { avail: 30 << 30, ..r }, &need, 0).unwrap();
+        let w = problem(&rec, &Reading { avail: 30 << 30, ..r }, &need, Kept::default()).unwrap();
         assert!(w.ends_with("; held by running r; held by paused gate, p2"), "{w}");
         let r = reading(&be, &jobs[1..]).unwrap();
-        let w = problem(&rec, &Reading { avail: 30 << 30, ..r }, &need, 0).unwrap();
+        let w = problem(&rec, &Reading { avail: 30 << 30, ..r }, &need, Kept::default()).unwrap();
         assert!(w.ends_with("; no job is running; held by paused gate, p2"), "{w}");
     }
 
@@ -1019,7 +1065,7 @@ mod tests {
         let hist = [past(1, "done", "g", "/w", "fast.sh", 2 * GIB)];
         let me = asks("g", "/w", "fast.sh", "6.5G");
         assert_eq!(reservation_line(&me, &hist, SizeRule::History, None).unwrap(), "reserves 2.5 GB (1.25 x the largest of 1 past run); limit 6.5 GB");
-        let why = problem(&me, &reading_of(GIB, 0, 12 * GIB), &need(&me, &hist, SizeRule::History, None), 0).unwrap();
+        let why = problem(&me, &reading_of(GIB, 0, 12 * GIB), &need(&me, &hist, SizeRule::History, None), Kept::default()).unwrap();
         assert!(why.contains("this job needs 2.5 GB (1.25 x the largest of 1 past run)"), "{why}");
     }
 

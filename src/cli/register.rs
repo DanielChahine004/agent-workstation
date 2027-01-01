@@ -801,7 +801,7 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     if !hold && after.is_empty() && !(gpu && on_name.is_none()) && !force_mem && !queue {
         // a queued job (--after, --gpu, --queue) waits for memory instead
-        let kept = memcheck::promised(&jobs, "", when::now(), &|cg| crate::run::cgroup::held_or_gone(cg, be.cgroup_held(cg)));
+        let kept = memcheck::kept(&jobs, "", when::now(), &|cg| crate::run::cgroup::held_or_gone(cg, be.cgroup_held(cg)));
         if let Some(why) = memcheck::problem(&probe, &reading, &need, kept) {
             log_refused();
             ctx.state.log_refusal("run", Some(project.as_str()), None, &why);

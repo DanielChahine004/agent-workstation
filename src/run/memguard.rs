@@ -71,6 +71,10 @@ pub const SAY_EVERY_S: f64 = 60.0;
 pub const MAX_PAUSE_S: f64 = 900.0;
 /// A running job whose memory cannot be read keeps its last reading for this many polls.
 pub const UNREAD_POLLS: u32 = 5;
+/// A swap-out of a frozen job that moves less than this share of what it held counts as failed.
+pub const RECLAIM_MIN_FRAC: f64 = 0.5;
+/// Record key of the [`HeldBytes`] moved to swap while the job is paused; it comes back after the thaw.
+pub const MEM_SWAPPED_KEY: &str = "mem_swapped";
 
 pub struct Guard {
     /// Job id -> `(t, bytes)` of the last [`GAP_S`] seconds and one sample before.
@@ -251,6 +255,7 @@ impl Guard {
                     })?;
                     log_line(&mut out, j, &format!("paused by the memory guard: {reason}"));
                     out.push(format!("froze {}: {reason}", j.id()));
+                    swap_out(state, be, j, &mut out)?;
                 } else {
                     out.push(format!("memory guard: could not freeze {}: {msg}", j.id()));
                 }
@@ -330,7 +335,9 @@ impl Guard {
         // fallback: a paused job whose memory cannot be read counts as holding none, so its whole need must fit
         let held_of = |j: &JobRecord| j.str("cgroup").and_then(|c| be.cgroup_held(c).ok()).unwrap_or(0);
         let limit = cap - FLOOR_ROOM.min(cap / 20);
-        let fits = |j: &JobRecord| used + may_take(j, held_of(j)) <= limit;
+        // what a thaw may add: what was swapped out comes back, and it may grow on from there
+        let takes = |j: &JobRecord| swapped(j).0 + may_take(j, held_of(j) + swapped(j).0);
+        let fits = |j: &JobRecord| used + takes(j) <= limit;
         // what jobs just thawed may still take
         let coming: u64 = local.iter().filter(|j| self.in_fair_run(j, now)).map(|j| may_take(j, held_of(j))).sum();
         let exempt = local.iter().any(|j| self.in_fair_run(j, now));
@@ -355,7 +362,7 @@ impl Guard {
         let mut thawed = None;
         for j in order {
             let paused_for = now - auto_t(j).expect("filtered on auto_paused");
-            // `used` already includes the frozen job's memory
+            // `used` includes the frozen job's memory, less what was swapped out
             let why = if let Some(why) = &stalled {
                 // a stalled queue is worse than a tight one, and the job's memory is in the total already
                 let mut why = why.clone();
@@ -368,7 +375,7 @@ impl Guard {
                 why
             } else if tight || crowded || !fits(j) {
                 continue;
-            } else if used as f64 <= THAW_FRAC * cap as f64 {
+            } else if (used + swapped(j).0) as f64 <= THAW_FRAC * cap as f64 {
                 "memory freed".to_string()
             } else if paused_for >= MAX_PAUSE_S {
                 format!("paused {:.0} min, and it fits under the cap", paused_for / 60.0)
@@ -420,7 +427,7 @@ impl Guard {
                     let paused_for = now - auto_t(j).expect("filtered on auto_paused");
                     let mut note = format!("paused {:.0} min, {waiting_on}", (paused_for / 60.0).floor());
                     if paused_for >= MAX_PAUSE_S {
-                        let more = may_take(j, held_of(j));
+                        let more = takes(j);
                         let why = if tight {
                             format!("too near the hard floor ({holds}, {} free on the machine)", gb(avail))
                         } else if !fits(j) {
@@ -471,6 +478,53 @@ impl Guard {
             out.push(line);
         }
     }
+}
+
+/// What of a paused job's memory is in swap.
+fn swapped(j: &JobRecord) -> HeldBytes {
+    // fallback: a record with no figure had nothing swapped out
+    HeldBytes(j.f64(MEM_SWAPPED_KEY).map_or(0, |n| n as u64))
+}
+
+/// A freeze keeps the job's memory resident, so it frees nothing: move that to swap. Where the kernel cannot, or moves too
+/// little, the job stays frozen. It is not stopped and queued again: nothing says its command is safe to run twice.
+fn swap_out(state: &State, be: &dyn Backend, j: &JobRecord, out: &mut Vec<String>) -> Result<()> {
+    let cg = j.str("cgroup").expect("only jobs with a cgroup are frozen");
+    let failed = |out: &mut Vec<String>, why: String| {
+        fallback::used("memory reclaim of a frozen job", format!("{}: {why}", j.id()), "the job left frozen, holding its memory");
+        log_line(out, j, &format!("memory not freed by the pause ({why}); the job stays frozen and holds it"));
+    };
+    let before = match be.cgroup_held(cg) {
+        Ok(n) => n,
+        Err(e) => {
+            failed(out, e.to_string());
+            return Ok(());
+        }
+    };
+    let started = std::time::Instant::now();
+    let asked = be.reclaim(cg, HeldBytes(before));
+    let seconds = started.elapsed().as_secs_f64();
+    let freed = match be.cgroup_held(cg) {
+        Ok(after) => before.saturating_sub(after),
+        Err(e) => {
+            failed(out, e.to_string());
+            return Ok(());
+        }
+    };
+    if freed > 0 {
+        state.update_job(j.id(), |r| {
+            if r.state() == "paused" {
+                r.set(MEM_SWAPPED_KEY, freed);
+            }
+        })?;
+    }
+    let moved = format!("{} of {} moved to swap", gb(freed), gb(before));
+    match asked {
+        Err(e) => failed(out, format!("{moved}: {e}")),
+        Ok(()) if (freed as f64) < RECLAIM_MIN_FRAC * before as f64 => failed(out, format!("only {moved}")),
+        Ok(()) => log_line(out, j, &format!("{moved} in {seconds:.1} s")),
+    }
+    Ok(())
 }
 
 /// How often the guard has frozen this job, counted again from 0 after [`FREEZE_FORGET_S`] without a freeze.
@@ -691,7 +745,7 @@ mod tests {
         assert_eq!(r.get("auto_paused").unwrap()["reason"], "jobs memory at 9.5 of 10 GB");
         assert_eq!(r.get("auto_paused").unwrap()["slice_bytes"], 95 * GB / 10);
         let log = std::fs::read_to_string(f.st.log_path(B)).unwrap();
-        assert!(log.starts_with("\n### 20") && log.ends_with(" paused by the memory guard: jobs memory at 9.5 of 10 GB\n"), "{log:?}");
+        assert!(log.starts_with("\n### 20") && log.contains(" paused by the memory guard: jobs memory at 9.5 of 10 GB\n"), "{log:?}");
         // still full: no thaw; at 79 %: thaw after the gap
         f.be.active.lock().unwrap().insert(B.into());
         f.be.set_used(81 * GB / 10);
@@ -705,6 +759,54 @@ mod tests {
         assert_eq!(r.get("auto_resumed").unwrap()["after"], 12);
         assert_eq!(f.acts(), vec![format!("freeze:{B}"), format!("thaw:{B}")]);
         assert!(std::fs::read_to_string(f.st.log_path(B)).unwrap().ends_with(" resumed by the memory guard after 12s\n"));
+    }
+
+    /// B, growing, holds 3 GB and is frozen at 9.5 of 10 GB.
+    fn freeze_b(name: &str, leaves: Option<u64>) -> Fx {
+        let mut f = fx(name);
+        f.job(A, "running", 100.0);
+        f.job(B, "running", 200.0);
+        f.held(A, 4 * GB);
+        f.held(B, 2 * GB);
+        f.be.set_used(95 * GB / 10);
+        *f.be.reclaim_leaves.lock().unwrap() = leaves;
+        f.step(1000.0);
+        f.held(B, 3 * GB);
+        f.step(1010.0);
+        assert_eq!(f.rec(B).state(), "paused");
+        f
+    }
+
+    #[test]
+    fn a_freeze_is_followed_by_a_swap_out_of_what_the_job_holds() {
+        let mut f = freeze_b("mg-reclaim", Some(0));
+        let asked = f.be.reclaims.lock().unwrap().clone();
+        assert_eq!(asked, [(format!("/cg/{B}"), HeldBytes(3 * GB), vec![format!("freeze:{B}")])]);
+        assert_eq!(f.rec(B).f64(MEM_SWAPPED_KEY), Some((3 * GB) as f64));
+        assert!(std::fs::read_to_string(f.st.log_path(B)).unwrap().contains(" 3.0 GB of 3.0 GB moved to swap in "));
+        // 6.5 GB stay resident; the 3 GB come back at the thaw, and 9.5 is above 80 %
+        f.be.active.lock().unwrap().insert(B.into());
+        f.be.set_used(65 * GB / 10);
+        assert!(f.step(1021.0).is_empty(), "the swapped memory counts");
+        // 4.9 + 3 = 7.9 of 10
+        f.be.set_used(49 * GB / 10);
+        assert!(f.step(1022.0)[0].starts_with(&format!("thawed {B}")));
+        assert_eq!(f.rec(B).f64(MEM_SWAPPED_KEY), None);
+    }
+
+    #[test]
+    fn a_swap_out_that_is_refused_or_frees_little_is_counted_and_logged_and_the_job_stays_frozen() {
+        // refused; and one that leaves 2 of the 3 GB (a third moved, under half)
+        for (name, leaves, says) in [("mg-refused", None, "0.0 GB of 3.0 GB moved to swap: memory.swap.max is 0"), ("mg-little", Some(2 * GB), "only 1.0 GB of 3.0 GB moved to swap")] {
+            let before = crate::core::fallback::count();
+            let mut f = freeze_b(name, leaves);
+            assert!(crate::core::fallback::count() > before, "{name}");
+            let log = std::fs::read_to_string(f.st.log_path(B)).unwrap();
+            assert!(log.contains(&format!("memory not freed by the pause ({says}")), "{log}");
+            f.step(1011.0);
+            assert_eq!(f.rec(B).state(), "paused");
+            assert_eq!(f.acts(), [format!("freeze:{B}")], "never stopped or started again");
+        }
     }
 
     #[test]

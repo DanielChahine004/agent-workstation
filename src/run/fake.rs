@@ -2,6 +2,7 @@
 
 use super::backend::{Backend, JobStats, LaunchError, OomSnapshot};
 use super::gpu::GpuProbe;
+use super::memcheck::HeldBytes;
 use super::survivors::Survivor;
 use crate::core::record::JobRecord;
 use crate::core::{Error, Result};
@@ -33,6 +34,10 @@ pub struct Fake {
     pub oom: Mutex<std::collections::HashMap<String, String>>,
     /// `freeze:ID` and `thaw:ID`, in order.
     pub acts: Mutex<Vec<String>>,
+    /// None: `reclaim` is refused, as under a slice with no swap. Some: it leaves the cgroup holding this much.
+    pub reclaim_leaves: Mutex<Option<u64>>,
+    /// `(cgroup, bytes asked, acts done before)` of each `reclaim`.
+    pub reclaims: Mutex<Vec<(String, HeldBytes, Vec<String>)>>,
     /// Set: the jobs slice has no cgroup (`jobs_held_strict` fails).
     pub no_slice: std::sync::atomic::AtomicBool,
     /// The end-of-run cgroup readings `stats` gives (None: no reading).
@@ -51,7 +56,7 @@ pub struct Fake {
 
 impl Fake {
     pub fn new() -> Fake {
-        Fake { cap: 12 << 30, held: AtomicU64::new(0), avail: AtomicU64::new(64 << 30), cg_cpu: Default::default(), meanwhile: Default::default(), live: Mutex::new(Some(HashSet::new())), cgroup: "/fake.slice/job-test.service".into(), prefix: "job-".into(), launch_other: Default::default(), cg_held: Default::default(), unreadable: Default::default(), active: Default::default(), oom: Default::default(), acts: Default::default(), no_slice: Default::default(), stats: Default::default(), survivors: Default::default(), mem_max: Default::default(), set_mem_fails: Default::default(), mem_readback: Default::default(), note_fails: Default::default() }
+        Fake { cap: 12 << 30, held: AtomicU64::new(0), avail: AtomicU64::new(64 << 30), cg_cpu: Default::default(), meanwhile: Default::default(), live: Mutex::new(Some(HashSet::new())), cgroup: "/fake.slice/job-test.service".into(), prefix: "job-".into(), launch_other: Default::default(), cg_held: Default::default(), unreadable: Default::default(), active: Default::default(), oom: Default::default(), acts: Default::default(), no_slice: Default::default(), stats: Default::default(), survivors: Default::default(), mem_max: Default::default(), set_mem_fails: Default::default(), mem_readback: Default::default(), note_fails: Default::default(), reclaim_leaves: Default::default(), reclaims: Default::default() }
     }
 }
 
@@ -112,6 +117,16 @@ impl Backend for Fake {
     fn thaw(&self, id: &str) -> Result<()> {
         self.acts.lock().unwrap().push(format!("thaw:{id}"));
         Ok(())
+    }
+    fn reclaim(&self, cg: &str, bytes: HeldBytes) -> Result<()> {
+        self.reclaims.lock().unwrap().push((cg.to_string(), bytes, self.acts.lock().unwrap().clone()));
+        match *self.reclaim_leaves.lock().unwrap() {
+            Some(left) => {
+                self.cg_held.lock().unwrap().insert(cg.to_string(), left);
+                Ok(())
+            }
+            None => Err(Error::Other("memory.swap.max is 0".into())),
+        }
     }
     fn stats(&self, rec: &JobRecord) -> Option<JobStats> {
         if let Some(c) = self.cg_cpu.lock().unwrap().get(rec.id()) {

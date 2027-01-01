@@ -1,5 +1,6 @@
 //! The `Systemd` back-end: one transient user unit per job, started with `systemd-run --user`.
 
+use super::memcheck::HeldBytes;
 use super::backend::{Backend, JobStats, LaunchError, OomSnapshot, StartFailure};
 use super::proc;
 use super::survivors::{self, Survivor};
@@ -382,6 +383,12 @@ impl Backend for Systemd {
         } else {
             Err(Error::Other(o.stderr.trim().to_string()))
         }
+    }
+
+    fn reclaim(&self, cg: &str, bytes: HeldBytes) -> Result<()> {
+        let p = std::path::Path::new("/proc/swaps");
+        let swaps = std::fs::read_to_string(p).map_err(|e| Error::io("read", p, e))?;
+        cgroup::reclaim(std::path::Path::new(cgroup::ROOT), cg, bytes, &swaps)
     }
 
     fn stats(&self, rec: &JobRecord) -> Option<JobStats> {

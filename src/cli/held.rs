@@ -302,7 +302,7 @@ fn start_inner(ctx: &Ctx, id: &str, by: &str, force: Force, asked: Asked) -> Res
             }
             let (bytes, sized, source) = memcheck::need_from(r, &jobs, memcheck::SizeRule::of(&ctx.cfg), reading.ceiling());
             let need = (bytes, sized);
-            let kept = memcheck::promised(&jobs, r.id(), when::now(), &|cg| crate::run::cgroup::held_or_gone(cg, be.cgroup_held(cg))) + admitted;
+            let kept = memcheck::kept(&jobs, r.id(), when::now(), &|cg| crate::run::cgroup::held_or_gone(cg, be.cgroup_held(cg))).plus(memcheck::Reservation(admitted));
             if let Some(mut why) = memcheck::problem(r, &reading, &need, kept) {
                 if r.id() != id {
                     // fallback: a record with no name is shown by its ID, as Python

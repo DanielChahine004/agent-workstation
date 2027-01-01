@@ -195,7 +195,7 @@ fn tenth(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
-/// Every job but `skip` that runs, is paused, or was let past the wait, as `memcheck::promised` counts it. `held_of` gives a
+/// Every job but `skip` that runs, is paused, or was let past the wait, as `memcheck::kept` counts it. `held_of` gives a
 /// cgroup's held memory, None when it cannot be read.
 pub fn picture(jobs: &[JobRecord], skip: &str, now: f64, held_of: &dyn Fn(&str) -> Option<u64>) -> Vec<JobPicture> {
     let mut out: Vec<JobPicture> = jobs
@@ -514,7 +514,7 @@ mod tests {
             j(r#"{"id":"e","state":"done","started":5.0}"#),
         ];
         let me = j(r#"{"id":"me","state":"waiting","mem_limit":"6G","queue":true}"#);
-        let r = Reading { avail: 30 * G, total: 64 * G, jobs_cap: 12 * G, jobs_used: 4 * G, running: vec![], paused: vec![] };
+        let r = Reading { avail: 30 * G, total: 64 * G, jobs_cap: 12 * G, jobs_used: 4 * G, running: vec![], paused: vec![], paused_held: HeldBytes(0) };
         for (i, o) in [Outcome::Admitted, Outcome::Queued, Outcome::Refused].into_iter().enumerate() {
             decision(&st, Limits::default(), &be, &jobs, &r, &me, (Reservation(6 * G), ReserveSource::MemLimit), Some("me"), o, Via::Runner, None);
             assert_eq!(lines(&dir).len(), i + 1, "one line per decision");
@@ -526,7 +526,7 @@ mod tests {
         let seen: Vec<_> = d.jobs.iter().map(|p| (p.id.as_str(), p.held, p.reserved.0, p.reserve_source, p.counted.0)).collect();
         assert_eq!(seen, [
             ("a", Some(HeldBytes(G)), 4 * G, ReserveSource::History, 3 * G),
-            ("b", Some(HeldBytes(3 * G)), 5 * G, ReserveSource::MemLimit, 0),
+            ("b", Some(HeldBytes(3 * G)), 5 * G, ReserveSource::MemLimit, 2 * G),
             ("c", None, 2 * G, ReserveSource::Claim, 2 * G),
         ]);
         assert!((d.jobs[0].age_s - 30.0).abs() < 5.0 && (d.jobs[1].age_s - 600.0).abs() < 5.0);

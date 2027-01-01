@@ -1,7 +1,9 @@
 //! cgroup v2 readings (Linux): what a job's cgroup holds and has used.
 
+use super::memcheck::HeldBytes;
 use crate::core::{Error, Result};
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const ROOT: &str = "/sys/fs/cgroup";
@@ -160,6 +162,38 @@ pub fn held(d: &Path) -> Result<u64> {
     Ok(st.get("anon").copied().unwrap_or(0) + st.get("shmem").copied().unwrap_or(0))
 }
 
+/// Why the kernel cannot move the anonymous memory of the cgroup `rel` below `root` to swap, or None. `swaps`: the text of
+/// `/proc/swaps`. A `memory.swap.max` of 0 on the cgroup or on any above it forbids it.
+fn no_swap_for(root: &Path, rel: &str, swaps: &str) -> Result<Option<String>> {
+    if swaps.lines().skip(1).all(|l| l.trim().is_empty()) {
+        return Ok(Some("the machine has no swap".into()));
+    }
+    for d in root.join(rel.trim_start_matches('/')).ancestors().take_while(|d| *d != root) {
+        let p = d.join("memory.swap.max");
+        let max = std::fs::read_to_string(&p).map_err(|e| Error::io("read", &p, e))?;
+        if max.trim() == "0" {
+            return Ok(Some(format!("{} is 0", p.display())));
+        }
+    }
+    Ok(None)
+}
+
+/// Ask the kernel to reclaim `bytes` of the cgroup `rel` below `root`, which swaps anonymous memory out. The write returns
+/// once it is done. How much went is for the caller to read: the kernel answers "try again" also when it took nearly all.
+pub fn reclaim(root: &Path, rel: &str, bytes: HeldBytes, swaps: &str) -> Result<()> {
+    if let Some(why) = no_swap_for(root, rel, swaps)? {
+        return Err(Error::Other(why));
+    }
+    let p = root.join(rel.trim_start_matches('/')).join("memory.reclaim");
+    // not created when missing: a kernel without the file has no reclaim
+    let mut f = std::fs::OpenOptions::new().write(true).open(&p).map_err(|e| Error::io("open", &p, e))?;
+    match f.write(bytes.0.to_string().as_bytes()) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+        Err(e) => Err(Error::io("write", &p, e)),
+    }
+}
+
 /// The processes of the cgroup at `d` and of every cgroup below it, without `skip`. A cgroup below that has gone holds none;
 /// any other failure to read is an error.
 pub fn members(d: &Path, skip: i32) -> Result<Vec<i32>> {
@@ -265,6 +299,28 @@ pub fn oom_events(rel: &str) -> HashMap<PathBuf, u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reclaim_writes_the_amount_unless_swap_is_ruled_out_above() {
+        const SWAPS: &str = "Filename Type Size Used Priority\n/dev/sda partition 8 0 -2\n";
+        let root = crate::core::testutil::scratch("cg-reclaim");
+        let d = root.join("jobs.slice/job-a.service");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("memory.swap.max"), "max\n").unwrap();
+        std::fs::write(root.join("jobs.slice/memory.swap.max"), "max\n").unwrap();
+        let asked = |swaps| reclaim(&root, "/jobs.slice/job-a.service", HeldBytes(1500), swaps);
+        // no memory.reclaim: a kernel without it, and nothing is created
+        assert!(asked(SWAPS).unwrap_err().to_string().contains("memory.reclaim"));
+        assert!(!d.join("memory.reclaim").exists());
+        std::fs::write(d.join("memory.reclaim"), "").unwrap();
+        asked(SWAPS).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("memory.reclaim")).unwrap(), "1500");
+        assert!(asked("Filename Type Size Used Priority\n").unwrap_err().to_string().contains("no swap"));
+        // the unit may swap, the slice above may not
+        std::fs::write(root.join("jobs.slice/memory.swap.max"), "0\n").unwrap();
+        let e = asked(SWAPS).unwrap_err().to_string();
+        assert!(e.contains("jobs.slice/memory.swap.max is 0"), "{e}");
+    }
 
     #[test]
     fn cpu_pressure_totals() {

@@ -188,6 +188,7 @@ fn resume(state: &State, be: &dyn Backend, id: &str, guard_only: bool) -> Result
     }
     let before = rec.clone();
     rec.remove("auto_paused");
+    rec.remove(super::memguard::MEM_SWAPPED_KEY); // its pages come back as it runs
     // fallback: a record with no pause fields counts as running with 0 s paused, as Python
     let from = rec.remove("paused_from").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "running".into());
     // fallback: a record with no pause fields counts as running with 0 s paused, as Python

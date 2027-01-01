@@ -121,7 +121,7 @@ pub fn set_cap(state: &State, be: &dyn Backend, id: &JobId, cap: &MemCap, admiss
     // a job with no cap could already take anything: a first cap raises nothing
     if let Some(old) = old.filter(|old| admission == Admission::Checked && new > *old) {
         let probe = JobRecord::from_value(json!({"id": id, "state": "running"}))?;
-        let kept = memcheck::promised(&jobs, "", when::now(), &|c| cgroup::held_or_gone(c, be.cgroup_held(c)));
+        let kept = memcheck::kept(&jobs, "", when::now(), &|c| cgroup::held_or_gone(c, be.cgroup_held(c)));
         let need = (Reservation(new - old), format!("the raise of --mem from {old_text} to {}", cap.text));
         if let Some(why) = memcheck::problem(&probe, &reading, &need, kept) {
             return Ok(Outcome::Refused(Refusal::NoRoom(why)));
@@ -242,8 +242,8 @@ mod tests {
     fn admission_of_a_job_just_started_counts_the_new_cap() {
         let f = fx("memcap-promised", json!({"started": crate::core::when::now()}));
         f.set("2G", Admission::Checked).unwrap();
-        let kept = memcheck::promised(&[f.rec()], "", crate::core::when::now(), &|_| Some(200 * M));
-        assert_eq!(kept, 2 * G - 200 * M);
+        let kept = memcheck::kept(&[f.rec()], "", crate::core::when::now(), &|_| Some(200 * M));
+        assert_eq!(kept.young.0, 2 * G - 200 * M);
     }
 
     #[test]

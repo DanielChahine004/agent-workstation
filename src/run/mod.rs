@@ -13,6 +13,8 @@ pub mod diskwarn;
 pub mod env;
 #[cfg(test)]
 pub(crate) mod fake;
+#[cfg(test)]
+mod memadmit_tests;
 pub mod exec;
 pub mod gpu;
 pub mod gpuauto;

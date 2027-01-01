@@ -1,5 +1,6 @@
 //! The `Backend` trait: how a job's unit is started, found, stopped, frozen and read.
 
+use super::memcheck::HeldBytes;
 use super::survivors::Survivor;
 use crate::core::record::JobRecord;
 use crate::core::Result;
@@ -126,6 +127,10 @@ pub trait Backend {
     fn stop(&self, id: &str, grace: Duration) -> Result<()>;
     fn freeze(&self, id: &str) -> Result<()>;
     fn thaw(&self, id: &str) -> Result<()>;
+    /// Move the memory a frozen job's cgroup holds to swap. An error says why it cannot.
+    fn reclaim(&self, _cgroup: &str, _bytes: HeldBytes) -> Result<()> {
+        Err(crate::core::Error::Other(format!("the {} back-end has no memory reclaim", self.kind())))
+    }
     /// Readings of the job's cgroup; None when it is gone or the record has no cgroup.
     fn stats(&self, rec: &JobRecord) -> Option<JobStats>;
     /// Memory the jobs slice may hold. Unreadable is an error.
