@@ -108,14 +108,13 @@ fn commit_missing(dir: &Path, commit: &str) -> Res<Option<String>> {
         return Ok(Some("a commit is named by 7 to 40 hex digits".into()));
     }
     let key = (dir.to_path_buf(), commit.to_ascii_lowercase());
-    // a panic while the set is held leaves it whole: each entry is one finished insert
-    if FOUND_COMMITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&key) {
+    if FOUND_COMMITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&key) { // fallback: none: the set is whole after a panic, each entry being one finished insert
         return Ok(None);
     }
     let o = std::process::Command::new("git").arg("-C").arg(dir).args(["cat-file", "-e", &format!("{commit}^{{commit}}")]).env_remove("GIT_DIR").env_remove("GIT_COMMON_DIR").env("LC_ALL", "C").output()
         .map_err(|e| Fail::Msg(format!("job step: cannot run git to look for commit {commit}: {e}")))?;
     if o.status.success() {
-        FOUND_COMMITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key);
+        FOUND_COMMITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key); // fallback: none: the set is whole after a panic, each entry being one finished insert
         return Ok(None);
     }
     Ok(Some(String::from_utf8_lossy(&o.stderr).trim().to_string()))
