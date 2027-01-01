@@ -476,11 +476,19 @@ fn a_process_below_the_runner_finds_its_job_and_one_outside_finds_none() {
     let id = fx.start("sleep 300", json!({}));
     let r = fx.wait(&id, "running", |r| r.state() == "running");
     let runner: i32 = r.str("cgroup").unwrap().strip_prefix("posix:").unwrap().parse().unwrap();
-    // under load the runner can be "running" before its command has forked
-    wait_for("the command to start", 60, || !ptable::descendants(&ptable::snapshot().unwrap(), runner).is_empty());
-    let all = ptable::snapshot().unwrap();
-    let below = ptable::descendants(&all, runner);
-    assert!(!below.is_empty());
+    // the record says "running" before the command is spawned, and the runner's own `git` (the commit read) is below it until
+    // then: wait for the command itself and check the table it was seen in
+    let seen = std::cell::OnceCell::new();
+    wait_for("the command `sleep` below the runner", 60, || {
+        let all = ptable::snapshot().unwrap();
+        let below = ptable::descendants(&all, runner);
+        let up = below.iter().any(|p| ptable::name(*p).unwrap().as_deref() == Some("sleep"));
+        if up {
+            seen.set((all, below)).unwrap();
+        }
+        up
+    });
+    let (all, below) = seen.into_inner().unwrap();
     for pid in &below {
         assert_eq!(ptable::runner_of(&all, *pid).unwrap(), Some((runner, id.clone())), "pid {pid}");
     }
