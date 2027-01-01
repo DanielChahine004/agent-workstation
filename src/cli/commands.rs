@@ -1057,7 +1057,7 @@ pub fn cmd_mem_log(ctx: &Ctx, p: &Parsed) -> Res<i32> {
             Line::Decision(d) => {
                 let n = &d.newcomer;
                 println!(
-                    "{at}  {} {} by {}{}: asks --mem {}, reserves {} ({}{}){}",
+                    "{at}  {} {} by {}{}: asks --mem {}, reserves {} ({}{}){}{}",
                     word(&d.decision),
                     d.id.as_deref().unwrap_or("-"), // fallback: a refused `job run` made no job, so it has no ID
                     word(&d.via),
@@ -1066,7 +1066,9 @@ pub fn cmd_mem_log(ctx: &Ctx, p: &Parsed) -> Res<i32> {
                     gb(n.reserve.0),
                     word(&n.reserve_source),
                     n.reserve_runs.map(|r| format!(", runs: {}", r.0)).unwrap_or_default(), // fallback: only history counts runs
-                    if n.queued { ", --queue" } else { "" }
+                    if n.queued { ", --queue" } else { "" },
+                    // fallback: most admissions pass no one
+                    d.passed_head.as_ref().map(|h| format!(", passed {h}{}", if d.head_start_unknown { " (its start unknown)" } else { "" })).unwrap_or_default()
                 );
                 (Some(d.totals), &d.jobs)
             }
