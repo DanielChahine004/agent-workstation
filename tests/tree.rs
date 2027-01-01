@@ -580,6 +580,9 @@ fn the_tree_api_adds_each_steps_facts() {
     assert_eq!(serde_json::from_str::<Value>(&b).unwrap()["facts"]["jobs"], json!({"done": 1}));
 }
 
+/// Longer than the time the cache reads a just-changed file again.
+const PAST_SETTLE: std::time::Duration = std::time::Duration::from_millis(2100);
+
 /// Expected values: the records written here. No sampler runs in this test, so each route reads the records itself; a job that ended
 /// 1 s ago shows as ended in the tree and in the job news, and a request after no change parses no record.
 #[test]
@@ -597,6 +600,7 @@ fn the_tree_and_the_job_news_read_kept_records_and_show_a_job_that_just_ended() 
         serde_json::from_str::<Value>(&b).unwrap()
     };
     put(json!({"state": "running"}));
+    std::thread::sleep(PAST_SETTLE);
     assert!(a.latest().is_none(), "no sample yet");
     assert_eq!(get("/api/tree/demo")["steps"][1]["facts"]["jobs"], json!({"running": 1}));
     assert_eq!(get("/api/job-news?session=s1&since=0")["jobs"], json!([]));
@@ -611,7 +615,8 @@ fn the_tree_and_the_job_news_read_kept_records_and_show_a_job_that_just_ended() 
     assert_eq!(get("/api/tree/demo")["steps"][1]["facts"]["jobs"], json!({"done": 1}));
     let news = get("/api/job-news?session=s1&since=0");
     assert_eq!((news["jobs"][0]["id"].clone(), news["jobs"][0]["state"].clone()), (json!(DONE), json!("done")), "{news}");
-    assert_eq!(a.jobs.parses(), parses + 1);
+    // the one changed file, read by each of the two requests while it is young; no other
+    assert_eq!(a.jobs.parses(), parses + 2);
 }
 
 /// `job` in `dir` with the posix back-end, as the run tests use it.

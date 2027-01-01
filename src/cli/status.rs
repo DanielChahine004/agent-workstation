@@ -1143,6 +1143,7 @@ mod tests {
     fn a_second_sample_parses_no_unchanged_record() {
         let ctx = scratch_ctx("status_parses");
         let mut c = JobCache::new();
+        c.settle_at_once();
         for n in 0..20 {
             put(&ctx, &format!("0101-000000-{n:04x}"), json!({"state": "done", "submitted": 1000.0, "ended": 1001.0, "exit": 0}));
         }

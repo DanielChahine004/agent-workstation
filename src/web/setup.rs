@@ -352,6 +352,7 @@ mod tests {
         let cfg = crate::core::config::Config::parse(Some(&cfg), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
         let app = App::new(crate::cli::ctx::Ctx::with_config(cfg, dir.to_path_buf()));
         app.ctx.state.ensure_dirs().unwrap();
+        app.jobs.settle_at_once();
         let put = |id: &str, submitted: u32, by: &str| {
             let r = json!({"id": id, "state": "running", "submitted": submitted, "by": by, "cmd": installer_command()});
             std::fs::write(app.ctx.state.job_path(id), r.to_string()).unwrap();

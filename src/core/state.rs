@@ -14,6 +14,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static SHADOW: AtomicBool = AtomicBool::new(false);
 
@@ -335,17 +336,44 @@ impl FileLock {
     }
 }
 
-/// Identity of a record file, as Python's cache key: (inode, mtime ns, size). Every write is a rename, so a new inode.
-type FileKey = (u64, i64, u64);
+/// Identity of a record file. The change time is in it because a write in place can keep inode, size and (put back by `cp -p` and
+/// the like) modification time; nothing can set the change time back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileKey {
+    ino: u64,
+    mtime_ns: i64,
+    ctime_ns: i64,
+    size: u64,
+}
+
+/// A file changed less than this ago is read again at the next scan: two writes within one tick of the file system's clock can leave
+/// the same [`FileKey`] (the second temp file may get the freed inode). Two seconds covers file systems that keep whole seconds.
+const SETTLE: Duration = Duration::from_secs(2);
+
+/// A record as last read well. `settled`: the file had not changed for [`SETTLE`] when it was read, so the same key is the same text.
+#[derive(Debug)]
+struct Kept {
+    key: FileKey,
+    settled: bool,
+    rec: Arc<JobRecord>,
+}
 
 /// Cache of the job directory: a file is read again only when its identity changes. Keeps the parsed record, shared through an `Arc`.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct JobCache {
     dir: Option<PathBuf>,
-    files: HashMap<String, (FileKey, Arc<JobRecord>)>,
+    files: HashMap<String, Kept>,
     /// Consecutive scans in which a file that read well before failed to read; a file in this map is shown from its last good copy.
     failing: HashMap<String, u32>,
     parses: u64,
+    /// [`SETTLE`]; tests that count parses set it to zero.
+    settle: Duration,
+}
+
+impl Default for JobCache {
+    fn default() -> Self {
+        JobCache { dir: None, files: HashMap::new(), failing: HashMap::new(), parses: 0, settle: SETTLE }
+    }
 }
 
 /// Scans in a row that a once-good record may fail before the scan reports it: one is a record caught half-written, two is damage.
@@ -367,6 +395,12 @@ impl JobCache {
         Self::default()
     }
 
+    /// Keep what is read however young the file is, so a test can count parses without waiting [`SETTLE`].
+    #[cfg(test)]
+    pub(crate) fn settle_at_once(&mut self) {
+        self.settle = Duration::ZERO;
+    }
+
     /// How many record files were parsed so far (a file that fails to read counts each scan).
     pub fn parses(&self) -> u64 {
         self.parses
@@ -379,7 +413,8 @@ impl JobCache {
     }
 
     /// Scan `jobs/`. A missing folder is an empty list (a fresh state); any other failure is an error. A file unchanged since the
-    /// last scan costs one `stat`: its parsed record is shared, not parsed or copied again. A record read well before that fails to
+    /// last scan costs one `stat`: its parsed record is shared, not parsed or copied again (one changed less than [`SETTLE`] before
+    /// it was read is read again). A record read well before that fails to
     /// read now is listed from its last good copy ([`TORN_SCANS`]).
     pub fn scan_shared(&mut self, state: &State) -> Result<Scan<Arc<JobRecord>>> {
         self.walk(state, true)
@@ -407,7 +442,10 @@ impl JobCache {
             }
             Err(e) => return Err(Error::io("list", &dir, e)),
         };
-        let mut new: HashMap<String, (FileKey, Arc<JobRecord>)> = HashMap::with_capacity(self.files.len());
+        // taken before the first stat, so an age is never overstated
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| Error::Other(format!("the clock is before 1970: {e}")))?;
+        let settled_before = now.as_nanos() as i64 - self.settle.as_nanos() as i64;
+        let mut new: HashMap<String, Kept> = HashMap::with_capacity(self.files.len());
         let mut failing: HashMap<String, u32> = HashMap::new();
         let (mut jobs, mut bad) = (Vec::new(), Vec::new());
         for e in entries {
@@ -418,9 +456,9 @@ impl JobCache {
             }
             let read = || -> std::io::Result<(FileKey, Option<String>)> {
                 let md = e.metadata()?;
-                let key = (md.ino(), md.mtime() * 1_000_000_000 + md.mtime_nsec(), md.len());
+                let key = FileKey { ino: md.ino(), mtime_ns: md.mtime() * 1_000_000_000 + md.mtime_nsec(), ctime_ns: md.ctime() * 1_000_000_000 + md.ctime_nsec(), size: md.len() };
                 match self.files.get(&name) {
-                    Some((k, _)) if *k == key => Ok((key, None)),
+                    Some(k) if k.settled && k.key == key => Ok((key, None)),
                     _ => Ok((key, Some(fs::read_to_string(e.path())?))),
                 }
             };
@@ -428,35 +466,35 @@ impl JobCache {
             // every file that is not the unchanged one already held is a parse (or a failed try)
             self.parses += u64::from(!matches!(got, Ok((_, None))));
             let parsed = got.map_err(|e| e.to_string()).and_then(|(key, fresh)| match fresh {
-                Some(text) => JobRecord::parse(&text).map(|rec| (key, Arc::new(rec))).map_err(|e| e.to_string()),
-                None => Ok((key, Arc::clone(&self.files[&name].1))),
+                Some(text) => JobRecord::parse(&text).map(|rec| Kept { key, settled: key.ctime_ns <= settled_before, rec: Arc::new(rec) }).map_err(|e| e.to_string()),
+                None => Ok(Kept { key, settled: true, rec: Arc::clone(&self.files[&name].rec) }),
             });
             match parsed {
-                Ok((key, rec)) => {
-                    jobs.push(Arc::clone(&rec));
-                    new.insert(name, (key, rec));
+                Ok(kept) => {
+                    jobs.push(Arc::clone(&kept.rec));
+                    new.insert(name, kept);
                 }
                 Err(cause) => match self.files.get(&name) {
                     // A file caught half-written (or briefly unreadable): the last good copy stands in until the file reads again;
                     // its old identity stays in the cache, so the next scan reads the file afresh. A file that never read well, or
                     // that has failed TORN_SCANS scans in a row, counts as a bad record (the stale copy is still listed, and the
                     // cause says so).
-                    Some((old_key, old_rec)) if stand_in => {
+                    Some(old) if stand_in => {
                         crate::core::fallback::used("job record", format!("{name}: {cause}"), "its last good copy");
                         let n = self.failing.get(&name).copied().unwrap_or(0) + 1; // fallback: a file not failing before has failed no scan yet
                         failing.insert(name.clone(), n);
                         if n >= TORN_SCANS {
                             bad.push((name.clone(), format!("{cause} (failed {n} scans in a row; the job is shown from its last good copy)")));
                         }
-                        jobs.push(Arc::clone(old_rec));
-                        new.insert(name, (*old_key, Arc::clone(old_rec)));
+                        jobs.push(Arc::clone(&old.rec));
+                        new.insert(name, Kept { rec: Arc::clone(&old.rec), ..*old });
                     }
-                    Some((old_key, old_rec)) => {
+                    Some(old) => {
                         // not listed here; the copy and its count of failed scans are left as they were
                         if let Some(n) = self.failing.get(&name) {
                             failing.insert(name.clone(), *n);
                         }
-                        new.insert(name.clone(), (*old_key, Arc::clone(old_rec)));
+                        new.insert(name.clone(), Kept { rec: Arc::clone(&old.rec), ..*old });
                         bad.push((name, cause));
                     }
                     None => bad.push((name, cause)),
@@ -504,6 +542,12 @@ impl SharedJobs {
     /// The records on disk now: [`JobCache::scan_current`].
     pub fn current(&self, state: &State) -> Result<Scan<Arc<JobRecord>>> {
         self.lock().scan_current(state)
+    }
+
+    /// [`JobCache::settle_at_once`].
+    #[cfg(test)]
+    pub(crate) fn settle_at_once(&self) {
+        self.lock().settle_at_once();
     }
 
     /// [`JobCache::parses`].
@@ -561,6 +605,7 @@ mod tests {
         st.ensure_dirs().unwrap();
         let put = |id: &str, state: &str| write_atomic(&st.job_path(id), format!(r#"{{"id":"{id}","state":"{state}","submitted":1}}"#).as_bytes(), Mode::Default).unwrap();
         let jobs = SharedJobs::default();
+        jobs.settle_at_once();
         let seen = || jobs.current(&st).unwrap().jobs.iter().map(|j| format!("{} {}", j.id(), j.state())).collect::<std::collections::BTreeSet<_>>();
         let want = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
         put("a", "running");
@@ -575,6 +620,55 @@ mod tests {
         remove_file(&st.job_path("b")).unwrap();
         assert_eq!(seen(), want(&["a done"]));
         assert_eq!(jobs.parses(), 3);
+    }
+
+    // Expected values: the state written here. The rewrite is in place and puts the old mtime back, so only ctime tells it apart.
+    #[test]
+    fn shared_jobs_see_a_rewrite_that_keeps_inode_size_and_mtime() {
+        let st = State::new(scratch("shared-inplace"));
+        st.ensure_dirs().unwrap();
+        let path = st.job_path("a");
+        fs::write(&path, r#"{"id":"a","state":"running","submitted":1}"#).unwrap();
+        let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(Duration::from_millis(2100)); // past the re-read of young files: only the key can tell
+        let jobs = SharedJobs::default();
+        assert_eq!(jobs.current(&st).unwrap().jobs[0].state(), "running");
+        fs::write(&path, r#"{"id":"a","state":"queued_","submitted":1}"#).unwrap();
+        File::options().write(true).open(&path).unwrap().set_times(fs::FileTimes::new().set_modified(mtime)).unwrap();
+        assert_eq!(jobs.current(&st).unwrap().jobs[0].state(), "queued_");
+    }
+
+    // Expected values: one file written just now, so each of two scans reads it; 2.1 s later one more read settles it.
+    #[test]
+    fn shared_jobs_read_a_file_changed_just_now_again() {
+        let st = State::new(scratch("shared-young"));
+        st.ensure_dirs().unwrap();
+        fs::write(st.job_path("a"), r#"{"id":"a","state":"running","submitted":1}"#).unwrap();
+        let jobs = SharedJobs::default();
+        jobs.current(&st).unwrap();
+        jobs.current(&st).unwrap();
+        assert_eq!(jobs.parses(), 2);
+        std::thread::sleep(Duration::from_millis(2100));
+        for _ in 0..3 {
+            jobs.current(&st).unwrap();
+        }
+        assert_eq!(jobs.parses(), 3);
+    }
+
+    // Expected values: the 200 records written here.
+    #[test]
+    fn shared_jobs_give_each_of_several_callers_the_whole_list() {
+        let st = State::new(scratch("shared-threads"));
+        st.ensure_dirs().unwrap();
+        for i in 0..200 {
+            fs::write(st.job_path(&format!("j{i}")), format!(r#"{{"id":"j{i}","state":"running","submitted":{i}}}"#)).unwrap();
+        }
+        let jobs = SharedJobs::default();
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| assert_eq!(jobs.current(&st).unwrap().jobs.len(), 200));
+            }
+        });
     }
 
     // Expected values: `all_jobs` leaves a damaged record out and counts it; the status stands in the last good copy once.
@@ -600,6 +694,7 @@ mod tests {
         let st = State::new(scratch("cache_churn"));
         st.ensure_dirs().unwrap();
         let mut c = JobCache::new();
+        c.settle_at_once();
         let put = |id: &str, state: &str| write_atomic(&st.job_path(id), format!(r#"{{"id":"{id}","state":"{state}","submitted":1}}"#).as_bytes(), Mode::Default).unwrap();
         for round in 0..50 {
             put(&format!("new{round}"), "done");

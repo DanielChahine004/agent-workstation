@@ -157,7 +157,8 @@ impl App {
     /// Every job record, oldest first: the one way a route reads them all (tools/check_record_scans.py).
     ///
     /// Freshness: as on disk when the call is made. Each call lists the folder and stats every record, and reads again each file
-    /// whose inode, modification time or size changed (every writer renames, so a write is a new inode). No answer is older than
+    /// whose inode, modification time, change time or size changed, and each file changed less than 2 s before it was last read
+    /// (within that time a second write can leave all four the same). No answer is older than
     /// one read of all the files would give, by the sampler's period or otherwise: `/api/job-news`, `/api/tree/<p>`,
     /// `/api/setup` and `/api/commands` add 0 s of staleness. Before the sampler's first pass it reads the records itself. A file
     /// that cannot be read now is left out and named in `bad_files`.
