@@ -26,7 +26,7 @@ pub fn cmd_tell(ctx: &Ctx, p: &Parsed) -> Res<i32> {
     let t0 = Instant::now();
     let mut bad = vec![];
     for (name, (_, path)) in to.into_iter().zip(queued) {
-        match outcome(&path, wait.saturating_sub(t0.elapsed())).map_err(fail)? {
+        match outcome(&path, t0, wait).map_err(fail)? {
             Outcome::Sent(title) => println!("sent to {}", title.unwrap_or(name)), // fallback: the name asked for, if the server wrote no title
             Outcome::Failed(why) => bad.push(format!("job tell: not sent: {why}")),
             Outcome::Pending(line) => bad.push(line),

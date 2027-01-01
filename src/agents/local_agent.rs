@@ -351,7 +351,7 @@ fn run_tool(s: &mut Session, state: &Path, cwd: &Path, id: &str, name: &str, inp
             // this session's earlier messages that failed unheard go with whatever this call returns
             let earlier: String = tell::unheard(state, from).map_err(not_sent)?.iter().map(|l| format!("\nSendMessage: {l}")).collect();
             let done = tell::queue(state, from, to, text).map_err(not_sent).and_then(|(_, path)| {
-                match tell::outcome(&path, wait).map_err(|e| format!("SendMessage: {e}"))? {
+                match tell::outcome(&path, std::time::Instant::now(), wait).map_err(|e| format!("SendMessage: {e}"))? {
                     tell::Outcome::Sent(title) => Ok(format!("sent to {}", title.as_deref().unwrap_or(to))), // fallback: the name asked for, if the server wrote no title
                     tell::Outcome::Failed(why) => Err(not_sent(why)),
                     tell::Outcome::Pending(line) => Err(format!("SendMessage: not confirmed: {line}")),

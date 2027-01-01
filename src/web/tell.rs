@@ -147,9 +147,9 @@ pub enum Outcome {
     Pending(String),
 }
 
-/// Waits up to `wait` for the request at `path` to be sent or failed.
-pub fn outcome(path: &Path, wait: Duration) -> Result<Outcome, String> {
-    let t0 = Instant::now();
+/// Waits until `wait` after `since` for the request at `path` to be sent or failed. The two are passed apart so that the
+/// recipients of one call share one deadline, and each line still names the whole wait.
+pub fn outcome(path: &Path, since: Instant, wait: Duration) -> Result<Outcome, String> {
     loop {
         let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let r: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -162,7 +162,7 @@ pub fn outcome(path: &Path, wait: Duration) -> Result<Outcome, String> {
                 save(path, &heard)?;
                 return Ok(Outcome::Failed(why));
             }
-            state if t0.elapsed() >= wait => {
+            state if since.elapsed() >= wait => {
                 let s = wait.as_secs();
                 return Ok(Outcome::Pending(if state == Some("sending") {
                     format!("the delivery is still running after {s} s; its outcome will be written to {}", path.display())
