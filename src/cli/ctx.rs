@@ -146,6 +146,14 @@ impl Ctx {
     /// Exact id, else a unique id prefix or suffix (4 or more characters), else a `--name` (the most recent, unless several
     /// are live).
     pub fn find(&self, key: &str) -> Res<JobRecord> {
+        // A whole id names its own file: read that one, not every record (on 2 Jan 2027 `job wait ID` took 0.5 s to start
+        // and held 44 MB for as long as it waited, for reading 9,887 records to find one). A file that is missing, damaged or
+        // holds another id is left to the scan below, which answers as before.
+        // fallback: none: a file that cannot be read is found, or reported, by the scan of every record below
+        let own = if crate::core::record::is_job_id(key) { self.state.read_job_opt(key).ok().flatten() } else { None };
+        if let Some(j) = own.filter(|j| j.id() == key) {
+            return Ok(j);
+        }
         let jobs = self.jobs()?;
         if let Some(j) = jobs.iter().find(|j| j.id() == key) {
             return Ok(j.clone());
