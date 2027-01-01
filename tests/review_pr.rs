@@ -107,6 +107,7 @@ impl Fx {
     fn decide(&self, id: &str, mut body: Value) -> (u16, Value) {
         body["item"] = json!(id);
         body["hash"] = self.item(id)["hash"].clone();
+        body["head"] = self.view()["head"].clone();
         self.tap("decide", body)
     }
 
@@ -202,10 +203,10 @@ fn each_kind_takes_only_its_own_decisions() {
     }
     assert_eq!(f.decide("to-you", json!({"action": "no_reply"})).0, 200);
     assert_eq!(action(&f.item("to-you")), "no_reply");
-    let (code, v) = f.tap("decide", json!({"item": "nobody", "hash": "x", "action": "approve"}));
+    let (code, v) = f.tap("decide", json!({"item": "nobody", "hash": "x", "head": "2222222", "action": "approve"}));
     assert_eq!((code, v["why"].as_str().unwrap().contains("nobody")), (404, true), "{v}");
     // a decision on the item as it was, not as it is shown now, is refused
-    let (code, v) = f.tap("decide", json!({"item": "fix", "hash": "0000", "action": "approve"}));
+    let (code, v) = f.tap("decide", json!({"item": "fix", "hash": "0000", "head": "2222222", "action": "approve"}));
     assert_eq!(code, 409, "{v}");
     assert_eq!(action(&f.item("fix")), "undecided");
 }
@@ -314,7 +315,7 @@ fn a_file_with_an_unknown_field_kind_or_action_is_refused_by_name_with_the_reaso
         let row = &list["files"][0];
         assert_eq!((row["name"].as_str(), row["ok"].as_bool(), row["refused"].as_str()), (Some(NAME), Some(false), Some(why)), "{what}: {list}");
         // and nothing can be decided on it
-        let (code, _) = f.tap("decide", json!({"item": "fix", "hash": "x", "action": "approve"}));
+        let (code, _) = f.tap("decide", json!({"item": "fix", "hash": "x", "head": "2222222", "action": "approve"}));
         assert_eq!(code, 422, "{what}");
     }
     std::fs::write(f.dir.join("approvals").join(format!("{NAME}.review.json")), "{not json").unwrap();
@@ -361,7 +362,7 @@ fn a_decision_or_a_go_without_the_pages_token_is_refused() {
     f.write(&review());
     let hash = f.item("fix")["hash"].clone();
     let body = |tok: Option<String>| {
-        let mut b = json!({"item": "fix", "hash": hash, "action": "approve"});
+        let mut b = json!({"item": "fix", "hash": hash, "head": "2222222", "action": "approve"});
         if let Some(t) = tok {
             b["token"] = json!(t);
         }
@@ -436,7 +437,7 @@ fn the_go_is_refused_with_an_item_undecided_with_one_sent_back_for_an_example_an
     f.write_as(&format!("{named}.review.json"), &ex);
     for id in ["to-you", "fix", "note"] {
         let hash = f.view_of(&named).1["items"].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap()["hash"].clone();
-        let body = json!({"item": id, "hash": hash, "action": "approve", "text": "Fine.", "token": f.token()});
+        let body = json!({"item": id, "hash": hash, "head": "2222222", "action": "approve", "text": "Fine.", "token": f.token()});
         assert_eq!(f.http("POST", &format!("/api/review/{named}/decide"), &body, &[PAGE]).0, 200);
     }
     let v = f.view_of(&named).1;
@@ -508,7 +509,11 @@ fn the_go_records_what_was_shown_and_the_manager_writes_each_outcome_once() {
     let (code, r) = f.go();
     assert_eq!(code, 200, "{r}");
     assert_eq!((r["sent"]["state"].as_str(), r["past"].as_array().unwrap().len()), (Some("ready"), 1), "{r}");
-    for (n, link) in [("1", "https://example.org/commit/2222222"), ("2", "https://example.org/pr/12#r1"), ("3", "https://example.org/pr/12#r2")] {
+    // the push that was done is not done again: it keeps its outcome, and the new go starts at the reply that failed
+    assert_eq!(r["sent"]["actions"][0]["outcome"]["done"]["link"], "https://example.org/commit/2222222", "{r}");
+    let (code, _, err) = f.job(&["review", "outcome", NAME, "1", "done", "https://example.org/commit/2222222"]);
+    assert_eq!(code, 1, "{err}");
+    for (n, link) in [("2", "https://example.org/pr/12#r1"), ("3", "https://example.org/pr/12#r2")] {
         let (code, _, err) = f.job(&["review", "outcome", NAME, n, "done", link]);
         assert_eq!(code, 0, "{n}: {err}");
     }
@@ -521,31 +526,35 @@ fn the_go_records_what_was_shown_and_the_manager_writes_each_outcome_once() {
 
 #[test]
 fn the_go_is_void_after_an_item_edit_after_a_head_change_and_after_a_new_decision() {
-    let changes: Vec<(&str, Box<dyn Fn(&Fx)>)> = vec![
+    type Step = Box<dyn Fn(&Fx)>;
+    let file_back: fn() -> Step = || Box::new(|f| f.write(&review()));
+    let changes: Vec<(&str, Step, Step)> = vec![
         ("an item edit", Box::new(|f| {
             let mut r = review();
             r["items"][2]["text"] = json!("Another description.");
             f.write(&r);
-        })),
+        }), file_back()),
         ("a head change", Box::new(|f| {
             let mut r = review();
             r["head"] = json!("3333333");
             f.write(&r);
-        })),
+        }), file_back()),
         ("a base change", Box::new(|f| {
             let mut r = review();
             r["base"] = json!("0000000");
             f.write(&r);
-        })),
+        }), file_back()),
         ("another branch", Box::new(|f| {
             let mut r = review();
             r["branch"] = json!("me:other");
             f.write(&r);
-        })),
-        ("a new decision", Box::new(|f| assert_eq!(f.decide("fix", json!({"action": "approve", "text": "Other words."})).0, 200))),
-        ("an item sent back", Box::new(|f| assert_eq!(f.decide("note", json!({"action": "change", "note": "No."})).0, 200))),
+        }), file_back()),
+        ("a new decision", Box::new(|f| assert_eq!(f.decide("fix", json!({"action": "approve", "text": "Other words."})).0, 200)),
+         Box::new(|f| assert_eq!(f.decide("fix", json!({"action": "approve"})).0, 200))),
+        ("an item sent back", Box::new(|f| assert_eq!(f.decide("note", json!({"action": "change", "note": "No."})).0, 200)),
+         Box::new(|f| assert_eq!(f.decide("note", json!({"action": "approve"})).0, 200))),
     ];
-    for (i, (what, change)) in changes.into_iter().enumerate() {
+    for (i, (what, change, back)) in changes.into_iter().enumerate() {
         let f = fx(&format!("void{i}"));
         f.write(&review());
         f.decide_all();
@@ -558,10 +567,76 @@ fn the_go_is_void_after_an_item_edit_after_a_head_change_and_after_a_new_decisio
         let (code, _, err) = f.job(&["review", "go", NAME]);
         assert_eq!(code, 1, "{what}: the manager is told no");
         assert!(err.contains("void"), "{what}: {err}");
+        // putting everything back as it was does not bring the go back: the user goes again
+        back(&f);
+        let v = f.view();
+        assert_eq!((v["sent"]["state"].as_str(), v["go"]["allowed"].as_bool()), (Some("void"), Some(true)), "{what}: {v}");
+        assert_eq!(f.job(&["review", "go", NAME]).0, 1, "{what}: still no after the change is undone");
+        // a push the manager made before it saw the change is still written down, and it is told to stop
         let (code, _, err) = f.job(&["review", "outcome", NAME, "1", "done", "https://example.org/x"]);
-        assert_eq!(code, 1, "{what}: no outcome under a void go: {err}");
-        assert!(f.view()["sent"]["actions"][0]["outcome"].is_null(), "{what}");
+        assert_eq!(code, 0, "{what}: {err}");
+        assert!(err.contains("void"), "{what}: {err}");
+        assert_eq!(f.view()["sent"]["state"], "void", "{what}");
+        // and the go the user gives next does not push again
+        let (code, r) = f.go();
+        assert_eq!(code, 200, "{what}: {r}");
+        assert_eq!((r["sent"]["state"].as_str(), r["sent"]["actions"][0]["outcome"]["done"]["link"].as_str()), (Some("acting"), Some("https://example.org/x")), "{what}: {r}");
     }
+}
+
+#[test]
+fn a_decision_on_a_commit_the_page_did_not_show_is_refused() {
+    let f = fx("seen_head");
+    f.write(&review());
+    let hash = f.item("fix")["hash"].clone();
+    let mut r = review();
+    r["head"] = json!("3333333"); // the file moves on while the page still shows 2222222
+    f.write(&r);
+    let (code, v) = f.tap("decide", json!({"item": "fix", "hash": hash, "head": "2222222", "action": "approve"}));
+    assert_eq!(code, 409, "{v}");
+    assert!(v["why"].as_str().unwrap().contains("3333333"), "{v}");
+    assert!(f.item("fix")["decision"].is_null());
+    let (code, v) = f.tap("decide", json!({"item": "fix", "hash": hash, "action": "approve"}));
+    assert_eq!(code, 400, "the page says which commit it showed: {v}");
+}
+
+#[test]
+fn a_text_that_would_go_nowhere_or_say_nothing_is_not_sent() {
+    // a reply typed to an item that posts nothing
+    let f = fx("nowhere");
+    let mut r = review();
+    r["items"][0]["outside"] = json!([]);
+    f.write(&r);
+    let (code, v) = f.decide("to-you", json!({"action": "approve", "text": "My own words."}));
+    assert_eq!(code, 400, "{v}");
+    assert_eq!(f.decide("to-you", json!({"action": "no_reply"})).0, 200);
+    // a text of blanks posts nothing, footer included
+    assert_eq!(f.decide("fix", json!({"action": "approve", "text": "  \n "})).0, 200);
+    assert_eq!(f.decide("note", json!({"action": "approve"})).0, 200);
+    let v = f.view();
+    let acts: Vec<&str> = v["go"]["actions"].as_array().unwrap().iter().map(|a| a["action"].as_str().unwrap()).collect();
+    assert_eq!(acts, ["push", "edit_description"], "{v}");
+    // a new pull request: it is opened before anything is posted to it, and without its text nothing can be
+    let f = fx("nopr");
+    let mut r = review();
+    r.as_object_mut().unwrap().remove("pr");
+    r["items"][2]["outside"] = json!(["open_draft_pr"]);
+    f.write(&r);
+    f.decide_all();
+    let v = f.view();
+    let acts: Vec<&str> = v["go"]["actions"].as_array().unwrap().iter().map(|a| a["action"].as_str().unwrap()).collect();
+    assert_eq!(acts, ["push", "open_draft_pr", "post_reply", "post_reply"], "{v}");
+    assert_eq!(f.decide("note", json!({"action": "approve", "text": ""})).0, 200);
+    let v = f.view();
+    assert_eq!(v["go"]["allowed"], false, "{v}");
+    assert!(v["go"]["blocked"].to_string().contains("pull request"), "{v}");
+    // and a file opens it, or replaces the description, once
+    let mut two = r.clone();
+    two["items"][1]["outside"] = json!(["push", "open_draft_pr"]);
+    f.write(&two);
+    let (code, v) = f.view_of(NAME);
+    assert_eq!(code, 422, "{v}");
+    assert!(v["refused"].as_str().unwrap().contains("open_draft_pr"), "{v}");
 }
 
 #[test]

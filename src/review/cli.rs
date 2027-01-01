@@ -64,15 +64,24 @@ pub fn cmd_review(ctx: &Ctx, args: &[String]) -> Res<i32> {
         },
         ["outcome", name, n, "done", link] => {
             let n = n.parse::<usize>().map_err(|_| usage("N is the action's number in `job review go`"))?;
-            store.outcome(name, n, Outcome::Done { link: link.to_string(), t: when::now() }).map_err(fail)?;
+            let void = store.outcome(name, n, Outcome::Done { link: link.to_string(), t: when::now() }).map_err(fail)?;
             println!("action {n}: done");
+            stop_if_void(void);
         }
         ["outcome", name, n, "failed", reason @ ..] if !reason.is_empty() => {
             let n = n.parse::<usize>().map_err(|_| usage("N is the action's number in `job review go`"))?;
-            store.outcome(name, n, Outcome::Failed { reason: reason.join(" "), t: when::now() }).map_err(fail)?;
+            let void = store.outcome(name, n, Outcome::Failed { reason: reason.join(" "), t: when::now() }).map_err(fail)?;
             println!("action {n}: failed");
+            stop_if_void(void);
         }
         _ => return Err(usage("the arguments fit no form")),
     }
     Ok(0)
+}
+
+/// After an outcome is written: tell the agent when the go it acted under is void by now.
+fn stop_if_void(void: Option<String>) {
+    if let Some(why) = void {
+        eprintln!("job review: recorded, but the go is void now ({why}): act on nothing more under it");
+    }
 }
