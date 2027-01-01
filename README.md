@@ -55,7 +55,7 @@ job --help        # every command
 curl localhost:8765/api/routes   # every route the dashboard serves, as JSON
 ```
 
-`--step` is required: the id of the step in the project's research tree (`plan/tree.jsonl`, written with `job step`) that the run serves, or `none`. The tree is found from the run's folder upwards, else in the main git checkout. A `job run` made by a running job may leave out both: it takes that job's step. `--queue` waits for memory instead of being refused. `--eta` is required too.
+`--step` is required: the id of the step in the project's research tree (`plan/tree.jsonl`, written with `job step`) that the run serves, or `none`. The tree is found from the run's folder upwards, else in the main git checkout. A `job run` made by a running job may leave out both: it takes that job's step. `--queue` waits for memory, or for disk space above the disk floor, instead of being refused. `--eta` is required too.
 
 A `--check` job that exits non-zero reads `check-no` (the check said no). It reads `badsetup` (the check could not run) when it exits with `$JOB_SETUP_BROKEN_EXIT` (78), 126 or 127. A recognised check (pytest, ...) reads the same without the flag. `failed` means a fault; under `--on`, a refusal or a lost run on the machine exits 125 and reads `failed`. None of the three counts as done for `job wait` or `--after`. With `--check --expect-fail` (the check is meant to say no) a no ends `done`, "said no, as expected", and exit 0 ends `check-no`, "passed unexpectedly". `job ls` and the dashboard write `check-no` as "check said no" and `badsetup` as "setup broken".
 
@@ -244,7 +244,7 @@ When the dashboard is stopped or restarted (SIGTERM), it takes no new connection
 
 A cut-off question is neither listed nor answerable until the same `tool_use_id` posts it again; it then has its old id and hold.
 
-A job is refused, and a waiting one is not started, while a disk it would fill has less than `disk_floor` free (`JOB_DISK_FLOOR`; default `15G`; `0` turns it off): the disk of the job's folder, of the state folder and, under WSL, the Windows drive holding the WSL disk file. `--force-disk` lets one job through and is noted on it. A `job run --on` job is not held to it (only its log is written here); the machine's own limit is `min_free_gb`.
+A job is refused (with `job run --queue` it is registered and waits), and a waiting one is not started, while a disk it would fill has less than `disk_floor` free (`JOB_DISK_FLOOR`; default `15G`; `0` turns it off): the disk of the job's folder, of the state folder and, under WSL, the Windows drive holding the WSL disk file. `--force-disk` lets one job through and is noted on it. A `job run --on` job is not held to it (only its log is written here); the machine's own limit is `min_free_gb`.
 
 Under `disk_warn` free (`JOB_DISK_WARN`; default `55G`; `0` turns it off; must be above `disk_floor`) on the state folder's disk or the Windows drive holding the WSL disk file, the dashboard server raises one notice, which the push alerts send to the phone. It is raised again only after that disk has had more than the line plus 5 GB free, and it clears itself; nothing dismisses it.
 

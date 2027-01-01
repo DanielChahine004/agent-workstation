@@ -1,4 +1,5 @@
 //! The disk floor (`disk_floor`): a job is not accepted and not started while a disk it would fill has less than that free.
+//! `job run --queue` is accepted all the same, and its runner waits for room.
 //! The disks: the one holding the job's folder, the one holding the state folder and, under WSL, the Windows drive holding the
 //! WSL disk file, which every write inside WSL can grow.
 
