@@ -1,6 +1,6 @@
 /* Map tab: one live flow chart of everything on the machine.
    Projects -> Agents -> Helpers -> Jobs -> Machine. Every visual attribute carries exactly one meaning:
-     hue          = which project (stable slot per project, kept in localStorage); grey = not managed by us
+     hue          = which project (stable slot per project, kept in localStorage); grey = not ours (outside the manager, other users)
      amber / red  = needs you / failed (reserved; used for nothing else)
      shape        = kind of thing: rounded = Claude (agent, smaller = subagent), square = process (job / background task),
                     plain tag = project, gauge = machine resource
@@ -546,7 +546,7 @@
       [`<rect class="lg-b" x="1" y="3" width="30" height="12" rx="2.5"/><rect x="2" y="11.5" width="19" height="2.5" rx="1" style="fill:var(--s1)"/>`, "Bottom bar: progress"],
     ]],
     ["Colour", [
-      [`<circle cx="5" cy="9" r="3.6" style="fill:var(--s1)"/><circle cx="16" cy="9" r="3.6" style="fill:var(--s3)"/><circle cx="27" cy="9" r="3.6" style="fill:var(--s7)"/>`, "Colour: which active agent (a project with one wears its colour); idle agents are grey"],
+      [`<circle cx="5" cy="9" r="3.6" style="fill:var(--s1)"/><circle cx="16" cy="9" r="3.6" style="fill:var(--s3)"/><circle cx="27" cy="9" r="3.6" style="fill:var(--s7)"/>`, "Colour: which active agent (a project with one wears its colour); grey: not ours"],
       [`<rect x="1" y="3" width="30" height="12" rx="6" style="fill:color-mix(in srgb, var(--queue) 16%, var(--panel));stroke:var(--queue)" stroke-width="2"/>`, "Amber: needs you"],
       [`<rect x="1" y="3" width="30" height="12" rx="2.5" style="fill:var(--panel);stroke:var(--bad)" stroke-width="2"/><path d="M22 6.5l5 5M27 6.5l-5 5" style="stroke:var(--bad)" stroke-width="2" stroke-linecap="round" fill="none"/>`, "Red: failed"],
     ]],
@@ -790,7 +790,7 @@
     const ends = [];   // when each job should finish, for the next-hour strip under the gauges: { id, label, color, t seconds from now }
     const plOf = (j) => { const a = agentOf(j); return a && aproj.has(a.id) ? aproj.get(a.id) : (W.nameOf(j.project) || "Unknown"); };
     const srcOf = (j) => { const a = agentOf(j); return (a && anode.get(a.id)) || pnode.get(plOf(j)); };   // an owner hidden with the idle ones has no card: the job hangs from its project
-    const colorOf = (j) => srcOf(j).color;
+    const colorOf = (j) => W.job(j);
     // phone: an agent's running jobs of the same name (GPU or not alike) share one column of the running row
     const colKey = (j) => { const a = agentOf(j); return `${a ? a.id : "p:" + plOf(j)}|${norm(jn(j))}|${j.gpu ? 1 : 0}`; };
     const hasOut = Date.now() - outSeen < OUT_HOLD_S * 1000 && (!opt.phone || new Set(runJ.map(colKey)).size < slots);
@@ -2149,7 +2149,7 @@
   const spanC = (s) => { const m = Math.round(s / 60); return m < 1 ? "<1m" : m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? String(m % 60).padStart(2, "0") + "m" : ""}`; };
   const etaS = (s) => { let t = 0, ok = false; String(s || "").replace(/(\d+(?:\.\d+)?)\s*(d|h|m|s)/gi, (m, v, u) => { ok = true; t += parseFloat(v) * { d: 86400, h: 3600, m: 60, s: 1 }[u.toLowerCase()]; }); return ok ? t : null; };
   const leftOf = (j) => { if (j.progress && j.progress.left != null) return j.progress.left; const e = etaS(j.eta); return e != null && j.elapsed != null ? Math.max(0, e - j.elapsed) : null; };
-  const colOf = (j) => { const a = W.agentOf(j); return a ? W.project(W.projectOf(a)) : W.project(j.project); };   // the job's project colour
+  const colOf = (j) => W.job(j);
 
   const css = document.createElement("style");
   css.textContent = `
@@ -2288,7 +2288,7 @@
     const own = p.ours / runs.length;
     return own > 0.02 ? rib(fromX[k], fromY[k], px[i], py, Math.max(2.5, 22 * own / scale(p)), colOf(j)) : "";
   }).join("")).join("");
-  const barSegs = (nj, p) => (nj.run.length ? nj.run.map((j) => [colOf(j), p.ours / nj.run.length]) : [["cl-oth", p.ours]]).concat([["cl-oth", p.oth]]);
+  const barSegs = (nj, p) => (nj.run.length ? nj.run.map((j) => [colOf(j), p.ours / nj.run.length]) : [[W.OURS, p.ours]]).concat([["cl-oth", p.oth]]);   // ours with no job of ours there is still ours
 
   // a job's own tap target: opens that job's sheet, as a job on the PC's map does (the user, 18 Dec 2026)
   const jobG = (j, inner) => `<g class="cl-job" data-jid="${esc(j.id)}" tabindex="0" role="button" aria-label="${esc(j.label || j.name || j.id)}: open this job">${inner}</g>`;
@@ -2344,7 +2344,7 @@
       let rb = "", g = `<g class="cln" data-node="${n}" tabindex="0" role="button" aria-label="${esc(n)}: open this machine">`, hitAt = g.length;
       nj.queue.slice(0, SHOW).forEach((j, i) => {
         const yq = base - (i + 1) * 28;
-        g += jobG(j, `<rect class="cl-wait" x="${x}" y="${yq}" width="${cw}" height="24" rx="9"/>` + T(x + 8, yq + 16, `<tspan font-weight="800">${j.node_place || i + 1}</tspan>  ${esc(cut(nm(j), 11))}`, 10.5, 500, "cl-t"));
+        g += jobG(j, `<rect class="cl-wait" x="${x}" y="${yq}" width="${cw}" height="24" rx="9"/>` + `<rect x="${x + 4}" y="${yq + 5}" width="3" height="14" rx="1.5" fill="${colOf(j)}"/>` + T(x + 11, yq + 16, `<tspan font-weight="800">${j.node_place || i + 1}</tspan>  ${esc(cut(nm(j), 11))}`, 10.5, 500, "cl-t"));
       });
       if (nj.queue.length > SHOW) g += T(cx, base - SHOW * 28 - 6, `+${nj.queue.length - SHOW} more`, 10.5, 700, "cl-m", "middle");
       if (!nj.queue.length) g += T(cx, base - 10, "no queue", 10.5, 500, "cl-m", "middle");
@@ -2384,7 +2384,7 @@
       T(210, y + 34, esc(cut(q.slice(0, 3).map((j) => nm(j)).join(", ") + (lastEnd != null ? ` · done ~${hm(Date.now() + lastEnd * 1000)}` : ""), 30)), 10.5, 500, "cl-m") : T(210, y + 28, "no queue", 11, 500, "cl-m"));
     for (let i = 0; i < Math.min(q.length, 8); i++) { const r = Math.floor(i / 4), c = i % 4; s += `<circle cx="${344 + c * 8}" cy="${y + 12 + r * 9}" r="2.6" fill="${colOf(q[i])}" opacity=".8"/>`; }
     y += 58;
-    // job cards: ours in the project colour, then one grey card per other person
+    // job cards: ours in the job's colour, then one grey card per other person
     const cards = nj.run.map((j) => ({ ours: j })).concat(ox.map((o) => ({ o }))), shown = cards.slice(0, 6), more = cards.length - shown.length;
     const cx = [], cy = y;
     shown.forEach((c, i) => {

@@ -90,6 +90,7 @@
   --run: #266cc1; --queue: #844f00; --ok: #1c7c46; --bad: #c93636; --stop: #49515d; --idle: #dfe4ea;
   --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #6250d6; --s8: #e34948;
   --a0: oklch(0.56 0.17 255); --a1: oklch(0.56 0.15 150); --a2: oklch(0.56 0.19 335); --a3: oklch(0.62 0.12 195); --a4: oklch(0.50 0.18 295); --a5: oklch(0.48 0.09 55); --a6: oklch(0.74 0.11 0); --a7: oklch(0.60 0.13 115);
+  --ours: oklch(0.34 0.15 260);
   --f-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
   --f-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
   --f-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
@@ -101,6 +102,7 @@
   --run: #5d9eef; --queue: #e0a040; --ok: #4cbb7f; --bad: #ef6b6b; --stop: #a7b0bb; --idle: #29313b;
   --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #0ca30c; --s7: #9085e9; --s8: #e66767;
   --a0: oklch(0.70 0.17 255); --a1: oklch(0.70 0.15 150); --a2: oklch(0.70 0.19 335); --a3: oklch(0.76 0.12 195); --a4: oklch(0.64 0.18 295); --a5: oklch(0.62 0.09 55); --a6: oklch(0.86 0.11 0); --a7: oklch(0.74 0.13 115);
+  --ours: oklch(0.78 0.13 305);
   color-scheme: dark; } }
 :root[data-theme="dark"] {
   --bg: #0f1318; --panel: #171c23; --ink: #e8ecf1; --muted: #a7b0bb; --faint: #848d99; --line: #262d36; --soft: #1e252d;
@@ -108,6 +110,7 @@
   --run: #5d9eef; --queue: #e0a040; --ok: #4cbb7f; --bad: #ef6b6b; --stop: #a7b0bb; --idle: #29313b;
   --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #0ca30c; --s7: #9085e9; --s8: #e66767;
   --a0: oklch(0.70 0.17 255); --a1: oklch(0.70 0.15 150); --a2: oklch(0.70 0.19 335); --a3: oklch(0.76 0.12 195); --a4: oklch(0.64 0.18 295); --a5: oklch(0.62 0.09 55); --a6: oklch(0.86 0.11 0); --a7: oklch(0.74 0.13 115);
+  --ours: oklch(0.78 0.13 305);
   color-scheme: dark; }
 
 * { box-sizing: border-box; }
@@ -2561,15 +2564,18 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     return `var(${slotOf.get(proj)})`;
   };
   // Colours of the whole page, one model (the Map tab uses it too): hue = project (stable slot s1..s8, kept in localStorage
-  // "map-project-hues"; the slots nearest the alarm colours, amber s4 / red s8, are given out last), shade = which agent inside its
+  // "map-project-hues"; never amber s4 or red s8, which mean needs-you and failed), shade = which agent inside its
   // project (lightness steps toward ink / panel, so both themes stay readable). A job takes its agent's colour, or its project's
-  // base hue when no active agent owns it. Grey = outside the manager, or an idle agent (and a project with only those). Amber / red are never used here (needs-you / failed only).
+  // base hue when no active agent owns it. Grey means NOT OURS (outside the manager, other users' load) and nothing else: no session, project or
+  // job of ours is ever drawn in it or near it, idle ones included (tools/check_palette.py measures the palette). A job with no session and no
+  // project named is "ours, unnamed" (OURS). wsColors.job is the one colour of a job, everywhere. Amber / red are never used here (needs-you / failed only).
   // Call wsColors.update(status) once per snapshot; every other call is a cheap lookup.
   window.wsColors = (() => {
-    const HUE_KEY = "map-project-hues", HUE_ORDER = [1, 3, 7, 5, 6, 2, 4, 8], STALE_S = 86400, FAIL_KEEP_S = 3600;
+    const HUE_KEY = "map-project-hues", HUE_ORDER = [1, 3, 7, 5, 6, 2], STALE_S = 86400, FAIL_KEEP_S = 3600;
     const SH = [null, [58, "ink"], [60, "panel"], [38, "ink"], [40, "panel"], [26, "ink"]];
     const LIVE_ST = LIVE;
-    const GREY = "var(--faint)";
+    const GREY = "var(--faint)";   // not ours
+    const OURS = "var(--ours)";   // ours, with no session and no project to take a colour from
     const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
     const pl = (p) => { const s = String(p || "").split(/[\\/]/).pop().replace(/[_-]+/g, " ").trim(); return s ? s[0].toUpperCase() + s.slice(1) : ""; };
     const hash = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; };
@@ -2581,23 +2587,13 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       let changed = false;
       for (const k of keys) {
         present.add(k);
-        if (hueMap[k]) continue;
+        if (HUE_ORDER.includes(hueMap[k])) continue;   // none yet, or a stored amber / red: give it one
         const used = new Set(Object.values(hueMap));
         let slot = HUE_ORDER.find((s) => !used.has(s));
         if (!slot) {
-          const stale = Object.keys(hueMap).find((x) => !present.has(x));
-          if (stale) { slot = hueMap[stale]; delete hueMap[stale]; } else slot = HUE_ORDER[hash(k) % 8];
+          const stale = Object.keys(hueMap).find((x) => !present.has(x) && HUE_ORDER.includes(hueMap[x]));
+          if (stale) { slot = hueMap[stale]; delete hueMap[stale]; } else slot = HUE_ORDER[hash(k) % HUE_ORDER.length];
         }
-        hueMap[k] = slot; changed = true;
-      }
-      // keep amber (s4) and red (s8) for alarms: a project on the page holding one moves to a non-alarm slot that no
-      // project on the page uses (taking it from a project that is no longer shown, if need be)
-      for (const k of keys) {
-        if (hueMap[k] !== 4 && hueMap[k] !== 8) continue;
-        const live = new Set([...present].filter((x) => x !== k).map((x) => hueMap[x]));
-        const slot = HUE_ORDER.find((s) => s !== 4 && s !== 8 && !live.has(s));
-        if (!slot) continue;
-        for (const x of Object.keys(hueMap)) if (hueMap[x] === slot) delete hueMap[x];
         hueMap[k] = slot; changed = true;
       }
       if (changed) try { localStorage.setItem(HUE_KEY, JSON.stringify(hueMap)); } catch (e) { /* ignore */ }
@@ -2605,7 +2601,8 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     // Agents: 8 colours, --a0..--a7 (no amber / red), chosen for the active agents (the map's cards: working, waiting, needing you or
     // finished under 15 min ago). An agent keeps its colour while it stays active, reloads included. When it becomes active it keeps
     // its last colour if that is clearly different from every other active agent's, else it gets the free one furthest from theirs.
-    // Idle agents are grey and use up no colour (agMap only remembers their last one). Past 8 active agents, a repeat is patterned.
+    // An idle agent with a live job counts as active here and keeps its colour. One with none uses up no colour: it wears the last one it had
+    // (agMap remembers it), else its project's. Past 8 active agents, a repeat is patterned.
     const AG_KEY = "map-agent-hues2", ACT_TOG_KEY = "map-agent-active", AGN = 8, NEAR = 0.16;   // NEAR (OKLab): green/teal, green/olive, blue/purple and magenta/purple are closer
     const isOld = (a) => a.status === "idle" && !a.needs_you && !(a.waits_on && a.waits_on.length) && !a.waiting_bg && a.status_since >= 900;
     let agMap = {}, wasActive = new Set(), lab = null;
@@ -2621,10 +2618,10 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       }
       return lab[i] && lab[j] ? Math.hypot(...lab[i].map((v, k) => v - lab[j][k])) : 1;
     };
-    function assignAgents(all) {
+    function assignAgents(all, busy) {   // busy: ids of the agents that have a live job
       const used = new Set(), rep = new Set(), later = [];
       if (!all.length) return rep;   // nothing read yet: forget nothing
-      const active = all.filter((a) => !isOld(a));
+      const active = all.filter((a) => !isOld(a) || busy.has(a.id));
       const before = JSON.stringify(agMap);
       const slot = (a) => { const s = agMap[a.id]; return Number.isInteger(s) && s >= 0 && s < AGN ? s : null; };
       const give = (a, s) => { agMap[a.id] = s; if (used.has(s)) rep.add(a.id); used.add(s); };
@@ -2647,11 +2644,11 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       } catch (e) { /* ignore */ }
       return rep;
     }
-    let S = { agents: [], byId: new Map(), idAgent: new Map(), nameAgent: new Map(), proj: new Map(), shade: new Map(), rep: new Set(), st: null, solo: new Map(), quiet: new Set(), label: new Map(), labels: new Set() };
+    let S = { agents: [], byId: new Map(), idAgent: new Map(), nameAgent: new Map(), proj: new Map(), shade: new Map(), rep: new Set(), st: null, solo: new Map(), label: new Map(), labels: new Set() };
     // A project's one name, from its folder: the server's label (jobs and session cards carry it); a label stays as it is.
     const nameOf = (x) => S.label.get(x) || (S.labels.has(x) ? x : pl(x));
-    const project = (label) => { const l = nameOf(label) || "Unknown", k = l.toLowerCase(); if (k === "(other)") return GREY; if (S.quiet.has(k)) return GREY; if (S.solo.has(k)) return S.solo.get(k); if (!hueMap[k]) assign([k]); return `var(--s${hueMap[k]})`; };
-    const projectHue = (label) => { const k = (nameOf(label) || "Unknown").toLowerCase(); if (!hueMap[k]) assign([k]); return `var(--s${hueMap[k]})`; };   // its own colour, never an agent's
+    const project = (label) => { const l = nameOf(label) || "Unknown", k = l.toLowerCase(); if (k === "(other)") return GREY; if (S.solo.has(k)) return S.solo.get(k); if (!HUE_ORDER.includes(hueMap[k])) assign([k]); return `var(--s${hueMap[k]})`; };
+    const projectHue = (label) => { const k = (nameOf(label) || "Unknown").toLowerCase(); if (!HUE_ORDER.includes(hueMap[k])) assign([k]); return `var(--s${hueMap[k]})`; };   // its own colour, never an agent's
     const mixed = (base, i) => { const s = SH[i % SH.length]; return s ? `color-mix(in srgb, ${base} ${s[0]}%, var(--${s[1]}))` : base; };
     const agentOf = (j) => (j && (S.idAgent.get(j.id) || S.byId.get(j.session) || S.nameAgent.get(norm(j.by_now || j.by)))) || null;
     const projectOf = (a) => (a && S.proj.get(a.id)) || "Unknown";
@@ -2668,7 +2665,9 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       for (const j of st.jobs || []) if (j.project && j.project_label) label.set(j.project, j.project_label);
       for (const a of all) for (const p of [...(a.home || []), ...(a.rel || [])]) if (p.label && !label.has(p.name)) label.set(p.name, p.label);
       const labels = new Set([...label.values(), ...all.map((a) => a.project_label).filter(Boolean)]);
-      S = { agents: all, byId: new Map(all.map((a) => [a.id, a])), idAgent, nameAgent, proj: new Map(), shade: new Map(), rep: assignAgents(all), st, solo: new Map(), quiet: new Set(), label, labels };
+      S = { agents: all, byId: new Map(all.map((a) => [a.id, a])), idAgent, nameAgent, proj: new Map(), shade: new Map(), rep: new Set(), st, solo: new Map(), label, labels };
+      const working = new Set(jobs.filter((j) => LIVE_ST.has(j.state)).map((j) => agentOf(j)).filter(Boolean).map((a) => a.id));
+      S.rep = assignAgents(all, working);
       const ajob = new Map();
       for (const j of jobs) { const a = agentOf(j); if (a && !ajob.has(a.id)) ajob.set(a.id, j); }
       for (const a of all) {
@@ -2685,10 +2684,8 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       // a project with exactly one active agent wears that agent's colour (tag, lines, its jobs, its share of the gauges),
       // unless it repeats another agent's: a project has no pattern to tell them apart
       const per = new Map();
-      for (const a of fresh.filter((a) => !isOld(a))) { const k = S.proj.get(a.id).toLowerCase(); per.set(k, per.has(k) ? null : a); }
+      for (const a of fresh.filter((a) => !isOld(a) || working.has(a.id))) { const k = S.proj.get(a.id).toLowerCase(); per.set(k, per.has(k) ? null : a); }
       for (const [k, a] of per) if (a && agMap[a.id] != null && !S.rep.has(a.id)) S.solo.set(k, `var(--a${agMap[a.id]})`);
-      const busy = new Set(jobs.map((j) => (nameOf(j.project) || "Unknown").toLowerCase()));
-      for (const a of all) { const k = S.proj.get(a.id).toLowerCase(); if (isOld(a) && !per.has(k) && !busy.has(k)) S.quiet.add(k); }
       present = new Set();
       assign(labs.map((l) => l.toLowerCase()));
       for (const p of st.projects || []) { const k = (nameOf(p.project) || "Unknown").toLowerCase(); if (k !== "(other)") assign([k]); }
@@ -2699,13 +2696,14 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       }
     }
     const resolve = (x) => !x ? null : typeof x === "object" ? x : S.byId.get(x) || S.nameAgent.get(norm(x)) || null;
-    const agent = (x) => { const a = resolve(x); return a && isOld(a) ? GREY : a && agMap[a.id] != null ? `var(--a${agMap[a.id]})` : a ? mixed(projectHue(projectOf(a)), S.shade.get(a.id) || 0) : GREY; };
-    const job = (j) => { const a = agentOf(j); return a && !isOld(a) ? agent(a) : project(j && j.project); };
+    const agent = (x) => { const a = resolve(x); return !a ? OURS : agMap[a.id] != null ? `var(--a${agMap[a.id]})` : projectHue(projectOf(a)); };
+    // its session's colour; else its project's; else "ours, unnamed"
+    const job = (j) => { const a = agentOf(j); return a ? agent(a) : j && j.project && j.project !== "(other)" ? project(j.project) : OURS; };
     // true when this agent's colour repeats another agent's: add a pattern on top of it
     const alt = (x) => { const a = resolve(x); return !!a && S.rep.has(a.id); };
     const jobAlt = (j) => { const a = agentOf(j); return !!a && alt(a); };
-    const owner = (name) => name === "(outside)" ? GREY : S.quiet.has(nameOf(name).toLowerCase()) ? projectHue(name) : project(name);   // charts: grey there means outside
-    return { update, nameOf, project, projectHue, agent, job, owner, alt, jobAlt, agentOf, projectOf, resolve, mixed, isOld, GREY };
+    const owner = (name) => name === "(outside)" ? GREY : project(name);   // charts: grey there means outside
+    return { update, nameOf, project, agent, job, owner, alt, jobAlt, agentOf, projectOf, resolve, mixed, isOld, GREY, OURS };
   })();
   const jobColor = (j) => wsColors.job(j);
   const GB = 2 ** 30;
@@ -8752,9 +8750,8 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       ${withLog ? `<div class="afail"><b>${esc(exitWords(j))}</b>${(j.reason || j.fail_line) && (j.reason || j.fail_line) !== said ? `<span class="aline mono" title="${esc(j.hint || "")}">${esc(j.reason || j.fail_line)}</span>` : ""}</div>` : ""}
       <div class="ameta">${showAg ? `<span>${actDot(j)}${esc(j.by_now || j.by || "")}</span>` : ""}<span>${dur(j.elapsed)}</span><span>${esc(dayClock(j.ended, now))}</span>${withLog ? `<button type="button" class="linkbtn" data-openlog="${esc(j.id)}" data-title="${esc(nm + (bad ? " failed" : chk ? " check said no" : set ? " setup broken" : ""))}">Log</button>` : ""}${again}</div>${acted.has(j.id) && !acted.get(j.id).inSheet ? saidLine(j.id, acted.get(j.id)) : ""}</div>`;
   };
-  // Activity uses only the agents' map colours: grey for a job whose agent isn't known, no card colour when its agents differ
-  const actCol = (j) => { const a = wsColors.agentOf(j); return a ? wsColors.agent(a) : wsColors.GREY; };
-  const actDot = (j) => adot(actCol(j), wsColors.jobAlt(j));
+  // Activity draws a job in its colour (wsColors.job), and gives a card none when its jobs' colours differ
+  const actDot = (j) => adot(jobColor(j), wsColors.jobAlt(j));
   const actGroups = (items, sect) => {
     if (!items.length) return "";
     const now = (last && last.t) || Date.now() / 1000, by = new Map();
@@ -8764,11 +8761,11 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       const id = sect + ":" + g.k, open = actOpen.has(id), n = g.a.length;
       const ags = new Map();
       for (const it of g.a) if (it.j && (it.j.by_now || it.j.by) && !ags.has(it.j.by_now || it.j.by)) ags.set(it.j.by_now || it.j.by, it.j);
-      const agHTML = [...ags].slice(0, 2).map(([nmA, j]) => `<span class="agn" style="color:${actCol(j)}">${actDot(j)}${esc(nmA)}</span>`).join("") + (ags.size > 2 ? `<span class="agn">+${ags.size - 2}</span>` : "");
+      const agHTML = [...ags].slice(0, 2).map(([nmA, j]) => `<span class="agn" style="color:${jobColor(j)}">${actDot(j)}${esc(nmA)}</span>`).join("") + (ags.size > 2 ? `<span class="agn">+${ags.size - 2}</span>` : "");
       const nFail = g.a.filter((x) => x.j && failKind(x.j) === "broke").length, nChk = g.a.filter((x) => x.j && failKind(x.j) === "check").length, nSet = g.a.filter((x) => x.j && failKind(x.j) === "setup").length;
       const rows = (open ? g.a : g.a.slice(0, ACT_ROWS)).map((it) => actRow(it, now, ags.size > 1)).join("");
-      const cols = new Set([...ags.values()].map(actCol)), col = cols.size === 1 ? [...cols][0] : "";
-      return `<article class="agrp"${col && col !== wsColors.GREY ? ` style="--bc:${col}"` : ""}><header class="ahead"><span class="apname">${esc(g.k)}</span><span class="sp"></span>${nFail ? `<span class="astate bad">${nFail} failed</span>` : ""}${nChk ? `<span class="astate">${nChk} check said no</span>` : ""}${nSet ? `<span class="astate">${nSet} setup broken</span>` : ""}<span class="acnt">${n}</span>${agHTML ? `<span class="ahag">${agHTML}</span>` : ""}</header>${rows}${n > ACT_ROWS ? `<button type="button" class="amore" data-actmore="${esc(id)}" aria-expanded="${open}">${open ? "Show fewer" : `+${n - ACT_ROWS} more`}</button>` : ""}</article>`;
+      const cols = new Set([...ags.values()].map(jobColor)), col = cols.size === 1 ? [...cols][0] : "";
+      return `<article class="agrp"${col ? ` style="--bc:${col}"` : ""}><header class="ahead"><span class="apname">${esc(g.k)}</span><span class="sp"></span>${nFail ? `<span class="astate bad">${nFail} failed</span>` : ""}${nChk ? `<span class="astate">${nChk} check said no</span>` : ""}${nSet ? `<span class="astate">${nSet} setup broken</span>` : ""}<span class="acnt">${n}</span>${agHTML ? `<span class="ahag">${agHTML}</span>` : ""}</header>${rows}${n > ACT_ROWS ? `<button type="button" class="amore" data-actmore="${esc(id)}" aria-expanded="${open}">${open ? "Show fewer" : `+${n - ACT_ROWS} more`}</button>` : ""}</article>`;
     }).join("");
   };
   document.addEventListener("click", (ev) => {
