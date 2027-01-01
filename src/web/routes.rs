@@ -121,6 +121,7 @@ fn route_body_limit(path: &str) -> Option<usize> {
         "/api/cli-auth/code" => Some(CLI_AUTH_BODY_MAX),
         super::usecount::PATH => Some(super::usecount::BODY_MAX),
         super::probe::PATH => Some(super::probe::BODY_MAX),
+        p if super::asked::body_limit(p).is_some() => super::asked::body_limit(p),
         "/api/vpn/view/input" => Some(super::vpn_view::BODY_MAX),
         "/api/aside" | "/api/aside/back" => Some(super::docs::tree::ASIDE_BODY_MAX),
         "/api/setup/install" => Some(super::setup::BODY_MAX),
@@ -207,6 +208,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         "/api/repos" => Out::json(200, &app.repos.info(app)).header("Cache-Control", "no-cache"),
         "/api/disk-tree" => disk_tree(app, req),
         "/api/skills" => super::skills::get(app),
+        "/api/asked" => super::asked::get(app, req), // what the user asked each session and what it answered
         p if p.starts_with("/api/command-files/") => super::commands::files(app, &p["/api/command-files/".len()..]),
         p if p.starts_with("/api/command-output/") => super::commands::output(app, &p["/api/command-output/".len()..]),
         p if p.starts_with("/api/log/") => log(app, req),
@@ -502,6 +504,9 @@ fn act(app: &Arc<App>, req: &Req) -> Out {
     if let Some(o) = super::nudge::post(app, req, &path) {
         app.wake();
         return o;
+    }
+    if path == "/api/asked/seen" {
+        return super::asked::post(app, req);
     }
     if path == "/api/auto-held" {
         let r = auto_held_api(app, req);
