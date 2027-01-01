@@ -444,6 +444,13 @@ Config: `[loop] concerns = "~/concerns.md"` (needed to answer), `models = ["fabl
 
 </details>
 
+## Running the checks with pixi
+On linux-64, `pixi.toml` and `pixi.lock` give the Rust toolchain (with clippy), a C compiler, Python and git:
+```
+pixi run --locked cargo clippy --locked --all-targets -- -D warnings
+pixi run --locked cargo test --locked --no-fail-fast
+```
+
 ## Licence
 
 MIT: see `LICENSE`.

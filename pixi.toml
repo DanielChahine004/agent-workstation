@@ -1,0 +1,11 @@
+# The tools the Rust checks need (README, "Running the checks with pixi"); CI installs its own.
+[workspace]
+name = "agent-workstation"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+rust = "==1.100.1"   # ships cargo-clippy
+c-compiler = "*"     # rusqlite (bundled SQLite) and ring build C code
+python = "3.12.*"    # tools/*.py and the tests that run scripts
+git = "*"
