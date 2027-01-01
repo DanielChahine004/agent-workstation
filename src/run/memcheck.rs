@@ -453,24 +453,31 @@ pub fn need_from(rec: &JobRecord, jobs: &[JobRecord], rule: SizeRule, ceiling: O
     }
     let History { done, ended } = history(rec, jobs);
     let limit = mem_limit(rec);
-    // fallback: no like run has a peak, so there is no lower bound
-    let (floor, _) = sized_by(FallbackUse::Estimate, &ended, ceiling, |n| n.bytes, |n| n.unwrap_or(0));
-    // fallback: no --mem: nothing caps the bound
-    let floor = limit.map_or(floor, |l| floor.min(l));
-    let floored = |runs: usize| (Reservation(floor), format!("the largest peak of {}, however they ended", past_runs(runs)), history_basis(runs));
+    let base = need_before_floor(rec, jobs, done, limit, ceiling);
+    // The floor (the largest peak of any ended like run) only raises `base`, so the outcome compared is the reservation:
+    // a run without a held peak under `base` changes nothing and is no fallback used.
+    let (bytes, _) = sized_by(FallbackUse::Estimate, &ended, ceiling, |n| n.bytes, |n| {
+        // fallback: no like run has a peak, so there is no lower bound
+        let floor = n.unwrap_or(0);
+        // fallback: no --mem: nothing caps the bound
+        limit.map_or(floor, |l| floor.min(l)).max(base.0 .0)
+    });
+    if bytes > base.0 .0 {
+        return (Reservation(bytes), format!("the largest peak of {}, however they ended", past_runs(ended.len())), history_basis(ended.len()));
+    }
+    base
+}
+/// The reservation before the floor of `need_from`.
+fn need_before_floor(rec: &JobRecord, jobs: &[JobRecord], done: Option<DonePeak>, limit: Option<u64>, ceiling: Option<MemCeiling>) -> (Reservation, String, ReserveBasis) {
     let Some(DonePeak { held: HeldBytes(peak), runs: n, same_command }) = done else {
-        let older = need_without_history(rec, jobs, ceiling);
-        return if floor > older.0 .0 { floored(ended.len()) } else { older };
+        return need_without_history(rec, jobs, ceiling);
     };
     let want = margined(peak);
     let sized = estimate_of(MemNeed { bytes: peak, source: NeedSource::HeldPeak }, ceiling);
     // fallback: no --mem: only the machine caps the margin
     let bytes = limit.map_or(sized, |l| sized.min(l));
-    if let Some(l) = limit.filter(|l| bytes.max(floor) < *l && !(same_command && n >= HISTORY_LOWER_RUNS)) {
+    if let Some(l) = limit.filter(|l| bytes < *l && !(same_command && n >= HISTORY_LOWER_RUNS)) {
         return (Reservation(l), "--mem".into(), ReserveSource::MemLimit.into());
-    }
-    if floor > bytes {
-        return floored(ended.len());
     }
     let runs = past_runs(n);
     let how = if bytes == want {
@@ -1355,6 +1362,31 @@ mod tests {
         let bare = j(r#"{"id":"me","state":"starting","cmd":"g","cwd":"/w"}"#);
         let (counted, said) = fallbacks_of(|| assert_eq!(need(&bare, &hist, SizeRule::Today, None).0, Reservation(15 * GIB / 4)));
         assert_eq!((counted, said), (1, vec![]));
+    }
+
+    #[test]
+    fn a_floor_under_the_chosen_figure_says_no_fallback() {
+        // one run with only a 1 GB cgroup peak: the floor is under the figure taken without it, so it decides nothing
+        let mut short = past(1, "done", "g", "/w", "fast.sh", 0);
+        short.set("mem_peak", GIB);
+        let me = asks("g", "/w", "fast.sh", "6G");
+        let (counted, said) = fallbacks_of(|| assert_eq!(need(&me, std::slice::from_ref(&short), SizeRule::History, None).0, Reservation(6 * GIB)));
+        assert_eq!((counted, said), (1, vec![]), "under --mem");
+        // two done runs of the command that held 2 GB reserve 1.25 x 2 GB, above the 1 GB peak
+        let hist = [past(2, "done", "g", "/w", "fast.sh", 2 * GIB), past(3, "done", "g", "/w", "fast.sh", 2 * GIB), short];
+        let (counted, said) = fallbacks_of(|| assert_eq!(need(&me, &hist, SizeRule::History, None).0, Reservation(5 * GIB / 2)));
+        assert_eq!((counted, said), (1, vec![]), "under the history figure");
+    }
+
+    #[test]
+    fn a_floor_that_raises_the_figure_says_its_fallback() {
+        // 1.25 x 1 GB held, and a killed run whose only peak is the cgroup's 3 GB
+        let mut killed = past(3, "failed", "g", "/w", "fast.sh", 0);
+        killed.set("mem_peak", 3 * GIB);
+        let hist = [past(1, "done", "g", "/w", "fast.sh", GIB), past(2, "done", "g", "/w", "fast.sh", GIB), killed];
+        let (_, said) = fallbacks_of(|| assert_eq!(need(&asks("g", "/w", "fast.sh", "6G"), &hist, SizeRule::History, None).0, Reservation(3 * GIB)));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].ends_with("1 record has no held_peak; using mem_peak, which counts page cache"), "{said:?}");
     }
 
     #[test]
