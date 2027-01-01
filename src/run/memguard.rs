@@ -15,7 +15,7 @@
 //! thaw, never within [`GAP_S`] of a freeze: when the queue is stalled (no job here, or every one idle), the one with the
 //! smallest remaining need by admission's figure (so one that fits if any does), also when none fits (a numbered fallback
 //! on the thaw's line) and under the floor; otherwise only a
-//! job whose remaining need fits under the cap, with [`THAW_AVAIL`] free, and not while an earlier thaw's fair run could
+//! job whose remaining need fits under the cap beside what admission keeps for the jobs that are not paused, with [`THAW_AVAIL`] free, and not while an earlier thaw's fair run could
 //! still take the jobs over 80 %: at 80 % or less, the oldest; else one paused for [`MAX_PAUSE_S`] -> while jobs stay
 //! paused with no thaw, say each minute what they wait for.
 //!
@@ -25,7 +25,7 @@
 use super::backend::Backend;
 use super::control::{pause_job, py_round, resume_guard_paused};
 use super::memlog;
-use super::memcheck::{figure, held_peak, mem_limit, HeldBytes, StatedNeed, HELD_PEAK_KEY, HISTORY_MARGIN, MEM_NEED_KEY};
+use super::memcheck::{figure, held_peak, kept, mem_limit, HeldBytes, StatedNeed, HELD_PEAK_KEY, HISTORY_MARGIN, MEM_NEED_KEY};
 use super::oom::gb;
 use crate::cli::status::log_progress;
 use crate::core::exit_cause;
@@ -338,7 +338,11 @@ impl Guard {
         let limit = cap - FLOOR_ROOM.min(cap / 20);
         // what a thaw may add: what was swapped out comes back, and it may grow on from there
         let takes = |j: &JobRecord| swapped(j).0 + may_take(j, held_of(j) + swapped(j).0);
-        let fits = |j: &JobRecord| used + takes(j) <= limit;
+        // what admission keeps for the jobs that are not paused (claims too) beyond what they hold: a thaw leaves it to them
+        let unpaused: Vec<JobRecord> = jobs.iter().filter(|j| j.state() != "paused").cloned().collect();
+        // fallback: a cgroup that cannot be read keeps its job's whole figure
+        let promised = kept(&unpaused, "", now, &|cg| be.cgroup_held(cg).ok()).of_cap().0;
+        let fits = |j: &JobRecord| used + promised + takes(j) <= limit;
         // A stalled queue's thaw goes by the figure admission has (history's where there is one), not by `--mem`.
         let stalled_takes = |j: &JobRecord| {
             let reserved = figure(j, now).expect("a paused job has a figure").reserved;
@@ -440,7 +444,7 @@ impl Guard {
                         let why = if tight {
                             format!("too near the hard floor ({holds}, {} free on the machine)", gb(avail))
                         } else if !fits(j) {
-                            format!("{holds} and it may still take {}", gb(more))
+                            format!("{holds}, running jobs keep {} more and it may still take {}", gb(promised), gb(more))
                         } else {
                             "another job's thaw or freeze comes first".to_string()
                         };
@@ -1531,6 +1535,40 @@ mod tests {
         let got = stalled_2_jan("mg-2jan-all", &["0102-025643-5603", "0102-025644-2314", "0102-025619-3682", "0102-025549-1c93"]);
         assert!(got.len() == 1 && got[0].starts_with("thawed 0102-025643-5603 "), "{got:?}");
         assert!(!got[0].contains("does not fit"), "{got:?}");
+    }
+
+    /// R running (reserved 8, holds 2, peak `r_peak`), P paused (reserved and stated 6, holds 3) under a 12 GB cap: the
+    /// thaws of one poll. `others` holds beside them.
+    fn thaw_beside(name: &str, r_peak: u64, n_reserves: Option<u64>) -> Vec<String> {
+        let mut f = fx(name);
+        f.be.cap = 12 * GB;
+        f.job(R, "running", 100.0);
+        f.set(R, "mem_reserve", json!(8 * GB));
+        f.set(R, "held_peak", json!(r_peak));
+        f.held(R, 2 * GB);
+        f.paused(A, 100.0, 900.0);
+        f.set(A, "mem_reserve", json!(6 * GB));
+        f.set(A, "mem_need", json!(6 * GB));
+        f.set(A, "held_peak", json!(3 * GB));
+        f.held(A, 3 * GB);
+        if let Some(n) = n_reserves {
+            f.job(B, "running", 990.0);
+            f.set(B, "mem_reserve", json!(n));
+        }
+        f.be.set_used(5 * GB);
+        thawed(&f.step(1000.0))
+    }
+
+    #[test]
+    fn with_r_kept_at_3_and_n_at_1_the_paused_job_may_thaw() {
+        // used 5 + R 1 more + N 1 more + P 3 more = 10 <= 11.5
+        assert_eq!(thaw_beside("mg-reviewer", 2 * GB, Some(GB)), [A]);
+    }
+
+    #[test]
+    fn a_thaw_counts_what_running_jobs_are_kept_beyond_what_they_hold() {
+        // R has held 4: kept at 6, so 4 more than now; 5 + 4 + 3 = 12 > 11.5, though 5 + 3 fit
+        assert_eq!(thaw_beside("mg-kept", 4 * GB, None), Vec::<String>::new());
     }
 
     #[test]

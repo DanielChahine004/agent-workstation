@@ -35,6 +35,10 @@ pub const HISTORY_FLOOR: u64 = 256 << 20;
 pub const GENERIC_NAMES: [&str; 11] = ["run.sh", "t.sh", "timed.sh", "bash", "sh", "python", "python3", "for", "true", "test", "env"];
 /// A job started this recently may still grow: its need less what it holds is kept free for it.
 pub const RESERVE_S: f64 = 120.0;
+/// A job that runs longer than [`RESERVE_S`], or is paused that long, is kept at this times the most it has held so far in
+/// this run, never above its reservation. From the replay of the 31 Dec to 2 Jan records (scratchpad/memreplay, plan/handoff
+/// notes): kept at the whole reservation for life, jobs waited 16 to 91 min on average, against 8 to 18 under this.
+pub const PEAK_KEEP_FACTOR: f64 = 1.5;
 /// A job waiting for memory looks again this often.
 pub const WAIT_S: u64 = 5;
 
@@ -366,7 +370,14 @@ pub fn reading(be: &dyn Backend, jobs: &[JobRecord]) -> Result<Reading> {
     let running = live.iter().filter(|j| j.state() != "paused").map(|j| j.id().to_string()).collect();
     // fallback: a job with no name is shown by its ID
     let paused = live.iter().filter(|j| j.state() == "paused").map(|j| j.str("name").filter(|n| !n.is_empty()).unwrap_or(j.id()).to_string()).collect();
-    let paused_held = HeldBytes(held_by(be, live.iter().filter(|j| j.state() == "paused").copied())?);
+    // only words a waiting line, so a reading that fails leaves the phrase out and admission goes on
+    let paused_held = HeldBytes(match held_by(be, live.iter().filter(|j| j.state() == "paused").copied()) {
+        Ok(n) => n,
+        Err(e) => {
+            crate::core::fallback::used_once("paused_held", "memory held by paused jobs", e, "a waiting line without it");
+            0
+        }
+    });
     Ok(Reading { avail, total, jobs_cap: be.jobs_cap()?, jobs_used, running, paused, paused_held })
 }
 
@@ -577,10 +588,9 @@ pub enum Window {
     Claim,
     /// What it does not hold yet, off the machine's free memory and the cap: started in the last [`RESERVE_S`].
     Young,
-    /// What it does not hold yet, off the cap only: it has run longer than that.
-    Running,
-    /// Nothing: paused longer than that, so only what it holds counts.
-    Paused,
+    /// Running or paused longer than that: [`PEAK_KEEP_FACTOR`] x its peak, at most its reservation, less what it holds, off
+    /// the cap only. A pause gives the job's room to no one.
+    Aged,
 }
 
 /// The figure admission has for another job.
@@ -590,6 +600,8 @@ pub struct Figure {
     pub reserved: Reservation,
     pub source: ReserveSource,
     pub runs: Option<RunCount>,
+    /// The most the job has held in this run, which an [`Window::Aged`] figure is sized from; None: not used, or not recorded.
+    pub peak: Option<HeldBytes>,
     pub window: Window,
 }
 
@@ -599,8 +611,13 @@ impl Figure {
         match self.window {
             Window::Claim => self.reserved.0,
             // fallback: a job with no cgroup reading holds 0
-            Window::Young | Window::Running => self.reserved.0.saturating_sub(held.unwrap_or(0)),
-            Window::Paused => 0,
+            Window::Young => self.reserved.0.saturating_sub(held.unwrap_or(0)),
+            Window::Aged => {
+                // fallback: no peak recorded (said by `figure`), so the whole reservation is kept
+                let kept = self.peak.map_or(self.reserved.0, |HeldBytes(p)| self.reserved.0.min((p as f64 * PEAK_KEEP_FACTOR) as u64));
+                // fallback: a job with no cgroup reading holds 0
+                kept.saturating_sub(held.unwrap_or(0))
+            }
         }
     }
 }
@@ -608,7 +625,7 @@ impl Figure {
 /// The figure for a job that runs, is paused or was let past the wait; None for any other.
 pub fn figure(j: &JobRecord, now: f64) -> Option<Figure> {
     if let Some((at, n)) = claim(j, now) {
-        return Some(Figure { age_s: now - at, reserved: Reservation(n), source: ReserveSource::Claim, runs: None, window: Window::Claim });
+        return Some(Figure { age_s: now - at, reserved: Reservation(n), source: ReserveSource::Claim, runs: None, peak: None, window: Window::Claim });
     }
     if !matches!(j.state(), "running" | "paused") {
         return None;
@@ -627,13 +644,14 @@ pub fn figure(j: &JobRecord, now: f64) -> Option<Figure> {
         // fallback: a job with no past peak needs the default amount (documented)
         (if j.bool("gpu") == Some(true) { NEED_GPU_DEFAULT } else { NEED_DEFAULT }, ReserveSource::Default)
     };
-    let window = match (age_s > RESERVE_S, j.state()) {
-        (false, _) => Window::Young,
-        (true, "paused") => Window::Paused,
-        (true, _) => Window::Running,
-    };
-    let runs = (source == ReserveSource::History).then(|| set(MEM_RESERVE_RUNS_KEY).map(|n| RunCount(n as u32))).flatten();
-    Some(Figure { age_s, reserved: Reservation(bytes), source, runs, window })
+    let window = if age_s > RESERVE_S { Window::Aged } else { Window::Young };
+    // the peak the memory guard keeps on the record of a running job (held memory, as admission counts)
+    let peak = if window == Window::Aged { held_peak(j) } else { None };
+    if window == Window::Aged && peak.is_none() {
+        crate::core::fallback::used_once(j.id(), "peak held of a running job", "its record has no held_peak", "its whole reservation kept");
+    }
+    let runs = if source == ReserveSource::History { set(MEM_RESERVE_RUNS_KEY).map(|n| RunCount(n as u32)) } else { None };
+    Some(Figure { age_s, reserved: Reservation(bytes), source, runs, peak, window })
 }
 
 /// Memory spoken for that no cgroup holds yet.
@@ -641,7 +659,7 @@ pub fn figure(j: &JobRecord, now: f64) -> Option<Figure> {
 pub struct Kept {
     /// For jobs that were just admitted or started: off the machine's free memory and the jobs cap.
     pub young: Reservation,
-    /// The rest of the reservations of jobs that run longer: off the jobs cap, which every running job may fill.
+    /// What jobs that run or are paused longer may still take ([`Window::Aged`]): off the jobs cap.
     pub aged: Reservation,
 }
 
@@ -657,16 +675,16 @@ impl Kept {
     }
 }
 
-/// What is kept for every job but `skip`: each one's reservation less what its cgroup holds now (not below 0). So a running
-/// job counts at the larger of the two. `held_of` gives a cgroup's held memory; one that cannot be read counts as 0 held,
+/// What is kept for every job but `skip`: each one's [`Figure`] less what its cgroup holds now (not below 0). So a job counts
+/// at the larger of the two. `held_of` gives a cgroup's held memory; one that cannot be read counts as 0 held,
 /// which keeps its whole need reserved.
 pub fn kept(jobs: &[JobRecord], skip: &str, now: f64, held_of: &dyn Fn(&str) -> Option<u64>) -> Kept {
     let mut k = Kept::default();
     for j in jobs.iter().filter(|j| j.id() != skip) {
         let Some(f) = figure(j, now) else { continue };
         // read only where it changes the sum
-        let held = if matches!(f.window, Window::Young | Window::Running) { j.str("cgroup").and_then(held_of) } else { None };
-        let sum = if f.window == Window::Running { &mut k.aged } else { &mut k.young };
+        let held = if f.window == Window::Claim { None } else { j.str("cgroup").and_then(held_of) };
+        let sum = if f.window == Window::Aged { &mut k.aged } else { &mut k.young };
         sum.0 += f.counted(held);
     }
     k
@@ -705,7 +723,7 @@ pub fn problem(rec: &JobRecord, r: &Reading, need: &(Reservation, String), kept:
             bits.push(format!("{} of it held by paused jobs", gb(r.paused_held.0)));
         }
         if kept.aged.0 > 0 {
-            bits.push(format!("{} reserved by running jobs and not held yet", gb(kept.aged.0)));
+            bits.push(format!("{} reserved by running or paused jobs and not held yet", gb(kept.aged.0)));
         }
     }
     if bits.is_empty() {
@@ -995,7 +1013,8 @@ mod tests {
         };
         assert_eq!(kept(&jobs, "s", now, &held), Kept { young: Reservation(2500 + NEED_DEFAULT), aged: Reservation(4000) });
         let paused = [j(r#"{"id":"p","state":"paused","started":100.0,"mem_need":4000,"cgroup":"/a"}"#)];
-        assert_eq!(kept(&paused, "", now, &held), Kept::default(), "a job paused for long counts what it holds, no more");
+        // a job paused for long is kept like a running one: no peak here, so at its whole figure less the 1500 it holds
+        assert_eq!(kept(&paused, "", now, &held), Kept { young: Reservation(0), aged: Reservation(2500) });
         let two = [j(r#"{"id":"e","state":"running","started":990.0,"mem_need":9000,"mem_reserve":4000,"cgroup":"/a"}"#)];
         assert_eq!(kept(&two, "", now, &held).young, Reservation(2500), "its reservation, not its stated need");
     }

@@ -69,6 +69,9 @@ pub struct JobPicture {
     /// The runs a reservation from history rests on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_runs: Option<RunCount>,
+    /// The most it had held in this run, where its figure was sized from that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak: Option<HeldBytes>,
     /// What the job added to the memory kept free beside what is held.
     pub counted: Bytes,
 }
@@ -210,7 +213,7 @@ pub fn picture(jobs: &[JobRecord], skip: &str, now: f64, held_of: &dyn Fn(&str) 
         .filter_map(|j| {
             let f = memcheck::figure(j, now)?;
             let held = j.str("cgroup").filter(|c| !c.is_empty()).and_then(held_of);
-            Some(JobPicture { id: j.id().to_string(), age_s: tenth(f.age_s), held: held.map(HeldBytes), reserved: f.reserved, reserve_source: f.source, reserve_runs: f.runs, counted: Bytes(f.counted(held)) })
+            Some(JobPicture { id: j.id().to_string(), age_s: tenth(f.age_s), held: held.map(HeldBytes), reserved: f.reserved, reserve_source: f.source, reserve_runs: f.runs, peak: f.peak, counted: Bytes(f.counted(held)) })
         })
         .collect();
     out.sort_by(|a, b| a.id.cmp(&b.id));

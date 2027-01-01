@@ -1,6 +1,6 @@
-//! Admission against the jobs cap: what running jobs may still take and what paused jobs hold both count.
-//! Every expected verdict is the sum written beside it: over running jobs max(reservation, held), plus what paused jobs
-//! hold, plus the new job's need, against the 12 GB cap.
+//! Admission against the jobs cap: what running and paused jobs may still take and what they hold both count.
+//! Every expected verdict is the sum written beside it: over running and long-paused jobs max(held, min(reservation,
+//! 1.5 x peak)) (the whole reservation where no peak is recorded), plus the new job's need, against the 12 GB cap.
 
 use super::fake::{Fake, Probe};
 use super::memcheck::{wait_for_memory, SizeRule};
@@ -59,7 +59,7 @@ fn the_line_names_what_paused_jobs_hold() {
 fn a_running_jobs_reservation_is_kept_for_as_long_as_it_runs() {
     // max(5.5, 0.5) running + (3.3 + 2.7) paused + 1 = 12.5 > 12, though only 6.5 GB are held now
     let w = admit("memadmit_aged", &[(55, 5)], &[33, 27], "1G", true).expect("12.5 GB do not fit under 12");
-    assert!(w.contains("5.0 GB reserved by running jobs and not held yet"), "{w}");
+    assert!(w.contains("5.0 GB reserved by running or paused jobs and not held yet"), "{w}");
 }
 
 #[test]
@@ -68,4 +68,97 @@ fn a_job_that_fits_beside_both_starts() {
     assert_eq!(admit("memadmit_fits", &[(30, 10)], &[15], "6G", true), None);
     // max(1, 3) running (it outgrew its reservation: what it holds counts) + 3 paused + 6 = 12 <= 12
     assert_eq!(admit("memadmit_edge", &[(10, 30)], &[30], "6G", true), None);
+}
+
+/// An aged job of `state` that reserved `reserve` tenths of a GB, holds `held` and has held `peak` at most (None: its record
+/// has no figure). The fake's cgroup is set to `held`.
+fn aged(be: &Fake, id: &str, state: &str, reserve: u64, held: u64, peak: Option<u64>) -> JobRecord {
+    let cg = format!("/cg/{id}");
+    let mut v = json!({"id": id, "state": state, "started": 1.0, "submitted": 1.0, "cgroup": cg, "cmd": "x", "cwd": "/w", "mem_reserve": tenths(reserve)});
+    if let Some(p) = peak {
+        v["held_peak"] = json!(tenths(p));
+    }
+    be.cg_held.lock().unwrap().insert(cg, tenths(held));
+    JobRecord::from_value(v).unwrap()
+}
+
+/// What admission keeps for the job beyond the `held` tenths it holds.
+fn kept_for(j: &JobRecord, held: u64) -> u64 {
+    super::memcheck::kept(std::slice::from_ref(j), "", 1000.0, &|_| Some(tenths(held))).of_cap().0
+}
+
+#[test]
+fn an_aged_job_is_kept_at_one_and_a_half_times_its_peak_and_never_above_its_reservation() {
+    let be = Fake::new();
+    // reserved 8.0, holds 2.5, peak 2.8: kept at 1.5 x 2.8 = 4.2 in all, not 8.0 and not nothing
+    let kept = kept_for(&aged(&be, "a", "running", 80, 25, Some(28)), 25);
+    assert!((kept + tenths(25)).abs_diff(tenths(42)) < 8, "{kept}");
+    // holds 5 at a peak of 5 with 6 reserved: 1.5 x 5 is above the reservation, so 6
+    let kept = kept_for(&aged(&be, "b", "running", 60, 50, Some(50)), 50);
+    assert!((kept + tenths(50)).abs_diff(tenths(60)) < 8, "{kept}");
+    // it outgrew 1.5 x its recorded peak before the guard wrote it: what it holds counts
+    assert_eq!(kept_for(&aged(&be, "c", "running", 80, 30, Some(10)), 30), 0);
+    // no peak on the record: the whole reservation, a counted fallback
+    let before = crate::core::fallback::own::count();
+    assert_eq!(kept_for(&aged(&be, "d-nopeak", "running", 80, 25, None), 25), tenths(80) - tenths(25));
+    assert!(crate::core::fallback::own::count() > before);
+}
+
+/// The waiting line of a new job with `--mem need` beside `jobs` (None: admitted), and its decision-log line.
+fn admit_beside(name: &str, be: &Fake, jobs: Vec<JobRecord>, used: u64, need: &str) -> (Option<String>, serde_json::Value) {
+    let dir = scratch(name);
+    let st = State::new(&dir);
+    st.ensure_dirs().unwrap();
+    for mut j in jobs {
+        st.write_job(&st.lock_db().unwrap(), &mut j).unwrap();
+    }
+    be.set_used(tenths(used));
+    let mut me = JobRecord::from_value(json!({"id": "1217-100009-ff09", "state": "starting", "submitted": 2.0, "cmd": "y", "cwd": "/w", "mem_limit": need, "queue": true})).unwrap();
+    st.write_job(&st.lock_db().unwrap(), &mut me).unwrap();
+    let probe = Probe(Default::default(), Default::default(), Default::default(), Default::default());
+    let stop_once_waiting = || st.read_job(me.id()).unwrap().str("mem_wait").is_some();
+    let got = wait_for_memory(&st, be, &probe, me.id(), &me, true, SizeRule::Today, &stop_once_waiting, Duration::from_millis(1), Default::default()).unwrap();
+    let log = std::fs::read_to_string(dir.join(crate::run::memlog::FILE)).unwrap();
+    let line = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    (got.is_none().then(|| st.read_job(me.id()).unwrap().str("mem_wait").expect("a waiting line").to_string()), line)
+}
+
+#[test]
+fn a_long_paused_job_keeps_its_figure_so_its_room_is_not_given_away() {
+    // P reserved 8, holds 2 paused, peak 4: kept at 6; 6 + 7 = 13 > 12, though 2 + 7 = 9 are held
+    let be = Fake::new();
+    let p = aged(&be, "1217-100000-aa00", "paused", 80, 20, Some(40));
+    let (w, _) = admit_beside("memadmit_paused_keeps", &be, vec![p], 20, "7G");
+    let w = w.expect("the paused job's room is not free");
+    assert!(w.contains("4.0 GB reserved by running or paused jobs and not held yet"), "{w}");
+}
+
+/// The reviewer's case: R reserves 8 and holds 2 running, P reserves 6 and holds 3 paused, each at its peak so far.
+fn reviewers_jobs(be: &Fake) -> Vec<JobRecord> {
+    vec![aged(be, "1217-100000-aa00", "running", 80, 20, Some(20)), aged(be, "1217-100001-aa01", "paused", 60, 30, Some(30))]
+}
+
+#[test]
+fn with_r_kept_at_3_and_paused_p_at_4_5_a_job_of_4_5_starts_and_one_of_4_6_waits() {
+    // 3 + 4.5 + 4.5 = 12 <= 12
+    let be = Fake::new();
+    let (w, line) = admit_beside("memadmit_reviewer_fits", &be, reviewers_jobs(&be), 50, "4608M");
+    assert_eq!(w, None);
+    // the log says what was counted and the peak it came from
+    let jobs: Vec<_> = line["jobs"].as_array().unwrap().iter().map(|j| (j["counted"].as_u64().unwrap(), j["peak"].as_u64())).collect();
+    assert_eq!(jobs, [(tenths(20) * 3 / 2 - tenths(20), Some(tenths(20))), (tenths(30) * 3 / 2 - tenths(30), Some(tenths(30)))], "{line}");
+    let be = Fake::new();
+    assert!(admit_beside("memadmit_reviewer_waits", &be, reviewers_jobs(&be), 50, "4700M").0.is_some());
+}
+
+#[test]
+fn an_unreadable_paused_job_leaves_the_phrase_out_and_does_not_fail_the_reading() {
+    let be = Fake::new();
+    let p = aged(&be, "1217-100000-aa00", "paused", 60, 30, Some(30));
+    be.unreadable.lock().unwrap().insert("/cg/1217-100000-aa00".into());
+    be.set_used(tenths(30));
+    let before = crate::core::fallback::own::count();
+    let r = super::memcheck::reading(&be, &[p]).expect("a reading: paused_held only words a waiting line");
+    assert_eq!(r.paused_held.0, 0);
+    assert!(crate::core::fallback::own::count() > before);
 }
