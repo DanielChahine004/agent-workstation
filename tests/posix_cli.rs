@@ -708,11 +708,56 @@ const LOW: &str = "the test disk has 9.0G free, under the disk floor of 15.0G (c
 #[test]
 fn a_job_under_the_disk_floor_is_refused_and_no_job_is_made() {
     let (mut fx, _) = floor_fx("floor-refuse", "15G", "9G");
-    for extra in [&[][..], &["--queue"], &["--hold", "--out", "o", "--disk", "1G"], &["--force-mem"]] {
+    for extra in [&[][..], &["--hold", "--out", "o", "--disk", "1G"], &["--force-mem"]] {
         let (o, _) = fx.run(extra, &["true"]);
         let want = format!("job run: refused: {LOW}: free space, or add --force-disk for this one job.\n");
         assert_eq!((o.status.code(), text(&o.stderr)), (Some(1), want), "{extra:?} {}", text(&o.stdout));
     }
+    assert_eq!(text(&fx.job(&["ls", "--json"]).stdout).trim(), "[]");
+}
+
+#[test]
+fn a_disk_floor_refusal_names_the_project_in_the_refusal_log() {
+    let (mut fx, _) = floor_fx("floor-log", "15G", "9G");
+    for (extra, want) in [(&[][..], "work"), (&["--project", "demo"][..], "demo")] {
+        let (o, _) = fx.run(extra, &["true"]);
+        assert_eq!(o.status.code(), Some(1), "{}", text(&o.stdout));
+        let log = std::fs::read_to_string(fx.state.join("refusals.jsonl")).unwrap();
+        let line: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        // the project of the working folder (`Fx`'s is `work`), or the one --project names
+        assert_eq!((line["how"].as_str(), line["project"].as_str(), line["id"].is_null()), (Some("run"), Some(want), true), "{line}");
+        assert!(line["why"].as_str().unwrap().starts_with(LOW), "{line}");
+    }
+}
+
+#[test]
+fn a_queued_run_under_the_disk_floor_is_registered_waits_and_starts_when_there_is_room() {
+    let (mut fx, free) = floor_fx("floor-queue", "15G", "9G");
+    let (o, id) = fx.run(&["--queue"], &["true"]);
+    assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let show = |fx: &Fx| -> serde_json::Value { serde_json::from_slice(&fx.job(&["show", &id]).stdout).unwrap() };
+    let since = std::time::Instant::now();
+    while show(&fx)["disk_wait"].is_null() {
+        assert!(since.elapsed() < std::time::Duration::from_secs(60), "never waited: {}", show(&fx));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let rec = show(&fx);
+    assert_eq!((rec["state"].as_str(), rec["disk_wait"].as_str()), (Some("waiting"), Some(format!("{LOW}: free space, or add --force-disk for this one job").as_str())), "{rec}");
+    assert!(text(&fx.job(&["ls"]).stdout).contains(&format!("[Waiting for disk space: {LOW}")));
+    assert!(!fx.state.join("refusals.jsonl").exists(), "a queued job is not a refusal");
+    std::fs::write(&free, "100G").unwrap();
+    assert!(fx.job(&["wait", &id]).status.success());
+    let rec = show(&fx);
+    assert_eq!((rec["state"].as_str(), rec["disk_wait"].is_null()), (Some("done"), true), "{rec}");
+}
+
+#[test]
+fn a_disk_floor_that_cannot_be_read_stops_a_queued_run_with_the_read_error() {
+    let (mut fx, free) = floor_fx("floor-unread", "15G", "9G");
+    std::fs::remove_file(&free).unwrap();
+    let (o, _) = fx.run(&["--queue"], &["true"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o.stdout));
+    assert!(text(&o.stderr).contains(&free.display().to_string()), "{}", text(&o.stderr));
     assert_eq!(text(&fx.job(&["ls", "--json"]).stdout).trim(), "[]");
 }
 
