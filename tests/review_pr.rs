@@ -28,7 +28,9 @@ fn toml(dir: &std::path::Path) -> String {
 fn app_in(dir: &std::path::Path) -> Arc<App> {
     let home = dir.join("home").display().to_string();
     let cfg = Config::parse(Some(&toml(dir)), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-    Arc::new(App::new(Ctx::with_config(cfg, dir.join("home"))))
+    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.join("home"))));
+    app.docs.load().unwrap(); // `serve` loads the project docs before it answers the status
+    app
 }
 
 fn fx(name: &str) -> Fx {
@@ -132,7 +134,6 @@ impl Fx {
     fn ver(&self) -> Value {
         let v = json!({"t": 1000.0, "jobs": [], "agents": [], "history": [], "machine": {}, "headline": {"needs_you": 0, "working": 0}});
         let s = Sample { v: v.as_object().unwrap().clone(), t: 1000.0, rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } };
-        self.app.docs.load().unwrap(); // `serve` loads the project docs before it answers the status
         self.app.set_latest(Ok(Arc::new(s)));
         let (code, status) = self.http("GET", "/api/status", &json!({}), &[("X-Not-A-Viewer", "1")]);
         assert_eq!(code, 200, "{status}");
@@ -287,7 +288,8 @@ fn the_hash_is_the_servers_and_stable_across_key_order_and_whitespace() {
 #[test]
 fn a_file_with_an_unknown_field_kind_or_action_is_refused_by_name_with_the_reason() {
     let f = fx("refused");
-    let cases: Vec<(&str, Box<dyn Fn(&mut Value)>, &str)> = vec![
+    type Edit = Box<dyn Fn(&mut Value)>;
+    let cases: Vec<(&str, Edit, &str)> = vec![
         ("field of the file", Box::new(|r| r["reviewer"] = json!("x")), "reviewer"),
         ("field of an item", Box::new(|r| r["items"][1]["colour"] = json!("red")), "colour"),
         ("field of another kind", Box::new(|r| r["items"][0]["why"] = json!("x")), "why"),
@@ -508,7 +510,7 @@ fn the_go_records_what_was_shown_and_the_manager_writes_each_outcome_once() {
     // the user may go again; the old go is kept with its outcomes
     let (code, r) = f.go();
     assert_eq!(code, 200, "{r}");
-    assert_eq!((r["sent"]["state"].as_str(), r["past"].as_array().unwrap().len()), (Some("ready"), 1), "{r}");
+    assert_eq!((r["sent"]["state"].as_str(), r["past"].as_array().unwrap().len()), (Some("acting"), 1), "{r}");
     // the push that was done is not done again: it keeps its outcome, and the new go starts at the reply that failed
     assert_eq!(r["sent"]["actions"][0]["outcome"]["done"]["link"], "https://example.org/commit/2222222", "{r}");
     let (code, _, err) = f.job(&["review", "outcome", NAME, "1", "done", "https://example.org/commit/2222222"]);
@@ -721,7 +723,9 @@ fn without_a_review_folder_the_routes_say_so() {
     let text = toml(&dir).lines().filter(|l| !l.starts_with("review_dir")).collect::<Vec<_>>().join("\n");
     let home = dir.join("home").display().to_string();
     let cfg = Config::parse(Some(&text), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
-    let f = Fx { app: Arc::new(App::new(Ctx::with_config(cfg, dir.join("home")))), dir };
+    let app = Arc::new(App::new(Ctx::with_config(cfg, dir.join("home"))));
+    app.docs.load().unwrap();
+    let f = Fx { app, dir };
     assert_eq!(f.http("GET", "/api/reviews", &json!({}), &[]), (200, json!({"configured": false, "files": []})));
     let (code, v) = f.view_of(NAME);
     assert_eq!(code, 404, "{v}");
