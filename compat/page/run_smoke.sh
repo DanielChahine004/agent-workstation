@@ -103,6 +103,7 @@ step "== the job list sent as changes, page and server together: short real jobs
 step "== the use counts at 390 px: each tab switch and sheet posts one name on the server's list and nothing else, a failing post changes nothing seen" "$py" "$d/use_smoke.py" --web "$web"
 step "== a repeat visit's first status request travels while the page is read: the worker asks at navigation, once a visit, and a lost one is asked again" "$py" "$d/early_status_smoke.py" --web "$web"
 step "== the field probe at 390 px: summaries of numbers and fixed labels each minute and on hiding, a missing route changes nothing" "$py" "$d/probe_smoke.py" --web "$web"
+step "== the People page at 390 px and wide, on made-up people: the tile's count, tree order and bands, the sheet, Raised and Undo, a redraw keeping the sheet, no sideways scroll, the empty state" "$py" "$d/people_smoke.py" --job "$job" ${PEOPLE_SHOTS:+--shots "$PEOPLE_SHOTS"}
 step "== the side routes (Go card, desk commands, voice acts, machines) at 390 px: fetched when the status names a new version, polled as before without one" "$py" "$d/side_smoke.py" --web "$web"
 step "== a failed poll at 390 px: one shows no error line and moves nothing, three in a row show it" "$py" "$d/pollerr_smoke.py" --job "$job"
 step "== the hour of edits on a card goes by the status time: an edit over an hour old is left out even when the record holds it" "$py" "$d/edits_age_smoke.py" --web "$web"
