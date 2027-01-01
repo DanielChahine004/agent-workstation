@@ -12,8 +12,9 @@
 //! its fair run (at the floor: any) and that the guard has frozen fewer than [`MAX_FREEZES`] times; past that it says it
 //! cannot help and leaves the job running -> at the floor with one working job, leave it to the kernel's limit and say so,
 //! naming the largest holder -> record frozen jobs the kernel killed as failed ->
-//! thaw, never within [`GAP_S`] of a freeze: when the queue is stalled (no job here, or every one idle), one that fits
-//! if any does, closest to done, whether or not it fits and also under the floor, and the line says so; otherwise only a
+//! thaw, never within [`GAP_S`] of a freeze: when the queue is stalled (no job here, or every one idle), the one with the
+//! smallest remaining need by admission's figure (so one that fits if any does), also when none fits (a numbered fallback
+//! on the thaw's line) and under the floor; otherwise only a
 //! job whose remaining need fits under the cap, with [`THAW_AVAIL`] free, and not while an earlier thaw's fair run could
 //! still take the jobs over 80 %: at 80 % or less, the oldest; else one paused for [`MAX_PAUSE_S`] -> while jobs stay
 //! paused with no thaw, say each minute what they wait for.
@@ -24,7 +25,7 @@
 use super::backend::Backend;
 use super::control::{pause_job, py_round, resume_guard_paused};
 use super::memlog;
-use super::memcheck::{held_peak, mem_limit, HeldBytes, StatedNeed, HELD_PEAK_KEY, HISTORY_MARGIN, MEM_NEED_KEY};
+use super::memcheck::{figure, held_peak, mem_limit, HeldBytes, StatedNeed, HELD_PEAK_KEY, HISTORY_MARGIN, MEM_NEED_KEY};
 use super::oom::gb;
 use crate::cli::status::log_progress;
 use crate::core::exit_cause;
@@ -338,6 +339,11 @@ impl Guard {
         // what a thaw may add: what was swapped out comes back, and it may grow on from there
         let takes = |j: &JobRecord| swapped(j).0 + may_take(j, held_of(j) + swapped(j).0);
         let fits = |j: &JobRecord| used + takes(j) <= limit;
+        // A stalled queue's thaw goes by the figure admission has (history's where there is one), not by `--mem`.
+        let stalled_takes = |j: &JobRecord| {
+            let reserved = figure(j, now).expect("a paused job has a figure").reserved;
+            swapped(j).0 + may_take_of(reserved.0, mem_limit(j), held_of(j) + swapped(j).0)
+        };
         // what jobs just thawed may still take
         let coming: u64 = local.iter().filter(|j| self.in_fair_run(j, now)).map(|j| may_take(j, held_of(j))).sum();
         let exempt = local.iter().any(|j| self.in_fair_run(j, now));
@@ -346,10 +352,10 @@ impl Guard {
         let tight = floor || avail < THAW_AVAIL;
         let mut order = frozen.clone();
         if stalled.is_some() {
-            // one that fits first; then closest to done, else the oldest (the sort is stable)
+            // smallest remaining need first (so one that fits, if any does); then closest to done, else the oldest (stable sort)
             order.sort_by(|a, b| {
                 // fallback: a job with no estimate sorts after every job with one; one with no start time counts as 0
-                let key = |j: &JobRecord| (!fits(j), seconds_left(j).unwrap_or(f64::INFINITY), j.f64("started").unwrap_or(0.0));
+                let key = |j: &JobRecord| (stalled_takes(j), seconds_left(j).unwrap_or(f64::INFINITY), j.f64("started").unwrap_or(0.0));
                 let (ka, kb) = (key(a), key(b));
                 ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1)).then(ka.2.total_cmp(&kb.2))
             });
@@ -366,9 +372,6 @@ impl Guard {
             let why = if let Some(why) = &stalled {
                 // a stalled queue is worse than a tight one, and the job's memory is in the total already
                 let mut why = why.clone();
-                if !fits(j) {
-                    why.push_str("; it does not fit under the cap");
-                }
                 if floor {
                     why.push_str(&format!("; thawed under the hard floor ({} free on the machine)", gb(avail)));
                 }
@@ -400,6 +403,12 @@ impl Guard {
             if !ok {
                 self.cannot(&mut out, j.id(), format!("memory guard: could not thaw {}: {msg}", j.id()), none_here, now);
                 continue;
+            }
+            let mut why = why;
+            if stalled.is_some() && used + stalled_takes(j) > limit {
+                // the method's substitute when no paused job fits: named and numbered on the thaw's own line
+                fallback::counted(1);
+                why.push_str(&format!("; fallback #{} (stalled-queue thaw): it does not fit under the cap (may take {} more, the least of the paused)", fallback::count(), gb(stalled_takes(j))));
             }
             self.last_thaw = now;
             self.bad.remove(j.id());
@@ -536,7 +545,8 @@ fn freezes(j: &JobRecord, now: f64) -> i64 {
     j.i64("guard_freezes").unwrap_or(0)
 }
 
-/// What the job may come to hold: the stated need its start recorded, else its `--mem`. Never the reservation admission uses.
+/// What the job may come to hold: the stated need its start recorded, else its `--mem`. Never the reservation admission uses
+/// (the thaw of a stalled queue goes by that, see [`Guard::step`]).
 fn need(j: &JobRecord) -> StatedNeed {
     // fallback: a job with neither is not expected to take more than it holds
     StatedNeed(j.f64(MEM_NEED_KEY).map(|n| n as u64).or_else(|| mem_limit(j)).unwrap_or(0))
@@ -546,12 +556,17 @@ fn need(j: &JobRecord) -> StatedNeed {
 /// holds, as a new run is sized: up to [`HISTORY_MARGIN`] x that, at most its `--mem`.
 fn may_take(j: &JobRecord, held: u64) -> u64 {
     let StatedNeed(stated) = need(j);
-    if stated == 0 || held < stated {
-        return stated.saturating_sub(held);
+    may_take_of(stated, mem_limit(j), held)
+}
+
+/// [`may_take`] of a job expected to come to `expected`, whose `--mem` is `limit`.
+fn may_take_of(expected: u64, limit: Option<u64>, held: u64) -> u64 {
+    if expected == 0 || held < expected {
+        return expected.saturating_sub(held);
     }
     let grown = (held as f64 * HISTORY_MARGIN) as u64;
     // fallback: no --mem: nothing bounds the job below the margin
-    mem_limit(j).map_or(grown, |l| grown.min(l)).saturating_sub(held)
+    limit.map_or(grown, |l| grown.min(l)).saturating_sub(held)
 }
 
 /// The end of the floor note: the job the kernel would most likely kill, the largest holder, running or paused.
@@ -1207,6 +1222,10 @@ mod tests {
     fn a_pause_and_a_resume_each_name_the_job_the_reason_and_the_numbers() {
         let mut f = fx("mg-lines");
         f.paused(A, 100.0, 900.0);
+        // it holds all it may (its --mem), so the thaw takes nothing more
+        f.set(A, "mem_limit", json!("1G"));
+        f.set(A, "mem_reserve", json!(GB));
+        f.held(A, GB);
         f.be.set_used(95 * GB / 10);
         assert_eq!(f.step(1000.0), vec![format!("thawed {A} after 100s: no other job is running; jobs hold 9.5 GB of 10.0 GB")]);
         let mut f = fx("mg-lines-mem");
@@ -1465,6 +1484,55 @@ mod tests {
         assert_eq!(f.freezes(A), 0, "{:?}", f.acts());
     }
 
+    /// The paused jobs at 03:02:44 on 2 Jan 2027, when no running job used CPU and the guard thawed 2314, which did not
+    /// fit. Cap, held bytes and reservations are the records' and `mem_log.jsonl`'s; 2314's reservation is what admission
+    /// now gives it (its `--mem`).
+    fn stalled_2_jan(name: &str, ids: &[&str]) -> Vec<String> {
+        const T: f64 = 1000.0;
+        // (id, started, paused at, held, mem_reserve, mem_need, progress line)
+        let jobs: [(&str, f64, f64, u64, u64, u64, &str); 4] = [
+            ("0102-025643-5603", T - 269.0, T - 167.0, 2837155840, 3964958720, 6979321856, ""),
+            ("0102-025644-2314", T - 162.0, T - 107.0, 508239872, 6442450944, 6442450944, "PROGRESS 8/9 head_clivus_gross_bic"),
+            ("0102-025619-3682", T - 288.0, T - 96.0, 3534118912, 5270481920, 6442450944, ""),
+            ("0102-025549-1c93", T - 413.0, T - 69.0, 1614020608, 3407569920, 4294967296, "PROGRESS 4/6 new incl"),
+        ];
+        let mut f = fx(name);
+        f.be.cap = 12884901888;
+        for (id, started, at, held, reserve, stated, progress) in jobs.into_iter().filter(|j| ids.contains(&j.0)) {
+            f.paused(id, started, at);
+            f.set(id, "mem_reserve", json!(reserve));
+            f.set(id, "mem_need", json!(stated));
+            f.held(id, held);
+            f.log_of(id, progress);
+        }
+        f.job(B, "running", T - 300.0);
+        f.held(B, 179638272);
+        f.cpu(B, 5.0);
+        // "jobs hold 9.6 GB of 12.0 GB"
+        f.be.set_used(96 * GB / 10);
+        let mut said = vec![];
+        for t in 0..=60u32 {
+            said.extend(f.step(T - 60.0 + f64::from(t)));
+        }
+        said.retain(|l| l.starts_with("thawed "));
+        said
+    }
+
+    #[test]
+    fn a_stalled_queue_thaws_the_job_that_fits_not_the_one_closest_to_done() {
+        // 1c93 needs 1.67 GiB more and 1.9 GiB are left; 2314 (8/9 done) needs 5.5 GiB
+        let got = stalled_2_jan("mg-2jan-pair", &["0102-025644-2314", "0102-025549-1c93"]);
+        assert!(got.len() == 1 && got[0].starts_with("thawed 0102-025549-1c93 "), "{got:?}");
+    }
+
+    #[test]
+    fn a_stalled_queue_thaws_the_smallest_remaining_need_first() {
+        // still to take: 5603 1.05 GiB (1127802880 B), 3682 1.62, 1c93 1.67, 2314 5.53
+        let got = stalled_2_jan("mg-2jan-all", &["0102-025643-5603", "0102-025644-2314", "0102-025619-3682", "0102-025549-1c93"]);
+        assert!(got.len() == 1 && got[0].starts_with("thawed 0102-025643-5603 "), "{got:?}");
+        assert!(!got[0].contains("does not fit"), "{got:?}");
+    }
+
     #[test]
     fn a_stalled_queue_thaws_the_frozen_job_even_if_it_does_not_fit() {
         let mut f = fx("mg-stall-nofit");
@@ -1481,6 +1549,8 @@ mod tests {
         }
         let thaws: Vec<&(u64, String)> = said.iter().filter(|(_, l)| l.starts_with(&format!("thawed {A} "))).collect();
         assert!(thaws.len() == 1 && thaws[0].0 == 60 && thaws[0].1.contains("does not fit"), "{said:?}");
+        // a substitute, so named and numbered
+        assert!(thaws[0].1.contains("(stalled-queue thaw): it does not fit"), "{said:?}");
     }
 
     #[test]

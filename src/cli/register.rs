@@ -481,7 +481,7 @@ pub fn mem_submit_hint(rec: &JobRecord, jobs: &[JobRecord], rule: memcheck::Size
             ));
         }
     }
-    if limit.is_none() && runs.is_empty() && memcheck::reservation_line(rec, jobs, rule, ceiling).is_none() {
+    if limit.is_none() && runs.is_empty() && memcheck::reservation_why(rec, jobs, rule, ceiling).is_none() {
         let (guess, kind) = if rec.bool("gpu") == Some(true) { (memcheck::NEED_GPU_DEFAULT, " for a GPU job") } else { (memcheck::NEED_DEFAULT, "") };
         return Some(format!(
             "warning: no --mem and no earlier run of this command in this directory, so memory is only the {} default guess{kind}; if the job needs more, pass --mem (e.g. --mem {})",

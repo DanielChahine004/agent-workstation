@@ -78,7 +78,7 @@ pub fn cmd_run(ctx: &Ctx, p: &Parsed) -> Res<i32> {
         if let Some(h) = mem_submit_hint(&rec, &ctx.jobs()?, memcheck::SizeRule::of(&ctx.cfg), ceiling) {
             eprintln!("{h}");
         }
-        if let Some(line) = memcheck::reservation_line(&rec, &ctx.jobs()?, memcheck::SizeRule::of(&ctx.cfg), ceiling) {
+        if let Some(memcheck::ReservationWhy { line, .. }) = memcheck::reservation_why(&rec, &ctx.jobs()?, memcheck::SizeRule::of(&ctx.cfg), ceiling) {
             eprintln!("job run: {line}");
         }
     }
@@ -1057,7 +1057,7 @@ pub fn cmd_mem_log(ctx: &Ctx, p: &Parsed) -> Res<i32> {
             Line::Decision(d) => {
                 let n = &d.newcomer;
                 println!(
-                    "{at}  {} {} by {}{}: asks --mem {}, reserves {} ({}){}",
+                    "{at}  {} {} by {}{}: asks --mem {}, reserves {} ({}{}){}",
                     word(&d.decision),
                     d.id.as_deref().unwrap_or("-"), // fallback: a refused `job run` made no job, so it has no ID
                     word(&d.via),
@@ -1065,6 +1065,7 @@ pub fn cmd_mem_log(ctx: &Ctx, p: &Parsed) -> Res<i32> {
                     n.mem_request.map(|b| gb(b.0)).unwrap_or_else(|| "-".into()), // fallback: a job with no --mem shows a dash
                     gb(n.reserve.0),
                     word(&n.reserve_source),
+                    n.reserve_runs.map(|r| format!(", runs: {}", r.0)).unwrap_or_default(), // fallback: only history counts runs
                     if n.queued { ", --queue" } else { "" }
                 );
                 (Some(d.totals), &d.jobs)
@@ -1081,7 +1082,7 @@ pub fn cmd_mem_log(ctx: &Ctx, p: &Parsed) -> Res<i32> {
         for j in jobs {
             // fallback: a reading that failed shows a dash
             let held = j.held.map(|h| gb(h.0)).unwrap_or_else(|| "-".into());
-            println!("    {}  {:.0} s  holds {held}, reserved {} ({}), counted {}", j.id, j.age_s, gb(j.reserved.0), word(&j.reserve_source), gb(j.counted.0));
+            println!("    {}  {:.0} s  holds {held}, reserved {} ({}{}), counted {}", j.id, j.age_s, gb(j.reserved.0), word(&j.reserve_source), j.reserve_runs.map(|r| format!(", runs: {}", r.0)).unwrap_or_default(), gb(j.counted.0)); // fallback: only history counts runs
         }
     }
     Ok(0)

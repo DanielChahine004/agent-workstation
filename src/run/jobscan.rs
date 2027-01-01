@@ -2,8 +2,8 @@
 //! every record holds tens of megabytes of freed heap for all that time; there are thousands of records and a few dozen live jobs.
 //!
 //! [`runner_jobs`] gives: every live record, every record naming processes that outlived SIGKILL, and for each live job (and `me`)
-//! the past runs that size it (the last [`HISTORY_RUNS`] of its command, the last of its name, the last [`NEED_RUNS`] of its exact
-//! command). `memcheck`'s sizing gives the same answer on this list as on all records. Between calls only a few numbers per record
+//! the past runs that size it (the last [`HISTORY_RUNS`] `done` ones of its command and of its name, the last of each ended any
+//! way, the last [`NEED_RUNS`] of its exact command). `memcheck`'s sizing gives the same answer on this list as on all records. Between calls only a few numbers per record
 //! are kept (its file's identity and hashes of what sizes runs), never its text.
 
 use super::memcheck::{self, HISTORY_RUNS, NEED_RUNS};
@@ -25,13 +25,16 @@ enum Like {
     Command(u64),
     Named(u64),
     Exact(u64),
+    /// Ended any way, by command and by name: a lower bound on a reservation.
+    FloorCommand(u64),
+    FloorNamed(u64),
 }
 
 impl Like {
     /// How many of the last runs can matter: one more than sizing counts, as it leaves out the job itself.
     fn keep(self) -> usize {
         1 + match self {
-            Like::Command(_) | Like::Named(_) => HISTORY_RUNS,
+            Like::Command(_) | Like::Named(_) | Like::FloorCommand(_) | Like::FloorNamed(_) => HISTORY_RUNS,
             Like::Exact(_) => NEED_RUNS,
         }
     }
@@ -43,7 +46,7 @@ enum Class {
     /// Live, or naming survivors: read and given at every call.
     Whole,
     /// An ended run: read again only when it is among the last that size a live job.
-    Past { ended: f64, submitted: f64, likes: [Option<Like>; 3] },
+    Past { ended: f64, submitted: f64, likes: [Option<Like>; 5] },
 }
 
 #[derive(Debug)]
@@ -70,14 +73,17 @@ fn hash(x: impl Hash) -> u64 {
 }
 
 /// The runs like `j` that a past run `j` can size (`past`), or that a live `j` is sized by (every key it has).
-fn likes(j: &JobRecord, past: bool) -> [Option<Like>; 3] {
+fn likes(j: &JobRecord, past: bool) -> [Option<Like>; 5] {
     let history = !past || memcheck::sizes_history(j);
+    let floor = !past || memcheck::sizes_floor(j);
     let exact = !past || memcheck::sizes_runs(j);
     [
         history.then_some(j).and_then(memcheck::command_key).map(|k| Like::Command(hash(k))),
         history.then_some(j).and_then(memcheck::named_key).map(|k| Like::Named(hash(k))),
         // a missing `cmd` or `cwd` equals another missing one, as in the comparison of the records
         exact.then(|| Like::Exact(hash((j.get("cmd").map(|v| v.to_string()), j.get("cwd").map(|v| v.to_string()))))),
+        floor.then_some(j).and_then(memcheck::command_key).map(|k| Like::FloorCommand(hash(k))),
+        floor.then_some(j).and_then(memcheck::named_key).map(|k| Like::FloorNamed(hash(k))),
     ]
 }
 
@@ -190,7 +196,7 @@ mod tests {
     use crate::run::fake::Fake;
     use crate::run::gpu::head_of_queue;
     use crate::run::gpuidle::waiters;
-    use crate::run::memcheck::{need, reservation_line, SizeRule};
+    use crate::run::memcheck::{need, reservation_why, SizeRule};
     use crate::run::on::queue_state;
     use crate::run::slots;
     use serde_json::{json, Value};
@@ -237,7 +243,7 @@ mod tests {
     }
 
     fn sizes(jobs: &[JobRecord], me: &JobRecord) -> String {
-        format!("{:?} {:?} {:?}", need(me, jobs, SizeRule::History, None), need(me, jobs, SizeRule::Today, None), reservation_line(me, jobs, SizeRule::History, None))
+        format!("{:?} {:?} {:?}", need(me, jobs, SizeRule::History, None), need(me, jobs, SizeRule::Today, None), reservation_why(me, jobs, SizeRule::History, None))
     }
 
     #[test]
@@ -253,6 +259,16 @@ mod tests {
         assert!(few.iter().any(|j| j.id() == "p090"), "a record naming survivors is always given");
         let order: Vec<f64> = few.iter().map(|j| j.submitted()).collect();
         assert!(order.windows(2).all(|w| w[0] <= w[1]), "{order:?}");
+    }
+
+    /// A killed run is no `done` run, yet its peak bounds a later reservation of the same job name.
+    #[test]
+    fn a_killed_run_of_the_job_name_reaches_the_runner() {
+        let (_dir, state) = made("jobscan-killed");
+        put(&state, json!({"id": "killed", "state": "failed", "cmd": "sim --old", "cwd": "/w", "name": "sweep", "project": "proj", "submitted": 10.0, "ended": 20.0, "held_peak": 3 * G, "mem_peak": 3 * G}));
+        let me = JobRecord::from_value(json!({"id": "n", "state": "starting", "cmd": "sim --new", "cwd": "/w", "name": "sweep", "project": "proj"})).unwrap();
+        let few = runner_jobs(&state, Some(&me)).unwrap().jobs;
+        assert_eq!(need(&me, &few, SizeRule::History, None).0 .0, 3 * G);
     }
 
     #[test]
@@ -308,6 +324,7 @@ mod tests {
         let done = |id: &str, state: &str, cmd: &str, name: &str, held: u64| json!({"id": id, "state": state, "cmd": cmd, "cwd": "/w", "name": name, "project": "proj", "submitted": 10.0, "ended": 20.0, "held_peak": held});
         // what sizes: by command, by job name only, by exact command only (a failed run); the rest sizes no one
         put(&state, done("past-cmd", "done", "fit", "a", G));
+        put(&state, done("past-cmd2", "done", "fit", "a", G));
         put(&state, done("past-name", "done", "old words", "sweep", 2 * G));
         put(&state, done("past-exact", "failed", "sim", "sh", 6 * G));
         for i in 0..30 {

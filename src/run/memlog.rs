@@ -6,7 +6,7 @@
 //! Writing is never allowed to fail or hold up what it records: a failure is a named, counted fallback.
 
 use super::backend::Backend;
-use super::memcheck::{self, HeldBytes, ReserveSource, Reservation, Reading};
+use super::memcheck::{self, HeldBytes, ReserveBasis, ReserveSource, Reservation, Reading, RunCount};
 use crate::core::config::Config;
 use crate::core::record::JobRecord;
 use crate::core::state::{self, write_atomic, FileLock, Mode, State};
@@ -66,6 +66,9 @@ pub struct JobPicture {
     pub held: Option<HeldBytes>,
     pub reserved: Reservation,
     pub reserve_source: ReserveSource,
+    /// The runs a reservation from history rests on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_runs: Option<RunCount>,
     /// What the job added to the memory kept free beside what is held.
     pub counted: Bytes,
 }
@@ -107,6 +110,9 @@ pub struct Newcomer {
     pub mem_request: Option<Bytes>,
     pub reserve: Reservation,
     pub reserve_source: ReserveSource,
+    /// The runs a reservation from history rests on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_runs: Option<RunCount>,
     /// It came with `--queue`.
     pub queued: bool,
 }
@@ -204,7 +210,7 @@ pub fn picture(jobs: &[JobRecord], skip: &str, now: f64, held_of: &dyn Fn(&str) 
         .filter_map(|j| {
             let f = memcheck::figure(j, now)?;
             let held = j.str("cgroup").filter(|c| !c.is_empty()).and_then(held_of);
-            Some(JobPicture { id: j.id().to_string(), age_s: tenth(f.age_s), held: held.map(HeldBytes), reserved: f.reserved, reserve_source: f.source, counted: Bytes(f.counted(held)) })
+            Some(JobPicture { id: j.id().to_string(), age_s: tenth(f.age_s), held: held.map(HeldBytes), reserved: f.reserved, reserve_source: f.source, reserve_runs: f.runs, counted: Bytes(f.counted(held)) })
         })
         .collect();
     out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -217,7 +223,7 @@ fn held_by(be: &dyn Backend) -> impl Fn(&str) -> Option<u64> + '_ {
 
 /// Log one decision about `me`, which needs `need`. `jobs` and `r` are what the decision was taken on.
 #[allow(clippy::too_many_arguments)]
-pub fn decision(state: &State, limits: Limits, be: &dyn Backend, jobs: &[JobRecord], r: &Reading, me: &JobRecord, need: (Reservation, ReserveSource), id: Option<&str>, decision: Outcome, via: Via, rechecks: Option<u32>) {
+pub fn decision(state: &State, limits: Limits, be: &dyn Backend, jobs: &[JobRecord], r: &Reading, me: &JobRecord, need: (Reservation, ReserveBasis), id: Option<&str>, decision: Outcome, via: Via, rechecks: Option<u32>) {
     let now = when::now();
     let line = Line::Decision(Decision {
         t: tenth(now),
@@ -228,7 +234,7 @@ pub fn decision(state: &State, limits: Limits, be: &dyn Backend, jobs: &[JobReco
         totals: Totals::of(r),
         // fallback: a refused `job run` has no job, so there is none to leave out
         jobs: picture(jobs, id.unwrap_or(""), now, &held_by(be)),
-        newcomer: Newcomer { mem_request: memcheck::mem_limit(me).map(Bytes), reserve: need.0, reserve_source: need.1, queued: me.bool("queue") == Some(true) },
+        newcomer: Newcomer { mem_request: memcheck::mem_limit(me).map(Bytes), reserve: need.0, reserve_source: need.1.source, reserve_runs: need.1.runs, queued: me.bool("queue") == Some(true) },
     });
     append(state.dir(), limits, &line);
 }
@@ -516,13 +522,13 @@ mod tests {
         let me = j(r#"{"id":"me","state":"waiting","mem_limit":"6G","queue":true}"#);
         let r = Reading { avail: 30 * G, total: 64 * G, jobs_cap: 12 * G, jobs_used: 4 * G, running: vec![], paused: vec![], paused_held: HeldBytes(0) };
         for (i, o) in [Outcome::Admitted, Outcome::Queued, Outcome::Refused].into_iter().enumerate() {
-            decision(&st, Limits::default(), &be, &jobs, &r, &me, (Reservation(6 * G), ReserveSource::MemLimit), Some("me"), o, Via::Runner, None);
+            decision(&st, Limits::default(), &be, &jobs, &r, &me, (Reservation(6 * G), ReserveSource::MemLimit.into()), Some("me"), o, Via::Runner, None);
             assert_eq!(lines(&dir).len(), i + 1, "one line per decision");
         }
         let Line::Decision(d) = lines(&dir).remove(1) else { panic!("a decision") };
         assert_eq!(d.decision, Outcome::Queued);
         assert_eq!(d.totals, Totals { cap: Bytes(12 * G), jobs_used: Bytes(4 * G), avail: Bytes(30 * G) });
-        assert_eq!(d.newcomer, Newcomer { mem_request: Some(Bytes(6 * G)), reserve: Reservation(6 * G), reserve_source: ReserveSource::MemLimit, queued: true });
+        assert_eq!(d.newcomer, Newcomer { mem_request: Some(Bytes(6 * G)), reserve: Reservation(6 * G), reserve_source: ReserveSource::MemLimit, reserve_runs: None, queued: true });
         let seen: Vec<_> = d.jobs.iter().map(|p| (p.id.as_str(), p.held, p.reserved.0, p.reserve_source, p.counted.0)).collect();
         assert_eq!(seen, [
             ("a", Some(HeldBytes(G)), 4 * G, ReserveSource::History, 3 * G),

@@ -3,7 +3,7 @@
 use super::backend::Backend;
 use super::cgroup;
 use super::exec::append_log;
-use super::memcheck::{self, Reservation, SizeRule, MEM_NEED_KEY, MEM_RESERVE_KEY, MEM_RESERVE_WHY_KEY};
+use super::memcheck::{self, Reservation, SizeRule, MEM_NEED_KEY, MEM_RESERVE_KEY};
 use super::oom::gb;
 use crate::core::record::JobRecord;
 use crate::core::state::{all_jobs, State}; // record-scan: for `job set-mem` below
@@ -148,12 +148,8 @@ pub fn set_cap(state: &State, be: &dyn Backend, id: &JobId, cap: &MemCap, admiss
     if rec.contains(MEM_RESERVE_KEY) {
         let n = memcheck::need(&rec, &jobs, rule, reading.ceiling()).0 .0;
         rec.set(MEM_RESERVE_KEY, n);
-        match memcheck::reservation_line(&rec, &jobs, rule, reading.ceiling()) {
-            Some(l) => rec.set(MEM_RESERVE_WHY_KEY, l),
-            None => {
-                rec.remove(MEM_RESERVE_WHY_KEY);
-            }
-        }
+        let why = memcheck::reservation_why(&rec, &jobs, rule, reading.ceiling());
+        memcheck::record_why(&mut rec, why.as_ref());
     }
     if let Err(e) = state.write_job(&g, &mut rec) {
         return Err(put_back(be, id, before, format!("the job record cannot be written: {e}")));
