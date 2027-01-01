@@ -126,7 +126,7 @@ def main() -> None:
             def shut() -> None:
                 """Close what `tap` opened, so that the next starts from the page."""
                 pg.evaluate("""() => { document.querySelectorAll('dialog[open]').forEach((d) => d.close());
-                    for (const id of ['tree', 'lpv', 'lc', 'ppl']) document.getElementById(id).hidden = true; }""")
+                    for (const id of ['tree', 'lpv', 'lc', 'people']) document.getElementById(id).hidden = true; }""")
                 pg.wait_for_timeout(400)
 
             # a tree for the step to open: the stand-in serves no plan file
@@ -137,7 +137,7 @@ def main() -> None:
             views = [("log", "<button data-tap data-openlog='none'>log</button>"),
                      ("shot", "<div><button data-tap class='shot'><img src='/none.png'><span>x</span></button></div>"),
                      ("file", "<a data-tap class='flink' data-pj='none' data-fp='none.md' href='#'>file</a>"),
-                     ("people", "<a data-tap data-ppl href='#'>people</a>"),
+                     ("people", "<a data-tap data-people href='#'>people</a>"),
                      ("loop", "<div id='plan-docs'><article data-doc='none'><button data-tap data-lp='list'>list</button></article></div>"),
                      ("tree", "<button data-tap data-wtree='none' data-step='none'>step</button>")]
             for kind, html in views:

@@ -1907,62 +1907,62 @@ button.ppgo[hidden] { display: none; }
 .avframes iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
 .avframes iframe.bg { visibility: hidden; pointer-events: none; }   /* kept loaded and laid out: page, scroll and typed text stay */
 /* People page (core/people.rs): the network of who the user works with, drawn as a tree from "You" and banded by place. Over
-   the whole page; positions are set by pplDraw. Blue only: the count and ring mark whom there is a point to raise with. */
-body.ppl-open { overflow: hidden; }
-.ppl { position: fixed; inset: 0; z-index: 45; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; background: var(--bg); color: var(--ink); line-height: 1.4; --ppl-edge: color-mix(in srgb, var(--faint) 55%, var(--line)); }
-.ppl-top { min-height: 78px; padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px; border-bottom: 1px solid var(--line); }
-.ppl-crumb { font-size: 13px; line-height: 18px; color: var(--muted); margin-bottom: 4px; }
-button.ppl-back { min-height: 0; padding: 12px 8px; margin: -12px -8px; border: 0; background: none; font-size: 13px; color: var(--muted); }
-.ppl h1, .ppl h2 { font-size: 20px; line-height: 1.2; }
-#ppl-body { position: relative; max-width: 1600px; margin: 0 auto; padding-bottom: env(safe-area-inset-bottom, 0px); }
-.ppl:not(.wide) #ppl-body { max-width: 600px; }
-.ppl svg.ppl-e { position: absolute; left: 0; top: 0; fill: none; stroke: var(--ppl-edge); stroke-width: 1.5; pointer-events: none; }
-.ppl-band { position: absolute; background: var(--panel); border-radius: 12px; }
-.ppl-cap { font-size: 12px; line-height: 16px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); white-space: nowrap; }
-.ppl-band .ppl-cap { position: absolute; right: 12px; top: 4px; }
-.ppl.wide .ppl-band .ppl-cap { top: 10px; right: 18px; }
-button.ppl-node { position: absolute; min-height: 0; padding: 0; border: 0; border-radius: 8px; background: none; text-align: left; }
-.ppl-av { position: absolute; width: 32px; height: 32px; border-radius: 50%; background: var(--soft); border: 1.5px solid var(--ppl-edge); display: grid; place-items: center; font-size: 12px; font-weight: 600; color: var(--ink); }
-.ppl-av.open { border: 2.5px solid var(--accent); }
-.ppl-av.me { background: var(--ink); color: var(--bg); border: 0; }
-.ppl-ct { position: absolute; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; line-height: 20px; text-align: center; pointer-events: none; }
-.ppl-l { position: absolute; display: block; white-space: nowrap; overflow: hidden; }
-.ppl-l b, .ppl-l small { display: block; width: fit-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.ppl-l b { font-size: 15px; font-weight: 600; line-height: 18px; }
-.ppl-l small { font-size: 12px; line-height: 16px; color: var(--muted); }
-.ppl-raise { position: absolute; display: grid; gap: 12px; align-content: start; padding-bottom: 24px; }
-.ppl-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; overflow-wrap: anywhere; }
-.ppl-for { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-.ppl-title { font-size: 15px; font-weight: 600; line-height: 18px; margin-bottom: 6px; }
-.ppl-text { font-size: 14px; color: var(--muted); }
-.ppl-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0; font-size: 12px; color: var(--muted); }
-.ppl-pill { border: 1px solid var(--line); background: var(--soft); border-radius: 999px; padding: 1px 8px; }
-.ppl-card a { display: inline-block; margin-bottom: 10px; font-size: 13px; color: var(--accent); text-decoration: none; }
-.ppl-btns { display: flex; gap: 8px; }
-.ppl-btns button { flex: 1; min-height: 40px; font-weight: 500; color: var(--ink); }
-.ppl-err { color: var(--bad); font-size: 13px; margin: 8px 0; }
-.ppl-empty { padding: 24px 16px; max-width: 600px; }
-.ppl-empty code { display: block; margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; user-select: all; }
-.ppl-bk { position: fixed; inset: 0; z-index: 46; background: rgba(0, 0, 0, .6); }
-.ppl-sh { position: fixed; z-index: 47; left: 0; right: 0; bottom: 0; top: calc(40px + env(safe-area-inset-top, 0px)); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; background: var(--bg); color: var(--ink); line-height: 1.4; border-top: 1px solid var(--line); border-radius: 16px 16px 0 0; padding: 16px 16px calc(24px + env(safe-area-inset-bottom, 0px)); --ppl-edge: color-mix(in srgb, var(--faint) 55%, var(--line)); }
-.ppl-sh h2 { padding-right: 40px; }
-.ppl-grab { position: absolute; left: calc(50% - 19px); top: 6px; width: 38px; height: 4px; border-radius: 2px; background: var(--line); }
-button.ppl-x { position: absolute; right: 6px; top: 8px; width: 44px; height: 44px; padding: 0; border: 0; background: none; font-size: 22px; color: var(--muted); }
-.ppl-sub { font-size: 13px; color: var(--muted); margin: 2px 0 14px; }
-.ppl-links { position: relative; }
-.ppl-links svg { position: absolute; left: 0; top: 0; fill: none; stroke: var(--ppl-edge); stroke-width: 1.5; }
-.ppl-links > span { position: absolute; font-size: 12px; line-height: 16px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ppl-links > span i { display: block; font-style: normal; color: var(--ink); overflow: hidden; text-overflow: ellipsis; }
-.ppl-sh .ppl-cap { margin: 16px 0 6px; }
-.ppl-done { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: var(--muted); }
-.ppl-note { font-size: 14px; margin-bottom: 4px; overflow-wrap: anywhere; }
+   the whole page; positions are set by peopleDraw. Blue only: the count and ring mark whom there is a point to raise with. */
+body.people-open { overflow: hidden; }
+.people { position: fixed; inset: 0; z-index: 45; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; background: var(--bg); color: var(--ink); line-height: 1.4; --people-edge: color-mix(in srgb, var(--faint) 55%, var(--line)); }
+.people-top { min-height: 78px; padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px; border-bottom: 1px solid var(--line); }
+.people-crumb { font-size: 13px; line-height: 18px; color: var(--muted); margin-bottom: 4px; }
+button.people-back { min-height: 0; padding: 12px 8px; margin: -12px -8px; border: 0; background: none; font-size: 13px; color: var(--muted); }
+.people h1, .people h2 { font-size: 20px; line-height: 1.2; }
+#people-body { position: relative; max-width: 1600px; margin: 0 auto; padding-bottom: env(safe-area-inset-bottom, 0px); }
+.people:not(.wide) #people-body { max-width: 600px; }
+.people svg.people-e { position: absolute; left: 0; top: 0; fill: none; stroke: var(--people-edge); stroke-width: 1.5; pointer-events: none; }
+.people-band { position: absolute; background: var(--panel); border-radius: 12px; }
+.people-cap { font-size: 12px; line-height: 16px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); white-space: nowrap; }
+.people-band .people-cap { position: absolute; right: 12px; top: 4px; }
+.people.wide .people-band .people-cap { top: 10px; right: 18px; }
+button.people-node { position: absolute; min-height: 0; padding: 0; border: 0; border-radius: 8px; background: none; text-align: left; }
+.people-av { position: absolute; width: 32px; height: 32px; border-radius: 50%; background: var(--soft); border: 1.5px solid var(--people-edge); display: grid; place-items: center; font-size: 12px; font-weight: 600; color: var(--ink); }
+.people-av.open { border: 2.5px solid var(--accent); }
+.people-av.me { background: var(--ink); color: var(--bg); border: 0; }
+.people-ct { position: absolute; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; line-height: 20px; text-align: center; pointer-events: none; }
+.people-l { position: absolute; display: block; white-space: nowrap; overflow: hidden; }
+.people-l b, .people-l small { display: block; width: fit-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.people-l b { font-size: 15px; font-weight: 600; line-height: 18px; }
+.people-l small { font-size: 12px; line-height: 16px; color: var(--muted); }
+.people-raise { position: absolute; display: grid; gap: 12px; align-content: start; padding-bottom: 24px; }
+.people-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; overflow-wrap: anywhere; }
+.people-for { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.people-title { font-size: 15px; font-weight: 600; line-height: 18px; margin-bottom: 6px; }
+.people-text { font-size: 14px; color: var(--muted); }
+.people-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0; font-size: 12px; color: var(--muted); }
+.people-pill { border: 1px solid var(--line); background: var(--soft); border-radius: 999px; padding: 1px 8px; }
+.people-card a { display: inline-block; margin-bottom: 10px; font-size: 13px; color: var(--accent); text-decoration: none; }
+.people-btns { display: flex; gap: 8px; }
+.people-btns button { flex: 1; min-height: 40px; font-weight: 500; color: var(--ink); }
+.people-err { color: var(--bad); font-size: 13px; margin: 8px 0; }
+.people-empty { padding: 24px 16px; max-width: 600px; }
+.people-empty code { display: block; margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow-wrap: anywhere; user-select: all; }
+.people-bk { position: fixed; inset: 0; z-index: 46; background: rgba(0, 0, 0, .6); }
+.people-sh { position: fixed; z-index: 47; left: 0; right: 0; bottom: 0; top: calc(40px + env(safe-area-inset-top, 0px)); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; background: var(--bg); color: var(--ink); line-height: 1.4; border-top: 1px solid var(--line); border-radius: 16px 16px 0 0; padding: 16px 16px calc(24px + env(safe-area-inset-bottom, 0px)); --people-edge: color-mix(in srgb, var(--faint) 55%, var(--line)); }
+.people-sh h2 { padding-right: 40px; }
+.people-grab { position: absolute; left: calc(50% - 19px); top: 6px; width: 38px; height: 4px; border-radius: 2px; background: var(--line); }
+button.people-x { position: absolute; right: 6px; top: 8px; width: 44px; height: 44px; padding: 0; border: 0; background: none; font-size: 22px; color: var(--muted); }
+.people-sub { font-size: 13px; color: var(--muted); margin: 2px 0 14px; }
+.people-links { position: relative; }
+.people-links svg { position: absolute; left: 0; top: 0; fill: none; stroke: var(--people-edge); stroke-width: 1.5; }
+.people-links > .people-lbl { position: absolute; font-size: 12px; line-height: 16px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.people-links > .people-lbl i { display: block; font-style: normal; color: var(--ink); overflow: hidden; text-overflow: ellipsis; }
+.people-sh .people-cap { margin: 16px 0 6px; }
+.people-done { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+.people-note { font-size: 14px; margin-bottom: 4px; overflow-wrap: anywhere; }
 @media (min-width: 1000px) {
-  .ppl-bk { background: rgba(0, 0, 0, .25); }
-  .ppl-sh { left: auto; top: 0; width: 440px; border-radius: 0; border-top: 0; border-left: 1px solid var(--line); }
-  .ppl-grab { display: none; }
+  .people-bk { background: rgba(0, 0, 0, .25); }
+  .people-sh { left: auto; top: 0; width: 440px; border-radius: 0; border-top: 0; border-left: 1px solid var(--line); }
+  .people-grab { display: none; }
 }
 .appt { position: relative; }
-.appt .ppl-ct { top: 4px; right: 4px; z-index: 1; }
+.appt .people-ct { top: 4px; right: 4px; z-index: 1; }
 .appt.on { border-color: var(--accent); }
 /* PC unreachable (plan/specs/offline_apps.md): job, agent and machine state is old, so it is not drawn; the Apps tab stays */
 body.pcdown [data-tab]:not([data-tab="apps"]), body.pcdown .tab .badge { display: none !important; }
@@ -2080,12 +2080,12 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
     </div>
     <div class="avframes" id="avframes"></div>
   </div>
-<div class="ppl" id="ppl" hidden role="dialog" aria-modal="true" aria-label="People">
-  <div class="ppl-top"><div class="ppl-crumb"><button type="button" class="ppl-back" id="ppl-back">‹ Apps</button> · People</div><h1 id="ppl-title">People</h1></div>
-  <div id="ppl-body"></div>
+<div class="people" id="people" hidden role="dialog" aria-modal="true" aria-label="People">
+  <div class="people-top"><div class="people-crumb"><button type="button" class="people-back" id="people-back">‹ Apps</button> · People</div><h1 id="people-title">People</h1></div>
+  <div id="people-body"></div>
 </div>
-<div class="ppl-bk" id="ppl-bk" hidden></div>
-<aside class="ppl-sh" id="ppl-sh" hidden role="dialog" aria-modal="true" aria-label="Person"></aside>
+<div class="people-bk" id="people-bk" hidden></div>
+<aside class="people-sh" id="people-sh" hidden role="dialog" aria-modal="true" aria-label="Person"></aside>
 <div class="shbk" id="shbk" hidden></div>
 <aside class="sh" id="sh" role="dialog" aria-modal="true" aria-labelledby="sh-title" hidden>
   <div class="sh-head" id="sh-head"><span class="sh-grab" aria-hidden="true"></span><span class="sh-title" id="sh-title"></span>
@@ -2955,7 +2955,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   const tryReload = () => {
     if (!reloadDue || reloading) return;
     const ae = document.activeElement, typing = ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName);
-    if (document.hidden ? $("lc").hidden : (!shOpen && $("ppl").hidden && !typing && !$("filedlg").open && $("lc").hidden)) { reloadDue = false; reloading = true; refreshShell().then(() => location.reload()); }
+    if (document.hidden ? $("lc").hidden : (!shOpen && $("people").hidden && !typing && !$("filedlg").open && $("lc").hidden)) { reloadDue = false; reloading = true; refreshShell().then(() => location.reload()); }
   };
   const checkBuild = (v) => {
     if (!v) return;
@@ -6645,7 +6645,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       drawSaid();
     } else qLight(st);
     if (curTab === "storage") { renderStorage(m, st); loadSkills(); }
-    pplSeen(st);
+    peopleSeen(st);
     if (curTab === "apps") renderApps();
     if (curTab === "activity") renderActivity(st);
     if (curTab === "storage") renderLists(st);
@@ -6998,7 +6998,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     // a tile whose site allows framing opens in the viewer (data-av); any other opens in the browser and carries the ↗ mark
     const openSlugs = av.open.map((x) => x.slug);
     setHTML("appgrid", none + groups.map((e, gi) => `<div class="appgl">${esc(e.g)}</div><div class="appg">` +
-      e.a.map((a) => { if (a.people) return pplTile(); if (a.error) return `<div class="appt off" title="${esc(a.error)}"><span class="appp"><span class="appi" style="background:var(${APP_PAL[gi % APP_PAL.length]})">${appIcon(a)}</span></span><span class="appn">${esc(a.name || a.slug)}</span><span class="appd">${esc(a.error)}</span></div>`;
+      e.a.map((a) => { if (a.people) return peopleTile(); if (a.error) return `<div class="appt off" title="${esc(a.error)}"><span class="appp"><span class="appi" style="background:var(${APP_PAL[gi % APP_PAL.length]})">${appIcon(a)}</span></span><span class="appn">${esc(a.name || a.slug)}</span><span class="appd">${esc(a.error)}</span></div>`;
       const off = pcDown && onPc(a.url); return (off ? '<a class="appt off" aria-disabled="true"' :
         `<a class="appt${openSlugs.includes(a.slug) ? " on" : ""}" href="${esc(a.url)}"${a.embed === true ? ` data-av="${esc(a.slug)}"` : ' target="_blank" rel="noopener"'}`) + `${a.note ? ` title="${esc(a.note)}"` : ""}>` +
         (off ? "" : a.embed === true ? (openSlugs.includes(a.slug) ? '<span class="apo" aria-label="open"></span>' : "") : '<span class="apx" aria-label="opens in browser" title="Opens in browser">↗</span>') + `<span class="appp">` +
@@ -7072,21 +7072,21 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   $("avmenu").addEventListener("click", () => { const p = $("avpop"); p.hidden = !p.hidden; $("avmenu").setAttribute("aria-expanded", String(!p.hidden)); });
 
   // ---- People page (core/people.rs): the user's network and the points to raise, read from /api/people when the page opens and
-  // when the status names a new version (`people_ver`). History: {ppl: 1} is the page, {ppl: 2} a person's sheet over it.
-  const ppl = { data: null, err: "", ver: undefined, sel: "", said: null, tapErr: "" };
-  const pplIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 21c0-9 14-9 14 0M16 4c4 1 4 7 0 8M18 15c3 1 4 3 4 6"/></svg>';
-  function pplTile() {
-    const n = last && last.people_open, inner = `<span class="appp"><span class="appi" style="background:var(--s1)">${pplIcon}</span></span><span class="appn">People</span>`;
+  // when the status names a new version (`people_ver`). History: {people: 1} is the page, {people: 2} a person's sheet over it.
+  const peoplePage = { data: null, err: "", ver: undefined, sel: "", said: null, tapErr: "" };
+  const peopleIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="4"/><path d="M2 21c0-9 14-9 14 0M16 4c4 1 4 7 0 8M18 15c3 1 4 3 4 6"/></svg>';
+  function peopleTile() {
+    const n = last && last.people_open, inner = `<span class="appp"><span class="appi" style="background:var(--s1)">${peopleIcon}</span></span><span class="appn">People</span>`;
     return pcDown ? `<a class="appt off" aria-disabled="true">${inner}<span class="appd">PC unreachable</span></a>`
-      : `<a class="appt" href="#apps" data-ppl>${n ? `<span class="ppl-ct">${n}</span>` : ""}${inner}</a>`;
+      : `<a class="appt" href="#apps" data-people>${n ? `<span class="people-ct">${n}</span>` : ""}${inner}</a>`;
   }
-  const pplOpenItems = (p) => p.items.filter((i) => i.state === "open");
-  const pplWords = (name) => name.split(/\s+/).filter(Boolean);
-  const pplInitials = (name) => { const w = pplWords(name); return (w[0][0] + (w.length > 1 ? w[w.length - 1][0] : "")).toUpperCase(); };
-  const pplDate = (iso) => new Date(iso + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
-  const pplAnd = (l) => l.length < 2 ? l.join("") : l.length > 3 ? `${l.slice(0, 2).join(", ")} and ${l.length - 2} more` : `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}`;
+  const peopleOpenItems = (p) => p.items.filter((i) => i.state === "open");
+  const peopleWords = (name) => name.split(/\s+/).filter(Boolean);
+  const peopleInitials = (name) => { const w = peopleWords(name); return (w[0][0] + (w.length > 1 ? w[w.length - 1][0] : "")).toUpperCase(); };
+  const peopleDate = (iso) => new Date(iso + "T00:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  const peopleAnd = (l) => l.length < 2 ? l.join("") : l.length > 3 ? `${l.slice(0, 2).join(", ")} and ${l.length - 2} more` : `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}`;
   // the tree in drawing order: depth first; among one person's links those at their place come first, then place by place
-  function pplOrder(people) {
+  function peopleOrder(people) {
     const kids = new Map(), out = [];
     for (const p of people) { const k = p.through || ""; if (!kids.has(k)) kids.set(k, []); kids.get(k).push(p); }
     const walk = (id, place, lvl) => {
@@ -7097,33 +7097,33 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     walk("", null, 1);
     return out;
   }
-  const pplAv = (p, x, y) => { const n = pplOpenItems(p).length;
-    return `<span class="ppl-av${n ? " open" : ""}" style="left:${x - 16}px;top:${y - 16}px">${esc(pplInitials(p.name))}</span>` + (n ? `<span class="ppl-ct" style="left:${x - 26}px;top:${y - 22}px">${n}</span>` : ""); };
-  const pplMe = (x, y) => { const me = ppl.data.you; return `<span class="ppl-av me" style="left:${x - 16}px;top:${y - 16}px">${esc(me ? pplInitials(me.name) : "You")}</span>`; };
+  const peopleAv = (p, x, y) => { const n = peopleOpenItems(p).length;
+    return `<span class="people-av${n ? " open" : ""}" style="left:${x - 16}px;top:${y - 16}px">${esc(peopleInitials(p.name))}</span>` + (n ? `<span class="people-ct" style="left:${x - 26}px;top:${y - 22}px">${n}</span>` : ""); };
+  const peopleMe = (x, y) => { const me = peoplePage.data.you; return `<span class="people-av me" style="left:${x - 16}px;top:${y - 16}px">${esc(me ? peopleInitials(me.name) : "You")}</span>`; };
   // one person: the row is a button from the avatar's left edge to `right`; the avatar's centre is (x, y)
-  const pplNode = (p, x, y, right) => `<button type="button" class="ppl-node" data-person="${esc(p.id)}" style="left:${x - 16}px;top:${y - 19}px;width:${right - x + 16}px;height:38px">` +
-    pplAv(p, 16, 19) + `<span class="ppl-l" style="left:41px;top:1px;width:${right - x - 25}px"><b>${esc(p.name)}</b><small>${esc(p.line || "")}</small></span></button>`;
-  const pplBand = (left, top, width, height, place) => `<div class="ppl-band" style="left:${left}px;top:${top}px;width:${width}px;height:${height}px"><span class="ppl-cap">${esc(place || "Place not recorded")}</span></div>`;
-  function pplCard(p, i, who) {
+  const peopleNode = (p, x, y, right) => `<button type="button" class="people-node" data-person="${esc(p.id)}" style="left:${x - 16}px;top:${y - 19}px;width:${right - x + 16}px;height:38px">` +
+    peopleAv(p, 16, 19) + `<span class="people-l" style="left:41px;top:1px;width:${right - x - 25}px"><b>${esc(p.name)}</b><small>${esc(p.line || "")}</small></span></button>`;
+  const peopleBand = (left, top, width, height, place) => `<div class="people-band" style="left:${left}px;top:${top}px;width:${width}px;height:${height}px"><span class="people-cap">${esc(place || "Place not recorded")}</span></div>`;
+  function peopleCard(p, i, who) {
     const l = i.link, link = !l ? "" : l.target.path !== undefined ? fileA(i.project, l.target.path, `${esc(l.label)} ›`)
-      : `<a href="#apps" data-ppl-step="${esc(l.target.step)}" data-pj="${esc(i.project)}">${esc(l.label)} ›</a>`;
-    return `<div class="ppl-card" data-item="${esc(i.id)}">${who ? `<div class="ppl-for">For ${esc(p.name)}</div>` : ""}<div class="ppl-title">${esc(i.title)}</div><div class="ppl-text">${esc(i.text)}</div>` +
-      `<div class="ppl-meta">${i.project ? `<span class="ppl-pill">${esc(i.project_label || i.project)}</span>` : ""}<span>${esc(pplDate(i.date))}</span></div>${link ? `<div>${link}</div>` : ""}` +
-      `<div class="ppl-btns">${[["raised", "Raised"], ["dropped", "Drop"]].map(([st, word]) => `<button type="button" data-ppl-set="${st}" data-p="${esc(p.id)}" data-i="${esc(i.id)}">${word}</button>`).join("")}</div></div>`;
+      : `<a href="#apps" data-people-step="${esc(l.target.step)}" data-pj="${esc(i.project)}">${esc(l.label)} ›</a>`;
+    return `<div class="people-card" data-item="${esc(i.id)}">${who ? `<div class="people-for">For ${esc(p.name)}</div>` : ""}<div class="people-title">${esc(i.title)}</div><div class="people-text">${esc(i.text)}</div>` +
+      `<div class="people-meta">${i.project ? `<span class="people-pill">${esc(i.project_label || i.project)}</span>` : ""}<span>${esc(peopleDate(i.date))}</span></div>${link ? `<div>${link}</div>` : ""}` +
+      `<div class="people-btns">${[["raised", "Raised"], ["dropped", "Drop"]].map(([st, word]) => `<button type="button" data-people-set="${st}" data-p="${esc(p.id)}" data-i="${esc(i.id)}">${word}</button>`).join("")}</div></div>`;
   }
   // the line of the last tap, with its way back, and why a tap failed
-  const pplSaid = () => (ppl.said ? `<div class="ppl-done"><span>Marked ${ppl.said.state}: ${esc(ppl.said.title)}</span><button type="button" data-ppl-set="open" data-p="${esc(ppl.said.p)}" data-i="${esc(ppl.said.i)}">Undo</button></div>` : "")
-    + (ppl.tapErr ? `<div class="ppl-err" role="alert">${esc(ppl.tapErr)}</div>` : "");
-  function pplDraw() {
-    const el = $("ppl");
+  const peopleSaid = () => (peoplePage.said ? `<div class="people-done"><span>Marked ${peoplePage.said.state}: ${esc(peoplePage.said.title)}</span><button type="button" data-people-set="open" data-p="${esc(peoplePage.said.p)}" data-i="${esc(peoplePage.said.i)}">Undo</button></div>` : "")
+    + (peoplePage.tapErr ? `<div class="people-err" role="alert">${esc(peoplePage.tapErr)}</div>` : "");
+  function peopleDraw() {
+    const el = $("people");
     if (el.hidden) return;
-    const d = ppl.data, wide = window.innerWidth >= 1000, body = $("ppl-body");
+    const d = peoplePage.data, wide = window.innerWidth >= 1000, body = $("people-body");
     el.classList.toggle("wide", wide);
-    const err = ppl.err ? `<div class="ppl-empty ppl-err" role="alert">${esc(ppl.err)}</div>` : "";
-    if (!d) { setText("ppl-title", "People"); setInner(body, err || '<div class="ppl-empty hint">Reading…</div>'); pplSheet(); return; }
-    const order = pplOrder(d.people), who = order.filter((o) => pplOpenItems(o.p).length).map((o) => pplWords(o.p.name)[0]);
-    setText("ppl-title", !d.people.length ? "No one yet" : d.open ? `${d.open} point${d.open > 1 ? "s" : ""} to raise: ${pplAnd(who)}` : "Nothing to raise");
-    if (!d.people.length) { setInner(body, err + '<div class="ppl-empty">Add the first person on the PC:<code>job person add "Ada Example" --place "Example University" --line "Detector physics"</code></div>'); pplSheet(); return; }
+    const err = peoplePage.err ? `<div class="people-empty people-err" role="alert">${esc(peoplePage.err)}</div>` : "";
+    if (!d) { setText("people-title", "People"); setInner(body, err || '<div class="people-empty hint">Reading…</div>'); peopleSheet(); return; }
+    const order = peopleOrder(d.people), who = order.filter((o) => peopleOpenItems(o.p).length).map((o) => peopleWords(o.p.name)[0]);
+    setText("people-title", !d.people.length ? "No one yet" : d.open ? `${d.open} point${d.open > 1 ? "s" : ""} to raise: ${peopleAnd(who)}` : "Nothing to raise");
+    if (!d.people.length) { setInner(body, err + '<div class="people-empty">Add the first person on the PC:<code>job person add "Ada Example" --place "Example University" --line "Detector physics"</code></div>'); peopleSheet(); return; }
     const W = body.clientWidth, maxLvl = Math.max(...order.map((o) => o.lvl)), myLine = (d.you && d.you.line) || "";
     const bandLeft = wide ? 212 : 8, bandRight = wide ? W - 468 : W - 8, rowH = wide ? 58 : 42, headH = wide ? 12 : 22, gap = wide ? 8 : 5;
     // the x of each level: fixed steps on a phone (deeper than five shares the fifth), columns across the bands when wide
@@ -7135,116 +7135,116 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     for (const g of groups) {
       const top = y; y += headH;
       for (const o of g.list) { pos.set(o.p.id, { x: xOf(o.lvl), y: y + (wide ? 22 : 18), p: o.p }); y += rowH; }
-      bands += pplBand(bandLeft, top, bandRight - bandLeft, y - top, g.place);
+      bands += peopleBand(bandLeft, top, bandRight - bandLeft, y - top, g.place);
       y += gap;
     }
     const direct = order.filter((o) => o.lvl === 1).map((o) => pos.get(o.p.id).y);
     const me = wide ? { x: 60, y: Math.round((Math.min(...direct) + Math.max(...direct)) / 2) } : { x: 28, y: 28 };
-    let nodes = pplMe(me.x, me.y) + (wide ? `<span class="ppl-l" style="left:${me.x - 52}px;top:${me.y + 22}px;width:104px;display:grid;justify-items:center"><b>You</b><small>${esc(myLine)}</small></span>`
-      : `<span class="ppl-l" style="left:53px;top:${me.y - 18}px;width:${W - 69}px"><b>You</b><small>${esc(myLine)}</small></span>`);
-    for (const q of pos.values()) nodes += pplNode(q.p, q.x, q.y, wide ? Math.min(q.x + 250, bandRight - 8) : bandRight - 8);
+    let nodes = peopleMe(me.x, me.y) + (wide ? `<span class="people-l" style="left:${me.x - 52}px;top:${me.y + 22}px;width:104px;display:grid;justify-items:center"><b>You</b><small>${esc(myLine)}</small></span>`
+      : `<span class="people-l" style="left:53px;top:${me.y - 18}px;width:${W - 69}px"><b>You</b><small>${esc(myLine)}</small></span>`);
+    for (const q of pos.values()) nodes += peopleNode(q.p, q.x, q.y, wide ? Math.min(q.x + 250, bandRight - 8) : bandRight - 8);
     let right = "", height = y + 16;
     if (wide) {
-      const cards = order.flatMap((o) => pplOpenItems(o.p).map((i) => pplCard(o.p, i, true))).join("");
-      right = `<div class="ppl-raise" style="left:${W - 432}px;top:22px;width:408px"><div class="ppl-cap">To raise · ${d.open}</div>${cards}${ppl.sel ? "" : pplSaid()}</div>`;
+      const cards = order.flatMap((o) => peopleOpenItems(o.p).map((i) => peopleCard(o.p, i, true))).join("");
+      right = `<div class="people-raise" style="left:${W - 432}px;top:22px;width:408px"><div class="people-cap">To raise · ${d.open}</div>${cards}${peoplePage.sel ? "" : peopleSaid()}</div>`;
     }
-    setInner(body, `${err}<div style="position:relative">${bands}<svg class="ppl-e" width="${W}" height="${height}"><path></path></svg>${nodes}${right}</div>`);
-    const stage = body.querySelector("svg.ppl-e").parentElement, col = stage.querySelector(".ppl-raise");
+    setInner(body, `${err}<div style="position:relative">${bands}<svg class="people-e" width="${W}" height="${height}"><path></path></svg>${nodes}${right}</div>`);
+    const stage = body.querySelector("svg.people-e").parentElement, col = stage.querySelector(".people-raise");
     stage.style.height = Math.max(height, col ? col.offsetTop + col.offsetHeight : 0) + "px";
     let path = "";
     for (const q of pos.values()) {
       const up = q.p.through ? pos.get(q.p.through) : me;
       if (!wide) { path += `M${up.x} ${up.y + 16}V${q.y - 10}Q${up.x} ${q.y} ${up.x + 10} ${q.y}H${q.x - 16}`; continue; }
       let x0 = up.x + 20;
-      if (q.p.through) { const l = stage.querySelector(`.ppl-node[data-person="${CSS.escape(q.p.through)}"] .ppl-l`); x0 = up.x + 25 + Math.max(l.children[0].offsetWidth, l.children[1].offsetWidth) + 10; }
+      if (q.p.through) { const l = stage.querySelector(`.people-node[data-person="${CSS.escape(q.p.through)}"] .people-l`); x0 = up.x + 25 + Math.max(l.children[0].offsetWidth, l.children[1].offsetWidth) + 10; }
       const x1 = q.x - 18, m = (x0 + x1) / 2;
       path += `M${x0} ${up.y}C${m} ${up.y} ${m} ${q.y} ${x1} ${q.y}`;
     }
-    stage.querySelector("svg.ppl-e path").setAttribute("d", path);
-    pplSheet();
+    stage.querySelector("svg.people-e path").setAttribute("d", path);
+    peopleSheet();
   }
-  function pplSheet() {
-    const sh = $("ppl-sh"), d = ppl.data, p = ppl.sel && d && d.people.find((x) => x.id === ppl.sel);
-    setHide(sh, !p); setHide("ppl-bk", !p);
+  function peopleSheet() {
+    const sh = $("people-sh"), d = peoplePage.data, p = peoplePage.sel && d && d.people.find((x) => x.id === peoplePage.sel);
+    setHide(sh, !p); setHide("people-bk", !p);
     if (!p) return;
-    const up = p.through && d.people.find((x) => x.id === p.through), below = pplOrder(d.people).map((o) => o.p).filter((x) => x.through === p.id);
+    const up = p.through && d.people.find((x) => x.id === p.through), below = peopleOrder(d.people).map((o) => o.p).filter((x) => x.through === p.id);
     const W = sh.clientWidth - 32, cols = 5, rows = Math.ceil(below.length / cols);
     const short = (place) => (place || "").split(" · ")[0];
-    let draw = pplAv(p, 100, 22), path = "M36 22H84";
-    draw += up ? `<button type="button" class="ppl-node" data-person="${esc(up.id)}" style="left:4px;top:6px;width:32px;height:32px">${pplAv(up, 16, 16)}</button>` : pplMe(20, 22);
-    draw += `<span style="left:128px;top:14px;width:${W - 128}px">${up ? `Through ${esc(up.name)}` : "Linked to you directly"}</span>`;
+    let draw = peopleAv(p, 100, 22), path = "M36 22H84";
+    draw += up ? `<button type="button" class="people-node" data-person="${esc(up.id)}" style="left:4px;top:6px;width:32px;height:32px">${peopleAv(up, 16, 16)}</button>` : peopleMe(20, 22);
+    draw += `<span class="people-lbl" style="left:128px;top:14px;width:${W - 128}px">${up ? `Through ${esc(up.name)}` : "Linked to you directly"}</span>`;
     below.forEach((c, k) => {
       const x = Math.round((k % cols + 0.5) * W / cols), row = Math.floor(k / cols) * 100, w = Math.floor(W / cols);
       path += `M100 38C100 70 ${x} ${54 + row} ${x} ${84 + row}`;
-      draw += `<button type="button" class="ppl-node" data-person="${esc(c.id)}" style="left:${x - 16}px;top:${84 + row}px;width:32px;height:32px">${pplAv(c, 16, 16)}</button>` +
-        `<span style="left:${x - w / 2}px;top:${119 + row}px;width:${w}px;text-align:center"><i>${esc(pplWords(c.name).pop())}</i>${esc(short(c.place))}</span>`;
+      draw += `<button type="button" class="people-node" data-person="${esc(c.id)}" style="left:${x - 16}px;top:${84 + row}px;width:32px;height:32px">${peopleAv(c, 16, 16)}</button>` +
+        `<span class="people-lbl" style="left:${x - w / 2}px;top:${119 + row}px;width:${w}px;text-align:center"><i>${esc(peopleWords(c.name).pop())}</i>${esc(short(c.place))}</span>`;
     });
-    const h = below.length ? 52 + rows * 100 : 44, open = pplOpenItems(p);
+    const h = below.length ? 52 + rows * 100 : 44, open = peopleOpenItems(p);
     const where = [p.place, p.also].filter(Boolean).join(" and ");
-    setInner(sh, `<span class="ppl-grab" aria-hidden="true"></span><button type="button" class="ppl-x" data-ppl-x aria-label="Close">×</button><h2>${esc(p.name)}</h2>` +
-      `<div class="ppl-sub">${esc([where, p.line].filter(Boolean).join(" · "))}</div><div class="ppl-links" style="height:${h}px"><svg width="${W}" height="${h}"><path d="${path}"/></svg>${draw}</div>` +
-      `<div class="ppl-cap">To raise · ${open.length}</div><div style="display:grid;gap:12px">${open.map((i) => pplCard(p, i, false)).join("")}</div>${pplSaid()}` +
-      (p.notes.length ? `<div class="ppl-cap">Remember</div>${p.notes.map((n) => `<div class="ppl-note">${esc(n)}</div>`).join("")}` : ""));
+    setInner(sh, `<span class="people-grab" aria-hidden="true"></span><button type="button" class="people-x" data-people-x aria-label="Close">×</button><h2>${esc(p.name)}</h2>` +
+      `<div class="people-sub">${esc([where, p.line].filter(Boolean).join(" · "))}</div><div class="people-links" style="height:${h}px"><svg width="${W}" height="${h}"><path d="${path}"/></svg>${draw}</div>` +
+      `<div class="people-cap">To raise · ${open.length}</div><div style="display:grid;gap:12px">${open.map((i) => peopleCard(p, i, false)).join("")}</div>${peopleSaid()}` +
+      (p.notes.length ? `<div class="people-cap">Remember</div>${p.notes.map((n) => `<div class="people-note">${esc(n)}</div>`).join("")}` : ""));
   }
-  let pplSeq = 0;
-  async function pplLoad() {
-    const seq = ++pplSeq;
+  let peopleSeq = 0;
+  async function peopleLoad() {
+    const seq = ++peopleSeq;
     try {
       const r = await fetch("/api/people", { cache: "no-store" });
       if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
       const d = await r.json();
-      if (seq !== pplSeq) return;   // a later read is on its way
-      ppl.data = d; ppl.err = "";
-    } catch (e) { if (seq !== pplSeq) return; ppl.err = `The people could not be read: ${e.message}`; }
-    pplDraw();
+      if (seq !== peopleSeq) return;   // a later read is on its way
+      peoplePage.data = d; peoplePage.err = "";
+    } catch (e) { if (seq !== peopleSeq) return; peoplePage.err = `The people could not be read: ${e.message}`; }
+    peopleDraw();
   }
-  function pplSeen(st) {
-    if ($("ppl").hidden || (st.people_ver && st.people_ver === ppl.ver)) return;   // no version: read at every status
-    ppl.ver = st.people_ver;
-    pplLoad();
+  function peopleSeen(st) {
+    if ($("people").hidden || (st.people_ver && st.people_ver === peoplePage.ver)) return;   // no version: read at every status
+    peoplePage.ver = st.people_ver;
+    peopleLoad();
   }
-  function pplShow(on) {
-    if ($("ppl").hidden !== on) return;
-    setHide("ppl", !on); document.body.classList.toggle("ppl-open", on);
+  function peopleShow(on) {
+    if ($("people").hidden !== on) return;
+    setHide("people", !on); document.body.classList.toggle("people-open", on);
     if (!on) return;
     used("view:people");
-    ppl.sel = ""; ppl.said = null; ppl.tapErr = ""; ppl.ver = last && last.people_ver;
-    $("ppl").scrollTop = 0; pplDraw(); pplLoad();
-    $("ppl-back").focus({ preventScroll: true });
+    peoplePage.sel = ""; peoplePage.said = null; peoplePage.tapErr = ""; peoplePage.ver = last && last.people_ver;
+    $("people").scrollTop = 0; peopleDraw(); peopleLoad();
+    $("people-back").focus({ preventScroll: true });
   }
-  async function pplSet(b) {
-    const { p, i, pplSet: state } = b.dataset, item = ppl.data.people.find((x) => x.id === p).items.find((x) => x.id === i);
+  async function peopleSet(b) {
+    const { p, i, peopleSet: state } = b.dataset, item = peoplePage.data.people.find((x) => x.id === p).items.find((x) => x.id === i);
     b.disabled = true;
     try {
       const token = await pageToken();
       const r = await fetch("/api/people/item", { method: "POST", headers: { "X-Requested-By": "jobs-dashboard", "Content-Type": "application/json" }, body: JSON.stringify({ person: p, item: i, state, token }) });
       if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 120)}`);
-      ppl.said = state === "open" ? null : { p, i, state, title: item.title }; ppl.tapErr = "";
-    } catch (e) { ppl.tapErr = `Not saved: ${e.message}`; b.disabled = false; }
-    await pplLoad();
+      peoplePage.said = state === "open" ? null : { p, i, state, title: item.title }; peoplePage.tapErr = "";
+    } catch (e) { peoplePage.tapErr = `Not saved: ${e.message}`; b.disabled = false; }
+    await peopleLoad();
   }
   document.addEventListener("click", (ev) => {
-    const t = ev.target.closest && ev.target.closest("[data-ppl], [data-person], [data-ppl-set], [data-ppl-x], [data-ppl-step], #ppl-back, #ppl-bk");
+    const t = ev.target.closest && ev.target.closest("[data-people], [data-person], [data-people-set], [data-people-x], [data-people-step], #people-back, #people-bk");
     if (!t) return;
     ev.preventDefault();
-    if (t.hasAttribute("data-ppl")) { history.pushState(Object.assign({}, history.state, { ppl: 1 }), "", location.href); pplShow(true); }
-    else if (t.dataset.pplSet) pplSet(t);
+    if (t.hasAttribute("data-people")) { history.pushState(Object.assign({}, history.state, { people: 1 }), "", location.href); peopleShow(true); }
+    else if (t.dataset.peopleSet) peopleSet(t);
     else if (t.dataset.person) {
-      if (!ppl.sel) history.pushState(Object.assign({}, history.state, { ppl: 2 }), "", location.href);
-      ppl.sel = t.dataset.person; ppl.said = null; ppl.tapErr = ""; pplDraw(); $("ppl-sh").scrollTop = 0;
-    } else if (t.dataset.pplStep) {
-      const { pj, pplStep } = t.dataset;
-      tr.label = pj; trProbe(pj).then(() => { trOpen(); if (tr.nodes && tr.nodes.some((x) => x.id === pplStep)) { tr.sel = pplStep; trDraw(); } });
+      if (!peoplePage.sel) history.pushState(Object.assign({}, history.state, { people: 2 }), "", location.href);
+      peoplePage.sel = t.dataset.person; peoplePage.said = null; peoplePage.tapErr = ""; peopleDraw(); $("people-sh").scrollTop = 0;
+    } else if (t.dataset.peopleStep) {
+      const { pj, peopleStep } = t.dataset;
+      tr.label = pj; trProbe(pj).then(() => { trOpen(); if (tr.nodes && tr.nodes.some((x) => x.id === peopleStep)) { tr.sel = peopleStep; trDraw(); } });
     } else history.back();   // the Back button, the sheet's close and its backdrop are one step back
   });
   window.addEventListener("popstate", () => {
-    const n = (history.state && history.state.ppl) || 0;
-    if (n < 2 && ppl.sel) { ppl.sel = ""; pplDraw(); }
-    if (n < 1) pplShow(false);
+    const n = (history.state && history.state.people) || 0;
+    if (n < 2 && peoplePage.sel) { peoplePage.sel = ""; peopleDraw(); }
+    if (n < 1) peopleShow(false);
   });
-  try { if (history.state && history.state.ppl) history.replaceState(Object.assign({}, history.state, { ppl: 0 }), "", location.href); } catch (e) {}
-  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !$("ppl").hidden && $("tree").hidden && !$("filedlg").open) history.back(); });
-  window.addEventListener("resize", pplDraw);
+  try { if (history.state && history.state.people) history.replaceState(Object.assign({}, history.state, { people: 0 }), "", location.href); } catch (e) {}
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !$("people").hidden && $("tree").hidden && !$("filedlg").open) history.back(); });
+  window.addEventListener("resize", peopleDraw);
   // ---- Add-ons (spec apps_core item 3): each valid app with an `inject` file has its script loaded here, after start. The list is read
   // again every 20 seconds; a list that changed (an app added, removed or edited) reloads the page, so a removed add-on's parts vanish.
   { let loaded = null;
