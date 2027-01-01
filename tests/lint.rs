@@ -415,6 +415,16 @@ fn a_test_folder_goes_with_its_guard_and_stays_when_the_test_fails() {
     std::fs::remove_dir(kept.parent().unwrap().parent().unwrap()).unwrap();
 }
 
+#[test]
+fn a_folder_outside_the_checkout_has_no_file_of_it_above_and_goes_with_its_guard() {
+    let a = common::tmp_outside_checkout("lint-outside/a");
+    let path = a.to_path_buf();
+    assert!(path.is_dir() && !path.starts_with(env!("CARGO_MANIFEST_DIR")), "{}", path.display());
+    drop(a);
+    let made = path.parent().unwrap().parent().unwrap();
+    assert!(!made.exists() && made.parent().unwrap().is_dir(), "{} is gone, the folder it was made below stays", made.display());
+}
+
 /// Two tests cannot meet in a folder: the same name gives a new one, and no folder above it below the build tmp is shared
 /// (macOS answers "Invalid argument" to a `mkdir` inside a folder another thread is removing).
 #[test]

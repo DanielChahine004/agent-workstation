@@ -3,7 +3,7 @@
 #![allow(dead_code, unused_imports)]
 
 mod tmp;
-pub use tmp::{shared_tmp, tmp, Tmp};
+pub use tmp::{shared_tmp, tmp, tmp_outside_checkout, Tmp};
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
