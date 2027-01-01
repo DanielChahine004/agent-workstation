@@ -58,6 +58,8 @@ positional arguments:
     who                 every standing agent session: what it is responsible for and its Now: line
     command             file a command you may not run (a deletion, a force-push) for the user
                         to run by a tap (propose, ls, dismiss)
+    review              pull-request review files and the go the user gave on the dashboard
+                        (ls, show, check, go, outcome)
     away                one switch for loops on every project while you are away (on,
                         off, status, report)
     loop                let chosen projects keep working while you are away (on, off, status,

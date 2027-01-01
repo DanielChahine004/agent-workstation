@@ -44,6 +44,7 @@ pub fn help(cmd: &str) -> Option<&'static str> {
         "agent" => include_str!("../../assets/help/agent.txt"),
         "mcp" => include_str!("../../assets/help/mcp.txt"),
         "command" => include_str!("../../assets/help/command.txt"),
+        "review" => include_str!("../../assets/help/review.txt"),
         "command propose" => include_str!("../../assets/help/command-propose.txt"),
         "command ls" => include_str!("../../assets/help/command-ls.txt"),
         "command dismiss" => include_str!("../../assets/help/command-dismiss.txt"),

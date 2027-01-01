@@ -1,4 +1,4 @@
-//! The versions of the side routes' answers, carried by the status (`session_go_ver`, `nodes_ver`, `voice_acts_ver`, `commands_ver`),
+//! The versions of the side routes' answers, carried by the status (`session_go_ver`, `nodes_ver`, `voice_acts_ver`, `commands_ver`, `reviews_ver`),
 //! so the page fetches such a route only when its answer changed. A version is a hash of the inputs of the answer the page draws; it
 //! is null where that cannot be told cheaply (something waits on the route, or an input cannot be read), and the page then polls the
 //! route as it did. A build costs one `stat` per input file or folder; a file is read only when its `stat` changed.
@@ -13,6 +13,9 @@ use std::path::Path;
 /// A file or folder changed less than this ago is read again at the next build: two writes within one tick of the file system's
 /// clock can leave the same stamp.
 const SETTLE_S: f64 = 2.0;
+
+/// How long the listing of the review folder is held.
+const REVIEW_DIR_S: f64 = 2.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
 struct Stamp {
@@ -60,6 +63,8 @@ pub struct Versions {
     acts_live: Kept<bool>,
     runs: Kept<Vec<Value>>,
     cards: Kept<Vec<Value>>,
+    /// The review folder's stamp and when it was taken: the folder may be on a slow disk, so it is listed every [`REVIEW_DIR_S`].
+    review_files: Option<(f64, String)>,
     /// The causes already logged, by field.
     said: std::collections::HashMap<&'static str, String>,
 }
@@ -139,7 +144,22 @@ fn commands(c: &mut Versions, app: &App, status: &Map<String, Value>, now: f64) 
     Ok(Some(hash(&(&cards, desk_jobs, logs, names, outputs, hidden))))
 }
 
-/// Put the four versions into the status `v`.
+/// `GET /api/reviews` and `GET /api/review/<name>`: the review files (listed every 2 s) and the records of the state folder (at every build,
+/// so a tap shows at once).
+fn reviews(c: &mut Versions, app: &App, now: f64) -> Result<Option<String>, String> {
+    let store = crate::review::store::Store::of(&app.ctx);
+    let files = match &c.review_files {
+        Some((t, s)) if (0.0..REVIEW_DIR_S).contains(&(now - t)) => s.clone(),
+        _ => {
+            let s = store.files_stamp()?;
+            c.review_files = Some((now, s.clone()));
+            s
+        }
+    };
+    Ok(Some(hash(&(files, store.records_stamp()?))))
+}
+
+/// Put the five versions into the status `v`.
 pub(super) fn insert(cache: &std::sync::Mutex<Versions>, app: &App, v: &mut Map<String, Value>, now: f64) {
     let c = &mut *cache.lock().expect("side versions lock");
     let each = [
@@ -147,6 +167,7 @@ pub(super) fn insert(cache: &std::sync::Mutex<Versions>, app: &App, v: &mut Map<
         ("nodes_ver", nodes(app)),
         ("voice_acts_ver", voice_acts(c, app, now)),
         ("commands_ver", commands(c, app, v, now)),
+        ("reviews_ver", reviews(c, app, now)),
     ];
     for (key, ver) in each {
         let ver = match ver {

@@ -67,6 +67,15 @@ A step's `--wait` and `job wait-item add` record the session that filed them (`f
 
 **Command cards.** A delete (`rm`, `find`, `git clean`) filed with `job command propose` in a folder whose name ends in `frozen` (not `unfrozen`) is a FROZEN card: it lists each such folder with its size and file count, takes two taps (the second within 10 minutes of the first) and never runs by itself (no `--when`, not in Run all). Sealed folders stay refused.
 
+**Pull-request review (server side; the page comes later).** A session that prepares changes and replies for someone else's repository writes them as one file, `NAME.review.json`, into the folder `review_dir` names: one item per reply or change, each naming what it would do outside your PC (`push`, `force_push`, `post_reply`, `post_comment`, `edit_description`, `open_draft_pr`). The dashboard keeps your decision on each item (approve with the text as you approved it, ask for a change with a note, or no reply), and your go, in its state folder (`reviews/`), and never posts or pushes anything itself.
+
+- A file with an unknown field, kind or action is refused by name with the reason. A file named `NAME.example.review.json` must carry `"example": true` and the other way round, and an example can never get a go. `job review check FILE` tells a writer the same.
+- The server computes each item's hash (SHA-256 of the item with sorted keys and no spaces). A decision counts only while that hash stands; a new `head` reopens every item that pushes.
+- The go is taken only when every item is decided, none is sent back, the file is not an example and names its `checks`. It records the list shown (item, actions, exact text with the item's footer, hash), `base`, `head` and the branch, and is void once any of these or a decision changes. A force push needs a second, recorded tap.
+- Decisions and the go come only from the dashboard page (a same-origin request with a one-use page token): no command, voice action or bare request writes one. Every session on a PC runs as you, so this stops stray files and messages, not a program that sets out to act as you.
+- The acting session reads the go with `job review go NAME` (exit 1 when there is none to act on) and writes each result once, in order, with `job review outcome NAME N done LINK` or `... failed REASON`; after a failure the go is spent.
+- Routes: `GET /api/reviews`, `GET /api/review/NAME`, `POST /api/review/NAME/decide`, `/go` and `/go/force`; the status key `reviews_ver` changes when their answers do.
+
 **Overview.** A project with `plan/overview.html` has an **Overview** button on its project section and page. The page is shown sandboxed (no script, nothing from the web; inline styles and `data:` pictures only). Refused, with the cause: a link (the file or `plan/`), anything but a plain file, more than 5,000,000 bytes, or a file that holds a private or secret key.
 
 **Use counts.** The dashboard keeps, per day, how often each route pattern and each fixed tab, sheet or dialog name was used (never a path, query, body, client or session), for the newest 60 days, in `use_counts.json` in the state folder; they stay on your machine, and `job features` lists them, the never used first.
@@ -188,6 +197,7 @@ A fallback (a substitute for a step that could not be done) is named on stderr. 
 | `github_owner` | `JOB_GITHUB_OWNER` | none | The GitHub user whose repositories are listed. |
 | `upstream_wake_session` | `JOB_UPSTREAM_WAKE_SESSION` | none | The session woken for upstream news. |
 | `exp_build_file` | `JOB_EXP_BUILD_FILE` | none | The file that describes your experimental build. |
+| `review_dir` | `JOB_REVIEW_DIR` | none | The folder your pull-request review files (`NAME.review.json`) are written to. |
 | `correspondence_check_cmd` | `CORRESPONDENCE_HOOKS_DIR` | none | The folder of the `correspondence.md` picture check. |
 | `win_python` | `JOB_WIN_PYTHON` | the first found | The Windows Python for drive and VPN readings. |
 | `wsl_vhdx` | `JOB_WSL_VHDX` | found by itself | The WSL disk file. |

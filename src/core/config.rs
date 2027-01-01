@@ -55,6 +55,8 @@ pub struct Config {
     pub github_owner: Option<String>,
     pub upstream_wake_session: Option<String>,
     pub exp_build_file: Option<PathBuf>,
+    /// The folder an agent writes pull-request review files to (`*.review.json`); without it the review page has nothing.
+    pub review_dir: Option<PathBuf>,
     pub correspondence_check_cmd: Option<String>,
     pub win_python: Option<String>,
     pub wsl_vhdx: Option<PathBuf>,
@@ -311,6 +313,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("github_owner", "JOB_GITHUB_OWNER", Kind::Str),
     ("upstream_wake_session", "JOB_UPSTREAM_WAKE_SESSION", Kind::Str),
     ("exp_build_file", "JOB_EXP_BUILD_FILE", Kind::Path),
+    ("review_dir", "JOB_REVIEW_DIR", Kind::Path),
     ("correspondence_check_cmd", "CORRESPONDENCE_HOOKS_DIR", Kind::Str),
     ("win_python", "JOB_WIN_PYTHON", Kind::Str),
     ("wsl_vhdx", "JOB_WSL_VHDX", Kind::Path),
@@ -580,6 +583,7 @@ impl Config {
             github_owner: t.str("github_owner")?,
             upstream_wake_session: t.str("upstream_wake_session")?,
             exp_build_file: t.path("exp_build_file")?,
+            review_dir: t.path("review_dir")?,
             correspondence_check_cmd: t.str("correspondence_check_cmd")?,
             win_python: t.str("win_python")?,
             wsl_vhdx: t.path("wsl_vhdx")?,
@@ -1290,12 +1294,12 @@ mod tests {
         let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nhost_reserve_threads=3\ndu_root=\"/du\"\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\nvpn_warn_before=\"20m\"\nlink_lost_for=\"6h\"\nssh_alive_interval=5\nssh_alive_count=3\ngpu_idle_after=\"5m\"\ngpu_idle_under_pct=20\nanalytics_history=\"/an\"\nanalytics_history_stale_after=\"2h\"\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
                     win_code=\"/w\"\nclaude_homes=[\"/c\"]\ndesktop_sessions=\"/d\"\nroster=\"/r\"\naway_file=\"/af\"\naway_log=\"/al\"\n\
                     claude_cmd=\"cc\"\nclaude_win_exe=\"e\"\nclaude_win_cwd=\"w\"\nnudge_win_cwd=\"nw\"\nbugs_ledger_cmd=\"b\"\npython_cli=\"p q\"\ntestproof_cmd=\"t {name}\"\nupstream_owner=\"u\"\ngithub_owner=\"go\"\n\
-                    upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
+                    upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\nreview_dir=\"/rv\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
                     backups_dir=\"/bd\"\nbackups_keep=3\nmachines_file=\"/m.toml\"\n\
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
                     apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\ntap_hold=\"7m\"\nstop_grace=\"5s\"\nbackfill=false\nreserve_from_history=false\n\
                     voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\nscratch_roots=[\"/sc\"]\nmem_log_days=7\nmem_log_mb=2\n";
-        assert_eq!(KEYS.len(), 67);
+        assert_eq!(KEYS.len(), 68);
         let (set, unset) = (cfg(Some(file), &[HOME]).unwrap(), cfg(None, &[HOME]).unwrap());
         assert_eq!((set.analytics_history, set.analytics_stale_after.0.as_secs()), (AnalyticsFile::Configured("/an".into()), 7200));
         assert_eq!((unset.analytics_history, unset.analytics_stale_after.0.as_secs()), (AnalyticsFile::Default(unset.state_dir.join("analytics/history.jsonl")), 93_600));

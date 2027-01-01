@@ -166,7 +166,7 @@ fn the_server_reads_the_body_of_every_route_that_takes_one() {
 /// The GET examples that made-up state cannot answer with 200, each with the whole answer expected: a made-up id that nothing has, a
 /// part no fresh install has, or a route that is not the page's. A new route whose example does not answer 200 is added here only when
 /// its answer is not about a query parameter.
-const NOT_200: [(&str, u16, &str); 14] = [
+const NOT_200: [(&str, u16, &str); 15] = [
     ("/api/cores", 503, "no sample yet"),
     ("/api/status", 503, "no sample yet"),
     ("/api/voice-question/next", 204, ""),
@@ -180,6 +180,7 @@ const NOT_200: [(&str, u16, &str); 14] = [
     ("/api/vpn/reconnect", 404, r#"{"error":"not set up: [vpn] reconnect_cmd is not set"}"#),
     ("/api/vpn/view", 404, r#"{"error":"not set up: [vpn] view_cmd is not set"}"#),
     ("/api/local-chat/<id>", 404, r#"{"ok":false,"why":"no local agent session has this id"}"#),
+    ("/api/review/<name>", 404, r#"{"ok":false,"why":"no review folder is configured: set `review_dir` (JOB_REVIEW_DIR) to the folder the review files are written to"}"#),
     ("/api/connector/pending/<id>", 403, r#"{"state":"refused","why":"forbidden"}"#),
 ];
 

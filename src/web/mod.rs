@@ -32,6 +32,7 @@ pub mod pagetoken;
 pub mod plan;
 pub mod pyurl;
 pub mod repos;
+pub mod review;
 pub mod route_list;
 pub mod routes;
 pub mod sample;
