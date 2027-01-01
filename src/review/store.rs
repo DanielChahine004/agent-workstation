@@ -90,6 +90,8 @@ pub struct Go {
     pub actions: Vec<GoAction>,
     /// The time of the second tap a force push needs.
     pub force_confirmed: Option<f64>,
+    /// Why the go is void, written the first time the file or a decision is seen to differ from it: restoring them does not bring it back.
+    pub void: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -122,7 +124,7 @@ impl GoState {
 
 impl Go {
     fn has_force(&self) -> bool {
-        self.actions.iter().any(|a| a.action == Outside::ForcePush)
+        self.actions.iter().any(|a| a.action == Outside::ForcePush && a.outcome.is_none())
     }
 
     /// `changed`: what differs now from what the go recorded, if anything does.
@@ -132,10 +134,10 @@ impl Go {
             GoState::Failed
         } else if outcomes == self.actions.len() && outcomes > 0 {
             GoState::Done
-        } else if outcomes > 0 {
-            GoState::Acting
         } else if changed {
             GoState::Void
+        } else if outcomes > 0 {
+            GoState::Acting
         } else if self.has_force() && self.force_confirmed.is_none() {
             GoState::NeedsForce
         } else if self.actions.is_empty() {
@@ -195,7 +197,7 @@ fn plan(r: &Review, rec: &Record) -> Result<Plan, Vec<String>> {
             Ok(Some(d)) if d.action == Action::Change => blocked.push(format!("item `{}` is sent back for a change", id.0)),
             Ok(Some(d)) => {
                 // fallback: a decision without a text (no reply, or an item with none) posts nothing, like an empty text
-                let text = d.text.as_deref().filter(|t| !t.is_empty() && d.action == Action::Approve);
+                let text = d.text.as_deref().filter(|t| !t.trim().is_empty() && d.action == Action::Approve);
                 let outside: Vec<Outside> = it.common.outside.iter().copied().filter(|a| a.moves_branch() || text.is_some()).collect();
                 let posts = outside.iter().any(|a| a.sends_text());
                 let text = text.filter(|_| posts).map(|t| match &it.common.footer {
@@ -208,6 +210,10 @@ fn plan(r: &Review, rec: &Record) -> Result<Plan, Vec<String>> {
             Err(Reopened::ItemChanged) => blocked.push(format!("item `{}` changed since it was decided", id.0)),
             Err(Reopened::HeadChanged) => blocked.push(format!("item `{}` is to be decided again: the commit to push changed", id.0)),
         }
+    }
+    let posts = |i: &GoItem| i.outside.iter().any(|a| a.sends_text());
+    if r.pr.is_none() && items.iter().any(posts) && !items.iter().any(|i| i.outside.contains(&Outside::OpenDraftPr)) {
+        blocked.push("the item that opens the pull request sends no text, so the other texts have no pull request to go to".to_string());
     }
     if !blocked.is_empty() {
         return Err(blocked);
@@ -222,12 +228,32 @@ fn plan(r: &Review, rec: &Record) -> Result<Plan, Vec<String>> {
             actions.push(GoAction { action: a, item: Some(gi.id.clone()), text: gi.text.clone(), url, outcome: None });
         }
     }
+    // the branch first, then the pull request the texts go to, then the texts in the file's order
+    actions.sort_by_key(|a| match a.action {
+        Outside::Push | Outside::ForcePush => 0,
+        Outside::OpenDraftPr => 1,
+        Outside::PostReply | Outside::PostComment | Outside::EditDescription => 2,
+    });
+    // An action already done under an earlier go (the same text to the same place, the same commits to the same branch) is
+    // not done again: it keeps its outcome.
+    for a in &mut actions {
+        let same_branch = |g: &&Go| !a.action.moves_branch() || (g.head == r.head && g.base == r.base && g.branch == r.branch);
+        let done = rec.go.iter().chain(&rec.past).filter(same_branch).flat_map(|g| &g.actions).find(|o| {
+            o.action == a.action && o.item == a.item && o.text == a.text && o.url == a.url && matches!(o.outcome, Some(Outcome::Done { .. }))
+        });
+        if let Some(o) = done {
+            a.outcome = o.outcome.clone();
+        }
+    }
     let shown = shown_hash(r, &items);
     Ok(Plan { items, actions, shown })
 }
 
 /// What differs between the go and what the file and the decisions say now; None while the go stands.
 fn changed(r: &Review, rec: &Record, go: &Go) -> Option<String> {
+    if let Some(why) = &go.void {
+        return Some(why.clone());
+    }
     if go.head != r.head {
         return Some(format!("the commit to push is now {}, and the go was for {}", r.head.0, go.head.0));
     }
@@ -246,6 +272,17 @@ fn changed(r: &Review, rec: &Record, go: &Go) -> Option<String> {
             (p.shown != go.shown).then(|| "the file changed after the go".to_string())
         }
     }
+}
+
+/// Write into the go that it is void, the first time the file or the decisions are seen to differ from it. True when it wrote.
+fn settle(r: &Review, rec: &mut Record) -> bool {
+    let Some(g) = &rec.go else { return false };
+    if g.void.is_some() {
+        return false;
+    }
+    let Some(why) = changed(r, rec, g) else { return false };
+    rec.go.as_mut().expect("checked above").void = Some(why);
+    true
 }
 
 /// The line the last screen shows for an action.
@@ -435,8 +472,13 @@ impl Store {
 
     /// `GET /api/review/<name>`: the file's items with their hashes and decisions, what a go would record, and the go given.
     pub fn view(&self, name: &str) -> Result<Value, ReviewError> {
+        let _lock = self.lock()?;
         let r = self.review(name)?;
-        Ok(self.view_of(&r, &self.record(name)?))
+        let mut rec = self.record(name)?;
+        if settle(&r, &mut rec) {
+            self.save(name, &rec)?;
+        }
+        Ok(self.view_of(&r, &rec))
     }
 
     /// The user's decision on one item, from the page's tap: `item`, the `hash` the page showed, `action`, and `text` or `note`.
@@ -446,7 +488,9 @@ impl Store {
             Some(Value::String(s)) => Ok(Some(s.clone())),
             Some(other) => refuse(400, format!("`{key}` must be a text, not {other}")),
         };
-        let (Some(id), Some(hash)) = (text_of("item")?, text_of("hash")?) else { return refuse(400, "send `item`, the item's id, and `hash`, the hash it was shown with") };
+        let (Some(id), Some(hash), Some(head)) = (text_of("item")?, text_of("hash")?, text_of("head")?) else {
+            return refuse(400, "send `item`, the item's id, with `hash` and `head`: the item's hash and the commit the page showed");
+        };
         let action: Action = match body.get("action") {
             Some(a) => serde_json::from_value(a.clone()).map_err(|_| ReviewError::new(400, format!("`action` must be approve, change or no_reply, not {a}")))?,
             None => return refuse(400, "send `action`: approve, change or no_reply"),
@@ -459,7 +503,13 @@ impl Store {
         if it.hash.0 != hash {
             return refuse(409, format!("item `{}` changed since the page showed it: look at it again", id.0));
         }
+        if head != r.head.0 {
+            return refuse(409, format!("the commit to push is now {}, and the page showed {head}: look at it again", r.head.0));
+        }
         let to_user = matches!(it.kind, Kind::ToUser(_));
+        if to_user && action == Action::Approve && !it.common.outside.iter().any(|a| a.sends_text()) {
+            return refuse(400, format!("item `{}` posts nothing (its `outside` names no post), so a reply to it would go nowhere: choose \"No reply needed\"", id.0));
+        }
         let text = match (action, to_user) {
             (Action::Approve, true) => match text {
                 Some(t) if !t.trim().is_empty() => Some(t),
@@ -478,6 +528,10 @@ impl Store {
             }
         };
         let mut rec = self.record(name)?;
+        settle(&r, &mut rec);
+        if let Some(g) = rec.go.as_mut().filter(|g| g.void.is_none()) {
+            g.void = Some(format!("item `{}` was decided again after the go", id.0));
+        }
         rec.decisions.insert(id, Decision { action, text, note, t: now, hash: it.hash.clone(), head: r.head.clone() });
         self.save(name, &rec)?;
         Ok(self.view_of(&r, &rec))
@@ -492,6 +546,9 @@ impl Store {
         if shown != Some(p.shown.as_str()) {
             return refuse(409, "the list changed since the page showed it: look at it again");
         }
+        if !p.actions.is_empty() && p.actions.iter().all(|a| a.outcome.is_some()) {
+            return refuse(409, "everything on this list was done under a go already given");
+        }
         if let Some(g) = &rec.go {
             if changed(&r, &rec, g).is_none() {
                 match g.state(false) {
@@ -501,7 +558,7 @@ impl Store {
                 }
             }
         }
-        let go = Go { t: now, base: r.base.clone(), head: r.head.clone(), branch: r.branch.clone(), frame: r.frame.clone(), items: p.items, shown: p.shown, actions: p.actions, force_confirmed: None };
+        let go = Go { t: now, base: r.base.clone(), head: r.head.clone(), branch: r.branch.clone(), frame: r.frame.clone(), items: p.items, shown: p.shown, actions: p.actions, force_confirmed: None, void: None };
         if let Some(old) = rec.go.replace(go) {
             rec.past.push(old);
         }
@@ -532,8 +589,12 @@ impl Store {
 
     /// The go as the acting agent reads it: the record checked against the review file now. `Err` says why there is nothing to act on.
     pub fn sent(&self, name: &str) -> Result<Result<Value, String>, ReviewError> {
+        let _lock = self.lock()?;
         let r = self.review(name)?;
-        let rec = self.record(name)?;
+        let mut rec = self.record(name)?;
+        if settle(&r, &mut rec) {
+            self.save(name, &rec)?;
+        }
         Ok(standing(&r, &rec).map(|g| {
             let mut v = go_json(g, None);
             v["name"] = json!(r.name);
@@ -544,30 +605,44 @@ impl Store {
         }))
     }
 
-    /// Write how action `n` (from 1) of the standing go ended: once, and in order.
-    pub fn outcome(&self, name: &str, n: usize, outcome: Outcome) -> Result<(), ReviewError> {
+    /// Write how action `n` (from 1) of the go ended: once, and in order. An act already made is recorded even when the go has
+    /// become void since the agent read it (`Ok(Some(why))` then tells the agent to act on nothing more) or the file is gone.
+    pub fn outcome(&self, name: &str, n: usize, outcome: Outcome) -> Result<Option<String>, ReviewError> {
         if let Outcome::Done { link, .. } = &outcome {
             if !(link.starts_with("https://") || link.starts_with("http://")) || link.contains(char::is_whitespace) {
                 return refuse(400, format!("a done action names its link (the commit, comment or pull request), not `{link}`"));
             }
         }
+        if !super::name_ok(name) {
+            return refuse(404, format!("no review file is named {name}"));
+        }
         let _lock = self.lock()?;
-        let r = self.review(name)?;
         let mut rec = self.record(name)?;
-        standing(&r, &rec).map_err(|why| ReviewError::new(409, why))?;
-        let go = rec.go.as_mut().expect("a standing go is there");
-        let next = go.actions.iter().position(|a| a.outcome.is_none()).expect("a standing go has an action left") + 1;
+        // fallback: a review file that is gone or refused now changes nothing about what was done under the recorded go
+        if let Ok(r) = self.review(name) {
+            settle(&r, &mut rec);
+        }
+        let Some(go) = rec.go.as_mut() else { return refuse(409, "no go is recorded for this review") };
+        if go.has_force() && go.force_confirmed.is_none() {
+            return refuse(409, "the go waits for the user's second tap, which a force push needs: nothing was to be done under it");
+        }
+        if go.actions.iter().any(|a| matches!(a.outcome, Some(Outcome::Failed { .. }))) {
+            return refuse(409, "the go is spent: an action failed under it, and the user decides what comes next");
+        }
         if n == 0 || n > go.actions.len() {
             return refuse(400, format!("the go has actions 1 to {}", go.actions.len()));
         }
-        if n < next {
+        if go.actions[n - 1].outcome.is_some() {
             return refuse(409, format!("action {n} has its outcome already: an outcome is written once"));
         }
-        if n > next {
+        let next = go.actions.iter().position(|a| a.outcome.is_none()).expect("action n has no outcome") + 1;
+        if n != next {
             return refuse(409, format!("action {next} comes first: the actions run in order"));
         }
         go.actions[n - 1].outcome = Some(outcome);
-        self.save(name, &rec)
+        let void = go.void.clone();
+        self.save(name, &rec)?;
+        Ok(void)
     }
 
     /// What the review folder holds, by name, size and time: one half of the routes' version. The folder may be on a slow disk.

@@ -427,6 +427,11 @@ pub fn parse(file: &str, bytes: &[u8]) -> Result<Review, String> {
     if names(Outside::Push) && names(Outside::ForcePush) {
         return Err("the file names both `push` and `force_push`: a file has one or the other".into());
     }
+    for once in [Outside::OpenDraftPr, Outside::EditDescription] {
+        if items.iter().filter(|i| i.common.outside.contains(&once)).count() > 1 {
+            return Err(format!("two items name `{}`: a file does it once", once.name()));
+        }
+    }
     if names(Outside::OpenDraftPr) && head.pr.is_some() {
         return Err("`open_draft_pr` is for a new pull request, and the file names `pr`".into());
     }
