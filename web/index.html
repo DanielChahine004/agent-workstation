@@ -1495,7 +1495,8 @@ button.qbadge { flex: none; min-height: 0; padding: 1px 9px; border-radius: 999p
 .sh[data-k="node"] #sec-node { display: block; }
 
 /* Asked (GET /api/asked): what you asked each session and what it answered. The way in is a pill beside the tabs; on a narrow
-   screen it starts a second header row of its own, so the tabs are never squeezed. */
+   screen it starts a second header row of its own, so the tabs are never squeezed. Pill and row are there from the first paint (the
+   count comes with the status), so the header never changes height as the status arrives or while the server does not answer. */
 .askedpill { position: relative; flex: none; display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 14px; border-radius: 999px;
   border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: 500 0.82rem var(--f-body); cursor: pointer; }
 .askedpill::after { content: ""; position: absolute; inset: -6px 0; }   /* 44 px to tap */
@@ -2029,7 +2030,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
 </style>
 
 <header class="top">
-  <div class="top-in hdr">
+  <div class="top-in hdr has-asked">
     <div class="titles" hidden>
       <h1>Workstation Jobs</h1>
       <div class="summary" id="summary">Connecting…</div>
@@ -2042,7 +2043,7 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
       <button type="button" class="tab" role="tab" data-go="apps" aria-selected="false">Apps</button>
       <button type="button" class="tab" role="tab" data-go="storage" aria-selected="false">Machine <span class="badge" id="b-storage"></span></button>
     </nav>
-    <button type="button" class="askedpill" id="askedpill" data-sh="asked" hidden>Asked<i id="askedpill-dot" aria-hidden="true" hidden></i><span id="askedpill-n"></span></button>
+    <button type="button" class="askedpill" id="askedpill" data-sh="asked">Asked<i id="askedpill-dot" aria-hidden="true" hidden></i><span id="askedpill-n"></span></button>
     <div class="topright">
       <span class="live" id="live" role="status"><span class="dot"></span><span id="livetext">Connecting</span><button type="button" class="livebtn" id="livebtn" aria-label="Connecting" title="Connecting" aria-controls="livepop" aria-expanded="false"></button></span>
       <div class="avpop livepop" id="livepop" hidden></div>
