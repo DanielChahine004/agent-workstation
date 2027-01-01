@@ -38,6 +38,7 @@ pub fn help(cmd: &str) -> Option<&'static str> {
         "_restart" => include_str!("../../assets/help/_restart.txt"),
         "step" | "step add" | "step set" | "step list" | "step show" | "step sources" => include_str!("../../assets/help/step.txt"),
         "wait-item" | "wait-item add" | "wait-item set" | "wait-item done" => include_str!("../../assets/help/wait-item.txt"),
+        "person" | "person add" | "person set" | "person note" | "person add-item" | "person list" | "person show" | "person you" => include_str!("../../assets/help/person.txt"),
         "tell" => include_str!("../../assets/help/tell.txt"),
         "testproof" => include_str!("../../assets/help/testproof.txt"),
         "who" => include_str!("../../assets/help/who.txt"),

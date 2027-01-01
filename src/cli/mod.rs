@@ -15,6 +15,7 @@ pub mod install;
 pub mod loops;
 pub mod numtrail;
 pub mod out;
+pub mod person;
 pub mod register;
 pub mod sealed;
 pub mod status;
@@ -163,6 +164,9 @@ fn run(args: &[String]) -> Res<i32> {
     }
     if cmd == "wait-item" {
         return waititem::cmd_wait_item(&args[1..]);
+    }
+    if cmd == "person" {
+        return person::cmd_person(&args[1..]);
     }
     // `status` reads only the file beside the folder; `generated` reads the job record too
     if cmd == "sealed" {

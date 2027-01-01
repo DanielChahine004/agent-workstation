@@ -72,7 +72,7 @@ fn strings<'a>(step: &'a Map<String, Value>, key: &str) -> impl Iterator<Item = 
 
 /// Why `path` is no evidence file of the project in `dir`; None when it is one. Paths are compared resolved, so a link that
 /// leads out of the project is seen.
-fn bad_file(dir: &Path, path: &str) -> Res<Option<&'static str>> {
+pub(crate) fn bad_file(dir: &Path, path: &str) -> Res<Option<&'static str>> {
     const NONE: &str = "no such file in the project";
     let cannot = |e: std::io::Error| Fail::Msg(format!("job step: cannot look at {path} in {}: {e}", dir.display()));
     if !Path::new(path).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) || !dir.join(path).is_file() {

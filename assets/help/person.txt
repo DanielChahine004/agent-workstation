@@ -1,0 +1,29 @@
+usage: job person add       NAME [--place P] [--also P] [--line L] [--through NAME]
+       job person set       NAME [--name NEW] [--place P] [--also P] [--line L] [--through NAME]
+       job person note      NAME TEXT
+       job person add-item  NAME --title T --text X [--project P] [--link L] [--link-label S] [--date D]
+       job person list      [--json]
+       job person show      NAME [--json]
+       job person you       NAME [--line L]
+
+The people you work with or know of: how they connect, what to remember about each, and points to
+raise with them. The dashboard's People page (under Apps) draws them. The store is one file of the
+state folder on this machine, mode 600. An agent may add people, notes and items; only the user marks
+an item raised or dropped, by a tap on that page.
+
+NAME is an exact name or the only name that starts with it, in any letter case.
+
+  --place P        where they are (at most 60 characters); the page bands people by it
+  --also P         a second place
+  --line L         one line: their field, or how they connect (at most 60)
+  --through NAME   whom they connect through; none: directly from you
+  --name NEW       (set) rename
+  TEXT             (note) something to remember, at most 200 characters
+  --title T        (add-item) the point to raise, at most 60 characters
+  --text X         what to say, at most 300 characters
+  --project P      the project it came from (its folder name)
+  --link L         the evidence: a file of that project (a path inside it) or a step id of its tree
+  --link-label S   the words of the link, at most 40 characters; left out: the file's name
+  --date D         YYYY-MM-DD; left out: today
+
+An empty --place, --also or --line clears it. you: your own name and line, the top of the network.

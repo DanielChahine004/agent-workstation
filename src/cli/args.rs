@@ -12,6 +12,7 @@ pub enum Kind {
     Append,
 }
 
+#[derive(Clone, Copy)]
 pub struct Opt {
     pub names: &'static [&'static str],
     pub dest: &'static str,
@@ -196,6 +197,36 @@ pub static WAIT_ITEM_SET: Spec = Spec {
     optional_pos: 0,
     remainder: false,
 };
+
+const PERSON_FIELDS: [Opt; 4] = [o(&["--place"], "place", Kind::Value), o(&["--also"], "also", Kind::Value), o(&["--line"], "line", Kind::Value), o(&["--through"], "through", Kind::Value)];
+
+pub static PERSON_ADD: Spec = Spec { cmd: "person add", opts: &[HELP, PERSON_FIELDS[0], PERSON_FIELDS[1], PERSON_FIELDS[2], PERSON_FIELDS[3]], pos: &["name"], optional_pos: 0, remainder: false };
+
+pub static PERSON_SET: Spec = Spec { cmd: "person set", opts: &[HELP, o(&["--name"], "name", Kind::Value), PERSON_FIELDS[0], PERSON_FIELDS[1], PERSON_FIELDS[2], PERSON_FIELDS[3]], pos: &["name"], optional_pos: 0, remainder: false };
+
+pub static PERSON_NOTE: Spec = Spec { cmd: "person note", opts: &[HELP], pos: &["name", "text"], optional_pos: 0, remainder: false };
+
+pub static PERSON_ITEM: Spec = Spec {
+    cmd: "person add-item",
+    opts: &[
+        HELP,
+        o(&["--title"], "title", Kind::Value),
+        o(&["--text"], "text", Kind::Value),
+        o(&["--project"], "project", Kind::Value),
+        o(&["--link"], "link", Kind::Value),
+        o(&["--link-label"], "link_label", Kind::Value),
+        o(&["--date"], "date", Kind::Value),
+    ],
+    pos: &["name"],
+    optional_pos: 0,
+    remainder: false,
+};
+
+pub static PERSON_LIST: Spec = Spec { cmd: "person list", opts: &[HELP, o(&["--json"], "json", Kind::Flag)], pos: &[], optional_pos: 0, remainder: false };
+
+pub static PERSON_SHOW: Spec = Spec { cmd: "person show", opts: &[HELP, o(&["--json"], "json", Kind::Flag)], pos: &["name"], optional_pos: 0, remainder: false };
+
+pub static PERSON_YOU: Spec = Spec { cmd: "person you", opts: &[HELP, o(&["--line"], "line", Kind::Value)], pos: &["name"], optional_pos: 0, remainder: false };
 
 pub static RUN: Spec = Spec {
     cmd: "run",
