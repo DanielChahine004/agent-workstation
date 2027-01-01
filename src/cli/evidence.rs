@@ -7,7 +7,9 @@ use crate::core::record::ENDED;
 use crate::core::tree;
 use regex::Regex;
 use serde_json::{Map, Value};
-use std::path::{Component, Path};
+use std::collections::BTreeSet;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 
 /// A job id as a step names it.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,15 +95,30 @@ fn bad_file(dir: &Path, path: &str) -> Res<Option<&'static str>> {
     Ok((real.metadata().map_err(cannot)?.len() == 0).then_some("is empty"))
 }
 
+/// The commits already found, by project folder and name as written (lower case). The dashboard server checks every answered
+/// step on each tree request, one `git` process per commit (38 of them, about 75 ms of a 190 ms request, on 2 Jan 2027); a
+/// commit that exists stays in the repository, so it is looked for once per process. Only a found commit is remembered: a
+/// missing one is looked for again, since it may arrive with the next fetch.
+static FOUND_COMMITS: Mutex<BTreeSet<(PathBuf, String)>> = Mutex::new(BTreeSet::new());
+
 /// None when the commit exists, else why not.
 fn commit_missing(dir: &Path, commit: &str) -> Res<Option<String>> {
     // compiles-each-call: one evidence check of one CLI command
     if !Regex::new("^[0-9a-fA-F]{7,40}$").expect("fixed pattern").is_match(commit) {
         return Ok(Some("a commit is named by 7 to 40 hex digits".into()));
     }
+    let key = (dir.to_path_buf(), commit.to_ascii_lowercase());
+    // a panic while the set is held leaves it whole: each entry is one finished insert
+    if FOUND_COMMITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&key) {
+        return Ok(None);
+    }
     let o = std::process::Command::new("git").arg("-C").arg(dir).args(["cat-file", "-e", &format!("{commit}^{{commit}}")]).env_remove("GIT_DIR").env_remove("GIT_COMMON_DIR").env("LC_ALL", "C").output()
         .map_err(|e| Fail::Msg(format!("job step: cannot run git to look for commit {commit}: {e}")))?;
-    Ok((!o.status.success()).then(|| String::from_utf8_lossy(&o.stderr).trim().to_string()))
+    if o.status.success() {
+        FOUND_COMMITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key);
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf8_lossy(&o.stderr).trim().to_string()))
 }
 
 /// What is wrong with the run `id` as `step` names it.
