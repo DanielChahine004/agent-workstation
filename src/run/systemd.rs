@@ -718,6 +718,8 @@ mod tests {
         }
     }
 
+    // Linux only: reads a stand-in cgroup through /sys/fs/cgroup, which macOS does not have
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_kill_note_says_its_fallback_after_admission_said_one() {
         use crate::core::fallback::own;
