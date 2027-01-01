@@ -717,6 +717,38 @@ fn only_an_answer_to_the_steps_question_is_evidence() {
     good(&d, &answered(&["--clear-wait"]));
 }
 
+/// `--clear-reply` never takes a step's evidence away: the user's answer stays in `asked`, which counts.
+#[test]
+fn clearing_the_reply_of_an_answered_step_keeps_its_evidence() {
+    let (d, _) = evidence_repo("cleared-reply");
+    put_tree(&d, &[root(), child(json!({"wait": "Which way?"}))]);
+    tree::answer(&d, "c", "left", job::core::tap_only::By::Tap, false).unwrap();
+    good(&d, &answered(&["--clear-wait"]));
+    good(&d, &["step", "set", "c", "--clear-reply"]);
+    let c = &lines(&d)[1];
+    assert!(c.get("reply").is_none(), "{c}");
+    assert_eq!((&c["asked"][0]["question"], &c["asked"][0]["text"]), (&json!("Which way?"), &json!("left")));
+    let shown = good(&d, &["step", "show", "c"]);
+    assert!(!shown.contains("unproven"), "{shown}");
+    good(&d, &["step", "set", "c", "--result", "another"]);
+    // a reply from before `asked` existed goes there as it is cleared
+    put_tree(&d, &[root(), child(json!({"state": "kept", "result": "yes", "reply": {"text": "left", "at": "2026-12-25T10:00:00+11:00", "to": "Which way?"}}))]);
+    good(&d, &["step", "set", "c", "--clear-reply"]);
+    assert_eq!(lines(&d)[1]["asked"][0]["question"], "Which way?");
+}
+
+/// A comment on a plan answers no question: kept in `asked` or not, it is no evidence.
+#[test]
+fn a_cleared_comment_on_a_plan_is_still_no_evidence() {
+    let (d, _) = evidence_repo("cleared-comment");
+    put_tree(&d, &[root(), planned(json!({"id": "c"}))]);
+    tree::answer(&d, "c", "do not run this", job::core::tap_only::By::Tap, false).unwrap();
+    refused(&d, &answered(&["--clear-reply"]), "no evidence");
+    good(&d, &["step", "set", "c", "--clear-reply"]);
+    assert!(lines(&d)[1]["asked"][0].get("question").is_none());
+    refused(&d, &answered(&[]), "no evidence");
+}
+
 #[test]
 fn an_unproven_answer_is_named_everywhere_and_may_still_be_edited() {
     let (a, demo, _dir) = app("routes-unproven");

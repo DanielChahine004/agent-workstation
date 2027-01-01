@@ -6,7 +6,8 @@ the Objective panel's "Working notes" link, a project with no tree opening its n
     tree_smoke.py --job PATH_TO_JOB_BINARY [--shot-out FILE] [--shot-in FILE]
 
 Builds the fixture state of compat/http/make_fixture_state.py in a scratch folder and adds to it: alpha/plan/{page.json,tree.jsonl}
-(a made-up tree of 21 steps, all three states), a project gamma with a tree file whose line 3 is bad, delta with notes and no tree,
+(a made-up tree of 21 steps, all three states), a project gamma with a tree file whose line 3 is bad
+(before the rest, its file is rewritten to show that a bad line never leaves the view blank), delta with notes and no tree,
 and epsilon with notes and a page file but no tree. Starts `job serve --port 0`
 (never port 8765). Phone size (390 px). Runs under a Python with playwright (PAGE_TEST_PYTHON, see run_smoke.sh).
 """
@@ -52,6 +53,8 @@ def lines(steps):
             o.update(question="Does one static image do as well as the time frames?", plan="Rerun the made-up fields with one summed image.", decides="Whether the method needs time frames.")
         if id == "f1":
             o["ok"] = {"at": "2026-12-01T00:00:00Z"}   # approved while planned, then run and kept: the approval stays as history
+        if id == "c7":   # an answered question that was cleared (`--clear-wait`): the reply stays and no "wait" does
+            o["reply"] = {"text": "Go on", "at": "2026-12-01T00:00:00Z", "to": "Shall the made-up edge run?"}
         if id == "f8":
             o.update(wait="Say whether to send the made-up app to the made-up collaborator.", options=["Yes, send it", "Not now"])
         if id == "f2":
@@ -63,6 +66,46 @@ def lines(steps):
             o["revises"] = ["f2"]
         out.append(json.dumps(o))
     return "\n".join(out) + "\n"
+
+
+# What the tree view shows: the drawn steps, the refusal, and whether the refusal lies inside the window and on top.
+SEEN = """() => { const e = document.getElementById('tr-err'), s = document.getElementById('tr-svg'), r = e.getBoundingClientRect();
+  const top = e.hidden ? null : document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return {nodes: s.querySelectorAll('.trn').length, err: e.hidden ? '' : e.innerText.replace(/\\n/g, ' '), canvas: getComputedStyle(s).display !== 'none',
+    in_view: !e.hidden && r.width > 0 && r.height > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && e.contains(top)}; }"""
+
+
+def fault_cases(br, base, tree_file, errors):
+    """The tree view is never blank: gamma's file is rewritten for each case and the view opened anew, at two phone sizes. Returns each
+    case as seen and the names of those that failed."""
+    good = lines(STEPS).splitlines()
+    at = next(i for i, l in enumerate(good) if json.loads(l)["id"] == "c3")   # a step with steps under it
+    long = json.loads(good[at])
+    long["title"] = "x" * 33
+    one_bad = good[:at] + [json.dumps(long)] + good[at + 1:]
+    refused = "The tree file is not valid. plan/tree.jsonl line "
+    cases = {
+        "cleared_question": ("\n".join(good) + "\n", lambda s: s["nodes"] == len(STEPS) and s["err"] == "" and s["canvas"]),
+        "one_bad_line": ("\n".join(one_bad) + "\n", lambda s: s["nodes"] == len(STEPS) - 1 and s["canvas"] and s["in_view"]
+                         and s["err"] == refused + f'{at + 1}: "title" is 33 characters; at most 32 (step "c3")'),
+        "nothing_drawable": ("not json\n", lambda s: s["nodes"] == 0 and not s["canvas"] and s["in_view"] and s["err"] == refused + "1: not valid JSON"),
+    }
+    seen, failed = {}, []
+    for size in ((390, 844), (450, 1000)):
+        ctx = br.new_context(viewport={"width": size[0], "height": size[1]}, has_touch=True, color_scheme="dark")
+        pg = ctx.new_page()
+        pg.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+        for name, (text, right) in cases.items():
+            tree_file.write_text(text)
+            pg.goto("about:blank")
+            pg.goto(base + "/#tree-gamma", wait_until="load")
+            pg.wait_for_selector("#tr-svg .trn, #tr-err:not([hidden])", state="attached", timeout=10000)
+            key = f"{name}_{size[0]}"
+            seen[key] = pg.evaluate(SEEN)
+            if not right(seen[key]):
+                failed.append(key)
+        ctx.close()
+    return seen, failed
 
 
 def main():
@@ -112,6 +155,10 @@ def main():
         base = f"http://127.0.0.1:{port}"
         with sync_playwright() as p:
             br = p.chromium.launch()
+            gamma_text = (gamma / "plan/tree.jsonl").read_text()
+            seen, failed = fault_cases(br, base, gamma / "plan/tree.jsonl", errors)
+            (gamma / "plan/tree.jsonl").write_text(gamma_text)
+            print(json.dumps({"fault_cases": seen, "failed": failed}, indent=1))
             ctx = br.new_context(viewport={"width": 390, "height": 844}, has_touch=True, color_scheme="dark", permissions=["clipboard-read", "clipboard-write"])
             pg = ctx.new_page()
             pg.on("pageerror", lambda e: errors.append(f"page error: {e}"))
@@ -349,7 +396,7 @@ def main():
             pg.click('#pp-body [data-pp="corr"]')
             pg.wait_for_function("!document.body.classList.contains('sh-open')", timeout=3000)
             shown("epsilon", "the made-up epsilon notes are here")
-            # the bad file: the error names the file and its line, and nothing is drawn
+            # the bad file: the error names the file, its line and the step, in view, and the steps are still drawn
             # gamma has no project page: its card's own "Decision tree" button opens the tree
             pg.goto(base + "/#activity", wait_until="load")
             pg.wait_for_selector('article[data-doc="gamma"] .plhead', timeout=10000)
@@ -359,7 +406,7 @@ def main():
             pg.click('article[data-doc="gamma"] .pptr')
             pg.wait_for_selector("#tr-err:not([hidden])", timeout=5000)
             rep["error"] = pg.inner_text("#tr-err").replace("\n", " ")
-            rep["error_hides_canvas"] = pg.eval_on_selector("#tr-svg", "e => e.hidden")
+            rep["error_seen"] = pg.evaluate(SEEN)   # a broken parent link: the step stands on its own, the others are drawn
             br.close()
         ok = (rep["copied"] == "alpha step f7: Does one static image do as well as the time frames?" and rep["deep_link"] and rep["opens_on_map"] and rep["head"].endswith("Objective") and rep["no_notes_button"] and rep["five_lines"] and rep["notes_last"] == "Working notes" and rep["notes_line_px"] <= 24 and rep["notes_link_kept"] and rep["objective"].startswith("Close | OBJECTIVE") and rep["halo"] == 1 and rep["f7_class"].startswith("trn trw") and rep["f7_approved_class"].startswith("trn trp") and "2 need you" in rep["head"]
               and rep["planned_sheet"].startswith("Close | QUESTION | Does one static image do as well as the time frames? | Copy | needs you · ") and "PLAN | Rerun" in rep["planned_sheet"] and "Approve this step" in rep["planned_sheet"]
@@ -373,7 +420,7 @@ def main():
               and rep["second_caption"] == "Second made-up picture." and rep["evidence_marks"] == 1 and rep["sheet_has_fig"] == 1 and rep["sheet_note_link"] == "notes/delivery.md"
               and rep["sheet_run_link"] == "2026-01-01-000000-abcd" and rep["selected"] == 1 and rep["survives_redraw"]
               and rep["note_opened"] and rep["tree_still_open"] and rep["sheet_closed"] and rep["back_closed"] and rep.get("notes_opened") and rep["no_tree_opens"] and rep["page_cut"]
-              and rep["error"] == "The tree file is not valid. plan/tree.jsonl line 3: parent \"nowhere\" is not an id in the file" and rep["error_hides_canvas"]
+              and rep["error"] == "The tree file is not valid. plan/tree.jsonl line 3: parent \"nowhere\" is not an id in the file (step \"x\")" and rep["error_seen"]["in_view"] and rep["error_seen"]["canvas"] and rep["error_seen"]["nodes"] == 3
               and rep["wait_first"] and rep["viz_curves"] == ["nll, change from each pass's start", "rO", "Live picture"] and rep["viz_passes"] == 4 and rep["viz_kept"] and rep["card_button"] == "Decision tree ›" and rep["card_no_page_button"]
               and rep["revised_marks"] == ["f2"] and rep["changed_by"] == ["Changed by: Is there count bias?"] and rep["old_closed"] == 1 and rep["old_under_answer"] and rep["no_sideways"]
               and rep["old_text"] == "2 old answers | until 20 Nov | 0.6 against 2.3 mm | Averylongunbrokenmadeupwordthatmustwrapinsteadofscrollingsidewaysonaphonescreen, then more. | until 2 Nov | 1.1 against 2.3 mm | The first made-up fit found the shift to 1.1 mm."
@@ -381,7 +428,7 @@ def main():
               and rep["sheet_facts"] == "1 done · 1 failed · last 2 h ago" and rep["cards_with_facts_loaded"] == 1 and rep["card_job_counts"] == [])
         rep["js_errors"] = errors
         print(json.dumps(rep, indent=1))
-        return 0 if ok and not errors else 1
+        return 0 if ok and not errors and not failed else 1
     finally:
         srv.kill()
         srv.wait()
