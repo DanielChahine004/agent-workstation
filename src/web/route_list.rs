@@ -182,6 +182,8 @@ pub static ROUTES: &[Route] = &[
     p("/api/waiting/<id>/done", "light", "Mark a waiting item as dealt with.", &[], "/api/waiting/000000000000/done", ""),
     p("/api/projects/<project>/run", "weighty", "Queue a project's run.", &[], "/api/projects/demo/run", ""),
     p("/api/pr-seen", "light", "Mark a pull request as seen.", &[("repo", "string", true), ("number", "integer", true)], "/api/pr-seen", "{}"),
+    g("/api/asked", "view", "What you asked each session in the last 7 days and what it answered.", "/api/asked"),
+    p("/api/asked/seen", "light", "Mark answers as seen.", &[("ids", "array", true)], "/api/asked/seen", "{}"),
     p("/api/upstream/check", "light", "Check the upstream watch now.", &[], "/api/upstream/check", ""),
     p("/api/upstream/tell", "weighty", "Tell the sessions about upstream news.", &[], "/api/upstream/tell", "{}"),
     p("/api/upstream/<id>/seen", "light", "Mark an upstream item as seen.", &[], "/api/upstream/000000000000/seen", ""),

@@ -666,6 +666,7 @@ fn build(app: &Arc<App>, epoch: u64) -> Result<Built, Out> {
     }
     v.insert("questions".into(), questions);
     super::side::insert(&app.status.side, app, &mut v, when::now());
+    super::asked::status_keys(app, &mut v); // `asked_ver` and `asked_unread`
     Ok(finish(&app.status, v, static_key, sample, epoch))
 }
 
