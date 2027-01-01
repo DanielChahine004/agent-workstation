@@ -5,7 +5,6 @@ use super::docs::routes::{idle_of, own_sessions};
 use super::App;
 use crate::core::state::append;
 use crate::core::record::{lane_of, Lane};
-use crate::core::state::all_jobs;
 use crate::loops::away::{self, running, Sent, Woken};
 use crate::loops::{self, web::start_message};
 use serde_json::{json, Value};
@@ -98,7 +97,7 @@ fn run(app: &Arc<App>, agents: &[Value], now: f64) -> Result<(), String> {
     let all = loops::load(cfg)?;
     let Some(span) = all.away.filter(running) else { return Ok(()) };
     // a session with a job of its own running or queued is woken by that job's end
-    let scan = all_jobs(&app.ctx.state).map_err(|e| e.to_string())?;
+    let scan = app.records().map_err(|e| e.to_string())?;
     let busy: Vec<&str> = scan.jobs.iter().filter(|j| matches!(lane_of(j.state()), Some(Lane::Running | Lane::Queued))).filter_map(|j| j.str("session")).collect();
     let retired = |s: &str| agents.iter().any(|a| a["id"] == s && a["name"].as_str().is_some_and(crate::agents::title::is_retired));
     for name in &span.switched {

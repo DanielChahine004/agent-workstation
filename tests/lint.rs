@@ -50,6 +50,30 @@ fn page_has_no_dead_code() {
     }
 }
 
+/// No route reads every job record for itself (tools/check_record_scans.py): the check on src/web, and the lines it must refuse.
+#[test]
+fn web_reads_job_records_only_through_the_shared_cache() {
+    let run = |root: &Path| {
+        let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/check_record_scans.py");
+        let o = Command::new("python3").arg(tool).arg(root).output().expect("python3 runs");
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (ok, out) = run(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/web"));
+    assert!(ok, "{out}");
+    let forms = [
+        ("scan_all", "        let scan = all_jobs(&app.ctx.state)?;\n"),
+        ("scan_ctx", "        let jobs = ctx.jobs()?;\n"),
+        ("scan_facts", "    let found = match facts::read(ctx) {\n"),
+        ("scan_own_cache", "    let mut cache = JobCache::new();\n"),
+    ];
+    for (name, text) in forms {
+        let d = scratch(name, text);
+        let (ok, out) = run(&d);
+        assert!(!ok && out.contains("a.rs:1:"), "{name}: {out}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
 fn scratch(name: &str, text: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("jobrs-test-lint-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();

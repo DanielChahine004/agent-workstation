@@ -24,7 +24,7 @@ pub fn real_clock() -> Clock {
 }
 
 use crate::cli::ctx::Ctx;
-use crate::core::state::all_jobs;
+use crate::core::state::SharedJobs;
 use crate::core::when;
 use crate::web::App;
 use auth::CliAuth;
@@ -111,7 +111,7 @@ fn claude_of(ctx: &Ctx) -> Arc<dyn Claude> {
 }
 
 impl Plan {
-    pub fn new(ctx: &Ctx) -> Plan {
+    pub fn new(ctx: &Ctx, jobs: &SharedJobs) -> Plan {
         let st = &ctx.state;
         let dir = st.dir();
         let clock = real_clock();
@@ -124,7 +124,7 @@ impl Plan {
         let steady: Clock = Arc::new(move || started.elapsed().as_secs_f64());
         let home_name = ctx.home.file_name().expect("the home folder has a name").to_string_lossy().into_owned();
         let finished = || -> Result<Vec<Finished>, String> {
-            let scan = all_jobs(st).map_err(|e| e.to_string())?;
+            let scan = jobs.current(st).map_err(|e| e.to_string())?;
             Ok(scan
                 .jobs
                 .iter()
@@ -244,10 +244,10 @@ mod tests {
 
     #[test]
     fn the_breakdown_says_so_when_the_windows_claude_is_named_but_no_claude_home_is() {
-        let p = Plan::new(&ctx("claude_win_exe = \"claude.exe\"\nclaude_win_cwd = \"C:\\\\x\"\n"));
+        let p = Plan::new(&ctx("claude_win_exe = \"claude.exe\"\nclaude_win_cwd = \"C:\\\\x\"\n"), &Default::default());
         assert!(p.homes_error.as_deref().unwrap().contains("claude_homes"));
-        let p = Plan::new(&ctx("claude_win_exe = \"claude.exe\"\nclaude_win_cwd = \"C:\\\\x\"\nclaude_homes = [\"/h/.claude\", \"/w/.claude\"]\n"));
+        let p = Plan::new(&ctx("claude_win_exe = \"claude.exe\"\nclaude_win_cwd = \"C:\\\\x\"\nclaude_homes = [\"/h/.claude\", \"/w/.claude\"]\n"), &Default::default());
         assert!(p.homes_error.is_none());
-        assert!(Plan::new(&ctx("")).homes_error.is_none(), "no Windows claude, no demand");
+        assert!(Plan::new(&ctx(""), &Default::default()).homes_error.is_none(), "no Windows claude, no demand");
     }
 }

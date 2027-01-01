@@ -8,7 +8,6 @@ use crate::cli::ctx::{describe, Fail};
 use crate::cli::register::register;
 use crate::core::config::real_env;
 use crate::core::record::JobRecord;
-use crate::core::state::PickCache;
 use crate::run::launch::launch;
 use crate::run::proc;
 use regex::Regex;
@@ -118,17 +117,11 @@ pub fn detect(s: &Search) -> Vec<Value> {
     ITEMS.iter().map(|i| check(s, i)).collect()
 }
 
-/// The job records [`install_job`] needs, of all there are: this page's own installs.
-pub fn install_jobs() -> PickCache {
-    PickCache::new(|j| j.str("by") == Some(BY))
-}
-
 /// The newest install job of this page: its state and, when it ended, the last line of its log.
 fn install_job(app: &App) -> Result<Value, String> {
     let want = installer_command();
-    // not every record: thousands parsed at each request stay in the memory of the request's thread
-    let jobs = app.setup_jobs.lock().expect("setup jobs lock").scan(&app.ctx.state).map_err(|e| format!("cannot read the jobs: {e}"))?;
-    let Some(j) = jobs.iter().filter(|j| j.str("by") == Some(BY) && j.str("cmd") == Some(want.as_str())).max_by(|a, b| a.submitted().total_cmp(&b.submitted())) else {
+    let scan = app.records().map_err(|e| format!("cannot read the jobs: {e}"))?;
+    let Some(j) = scan.jobs.iter().filter(|j| j.str("by") == Some(BY) && j.str("cmd") == Some(want.as_str())).max_by(|a, b| a.submitted().total_cmp(&b.submitted())) else {
         return Ok(Value::Null);
     };
     // fallback: a record with no log path gives an empty path that last_line rejects with an error
@@ -352,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn the_install_job_is_read_through_a_cache_that_keeps_only_the_pages_own_records() {
+    fn the_install_job_is_the_pages_own_and_a_second_request_parses_no_record() {
         let dir = crate::core::testutil::scratch("setup_install_job");
         let home = dir.display().to_string();
         let cfg = format!("state_dir = \"{home}/state\"\naway_file = \"{home}/away-mode.md\"\naway_log = \"{home}/away-log.md\"\nroster = \"{home}/roster.md\"\nproject_roots = [\"{home}/code\"]\n");
@@ -366,10 +359,9 @@ mod tests {
         put("0101-000000-aaaa", 1, BY);
         put("0101-000000-bbbb", 2, "someone else");
         assert_eq!(install_job(&app).unwrap()["job"], json!("0101-000000-aaaa"));
-        let mut cache = app.setup_jobs.lock().expect("setup jobs lock");
-        assert!(cache.reads() >= 2, "the request did not read through the cache");
-        let kept = cache.scan(&app.ctx.state).unwrap();
-        assert_eq!(kept.iter().map(|j| j.id().to_string()).collect::<Vec<_>>(), ["0101-000000-aaaa"]);
+        assert_eq!(app.jobs.parses(), 2);
+        assert_eq!(install_job(&app).unwrap()["job"], json!("0101-000000-aaaa"));
+        assert_eq!(app.jobs.parses(), 2);
     }
 
     #[test]

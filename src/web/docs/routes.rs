@@ -123,7 +123,7 @@ pub fn get(app: &Arc<App>, req: &Req) -> Out {
         };
     }
     if path.starts_with("/api/tree/") {
-        return super::tree::get(&app.ctx, docs, &path);
+        return super::tree::get(app, docs, &path);
     }
     if path == "/api/project-page" {
         let Some(name) = req.param("project") else {

@@ -7,7 +7,7 @@ use super::held::{dead_dep, disk_getter};
 use super::text::{fail_kind, job_name, show_on};
 use crate::core::record::{lane_of, Lane};
 use crate::core::record::JobRecord;
-use crate::core::state::JobCache;
+use crate::core::state::{JobCache, JobScan};
 use crate::core::{when, Error};
 use crate::run::backend::{Backend, JobStats};
 use crate::run::control::reconcile;
@@ -514,8 +514,8 @@ struct Listing {
     bad_files: Vec<(String, String)>,
 }
 
-fn listing(ctx: &Ctx, be: &dyn Backend, do_reconcile: bool, cache: &mut JobCache) -> Res<Listing> {
-    let scan = cache.scan_shared(&ctx.state)?;
+fn listing(ctx: &Ctx, be: &dyn Backend, do_reconcile: bool, cache: &mut dyn JobScan) -> Res<Listing> {
+    let scan = cache.scan_for_status(&ctx.state)?;
     let now = when::now();
     let (mut jobs, mut old) = (Vec::new(), Vec::new());
     for r in scan.jobs {
@@ -599,13 +599,13 @@ pub fn status_for_top(ctx: &Ctx) -> Res<Status> {
 
 /// [`status`] with a job cache that outlives the call: the server keeps one, so a record caught half-written between two samples
 /// is shown from its last good copy, and the GPU's last good reading outlasts a slow `nvidia-smi`.
-pub fn status_with(ctx: &Ctx, cache: &mut JobCache, gpu: Option<&mut GpuCache>) -> Res<Status> {
+pub fn status_with(ctx: &Ctx, cache: &mut dyn JobScan, gpu: Option<&mut GpuCache>) -> Res<Status> {
     sampled(ctx, cache, gpu, false)
 }
 
 /// The readings of one status, and its rates from the server (`ask`) or from a second reading 0.6 s later.
 /// Without a `gpu` cache the GPU is not read, and the machine's `gpu_error` says so.
-fn sampled(ctx: &Ctx, cache: &mut JobCache, gpu: Option<&mut GpuCache>, ask: bool) -> Res<Status> {
+fn sampled(ctx: &Ctx, cache: &mut dyn JobScan, gpu: Option<&mut GpuCache>, ask: bool) -> Res<Status> {
     let be = ctx.be()?;
     let (cur, rates, reading) = std::thread::scope(|s| -> Res<(Take, Rates, Option<GpuReading>)> {
         let asked = ask.then(|| cores::ask(ctx));

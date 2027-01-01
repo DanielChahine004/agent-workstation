@@ -11,7 +11,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 /// A file or folder changed less than this ago is read again at the next build: two writes within one tick of the file system's
-/// clock can leave the same stamp (as `core::state::PickCache`).
+/// clock can leave the same stamp.
 const SETTLE_S: f64 = 2.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]

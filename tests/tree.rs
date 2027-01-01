@@ -580,6 +580,40 @@ fn the_tree_api_adds_each_steps_facts() {
     assert_eq!(serde_json::from_str::<Value>(&b).unwrap()["facts"]["jobs"], json!({"done": 1}));
 }
 
+/// Expected values: the records written here. No sampler runs in this test, so each route reads the records itself; a job that ended
+/// 1 s ago shows as ended in the tree and in the job news, and a request after no change parses no record.
+#[test]
+fn the_tree_and_the_job_news_read_kept_records_and_show_a_job_that_just_ended() {
+    let (a, demo, _dir) = app("routes-kept");
+    let state = demo.parent().unwrap().join("state");
+    let put = |extra: Value| {
+        let mut r = json!({"step": "c", "project": "demo", "cwd": demo.display().to_string(), "session": "s1"});
+        r.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        record(&state, DONE, r);
+    };
+    let get = |target: &str| {
+        let (code, b) = ask(&a, "GET", target, "");
+        assert_eq!(code, 200, "{b}");
+        serde_json::from_str::<Value>(&b).unwrap()
+    };
+    put(json!({"state": "running"}));
+    assert!(a.latest().is_none(), "no sample yet");
+    assert_eq!(get("/api/tree/demo")["steps"][1]["facts"]["jobs"], json!({"running": 1}));
+    assert_eq!(get("/api/job-news?session=s1&since=0")["jobs"], json!([]));
+    let parses = a.jobs.parses();
+    assert!(parses > 0);
+    get("/api/tree/demo");
+    get("/api/tree/demo/step/c");
+    get("/api/job-news?session=s1&since=0");
+    assert_eq!(a.jobs.parses(), parses, "a request with no change on disk parsed a record");
+    let ended = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() - 1.0;
+    put(json!({"state": "done", "ended": ended}));
+    assert_eq!(get("/api/tree/demo")["steps"][1]["facts"]["jobs"], json!({"done": 1}));
+    let news = get("/api/job-news?session=s1&since=0");
+    assert_eq!((news["jobs"][0]["id"].clone(), news["jobs"][0]["state"].clone()), (json!(DONE), json!("done")), "{news}");
+    assert_eq!(a.jobs.parses(), parses + 1);
+}
+
 /// `job` in `dir` with the posix back-end, as the run tests use it.
 fn posix_job(home: &Path, dir: &Path, args: &[&str]) -> String {
     let o = common::job_in_home(home).current_dir(dir).env("JOBS_STATE", home.join("state")).env("JOB_BACKEND", "posix").env("JOBRS_TEST_UNITS", "1").env("JOB_BY", "tree-test").args(args).output().expect("run job");

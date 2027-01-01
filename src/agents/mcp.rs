@@ -125,7 +125,7 @@ pub fn answer(msg: &Value, call: &mut dyn FnMut(&str, &Value) -> Result<Value, S
 
 pub fn cmd_mcp(ctx: &Ctx) -> Res<i32> {
     let places = std::sync::Arc::new(crate::agents::project::Places::from_config(&ctx.cfg, &ctx.home));
-    let mut r = Reader { ctx, sampler: Sampler::new(when::now(), std::sync::Arc::new(crate::web::machine::Storage::system(ctx))), agents: crate::agents::scan::Agents::new(places, ctx.state.clone()) };
+    let mut r = Reader { ctx, sampler: Sampler::new(when::now(), std::sync::Arc::new(crate::web::machine::Storage::system(ctx)), Default::default()), agents: crate::agents::scan::Agents::new(places, ctx.state.clone()) };
     for line in std::io::stdin().lock().lines() {
         let line = match line {
             Ok(l) => l,

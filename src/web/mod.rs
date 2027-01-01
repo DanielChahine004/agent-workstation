@@ -58,6 +58,8 @@ pub mod winscan;
 pub mod workspaces;
 
 use crate::cli::ctx::Ctx;
+use crate::core::record::JobRecord;
+use crate::core::state::{Scan, SharedJobs};
 use crate::core::when;
 use crate::run::backend::Backend;
 use assets::Assets;
@@ -104,10 +106,8 @@ pub struct App {
     latest: Mutex<Option<Result<Arc<Sample>, String>>>,
     /// The built answer of `/api/status`, shared by every client.
     pub status: status::StatusCache,
-    /// The job records `/api/commands` needs, kept from request to request.
-    pub card_jobs: Mutex<crate::core::state::PickCache>,
-    /// The job records `/api/setup` needs, kept from request to request.
-    pub setup_jobs: Mutex<crate::core::state::PickCache>,
+    /// The parsed job records, shared with the sampler. Requests read them with [`App::records`].
+    pub jobs: SharedJobs,
     viewed: Mutex<f64>,
     /// The last early status request of a page being opened, which is no viewer's.
     interest: pace::Interest,
@@ -137,20 +137,32 @@ impl App {
         let go_hooks = crate::gocard::launch::real_hooks(go_paths.clone());
         let opener = agents_api::browser_opener(&places);
         let upstream = upstream::Upstream::new(&ctx.cfg, ctx.state.dir());
-        let plan = plan::Plan::new(&ctx);
+        let jobs = SharedJobs::default();
+        let plan = plan::Plan::new(&ctx, &jobs);
         let storage = Arc::new(machine::Storage::system(&ctx));
         labels::set_project_labels(&ctx.cfg.project_labels);
         {
             let places = places.clone();
             labels::set_main_project(Arc::new(move |n| places.main_project(n)));
         }
-        App { status: Default::default(), card_jobs: Mutex::new(commands::list_jobs()), setup_jobs: Mutex::new(setup::install_jobs()), stop: Default::default(), nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), skills: skills::Skills::new(ctx.state.dir()), uses: usecount::Uses::load(ctx.state.dir()), probe: probe::Probe::new(ctx.state.dir()), apps: apps::Apps::new(&ctx.cfg), voice_q: voice_question::Held::new(ctx.cfg.tap_hold), voice_unsaved: Default::default(), away_sending: Default::default(), vpn: vpn::Vpn::new(&ctx.cfg).map(Arc::new), nodes: std::sync::RwLock::new(ctx.cfg.cluster_nodes.clone()), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), interest: Default::default(), wake: (Mutex::new(false), Condvar::new()) }
+        App { status: Default::default(), jobs, stop: Default::default(), nudge, agents, tokens: pagetoken::PageTokens::new(), go_paths, go_hooks, opener, upstream, plan, storage, claude_files: Default::default(), repos: Default::default(), skills: skills::Skills::new(ctx.state.dir()), uses: usecount::Uses::load(ctx.state.dir()), probe: probe::Probe::new(ctx.state.dir()), apps: apps::Apps::new(&ctx.cfg), voice_q: voice_question::Held::new(ctx.cfg.tap_hold), voice_unsaved: Default::default(), away_sending: Default::default(), vpn: vpn::Vpn::new(&ctx.cfg).map(Arc::new), nodes: std::sync::RwLock::new(ctx.cfg.cluster_nodes.clone()), ctx, assets: Assets::load(), docs, started: when::now(), latest: Mutex::new(None), viewed: Mutex::new(0.0), interest: Default::default(), wake: (Mutex::new(false), Condvar::new()) }
     }
 
     /// Plugs the parts that need the whole app into each other: the upstream part sends its messages (CI triage, the wake-up, the Tell
     /// button) through the nudge delivery. Called once by `serve`; a server built without it fails each such send with a named reason.
     pub fn wire(self: &Arc<Self>) {
         self.upstream.courier.set(Arc::new(nudge::NudgeCourier(Arc::downgrade(self))));
+    }
+
+    /// Every job record, oldest first: the one way a route reads them all (tools/check_record_scans.py).
+    ///
+    /// Freshness: as on disk when the call is made. Each call lists the folder and stats every record, and reads again each file
+    /// whose inode, modification time or size changed (every writer renames, so a write is a new inode). No answer is older than
+    /// one read of all the files would give, by the sampler's period or otherwise: `/api/job-news`, `/api/tree/<p>`,
+    /// `/api/setup` and `/api/commands` add 0 s of staleness. Before the sampler's first pass it reads the records itself. A file
+    /// that cannot be read now is left out and named in `bad_files`.
+    pub fn records(&self) -> Result<Scan<Arc<JobRecord>>, crate::core::Error> {
+        self.jobs.current(&self.ctx.state)
     }
 
     /// The back-end.

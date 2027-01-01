@@ -5,7 +5,6 @@
 //! `voice_acts_need_tap`, `approve` is `never` and `core/tap_only.rs` says which answers need the tap.
 
 use super::files::doc_file;
-use crate::cli::ctx::Ctx;
 use crate::cli::facts;
 use crate::cli::step::unproven;
 use super::util::{quote_all, unquote_strict};
@@ -17,6 +16,7 @@ use crate::core::tree::{self, Step, TreeError};
 use crate::core::waititem;
 use crate::web::http::{Out, Req};
 use crate::web::routes::{actor, read_body, PAGE_ACTOR};
+use crate::web::App;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 
@@ -53,7 +53,8 @@ fn reply(v: &Value) -> Out {
     Out::json(200, v).header("Cache-Control", "no-cache")
 }
 
-pub fn get(ctx: &Ctx, docs: &Docs, path: &str) -> Out {
+pub fn get(app: &App, docs: &Docs, path: &str) -> Out {
+    let ctx = &app.ctx;
     let parts: Vec<&str> = path.split('/').skip(3).collect();
     let (seg, id) = match parts.as_slice() {
         [p] => (p, None),
@@ -70,9 +71,9 @@ pub fn get(ctx: &Ctx, docs: &Docs, path: &str) -> Out {
     };
     let failed = |e: crate::cli::ctx::Fail| refuse(TreeError::Io(crate::core::Error::Other(crate::cli::ctx::describe(&e))));
     // a read: the records are not reconciled here (the status poll does that)
-    let found = match facts::read(ctx) {
-        Ok(f) => f,
-        Err(e) => return failed(e),
+    let found = match app.records() {
+        Ok(scan) => facts::Records::of(scan),
+        Err(e) => return failed(e.into()),
     };
     let steps: Vec<&Step> = t.steps.iter().collect();
     let (facts, bad) = match facts::step_facts(ctx, &dir, &t, &found.jobs).and_then(|f| Ok((f, unproven(ctx, &dir, &steps, &found)?))) {

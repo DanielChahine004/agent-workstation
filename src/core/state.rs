@@ -13,8 +13,7 @@ use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 static SHADOW: AtomicBool = AtomicBool::new(false);
 
@@ -380,8 +379,19 @@ impl JobCache {
     }
 
     /// Scan `jobs/`. A missing folder is an empty list (a fresh state); any other failure is an error. A file unchanged since the
-    /// last scan costs one `stat`: its parsed record is shared, not parsed or copied again.
+    /// last scan costs one `stat`: its parsed record is shared, not parsed or copied again. A record read well before that fails to
+    /// read now is listed from its last good copy ([`TORN_SCANS`]).
     pub fn scan_shared(&mut self, state: &State) -> Result<Scan<Arc<JobRecord>>> {
+        self.walk(state, true)
+    }
+
+    /// [`JobCache::scan_shared`] as [`all_jobs`] lists the folder now: a file that cannot be read now is in `bad_files` and not in
+    /// `jobs`, whatever was read of it before. The copy stays for the scans that do stand it in.
+    pub fn scan_current(&mut self, state: &State) -> Result<Scan<Arc<JobRecord>>> {
+        self.walk(state, false)
+    }
+
+    fn walk(&mut self, state: &State, stand_in: bool) -> Result<Scan<Arc<JobRecord>>> {
         let dir = state.jobs_dir();
         if self.dir.as_deref() != Some(&dir) {
             self.files.clear();
@@ -431,7 +441,7 @@ impl JobCache {
                     // its old identity stays in the cache, so the next scan reads the file afresh. A file that never read well, or
                     // that has failed TORN_SCANS scans in a row, counts as a bad record (the stale copy is still listed, and the
                     // cause says so).
-                    Some((old_key, old_rec)) => {
+                    Some((old_key, old_rec)) if stand_in => {
                         crate::core::fallback::used("job record", format!("{name}: {cause}"), "its last good copy");
                         let n = self.failing.get(&name).copied().unwrap_or(0) + 1; // fallback: a file not failing before has failed no scan yet
                         failing.insert(name.clone(), n);
@@ -440,6 +450,14 @@ impl JobCache {
                         }
                         jobs.push(Arc::clone(old_rec));
                         new.insert(name, (*old_key, Arc::clone(old_rec)));
+                    }
+                    Some((old_key, old_rec)) => {
+                        // not listed here; the copy and its count of failed scans are left as they were
+                        if let Some(n) = self.failing.get(&name) {
+                            failing.insert(name.clone(), *n);
+                        }
+                        new.insert(name.clone(), (*old_key, Arc::clone(old_rec)));
+                        bad.push((name, cause));
                     }
                     None => bad.push((name, cause)),
                 },
@@ -460,92 +478,43 @@ pub fn all_jobs(state: &State) -> Result<Scan> {
     Ok(Scan { jobs: s.jobs.into_iter().map(Arc::unwrap_or_clone).collect(), bad_records: s.bad_records, bad_files: s.bad_files })
 }
 
-/// Identity of a file whose record [`PickCache`] keeps. The change time is in it because a write in place can keep inode, size and
-/// (put back by `cp -p` and the like) modification time; nothing can set the change time back.
-#[derive(Debug, PartialEq, Eq)]
-struct PickKey {
-    ino: u64,
-    mtime_ns: i64,
-    ctime_ns: i64,
-    size: u64,
+/// What a status build reads the records through: a [`JobCache`] of the caller's own, or the server's [`SharedJobs`].
+pub trait JobScan {
+    /// [`JobCache::scan_shared`].
+    fn scan_for_status(&mut self, state: &State) -> Result<Scan<Arc<JobRecord>>>;
 }
 
-/// A file changed less than this ago is read again at the next scan: two writes within one tick of the file system's clock can leave
-/// the same [`PickKey`] (the second temp file may get the freed inode). Two seconds covers file systems that keep whole seconds.
-const SETTLE: Duration = Duration::from_secs(2);
-
-/// The records a caller picks, kept parsed from scan to scan: a repeat scan costs one `stat` a file, and only a file that changed is
-/// read and parsed. For a request that wants a few of thousands of records.
-#[derive(Debug)]
-pub struct PickCache {
-    pick: fn(&JobRecord) -> bool,
-    dir: Option<PathBuf>,
-    /// Each file's identity and its record; `None` for one `pick` passed over.
-    files: HashMap<String, (PickKey, Option<JobRecord>)>,
-    settle: Duration,
-    reads: u64,
+impl JobScan for JobCache {
+    fn scan_for_status(&mut self, state: &State) -> Result<Scan<Arc<JobRecord>>> {
+        self.scan_shared(state)
+    }
 }
 
-impl PickCache {
-    pub fn new(pick: fn(&JobRecord) -> bool) -> Self {
-        PickCache { pick, dir: None, files: HashMap::new(), settle: SETTLE, reads: 0 }
+/// The one [`JobCache`] of a server, shared by its sampler and its request threads, so that no request parses every record: each
+/// parse of all of them leaves tens of MB of free heap pinned in the memory arena of the thread that did it. The lock is held for
+/// one scan of the folder at a time.
+#[derive(Debug, Clone, Default)]
+pub struct SharedJobs(Arc<Mutex<JobCache>>);
+
+impl SharedJobs {
+    fn lock(&self) -> MutexGuard<'_, JobCache> {
+        self.0.lock().expect("job cache lock")
     }
 
-    /// How many record files were read so far.
-    pub fn reads(&self) -> u64 {
-        self.reads
+    /// The records on disk now: [`JobCache::scan_current`].
+    pub fn current(&self, state: &State) -> Result<Scan<Arc<JobRecord>>> {
+        self.lock().scan_current(state)
     }
 
-    /// The picked records, the same and in the same order as [`all_jobs`] lists them. A file that cannot be read or is no job
-    /// record is left out, as there, and read again at the next scan.
-    pub fn scan(&mut self, state: &State) -> Result<Vec<JobRecord>> {
-        let dir = state.jobs_dir();
-        if self.dir.as_deref() != Some(&dir) {
-            self.files.clear();
-            self.dir = Some(dir.clone());
-        }
-        let entries = match fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.files.clear();
-                return Ok(vec![]);
-            }
-            Err(e) => return Err(Error::io("list", &dir, e)),
-        };
-        // taken before the first stat, so an age is never overstated
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| Error::Other(format!("the clock is before 1970: {e}")))?;
-        let settled_before = now.as_nanos() as i64 - self.settle.as_nanos() as i64;
-        let mut new = HashMap::with_capacity(self.files.len());
-        let mut jobs = Vec::new();
-        for e in entries {
-            let e = e.map_err(|e| Error::io("list", &dir, e))?;
-            let name = e.file_name().to_string_lossy().into_owned();
-            if !name.ends_with(".json") {
-                continue;
-            }
-            // fallback: a file gone since the listing is no record, as in `all_jobs`
-            let Ok(md) = e.metadata() else { continue };
-            let key = PickKey { ino: md.ino(), mtime_ns: md.mtime() * 1_000_000_000 + md.mtime_nsec(), ctime_ns: md.ctime() * 1_000_000_000 + md.ctime_nsec(), size: md.len() };
-            let settled = key.ctime_ns <= settled_before;
-            let rec = match self.files.remove(&name) {
-                Some((k, rec)) if k == key => rec,
-                _ => {
-                    self.reads += 1;
-                    // fallback: an unreadable file is no record, as in `all_jobs`
-                    let Ok(text) = fs::read_to_string(e.path()) else { continue };
-                    // fallback: a damaged record is left out, as in `all_jobs`; `job ls` reports it
-                    let Ok(rec) = JobRecord::parse(&text) else { continue };
-                    Some(rec).filter(|r| (self.pick)(r))
-                }
-            };
-            jobs.extend(rec.clone());
-            if settled {
-                new.insert(name, (key, rec));
-            }
-        }
-        self.files = new;
-        jobs.sort_by(|a, b| a.submitted().total_cmp(&b.submitted()));
-        Ok(jobs)
+    /// [`JobCache::parses`].
+    pub fn parses(&self) -> u64 {
+        self.lock().parses()
+    }
+}
+
+impl JobScan for SharedJobs {
+    fn scan_for_status(&mut self, state: &State) -> Result<Scan<Arc<JobRecord>>> {
+        self.lock().scan_shared(state)
     }
 }
 
@@ -553,6 +522,7 @@ impl PickCache {
 mod tests {
     use super::*;
     use crate::core::testutil::scratch;
+    use std::time::Duration;
 
     fn rec(id: &str, state: &str, submitted: f64) -> JobRecord {
         JobRecord::parse(&format!(r#"{{"id":"{id}","state":"{state}","submitted":{submitted}}}"#)).unwrap()
@@ -584,69 +554,44 @@ mod tests {
         assert_eq!(fs::metadata(&q).unwrap().mode() & 0o777, 0o600);
     }
 
+    // Expected values: the records written here.
     #[test]
-    fn a_pick_cache_reads_a_file_again_only_when_it_changed() {
-        let st = State::new(scratch("pick"));
+    fn shared_jobs_parse_a_record_once_and_see_every_change_at_the_next_call() {
+        let st = State::new(scratch("shared"));
         st.ensure_dirs().unwrap();
-        let put = |r: &JobRecord| write_atomic(&st.job_path(r.id()), format!(r#"{{"id":"{}","state":"{}","submitted":{}}}"#, r.id(), r.state(), r.submitted()).as_bytes(), Mode::Default).unwrap();
-        put(&rec("b", "running", 2.0));
-        put(&rec("a", "running", 1.0));
-        put(&rec("c", "done", 3.0));
-        fs::write(st.job_path("bad"), "{").unwrap();
-        let mut cache = PickCache::new(JobRecord::is_live);
-        cache.settle = Duration::ZERO;
-        let ids = |v: Vec<JobRecord>| v.iter().map(|j| j.id().to_string()).collect::<Vec<_>>();
-        assert_eq!(ids(cache.scan(&st).unwrap()), ["a", "b"]);
-        assert_eq!(cache.reads(), 4);
-        // only the damaged file is read again
-        assert_eq!(ids(cache.scan(&st).unwrap()), ["a", "b"]);
-        assert_eq!(cache.reads(), 5);
-        put(&rec("c", "running", 3.0));
-        fs::remove_file(st.job_path("a")).unwrap();
-        assert_eq!(ids(cache.scan(&st).unwrap()), ["b", "c"]);
-        assert_eq!(cache.reads(), 7);
-    }
-
-    #[test]
-    fn a_pick_cache_sees_a_rewrite_that_keeps_inode_size_and_mtime() {
-        let st = State::new(scratch("pick_inplace"));
-        st.ensure_dirs().unwrap();
-        let path = st.job_path("a");
-        fs::write(&path, r#"{"id":"a","state":"running","submitted":1}"#).unwrap();
-        let mtime = fs::metadata(&path).unwrap().modified().unwrap();
-        let mut cache = PickCache::new(JobRecord::is_live);
-        cache.settle = Duration::ZERO;
-        assert_eq!(cache.scan(&st).unwrap()[0].state(), "running");
-        std::thread::sleep(Duration::from_millis(50)); // past one tick of the file system's clock
-        fs::write(&path, r#"{"id":"a","state":"queued_","submitted":1}"#).unwrap();
-        File::options().write(true).open(&path).unwrap().set_times(fs::FileTimes::new().set_modified(mtime)).unwrap();
-        assert_eq!(cache.scan(&st).unwrap().iter().map(|j| j.state().to_string()).collect::<Vec<_>>(), Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_pick_cache_reads_a_file_changed_just_now_again() {
-        let st = State::new(scratch("pick_fresh"));
-        st.ensure_dirs().unwrap();
-        fs::write(st.job_path("a"), r#"{"id":"a","state":"running","submitted":1}"#).unwrap();
-        let mut cache = PickCache::new(JobRecord::is_live);
-        cache.scan(&st).unwrap();
-        cache.scan(&st).unwrap();
-        assert_eq!(cache.reads(), 2);
-    }
-
-    #[test]
-    fn a_pick_cache_shared_by_threads_gives_each_the_whole_list() {
-        let st = State::new(scratch("pick_threads"));
-        st.ensure_dirs().unwrap();
-        for i in 0..200 {
-            fs::write(st.job_path(&format!("j{i}")), format!(r#"{{"id":"j{i}","state":"running","submitted":{i}}}"#)).unwrap();
+        let put = |id: &str, state: &str| write_atomic(&st.job_path(id), format!(r#"{{"id":"{id}","state":"{state}","submitted":1}}"#).as_bytes(), Mode::Default).unwrap();
+        let jobs = SharedJobs::default();
+        let seen = || jobs.current(&st).unwrap().jobs.iter().map(|j| format!("{} {}", j.id(), j.state())).collect::<std::collections::BTreeSet<_>>();
+        let want = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
+        put("a", "running");
+        for _ in 0..5 {
+            assert_eq!(seen(), want(&["a running"]), "the first call reads for itself");
         }
-        let cache = std::sync::Mutex::new(PickCache::new(JobRecord::is_live));
-        std::thread::scope(|s| {
-            for _ in 0..4 {
-                s.spawn(|| assert_eq!(cache.lock().unwrap().scan(&st).unwrap().len(), 200));
-            }
-        });
+        assert_eq!(jobs.parses(), 1);
+        put("b", "queued");
+        assert_eq!(seen(), want(&["a running", "b queued"]));
+        put("a", "done");
+        assert_eq!(seen(), want(&["a done", "b queued"]));
+        remove_file(&st.job_path("b")).unwrap();
+        assert_eq!(seen(), want(&["a done"]));
+        assert_eq!(jobs.parses(), 3);
+    }
+
+    // Expected values: `all_jobs` leaves a damaged record out and counts it; the status stands in the last good copy once.
+    #[test]
+    fn a_damaged_record_is_left_out_of_current_and_still_stood_in_for_the_status() {
+        let st = State::new(scratch("shared-torn"));
+        st.ensure_dirs().unwrap();
+        let mut jobs = SharedJobs::default();
+        fs::write(st.job_path("a"), r#"{"id":"a","state":"done","submitted":1}"#).unwrap();
+        assert_eq!(jobs.current(&st).unwrap().jobs.len(), 1);
+        fs::write(st.job_path("a"), r#"{"id":"a","sta"#).unwrap();
+        for _ in 0..3 {
+            let now = jobs.current(&st).unwrap();
+            assert_eq!((now.jobs.len(), now.bad_records), (0, 1));
+        }
+        let status = jobs.scan_for_status(&st).unwrap();
+        assert_eq!((status.jobs.len(), status.bad_records), (1, 0), "the request scans did not count as failed status scans");
     }
 
     // Expected values: the records written here; a shared record is the same allocation while its file is unchanged.

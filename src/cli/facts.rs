@@ -6,12 +6,13 @@ use super::out::state_word;
 use super::register::{find_tree, main_checkout, project_of_path};
 use crate::core::fallback;
 use crate::core::record::JobRecord;
-use crate::core::state::all_jobs;
+use crate::core::state::{all_jobs, Scan};
 use crate::core::tree::Tree;
 use crate::run::control::reconcile;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The order the counts are given in; a state not listed here follows, by name.
 const ORDER: [&str; 16] = ["running", "link-lost", "paused", "starting", "queued", "waiting", "held", "done", "check said no", "check-no", "setup broken", "failed", "stopped", "lost", "skipped", "cancelled"];
@@ -142,7 +143,7 @@ impl Project {
 /// The job records, and those that could not be used.
 #[derive(Default)]
 pub(crate) struct Records {
-    pub jobs: Vec<JobRecord>,
+    pub jobs: Vec<Arc<JobRecord>>,
     /// `(file name, cause)` of each file that is not a readable job record.
     pub unreadable: Vec<(String, String)>,
     /// `(job id, field)` of each time that is no time.
@@ -173,27 +174,34 @@ impl Records {
     }
 }
 
-/// Every job record, as written: nothing is changed.
-pub(crate) fn read(ctx: &Ctx) -> Res<Records> {
-    let scan = all_jobs(&ctx.state)?;
-    let undated = scan.jobs.iter().flat_map(|j| {
+/// `(job id, field)` of each time that is no time.
+fn undated<'a>(jobs: impl Iterator<Item = &'a JobRecord>) -> Vec<(String, &'static str)> {
+    jobs.flat_map(|j| {
         ["submitted", "started", "ended"].into_iter().filter(|k| j.f64(k).is_some_and(|t| !is_time(t))).map(|k| (j.id().to_string(), k))
-    });
-    let undated = undated.collect();
-    Ok(Records { jobs: scan.jobs, unreadable: scan.bad_files, undated })
+    })
+    .collect()
+}
+
+impl Records {
+    /// The records of a scan, as written: nothing is changed or copied.
+    pub(crate) fn of(scan: Scan<Arc<JobRecord>>) -> Records {
+        let undated = undated(scan.jobs.iter().map(|j| &**j));
+        Records { jobs: scan.jobs, unreadable: scan.bad_files, undated }
+    }
 }
 
 /// Every job record, a job that died unseen marked first.
 pub(crate) fn records(ctx: &Ctx) -> Res<Records> {
-    let mut found = read(ctx)?;
-    if found.jobs.iter().any(JobRecord::is_live) {
-        reconcile(&ctx.state, ctx.be()?, &mut found.jobs)?;
+    let mut scan = all_jobs(&ctx.state)?;
+    let undated = undated(scan.jobs.iter());
+    if scan.jobs.iter().any(JobRecord::is_live) {
+        reconcile(&ctx.state, ctx.be()?, &mut scan.jobs)?;
     }
-    Ok(found)
+    Ok(Records { jobs: scan.jobs.into_iter().map(Arc::new).collect(), unreadable: scan.bad_files, undated })
 }
 
 /// Step id -> facts, for each step of `tree` (the project in `dir`) that has a job or a stamped write.
-pub(crate) fn step_facts(ctx: &Ctx, dir: &Path, tree: &Tree, jobs: &[JobRecord]) -> Res<HashMap<String, StepFacts>> {
+pub(crate) fn step_facts(ctx: &Ctx, dir: &Path, tree: &Tree, jobs: &[Arc<JobRecord>]) -> Res<HashMap<String, StepFacts>> {
     let mut project = Project::of(ctx, dir)?;
     let mut all: HashMap<String, StepFacts> = HashMap::new();
     for s in &tree.steps {

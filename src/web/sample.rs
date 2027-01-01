@@ -9,7 +9,7 @@ use crate::cli::cores::Rates;
 use crate::cli::ctx::{Ctx, Res};
 use crate::cli::held::{auto_held_get, disk_getter};
 use crate::cli::status::{warn_note, status_with, to_json, GpuCache, Status};
-use crate::core::state::JobCache;
+use crate::core::state::SharedJobs;
 use crate::core::fallback;
 use crate::core::record::{JobRecord, JobState};
 use crate::core::Error;
@@ -36,7 +36,7 @@ pub struct Sampler {
     fail_lines: HashMap<String, String>,
     pub idle: IdleRunner,
     /// The job records as last read: a file caught half-written keeps its last good copy.
-    jobs: JobCache,
+    jobs: SharedJobs,
     /// Disks and scans (stage 5, part G).
     storage: Arc<Storage>,
     gpu_pids: GpuPids,
@@ -120,8 +120,8 @@ fn psi_full() -> Res<Value> {
 }
 
 impl Sampler {
-    pub fn new(now: f64, storage: Arc<Storage>) -> Self {
-        Sampler { hist: VecDeque::new(), mem: None, fail_lines: HashMap::new(), idle: IdleRunner::new(now), jobs: JobCache::new(), storage, gpu_pids: GpuPids::default(), gpu: GpuCache::default(), analytics: Analytics::default(), vpn: None }
+    pub fn new(now: f64, storage: Arc<Storage>, jobs: SharedJobs) -> Self {
+        Sampler { hist: VecDeque::new(), mem: None, fail_lines: HashMap::new(), idle: IdleRunner::new(now), jobs, storage, gpu_pids: GpuPids::default(), gpu: GpuCache::default(), analytics: Analytics::default(), vpn: None }
     }
 
     /// Read the machine and jobs once.

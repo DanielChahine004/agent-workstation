@@ -10,7 +10,6 @@ use crate::run::gpuidle;
 use crate::cli::held::{again_job, auto_held_get, auto_held_set, auto_held_set_rush, cancel_job, Again, Force, rerun_then, set_needs_ok, start_job_for, without_dead};
 use crate::cli::status::log_progress;
 use crate::core::record::{is_job_id, JobRecord};
-use crate::core::state::all_jobs;
 use crate::core::when;
 use crate::run::control::{not_ours, pause_job, resume_job, stop_job};
 use serde_json::{json, Map, Value};
@@ -283,7 +282,7 @@ fn job_news(app: &Arc<App>, req: &Req) -> Out {
         if session.is_empty() {
             return Ok(vec![]);
         }
-        let scan = all_jobs(&app.ctx.state)?;
+        let scan = app.records()?;
         let mut out = vec![];
         let mine = |r: &JobRecord| r.str("session") == Some(session.as_str());
         for r in scan.jobs.iter().filter(|r| mine(r)) {

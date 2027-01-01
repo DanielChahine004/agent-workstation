@@ -6,7 +6,6 @@ use super::http::{etag_matches, Out, Req};
 use super::{assets::sha1_hex, App};
 use crate::cmdcard::{desk, result_message, run, tap, CardError, Store, When};
 use crate::core::record::JobRecord;
-use crate::core::state::PickCache;
 use crate::core::when;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -21,11 +20,6 @@ pub const POSTS: [&str; 9] = ["/api/command/arm", "/api/command/delete-frozen", 
 /// The ended desk jobs the user dismissed, by id.
 pub(super) const HIDDEN_FILE: &str = "desk_jobs_dismissed.json";
 
-/// The job records [`list`] needs, of all there are: those a card may wait for, and the desk commands.
-pub fn list_jobs() -> PickCache {
-    PickCache::new(|j| j.is_live() || j.contains(desk::KEY))
-}
-
 fn out(r: Result<Value, CardError>) -> Out {
     match r {
         Ok(v) => Out::json(200, &v),
@@ -34,15 +28,15 @@ fn out(r: Result<Value, CardError>) -> Out {
 }
 
 /// `GET /api/commands`, with an ETag: a client whose `If-None-Match` names the answer gets a 304. The answer is made anew at each
-/// request, so it is never behind a tap; [`list_jobs`] keeps that cheap.
+/// request, so it is never behind a tap; [`App::records`] keeps that cheap.
 pub fn list(app: &Arc<App>, req: &Req) -> Out {
     let recs = Store::of(&app.ctx).records(when::now()).and_then(|mut recs| {
         let agents = super::nudge::agents_of(app).map_err(|e| CardError::new(500, e))?;
         // who really hears the result, beside the name the agent gave
         let named = |session: &Value| agents.iter().find(|a| session.is_string() && a["id"] == *session).map(|a| a["name"].clone());
         let store = Store::of(&app.ctx);
-        let picked = app.card_jobs.lock().expect("card jobs lock").scan(&app.ctx.state).map_err(|e| CardError::new(500, format!("cannot read the jobs: {e}")))?;
-        let live: Vec<JobRecord> = picked.iter().filter(|j| j.is_live()).cloned().collect();
+        let scan = app.records().map_err(|e| CardError::new(500, format!("cannot read the jobs: {e}")))?;
+        let live: Vec<JobRecord> = scan.jobs.iter().filter(|j| j.is_live()).map(|j| JobRecord::clone(j)).collect();
         for r in recs.iter_mut() {
             r["session_name"] = json!(named(&r["session"]));
             // the jobs a card waits for, by the session that runs each
@@ -55,7 +49,7 @@ pub fn list(app: &Arc<App>, req: &Req) -> Out {
         // the held jobs filed as desk commands, and those that ran in the last day
         let hidden = desk_hidden(&store)?;
         let mut jobs = vec![];
-        for j in picked.iter().filter(|j| !hidden.contains(&j.id().to_string())) {
+        for j in scan.jobs.iter().filter(|j| j.contains(desk::KEY) && !hidden.contains(&j.id().to_string())) {
             if let Some(mut v) = desk::view(j, &app.ctx.state, when::now())? {
                 v["session_name"] = json!(named(&v["session"]));
                 jobs.push(v);
