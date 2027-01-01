@@ -619,6 +619,23 @@ fn the_tree_and_the_job_news_read_kept_records_and_show_a_job_that_just_ended() 
     assert_eq!(a.jobs.parses(), parses + 2);
 }
 
+/// Expected values: the two records written here. The sampler's pass parses them; a route that shares its cache parses none.
+#[test]
+fn a_route_after_a_sample_reads_what_the_sampler_parsed() {
+    let (a, demo, _dir) = app("routes-shared");
+    let state = demo.parent().unwrap().join("state");
+    record(&state, DONE, json!({"state": "done", "session": "s1", "ended": 1_790_003_600.0}));
+    record(&state, FAILED, json!({"state": "failed", "session": "s1", "ended": 1_790_003_600.0}));
+    std::thread::sleep(PAST_SETTLE);
+    let mut sampler = a.sampler(1_790_003_700.0);
+    sampler.sample(&a.ctx, &a.agents).unwrap();
+    assert_eq!(a.jobs.parses(), 2);
+    let (code, b) = ask(&a, "GET", "/api/job-news?session=s1&since=0", "");
+    assert_eq!(code, 200, "{b}");
+    assert_eq!(serde_json::from_str::<Value>(&b).unwrap()["jobs"].as_array().unwrap().len(), 2, "{b}");
+    assert_eq!(a.jobs.parses(), 2, "the route parsed a record the sampler had read");
+}
+
 /// `job` in `dir` with the posix back-end, as the run tests use it.
 fn posix_job(home: &Path, dir: &Path, args: &[&str]) -> String {
     let o = common::job_in_home(home).current_dir(dir).env("JOBS_STATE", home.join("state")).env("JOB_BACKEND", "posix").env("JOBRS_TEST_UNITS", "1").env("JOB_BY", "tree-test").args(args).output().expect("run job");

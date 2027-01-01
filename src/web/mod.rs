@@ -154,6 +154,11 @@ impl App {
         self.upstream.courier.set(Arc::new(nudge::NudgeCourier(Arc::downgrade(self))));
     }
 
+    /// The server's sampler, reading the job records through the cache the routes read.
+    pub fn sampler(&self, now: f64) -> sample::Sampler {
+        sample::Sampler::new(now, Arc::clone(&self.storage), self.jobs.clone()) // record-scan: the server's one cache
+    }
+
     /// Every job record, oldest first: the one way a route reads them all (tools/check_record_scans.py).
     ///
     /// Freshness: as on disk when the call is made. Each call lists the folder and stats every record, and reads again each file

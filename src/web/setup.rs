@@ -365,6 +365,28 @@ mod tests {
         assert_eq!(app.jobs.parses(), 2);
     }
 
+    // Expected values: the records and the log written here.
+    #[test]
+    fn a_record_changed_between_two_requests_shows_in_the_second() {
+        let dir = crate::core::testutil::scratch("setup_install_fresh");
+        let home = dir.display().to_string();
+        let cfg = format!("state_dir = \"{home}/state\"\naway_file = \"{home}/away-mode.md\"\naway_log = \"{home}/away-log.md\"\nroster = \"{home}/roster.md\"\nproject_roots = [\"{home}/code\"]\n");
+        let cfg = crate::core::config::Config::parse(Some(&cfg), "test", &|n| (n == "HOME").then(|| home.clone())).unwrap();
+        let app = App::new(crate::cli::ctx::Ctx::with_config(cfg, dir.to_path_buf()));
+        app.ctx.state.ensure_dirs().unwrap();
+        let log = dir.join("install.log");
+        std::fs::write(&log, "installed\n").unwrap();
+        let put = |state: &str| {
+            let r = json!({"id": "0101-000000-aaaa", "state": state, "submitted": 1, "by": BY, "cmd": installer_command(), "log": log.display().to_string()});
+            std::fs::write(app.ctx.state.job_path("0101-000000-aaaa"), r.to_string()).unwrap();
+        };
+        put("running");
+        assert_eq!(install_job(&app).unwrap()["state"], json!("running"));
+        put("done");
+        let second = install_job(&app).unwrap();
+        assert_eq!((second["state"].clone(), second["last_line"].clone()), (json!("done"), json!("installed")));
+    }
+
     #[test]
     fn versions_are_read_from_each_programs_own_wording() {
         let d = crate::core::testutil::scratch("setup_versions");
