@@ -431,6 +431,17 @@ rm -r <apps_dir>/voice            # removes it: within about 20 s the open page 
 4. Not in the add-on: the voice server and the connector service are untouched. A `#connect=CODE` link works (the code is read from the address the page was opened with).
 Tests: `tests/voice_app.rs` (install, the two blocks, served files) and the page smoke (`compat/page/page_smoke.py`: button, card, a call that stops at the microphone, all gone with the folder).
 
+### People (`job person`)
+Who you work with or know of, how they connect, what to remember about each, and points to raise with them, so the points stop being buried in project notes. The page is the People tile under Apps: a tree from you, banded by place; a ring and a count mark anyone with a point to raise.
+```
+job person add "Ada Example" --place "Example University" --line "Detector physics"
+job person add-item ada --title "Ask for the tables" --text "The paper gives figures only." --project demo --link plan/survey.md
+job person note ada "Prefers short mails."        # also: set, list, show, you (your own node)
+```
+- The data is about real people: one file, `people.json` in the state folder (mode 600), on your machine. Voice and the phone connector do not read it, and nothing here contacts anyone.
+- A session may add people, notes and points. Only you mark a point Raised or Drop, by a tap on the page (the command refuses).
+- There is no command to delete a person or a note.
+
 ### Push alerts (the add-on in `apps/push/`)
 Phone and browser notifications as an app: its command `job _push serve` reads `/api/status` and sends Web Push (RFC 8291, 8292); its `inject.js` puts the bell and panel in the header; its `sw.js` shows the notifications. Install: `apps/push/install.sh --sub https://DASHBOARD [--from PYTHON_STATE/webpush]` (copies the folder into the apps folder and makes its state; `--from` copies Python's keys and subscriptions, read only). Details: `apps/push/README.md`; tests: `tests/push.rs` (a stand-in push endpoint), `tests/push_events.rs` (the same pushes as Python's `Notifier`).
 
