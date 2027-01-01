@@ -65,6 +65,11 @@ fn web_reads_job_records_only_through_the_shared_cache() {
         ("scan_ctx", "        let jobs = ctx.jobs()?;\n"),
         ("scan_facts", "    let found = match facts::read(ctx) {\n"),
         ("scan_own_cache", "    let mut cache = JobCache::new();\n"),
+        ("scan_default_cache", "    let mut cache = JobCache::default();\n"),
+        ("scan_own_shared", "    let jobs = SharedJobs::default();\n"),
+        ("scan_live", "    let live = store.live_jobs()?;\n"),
+        ("scan_sampler", "    let s = Sampler::new(now, storage, Default::default());\n"),
+        ("scan_empty_reason", "    let live = store.live_jobs()?; // record-scan:\n"),
     ];
     for (name, text) in forms {
         let d = scratch(name, text);
@@ -72,6 +77,10 @@ fn web_reads_job_records_only_through_the_shared_cache() {
         assert!(!ok && out.contains("a.rs:1:"), "{name}: {out}");
         let _ = std::fs::remove_dir_all(&d);
     }
+    let d = scratch("scan_marked", "    let live = store.live_jobs()?; // record-scan: a tap on a card\n");
+    let (ok, out) = run(&d);
+    assert!(ok, "a marked line with its reason is allowed: {out}");
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 fn scratch(name: &str, text: &str) -> std::path::PathBuf {

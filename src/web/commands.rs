@@ -175,7 +175,7 @@ fn blocking(store: &Store, id: &str, now: f64) -> Result<Vec<String>, CardError>
     if when == When::Now {
         return Ok(vec![]);
     }
-    Ok(when.blocking(&store.live_jobs()?).iter().map(|j| j.id().to_string()).collect())
+    Ok(when.blocking(&store.live_jobs()?).iter().map(|j| j.id().to_string()).collect()) // record-scan: a user's tap on a card
 }
 
 /// The tap on a desk job's card: start that held job, if its command and scripts are still what the card showed.
@@ -234,7 +234,7 @@ fn run_all(app: &Arc<App>, store: &Store, body: &serde_json::Map<String, Value>,
         todo.push((id.to_string(), shown.to_string()));
     }
     let recs = store.records(now)?;
-    let live = store.live_jobs()?;
+    let live = store.live_jobs()?; // record-scan: the user's tap on Run all
     for (id, shown) in &todo {
         let r = recs.iter().find(|r| r["id"] == id.as_str()).ok_or_else(|| CardError::new(404, format!("no command card {id}")))?;
         let title = r["title"].as_str().unwrap_or(id); // fallback: a card without a title goes by its id

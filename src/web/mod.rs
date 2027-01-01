@@ -137,7 +137,7 @@ impl App {
         let go_hooks = crate::gocard::launch::real_hooks(go_paths.clone());
         let opener = agents_api::browser_opener(&places);
         let upstream = upstream::Upstream::new(&ctx.cfg, ctx.state.dir());
-        let jobs = SharedJobs::default();
+        let jobs = SharedJobs::default(); // record-scan: the server's one cache
         let plan = plan::Plan::new(&ctx, &jobs);
         let storage = Arc::new(machine::Storage::system(&ctx));
         labels::set_project_labels(&ctx.cfg.project_labels);
