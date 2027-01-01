@@ -2437,7 +2437,8 @@ mod tests {
             r.set("auto_paused", json!({"t": now - 20.0, "reason": "x", "slice_bytes": 1}));
         })
         .unwrap();
-        // another job runs beside it; the jobs hold 8 of the 10 GB cap, so 5 GB more (--mem less what it holds) does not fit
+        // another job runs beside it; the jobs hold 8 of the 10 GB cap, so 5 GB more (--mem less what it holds) does not fit,
+        // and the 0.25 GB admission keeps for a job history reserved at 1.25 does
         const R: &str = "1217-120000-aa03";
         f.submit(R, "true", json!({"state": "running", "started": now - 30.0, "cgroup": "/r"}));
         f.fake.cap = 10 * G;
@@ -2450,9 +2451,9 @@ mod tests {
     }
 
     #[test]
-    fn history_does_not_change_when_the_guard_resumes_a_job() {
-        assert!(!thawed_after_a_run("exec_thaw_off", "false"), "as before: --mem is what it may come to hold");
-        assert!(!thawed_after_a_run("exec_thaw_on", "true"), "the same with history");
+    fn the_guard_resumes_a_job_by_what_admission_keeps_for_it() {
+        assert!(!thawed_after_a_run("exec_thaw_off", "false"), "without history admission keeps --mem");
+        assert!(thawed_after_a_run("exec_thaw_on", "true"), "with history it keeps the reservation");
     }
 
     /// A runner of a `--gpu` job A that runs until `stop` exists, sampling a fake GPU at `util` % (or failing each reading

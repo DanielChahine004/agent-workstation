@@ -51,8 +51,8 @@ pub struct HeldBytes(pub u64);
 /// Record key of the largest [`HeldBytes`] the memory guard sampled.
 pub const HELD_PEAK_KEY: &str = "held_peak";
 
-/// What a job may come to hold, as the guard's freeze and ordinary thaw test count it (record key [`MEM_NEED_KEY`]): `--mem`,
-/// else the older estimate. History never lowers it.
+/// What a job may come to hold (record key [`MEM_NEED_KEY`]): `--mem`, else the older estimate. History never lowers it. The
+/// guard reckons with it what jobs just thawed may still take; its thaw test goes by admission's [`Figure`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatedNeed(pub u64);
 
@@ -602,6 +602,8 @@ pub struct Figure {
     pub runs: Option<RunCount>,
     /// The most the job has held in this run, which an [`Window::Aged`] figure is sized from; None: not used, or not recorded.
     pub peak: Option<HeldBytes>,
+    /// What of a paused job's memory is in swap: it comes back at the thaw, so at least this is kept.
+    pub swapped: HeldBytes,
     pub window: Window,
 }
 
@@ -611,12 +613,12 @@ impl Figure {
         match self.window {
             Window::Claim => self.reserved.0,
             // fallback: a job with no cgroup reading holds 0
-            Window::Young => self.reserved.0.saturating_sub(held.unwrap_or(0)),
+            Window::Young => self.reserved.0.saturating_sub(held.unwrap_or(0)).max(self.swapped.0),
             Window::Aged => {
                 // fallback: no peak recorded (said by `figure`), so the whole reservation is kept
                 let kept = self.peak.map_or(self.reserved.0, |HeldBytes(p)| self.reserved.0.min((p as f64 * PEAK_KEEP_FACTOR) as u64));
                 // fallback: a job with no cgroup reading holds 0
-                kept.saturating_sub(held.unwrap_or(0))
+                kept.saturating_sub(held.unwrap_or(0)).max(self.swapped.0)
             }
         }
     }
@@ -625,10 +627,15 @@ impl Figure {
 /// The figure for a job that runs, is paused or was let past the wait; None for any other.
 pub fn figure(j: &JobRecord, now: f64) -> Option<Figure> {
     if let Some((at, n)) = claim(j, now) {
-        return Some(Figure { age_s: now - at, reserved: Reservation(n), source: ReserveSource::Claim, runs: None, peak: None, window: Window::Claim });
+        return Some(Figure { age_s: now - at, reserved: Reservation(n), source: ReserveSource::Claim, runs: None, peak: None, swapped: HeldBytes(0), window: Window::Claim });
     }
     if !matches!(j.state(), "running" | "paused") {
         return None;
+    }
+    // a job paused while it still waits holds no claim on memory, unless it was already let past the wait
+    if j.state() == "paused" && !started(j) {
+        let (at, bytes) = (j.f64("mem_admitted")?, j.f64("mem_claim")?);
+        return Some(Figure { age_s: now - at, reserved: Reservation(bytes as u64), source: ReserveSource::Claim, runs: None, peak: None, swapped: HeldBytes(0), window: Window::Aged });
     }
     // fallback: a job with no start time counts as started at 0, so it is not young
     let age_s = now - j.f64("started").unwrap_or(0.0);
@@ -651,7 +658,9 @@ pub fn figure(j: &JobRecord, now: f64) -> Option<Figure> {
         crate::core::fallback::used_once(j.id(), "peak held of a running job", "its record has no held_peak", "its whole reservation kept");
     }
     let runs = if source == ReserveSource::History { set(MEM_RESERVE_RUNS_KEY).map(|n| RunCount(n as u32)) } else { None };
-    Some(Figure { age_s, reserved: Reservation(bytes), source, runs, peak, window })
+    // fallback: a record with no figure had nothing swapped out (a resume takes it off)
+    let swapped = HeldBytes(j.f64(super::memguard::MEM_SWAPPED_KEY).map_or(0, |n| n as u64));
+    Some(Figure { age_s, reserved: Reservation(bytes), source, runs, peak, swapped, window })
 }
 
 /// Memory spoken for that no cgroup holds yet.
@@ -678,9 +687,9 @@ impl Kept {
 /// What is kept for every job but `skip`: each one's [`Figure`] less what its cgroup holds now (not below 0). So a job counts
 /// at the larger of the two. `held_of` gives a cgroup's held memory; one that cannot be read counts as 0 held,
 /// which keeps its whole need reserved.
-pub fn kept(jobs: &[JobRecord], skip: &str, now: f64, held_of: &dyn Fn(&str) -> Option<u64>) -> Kept {
+pub fn kept<'a>(jobs: impl IntoIterator<Item = &'a JobRecord>, skip: &str, now: f64, held_of: &dyn Fn(&str) -> Option<u64>) -> Kept {
     let mut k = Kept::default();
-    for j in jobs.iter().filter(|j| j.id() != skip) {
+    for j in jobs.into_iter().filter(|j| j.id() != skip) {
         let Some(f) = figure(j, now) else { continue };
         // read only where it changes the sum
         let held = if f.window == Window::Claim { None } else { j.str("cgroup").and_then(held_of) };

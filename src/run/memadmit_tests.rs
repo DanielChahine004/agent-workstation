@@ -162,3 +162,33 @@ fn an_unreadable_paused_job_leaves_the_phrase_out_and_does_not_fail_the_reading(
     assert_eq!(r.paused_held.0, 0);
     assert!(crate::core::fallback::own::count() > before);
 }
+
+/// A record of a job paused by hand before its command started, with `--mem 8G`; `admitted`: it was let past the wait.
+fn paused_unstarted(admitted: bool) -> JobRecord {
+    let mut v = json!({"id": "1217-100000-aa00", "state": "paused", "submitted": 1.0, "cgroup": "/cg/w", "cmd": "x", "cwd": "/w", "mem_limit": "8G"});
+    if admitted {
+        v["mem_admitted"] = json!(2.0);
+        v["mem_claim"] = json!(tenths(30));
+    }
+    JobRecord::from_value(v).unwrap()
+}
+
+#[test]
+fn a_job_paused_while_it_still_waits_keeps_nothing() {
+    assert_eq!(kept_for(&paused_unstarted(false), 0), 0);
+}
+
+#[test]
+fn a_job_paused_after_it_was_let_past_keeps_what_it_was_admitted_at() {
+    // long after the claim's 120 s: still the 3 it was let past with, not its --mem of 8
+    assert_eq!(kept_for(&paused_unstarted(true), 0), tenths(30));
+}
+
+#[test]
+fn what_a_paused_job_has_in_swap_is_kept_for_its_return() {
+    let be = Fake::new();
+    // reserved 2, peak 2, holds 0.5 with 2.5 more in swap: the 2.5 come back
+    let mut j = aged(&be, "a", "paused", 20, 5, Some(20));
+    j.set("mem_swapped", tenths(25));
+    assert_eq!(kept_for(&j, 5), tenths(25));
+}

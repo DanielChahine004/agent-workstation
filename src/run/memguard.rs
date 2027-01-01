@@ -15,7 +15,8 @@
 //! thaw, never within [`GAP_S`] of a freeze: when the queue is stalled (no job here, or every one idle), the one with the
 //! smallest remaining need by admission's figure (so one that fits if any does), also when none fits (a numbered fallback
 //! on the thaw's line) and under the floor; otherwise only a
-//! job whose remaining need fits under the cap beside what admission keeps for the jobs that are not paused, with [`THAW_AVAIL`] free, and not while an earlier thaw's fair run could
+//! job for which what admission keeps (beyond what it holds) fits under the cap beside what it keeps for the jobs that are
+//! not paused, with [`THAW_AVAIL`] free, and not while an earlier thaw's fair run could
 //! still take the jobs over 80 %: at 80 % or less, the oldest; else one paused for [`MAX_PAUSE_S`] -> while jobs stay
 //! paused with no thaw, say each minute what they wait for.
 //!
@@ -336,13 +337,19 @@ impl Guard {
         // fallback: a paused job whose memory cannot be read counts as holding none, so its whole need must fit
         let held_of = |j: &JobRecord| j.str("cgroup").and_then(|c| be.cgroup_held(c).ok()).unwrap_or(0);
         let limit = cap - FLOOR_ROOM.min(cap / 20);
-        // what a thaw may add: what was swapped out comes back, and it may grow on from there
-        let takes = |j: &JobRecord| swapped(j).0 + may_take(j, held_of(j) + swapped(j).0);
+        // What a thaw may add: what admission keeps for the paused job beyond what it holds (swapped memory included). One
+        // figure on both sides, so a job admission has room beside is never left paused for want of that room.
+        // fallback: a paused job that never started keeps nothing, so its thaw adds nothing
+        let takes = |j: &JobRecord| figure(j, now).map_or(0, |f| f.counted(Some(held_of(j))));
         // what admission keeps for the jobs that are not paused (claims too) beyond what they hold: a thaw leaves it to them
-        let unpaused: Vec<JobRecord> = jobs.iter().filter(|j| j.state() != "paused").cloned().collect();
-        // fallback: a cgroup that cannot be read keeps its job's whole figure
-        let promised = kept(&unpaused, "", now, &|cg| be.cgroup_held(cg).ok()).of_cap().0;
-        let fits = |j: &JobRecord| used + promised + takes(j) <= limit;
+        let promised = if frozen.is_empty() {
+            0
+        } else {
+            // fallback: a cgroup that cannot be read keeps its job's whole figure
+            kept(jobs.iter().filter(|j| j.is_live() && j.state() != "paused"), "", now, &|cg| be.cgroup_held(cg).ok()).of_cap().0
+        };
+        // what comes back at once stays clear of the floor; with all that is kept, the cap is admission's own test
+        let fits = |j: &JobRecord| used + swapped(j).0 <= limit && used + promised + takes(j) <= cap;
         // A stalled queue's thaw goes by the figure admission has (history's where there is one), not by `--mem`.
         let stalled_takes = |j: &JobRecord| {
             let reserved = figure(j, now).expect("a paused job has a figure").reserved;
@@ -409,7 +416,7 @@ impl Guard {
                 continue;
             }
             let mut why = why;
-            if stalled.is_some() && used + stalled_takes(j) > limit {
+            if stalled.is_some() && used + promised + stalled_takes(j) > cap {
                 // the method's substitute when no paused job fits: named and numbered on the thaw's own line
                 fallback::counted(1);
                 why.push_str(&format!("; fallback #{} (stalled-queue thaw): it does not fit under the cap (may take {} more, the least of the paused)", fallback::count(), gb(stalled_takes(j))));
@@ -550,7 +557,7 @@ fn freezes(j: &JobRecord, now: f64) -> i64 {
 }
 
 /// What the job may come to hold: the stated need its start recorded, else its `--mem`. Never the reservation admission uses
-/// (the thaw of a stalled queue goes by that, see [`Guard::step`]).
+/// (a thaw goes by that, see [`Guard::step`]).
 fn need(j: &JobRecord) -> StatedNeed {
     // fallback: a job with neither is not expected to take more than it holds
     StatedNeed(j.f64(MEM_NEED_KEY).map(|n| n as u64).or_else(|| mem_limit(j)).unwrap_or(0))
@@ -1510,6 +1517,8 @@ mod tests {
             f.log_of(id, progress);
         }
         f.job(B, "running", T - 300.0);
+        f.set(B, "mem_reserve", json!(3131796480u64));
+        f.set(B, "held_peak", json!(179638272u64));
         f.held(B, 179638272);
         f.cpu(B, 5.0);
         // "jobs hold 9.6 GB of 12.0 GB"
@@ -1561,14 +1570,103 @@ mod tests {
 
     #[test]
     fn with_r_kept_at_3_and_n_at_1_the_paused_job_may_thaw() {
-        // used 5 + R 1 more + N 1 more + P 3 more = 10 <= 11.5
+        // used 5 + R 1 more + N 1 more + P 1.5 more = 8.5 <= 12
         assert_eq!(thaw_beside("mg-reviewer", 2 * GB, Some(GB)), [A]);
     }
 
     #[test]
     fn a_thaw_counts_what_running_jobs_are_kept_beyond_what_they_hold() {
-        // R has held 4: kept at 6, so 4 more than now; 5 + 4 + 3 = 12 > 11.5, though 5 + 3 fit
-        assert_eq!(thaw_beside("mg-kept", 4 * GB, None), Vec::<String>::new());
+        // R has held 6: kept at 8, so 6 more than now; 5 + 6 + 1.5 for P (kept at 4.5, holds 3) = 12.5 > 12
+        assert_eq!(thaw_beside("mg-kept", 6 * GB, None), Vec::<String>::new());
+    }
+
+    fn tenth_gb(n: u64) -> u64 {
+        n * GB / 10
+    }
+
+    /// (`--mem`, reservation, held, peak) of a job, in tenths of a GB.
+    type Sizes = (u64, u64, u64, u64);
+
+    /// A 12 GB cap, R running (busy) and P paused 950 s: the thaws of one poll, and what admission then has left for a new job.
+    fn thaw_by_sizes(name: &str, p: Sizes, r: Sizes) -> (Vec<String>, i128) {
+        let mut f = fx(name);
+        f.be.cap = 12 * GB;
+        f.job(R, "running", 100.0);
+        f.paused(A, 100.0, 50.0);
+        for (id, (mem, reserve, held, peak)) in [(R, r), (A, p)] {
+            f.set(id, "mem_limit", json!(format!("{}M", mem * 1024 / 10)));
+            f.set(id, "mem_need", json!(tenth_gb(mem)));
+            f.set(id, "mem_reserve", json!(tenth_gb(reserve)));
+            f.set(id, "held_peak", json!(tenth_gb(peak)));
+            f.held(id, tenth_gb(held));
+        }
+        let used = tenth_gb(r.2) + tenth_gb(p.2);
+        f.be.set_used(used);
+        let jobs = all_jobs(&f.st).unwrap().jobs;
+        let held = |cg: &str| f.be.cgroup_held(cg).ok();
+        let room = f.be.cap as i128 - used as i128 - crate::run::memcheck::kept(&jobs, "", 1000.0, &held).of_cap().0 as i128;
+        (thawed(&f.step(1000.0)), room)
+    }
+
+    #[test]
+    fn a_job_reserved_below_its_mem_thaws_once_what_admission_keeps_for_it_fits() {
+        // P: --mem 8, reserved 2.7, holds 2.6. R holds 6 and is kept at 9.3: 8.6 used + 3.3 promised + 0.1 = 12
+        assert_eq!(thaw_by_sizes("mg-kept-p", (80, 27, 26, 26), (100, 93, 60, 100)).0, [A]);
+        // kept at 9.4: 12.1 does not fit
+        assert_eq!(thaw_by_sizes("mg-kept-p-no", (80, 27, 26, 26), (100, 94, 60, 100)).0, Vec::<String>::new());
+    }
+
+    #[test]
+    fn whenever_admission_has_room_for_a_new_job_beside_a_paused_one_its_thaw_fits_too() {
+        let mut states = 0;
+        for (i, p_held) in [10, 30].into_iter().enumerate() {
+            for p_reserve in [20, 40, 80] {
+                for p_peak in [p_held, 2 * p_held] {
+                    for (r_held, r_reserve) in [(20, 40), (50, 80), (50, 40)] {
+                        for r_peak in [r_held, r_held * 2] {
+                            let name = format!("mg-inv-{i}-{p_reserve}-{p_peak}-{r_held}-{r_reserve}-{r_peak}");
+                            let (got, room) = thaw_by_sizes(&name, (80, p_reserve, p_held, p_peak), (100, r_reserve, r_held, r_peak));
+                            if room > 0 {
+                                states += 1;
+                                assert_eq!(got, [A], "{name}: admission has {room} bytes left");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(states > 20, "{states}");
+    }
+
+    #[test]
+    fn a_stalled_thaw_that_does_not_fit_beside_the_kept_room_says_so() {
+        let mut f = fx("mg-stall-kept");
+        f.job(R, "running", 100.0);
+        f.set(R, "mem_reserve", json!(8 * GB));
+        f.set(R, "held_peak", json!(6 * GB));
+        f.held(R, 2 * GB);
+        f.cpu(R, 5.0); // never moves: idle after 60 s
+        f.paused(A, 100.0, 990.0);
+        f.set(A, "mem_reserve", json!(4 * GB));
+        f.held(A, 2 * GB);
+        // 4 used + 6 kept for R + 2 for A = 12 of 10; without R's kept room, 6
+        f.be.set_used(4 * GB);
+        let said: Vec<String> = (0..90u32).flat_map(|t| f.step(1000.0 + f64::from(t))).filter(|l| l.starts_with("thawed ")).collect();
+        assert!(said.len() == 1 && said[0].contains("no running job used CPU") && said[0].contains("(stalled-queue thaw): it does not fit"), "{said:?}");
+    }
+
+    /// Nothing paused: nothing is reckoned for a thaw (a job with no recorded peak would be named as a fallback).
+    #[test]
+    fn with_nothing_paused_the_poll_reckons_no_kept_room() {
+        let mut f = fx("mg-nothing-paused");
+        let id = "1217-100077-aa77";
+        f.job(id, "running", 100.0);
+        f.held(id, GB);
+        f.cpu(id, 1.0);
+        f.be.set_used(GB);
+        let before = crate::core::fallback::own::count();
+        f.step(1000.0);
+        assert_eq!(crate::core::fallback::own::count(), before);
     }
 
     #[test]
@@ -1690,13 +1788,10 @@ mod tests {
     }
 
     /// A is frozen holding 4 GB though its stated need was 2 GB; the jobs hold 8.8 of the 10 GB cap (the room ends at 9.5).
-    fn outgrown(name: &str, limit: Option<&str>) -> (Fx, Vec<String>) {
+    fn outgrown(name: &str) -> (Fx, Vec<String>) {
         let mut f = fx(name);
         f.paused(A, 100.0, 900.0);
         f.set(A, "mem_need", json!(2 * GB));
-        if let Some(limit) = limit {
-            f.set(A, "mem_limit", json!(limit));
-        }
         f.held(A, 4 * GB);
         f.job(R, "running", 200.0);
         f.cpu(R, 1.0);
@@ -1709,13 +1804,9 @@ mod tests {
     }
 
     #[test]
-    fn a_job_that_outgrew_its_need_is_not_taken_to_need_nothing_more() {
-        // it may grow to 1.25 x the 4 GB it holds: 1 GB more, and 9.8 is over 9.5
-        let (f, out) = outgrown("mg-outgrown", None);
-        assert!(thawed(&out).is_empty(), "{out:?}");
-        assert!(f.rec(A).str("wait_note").expect("a note").contains("may still take 1.0 GB"), "{}", f.rec(A).to_text());
-        // at its --mem it can take no more, so it fits
-        let (_, out) = outgrown("mg-outgrown-capped", Some("4G"));
+    fn a_job_that_outgrew_its_need_thaws_at_what_admission_keeps_for_it() {
+        // it holds more than it reserved, so admission keeps nothing beyond that, and neither does its thaw
+        let (_, out) = outgrown("mg-outgrown");
         assert_eq!(thawed(&out), [A], "{out:?}");
     }
 }
