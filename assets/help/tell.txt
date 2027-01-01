@@ -1,4 +1,4 @@
-usage: job tell [-h] [--no-wait] NAME TEXT...
+usage: job tell [-h] [--no-wait] [--also NAME] NAME TEXT...
 
 Sends a message from one agent session to another, whatever model either runs on. The running
 dashboard (`job serve`) delivers it: a local-model session reads it between turns, a Claude Code
@@ -9,13 +9,17 @@ NAME is the session's exact title or its session id; a near miss is answered wit
 The sender is JOB_BY if set, else `session-` and the first 8 characters of the Claude session id.
 By default the command waits 180 s for the outcome (JOB_TELL_WAIT_S changes the seconds) and
 exits 0 when sent, 1 when not. In 10 minutes: 20 messages from one sender, 20 to one receiver, 60
-in all, and the same message to the same name once. Unsent after 30 minutes, a message expires.
-The sender name is not proof: a process of the same user can forge it.
+in all, and the same message to the same name once; over a limit the command exits 1, says when
+the next send is allowed and queues nothing. One call with --also counts as one of the sender's 20
+and of the 60 (each receiver still counts it); 3 such calls in 10 minutes, of 32 names at most.
+A message that fails after the command has exited is reported at the sender's next `job tell`.
+Unsent after 30 minutes, a message expires. The sender name is not proof: a process of the same user can forge it.
 
 positional arguments:
   NAME        the receiving session
   TEXT        the message (1 to 4000 characters); put `--` before a text that begins with `-`
 
 options:
-  -h, --help  show this help message and exit
-  --no-wait   queue the message, print its id and file, and exit
+  -h, --help   show this help message and exit
+  --also NAME  send the same text to this session too (repeat for more)
+  --no-wait    queue the message, print its id and file, and exit
