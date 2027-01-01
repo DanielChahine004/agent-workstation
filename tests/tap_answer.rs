@@ -5,7 +5,7 @@
 mod common;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
@@ -201,7 +201,11 @@ fn a_hook_that_went_away_means_the_answer_reached_nobody() {
     f.switch_on();
     let hook = f.ask();
     let e = f.listed();
-    drop(hook); // the session was interrupted: the hook's connection closes
+    // The session was interrupted: the hook's connection closes. Dropping it is not enough here: a server that another test
+    // is starting holds a copy of every socket of this process until it execs, and the connection stays open while any copy
+    // does (CI, 4bef88c: 200 instead of 410). `shutdown` closes the connection whatever copies exist; one is held to show it.
+    let _copy = hook.try_clone().unwrap();
+    hook.shutdown(Shutdown::Both).unwrap();
     let (c, v) = f.page(&answer_path(&e), &json!({"answers": good()}));
     assert_eq!(c, 410, "{v}");
     assert!(v["why"].as_str().unwrap().contains("reached nobody"), "{v}");
