@@ -424,7 +424,9 @@ mod tests {
         assert_eq!(passed(verdict("w", &jobs, HELD)), "h");
         assert_eq!(line(verdict("j", &jobs, HELD)), "next in line after h, which waits for memory too; cannot pass it: the free memory goes to jobs ahead in line");
         // once `h` runs, `w` is the head and has the same protection
-        let jobs = [running("h", "1h"), waiting("w", 12, "1h", 2), waiting("j", 1, "3h", 3)];
+        let mut h = running("h", "1h");
+        h.set("mem_reserve", 9 * G); // what it holds
+        let jobs = [h, waiting("w", 12, "1h", 2), waiting("j", 1, "3h", 3)];
         assert!(line(verdict("j", &jobs, &[("h", 9 * G)])).contains("eta 3h ends after w's expected start"));
     }
 

@@ -22,7 +22,8 @@ fn admit(name: &str, running: &[(u64, u64)], paused: &[u64], need: &str, backfil
     st.ensure_dirs().unwrap();
     let be = Fake::new(); // cap 12 GB, 64 GB free on the machine
     let mut used = 0;
-    let old = running.iter().map(|&(r, h)| ("running", Some(r), h)).chain(paused.iter().map(|&h| ("paused", None, h)));
+    // a paused job here reserved what it holds
+    let old = running.iter().map(|&(r, h)| ("running", Some(r), h)).chain(paused.iter().map(|&h| ("paused", Some(h), h)));
     for (i, (state, reserve, held)) in old.enumerate() {
         let cg = format!("/cg/{i}");
         let mut v = json!({"id": format!("1217-10000{i}-aa0{i}"), "state": state, "started": 1.0, "submitted": 1.0, "cgroup": cg, "cmd": "x", "cwd": "/w"});
@@ -66,8 +67,9 @@ fn a_running_jobs_reservation_is_kept_for_as_long_as_it_runs() {
 fn a_job_that_fits_beside_both_starts() {
     // max(3, 1) running + 1.5 paused + 6 = 10.5 <= 12
     assert_eq!(admit("memadmit_fits", &[(30, 10)], &[15], "6G", true), None);
-    // max(1, 3) running (it outgrew its reservation: what it holds counts) + 3 paused + 6 = 12 <= 12
-    assert_eq!(admit("memadmit_edge", &[(10, 30)], &[30], "6G", true), None);
+    // the running job outgrew its reservation of 1: 1.25 x the 3 it holds = 3.75; + 3 paused + 5.25 = 12 <= 12
+    assert_eq!(admit("memadmit_edge", &[(10, 30)], &[30], "5376M", true), None);
+    assert!(admit("memadmit_edge_over", &[(10, 30)], &[30], "5478M", true).is_some());
 }
 
 /// An aged job of `state` that reserved `reserve` tenths of a GB, holds `held` and has held `peak` at most (None: its record
@@ -187,8 +189,23 @@ fn a_job_paused_after_it_was_let_past_keeps_what_it_was_admitted_at() {
 #[test]
 fn what_a_paused_job_has_in_swap_is_kept_for_its_return() {
     let be = Fake::new();
-    // reserved 2, peak 2, holds 0.5 with 2.5 more in swap: the 2.5 come back
-    let mut j = aged(&be, "a", "paused", 20, 5, Some(20));
+    // reserved 4, peak 1, holds 0.5 with 2.5 more in swap: the 2.5 come back, though 1.5 x the peak is only 1.5
+    let mut j = aged(&be, "a", "paused", 40, 5, Some(10));
     j.set("mem_swapped", tenths(25));
     assert_eq!(kept_for(&j, 5), tenths(25));
+}
+
+#[test]
+fn a_job_holding_more_than_it_reserved_is_kept_at_a_quarter_above_what_it_holds_up_to_its_mem() {
+    let be = Fake::new();
+    // reserved 2, holds 3: it may grow to 3.75, so 0.75 is kept beyond what it holds
+    let mut j = aged(&be, "a-out", "running", 20, 30, Some(30));
+    assert!(kept_for(&j, 30).abs_diff(tenths(30) / 4) < 8, "{}", kept_for(&j, 30));
+    // not past its --mem
+    j.set("mem_limit", "3277M");
+    assert_eq!(kept_for(&j, 30), (3277u64 << 20) - tenths(30));
+    // the same just after its start
+    j.set("mem_limit", "8G");
+    j.set("started", 990.0);
+    assert!(kept_for(&j, 30).abs_diff(tenths(30) / 4) < 8, "{}", kept_for(&j, 30));
 }

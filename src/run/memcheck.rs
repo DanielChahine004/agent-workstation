@@ -604,30 +604,45 @@ pub struct Figure {
     pub peak: Option<HeldBytes>,
     /// What of a paused job's memory is in swap: it comes back at the thaw, so at least this is kept.
     pub swapped: HeldBytes,
+    /// The job's `--mem`: as far as one that outgrew its reservation can still grow.
+    pub limit: Option<u64>,
     pub window: Window,
 }
 
 impl Figure {
     /// What is kept free for the job, which holds `held` (None, no reading: 0, which keeps its whole need reserved).
     pub fn counted(&self, held: Option<u64>) -> u64 {
-        match self.window {
-            Window::Claim => self.reserved.0,
-            // fallback: a job with no cgroup reading holds 0
-            Window::Young => self.reserved.0.saturating_sub(held.unwrap_or(0)).max(self.swapped.0),
-            Window::Aged => {
-                // fallback: no peak recorded (said by `figure`), so the whole reservation is kept
-                let kept = self.peak.map_or(self.reserved.0, |HeldBytes(p)| self.reserved.0.min((p as f64 * PEAK_KEEP_FACTOR) as u64));
-                // fallback: a job with no cgroup reading holds 0
-                kept.saturating_sub(held.unwrap_or(0)).max(self.swapped.0)
-            }
+        if self.window == Window::Claim {
+            return self.reserved.0;
         }
+        // fallback: a job with no cgroup reading holds 0
+        let held = held.unwrap_or(0);
+        let size = held + self.swapped.0;
+        let kept = if size > self.reserved.0 {
+            // it outgrew its reservation, so that says nothing of what is left: it is sized by what it has now
+            grown_to(size, self.limit)
+        } else if self.window == Window::Aged {
+            // fallback: no peak recorded (said by `figure`), so the whole reservation is kept
+            self.peak.map_or(self.reserved.0, |HeldBytes(p)| self.reserved.0.min((p as f64 * PEAK_KEEP_FACTOR) as u64))
+        } else {
+            self.reserved.0
+        };
+        kept.saturating_sub(held).max(self.swapped.0)
     }
+}
+
+/// What a job that has outgrown what was expected of it may come to hold: [`HISTORY_MARGIN`] x its `size` now, at most its
+/// `--mem`, and never below `size`.
+pub fn grown_to(size: u64, limit: Option<u64>) -> u64 {
+    let grown = (size as f64 * HISTORY_MARGIN) as u64;
+    // fallback: no --mem: nothing bounds the job below the margin
+    limit.map_or(grown, |l| grown.min(l)).max(size)
 }
 
 /// The figure for a job that runs, is paused or was let past the wait; None for any other.
 pub fn figure(j: &JobRecord, now: f64) -> Option<Figure> {
     if let Some((at, n)) = claim(j, now) {
-        return Some(Figure { age_s: now - at, reserved: Reservation(n), source: ReserveSource::Claim, runs: None, peak: None, swapped: HeldBytes(0), window: Window::Claim });
+        return Some(Figure { age_s: now - at, reserved: Reservation(n), source: ReserveSource::Claim, runs: None, peak: None, swapped: HeldBytes(0), limit: None, window: Window::Claim });
     }
     if !matches!(j.state(), "running" | "paused") {
         return None;
@@ -635,7 +650,7 @@ pub fn figure(j: &JobRecord, now: f64) -> Option<Figure> {
     // a job paused while it still waits holds no claim on memory, unless it was already let past the wait
     if j.state() == "paused" && !started(j) {
         let (at, bytes) = (j.f64("mem_admitted")?, j.f64("mem_claim")?);
-        return Some(Figure { age_s: now - at, reserved: Reservation(bytes as u64), source: ReserveSource::Claim, runs: None, peak: None, swapped: HeldBytes(0), window: Window::Aged });
+        return Some(Figure { age_s: now - at, reserved: Reservation(bytes as u64), source: ReserveSource::Claim, runs: None, peak: None, swapped: HeldBytes(0), limit: mem_limit(j), window: Window::Aged });
     }
     // fallback: a job with no start time counts as started at 0, so it is not young
     let age_s = now - j.f64("started").unwrap_or(0.0);
@@ -660,7 +675,7 @@ pub fn figure(j: &JobRecord, now: f64) -> Option<Figure> {
     let runs = if source == ReserveSource::History { set(MEM_RESERVE_RUNS_KEY).map(|n| RunCount(n as u32)) } else { None };
     // fallback: a record with no figure had nothing swapped out (a resume takes it off)
     let swapped = HeldBytes(j.f64(super::memguard::MEM_SWAPPED_KEY).map_or(0, |n| n as u64));
-    Some(Figure { age_s, reserved: Reservation(bytes), source, runs, peak, swapped, window })
+    Some(Figure { age_s, reserved: Reservation(bytes), source, runs, peak, swapped, limit: mem_limit(j), window })
 }
 
 /// Memory spoken for that no cgroup holds yet.

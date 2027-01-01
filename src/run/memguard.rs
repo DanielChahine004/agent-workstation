@@ -16,7 +16,8 @@
 //! smallest remaining need by admission's figure (so one that fits if any does), also when none fits (a numbered fallback
 //! on the thaw's line) and under the floor; otherwise only a
 //! job for which what admission keeps (beyond what it holds) fits under the cap beside what it keeps for the jobs that are
-//! not paused, with [`THAW_AVAIL`] free, and not while an earlier thaw's fair run could
+//! not paused (the 80 % or 15 minute conditions below bound this: above 80 % of the cap new jobs may start while a paused
+//! one waits), with [`THAW_AVAIL`] free, and not while an earlier thaw's fair run could
 //! still take the jobs over 80 %: at 80 % or less, the oldest; else one paused for [`MAX_PAUSE_S`] -> while jobs stay
 //! paused with no thaw, say each minute what they wait for.
 //!
@@ -26,7 +27,7 @@
 use super::backend::Backend;
 use super::control::{pause_job, py_round, resume_guard_paused};
 use super::memlog;
-use super::memcheck::{figure, held_peak, kept, mem_limit, HeldBytes, StatedNeed, HELD_PEAK_KEY, HISTORY_MARGIN, MEM_NEED_KEY};
+use super::memcheck::{figure, grown_to, held_peak, kept, mem_limit, HeldBytes, StatedNeed, HELD_PEAK_KEY, MEM_NEED_KEY};
 use super::oom::gb;
 use crate::cli::status::log_progress;
 use crate::core::exit_cause;
@@ -75,6 +76,8 @@ pub const MAX_PAUSE_S: f64 = 900.0;
 pub const UNREAD_POLLS: u32 = 5;
 /// A swap-out of a frozen job that moves less than this share of what it held counts as failed.
 pub const RECLAIM_MIN_FRAC: f64 = 0.5;
+/// Record key of the job's `paused_sec` when the guard last froze it: what it has been paused since does not age the freeze count.
+pub const FROZE_PAUSED_KEY: &str = "guard_froze_paused_sec";
 /// Record key of the [`HeldBytes`] moved to swap while the job is paused; it comes back after the thaw.
 pub const MEM_SWAPPED_KEY: &str = "mem_swapped";
 
@@ -254,6 +257,8 @@ impl Guard {
                     state.update_job(j.id(), |r| {
                         r.set("guard_freezes", freezes(j, now) + 1);
                         r.set("guard_froze_at", now);
+                        // fallback: a job never paused has no paused seconds
+                        r.set(FROZE_PAUSED_KEY, j.f64("paused_sec").unwrap_or(0.0));
                     })?;
                     log_line(&mut out, j, &format!("paused by the memory guard: {reason}"));
                     out.push(format!("froze {}: {reason}", j.id()));
@@ -547,10 +552,22 @@ fn swap_out(state: &State, be: &dyn Backend, j: &JobRecord, out: &mut Vec<String
     Ok(())
 }
 
-/// How often the guard has frozen this job, counted again from 0 after [`FREEZE_FORGET_S`] without a freeze.
+/// How often the guard has frozen this job, counted again from 0 after [`FREEZE_FORGET_S`] of running without a freeze. Time
+/// paused does not count: a pause longer than that would forget every freeze, and the job would cycle without end.
 fn freezes(j: &JobRecord, now: f64) -> i64 {
-    if j.f64("guard_froze_at").is_some_and(|t| now - t >= FREEZE_FORGET_S) {
-        return 0;
+    if let Some(at) = j.f64("guard_froze_at") {
+        // fallback: an older guard wrote no total, and 0 forgets the freeze later, never sooner
+        let before = j.f64(FROZE_PAUSED_KEY).unwrap_or_else(|| {
+            fallback::used_once(j.id(), "paused seconds at the last freeze", "an older guard froze it", "0, so all its pauses are left out");
+            0.0
+        });
+        // fallback: a running job has no current pause
+        let now_paused = if j.state() == "paused" { j.f64("paused_at").map_or(0.0, |p| now - p) } else { 0.0 };
+        // fallback: a job never resumed has no paused seconds
+        let paused_since = j.f64("paused_sec").unwrap_or(0.0) - before + now_paused;
+        if now - at - paused_since >= FREEZE_FORGET_S {
+            return 0;
+        }
     }
     // fallback: a record with no count has not been frozen by the guard
     j.i64("guard_freezes").unwrap_or(0)
@@ -575,9 +592,7 @@ fn may_take_of(expected: u64, limit: Option<u64>, held: u64) -> u64 {
     if expected == 0 || held < expected {
         return expected.saturating_sub(held);
     }
-    let grown = (held as f64 * HISTORY_MARGIN) as u64;
-    // fallback: no --mem: nothing bounds the job below the margin
-    limit.map_or(grown, |l| grown.min(l)).saturating_sub(held)
+    grown_to(held, limit) - held
 }
 
 /// The end of the floor note: the job the kernel would most likely kill, the largest holder, running or paused.
@@ -1365,6 +1380,7 @@ mod tests {
         f.held(A, 2 * GB);
         f.job(R, "running", 200.0);
         f.set(R, "name", json!("poller"));
+        f.set(R, "mem_reserve", json!(65 * GB / 10)); // what it holds
         f.held(R, 65 * GB / 10);
         f.be.set_used(85 * GB / 10);
         let mut said = vec![];
@@ -1407,6 +1423,7 @@ mod tests {
             f.held(id, GB);
         }
         f.job(R, "running", 50.0);
+        f.set(R, "mem_reserve", json!(5 * GB)); // what it holds
         f.held(R, 5 * GB);
         f.be.set_used(7 * GB);
         assert_eq!(thawed(&f.step(1000.0)), [A]);
@@ -1589,10 +1606,15 @@ mod tests {
 
     /// A 12 GB cap, R running (busy) and P paused 950 s: the thaws of one poll, and what admission then has left for a new job.
     fn thaw_by_sizes(name: &str, p: Sizes, r: Sizes) -> (Vec<String>, i128) {
+        thaw_after(name, 950.0, p, r)
+    }
+
+    /// [`thaw_by_sizes`] with P paused `paused_s` seconds.
+    fn thaw_after(name: &str, paused_s: f64, p: Sizes, r: Sizes) -> (Vec<String>, i128) {
         let mut f = fx(name);
         f.be.cap = 12 * GB;
         f.job(R, "running", 100.0);
-        f.paused(A, 100.0, 50.0);
+        f.paused(A, 100.0, 1000.0 - paused_s);
         for (id, (mem, reserve, held, peak)) in [(R, r), (A, p)] {
             f.set(id, "mem_limit", json!(format!("{}M", mem * 1024 / 10)));
             f.set(id, "mem_need", json!(tenth_gb(mem)));
@@ -1636,6 +1658,66 @@ mod tests {
             }
         }
         assert!(states > 20, "{states}");
+    }
+
+    #[test]
+    fn an_outgrown_paused_job_thaws_only_with_room_to_grow_by_a_quarter() {
+        // P reserved 2 and holds 3: 0.75 more. R holds all it is kept at. 11.4 used + 0.75 = 12.15 > 12
+        assert_eq!(thaw_by_sizes("mg-grow-no", (80, 20, 30, 30), (100, 84, 84, 84)).0, Vec::<String>::new());
+        // 11.0 used + 0.75 = 11.75
+        assert_eq!(thaw_by_sizes("mg-grow", (80, 20, 30, 30), (100, 80, 80, 80)).0, [A]);
+    }
+
+    /// The bound on the invariant above: an ordinary thaw also waits for the jobs to hold 80 % of the cap or less, or for
+    /// the pause to reach 15 minutes. Between 80 % and the cap, new jobs may start while a paused job waits that long.
+    #[test]
+    fn above_80_percent_a_paused_job_waits_15_minutes_though_admission_has_room() {
+        let (p, r) = ((80, 40, 30, 30), (100, 70, 70, 70));
+        // 10 of 12 GB held, 1 kept for P: room for a new job, yet no thaw after 2 minutes
+        let (got, room) = thaw_after("mg-short", 120.0, p, r);
+        assert!(got.is_empty() && room > 0, "{got:?} {room}");
+        assert_eq!(thaw_after("mg-long", 950.0, p, r).0, [A]);
+        // at 80 % or less, at once
+        assert_eq!(thaw_after("mg-low", 120.0, p, (100, 60, 60, 60)).0, [A]);
+    }
+
+    /// A job frozen three times stays counted while it is paused: only 600 s of running forget a freeze.
+    #[test]
+    fn pauses_do_not_age_the_freeze_count_so_a_fourth_freeze_is_refused() {
+        let mut f = fx("mg-cycle");
+        f.job(A, "running", 200.0);
+        f.job(B, "running", 100.0);
+        f.be.active.lock().unwrap().insert(A.into());
+        let (mut t, mut a, mut said) = (1000.0, 4 * GB, vec![]);
+        for _ in 0..4 {
+            // just over a minute of running, growing, with the jobs at 95 % of the cap
+            for _ in 0..80 {
+                t += 1.0;
+                if f.running(A) {
+                    a += 2 * MB;
+                }
+                f.cpu(A, t);
+                f.cpu(B, t);
+                f.held(A, a);
+                f.held(B, 2 * GB);
+                f.be.set_used(95 * GB / 10);
+                said.extend(f.step(t));
+            }
+            // 15 minutes paused, then a thaw
+            if !f.running(A) {
+                t += 900.0;
+                let paused = f.rec(A).f64("paused_sec").unwrap_or(0.0);
+                f.set(A, "paused_sec", json!(paused + 900.0));
+                f.set(A, "state", json!("running"));
+                f.st.update_job(A, |r| {
+                    r.remove("auto_paused");
+                    r.remove("paused_at");
+                })
+                .unwrap();
+            }
+        }
+        assert_eq!(f.freezes(A), 3, "{said:?}");
+        assert!(said.iter().any(|l| l.contains("the guard cannot help")), "{said:?}");
     }
 
     #[test]
@@ -1788,10 +1870,13 @@ mod tests {
     }
 
     /// A is frozen holding 4 GB though its stated need was 2 GB; the jobs hold 8.8 of the 10 GB cap (the room ends at 9.5).
-    fn outgrown(name: &str) -> (Fx, Vec<String>) {
+    fn outgrown(name: &str, limit: Option<&str>) -> (Fx, Vec<String>) {
         let mut f = fx(name);
         f.paused(A, 100.0, 900.0);
         f.set(A, "mem_need", json!(2 * GB));
+        if let Some(limit) = limit {
+            f.set(A, "mem_limit", json!(limit));
+        }
         f.held(A, 4 * GB);
         f.job(R, "running", 200.0);
         f.cpu(R, 1.0);
@@ -1804,9 +1889,13 @@ mod tests {
     }
 
     #[test]
-    fn a_job_that_outgrew_its_need_thaws_at_what_admission_keeps_for_it() {
-        // it holds more than it reserved, so admission keeps nothing beyond that, and neither does its thaw
-        let (_, out) = outgrown("mg-outgrown");
+    fn a_job_that_outgrew_its_need_is_not_taken_to_need_nothing_more() {
+        // it may grow to 1.25 x the 4 GB it holds: 1 GB more, and that does not fit
+        let (f, out) = outgrown("mg-outgrown", None);
+        assert!(thawed(&out).is_empty(), "{out:?}");
+        assert!(f.rec(A).str("wait_note").expect("a note").contains("may still take 1.0 GB"), "{}", f.rec(A).to_text());
+        // at its --mem it can take no more, so it fits
+        let (_, out) = outgrown("mg-outgrown-capped", Some("4G"));
         assert_eq!(thawed(&out), [A], "{out:?}");
     }
 }
