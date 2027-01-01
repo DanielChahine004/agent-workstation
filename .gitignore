@@ -8,4 +8,5 @@ plan/
 *.o
 /scratch/
 /scratchpad/
+# pixi's environments (pixi.toml)
 /.pixi/
