@@ -535,8 +535,17 @@ impl JobScan for JobCache {
 pub struct SharedJobs(Arc<Mutex<JobCache>>);
 
 impl SharedJobs {
+    /// The cache. After a thread panicked while it held the lock, what it left is thrown away and every record is read again.
     fn lock(&self) -> MutexGuard<'_, JobCache> {
-        self.0.lock().expect("job cache lock")
+        // fallback: a cache a panic left half-changed is replaced by an empty one, named and counted once for the panic
+        self.0.lock().unwrap_or_else(|poisoned| {
+            let mut cache = poisoned.into_inner();
+            *cache = JobCache { parses: cache.parses, settle: cache.settle, ..JobCache::default() };
+            // under the lock, so that only one caller sees the poison
+            self.0.clear_poison();
+            crate::core::fallback::used("job cache", "a thread panicked while it held the lock", "an empty cache, so every record is read again");
+            cache
+        })
     }
 
     /// The records on disk now: [`JobCache::scan_current`].
@@ -653,6 +662,31 @@ mod tests {
             jobs.current(&st).unwrap();
         }
         assert_eq!(jobs.parses(), 3);
+    }
+
+    // Expected values: the record written here; one panic under the lock is one fallback, however many scans follow.
+    #[test]
+    fn shared_jobs_start_an_empty_cache_after_a_panic_under_the_lock() {
+        let st = State::new(scratch("shared-poison"));
+        st.ensure_dirs().unwrap();
+        fs::write(st.job_path("a"), r#"{"id":"a","state":"done","submitted":1}"#).unwrap();
+        let jobs = SharedJobs::default();
+        jobs.settle_at_once();
+        jobs.current(&st).unwrap();
+        let held = jobs.clone();
+        std::thread::spawn(move || {
+            let _g = held.0.lock().unwrap();
+            panic!("made on purpose by this test");
+        })
+        .join()
+        .unwrap_err();
+        let before = crate::core::fallback::own::count();
+        let ids = |jobs: &SharedJobs| jobs.current(&st).unwrap().jobs.iter().map(|j| j.id().to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(&jobs), ["a"]);
+        assert_eq!(crate::core::fallback::own::count(), before + 1);
+        assert_eq!(ids(&jobs), ["a"]);
+        assert_eq!(crate::core::fallback::own::count(), before + 1);
+        assert_eq!(jobs.parses(), 2, "the record once before the panic and once after it");
     }
 
     // Expected values: the 200 records written here.
