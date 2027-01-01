@@ -7,6 +7,7 @@ pub mod cmdcard;
 pub mod gocard;
 pub mod loops;
 pub mod push;
+pub mod review;
 pub mod run;
 pub mod web;
 

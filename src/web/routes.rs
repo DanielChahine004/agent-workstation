@@ -129,7 +129,7 @@ fn route_body_limit(path: &str) -> Option<usize> {
         "/api/versions/use" | "/api/versions/mode" | "/api/versions/fork" => Some(super::versions::BODY_MAX),
         p if super::commands::POSTS.contains(&p) => Some(super::commands::BODY_MAX),
         "/api/session/go" | "/api/session/new" | "/api/session/dismiss" => Some(super::agents_api::SESSION_BODY_MAX),
-        p => super::nudge::body_limit(p).or_else(|| super::docs::routes::body_limit(p)).or_else(|| super::connector::body_limit(p)).or_else(|| super::voice_act::body_limit(p)).or_else(|| super::voice_question::body_limit(p)),
+        p => super::nudge::body_limit(p).or_else(|| super::docs::routes::body_limit(p)).or_else(|| super::connector::body_limit(p)).or_else(|| super::voice_act::body_limit(p)).or_else(|| super::voice_question::body_limit(p)).or_else(|| super::review::body_limit(p)),
     }
 }
 
@@ -190,6 +190,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         p if super::cluster::owns_get(p) => super::cluster::get(app, p, req.param("k").as_deref()), // the cluster status page and its live numbers
         p if super::docs::routes::owns_get(p) => super::docs::routes::get(app, req),
         p if super::jobviz::owns_get(p) => super::jobviz::get(app, req), // an opened job card's live curves and picture
+        p if super::review::owns_get(p) => super::review::get(app, p), // the pull-request review page: files, items, decisions
         "/api/bugs" => super::upstream::handlers::bugs(app, req),
         "/api/exp-build" => super::upstream::handlers::exp_build(app),
         "/api/pr-view" => super::upstream::handlers::pr_view(app, req),
@@ -509,6 +510,9 @@ fn act(app: &Arc<App>, req: &Req) -> Out {
     }
     if let Some(r) = super::docs::routes::post(app, req) {
         return r;
+    }
+    if let Some(o) = super::review::post(app, req, &path) {
+        return o;
     }
     if let Some(o) = super::upstream::handlers::post(app, req, &path) {
         app.wake();

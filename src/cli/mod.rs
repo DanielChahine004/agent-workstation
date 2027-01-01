@@ -147,6 +147,11 @@ fn run(args: &[String]) -> Res<i32> {
         ctx.state.ensure_dirs()?;
         return crate::cmdcard::cli::cmd_command(&ctx, &args[1..]);
     }
+    if cmd == "review" {
+        let ctx = Ctx::load()?;
+        ctx.state.ensure_dirs()?;
+        return crate::review::cli::cmd_review(&ctx, &args[1..]);
+    }
     if cmd == "session" {
         let ctx = Ctx::load()?;
         ctx.state.ensure_dirs()?;

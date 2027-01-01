@@ -1,0 +1,19 @@
+usage: job review [-h] {ls,show,check,go,outcome} ...
+
+Pull-request review files (NAME.review.json in the folder `review_dir` names) and the user's
+record on them. The user decides each item and gives the go on the dashboard page only: no
+command writes a decision or a go, and the dashboard posts and pushes nothing.
+
+  ls                            each review file: items decided, where its go stands, or why it is refused
+  show NAME                     one file as the page gets it: items, hashes, decisions, the go (JSON)
+  check FILE                    is this file accepted? (exit 1 with the reason if not)
+  go NAME                       the go to act on, as JSON: base, head, branch and the numbered actions,
+                                each with its exact text. Exit 1 when there is none: not given, void
+                                (an item, a decision or the head changed), waiting for the second tap
+                                of a force push, used, or failed
+  outcome NAME N done LINK      action N of the go is done; LINK is what it made (commit, comment)
+  outcome NAME N failed REASON  action N failed; nothing more is acted on under this go
+                                (an outcome is written once, and in the order of the actions)
+
+options:
+  -h, --help  show this help message and exit
