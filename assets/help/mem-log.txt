@@ -2,7 +2,8 @@ usage: job mem-log [-h] [--days N] [--json]
 
 The admission decisions and memory kills, oldest first: for each the jobs cap, what the jobs held and the machine had
 free, and per job its age, held memory, the reservation counted for it and where that came from. A queued job has one
-line when it is queued and one when it is admitted. From mem_log.jsonl in the state folder, which keeps 30 days and at
+line when it is queued and one when it is admitted. An admission that passed a
+waiting job names it (passed_head) and says when that job's start could not be estimated (head_start_unknown). From mem_log.jsonl in the state folder, which keeps 30 days and at
 most 5 MB (config mem_log_days, mem_log_mb). Sizes, job IDs and times only.
 
 options:
