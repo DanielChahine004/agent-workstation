@@ -167,10 +167,10 @@ pub fn body_limit(path: &str) -> Option<usize> {
     rx!(r"^/api/plan-doc/[^/]+/seen$").is_match(path).then_some(SEEN_BODY_MAX)
 }
 
-/// The body of an approval, which only the dashboard page may give: it carries a one-use token from `GET /api/nudge-template` in a
+/// The body of a tap only the user may make (an approval, an item of the People page), which only the dashboard page may give: it carries a one-use token from `GET /api/nudge-template` in a
 /// request the browser marks as the page's own. A bare request with the CSRF header approves nothing.
 pub(crate) fn page_body(app: &App, req: &Req, limit: usize) -> Result<Map<String, Value>, Out> {
-    let no = || Out::text(403, "Only the dashboard page can approve. Reload the page and try again.");
+    let no = || Out::text(403, "Only the dashboard page can do this. Reload the page and try again.");
     let body = match read_body(req, limit) {
         Ok(b) => b,
         Err((411, _)) => return Err(no()), // no body holds no token

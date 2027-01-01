@@ -126,6 +126,7 @@ fn route_body_limit(path: &str) -> Option<usize> {
         "/api/setup/install" => Some(super::setup::BODY_MAX),
         "/api/setup/phone" => Some(super::setup::BODY_MAX),
         "/api/setup/machine" => Some(super::add_machine::BODY_MAX),
+        super::people::ITEM_PATH => Some(super::people::BODY_MAX),
         "/api/versions/use" | "/api/versions/mode" | "/api/versions/fork" => Some(super::versions::BODY_MAX),
         p if super::commands::POSTS.contains(&p) => Some(super::commands::BODY_MAX),
         "/api/session/go" | "/api/session/new" | "/api/session/dismiss" => Some(super::agents_api::SESSION_BODY_MAX),
@@ -177,6 +178,7 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         "/api/voice-acts" => super::voice_act::list(app, req), // the acts voice waits to run: the Map's card
         p if p.starts_with("/api/connector/pending/") => super::voice_act::pending_route(app, req, p), // the connector's guard, not the page's
         "/api/routes" => Out::json(200, &super::route_list::to_json_for(app.ctx.cfg.voice_acts_need_tap)).header("Cache-Control", "no-cache"),
+        "/api/people" => super::people::get(app),
         "/api/setup" => super::setup::get(app),
         "/api/versions" => super::versions::get(app),
         "/api/commands" => super::commands::list(app, req),
@@ -535,6 +537,9 @@ fn act(app: &Arc<App>, req: &Req) -> Out {
         "/api/versions/mode" => return super::versions::post_mode(app, req),
         "/api/versions/fork" => return super::versions::post_fork(app, req),
         _ => {}
+    }
+    if path == super::people::ITEM_PATH {
+        return super::people::post_item(app, req);
     }
     if path == "/api/du/rescan" {
         return du_rescan(app, req);

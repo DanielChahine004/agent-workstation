@@ -27,6 +27,7 @@ pub mod labels;
 pub mod local_chat;
 pub mod machine;
 pub mod nudge;
+pub mod people;
 pub mod pace;
 pub mod pagetoken;
 pub mod plan;

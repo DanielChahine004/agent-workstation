@@ -1,4 +1,4 @@
-//! The versions of the side routes' answers, carried by the status (`session_go_ver`, `nodes_ver`, `voice_acts_ver`, `commands_ver`, `reviews_ver`),
+//! The versions of the side routes' answers, carried by the status (`session_go_ver`, `nodes_ver`, `voice_acts_ver`, `commands_ver`, `reviews_ver`, `people_ver`),
 //! so the page fetches such a route only when its answer changed. A version is a hash of the inputs of the answer the page draws; it
 //! is null where that cannot be told cheaply (something waits on the route, or an input cannot be read), and the page then polls the
 //! route as it did. A build costs one `stat` per input file or folder; a file is read only when its `stat` changed.
@@ -65,6 +65,7 @@ pub struct Versions {
     cards: Kept<Vec<Value>>,
     /// The review folder's stamp and when it was taken: the folder may be on a slow disk, so it is listed every [`REVIEW_DIR_S`].
     review_files: Option<(f64, String)>,
+    people: Kept<(String, usize)>,
     /// The causes already logged, by field.
     said: std::collections::HashMap<&'static str, String>,
 }
@@ -159,10 +160,23 @@ fn reviews(c: &mut Versions, app: &App, now: f64) -> Result<Option<String>, Stri
     Ok(Some(hash(&(files, store.records_stamp()?))))
 }
 
-/// Put the five versions into the status `v`.
+/// `GET /api/people`: the answer, and beside its version the count of points still to raise (the Apps tile's number).
+fn people(c: &mut Versions, app: &App, now: f64) -> Result<(String, usize), String> {
+    let dir = app.ctx.state.dir();
+    c.people.get(&dir.join(crate::core::people::FILE), now, || {
+        let book = crate::core::people::load(dir)?;
+        Ok((hash(&super::people::answer(&book)), book.open_count()))
+    })
+}
+
+/// Put the versions into the status `v`, and the People page's open count.
 pub(super) fn insert(cache: &std::sync::Mutex<Versions>, app: &App, v: &mut Map<String, Value>, now: f64) {
     let c = &mut *cache.lock().expect("side versions lock");
+    let people = people(c, app, now);
+    // null when the book cannot be read: the tile shows no number and the page's route says why
+    v.insert("people_open".into(), json!(people.as_ref().ok().map(|p| p.1))); // fallback: not silent: the same error is logged under people_ver below
     let each = [
+        ("people_ver", people.map(|p| Some(p.0))),
         ("session_go_ver", session_go(c, app, now)),
         ("nodes_ver", nodes(app)),
         ("voice_acts_ver", voice_acts(c, app, now)),

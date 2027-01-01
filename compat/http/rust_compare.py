@@ -88,6 +88,8 @@ EXTRA_OK |= {"agents[].stopped", "agents[].turn_failed"}
 SLOW_BUILT = {"auto_held", "agent_collisions", "away", "nudge", "wait_pill", "waiting", "upstream", "cli_auth"}
 # the time the nudge's wait ends and a parked session was parked: the page counts from them
 EXTRA_OK |= {"nudge.wait_until", "nudge.parked[].t"}
+# the People page (src/web/people.rs): the Python build had none
+EXTRA_OK |= {"people_ver", "people_open"}
 DROPPED_STATUS = {"approvals", "approvals_skipped", "calendar", "scheduled", "workflows", "connector", "voice"}
 # status keys of later stages: none now (every kept stage is built). Any golden key the Rust server does not send is a difference.
 NOT_YET_STATUS = set()

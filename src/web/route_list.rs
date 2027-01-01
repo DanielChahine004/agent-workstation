@@ -51,7 +51,7 @@ const fn gn(path: &'static str, purpose: &'static str, example: &'static str) ->
 /// key on this PC, another release or fork, and the update mode (the binary that replaces this one need keep none of these rules).
 pub const TAP_ALWAYS: [&str; 7] = ["/api/cli-auth/start", "/api/cli-auth/code", "/api/setup/phone", "/api/setup/machine", "/api/versions/use", "/api/versions/fork", "/api/versions/mode"];
 /// Run only on the user's own tap and never asked by voice (a sign-in push would follow): `tap` reads true beside weight `never`.
-const TAP_ONLY: [&str; 4] = ["/api/vpn/reconnect", "/api/vpn/view", "/api/vpn/view/input", "/api/vpn/view/close"];
+const TAP_ONLY: [&str; 5] = ["/api/people/item", "/api/vpn/reconnect", "/api/vpn/view", "/api/vpn/view/input", "/api/vpn/view/close"];
 /// Open to voice unless `voice_acts_need_tap` is on, which makes them `never`.
 const NEVER_WITH_TAP: [&str; 4] = ["/api/tree/<project>/step/<id>/approve", "/api/tree/approve-batch", "/api/wait-item/<project>/<id>/done", "/api/connector/answer-by-voice"];
 
@@ -83,6 +83,8 @@ pub static ROUTES: &[Route] = &[
     g("/api/addons", "view", "The inject scripts and service workers of the installed add-on apps.", "/api/addons"),
     g("/api/app-preview/<slug>", "asset", "The preview picture of a link tile.", "/api/app-preview/none"),
     g("/apps/<name>/", "page", "A folder app's page, or one of its files (served sandboxed).", "/apps/none/"),
+    gn("/api/people", "The People page: who the user works with, notes about them and points to raise. About real people, so voice and the connector do not read it.", "/api/people"),
+    p("/api/people/item", "never", "Mark a point of the People page raised, dropped or open again: the user's own tap only.", &[("person", "string", true), ("item", "string", true), ("state", "string", true), ("token", "string", true)], "/api/people/item", "{}"),
     g("/api/setup", "view", "What the Setup page shows: tools installed or missing.", "/api/setup"),
     g("/api/commands", "view", "The command cards: commands an agent may not run, waiting for the user's tap, and their results.", "/api/commands"),
     g("/api/command-files/<id>", "view", "The files a waiting deletion card would delete.", "/api/command-files/00000000"),
