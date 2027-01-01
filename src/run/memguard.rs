@@ -32,7 +32,7 @@ use super::oom::gb;
 use crate::cli::status::log_progress;
 use crate::core::exit_cause;
 use crate::core::record::JobRecord;
-use crate::core::state::{all_jobs, append, State}; // record-scan: for the memory guard below
+use crate::core::state::{append, JobCache, State};
 use crate::core::{fallback, when, Error, Result};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -103,6 +103,9 @@ pub struct Guard {
     series: HashMap<String, memlog::Series>,
     /// What the memory log keeps, for the line of a kill.
     pub log_limits: memlog::Limits,
+    /// The job records as last read: a poll reads again only the files that changed. Reading all of them each poll (9,887
+    /// files, 8,989 of ended jobs, on 2 Jan 2027) cost the guard 31% of a core.
+    records: JobCache,
 }
 
 impl Default for Guard {
@@ -113,7 +116,7 @@ impl Default for Guard {
 
 impl Guard {
     pub fn new() -> Guard {
-        Guard { hist: HashMap::new(), last_freeze: -1e9, last_thaw: -1e9, last_why: -1e9, unread: HashMap::new(), bad: HashMap::new(), last_wait_said: -1e9, cpu: HashMap::new(), was_paused: HashSet::new(), resumed: HashMap::new(), floor: None, series: HashMap::new(), log_limits: Default::default() }
+        Guard { hist: HashMap::new(), last_freeze: -1e9, last_thaw: -1e9, last_why: -1e9, unread: HashMap::new(), bad: HashMap::new(), last_wait_said: -1e9, cpu: HashMap::new(), was_paused: HashSet::new(), resumed: HashMap::new(), floor: None, series: HashMap::new(), log_limits: Default::default(), records: JobCache::new() } // record-scan: the memory guard, one process a machine, keeps the records between its polls
     }
 
     fn growing(&self, id: &str, now: f64) -> bool {
@@ -150,7 +153,9 @@ impl Guard {
         let (cap, used, avail) = (be.jobs_cap()?, be.jobs_held_strict()?, be.mem_avail()?);
         let floor = avail < FLOOR_AVAIL || cap.saturating_sub(used) < FLOOR_ROOM.min(cap / 20);
         let mut out = Vec::new();
-        let jobs: Vec<JobRecord> = all_jobs(state)?.jobs.into_iter().filter(|j| be.owns(j)).collect(); // record-scan: the memory guard, one process a machine, not a job's runner
+        // only a record a poll acts on is copied: a live job, or an ended one that still carries a note of the guard's to clear
+        let acted_on = |j: &JobRecord| j.is_live() || ["floor_note", "stuck_note", "wait_note"].iter().any(|k| j.get(k).is_some());
+        let jobs: Vec<JobRecord> = self.records.scan_current(state)?.jobs.iter().map(|j| -> &JobRecord { j }).filter(|j| be.owns(j) && acted_on(j)).cloned().collect();
         let mut running: Vec<&JobRecord> = Vec::new();
         for j in jobs.iter().filter(|j| j.state() == "running" && j.str("cgroup").is_some_and(|c| !c.is_empty())) {
             let cg = j.str("cgroup").expect("filtered on a cgroup");
