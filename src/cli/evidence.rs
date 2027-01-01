@@ -169,8 +169,11 @@ pub(crate) fn gaps(dir: &Path, step: &Map<String, Value>, records: &Records, pro
             gaps.push(Gap::UnknownCommit { commit: commit.to_string(), why });
         }
     }
-    // the user's answer to the step's question counts; a comment on its plan and their OK show nothing about its answer
-    let answer = step.get("reply").is_some_and(|r| r.get("to").is_some() || step.contains_key("wait"));
+    // the user's answer to a question of the step counts, as the `reply` or as kept in `asked` (so clearing the reply takes no
+    // evidence away); a comment on its plan (no question) and their OK show nothing about its answer
+    let replied = step.get("reply").is_some_and(|r| r.get("to").is_some() || step.contains_key("wait"));
+    let asked = step.get("asked").and_then(Value::as_array).into_iter().flatten().any(|a| a.get("question").is_some()); // fallback: a step with no `asked` holds no past answer
+    let answer = replied || asked;
     if named == 0 && !answer {
         gaps.push(Gap::NoEvidence);
     }

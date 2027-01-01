@@ -1724,6 +1724,7 @@ button.aw-go { background: var(--accent); color: #fff; border-color: var(--accen
 .trz button { width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--line); background: var(--soft); color: var(--ink); font-size: 1.3rem; line-height: 1; display: grid; place-items: center; padding: 0; }
 .trerr { margin: 16px; padding: 12px; border: 1px solid var(--bad); border-radius: 8px; color: var(--ink); overflow-wrap: anywhere; }
 .trerr b { color: var(--bad); }
+#tr-err { flex: none; max-height: 30vh; overflow: auto; margin: 8px 12px; }
 .trnode { flex: none; max-height: 62%; overflow-y: auto; padding: 12px 14px; background: var(--panel); border-top: 1px solid var(--line); display: grid; gap: 6px; font-size: 0.9rem; }
 .trnode[hidden] { display: none; }
 .trnode h3 { margin: 0; font-size: 1rem; overflow-wrap: anywhere; } .trnode p { margin: 0; overflow-wrap: anywhere; }
@@ -2306,7 +2307,8 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
 <div class="trv" id="lpv" hidden role="dialog" aria-label="Decisions"></div>
 <div class="trv" id="tree" hidden role="dialog" aria-label="Decision tree">
   <div class="trhead"><button type="button" id="tr-back">&#8249; Back</button><div class="trht"><b id="tr-title"></b><span id="tr-head-sub"></span></div><a href="#" class="trhl" id="tr-obj">Objective</a></div>
-  <div class="trwrap"><svg id="tr-svg" aria-label="Decision tree"></svg><div class="trerr" id="tr-err" hidden></div>
+  <div class="trerr" id="tr-err" hidden></div>
+  <div class="trwrap"><svg id="tr-svg" aria-label="Decision tree"></svg>
     <div class="trz" id="tr-zoom"><button type="button" id="tr-plus" aria-label="Zoom in">+</button><button type="button" id="tr-minus" aria-label="Zoom out">&#8722;</button><button type="button" id="tr-fit" aria-label="Fit the whole tree">&#10530;</button></div></div>
   <div class="trnode" id="tr-node" hidden></div>
 </div>
@@ -8296,11 +8298,14 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   const trWaits = (n) => !n.reply && !trAside(n) && (!!n.wait || (n.state === "planned" && !n.ok));   // a step that needs the user, an answer or a word on its plan (Approve or a comment): amber until then (the same rule as `tree_waits` on the server)
   const trCls = (n) => (trWaits(n) ? "trw" : TR_CLS[n.state]);
   const TR_COLW = 430, TR_ROW = 100, TR_NW = 380, TR_NH = 84, TR_LOD = 11 / 14;   // cards once the smallest card text (14 px) is at least 11 px on screen
-  const tr = { label: "", pj: "", has: false, text: null, err: "", nodes: null, pos: null, root: null, open: false, view: null, sel: "", mode: "", facts: new Map(), factsErr: "", factsSig: "", after: null, timer: 0, ptr: new Map(), wasOpen: new Set(), busy: false };
-  function trParse(text) {   // -> { nodes: [..in file order], root } or throws Error("plan/tree.jsonl line N: what is wrong")
-    const nodes = [], byId = new Map();
-    const bad = (n, m) => { throw new Error(`${TR_FILE} line ${n}: ${m}`); };
-    text.split("\n").forEach((raw, i) => {
+  const tr = { label: "", pj: "", has: false, text: null, err: "", nodes: null, pos: null, tops: null, open: false, view: null, sel: "", mode: "", facts: new Map(), factsErr: "", factsSig: "", after: null, timer: 0, ptr: new Map(), wasOpen: new Set(), busy: false };
+  class TrRefused extends Error {}   // one line breaks a rule
+  function trParse(text) {   // -> { nodes: [the drawn steps, in file order], tops: [those with no drawn parent], refused: ["plan/tree.jsonl line N: what is wrong"] }; throws when no step can be drawn
+    // A line that breaks a rule of its own is not drawn; a broken link is not drawn, its step is. Either is said in `refused`.
+    const nodes = [], byId = new Map(), refused = [], gone = new Set();   // gone: ids of the lines not drawn
+    const say = (n, m, id) => refused.push(`${TR_FILE} line ${n}: ${m}${id ? ` (step "${id}")` : ""}`);
+    const bad = (n, m) => { throw new TrRefused(m); };
+    const line = (raw, i) => {
       const n = i + 1;
       if (!raw.trim()) return;
       let o;
@@ -8318,9 +8323,9 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       if (o.figs !== undefined && (!Array.isArray(o.figs) || o.figs.some((f) => !f || typeof f.path !== "string" || !f.path || typeof f.caption !== "string" || [...f.caption].length > 140)))
         bad(n, `"figs" must be a list of {"path": ..., "caption": ...} with captions of at most 140 characters`);
       if (o.runs !== undefined && (!Array.isArray(o.runs) || o.runs.some((x) => typeof x !== "string" || !x))) bad(n, `"runs" must be a list of job ids`);
-      if (o.date !== undefined && !/^\d{4}-\d\d-\d\d$/.test(o.date)) bad(n, `"date" must be YYYY-MM-DD`);
+      if (o.date !== undefined && !/^\p{Nd}{4}-\p{Nd}{2}-\p{Nd}{2}$/u.test(o.date)) bad(n, `"date" must be YYYY-MM-DD`);
       if (o.revises !== undefined && (!Array.isArray(o.revises) || o.revises.some((x) => typeof x !== "string" || !x))) bad(n, `"revises" must be a list of step ids`);
-      if (o.was !== undefined && (!Array.isArray(o.was) || o.was.some((w) => !w || !/^\d{4}-\d\d-\d\d$/.test(w.until) || (w.result === undefined && w.found === undefined) || [w.result, w.found].some((x) => x !== undefined && typeof x !== "string"))))
+      if (o.was !== undefined && (!Array.isArray(o.was) || o.was.some((w) => !w || !/^\d{4}-\d\d-\d\d$/.test(w.until) || (w.result == null && w.found == null) || [w.result, w.found].some((x) => x != null && typeof x !== "string"))))
         bad(n, `"was" must be a list of old answers: {"result", "found", "until": YYYY-MM-DD}`);
       for (const [k, lim] of [["plan", 160], ["decides", 120]]) {
         if (o.state === "planned" && (typeof o[k] !== "string" || !o[k] || [...o[k]].length > lim)) bad(n, `a planned step needs "${k}" in at most ${lim} characters`);
@@ -8330,33 +8335,48 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       if (o.wait !== undefined && (typeof o.wait !== "string" || !o.wait || [...o.wait].length > 200)) bad(n, `"wait" must be what the step needs from the user in at most 200 characters`);
       if (o.options !== undefined && (o.wait === undefined || !Array.isArray(o.options) || !o.options.length || o.options.length > 3 || o.options.some((x) => typeof x !== "string" || !x || [...x].length > 24)))
         bad(n, `"options" goes with "wait": 1 to 3 answers of at most 24 characters`);
-      if (o.reply !== undefined && ((o.wait === undefined && o.state !== "planned" && !o.ok) || !o.reply || typeof o.reply.text !== "string" || !o.reply.text || [...o.reply.text].length > 500 || typeof o.reply.at !== "string"))
-        bad(n, `"reply" is {"text": ..., "at": time}, on a step with "wait" or a plan, set by the Answer or comment tap`);
+      if (o.reply !== undefined && (!o.reply || typeof o.reply.text !== "string" || !o.reply.text || [...o.reply.text].length > 500 || typeof o.reply.at !== "string"))
+        bad(n, `"reply" is {"text": ..., "at": time}, set by the Answer or comment tap`);
       if (byId.has(o.id)) bad(n, `id "${o.id}" is already used on line ${byId.get(o.id).line}`);
       const nd = { ...o, line: n, kids: [] };
       byId.set(o.id, nd); nodes.push(nd);
+    };
+    text.split("\n").forEach((raw, i) => {
+      try { line(raw, i); } catch (e) {
+        if (!(e instanceof TrRefused)) throw e;
+        let id = "";
+        try { const o = JSON.parse(raw); if (o && typeof o.id === "string") id = o.id; } catch (x) {}   // a line that is no JSON has no id to name: its error says so
+        say(i + 1, e.message, id);
+        if (id) gone.add(id);
+      }
     });
-    if (!nodes.length) throw new Error(`${TR_FILE} is empty: it needs one root line`);
+    if (!nodes.length) throw new Error(refused.join("\n") || `${TR_FILE} is empty: it needs one root line`);
     const roots = nodes.filter((x) => x.parent === null);
-    if (!roots.length) throw new Error(`${TR_FILE} has no root: one line needs "parent": null`);
-    if (roots.length > 1) bad(roots[1].line, `a second root (line ${roots[0].line} is the root already)`);
+    if (!roots.length) refused.push(`${TR_FILE} has no root: one line needs "parent": null`);
+    for (const x of roots.slice(1)) say(x.line, `a second root (line ${roots[0].line} is the root already)`, x.id);
     for (const x of nodes) if (x.parent !== null) {
       const p = byId.get(x.parent);
-      if (!p) bad(x.line, `parent "${x.parent}" is not an id in the file`);
-      p.kids.push(x);
+      if (p) p.kids.push(x);
+      else { if (!gone.has(x.parent)) say(x.line, `parent "${x.parent}" is not an id in the file`, x.id); x.parent = null; }   // under a line not drawn: that line's error covers it
     }
-    const seen = new Set(), walk = [roots[0]];
-    while (walk.length) { const x = walk.pop(); seen.add(x.id); walk.push(...x.kids); }
-    const lost = nodes.find((x) => !seen.has(x.id));
-    if (lost) bad(lost.line, `"${lost.id}" is in a cycle and never reaches the root`);
+    const seen = new Set();
+    const reach = (from) => { const walk = [from]; while (walk.length) { const x = walk.pop(); if (!seen.has(x.id)) { seen.add(x.id); walk.push(...x.kids); } } };
+    nodes.filter((x) => x.parent === null).forEach(reach);
+    for (let lost; (lost = nodes.find((x) => !seen.has(x.id)));) {
+      say(lost.line, `"${lost.id}" is in a cycle and never reaches the root`, lost.id);
+      const up = new Set(); let y = lost;
+      while (!up.has(y.id)) { up.add(y.id); y = byId.get(y.parent); }   // y is on the cycle: cut its link to its parent
+      const p = byId.get(y.parent); p.kids.splice(p.kids.indexOf(y), 1); y.parent = null;
+      reach(y);
+    }
     for (const x of nodes) for (const id of x.revises || []) {
-      if (!byId.has(id)) bad(x.line, `revises "${id}" is not an id in the file`);
-      if (id === x.id) bad(x.line, `"${x.id}" cannot revise itself`);
-      (byId.get(id).by = byId.get(id).by || []).push(x);   // the steps that changed this one's answer
+      if (id === x.id) say(x.line, `"${x.id}" cannot revise itself`, x.id);
+      else if (byId.has(id)) (byId.get(id).by = byId.get(id).by || []).push(x);   // the steps that changed this one's answer
+      else if (!gone.has(id)) say(x.line, `revises "${id}" is not an id in the file`, x.id);
     }
-    return { nodes, root: roots[0] };
+    return { nodes, tops: nodes.filter((x) => x.parent === null), refused };
   }
-  function trLayout(root, row) {   // leaves take rows (row tree units apart) in file order; a parent sits at the middle of its children
+  function trLayout(tops, row) {   // leaves take rows (row tree units apart) in file order; a parent sits at the middle of its children
     const pos = new Map(); let y = 0;
     const lay = (n, d) => {
       let cy;
@@ -8364,14 +8384,15 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
       pos.set(n.id, [d * TR_COLW, cy]);
       return cy;
     };
-    lay(root, 0);
+    tops.forEach((t) => lay(t, 0));
     return { pos, h: y };
   }
   function trSet(text) {   // text: the file's text; parse it, keep the view and the open node
     tr.text = text; tr.err = "";
     try {
-      const p = trParse(text); tr.nodes = p.nodes; tr.root = p.root;
-      const l = trLayout(p.root, tr.row || TR_ROW); tr.pos = l.pos; tr.h = l.h;
+      const p = trParse(text); tr.nodes = p.nodes; tr.tops = p.tops;
+      tr.err = p.refused.slice(0, 5).concat(p.refused.length > 5 ? `and ${p.refused.length - 5} more` : []).join("\n");
+      const l = trLayout(p.tops, tr.row || TR_ROW); tr.pos = l.pos; tr.h = l.h;
       tr.w = Math.max(...[...l.pos.values()].map((v) => v[0])) + TR_COLW + 40;
       if (tr.sel && tr.sel !== "__obj" && !tr.nodes.some((x) => x.id === tr.sel)) tr.sel = "";
     } catch (e) { tr.err = e.message; tr.nodes = null; tr.sel = ""; }
@@ -8403,7 +8424,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     // does not scale with the tree; a leaf's label starts 9 px right of its dot, a parent's 4 px left of it
     const cx = (trFit.c = trFit.c || document.createElement("canvas").getContext("2d"));
     cx.font = `700 12px ${getComputedStyle(document.body).fontFamily}`;
-    const l0 = trLayout(tr.root, TR_ROW);
+    const l0 = trLayout(tr.tops, TR_ROW);
     let kw = (b.width - 24) / (tr.w - bx);
     for (const n of tr.nodes || []) {
       const p = l0.pos.get(n.id);
@@ -8412,7 +8433,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     kw = Math.max(kw, (b.width - 24) / bw / 4);   // a label wider than the screen must not shrink the tree to nothing
     const leaves = tr.h / (tr.row || TR_ROW);
     tr.row = Math.max(TR_ROW, Math.min(3 * TR_ROW, (b.height - 24 - 140 * kw) / kw / Math.max(leaves, 1)));
-    const l = trLayout(tr.root, tr.row); tr.pos = l.pos; tr.h = l.h;
+    const l = trLayout(tr.tops, tr.row); tr.pos = l.pos; tr.h = l.h;
     const bh = tr.h + 140, k = Math.min(kw, (b.height - 24) / bh);
     tr.fitK = k;
     tr.view = { k, x: 12 - bx * k, y: (b.height - bh * k) / 2 - by * k };
@@ -8455,9 +8476,9 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     const nw = tr.nodes ? tr.nodes.filter(trWaits).length : 0;
     $("tr-head-sub").textContent = tr.nodes ? `${tr.nodes.length} steps${nw ? ` · ${nw} need${nw > 1 ? "" : "s"} you` : ""}${tr.factsErr ? " · job counts incomplete" : ""}` : "";
     const svg = trSvg(), err = $("tr-err");
-    err.hidden = !tr.err; err.innerHTML = tr.err ? `<b>The tree file is not valid.</b><br>${esc(tr.err)}` : "";
-    svg.hidden = !!tr.err; $("tr-zoom").hidden = !!tr.err;
-    if (tr.err) { $("tr-node").hidden = true; return; }
+    err.hidden = !tr.err; err.innerHTML = tr.err ? `<b>The tree file is not valid.</b><br>${tr.err.split("\n").map(esc).join("<br>")}` : "";
+    svg.style.display = tr.nodes ? "" : "none"; $("tr-zoom").hidden = !tr.nodes;   // an SVG element has no .hidden
+    if (!tr.nodes) { svg.innerHTML = ""; $("tr-node").hidden = true; return; }
     if (!tr.view) trFit();
     const k = tr.view.k, cards = k >= TR_LOD;
     tr.mode = cards ? "cards" : "dots"; tr.drawnK = k;
