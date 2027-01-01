@@ -23,7 +23,7 @@ FITS = """() => { const sh = document.getElementById('sh'), a1 = sh.querySelecto
   pill = b.querySelector('.aoi'), l = b.querySelector('.aol'), s = sh.getBoundingClientRect(), p = pill.getBoundingClientRect(),
   n = a1.querySelector('.aname').getBoundingClientRect(), shown = getComputedStyle(l).display !== 'none';
   return { panel: [s.left, s.right], pill: [p.left, p.right], shown, cut: shown && (l.scrollWidth > l.clientWidth || pill.scrollWidth > pill.clientWidth + 1),
-    text: l.textContent, over: a1.scrollWidth - a1.clientWidth, name: n.width }; }"""
+    state: (() => { const g = a1.querySelector('.aago'); return g && g.scrollWidth > g.clientWidth; })(), text: l.textContent, over: a1.scrollWidth - a1.clientWidth, name: n.width }; }"""
 POS = "() => [Math.round(scrollY), Math.round(document.getElementById('sh-body').scrollTop)]"
 
 
@@ -126,6 +126,8 @@ def walk(br, base, status, w, h, want, shots) -> None:
         f = pg.evaluate(FITS)
         want(f["panel"][0] <= f["pill"][0] and f["pill"][1] <= min(f["panel"][1], w) and f["over"] <= 0, f"{w}: {name[:6]}: the button is inside the panel, the header not wider than it: {f}")
         want(not f["cut"] and f["text"] == "Open in Claude" and f["name"] >= 30, f"{w}: {name[:6]}: the label is whole and the name still shows: {f}")
+        if name == LONG:
+            want(not f["state"] or w < 390, f"{w}: {name[:6]}: with room for them the state words are whole: {f}")
         if shots and name == LONG:
             pg.screenshot(path=str(Path(shots) / f"deskpanel_{w}.png"))
         close("X")

@@ -812,7 +812,7 @@ button.ahere { min-height: 32px; padding: 4px 0; border: 0; background: none; fo
 .dc-failed .dcs, .dc-badsetup .dcs, .dc-lost .dcs { color: var(--bad); font-weight: 600; }
 .dclink, .dcmore { font-size: 0.75rem; color: var(--muted); padding-left: 12px; }
 /* What an act did, in words: above the open sheet's body, so it stays in view while the body is scrolled or redrawn */
-.sh-said { flex: none; max-height: 30vh; overflow-y: auto; padding: 0 16px; display: grid; gap: 6px; }
+.sh-said { flex: none; max-height: 30vh; overflow-y: auto; overscroll-behavior: contain; padding: 0 16px; display: grid; gap: 6px; }
 .sh-said:empty { display: none; }
 .said { display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); font-size: 0.85rem; overflow-wrap: anywhere; }
 .said.bad { border-color: var(--bad); }
@@ -828,6 +828,13 @@ details.agent > summary::before, details.agent[open] > summary::before { content
 .aname { font-weight: 600; font-size: 1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 5.5em; flex: 0 1 auto; }
 .aago { font-size: 0.78rem; color: var(--muted); white-space: nowrap; flex: none; }
 .aproj { margin-left: auto; padding-left: 8px; color: var(--muted); font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 4 auto; max-width: 38%; }
+/* a card's header never pushes its button out: the project label gives way first, then the name, then the state words and badges
+   (shrink factors far apart, so nothing is cut while something before it can still give) */
+.agent .a1 > .aproj { flex-shrink: 1000000000; }
+.agent .a1 > .aname { flex-shrink: 1000000; min-width: 3.5em; }
+.agent .a1 > :is(.aago, .qbadge, .acmp) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sh .agent .a1 { gap: 8px; }
+.sh .agent .a1 > .aproj { padding-left: 0; }
 .a2, .a3 { padding-left: 26px; min-width: 0; }
 .a2 { display: flex; align-items: baseline; gap: 10px; }
 .doing { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
@@ -1862,7 +1869,8 @@ button.ppgo[hidden] { display: none; }
 .sh .job .jd { display: grid; gap: 8px; }
 .sh .job .jp { display: none; }
 .sh .agent > summary { cursor: default; }
-body.sh-open { overflow: hidden; }
+/* the page stands still only behind a phone's sheet; beside a wide window's side panel it scrolls (see panelTakes) */
+@media not all and (min-width: 720px) { body.sh-open { overflow: hidden; } }
 @media (min-width: 720px) {
   .shbk { background: transparent; pointer-events: none; }
   .sh { left: auto; top: 0; bottom: 0; height: auto; width: 420px; border-radius: 0; border-left: 1px solid var(--line); box-shadow: -10px 0 40px rgba(0, 0, 0, 0.18); transform: translateX(100%); }
@@ -3301,6 +3309,29 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     setHTML("tk-sess", tokList("Spend by session", sub, d.by_session));
     setHTML("tk-proc", tokList("Spend by process", sub, d.by_process));
   }
+  // Beside the page (a wide window) the panel's wheel and touch are its own: what nothing under the pointer can take is stopped here,
+  // or it would scroll the page (a header, a panel too short to scroll, the end of a long one).
+  (() => {
+    const panelTakes = (el, dy) => {
+      for (; el; el = el === shEl ? null : el.parentElement) {
+        if (el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY)
+          && (dy < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1)) return true;
+      }
+      return false;
+    };
+    const hold = (e, dx, dy) => {   // a sideways move is a sideways scroller's; ctrl + wheel is zoom
+      if (mqWide.matches && !e.defaultPrevented && !e.ctrlKey && e.cancelable && Math.abs(dy) > Math.abs(dx) && !panelTakes(e.target, dy)) e.preventDefault();
+    };
+    let x = 0, y = 0;
+    shEl.addEventListener("wheel", (e) => hold(e, e.deltaX, e.deltaY), { passive: false });
+    shEl.addEventListener("touchstart", (e) => { x = e.touches[0].clientX; y = e.touches[0].clientY; }, { passive: true });
+    shEl.addEventListener("touchmove", (e) => {
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0];
+      hold(e, x - t.clientX, y - t.clientY);
+      x = t.clientX; y = t.clientY;
+    }, { passive: false });
+  })();
   // Swipe down on the sheet (from its top edge or while scrolled to the top) to close it.
   (() => {
     let y0 = 0, dy = 0, on = false, head = false, t0 = 0;
