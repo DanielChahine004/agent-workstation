@@ -232,3 +232,22 @@ fn an_aged_job_is_counted_at_a_tenth_above_its_peak_or_at_what_it_holds() {
     // holds 5.5, above 1.1 x its peak: counted at what it holds
     assert_eq!(counted(5.5), gib(5.5));
 }
+
+/// `stopped` is also where a runner may move to an updated binary: after the admission it is not asked again.
+#[test]
+fn a_job_admitted_to_memory_is_not_asked_again() {
+    for backfill in [true, false] {
+        let st = State::new(scratch(if backfill { "memadmit_once_bf" } else { "memadmit_once" }));
+        st.ensure_dirs().unwrap();
+        let mut me = JobRecord::from_value(json!({"id": "1217-100009-ff08", "state": "starting", "submitted": 2.0, "cmd": "y", "cwd": "/w", "mem_limit": "1G", "queue": true})).unwrap();
+        st.write_job(&st.lock_db().unwrap(), &mut me).unwrap();
+        let probe = Probe(Default::default(), Default::default(), Default::default(), Default::default());
+        let asked = std::cell::Cell::new(0);
+        let stopped = || {
+            asked.set(asked.get() + 1);
+            false
+        };
+        wait_for_memory(&st, &Fake::new(), &probe, me.id(), &me, backfill, SizeRule::Today, &stopped, Duration::from_millis(1), Default::default()).unwrap().expect("admitted");
+        assert_eq!(asked.get(), 1, "backfill {backfill}");
+    }
+}
