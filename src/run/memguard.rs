@@ -1564,8 +1564,11 @@ mod tests {
     fn a_stalled_queue_thaws_the_smallest_remaining_need_first() {
         // still to take: 5603 1.05 GiB (1127802880 B), 3682 1.62, 1c93 1.67, 2314 5.53
         let got = stalled_2_jan("mg-2jan-all", &["0102-025643-5603", "0102-025644-2314", "0102-025619-3682", "0102-025549-1c93"]);
-        assert!(got.len() == 1 && got[0].starts_with("thawed 0102-025643-5603 "), "{got:?}");
+        assert!(got[0].starts_with("thawed 0102-025643-5603 "), "{got:?}");
         assert!(!got[0].contains("does not fit"), "{got:?}");
+        // 60 s on, 5603 has a recorded peak, so it is kept at PEAK_KEEP_FACTOR x the 2.64 GiB it holds, not at its
+        // reservation: 9.6 held + about 0.28 kept for it and B + 1.62 for 3682 is under 12, so 3682 thaws too
+        assert!(got.len() == 2 && got[1].starts_with("thawed 0102-025619-3682 "), "{got:?}");
     }
 
     /// R running (reserved 8, holds 2, peak `r_peak`), P paused (reserved and stated 6, holds 3) under a 12 GB cap: the
