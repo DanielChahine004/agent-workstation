@@ -1304,7 +1304,7 @@ mod tests {
                     update_repo=\"o/r\"\nforks=[\"a/b\", \"c/d\"]\nupdate=\"auto\"\nversions_dir=\"/vd\"\n\
                     apps_dir=\"/ad\"\napps_json=\"/aj\"\napp_previews_dir=\"/ap\"\napp_previews_cmd=\"pv\"\ncluster_nodes=[\"n1\"]\ncluster_label=\"L\"\ncoordinator_session=\"C\"\nnever_on=[\"b\"]\ncommand_never=[\"x/\"]\nsealed_rule=\"/sr\"\nvoice_call_url=\"http://v\"\ntap_hold=\"7m\"\nstop_grace=\"5s\"\nbackfill=false\nreserve_from_history=false\n\
                     voice_acts_need_tap=true\nsession_needs_go=true\nsession_auto_per_hour=2\nscratch_roots=[\"/sc\"]\nmem_log_days=7\nmem_log_mb=2\n";
-        assert_eq!(KEYS.len(), 68);
+        assert_eq!(KEYS.len(), 69);
         let (set, unset) = (cfg(Some(file), &[HOME]).unwrap(), cfg(None, &[HOME]).unwrap());
         assert_eq!((set.analytics_history, set.analytics_stale_after.0.as_secs()), (AnalyticsFile::Configured("/an".into()), 7200));
         assert_eq!((unset.analytics_history, unset.analytics_stale_after.0.as_secs()), (AnalyticsFile::Default(unset.state_dir.join("analytics/history.jsonl")), 93_600));
