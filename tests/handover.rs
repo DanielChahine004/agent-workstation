@@ -141,7 +141,7 @@ impl Fx {
     }
 
     fn ends_as(&self, id: &str, state: &str) {
-        self.until(&format!("{id} to be {state}"), || !["starting", "waiting", "running"].contains(&self.rec(id)["state"].as_str().unwrap()));
+        self.until(&format!("{id} to be {state}"), || !["starting", "waiting", "queued", "running"].contains(&self.rec(id)["state"].as_str().unwrap()));
         assert_eq!(self.rec(id)["state"], state, "{}", self.log(id));
     }
 }
