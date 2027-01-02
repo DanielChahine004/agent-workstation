@@ -285,6 +285,50 @@ fn last_like<'a>(rec: &JobRecord, past: &[&'a JobRecord]) -> (Vec<&'a JobRecord>
     (same.split_off(older), same_command)
 }
 
+/// A `--mem` over this many times the largest memory the job's last runs held is said at `job run`.
+pub const OVER_ASK: u64 = 2;
+
+/// A `--mem` found to be over [`OVER_ASK`] times what the last runs of the same command held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverAsk {
+    pub asked: u64,
+    /// The largest held peak of the last runs, and how many runs that is of.
+    pub peak: HeldBytes,
+    pub runs: usize,
+    /// The `--mem` value that would do, as [`crate::run::oom::mem_suggest`] writes it.
+    pub enough: String,
+}
+
+impl OverAsk {
+    /// The line `job run` says.
+    pub fn line(&self) -> String {
+        let gb = crate::run::oom::gb;
+        let runs = if self.runs == 1 { "its last run".to_string() } else { format!("its last {} runs", self.runs) };
+        format!("job run: --mem {} is over {OVER_ASK} times the most {runs} held ({}); --mem {} would do, and a smaller ask lets waiting jobs start sooner", gb(self.asked), gb(self.peak.0), self.enough)
+    }
+}
+
+/// Whether the `--mem` of `rec` is over [`OVER_ASK`] times the largest held peak of the last [`HISTORY_RUNS`] ended runs of the
+/// same command and directory, and by at least what the advised value would free. None without `--mem`, without such a run, and
+/// for an `--on` job (its memory is the cluster machine's). On 2 Jan 2027 jobs asked 2.7 times what they held, and the queue
+/// reserves the whole ask for a job's first minutes.
+pub fn over_ask(rec: &JobRecord, jobs: &[JobRecord]) -> Option<OverAsk> {
+    if rec.str("on").is_some_and(|o| !o.is_empty()) {
+        return None;
+    }
+    let asked = mem_limit(rec)?;
+    let ended: Vec<&JobRecord> = jobs.iter().filter(|j| j.id() != rec.id() && sizes_floor(j)).collect();
+    let (like, same_command) = last_like(rec, &ended);
+    if !same_command {
+        return None;
+    }
+    let peak = like.iter().filter_map(|j| held_peak(j)).max()?;
+    let enough = crate::run::oom::mem_suggest(peak.0);
+    // the advised value must itself be a smaller ask: a peak of a few MB advises 0.5G, which says nothing against --mem 0.5G
+    let enough_bytes = parse_size(&enough).ok()?; // fallback: none: mem_suggest writes a size parse_size reads; an unreadable one says nothing
+    (asked > OVER_ASK * peak.0 && asked > enough_bytes).then(|| OverAsk { asked, peak, runs: like.iter().filter(|j| held_peak(j).is_some()).count(), enough })
+}
+
 fn history<'a>(rec: &JobRecord, jobs: &'a [JobRecord]) -> History<'a> {
     let past: Vec<&JobRecord> = jobs.iter().filter(|j| j.id() != rec.id()).collect();
     let done: Vec<&JobRecord> = past.iter().copied().filter(|j| sizes_history(j)).collect();
@@ -1163,6 +1207,24 @@ mod tests {
         assert_eq!(need(&me, &hist, SizeRule::History, None), (Reservation(5 * GIB / 2), "1.25 x the largest of 5 past runs".into()));
         assert_eq!(need(&me, &hist[..2], SizeRule::History, None), (Reservation(5 * GIB), "1.25 x the largest of 2 past runs".into()));
         assert_eq!(need(&me, &hist[3..5], SizeRule::History, None), (Reservation(5 * GIB / 4), "1.25 x the largest of 2 past runs".into()));
+    }
+
+    #[test]
+    fn a_mem_over_twice_what_the_last_runs_held_is_said_with_the_value_that_would_do() {
+        let me = asks("g", "/w", "fast.sh", "8G");
+        // the first is older than the last 5, so its 5 GB does not count; the largest of the rest is 2 GB
+        let hist: Vec<_> = [5, 1, 2, 1, 1, 1].iter().enumerate().map(|(i, g)| past(i as u32 + 1, "done", "g", "/w", "fast.sh", g * GIB)).collect();
+        let over = over_ask(&me, &hist).expect("8 GB is over twice 2 GB");
+        assert_eq!((over.asked, over.peak, over.runs, over.enough.as_str()), (8 * GIB, HeldBytes(2 * GIB), 5, "3G"));
+        assert_eq!(over.line(), "job run: --mem 8.0 GB is over 2 times the most its last 5 runs held (2.0 GB); --mem 3G would do, and a smaller ask lets waiting jobs start sooner");
+        // exactly twice is not over; another command's runs say nothing; nor does a job without --mem
+        assert_eq!(over_ask(&asks("g", "/w", "fast.sh", "4G"), &hist), None);
+        assert_eq!(over_ask(&asks("other", "/w", "fast.sh", "8G"), &hist), None);
+        assert_eq!(over_ask(&j(r#"{"id":"me","state":"starting","cmd":"g","cwd":"/w"}"#), &hist), None);
+        // a run of a few MB advises 0.5G: nothing to say against an ask of 0.5G
+        let small = [past(1, "done", "g", "/w", "fast.sh", 7 << 20)];
+        assert_eq!(over_ask(&asks("g", "/w", "fast.sh", "0.5G"), &small), None);
+        assert_eq!(over_ask(&asks("g", "/w", "fast.sh", "1G"), &small).map(|o| o.enough), Some("0.5G".into()));
     }
 
     #[test]
