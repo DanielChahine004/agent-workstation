@@ -246,6 +246,44 @@ mod tests {
     }
 
     #[test]
+    fn the_text_follows_the_reading_within_one_crossing() {
+        let d = scratch("warn_follows");
+        std::fs::create_dir_all(d.join("state")).unwrap();
+        let free = d.join("free");
+        let env = [("JOBRS_TEST_UNITS", "1"), ("JOBRS_TEST_FREE", free.to_str().unwrap())];
+        std::fs::write(&free, "54.9G").unwrap();
+        let first = check(&cfg(&d, &env), &no_disks(), 10.0).unwrap();
+        assert_eq!(first[0].notice, "The test disk has 54.8 GB free (line 55 GB). Free some space.\nNothing to tap here: freeing space is done from the PC.");
+        std::fs::write(&free, "41.7G").unwrap();
+        let later = check(&cfg(&d, &env), &no_disks(), 99.0).unwrap();
+        let text = "The test disk has 41.6 GB free (line 55 GB). Free some space.\nNothing to tap here: freeing space is done from the PC.";
+        assert_eq!((later[0].notice.as_str(), later[0].warned_at), (text, 10.0));
+    }
+
+    #[test]
+    fn the_last_line_is_the_owner_note_and_without_one_says_there_is_nothing_to_tap() {
+        let d = scratch("warn_note");
+        std::fs::create_dir_all(d.join("state")).unwrap();
+        let free = d.join("free");
+        std::fs::write(&free, "54G").unwrap();
+        let mut env = vec![("JOBRS_TEST_UNITS", "1"), ("JOBRS_TEST_FREE", free.to_str().unwrap())];
+        let head = "The test disk has 54.0 GB free (line 55 GB). Free some space.";
+        let words = |env: &[(&str, &str)]| check(&cfg(&d, env), &no_disks(), 1.0).unwrap()[0].notice.clone();
+        let plain = format!("{head}\nNothing to tap here: freeing space is done from the PC.");
+        assert_eq!(words(&env), plain);
+        env.push(("JOB_DISK_WARN_NOTE", "Owner: NAME; options come by question."));
+        assert_eq!(words(&env), format!("{head}\nOwner: NAME; options come by question."));
+        env.pop();
+        let empty = Config::parse(Some("disk_warn_note = \" \""), "test", &|k| match k {
+            "HOME" => Some(d.display().to_string()),
+            "JOBS_STATE" => Some(d.join("state").display().to_string()),
+            _ => env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()),
+        })
+        .unwrap();
+        assert_eq!(check(&empty, &no_disks(), 2.0).unwrap()[0].notice, plain, "a blank note still leaves the card saying what to do");
+    }
+
+    #[test]
     fn no_warned_key_is_no_warning_and_a_malformed_one_is_an_error() {
         use serde_json::json;
         assert_eq!(raised_in(None).unwrap(), vec![]);
