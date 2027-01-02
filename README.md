@@ -249,6 +249,8 @@ A job is refused, and a waiting one is not started, while a disk it would fill h
 
 Under `disk_warn` free (`JOB_DISK_WARN`; default `55G`; `0` turns it off; must be above `disk_floor`) on the state folder's disk or the Windows drive holding the WSL disk file, the dashboard server raises one notice, which the push alerts send to the phone. It is raised again only after that disk has had more than the line plus 5 GB free, and it clears itself; nothing dismisses it.
 
+A `--queue` job that asks for more than 10 threads also waits while the running jobs of its own session use half of the job threads or more (the threads a job gets by default), so one session's batch does not all start at once and starve each other: each running job counts at the mean cores of its CPU time over the last 60 s, one under 2 minutes old at its threads. It reserves no memory meanwhile, holds back no other session's job, and reads `waiting: your job ID is using N cores`. The session's waiting jobs start in the order they came.
+
 Named slots are for what only so many jobs may use at once, such as build folders: `job run --slot build` (repeatable) waits in the queue until one is free, first come first served, reserving no memory, and reads `waiting: build slot, used by ...`. The command gets `JOB_SLOT_BUILD` (0 up) and, with `paths`, `JOB_SLOT_BUILD_PATH`. A slot is free once its job has ended or is gone.
 ```
 [slots.build]

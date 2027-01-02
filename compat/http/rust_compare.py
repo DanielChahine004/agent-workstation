@@ -67,7 +67,7 @@ EXTRA_OK |= {"headers.etag"}  # plan/specs/pollcost.md: the status names its bui
 # the runs a chain reaches that `jobs` no longer lists: the Python build sent none
 EXTRA_OK |= {"refs"}
 # named slots and the idle mark (src/run/slots.rs, src/run/quiet.rs): the Python build had neither
-EXTRA_OK |= {"jobs[].slot_ask", "jobs[].slot_held", "jobs[].slot_wait", "jobs[].slot_queued_at", "jobs[].idle", "jobs[].idle_note"}
+EXTRA_OK |= {"jobs[].slot_ask", "jobs[].slot_held", "jobs[].slot_wait", "jobs[].slot_queued_at", "jobs[].cores_wait", "jobs[].cores_queued_at", "jobs[].cores_turn", "jobs[].idle", "jobs[].idle_note"}
 # why a waiting job stays on this PC (src/run/notmoved.rs): the Python build never recorded it
 EXTRA_OK |= {"jobs[].not_moved"}
 # the bytes a job read and wrote (src/run/diskio.rs): the Python build never recorded them

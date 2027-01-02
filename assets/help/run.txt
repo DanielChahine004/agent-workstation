@@ -83,7 +83,10 @@ options:
   --force-disk       run this one job even while a disk it would fill has less free than
                      `disk_floor` (default 15G)
   --queue            when too little memory is free now, register the job anyway: it waits and
-                     starts when there is room (a job that can never fit is still refused)
+                     starts when there is room (a job that can never fit is still refused). With
+                     more than 10 threads it also waits while your session's running jobs use
+                     half of the job threads or more (mean of the last 60 s; a job under 2
+                     minutes old counts at its threads), reserving no memory
   --check            this run is a check (tests, a lint, a review script): if it exits above 0 the
                      job reads check-no, not a fault. $JOB_SETUP_BROKEN_EXIT (78), 126 or 127 reads
                      badsetup: the check could not run. A signal, time limit or memory kill reads
