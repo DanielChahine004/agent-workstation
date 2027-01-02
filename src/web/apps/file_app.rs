@@ -47,6 +47,10 @@ impl Refused {
 impl FileApp {
     /// The entry, with its file checked as it is now; the error says what is wrong.
     pub fn parse(entry: &Map<String, Value>) -> Result<FileApp, Refused> {
+        // before serde, which would name the `url` of a link entry that says `offline` and not what a file tile lacks
+        if !entry.contains_key("file") {
+            return Err(Refused::Bad("missing field file".to_string()));
+        }
         let app: FileApp = serde_json::from_value(Value::Object(entry.clone())).map_err(|e| {
             // serde goes on to list every field it knows, which no tile has room for
             let why = e.to_string();
