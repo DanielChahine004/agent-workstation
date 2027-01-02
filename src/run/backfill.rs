@@ -502,11 +502,13 @@ mod tests {
         assert!(w.starts_with("too little memory: ") && w.contains("7.0 GB kept for jobs that just started"), "{w}");
     }
 
-    /// The stall of 2 Jan 2027 with made-up ids: `a` asked 7 GB, holds 0.77, peaked at 4.62, and runs past its eta of 1h20m.
-    /// Aged, it is kept at 1.5 x 4.62 = 6.93 GB, so 12 - 6.93 = 5.07 GB are free and the head (6.5 GB) does not fit.
+    /// The stall of 2 Jan 2027 with made-up ids: `a` asked 7 GB, holds 0.77, and runs past its eta of 1h20m. Aged, it is
+    /// kept at 6.93 GB (its peak x [`memcheck::PEAK_KEEP_FACTOR`]; the peak is set from that, not the recorded one), so
+    /// 12 - 6.93 = 5.07 GB are free and the head (6.5 GB) does not fit.
     fn stall() -> Vec<JobRecord> {
+        let peak = ((G * 693 / 100) as f64 / memcheck::PEAK_KEEP_FACTOR) as u64;
         let blocker = json!({"id": "a", "name": "a", "state": "running", "started": NOW - 4860.0, "eta": "1h20m", "cgroup": "a",
-                             "mem_limit": "7G", "mem_reserve": 7 * G, "held_peak": G * 462 / 100});
+                             "mem_limit": "7G", "mem_reserve": 7 * G, "held_peak": peak});
         let mut head = waiting("h", 1, "7m", 1);
         head.set("mem_limit", "6656M"); // 6.5 GB
         vec![job(blocker), head]
