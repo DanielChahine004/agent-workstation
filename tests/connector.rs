@@ -198,12 +198,12 @@ fn deliver_checks_the_body_and_the_text_then_sends_through_the_chat_path() {
         ("fullwidth \u{ff1c} sign", "The text may not hold <, >, & or backslash signs; say it in plain words."),
         ("two\nlines", "The text holds control, invisible or unknown characters (such as line breaks); send it as one plain line."),
         ("Typed in the dashboard", "The text may not repeat the dashboard's own relay or chat mark."),
-        ("", "the text must be 1 to 600 characters"),
-        ("   ", "the text must be 1 to 600 characters"),
+        ("", "the text must be 1 to 1500 characters"),
+        ("   ", "the text must be 1 to 1500 characters"),
     ] {
         assert_eq!(f.guarded("/api/connector/deliver", &json!({"session_id": "s1", "text": text}), &[]), no(want), "{text:?}");
     }
-    assert_eq!(f.guarded("/api/connector/deliver", &json!({"session_id": "s1", "text": "x".repeat(601)}), &[]), no("the text must be 1 to 600 characters"));
+    assert_eq!(f.guarded("/api/connector/deliver", &json!({"session_id": "s1", "text": "x".repeat(1501)}), &[]), no("the text must be 1 to 1500 characters"));
     assert!(f.rec.0.lock().unwrap().is_empty(), "nothing was sent by a refusal");
     // an unknown session: the chat path's own refusal, said as refused
     let (code, v) = f.guarded("/api/connector/deliver", &json!({"session_id": "nope", "text": "hello"}), &[]);

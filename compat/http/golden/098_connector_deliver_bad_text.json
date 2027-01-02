@@ -2,7 +2,7 @@
  "body_json": {
   "delivered": false,
   "refused": true,
-  "why": "the text must be 1 to 600 characters"
+  "why": "the text must be 1 to 1500 characters"
  },
  "headers": {
   "cache-control": "no-store",
