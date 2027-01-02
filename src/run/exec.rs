@@ -2093,6 +2093,15 @@ mod tests {
     }
 
     #[test]
+    fn a_gpu_job_that_queues_again_keeps_the_time_it_first_queued() {
+        // a runner that moved to an updated binary enters the GPU queue a second time
+        let f = fx("exec_gpu_requeue");
+        f.submit(A, "echo x", json!({"gpu": true, "state": "queued", "queued_at": 5.0}));
+        run(&f.ctx(), A, &Stop::default()).unwrap();
+        assert_eq!(f.rec(A).f64("queued_at"), Some(5.0));
+    }
+
+    #[test]
     fn gpu_jobs_run_in_queue_order_and_hold_the_lock() {
         let f = std::sync::Arc::new(fx("exec_gpu_queue"));
         // The GPU is busy with a process outside the queue, so A (queued first) is head but cannot start; B queues behind A.
