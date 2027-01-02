@@ -3,7 +3,7 @@
 
 use super::backfill::NO_ESTIMATE;
 use super::control::clock_start;
-use crate::cli::out::{after_note, wait_notes};
+use crate::cli::out::wait_notes;
 use crate::core::record::{lane_of, JobRecord, Lane};
 use crate::core::state::State;
 use crate::core::units::fmt_dur;
@@ -51,9 +51,6 @@ fn waiting_since(state: &State, j: &JobRecord) -> Result<Option<f64>> {
         if lane_of(d.state()).is_some() {
             return Ok(None);
         }
-        if d.state() == "held" && after_note(j).is_none() {
-            return Ok(None);
-        }
         // fallback: a held dependency has not ended; nothing runs for it, so the wait counts on
         since = d.f64("ended").map_or(since, |e| since.max(e));
     }
@@ -64,7 +61,7 @@ fn waiting_since(state: &State, j: &JobRecord) -> Result<Option<f64>> {
 /// wait that is not long yet.
 pub fn long_wait(state: &State, j: &JobRecord, now: f64) -> Result<Option<LongWait>> {
     // a job still `starting` has not been looked at by its runner: nothing says yet why it would wait
-    if lane_of(j.state()) != Some(Lane::Queued) || j.state() == "starting" {
+    if lane_of(j.state()) != Some(Lane::Queued) {
         return Ok(None);
     }
     let Some(since) = waiting_since(state, j)? else { return Ok(None) };
