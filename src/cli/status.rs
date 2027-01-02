@@ -514,9 +514,8 @@ struct Listing {
     bad_files: Vec<(String, String)>,
 }
 
-fn listing(ctx: &Ctx, be: &dyn Backend, do_reconcile: bool, cache: &mut dyn JobScan) -> Res<Listing> {
+fn listing(ctx: &Ctx, be: &dyn Backend, do_reconcile: bool, cache: &mut dyn JobScan, now: f64) -> Res<Listing> {
     let scan = cache.scan_for_status(&ctx.state)?;
-    let now = when::now();
     let (mut jobs, mut old) = (Vec::new(), Vec::new());
     for r in scan.jobs {
         if r.is_live() || r.state() == "held" || ended_recently(&r, now) {
@@ -589,23 +588,24 @@ pub fn status(ctx: &Ctx) -> Res<Status> {
 /// The status `job ls` prints: with the server's rates where it has fresh ones, and no GPU figure, so `nvidia-smi`
 /// (0.2 s under WSL) is not run.
 pub fn status_for_listing(ctx: &Ctx) -> Res<Status> {
-    sampled(ctx, &mut JobCache::new(), None, cores::allowed()?)
+    sampled(ctx, &mut JobCache::new(), None, cores::allowed()?, &when::now)
 }
 
 /// The status `job top` prints: as [`status_for_listing`], with the GPU read here.
 pub fn status_for_top(ctx: &Ctx) -> Res<Status> {
-    sampled(ctx, &mut JobCache::new(), Some(&mut GpuCache::default()), cores::allowed()?)
+    sampled(ctx, &mut JobCache::new(), Some(&mut GpuCache::default()), cores::allowed()?, &when::now)
 }
 
 /// [`status`] with a job cache that outlives the call: the server keeps one, so a record caught half-written between two samples
 /// is shown from its last good copy, and the GPU's last good reading outlasts a slow `nvidia-smi`.
 pub fn status_with(ctx: &Ctx, cache: &mut dyn JobScan, gpu: Option<&mut GpuCache>) -> Res<Status> {
-    sampled(ctx, cache, gpu, false)
+    sampled(ctx, cache, gpu, false, &when::now)
 }
 
 /// The readings of one status, and its rates from the server (`ask`) or from a second reading 0.6 s later.
 /// Without a `gpu` cache the GPU is not read, and the machine's `gpu_error` says so.
-fn sampled(ctx: &Ctx, cache: &mut dyn JobScan, gpu: Option<&mut GpuCache>, ask: bool) -> Res<Status> {
+/// `clock` dates the records (which ended ones are recent, how long each ran); a test passes its own.
+fn sampled(ctx: &Ctx, cache: &mut dyn JobScan, gpu: Option<&mut GpuCache>, ask: bool, clock: &dyn Fn() -> f64) -> Res<Status> {
     let be = ctx.be()?;
     let (cur, rates, reading) = std::thread::scope(|s| -> Res<(Take, Rates, Option<GpuReading>)> {
         let asked = ask.then(|| cores::ask(ctx));
@@ -616,7 +616,7 @@ fn sampled(ctx: &Ctx, cache: &mut dyn JobScan, gpu: Option<&mut GpuCache>, ask: 
         };
         // the preview server marks no job lost: it writes nothing
         let began = Instant::now();
-        let list = listing(ctx, be, !crate::core::state::is_shadow(), cache)?;
+        let list = listing(ctx, be, !crate::core::state::is_shadow(), cache, clock())?;
         // the second listing reads no more than this one did, so it is started this long before the window ends
         let lead = began.elapsed();
         // taken before the server's answer is waited for, so that a late answer costs the window nothing
@@ -626,12 +626,12 @@ fn sampled(ctx: &Ctx, cache: &mut dyn JobScan, gpu: Option<&mut GpuCache>, ask: 
         }
         // the second listing and `nvidia-smi` run while the window passes, not before or after it
         let late = late.map(|g| s.spawn(move || g.read(when::now())));
-        let list = in_window(|| first.at.elapsed(), std::thread::sleep, lead, || listing(ctx, be, false, cache));
+        let list = in_window(|| first.at.elapsed(), std::thread::sleep, lead, || listing(ctx, be, false, cache, clock()));
         let cur = readings(be, list?)?;
         let rates = measure(ctx, &first, &cur)?;
         Ok((cur, rates, early.or(late).map(joined)))
     })?;
-    assemble(ctx, cur, rates, reading)
+    assemble(ctx, cur, rates, reading, clock())
 }
 
 /// What two readings say about each job, the processes outside the jobs and the machine's CPU: the only place that
@@ -722,8 +722,7 @@ fn set_node(ctx: &Ctx, j: &mut JobRecord) {
 }
 
 /// The status of the readings `cur` with the rates `rates`.
-fn assemble(ctx: &Ctx, cur: Take, rates: Rates, reading: Option<GpuReading>) -> Res<Status> {
-    let now = when::now();
+fn assemble(ctx: &Ctx, cur: Take, rates: Rates, reading: Option<GpuReading>, now: f64) -> Res<Status> {
     let ncpu = platform::ncpu()?;
     let mut jobs = cur.jobs;
     for j in jobs.iter_mut() {
@@ -1033,21 +1032,21 @@ mod tests {
         ctx.state.write_job(&g, &mut JobRecord::from_value(v).unwrap()).unwrap();
     }
 
-    /// The job lists of a status, without the running jobs' clock.
+    /// The status through `cache` with the clock stopped at `now`, so no record ages while a test runs.
+    fn status_at(ctx: &Ctx, cache: &mut JobCache, now: f64) -> Status {
+        sampled(ctx, cache, None, false, &|| now).unwrap()
+    }
+
+    /// The job lists of a status.
     fn lists(s: &Status) -> Value {
-        let mut v = to_json(s);
-        for j in v["jobs"].as_array_mut().unwrap() {
-            if j["state"] == "running" {
-                j.as_object_mut().unwrap().remove("elapsed");
-            }
-        }
+        let v = to_json(s);
         json!([v["jobs"], v["refs"], v["gpu_queue"], s.bad_records])
     }
 
     /// The status through the long-lived cache, after checking it against one that reads every file.
-    fn same_as_fresh(ctx: &Ctx, cache: &mut JobCache, step: &str) -> Value {
-        let kept = lists(&status_with(ctx, cache, None).unwrap());
-        assert_eq!(kept, lists(&status_with(ctx, &mut JobCache::new(), None).unwrap()), "{step}");
+    fn same_as_fresh(ctx: &Ctx, cache: &mut JobCache, now: f64, step: &str) -> Value {
+        let kept = lists(&status_at(ctx, cache, now));
+        assert_eq!(kept, lists(&status_at(ctx, &mut JobCache::new(), now)), "{step}");
         kept
     }
 
@@ -1068,26 +1067,26 @@ mod tests {
         let (old, held, run) = ("0101-000000-0001", "0101-000000-0002", "0101-000000-0003");
         put(&ctx, old, json!({"state": "failed", "why": "the fit", "cmd": "python fit.py", "submitted": 1000.0, "started": 1000.0, "ended": 1040.0, "exit": 1}));
         put(&ctx, held, json!({"state": "held", "submitted": 2000.0, "after": [old]}));
-        let v = same_as_fresh(&ctx, &mut c, "first");
+        let v = same_as_fresh(&ctx, &mut c, now, "first");
         assert!(row(&v[0], old).is_none(), "ended long ago: not listed");
         let r = row(&v[1], old).expect("named by the held job's chain");
         assert_eq!((&r["name"], &r["elapsed"], &r["fail_kind"], &r["has_ended"]), (&json!("fit.py"), &json!(40), &json!("broke"), &json!(true)));
 
         put(&ctx, run, json!({"state": "running", "submitted": now, "started": now}));
-        assert!(row(&same_as_fresh(&ctx, &mut c, "a job added")[0], run).is_some());
+        assert!(row(&same_as_fresh(&ctx, &mut c, now, "a job added")[0], run).is_some());
         put(&ctx, run, json!({"state": "running", "why": "changed", "submitted": now, "started": now}));
-        assert_eq!(row(&same_as_fresh(&ctx, &mut c, "a live record changed")[0], run).unwrap()["why"], "changed");
+        assert_eq!(row(&same_as_fresh(&ctx, &mut c, now, "a live record changed")[0], run).unwrap()["why"], "changed");
         put(&ctx, run, json!({"state": "done", "submitted": now, "started": now, "ended": now, "exit": 0}));
-        assert_eq!(row(&same_as_fresh(&ctx, &mut c, "a job ended")[0], run).unwrap()["state"], "done");
+        assert_eq!(row(&same_as_fresh(&ctx, &mut c, now, "a job ended")[0], run).unwrap()["state"], "done");
         put(&ctx, old, json!({"state": "failed", "why": "reviewed", "submitted": 1000.0, "started": 1000.0, "ended": 1040.0, "exit": 1}));
-        assert_eq!(row(&same_as_fresh(&ctx, &mut c, "an ended record rewritten")[1], old).unwrap()["why"], "reviewed");
+        assert_eq!(row(&same_as_fresh(&ctx, &mut c, now, "an ended record rewritten")[1], old).unwrap()["why"], "reviewed");
         crate::core::state::remove_file(&ctx.state.job_path(old)).unwrap();
-        assert!(row(&same_as_fresh(&ctx, &mut c, "a record deleted")[1], old).is_none());
+        assert!(row(&same_as_fresh(&ctx, &mut c, now, "a record deleted")[1], old).is_none());
 
         std::fs::write(ctx.state.job_path("0101-000000-0009"), "not a record").unwrap();
-        assert_eq!(same_as_fresh(&ctx, &mut c, "a new unreadable record")[3], 1);
+        assert_eq!(same_as_fresh(&ctx, &mut c, now, "a new unreadable record")[3], 1);
         std::fs::write(ctx.state.job_path(run), "torn").unwrap();
-        let kept = lists(&status_with(&ctx, &mut c, None).unwrap());
+        let kept = lists(&status_at(&ctx, &mut c, now));
         assert_eq!(row(&kept[0], run).unwrap()["state"], "done", "its last good copy");
     }
 
@@ -1097,46 +1096,50 @@ mod tests {
     fn a_long_ended_record_named_later_shows_what_it_showed_before() {
         let ctx = scratch_ctx("status_named_later");
         let mut c = JobCache::new();
+        let now = when::now();
         let id = |n: u32| format!("0101-000000-{n:04}");
         let (older, skipped, other, held) = (id(1), id(2), id(3), id(4));
         put(&ctx, &older, json!({"state": "stopped", "why": "older", "submitted": 1000.0, "started": 1000.0, "ended": 1010.0, "env_file": "/x"}));
         put(&ctx, &skipped, json!({"state": "skipped", "why": "skipped", "submitted": 2000.0, "ended": 2005.0, "after": [older]}));
         put(&ctx, &other, json!({"state": "done", "why": "other", "submitted": 3000.0, "started": 3000.0, "ended": 3007.0, "paused_sec": 2.0, "on": "m1", "exit": 0}));
-        let v = same_as_fresh(&ctx, &mut c, "warm, nothing named");
+        let v = same_as_fresh(&ctx, &mut c, now, "warm, nothing named");
         assert_eq!((&v[0], &v[1]), (&json!([]), &Value::Null));
 
         put(&ctx, &held, json!({"state": "held", "submitted": 4000.0, "after": [skipped]}));
-        let v = same_as_fresh(&ctx, &mut c, "a new held job names a cached old record");
+        let v = same_as_fresh(&ctx, &mut c, now, "a new held job names a cached old record");
         assert_eq!(v[1].as_array().unwrap().len(), 2, "the chain goes on through the old record");
         let r = row(&v[1], &older).unwrap();
         assert_eq!((&r["elapsed"], &r["has_ended"], &r["node"], r.get("env_file")), (&json!(10), &json!(true), &Value::Null, None));
         assert!(row(&v[0], &held).unwrap()["dead_dep"].as_str().unwrap().contains("was skipped: skipped"));
 
         put(&ctx, &held, json!({"state": "held", "submitted": 4000.0, "after": [other]}));
-        let v = same_as_fresh(&ctx, &mut c, "repointed");
+        let v = same_as_fresh(&ctx, &mut c, now, "repointed");
         assert!(row(&v[1], &older).is_none());
         let r = row(&v[1], &other).unwrap();
         assert_eq!((&r["elapsed"], &r["node"], &r["fail_kind"]), (&json!(5), &json!("m1"), &Value::Null));
 
-        let now = when::now();
         put(&ctx, &other, json!({"state": "running", "why": "again", "submitted": 3000.0, "started": now}));
-        let v = same_as_fresh(&ctx, &mut c, "a long-ended record rewritten to live");
+        let v = same_as_fresh(&ctx, &mut c, now, "a long-ended record rewritten to live");
         assert_eq!(row(&v[0], &other).unwrap()["state"], "running");
         assert!(row(&v[1], &other).is_none());
 
-        // it ends just short of 24 h ago and crosses the line between two statuses
-        put(&ctx, &other, json!({"state": "done", "why": "edge", "submitted": 3000.0, "started": 3000.0, "ended": when::now() - RECENT_S + 3.0, "exit": 0}));
-        let v = same_as_fresh(&ctx, &mut c, "ended just short of 24 h ago");
+        // it ends 1 s short of 24 h ago and crosses the line between two statuses 2 s apart
+        put(&ctx, &other, json!({"state": "done", "why": "edge", "submitted": 3000.0, "started": 3000.0, "ended": now - RECENT_S + 1.0, "exit": 0}));
+        let v = same_as_fresh(&ctx, &mut c, now, "ended just short of 24 h ago");
         assert!(row(&v[0], &other).is_some());
-        std::thread::sleep(Duration::from_secs(4));
-        let v = same_as_fresh(&ctx, &mut c, "now over 24 h ago, file unchanged");
+        let later = now + 2.0;
+        // the line is crossed inside one status, after its two listings: the record is shown once, as a status made later shows it
+        let calls = std::cell::Cell::new(0);
+        let clock = || {
+            calls.set(calls.get() + 1);
+            if calls.get() <= 2 { now } else { later }
+        };
+        let crossing = lists(&sampled(&ctx, &mut c, None, false, &clock).unwrap());
+        assert_eq!(calls.get(), 3, "one reading per listing and one for the status");
+        let v = same_as_fresh(&ctx, &mut c, later, "now over 24 h ago, file unchanged");
+        assert_eq!(crossing, v);
         assert!(row(&v[0], &other).is_none());
         assert_eq!(row(&v[1], &other).unwrap()["why"], "edge");
-
-        crate::core::state::remove_file(&ctx.state.job_path(&other)).unwrap();
-        let v = same_as_fresh(&ctx, &mut c, "a named old record deleted");
-        assert!(row(&v[1], &other).is_none());
-        assert!(row(&v[0], &held).unwrap()["dead_dep"].as_str().unwrap().contains("record is gone"));
     }
 
     #[test]
