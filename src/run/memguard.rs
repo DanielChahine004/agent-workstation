@@ -1569,7 +1569,7 @@ mod tests {
         let mut f = fx(name);
         f.be.cap = 12 * GB;
         f.job(R, "running", 100.0);
-        f.set(R, "mem_reserve", json!(8 * GB));
+        f.set(R, "mem_reserve", json!(10 * GB));
         f.set(R, "held_peak", json!(r_peak));
         f.held(R, 2 * GB);
         f.paused(A, 100.0, 900.0);
@@ -1587,14 +1587,14 @@ mod tests {
 
     #[test]
     fn with_r_kept_at_3_and_n_at_1_the_paused_job_may_thaw() {
-        // used 5 + R 1 more + N 1 more + P 1.5 more = 8.5 <= 12
+        // used 5 + R about 0.2 more + N 1 more + P about 0.3 more = 6.5 <= 12
         assert_eq!(thaw_beside("mg-reviewer", 2 * GB, Some(GB)), [A]);
     }
 
     #[test]
     fn a_thaw_counts_what_running_jobs_are_kept_beyond_what_they_hold() {
-        // R has held 6: kept at 8, so 6 more than now; 5 + 6 + 1.5 for P (kept at 4.5, holds 3) = 12.5 > 12
-        assert_eq!(thaw_beside("mg-kept", 6 * GB, None), Vec::<String>::new());
+        // R has held 10 of its 10: kept at 10, so 8 more than now; 5 + 8 + about 0.3 for P (holds 3) = 13.3 > 12
+        assert_eq!(thaw_beside("mg-kept", 10 * GB, None), Vec::<String>::new());
     }
 
     fn tenth_gb(n: u64) -> u64 {
@@ -1673,7 +1673,7 @@ mod tests {
     #[test]
     fn above_80_percent_a_paused_job_waits_15_minutes_though_admission_has_room() {
         let (p, r) = ((80, 40, 30, 30), (100, 70, 70, 70));
-        // 10 of 12 GB held, 1 kept for P: room for a new job, yet no thaw after 2 minutes
+        // 10 of 12 GB held, 0.3 kept for P: room for a new job, yet no thaw after 2 minutes
         let (got, room) = thaw_after("mg-short", 120.0, p, r);
         assert!(got.is_empty() && room > 0, "{got:?} {room}");
         assert_eq!(thaw_after("mg-long", 950.0, p, r).0, [A]);
@@ -1725,7 +1725,7 @@ mod tests {
         let mut f = fx("mg-stall-kept");
         f.job(R, "running", 100.0);
         f.set(R, "mem_reserve", json!(8 * GB));
-        f.set(R, "held_peak", json!(6 * GB));
+        f.set(R, "held_peak", json!(8 * GB));
         f.held(R, 2 * GB);
         f.cpu(R, 5.0); // never moves: idle after 60 s
         f.paused(A, 100.0, 990.0);

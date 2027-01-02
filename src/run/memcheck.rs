@@ -36,9 +36,10 @@ pub const GENERIC_NAMES: [&str; 11] = ["run.sh", "t.sh", "timed.sh", "bash", "sh
 /// A job started this recently may still grow: its need less what it holds is kept free for it.
 pub const RESERVE_S: f64 = 120.0;
 /// A job that runs longer than [`RESERVE_S`], or is paused that long, is kept at this times the most it has held so far in
-/// this run, never above its reservation. From the replay of the 31 Dec to 2 Jan records (scratchpad/memreplay, plan/handoff
-/// notes): kept at the whole reservation for life, jobs waited 16 to 91 min on average, against 8 to 18 under this.
-pub const PEAK_KEEP_FACTOR: f64 = 1.5;
+/// this run, never above its reservation. Lowered from 1.5 on 2 Jan 2027, when the median wait of local jobs had risen from
+/// 70 s to 1,171 s: replayed on three recorded nights and that day, this gives mean waits of 7, 12, 8 and 11 min against
+/// 12, 18, 10 and 28, with no kill at the cap on recorded memory under either.
+pub const PEAK_KEEP_FACTOR: f64 = 1.1;
 /// A job waiting for memory looks again this often.
 pub const WAIT_S: u64 = 5;
 
