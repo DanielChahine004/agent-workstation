@@ -192,7 +192,7 @@ fn a_turn_at_a_selector_says_so_and_the_later_reply_is_unread_again() {
     let w = World::new("selector");
     let t = *NOW - 3000.0;
     let mut i = w.index();
-    w.add("s", &[typed("u1", t, "go on"), selector(t + 1.0, "tu1", "Which one?")]);
+    w.add("s", &[typed("u1", t, "go on, which file?"), selector(t + 1.0, "tu1", "Which one?")]);
     let got = rows(&i.refresh(*NOW), &["s"], &HashMap::new());
     assert_eq!((got[0]["state"].as_str(), got[0]["answer_kind"].as_str(), got[0]["answer"].as_str(), got[0]["unread"].as_bool()), (Some("answered"), Some("selector"), Some("Which one?"), Some(true)));
     // answering the selector is reading it
@@ -208,10 +208,10 @@ fn a_turn_at_a_selector_says_so_and_the_later_reply_is_unread_again() {
 fn long_texts_are_cut_and_say_so() {
     let w = World::new("cut");
     let t = *NOW - 3000.0;
-    w.add("s", &[typed("u1", t, &"é".repeat(601)), said(t + 1.0, "end_turn", &"ü".repeat(2001)), typed("u2", t + 2.0, &"q".repeat(600)), said(t + 3.0, "end_turn", &"a".repeat(2000))]);
+    w.add("s", &[typed("u1", t, &"é".repeat(8001)), said(t + 1.0, "end_turn", &"ü".repeat(2001)), typed("u2", t + 2.0, &"q".repeat(8000)), said(t + 3.0, "end_turn", &"a".repeat(2000))]);
     let got = rows(&w.index().refresh(*NOW), &[], &HashMap::new());
     let n = |r: &Value, k: &str| r[k].as_str().unwrap().chars().count();
-    assert_eq!((n(&got[1], "question"), n(&got[1], "answer"), got[1]["question_cut"].as_bool(), got[1]["answer_cut"].as_bool()), (600, 2000, Some(true), Some(true)));
+    assert_eq!((n(&got[1], "question"), n(&got[1], "answer"), got[1]["question_cut"].as_bool(), got[1]["answer_cut"].as_bool()), (8000, 2000, Some(true), Some(true)));
     assert_eq!((got[0]["question_cut"].as_bool(), got[0]["answer_cut"].as_bool()), (Some(false), Some(false)));
 }
 
@@ -220,16 +220,16 @@ fn a_later_typed_message_in_the_session_marks_the_earlier_answers_seen() {
     let w = World::new("derived");
     let t = *NOW - 3000.0;
     w.add("s", &[
-        typed("u1", t, "first"),
+        typed("u1", t, "is the first one done?"),
         said(t + 10.0, "end_turn", "answer one"),
-        peer("u2", t + 20.0, &format!("{ALL}\nto every session")),
+        peer("u2", t + 20.0, &format!("{ALL}\nnews for every single session")),
         said(t + 30.0, "end_turn", "answer two"),
     ]);
     // a box message is not reading the session: both stay unread
     let mut i = w.index();
     assert_eq!(col(&rows(&i.refresh(*NOW), &[], &HashMap::new()), "unread"), [json!(true), json!(true)]);
-    w.add("s", &[typed("u3", t + 40.0, "typed after both"), said(t + 50.0, "end_turn", "answer three")]);
-    w.add("other", &[typed("u4", t, "elsewhere"), said(t + 1.0, "end_turn", "there")]);
+    w.add("s", &[typed("u3", t + 40.0, "typed after both of them"), said(t + 50.0, "end_turn", "answer three")]);
+    w.add("other", &[typed("u4", t, "is anyone elsewhere?"), said(t + 1.0, "end_turn", "there")]);
     let got = rows(&i.refresh(*NOW), &[], &HashMap::new());
     assert_eq!(col(&got, "id"), ["s:u3", "s:u2", "s:u1", "other:u4"].map(|s| json!(s)));
     assert_eq!(col(&got, "unread"), [true, false, false, true].map(|s| json!(s)));
@@ -312,7 +312,7 @@ fn the_route_pages_over_seven_days_and_the_seen_post_marks() {
     w.add("s", &[typed("old", now - 8.0 * day, "eight days ago"), said(now - 8.0 * day + 1.0, "end_turn", "old answer")]);
     for (i, id) in ["u1", "u2", "u3"].iter().enumerate() {
         let t = now - 3000.0 + 100.0 * i as f64;
-        w.add(&format!("s{i}"), &[typed(id, t, id), said(t + 1.0, "end_turn", "ok")]);
+        w.add(&format!("s{i}"), &[typed(id, t, &format!("{id}?")), said(t + 1.0, "end_turn", "ok")]);
     }
     let app = app(&w);
     app.asked.refresh_now(wall());
@@ -358,13 +358,92 @@ fn the_status_names_the_version_and_the_unread_count() {
     let empty = sample();
     assert_eq!(empty["asked_unread"], 0);
     let now = wall();
-    // one answer of a minute ago and one of two days ago, both unread: the status counts the last day's, the list both
-    w.add("s", &[typed("u1", now - 60.0, "q"), said(now - 50.0, "end_turn", "a")]);
-    w.add("old", &[typed("u2", now - 2.0 * 86400.0, "p"), said(now - 2.0 * 86400.0 + 5.0, "end_turn", "b")]);
+    // one answer of a minute ago and one of two days ago: only the last day's is unread, in the status and in the list
+    w.add("s", &[typed("u1", now - 60.0, "q?"), said(now - 50.0, "end_turn", "a")]);
+    w.add("old", &[typed("u2", now - 2.0 * 86400.0, "p?"), said(now - 2.0 * 86400.0 + 5.0, "end_turn", "b")]);
     app.asked.refresh_now(wall());
     app.status.changed();
     let one = sample();
     assert_eq!(one["asked_unread"], 1);
     assert!(one["asked_ver"].is_string() && one["asked_ver"] != empty["asked_ver"], "{} {}", one["asked_ver"], empty["asked_ver"]);
-    assert_eq!(get(&app, "/api/asked")["counts"]["unread"], 2);
+    assert_eq!(get(&app, "/api/asked")["counts"]["unread"], 1);
+}
+
+/// A message to every session is one entry, unread while any of its answers is: the status's number, the list's count and the
+/// entries with an unread row are one number.
+#[test]
+fn a_message_to_every_session_counts_once_everywhere() {
+    let w = World::new("onenumber");
+    let now = wall();
+    let t = now - 600.0;
+    let all = format!("{ALL}\nstatus of every session?");
+    w.add("a", &[peer("a1", t, &all), said(t + 5.0, "end_turn", "fine")]);
+    w.add("b", &[peer("b1", t + 1.0, &all), said(t + 6.0, "end_turn", "fine too")]);
+    w.add("c", &[peer("c1", t + 2.0, &all)]);
+    w.add("d", &[typed("d1", t + 100.0, "is the made-up run done?"), said(t + 105.0, "end_turn", "yes")]);
+    let app = app(&w);
+    app.asked.refresh_now(wall());
+    let s = json!({"t": 1000.0, "jobs": [], "agents": [], "history": [], "machine": {}, "headline": {"needs_you": 0, "working": 0}});
+    app.set_latest(Ok(Arc::new(Sample { v: s.as_object().unwrap().clone(), t: 1000.0, rates: Default::default(), decision: Decision { block: json!({}), start: None, end_rush: false } })));
+    let numbers = || {
+        app.status.changed();
+        let v = get(&app, "/api/asked");
+        let rows = v["rows"].as_array().unwrap();
+        let entries: std::collections::HashSet<&str> = rows.iter().filter(|r| r["unread"] == true).map(|r| r["entry"].as_str().unwrap()).collect();
+        (get(&app, "/api/status")["asked_unread"].as_u64().unwrap(), v["counts"]["unread"].as_u64().unwrap(), entries.len() as u64)
+    };
+    assert_eq!(numbers(), (2, 2, 2));
+    let v = get(&app, "/api/asked");
+    let copies: Vec<&Value> = v["rows"].as_array().unwrap().iter().filter(|r| r["to_all"] == true).collect();
+    assert_eq!(copies.iter().map(|r| r["entry"].as_str().unwrap()).collect::<Vec<_>>(), ["a:a1"; 3], "the oldest copy names the entry");
+    assert_eq!(call(&app, "POST", "/api/asked/seen", r#"{"id":"a:a1"}"#, true).0, 200);
+    assert_eq!(numbers(), (2, 2, 2), "one copy read, the other still unread");
+    assert_eq!(call(&app, "POST", "/api/asked/seen", r#"{"id":"b:b1"}"#, true).0, 200);
+    assert_eq!(numbers(), (1, 1, 1));
+}
+
+#[test]
+fn shell_command_lines_and_a_lone_link_are_not_rows() {
+    let w = World::new("commands");
+    let t = *NOW - 3000.0;
+    w.add("s", &[
+        typed("u1", t, "! rm -rf made-up-folder"),
+        typed("u2", t + 1.0, "!ls\n! pwd"),
+        typed("u3", t + 2.0, "https://example.invalid/a/page"),
+        peer("u4", t + 3.0, &format!("{CHAT}\nhttp://example.invalid/")),
+        typed("u5", t + 4.0, "look at https://example.invalid/a/page"),
+        typed("u6", t + 5.0, "! is the sign used here\nand this line has none"),
+    ]);
+    assert_eq!(col(&rows(&w.index().refresh(*NOW), &[], &HashMap::new()), "id"), ["s:u6", "s:u5"].map(|s| json!(s)));
+}
+
+/// No question mark and under 4 words: listed, never unread.
+#[test]
+fn a_passing_remark_is_listed_and_never_unread() {
+    let w = World::new("remarks");
+    let t = *NOW - 3000.0;
+    for (i, text) in ["back", "ok restarting now", "ready?", "ok we are restarting"].iter().enumerate() {
+        let at = t + 10.0 * i as f64;
+        w.add(&format!("s{i}"), &[typed(&format!("u{i}"), at, text), said(at + 1.0, "end_turn", "noted")]);
+    }
+    let got = rows(&w.index().refresh(*NOW), &[], &HashMap::new());
+    assert_eq!(col(&got, "question"), ["ok we are restarting", "ready?", "ok restarting now", "back"].map(|s| json!(s)));
+    assert_eq!(col(&got, "unread"), [true, true, false, false].map(|s| json!(s)));
+}
+
+/// More transcripts than the threads that ask their sizes: each keeps its own, so only the one that grew is read.
+#[test]
+fn of_many_transcripts_only_the_one_that_grew_is_read() {
+    let w = World::new("many");
+    let t = *NOW - 3000.0;
+    for i in 0..40 {
+        w.add(&format!("s{i}"), &[typed(&format!("u{i}"), t, &"x".repeat(i + 1))]);
+    }
+    let mut index = w.index();
+    assert_eq!(index.refresh(*NOW).len(), 40);
+    let first = index.bytes_read;
+    let line = format!("{}\n", said(t + 1.0, "end_turn", "done"));
+    w.append_raw("s23", &line);
+    let snap = index.refresh(*NOW);
+    assert_eq!((index.bytes_read - first, snap.pass_bytes), (line.len() as u64, line.len() as u64));
 }

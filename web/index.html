@@ -1521,7 +1521,7 @@ body.pcdown .askedpill { display: none; }
 .ak-dot { grid-row: span 2; width: 9px; height: 9px; margin: 7px auto 0; border-radius: 50%; }
 .ak-dot.on { background: var(--accent); }
 .ak-q { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-.ak-r.open.more .ak-q { -webkit-line-clamp: unset; }
+.ak-r.open .ak-q { display: block; }   /* an opened row shows its whole question at once */
 .ak-r.seen .ak-q { color: var(--muted); }
 .ak-m { display: flex; gap: 6px; min-width: 0; margin-top: 2px; font-size: 0.75rem; color: var(--faint); white-space: nowrap; }
 .ak-s { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
@@ -2988,6 +2988,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     else if (nav.t === "node") { if (!nav.name) throw new Error("openSheet: a node sheet needs the machine's name"); sel = { k: "node", name: nav.name }; }
     if (!sel) return;
     used("sheet:" + sel.k);
+    if (shSel && shSel.k === "asked") askedLeave();
     shSel = sel; shLog = logId || null; ndStop(); crStop();
     shEl.dataset.k = sel.k === "project" ? "agent" : sel.k;
     $("sh-title").textContent = sel.k === "project" ? sel.label : sel.k === "node" ? sel.name : SH_TITLE[sel.k] || "";
@@ -3014,6 +3015,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       requestAnimationFrame(() => setTimeout(() => { if (shSel === sel) renderParts(last); }, 0));
     }
     shBody.scrollTop = 0;
+    if (sel.k === "asked") askedPlace();
     sheetSync();
     if (!mqWide.matches) shEl.focus({ preventScroll: true });
   }
@@ -3023,6 +3025,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   if (mqWide.addEventListener) mqWide.addEventListener("change", coverSync);
   function hideSheet() {
     if (!shOpen) return;
+    if (shSel && shSel.k === "asked") askedLeave();
     shOpen = false; shSel = null; shLog = null; ndStop(); crStop(); coverSync();
     for (const [id, o] of acted) if (o.inSheet) acted.delete(id);
     drawSaid();
@@ -5886,26 +5889,51 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   setInterval(() => vaFeed.tick(), 2000); setInterval(vaDraw, 1000);
   // ---------- Asked: what you asked each session and what it answered (GET /api/asked; POST /api/asked/seen). The list is fetched
   // while its sheet is open, when the status's `asked_ver` changes; the open row and More live here, so a redraw keeps them.
-  const AK_SAME_S = 300;   // copies of one message to every session reach them within this
-  const ak = { d: null, open: null, more: false, pin: new Set(), err: "" };
+  // `ver`: the status's asked_ver the list was fetched at. `place`: where the sheet was scrolled when it was left.
+  const ak = { d: null, ver: null, open: null, more: false, pin: new Set(), place: null, err: "" };
+  // The one number of the pill, the title and the Unread heading: the entries with an unread row (the server's rule).
+  const akUnread = (rows) => new Set(rows.filter((r) => r.unread).map((r) => r.entry)).size;
   const akShown = () => shOpen && shSel && shSel.k === "asked";
   function askedPill(st) {
-    const has = "asked_ver" in st, n = st.asked_unread;   // no key: a server without the list
+    const has = "asked_ver" in st;   // no key: a server without the list
     setHide($("askedpill"), !has);
     document.querySelector(".hdr").classList.toggle("has-asked", has);
+    // a list fetched at this version is the newer word: it holds the taps the status has not counted yet
+    akNumber(ak.d && ak.d.ready && ak.ver === st.asked_ver ? akUnread(ak.d.rows) : st.asked_unread);
+  }
+  function akNumber(n) {
     setHide($("askedpill-dot"), !n);
     setText($("askedpill-n"), n ? String(n) : "");
     $("askedpill").setAttribute("aria-label", n ? `Asked: ${n} unread` : "Asked");
   }
   // Rows that were unread while the sheet has been open stay under Unread until it is closed: a tap never moves the row away.
   function akPin() { for (const r of (ak.d && ak.d.rows) || []) if (r.unread) ak.pin.add(r.id); }
-  function askedOpen() { ak.open = null; ak.more = false; ak.pin = new Set(); akPin(); askedDraw(); akLoad(); }
+  // The open row, More and the scroll place outlast closing the sheet. Rows read before leave Unread, but not the open one.
+  function askedOpen() {
+    const keep = ((ak.d && ak.d.rows) || []).filter((r) => r.entry === ak.open && ak.pin.has(r.id));
+    ak.pin = new Set(keep.map((r) => r.id)); akPin(); askedDraw(); akLoad();
+  }
+  function askedLeave() {
+    const view = shBody.getBoundingClientRect(), rows = [...$("asked-body").querySelectorAll("[data-ak]")];
+    const inView = (e) => { const b = e.getBoundingClientRect(); return b.bottom > view.top && b.top < view.bottom; };
+    const at = shBody.scrollTop > 0 ? rows.find((e) => e.dataset.ak === ak.open && inView(e)) || rows.find(inView) : null;
+    ak.place = { y: shBody.scrollTop, key: at && at.dataset.ak, off: at && at.getBoundingClientRect().top - view.top };
+  }
+  function askedPlace() {
+    const p = ak.place;
+    if (!p) return;
+    shBody.scrollTop = p.y;
+    // the same row at the same height, whatever was added or left above it
+    const e = p.key && $("asked-body").querySelector(`[data-ak="${CSS.escape(p.key)}"]`);
+    if (e) shBody.scrollTop += e.getBoundingClientRect().top - shBody.getBoundingClientRect().top - p.off;
+  }
   async function akLoad() {
     try {
+      const ver = last && last.asked_ver;
       const r = await fetch("/api/asked?limit=500", { cache: "no-store" });
       if (!r.ok) throw new Error((await r.text()) || "HTTP " + r.status);
       const d = await r.json();
-      answered("asked"); ak.err = ""; ak.d = d; akPin(); askedDraw();
+      answered("asked"); ak.err = ""; ak.d = d; ak.ver = ver; akPin(); askedDraw();
       return !!d.ready;   // not ready: ask again at the next tick
     } catch (e) {
       if (failed("asked") || !ak.d) { ak.err = "The list could not be read: " + e.message; askedDraw(); }
@@ -5914,14 +5942,13 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   }
   const akFeed = sideFeed("asked_ver", 30, akShown, () => (akShown() ? akLoad() : Promise.resolve(true)));
   setInterval(() => akFeed.tick(), 2000);
-  function akEntries(rows) {   // newest first; a message to every session is one entry
-    const out = [];
+  function akEntries(rows) {   // newest first; the server says which rows are one entry
+    const by = new Map();
     for (const r of rows) {
-      const g = r.to_all && out.find((x) => x.rows[0].to_all && x.rows[0].question === r.question && Math.abs(x.rows[0].t - r.t) < AK_SAME_S);
-      if (g) g.rows.push(r); else out.push({ rows: [r] });
+      if (!by.has(r.entry)) by.set(r.entry, { key: r.entry, rows: [] });
+      by.get(r.entry).rows.push(r);
     }
-    for (const g of out) g.key = g.rows[g.rows.length - 1].id;   // the oldest copy: a later one does not rename the entry
-    return out;
+    return [...by.values()];
   }
   const akPlain = (s) => String(s || "").replace(/^#{1,6}\s+/gm, "").replace(/\*\*|`/g, "").trim();
   const akDate = (t) => new Date(t * 1000).toDateString();
@@ -5940,18 +5967,19 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   function akEntry(g, unreadList) {
     const first = g.rows[0], all = first.to_all, unread = g.rows.some((r) => r.unread), working = g.rows.some((r) => r.state === "working"), open = ak.open === g.key;
     const who = all ? `to all · ${g.rows.filter((r) => r.state === "answered").length} of ${g.rows.length} answered` : first.name;
-    const state = all ? "" : first.state === "working" ? "working…" : first.state === "no_answer" ? "no answer" : first.answer_kind === "selector" && unread ? "asks you" : "";
+    const state = all ? "" : first.state === "working" ? "working…" : first.state === "no_answer" ? "no answer" : first.answer_kind === "selector" && !first.seen ? "asks you" : "";
     const when = unreadList && akDay(first.t) !== "Today" ? `${plDay(first.t)} ${plHm(first.t)}` : plHm(first.t);
     let body = "";
     if (open) {
       const parts = g.rows.map((r) => akAnswer(r, all));
       const more = `<button type="button" data-ak-more aria-pressed="${ak.more}">${ak.more ? "Less" : "More"}</button>`;
-      body = `<div class="ak-b">` + (all ? parts.map((p) => p.who + p.text + (p.link ? `<div class="ak-btns">${p.link}</div>` : "")).join("") + `<div class="ak-btns">${more}</div>`
+      const cut = first.question_cut ? `<div class="ak-who">The question is cut here; the rest is in the session.</div>` : "";
+      body = `<div class="ak-b">` + cut + (all ? parts.map((p) => p.who + p.text + (p.link ? `<div class="ak-btns">${p.link}</div>` : "")).join("") + `<div class="ak-btns">${more}</div>`
         : parts[0].text + `<div class="ak-btns">${more}${parts[0].link}</div>`) + `</div>`;
     }
     return `<div class="ak-r${unread || working ? "" : " seen"}${open ? " open" : ""}${open && ak.more ? " more" : ""}" data-ak="${esc(g.key)}">`
       + `<button type="button" class="ak-h" data-ak-open="${esc(g.key)}" aria-expanded="${open}"><i class="ak-dot${unread ? " on" : ""}"></i><span class="ak-q">${esc(akPlain(first.question))}</span>`
-      + `<span class="ak-m"><span class="ak-s">${esc(who)}</span>${first.via === "voice" ? "<span>· voice</span>" : ""}${state ? `<span>· ${state}</span>` : ""}<span class="ak-t">${esc(when)}</span></span></button>${body}</div>`;
+      + `<span class="ak-m"><span class="ak-s">${esc(who)}</span>${first.via === "voice" ? "<span>· passed on</span>" : ""}${state ? `<span>· ${state}</span>` : ""}<span class="ak-t">${esc(when)}</span></span></button>${body}</div>`;
   }
   function akList() {
     const d = ak.d, note = (t) => `<p class="ak-note">${esc(t)}</p>`;
@@ -5962,7 +5990,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     if (!d.rows.length) return html + note(`Nothing asked in the last ${d.days} days.`);
     const entries = akEntries(d.rows), top = entries.filter((g) => g.rows.some((r) => ak.pin.has(r.id)));
     const group = (title, list, unreadList) => `<h2 class="ak-h2">${esc(title)}</h2><div class="ak-g">${list.map((g) => akEntry(g, unreadList)).join("")}</div>`;
-    if (top.length) html += group(`Unread · ${d.rows.filter((r) => r.unread).length}`, top, true);
+    if (top.length) html += group(`Unread · ${akUnread(d.rows)}`, top, true);
     const days = new Map();
     for (const g of entries) if (!top.includes(g)) {
       const k = akDay(g.rows[0].t);
@@ -5976,9 +6004,10 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     if (!akShown()) return;
     const rows = ak.d && ak.d.ready ? ak.d.rows : null;
     if (rows) {
-      const unread = rows.filter((r) => r.unread).length, working = rows.filter((r) => r.state === "working").length;
+      const unread = akUnread(rows), working = rows.filter((r) => r.state === "working").length;
       const head = `Asked<span class="ak-sum">${unread} unread${working ? ` · ${working} working` : ""}</span>`;
       if ($("sh-title").innerHTML !== head) $("sh-title").innerHTML = head;
+      akNumber(unread);
     }
     // hold the row at the top of the view where it is: a new question above it must not push the reading away
     const top = shBody.getBoundingClientRect().top;
@@ -5989,7 +6018,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     if (now) { const by = now.getBoundingClientRect().top - was; if (Math.abs(by) > 1) shBody.scrollTop += by; }
     // More is offered only where something is cut
     const o = $("asked-body").querySelector(".ak-r.open"), b = o && o.querySelector("[data-ak-more]");
-    if (b && !ak.more) setHide(b, ![...o.querySelectorAll(".ak-a, .ak-q")].some((e) => e.scrollHeight > e.clientHeight + 1));
+    if (b && !ak.more) setHide(b, ![...o.querySelectorAll(".ak-a")].some((e) => e.scrollHeight > e.clientHeight + 1));
   }
   async function akSeen(rows) {
     const unread = rows.filter((r) => r.unread);

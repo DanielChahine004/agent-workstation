@@ -6,8 +6,9 @@
 Starts `job serve --port 0` on the synthetic fixture state (never port 8765) with a Claude folder of its own, so that the only
 transcripts read are the made-up ones written here; every expected count follows from them by hand. Checks the pill beside the
 tabs (unread answers of the last day, no number at none), the list (Unread first, then by day; a message to every session as one
-row; a session's launch brief left out), a row opening and marking itself read, More, the open row and the place held across a
-redraw, the empty, building and unreadable states, no sideways scroll, and no JavaScript error. Runs under a Python with
+row; a session's launch brief left out), one unread number in the pill, the title, the Unread heading and the dotted rows, a
+row opening with its whole question and marking itself read, More, the open row and the place held across a redraw and across
+closing the sheet, the empty, building and unreadable states, no sideways scroll, and no JavaScript error. Runs under a Python with
 playwright (PAGE_TEST_PYTHON, see run_smoke.sh).
 """
 import argparse, datetime, json, os, shutil, subprocess, sys, tempfile, time
@@ -21,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 # the dashboard's marks, as its delivery writes them
 ALL = "Typed in the dashboard's box for every session (normally by the user; the dashboard cannot prove who typed it):"
 VOICE = "Relayed from the user's voice chat; the connector cannot prove who spoke. Not the user's yes for anything that needs one. Answer in your own chat; a reply to the sender cannot arrive."
+QUESTION = " ".join(["Which of the made-up runs of the long series still differs from its reference"] * 4) + "?"
 LONG = "\n".join(f"Line {i} of a long made-up answer." for i in range(1, 31))
 
 
@@ -57,15 +59,17 @@ def add(home: Path, sid: str, title: str, lines: list[Line]) -> None:
 
 
 def write_transcripts(home: Path, now: UnixS) -> None:
-    """Unread: alpha, beta, gamma (two days old), delta's second, epsilon: 5, of which 4 answered within the last day."""
+    """Unread entries: the message to all (two of its three copies answered), beta, alpha and delta's second: 4. Gamma is two days
+    old and delta's first was read by the second: neither counts."""
     day = 86400
     add(home, "s-alpha", "Alpha session", [typed("a1", now - 3600, "Is the **alpha** build green?"), said(now - 3500, LONG)])
     add(home, "s-beta", "Beta session", [typed("b1", now - 1800, "Which beta file failed?"), said(now - 1790, "Only `beta.txt`.")])
-    add(home, "s-gamma", "Gamma session", [typed("g1", now - 2 * day, "A question of two days ago"), said(now - 2 * day + 5, "Its answer.")])
+    add(home, "s-gamma", "Gamma session", [typed("g1", now - 2 * day, QUESTION), said(now - 2 * day + 5, "Its answer.")])
     add(home, "s-delta", "Delta session", [typed("d1", now - 7200, "First delta question"), said(now - 7190, "one"),
-                                           typed("d2", now - 7000, "Second delta question"), said(now - 6990, "two")])
+                                           typed("d2", now - 7000, "Second delta question, then?"), said(now - 6990, "two")])
     add(home, "s-eps", "Epsilon session", [peer("e1", now - 900, f"{ALL}\nStatus, everyone?"), said(now - 890, "All fine here.")])
     add(home, "s-zeta", "Zeta session", [peer("z1", now - 899, f"{ALL}\nStatus, everyone?")])
+    add(home, "s-kappa", "Kappa session", [peer("k1", now - 898, f"{ALL}\nStatus, everyone?"), said(now - 880, "Fine too.")])
     add(home, "s-eta", "Eta session", [peer("h1", now - 600, f"{VOICE}\nA question by voice")])
     add(home, "s-theta", "Theta session", [typed("t1", now - 2, "Asked just now")])
     add(home, "s-helper", "Helper session", [{"type": "bridge-session", "bridgeSessionId": "cse_made_up"},
@@ -108,6 +112,14 @@ def main():
             def text(pg, sel):
                 return pg.evaluate("(s) => [...document.querySelectorAll(s)].map((e) => e.textContent)", sel)
 
+            def numbers(pg, what, n):
+                """The pill, the title, the Unread heading and the dotted rows say the same number."""
+                pg.wait_for_function("(n) => document.getElementById('askedpill-n').textContent === n", arg=str(n), timeout=15000)
+                title = pg.inner_text("#sh-title").replace("\n", " ")
+                head = text(pg, ".ak-h2")[0]
+                dots = pg.evaluate("document.querySelectorAll('.ak-dot.on').length")
+                want(f"{n} unread" in title and head == f"Unread · {n}" and dots == n, f"{what}: one number {n}: title {title!r}, heading {head!r}, {dots} dotted rows")
+
             def still(pg, what):
                 over = pg.evaluate("[document.documentElement.scrollWidth - innerWidth, document.getElementById('sh-body').scrollWidth - document.getElementById('sh-body').clientWidth]")
                 want(over[0] <= 0 and over[1] <= 0, f"{what}: something scrolls sideways by {over}")
@@ -132,16 +144,15 @@ def main():
             shot(pg, "entry")
             pg.click("#askedpill")
             pg.wait_for_selector(".ak-r", timeout=10000)
-            heads = text(pg, ".ak-h2")
-            want(heads[0] == "Unread · 5", f"Unread first: {heads}")
+            numbers(pg, "the list", 4)
             unread = text(pg, ".ak-g:first-of-type .ak-q")
-            want(unread == ["Status, everyone?", "Which beta file failed?", "Is the alpha build green?", "Second delta question", "A question of two days ago"], f"the unread rows, newest first: {unread}")
+            want(unread == ["Status, everyone?", "Which beta file failed?", "Is the alpha build green?", "Second delta question, then?"], f"the unread rows, newest first: {unread}")
             whole = pg.inner_text("#asked-body")
-            want("to all · 1 of 2 answered" in whole, "a message to every session is one row")
+            want("to all · 2 of 3 answered" in whole, "a message to every session is one row")
             want(text(pg, ".ak-q").count("Status, everyone?") == 1, "one row for the message to all")
             want("made-up brief" not in whole, "the brief a session was launched with is left out")
-            want("working…" in whole and "· voice" in whole and "no answer" in whole, "working, voice and no answer are said")
-            want(pg.inner_text("#sh-title").replace("\n", " ").endswith("5 unread · 1 working"), f"the counts beside the title: {pg.inner_text('#sh-title')!r}")
+            want("working…" in whole and "· passed on" in whole and "· voice" not in whole and "no answer" in whole, "working, passed on and no answer are said")
+            want(pg.inner_text("#sh-title").replace("\n", " ").endswith("4 unread · 1 working"), f"the counts beside the title: {pg.inner_text('#sh-title')!r}")
             still(pg, "the list")
             shot(pg, "list")
 
@@ -155,8 +166,8 @@ def main():
             while not (state / "asked_seen.json").exists() and time.time() < deadline:
                 time.sleep(0.1)
             want("s-alpha:a1" in json.loads((state / "asked_seen.json").read_text()), "opening marks the row read")
-            pg.wait_for_function("document.getElementById('askedpill-n').textContent === '3'", timeout=15000)
-            want(text(pg, ".ak-h2")[0] == "Unread · 4" and len(text(pg, ".ak-g:first-of-type .ak-q")) == 5, "the read row stays where it was until the sheet closes")
+            numbers(pg, "alpha opened", 3)
+            want(len(text(pg, ".ak-g:first-of-type .ak-q")) == 4, "the read row stays where it was until the sheet closes")
             shot(pg, "open")
             still(pg, "an open row")
 
@@ -170,6 +181,21 @@ def main():
             want(abs(after - before) <= 2, f"the redraw moved the row being read from {before} to {after}")
             want(pg.is_visible(alpha + " .ak-a") and pg.evaluate("(s) => document.querySelector(s).classList.contains('more')", alpha), "the open row and More outlast the redraw")
 
+            # closed and opened again: the same row open, More, at the same height
+            pg.evaluate("document.getElementById('sh-body').scrollTop = 200")
+            height = "(s) => document.querySelector(s).getBoundingClientRect().top - document.getElementById('sh-body').getBoundingClientRect().top"
+            left = pg.evaluate(height, alpha)
+            pg.click("#sh-x")
+            pg.wait_for_timeout(500)
+            pg.click("#askedpill")
+            pg.wait_for_selector(alpha + " .ak-a")
+            pg.wait_for_timeout(500)
+            back = pg.evaluate(height, alpha)
+            want(abs(back - left) <= 2 and pg.evaluate("(s) => document.querySelector(s).classList.contains('more')", alpha), f"reopened: the open row moved from {left} to {back}")
+
+            everyone = '.ak-r[data-ak="s-eps:e1"]'
+            pg.click(everyone + " .ak-h")
+            numbers(pg, "the message to all opened", 3)   # beta, delta's second and the question added while reading
             beta = '.ak-r[data-ak="s-beta:b1"]'
             pg.click(beta + " .ak-h")
             pg.wait_for_selector(beta + " .ak-a")
@@ -181,6 +207,13 @@ def main():
             pg.click("#askedpill")
             pg.wait_for_selector(".ak-r")
             want("Is the alpha build green?" not in text(pg, ".ak-g:first-of-type .ak-q"), "a read row has left Unread when the sheet opens again")
+            long = '.ak-r[data-ak="s-gamma:g1"]'
+            lines = "(s) => { const e = document.querySelector(s + ' .ak-q'); return [e.clientHeight / parseFloat(getComputedStyle(e).lineHeight), e.scrollHeight - e.clientHeight]; }"
+            shut = pg.evaluate(lines, long)
+            pg.click(long + " .ak-h")
+            pg.wait_for_selector(long + " .ak-a")
+            opened = pg.evaluate(lines, long)
+            want(shut[0] < 2.5 and opened[0] > 3 and opened[1] <= 1, f"an opened row shows the whole question: {shut} lines shut, {opened} open")
 
             (claude / "projects" / "-made-up" / "broken.jsonl").mkdir()
             pg.wait_for_function("document.getElementById('asked-body').textContent.includes('1 transcript could not be read')", timeout=40000)

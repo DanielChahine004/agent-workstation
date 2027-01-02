@@ -1,5 +1,5 @@
 //! What the user asked each session and what it answered, over the last [`WINDOW_DAYS`] days (`GET /api/asked`,
-//! `POST /api/asked/seen`; `asked_ver` and `asked_unread` (unread answers of the last day) of the status). Read from the sessions' main transcripts
+//! `POST /api/asked/seen`; `asked_ver` and `asked_unread` (the unread entries, below) of the status). Read from the sessions' main transcripts
 //! (`<claude home>/projects/*/<session id>.jsonl`), each one once and then only the bytes added (an offset per file). Only small
 //! rows are kept: the question cut to [`QUESTION_CAP`] characters, the answer to [`ANSWER_CAP`].
 //!
@@ -11,7 +11,13 @@
 //!    The dashboard cannot prove who sent a marked message (see the marks' own words).
 //!
 //! Left out: slash commands, harness tags (`<command-`, `<local-command-`, `<bash-`, `<task-notification`, `<system-reminder`),
-//! interrupt and continuation notes, tool results, and side chains (subagents).
+//! interrupt and continuation notes, tool results, side chains (subagents), and a message that asks a session nothing: lines that
+//! all start with `!` (shell commands) or a lone link.
+//!
+//! Entries and unread, the one number of the pill, the sheet's title and its Unread heading: a row is an entry of its own, but the
+//! copies of one message to every session (same words, within [`TO_ALL_S`] s) are one entry. An entry is unread while any of its
+//! rows is: answered within the last [`UNREAD_S`] s, not seen, and not a passing remark (no question mark and under
+//! [`REMARK_WORDS`] words: "back", "ok restarting now").
 //!
 //! Also left out, and counted (`start_prompts_excluded`): the prompt a session was launched with, which is how a program (a
 //! session manager, a start card) hands a helper session its brief. The transcript has no field for who wrote it, so this is a
@@ -45,12 +51,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const WINDOW_DAYS: f64 = 7.0;
-pub const QUESTION_CAP: usize = 600;
+/// The page shows an opened question whole, so the cap only guards against a pasted log.
+pub const QUESTION_CAP: usize = 8000;
 pub const ANSWER_CAP: usize = 2000;
 /// A new pass over the transcripts starts when the last one is this old and something asks.
 const REFRESH_S: f64 = 10.0;
-/// `asked_unread`, the number beside the page's way in, counts unread answers no older than this.
-const PILL_S: f64 = 86400.0;
+/// An answer older than this is no longer unread.
+const UNREAD_S: f64 = 86400.0;
+const TO_ALL_S: f64 = 300.0;
+const REMARK_WORDS: usize = 4;
+/// Threads that ask each transcript's size and time: a Claude folder on the Windows drive answers one such call in
+/// milliseconds, and 16 at once take a fifteenth of the time of one after another (1299 transcripts, 2 Jan 2027).
+const STAT_THREADS: usize = 16;
 /// A question younger than this counts as being worked on, whatever the session's last reading says.
 const JUST_ASKED_S: f64 = 120.0;
 const SEEN_FILE: &str = "asked_seen.json";
@@ -66,6 +78,8 @@ const INTERRUPT: &str = "[Request interrupted by user";
 pub enum Via {
     Typed,
     Box,
+    /// The voice connector. Its words are written by the voice chat's model, which may quote the user or reword; the route
+    /// cannot tell the two apart, so the page says "passed on" of all of them.
     Voice,
 }
 
@@ -223,6 +237,17 @@ fn marked(body: &str) -> Option<(Via, bool, &str)> {
         .find_map(|(mark, via, all)| body.strip_prefix(mark).map(|rest| (via, all, rest)))
 }
 
+/// Shell command lines or a lone link: sent, but nothing a session is asked to answer.
+fn command_or_link(text: &str) -> bool {
+    let lone_link = !text.contains(char::is_whitespace) && (text.starts_with("http://") || text.starts_with("https://"));
+    lone_link || (!text.is_empty() && text.lines().filter(|l| !l.trim().is_empty()).all(|l| l.trim_start().starts_with('!')))
+}
+
+/// A passing remark ("back", "sure", "ok restarting now"): listed, never unread.
+fn remark(question: &str) -> bool {
+    !question.contains('?') && question.split_whitespace().count() < REMARK_WORDS
+}
+
 struct Finds {
     user: Bytes,
     tool_result: Bytes,
@@ -337,6 +362,9 @@ impl FileState {
         } else {
             return;
         };
+        if command_or_link(words) {
+            return;
+        }
         let (Some(t), Some(uuid)) = (ts(d["timestamp"].as_str()), d["uuid"].as_str()) else {
             self.bad_lines += 1; // a user message with no time or id cannot be a row: counted
             return;
@@ -392,7 +420,7 @@ impl FileState {
 
 /// `(path, metadata)` of every main transcript under `homes` changed at or after `since`.
 fn transcripts(homes: &[PathBuf], since: f64, unreadable: &mut Vec<Unreadable>) -> Vec<(PathBuf, std::fs::Metadata)> {
-    let mut out = vec![];
+    let mut found = vec![];
     let mut cannot = |p: &Path, e: std::io::Error| unreadable.push(Unreadable { file: p.display().to_string(), cause: e.to_string() });
     for home in homes {
         let projects = home.join("projects");
@@ -428,15 +456,23 @@ fn transcripts(homes: &[PathBuf], since: f64, unreadable: &mut Vec<Unreadable>) 
                         continue;
                     }
                 };
-                if p.extension().is_none_or(|x| x != "jsonl") {
-                    continue;
-                }
-                match std::fs::metadata(&p) {
-                    Ok(m) if m.mtime() as f64 >= since => out.push((p, m)),
-                    Ok(_) => {}
-                    Err(e) => cannot(&p, e),
+                if p.extension().is_some_and(|x| x == "jsonl") {
+                    found.push(p);
                 }
             }
+        }
+    }
+    let share = found.len().div_ceil(STAT_THREADS).max(1);
+    let stats: Vec<std::io::Result<std::fs::Metadata>> = std::thread::scope(|s| {
+        let asked: Vec<_> = found.chunks(share).map(|c| s.spawn(move || c.iter().map(std::fs::metadata).collect::<Vec<_>>())).collect();
+        asked.into_iter().flat_map(|h| h.join().expect("a thread that only asks file times does not panic")).collect()
+    });
+    let mut out = vec![];
+    for (p, m) in found.into_iter().zip(stats) {
+        match m {
+            Ok(m) if m.mtime() as f64 >= since => out.push((p, m)),
+            Ok(_) => {}
+            Err(e) => unreadable.push(Unreadable { file: p.display().to_string(), cause: e.to_string() }),
         }
     }
     out
@@ -557,6 +593,8 @@ pub fn live_of(agents: &[Value]) -> HashMap<String, LiveSession> {
 pub struct ViewRow {
     pub id: String,
     pub session: String,
+    /// The list entry the row belongs to: its own id, or the oldest copy's id of a message to every session.
+    pub entry: String,
     pub name: String,
     pub project: Option<String>,
     pub t: f64,
@@ -581,7 +619,7 @@ pub fn view(snap: &Snapshot, live: &Live, seen: &HashMap<String, f64>, places: O
         let t = typed.entry(&m.session).or_insert(m.row.t);
         *t = t.max(m.row.t);
     }
-    snap.rows
+    let mut rows: Vec<ViewRow> = snap.rows
         .iter()
         .map(|m| {
             let r = &m.row;
@@ -603,6 +641,7 @@ pub fn view(snap: &Snapshot, live: &Live, seen: &HashMap<String, f64>, places: O
             ViewRow {
                 id: m.id.clone(),
                 session: m.session.clone(),
+                entry: m.id.clone(),
                 name,
                 project,
                 t: r.t,
@@ -615,12 +654,34 @@ pub fn view(snap: &Snapshot, live: &Live, seen: &HashMap<String, f64>, places: O
                 answer_cut: r.answer.as_ref().is_some_and(|a| a.cut),
                 answer_kind: r.answer.as_ref().map(|a| a.kind),
                 answer_t: r.answer.as_ref().map(|a| a.t),
-                unread: state == State::Answered && !seen,
+                unread: !seen && !remark(&r.question) && r.answer.as_ref().is_some_and(|a| now - a.t <= UNREAD_S),
                 seen,
                 open_url: session.and_then(|s| s.open_url.clone()),
             }
         })
-        .collect()
+        .collect();
+    // newest first: a copy joins the entry whose newest copy is near it; the entry takes the oldest copy's id, which a later
+    // copy does not change
+    let mut to_all: Vec<Vec<usize>> = vec![];
+    for i in (0..rows.len()).filter(|&i| rows[i].to_all) {
+        let near = |copies: &&mut Vec<usize>| rows[copies[0]].question == rows[i].question && (rows[copies[0]].t - rows[i].t).abs() < TO_ALL_S;
+        match to_all.iter_mut().find(near) {
+            Some(copies) => copies.push(i),
+            None => to_all.push(vec![i]),
+        }
+    }
+    for copies in to_all {
+        let oldest = rows[copies[copies.len() - 1]].id.clone();
+        for i in copies {
+            rows[i].entry.clone_from(&oldest);
+        }
+    }
+    rows
+}
+
+/// The entries among `rows` that are unread: the one number every place shows.
+fn unread_entries(rows: &[ViewRow]) -> usize {
+    rows.iter().filter(|r| r.unread).map(|r| r.entry.as_str()).collect::<HashSet<_>>().len()
 }
 
 // ---------------------------------------------------------------- the server's part
@@ -708,8 +769,8 @@ pub fn status_keys(app: &Arc<App>, v: &mut Map<String, Value>) {
         let now = when::now();
         match app_view(app, &snap, now) {
             Ok(rows) => {
-                let recent = rows.iter().filter(|r| r.unread && r.answer_t.is_some_and(|t| now - t <= PILL_S)).count();
-                let key: Vec<_> = rows.iter().map(|r| (&r.id, &r.name, &r.project, r.state, r.answer_t, r.seen)).collect();
+                let recent = unread_entries(&rows);
+                let key: Vec<_> = rows.iter().map(|r| (&r.id, &r.name, &r.project, r.state, r.answer_t, r.seen, r.unread)).collect();
                 ver = json!(super::assets::sha1_hex(&[&serde_json::to_vec(&(key, snap.unreadable.len(), recent)).expect("JSON serialises")])[..12]);
                 unread = json!(recent);
             }
@@ -741,7 +802,7 @@ pub fn get(app: &Arc<App>, req: &Req) -> Out {
         Err(e) => return Out::text(500, &e),
     };
     rows.retain(|r| r.t >= now - days as f64 * 86400.0);
-    let counts = json!({"total": rows.len(), "unread": rows.iter().filter(|r| r.unread).count(), "working": rows.iter().filter(|r| r.state == State::Working).count()});
+    let counts = json!({"total": rows.len(), "unread": unread_entries(&rows), "working": rows.iter().filter(|r| r.state == State::Working).count()});
     let from = match req.param("before") {
         None => 0,
         Some(id) => match rows.iter().position(|r| r.id == id) {
