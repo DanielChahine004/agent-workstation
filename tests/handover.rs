@@ -17,6 +17,8 @@ struct Fx {
     dir: common::Tmp,
     installed: PathBuf,
     backend: &'static str,
+    /// Variables set on every command of this fixture.
+    env: Vec<(&'static str, String)>,
 }
 
 impl Drop for Fx {
@@ -34,19 +36,27 @@ impl Fx {
         let installed = dir.join("install/job");
         write_exe(&installed, std::fs::read(common::job_path()).unwrap(), 0o755).unwrap();
         std::fs::write(dir.join("config.toml"), CONFIG).unwrap();
-        Fx { dir, installed, backend: "posix" }
+        Fx { dir, installed, backend: "posix", env: vec![] }
     }
 
-    fn job(&self, args: &[&str]) -> String {
-        let o = common::isolated(self.installed.to_str().unwrap(), &self.dir)
-            .args(args)
+    fn command(&self, program: &str, args: &[&str]) -> std::process::Command {
+        let mut c = common::isolated(program, &self.dir);
+        c.args(args)
             .current_dir(self.dir.join("work"))
             .env("JOBS_STATE", self.dir.join("state"))
             .env("JOB_BACKEND", self.backend)
             .env("JOBRS_TEST_UNITS", "1")
-            .env("JOB_BY", "handover-test")
-            .output()
-            .unwrap();
+            .env("JOB_BY", "handover-test");
+        c.envs(self.env.iter().map(|(k, v)| (k, v)));
+        c
+    }
+
+    fn job(&self, args: &[&str]) -> String {
+        self.run_in(&self.dir.join("work"), args)
+    }
+
+    fn run_in(&self, cwd: &std::path::Path, args: &[&str]) -> String {
+        let o = self.command(self.installed.to_str().unwrap(), args).current_dir(cwd).output().unwrap();
         let (out, err) = (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned());
         assert!(o.status.success(), "job {args:?} failed: {out}{err}");
         out
@@ -54,8 +64,14 @@ impl Fx {
 
     /// Submit a shell script as a job of 800 MB; its id.
     fn submit(&self, script: &str) -> String {
-        let out = self.job(&["run", "--why", "handover test", "--step", "none", "--eta", "1m", "--mem", "800M", "--queue", "--project", "handover", "--", "sh", "-c", script]);
-        out.split_whitespace().next().unwrap().to_string()
+        self.submit_with(&self.dir.join("work"), &["--mem", "800M"], script)
+    }
+
+    fn submit_with(&self, cwd: &std::path::Path, extra: &[&str], script: &str) -> String {
+        let mut args = vec!["run", "--why", "handover test", "--step", "none", "--eta", "1m", "--queue", "--project", "handover"];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&["--", "sh", "-c", script]);
+        self.run_in(cwd, &args).split_whitespace().next().unwrap().to_string()
     }
 
     /// A job that runs until the file `go` is there.
@@ -108,10 +124,18 @@ impl Fx {
         self.deploy(std::fs::read(common::job_path()).unwrap());
     }
 
+    fn order(&self) -> String {
+        std::fs::read_to_string(self.dir.join("order")).unwrap_or_default()
+    }
+
     fn until(&self, what: &str, f: impl Fn() -> bool) {
+        self.until_within(Duration::from_secs(60), what, f)
+    }
+
+    fn until_within(&self, limit: Duration, what: &str, f: impl Fn() -> bool) {
         let t = Instant::now();
         while !f() {
-            assert!(t.elapsed() < Duration::from_secs(60), "timed out waiting for {what}");
+            assert!(t.elapsed() < limit, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -231,4 +255,198 @@ fn a_new_binary_that_cannot_take_over_leaves_the_waiter_waiting_with_the_cause_i
 fn a_failed_exec_leaves_the_waiter_waiting_with_the_cause_in_its_log() {
     // it answers that it can take over, then stops being executable: the exec itself fails
     assert_goes_on_with_the_old_binary("noexec", "#!/bin/sh\nchmod a-x \"$0\"\necho 1\n", "Permission denied");
+}
+
+/// A GPU job past the memory check keeps its runner: checking memory again could take it out of the GPU line.
+#[test]
+fn jobs_admitted_to_memory_and_queued_for_the_gpu_do_not_move_and_keep_their_order() {
+    let mut f = Fx::new("gpu");
+    // a stand-in GPU, in use while `gpu_busy` is there
+    let bin = f.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let busy = f.dir.join("gpu_busy");
+    std::fs::write(&busy, "").unwrap();
+    let smi = format!("#!/bin/sh\ncase \"$1\" in\n--query-compute-apps=*) if [ -e '{}' ]; then echo 1; fi ;;\n*) echo 0 ;;\nesac\n", busy.display());
+    write_exe(&bin.join("nvidia-smi"), smi, 0o755).unwrap();
+    f.env.push(("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())));
+    let work = f.dir.join("work");
+    let done = f.submit_with(&work, &["--mem", "64M"], "true");
+    f.ends_as(&done, "done");
+    let first = f.submit_with(&work, &["--mem", "64M", "--gpu", "--after", &done], "echo first >> ../order; sleep 1");
+    f.until("the first to queue for the GPU", || f.rec(&first)["state"] == "queued");
+    let second = f.submit_with(&work, &["--mem", "64M", "--gpu"], "echo second >> ../order");
+    f.until("the second to queue for the GPU", || f.rec(&second)["state"] == "queued");
+    f.holder();
+    let control = f.waiter("control");
+    let old = f.installed_inode();
+    f.deploy_job();
+    let new = f.installed_inode();
+    f.until("the memory waiter to move", || f.runs_inode(&control) == new);
+    std::thread::sleep(TWO_LOOKS);
+    for id in [&first, &second] {
+        let r = f.rec(id);
+        assert_eq!((f.runs_inode(id), r["handovers"].as_u64(), r["state"].as_str()), (old, None, Some("queued")), "{r}");
+    }
+    std::fs::remove_file(busy).unwrap();
+    f.ends_as(&first, "done");
+    f.ends_as(&second, "done");
+    assert_eq!(f.order(), "first\nsecond\n");
+}
+
+/// `job stop` from a terminal marks nothing on the record: only its signal says so. The log is made a FIFO, which holds the
+/// runner where it writes "moving", after it has decided to move and before it execs.
+#[test]
+fn a_stop_sent_between_the_check_and_the_exec_stops_the_job() {
+    let f = Fx::new("window");
+    f.holder();
+    let id = f.waiter("never");
+    let log = f.dir.join("state/logs").join(format!("{id}.log"));
+    let (aside, fifo) = (log.with_extension("aside"), log.with_extension("fifo"));
+    std::fs::rename(&log, &aside).unwrap();
+    let c = std::ffi::CString::new(log.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo: {}", std::io::Error::last_os_error());
+    f.deploy_job();
+    f.until("the move to be under way", || f.rec(&id)["handovers"] == 1);
+    std::thread::sleep(Duration::from_millis(500));
+    let mut stop = f.command(common::job_path(), &["stop", &id]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    std::fs::rename(&log, &fifo).unwrap();
+    std::fs::rename(&aside, &log).unwrap();
+    // opening to read lets the runner's open return; it writes its line and goes on
+    let line = std::fs::read_to_string(&fifo).unwrap();
+    assert!(line.contains("moving to the updated job binary"), "{line}");
+    assert!(stop.wait().unwrap().success());
+    f.ends_as(&id, "stopped");
+    assert_eq!(f.order(), "", "the command never started");
+}
+
+/// A moved runner has passed the checks of its start already: a folder or a drive that is away for a moment at the deploy
+/// must not put it back to held. A runner that moved before its first check still makes it.
+#[test]
+fn a_moved_waiter_is_not_checked_again_until_it_starts() {
+    let f = Fx::new("preflight");
+    let work = f.dir.join("work");
+    for d in ["checked", "unchecked"] {
+        std::fs::create_dir_all(work.join(d)).unwrap();
+    }
+    let holder = f.holder();
+    let checked = f.submit_with(&work.join("checked"), &["--mem", "800M"], "echo checked >> ../../order");
+    f.until("it to wait for memory", || f.rec(&checked)["mem_wait"].is_string());
+    let unchecked = f.submit_with(&work.join("unchecked"), &["--mem", "64M", "--after", &holder], "true");
+    f.until("it to wait for the holder", || f.rec(&unchecked)["after_wait"].is_string());
+    std::fs::rename(work.join("checked"), work.join("checked.away")).unwrap();
+    std::fs::rename(work.join("unchecked"), work.join("unchecked.away")).unwrap();
+    f.deploy_job();
+    let new = f.installed_inode();
+    f.until("both to move", || [&checked, &unchecked].iter().all(|id| f.rec(id)["state"] != "waiting" || f.runs_inode(id) == new));
+    std::thread::sleep(TWO_LOOKS);
+    assert_eq!(f.rec(&checked)["state"], "waiting", "{}", f.rec(&checked));
+    std::fs::rename(work.join("checked.away"), work.join("checked")).unwrap();
+    f.release();
+    f.ends_as(&checked, "done");
+    f.until("the other to be put back", || f.rec(&unchecked)["state"] != "waiting");
+    assert_eq!(f.rec(&unchecked)["state"], "held", "{}", f.rec(&unchecked));
+    assert_eq!(f.order(), "checked\n");
+}
+
+/// A stand-in that cannot take over the first time it is asked and is this `job` afterwards.
+#[test]
+fn a_new_binary_refused_once_is_asked_again_and_takes_over() {
+    let mut f = Fx::new("retry");
+    f.env.push(("JOBRS_TEST_HANDOVER_RETRY", "1".into()));
+    f.holder();
+    let id = f.waiter("retried");
+    let real = f.dir.join("install/job.real");
+    write_exe(&real, std::fs::read(common::job_path()).unwrap(), 0o755).unwrap();
+    let mark = f.dir.join("asked");
+    f.deploy(format!("#!/bin/sh\nif [ ! -e '{m}' ]; then : > '{m}'; echo not yet >&2; exit 1; fi\nexec '{r}' \"$@\"\n", m = mark.display(), r = real.display()));
+    let new = std::fs::metadata(&real).unwrap().ino();
+    f.until("the second try", || f.runs_inode(&id) == new);
+    let r = f.rec(&id);
+    assert_eq!((r["handover_failed"]["count"].as_u64(), r["handovers"].as_u64()), (Some(1), Some(1)), "{r}");
+    f.release();
+    f.ends_as(&id, "done");
+}
+
+#[test]
+fn a_new_binary_refused_twice_is_not_asked_a_third_time() {
+    let mut f = Fx::new("twice");
+    f.env.push(("JOBRS_TEST_HANDOVER_RETRY", "1".into()));
+    f.holder();
+    let id = f.waiter("kept");
+    f.deploy("#!/bin/sh\necho broken on purpose >&2\nexit 1\n");
+    f.until("two tries", || f.rec(&id)["handover_failed"]["count"] == 2);
+    std::thread::sleep(TWO_LOOKS);
+    assert_eq!(f.rec(&id)["handover_failed"]["count"], 2, "{}", f.log(&id));
+    f.release();
+    f.ends_as(&id, "done");
+}
+
+#[test]
+fn a_move_that_cannot_be_written_to_the_log_is_not_counted() {
+    let f = Fx::new("nolog");
+    f.holder();
+    let id = f.waiter("unlogged");
+    let log = f.dir.join("state/logs").join(format!("{id}.log"));
+    let aside = log.with_extension("aside");
+    std::fs::rename(&log, &aside).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    let old = f.installed_inode();
+    f.deploy_job();
+    f.until("the failure to be recorded", || f.rec(&id)["handover_failed"].is_object());
+    let r = f.rec(&id);
+    assert_eq!((r["handovers"].as_u64(), f.runs_inode(&id)), (None, old), "{r}");
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&aside, &log).unwrap();
+    f.release();
+    f.ends_as(&id, "done");
+}
+
+/// A waiter for a slot, and one that holds a slot while it waits for memory: both move and keep what they had.
+#[test]
+fn slot_waiters_move_and_keep_their_slot_and_place() {
+    let f = Fx::new("slots");
+    std::fs::write(f.dir.join("config.toml"), format!("{CONFIG}[slots.build]\ncount = 1\n")).unwrap();
+    f.holder();
+    let work = f.dir.join("work");
+    let holds = f.submit_with(&work, &["--mem", "800M", "--slot", "build"], "echo holds >> ../order; sleep 1");
+    f.until("it to wait for memory", || f.rec(&holds)["mem_wait"].is_string());
+    let queued = f.submit_with(&work, &["--mem", "64M", "--slot", "build"], "echo queued >> ../order");
+    f.until("it to wait for the slot", || f.rec(&queued)["slot_wait"].is_string());
+    let had = f.rec(&holds)["slot_held"].clone();
+    f.deploy_job();
+    let new = f.installed_inode();
+    f.until("both to move", || [&holds, &queued].iter().all(|id| f.runs_inode(id) == new));
+    std::thread::sleep(TWO_LOOKS);
+    assert_eq!(f.rec(&holds)["slot_held"], had);
+    assert!(f.rec(&queued)["slot_wait"].is_string(), "{}", f.rec(&queued));
+    f.release();
+    f.ends_as(&holds, "done");
+    f.ends_as(&queued, "done");
+    assert_eq!(f.order(), "holds\nqueued\n");
+}
+
+#[test]
+fn twenty_waiters_move_once_each_and_start_once_each_in_order() {
+    let f = Fx::new("twenty");
+    f.holder();
+    let names: Vec<String> = (1..=20).map(|n| format!("w{n:02}")).collect();
+    let ids: Vec<String> = names
+        .iter()
+        .map(|name| {
+            let id = f.submit(&format!("echo {name} >> ../order; sleep 0.2"));
+            f.until("the waiter to wait", || f.rec(&id)["mem_wait"].is_string());
+            id
+        })
+        .collect();
+    f.deploy_job();
+    let new = f.installed_inode();
+    f.until("every waiter to move", || ids.iter().all(|id| f.runs_inode(id) == new));
+    f.release();
+    // one fits at a time, and each looks every 5 s
+    f.until_within(Duration::from_secs(300), "every waiter to end", || ids.iter().all(|id| f.rec(id)["state"] == "done"));
+    assert_eq!(f.order(), names.iter().map(|n| format!("{n}\n")).collect::<String>());
+    for id in &ids {
+        assert_eq!((f.rec(id)["handovers"].as_u64(), f.log(id).matches("moving to the updated").count()), (Some(1), 1), "{}", f.log(id));
+    }
 }

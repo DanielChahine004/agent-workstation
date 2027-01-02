@@ -2113,12 +2113,28 @@ mod tests {
     }
 
     #[test]
-    fn a_gpu_job_that_queues_again_keeps_the_time_it_first_queued() {
-        // a runner that moved to an updated binary enters the GPU queue a second time
-        let f = fx("exec_gpu_requeue");
-        f.submit(A, "echo x", json!({"gpu": true, "state": "queued", "queued_at": 5.0}));
+    fn a_job_that_waits_for_disk_space_is_no_memory_waiter() {
+        // a runner that moved while it waited for memory finds the disk under its floor: younger jobs must not wait behind it
+        let (f, free) = fx_floor("exec_floor_memwait", "9G");
+        let f = std::sync::Arc::new(f);
+        f.submit(A, "echo go", json!({"state": "waiting", "mem_wait": "too little memory: x"}));
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
+        wait_until("the disk wait", || f.rec(A).str("disk_wait").is_some());
+        assert!(!f.rec(A).contains("mem_wait"), "{}", f.rec(A).to_text());
+        std::fs::write(&free, "100G").unwrap();
+        t.join().unwrap();
+        assert_eq!(f.rec(A).state(), "done");
+    }
+
+    #[test]
+    fn a_job_put_back_to_held_keeps_no_memory_wait() {
+        let f = fx("exec_held_memwait");
+        f.submit(A, "echo x", json!({"cwd": "/no/such/dir", "state": "waiting", "mem_wait": "x", "gpu_auto_wait": true}));
         run(&f.ctx(), A, &Stop::default()).unwrap();
-        assert_eq!(f.rec(A).f64("queued_at"), Some(5.0));
+        let r = f.rec(A);
+        assert_eq!(r.state(), "held");
+        assert!(!r.contains("mem_wait") && !r.contains("gpu_auto_wait"), "{}", r.to_text());
     }
 
     #[test]
