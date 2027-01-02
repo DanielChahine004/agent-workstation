@@ -78,13 +78,16 @@ mod tests {
         "migrate", "data migration", "shut down", "shutting down", "shut WSL down", "wsl --shutdown", "stop the jobs",
         "stopping all jobs", "kill the job", "--force-mem", "run it with --force-mem",
         "Merge the branch now?", "Delete the old runs?", "Force-push", "Post to upstream", "Delete them",
-        // not in the connector's tests: its pattern misses this one
-        "git push -f",
+        // command forms
+        "git push -f", "push -f origin main", "git push -fu origin x", "git push -uf origin x", "rm -rf runs", "rm -rf", "git branch -D old",
+        "git branch -d old", "git clean -fd",
     ];
     const SILENT: &[&str] = &[
         "objective", "the project objectives", "force a rerun", "brute force", "drop the idea", "dropdown", "a dropdown menu",
         "postpone", "postprocess", "post-processing", "post processing", "post-mortem", "posterior", "start it now", "emerged",
         "Shall the new session draft the objective for your project?",
+        // near misses of the command forms
+        "git push -u origin x", "git branch -a", "git clean -n", "the -fu flag", "clean the table", "branch off master", "farm -rf",
     ];
 
     #[test]
