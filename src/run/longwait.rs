@@ -3,7 +3,7 @@
 
 use super::backfill::NO_ESTIMATE;
 use super::control::clock_start;
-use crate::cli::out::wait_notes;
+use crate::cli::out::{after_note, wait_notes};
 use crate::core::record::{lane_of, JobRecord, Lane};
 use crate::core::state::State;
 use crate::core::units::fmt_dur;
@@ -18,9 +18,6 @@ const LONG_WAIT: Duration = Duration::from_secs(15 * 60);
 pub const REPORTED_KEY: &str = "long_wait_reported_at";
 /// Record key: when the runner queued the message about this job's long wait to its session.
 const TOLD_KEY: &str = "long_wait_told_at";
-
-/// Who the message to the session is from.
-const SENDER: &str = "Job manager";
 
 /// A job that has waited long and has not started.
 pub struct LongWait {
@@ -44,7 +41,8 @@ impl LongWait {
 }
 
 /// From when the job's wait counts: its submit, or the end of the last job it waits for (`--after`). None while one of those
-/// is still live: the job waits behind it by design.
+/// is still live (the job waits behind it by design), and while it follows a held job and its record does not say so yet: the
+/// runner's look-out starts before the runner has written why it waits, and a report then would give no reason.
 fn waiting_since(state: &State, j: &JobRecord) -> Result<Option<f64>> {
     let mut since = clock_start(j);
     for dep in j.after()? {
@@ -53,16 +51,20 @@ fn waiting_since(state: &State, j: &JobRecord) -> Result<Option<f64>> {
         if lane_of(d.state()).is_some() {
             return Ok(None);
         }
+        if d.state() == "held" && after_note(j).is_none() {
+            return Ok(None);
+        }
         // fallback: a held dependency has not ended; nothing runs for it, so the wait counts on
         since = d.f64("ended").map_or(since, |e| since.max(e));
     }
     Ok(Some(since))
 }
 
-/// The long wait of a job that is starting, waiting or queued; None for any other job, for one behind a live `--after` job and
-/// for a wait that is not long yet.
+/// The long wait of a job that is waiting or queued; None for any other job, for one behind a live `--after` job and for a
+/// wait that is not long yet.
 pub fn long_wait(state: &State, j: &JobRecord, now: f64) -> Result<Option<LongWait>> {
-    if lane_of(j.state()) != Some(Lane::Queued) {
+    // a job still `starting` has not been looked at by its runner: nothing says yet why it would wait
+    if lane_of(j.state()) != Some(Lane::Queued) || j.state() == "starting" {
         return Ok(None);
     }
     let Some(since) = waiting_since(state, j)? else { return Ok(None) };
@@ -123,7 +125,35 @@ fn look(state: &State, id: &str) -> Result<bool> {
     }
     let now = when::now();
     let Some(long) = long_wait(state, &rec, now)? else { return Ok(false) };
-    super::exec::queue_tell(state, &format!("wait-{id}.json"), SENDER, id, session, &long.line(&rec, &format!("`job wait {id}`")), now)?;
+    super::exec::queue_tell(state, &format!("wait-{id}.json"), id, session, &long.line(&rec, &format!("`job wait {id}`")), now)?;
     state.update_job(id, |r| r.set(TOLD_KEY, now))?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::testutil::scratch;
+    use serde_json::json;
+
+    const A: &str = "1217-110000-aa01";
+    const B: &str = "1217-110000-aa02";
+
+    /// The runner's look-out can look before the runner has written why the job waits: nothing is reported then.
+    #[test]
+    fn a_job_that_has_waited_long_is_not_told_before_its_record_says_why() {
+        let state = State::new(scratch("longwait_reason"));
+        state.ensure_dirs().unwrap();
+        let now = 1_798_880_421.0;
+        let rec = |v: serde_json::Value| JobRecord::from_value(v).unwrap();
+        let mut held = rec(json!({"id": B, "state": "held"}));
+        state.write_job(&state.lock_db().unwrap(), &mut held).unwrap();
+        let said = |job: serde_json::Value| long_wait(&state, &rec(job), now).unwrap().is_some();
+        let mut job = json!({"id": A, "state": "starting", "eta": "10m", "submitted": now - 3600.0, "after": [B]});
+        assert!(!said(job.clone()), "starting: the runner has not looked at it");
+        job["state"] = json!("waiting");
+        assert!(!said(job.clone()), "waiting behind a held job, with no reason written yet");
+        job["after_wait"] = json!("waits for a held job");
+        assert!(said(job));
+    }
 }
