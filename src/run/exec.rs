@@ -1447,12 +1447,35 @@ mod tests {
             runner.join().unwrap();
             assert_eq!(all.len(), 1, "{all:?}");
             let (v, text) = (&all[0], all[0]["text"].as_str().unwrap());
-            assert_eq!((v["from"].as_str(), v["to"].as_str(), v["state"].as_str()), (Some("job manager"), Some("sess-1"), Some("queued")));
+            assert_eq!((v["from"].as_str(), v["to"].as_str(), v["state"].as_str()), (Some("Job manager"), Some("sess-1"), Some("queued")));
             assert!(text.starts_with(&format!("{A} still waiting after 1h00m, not started. Reason: waiting [")) && text.contains("that job is held") && text.contains(&format!("`job wait {A}`")), "{text}");
             // what `job tell` itself would refuse, the server would not deliver
-            assert_eq!(crate::web::tell::refusal("job manager", text), None);
+            assert_eq!(crate::web::tell::refusal("Job manager", text), None);
         });
         assert!(f.rec(A).f64("long_wait_told_at").is_some());
+    }
+
+    #[test]
+    fn a_job_behind_a_live_after_job_tells_nobody() {
+        let f = fx("exec_long_wait_by_design");
+        f.submit(B, "true", json!({"state": "waiting"}));
+        f.submit(A, "true", json!({"session": "sess-1", "after": [B], "eta": "10m", "submitted": when::now() - 3600.0}));
+        let dir = crate::web::tell::dir(f.state.dir());
+        let requests = || std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or_default();
+        std::thread::scope(|s| {
+            let runner = s.spawn(|| run(&f.ctx(), A, &Stop::default()).unwrap());
+            std::thread::sleep(Duration::from_millis(500)); // some fifteen looks
+            let while_live = requests();
+            // the runner is released before any assert: a panic inside the scope would wait for it for ever
+            f.state.update_job(B, |r| {
+                r.set("state", "done");
+                r.set("ended", when::now());
+            })
+            .unwrap();
+            runner.join().unwrap();
+            assert_eq!((while_live, requests()), (0, 0));
+        });
+        assert!(f.rec(A).f64("long_wait_told_at").is_none());
     }
 
     #[test]
