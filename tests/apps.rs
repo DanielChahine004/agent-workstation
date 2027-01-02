@@ -521,14 +521,13 @@ fn each_allowed_extension_has_its_content_type() {
 
 #[test]
 fn a_bad_file_entry_is_an_error_tile_that_says_why_and_is_not_served() {
-    let cases: [(&str, &str, &str); 9] = [
-        ("missing", r#""file": "@DIR@/gone.html", "offline": true"#, "cannot read"),
+    let cases: [(&str, &str, &str); 8] = [
+        ("missing", r#""file": "@DIR@/gone.html", "offline": true"#, "file not found: gone.html"),
         ("folder", r#""file": "@DIR@/folder.html", "offline": true"#, "is a directory"),
         ("special", r#""file": "@DIR@/null.html", "offline": true"#, "not a regular file"),
         ("big", r#""file": "@DIR@/big.html", "offline": true"#, "over 20 MB"),
         ("kind", r#""file": "@DIR@/tool.exe", "offline": true"#, "html, pdf, png, jpg, svg, txt"),
         ("relative", r#""file": "guide.html", "offline": true"#, "not an absolute path"),
-        ("unsaid", r#""file": "@DIR@/guide.html""#, "offline"),
         ("both", r#""file": "@DIR@/guide.html", "offline": true, "url": "https://example.org/""#, "url"),
         ("nofile", r#""offline": true, "url": "https://example.org/""#, "file"),
     ];
@@ -544,6 +543,56 @@ fn a_bad_file_entry_is_an_error_tile_that_says_why_and_is_not_served() {
         let t = fx.tile(n);
         assert!(t["error"].as_str().is_some_and(|e| e.contains(why)), "{n}: {t}");
         let (code, _, body) = fx.get(&format!("/app-file/{n}"));
-        assert!(code == 422 && body.contains(why), "{n}: {code} {body}");
+        // a file that is gone has its own status: the phone then opens its copy
+        assert!(code == if n == "missing" { 410 } else { 422 } && body.contains(why), "{n}: {code} {body}");
     }
+}
+
+#[test]
+fn a_file_entry_without_offline_is_served_and_not_kept() {
+    let fx = file_apps("filedefault", r#"{"name": "Field guide", "file": "@DIR@/guide.html"}"#, |d| std::fs::write(d.join("guide.html"), GUIDE).unwrap());
+    let t = fx.tile("field-guide");
+    assert!(t.get("error").is_none(), "offline may be left out: {t}");
+    assert_eq!(t["offline"], Value::Bool(false), "{t}");
+    let (code, h, _) = fx.get("/app-file/field-guide");
+    assert_eq!((code, header(&h, "X-Offline-File")), (200, None));
+}
+
+#[test]
+fn an_html_file_that_holds_a_script_is_marked_as_run_without_it() {
+    // name, extension, content, whether a script or an inline handler is in it
+    let cases: [(&str, &str, &str, bool); 7] = [
+        ("tag", "html", "<!doctype html><SCRIPT>go()</SCRIPT>", true),
+        ("handler", "html", r#"<button class="a>b" onclick="go()">Go</button>"#, true),
+        ("unquoted", "html", "<body onload=go()>", true),
+        ("plain", "html", "<!doctype html><p>Turn on=off, then click online.</p>", false),
+        ("value", "html", r#"<a href="x?onsale=1" title="the onclick= attribute">x</a>"#, false),
+        ("comment", "html", "<!-- <script>go()</script> --><p>x</p>", false),
+        ("text", "txt", "<script>go()</script>", false),
+    ];
+    let entries: Vec<String> = cases.iter().map(|(n, x, _, _)| format!(r#"{{"name": "{n}", "file": "@DIR@/{n}.{x}", "offline": true}}"#)).collect();
+    let fx = file_apps("filescripts", &entries.join(","), |d| cases.iter().for_each(|(n, x, body, _)| std::fs::write(d.join(format!("{n}.{x}")), body).unwrap()));
+    for (n, _, _, scripted) in cases {
+        let t = fx.tile(n);
+        assert_eq!(t.get("scripts_off") == Some(&Value::Bool(true)), scripted, "{n}: {t}");
+    }
+}
+
+#[test]
+fn a_refused_file_entry_puts_the_cause_first() {
+    let fx = file_apps(
+        "filecause",
+        r#"{"name": "typo", "file": "@DIR@/guide.html", "ofline": true}, {"name": "nofile", "offline": true}, {"name": "gone", "file": "@DIR@/gone.html", "offline": true}"#,
+        |d| std::fs::write(d.join("guide.html"), GUIDE).unwrap(),
+    );
+    for (n, want) in [("typo", "unknown field ofline"), ("nofile", "missing field file"), ("gone", "file not found: gone.html")] {
+        assert_eq!(fx.tile(n)["error"], Value::from(want), "{n}");
+    }
+}
+
+#[test]
+fn only_a_file_that_is_gone_is_marked_missing() {
+    let fx = file_apps("filegone", r#"{"name": "gone", "file": "@DIR@/gone.html", "offline": true}, {"name": "kind", "file": "@DIR@/tool.exe", "offline": true}"#, |d| std::fs::write(d.join("tool.exe"), "x").unwrap());
+    assert_eq!(fx.tile("gone")["missing"], Value::Bool(true));
+    assert!(fx.tile("kind").get("missing").is_none(), "a refused file is there");
 }
