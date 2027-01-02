@@ -76,7 +76,7 @@ fn half_of_22_job_threads_is_11_cores() {
 #[test]
 fn only_a_queued_job_of_more_than_10_threads_on_this_machine_is_held_to_it() {
     let asks = |extra: Value| {
-        let mut v = json!({"id": "a", "session": "s", "queue": true, "threads": 20});
+        let mut v = json!({"id": "a", "state": "starting", "session": "s", "queue": true, "threads": 20});
         for (k, x) in extra.as_object().unwrap() {
             v[k] = x.clone();
         }
