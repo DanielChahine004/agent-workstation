@@ -287,3 +287,36 @@ fn a_reported_long_wait_does_not_hide_the_first_stall() {
     assert_eq!(code, Some(97), "{out}");
     assert!(out.contains("May be stuck"), "{out}");
 }
+
+/// A job waiting by design behind job `dep`, submitted `waited` seconds ago.
+fn behind(fx: &Fx, id: &str, waited: f64, dep: &str) {
+    waiting(fx, id, waited, "", json!({"eta": "10m", "after": [dep], "after_wait": format!("waits for {dep}")}));
+}
+
+#[test]
+fn a_job_behind_a_live_after_job_is_not_reported() {
+    let fx = Fx::new("livedep");
+    fx.running(B, 30.0, json!({"eta": "1h"}));
+    waiting(&fx, C, 30.0, NO_MEM, json!({}));
+    behind(&fx, A, 7440.0, B);
+    let mut running = fx.wait(&[A]);
+    assert!(running.still_waiting(), "the job it waits for is running");
+    // the same behind a job that still waits itself
+    behind(&fx, A, 7440.0, C);
+    assert!(running.still_waiting(), "the job it waits for is waiting");
+}
+
+#[test]
+fn the_long_wait_clock_starts_when_the_after_job_ends() {
+    let fx = Fx::new("enddep");
+    let ended = |ago: f64| json!({"state": "done", "exit": 0, "ended": now() - ago});
+    fx.running(B, 8000.0, ended(100.0));
+    behind(&fx, A, 7440.0, B);
+    let mut w = fx.wait(&[A]);
+    assert!(w.still_waiting(), "the dependency ended 100 s ago");
+    fx.running(B, 8000.0, ended(1000.0));
+    let (code, out, _) = w.end();
+    assert_eq!(code, Some(97), "{out}");
+    // 1000 s since the dependency ended, and what the test takes: not the 2 h since the submit
+    assert!(out.starts_with(&format!("{A} still waiting after 16m")), "{out}");
+}
