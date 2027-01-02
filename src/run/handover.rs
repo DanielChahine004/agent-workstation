@@ -4,7 +4,8 @@
 //! so without this the jobs already waiting go on under the old rules until they start. At the top of each turn of a wait the
 //! runner compares the installed file with the one it runs; when they differ it execs the new one: same pid, arguments and
 //! environment. Everything it then needs is on the job's record, its place in line included (`launched`, `slot_queued_at`,
-//! `queued_at`), and it holds no lock but the record lock, which the exec closes.
+//! `queued_at`), and it holds no lock but the record lock, which the exec closes. A job admitted to memory, one queued for the
+//! GPU included, keeps its runner: the successor would check its memory again and could take it out of line.
 //!
 //! Before that, the new file is asked whether it can take the job over (`job _handover ID`): an older binary (a rollback) does
 //! not know the question, and would leave the stop signals blocked.
@@ -19,15 +20,20 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What `job _handover ID` prints: how a runner hands a waiting job to another binary. Raise it when the successor needs
 /// something a predecessor does not leave, and accept the older ones it can still take over.
 pub const PROTOCOL: &str = "1";
 /// Record key: how often the job's runner moved to an updated binary.
 pub const COUNT_KEY: &str = "handovers";
+/// Record key, left by a runner that moved after the start checks (`preflight`) had passed: the successor takes it off and
+/// does not repeat them before the waits, where a folder or drive away for a moment would put the job back to held.
+pub const CHECKED_KEY: &str = "handover_checked";
 /// Record key: `{"count": moves that failed, "why": the last cause}`.
 pub const FAILED_KEY: &str = "handover_failed";
+/// A file that did not take over is asked once more after this long (a loaded machine may not answer in time), then no more.
+pub const RETRY_AFTER: Duration = Duration::from_secs(600);
 /// How long the new binary has to answer.
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 
@@ -35,17 +41,32 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileId(u64, u64);
 
+/// An installed file that did not take over.
+#[derive(Debug, Clone, Copy)]
+struct Refused {
+    file: FileId,
+    at: Instant,
+    times: u32,
+}
+
 /// The runner's watch of the installed binary.
 #[derive(Debug)]
 pub struct Handover {
     installed: PathBuf,
-    /// The installed file that did not take over: not tried again until another replaces it.
-    refused: Cell<Option<FileId>>,
+    retry_after: Duration,
+    refused: Cell<Option<Refused>>,
+    /// The start checks have passed, in this runner or the one it took over from.
+    checked: Cell<bool>,
 }
 
 impl Handover {
-    pub fn new(installed: PathBuf) -> Handover {
-        Handover { installed, refused: Cell::new(None) }
+    pub fn new(installed: PathBuf, retry_after: Duration) -> Handover {
+        Handover { installed, retry_after, refused: Cell::new(None), checked: Cell::new(false) }
+    }
+
+    /// The start checks have passed: a successor need not repeat them before the waits.
+    pub fn checks_passed(&self) {
+        self.checked.set(true);
     }
 
     /// Call only at the top of a turn of a wait, with no lock held and the command not started. Returns only when the runner
@@ -67,11 +88,13 @@ impl Handover {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Error::Other(format!("the job binary {} was removed", self.installed.display()))),
             Err(e) => return Err(Error::io("read", &self.installed, e)),
         };
-        if self.refused.get() == Some(file) || !may_move(&state.read_job(id)?) {
+        let refused = self.refused.get().filter(|r| r.file == file);
+        if refused.is_some_and(|r| r.times > 1 || r.at.elapsed() < self.retry_after) || !may_move(&state.read_job(id)?) {
             return Ok(());
         }
         if let Err(why) = self.move_to_installed(state, id, stopping) {
-            self.refused.set(Some(file));
+            // fallback: none before: the first refusal of this file
+            self.refused.set(Some(Refused { file, at: Instant::now(), times: refused.map_or(0, |r| r.times) + 1 }));
             self.record_failure(state, id, &why.to_string())?;
         }
         Ok(())
@@ -89,23 +112,28 @@ impl Handover {
         }
         // held across the exec, which closes it: no pause or other change of the record comes between the check and the move
         let g = state.lock_db()?;
+        // a stop signals only, and may mark nothing: blocked before the check, one that arrives from here on stays pending for
+        // the successor (which listens before it opens the mask), and an earlier one has raised its flag
+        let _held = HeldStopSignals::hold()?;
         let mut rec = state.read_job(id)?;
-        // `job stop` marks the record before it signals, so a stop under way is seen here or waits for the lock
-        if stopping() || rec.contains("stopped_by") || !may_move(&rec) {
+        if stopping() || !may_move(&rec) {
             return Ok(());
         }
-        let before = rec.clone();
+        let mut before = rec.clone();
         // fallback: a job that never moved has moved 0 times
         rec.set(COUNT_KEY, rec.i64(COUNT_KEY).unwrap_or(0) + 1);
+        if self.checked.get() {
+            rec.set(CHECKED_KEY, true);
+        }
         state.write_job(&g, &mut rec)?;
-        super::exec::append_log(state, id, "moving to the updated job binary; it keeps its place in line")?;
-        fallback::flush();
-        // a stop that arrives from here on stays pending until the new runner listens for it
-        hold_stop_signals(true)?;
-        let failed = exec(&self.installed);
-        hold_stop_signals(false)?;
-        let mut back = before;
-        state.write_job(&g, &mut back)?;
+        let failed = match super::exec::append_log(state, id, "moving to the updated job binary; it keeps its place in line") {
+            Ok(()) => {
+                fallback::flush();
+                exec(&self.installed)
+            }
+            Err(e) => e,
+        };
+        state.write_job(&g, &mut before)?;
         Err(failed)
     }
 
@@ -115,20 +143,14 @@ impl Handover {
             let count = r.get(FAILED_KEY).and_then(|f| f["count"].as_u64()).unwrap_or(0) + 1;
             r.set(FAILED_KEY, serde_json::json!({"count": count, "why": why}));
         })?;
-        super::exec::append_log(state, id, &format!("could not move to the updated job binary, so it waits on with the one it started with: {why}"))?;
         fallback::used("runner handover", format!("{id}: {why}"), "the binary this runner started with");
-        Ok(())
+        super::exec::append_log(state, id, &format!("could not move to the updated job binary, so it waits on with the one it started with: {why}"))
     }
 }
 
-/// A job that waits and holds nothing only this process knows of. A job let past the memory wait moves only once it is queued
-/// for the GPU, where it reserves nothing; a paused one keeps its runner.
+/// A job that waits and was not yet admitted to memory. A paused one keeps its runner.
 fn may_move(rec: &JobRecord) -> bool {
-    match rec.state() {
-        "queued" => true,
-        "starting" | "waiting" => !rec.contains("mem_admitted"),
-        _ => false,
-    }
+    matches!(rec.state(), "starting" | "waiting") && !rec.contains("mem_admitted")
 }
 
 /// Replace this process by `path`, with the same arguments and environment. Returns only the cause when it cannot.
@@ -150,15 +172,39 @@ fn exec(path: &Path) -> Error {
     Error::io("exec", path, std::io::Error::last_os_error())
 }
 
-/// Block (`true`) or unblock SIGTERM and SIGINT for the calling thread. A blocked signal stays pending across an exec.
-pub fn hold_stop_signals(hold: bool) -> Result<()> {
+/// SIGTERM and SIGINT blocked for the calling thread until this is dropped. A blocked signal stays pending across an exec.
+#[must_use]
+pub struct HeldStopSignals(());
+
+impl HeldStopSignals {
+    pub fn hold() -> Result<HeldStopSignals> {
+        mask_stop_signals(libc::SIG_BLOCK)?;
+        Ok(HeldStopSignals(()))
+    }
+
+    /// Unblock, also what the predecessor of an exec left blocked.
+    pub fn release(self) -> Result<()> {
+        std::mem::forget(self);
+        mask_stop_signals(libc::SIG_UNBLOCK)
+    }
+}
+
+impl Drop for HeldStopSignals {
+    fn drop(&mut self) {
+        if let Err(e) = mask_stop_signals(libc::SIG_UNBLOCK) {
+            eprintln!("job: a stop may not reach this runner: {e}");
+        }
+    }
+}
+
+fn mask_stop_signals(how: libc::c_int) -> Result<()> {
     // SAFETY: the set is initialised by `sigemptyset` before use; the calls read and write only it and this thread's mask.
     let rc = unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
         libc::sigaddset(&mut set, libc::SIGTERM);
         libc::sigaddset(&mut set, libc::SIGINT);
-        libc::pthread_sigmask(if hold { libc::SIG_BLOCK } else { libc::SIG_UNBLOCK }, &set, std::ptr::null_mut())
+        libc::pthread_sigmask(how, &set, std::ptr::null_mut())
     };
     if rc != 0 {
         return Err(Error::Other(format!("cannot change the signal mask: {}", std::io::Error::from_raw_os_error(rc))));
