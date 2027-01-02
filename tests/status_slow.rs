@@ -216,7 +216,16 @@ fn quiet_polls_leave_the_slow_parts_out_and_a_real_change_sends_them() {
     ];
     for (key, part, change) in changes {
         change(&s.dir);
-        let v = resent(&s, &full, key);
+        // the first answer that carries the slow parts can still be the one the change before this one caused (seen on a
+        // macOS runner, 3 Jan 2027): look until this change's own value has come
+        let mut v = resent(&s, &full, key);
+        for _ in 0..20 {
+            if v.pointer(part) != full.pointer(part) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            v = resent(&s, &full, key);
+        }
         assert_eq!(sent(&v).len(), v["slow_keys"].as_array().unwrap().len(), "all the slow parts together: {key}");
         assert_ne!(v.pointer(part), full.pointer(part), "{key}");
         std::thread::sleep(GAP);
