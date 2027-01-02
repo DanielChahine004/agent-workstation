@@ -1,5 +1,6 @@
 //! `job tell NAME [--also NAME]... TEXT`: queues a message for the dashboard (`web::tell`) and waits for its outcome. The sender is
-//! `JOB_BY` if set, else the name `job run --by` would default to; no option names another. Earlier messages of this sender that
+//! `JOB_BY` if set, else the name `job run --by` would default to, whose `session-` form the
+//! dashboard signs with the session's title; no option names another. Earlier messages of this sender that
 //! failed unheard are reported first.
 
 use super::args::Parsed;

@@ -1,6 +1,6 @@
 //! `job tell`: one request file per message in `state/tell/<id>.json`, `{"id","t","from","to","text","state"}`
-//! with `state` queued -> sending -> sent | failed (`why`). A sender (`cli::tell`, a local agent's `SendMessage`) writes it with
-//! [`queue`] and reads its fate with [`outcome`]; a thread of the dashboard
+//! with `state` queued -> sending -> sent | failed (`why`), and `signed` ([`signature`]) once delivery starts. A sender
+//! (`cli::tell`, a local agent's `SendMessage`) writes it with [`queue`] and reads its fate with [`outcome`]; a thread of the dashboard
 //! claims it, finds the open session `to` names, and delivers: a local-model session through its inbox (`agents::provider`), a
 //! Claude session through one guarded delivery run (`nudge::send_tell`). Finished requests are removed after 7 days, queued ones
 //! expire after 30 minutes. The limits are checked twice by one rule ([`Seen`]): by [`queue_all`], so the sender is refused at
@@ -277,6 +277,24 @@ fn resolve<'a>(agents: &'a [Value], to: &str) -> Result<Session<'a>, String> {
     }
 }
 
+/// The name the receiver reads for `from`. A Claude session with no `JOB_BY` sends under `session-<8 hex>`: it is signed with
+/// the title the status shows for it, by the rule that finds a recipient. The id form stays when that rule finds no single
+/// session (not listed, or its title is shared, so a reply by title would be refused) or the title is no allowed sender name.
+fn signature(agents: &[Value], from: &str, text: &str) -> String {
+    if !from.starts_with("session-") {
+        return from.to_string();
+    }
+    let why = match resolve(agents, from) {
+        Ok(s) => match refusal(s.name, text) {
+            None => return s.name.to_string(),
+            Some(why) => why,
+        },
+        Err(why) => why,
+    };
+    eprintln!("job serve: tell: the message of {from} keeps that signature: {why}"); // fallback: the id form, which a reply still finds
+    from.to_string()
+}
+
 /// A tell that counts against the limits: one the dashboard claimed inside the rate window, or one still queued.
 struct Seen {
     from: String,
@@ -442,14 +460,17 @@ pub fn pass(app: &Arc<App>, now: f64) -> Result<(), String> {
         seen.push(this);
         rec["title"] = json!(s.name);
         rec["sid"] = json!(s.id);
+        // `from` stays the sender's identity for the limits and `unheard`, which the CLI keys on before any title is known
+        let signed = signature(&agents, &from, &text);
+        rec["signed"] = json!(signed);
         if provider::is_local(&home, s.id) {
-            let failure = provider::deliver(&home, s.id, &from, provider::Inbox::Tell, &text, now).err().map(|e| e.to_string());
+            let failure = provider::deliver(&home, s.id, &signed, provider::Inbox::Tell, &text, now).err().map(|e| e.to_string());
             finish(&path, &mut rec, failure, now)?;
         } else if s.name.contains('|') {
             finish(&path, &mut rec, Some("its title has a | sign, which the delivery cannot carry".into()), now)?;
         } else {
             save(&path, &rec)?;
-            nudge::send_tell(app, s.name, s.side, provider::from_agent(&from, &nudge::normalise(&text)), Box::new(move |_, failed| {
+            nudge::send_tell(app, s.name, s.side, provider::from_agent(&signed, &nudge::normalise(&text)), Box::new(move |_, failed| {
                 // fallback: a failed entry with no reason text still reads as failed
                 let failure = failed.first().map(|f| f["why"].as_str().unwrap_or("not delivered").to_string());
                 if let Err(e) = finish(&path, &mut rec, failure, when::now()) {
