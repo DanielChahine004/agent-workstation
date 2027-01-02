@@ -106,6 +106,8 @@ struct Fx {
     ids: Vec<String>,
     /// Variables set on every command of this fixture, over the common ones.
     env: Vec<(&'static str, String)>,
+    /// The `job` the commands run: the built one, or a copy a test replaces as an update does.
+    program: PathBuf,
     _dir: common::Tmp,
     _shared: std::sync::Arc<common::Tmp>,
 }
@@ -154,11 +156,11 @@ impl Fx {
         let cfg = dir.join("machines.toml");
         // the waits of an environment's install, short for the tests
         std::fs::write(&cfg, format!("[node1]\nssh = \"{alias}\"\nroot = \"~/w\"\nenv = {{ JOB_ENV_BEAT = \"1\", JOB_ENV_POLL = \"1\", JOB_ENV_STALE = \"4\" }}\n")).unwrap();
-        Fx { state, repo, remote, out, bin, cfg, pushed, ids: vec![], env: vec![], _dir: dir, _shared: shared }
+        Fx { state, repo, remote, out, bin, cfg, pushed, ids: vec![], env: vec![], program: common::job_path().into(), _dir: dir, _shared: shared }
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
-        let mut c = common::job(self.state.parent().unwrap());
+        let mut c = common::isolated(self.program.to_str().unwrap(), self.state.parent().unwrap());
         c.args(args)
             .current_dir(&self.repo)
             .env("PATH", format!("{}:{}", self.bin.display(), std::env::var("PATH").unwrap()))
@@ -1688,4 +1690,42 @@ fn the_last_attempt_inside_the_window_is_not_cut_short() {
     fx.wait_state(&id, "running");
     fx.touch("go");
     fx.wait_state(&id, "done");
+}
+
+/// A runner that waits in a machine's queue moves to an updated binary and keeps its place there.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_waiter_in_a_machines_queue_moves_to_an_updated_binary_and_keeps_its_place() {
+    use std::os::unix::fs::MetadataExt;
+    let mut fx = Fx::new("onmove");
+    let installed = fx.state.parent().unwrap().join("installed/job");
+    std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    job::core::exe::write_exe(&installed, std::fs::read(common::job_path()).unwrap(), 0o755).unwrap();
+    fx.program = installed.clone();
+    std::fs::create_dir_all(&fx.out).unwrap();
+    let (gate, order) = (fx.out.join("a_may_end"), fx.out.join("order"));
+    let (o, a) = fx.run(&["--on", "node1"], &[&format!("while [ ! -e {} ]; do sleep 0.1; done", gate.display())]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    fx.wait_state(&a, "running");
+    let (_, b) = fx.run(&["--on", "node1"], &[&format!("echo b >> {}", order.display())]);
+    let joined = fx.wait_state(&b, "waiting");
+    let (_, c) = fx.run(&["--on", "node1"], &[&format!("echo c >> {}", order.display())]);
+    fx.wait_state(&c, "waiting");
+    let new = installed.with_file_name("job.new");
+    job::core::exe::write_exe(&new, std::fs::read(common::job_path()).unwrap(), 0o755).unwrap();
+    std::fs::rename(new, &installed).unwrap();
+    let inode = std::fs::metadata(&installed).unwrap().ino();
+    for id in [&b, &c] {
+        let t = std::time::Instant::now();
+        while std::fs::metadata(format!("/proc/{}/exe", fx.show(id)["unit_pid"])).unwrap().ino() != inode {
+            assert!(t.elapsed().as_secs() < 60, "{id} did not move: {}", fx.show(id));
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+    let moved = fx.show(&b);
+    assert_eq!((moved["state"].as_str(), moved["handovers"].as_u64(), &moved["queued_at"]), (Some("waiting"), Some(1), &joined["queued_at"]), "{moved}");
+    std::fs::write(&gate, "").unwrap();
+    fx.wait_state(&b, "done");
+    fx.wait_state(&c, "done");
+    assert_eq!(std::fs::read_to_string(&order).unwrap(), "b\nc\n");
 }
