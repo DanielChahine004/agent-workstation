@@ -93,7 +93,10 @@ pub fn decide(me: &JobRecord, jobs: &[JobRecord], slots: &Slots) -> Result<Turn>
                 taken.extend(of_name);
                 holders.push(label(j));
             } else if matches!(j.state(), "starting" | "waiting") && held(j)?.is_empty() && asked(j)?.contains(&name) {
-                // a paused waiter keeps its place but holds no one back
+                // a waiter that is paused or waits for disk space keeps its place but holds no one back
+                if j.contains("disk_wait") {
+                    continue;
+                }
                 if let (Some(at), id) = place(j) {
                     if at.total_cmp(&my_at).then(id.cmp(&my_id)).is_lt() {
                         ahead.push(label(j));

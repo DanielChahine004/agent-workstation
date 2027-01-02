@@ -13,12 +13,14 @@
 //! Before that, the new file is asked whether it can take the job over (`job _handover ID`): an older binary (a rollback) does
 //! not know the question, and would leave the stop signals blocked.
 
-use super::proc;
+use super::{proc, slots};
 use crate::core::config::Config;
 use crate::core::record::JobRecord;
 use crate::core::state::State;
+use crate::push::notify::dur_words;
 use crate::core::{fallback, Error, Result};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::ffi::CString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
@@ -101,13 +103,15 @@ pub struct Handover {
     watched: PathBuf,
     retry_after: Duration,
     refused: Cell<Option<Refused>>,
+    /// The causes already said of a look that could not be made.
+    unread: RefCell<HashSet<String>>,
     /// The start checks have passed, in this runner or the one it took over from.
     checked: Cell<bool>,
 }
 
 impl Handover {
     pub fn new(watched: PathBuf, retry_after: Duration) -> Handover {
-        Handover { watched, retry_after, refused: Cell::new(None), checked: Cell::new(false) }
+        Handover { watched, retry_after, refused: Cell::new(None), unread: Default::default(), checked: Cell::new(false) }
     }
 
     /// The start checks have passed: a successor need not repeat them before the waits.
@@ -119,8 +123,13 @@ impl Handover {
     /// stays: nothing was replaced, the job may not move now, or the move failed (written to the job's log and record, and
     /// counted; the wait goes on with this binary).
     pub fn look(&self, state: &State, id: &str, stopping: &dyn Fn() -> bool) {
-        if let Err(e) = self.try_move(state, id, stopping) {
-            fallback::used_once(id, "runner handover check", e, "the binary this runner started with");
+        let Err(e) = self.try_move(state, id, stopping) else { return };
+        let why = e.to_string();
+        // it looks again every turn, so each cause is said once
+        if self.unread.borrow_mut().insert(why.clone()) {
+            if let Err(e) = self.record_failure(state, id, &why, "") {
+                fallback::used_once(id, "runner handover record", format!("{why}; and it could not be recorded: {e}"), "the binary this runner started with");
+            }
         }
     }
 
@@ -142,8 +151,10 @@ impl Handover {
         }
         if let Err(why) = self.ask_and_move(state, id, &target, file, stopping) {
             // fallback: none before: the first refusal of this file
-            self.refused.set(Some(Refused { file, at: Instant::now(), times: refused.map_or(0, |r| r.times) + 1 }));
-            self.record_failure(state, id, &why.to_string())?;
+            let times = refused.map_or(0, |r| r.times) + 1;
+            self.refused.set(Some(Refused { file, at: Instant::now(), times }));
+            let next = if times > 1 { " (final for this file)".to_string() } else { format!(" (tries again in {})", dur_words(self.retry_after.as_secs_f64())) };
+            self.record_failure(state, id, &why.to_string(), &next)?;
         }
         Ok(())
     }
@@ -191,14 +202,16 @@ impl Handover {
         }
     }
 
-    fn record_failure(&self, state: &State, id: &str, why: &str) -> Result<()> {
-        state.update_job(id, |r| {
+    /// Count the failure on the record and say it in the job's log, each also when the other cannot be written. `next`: what follows.
+    fn record_failure(&self, state: &State, id: &str, why: &str, next: &str) -> Result<()> {
+        let recorded = state.update_job(id, |r| {
             // fallback: the first failure starts the count
             let count = r.get(FAILED_KEY).and_then(|f| f["count"].as_u64()).unwrap_or(0) + 1;
             r.set(FAILED_KEY, serde_json::json!({"count": count, "why": why}));
-        })?;
+        });
         fallback::used("runner handover", format!("{id}: {why}"), "the binary this runner started with");
-        super::exec::append_log(state, id, &format!("could not move to the updated job binary, so it waits on with the one it started with: {why}"))
+        let said = super::exec::append_log(state, id, &format!("could not move to the updated job binary, so it waits on with the one it started with: {why}{next}"));
+        recorded.map(|_| ()).and(said)
     }
 }
 
@@ -291,9 +304,18 @@ fn change_mask(how: libc::c_int, set: &libc::sigset_t) -> Result<libc::sigset_t>
 }
 
 /// `job _handover ID`: can this binary take over the waiting job? It reads what its runner would read and prints [`PROTOCOL`].
+/// A slot the job asks for or holds that the config no longer has is refused: a successor would put the job back to held, or
+/// fail it at its start, while this runner still has the config it started with.
 pub fn answer(id: &str) -> Result<()> {
-    let state = Config::load()?.state();
-    state.read_job(id)?;
+    let cfg = Config::load()?;
+    let state = cfg.state();
+    let rec = state.read_job(id)?;
+    if let Some(name) = slots::asked(&rec)?.iter().find(|n| !cfg.slots.contains_key(n)) {
+        return Err(Error::Config(slots::unknown(name.as_str(), &cfg.slots)));
+    }
+    if let Some(c) = slots::held(&rec)?.iter().find(|c| cfg.slots.get(&c.name).is_none_or(|d| c.index.0 >= d.count)) {
+        return Err(Error::Config(format!("the job holds {} slot number {}, which the config no longer has", c.name, c.index.0)));
+    }
     state.read_env(id)?;
     let (has, reads) = (crate::core::versions::state_format(state.dir()).map_err(|e| Error::Other(e.to_string()))?, crate::core::versions::STATE_FORMAT);
     if has > reads {
