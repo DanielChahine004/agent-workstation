@@ -186,10 +186,10 @@ mod tests {
     #[test]
     fn only_a_job_that_waits_and_has_not_started_may_move() {
         let may = |s: &str| may_move(&JobRecord::parse(s).unwrap());
-        for s in [r#"{"id":"a","state":"starting"}"#, r#"{"id":"a","state":"waiting"}"#, r#"{"id":"a","state":"queued","mem_admitted":1.0}"#] {
+        for s in [r#"{"id":"a","state":"starting"}"#, r#"{"id":"a","state":"waiting"}"#] {
             assert!(may(s), "{s}");
         }
-        for s in [r#"{"id":"a","state":"running"}"#, r#"{"id":"a","state":"paused"}"#, r#"{"id":"a","state":"done"}"#, r#"{"id":"a","state":"stopped"}"#, r#"{"id":"a","state":"waiting","mem_admitted":1.0}"#] {
+        for s in [r#"{"id":"a","state":"running"}"#, r#"{"id":"a","state":"paused"}"#, r#"{"id":"a","state":"done"}"#, r#"{"id":"a","state":"stopped"}"#, r#"{"id":"a","state":"waiting","mem_admitted":1.0}"#, r#"{"id":"a","state":"queued"}"#, r#"{"id":"a","state":"queued","mem_admitted":1.0}"#] {
             assert!(!may(s), "{s}");
         }
     }
