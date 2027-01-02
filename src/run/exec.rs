@@ -1428,9 +1428,13 @@ mod tests {
         };
         std::thread::scope(|s| {
             let runner = s.spawn(|| run(&f.ctx(), A, &Stop::default()).unwrap());
-            wait_until("the request", || !requests().is_empty());
+            let t = Instant::now();
+            while requests().is_empty() && t.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             std::thread::sleep(Duration::from_millis(300)); // ten looks: no second request
             let all = requests();
+            // the runner is released before any assert: a panic inside the scope would wait for it for ever
             f.state.update_job(B, |r| r.set("state", "done")).unwrap();
             runner.join().unwrap();
             assert_eq!(all.len(), 1, "{all:?}");
