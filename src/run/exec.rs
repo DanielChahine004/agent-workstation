@@ -238,7 +238,7 @@ fn setup_and_run(cfg: &Config, state: &State, id: &str, stop: &Stop) -> Result<(
         }
     };
     let home = std::env::var("HOME").map(std::path::PathBuf::from).map_err(|_| Error::Config("HOME is not set".into()))?;
-    let handover = Handover::new(exe, cfg.handover_retry);
+    let handover = Handover::new(handover::watched_path(cfg, &home, exe), cfg.handover_retry);
     let ctx = Ctx { state, cfg, be: &*be, probe: &*probe, timing: Timing::default(), home: &home, handover: Some(&handover) };
     run(&ctx, id, stop)
 }
