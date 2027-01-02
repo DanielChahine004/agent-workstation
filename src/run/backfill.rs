@@ -397,6 +397,34 @@ mod tests {
 
     const HELD: &[(&str, u64)] = &[("a", G), ("b", G + G / 8)];
 
+    /// `case` and an `--on` job past its eta that holds 8 MB here, as on 2 Jan 2027 20:45.
+    fn overdue_cluster_job() -> Vec<JobRecord> {
+        let mut jobs = case();
+        jobs.push(job(json!({"id": "gate", "name": "gate", "state": "running", "started": NOW - 3600.0, "eta": "30m", "cgroup": "gate",
+                             "on": "node1", "mem_reserve": 100 << 20, "held_peak": 8 << 20})));
+        jobs
+    }
+
+    const GATE_HELD: &[(&str, u64)] = &[("a", G), ("b", G + G / 8), ("gate", 8 << 20)];
+
+    #[test]
+    fn an_overdue_job_on_another_machine_leaves_the_heads_start_estimated() {
+        let mut jobs = overdue_cluster_job();
+        let w = line(verdict("h", &jobs, GATE_HELD));
+        assert!(w.ends_with("; expected to start in 1 h 44 min, when a, b end"), "{w}");
+        // longer than a job may be to pass a head with no estimate
+        jobs.push(waiting("j", 4, "30m", 2));
+        assert_eq!(passed(verdict("j", &jobs, GATE_HELD)), "h");
+    }
+
+    #[test]
+    fn the_same_overdue_job_on_this_machine_leaves_no_estimate() {
+        let mut jobs = overdue_cluster_job();
+        jobs[3].remove("on");
+        let w = line(verdict("h", &jobs, GATE_HELD));
+        assert!(w.ends_with("; start cannot be estimated: gate is past its eta"), "{w}");
+    }
+
     /// `a` ends in 1 h - 1000 s, `b` in 2 h - 1000 s (103.3 min); `h` needs both.
     fn case() -> Vec<JobRecord> {
         vec![running("a", "1h"), running("b", "2h"), waiting("h", 11, "1h", 1)]
