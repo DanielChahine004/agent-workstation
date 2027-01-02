@@ -129,13 +129,15 @@ pub fn after_note(j: &JobRecord) -> Option<&str> {
     j.str("after_wait").filter(|w| !w.is_empty() && j.is_live())
 }
 
-/// What `job ls` puts beside a job that waits for a slot, or that is marked idle.
+/// What `job ls` puts beside a job that waits for its session's cores or for a slot, or that is marked idle.
 pub fn queue_notes(j: &JobRecord, now: f64) -> String {
     // fallback: a job that waits for no slot has no note
     let slot = j.str("slot_wait").filter(|w| !w.is_empty() && j.is_live()).map(|w| format!("[waiting: {w}] ")).unwrap_or_default();
+    // fallback: a job that waits for no cores has no note
+    let cores = j.str(crate::run::owncpu::WAIT_KEY).filter(|w| !w.is_empty() && j.is_live()).map(|w| format!("[waiting: {w}] ")).unwrap_or_default();
     // fallback: a job not marked idle has no note
     let idle = idle_note(j, now).map(|n| format!("[{n}] ")).unwrap_or_default();
-    format!("{slot}{idle}{}", link_note(j))
+    format!("{cores}{slot}{idle}{}", link_note(j))
 }
 
 /// `[link lost since HH:MM, N attempts] ` beside a `link-lost` job (local time).
@@ -317,7 +319,7 @@ pub fn ls_row(ctx: &Ctx, j: &JobRecord) -> Value {
     }
     // an --on job also shows where it ran, which commit and which files came back, a --score job its flag, a job registered with
     // --step its step and that step's label, a --after job what it waits for; other rows keep their keys
-    for k in ["on", "code", "fetched", "score", EXPECT_FAIL_KEY, EXPECTED_NO_KEY, "step", "step_short", "after_wait", "disk_wait", crate::run::notmoved::KEY, "slot_ask", "slot_held", "slot_wait", "idle", crate::run::gpuidle::SHARE_KEY, crate::run::diskfloor::FORCE_KEY, crate::run::review::UNREVIEWED] {
+    for k in ["on", "code", "fetched", "score", EXPECT_FAIL_KEY, EXPECTED_NO_KEY, "step", "step_short", "after_wait", "disk_wait", crate::run::notmoved::KEY, "slot_ask", "slot_held", "slot_wait", crate::run::owncpu::WAIT_KEY, "idle", crate::run::gpuidle::SHARE_KEY, crate::run::diskfloor::FORCE_KEY, crate::run::review::UNREVIEWED] {
         if let Some(v) = j.get(k) {
             m.insert(k.to_string(), v.clone());
         }
@@ -361,6 +363,7 @@ mod tests {
         assert_eq!(idle_note(&j("paused"), 1185.0), None);
         assert_eq!(idle_note(&j("done"), 1185.0), None);
         assert_eq!(queue_notes(&JobRecord::parse(r#"{"id":"a","state":"waiting","slot_wait":"build slot, used by x (y)"}"#).unwrap(), 0.0), "[waiting: build slot, used by x (y)] ");
+        assert_eq!(queue_notes(&JobRecord::parse(r#"{"id":"a","state":"waiting","cores_wait":"your job x is using 20 cores"}"#).unwrap(), 0.0), "[waiting: your job x is using 20 cores] ");
     }
 
     #[test]
