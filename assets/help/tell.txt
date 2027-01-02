@@ -6,7 +6,9 @@ session gets it through a guarded delivery run. The receiver sees that it comes 
 the user, and how to reply.
 
 NAME is the session's exact title or its session id; a near miss is answered with suggestions.
-The sender is JOB_BY if set, else `session-` and the first 8 characters of the Claude session id.
+The sender is JOB_BY if set, else the title the dashboard shows for the Claude session; a session it
+does not list, or whose title another open session shares, sends as `session-` and the first 8
+characters of its id.
 By default the command waits 180 s for the outcome (JOB_TELL_WAIT_S changes the seconds) and
 exits 0 when sent, 1 when not. In 10 minutes: 20 messages from one sender, 20 to one receiver, 60
 in all, and the same message to the same name once; over a limit the command exits 1, says when
