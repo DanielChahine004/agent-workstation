@@ -659,7 +659,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
     })?;
 
     // every wait before the command starts (--after, disk, slot, memory, GPU, machine queue) is looked at from here
-    let lookout = longwait::Watch::start(ctx.cfg.state(), id.to_string(), ctx.timing.after_poll);
+    let lookout = longwait::Watch::start(ctx.cfg.state(), id.to_string(), ctx.timing.after_poll)?;
     let after = rec.after()?;
     if !after.is_empty() {
         // --after: wait until every dependency is done; give up if one of them did not succeed.

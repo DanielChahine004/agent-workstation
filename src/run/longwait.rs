@@ -3,11 +3,12 @@
 
 use super::backfill::NO_ESTIMATE;
 use super::control::clock_start;
+use super::handover::HeldStopSignals;
 use crate::cli::out::{after_note, wait_notes};
 use crate::core::record::{lane_of, JobRecord, Lane};
 use crate::core::state::State;
 use crate::core::units::fmt_dur;
-use crate::core::{when, Result};
+use crate::core::{when, Error, Result};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -79,6 +80,8 @@ pub fn long_wait(state: &State, j: &JobRecord, now: f64) -> Result<Option<LongWa
     Ok((waited_s > eta_s || reason.contains(NO_ESTIMATE)).then_some(LongWait { waited_s, reason }))
 }
 
+const THREAD_NAME: &str = "long-wait";
+
 /// The runner's look-out while its job waits to start; dropping it ends the look-out.
 pub struct Watch {
     stop: Option<Sender<()>>,
@@ -87,9 +90,11 @@ pub struct Watch {
 
 impl Watch {
     /// Look at job `id` every `every` until it starts, ends, or its session has been told.
-    pub fn start(state: State, id: String, every: Duration) -> Watch {
+    pub fn start(state: State, id: String, every: Duration) -> Result<Watch> {
         let (stop, stopped) = channel::<()>();
-        let thread = std::thread::spawn(move || {
+        // the thread inherits the mask and keeps it: a stop it took while the runner moves (`handover`) would be lost at the exec
+        let held = HeldStopSignals::hold()?;
+        let thread = std::thread::Builder::new().name(THREAD_NAME.to_string()).spawn(move || {
             while stopped.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
                 match look(&state, &id) {
                     Ok(true) => break,
@@ -100,8 +105,9 @@ impl Watch {
                     }
                 }
             }
-        });
-        Watch { stop: Some(stop), thread: Some(thread) }
+        }).map_err(|e| Error::Other(format!("cannot start the long-wait look-out: {e}")))?;
+        drop(held);
+        Ok(Watch { stop: Some(stop), thread: Some(thread) })
     }
 }
 
@@ -125,8 +131,13 @@ fn look(state: &State, id: &str) -> Result<bool> {
     }
     let now = when::now();
     let Some(long) = long_wait(state, &rec, now)? else { return Ok(false) };
+    // queued and marked under one hold of the record lock, which a moving runner holds across its exec: else the successor
+    // could queue the message again
+    let held = state.lock_db()?;
+    let mut rec = state.read_job(id)?;
     super::exec::queue_tell(state, &format!("wait-{id}.json"), id, session, &long.line(&rec, &format!("`job wait {id}`")), now)?;
-    state.update_job(id, |r| r.set(TOLD_KEY, now))?;
+    rec.set(TOLD_KEY, now);
+    state.write_job(&held, &mut rec)?;
     Ok(true)
 }
 
@@ -155,5 +166,50 @@ mod tests {
         assert!(!said(job.clone()), "waiting behind a held job, with no reason written yet");
         job["after_wait"] = json!("waits for a held job");
         assert!(said(job));
+    }
+
+    /// A moved runner (`handover`) holds the record lock across its exec: a message queued but not yet marked as told would be
+    /// queued again by the successor.
+    #[test]
+    fn the_message_and_its_mark_are_written_under_one_hold_of_the_record_lock() {
+        let state = State::new(scratch("longwait_lock"));
+        state.ensure_dirs().unwrap();
+        let mut job = JobRecord::from_value(json!({"id": A, "state": "waiting", "session": "sess-1", "submitted": when::now() - 3600.0})).unwrap();
+        state.write_job(&state.lock_db().unwrap(), &mut job).unwrap();
+        let request = crate::web::tell::dir(state.dir()).join(format!("wait-{A}.json"));
+        std::thread::scope(|s| {
+            let held = state.lock_db().unwrap();
+            let looking = s.spawn(|| look(&state, A).unwrap());
+            std::thread::sleep(Duration::from_millis(500));
+            let queued_under_the_lock = request.exists();
+            drop(held);
+            assert!(looking.join().unwrap());
+            assert!(!queued_under_the_lock);
+        });
+        assert!(request.exists() && state.read_job(A).unwrap().f64(TOLD_KEY).is_some());
+    }
+
+    /// A stop that arrives while a runner moves stays pending only if every thread alive at the exec blocks it: one taken by
+    /// the look-out would be lost with the old image.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_look_out_thread_never_takes_a_stop_signal() {
+        let _watch = Watch::start(State::new(scratch("longwait_mask")), A.to_string(), Duration::from_secs(60)).unwrap();
+        let stops = 1u64 << (libc::SIGTERM - 1) | 1u64 << (libc::SIGINT - 1);
+        let masks = || -> Vec<u64> {
+            std::fs::read_dir("/proc/self/task")
+                .unwrap()
+                // a thread of another test may end between the listing and the read
+                .filter_map(|t| std::fs::read_to_string(t.unwrap().path().join("status")).ok())
+                .filter(|s| s.lines().next().is_some_and(|l| l.ends_with(THREAD_NAME)))
+                .map(|s| u64::from_str_radix(s.lines().find_map(|l| l.strip_prefix("SigBlk:")).unwrap().trim(), 16).unwrap())
+                .collect()
+        };
+        let t = std::time::Instant::now();
+        while masks().is_empty() && t.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let seen = masks();
+        assert!(!seen.is_empty() && seen.iter().all(|m| m & stops == stops), "{seen:x?}");
     }
 }
