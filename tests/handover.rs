@@ -387,6 +387,8 @@ fn a_new_binary_refused_twice_is_not_asked_a_third_time() {
     f.deploy("#!/bin/sh\necho broken on purpose >&2\nexit 1\n");
     f.until("two tries", || f.rec(&id)["handover_failed"]["count"] == 2);
     std::thread::sleep(TWO_LOOKS);
+    let log = f.log(&id);
+    assert_eq!((log.matches("(tries again in 1s)").count(), log.matches("(final for this file)").count()), (1, 1), "{log}");
     assert_eq!(f.rec(&id)["handover_failed"]["count"], 2, "{}", f.log(&id));
     f.release();
     f.ends_as(&id, "done");
@@ -424,6 +426,18 @@ fn slot_waiters_move_and_keep_their_slot_and_place() {
     let queued = f.submit_with(&work, &["--mem", "64M", "--slot", "build"], "echo queued >> ../order");
     f.until("it to wait for the slot", || f.rec(&queued)["slot_wait"].is_string());
     let had = f.rec(&holds)["slot_held"].clone();
+    let old = f.installed_inode();
+    // the slot is renamed in the config while they wait: a successor could not give it to them, so they keep their runners
+    let config = std::fs::read_to_string(f.dir.join("config.toml")).unwrap();
+    std::fs::write(f.dir.join("config.toml"), config.replace("slots.build", "slots.other")).unwrap();
+    f.deploy_job();
+    f.until("both refusals", || [&holds, &queued].iter().all(|id| f.rec(id)["handover_failed"].is_object()));
+    for id in [&holds, &queued] {
+        let r = f.rec(id);
+        assert_eq!((f.runs_inode(id), r["handovers"].as_u64(), r["state"].as_str()), (old, None, Some("waiting")), "{r}");
+        assert!(r["handover_failed"]["why"].as_str().unwrap().contains("no slot named \"build\""), "{r}");
+    }
+    std::fs::write(f.dir.join("config.toml"), config).unwrap();
     f.deploy_job();
     let new = f.installed_inode();
     f.until("both to move", || [&holds, &queued].iter().all(|id| f.runs_inode(id) == new));
@@ -434,6 +448,50 @@ fn slot_waiters_move_and_keep_their_slot_and_place() {
     f.ends_as(&holds, "done");
     f.ends_as(&queued, "done");
     assert_eq!(f.order(), "holds\nqueued\n");
+}
+
+/// A count cut in the config leaves a job holding a slot that is not there.
+#[test]
+fn a_held_slot_number_the_config_no_longer_has_is_refused() {
+    let f = Fx::new("cut");
+    let config = |count: u32| std::fs::write(f.dir.join("config.toml"), format!("{CONFIG}[slots.build]\ncount = {count}\n")).unwrap();
+    config(2);
+    f.holder();
+    let work = f.dir.join("work");
+    let ids = [(); 2].map(|()| {
+        let id = f.submit_with(&work, &["--mem", "800M", "--slot", "build"], "true");
+        f.until("it to wait for memory", || f.rec(&id)["mem_wait"].is_string());
+        id
+    });
+    let second = &ids[1];
+    assert_eq!(f.rec(second)["slot_held"][0]["index"], 1);
+    let asked = || f.command(f.installed.to_str().unwrap(), &["_handover", second]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&asked().stdout), "1\n");
+    config(1);
+    let o = asked();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("build slot number 1"), "{:?} {err}", o.status);
+    f.release();
+    for id in &ids {
+        f.ends_as(id, "done");
+    }
+}
+
+#[test]
+fn a_removed_binary_is_said_once_and_counted() {
+    let f = Fx::new("removed");
+    f.holder();
+    let id = f.waiter("kept");
+    std::fs::remove_file(&f.installed).unwrap();
+    f.until("the failure to be recorded", || f.rec(&id)["handover_failed"].is_object());
+    std::thread::sleep(TWO_LOOKS);
+    let (r, log) = (f.rec(&id), f.log(&id));
+    assert_eq!((r["state"].as_str(), r["handover_failed"]["count"].as_u64()), (Some("waiting"), Some(1)), "{r}");
+    assert!(r["handover_failed"]["why"].as_str().unwrap().contains("was removed"), "{r}");
+    assert_eq!(log.matches("was removed").count(), 1, "{log}");
+    f.deploy_job();
+    f.release();
+    f.ends_as(&id, "done");
 }
 
 #[test]
@@ -538,7 +596,9 @@ fn a_question_with_no_answer_is_given_up_after_10_s() {
     let asked = f.dir.join("asked");
     f.deploy(hanging(&asked));
     f.until("the question", || asked.exists());
+    let t = Instant::now();
     f.until_within(Duration::from_secs(20), "it to be given up", || f.rec(&id)["handover_failed"].is_object());
+    assert!(t.elapsed() >= Duration::from_secs(9), "given up after {:?}", t.elapsed());
     f.release();
     f.ends_as(&id, "done");
 }

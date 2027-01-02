@@ -1324,6 +1324,7 @@ fn after_wait(deps: &[JobRecord], now: f64) -> Option<String> {
 mod tests {
     use super::*;
     use crate::core::state::all_jobs;
+    use crate::core::slots::{SlotDef, SlotIndex, SlotName};
     use crate::core::testutil::scratch;
     use crate::run::fake::{Fake, Probe};
     use serde_json::json;
@@ -2149,6 +2150,50 @@ mod tests {
         std::fs::write(&free, "100G").unwrap();
         t.join().unwrap();
         assert_eq!(f.rec(A).state(), "done");
+    }
+
+    #[test]
+    fn a_job_that_waits_for_disk_space_frees_its_slot_and_holds_no_one_back() {
+        // a runner that moved while it held a slot and waited for memory finds the disk under its floor
+        let (mut f, free) = fx_floor("exec_floor_slot", "9G");
+        let build = SlotName::parse("build").unwrap();
+        f.cfg.slots = [(build.clone(), SlotDef { count: 1, paths: vec![] })].into();
+        let f = std::sync::Arc::new(f);
+        f.submit(A, "echo go", json!({"state": "waiting", "slot_ask": ["build"], "slot_queued_at": 1.0, "slot_held": [{"name": "build", "index": 0}]}));
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
+        wait_until("the disk wait", || f.rec(A).str("disk_wait").is_some());
+        let a = f.rec(A);
+        assert!(!a.contains("slot_held"), "{}", a.to_text());
+        assert_eq!(a.f64("slot_queued_at"), Some(1.0), "its place stays");
+        f.submit(B, "true", json!({"state": "waiting", "slot_ask": ["build"], "slot_queued_at": 2.0}));
+        let younger = f.rec(B);
+        let turn = slots::decide(&younger, &[a, younger.clone()], &f.cfg.slots).unwrap();
+        assert_eq!(turn, slots::Turn::Take(vec![slots::Claim { name: build, index: SlotIndex(0) }]));
+        f.state.update_job(B, |r| r.set("state", "done")).unwrap();
+        std::fs::write(&free, "100G").unwrap();
+        t.join().unwrap();
+        assert_eq!(f.rec(A).state(), "done");
+    }
+
+    /// A stop after the last wait, during the checks before the start: the command is not started.
+    #[test]
+    fn a_stop_during_the_checks_before_the_start_starts_no_command() {
+        let f = std::sync::Arc::new(fx("exec_stop_before_start"));
+        let stop = std::sync::Arc::new(Stop::default());
+        let marker = scratch("exec_stop_before_start_marker").join("ran");
+        f.submit(A, &format!("trap '' TERM; echo ran > '{}'", marker.display()), json!({}));
+        let (g, s) = (f.clone(), stop.clone());
+        // the first look at the jobs' cap after the job was admitted to memory is the second preflight's
+        *f.fake.at_jobs_cap.lock().unwrap() = Some(Box::new(move || {
+            if g.rec(A).contains("mem_admitted") {
+                s.request();
+            }
+        }));
+        run(&f.ctx(), A, &stop).unwrap();
+        let r = f.rec(A);
+        assert!(stop.is_set(), "the stop arrived");
+        assert_eq!((r.state(), r.contains("started"), marker.exists()), ("stopped", false, false), "{}", r.to_text());
     }
 
     #[test]
