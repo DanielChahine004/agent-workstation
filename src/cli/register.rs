@@ -968,7 +968,9 @@ fn say_idle_cluster(ctx: &Ctx, p: &Parsed, rec: &JobRecord, jobs: &[JobRecord]) 
         // the PC's GPU runs one job at a time: any other live GPU job is ahead of this one
         Ok(false) if gpu && jobs.iter().any(|j| j.bool("gpu") == Some(true) && j.is_live()) => idlenode::say(&ctx.state, rec.id(), WaitsFor::Gpu, now, &nodes),
         Ok(false) => {}
-        Err(e) => crate::core::fallback::used("whether the job will wait here", format!("{e:?}"), "no cluster machine named"),
+        Err(e) => {
+            crate::core::fallback::used("whether the job will wait here", format!("{e:?}"), "no cluster machine named");
+        }
     }
 }
 
