@@ -511,6 +511,37 @@ fn a_queued_run_short_of_memory_waits_in_its_runner_instead_of_being_refused() {
     assert!(text(&o.stderr).contains("--queue and --force-mem"), "{}{}", text(&o.stdout), text(&o.stderr));
 }
 
+#[test]
+fn a_job_that_must_wait_is_told_of_an_idle_cluster_machine_and_one_that_starts_is_not() {
+    let mut fx = Fx::new("hint", &[("JOB_BACKEND", "posix"), ("JOBS_MEM_CAP", "12G")]);
+    let machines = fx.work.join("machines.toml");
+    std::fs::write(&machines, "[node1]\nssh = \"node1\"\nroot = \"~/w\"\n").unwrap();
+    fx.env.push(("JOB_MACHINES", machines.display().to_string()));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    std::fs::write(
+        fx.state.join("cluster_nodes.json"),
+        format!(r#"{{"t":{now},"nodes":{{"node1":{{"ok":true,"load":6.8,"threads":96,"mem_free":195863273472,"gpus":[]}}}}}}"#),
+    )
+    .unwrap();
+    let hints = fx.state.join("cluster_hint.jsonl");
+    let (o, _) = fx.run(&["--mem", "2G"], &["echo", "starts at once"]);
+    assert!(o.status.success() && !text(&o.stderr).contains("idle now"), "{}", text(&o.stderr));
+    fx.write_record(
+        "1218-000000-bbbb",
+        &format!(r#"{{"id":"1218-000000-bbbb","name":"just started","project":"demo","state":"running","cmd":"sleep 1","cwd":"/tmp","started":{now},"submitted":{now},"mem_need":{},"cgroup":"posix:none","after":[],"slice":"jobs-demo.slice"}}"#, 11u64 << 30),
+    );
+    let (o, _) = fx.run(&["--mem", "2G"], &["echo", "refused"]);
+    assert!(o.status.code() == Some(1) && !text(&o.stderr).contains("idle now"), "{}", text(&o.stderr));
+    assert!(!hints.exists());
+    let (o, id) = fx.run(&["--mem", "2G", "--queue"], &["echo", "waits"]);
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    let line = format!("job run: this job waits for memory here; node1 (96 threads at load 6.8, 182.4 GB free) is idle now: `job stop {id}`, then --on node1 would start it now");
+    assert!(text(&o.stderr).contains(&line), "{}", text(&o.stderr));
+    let counted = std::fs::read_to_string(&hints).unwrap();
+    let row: serde_json::Value = serde_json::from_str(counted.trim()).expect("one line of JSON");
+    assert_eq!((row["id"].as_str(), row["node"].as_str(), row["load"].as_f64(), row["free"].as_u64()), (Some(id.as_str()), Some("node1"), Some(6.8), Some(195_863_273_472)));
+}
+
 /// A job asking for the whole cap starts while another job's runner is alive but still waiting (here for a held job).
 #[test]
 fn a_whole_cap_job_starts_while_only_waiting_jobs_hold_memory() {
