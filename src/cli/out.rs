@@ -138,6 +138,21 @@ pub fn queue_notes(j: &JobRecord, now: f64) -> String {
     format!("{slot}{idle}{}", link_note(j))
 }
 
+/// What `job ls` says a job waits for: its queue notes, memory, disk space and `--after` jobs.
+pub fn wait_notes(j: &JobRecord, now: f64) -> String {
+    let mut notes = queue_notes(j, now);
+    if let Some(m) = j.str("mem_wait").filter(|m| !m.is_empty()) {
+        notes += &format!("[Waiting for memory: {m}] ");
+    }
+    if let Some(m) = j.str("disk_wait").filter(|m| !m.is_empty()) {
+        notes += &format!("[Waiting for disk space: {m}] ");
+    }
+    if let Some(w) = after_note(j) {
+        notes += &format!("[{w}] ");
+    }
+    notes
+}
+
 /// `[link lost since HH:MM, N attempts] ` beside a `link-lost` job (local time).
 fn link_note(j: &JobRecord) -> String {
     let Some(link) = j.get(crate::run::linklost::KEY).filter(|_| j.state() == JobState::LinkLost.as_str()) else { return String::new() }; // fallback: no other job has a note
@@ -252,16 +267,7 @@ pub fn print_jobs(ctx: &Ctx, jobs: &[JobRecord], columns: Columns) -> Res<()> {
         if let Some(n) = warn_note(j, now) {
             notes += &format!("[{n}] ");
         }
-        notes += &queue_notes(j, now);
-        if let Some(m) = j.str("mem_wait").filter(|m| !m.is_empty()) {
-            notes += &format!("[Waiting for memory: {m}] ");
-        }
-        if let Some(m) = j.str("disk_wait").filter(|m| !m.is_empty()) {
-            notes += &format!("[Waiting for disk space: {m}] ");
-        }
-        if let Some(w) = after_note(j) {
-            notes += &format!("[{w}] ");
-        }
+        notes += &wait_notes(j, now);
         if let Some(n) = paused_note(j) {
             notes += &format!("[{n}] ");
         }
