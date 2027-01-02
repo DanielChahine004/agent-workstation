@@ -130,6 +130,7 @@ fn the_jobs_past_the_count_wait_in_order_and_reserve_nothing() {
     let mut fx = Fx::new("order", TWO);
     let a = fx.build("a");
     assert_eq!(fx.started(&a), "SLOT=0 PATH_=/nowhere/a");
+    assert!(fx.rec(&a)["slot_held_at"].is_f64(), "the queue watch needs when the slot was taken: {}", fx.rec(&a));
     let b = fx.build("b");
     assert_eq!(fx.started(&b), "SLOT=1 PATH_=/nowhere/b");
     let c = fx.build("c");
