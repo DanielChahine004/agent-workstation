@@ -668,7 +668,7 @@ if [ -d "$D" ]; then echo "exists 1"; [ -f "$D/.job_files" ] && [ "$(head -n 1 "
 for b in $(ls -dt "$R"/h_*/ "$R"/env_*/code/h_*/ 2>/dev/null | head -40); do
     b=${b%/}
     if [ -f "$b/.job_commit" ]; then c=$(head -c 64 "$b/.job_commit" | tr -cd 0-9a-f); else c=$(basename "$b" | sed 's/^h_//; s/-.*//' | tr -cd 0-9a-f); fi
-    k=bare; [ -f "$b/.job_files" ] && k=base
+    k=bare; [ -f "$b/.job_files" ] && [ "$(head -n 1 "$b/.job_files")" = "$b" ] && k=base
     echo "$k $b $c"
 done
 "#;
@@ -1198,6 +1198,10 @@ pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, words: 
         return Ok(done(need(&got, "state")?, old));
     }
     let bases = choose_base(cwd, &String::from_utf8_lossy(&reply.stdout))?;
+    // the machine keeps the file list one name per line
+    if git_out(cwd, &["ls-tree", "-r", "-z", "--name-only", commit])?.split('\0').any(|f| f.contains('\n')) {
+        return err(format!("job run --on: commit {short} holds a file name with a line break: rename it, the machine lists the commit's files one per line"));
+    }
     let tar = git_raw(cwd, &["archive", commit])?;
     if !tar.status.success() {
         return err(format!("job run --on: git archive {short} failed: {}", String::from_utf8_lossy(&tar.stderr).trim()));
@@ -1222,8 +1226,8 @@ pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, words: 
             format!("; code folder made from {b} and commit {short} (of {b} only the files its commit did not hold){passed}")
         }
         (None, Some(n)) => format!(
-            "; code folder made from commit {short} alone: no earlier code folder of this repo has a file list of its own (.job_files; newest: {n}), \
-             so their untracked files cannot be told from stale tracked ones (copy by hand any the job needs)"
+            "; code folder made from commit {short} alone: files that earlier runs left in {n} (data, builds) are NOT carried into it, \
+             as that folder has no list of its own commit's files (.job_files); copy by hand any the job needs"
         ),
         (None, None) => format!("; code folder made from commit {short} alone (no earlier code folder of this repo on the machine to copy untracked files from)"),
     };
