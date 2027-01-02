@@ -124,6 +124,11 @@ pub fn wait_for_slots(state: &State, be: &dyn Backend, id: &str, slots: &Slots, 
             let g = state.lock_db()?;
             let jobs = runner_jobs(state, None)?.jobs;
             let mut me = state.read_job(id)?;
+            // a runner that moved to an updated binary while it waited for memory asks again for what it holds
+            let mine = held(&me)?;
+            if !mine.is_empty() {
+                return Ok(Some(mine));
+            }
             let before = me.to_text();
             if me.f64(QUEUED_KEY).is_none() {
                 me.set(QUEUED_KEY, when::now());

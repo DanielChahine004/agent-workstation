@@ -42,6 +42,17 @@ pub fn main() -> ExitCode {
                 _ => usage_error(&format!("{}\njob _exec: error: the following arguments are required: id\n", args::top_usage())),
             }
         }
+        Some("_handover") => {
+            // a waiting runner asks the updated binary whether it can take its job over (run/handover.rs)
+            let [_, id] = args.as_slice() else { return usage_error("job _handover: error: the following arguments are required: id\n") };
+            return match crate::run::handover::answer(id) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("job _handover {id}: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Some("_supervise") => {
             // the posix back-end's add-on commands run under this (web/apps/supervise.rs)
             return crate::web::apps::supervise::main(&args[1..]);

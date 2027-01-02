@@ -165,7 +165,10 @@ pub fn wait_for_gpu(
 ) -> Result<Turn> {
     state.update_job(id, |r| {
         r.set("state", "queued");
-        r.set("queued_at", crate::core::when::now());
+        // kept when set: a runner that moved to an updated binary queues again and keeps its place
+        if r.f64("queued_at").is_none() {
+            r.set("queued_at", crate::core::when::now());
+        }
         mark(r);
     })?;
     let lock_path = state.gpu_lock_path();
