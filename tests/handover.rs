@@ -16,6 +16,7 @@ const CONFIG: &str = "mem_cap = \"1G\"\n";
 struct Fx {
     dir: common::Tmp,
     installed: PathBuf,
+    backend: &'static str,
 }
 
 impl Drop for Fx {
@@ -33,7 +34,7 @@ impl Fx {
         let installed = dir.join("install/job");
         write_exe(&installed, std::fs::read(common::job_path()).unwrap(), 0o755).unwrap();
         std::fs::write(dir.join("config.toml"), CONFIG).unwrap();
-        Fx { dir, installed }
+        Fx { dir, installed, backend: "posix" }
     }
 
     fn job(&self, args: &[&str]) -> String {
@@ -41,7 +42,7 @@ impl Fx {
             .args(args)
             .current_dir(self.dir.join("work"))
             .env("JOBS_STATE", self.dir.join("state"))
-            .env("JOB_BACKEND", "posix")
+            .env("JOB_BACKEND", self.backend)
             .env("JOBRS_TEST_UNITS", "1")
             .env("JOB_BY", "handover-test")
             .output()
@@ -176,6 +177,30 @@ fn a_running_jobs_runner_stays_on_the_binary_it_started_with() {
     assert!(f.rec(&holder)["handovers"].is_null());
     f.release();
     f.ends_as(&holder, "done");
+}
+
+/// The same in a systemd unit, as on a desktop: the runner is the unit's main process and reads its prefix from its cgroup.
+#[test]
+fn a_systemd_units_runner_moves_too_and_its_job_runs() {
+    if common::skip_without_systemd("a_systemd_units_runner_moves_too_and_its_job_runs") {
+        return;
+    }
+    let mut f = Fx::new("systemd");
+    f.backend = "systemd";
+    let holder = f.submit("while [ ! -e ../go ]; do sleep 0.2; done");
+    f.until("the holder to run", || f.rec(&holder)["state"] == "running");
+    // it waits for the holder, not for memory: this machine's jobs slice may have its own cap
+    let id = f.job(&["run", "--why", "handover test", "--step", "none", "--eta", "1m", "--mem", "64M", "--queue", "--project", "handover", "--after", &holder, "--", "sh", "-c", "echo moved >> ../order"]);
+    let id = id.split_whitespace().next().unwrap();
+    f.until("the waiter to wait", || f.rec(id)["state"] == "waiting");
+    let pid = f.pid(id);
+    f.deploy_job();
+    let new = f.installed_inode();
+    f.until("the waiter to move", || f.runs_inode(id) == new);
+    assert_eq!((f.pid(id), f.rec(id)["handovers"].as_u64()), (pid, Some(1)));
+    f.release();
+    f.ends_as(id, "done");
+    assert_eq!(std::fs::read_to_string(f.dir.join("order")).unwrap(), "moved\n");
 }
 
 /// The waiter stays, says why once, and its job runs when there is room.
