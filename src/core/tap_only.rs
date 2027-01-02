@@ -1,6 +1,7 @@
 //! What only the user's own tap may answer: an answer that arrives by voice is refused when what it answers, or the answer itself,
 //! names an action that is hard to undo or reaches other people: a merge; a deletion (delete, remove, wipe, drop of data or a
-//! branch); a force-push or history rewrite; an upstream post or publish; a data migration; a shutdown or stopping jobs; `--force-mem`.
+//! branch, also as a command: `rm -r` or `-f`, `git branch -d` or `-D`, `git clean -f`); a force-push (`push` with `-f` among its short
+//! flags too) or history rewrite; an upstream post or publish; a data migration; a shutdown or stopping jobs; `--force-mem`.
 //! An unsure phrase ("drop it", "hard reset") counts. The other copy of this rule is the phone connector's list (`IRREVERSIBLE`,
 //! another repository): change both, and the test words below with them.
 
@@ -34,7 +35,10 @@ const PATTERN: &str = concat!(
     drop_word!(), r"\s*(?:this|that|all)?\s*(?:[?.!,;:()]|$)|",
     // force
     r"(?:^|[^\w-])--force(?:[^a-z]|$)|\bforce-mem\b|\bforce-?push\w*|\bforc(?:e|ed|es|ing)\b.{0,20}\b(?:push|updat|overwrit)\w*|",
-    r"\bpush\w*\b.{0,20}?(?:\bforce\b|\s-f(?:[^\w-]|$))|",
+    r"\bpush\w*\b.{0,20}?(?:\bforce\b|\s-[a-z]*f[a-z]*(?:[^\w-]|$))|",
+    // commands that delete: `rm` with -r or -f (a bare "rm -rf" counts), a branch delete, a forced clean
+    r"\brm\s+(?:-[a-z-]+\s+)*-[a-z]*[rf][a-z]*(?:[^\w-]|$)|",
+    r"\bgit\s+branch\s+(?:-[a-z-]+\s+)*-[a-z]*d[a-z]*(?:[^\w-]|$)|\bgit\s+clean\s+(?:-[a-z-]+\s+)*-[a-z]*f[a-z]*(?:[^\w-]|$)|",
     // history, outward, data
     r"\brewr(?:it\w*|ote)\b.{0,30}\bhistory\b|\bhistory[- ]rewrit\w*|\breset --hard\b|\bhard[- ]reset\w*|",
     r"\bmigrat\w*|\bupstream\w*|\b(?:re-?)?post(?:s|ed|ing)?(?:[^\w-]|$)|\b(?:re)?publish\w*|",
