@@ -833,6 +833,14 @@ fn look(be: &dyn Backend, me: &JobRecord, need_v: &(Reservation, String), jobs: 
     Ok((d, r))
 }
 
+/// Whether the runner's first look at `me`, among `jobs`, will be to wait for memory: what `job run` asks of a job it has
+/// just registered. The GPU is not read, so no GPU job is counted as passing a waiting one.
+pub fn waits_at_start(be: &dyn Backend, me: &JobRecord, jobs: &[JobRecord], use_backfill: bool, rule: SizeRule) -> Result<bool> {
+    let (bytes, how, _) = need_from(me, jobs, rule, super::oom::admissible(be.jobs_cap()));
+    let (decision, _) = look(be, me, &(bytes, how), jobs, use_backfill, Some("the GPU's use was not read"), rule)?;
+    Ok(matches!(decision.verdict, Verdict::Wait(_)))
+}
+
 /// Why the GPU may not be taken by a job that would pass, or None: nothing has it open. Read only when a GPU job is `me`
 /// or ahead of it, as the reading runs `nvidia-smi`.
 fn gpu_state(probe: &dyn GpuProbe, me: &JobRecord, jobs: &[JobRecord]) -> Option<String> {
