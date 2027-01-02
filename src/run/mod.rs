@@ -22,6 +22,7 @@ pub mod gpuidle;
 pub mod jobscan;
 pub mod launch;
 pub mod linklost;
+pub mod longwait;
 pub mod lockout;
 pub mod memcap;
 pub mod memcheck;
