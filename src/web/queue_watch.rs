@@ -1,6 +1,6 @@
 //! The queue watch's pass (`run::queuewatch` judges): each finding is raised once per episode, as one line of
 //! `state/queue_watch_events.jsonl` and one message by the `job tell` path. An episode ends once its condition has been
-//! false for [`CLEAR_AFTER`].
+//! false for [`CLEAR_AFTER`] ([`MACHINE_CLEAR_AFTER`] for the queue and the machine).
 
 use super::tell::queue;
 use crate::core::config::Config;
@@ -19,8 +19,19 @@ use std::time::Duration;
 /// The sender of the messages.
 pub const SENDER: &str = "Job manager";
 pub const EVENTS_FILE: &str = "queue_watch_events.jsonl";
-/// A condition that was false this long is over: its next truth is a new episode.
+/// A finding about one job that was false this long is over: its next truth is a new episode.
 pub const CLEAR_AFTER: Duration = Duration::from_secs(10 * 60);
+/// A stalled queue and an idle machine are false as soon as one job starts, and true again at the next gap: they are over
+/// only after this long.
+pub const MACHINE_CLEAR_AFTER: Duration = Duration::from_secs(60 * 60);
+
+/// How long a condition of this kind has to be false for its episode to end.
+fn clear_after(kind: Kind) -> Duration {
+    match kind {
+        Kind::QueueStalled | Kind::IdleWithWaiters => MACHINE_CLEAR_AFTER,
+        Kind::BlockingOverrun | Kind::SlotHeldLong => CLEAR_AFTER,
+    }
+}
 
 const EPISODES_FILE: &str = "queue_watch.json";
 
@@ -31,7 +42,7 @@ struct Pending {
     path: PathBuf,
 }
 
-/// A finding that was raised and has not been over for [`CLEAR_AFTER`].
+/// A finding that was raised and has not been over for [`clear_after`] its kind.
 #[derive(Debug, Serialize, Deserialize)]
 struct Episode {
     kind: Kind,
@@ -150,7 +161,7 @@ pub fn pass(state_dir: &Path, checks: &[Check], tell_to: Option<&str>, now: f64)
         episodes.insert(f.key.clone(), Episode { kind: f.kind, jobs: f.jobs.clone(), last_true: now, pending });
         raised.push(f.key.as_str());
     }
-    episodes.retain(|_, e| now - e.last_true < CLEAR_AFTER.as_secs_f64());
+    episodes.retain(|_, e| now - e.last_true < clear_after(e.kind).as_secs_f64());
     let text = serde_json::to_string(&episodes).map_err(|e| e.to_string())?;
     write_atomic(&path, text.as_bytes(), Mode::Default).map_err(|e| e.to_string())?;
     let new = if raised.is_empty() { "nothing new".to_string() } else { format!("raised {}", raised.join(", ")) };
