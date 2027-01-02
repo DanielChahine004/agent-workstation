@@ -31,6 +31,7 @@ pub mod pace;
 pub mod pagetoken;
 pub mod plan;
 pub mod pyurl;
+pub mod queue_watch;
 pub mod repos;
 pub mod review;
 pub mod route_list;
