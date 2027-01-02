@@ -1008,12 +1008,7 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id
             Verdict::Wait(why) => why,
         };
         if !waited {
-            state.update_job(id, |r| {
-                r.set("state", "waiting");
-                // a job that waits holds no claim (one queued for the GPU that checks again had one)
-                r.remove("mem_admitted");
-                r.remove("mem_claim");
-            })?;
+            state.update_job(id, |r| r.set("state", "waiting"))?;
             waited = true;
         }
         set_wait(state, id, Some(&why))?;
@@ -1024,7 +1019,7 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id
     if waited {
         set_wait(state, id, None)?;
     }
-    Ok(if stopped() { None } else { Some((stated, need_v.0)) })
+    Ok(Some((stated, need_v.0)))
 }
 
 #[cfg(test)]

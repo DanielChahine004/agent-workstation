@@ -145,6 +145,9 @@ pub struct Config {
     /// Between attempts to follow it again: the VPN check's own period. Tests only may shorten it (`JOBRS_TEST_LINK_RETRY`, seconds,
     /// read where `JOBRS_TEST_UNITS` is set).
     pub link_retry: std::time::Duration,
+    /// Before a waiting runner asks an updated binary that refused it once more (`run::handover`). Tests only may shorten it
+    /// (`JOBRS_TEST_HANDOVER_RETRY`, seconds, read where `JOBRS_TEST_UNITS` is set).
+    pub handover_retry: std::time::Duration,
     /// How long an attempt may take to reach the machine before it is ended: ssh's `ConnectTimeout` and 30 s for the machine's
     /// login shell and shared disk. Tests only may shorten it (`JOBRS_TEST_LINK_REACH`, seconds).
     pub link_reach: std::time::Duration,
@@ -648,6 +651,11 @@ impl Config {
                     .ok_or_else(|| Error::Config(format!("key `link_lost_for`: expected a time above 0 such as \"12h\", got {s:?}")))?,
                 // fallback: optional config key: absent means its documented default
                 None => LinkLostFor { limit: std::time::Duration::from_secs(12 * 3600), text: "12h".into() },
+            },
+            handover_retry: match env_nonempty(env, "JOBRS_TEST_UNITS").and_then(|_| env_nonempty(env, "JOBRS_TEST_HANDOVER_RETRY")) {
+                Some(s) => s.parse().ok().and_then(|x| std::time::Duration::try_from_secs_f64(x).ok()).ok_or_else(|| Error::Config(format!("JOBRS_TEST_HANDOVER_RETRY: not a number of seconds: {s:?}")))?, // fallback: an unreadable number is the error
+                // fallback: the documented delay unless a test shortens it
+                None => crate::run::handover::RETRY_AFTER,
             },
             link_retry: match env_nonempty(env, "JOBRS_TEST_UNITS").and_then(|_| env_nonempty(env, "JOBRS_TEST_LINK_RETRY")) {
                 Some(s) => s.parse().ok().and_then(|x| std::time::Duration::try_from_secs_f64(x).ok()).ok_or_else(|| Error::Config(format!("JOBRS_TEST_LINK_RETRY: not a number of seconds: {s:?}")))?, // fallback: an unreadable number is the error
