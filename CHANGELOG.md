@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `job serve` watches the queue: a stalled queue, a run past twice its `--eta` that holds others up, an idle machine with waiters and a slot held by a waiting job are each recorded and told to a session once (config key `queue_watch_tell`); `job watch` prints the verdict.
 - A running or paused job older than 2 minutes is now kept at 1.1 times the most it has held, not 1.5 times (still never above its reservation), so less memory is reserved and not held and jobs wait less. Under 1.5 times the median wait of local jobs rose from 70 s to 1,171 s (82 jobs, 48 over 10 minutes), with 4 to 10 GB reserved and not held while the jobs held 1 to 4 GB of the 12 GB cap. A replay of three recorded nights and of 2 Jan gives mean waits of 7, 12, 8 and 11 minutes at 1.1 times against 12, 18, 10 and 28 at 1.5 times, with no kill at the cap on recorded memory under either. The guard's thaw of a paused job goes by the same figure.
 - On a wide window, the page behind a session's side panel scrolls again (the panel still scrolls by itself, and a phone's sheet still holds the page still), and the panel's header no longer pushes "Open in Claude" off its edge: a long name is cut with an ellipsis.
 - A job of yours is never drawn in the grey that means other users: a cluster job whose session had been idle for 15 minutes turned grey, as did your load on a machine with no job of yours. Idle sessions and their projects now keep a colour (grey means only what is not yours), a job has one colour everywhere, and a waiting cluster job shows it too.

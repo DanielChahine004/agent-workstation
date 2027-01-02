@@ -1,10 +1,16 @@
 //! The queue watch: four conditions that mean the queue has stalled or slowed, judged from the job records alone
 //! ([`judge`]). `web::queue_watch` raises each once per episode; `job watch` prints the verdict.
 
+use super::backfill::NO_ESTIMATE;
+use super::control::clock_start;
 use super::memcheck::paused_in_run;
+use super::slots::{asked, held, HELD_AT_KEY};
 use crate::core::record::{lane_of, JobRecord, Lane};
+use crate::core::units::{fmt_bytes, fmt_dur};
+use crate::core::when::eta_seconds;
 use crate::core::Result;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// What the machine gives its jobs.
@@ -16,7 +22,7 @@ pub struct Limits {
     pub cores: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     QueueStalled,
@@ -66,11 +72,236 @@ pub struct Check {
     pub findings: Vec<Finding>,
 }
 
+/// Queue stalled: this many local jobs wait (fewer is an ordinary queue), ...
+pub const STALLED_WAITING: usize = 3;
+/// ... the oldest for longer than most runs here take, ...
+pub const STALLED_OLDEST: Duration = Duration::from_secs(30 * 60);
+/// ... and nothing has moved for long enough that it is not a gap between two runs.
+pub const STALLED_NO_START: Duration = Duration::from_secs(20 * 60);
+/// A run this many times past its `--eta` is no longer a rough estimate.
+pub const OVERRUN_FACTOR: f64 = 2.0;
+/// Idle with waiters: a wait this long is not the time a job takes to start.
+pub const IDLE_WAIT: Duration = Duration::from_secs(15 * 60);
+/// The machine is idle while the jobs use under one part in this many of the memory cap and of the job cores.
+pub const IDLE_PARTS: u64 = 4;
+/// A slot held this long by a job that has not started blocks the others for longer than a start takes.
+pub const SLOT_HELD: Duration = Duration::from_secs(15 * 60);
+
 /// The four checks, in the order of [`Kind`].
 pub fn judge(jobs: &[&JobRecord], limits: Limits, now: f64) -> Result<[Check; 4]> {
-    // fallback: a stub of the tests-only commit, which only panics
-    let _ = (jobs, limits, now, paused_in_run, lane_of, Duration::ZERO, Lane::Queued);
-    todo!("queue watch: judge")
+    let local: Vec<&JobRecord> = jobs.iter().copied().filter(|j| j.str("on").is_none_or(str::is_empty)).collect();
+    let all: HashMap<&str, &JobRecord> = jobs.iter().map(|j| (j.id(), *j)).collect();
+    let mut queued = vec![];
+    for j in local.iter().copied().filter(|j| lane_of(j.state()) == Some(Lane::Queued)) {
+        queued.push(Waiter::of(j, &all, now)?);
+    }
+    let running: Vec<&JobRecord> = local.iter().copied().filter(|j| lane_of(j.state()) == Some(Lane::Running)).collect();
+    Ok([stalled(&local, &queued, now), overrun(&running, &queued, now), idle(&running, &queued, limits), slot_held(&queued, now)?])
+}
+
+/// A local job that waits to start.
+struct Waiter<'a> {
+    job: &'a JobRecord,
+    /// It follows (`--after`) a job that is running or waiting itself, so it waits as it was told to.
+    chained: bool,
+    /// Since it could have started: from its submission (or Start), or the end of the last job it followed.
+    waited_s: f64,
+}
+
+impl<'a> Waiter<'a> {
+    fn of(job: &'a JobRecord, all: &HashMap<&str, &JobRecord>, now: f64) -> Result<Waiter<'a>> {
+        let mut since = clock_start(job);
+        let mut chained = false;
+        for dep in job.after()? {
+            // fallback: a dependency whose record was pruned ended long ago and moves no clock
+            let Some(d) = all.get(dep.as_str()) else { continue };
+            chained |= lane_of(d.state()).is_some();
+            // fallback: a dependency that has not ended has no end to count from
+            since = since.max(d.f64("ended").unwrap_or(since));
+        }
+        Ok(Waiter { job, chained, waited_s: now - since })
+    }
+}
+
+/// The record keys that say why a job waits, the most particular first, with what each is called.
+const REASONS: [(&str, &str); 5] = [("slot_wait", "slot"), ("after_wait", "--after chain"), ("gpu_wait", "GPU"), ("disk_wait", "disk space"), ("mem_wait", "memory")];
+
+/// A record holds a reason while the key is a non-empty string.
+fn said<'a>(j: &'a JobRecord, key: &str) -> Option<&'a str> {
+    j.str(key).filter(|r| !r.is_empty())
+}
+
+/// `12 memory, 2 --after chain`.
+fn reasons<'a, 'j: 'a>(waiters: impl Iterator<Item = &'a Waiter<'j>>) -> String {
+    let mut counts: Vec<(usize, &str)> = vec![];
+    for w in waiters {
+        // fallback: a waiter that gives no reason is counted as such, by name
+        let what = REASONS.iter().find(|(key, _)| said(w.job, key).is_some()).map_or("no reason recorded", |(_, what)| what);
+        match counts.iter_mut().find(|(_, w)| *w == what) {
+            Some(c) => c.0 += 1,
+            None => counts.push((1, what)),
+        }
+    }
+    counts.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+    counts.iter().map(|(n, what)| format!("{n} {what}")).collect::<Vec<_>>().join(", ")
+}
+
+/// `name (id)`, as the messages call a job.
+fn named(j: &JobRecord) -> String {
+    // fallback: a job with no name is called by its ID
+    format!("{} ({})", j.str("name").filter(|n| !n.is_empty()).unwrap_or(j.id()), j.id())
+}
+
+fn owner(j: &JobRecord) -> To {
+    To::Owner(j.str("session").filter(|s| !s.is_empty()).map(String::from))
+}
+
+fn dur(s: f64) -> String {
+    fmt_dur(Some(s))
+}
+
+fn bytes(b: u64) -> String {
+    fmt_bytes(Some(b as f64))
+}
+
+fn stalled(local: &[&JobRecord], queued: &[Waiter], now: f64) -> Check {
+    let chained = queued.iter().filter(|w| w.chained).count();
+    let free = queued.iter().filter(|w| !w.chained);
+    let oldest = free.clone().max_by(|a, b| a.waited_s.total_cmp(&b.waited_s));
+    let since_start_s = local.iter().filter_map(|j| j.f64("started")).max_by(f64::total_cmp).map(|t| now - t);
+    // fallback: with no local start on record the figures say so
+    let started = since_start_s.map_or_else(|| "never".to_string(), |s| format!("{} ago", dur(s)));
+    let mut measured = format!("{} local jobs wait ({chained} behind a live --after job); last local start {started}", queued.len());
+    let mut findings = vec![];
+    if let Some(o) = oldest {
+        measured.push_str(&format!("; oldest of the others has waited {}", dur(o.waited_s)));
+        if free.count() >= STALLED_WAITING && o.waited_s > STALLED_OLDEST.as_secs_f64() && since_start_s.is_none_or(|s| s > STALLED_NO_START.as_secs_f64()) {
+            // fallback: with no local start on record the message says so
+            let quiet = since_start_s.map_or_else(|| "no local job has ever started".to_string(), |s| format!("no local job has started for {}", dur(s)));
+            let text = format!(
+                "Queue stalled: {} local jobs wait, {chained} of them behind a live --after job; the oldest of the others, {}, has waited {}, and {quiet}. Waiting reasons: {}. Clear it: read the head's line in `job ls`, stop runs you no longer need, chain your own with --after, or resubmit with an honest --eta and --mem.",
+                queued.len(),
+                named(o.job),
+                dur(o.waited_s),
+                reasons(queued.iter()),
+            );
+            let figures = Figures::Stalled { waiting: queued.len(), chained, oldest_wait_s: o.waited_s, since_start_s };
+            findings.push(Finding { key: "queue-stalled".into(), kind: Kind::QueueStalled, jobs: queued.iter().map(|w| w.job.id().to_string()).collect(), figures, to: To::Watcher, text });
+        }
+    }
+    Check { kind: Kind::QueueStalled, measured, findings }
+}
+
+/// Whether `w`'s waiting line says it cannot start or pass because of `r`, or that the head's start cannot be estimated.
+fn held_up_by(w: &JobRecord, r: &JobRecord) -> bool {
+    // fallback: a job with no name is shown by its ID in the waiting lines
+    let past = format!("{} is past its eta", r.str("name").filter(|n| !n.is_empty()).unwrap_or(r.id()));
+    REASONS.iter().filter_map(|(key, _)| said(w, key)).any(|why| why.contains(r.id()) || why.contains(&past) || why.contains(NO_ESTIMATE))
+}
+
+fn overrun(running: &[&JobRecord], queued: &[Waiter], now: f64) -> Check {
+    let (mut late, mut findings) = (0, vec![]);
+    for r in running {
+        // a run with no clear eta or no start cannot be past it
+        let (Some(text_eta), Some(eta_s), Some(started)) = (r.str("eta"), r.str("eta").and_then(eta_seconds), r.f64("started")) else { continue };
+        let ran_s = now - started - paused_in_run(r);
+        if ran_s <= OVERRUN_FACTOR * eta_s {
+            continue;
+        }
+        late += 1;
+        let blocked: Vec<String> = queued.iter().filter(|w| held_up_by(w.job, r)).map(|w| w.job.id().to_string()).collect();
+        if blocked.is_empty() {
+            continue;
+        }
+        let id = r.id();
+        let message = format!(
+            "Your job {} has run {}, over twice its --eta {text_eta}, and {} waiting job(s) cannot start or pass because of it. Clear it: check `job logs {id}`; if it is stuck or has given what you need, `job stop {id}` and chain your runs with --after; else give an honest --eta next time.",
+            named(r),
+            dur(ran_s),
+            blocked.len(),
+        );
+        let figures = Figures::Overrun { eta_s, ran_s, blocked: blocked.len() };
+        let jobs = std::iter::once(id.to_string()).chain(blocked).collect();
+        findings.push(Finding { key: format!("blocking-overrun:{id}"), kind: Kind::BlockingOverrun, jobs, figures, to: owner(r), text: message });
+    }
+    let measured = format!("{late} running job(s) past twice their --eta, {} of them holding waiters up", findings.len());
+    Check { kind: Kind::BlockingOverrun, measured, findings }
+}
+
+fn idle(running: &[&JobRecord], queued: &[Waiter], limits: Limits) -> Check {
+    // a job behind a live one waits as told, and one that waits for the GPU waits for a resource
+    let long: Vec<&Waiter> = queued.iter().filter(|w| !w.chained && said(w.job, "gpu_wait").is_none() && w.waited_s > IDLE_WAIT.as_secs_f64()).collect();
+    // a job that just started has no measured peak yet: it holds nothing that was measured
+    let held: u64 = running.iter().filter_map(|j| j.f64("held_peak")).map(|b| b as u64).sum();
+    let threads: u64 = running.iter().filter_map(|j| j.i64("threads")).map(|t| t.max(0) as u64).sum();
+    let use_now = format!("running jobs hold {} of the {} memory cap and {threads} of the {} job cores", bytes(held), bytes(limits.mem_cap), limits.cores);
+    let measured = format!("{} job(s) waiting over {}; {use_now}", long.len(), dur(IDLE_WAIT.as_secs_f64()));
+    let mut findings = vec![];
+    let longest = long.iter().map(|w| w.waited_s).max_by(f64::total_cmp);
+    if let Some(longest_wait_s) = longest.filter(|_| held * IDLE_PARTS < limits.mem_cap && threads * IDLE_PARTS < u64::from(limits.cores)) {
+        let text = format!(
+            "Machine idle with waiters: {} jobs have waited up to {} while {use_now}. Waiting reasons: {}. Clear it: find the slot, lock or --after job they wait on in `job ls`, then stop or resubmit it.",
+            long.len(),
+            dur(longest_wait_s),
+            reasons(long.iter().copied()),
+        );
+        let figures = Figures::Idle { waiting: long.len(), longest_wait_s, held_bytes: held, mem_cap: limits.mem_cap, threads, cores: limits.cores };
+        findings.push(Finding { key: "idle-with-waiters".into(), kind: Kind::IdleWithWaiters, jobs: long.iter().map(|w| w.job.id().to_string()).collect(), figures, to: To::Watcher, text });
+    }
+    Check { kind: Kind::IdleWithWaiters, measured, findings }
+}
+
+fn slot_held(queued: &[Waiter], now: f64) -> Result<Check> {
+    let (mut unknown, mut findings) = (0, vec![]);
+    for h in queued {
+        for claim in held(h.job)? {
+            // a record written before the slot's time was kept cannot be judged; the verdict says how many
+            let Some(at) = h.job.f64(HELD_AT_KEY) else {
+                unknown += 1;
+                continue;
+            };
+            let held_s = now - at;
+            if held_s <= SLOT_HELD.as_secs_f64() {
+                continue;
+            }
+            let mut others = vec![];
+            for o in queued.iter().filter(|o| o.job.id() != h.job.id()) {
+                if asked(o.job)?.contains(&claim.name) && !held(o.job)?.iter().any(|c| c.name == claim.name) {
+                    others.push(o.job.id().to_string());
+                }
+            }
+            if others.is_empty() {
+                continue;
+            }
+            let (id, slot) = (h.job.id(), claim.name.as_str());
+            let text = format!(
+                "Your job {} has held the {slot} slot for {} while itself waiting, and {} job(s) wait for that slot. Clear it: `job stop {id}` and submit it again once it can start, or lower its --mem so it can start now.",
+                named(h.job),
+                dur(held_s),
+                others.len(),
+            );
+            let figures = Figures::Slot { slot: slot.to_string(), held_s, waiting: others.len() };
+            let jobs = std::iter::once(id.to_string()).chain(others).collect();
+            findings.push(Finding { key: format!("slot-held-long:{slot}:{id}"), kind: Kind::SlotHeldLong, jobs, figures, to: owner(h.job), text });
+        }
+    }
+    let mut measured = format!("{} slot(s) held over {} by a waiting job with others waiting", findings.len(), dur(SLOT_HELD.as_secs_f64()));
+    if unknown > 0 {
+        measured.push_str(&format!("; {unknown} holder(s) with no {HELD_AT_KEY}, not judged"));
+    }
+    Ok(Check { kind: Kind::SlotHeldLong, measured, findings })
+}
+
+impl Kind {
+    /// The condition's name, as `job watch` prints it.
+    pub fn title(self) -> &'static str {
+        match self {
+            Kind::QueueStalled => "queue stalled",
+            Kind::BlockingOverrun => "blocking overrun",
+            Kind::IdleWithWaiters => "idle machine with waiters",
+            Kind::SlotHeldLong => "slot held long",
+        }
+    }
 }
 
 #[cfg(test)]
