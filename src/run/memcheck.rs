@@ -814,7 +814,7 @@ fn look(be: &dyn Backend, me: &JobRecord, need_v: &(Reservation, String), jobs: 
             Err(e.to_string())
         }
     };
-    let only = |verdict| Decision { verdict, reserve: None, unestimated: None };
+    let only = |verdict| Decision { verdict, reserve: None };
     if me.bool("force_mem") == Some(true) {
         return Ok((only(Verdict::Start { passed: None }), r));
     }
@@ -861,28 +861,16 @@ fn change_live(state: &State, g: &DbGuard, id: &str, change: impl FnOnce(&mut Jo
     Ok(())
 }
 
-/// Keep on the head's record what this look found: its start, unless an earlier one is there, and since when it has had no
-/// estimate.
-fn note_head(state: &State, g: &DbGuard, d: &Decision) -> Result<()> {
-    if let Some((head, at)) = &d.reserve {
-        change_live(state, g, head, |rec| {
-            let earlier = rec.f64("backfill_start").is_none_or(|kept| *at < kept);
-            if earlier {
-                rec.set("backfill_start", *at);
-            }
-            earlier
-        })?;
-    }
-    if let Some(head) = &d.unestimated {
-        change_live(state, g, head, |rec| {
-            let first = !rec.contains(backfill::UNKNOWN_SINCE_KEY);
-            if first {
-                rec.set(backfill::UNKNOWN_SINCE_KEY, when::now());
-            }
-            first
-        })?;
-    }
-    Ok(())
+/// Keep the head's start on its record, unless an earlier one is there.
+fn reserve(state: &State, g: &DbGuard, reserve: &Option<(String, f64)>) -> Result<()> {
+    let Some((head, at)) = reserve else { return Ok(()) };
+    change_live(state, g, head, |rec| {
+        let earlier = rec.f64("backfill_start").is_none_or(|kept| *at < kept);
+        if earlier {
+            rec.set("backfill_start", *at);
+        }
+        earlier
+    })
 }
 
 /// Let the job past the wait, if a fresh look under `db.lock` still says so, and record its claim: two waiters that look at
@@ -891,7 +879,7 @@ fn admit(state: &State, be: &dyn Backend, id: &str, need_v: &(Reservation, Strin
     let g = state.lock_db()?;
     let jobs = runner_jobs(state, None)?.jobs;
     let (decision, seen) = look(be, &state.read_job(id)?, need_v, &jobs, true, gpu, rule)?;
-    note_head(state, &g, &decision)?;
+    reserve(state, &g, &decision.reserve)?;
     if let Verdict::Start { passed } = &decision.verdict {
         let mut me = state.read_job(id)?;
         me.remove("mem_wait");
@@ -903,6 +891,9 @@ fn admit(state: &State, be: &dyn Backend, id: &str, need_v: &(Reservation, Strin
             me.set("backfill_note", backfill::passed_note(p));
             if !p.start_known {
                 change_live(state, &g, &p.id, |head| {
+                    if !head.contains(backfill::PASSED_SINCE_KEY) {
+                        head.set(backfill::PASSED_SINCE_KEY, when::now());
+                    }
                     // fallback: the first pass starts the count
                     head.set(backfill::PASSED_BY_KEY, head.i64(backfill::PASSED_BY_KEY).unwrap_or(0) + 1);
                     true
@@ -942,8 +933,8 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id
         let gpu = if use_backfill { gpu_state(probe, me, &jobs) } else { None };
         let (decision, mut seen) = look(be, me, &need_v, &jobs, use_backfill, gpu.as_deref(), rule)?;
         looks += 1;
-        if decision.reserve.is_some() || decision.unestimated.is_some() {
-            note_head(state, &state.lock_db()?, &decision)?;
+        if decision.reserve.is_some() {
+            reserve(state, &state.lock_db()?, &decision.reserve)?;
         }
         let mut verdict = decision.verdict;
         let mut fresh = None;
