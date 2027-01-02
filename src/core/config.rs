@@ -27,6 +27,8 @@ pub struct Config {
     pub disk_floor: DiskFloor,
     /// Under this much free the user is told once (`disk_warn`; `run::diskwarn`); 0 = off, else above `disk_floor`.
     pub disk_warn: DiskWarn,
+    /// The last line of the low-disk notice (`disk_warn_note`), such as who deals with it; none or blank = the stock line.
+    pub disk_warn_note: Option<String>,
     /// Tests only (`JOBRS_TEST_FREE`, read where `JOBRS_TEST_UNITS` is set): a file that says what the disk floor finds free.
     pub test_free: Option<PathBuf>,
     pub project_roots: Vec<PathBuf>,
@@ -286,6 +288,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("mem_cap", "JOBS_MEM_CAP", Kind::Size),
     ("disk_floor", "JOB_DISK_FLOOR", Kind::Size),
     ("disk_warn", "JOB_DISK_WARN", Kind::Size),
+    ("disk_warn_note", "JOB_DISK_WARN_NOTE", Kind::Str),
     ("vpn_warn_before", "JOB_VPN_WARN_BEFORE", Kind::Str),
     ("link_lost_for", "JOB_LINK_LOST_FOR", Kind::Str),
     ("ssh_alive_interval", "JOB_SSH_ALIVE_INTERVAL", Kind::U32),
@@ -552,6 +555,8 @@ impl Config {
             mem_cap_set: t.size("mem_cap")?,
             disk_floor,
             disk_warn,
+            // a blank note is none: the card must still end by saying what to do
+            disk_warn_note: t.str("disk_warn_note")?.filter(|n| !n.trim().is_empty()),
             test_free: env_nonempty(env, "JOBRS_TEST_UNITS").and_then(|_| env_nonempty(env, "JOBRS_TEST_FREE")).map(PathBuf::from),
             // fallback: optional config key: absent means its documented default
             project_roots: t.paths("project_roots")?.unwrap_or_else(|| vec![home.join("Code")]),
@@ -1291,7 +1296,7 @@ mod tests {
     #[test]
     fn every_key_is_in_the_table_and_the_struct_default_parses() {
         // Each key of the design table can be set from the file with a value of its kind.
-        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nhost_reserve_threads=3\ndu_root=\"/du\"\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\nvpn_warn_before=\"20m\"\nlink_lost_for=\"6h\"\nssh_alive_interval=5\nssh_alive_count=3\ngpu_idle_after=\"5m\"\ngpu_idle_under_pct=20\nanalytics_history=\"/an\"\nanalytics_history_stale_after=\"2h\"\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
+        let file = "state_dir=\"/a\"\nhost=\"h\"\nport=1\nreserve_threads=1\nhost_reserve_threads=3\ndu_root=\"/du\"\nmem_cap=\"1G\"\ndisk_floor=\"20G\"\ndisk_warn=\"60G\"\ndisk_warn_note=\"n\"\nvpn_warn_before=\"20m\"\nlink_lost_for=\"6h\"\nssh_alive_interval=5\nssh_alive_count=3\ngpu_idle_after=\"5m\"\ngpu_idle_under_pct=20\nanalytics_history=\"/an\"\nanalytics_history_stale_after=\"2h\"\nproject_roots=[\"/p\"]\nopt_root=\"/o\"\n\
                     win_code=\"/w\"\nclaude_homes=[\"/c\"]\ndesktop_sessions=\"/d\"\nroster=\"/r\"\naway_file=\"/af\"\naway_log=\"/al\"\n\
                     claude_cmd=\"cc\"\nclaude_win_exe=\"e\"\nclaude_win_cwd=\"w\"\nnudge_win_cwd=\"nw\"\nbugs_ledger_cmd=\"b\"\npython_cli=\"p q\"\ntestproof_cmd=\"t {name}\"\nupstream_owner=\"u\"\ngithub_owner=\"go\"\n\
                     upstream_wake_session=\"s\"\nexp_build_file=\"/x\"\nreview_dir=\"/rv\"\ncorrespondence_check_cmd=\"cc\"\nwin_python=\"py\"\nwsl_vhdx=\"/v\"\n\
