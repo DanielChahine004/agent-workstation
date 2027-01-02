@@ -127,7 +127,7 @@ impl<'a> Waiter<'a> {
 }
 
 /// The record keys that say why a job waits, the most particular first, with what each is called.
-const REASONS: [(&str, &str); 5] = [("slot_wait", "slot"), ("after_wait", "--after chain"), ("gpu_wait", "GPU"), ("disk_wait", "disk space"), ("mem_wait", "memory")];
+const REASONS: [(&str, &str); 6] = [(crate::run::owncpu::WAIT_KEY, "session cores"), ("slot_wait", "slot"), ("after_wait", "--after chain"), ("gpu_wait", "GPU"), ("disk_wait", "disk space"), ("mem_wait", "memory")];
 
 /// A record holds a reason while the key is a non-empty string.
 fn said<'a>(j: &'a JobRecord, key: &str) -> Option<&'a str> {
@@ -468,6 +468,16 @@ mod tests {
         assert!(!holds(&[r(4201.0, "10m"), with(wait("w", 60.0), "slot_wait", "build slot, used by z")])[1], "nobody waits on it");
         assert!(!holds(&[with(r(4201.0, "10m"), "paused_sec", 100.0), w()])[1], "paused time does not count");
         assert!(!holds(&[with(r(4201.0, "10m"), "on", "node"), w()])[1], "a cluster job frees no local memory");
+    }
+
+    /// A job that waits for its session's cores (`owncpu`) is held up by the run its line names, like any other waiter.
+    #[test]
+    fn a_waiter_for_its_sessions_cores_is_counted_and_held_up() {
+        let waiter = with(wait("w", 901.0), crate::run::owncpu::WAIT_KEY, "your job r is using 20 cores");
+        let [_, over, _, _] = checks(&[run("r", 4201.0, "10m", 8 * G, 20), waiter.clone()]);
+        assert_eq!(over.findings.len(), 1, "{}", over.measured);
+        let [_, _, idle, _] = checks(&[run("r", 60.0, "5h", G, 4), waiter]);
+        assert!(idle.findings[0].text.contains("Waiting reasons: 1 session cores. "), "{}", idle.findings[0].text);
     }
 
     #[test]
