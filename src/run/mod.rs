@@ -30,6 +30,9 @@ pub mod memguard;
 pub mod memlog;
 pub mod notmoved;
 pub mod on;
+pub mod owncpu;
+#[cfg(test)]
+mod owncpu_tests;
 pub mod oom;
 pub mod platform;
 pub mod posix;
