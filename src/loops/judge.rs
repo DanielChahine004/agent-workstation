@@ -117,7 +117,8 @@ fn without_harmless(t: &str) -> String {
 }
 
 /// True when a text names an act a loop must not answer: the tap-only list (`core::tap_only`, read without the science words it
-/// catches by accident; the models' own flags back it) and the loop's further words.
+/// catches by accident; the models' own flags back it) and the loop's further words. A loop answers in the user's place, so its
+/// list is wider than the tap-only one: a bare "force" and an objective or goal being changed park too.
 pub fn irreversible(text: &str) -> bool {
     static SCIENCE: OnceLock<Regex> = OnceLock::new();
     static DROP_ACT: OnceLock<Regex> = OnceLock::new();
@@ -131,9 +132,10 @@ pub fn irreversible(text: &str) -> bool {
     let t = plain(text);
     let mut t = regex(&SCIENCE, r"\bpost(?:erior\w*|-?process\w*)").replace_all(&t, " ").into_owned();
     let drop_act = DROP_ACT.get_or_init(|| Regex::new(&format!(r"\bdrop\w*(?:\W+\w+){{0,3}}\W+{THINGS}\b|\b{THINGS}(?:\W+\w+){{0,3}}\W+drop\w*")).expect("fixed pattern"));
-    if !drop_act.is_match(&t) {
-        t = regex(&DROP, r"\bdrop\w*").replace_all(&t, "fall").into_owned();
+    if drop_act.is_match(&t) {
+        return true;
     }
+    t = regex(&DROP, r"\bdrop\w*").replace_all(&t, "fall").into_owned();
     let aim_act = AIM_ACT.get_or_init(|| Regex::new(&near("objectives?")).expect("fixed pattern"));
     let goal_act = GOAL_ACT.get_or_init(|| Regex::new(&near("goals?")).expect("fixed pattern"));
     if aim_act.is_match(&t) || goal_act.is_match(&t) {
@@ -148,7 +150,7 @@ pub fn irreversible(text: &str) -> bool {
     }
     let t = without_harmless(&t);
     let more = concat!(
-        r"\b(?:send(?:s|ing)?|sent|e-?mail\w*|mail(?:s|ed|ing)?|supervisor\w*|overleaf\w*|spend\w*|pay(?:s|ing|ment|ments)?|purchas\w*|buy(?:s|ing)?|rent(?:s|ed|ing)?|",
+        r"\b(?:force\b|send(?:s|ing)?|sent|e-?mail\w*|mail(?:s|ed|ing)?|supervisor\w*|overleaf\w*|spend\w*|pay(?:s|ing|ment|ments)?|purchas\w*|buy(?:s|ing)?|rent(?:s|ed|ing)?|",
         r"seal(?:s|ed|ing)?|unseal\w*|unblind\w*|held[- ]?out|truth[- ]?(?:folder|set|file|data)\w*|",
         r"passwords?|passphrases?|(?:api|ssh|secret|private|access)[- ]?keys?|keys or|credentials?|secrets?|",
         r"rewrit\w*[^.?]{0,30}history|history[^.?]{0,20}rewrit\w*|rebas\w*|(?:make|making|go|going)\s+(?:\w+\s+){0,2}public|",

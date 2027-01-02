@@ -25,6 +25,8 @@ const MORE: &str = concat!(
     r"spend|spent\b|pay(?:s|ing|ments?)?\b|paid\b|buy|bought\b|purchas|credits?\b|rent(?:s|ed|ing|al)?\b|subscri|upgrad|",
     // the objective
     r"objectives?\b|goals?\b|done line|",
+    // wider than the tap-only list: one tap for many plans takes no chance on these
+    r"force\b|drop|",
     // held-out data
     r"test[- ]?sets?\b|ground[- ]?truth|unblind|hidden|withh[eo]ld|held[- ]?out|hold[- ]?out",
     r")|\$ ?[0-9]|/dev/null",

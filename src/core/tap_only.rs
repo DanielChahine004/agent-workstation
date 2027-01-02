@@ -1,16 +1,49 @@
 //! What only the user's own tap may answer: an answer that arrives by voice is refused when what it answers, or the answer itself,
-//! names an action that is hard to undo or reaches other people. The word list is the asking hook's `IRREVERSIBLE`
-//! (`voice_answer_hook.py`); the test below compares the two when `TAP_ONLY_HOOK_FILE` names that file.
+//! names an action that is hard to undo or reaches other people: a merge; a deletion (delete, remove, wipe, drop of data or a
+//! branch); a force-push or history rewrite; an upstream post or publish; a data migration; a shutdown or stopping jobs; `--force-mem`.
+//! An unsure phrase ("drop it", "hard reset") counts. The other copy of this rule is the phone connector's list (`IRREVERSIBLE`,
+//! another repository): change both, and the test words below with them.
 
 use regex::Regex;
 use std::sync::OnceLock;
 
-/// Matched without case.
+/// Things whose "drop" is a deletion.
+macro_rules! dropped {
+    () => {
+        concat!(
+            r"(?:branch(?:es)?|data(?:sets?|bases?)?|tables?|columns?|rows?|files?|folders?|director(?:y|ies)|results?|runs?|commits?|",
+            r"stash(?:es)?|records?|logs?|checkpoints?|caches?|backups?|worktrees?|tags?|repos?|volumes?|disks?|partitions?|snapshots?)",
+        )
+    };
+}
+
+macro_rules! drop_word {
+    () => {
+        r"\bdrop(?:s|ped|ping)?\b"
+    };
+}
+
+/// Matched without case. The regex crate has no look-around, so what the connector only looks at is consumed here.
 const PATTERN: &str = concat!(
-    r"\b(merg\w*|delet\w*|remov\w*|wipe\w*|drop\w*|force[- ]?push\w*|--force|force\b|rewrit\w* history|",
-    r"reset --hard|migrat\w*|upstream|post\w*|publish\w*|shut ?down|wsl --shutdown|stop\w* .{0,20}jobs?|",
-    r"--force-mem|objectives?)\b",
+    r"\bmerg\w*|\bdelet\w*|\bremov\w*|\bwip(?:e\w*|ing)\b|",
+    // a drop of data or a branch, named after or before it
+    drop_word!(), r".{0,40}\b", dropped!(), r"\b|",
+    r"\b", dropped!(), r"\b.{0,30}", drop_word!(), "|",
+    // what is dropped is not said
+    drop_word!(), r" (?:it|them|these|those|both)\b|",
+    drop_word!(), r"\s*(?:this|that|all)?\s*(?:[?.!,;:()]|$)|",
+    // force
+    r"(?:^|[^\w-])--force(?:[^a-z]|$)|\bforce-mem\b|\bforce-?push\w*|\bforc(?:e|ed|es|ing)\b.{0,20}\b(?:push|updat|overwrit)\w*|",
+    r"\bpush\w*\b.{0,20}?(?:\bforce\b|\s-f(?:[^\w-]|$))|",
+    // history, outward, data
+    r"\brewr(?:it\w*|ote)\b.{0,30}\bhistory\b|\bhistory[- ]rewrit\w*|\breset --hard\b|\bhard[- ]reset\w*|",
+    r"\bmigrat\w*|\bupstream\w*|\b(?:re-?)?post(?:s|ed|ing)?(?:[^\w-]|$)|\b(?:re)?publish\w*|",
+    // machines and jobs
+    r"\bshutdown\w*|\bshut(?:s|ting)?(?:[- ]down\b|\b.{0,20}\bdown\b)|\b(?:stop|kill)\w* .{0,20}jobs?\b|\bjob (?:stop|kill)\b",
 );
+
+/// "post processing", "post hoc" and "post mortem" post nothing; the word "post" is taken out of them before the match.
+const NOT_A_POST: &str = r"\b(?:re-?)?post(?:s|ed|ing)?( (?:process\w*|hoc|mortem)\b)";
 
 /// Who sent an answer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
@@ -25,8 +58,10 @@ pub enum By {
 /// True when any of the texts names an irreversible or outward action, so only a tap may answer.
 pub fn needs_tap(texts: &[&str]) -> bool {
     static R: OnceLock<Regex> = OnceLock::new();
+    static N: OnceLock<Regex> = OnceLock::new();
     let r = R.get_or_init(|| Regex::new(&format!("(?i){PATTERN}")).expect("fixed pattern"));
-    texts.iter().any(|t| r.is_match(t))
+    let not_a_post = N.get_or_init(|| Regex::new(&format!("(?i){NOT_A_POST}")).expect("fixed pattern"));
+    texts.iter().any(|t| r.is_match(&not_a_post.replace_all(t, "$1")))
 }
 
 #[cfg(test)]
