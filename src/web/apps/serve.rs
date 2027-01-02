@@ -1,4 +1,4 @@
-//! The routes of the Apps tab and the add-ons: `/api/apps`, `/api/addons`, `/api/app-preview/<slug>`, `/apps/<name>/...`.
+//! The routes of the Apps tab and the add-ons: `/api/apps`, `/api/addons`, `/api/app-preview/<slug>`, `/app-file/<slug>`, `/apps/<name>/...`.
 //!
 //! Every answer from `/apps/<name>/` (a page, any file, an add-on's proxied answer) carries `Content-Security-Policy: sandbox ...`
 //! (no `allow-same-origin`), whatever its type, so a page of the app, an SVG it navigates to or an answer from its command runs with an
@@ -10,7 +10,7 @@
 //! can reach an add-on through the visitor's browser (see `origin_rule`).
 
 use super::{manifest, proxy, FolderApp};
-use crate::web::http::{host_ok, netloc, Out, Req};
+use crate::web::http::{asset_reply, host_ok, netloc, Out, Req};
 use crate::web::App;
 use std::sync::Arc;
 
@@ -23,7 +23,7 @@ pub const PAGE_CSP: &str = "sandbox allow-scripts allow-forms allow-popups allow
 const FILE_MAX: u64 = 32 << 20;
 
 pub fn owns(path: &str) -> bool {
-    matches!(path, "/api/apps" | "/api/addons") || path.starts_with("/api/app-preview/") || path.starts_with("/apps/")
+    matches!(path, "/api/apps" | "/api/addons") || path.starts_with("/api/app-preview/") || path.starts_with("/app-file/") || path.starts_with("/apps/")
 }
 
 /// Percent-encode a relative path for a URL (letters, digits and `._~/-` stay).
@@ -53,6 +53,7 @@ fn decode(s: &str) -> Option<String> {
 fn mime(path: &str) -> &'static str {
     match path.rsplit('.').next().expect("rsplit yields a piece").to_ascii_lowercase().as_str() {
         "html" | "htm" => "text/html; charset=utf-8",
+        "pdf" => "application/pdf",
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "json" | "webmanifest" | "map" => "application/json",
@@ -114,8 +115,28 @@ pub fn get(app: &Arc<App>, req: &Req) -> Out {
             },
             None => Out::text(404, "no preview"),
         },
+        p if p.starts_with("/app-file/") => own_file(app, req, &p["/app-file/".len()..]),
         p => app_get(app, req, p),
     }
+}
+
+/// `/app-file/<slug>`: an owner's own file. The ETag is a hash of the bytes. `X-Offline-File` tells the service worker to keep
+/// the answer. A refused entry is 422, not 5xx: the worker takes 5xx for an unreachable machine and would show its old copy.
+fn own_file(app: &Arc<App>, req: &Req, slug: &str) -> Out {
+    let Some(entry) = app.apps.file_app(slug) else { return Out::text(404, "no such file") };
+    let (f, body) = match entry.and_then(|f| f.read().map(|b| (f, b))) {
+        Ok(x) => x,
+        Err(e) => return Out::text(422, &e),
+    };
+    let ct = mime(&f.file.to_string_lossy());
+    let policy = f.policy();
+    let mut headers = vec![("Content-Security-Policy", policy.as_str()), ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer")];
+    if f.offline {
+        headers.push(("X-Offline-File", "1"));
+    }
+    let etag = &crate::web::assets::sha1_hex(&[&body])[..16];
+    // pictures and PDFs are compressed already
+    asset_reply(req, &body, etag, ct, "no-cache", ct.starts_with("text/") || ct == "image/svg+xml", &headers)
 }
 
 /// The app of this request, or the answer that says why not.

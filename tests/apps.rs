@@ -524,7 +524,7 @@ fn a_bad_file_entry_is_an_error_tile_that_says_why_and_is_not_served() {
     let cases: [(&str, &str, &str); 9] = [
         ("missing", r#""file": "@DIR@/gone.html", "offline": true"#, "cannot read"),
         ("folder", r#""file": "@DIR@/folder.html", "offline": true"#, "is a directory"),
-        ("special", r#""file": "/dev/null", "offline": true"#, "not a regular file"),
+        ("special", r#""file": "@DIR@/null.html", "offline": true"#, "not a regular file"),
         ("big", r#""file": "@DIR@/big.html", "offline": true"#, "over 20 MB"),
         ("kind", r#""file": "@DIR@/tool.exe", "offline": true"#, "html, pdf, png, jpg, svg, txt"),
         ("relative", r#""file": "guide.html", "offline": true"#, "not an absolute path"),
@@ -537,6 +537,7 @@ fn a_bad_file_entry_is_an_error_tile_that_says_why_and_is_not_served() {
         std::fs::write(d.join("guide.html"), GUIDE).unwrap();
         std::fs::write(d.join("tool.exe"), "x").unwrap();
         std::fs::create_dir_all(d.join("folder.html")).unwrap();
+        std::os::unix::fs::symlink("/dev/null", d.join("null.html")).unwrap();
         std::fs::File::create(d.join("big.html")).unwrap().set_len(20 * 1024 * 1024 + 1).unwrap();
     });
     for (n, _, why) in cases {
