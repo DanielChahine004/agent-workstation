@@ -407,7 +407,7 @@ fn externals_ready(m: &Machine, env: &str, externals: &[External], nice: u32) ->
 /// A check the detached runner makes before the command, and the exit code the job ends with when it fails.
 struct Check {
     call: String,
-    fails_with: i32,
+    fails_with: i64,
 }
 
 /// What the detached runner does for the machine's limits before the command: `(setup lines, checks that must pass, in order)`.
