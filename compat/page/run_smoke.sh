@@ -54,6 +54,7 @@ step "== the stand-in server: it refuses to start when a golden it serves is mis
 step "== the edited page against the reference answers of every block (stub server), phone size" "$py" "$d/page_smoke.py" --stub-page "$web" --viewport mobile
 step "== the same, desktop size" "$py" "$d/page_smoke.py" --stub-page "$web" --viewport desktop
 step "== the offline copy: server stopped after one visit, the page opens and lists the apps" "$py" "$d/offline_check.py" "$job"
+step "== an own file as a tile at 390 px: stored at one visit, replaced when changed, opened with the PC unreachable, no script runs" "$py" "$d/filetile_smoke.py" --job "$job" ${FILETILE_SHOT:+--shot "$FILETILE_SHOT"}
 step "== the Setup page at 390 px: rows drawn, no JavaScript error, the Install button runs a stub installer" "$py" "$d/setup_smoke.py" --job "$job" ${SETUP_SHOT:+--shot "$SETUP_SHOT"}
 step "== the Versions page at 390 px: lineage, forks, mode switch, scroll kept across the refresh, no JavaScript error" "$py" "$d/versions_smoke.py" --job "$real" ${VERSIONS_SHOT:+--shot "$VERSIONS_SHOT"}
 step "== voice_audio.js with a stubbed audio device: a frame after close() (the worklet's last one) throws nothing and reaches no hook" "$py" "$d/voice_audio_smoke.py"
