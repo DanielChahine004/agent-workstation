@@ -837,3 +837,54 @@ fn a_later_failure_is_told_at_the_next_tell() {
     assert!(said(&o).starts_with("job tell: your earlier message to Zed was not sent: no open session named Zed"), "{o:?}");
     assert_eq!(said(&tell_as(&f, "Alpha", &["Local"], "again")), "", "told once");
 }
+
+/// `job tell` as a Claude session runs it: its session id set, no `JOB_BY`.
+fn tell_unnamed(f: &Fx, sid: &str, to: &str, text: &str) -> String {
+    let o = f.job(&["tell", to, text, "--no-wait"], &[("CLAUDE_CODE_SESSION_ID", sid)]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).split_whitespace().next().expect("an id").to_string()
+}
+
+/// The status names the sending session, so its message carries that title, not `session-<8 hex>` (2 Jan 2027).
+#[test]
+fn a_sender_without_job_by_signs_with_the_title_the_status_shows() {
+    let f = fx("signed_title");
+    f.sessions(&[agent("aaaa1111-2fe1", "Map study"), agent("b1", "Builder one"), agent("l1", "Local")]);
+    let local = tell_unnamed(&f, "aaaa1111-2fe1", "Local", "the build passed");
+    f.pass(T0);
+    assert_eq!(f.request(&local)["state"], "sent", "{}", f.request(&local));
+    assert_eq!(f.inbox()[0]["from"], "Map study");
+    let want = "Message from the session \"Map study\" (an agent, not the user), sent with job tell; reply with job tell \"Map study\" TEXT:\nthe run ended";
+    *f.rec.answer.lock().unwrap() = Box::new(move |g| {
+        assert!(send(g, "Builder one", want), "the guard allows the approved send");
+        Run::Done(0, "SENT Builder one\n".into())
+    });
+    let claude = tell_unnamed(&f, "aaaa1111-2fe1", "Builder one", "the run ended");
+    f.pass(T0 + 1.0);
+    assert_eq!(f.request(&claude)["state"], "sent", "{}", f.request(&claude));
+}
+
+/// A reply goes to the name in the message, so a sender whose title another open session also has, or whom the status does not
+/// list, keeps the id form, which still finds it.
+#[test]
+fn a_sender_the_status_cannot_name_alone_keeps_the_id_form() {
+    let f = fx("signed_id");
+    f.sessions(&[agent("aaaa1111-2fe1", "Twin"), agent("b1", "Twin"), agent("l1", "Local")]);
+    tell_unnamed(&f, "aaaa1111-2fe1", "Local", "from a twin");
+    f.pass(T0);
+    tell_unnamed(&f, "cccc3333-0000", "Local", "from an unlisted one");
+    f.pass(T0 + 1.0);
+    let from: Vec<Value> = f.inbox().iter().map(|m| m["from"].clone()).collect();
+    assert_eq!(from, [json!("session-aaaa1111"), json!("session-cccc3333")]);
+}
+
+/// A session is found by the title the status shows now; one it had before a rename names nobody.
+#[test]
+fn a_renamed_session_is_found_by_its_new_title_only() {
+    let f = fx("renamed");
+    f.sessions(&[agent("l1", "Map for images"), agent("b1", "Builder one")]);
+    let (new, old) = (f.queue("x", "Map for images", "hi"), f.queue("x", "Map images", "hello"));
+    f.pass(T0);
+    assert_eq!(f.request(&new)["state"], "sent", "{}", f.request(&new));
+    assert_eq!(f.request(&old)["state"], "failed", "{}", f.request(&old));
+}
