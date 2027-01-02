@@ -553,6 +553,12 @@ fn wait_for_disk(ctx: &Ctx, id: &str, rec: &JobRecord, stop: &Stop) -> Result<bo
             break false;
         }
         mark_disk_wait(ctx, id, &low)?;
+        // a runner that moved may arrive here holding its slot: others may take it meanwhile, and this job keeps its place
+        if ctx.state.read_job(id)?.contains(slots::HELD_KEY) {
+            ctx.state.update_job(id, |r| {
+                r.remove(slots::HELD_KEY);
+            })?;
+        }
         waited = true;
         std::thread::sleep(ctx.timing.mem_wait);
     };
@@ -993,6 +999,18 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             rustix::io::write(&fd, CHILD_OOM_ADJ.as_bytes()).map_err(std::io::Error::from)?;
             Ok(())
         });
+    }
+    // a stop that came since the last wait (during the checks for the start) has no command to signal yet: none is started
+    if stop.is_set() {
+        let note = stop_note(state, id, "before its command started")?;
+        state.update_job(id, |r| {
+            r.set("state", "stopped");
+            r.set("ended", when::now());
+            r.set("note", note.clone());
+            r.remove("started");
+        })?;
+        remove_file(&state.env_path(id))?;
+        return Ok(());
     }
     // fallback: message text only
     // fallback: the directory name in this error message only; a record without one shows a question mark
