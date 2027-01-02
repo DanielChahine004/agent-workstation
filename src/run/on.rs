@@ -657,17 +657,18 @@ pub fn resolve_code(cwd: &Path, commit: Option<&str>) -> Result<String> {
 }
 
 /// Step 1 on the machine: where the commit's code folder and its environment folder are, and whether they are there; if not, the code
-/// folders of any layout there, newest first, each with its commit: `base` for one that has its commit's file list (`.job_files`),
-/// `bare` for one without. `unlisted 1`: the code folder is there but has no such list.
+/// folders of any layout there, newest first, each with its commit: `base` for one that has its own file list (`.job_files`),
+/// `bare` for one without. `unlisted 1`: the code folder is there but has no such list. A list is a folder's own when its first line
+/// names that folder: a `job` from before the lists copies its base's list into a folder of another commit.
 const PROBE: &str = r#"set -e
 R=__ROOT__; E="$R/env___KEY__"; D="$E/code/h___SHORT__"
 echo "threads $(nproc)"; echo "code $D"; echo "env $E"
 __CHECK__
-if [ -d "$D" ]; then echo "exists 1"; [ -f "$D/.job_files" ] || echo "unlisted 1"; __STATE__; exit 0; fi
+if [ -d "$D" ]; then echo "exists 1"; [ -f "$D/.job_files" ] && [ "$(head -n 1 "$D/.job_files")" = "$D" ] || echo "unlisted 1"; __STATE__; exit 0; fi
 for b in $(ls -dt "$R"/h_*/ "$R"/env_*/code/h_*/ 2>/dev/null | head -40); do
     b=${b%/}
     if [ -f "$b/.job_commit" ]; then c=$(head -c 64 "$b/.job_commit" | tr -cd 0-9a-f); else c=$(basename "$b" | sed 's/^h_//; s/-.*//' | tr -cd 0-9a-f); fi
-    k=bare; [ -f "$b/.job_files" ] && k=base
+    k=bare; [ -f "$b/.job_files" ] && [ "$(head -n 1 "$b/.job_files")" = "$b" ] && k=base
     echo "$k $b $c"
 done
 "#;
@@ -714,7 +715,7 @@ fn machine_var(k: &str, v: &str) -> String {
 /// files and an empty `code/`), then the code folder in it: the base folder (see [`choose_base`], if any) without
 /// `results/`, `.pixi` and the environment files, then without every file its own commit held and this one does not (so only what was
 /// untracked there is carried), the commit unpacked over it, `pixi.toml` and `pixi.lock` taken out (the environment folder's are the
-/// ones pixi reads), and the commit's file list written as `.job_files`. Each is made beside its place and renamed into it, so no half-made folder is ever seen, and nothing already there is
+/// ones pixi reads), and the folder's path and the commit's file list written as `.job_files`. Each is made beside its place and renamed into it, so no half-made folder is ever seen, and nothing already there is
 /// written to.
 const COPY: &str = r#"set -e
 R=__ROOT__; E=__ENV__; D=__CODE__; base=__BASE__
@@ -737,7 +738,8 @@ if [ ! -d "$D" ]; then
     LC_ALL=C sort -o "$L" "$L"
     if [ -n "$base" ]; then
         rsync -a --exclude=/results/ --exclude=/.pixi __EXCLUDES__ "$base"/ "$T"/
-        LC_ALL=C comm -23 "$base/.job_files" "$L" > "$G"
+        sed 1d "$base/.job_files" > "$T/.job_files"
+        LC_ALL=C comm -23 "$T/.job_files" "$L" > "$G"
         top=$(cd "$T" && pwd -P)
         while IFS= read -r f; do
             case $f in
@@ -762,7 +764,7 @@ if [ ! -d "$D" ]; then
     tar -x -C "$T" -f "$A"
     rm -f "$T/pixi.toml" "$T/pixi.lock"
     echo __COMMIT__ > "$T/.job_commit"
-    cp "$L" "$T/.job_files"
+    { echo "$D"; cat "$L"; } > "$T/.job_files"
     mv -T "$T" "$D" 2>/dev/null || [ -d "$D" ] || { echo "cannot make the code folder $D" >&2; exit 3; }
 fi
 __STATE__
@@ -1123,7 +1125,7 @@ fn answer(r: &Reply, m: &Machine) -> Result<std::collections::HashMap<String, St
 
 /// The earlier code folders of this repo that a new code folder could be made from.
 struct Bases {
-    /// The newest one that has its commit's file list (`.job_files`): the base.
+    /// The newest one that has its own file list (`.job_files`): the base.
     listed: Option<String>,
     /// The newest one without the list that is newer than the base: its untracked files cannot be told from stale tracked ones.
     unlisted: Option<String>,
@@ -1189,7 +1191,7 @@ pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, words: 
     };
     if got.contains_key("exists") {
         let old = if got.contains_key("unlisted") {
-            format!("; code folder {code} has no .job_files: it was made before the list was kept and may hold files of other commits (delete it to have it made again)")
+            format!("; code folder {code} has no file list of its own (.job_files): an earlier `job` made it and may hold files of other commits (delete it to have it made again)")
         } else {
             String::new()
         };
@@ -1220,11 +1222,11 @@ pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, words: 
     let from = match (made.get("base"), &bases.unlisted) {
         (Some(b), newer) => {
             // fallback: message text only; no newer folder was passed over
-            let passed = newer.as_ref().map(|n| format!("; the newer {n} has no .job_files, so nothing is copied from it")).unwrap_or_default();
+            let passed = newer.as_ref().map(|n| format!("; the newer {n} has no file list of its own (.job_files), so nothing is copied from it")).unwrap_or_default();
             format!("; code folder made from {b} and commit {short} (of {b} only the files its commit did not hold){passed}")
         }
         (None, Some(n)) => format!(
-            "; code folder made from commit {short} alone: no earlier code folder of this repo has a list of its commit's files (.job_files; newest: {n}), \
+            "; code folder made from commit {short} alone: no earlier code folder of this repo has a file list of its own (.job_files; newest: {n}), \
              so their untracked files cannot be told from stale tracked ones (copy by hand any the job needs)"
         ),
         (None, None) => format!("; code folder made from commit {short} alone (no earlier code folder of this repo on the machine to copy untracked files from)"),
@@ -1835,7 +1837,7 @@ mod tests {
             std::fs::write(base.join("run.py"), "old\n").unwrap();
             std::fs::write(base.join("built.so"), "compiled\n").unwrap();
             std::fs::write(base.join(".job_commit"), format!("{}\n", self.pushed)).unwrap();
-            std::fs::write(base.join(".job_files"), "pixi.lock\npixi.toml\nrun.py\n").unwrap();
+            std::fs::write(base.join(".job_files"), format!("{}\npixi.lock\npixi.toml\nrun.py\n", base.display())).unwrap();
             let shared = self.dir.join("shared_env");
             std::fs::create_dir_all(&shared).unwrap();
             std::os::unix::fs::symlink(&shared, base.join(".pixi")).unwrap();
@@ -1977,18 +1979,16 @@ mod tests {
     fn a_code_folder_without_a_file_list_is_no_base_and_its_reuse_is_warned_of() {
         let f = fx("on_unlisted");
         let base = f.base();
-        let list = base.join(".job_files");
-        if list.exists() {
-            std::fs::remove_file(list).unwrap();
-        }
+        // as a `job` from before the lists leaves it: the list of the folder it was copied from
+        std::fs::write(base.join(".job_files"), "/elsewhere/h_0000000\nrun.py\n").unwrap();
         let p = f.prepared(&f.pushed).unwrap();
         let d = PathBuf::from(&p.code);
         assert!(!d.join("built.so").exists() && d.join("run.py").exists(), "nothing is copied from a folder whose tracked files are unknown");
-        assert!(p.note.contains(&format!("alone: no earlier code folder of this repo has a list of its commit's files (.job_files; newest: {})", base.display())), "{}", p.note);
+        assert!(p.note.contains(&format!("alone: no earlier code folder of this repo has a file list of its own (.job_files; newest: {})", base.display())), "{}", p.note);
         assert!(!f.prepared(&f.pushed).unwrap().note.contains("may hold files of other commits"), "a folder with its list is reused without a warning");
         std::fs::remove_file(d.join(".job_files")).unwrap();
         let again = f.prepared(&f.pushed).unwrap();
-        assert!(again.note.contains(&format!("{} has no .job_files: it was made before the list was kept and may hold files of other commits", d.display())), "{}", again.note);
+        assert!(again.note.contains(&format!("{} has no file list of its own (.job_files): an earlier `job` made it and may hold files of other commits", d.display())), "{}", again.note);
     }
 
     // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
