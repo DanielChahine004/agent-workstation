@@ -37,6 +37,7 @@ pub mod preflight;
 pub mod proc;
 pub mod progcheck;
 pub mod ptable;
+pub mod queuewatch;
 pub mod quiet;
 pub mod reason;
 pub mod review;
