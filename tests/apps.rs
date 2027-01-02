@@ -444,3 +444,105 @@ fn a_link_tile_from_apps_json_serves_its_preview_picture() {
     let (code, _, body) = fx.get(img);
     assert_eq!((code, body.ends_with("jpeg")), (200, true), "the preview of a link tile is served");
 }
+
+// ---------------------------------------------------------------- an owner's own file as a tile (apps.json "file")
+
+/// A server whose `apps.json` holds `entries`; `@DIR@` in them is the test's folder, which `setup` fills.
+fn file_apps(name: &str, entries: &str, setup: impl FnOnce(&Path)) -> Fx {
+    Fx::new(name, |apps, _code| {
+        let d = apps.parent().unwrap();
+        setup(d);
+        let entries = entries.replace("@DIR@", &d.display().to_string());
+        std::fs::write(d.join("apps.json"), format!("{{\"apps\": [{entries}]}}")).unwrap();
+        std::fs::write(d.join("config.toml"), format!("apps_json = {:?}\n", d.join("apps.json"))).unwrap();
+    })
+}
+
+const GUIDE: &str = "<!doctype html><title>guide</title><p>first edition</p>";
+
+#[test]
+fn a_file_entry_is_a_tile_that_names_no_path() {
+    let fx = file_apps("filetile", r#"{"name": "Field guide", "group": "Reading", "file": "@DIR@/guide.html", "offline": true}"#, |d| std::fs::write(d.join("guide.html"), GUIDE).unwrap());
+    let t = fx.tile("field-guide");
+    assert_eq!((&t["name"], &t["group"], &t["url"]), (&Value::from("Field guide"), &Value::from("Reading"), &Value::from("/app-file/field-guide")), "{t}");
+    assert_eq!((&t["file"], &t["offline"]), (&Value::Bool(true), &Value::Bool(true)), "{t}");
+    assert!(t.get("error").is_none() && !t.to_string().contains("guide.html"), "the tile names no path: {t}");
+}
+
+#[test]
+fn a_file_is_served_with_a_content_etag_and_a_policy_that_runs_nothing() {
+    let fx = file_apps("fileserve", r#"{"name": "Field guide", "file": "@DIR@/guide.html", "offline": true}, {"name": "Online", "file": "@DIR@/guide.html", "offline": false}"#, |d| std::fs::write(d.join("guide.html"), GUIDE).unwrap());
+    let (code, h, body) = fx.get("/app-file/field-guide");
+    assert_eq!((code, body.as_str()), (200, GUIDE));
+    assert_eq!(header(&h, "Content-Type"), Some("text/html; charset=utf-8"));
+    assert_eq!(header(&h, "Cache-Control"), Some("no-cache"));
+    assert_eq!(header(&h, "X-Content-Type-Options"), Some("nosniff"));
+    assert_eq!(header(&h, "X-Offline-File"), Some("1"), "the phone keeps it");
+    assert_eq!(header(&fx.get("/app-file/online").1, "X-Offline-File"), None, "an entry with offline false is not kept");
+    let csp = header(&h, "Content-Security-Policy").expect("a policy");
+    let rules: Vec<&str> = csp.split(';').map(str::trim).collect();
+    for want in ["default-src 'none'", "style-src 'unsafe-inline'", "img-src data:", "font-src data:"] {
+        assert!(rules.contains(&want), "{want} not in {csp}");
+    }
+    let sandbox = rules.iter().find(|r| r.starts_with("sandbox")).expect("sandboxed like every app answer");
+    assert!(!sandbox.contains("allow-same-origin") && !csp.contains("script-src") && !csp.contains("connect-src") && !sandbox.contains("allow-scripts"), "{csp}");
+    let etag = header(&h, "ETag").expect("an ETag").to_string();
+    let (code, _, body) = fx.req("GET", "/app-file/field-guide", &[("If-None-Match", &etag)], "");
+    assert_eq!((code, body.as_str()), (304, ""), "an unchanged file is not sent again");
+    std::fs::write(fx.dir.join("guide.html"), GUIDE.replace("first", "later")).unwrap();
+    let (code, h, body) = fx.req("GET", "/app-file/field-guide", &[("If-None-Match", &etag)], "");
+    assert!(code == 200 && body.contains("later edition"), "{code} {body}");
+    assert_ne!(header(&h, "ETag"), Some(etag.as_str()), "the ETag follows the content, not the size or name");
+}
+
+#[test]
+fn a_file_is_behind_the_dashboards_host_rule_and_only_a_named_file_is_served() {
+    let fx = file_apps("filehost", r#"{"name": "Field guide", "file": "@DIR@/guide.html", "offline": true}"#, |d| std::fs::write(d.join("guide.html"), GUIDE).unwrap());
+    assert_eq!(fx.req("GET", "/app-file/field-guide", &[("Host", "evil.example")], "").0, 403);
+    assert_eq!(fx.req("GET", "/app-file/field-guide", &[("Host", "pc.tail1234.ts.net")], "").0, 200, "the phone's name is let in, as on every page");
+    for p in ["/app-file/none", "/app-file/", "/app-file/field-guide/x", "/app-file/..%2Fapps.json"] {
+        assert_eq!(fx.get(p).0, 404, "{p}");
+    }
+}
+
+#[test]
+fn each_allowed_extension_has_its_content_type() {
+    let kinds = [("pdf", "application/pdf"), ("png", "image/png"), ("jpg", "image/jpeg"), ("svg", "image/svg+xml"), ("txt", "text/plain; charset=utf-8")];
+    let entries: Vec<String> = kinds.iter().map(|(x, _)| format!(r#"{{"name": "{x}", "file": "@DIR@/a.{x}", "offline": true}}"#)).collect();
+    let fx = file_apps("filetypes", &entries.join(","), |d| kinds.iter().for_each(|(x, _)| std::fs::write(d.join(format!("a.{x}")), "x").unwrap()));
+    for (x, ct) in kinds {
+        let (code, h, _) = fx.get(&format!("/app-file/{x}"));
+        assert_eq!((code, header(&h, "Content-Type")), (200, Some(ct)), "{x}");
+        let csp = header(&h, "Content-Security-Policy").expect("a policy");
+        // Chrome shows no PDF from a sandboxed answer
+        assert_eq!(csp.contains("sandbox"), x != "pdf", "{x}: {csp}");
+    }
+}
+
+#[test]
+fn a_bad_file_entry_is_an_error_tile_that_says_why_and_is_not_served() {
+    let cases: [(&str, &str, &str); 9] = [
+        ("missing", r#""file": "@DIR@/gone.html", "offline": true"#, "cannot read"),
+        ("folder", r#""file": "@DIR@/folder.html", "offline": true"#, "is a directory"),
+        ("special", r#""file": "/dev/null", "offline": true"#, "not a regular file"),
+        ("big", r#""file": "@DIR@/big.html", "offline": true"#, "over 20 MB"),
+        ("kind", r#""file": "@DIR@/tool.exe", "offline": true"#, "html, pdf, png, jpg, svg, txt"),
+        ("relative", r#""file": "guide.html", "offline": true"#, "not an absolute path"),
+        ("unsaid", r#""file": "@DIR@/guide.html""#, "offline"),
+        ("both", r#""file": "@DIR@/guide.html", "offline": true, "url": "https://example.org/""#, "url"),
+        ("nofile", r#""offline": true, "url": "https://example.org/""#, "file"),
+    ];
+    let entries: Vec<String> = cases.iter().map(|(n, rest, _)| format!(r#"{{"name": "{n}", {rest}}}"#)).collect();
+    let fx = file_apps("filebad", &entries.join(","), |d| {
+        std::fs::write(d.join("guide.html"), GUIDE).unwrap();
+        std::fs::write(d.join("tool.exe"), "x").unwrap();
+        std::fs::create_dir_all(d.join("folder.html")).unwrap();
+        std::fs::File::create(d.join("big.html")).unwrap().set_len(20 * 1024 * 1024 + 1).unwrap();
+    });
+    for (n, _, why) in cases {
+        let t = fx.tile(n);
+        assert!(t["error"].as_str().is_some_and(|e| e.contains(why)), "{n}: {t}");
+        let (code, _, body) = fx.get(&format!("/app-file/{n}"));
+        assert!(code == 422 && body.contains(why), "{n}: {code} {body}");
+    }
+}
