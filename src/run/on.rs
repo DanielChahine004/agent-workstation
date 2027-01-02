@@ -2472,6 +2472,17 @@ mod tests {
     }
 
     #[test]
+    fn a_job_that_joins_a_machines_queue_again_keeps_its_place() {
+        let s = crate::core::state::State::new(scratch("on_requeue").join("state"));
+        s.ensure_dirs().unwrap();
+        let mut rec = q("1217-120000-aa09", "waiting", Some(2.0), false, "node1");
+        rec.set("submitted", crate::core::when::now()); // young: no look counts it as lost
+        s.write_job(&s.lock_db().unwrap(), &mut rec).unwrap();
+        assert!(queue_wait(&s, &crate::run::fake::Fake::new(), rec.id(), &rec, &|| false, std::time::Duration::from_millis(1)).unwrap());
+        assert_eq!(s.read_job(rec.id()).unwrap().f64("queued_at"), Some(2.0));
+    }
+
+    #[test]
     fn queue_runs_after_the_running_job_in_order_of_joining() {
         let mut jobs = vec![q("r", "running", None, false, "node1"), q("b", "waiting", Some(20.0), false, "node1"), q("a", "waiting", Some(10.0), false, "node1")];
         assert!(!queue_state(&jobs, &jobs[1]).0);

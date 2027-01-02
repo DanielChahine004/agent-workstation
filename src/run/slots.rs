@@ -190,6 +190,27 @@ mod tests {
     }
 
     #[test]
+    fn a_job_that_already_holds_its_slot_keeps_it_when_it_asks_again() {
+        // a runner that moved to an updated binary asks again; an older waiter, paused when the slot was taken, has come back
+        let s = State::new(crate::core::testutil::scratch("slots_again").join("state"));
+        s.ensure_dirs().unwrap();
+        let mut me = job(json!({"id": "1217-120000-aa02", "state": "waiting", "why": "me", "slot_ask": ["build"], "slot_queued_at": 2.0, "slot_held": [{"name": "build", "index": 1}]}));
+        let mut other = holder("1217-120000-aa03", "running", 0);
+        let mut older = waiter("1217-120000-aa01", "waiting", 1.0);
+        for r in [&mut me, &mut other, &mut older] {
+            r.set("submitted", when::now()); // young: no look counts it as lost
+            s.write_job(&s.lock_db().unwrap(), r).unwrap();
+        }
+        let looks = std::cell::Cell::new(0);
+        let stopped = || {
+            looks.set(looks.get() + 1);
+            looks.get() > 3
+        };
+        let claims = wait_for_slots(&s, &crate::run::fake::Fake::new(), me.id(), &two(), &stopped, Duration::from_millis(1)).unwrap();
+        assert_eq!(claims, Some(vec![Claim { name: SlotName::parse("build").unwrap(), index: SlotIndex(1) }]));
+    }
+
+    #[test]
     fn a_free_slot_goes_to_the_oldest_waiter_and_an_ended_job_holds_none() {
         let jobs = [holder("h", "paused", 0), holder("gone", "lost", 1), waiter("old", "waiting", 1.0), waiter("new", "waiting", 2.0)];
         let claim = |i| Turn::Take(vec![Claim { name: SlotName::parse("build").unwrap(), index: SlotIndex(i) }]);
