@@ -657,16 +657,18 @@ pub fn resolve_code(cwd: &Path, commit: Option<&str>) -> Result<String> {
 }
 
 /// Step 1 on the machine: where the commit's code folder and its environment folder are, and whether they are there; if not, the code
-/// folders of any layout there, newest first, each with its commit.
+/// folders of any layout there, newest first, each with its commit: `base` for one that has its commit's file list (`.job_files`),
+/// `bare` for one without. `unlisted 1`: the code folder is there but has no such list.
 const PROBE: &str = r#"set -e
 R=__ROOT__; E="$R/env___KEY__"; D="$E/code/h___SHORT__"
 echo "threads $(nproc)"; echo "code $D"; echo "env $E"
 __CHECK__
-if [ -d "$D" ]; then echo "exists 1"; __STATE__; exit 0; fi
+if [ -d "$D" ]; then echo "exists 1"; [ -f "$D/.job_files" ] || echo "unlisted 1"; __STATE__; exit 0; fi
 for b in $(ls -dt "$R"/h_*/ "$R"/env_*/code/h_*/ 2>/dev/null | head -40); do
     b=${b%/}
     if [ -f "$b/.job_commit" ]; then c=$(head -c 64 "$b/.job_commit" | tr -cd 0-9a-f); else c=$(basename "$b" | sed 's/^h_//; s/-.*//' | tr -cd 0-9a-f); fi
-    echo "base $b $c"
+    k=bare; [ -f "$b/.job_files" ] && k=base
+    echo "$k $b $c"
 done
 "#;
 
@@ -709,15 +711,16 @@ fn machine_var(k: &str, v: &str) -> String {
 }
 
 /// Step 2 on the machine (the commit's archive on stdin): make the environment folder unless it is there (the commit's environment
-/// files and an empty `code/`), then the code folder in it: the base folder (the newest code folder of this repo, if any) without
-/// `results/`, `.pixi` and the environment files, the commit unpacked over it, `pixi.toml` and `pixi.lock` taken out (the environment folder's are the ones pixi
-/// reads). Each is made beside its place and renamed into it, so no half-made folder is ever seen, and nothing already there is
+/// files and an empty `code/`), then the code folder in it: the base folder (see [`choose_base`], if any) without
+/// `results/`, `.pixi` and the environment files, then without every file its own commit held and this one does not (so only what was
+/// untracked there is carried), the commit unpacked over it, `pixi.toml` and `pixi.lock` taken out (the environment folder's are the
+/// ones pixi reads), and the commit's file list written as `.job_files`. Each is made beside its place and renamed into it, so no half-made folder is ever seen, and nothing already there is
 /// written to.
 const COPY: &str = r#"set -e
 R=__ROOT__; E=__ENV__; D=__CODE__; base=__BASE__
 [ -d "$R" ] || { echo "no folder $R on the machine: make it (the machine's root)" >&2; exit 3; }
-me="$(hostname).$$"; U="$R/.new_env.$me"; A="$R/.new_tar.$me"; T="$E/code/.new_code.$me"
-trap 'rm -rf "$U" "$A" "$T"' EXIT
+me="$(hostname).$$"; U="$R/.new_env.$me"; A="$R/.new_tar.$me"; T="$E/code/.new_code.$me"; L="$R/.new_list.$me"; G="$R/.new_gone.$me"
+trap 'rm -rf "${U:?}" "${A:?}" "${T:?}" "${L:?}" "${G:?}"' EXIT
 cat > "$A"
 if [ ! -d "$E" ]; then
     mkdir -p "$U/code"
@@ -728,13 +731,38 @@ if [ ! -d "$E" ]; then
 fi
 if [ ! -d "$D" ]; then
     mkdir "$T"
+    # the files the archive holds (folders end in /), one per line, in byte order as `comm` needs
+    tar -t --quoting-style=literal -f "$A" > "$G"
+    sed '/\/$/d' "$G" > "$L"
+    LC_ALL=C sort -o "$L" "$L"
     if [ -n "$base" ]; then
         rsync -a --exclude=/results/ --exclude=/.pixi __EXCLUDES__ "$base"/ "$T"/
+        LC_ALL=C comm -23 "$base/.job_files" "$L" > "$G"
+        top=$(cd "$T" && pwd -P)
+        while IFS= read -r f; do
+            case $f in
+                */*)
+                    # no folder: the file is not there either
+                    [ -d "$T/${f%/*}" ] || continue
+                    # a job may have put a link where the folder was: removing through it would delete a file elsewhere
+                    at=$(cd "$T/${f%/*}" && pwd -P)
+                    case "$at/" in "$top"/*) ;; *) echo "cannot make the code folder $D: $f of $base is to be removed but lies behind a link out of the code folder ($at)" >&2; exit 3;; esac;;
+            esac
+            rm -f -- "${T:?}/${f:?}"
+            # the folders this leaves empty
+            d=$f
+            while case $d in */*) true;; *) false;; esac; do
+                d=${d%/*}
+                [ -d "$T/$d" ] && [ ! -h "$T/$d" ] && [ -z "$(ls -A "$T/$d")" ] || break
+                rmdir "${T:?}/${d:?}"
+            done
+        done < "$G"
         echo "base $base"
     fi
     tar -x -C "$T" -f "$A"
     rm -f "$T/pixi.toml" "$T/pixi.lock"
     echo __COMMIT__ > "$T/.job_commit"
+    cp "$L" "$T/.job_files"
     mv -T "$T" "$D" 2>/dev/null || [ -d "$D" ] || { echo "cannot make the code folder $D" >&2; exit 3; }
 fi
 __STATE__
@@ -1093,6 +1121,32 @@ fn answer(r: &Reply, m: &Machine) -> Result<std::collections::HashMap<String, St
     Ok(String::from_utf8_lossy(&r.stdout).lines().filter_map(|l| l.split_once(' ')).map(|(k, v)| (k.to_string(), v.trim().to_string())).collect())
 }
 
+/// The earlier code folders of this repo that a new code folder could be made from.
+struct Bases {
+    /// The newest one that has its commit's file list (`.job_files`): the base.
+    listed: Option<String>,
+    /// The newest one without the list that is newer than the base: its untracked files cannot be told from stale tracked ones.
+    unlisted: Option<String>,
+}
+
+/// The base among the probe's `base` and `bare` lines (newest first). Only a folder whose commit is in `cwd`'s repo counts:
+/// another project's folder under the same root is not copied from.
+fn choose_base(cwd: &Path, probe: &str) -> Result<Bases> {
+    let mut found = Bases { listed: None, unlisted: None };
+    for l in probe.lines() {
+        let Some((kind, (b, c))) = l.split_once(' ').and_then(|(k, r)| Some((k, r.rsplit_once(' ')?))) else { continue };
+        if !matches!(kind, "base" | "bare") || c.len() < 7 || !git_raw(cwd, &["cat-file", "-e", &format!("{c}^{{commit}}")])?.status.success() {
+            continue;
+        }
+        if kind == "base" {
+            found.listed = Some(b.to_string());
+            break;
+        }
+        found.unlisted.get_or_insert_with(|| b.to_string());
+    }
+    Ok(found)
+}
+
 /// What [`prepare_code`] made or found on the machine.
 #[derive(Debug)]
 pub struct Prepared {
@@ -1119,7 +1173,7 @@ pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, words: 
     };
     let (code, env) = (need(&got, "code")?, need(&got, "env")?);
     let threads: u32 = need(&got, "threads")?.parse().map_err(|e| Error::Other(format!("job run --on: {} gave no thread count: {e}", m.ssh)))?;
-    let done = |state: String, made: Option<&std::collections::HashMap<String, String>>| {
+    let done = |state: String, from: String| {
         let how = if state == "ready" {
             "installed before, reused".to_string()
         } else {
@@ -1130,27 +1184,21 @@ pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, words: 
             };
             format!("not installed yet: the run installs it from pixi.lock{build}")
         };
-        let from = match made {
-            None => String::new(),
-            Some(made) => match made.get("base") {
-                Some(b) => format!("; code folder made from {b} and commit {short}"),
-                None => format!("; code folder made from commit {short} alone (no earlier code folder of this repo on the machine to copy untracked files from)"),
-            },
-        };
         let set: String = from_code.iter().map(|k| format!("\njob run --on: {k} is set by the command from $JOB_CODE (the manifest's value would point at the environment folder)")).collect();
         Prepared { code: code.clone(), env: env.clone(), threads, note: format!("environment {env}: {how}{from}{set}") }
     };
     if got.contains_key("exists") {
-        return Ok(done(need(&got, "state")?, None));
+        let old = if got.contains_key("unlisted") {
+            format!("; code folder {code} has no .job_files: it was made before the list was kept and may hold files of other commits (delete it to have it made again)")
+        } else {
+            String::new()
+        };
+        return Ok(done(need(&got, "state")?, old));
     }
-    // the newest code folder whose commit is in this repo: another project's folder under the same root is not copied from
-    let mut base = String::new();
-    for l in String::from_utf8_lossy(&reply.stdout).lines() {
-        let Some((b, c)) = l.strip_prefix("base ").and_then(|r| r.rsplit_once(' ')) else { continue };
-        if c.len() >= 7 && git_raw(cwd, &["cat-file", "-e", &format!("{c}^{{commit}}")])?.status.success() {
-            base = b.to_string();
-            break;
-        }
+    let bases = choose_base(cwd, &String::from_utf8_lossy(&reply.stdout))?;
+    // the machine keeps the file list one name per line
+    if git_out(cwd, &["ls-tree", "-r", "-z", "--name-only", commit])?.split('\0').any(|f| f.contains('\n')) {
+        return err(format!("job run --on: commit {short} holds a file name with a line break: rename it, the machine lists the commit's files one per line"));
     }
     let tar = git_raw(cwd, &["archive", commit])?;
     if !tar.status.success() {
@@ -1162,13 +1210,26 @@ pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, words: 
         .replace("__ROOT__", &remote_path(&m.root))
         .replace("__CODE__", &sq(&code))
         .replace("__ENV__", &sq(&env))
-        .replace("__BASE__", &sq(&base))
+        // fallback: no base is an empty word; the start message then says the commit is unpacked alone
+        .replace("__BASE__", &sq(bases.listed.as_deref().unwrap_or_default()))
         .replace("__FILES__", &[files.clone(), scripts.clone()].concat().join(" "))
         .replace("__SCRIPTS__", &scripts.join(" "))
         .replace("__EXCLUDES__", &excludes.join(" "))
         .replace("__COMMIT__", commit);
     let made = answer(&ssh_run(ssh, m, &copy, tar.stdout, SSH_TIMEOUT)?, m)?;
-    Ok(done(need(&made, "state")?, Some(&made)))
+    let from = match (made.get("base"), &bases.unlisted) {
+        (Some(b), newer) => {
+            // fallback: message text only; no newer folder was passed over
+            let passed = newer.as_ref().map(|n| format!("; the newer {n} has no .job_files, so nothing is copied from it")).unwrap_or_default();
+            format!("; code folder made from {b} and commit {short} (of {b} only the files its commit did not hold){passed}")
+        }
+        (None, Some(n)) => format!(
+            "; code folder made from commit {short} alone: no earlier code folder of this repo has a list of its commit's files (.job_files; newest: {n}), \
+             so their untracked files cannot be told from stale tracked ones (copy by hand any the job needs)"
+        ),
+        (None, None) => format!("; code folder made from commit {short} alone (no earlier code folder of this repo on the machine to copy untracked files from)"),
+    };
+    Ok(done(need(&made, "state")?, from))
 }
 
 /// The part of an `--on` job's command that names its run on the machine: the job's own ID, read from `$JOB_ID` on this PC.
