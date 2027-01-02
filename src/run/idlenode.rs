@@ -116,9 +116,7 @@ pub fn idle_nodes(reading: &NodesReading, now: UnixSecs, ask: &Ask, machines: &[
             // `--on` refuses a CPU job on a gpu_only machine and a GPU job on a machine with no GPU rule (`on::check_asks`)
             let gpu_fits = if ask.gpu { (m.limits.gpu_only || m.limits.gpu_pick.is_some()) && n.gpus.iter().any(GpuReading::idle) } else { !m.limits.gpu_only };
             let threads_fit = ask.threads.zip(m.limits.max_threads).is_none_or(|(t, max)| t.0 <= max);
-            // fallback: a machine with no min_free_gb limit keeps no margin
-            let margin = m.limits.min_free_gb.map_or(0, |g| (g * (1u64 << 30) as f64) as u64);
-            let fits = gpu_fits && threads_fit && load <= IDLE_LOAD * f64::from(threads) && mem_free >= ask.mem.0.saturating_add(margin);
+            let fits = gpu_fits && threads_fit && load <= IDLE_LOAD * f64::from(threads) && mem_free >= ask.mem.0;
             fits.then(|| IdleNode { machine: m.name.clone(), load: Load(load), threads: Threads(threads), mem_free: Bytes(mem_free) })
         })
         .collect();
@@ -243,9 +241,7 @@ mod tests {
     fn a_node_without_enough_free_memory_is_not_offered() {
         // node1 has 182.4 GB free, node3 165.9 GB
         assert_eq!(names(&idle_nodes(&reading(), NOW, &ask(170, false), &machines(""))), ["node1"]);
-        let mut ms = machines("");
-        ms[0].limits.min_free_gb = Some(20.0);
-        assert_eq!(names(&idle_nodes(&reading(), NOW, &ask(170, false), &ms)), Vec::<&str>::new());
+        assert_eq!(names(&idle_nodes(&reading(), NOW, &ask(190, false), &machines(""))), Vec::<&str>::new());
     }
 
     #[test]
