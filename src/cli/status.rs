@@ -688,6 +688,12 @@ fn ended_recently(j: &JobRecord, now: f64) -> bool {
     now - j.f64("ended").filter(|x| *x != 0.0).unwrap_or(now) < RECENT_S
 }
 
+/// How long the job has been paused so far: it does not count as time the job ran.
+pub fn paused_seconds(j: &JobRecord, now: f64) -> f64 {
+    // fallback: an absent figure counts as 0, as Python
+    j.f64("paused_sec").unwrap_or(0.0) + if j.state() == "paused" { j.f64("paused_at").filter(|x| *x != 0.0).map(|a| now - a).unwrap_or(0.0) } else { 0.0 }
+}
+
 /// The fields a status adds to a record from the record alone (no reading of the system).
 fn decorate(j: &mut JobRecord, now: f64) {
     j.remove("env_file");
@@ -695,8 +701,7 @@ fn decorate(j: &mut JobRecord, now: f64) {
         let n = job_name(j.str("cmd").expect("checked"));
         j.set("name", n);
     }
-    // fallback: an absent figure counts as 0, as Python
-    let paused = j.f64("paused_sec").unwrap_or(0.0) + if j.state() == "paused" { j.f64("paused_at").filter(|x| *x != 0.0).map(|a| now - a).unwrap_or(0.0) } else { 0.0 };
+    let paused = paused_seconds(j, now);
     if j.state() == "held" {
         j.set("elapsed", Value::Null);
     } else {
