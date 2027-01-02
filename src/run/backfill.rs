@@ -1,13 +1,15 @@
 //! Who may start among the jobs waiting for memory: first come first served, plus EASY backfill. A later job may pass the
 //! first waiter that cannot start (the blocked head) when it fits now and its `--eta` ends before the head can start. The
 //! head's start is reckoned from the etas of the jobs that hold memory; the earliest reckoning is kept on the head's record
-//! (`backfill_start`), so it never moves later.
+//! (`backfill_start`), so it never moves later. An `--on` job is not one of those that hold memory: it keeps only its ssh
+//! client here, so its eta, overdue or not, says nothing of the head's start.
 //!
 //! Where the head's start cannot be estimated (a job holding memory is past its eta, has none, is paused or cannot be
 //! read, or the stored start has passed), a later job passes, in queue order, if it fits now and its eta is
 //! [`SHORT_PASS_ETA_S`] or less. The head's record keeps when it was first passed so ([`PASSED_SINCE_KEY`]) and how often
 //! ([`PASSED_BY_KEY`]); [`PASSING_MAX_S`] after the first, nothing passes.
 
+use super::diskfloor::on_machine;
 use super::memcheck::{self, Kept, Reading, Reservation};
 use crate::core::record::{lane_of, Lane};
 use crate::core::record::JobRecord;
@@ -140,7 +142,8 @@ fn in_time(seconds: f64) -> String {
 }
 
 fn holder(j: &JobRecord, v: &View) -> Option<Holder> {
-    if !j.is_live() {
+    // an --on job's end frees no memory a head waits for, and its eta is about the other machine
+    if !j.is_live() || on_machine(j) {
         return None;
     }
     let name = name_of(j);
