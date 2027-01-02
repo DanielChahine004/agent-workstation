@@ -4,21 +4,21 @@
 //! (`backfill_start`), so it never moves later.
 //!
 //! Where the head's start cannot be estimated (a job holding memory is past its eta, has none, is paused or cannot be
-//! read), any later job that fits now passes, in queue order. The head's record keeps since when
-//! ([`UNKNOWN_SINCE_KEY`]) and how often it was passed ([`PASSED_BY_KEY`]); after [`PASS_LIMIT_S`] only a job with an
-//! eta of [`SHORT_PASS_ETA_S`] or less passes.
+//! read, or the stored start has passed), a later job passes, in queue order, if it fits now and its eta is
+//! [`SHORT_PASS_ETA_S`] or less. The head's record keeps when it was first passed so ([`PASSED_SINCE_KEY`]) and how often
+//! ([`PASSED_BY_KEY`]); [`PASSING_MAX_S`] after the first, nothing passes.
 
 use super::memcheck::{self, Kept, Reading, Reservation};
 use crate::core::record::{lane_of, Lane};
 use crate::core::record::JobRecord;
 use crate::core::when::eta_seconds;
 
-/// How long a head whose start cannot be estimated is passed by jobs of any length.
-pub const PASS_LIMIT_S: f64 = 20.0 * 60.0;
-/// After [`PASS_LIMIT_S`], the longest eta a job may still pass with.
+/// The longest eta of a job that passes a head whose start cannot be estimated.
 pub const SHORT_PASS_ETA_S: f64 = 10.0 * 60.0;
-/// Record key of a head: when its start was first found to have no estimate.
-pub const UNKNOWN_SINCE_KEY: &str = "start_unknown_since";
+/// How long after the first such pass the head may still be passed, so that a stream of short jobs cannot keep it out.
+pub const PASSING_MAX_S: f64 = 30.0 * 60.0;
+/// Record key of a head: when it was first passed while its start had no estimate.
+pub const PASSED_SINCE_KEY: &str = "passed_unestimated_since";
 /// Record key of a head: how many jobs were let past it while its start had no estimate.
 pub const PASSED_BY_KEY: &str = "passed_unestimated";
 
@@ -50,13 +50,11 @@ pub fn passed_note(p: &Passed) -> String {
     }
 }
 
-/// The verdict, the head's start to keep on its record (head id, time) where it is new or earlier, and the id of a head
-/// whose record does not yet say since when its start has had no estimate.
+/// The verdict, and the head's start to keep on its record (head id, time) where it is new or earlier.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Decision {
     pub verdict: Verdict,
     pub reserve: Option<(String, f64)>,
-    pub unestimated: Option<String>,
 }
 
 /// What the machine shows now.
@@ -98,8 +96,8 @@ struct Head {
     id: String,
     name: String,
     start: Start,
-    /// Since when its start has had no estimate; read only where `start` is an error.
-    unknown_since: f64,
+    /// When it was first passed with no estimate; None: never.
+    passed_since: Option<f64>,
 }
 
 /// When the head is expected to start and the jobs it waits on, or why that cannot be estimated.
@@ -123,10 +121,10 @@ fn minutes(seconds: f64) -> u64 {
 fn passes_of(head: &JobRecord, now: f64) -> String {
     let mut text = String::new();
     if let Some(n) = head.i64(PASSED_BY_KEY).filter(|n| *n > 0) {
-        text = format!("; passed by {n} later job{} while it cannot be estimated", if n == 1 { "" } else { "s" });
+        text = format!("; passed by {n} short job{} while its start cannot be estimated", if n == 1 { "" } else { "s" });
     }
-    if head.f64(UNKNOWN_SINCE_KEY).is_some_and(|since| now - since > PASS_LIMIT_S) {
-        text.push_str(&format!("; now only jobs with an eta of {} min or less may pass", minutes(SHORT_PASS_ETA_S)));
+    if head.f64(PASSED_SINCE_KEY).is_some_and(|since| now - since > PASSING_MAX_S) {
+        text.push_str(&format!("; the first over {} min ago, so nothing passes now", minutes(PASSING_MAX_S)));
     }
     text
 }
@@ -234,18 +232,19 @@ fn bar(w: &JobRecord, head: &Head, gpu_taken: bool, v: &View) -> Option<String> 
     }
     match &head.start {
         Ok((start, _)) => {
-            let start = *start;
             let Some(eta) = eta_of(w) else { return Some("it has no eta".into()) };
-            if now + eta >= start {
+            if now + eta >= *start {
                 // fallback: `eta_of` read the text, so it is there
                 let text = w.str("eta").unwrap_or_default();
-                let at = if start > now { format!("expected start {}", in_time(start - now)) } else { "expected start, which has passed".into() };
-                return Some(format!("eta {text} ends after {name}'s {at}"));
+                return Some(format!("eta {text} ends after {name}'s expected start {}", in_time(start - now)));
             }
         }
         Err(why) => {
-            if now - head.unknown_since > PASS_LIMIT_S && eta_of(w).is_none_or(|eta| eta > SHORT_PASS_ETA_S) {
-                return Some(format!("{why}, so {name}'s start cannot be estimated; for over {} min, so only a job with an eta of {} min or less may pass", minutes(PASS_LIMIT_S), minutes(SHORT_PASS_ETA_S)));
+            if head.passed_since.is_some_and(|since| now - since > PASSING_MAX_S) {
+                return Some(format!("{why}, so {name}'s start cannot be estimated; it was first passed over {} min ago, so nothing passes it now", minutes(PASSING_MAX_S)));
+            }
+            if eta_of(w).is_none_or(|eta| eta > SHORT_PASS_ETA_S) {
+                return Some(format!("{why}, so {name}'s start cannot be estimated: only a job with an eta of {} min or less may pass", minutes(SHORT_PASS_ETA_S)));
             }
         }
     }
@@ -269,26 +268,24 @@ pub fn decide(me: &JobRecord, need: &(memcheck::Reservation, String), jobs: &[Jo
     // the head's start: the earliest ever reckoned, kept on its record
     let mut reserved = |head: &JobRecord, start: Start| -> Start {
         let (at, on) = start?;
-        match head.f64("backfill_start") {
-            Some(kept) if kept <= at => Ok((kept, on)),
+        let at = match head.f64("backfill_start") {
+            Some(kept) if kept <= at => kept,
             _ => {
                 reserve = Some((head.id().to_string(), at));
-                Ok((at, on))
+                at
             }
+        };
+        // a start that has passed says nothing of when the head will start
+        if at <= now {
+            return Err("its expected start has passed".into());
         }
+        Ok((at, on))
     };
     let others = || jobs.iter().filter(|j| j.id() != me.id());
     let mut holders: Vec<Holder> = others().filter_map(|j| holder(j, v)).collect();
     let mut gpu_busy = others().any(|j| uses_gpu(j) && j.is_live() && ((matches!(lane_of(j.state()), Some(Lane::Running | Lane::Paused)) || j.state() == "queued") || memcheck::claim(j, now).is_some()));
     let ahead = memcheck::waiters_ahead(me, jobs);
     let first = ahead.first().map(|w| name_of(w));
-    let mut unestimated: Option<String> = None;
-    let mut note_unestimated = |head: &JobRecord, start: &Start| {
-        // fallback: none taken; the error is the finding that is recorded here
-        if start.is_err() && !head.contains(UNKNOWN_SINCE_KEY) {
-            unestimated = Some(head.id().to_string());
-        }
-    };
     let next_in_line = |name: &str| format!("next in line after {name}, which waits for memory too");
     let mut head: Option<Head> = None;
     let mut taken = 0u64;
@@ -299,9 +296,7 @@ pub fn decide(me: &JobRecord, need: &(memcheck::Reservation, String), jobs: &[Jo
             None if fits => holders.push(Holder { name: name_of(w), free: Some(Freed::both(need_w.0 .0)), end: ends(&name_of(w), now, eta_of(w), now) }),
             None => {
                 let start = reserved(w, start_of(need_w.0 .0, kept.plus(Reservation(taken)), &holders, v));
-                note_unestimated(w, &start);
-                // fallback: a head not stamped yet has had no estimate from this look on
-                head = Some(Head { id: w.id().to_string(), name: name_of(w), start, unknown_since: w.f64(UNKNOWN_SINCE_KEY).unwrap_or(now) });
+                head = Some(Head { id: w.id().to_string(), name: name_of(w), start, passed_since: w.f64(PASSED_SINCE_KEY) });
             }
             Some(h) if !fits || bar(w, h, gpu_busy, v).is_some() => continue,
             Some(_) => {}
@@ -340,9 +335,7 @@ pub fn decide(me: &JobRecord, need: &(memcheck::Reservation, String), jobs: &[Jo
                 (None, None) => unreachable!("with no one ahead nothing is taken, so a job that does not fit has its reason"),
             };
             let start = reserved(me, start_of(need.0 .0, kept.plus(Reservation(taken)), &holders, v));
-            note_unestimated(me, &start);
             let when = match start {
-                Ok((at, _)) if at <= now => "its expected start has passed".into(),
                 Ok((at, on)) if on.is_empty() => format!("expected to start {}", in_time(at - now)),
                 Ok((at, on)) => format!("expected to start {}, when {} {}", in_time(at - now), on.join(", "), if on.len() == 1 { "ends" } else { "end" }),
                 Err(why) => format!("start cannot be estimated: {why}{}", passes_of(me, now)),
@@ -350,7 +343,7 @@ pub fn decide(me: &JobRecord, need: &(memcheck::Reservation, String), jobs: &[Jo
             Verdict::Wait(format!("{line}; {when}"))
         }
     };
-    Decision { verdict, reserve, unestimated }
+    Decision { verdict, reserve }
 }
 
 #[cfg(test)]
@@ -521,20 +514,18 @@ mod tests {
 
     const STALL_HELD: &[(&str, u64)] = &[("a", G * 77 / 100)];
 
-    /// `stall`, the head passed over since `ago` seconds.
-    fn stalled_for(ago: f64) -> Vec<JobRecord> {
-        let mut jobs = stall();
-        jobs[1].set("start_unknown_since", NOW - ago);
-        jobs
-    }
-
     #[test]
-    fn a_head_with_no_estimate_lets_the_jobs_that_fit_start_in_queue_order() {
+    fn a_head_with_no_estimate_lets_only_short_jobs_that_fit_start_in_queue_order() {
         let mut jobs = stall();
-        jobs.push(waiting("two", 2, "30m", 2));
-        jobs.push(waiting("four", 4, "10m", 3));
-        jobs.push(waiting("three", 3, "3h", 4));
-        assert_eq!(passed(verdict("two", &jobs, STALL_HELD)), "h");
+        jobs.push(waiting("fifty", 4, "50m", 2));
+        jobs.push(waiting("twenty", 2, "20m", 3));
+        jobs.push(waiting("five", 2, "5m", 4));
+        jobs.push(waiting("four", 4, "10m", 5));
+        jobs.push(waiting("three", 3, "10m", 6));
+        for (id, eta) in [("fifty", "50m"), ("twenty", "20m")] {
+            assert_eq!(line(verdict(id, &jobs, STALL_HELD)), "next in line after h, which waits for memory too; cannot pass it: a is past its eta, so h's start cannot be estimated: only a job with an eta of 10 min or less may pass", "{eta}");
+        }
+        assert_eq!(passed(verdict("five", &jobs, STALL_HELD)), "h");
         // 5.07 - 2 leaves 3.07: not 4, but 3
         assert_eq!(line(verdict("four", &jobs, STALL_HELD)), "next in line after h, which waits for memory too; cannot pass it: the free memory goes to jobs ahead in line");
         assert_eq!(passed(verdict("three", &jobs, STALL_HELD)), "h");
@@ -542,45 +533,68 @@ mod tests {
     }
 
     #[test]
-    fn after_20_minutes_only_jobs_of_10_minutes_or_less_pass() {
-        for (ago, eta, ok) in [(1199.0, "3h", true), (1201.0, "3h", false), (1201.0, "11m", false), (1201.0, "10m", true), (1201.0, "", false)] {
-            let mut jobs = stalled_for(ago);
-            let mut j = waiting("j", 2, eta, 2);
-            if eta.is_empty() {
-                j.remove("eta");
-            }
-            jobs.push(j);
+    fn a_job_without_an_eta_does_not_pass_a_head_with_no_estimate() {
+        let mut jobs = stall();
+        jobs.push(waiting("j", 2, "1m", 2));
+        jobs[2].remove("eta");
+        assert!(line(verdict("j", &jobs, STALL_HELD)).ends_with("only a job with an eta of 10 min or less may pass"));
+    }
+
+    /// `stall`, the head first passed `ago` seconds ago, `n` times since.
+    fn passed_since(ago: f64, n: u32) -> Vec<JobRecord> {
+        let mut jobs = stall();
+        jobs[1].set("passed_unestimated_since", NOW - ago);
+        jobs[1].set("passed_unestimated", n);
+        jobs
+    }
+
+    #[test]
+    fn thirty_minutes_after_the_first_pass_nothing_passes() {
+        for (ago, ok) in [(1799.0, true), (1801.0, false)] {
+            let mut jobs = passed_since(ago, 1);
+            jobs.push(waiting("j", 2, "1m", 2));
             let v = verdict("j", &jobs, STALL_HELD);
             if ok {
-                assert_eq!(passed(v), "h", "{ago} {eta}");
+                assert_eq!(passed(v), "h", "{ago}");
             } else {
-                assert_eq!(line(v), "next in line after h, which waits for memory too; cannot pass it: a is past its eta, so h's start cannot be estimated; for over 20 min, so only a job with an eta of 10 min or less may pass", "{ago} {eta}");
+                assert_eq!(line(v), "next in line after h, which waits for memory too; cannot pass it: a is past its eta, so h's start cannot be estimated; it was first passed over 30 min ago, so nothing passes it now", "{ago}");
             }
         }
     }
 
     #[test]
-    fn the_head_says_how_often_it_was_passed_and_when_passing_narrows() {
-        let mut jobs = stalled_for(600.0);
-        assert!(line(verdict("h", &jobs, STALL_HELD)).ends_with("a is past its eta"));
-        jobs[1].set("passed_unestimated", 2);
-        assert!(line(verdict("h", &jobs, STALL_HELD)).ends_with("a is past its eta; passed by 2 later jobs while it cannot be estimated"));
-        jobs[1].set("start_unknown_since", NOW - 1201.0);
-        jobs[1].set("passed_unestimated", 1);
-        assert!(line(verdict("h", &jobs, STALL_HELD)).ends_with("; passed by 1 later job while it cannot be estimated; now only jobs with an eta of 10 min or less may pass"));
+    fn the_head_says_how_often_it_was_passed_and_when_passing_ends() {
+        assert!(line(verdict("h", &passed_since(600.0, 2), STALL_HELD)).ends_with("a is past its eta; passed by 2 short jobs while its start cannot be estimated"));
+        assert!(line(verdict("h", &passed_since(1801.0, 1), STALL_HELD)).ends_with("; passed by 1 short job while its start cannot be estimated; the first over 30 min ago, so nothing passes now"));
+    }
+
+    /// The stored start never moves later, so once it has passed the head has no estimate.
+    #[test]
+    fn a_head_whose_stored_start_has_passed_has_no_estimate() {
+        for (eta, ok) in [("10m", true), ("11m", false)] {
+            let mut jobs = case();
+            jobs[2].set("backfill_start", NOW - 1.0);
+            jobs.push(waiting("j", 4, eta, 2));
+            let v = verdict("j", &jobs, HELD);
+            if ok {
+                assert_eq!(passed(v), "h", "{eta}");
+            } else {
+                assert_eq!(line(v), "next in line after h, which waits for memory too; cannot pass it: its expected start has passed, so h's start cannot be estimated: only a job with an eta of 10 min or less may pass");
+            }
+        }
     }
 
     #[test]
     fn a_head_that_fits_goes_before_every_later_job() {
-        let mut jobs = stalled_for(5000.0);
+        let mut jobs = stall();
         jobs[0].set("state", "done");
         jobs.push(waiting("j", 2, "1m", 2));
         assert_eq!(verdict("h", &jobs, &[]), Verdict::Start { passed: None });
         assert_eq!(line(verdict("j", &jobs, &[])), "next in line after h, which waits for memory too; cannot pass it: it can start now");
     }
 
-    /// Made states: whenever a job is let start, it fits beside every earlier waiter that may start, and past the limit it is
-    /// short where it passed a head with no estimate.
+    /// Made states: whenever a job is let start, it fits beside every earlier waiter that may start, and where it passed a head
+    /// with no estimate it is short and the head was first passed no longer than 30 min ago.
     #[test]
     fn a_job_let_start_never_takes_the_room_of_an_earlier_waiter_that_may_start() {
         let mut seed = 0x2545_f491_4f6c_dd1du64;
@@ -610,7 +624,7 @@ mod tests {
                     w.remove("eta");
                 }
                 if pick(2) == 0 {
-                    w.set("start_unknown_since", NOW - pick(2500) as f64);
+                    w.set("passed_unestimated_since", NOW - pick(3600) as f64);
                 }
                 jobs.push(w);
             }
@@ -628,10 +642,10 @@ mod tests {
                 if let Some(p) = passed {
                     passes += 1;
                     let head = jobs.iter().find(|j| j.id() == p.id).unwrap();
-                    let over = head.f64("start_unknown_since").is_some_and(|t| NOW - t > 1200.0);
+                    let over = head.f64("passed_unestimated_since").is_some_and(|t| NOW - t > 1800.0);
                     let unknown = jobs.iter().any(|j| j.state() == "running" && ends(j.id(), NOW - 1000.0, eta_of(j), NOW).is_err());
-                    if over && unknown {
-                        assert!(eta_of(me).is_some_and(|e| e <= 600.0), "round {round}: {} passes {} past the limit", me.id(), p.id);
+                    if unknown {
+                        assert!(!over && eta_of(me).is_some_and(|e| e <= 600.0), "round {round}: {} may not pass {}", me.id(), p.id);
                     }
                 }
             }
