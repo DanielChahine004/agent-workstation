@@ -17,7 +17,7 @@ use crate::core::{fallback, Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Above the line by more than this, a disk is warned of anew at its next crossing.
 pub const REARM_GAP: u64 = 5 << 30;
