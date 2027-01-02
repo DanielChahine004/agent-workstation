@@ -76,6 +76,7 @@ EXTRA_OK |= {"jobs[].written_bytes", "jobs[].read_bytes", "jobs[].io_source", "j
 EXTRA_OK |= {"jobs_ver"}
 # the pull-request review page: the version of GET /api/reviews and /api/review/<name>
 EXTRA_OK |= {"reviews_ver"}
+EXTRA_OK |= {"storage_ver"}  # plan/mockups/storage_30dec: the version of GET /api/storage
 # job run --check --expect-fail (plan/specs/expectfail.md): the Python build has no such flag
 EXTRA_OK |= {"jobs[].expect_fail", "jobs[].expected_no"}
 # the finished tap-answered questions (src/web/voice_question.rs): the Python build had no tap answer

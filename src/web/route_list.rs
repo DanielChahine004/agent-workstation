@@ -134,6 +134,7 @@ pub static ROUTES: &[Route] = &[
     g("/api/claude-files", "view", "The Claude configuration files, by side.", "/api/claude-files"),
     g("/api/repos", "view", "The GitHub repositories list.", "/api/repos"),
     gq("/api/disk-tree", "Disk use of one drive as a folder tree (query `d`, the drive as a letter and a colon).", &["d"], "/api/disk-tree?d=C:"),
+    g("/api/storage", "view", "How much of each disk is the user's: this PC from its scans, the cluster from its daily scan.", "/api/storage"),
     g("/api/skills", "view", "Each skill's size, loads in 7 days and preloading agent types.", "/api/skills"),
     g("/api/log/<job>", "view", "The log of one job.", "/api/log/0101-100000-aaa1"),
     g("/api/local-chat/<id>", "view", "The conversation of one local-model session, with its state.", "/api/local-chat/none"),

@@ -42,6 +42,7 @@ pub mod setup;
 pub mod skills;
 pub mod status;
 pub mod stop;
+pub mod storage;
 pub mod tell;
 pub mod timers;
 pub mod upstream;

@@ -206,6 +206,13 @@ fn get(app: &Arc<App>, req: &Req) -> Out {
         },
         "/api/repos" => Out::json(200, &app.repos.info(app)).header("Cache-Control", "no-cache"),
         "/api/disk-tree" => disk_tree(app, req),
+        "/api/storage" => match super::storage::answer(&app.ctx.cfg, &app.ctx.state, &app.ctx.home, &app.storage) {
+            Ok(v) => Out::json(200, &v).header("Cache-Control", "no-store"),
+            Err(e) => {
+                eprintln!("job serve: storage: {e}");
+                Out::text(500, &format!("cannot read the storage figures: {e}"))
+            }
+        },
         "/api/skills" => super::skills::get(app),
         p if p.starts_with("/api/command-files/") => super::commands::files(app, &p["/api/command-files/".len()..]),
         p if p.starts_with("/api/command-output/") => super::commands::output(app, &p["/api/command-output/".len()..]),

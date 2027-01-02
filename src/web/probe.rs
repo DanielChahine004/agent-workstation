@@ -40,7 +40,7 @@ const BURST_S: f64 = 1.0;
 /// The tabs (`setTab` in web/index.html). compat/page/probe_smoke.py reads these three lists.
 pub const TABS: [&str; 6] = ["map", "activity", "apps", "storage", "setup", "versions"];
 /// The routes whose polls are told apart; every other `/api/` request is "other".
-pub const ROUTE_KEYS: [&str; 6] = ["/api/status", "/api/commands", "/api/cluster/nodes", "/api/session-go", "/api/voice-acts", "other"];
+pub const ROUTE_KEYS: [&str; 7] = ["/api/status", "/api/commands", "/api/cluster/nodes", "/api/storage", "/api/session-go", "/api/voice-acts", "other"];
 /// `navigator.connection.effectiveType`.
 pub const NETS: [&str; 4] = ["slow-2g", "2g", "3g", "4g"];
 /// The frame-gap buckets, ms.

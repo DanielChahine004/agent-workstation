@@ -525,7 +525,7 @@ impl Storage {
     // ------------------------------------------------------------ Windows drives
 
     /// The saved scan of a drive (`C:`), None before the first.
-    fn windu_load(&self, drive: &str) -> Result<Option<Value>> {
+    pub(super) fn windu_load(&self, drive: &str) -> Result<Option<Value>> {
         let mut w = self.windu.lock().expect("windu lock");
         let f = self.windu_file(drive);
         let mut slot = w.cache.remove(drive);

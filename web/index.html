@@ -1493,6 +1493,7 @@ button.qbadge { flex: none; min-height: 0; padding: 1px 9px; border-radius: 999p
 .sh[data-k="cpu"] #sec-machine, .sh[data-k="mem"] #sec-machine, .sh[data-k="gpu"] #sec-machine, .sh[data-k="cpu"] #sec-threads { display: block; }
 .sh[data-k="away"] #sec-away { display: block; }
 .sh[data-k="node"] #sec-node { display: block; }
+.sh[data-k="storage"] #sec-store { display: block; }
 
 /* Chat: what changed, as messages per project. Three type sizes: the sheet title, 0.9rem text, 0.78rem meta. */
 .sh[data-k="chat"] #sec-chat { display: block; }
@@ -2144,6 +2145,10 @@ body.pcdown [data-tab], body.pcdown .tab .badge { display: none !important; }
   <section id="sec-node" aria-label="Cluster machine">
     <div class="sechead"><h2>Cluster machine</h2></div>
     <div id="node-body"></div>
+  </section>
+  <section id="sec-store" aria-label="Your storage">
+    <div class="sechead"><h2>Your storage</h2></div>
+    <div id="store-body"></div>
   </section>
   <section id="sec-page" aria-label="Project page">
     <div class="sechead"><h2>Project page</h2></div>
@@ -2944,6 +2949,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
       sel = { k: "page", name: nav.name || "", label: nav.label || "" };
     }
     else if (nav.t === "chat") sel = { k: "chat", thread: nav.thread || null };
+    else if (nav.t === "storage") { if (!nav.disk) throw new Error("openSheet: a storage sheet needs its disk"); sel = { k: "storage", disk: nav.disk }; }
     else if (nav.t === "node") { if (!nav.name) throw new Error("openSheet: a node sheet needs the machine's name"); sel = { k: "node", name: nav.name }; }
     if (!sel) return;
     used("sheet:" + sel.k);
@@ -2963,6 +2969,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     if (sel.k === "tok") { tokDraw(); if (Date.now() - tok.at > 5000) tokLoad(); }
     if (sel.k === "page") { $("sh-title").textContent = sel.label; ppOpen(sel); }
     if (sel.k === "chat") chatOpen(sel);
+    if (sel.k === "storage") window.storeSheetDraw();   // map.js: the title and the breakdown
     if (sel.k === "node") window.nodeSheetDraw();   // map.js draws the machine page into the sheet (every status and node poll redraws it while open)
     // the sheet's sections are not drawn while it is closed. Nothing is scrolled yet: reading the place to keep around each
     // redraw would lay the page out a dozen times before the first frame
@@ -3740,7 +3747,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     try {
       const EVERY = window.__probeEveryMs || 60000;   // only compat/page/probe_smoke.py sets it; read once
       const BURST = 1000, BURST_EVERY = 5 * EVERY, QUIET = 5000, ACTIVE = 2000, EDGES = [20, 33, 50, 100, 250];
-      const ROUTES = ["/api/status", "/api/commands", "/api/cluster/nodes", "/api/session-go", "/api/voice-acts"];
+      const ROUTES = ["/api/status", "/api/commands", "/api/cluster/nodes", "/api/storage", "/api/session-go", "/api/voice-acts"];
       let tabs = {}, polls = {}, lost = 0, spans = [], lastInput = -1e9, burstAt = -1e9, sendTimer = 0, burstTimer = 0, hides = 0;
       let since = document.hidden ? null : performance.now();   // the start of the visible time not yet counted
       let shown = [[0, curTab]];                                 // [from when, tab]

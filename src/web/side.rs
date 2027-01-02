@@ -1,4 +1,5 @@
-//! The versions of the side routes' answers, carried by the status (`session_go_ver`, `nodes_ver`, `voice_acts_ver`, `commands_ver`, `reviews_ver`),
+//! The versions of the side routes' answers, carried by the status (`session_go_ver`, `nodes_ver`, `storage_ver`, `voice_acts_ver`, `commands_ver`,
+//! `reviews_ver`),
 //! so the page fetches such a route only when its answer changed. A version is a hash of the inputs of the answer the page draws; it
 //! is null where that cannot be told cheaply (something waits on the route, or an input cannot be read), and the page then polls the
 //! route as it did. A build costs one `stat` per input file or folder; a file is read only when its `stat` changed.
@@ -104,6 +105,12 @@ fn nodes(app: &App) -> Result<Option<String>, String> {
     Ok(Some(hash(&(nodes, &app.ctx.cfg.cluster_label, file))))
 }
 
+/// `GET /api/storage`: the saved readings and scans, and the disks to the GB.
+fn storage(app: &App) -> Result<Option<String>, String> {
+    let d = app.storage.disks().map_err(|e| e.to_string())?;
+    super::storage::version_inputs(&d, &app.ctx.state).map(|v| Some(hash(&v))).map_err(|e| e.to_string())
+}
+
 /// `GET /api/voice-acts`: null while an act waits or runs (its card holds job states and times), else the recent runs.
 fn voice_acts(c: &mut Versions, app: &App, now: f64) -> Result<Option<String>, String> {
     let store = super::connector::Store::new(app.ctx.state.dir());
@@ -159,12 +166,13 @@ fn reviews(c: &mut Versions, app: &App, now: f64) -> Result<Option<String>, Stri
     Ok(Some(hash(&(files, store.records_stamp()?))))
 }
 
-/// Put the five versions into the status `v`.
+/// Put the six versions into the status `v`.
 pub(super) fn insert(cache: &std::sync::Mutex<Versions>, app: &App, v: &mut Map<String, Value>, now: f64) {
     let c = &mut *cache.lock().expect("side versions lock");
     let each = [
         ("session_go_ver", session_go(c, app, now)),
         ("nodes_ver", nodes(app)),
+        ("storage_ver", storage(app)),
         ("voice_acts_ver", voice_acts(c, app, now)),
         ("commands_ver", commands(c, app, v, now)),
         ("reviews_ver", reviews(c, app, now)),

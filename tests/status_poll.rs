@@ -87,15 +87,15 @@ fn clients_that_arrive_together_share_one_build_and_a_page_post_starts_a_new_one
     assert_eq!(app.status.builds(), 2);
 }
 
-const SIDE_VERS: [&str; 4] = ["session_go_ver", "nodes_ver", "voice_acts_ver", "commands_ver"];
+const SIDE_VERS: [&str; 5] = ["session_go_ver", "nodes_ver", "voice_acts_ver", "commands_ver", "storage_ver"];
 
-fn side_vers(v: &Value) -> [Value; 4] {
+fn side_vers(v: &Value) -> [Value; 5] {
     SIDE_VERS.map(|k| v.get(k).unwrap_or_else(|| panic!("no {k} in the status")).clone())
 }
 
-/// Which of the four differ, by name.
-fn differ(a: &[Value; 4], b: &[Value; 4]) -> Vec<&'static str> {
-    (0..4).filter(|i| a[*i] != b[*i]).map(|i| SIDE_VERS[i]).collect()
+/// Which of the five differ, by name.
+fn differ(a: &[Value; 5], b: &[Value; 5]) -> Vec<&'static str> {
+    (0..5).filter(|i| a[*i] != b[*i]).map(|i| SIDE_VERS[i]).collect()
 }
 
 #[test]
@@ -117,6 +117,10 @@ fn each_side_routes_version_changes_with_its_inputs_and_not_otherwise() {
     put("session_go.json", json!([{"id": "g1", "status": "ready", "title": "t", "created": now}]));
     let two = build();
     assert_eq!(differ(&one, &two), ["session_go_ver"]);
+    put("storage.json", json!({"machines": {}, "disks": {}, "error": null}));
+    let stored = build();
+    assert_eq!(differ(&two, &stored), ["storage_ver"]);
+    let two = stored;
     app.nodes.write().unwrap().push("alpha".into());
     let three = build();
     assert_eq!(differ(&two, &three), ["nodes_ver"]);

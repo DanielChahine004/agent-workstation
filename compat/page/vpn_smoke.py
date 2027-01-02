@@ -87,7 +87,7 @@ def nodes_answer(reachable):
 # what the Map's cluster block shows: the VPN words (label on the link, or before the not-reachable line), the tapped detail,
 # whether the words are in the warning colour, and whether a 90 px button fits left of the link without moving anything
 MAP_JS = """(() => {
-  const host = document.getElementById('cl-map'), svg = host && host.querySelector('svg'), off = host && host.querySelector('.cl-off');
+  const host = document.getElementById('cl-map'), svg = host && host.querySelector('svg:not(.st-only)'), off = host && host.querySelector('.cl-off');
   const i = document.createElement('i'); i.style.color = 'var(--queue)'; document.body.appendChild(i); const amber = getComputedStyle(i).color; i.remove();
   const word = host && host.querySelector('.cl-vpnt'), det = host && host.querySelector('.cl-vpnd');
   const shown = word ? word.querySelector('text') || word : svg && svg.querySelector(':scope > text[y="17.0"]');   // without [vpn]: the bare word

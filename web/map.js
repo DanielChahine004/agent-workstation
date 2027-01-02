@@ -2132,6 +2132,215 @@
   drawSess();
 })();
 
+/* Your storage on the Map (plan/mockups/storage_30dec): how much of each disk is yours, others' and free, every bar in true
+   proportion to its disk. This PC: a card under the gauges. The cluster: one bar per disk its machines share, drawn by the cluster part
+   below (window.storeCluster). A tap opens the breakdown in the page's sheet. Figures: /api/storage (saved scans; a view starts none). */
+(() => {
+  "use strict";
+  const sec = document.getElementById("sec-map"), box = document.getElementById("map-box"), body = document.getElementById("store-body");
+  if (!sec || !box) return;
+  if (!body) throw new Error("storage: #store-body (the storage sheet) is missing from the page");
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const G = 2 ** 30, OLD_S = 2 * 86400;
+  // 310 GB, 4.9 TB, 400 MB; `bare` leaves out GB, as beside a bar whose first figure names it; `tb` counts in TB from 100 GB, as on a
+  // disk of a TB or more (free 0.4 TB of 4.9 TB)
+  const size = (b, bare, tb) => b >= (tb ? 100 : 1000) * G ? `${(b / 1024 / G).toFixed(1)} TB` : b >= 100 * G ? `${Math.round(b / G)}${bare ? "" : " GB"}` : b >= G ? `${(b / G).toFixed(b >= 10 * G && bare ? 0 : 1).replace(/\.0$/, "")}${bare ? "" : " GB"}` : `${Math.round(b / 2 ** 20)} MB`;
+  const ago = (s) => s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : s < 2 * 86400 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} d`;
+  const old = (at) => Date.now() / 1000 - at > OLD_S;
+  const aged = (at, word) => `${word || "measured"} ${ago(Date.now() / 1000 - at)} ago${old(at) ? " · out of date" : ""}`;
+  const partly = (n) => `partial, ${n} folders not readable`;
+  // on the Map a figure carries words only when it is not a current, whole one; the sheet gives every reading's age
+  const flags = (at, partial) => [at != null && old(at) ? aged(at) : "", partial ? partly(partial) : ""].filter(Boolean).join(" · ");
+
+  let doc = null, err = null, sig = "", dsig = "";
+  // one disk as {total, free, yours|null, why}: `why` says why there is no figure of yours
+  const pcDisk = (p) => ({ total: p.total, free: p.free, yours: p.yours, why: p.why });
+  const clDisk = (d) => {
+    const y = d.yours && d.yours.bytes, over = y != null && y > d.total - d.free;
+    return { total: d.total, free: d.free, yours: over || y == null ? null : y, why: over ? "the last scan is larger than what the disk now holds" : d.note ? "not read" : "not measured yet" };
+  };
+  // the three parts of a bar, as shares of the whole disk: yours from the left, then others' (or all that is used), the rest free
+  const shares = (d) => { const used = d.total - d.free; return { yours: (d.yours || 0) / d.total, oth: (used - (d.yours || 0)) / d.total }; };
+  const hbar = (d, tall) => {
+    const s = shares(d);
+    return `<span class="st-bar${tall ? " tall" : ""}"><i class="st-you" style="width:${(100 * s.yours).toFixed(3)}%"></i><i class="st-oth" style="width:${(100 * s.oth).toFixed(3)}%"></i></span>`;
+  };
+  const words = (d, long) => {
+    const tb = d.total >= 1000 * G;
+    return d.yours == null
+      ? `<span class="st-l"><span class="st-no">yours: ${esc(d.why)}</span><span>free ${size(d.free, false, tb)}</span></span>`
+      : `<span class="st-l${long ? " long" : ""}"><b class="st-y">yours ${size(d.yours)}</b><span>${long ? "others" : "other"} ${size(d.total - d.free - d.yours, !long, tb)}</span><span>free ${size(d.free, !long, tb)}</span></span>`;
+  };
+  // a drive that is there and cannot be read: a dashed box with the cause, in the place of its bar
+  const gone = (u) => `<div class="st-gone-pc"><b>Disk ${esc(u.name)}</b> not read: ${esc(u.why)}</div>`;
+  const ICON = `<svg viewBox="0 0 22 18" aria-hidden="true"><rect x="1" y="2" width="20" height="14" rx="3"/><path d="M1 10h20"/><circle cx="16" cy="13" r="1"/></svg>`;
+
+  // ---------- this PC: the card under the gauges
+  const card = document.createElement("div");
+  card.id = "st-pc";
+  document.getElementById("map-svg").insertAdjacentElement("afterend", card);
+  const pcName = (p) => p.name === "/" ? "This PC's disk" : `Disk ${p.name}`;
+  function drawCard() {
+    let html = "";
+    if (err) html = `<div class="st-fail">your storage: not read (${esc(err)})</div>`;
+    else if (doc && doc.pc) {
+      const p = doc.pc;
+      const f = flags(p.at, p.partial);
+      html = `<div class="st-card" role="button" tabindex="0" data-disk="pc" aria-label="${esc(pcName(p))}: your storage"><span class="st-h">${ICON}<b>${esc(pcName(p))}</b><span>${size(p.total)}</span></span>${hbar(pcDisk(p))}${words(pcDisk(p))}${f ? `<span class="st-age">${esc(f)}</span>` : ""}</div>${p.unreadable.map(gone).join("")}`;
+    }
+    if (html !== sig) { sig = html; card.innerHTML = html; }
+  }
+
+  // ---------- the cluster: rows of an SVG 390 wide, drawn by the cluster part
+  const T = (x, y, s, fs, cls, anchor) => `<text x="${x}" y="${y}" font-size="${fs}" class="${cls}"${anchor ? ` text-anchor="${anchor}"` : ""}>${s}</text>`;
+  const X0 = 78, X1 = 382, BW = X1 - X0;
+  // a cause in lines of the bar's width; past two it ends in "…" and the sheet has it whole
+  const lines = (s) => { const out = String(s).match(/.{1,52}(\s|$)|.{1,52}/g).map((x) => x.trim()); if (out.length > 2) out[1] = out[1].slice(0, 51) + "…"; return out.slice(0, 2); };
+  window.storeCluster = (y0) => {
+    const c = doc && doc.cluster;
+    if (!c) return { h: 0, html: "" };
+    const disks = Object.entries(c.disks), down = Object.entries(c.machines).filter(([, m]) => m.error);
+    let y = y0, out = "";
+    const cut = (t) => t.length > 9 ? t.slice(0, 8) + "…" : t;
+    // no bar: a dashed one that says so, with the cause under it
+    const dashed = (head, text, why) => {
+      const ls = why ? lines(why) : [];
+      let g = `<g class="st-gone" role="button" tabindex="0" data-disk="unread" aria-label="${esc(`${head}: ${text}${why ? ": " + why : ""}`)}"><rect class="hit" x="4" y="${y - 4}" width="382" height="${24 + 12 * ls.length}"/>`;
+      g += T(12, y + 11, esc(cut(head)), 11.5, "cl-t st-b") + `<rect class="st-unread" x="${X0}" y="${y}" width="${BW}" height="14" rx="7"/>` + T(X0 + BW / 2, y + 11, esc(text), 10, "cl-m", "middle");
+      ls.forEach((l, i) => { g += T(X0, y + 27 + 12 * i, esc(l), 10, "cl-m"); });
+      out += g + "</g>";
+      y += 24 + 12 * ls.length;
+    };
+    disks.forEach(([id, d], i) => {
+      const k = clDisk(d), s = shares(k), w = (f) => (BW * f).toFixed(2), clip = `st-clip${i}`;
+      let g = `<g class="st-row" role="button" tabindex="0" data-disk="${esc(id)}" aria-label="${esc(d.label)}: your storage">`;
+      g += `<rect class="hit" x="4" y="${y - 6}" width="382" height="48"/><g class="st-ic" transform="translate(12 ${y - 2}) scale(.9)"><rect x="1" y="2" width="20" height="14" rx="3"/><path d="M1 10h20"/><circle cx="16" cy="13" r="1"/></g>`;
+      g += T(36, y + 11, esc(d.label.length > 7 ? d.label.slice(0, 6) + "…" : d.label), 11.5, "cl-t st-b");
+      g += `<clipPath id="${clip}"><rect x="${X0}" y="${y}" width="${BW}" height="12" rx="6"/></clipPath><g clip-path="url(#${clip})"><rect class="st-trk" x="${X0}" y="${y}" width="${BW}" height="12"/><rect class="st-oth" x="${(X0 + BW * s.yours).toFixed(2)}" y="${y}" width="${w(s.oth)}" height="12"/><rect class="st-you" x="${X0}" y="${y}" width="${w(s.yours)}" height="12"/></g>`;
+      g += k.yours == null ? T(X0, y + 27, esc(`yours: ${k.why}`), 11, "cl-m") + T(X1, y + 27, `free ${size(k.free, false, k.total >= 1000 * G)}`, 11, "cl-m", "end")
+        : T(X0, y + 27, `yours ${size(k.yours)}`, 11, "st-yt st-b") + T(X0 + BW * 0.5, y + 27, `others ${size(k.total - k.free - k.yours, false, k.total >= 1000 * G)}`, 11, "cl-m", "middle") + T(X1, y + 27, `free ${size(k.free, false, k.total >= 1000 * G)}`, 11, "cl-m", "end");
+      // the disk's own figures are old, yours are old or partial, or the last reading failed: said under the bar, with the cause
+      const errs = d.members.map((n) => c.machines[n] && c.machines[n].error);
+      const failed = errs.every(Boolean) ? `not read now: ${errs[0]}` : d.note ? `${d.yours ? "last scan failed: " : ""}${d.note}` : "";
+      const f = d.yours ? flags(d.yours.at, d.yours.unreadable) : "";
+      const under = [f || (old(d.read) ? aged(d.read, "disk read") : ""), ...(failed ? lines(failed) : [])].filter(Boolean);
+      under.forEach((l, n) => { g += T(X1, y + 40 + 12 * n, esc(l), 10, "cl-m", "end"); });
+      const hit = 36 + 12 * under.length;
+      out += g.replace('height="48"', `height="${hit + 6}"`) + "</g>";
+      y += hit + 8;
+    });
+    // machines that have never given a disk
+    const never = down.filter(([, m]) => !c.disks[m.disk]);
+    if (c.error) dashed("home", "not read: the machine list is refused", c.error);
+    else if (!disks.length && never.length && never.every(([, m]) => m.error.startsWith("not reachable"))) dashed("home", "not read: cluster not reachable", never[0][1].error.replace(/^not reachable: /, ""));
+    else if (never.length) for (const [name, m] of never) dashed(name, "not read", m.error);
+    else if (!disks.length && doc.machines_listed) dashed("home", "not measured yet");
+    return { h: y - y0, html: out };
+  };
+
+  // ---------- the sheet
+  const rows = (parts, whole) => parts.map((p) => `<div class="st-row2"><span class="st-n">${esc(p.label)}</span>${p.why ? `<span class="st-why">not read: ${esc(p.why)}</span>` : `<span class="st-pb">${p.bytes == null ? "" : `<i style="width:${Math.min(100, 100 * p.bytes / whole).toFixed(3)}%"></i>`}</span><b>${p.bytes == null ? "< 256 MB" : size(p.bytes)}</b>`}</div>`).join("");
+  const head = (t, as) => `<h3 class="st-cap">${esc(t)}${as ? ` <span>${esc(as)}</span>` : ""}</h3>`;   // `as`: a path, kept in its own case
+  const note = (t) => `<div class="st-age">${esc(t)}</div>`;
+  function sheetHtml(id) {
+    if (!doc) return { title: "Your storage", html: note(err ? `not read: ${err}` : "reading…") };
+    if (id === "unread") {
+      const c = doc.cluster, errs = Object.entries(c.machines).filter(([, m]) => m.error);
+      return { title: "Your storage · not read", html: (c.error ? note(c.error) : "") + errs.map(([name, m]) => note(`${name}: ${m.error}`)).join("") || note("every machine answers now") };
+    }
+    if (id === "pc") {
+      const p = doc.pc, d = pcDisk(p);
+      let h = `<div class="st-top"><span>${esc(pcName(p))}</span><span>${size(p.total)}</span></div>${hbar(d, true)}${words(d)}`;
+      const whole = p.yours || Math.max(1, ...p.parts.map((x) => x.bytes));
+      if (p.parts.length) h += head(p.name === "/" ? "Yours" : `Yours on ${p.name}`) + rows(p.parts, whole);
+      if (p.folders.length) h += head("The workstation's folders", p.folders.every((x) => x.label.startsWith("~/")) ? "(in Linux home)" : "") + rows(p.folders, whole);
+      for (const v of p.others) {
+        const o = { total: v.total, free: v.free };
+        h += `<div class="st-top gap"><span>Disk ${esc(v.name)}</span><span>${size(v.total)}</span></div><span class="st-bar tall"><i class="st-oth" style="width:${(100 * (1 - o.free / o.total)).toFixed(3)}%"></i></span><span class="st-l"><span>used ${size(v.total - v.free)}, owner not split</span><span>free ${size(v.free, true)}</span></span>`;
+      }
+      h += p.unreadable.map(gone).join("");
+      if (p.partial) h += note(`Partial: ${p.partial} folders could not be read, so yours is more than shown`);
+      h += note(p.at != null ? `Scanned ${new Date(p.at * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}${old(p.at) ? " · out of date" : ""}, by the existing 6-hourly scans` : "No scan yet; the 6-hourly scans make one");
+      return { title: "This PC · your storage", html: h };
+    }
+    const d = doc.cluster.disks[id];
+    if (!d) return { title: "Your storage", html: note("this disk is no longer in the machine list") };
+    const k = clDisk(d), n = d.members.length;
+    let h = `<div class="st-top"><span>${esc(d.label)}: ${n > 1 ? `homes, same disk on all ${["two", "three", "four", "five", "six"][n - 2] || n}` : `home on ${esc(d.members[0])}`}</span><span>${size(d.total)}</span></div>${hbar(k, true)}${words(k, true)}`;
+    h += note([n > 1 ? d.members.join(", ") : "", aged(d.read, "disk read"), d.yours ? `yours ${aged(d.yours.at)} by ${d.scanned_by}` : ""].filter(Boolean).join(" · "));
+    if (d.yours && d.yours.unreadable) h += note(`Partial: ${d.yours.unreadable} folders could not be read, so yours is more than shown`);
+    if (d.note) h += note(`Last scan${d.tried ? " " + aged(d.tried, "started") : ""} gave no figure: ${d.note}`);
+    const whole = d.yours ? Math.max(1, d.yours.bytes) : 1;
+    const ours = d.folders.filter((p) => p.label !== "rest of your files"), rest = d.folders.filter((p) => p.label === "rest of your files");
+    if (ours.length) h += head("The workstation's folders", d.root) + rows(ours, whole) + head("Outside those folders") + rows(rest, whole);
+    else if (d.yours) h += note("The workstation's folder is not in your home there, so yours is not split");
+    for (const [name, m] of Object.entries(doc.cluster.machines)) if (m.error && m.disk === id) h += note(`${name}: ${m.error}`);
+    return { title: `${d.label} · your storage`, html: h };
+  }
+  window.storeSheetDraw = () => {
+    const sh = window.sheetSel && window.sheetSel();
+    if (!sh || sh.k !== "storage") { dsig = ""; return; }
+    const r = sheetHtml(sh.disk), key = sh.disk + r.html;
+    document.getElementById("sh-title").textContent = r.title;
+    if (key === dsig) return;   // redrawn only when it changed, and the sheet keeps its scroll
+    const sb = document.getElementById("sh-body"), y = sb.scrollTop;
+    dsig = key; body.innerHTML = r.html; sb.scrollTop = y;
+  };
+
+  const open = (id) => window.openSheet({ t: "storage", disk: id });
+  const tap = (ev) => { const t = ev.target.closest && ev.target.closest("[data-disk]"); if (t) open(t.getAttribute("data-disk")); };
+  const key = (ev) => { if ((ev.key === "Enter" || ev.key === " ") && ev.target.matches && ev.target.matches("[data-disk]")) { ev.preventDefault(); open(ev.target.getAttribute("data-disk")); } };
+  sec.addEventListener("click", tap);
+  sec.addEventListener("keydown", key);
+
+  const css = document.createElement("style");
+  css.textContent = `
+  #st-pc { max-width: 480px; margin: 6px auto 0; }
+  .st-card { display: block; cursor: pointer; background: var(--panel); border: 2px solid var(--line); border-radius: 12px; padding: 8px 12px; }
+  .st-card:focus-visible, #cl-map .st-row:focus-visible .hit { outline: 2px solid var(--accent); stroke: var(--accent); }
+  .st-h { display: flex; align-items: center; gap: 6px; font-size: 13.5px; } .st-h > span { margin-left: auto; color: var(--muted); font-size: 11.5px; }
+  .st-h svg { width: 18px; } .st-h svg, .st-ic { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+  .st-bar { display: flex; height: 12px; border-radius: 6px; overflow: hidden; margin: 6px 0 4px; background: color-mix(in srgb, var(--ink) 12%, var(--panel)); }
+  .st-bar.tall { height: 22px; border-radius: 11px; }
+  .st-bar i { display: block; height: 100%; flex: none; }
+  .st-bar .st-you, .st-pb i { background: var(--accent); } .st-bar .st-oth { background: color-mix(in srgb, var(--ink) 38%, var(--panel)); }
+  .st-l { display: flex; gap: 16px; justify-content: flex-end; font-size: 11.5px; color: var(--muted); }
+  .st-l > :first-child { margin-right: auto; } .st-l.long { justify-content: space-between; } .st-l.long > :first-child { margin-right: 0; }
+  .st-y, .st-yt { color: var(--accent); fill: var(--accent); } .st-b { font-weight: 700; }
+  .st-age { display: block; font-size: 10.5px; color: var(--faint); text-align: right; margin-top: 2px; }
+  .st-fail { font-size: 11px; color: var(--muted); text-align: center; }
+  .st-gone-pc { border: 1.5px dashed var(--faint); border-radius: 10px; padding: 6px 12px; margin-top: 6px; font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+  .st-why { grid-column: 2 / 4; border: 1.5px dashed var(--faint); border-radius: 6px; padding: 2px 8px; color: var(--muted); overflow-wrap: anywhere; }
+  #cl-map .st-row, #cl-map .st-gone { cursor: pointer; outline: none; }
+  #cl-map .st-gone:focus-visible .hit { stroke: var(--accent); }
+  .st-trk { fill: color-mix(in srgb, var(--ink) 12%, var(--panel)); } .st-row .st-oth { fill: color-mix(in srgb, var(--ink) 38%, var(--panel)); } .st-row .st-you { fill: var(--accent); }
+  .st-unread { fill: none; stroke: var(--faint); stroke-width: 1.5; stroke-dasharray: 4 4; }
+  #store-body { padding: 2px 4px 8px; font-size: 12px; }
+  #store-body .st-age { text-align: left; margin-top: 6px; }
+  .st-top { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; } .st-top > span:last-child { color: var(--muted); font-weight: 400; white-space: nowrap; } .st-top.gap { margin-top: 18px; }
+  .st-cap { margin: 18px 0 6px; font-size: 11.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); overflow-wrap: anywhere; } .st-cap span { text-transform: none; }
+  .st-row2 { display: grid; grid-template-columns: 38% 1fr 5.8em; align-items: center; gap: 8px; min-height: 30px; }
+  .st-n { overflow-wrap: anywhere; } .st-row2 b { text-align: right; white-space: nowrap; }
+  .st-pb i { display: block; height: 10px; min-width: 2px; border-radius: 2px; }`;
+  document.head.appendChild(css);
+
+  async function load() {
+    try {
+      const r = await fetch("/api/storage", { cache: "no-store" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 120)}`);
+      const d = await r.json();
+      if (!d.cluster || !d.cluster.disks) throw new Error("the answer has no cluster block");
+      doc = d; err = null;
+    } catch (e) { err = e.message; console.error("storage", e); }
+    drawCard(); window.storeSheetDraw();
+    window.dispatchEvent(new CustomEvent("storage-doc"));
+    return !err;
+  }
+  const feed = window.sideFeed("storage_ver", 3600, () => !sec.hidden, load);
+  setInterval(() => { feed.tick(); }, 30000);
+  window.addEventListener("status", () => { drawCard(); window.storeSheetDraw(); });   // the ages move
+})();
+
 /* Cluster machines on the Map (spec machines_map_build, concept G): under the PC scene, one column per cluster node. Its jobs are the
    ones whose command is `ssh <node> ...` (the server tags them j.node, and waiting ones j.node_place = 1 for the next to start);
    its hardware and other people's use come from /api/cluster/nodes (tools/cluster_status.py, one sample every 2 s while the Map is open).
@@ -2335,10 +2544,11 @@
     const all = NODES.flatMap((n) => by[n].run.concat(by[n].queue)), nm = namer(st, all);
     // room only for what is there: queue rows for the longest queue shown, a run row only when a node runs something
     const qn = Math.min(SHOW, Math.max(0, ...NODES.map((n) => by[n].queue.length)));
-    const cw = 88, gap = 6, x0 = 8, qTop = 62, base = qTop + 26 + qn * 28, jy = base + 8;
+    const mine = window.storeCluster ? window.storeCluster(62) : { h: 0, html: "" };   // your storage, above the machines
+    const cw = 88, gap = 6, x0 = 8, qTop = 62 + mine.h, base = qTop + 26 + qn * 28, jy = base + 8;
     const R = Math.min(2, Math.max(0, ...NODES.map((n) => by[n].run.length)));
     const my = R ? jy + (R - 1) * 54 + 96 : base + 30;
-    let s = vpnLink(vpnRead(st)) + T(12, 48, esc(LABEL), 11.5, 800, "cl-cap"), maxH = 0;
+    let s = vpnLink(vpnRead(st)) + T(12, 48, esc(LABEL), 11.5, 800, "cl-cap") + mine.html, maxH = 0;
     NODES.forEach((n, ci) => {
       const x = x0 + ci * (cw + gap), nd = nodes[n], nj = by[n], cx = x + cw / 2, runs = nj.run.slice(0, R);
       let rb = "", g = `<g class="cln" data-node="${n}" tabindex="0" role="button" aria-label="${esc(n)}: open this machine">`, hitAt = g.length;
@@ -2436,11 +2646,14 @@
     const by = jobsOf(st), fresh = doc && Date.now() / 1000 - doc.t < STALE_S, reach = fresh && !fetchErr && nodes && NODES.some((n) => nodes[n] && nodes[n].ok);
     let html, h = null;
     const button = window.vpnReHtml ? window.vpnReHtml(true) : "";   // Reconnect, on the VPN line (index.html)
+    // your storage stays, with its age, when the machines do not answer or none is drawn
+    const stored = () => { const m = window.storeCluster ? window.storeCluster(22) : { h: 0, html: "" };
+      return m.h ? `<svg class="st-only" viewBox="0 0 390 ${22 + m.h}" role="group" aria-label="Your storage on the cluster">${T(12, 12, esc(LABEL), 11.5, 800, "cl-cap")}${m.html}</svg>` : ""; };
     if (!doc && !fetchErr) { html = ""; }
-    else if (doc && !NODES.length) { html = ""; }   // no cluster configured: nothing to draw
+    else if (doc && !NODES.length) { html = stored(); }   // no machine drawn
     else if (!reach) {
       const seen = nodes ? Math.max(0, ...NODES.map((n) => (nodes[n] && nodes[n].last_seen) || 0)) : 0;
-      html = vpnOff(vpnRead(st), `cluster not reachable${seen ? " · last seen " + hm(seen * 1000) : ""}`, button);
+      html = vpnOff(vpnRead(st), `cluster not reachable${seen ? " · last seen " + hm(seen * 1000) : ""}`, button) + stored();
     } else { const r = clusterSvg(st, by, nodes); h = r.H; html = `${button}<svg viewBox="0 0 390 ${h}" role="group" aria-label="The cluster's machines: their queues, running jobs and load">${r.html}</svg>`; }
     if (html !== sig) { sig = html; host.innerHTML = html; }
     const sh = window.sheetSel && window.sheetSel(), openNode = sh && sh.k === "node" ? sh.name : null;   // the machine page is the sheet's body
@@ -2502,6 +2715,7 @@
     return !fetchErr;
   }
   window.addEventListener("status", (ev) => { snap = ev.detail || snap; draw(); });
+  window.addEventListener("storage-doc", () => draw());
   window.addEventListener("vpnre", () => draw());   // the Reconnect button's place changed
   // no cluster configured: the first answer says so and the polling stops (a reload picks up a cluster added later)
   const none = () => doc && Array.isArray(doc.cluster_nodes) && !doc.cluster_nodes.length;

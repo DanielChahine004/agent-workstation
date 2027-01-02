@@ -19,12 +19,13 @@ SERVED = ("006_manifest.json", "023_apps.json", "025_repos.json", "026_workspace
 
 # The versions /api/status names of the side routes' answers (`session_go_ver` ...); None: a server that names none. A test sets
 # these, and SIDE, on the imported module.
-SIDE_VERS = {"session_go_ver": "v1", "nodes_ver": "v1", "voice_acts_ver": "v1", "commands_ver": "v1"}
+SIDE_VERS = {"session_go_ver": "v1", "nodes_ver": "v1", "storage_ver": "v1", "voice_acts_ver": "v1", "commands_ver": "v1"}
 # The answers of the side routes (Rust only, so no golden): nothing waits.
 SIDE = {"/api/commands": {"cards": []},   # the command cards: none
         "/api/session-go": {"records": [], "wsl_cli": {"version": "2.1.345"}, "new_dir": "/made/up/folder"},   # the Go card: none proposed
         "/api/voice-acts": {"acts": [], "recent": [], "now": 0},   # the acts voice waits to run: none
-        "/api/cluster/nodes": {"cluster_nodes": [], "cluster_label": "CLUSTER"}}   # no cluster
+        "/api/cluster/nodes": {"cluster_nodes": [], "cluster_label": "CLUSTER"},   # no cluster
+        "/api/storage": {"pc": None, "machines_listed": False, "cluster": {"machines": {}, "disks": {}, "error": None}}}   # nothing measured
 
 
 def unmask(v, now):
@@ -104,7 +105,7 @@ def handler(page: Path, gold: dict) -> type:
                 body["agents"] = [{"id": "00000000-0000-4000-8000-0000000000a1", "name": "Alpha session", "cwd": "/home/x/Code/alpha", "host": "pc", "entrypoint": "cli",
                                    "pid": 123, "started": now - 3600, "status_t": now, "model": "claude-opus-4", "ctx": 50000, "ctx_limit": 200000, "state": "working",
                                    "activity": {}, "jobs": [], "summary": "made-up work", "closed": False, "project": "alpha", "last_t": now - 5}]
-                for k in ("session_go_ver", "nodes_ver", "voice_acts_ver", "commands_ver"):
+                for k in ("session_go_ver", "nodes_ver", "storage_ver", "voice_acts_ver", "commands_ver"):
                     body.pop(k, None)   # the golden's own: a test names them, or none does (an older server)
                 body.update(SIDE_VERS or {})
                 return self.send(200, json.dumps(body).encode(), "application/json")
