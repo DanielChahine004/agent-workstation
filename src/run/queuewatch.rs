@@ -10,7 +10,7 @@ use crate::core::units::{fmt_bytes, fmt_dur};
 use crate::core::when::eta_seconds;
 use crate::core::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 /// What the machine gives its jobs.
@@ -36,6 +36,7 @@ pub enum Kind {
 #[serde(untagged)]
 pub enum Figures {
     Stalled { waiting: usize, chained: usize, oldest_wait_s: f64, since_start_s: Option<f64> },
+    /// Of the session's worst run; `more`: how many other runs of that session are over too.
     Overrun { eta_s: f64, ran_s: f64, blocked: usize, more: usize },
     Idle { waiting: usize, longest_wait_s: f64, held_bytes: u64, mem_cap: u64, threads: u64, cores: u32 },
     Slot { slot: String, held_s: f64, waiting: usize },
@@ -78,8 +79,10 @@ pub const STALLED_WAITING: usize = 3;
 pub const STALLED_OLDEST: Duration = Duration::from_secs(30 * 60);
 /// ... and nothing has moved for long enough that it is not a gap between two runs.
 pub const STALLED_NO_START: Duration = Duration::from_secs(20 * 60);
-/// A run this many times past its `--eta` is no longer a rough estimate.
+/// A run this many times past its `--eta` is no longer a rough estimate, ...
 pub const OVERRUN_FACTOR: f64 = 2.0;
+/// ... and is told of only once it is also this long past it: short runs overrun by minutes many times a day.
+pub const OVERRUN_PAST: Duration = Duration::from_secs(60 * 60);
 /// Idle with waiters: a wait this long is not the time a job takes to start.
 pub const IDLE_WAIT: Duration = Duration::from_secs(15 * 60);
 /// The machine is idle while the jobs use under one part in this many of the memory cap and of the job cores.
@@ -171,7 +174,8 @@ fn stalled(local: &[&JobRecord], queued: &[Waiter], now: f64) -> Check {
     let since_start_s = local.iter().filter_map(|j| j.f64("started")).max_by(f64::total_cmp).map(|t| now - t);
     // fallback: with no local start on record the figures say so
     let started = since_start_s.map_or_else(|| "never".to_string(), |s| format!("{} ago", dur(s)));
-    let mut measured = format!("{} local jobs wait ({chained} behind a live --after job); last local start {started}", queued.len());
+    let n = queued.len();
+    let mut measured = format!("{n} local {} ({chained} behind a live --after job); last local start {started}", plural(n, "job waits", "jobs wait"));
     let mut findings = vec![];
     if let Some(o) = oldest {
         measured.push_str(&format!("; oldest of the others has waited {}", dur(o.waited_s)));
@@ -199,32 +203,71 @@ fn held_up_by(w: &JobRecord, r: &JobRecord) -> bool {
     REASONS.iter().filter_map(|(key, _)| said(w, key)).any(|why| why.contains(r.id()) || why.contains(&past) || why.contains(NO_ESTIMATE))
 }
 
+/// A run past its `--eta` by both thresholds, and the waiters it holds up.
+struct Late<'a> {
+    job: &'a JobRecord,
+    eta_s: f64,
+    ran_s: f64,
+    blocked: Vec<String>,
+}
+
+/// `1 job`, `2 jobs`: the word that goes with a count.
+fn plural<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
+    if n == 1 {
+        one
+    } else {
+        many
+    }
+}
+
 fn overrun(running: &[&JobRecord], queued: &[Waiter], now: f64) -> Check {
-    let (mut late, mut findings) = (0, vec![]);
+    // by the owning session; a run whose record names none stands alone
+    let mut sessions: BTreeMap<String, Vec<Late>> = BTreeMap::new();
+    let mut count = 0;
     for r in running {
         // a run with no clear eta or no start cannot be past it
-        let (Some(text_eta), Some(eta_s), Some(started)) = (r.str("eta"), r.str("eta").and_then(eta_seconds), r.f64("started")) else { continue };
+        let (Some(eta_s), Some(started)) = (r.str("eta").and_then(eta_seconds), r.f64("started")) else { continue };
         let ran_s = now - started - paused_in_run(r);
-        if ran_s <= OVERRUN_FACTOR * eta_s {
+        if ran_s <= OVERRUN_FACTOR * eta_s || ran_s - eta_s < OVERRUN_PAST.as_secs_f64() {
             continue;
         }
-        late += 1;
-        let blocked: Vec<String> = queued.iter().filter(|w| held_up_by(w.job, r)).map(|w| w.job.id().to_string()).collect();
-        if blocked.is_empty() {
-            continue;
-        }
-        let id = r.id();
-        let message = format!(
-            "Your job {} has run {}, over twice its --eta {text_eta}, and {} waiting job(s) cannot start or pass because of it. Clear it: check `job logs {id}`; if it is stuck or has given what you need, `job stop {id}` and chain your runs with --after; else give an honest --eta next time.",
-            named(r),
-            dur(ran_s),
-            blocked.len(),
-        );
-        let figures = Figures::Overrun { eta_s, ran_s, blocked: blocked.len(), more: 0 };
-        let jobs = std::iter::once(id.to_string()).chain(blocked).collect();
-        findings.push(Finding { key: format!("blocking-overrun:{id}"), kind: Kind::BlockingOverrun, jobs, figures, to: owner(r), text: message });
+        count += 1;
+        let blocked = queued.iter().filter(|w| held_up_by(w.job, r)).map(|w| w.job.id().to_string()).collect();
+        let key = match r.str("session").filter(|s| !s.is_empty()) {
+            Some(session) => format!("session:{session}"),
+            None => format!("job:{}", r.id()),
+        };
+        sessions.entry(key).or_default().push(Late { job: r, eta_s, ran_s, blocked });
     }
-    let measured = format!("{late} running job(s) past twice their --eta, {} of them holding waiters up", findings.len());
+    let mut findings = vec![];
+    for (key, late) in sessions {
+        // the worst: of those that hold waiters up, the one furthest past its eta
+        let Some(worst) = late.iter().filter(|l| !l.blocked.is_empty()).max_by(|a, b| (a.ran_s - a.eta_s).total_cmp(&(b.ran_s - b.eta_s))) else { continue };
+        let (r, id, blocked, more) = (worst.job, worst.job.id(), worst.blocked.len(), late.len() - 1);
+        // fallback: `eta_seconds` read the text, so it is there
+        let text_eta = r.str("eta").unwrap_or_default();
+        let also = match more {
+            0 => String::new(),
+            n => format!(" {n} more of your jobs {} also over.", plural(n, "is", "are")),
+        };
+        let text = format!(
+            "Your job {} has run {}, over twice its --eta {text_eta} and {} min past it, and {blocked} waiting {} cannot start or pass because of it.{also} Clear it: check `job logs {id}`; if it is stuck or has given what you need, `job stop {id}` and chain your runs with --after; else give an honest --eta next time.",
+            named(r),
+            dur(worst.ran_s),
+            OVERRUN_PAST.as_secs() / 60,
+            plural(blocked, "job", "jobs"),
+        );
+        let figures = Figures::Overrun { eta_s: worst.eta_s, ran_s: worst.ran_s, blocked, more };
+        let jobs = late.iter().map(|l| l.job.id().to_string()).chain(worst.blocked.iter().cloned()).collect();
+        findings.push(Finding { key: format!("blocking-overrun:{key}"), kind: Kind::BlockingOverrun, jobs, figures, to: owner(r), text });
+    }
+    let measured = format!(
+        "{count} running {} past twice the --eta and {} min past it, {} {} holding waiters up",
+        plural(count, "job", "jobs"),
+        OVERRUN_PAST.as_secs() / 60,
+        findings.len(),
+        plural(findings.len(), "session", "sessions"),
+    );
     Check { kind: Kind::BlockingOverrun, measured, findings }
 }
 
@@ -235,13 +278,14 @@ fn idle(running: &[&JobRecord], queued: &[Waiter], limits: Limits) -> Check {
     let held: u64 = running.iter().filter_map(|j| j.f64("held_peak")).map(|b| b as u64).sum();
     let threads: u64 = running.iter().filter_map(|j| j.i64("threads")).map(|t| t.max(0) as u64).sum();
     let use_now = format!("running jobs hold {} of the {} memory cap and {threads} of the {} job cores", bytes(held), bytes(limits.mem_cap), limits.cores);
-    let measured = format!("{} job(s) waiting over {}; {use_now}", long.len(), dur(IDLE_WAIT.as_secs_f64()));
+    let waiting = long.len();
+    let measured = format!("{waiting} {} waiting over {}; {use_now}", plural(waiting, "job", "jobs"), dur(IDLE_WAIT.as_secs_f64()));
     let mut findings = vec![];
     let longest = long.iter().map(|w| w.waited_s).max_by(f64::total_cmp);
     if let Some(longest_wait_s) = longest.filter(|_| held * IDLE_PARTS < limits.mem_cap && threads * IDLE_PARTS < u64::from(limits.cores)) {
         let text = format!(
-            "Machine idle with waiters: {} jobs have waited up to {} while {use_now}. Waiting reasons: {}. Clear it: find the slot, lock or --after job they wait on in `job ls`, then stop or resubmit it.",
-            long.len(),
+            "Machine idle with waiters: {waiting} {} waited up to {} while {use_now}. Waiting reasons: {}. Clear it: find the slot, lock or --after job they wait on in `job ls`, then stop or resubmit it.",
+            plural(waiting, "job has", "jobs have"),
             dur(longest_wait_s),
             reasons(long.iter().copied()),
         );
@@ -275,19 +319,20 @@ fn slot_held(queued: &[Waiter], now: f64) -> Result<Check> {
             }
             let (id, slot) = (h.job.id(), claim.name.as_str());
             let text = format!(
-                "Your job {} has held the {slot} slot for {} while itself waiting, and {} job(s) wait for that slot. Clear it: `job stop {id}` and submit it again once it can start, or lower its --mem so it can start now.",
+                "Your job {} has held the {slot} slot for {} while itself waiting, and {} {} for that slot. Clear it: `job stop {id}` and submit it again once it can start, or lower its --mem so it can start now.",
                 named(h.job),
                 dur(held_s),
                 others.len(),
+                plural(others.len(), "job waits", "jobs wait"),
             );
             let figures = Figures::Slot { slot: slot.to_string(), held_s, waiting: others.len() };
             let jobs = std::iter::once(id.to_string()).chain(others).collect();
             findings.push(Finding { key: format!("slot-held-long:{slot}:{id}"), kind: Kind::SlotHeldLong, jobs, figures, to: owner(h.job), text });
         }
     }
-    let mut measured = format!("{} slot(s) held over {} by a waiting job with others waiting", findings.len(), dur(SLOT_HELD.as_secs_f64()));
+    let mut measured = format!("{} {} held over {} by a waiting job with others waiting", findings.len(), plural(findings.len(), "slot", "slots"), dur(SLOT_HELD.as_secs_f64()));
     if unknown > 0 {
-        measured.push_str(&format!("; {unknown} holder(s) with no {HELD_AT_KEY}, not judged"));
+        measured.push_str(&format!("; {unknown} {} with no {HELD_AT_KEY}, not judged", plural(unknown, "holder", "holders")));
     }
     Ok(Check { kind: Kind::SlotHeldLong, measured, findings })
 }
@@ -370,7 +415,7 @@ mod tests {
         assert_eq!(f.figures, Figures::Overrun { eta_s: 5400.0, ran_s: 10860.0, blocked: 12, more: 0 });
         assert_eq!(
             f.text,
-            format!("Your job h11_scores.sh head ({H11}) has run 3h01m, over twice its --eta 1h30m, and 12 waiting job(s) cannot start or pass because of it. Clear it: check `job logs {H11}`; if it is stuck or has given what you need, `job stop {H11}` and chain your runs with --after; else give an honest --eta next time.")
+            format!("Your job h11_scores.sh head ({H11}) has run 3h01m, over twice its --eta 1h30m and 60 min past it, and 12 waiting jobs cannot start or pass because of it. Clear it: check `job logs {H11}`; if it is stuck or has given what you need, `job stop {H11}` and chain your runs with --after; else give an honest --eta next time.")
         );
         // 5 GB held is over a quarter of the 12 GB cap, and no slot is asked for
         assert!(idle.findings.is_empty() && slot.findings.is_empty());
