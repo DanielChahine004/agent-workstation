@@ -843,3 +843,100 @@ fn mem_peak_is_read_for_display_only() {
     bad.sort();
     assert!(bad.is_empty(), "`mem_peak` counts page cache: size with run::memcheck::mem_need, or list a display read above: {bad:#?}");
 }
+
+/// Fixed local tools a `Command::new` may name as it is.
+const LOCAL_TOOLS: [&str; 20] = [r#""git""#, r#""sh""#, r#""bash""#, r#""python3""#, r#""sleep""#, r#""true""#, r#""nice""#, r#""journalctl""#, r#""systemctl""#, r#""tmux""#, r#""/bin/sh""#, r#""/bin/bash""#, r#""/bin/ps""#, r#""/usr/bin/env""#, r#""/usr/sbin/sysctl""#, r#""/usr/bin/vm_stat""#, r#""/usr/bin/unshare""#, "smi()", "crate::run::gpu::smi()", r#""no-such-program-xyz""#];
+
+/// The other sites that do not call `core::testrun` inside the brackets: (file, argument, how many, why they may).
+const KNOWN_SITES: [(&str, &str, usize, &str); 19] = [
+    ("src/web/apps/supervise.rs", "found", 1, "the result of `program`"),
+    ("src/web/agents_api.rs", "found", 1, "the result of `program`"),
+    ("src/web/nudge.rs", "found", 1, "the result of `claude_program`"),
+    ("src/run/progcheck.rs", "found", 1, "the result of `program_on`"),
+    ("src/cli/install.rs", "found", 1, "the result of `program`"),
+    ("src/web/vpn_view.rs", "job", 1, "this program, which supervises the helper checked above by `program`"),
+    ("src/web/server.rs", r#"std::env::current_exe().expect("the test binary")"#, 1, "a unit test running its own binary"),
+    ("src/cmdcard/rules.rs", r#"system("git")?"#, 1, "the system's git, reading a repository"),
+    ("src/cmdcard/rules.rs", r#"system("ssh")?"#, 1, "`ssh -G` prints the configuration and connects to nothing"),
+    ("src/cmdcard/run.rs", r#"rules::system("git")?"#, 1, "`testrun::git_push` on the line above"),
+    ("src/core/userbus.rs", "program", 1, "systemctl, systemd-run and journalctl of this user"),
+    ("src/core/loginenv.rs", "&shell", 1, "the user's login shell"),
+    ("src/gocard/launch.rs", "&argv[0]", 2, "`no_session_under_test` on the line above"),
+    ("src/run/exec.rs", "shell[0]", 1, "the job's /bin/bash"),
+    ("src/agents/scan.rs", "&exe", 1, "the Windows tasklist, which only reads"),
+    ("src/cli/versions.rs", "&helper", 1, "this program's own kept binary"),
+    ("src/web/setup.rs", "&path", 1, "checked above by `claude_program` or `program`"),
+    ("src/web/setup.rs", "&c", 1, "the result of `claude_program`"),
+    ("src/web/setup.rs", "&ts", 2, "the result of `program`"),
+];
+
+/// The argument of every `Command::new(...)` in `code`, brackets matched.
+fn command_args(code: &str) -> Vec<String> {
+    let mut out = vec![];
+    for (at, found) in code.match_indices("Command::new(") {
+        let rest = &code[at + found.len()..];
+        let mut depth = 1;
+        let end = rest.char_indices().find(|(_, c)| {
+            depth += match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            depth == 0
+        });
+        out.push(rest[..end.expect("the bracket closes").0].trim().to_string());
+    }
+    out
+}
+
+/// The arguments that may start an outside program unasked: not through `core::testrun`, and not a fixed local tool.
+fn unguarded(code: &str) -> Vec<String> {
+    command_args(code).into_iter().filter(|a| !a.starts_with("crate::core::testrun::") && !LOCAL_TOOLS.contains(&a.as_str())).collect()
+}
+
+#[test]
+fn every_command_in_the_source_asks_testrun_unless_it_is_a_fixed_local_tool_or_a_known_site() {
+    assert_eq!(unguarded(r#"let c = Command::new("claude");"#), [r#""claude""#]);
+    assert_eq!(unguarded("let renamed = tailscale(); Command::new(&renamed)"), ["&renamed"]);
+    assert!(unguarded(r#"Command::new("git"); Command::new(crate::core::testrun::program(&x)?)"#).is_empty());
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut todo = vec![root.join("src")];
+    let mut seen: std::collections::BTreeMap<(String, String), usize> = Default::default();
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("tests.rs") {
+                let text = std::fs::read_to_string(&p).unwrap();
+                let code = text.split("#[cfg(test)]\nmod ").next().unwrap(); // a test's own commands are its stand-ins
+                for a in unguarded(code) {
+                    *seen.entry((p.strip_prefix(root).unwrap().display().to_string(), a)).or_default() += 1;
+                }
+            }
+        }
+    }
+    for (file, arg, n, _why) in KNOWN_SITES {
+        let key = (file.to_string(), arg.to_string());
+        if seen.get(&key) == Some(&n) {
+            seen.remove(&key);
+        }
+    }
+    assert!(seen.is_empty(), "start these through core::testrun::program (or claude_program), or list the site in KNOWN_SITES with its reason: {seen:#?}");
+}
+
+/// A test names its stand-in by path or finds it on a PATH it sets: never one of these by its bare name.
+#[test]
+fn no_test_starts_an_outside_program_by_name() {
+    let bare = regex::Regex::new(r#"(Command::new|isolated)\(\s*"([^"]*/)?(claude|tailscale|gh|ssh|scp|rsync|pixi|sudo)(\.exe)?""#).expect("fixed pattern"); // compiles-each-call: a test over few files
+    assert!(bare.is_match(r#"Command::new("claude")"#));
+    let mut hits = vec![];
+    for e in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("tests/lint.rs") {
+            let text = std::fs::read_to_string(&p).unwrap();
+            hits.extend(text.lines().filter(|l| bare.is_match(l)).map(|l| format!("{}: {}", p.display(), l.trim())));
+        }
+    }
+    assert!(hits.is_empty(), "{}", hits.join("\n"));
+}
