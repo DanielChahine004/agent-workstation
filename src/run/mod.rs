@@ -19,6 +19,7 @@ pub mod exec;
 pub mod gpu;
 pub mod gpuauto;
 pub mod gpuidle;
+pub mod idlenode;
 pub mod jobscan;
 pub mod launch;
 pub mod linklost;
