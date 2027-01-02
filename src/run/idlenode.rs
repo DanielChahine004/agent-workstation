@@ -28,7 +28,7 @@ pub struct Threads(pub u32);
 /// A reading older than this says nothing about now.
 const FRESH_S: f64 = 600.0;
 /// A machine is idle at a load of at most this share of its threads.
-const IDLE_LOAD: f64 = 1.0;
+const IDLE_LOAD: f64 = 0.25;
 /// A GPU is idle under this share of use and of memory.
 const IDLE_GPU: f64 = 0.10;
 /// The memory a job with no `--mem` is taken to ask of a cluster machine.
