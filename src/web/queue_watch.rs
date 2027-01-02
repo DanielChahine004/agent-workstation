@@ -170,7 +170,7 @@ mod tests {
     }
 
     fn finding(kind: Kind, key: &str, to: To, text: &str) -> Finding {
-        Finding { key: key.into(), kind, jobs: vec!["j1".into()], figures: Figures::Overrun { eta_s: 60.0, ran_s: 180.0, blocked: 2 }, to, text: text.into() }
+        Finding { key: key.into(), kind, jobs: vec!["j1".into()], figures: Figures::Overrun { eta_s: 60.0, ran_s: 180.0, blocked: 2, more: 0 }, to, text: text.into() }
     }
 
     fn both() -> Vec<Check> {
@@ -205,7 +205,7 @@ mod tests {
         assert_eq!(sent(&dir), [m("Coordinator", "the queue is stalled"), m("s-1", "your job overruns")]);
         let all = events(&dir);
         assert_eq!(all.len(), 2, "{all:?}");
-        assert_eq!(all[1], json!({"event": "raised", "t": T, "kind": "blocking-overrun", "jobs": ["j1"], "figures": {"eta_s": 60.0, "ran_s": 180.0, "blocked": 2}, "told": [{"to": "s-1", "error": null}]}));
+        assert_eq!(all[1], json!({"event": "raised", "t": T, "kind": "blocking-overrun", "jobs": ["j1"], "figures": {"eta_s": 60.0, "ran_s": 180.0, "blocked": 2, "more": 0}, "told": [{"to": "s-1", "error": null}]}));
     }
 
     #[test]
@@ -216,20 +216,32 @@ mod tests {
         assert_eq!(events(&dir)[0]["told"], json!([]));
     }
 
+    /// Raised at T; false at each of `off`; true again at `again`: the events then written.
+    fn episodes_after(name: &str, kind: Kind, off: &[f64], again: f64) -> usize {
+        let dir = scratch(name);
+        let on = |text: &str| vec![check(kind, vec![finding(kind, "k", To::Watcher, text)])];
+        pass(&dir, &on("first"), Some("C"), T).unwrap();
+        for at in off {
+            pass(&dir, &[check(kind, vec![])], Some("C"), T + at).unwrap();
+        }
+        pass(&dir, &on("second"), Some("C"), T + again).unwrap();
+        events(&dir).len()
+    }
+
     #[test]
-    fn an_episode_ends_after_ten_minutes_false() {
-        let dir = scratch("qwatch_clear");
-        let one = |text: &str| vec![check(Kind::QueueStalled, vec![finding(Kind::QueueStalled, "queue-stalled", To::Watcher, text)])];
-        let none = vec![check(Kind::QueueStalled, vec![])];
-        let n = || events(&dir).len();
-        pass(&dir, &one("first"), Some("C"), T).unwrap();
-        pass(&dir, &none, Some("C"), T + 300.0).unwrap();
-        pass(&dir, &one("second"), Some("C"), T + 540.0).unwrap();
-        assert_eq!(n(), 1, "false for under 10 min: the same episode");
-        pass(&dir, &none, Some("C"), T + 900.0).unwrap();
-        pass(&dir, &none, Some("C"), T + 1200.0).unwrap();
-        pass(&dir, &one("third"), Some("C"), T + 1500.0).unwrap();
-        assert_eq!(n(), 2);
+    fn a_stalled_or_idle_episode_ends_after_an_hour_false() {
+        for (name, kind) in [("qwatch_clear_stalled", Kind::QueueStalled), ("qwatch_clear_idle", Kind::IdleWithWaiters)] {
+            assert_eq!(episodes_after(name, kind, &[300.0, 3300.0], 3540.0), 1, "{kind:?}: false for under 60 min is the same episode");
+            assert_eq!(episodes_after(name, kind, &[300.0, 3600.0], 3900.0), 2, "{kind:?}: false for 60 min ends it");
+        }
+    }
+
+    #[test]
+    fn an_overrun_or_slot_episode_ends_after_ten_minutes_false() {
+        for (name, kind) in [("qwatch_clear_overrun", Kind::BlockingOverrun), ("qwatch_clear_slot", Kind::SlotHeldLong)] {
+            assert_eq!(episodes_after(name, kind, &[300.0], 540.0), 1, "{kind:?}");
+            assert_eq!(episodes_after(name, kind, &[300.0, 600.0], 900.0), 2, "{kind:?}");
+        }
     }
 
     #[test]
