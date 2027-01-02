@@ -963,6 +963,7 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id
                 Verdict::Start { passed } => passed.as_ref(),
                 Verdict::Wait(_) => None,
             };
+            // fallback: without the backfill's second look, the line shows the jobs of this one
             memlog::decision(state, limits, be, fresh.as_deref().unwrap_or(&jobs), &seen, me, (need_v.0, basis), Some(id), o, memlog::Via::Runner, rechecks, passed);
         }
         let why = match verdict {

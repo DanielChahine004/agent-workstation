@@ -284,6 +284,7 @@ pub fn decide(me: &JobRecord, need: &(memcheck::Reservation, String), jobs: &[Jo
     let first = ahead.first().map(|w| name_of(w));
     let mut unestimated: Option<String> = None;
     let mut note_unestimated = |head: &JobRecord, start: &Start| {
+        // fallback: none taken; the error is the finding that is recorded here
         if start.is_err() && !head.contains(UNKNOWN_SINCE_KEY) {
             unestimated = Some(head.id().to_string());
         }
@@ -320,6 +321,7 @@ pub fn decide(me: &JobRecord, need: &(memcheck::Reservation, String), jobs: &[Jo
             let why = if fits { bar(me, &h, gpu_busy, v) } else { Some("the free memory goes to jobs ahead in line".into()) };
             match why {
                 Some(why) => Verdict::Wait(format!("{}; cannot pass it: {why}", next_in_line(&h.name))),
+                // fallback: none taken; whether there was an estimate goes on the record and in the memory log
                 None => Verdict::Start { passed: Some(Passed { start_known: h.start.is_ok(), id: h.id, name: h.name }) },
             }
         }
