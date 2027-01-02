@@ -325,7 +325,7 @@ fn ask(dir: &Path, argv: &[String], asked: &[&Request]) -> Result<Vec<Resolved>,
     }
     let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
     let program = if argv[0].contains('/') { dir.join(&argv[0]).into_os_string() } else { argv[0].clone().into() };
-    let out = proc::run_with_input(Command::new(program).args(&argv[1..]).current_dir(&dir), input.into_bytes(), Some(LIMIT)).map_err(|e| format!("{name}: {e}"))?;
+    let out = proc::run_with_input(Command::new(crate::core::testrun::program(program)?).args(&argv[1..]).current_dir(&dir), input.into_bytes(), Some(LIMIT)).map_err(|e| format!("{name}: {e}"))?;
     let stderr = out.stderr.trim();
     let and_said = if stderr.is_empty() { String::new() } else { format!("; it said: {stderr}") };
     let code = match out.code {

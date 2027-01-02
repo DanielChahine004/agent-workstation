@@ -45,7 +45,7 @@ impl ClaudeCli {
         if !self.cwd.exists() {
             create_dir_all(&self.cwd).map_err(|e| e.to_string())?;
         }
-        let mut c = Command::new(&self.exe);
+        let mut c = Command::new(crate::core::testrun::claude_program(&self.exe)?);
         c.args(args).current_dir(&self.cwd).stdin(Stdio::null());
         Ok(c)
     }

@@ -223,7 +223,7 @@ impl Reconnect {
         if let Some(path) = self.missing() {
             return Err(Failure::Missing(path));
         }
-        let mut cmd = Command::new(&self.cfg.cmd);
+        let mut cmd = Command::new(crate::core::testrun::program(&self.cfg.cmd).map_err(Failure::NotRun)?);
         cmd.args(["vpn", verb.word()]);
         if let Some(t) = token {
             cmd.args(["--token", &t.0]);

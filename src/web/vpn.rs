@@ -403,7 +403,7 @@ impl Vpn {
     fn read(&self) -> Result<Seen> {
         let py = self.windows.python()?;
         let text = |x: &Option<String>| x.clone().unwrap_or_default(); // fallback: the script reads an empty argument as "not asked"
-        let o = proc::run(Command::new(&py).args(["-I", "-c", SCRIPT]).arg(text(&self.cfg.process)).arg(text(&self.cfg.interface)), Some(LIMIT))?;
+        let o = proc::run(Command::new(crate::core::testrun::program(&py).map_err(Error::Other)?).args(["-I", "-c", SCRIPT]).arg(text(&self.cfg.process)).arg(text(&self.cfg.interface)), Some(LIMIT))?;
         if !o.succeeded() {
             return Err(Error::Other(format!("the Windows reading failed: {}", o.stderr.trim().lines().last().unwrap_or("no message")))); // fallback: only the wording of the error
         }

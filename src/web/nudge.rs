@@ -225,7 +225,11 @@ impl Deliver for Headless {
                 None => return Run::CouldNotStart("no Windows Claude is configured (claude_win_exe)".into()),
             },
         };
-        let mut cmd = Command::new(exe);
+        let found = match crate::core::testrun::claude_program(&exe) {
+            Ok(p) => p,
+            Err(e) => return Run::CouldNotStart(e),
+        };
+        let mut cmd = Command::new(found);
         cmd.args(["-p", prompt, "--model", DELIVERY_MODEL, "--allowedTools", "SendMessage"]);
         if let Some(d) = guard {
             // with either of these Claude Code runs no hook, so the run must not inherit them from this process

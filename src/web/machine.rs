@@ -79,7 +79,7 @@ impl SystemScanner {
 
     /// Does this Python run, and is it 3.8 or newer?
     fn works(py: &str) -> std::result::Result<bool, Error> {
-        let o = proc::run(Command::new(py).args(["-I", "-c", "import sys; print(sys.version_info >= (3, 8))"]), Some(Duration::from_secs(20)))?;
+        let o = proc::run(Command::new(crate::core::testrun::program(py).map_err(Error::Other)?).args(["-I", "-c", "import sys; print(sys.version_info >= (3, 8))"]), Some(Duration::from_secs(20)))?;
         Ok(o.stdout.trim() == "True")
     }
 
@@ -179,7 +179,7 @@ impl Scanner for SystemScanner {
     fn windows(&self, drive_root: &str, pin: Option<&str>, progress: &(dyn Fn(u64) + Sync)) -> Result<Vec<u8>> {
         use std::io::{BufRead, Read, Write};
         let py = self.python()?;
-        let mut cmd = Command::new(&py);
+        let mut cmd = Command::new(crate::core::testrun::program(&py).map_err(Error::Other)?);
         cmd.args(["-I", "-", drive_root]);
         if let Some(p) = pin {
             cmd.args(["--pin", p]);

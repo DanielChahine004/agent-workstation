@@ -172,7 +172,14 @@ pub fn main(argv: &[String]) -> ExitCode {
             flag.store(true, Ordering::SeqCst);
         });
     }
-    let mut cmd = std::process::Command::new(prog);
+    let found = match crate::core::testrun::program(prog) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("job _supervise: {e}");
+            return ExitCode::from(127);
+        }
+    };
+    let mut cmd = std::process::Command::new(found);
     cmd.args(rest).process_group(0);
     // the command dies with this supervisor even when it is killed (SIGKILL runs no clean-up): the command's own parent-death signal
     // SAFETY: the closure only calls prctl and getppid, which are async-signal-safe

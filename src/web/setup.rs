@@ -35,6 +35,14 @@ pub fn installer_command() -> String {
     format!("curl -fsSL {} | bash", url.as_deref().unwrap_or(CLAUDE_INSTALLER_URL))
 }
 
+/// Before [`installer_command`] is run: a test downloads only from the installer address it named, never the official one.
+pub fn installer_may_run() -> Result<(), String> {
+    if crate::core::testrun::under_test() && installer_command().contains(CLAUDE_INSTALLER_URL) {
+        return Err("a test starts no real installer: name one with JOB_SETUP_INSTALLER_URL".into());
+    }
+    Ok(())
+}
+
 /// One program the page lists: the file to look for and the arguments that print its version.
 struct Item {
     id: &'static str,
@@ -99,6 +107,10 @@ fn version_in(text: &str) -> Option<String> {
 fn check(s: &Search, item: &Item) -> Value {
     let Some(path) = s.find(item) else { return json!({"id": item.id, "found": false, "version": null, "path": null, "error": null}) };
     let shown = path.display().to_string();
+    let allowed = if item.id == "claude" { crate::core::testrun::claude_program(&shown) } else { crate::core::testrun::program(&path) };
+    if let Err(e) = allowed {
+        return json!({"id": item.id, "found": true, "version": null, "path": shown, "error": e});
+    }
     let mut cmd = std::process::Command::new(&path);
     cmd.args(item.args);
     let (version, error) = match proc::run(&mut cmd, Some(Duration::from_secs(CHECK_S))) {
@@ -164,6 +176,10 @@ pub fn get(app: &App) -> Out {
 /// `{state: "no_claude"}`, or `{error}`. Only these three fields leave: no token, org id or other detail.
 pub fn account(s: &Search) -> Value {
     let Some(c) = s.claude() else { return json!({"state": "no_claude"}) };
+    let c = match crate::core::testrun::claude_program(&c.display().to_string()) {
+        Ok(c) => c,
+        Err(e) => return json!({"error": e}),
+    };
     let o = match proc::run(std::process::Command::new(&c).args(["auth", "status"]), Some(Duration::from_secs(CHECK_S))) {
         Ok(o) => o,
         Err(e) => return json!({"error": format!("claude auth status: {e}")}),
@@ -184,6 +200,7 @@ pub fn account(s: &Search) -> Value {
 pub fn phone(s: &Search, port: u16) -> Value {
     let Some(ts) = s.tailscale() else { return json!({"state": "no_tailscale"}) };
     let run = |args: &[&str]| -> Result<Value, String> {
+        let ts = crate::core::testrun::program(&ts)?;
         let o = proc::run(std::process::Command::new(&ts).args(args), Some(Duration::from_secs(CHECK_S))).map_err(|e| e.to_string())?;
         if !o.succeeded() {
             // fallback: a tailscale that printed nothing gets a fixed reason
@@ -250,6 +267,10 @@ pub fn post_phone(app: &App) -> Out {
     }
     let Some(ts) = s.tailscale() else { return Out::text(409, "Tailscale is not installed") };
     let target = format!("http://127.0.0.1:{port}");
+    let ts = match crate::core::testrun::program(&ts) {
+        Ok(p) => p,
+        Err(e) => return Out::text(409, &e),
+    };
     match proc::run(std::process::Command::new(&ts).args(["serve", "--bg", "--https=443", &target]), Some(Duration::from_secs(30))) {
         Ok(o) if o.succeeded() => Out::json(200, &phone(&s, port)),
         // fallback: a tailscale that printed nothing gets a fixed reason
@@ -316,6 +337,7 @@ fn install_argv(home: &Path) -> Vec<String> {
 }
 
 fn start_install(app: &App) -> Result<String, Fail> {
+    installer_may_run().map_err(Fail::Msg)?;
     let ctx = &app.ctx;
     let argv = install_argv(&ctx.home);
     let threads = crate::run::platform::budget_here(ctx.cfg.reserve_threads, ctx.cfg.host_reserve)?;

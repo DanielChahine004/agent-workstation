@@ -382,7 +382,7 @@ fn call(cfg: &Config, dir: &Path, model: &str, schema: &Value, prompt: &str, dea
     let schema = schema.to_string();
     let deny: Vec<String> = cfg.loop_deny_read.iter().flat_map(|g| [format!("Read(**/{g}/**)"), format!("Read(**/{g})")]).collect();
     let settings = json!({"permissions": {"deny": deny}}).to_string();
-    let mut command = Command::new(&cfg.claude_cmd);
+    let mut command = Command::new(crate::core::testrun::claude_program(&cfg.claude_cmd).map_err(|e| (e, 0.0))?);
     command
         .args(["-p", "--model", model, "--effort", "high", "--setting-sources", "", "--settings", &settings, "--strict-mcp-config", "--no-session-persistence"])
         .args(["--tools", "Read,Grep,Glob", "--output-format", "json", "--json-schema", &schema, "--max-budget-usd", "2"])

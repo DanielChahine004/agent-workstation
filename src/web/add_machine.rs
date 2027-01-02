@@ -160,7 +160,7 @@ fn said(o: &proc::Out) -> String {
 
 /// `ssh -o BatchMode=yes TARGET true` succeeded (a key login works).
 fn ssh_true(target: &str, home: &Path, connect_s: u64) -> Result<(), String> {
-    let mut c = Command::new("ssh");
+    let mut c = Command::new(crate::core::testrun::program("ssh")?);
     c.args(["-o", "BatchMode=yes", "-o", &format!("ConnectTimeout={connect_s}"), "-o", "StrictHostKeyChecking=accept-new", target, "true"]).env("HOME", home);
     let o = proc::run(&mut c, Some(Duration::from_secs(connect_s + 10))).map_err(|e| e.to_string())?;
     if o.succeeded() { Ok(()) } else { Err(said(&o)) }
@@ -246,7 +246,7 @@ fn ensure_key(p: &Plan, home: &Path) -> Result<(), Refusal> {
     }
     let dir = p.key.parent().expect("the key is in ~/.ssh");
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| failed(format!("cannot make {}: {e}", dir.display())))?;
-    let mut c = Command::new("ssh-keygen");
+    let mut c = Command::new(crate::core::testrun::program("ssh-keygen").map_err(failed)?);
     c.args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(&p.key).env("HOME", home);
     let o = proc::run(&mut c, Some(Duration::from_secs(30))).map_err(|e| failed(format!("cannot make the ssh key: {e}")))?;
     if !o.succeeded() {
@@ -257,7 +257,7 @@ fn ensure_key(p: &Plan, home: &Path) -> Result<(), Refusal> {
 
 fn copy_key(app: &App, p: &Plan, password: &str) -> Result<(), Refusal> {
     let helper = Askpass::new(app.ctx.state.dir()).map_err(failed)?;
-    let mut c = Command::new("ssh-copy-id");
+    let mut c = Command::new(crate::core::testrun::program("ssh-copy-id").map_err(failed)?);
     c.arg("-i").arg(p.key.with_extension("pub"));
     c.args(["-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10", "-o", "NumberOfPasswordPrompts=1"]);
     c.arg(format!("{}@{}", p.user, p.host));

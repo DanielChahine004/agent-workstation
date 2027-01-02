@@ -136,7 +136,7 @@ fn python_cli(cmd: &str, args: &[String]) -> Res<i32> {
     crate::core::fallback::used("python CLI", format!("`job {cmd}` is not built in the Rust tool"), &format!("the Python CLI `{line}` (config key python_cli)"));
     // exec replaces this process, so no later point can print the held repeats
     crate::core::fallback::flush();
-    let err = std::process::Command::new(exe).args(lead).args(args).env("JOBS_STATE", ctx.state.dir()).exec();
+    let err = std::process::Command::new(crate::core::testrun::program(exe).map_err(Fail::Msg)?).args(lead).args(args).env("JOBS_STATE", ctx.state.dir()).exec();
     Err(Fail::Msg(format!("job: cannot run the Python CLI `{line}` (config key python_cli) for `{cmd}`: {err}")))
 }
 

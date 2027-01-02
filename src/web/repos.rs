@@ -115,7 +115,7 @@ fn gh_repo_list(owner: &str) -> Result<Vec<Value>, String> {
     static UNKNOWN_FIELD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let unknown_field = UNKNOWN_FIELD.get_or_init(|| regex::Regex::new(r#"Unknown JSON field: "(\w+)""#).expect("fixed pattern"));
     for _ in 0..fields.len() {
-        let mut c = std::process::Command::new(&exe);
+        let mut c = std::process::Command::new(crate::core::testrun::program(&exe)?);
         c.args(["repo", "list", owner, "--limit", "200", "--json", &fields.join(",")]).env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1");
         let d = match capture(&mut c, GH_TIMEOUT_S) {
             Ok(d) => d,

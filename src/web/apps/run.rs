@@ -174,7 +174,7 @@ impl Runner for PosixRunner {
         let err = out.try_clone().map_err(|e| format!("cannot open {}: {e}", log.display()))?;
         // the command runs under `job _supervise`, in a process group of its own: stop and a dead server end the whole group (see supervise.rs)
         let av = supervised(u)?;
-        let mut c = std::process::Command::new(&av[0]);
+        let mut c = std::process::Command::new(crate::core::testrun::program(&av[0])?);
         c.args(&av[1..]);
         c.current_dir(u.dir).env("JOB_APP_NAME", u.name).env("JOB_APP_DIR", u.dir).env("JOB_APP_SECRET", u.secret).env("JOB_APP_STATE", u.data).stdin(std::process::Stdio::null()).stdout(out).stderr(err).process_group(0);
         // Linux only: macOS has no parent-death signal; there the supervisor's `--watch` ends the command when the server is gone

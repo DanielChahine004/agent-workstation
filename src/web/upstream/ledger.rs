@@ -55,7 +55,7 @@ pub fn ledger_argv(cmd: Option<&str>, arg: &str) -> Result<Vec<String>, String> 
 
 /// Run the ledger: stdout on success, else the reason in plain words.
 pub fn run_ledger(argv: &[String], secs: f64) -> Result<String, String> {
-    let mut c = Command::new(&argv[0]);
+    let mut c = Command::new(crate::core::testrun::program(&argv[0])?);
     c.args(&argv[1..]);
     match capture(&mut c, secs) {
         Ok(d) if d.code == Some(0) => Ok(String::from_utf8_lossy(&d.stdout).into_owned()),

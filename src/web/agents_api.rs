@@ -139,7 +139,14 @@ fn start_browser(cmd: &std::path::Path, cwd: &std::path::Path, url: &str, limit:
 fn run_opener(cmd: &std::path::Path, args: &[&str], cwd: &std::path::Path, limit: std::time::Duration) -> bool {
     use std::process::Stdio;
     // no pipes: a grandchild that keeps a pipe open cannot hold this thread after the kill
-    let mut child = match std::process::Command::new(cmd).args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+    let found = match crate::core::testrun::program(cmd) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("job serve: open-session: {e}");
+            return false;
+        }
+    };
+    let mut child = match std::process::Command::new(found).args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("job serve: open-session: cannot start {}: {e}", cmd.display());

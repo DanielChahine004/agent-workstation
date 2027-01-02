@@ -513,7 +513,7 @@ impl Apps {
         let words: Vec<&str> = cmd.split_whitespace().collect();
         let Some((exe, lead)) = words.split_first() else { return Err("app_previews_cmd is empty".into()) };
         let mut c = std::process::Command::new("nice");
-        c.args(["-n", "19", exe]).args(lead).arg("--apps").arg(json).arg("--dir").arg(&self.previews_dir);
+        c.args(["-n", "19"]).arg(crate::core::testrun::program(exe)?).args(lead).arg("--apps").arg(json).arg("--dir").arg(&self.previews_dir);
         let o = crate::run::proc::run(&mut c, Some(Duration::from_secs(PREVIEW_TIMEOUT_S))).map_err(|e| e.to_string())?;
         let bad: Vec<&str> = o.stdout.lines().filter(|l| l.starts_with("FAIL") || l.starts_with("WARN")).collect();
         if !o.succeeded() {

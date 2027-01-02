@@ -131,8 +131,18 @@ pub trait Runner: Send + Sync {
 
 pub struct RealRunner;
 
+/// What this runner starts is a Claude session (through tmux or PowerShell, whose command lines name the installed `claude`), so a
+/// test never uses it: it gives its own [`Runner`] or hooks.
+fn no_session_under_test() -> std::io::Result<()> {
+    if crate::core::testrun::under_test() {
+        return Err(std::io::Error::other("a test starts no real Claude session: give the app its own go_hooks, or launch a stand-in Runner"));
+    }
+    Ok(())
+}
+
 impl Runner for RealRunner {
     fn run(&self, argv: &[String], env: &Env, timeout_s: u64) -> std::io::Result<(i32, String, String)> {
+        no_session_under_test()?;
         let mut c = Command::new(&argv[0]);
         c.args(&argv[1..]).env_clear().envs(env.iter().cloned()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = c.spawn()?;
@@ -152,6 +162,7 @@ impl Runner for RealRunner {
 
     fn spawn_detached(&self, argv: &[String], cwd: &Path) -> std::io::Result<()> {
         use std::os::unix::process::CommandExt;
+        no_session_under_test()?;
         let mut c = Command::new(&argv[0]);
         c.args(&argv[1..]).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         // a session of its own: the window outlives this process
