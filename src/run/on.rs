@@ -668,7 +668,7 @@ if [ -d "$D" ]; then echo "exists 1"; [ -f "$D/.job_files" ] && [ "$(head -n 1 "
 for b in $(ls -dt "$R"/h_*/ "$R"/env_*/code/h_*/ 2>/dev/null | head -40); do
     b=${b%/}
     if [ -f "$b/.job_commit" ]; then c=$(head -c 64 "$b/.job_commit" | tr -cd 0-9a-f); else c=$(basename "$b" | sed 's/^h_//; s/-.*//' | tr -cd 0-9a-f); fi
-    k=bare; [ -f "$b/.job_files" ] && [ "$(head -n 1 "$b/.job_files")" = "$b" ] && k=base
+    k=bare; [ -f "$b/.job_files" ] && k=base
     echo "$k $b $c"
 done
 "#;
@@ -1198,10 +1198,6 @@ pub fn prepare_code(ssh: &[&str], m: &Machine, cwd: &Path, commit: &str, words: 
         return Ok(done(need(&got, "state")?, old));
     }
     let bases = choose_base(cwd, &String::from_utf8_lossy(&reply.stdout))?;
-    // the machine keeps the file list one name per line
-    if git_out(cwd, &["ls-tree", "-r", "-z", "--name-only", commit])?.split('\0').any(|f| f.contains('\n')) {
-        return err(format!("job run --on: commit {short} holds a file name with a line break: rename it, the machine lists the commit's files one per line"));
-    }
     let tar = git_raw(cwd, &["archive", commit])?;
     if !tar.status.success() {
         return err(format!("job run --on: git archive {short} failed: {}", String::from_utf8_lossy(&tar.stderr).trim()));
@@ -1982,7 +1978,8 @@ mod tests {
         let p = f.prepared(&f.pushed).unwrap();
         let d = PathBuf::from(&p.code);
         assert!(!d.join("built.so").exists() && d.join("run.py").exists(), "nothing is copied from a folder whose tracked files are unknown");
-        assert!(p.note.contains(&format!("alone: no earlier code folder of this repo has a file list of its own (.job_files; newest: {})", base.display())), "{}", p.note);
+        let lost = format!("alone: files that earlier runs left in {} (data, builds) are NOT carried into it, as that folder has no list of its own commit's files (.job_files); copy by hand any the job needs", base.display());
+        assert!(p.note.contains(&lost), "{}", p.note);
         assert!(!f.prepared(&f.pushed).unwrap().note.contains("may hold files of other commits"), "a folder with its list is reused without a warning");
         std::fs::remove_file(d.join(".job_files")).unwrap();
         let again = f.prepared(&f.pushed).unwrap();
@@ -2010,6 +2007,41 @@ mod tests {
         let e = text(f.prepared(&b));
         assert!(e.contains("sub/x.txt") && e.contains("link out of the code folder"), "{e}");
         assert_eq!(std::fs::read_to_string(outside.join("x.txt")).unwrap(), "precious\n");
+    }
+
+    // A `job` from before the lists copies the base, its list too, and unpacks another commit over it.
+    // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_that_holds_another_folders_list_is_no_base() {
+        let f = fx("on_copied");
+        let own = PathBuf::from(f.prepared(&f.pushed).unwrap().code);
+        let old_job = f.commit("b.txt", "b\n");
+        sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
+        let copy = own.with_file_name(format!("h_{}", &old_job[..7]));
+        sh(&f.dir, "cp", &["-a", own.to_str().unwrap(), copy.to_str().unwrap()]);
+        std::fs::write(copy.join(".job_commit"), format!("{old_job}\n")).unwrap();
+        // newer than `own`, and holding a file that no list names
+        std::fs::write(copy.join("stale.txt"), "of an earlier commit\n").unwrap();
+        let next = f.commit("c.txt", "c\n");
+        sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
+        let p = f.prepared(&next).unwrap();
+        assert!(!Path::new(&p.code).join("stale.txt").exists(), "{}", p.note);
+        assert!(p.note.contains(&format!("made from {} and commit", own.display())), "{}", p.note);
+        assert!(p.note.contains(&format!("the newer {} has no file list of its own", copy.display())), "{}", p.note);
+    }
+
+    // The machine's list holds one name per line, so such a name would be two others there.
+    // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_name_with_a_line_break_is_refused_and_no_code_folder_is_made() {
+        let f = fx("on_newline");
+        let bad = f.commit("two\nlines.txt", "x\n");
+        sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
+        let e = text(f.prepared(&bad));
+        assert!(e.contains("holds a file name with a line break"), "{e}");
+        assert_eq!(std::fs::read_dir(f.home.join("w")).unwrap().count(), 0, "a refused run makes nothing");
     }
 
     // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
