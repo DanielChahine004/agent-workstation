@@ -7,7 +7,9 @@ options:
   -h, --help       show this help message and exit
   --through-stall  keep waiting even if the job is marked 'may be stuck' (without it, exit 97
                    means the job is STILL RUNNING, not stopped; a job that itself failed with exit
-                   code 97 makes `job wait` exit 1)
+                   code 97 makes `job wait` exit 1). Refused until a `job wait` has returned 97 for
+                   the job: read its log first. A job past twice its --eta also gets exit 97, once,
+                   with or without this flag
   --fail-fast      return at the first job that fails, stops, is skipped or lost, or is held
                    behind a chain that can never run, with its cause and log; run it in the
                    background so the session is woken when a job fails

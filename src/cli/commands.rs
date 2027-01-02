@@ -6,11 +6,11 @@ use super::ctx::{py_repr, who_am_i, Ctx, Fail, Res};
 use super::held::{self, after_of};
 use super::out::{after_note, expect_note, ls_row, Columns, paused_note, print_jobs, py_json, queue_notes, score_note, state_word, unreviewed_note};
 use super::register::{failure_of, mem_submit_hint, register};
-use super::status::{project_now, record_value, stall_note, status, status_for_listing, status_for_top, to_json};
+use super::status::{paused_seconds, project_now, record_value, stall_note, status, status_for_listing, status_for_top, to_json};
 use super::text::{show_on, CHECK_SAID_NO, PASSED_UNEXPECTEDLY, SAID_NO_AS_EXPECTED, SETUP_BROKEN};
-use crate::core::record::{JobRecord, JobState};
+use crate::core::record::{lane_of, JobRecord, JobState, Lane};
 use crate::core::state::remove_file;
-use crate::core::units::fmt_bytes;
+use crate::core::units::{fmt_bytes, fmt_dur};
 use crate::core::when::{self, local_zone, parse_since};
 use crate::run::survivors;
 use crate::run::control::{pause_job, reconcile, resume_job, stop_job};
@@ -430,8 +430,114 @@ fn emit(out: &mut std::io::Stdout, bytes: &[u8]) -> Res<bool> {
 /// How often `job wait` looks at the record.
 const WAIT_POLL: Duration = Duration::from_millis(1000);
 
+/// Record key: when a `job wait` last returned 97 for this job because it was quiet past its `--eta`.
+const STALL_REPORTED_KEY: &str = "stall_reported_at";
+/// Record key: when a `job wait` returned 97 for this job because it passed twice its `--eta`. Told once for each job.
+const OVERRUN_REPORTED_KEY: &str = "overrun_reported_at";
+/// A job is told as overrunning once it has run this many times its `--eta`.
+const OVERRUN_FACTOR: f64 = 2.0;
+
+/// Why `job wait` returns for a job that is still running.
+struct Alarm {
+    /// The stall mark's text, unless `--through-stall` hides it.
+    quiet: Option<String>,
+    /// Not told before.
+    overrun: Option<Overrun>,
+}
+
+/// A job past [`OVERRUN_FACTOR`] times its `--eta`.
+struct Overrun {
+    eta: String,
+    ran_s: f64,
+}
+
+/// A running job with a start and a clear `--eta` that has run too long and has not been told so. Paused time does not count.
+fn new_overrun(j: &JobRecord, now: f64) -> Option<Overrun> {
+    if lane_of(j.state()) != Some(Lane::Running) || j.f64(OVERRUN_REPORTED_KEY).is_some() {
+        return None;
+    }
+    let eta = j.str("eta")?;
+    let eta_s = when::eta_seconds(eta)?;
+    let ran_s = now - j.f64("started")? - paused_seconds(j, now);
+    (ran_s > OVERRUN_FACTOR * eta_s).then(|| Overrun { eta: eta.to_string(), ran_s })
+}
+
+fn alarm_of(j: &JobRecord, through_stall: bool, now: f64) -> Option<Alarm> {
+    let quiet = if through_stall { None } else { stall_note(j, now) };
+    let overrun = new_overrun(j, now);
+    (quiet.is_some() || overrun.is_some()).then_some(Alarm { quiet, overrun })
+}
+
+/// Print why the wait returns while job `j` goes on, and keep on its record what was told. `ids`: every job this wait is for.
+fn report_alarm(ctx: &Ctx, j: &JobRecord, alarm: &Alarm, ids: &[String]) -> Res<i32> {
+    let (id, now) = (j.id(), when::now());
+    let over = alarm.overrun.as_ref().map(|o| format!("past twice its --eta: {}, ran {}", o.eta, fmt_dur(Some(o.ran_s))));
+    let (what, again) = match &alarm.quiet {
+        Some(note) => {
+            // fallback: message text only; with no overrun there is nothing to add
+            let also = over.map(|o| format!(" It is {o}.")).unwrap_or_default();
+            (format!(". {note}, low activity, past the expected time of {}.{also}", pystr(j.get("eta"))), keep_waiting(ctx, id, ids)?)
+        }
+        // the overrun is told once, so the same wait without a flag goes on and still catches a stall
+        // fallback: message text only; an alarm with no quiet note always holds an overrun
+        None => (format!(", {}.", over.unwrap_or_default()), format!("job wait {}", ids.join(" "))),
+    };
+    // stdout, not stderr: a `| tail` hides the exit code but keeps the line
+    println!("{id} still running{what} Not stopped. Check: job logs {id}. Keep waiting: {again} (exit {STALL_EXIT})");
+    flush();
+    ctx.state.update_job(id, |r| {
+        if alarm.quiet.is_some() {
+            r.set(STALL_REPORTED_KEY, now);
+        }
+        if alarm.overrun.is_some() {
+            r.set(OVERRUN_REPORTED_KEY, now);
+        }
+    })?;
+    Ok(STALL_EXIT)
+}
+
+/// A live or held job that no `job wait` has returned 97 for: `--through-stall` is not accepted for it.
+fn never_reported(j: &JobRecord) -> bool {
+    !JobState::parse(j.state()).is_some_and(JobState::has_ended) && j.f64(STALL_REPORTED_KEY).is_none() && j.f64(OVERRUN_REPORTED_KEY).is_none()
+}
+
+/// The command that waits through the stall just told for `told`: the flag only for the jobs it will be accepted for.
+fn keep_waiting(ctx: &Ctx, told: &str, ids: &[String]) -> Res<String> {
+    let (mut with, mut without): (Vec<&str>, Vec<&str>) = (vec![], vec![]);
+    for id in ids {
+        if id != told && never_reported(&ctx.state.read_job(id)?) { without.push(id) } else { with.push(id) }
+    }
+    let mut out = format!("job wait {} --through-stall", with.join(" "));
+    if !without.is_empty() {
+        out.push_str(&format!(", and for the jobs not yet reported: job wait {}", without.join(" ")));
+    }
+    Ok(out)
+}
+
+/// `--through-stall` given before a job was ever reported would keep its first stall from being seen at all.
+fn refuse_unreported(ctx: &Ctx, ids: &[String]) -> Res<()> {
+    let be = ctx.be()?;
+    let mut jobs = ids.iter().map(|id| ctx.state.read_job(id)).collect::<crate::core::Result<Vec<_>>>()?;
+    reconcile(&ctx.state, be, &mut jobs)?;
+    let bad: Vec<&str> = jobs.iter().filter(|j| never_reported(j)).map(JobRecord::id).collect();
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let (them, logs) = if bad.len() == 1 { ("it", "log") } else { ("them", "logs") };
+    let read: Vec<String> = bad.iter().map(|id| format!("job logs {id}")).collect();
+    Err(Fail::Msg(format!(
+        "job wait: --through-stall refused for {}: no `job wait` has yet returned {STALL_EXIT} (maybe stuck) for {them}, so there is nothing to wait through. Read the {logs} ({}), then repeat the command without --through-stall.",
+        bad.join(", "),
+        read.join("; ")
+    )))
+}
+
 pub fn cmd_wait(ctx: &Ctx, id: &str, through_stall: bool) -> Res<i32> {
     let id = ctx.find(id)?.id().to_string();
+    let ids = std::slice::from_ref(&id);
+    if through_stall {
+        refuse_unreported(ctx, ids)?;
+    }
     let be = ctx.be()?;
     let mut told = false;
     let j = loop {
@@ -451,20 +557,12 @@ pub fn cmd_wait(ctx: &Ctx, id: &str, through_stall: bool) -> Res<i32> {
         if !j.is_live() {
             break j;
         }
-        if !through_stall {
-            let r = ctx.state.read_job(&id)?; // reconcile can take a while: the job may have ended meanwhile, and that result wins
-            if !r.is_live() {
-                break r;
-            }
-            if let Some(note) = stall_note(&r, when::now()) {
-                // stdout, not stderr: a `| tail` hides the exit code but keeps the line
-                println!(
-                    "{id} still running. {note}, low activity, past the expected time of {}. Not stopped. Check: job logs {id}. Keep waiting: job wait {id} --through-stall (exit {STALL_EXIT})",
-                    pystr(r.get("eta"))
-                );
-                flush();
-                return Ok(STALL_EXIT);
-            }
+        let r = ctx.state.read_job(&id)?; // reconcile can take a while: the job may have ended meanwhile, and that result wins
+        if !r.is_live() {
+            break r;
+        }
+        if let Some(alarm) = alarm_of(&r, through_stall, when::now()) {
+            return report_alarm(ctx, &r, &alarm, ids);
         }
         std::thread::sleep(WAIT_POLL);
     };
@@ -521,6 +619,9 @@ fn report_end(ctx: &Ctx, j: &JobRecord) -> Res<i32> {
 pub fn cmd_wait_many(ctx: &Ctx, ids: &[String], through_stall: bool, fail_fast: bool) -> Res<i32> {
     let mut ids: Vec<String> = ids.iter().map(|i| ctx.find(i).map(|j| j.id().to_string())).collect::<Res<_>>()?;
     ids.dedup();
+    if through_stall {
+        refuse_unreported(ctx, &ids)?;
+    }
     let be = ctx.be()?;
     let get = held::disk_getter(ctx);
     let (mut ended, mut told_held, mut first_bad): (Vec<String>, Vec<String>, Option<i32>) = (vec![], vec![], None);
@@ -553,16 +654,8 @@ pub fn cmd_wait_many(ctx: &Ctx, ids: &[String], through_stall: bool, fail_fast: 
                 continue;
             }
             if j.is_live() {
-                if !through_stall {
-                    if let Some(note) = stall_note(&j, when::now()) {
-                        println!(
-                            "{id} still running. {note}, low activity, past the expected time of {}. Not stopped. Check: job logs {id}. Keep waiting: job wait {} --through-stall (exit {STALL_EXIT})",
-                            pystr(j.get("eta")),
-                            ids.join(" ")
-                        );
-                        flush();
-                        return Ok(STALL_EXIT);
-                    }
+                if let Some(alarm) = alarm_of(&j, through_stall, when::now()) {
+                    return report_alarm(ctx, &j, &alarm, &ids);
                 }
                 live += 1;
                 continue;
