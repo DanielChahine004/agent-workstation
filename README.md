@@ -274,7 +274,7 @@ Jobs waiting for memory start first come, first served, with one exception (`bac
 | idle machine with waiters | a wait of over 15 min while running jobs hold under a quarter of the memory cap and of the job cores (GPU waits left out) | `queue_watch_tell` |
 | slot held long | a waiting job has held a `--slot` for over 15 min while others wait for it | the holder's session |
 
-An episode (overrun: one per session) ends once its condition has been false for 10 min; 60 min for a stalled queue and an idle machine. Each is a line of `queue_watch_events.jsonl` in the state folder, with who was told and why a message failed. With no `queue_watch_tell`, its two conditions are recorded only.
+A stalled queue and an idle machine open at once send one message. An episode (overrun: one per session) ends once its condition has been false for 10 min; 60 min for a stalled queue and an idle machine. Each is a line of `queue_watch_events.jsonl` in the state folder, with who was told and why a message failed. With no `queue_watch_tell`, its two conditions are recorded only.
 
 A job that has waited 2 minutes for memory or the GPU says why it stays on this PC and would not move to a cluster machine (`job ls`, `job show`, its card; looked at again every 5 minutes; nothing is moved yet): `[autoon]` `reasons = false` turns this off. A job moves only with `--fetch`, never with `--here`, `--check`, `--score`, `--review` or `--timing` or when it names a `sealed` folder; its commit must be in its upstream branch and its tracked files unchanged. Files that do not matter to runs are listed in `job.toml` at the root of the project's repository:
 ```

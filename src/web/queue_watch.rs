@@ -8,6 +8,7 @@ use crate::core::record::JobRecord;
 use crate::core::state::{append, write_atomic, Mode};
 use super::App;
 use std::sync::Arc;
+use crate::run::exec::SENDER;
 use crate::run::platform::budget_here;
 use crate::run::queuewatch::{judge, Check, Figures, Finding, Kind, Limits, To};
 use serde::{Deserialize, Serialize};
@@ -16,8 +17,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The sender of the messages.
-pub const SENDER: &str = "Job manager";
 pub const EVENTS_FILE: &str = "queue_watch_events.jsonl";
 /// A finding about one job that was false this long is over: its next truth is a new episode.
 pub const CLEAR_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -49,6 +48,16 @@ struct Episode {
     jobs: Vec<String>,
     last_true: f64,
     pending: Vec<Pending>,
+    /// A message of this episode was queued.
+    told: bool,
+}
+
+/// A stalled queue and an idle machine are two readings of one trouble: one message to the watcher tells of both.
+fn of_the_machine(kind: Kind) -> bool {
+    match kind {
+        Kind::QueueStalled | Kind::IdleWithWaiters => true,
+        Kind::BlockingOverrun | Kind::SlotHeldLong => false,
+    }
 }
 
 /// Whom a message was for, and why it could not be queued, if it could not.
@@ -156,9 +165,12 @@ pub fn pass(state_dir: &Path, checks: &[Check], tell_to: Option<&str>, now: f64)
             e.last_true = now;
             continue;
         }
-        let (told, pending) = tell(state_dir, f, tell_to);
+        // the second reading of a trouble already told of is recorded, told to nobody
+        let heard = of_the_machine(f.kind) && episodes.values().any(|e| e.told && of_the_machine(e.kind));
+        let (told, pending) = if heard { (vec![], vec![]) } else { tell(state_dir, f, tell_to) };
         record(state_dir, &Event::Raised { t: now, kind: f.kind, jobs: &f.jobs, figures: &f.figures, told: &told })?;
-        episodes.insert(f.key.clone(), Episode { kind: f.kind, jobs: f.jobs.clone(), last_true: now, pending });
+        let queued = !pending.is_empty();
+        episodes.insert(f.key.clone(), Episode { kind: f.kind, jobs: f.jobs.clone(), last_true: now, pending, told: queued });
         raised.push(f.key.as_str());
     }
     episodes.retain(|_, e| now - e.last_true < clear_after(e.kind).as_secs_f64());
@@ -217,6 +229,18 @@ mod tests {
         let all = events(&dir);
         assert_eq!(all.len(), 2, "{all:?}");
         assert_eq!(all[1], json!({"event": "raised", "t": T, "kind": "blocking-overrun", "jobs": ["j1"], "figures": {"eta_s": 60.0, "ran_s": 180.0, "blocked": 2, "more": 0}, "told": [{"to": "s-1", "error": null}]}));
+    }
+
+    #[test]
+    fn a_stalled_queue_and_an_idle_machine_are_one_message() {
+        let dir = scratch("qwatch_machine");
+        let one = |kind: Kind, key: &str| check(kind, vec![finding(kind, key, To::Watcher, key)]);
+        let idle = one(Kind::IdleWithWaiters, "idle");
+        pass(&dir, std::slice::from_ref(&idle), Some("C"), T).unwrap();
+        pass(&dir, &[one(Kind::QueueStalled, "stalled"), idle], Some("C"), T + 900.0).unwrap();
+        assert_eq!(sent(&dir).len(), 1);
+        let all = events(&dir);
+        assert_eq!((all.len(), &all[1]["kind"], &all[1]["told"]), (2, &json!("queue-stalled"), &json!([])));
     }
 
     #[test]

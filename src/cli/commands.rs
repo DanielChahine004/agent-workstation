@@ -14,7 +14,7 @@ use crate::core::units::{fmt_bytes, fmt_dur};
 use crate::core::when::{self, local_zone, parse_since};
 use crate::run::survivors;
 use crate::run::control::{pause_job, reconcile, resume_job, stop_job};
-use crate::run::queuewatch::To;
+use crate::run::queuewatch::{To, OVERRUN_FACTOR};
 use crate::run::launch::launch;
 use crate::run::longwait::{self, long_wait, LongWait};
 use crate::run::memcap::{self, Admission, JobId, MemCap, Outcome, Refusal};
@@ -436,8 +436,6 @@ const WAIT_POLL: Duration = Duration::from_millis(1000);
 const STALL_REPORTED_KEY: &str = "stall_reported_at";
 /// Record key: when a `job wait` returned 97 for this job because it passed twice its `--eta`. Told once for each job.
 const OVERRUN_REPORTED_KEY: &str = "overrun_reported_at";
-/// A job is told as overrunning once it has run this many times its `--eta`.
-const OVERRUN_FACTOR: f64 = 2.0;
 
 /// Why `job wait` returns for a job that has not ended.
 struct Alarm {
