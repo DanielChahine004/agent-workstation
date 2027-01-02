@@ -84,6 +84,9 @@ fn a_disk_warning_is_pushed_once_per_crossing_also_past_a_restart_of_the_add_on(
         n.step(&one, 101.0 + f64::from(i));
     }
     assert!(n.out.is_empty());
+    // the words follow the disk's reading: a changed figure is the same crossing
+    n.step(&warned(serde_json::json!([{"disk": "C:", "warned_at": 100.0, "notice": "C: has 41.6 GB free (line 55 GB)."}])), 150.0);
+    assert!(n.out.is_empty(), "a changed figure sends no second push");
     let mut n = Notifier::new(Arc::new(Store::open(&s.dir).unwrap()));
     n.step(&one, 200.0);
     assert!(n.out.is_empty(), "a restart repeats nothing");

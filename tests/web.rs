@@ -924,13 +924,17 @@ fn the_status_holds_one_disk_warning_while_a_disk_is_under_the_line() {
     let disks = &st["machine"]["disks"];
     assert_eq!(disks["warn"], 59_055_800_320u64);
     assert_eq!(disks["warned"].as_array().unwrap().len(), 1, "{disks}");
-    assert_eq!(disks["warned"][0]["notice"], "The test disk has 54.0 GB free (line 55 GB). Free some space.");
+    assert_eq!(disks["warned"][0]["notice"], "The test disk has 54.0 GB free (line 55 GB). Free some space.\nNothing to tap here: freeing space is done from the PC.");
     let at = disks["warned"][0]["warned_at"].as_f64().unwrap();
     // above the line: gone by itself; back under before line + 5 GB: the same crossing
     std::fs::write(&free, "56G").unwrap();
     fx.status_until("cleared", |st| st["machine"]["disks"].get("warned").is_none());
     std::fs::write(&free, "53G").unwrap();
     let st = fx.status_until("shown again", |st| st["machine"]["disks"]["warned"].is_array());
+    assert_eq!(st["machine"]["disks"]["warned"][0]["warned_at"].as_f64().unwrap(), at);
+    // the words follow the reading within the crossing
+    std::fs::write(&free, "41G").unwrap();
+    let st = fx.status_until("the new figure", |st| st["machine"]["disks"]["warned"][0]["notice"] == "The test disk has 41.0 GB free (line 55 GB). Free some space.\nNothing to tap here: freeing space is done from the PC.");
     assert_eq!(st["machine"]["disks"]["warned"][0]["warned_at"].as_f64().unwrap(), at);
 }
 
@@ -946,7 +950,7 @@ fn a_disk_warning_is_one_waiting_item_that_no_route_dismisses() {
     let want = serde_json::json!([{
         "id": "disk:the test disk", "kind": "disk", "fixed": true,
         "project": "", "project_label": "Disk space low", "session": null, "agent": null, "open_url": null,
-        "text": "The test disk has 54.0 GB free (line 55 GB). Free some space.",
+        "text": "The test disk has 54.0 GB free (line 55 GB). Free some space.\nNothing to tap here: freeing space is done from the PC.",
         "t": st["machine"]["disks"]["warned"][0]["warned_at"],
     }]);
     assert_eq!(st["waiting"], want);
