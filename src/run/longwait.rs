@@ -7,7 +7,7 @@ use crate::cli::out::wait_notes;
 use crate::core::record::{lane_of, JobRecord, Lane};
 use crate::core::state::State;
 use crate::core::units::fmt_dur;
-use crate::core::when;
+use crate::core::{when, Result};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -18,6 +18,9 @@ const LONG_WAIT: Duration = Duration::from_secs(15 * 60);
 pub const REPORTED_KEY: &str = "long_wait_reported_at";
 /// Record key: when the runner queued the message about this job's long wait to its session.
 const TOLD_KEY: &str = "long_wait_told_at";
+
+/// Who the message to the session is from.
+const SENDER: &str = "Job manager";
 
 /// A job that has waited long and has not started.
 pub struct LongWait {
@@ -40,20 +43,38 @@ impl LongWait {
     }
 }
 
-/// The long wait of a job that is starting, waiting or queued; None for any other job and for a wait that is not long yet.
-pub fn long_wait(j: &JobRecord, now: f64) -> Option<LongWait> {
-    if lane_of(j.state()) != Some(Lane::Queued) {
-        return None;
+/// From when the job's wait counts: its submit, or the end of the last job it waits for (`--after`). None while one of those
+/// is still live: the job waits behind it by design.
+fn waiting_since(state: &State, j: &JobRecord) -> Result<Option<f64>> {
+    let mut since = clock_start(j);
+    for dep in j.after()? {
+        // fallback: a dependency whose record is gone (pruned) ended long ago and moves no clock
+        let Some(d) = state.read_job_opt(&dep)? else { continue };
+        if lane_of(d.state()).is_some() {
+            return Ok(None);
+        }
+        // fallback: a held dependency has not ended; nothing runs for it, so the wait counts on
+        since = d.f64("ended").map_or(since, |e| since.max(e));
     }
-    let waited_s = now - clock_start(j);
+    Ok(Some(since))
+}
+
+/// The long wait of a job that is starting, waiting or queued; None for any other job, for one behind a live `--after` job and
+/// for a wait that is not long yet.
+pub fn long_wait(state: &State, j: &JobRecord, now: f64) -> Result<Option<LongWait>> {
+    if lane_of(j.state()) != Some(Lane::Queued) {
+        return Ok(None);
+    }
+    let Some(since) = waiting_since(state, j)? else { return Ok(None) };
+    let waited_s = now - since;
     let least = LONG_WAIT.as_secs_f64();
     if waited_s <= least {
-        return None;
+        return Ok(None);
     }
     let reason = format!("{} {}", j.state(), wait_notes(j, now)).trim_end().to_string();
     // fallback: a job with no clear eta has the 15 minutes alone
     let eta_s = j.str("eta").and_then(when::eta_seconds).unwrap_or(0.0);
-    (waited_s > eta_s || reason.contains(NO_ESTIMATE)).then_some(LongWait { waited_s, reason })
+    Ok((waited_s > eta_s || reason.contains(NO_ESTIMATE)).then_some(LongWait { waited_s, reason }))
 }
 
 /// The runner's look-out while its job waits to start; dropping it ends the look-out.
@@ -93,7 +114,7 @@ impl Drop for Watch {
 }
 
 /// One look. True: nothing is left to look for.
-fn look(state: &State, id: &str) -> crate::core::Result<bool> {
+fn look(state: &State, id: &str) -> Result<bool> {
     let rec = state.read_job(id)?;
     // fallback: a record with no session has nobody to tell
     let session = rec.str("session").unwrap_or("");
@@ -101,8 +122,8 @@ fn look(state: &State, id: &str) -> crate::core::Result<bool> {
         return Ok(true);
     }
     let now = when::now();
-    let Some(long) = long_wait(&rec, now) else { return Ok(false) };
-    super::exec::queue_tell(state, &format!("wait-{id}.json"), id, session, &long.line(&rec, &format!("`job wait {id}`")), now)?;
+    let Some(long) = long_wait(state, &rec, now)? else { return Ok(false) };
+    super::exec::queue_tell(state, &format!("wait-{id}.json"), SENDER, id, session, &long.line(&rec, &format!("`job wait {id}`")), now)?;
     state.update_job(id, |r| r.set(TOLD_KEY, now))?;
     Ok(true)
 }
