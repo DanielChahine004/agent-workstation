@@ -1,7 +1,8 @@
-//! The Apps tab and the add-on mechanism (spec plan/specs/apps_core.md). An app is one of two things:
+//! The Apps tab and the add-on mechanism (spec plan/specs/apps_core.md). An app is one of three things:
 //!
 //! - a link tile of `apps.json` (config key `apps_json`; Python's file, same keys): a public https address, opened inside the
 //!   dashboard when its site allows framing (`embed`), with a preview picture;
+//! - an owner's own file, an `apps.json` entry with `file` (`file_app`), served at `/app-file/<slug>`;
 //! - a folder app: a folder holding `app.toml` (and usually a page), in `<project>/apps/<name>/` or in the system apps folder
 //!   (config key `apps_dir`). Found at each request, so a new folder shows without a rebuild or a restart. `app.toml` may add a page
 //!   (served sandboxed at `/apps/<name>/`), a background command (`command` + `run`), a proxied port (`/apps/<name>/api/*`), a
@@ -12,6 +13,7 @@
 //! 10 s ping) makes the loop start the command (`run`) -> `/apps/<name>/api/*` reaches the command's port (`proxy`).
 
 pub mod embed;
+pub mod file_app;
 pub mod manifest;
 pub mod proxy;
 pub mod run;
@@ -21,6 +23,7 @@ pub mod supervise;
 
 use crate::core::config::Config;
 use crate::core::when;
+use file_app::FileApp;
 use manifest::{Manifest, RunMode};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -33,6 +36,37 @@ const SCAN_TTL: Duration = Duration::from_millis(1500);
 const PREVIEW_EVERY_S: f64 = 6.0 * 3600.0;
 const PREVIEW_RETRY_S: f64 = 1800.0;
 const PREVIEW_TIMEOUT_S: u64 = 900;
+
+/// One `apps.json` entry that makes a tile.
+enum Entry {
+    Link(Map<String, Value>),
+    File(Result<FileApp, String>, Map<String, Value>),
+}
+
+fn is_file_entry(o: &Map<String, Value>) -> bool {
+    o.contains_key("file") || o.contains_key("offline")
+}
+
+/// The tile of a file entry. It names the address under the dashboard, never the path on this machine.
+fn file_tile(slug: &str, f: Result<FileApp, String>, raw: &Map<String, Value>) -> Value {
+    let mut t = Map::new();
+    t.insert("slug".into(), json!(slug));
+    for k in ["name", "group", "note", "icon"] {
+        if let Some(v) = raw.get(k) {
+            t.insert(k.into(), v.clone());
+        }
+    }
+    t.insert("url".into(), json!(format!("/app-file/{slug}")));
+    t.insert("file".into(), json!(true));
+    // a refused entry keeps what it asked for, so the phone keeps its stored copy while the entry is mended
+    t.insert("offline".into(), json!(raw.get("offline") == Some(&Value::Bool(true))));
+    t.insert("folder".into(), json!(false));
+    t.insert("img".into(), Value::Null);
+    if let Err(e) = f {
+        t.insert("error".into(), json!(e));
+    }
+    Value::Object(t)
+}
 
 /// One app folder.
 #[derive(Debug, Clone)]
@@ -318,44 +352,62 @@ impl Apps {
         }
     }
 
-    /// `GET /api/apps`: the link tiles of `apps.json` (Python `apps_list`), then the folder apps.
+    /// The entries of `apps.json` that make a tile, in its order, each with its slug; then the error of an unreadable file.
+    /// A link tile needs an https `url`; an entry that names `file` or `offline` is a file tile.
+    fn entries(&self) -> (Vec<(String, Entry)>, Vec<Value>) {
+        let (good, bad): (Vec<Value>, Vec<Value>) = self.link_entries().into_iter().partition(|e| e.get("error").is_none());
+        let kept: Vec<Map<String, Value>> = good
+            .iter()
+            .filter_map(|e| e.as_object())
+            .filter(|o| is_file_entry(o) || o.get("url").and_then(Value::as_str).is_some_and(|u| u.starts_with("https://")))
+            .cloned()
+            .collect();
+        // fallback: an entry with no name or url gets the slug base app, as Python
+        let name = |o: &Map<String, Value>| text_of(o, "name").or_else(|| text_of(o, "url")).unwrap_or_else(|| "app".to_string());
+        // link tiles are named first, so a file tile never changes a link's slug (its preview picture is filed under it)
+        let mut order: Vec<usize> = (0..kept.len()).collect();
+        order.sort_by_key(|&i| is_file_entry(&kept[i]));
+        let names: Vec<String> = order.iter().map(|&i| name(&kept[i])).collect();
+        let mut slug_of: HashMap<usize, String> = order.into_iter().zip(slugs(&names)).collect();
+        let entries = kept
+            .into_iter()
+            .enumerate()
+            .map(|(i, o)| {
+                let slug = slug_of.remove(&i).expect("each entry was given a slug");
+                let entry = if is_file_entry(&o) { Entry::File(FileApp::parse(&o), o) } else { Entry::Link(o) };
+                (slug, entry)
+            })
+            .collect();
+        (entries, bad)
+    }
+
+    /// The file tile of this slug: none when no file tile has it, the error when its entry or file is refused.
+    pub fn file_app(&self, slug: &str) -> Option<Result<FileApp, String>> {
+        self.entries().0.into_iter().find_map(|(s, e)| match e {
+            Entry::File(f, _) if s == slug => Some(f),
+            _ => None,
+        })
+    }
+
+    /// `GET /api/apps`: the link and file tiles of `apps.json` (Python `apps_list`), then the folder apps.
     pub fn list(&self, now: f64) -> Vec<Value> {
         let mut tiles: Vec<Value> = vec![];
-        let entries = self.link_entries();
-        let (good, bad): (Vec<Value>, Vec<Value>) = entries.into_iter().partition(|e| e.get("error").is_none());
-        let kept: Vec<Map<String, Value>> = good.iter().filter_map(|e| e.as_object()).filter(|o| o.get("url").and_then(Value::as_str).is_some_and(|u| u.starts_with("https://"))).cloned().collect();
-        // fallback: an entry with no name or url gets the slug base app, as Python
-        let names: Vec<String> = kept.iter().map(|o| text_of(o, "name").or_else(|| text_of(o, "url")).unwrap_or_else(|| "app".to_string())).collect();
-        for (mut a, slug) in kept.into_iter().zip(slugs(&names)) {
-            let url = a["url"].as_str().expect("kept entries have a url").to_string();
-            let own = a.get("own") == Some(&Value::Bool(true)) || self.github_owner.as_ref().is_some_and(|o| embed::split_https(&url).is_some_and(|(h, _, _)| h == format!("{}.github.io", o.to_lowercase())));
-            a.insert("slug".into(), json!(slug));
-            a.insert("own".into(), json!(own));
-            let (emb, why): (Value, &str) = if self.embed.never_framed(&url) {
-                (json!(false), embed::NEVER_FRAMED)
-            } else if a.get("embed") == Some(&Value::Bool(false)) {
-                (json!(false), embed::NO_EMBED)
-            } else {
-                match self.embed.verdict(&url) {
-                    Some((e, w)) => (json!(e), w),
-                    None => (Value::Null, "not checked yet"),
-                }
-            };
-            a.insert("embed".into(), emb);
-            a.insert("embed_why".into(), json!(why));
-            let none = a.get("preview").and_then(Value::as_str) == Some("none");
-            let img = if none { None } else { self.preview_version(&slug).map(|v| format!("/api/app-preview/{slug}?v={v}")) };
-            a.insert("img".into(), json!(img));
-            tiles.push(Value::Object(a));
+        let (entries, bad) = self.entries();
+        for (slug, entry) in entries {
+            tiles.push(match entry {
+                Entry::Link(a) => self.link_tile(slug, a),
+                Entry::File(f, raw) => file_tile(&slug, f, &raw),
+            });
         }
         tiles.extend(bad);
         for f in self.folders().iter() {
             tiles.push(self.folder_tile(f, now));
         }
         // the page finds a tile by its slug: an error tile never takes the slug of a working app
-        let taken: HashSet<String> = tiles.iter().filter(|t| t.get("error").is_none()).filter_map(|t| t["slug"].as_str().map(str::to_string)).collect();
+        let taken: HashSet<String> = tiles.iter().filter(|t| t.get("error").is_none() || t.get("file").is_some()).filter_map(|t| t["slug"].as_str().map(str::to_string)).collect();
         let mut used: HashSet<String> = taken.clone();
-        for t in tiles.iter_mut().filter(|t| t.get("error").is_some()) {
+        // a refused file tile keeps its slug: its address and the phone's stored copy go by it
+        for t in tiles.iter_mut().filter(|t| t.get("error").is_some() && t.get("file").is_none()) {
             let base = t["slug"].as_str().expect("tiles have a slug").to_string();
             if taken.contains(&base) || used.contains(&base) {
                 let (mut s, mut k) = (format!("{base}-error"), 2);
@@ -368,6 +420,29 @@ impl Apps {
             used.insert(t["slug"].as_str().expect("tiles have a slug").to_string());
         }
         tiles
+    }
+
+    fn link_tile(&self, slug: String, mut a: Map<String, Value>) -> Value {
+        let url = a["url"].as_str().expect("kept entries have a url").to_string();
+        let own = a.get("own") == Some(&Value::Bool(true)) || self.github_owner.as_ref().is_some_and(|o| embed::split_https(&url).is_some_and(|(h, _, _)| h == format!("{}.github.io", o.to_lowercase())));
+        a.insert("slug".into(), json!(slug));
+        a.insert("own".into(), json!(own));
+        let (emb, why): (Value, &str) = if self.embed.never_framed(&url) {
+            (json!(false), embed::NEVER_FRAMED)
+        } else if a.get("embed") == Some(&Value::Bool(false)) {
+            (json!(false), embed::NO_EMBED)
+        } else {
+            match self.embed.verdict(&url) {
+                Some((e, w)) => (json!(e), w),
+                None => (Value::Null, "not checked yet"),
+            }
+        };
+        a.insert("embed".into(), emb);
+        a.insert("embed_why".into(), json!(why));
+        let none = a.get("preview").and_then(Value::as_str) == Some("none");
+        let img = if none { None } else { self.preview_version(&slug).map(|v| format!("/api/app-preview/{slug}?v={v}")) };
+        a.insert("img".into(), json!(img));
+        Value::Object(a)
     }
 
     fn preview_version(&self, slug: &str) -> Option<u64> {
@@ -494,7 +569,7 @@ impl Apps {
 
     /// The preview picture of a link tile (a known slug only).
     pub fn preview_file(&self, slug: &str) -> Option<PathBuf> {
-        let known = self.list(when::now()).iter().any(|t| t["slug"] == slug && t.get("folder") != Some(&Value::Bool(true)) && t.get("error").is_none());
+        let known = self.list(when::now()).iter().any(|t| t["slug"] == slug && t.get("folder") != Some(&Value::Bool(true)) && t.get("file").is_none() && t.get("error").is_none());
         let f = self.previews_dir.join(format!("{slug}.jpg"));
         (known && manifest::name_ok(slug) && f.is_file()).then_some(f)
     }

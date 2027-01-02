@@ -1918,6 +1918,7 @@ html[data-apps] body.pcdown #notice { display: none; }   /* the Apps tab says it
 .appt.off { cursor: default; border-style: dashed; }
 .appt.off .appp { opacity: .35; }
 .appt.off .appd { font-size: 0.72rem; line-height: 1.2; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }   /* an error never stretches the row: three lines, the whole text in the title */
+.appt.off .appd.whole { -webkit-line-clamp: unset; }   /* what to do about it is read whole */
 .appt .apx, .appt .apo { position: absolute; top: 4px; right: 4px; z-index: 1; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 6px; font-size: 11px; line-height: 1; }
 .appt .apx { background: var(--panel); color: var(--muted); box-shadow: 0 0 0 1px var(--line); }
 .appt .apo { width: 10px; height: 10px; top: 6px; right: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 2px var(--panel); }
@@ -6832,7 +6833,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     else if (b.dataset.ws === "mo") ws.mo = !ws.mo;
     renderWs();
   });
-  // Apps tab: link tiles from apps.json (served at /api/apps; read again at most once a minute while the tab is open).
+  // Apps tab: link and file tiles from apps.json (served at /api/apps; read again at most once a minute while the tab is open).
   const apps = { data: null, t: 0, busy: false, at: 0, stored: false };   // at: when the server wrote the list (a stored copy keeps its Date)
   // a tile the PC itself serves: this page's own host, any tailnet host or localhost. Every other tile is an outside website.
   const onPc = (url) => { const h = new URL(url, location.href).hostname.toLowerCase(); return h === location.hostname.toLowerCase() || h.endsWith(".ts.net") || h === "localhost"; };
@@ -6915,8 +6916,17 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   document.addEventListener("input", (e) => { if (e.target && e.target.id === "repofilter") renderRepos(); });
   { const rd = $("repodet"); try { rd.open = localStorage.getItem("jobs-repoopen") === "1"; } catch (e) {}
     rd.addEventListener("toggle", () => { try { localStorage.setItem("jobs-repoopen", rd.open ? "1" : "0"); } catch (e) {} }); }
+  // The own files whose copy the service worker holds on this phone (its cache "files-v1"): with the PC unreachable, only these open.
+  let saved = new Set();
+  async function readSaved() {
+    const now = (await (await caches.open("files-v1")).keys()).map((r) => new URL(r.url).pathname);
+    if (now.length === saved.size && now.every((p) => saved.has(p))) return;
+    saved = new Set(now);
+    renderApps();
+  }
   function renderApps() {
     renderRepos();
+    if (pcDown && "caches" in window) readSaved();   // no cache storage: nothing is saved, and the tiles say so
     renderStored();
     if (!apps.busy && Date.now() - apps.t > (apps.stored ? 10000 : 60000)) {
       apps.busy = true;
@@ -6931,12 +6941,13 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     const openSlugs = av.open.map((x) => x.slug);
     setHTML("appgrid", groups.map((e, gi) => `<div class="appgl">${esc(e.g)}</div><div class="appg">` +
       e.a.map((a) => { if (a.error) return `<div class="appt off" title="${esc(a.error)}"><span class="appp"><span class="appi" style="background:var(${APP_PAL[gi % APP_PAL.length]})">${appIcon(a)}</span></span><span class="appn">${esc(a.name || a.slug)}</span><span class="appd">${esc(a.error)}</span></div>`;
-      const off = pcDown && onPc(a.url); return (off ? '<a class="appt off" aria-disabled="true"' :
-        `<a class="appt${openSlugs.includes(a.slug) ? " on" : ""}" href="${esc(a.url)}"${a.embed === true ? ` data-av="${esc(a.slug)}"` : ' target="_blank" rel="noopener"'}`) + `${a.note ? ` title="${esc(a.note)}"` : ""}>` +
-        (off ? "" : a.embed === true ? (openSlugs.includes(a.slug) ? '<span class="apo" aria-label="open"></span>' : "") : '<span class="apx" aria-label="opens in browser" title="Opens in browser">↗</span>') + `<span class="appp">` +
+      // a file tile opens in this window, not in the viewer: the service worker answers no sandboxed frame
+      const off = pcDown && onPc(a.url) && !(a.file && saved.has(a.url)); return (off ? '<a class="appt off" aria-disabled="true"' :
+        `<a class="appt${openSlugs.includes(a.slug) ? " on" : ""}" href="${esc(a.url)}"${a.embed === true ? ` data-av="${esc(a.slug)}"` : a.file ? "" : ' target="_blank" rel="noopener"'}`) + `${a.note ? ` title="${esc(a.note)}"` : ""}>` +
+        (off || a.file ? "" : a.embed === true ? (openSlugs.includes(a.slug) ? '<span class="apo" aria-label="open"></span>' : "") : '<span class="apx" aria-label="opens in browser" title="Opens in browser">↗</span>') + `<span class="appp">` +
         (a.img ? `<img src="${esc(a.img)}" alt="" loading="lazy" decoding="async">` : "") +
         `<span class="appi" style="background:var(${APP_PAL[gi % APP_PAL.length]})">${appIcon(a)}</span></span>` +
-        `<span class="appn">${esc(a.name || a.url)}</span>${off ? '<span class="appd">PC unreachable</span>' : a.addon && (a.addon.error || a.addon.pending) ? `<span class="appd">${esc(a.addon.error || a.addon.pending)}</span>` : ""}</a>`; }).join("") + "</div>").join(""));
+        `<span class="appn">${esc(a.name || a.url)}</span>${off ? (a.file && a.offline ? '<span class="appd whole">not saved on this phone yet: open it once while connected</span>' : '<span class="appd">PC unreachable</span>') : a.addon && (a.addon.error || a.addon.pending) ? `<span class="appd">${esc(a.addon.error || a.addon.pending)}</span>` : ""}</a>`; }).join("") + "</div>").join(""));
     if (!av.restored) {   // after a reload: the app that was showing opens again, at its start address
       av.restored = true;
       let last = null; try { last = localStorage.getItem(AV_LAST); } catch (e) {}

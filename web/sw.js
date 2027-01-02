@@ -6,6 +6,8 @@
 // copy. A new build is therefore stored after the visit that finds it, and the page's own build check (web_ver in the status
 // answer) reloads once; a page request that finds that fetch still running waits for it (up to 3 s), so the reload gets the
 // new build.
+// Own files (/app-file/, an apps.json entry with "file"): each marked offline is stored when the Apps list is refreshed, in a
+// cache of their own, asked again with its ETag, and dropped when the list no longer names it.
 // First status (FIRST_STATUS): asked for when a navigation to the page starts, handed to that page's first request, never stored.
 // Fonts (/fonts/): stored on first use, then answered from the store (the name changes if the file does).
 // The rest (icons, Apps lists, previews): fetched live as before (network first) and the stored copy follows. When the
@@ -39,6 +41,50 @@ async function keepPreviews(cache) {
     await keep(cache, want.pathname, want.href);
   }));
 }
+const FILES_CACHE = "files-v1";   // the page reads it too, to say which file tiles open without the PC
+const UNSAVED = "Not saved on this phone yet: open it once while connected.";
+// The live answer for an own file, asked with the stored copy's ETag (304: unchanged). It is stored when the server marks it
+// for offline use, and the stored copy is dropped when a new answer is not so marked.
+async function askFile(files, path, kept) {
+  const res = await fetch(path, { cache: "no-store", headers: kept ? { "If-None-Match": kept.headers.get("ETag") } : {} });
+  if (res.status === 200 && res.headers.has("X-Offline-File")) await files.put(path, res.clone());
+  else if (res.status === 200) await files.delete(path);
+  return res;
+}
+// The stored own files made to match the stored list.
+async function syncFiles(cache) {
+  const list = await cache.match("/api/apps");
+  if (!list) { console.error("no stored tile list, so no own files"); return; }
+  const apps = await list.json(), files = await caches.open(FILES_CACHE);
+  const own = apps.filter((a) => a.file && a.offline);
+  // an unreadable apps.json names no entries at all: nothing is dropped for that
+  if (!apps.some((a) => a.slug === "apps-json" && a.error)) {
+    const named = new Set(own.map((a) => a.url));
+    for (const q of await files.keys()) if (!named.has(new URL(q.url).pathname)) await files.delete(q);
+  }
+  await keepEach(own.filter((a) => !a.error).map(async (a) => {
+    const res = await askFile(files, a.url, await files.match(a.url));
+    if (!res.ok && res.status !== 304) throw new Error(a.url + ": HTTP " + res.status);
+  }));
+}
+// What the tile list brings with it. One run after another, so two page loads at once fetch a file only once.
+let refreshing = Promise.resolve();
+function keepListed(cache) {
+  const run = () => keepEach([keepPreviews(cache), syncFiles(cache)]);
+  return (refreshing = refreshing.then(run, run));
+}
+// A request for an own file: the live answer, or the stored copy when the PC can't be reached (as for "the rest" below).
+async function ownFile(path) {
+  const files = await caches.open(FILES_CACHE), kept = await files.match(path);
+  const live = askFile(files, path, kept);
+  live.catch(() => {});   // the PC being unreachable, answered below
+  try {
+    const res = await (kept ? Promise.race([live, new Promise((ok) => setTimeout(() => ok(null), 4000))]) : live);
+    if (res && res.status < 500 && res.status !== 304) return res;
+  } catch (err) { /* no connection: the stored copy below */ }
+  return (await files.match(path)) || new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><p>' + UNSAVED + "</p>",
+    { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } });
+}
 // The fonts the page draws Latin text with (the two Latin subsets of each family), so a page opened with the PC hung is not held up by them.
 async function fontsOf(cache) {
   const page = await (await cache.match("/")).text();
@@ -61,7 +107,7 @@ self.addEventListener("install", (e) => e.waitUntil((async () => {
   await keepEach(await fontsOf(cache));
   await keepEach((await scriptsOf(cache)).map((k) => keepScript(cache, k)));
   await keepEach([...KEEP].filter((k) => k !== "/").map((k) => keep(cache, k)));
-  await keepPreviews(cache);
+  await keepListed(cache);
   await self.skipWaiting();
 })()));
 // A shell file: the stored copy now, the live copy stored behind it. No stored copy: the live answer (an error stays an error).
@@ -81,7 +127,7 @@ async function shell(e, r, key, store) {
     revalidating.set(key, fresh);
     const done = fresh.then(async (res) => {
       // As before, a page load refreshes the Apps list and its previews, whichever tab it opens on.
-      if (res.ok && key === "/") { await keepEach([keep(cache, "/api/apps")]); await keepPreviews(cache); }
+      if (res.ok && key === "/") { await keepEach([keep(cache, "/api/apps")]); await keepListed(cache); }
     }, () => {}).finally(() => revalidating.delete(key));   // a failed fetch is the PC being unreachable, answered below
     e.waitUntil(done);
   }
@@ -140,6 +186,7 @@ self.addEventListener("fetch", (e) => {
       return e.respondWith(answer);
     }
   }
+  if (r.method === "GET" && u.origin === self.location.origin && key.startsWith("/app-file/")) return e.respondWith(ownFile(key));
   if (r.method === "GET" && u.origin === self.location.origin && key.startsWith("/fonts/")) {   // fonts never change under their name: stored once, then from the store
     return e.respondWith(caches.open(KEEP_CACHE).then(async (cache) => {
       const kept = await cache.match(key);
@@ -163,7 +210,7 @@ self.addEventListener("fetch", (e) => {
     if (!res.ok) return;
     const cache = await store;
     if (key === "/") await keepEach([keep(cache, "/api/apps")]);
-    await keepPreviews(cache);
+    await keepListed(cache);
   }, () => {}));
   e.respondWith((async () => {
     const kept = await (await store).match(key);

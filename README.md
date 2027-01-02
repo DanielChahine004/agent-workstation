@@ -396,6 +396,11 @@ job app ls [--json]                                         # every app, what it
 ```
 - Where: project apps in `<project root>/<project>/apps/<name>/` (tile grouped under the project's name), system apps in the config key `apps_dir` (`JOB_APPS_DIR`, default `~/.local/share/job-rs/apps`; group "Workstation"). The folder name is the address: lower-case letters, digits, single hyphens.
 - Link tiles (a public https address, with a preview picture, opened inside the dashboard when the site allows framing) are `apps.json` (config key `apps_json`, `JOB_APPS_JSON`; same file as the Python workstation's). Previews are made by the command in `app_previews_cmd` (`JOB_APP_PREVIEWS_CMD`), run as `CMD --apps <apps_json> --dir <app_previews_dir>`; without it tiles show icons.
+- Your own file as a tile: an `apps.json` entry with `file`, the absolute path of a self-contained document (`html`, `pdf`, `png`, `jpg`, `svg` or `txt`, at most 20 MB), and `offline`, `true` to keep a copy on the phone:
+```json
+{"apps": [{"name": "Field guide", "group": "Reading", "file": "/home/you/guide.html", "offline": true}]}
+```
+  The tile opens it at `/app-file/<slug>` (go back with the phone's back gesture). An HTML file runs no script and loads nothing: styles, pictures and fonts must be inside it. With `offline` true, one visit of the dashboard stores it, a changed file replaces the copy at the next visit, and it opens with the computer off or no network. A refused entry shows as an error tile that says why.
 - A missing or broken `app.toml` shows the tile with its error. Nothing is hidden and nothing falls back.
 
 `app.toml` (every key optional, but the file must declare at least one of `page`, `url`, `command`, `api`, `inject`, `service_worker`; any other key is an error):
