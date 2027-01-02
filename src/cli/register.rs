@@ -808,6 +808,14 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             return die(format!("job run: refused: {why}. Retry later, or add --queue to start it when there is room, --hold or --after ID to register it, or --force-mem to start anyway."));
         }
     }
+    if let Some(over) = memcheck::over_ask(&probe, &jobs) {
+        eprintln!("{}", over.line());
+        // one line a time it is said, so how often it fires can be counted; a log that cannot be written stops no job
+        let line = json!({"t": when::now(), "project": project, "name": name, "asked": over.asked, "peak": over.peak.0, "runs": over.runs, "enough": over.enough});
+        if let Err(e) = crate::core::state::append(&ctx.state.dir().join("mem_over_ask.jsonl"), format!("{line}\n").as_bytes()) {
+            crate::core::fallback::used("count of --mem asks over twice the past peak", e, "the line on stderr alone");
+        }
+    }
     let allow_readable = p.flag("allow_sealed_readable");
     // No `sealed_rule` is a setting (the lockout is off), not a fault: no warning, which every job would print.
     let sealed = match lockout_of(ctx, &cwd, p.flag("score"), allow_readable)? {
