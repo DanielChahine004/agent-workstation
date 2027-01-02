@@ -9,7 +9,7 @@ use super::register::{failure_of, mem_submit_hint, register};
 use super::status::{paused_seconds, project_now, record_value, stall_note, status, status_for_listing, status_for_top, to_json};
 use super::text::{show_on, CHECK_SAID_NO, PASSED_UNEXPECTEDLY, SAID_NO_AS_EXPECTED, SETUP_BROKEN};
 use crate::core::record::{lane_of, JobRecord, JobState, Lane};
-use crate::core::state::remove_file;
+use crate::core::state::{remove_file, State};
 use crate::core::units::{fmt_bytes, fmt_dur};
 use crate::core::when::{self, local_zone, parse_since};
 use crate::run::survivors;
@@ -465,13 +465,16 @@ fn new_overrun(j: &JobRecord, now: f64) -> Option<Overrun> {
     (ran_s > OVERRUN_FACTOR * eta_s).then(|| Overrun { eta: eta.to_string(), ran_s })
 }
 
-fn alarm_of(j: &JobRecord, through_stall: bool, now: f64) -> Option<Alarm> {
-    let long_wait = long_wait(j, now).filter(|_| j.f64(longwait::REPORTED_KEY).is_none());
+fn alarm_of(state: &State, j: &JobRecord, through_stall: bool, now: f64) -> Res<Option<Alarm>> {
+    let long_wait = match j.f64(longwait::REPORTED_KEY) {
+        Some(_) => None,
+        None => long_wait(state, j, now)?,
+    };
     // the flag waits through a running job's report only: a long wait to start, once told, does not hide the first stall
     let seen = j.f64(STALL_REPORTED_KEY).is_some() || j.f64(OVERRUN_REPORTED_KEY).is_some();
     let quiet = if through_stall && seen { None } else { stall_note(j, now) };
     let overrun = new_overrun(j, now);
-    (long_wait.is_some() || quiet.is_some() || overrun.is_some()).then_some(Alarm { long_wait, quiet, overrun })
+    Ok((long_wait.is_some() || quiet.is_some() || overrun.is_some()).then_some(Alarm { long_wait, quiet, overrun }))
 }
 
 /// Print why the wait returns while job `j` is not over, and keep on its record what was told. `ids`: every job this wait is for.
@@ -574,7 +577,7 @@ pub fn cmd_wait(ctx: &Ctx, id: &str, through_stall: bool) -> Res<i32> {
         if !r.is_live() {
             break r;
         }
-        if let Some(alarm) = alarm_of(&r, through_stall, when::now()) {
+        if let Some(alarm) = alarm_of(&ctx.state, &r, through_stall, when::now())? {
             return report_alarm(ctx, &r, &alarm, ids);
         }
         std::thread::sleep(WAIT_POLL);
@@ -667,7 +670,7 @@ pub fn cmd_wait_many(ctx: &Ctx, ids: &[String], through_stall: bool, fail_fast: 
                 continue;
             }
             if j.is_live() {
-                if let Some(alarm) = alarm_of(&j, through_stall, when::now()) {
+                if let Some(alarm) = alarm_of(&ctx.state, &j, through_stall, when::now())? {
                     return report_alarm(ctx, &j, &alarm, &ids);
                 }
                 live += 1;
