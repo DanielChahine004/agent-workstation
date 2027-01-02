@@ -1770,6 +1770,31 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_many_thread_job_waits_for_its_sessions_cores_and_others_pass() {
+        let mut f = fx("exec_own_cores");
+        // a budget of 1 thread on any machine, so half is 0.5 cores
+        f.cfg.reserve_threads = u32::MAX;
+        let f = std::sync::Arc::new(f);
+        f.submit(B, "sleep 9", json!({"state": "running", "session": "s", "threads": 20, "started": when::now(), "cgroup": "/cg/b"}));
+        f.submit(A, "echo go", json!({"session": "s", "threads": 20, "queue": true, "submitted": 1.0}));
+        let g = f.clone();
+        let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
+        wait_until("the cores wait", || f.rec(A).str("cores_wait").is_some() || f.rec(A).state() == "done");
+        let r = f.rec(A);
+        assert_eq!((r.state(), r.str("cores_wait")), ("waiting", Some("your job 1217-120000-aa02 is using 20 cores")), "{}", r.to_text());
+        assert!(!r.contains("mem_wait"), "{}", r.to_text());
+        const C: &str = "1217-120000-aa03";
+        f.submit(C, "echo other", json!({"session": "t", "threads": 20, "queue": true, "submitted": 2.0}));
+        run(&f.ctx(), C, &Stop::default()).unwrap();
+        assert_eq!(f.rec(C).state(), "done");
+        f.state.update_job(B, |r| r.set("state", "done")).unwrap();
+        t.join().unwrap();
+        let r = f.rec(A);
+        assert_eq!(r.state(), "done");
+        assert!(!r.contains("cores_wait"), "the reason is cleared: {}", r.to_text());
+    }
+
+    #[test]
     fn a_job_waiting_for_memory_records_why_it_stays_here_until_it_starts() {
         let f = std::sync::Arc::new(fx("exec_not_moved"));
         f.fake.held.store(11800 << 20, SeqCst);
