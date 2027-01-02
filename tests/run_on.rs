@@ -143,6 +143,7 @@ impl Fx {
         let pushed = sh(&repo, "git", &["rev-parse", "HEAD"]);
         std::fs::create_dir_all(remote.join("w/h_base")).unwrap();
         std::fs::write(remote.join("w/h_base/.job_commit"), format!("{pushed}\n")).unwrap();
+        std::fs::write(remote.join("w/h_base/.job_files"), "pixi.lock\npixi.toml\n").unwrap();
         // the hand-made first folder of the old layout, its environment a link to one other folders share, as on a real machine
         let env = remote.join("shared_env/envs/default");
         std::fs::create_dir_all(&env).unwrap();
