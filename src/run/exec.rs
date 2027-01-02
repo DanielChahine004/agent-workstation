@@ -686,7 +686,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             for k in ["started", "queued_at", "cgroup", "unit_pid", "gpu_wait", "launched", "note", diskio::WRITTEN_KEY, diskio::READ_KEY, diskio::SOURCE_KEY, diskio::MISSES_KEY, diskio::UNMEASURED_KEY] {
                 r.set(k, Value::Null);
             }
-            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", backfill::UNKNOWN_SINCE_KEY, backfill::PASSED_BY_KEY, slots::HELD_KEY, slots::WAIT_KEY, slots::QUEUED_KEY, notmoved::KEY] {
+            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, slots::HELD_KEY, slots::WAIT_KEY, slots::QUEUED_KEY, notmoved::KEY] {
                 r.remove(k);
             }
         })?;
@@ -823,7 +823,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         }
         drop(gpu_lock);
         state.update_job(id, |r| {
-            for k in ["mem_admitted", "mem_claim", "backfill_start", backfill::UNKNOWN_SINCE_KEY, backfill::PASSED_BY_KEY, "queued_at", "gpu_wait", slots::HELD_KEY, slots::QUEUED_KEY] {
+            for k in ["mem_admitted", "mem_claim", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, "queued_at", "gpu_wait", slots::HELD_KEY, slots::QUEUED_KEY] {
                 r.remove(k);
             }
         })?;
@@ -1929,9 +1929,9 @@ mod tests {
         assert_eq!(l.f.rec(J).str("backfill_note"), Some("started ahead of big, whose start cannot be estimated"));
         assert!(l.f.log(J).contains("### started ahead of big, whose start cannot be estimated\n"), "{}", l.f.log(J));
         assert_eq!(l.f.rec(H).state(), "waiting");
-        assert!(l.f.rec(H).f64("start_unknown_since").is_some(), "{}", l.f.rec(H).to_text());
+        assert!(l.f.rec(H).f64("passed_unestimated_since").is_some(), "{}", l.f.rec(H).to_text());
         assert_eq!(l.f.rec(H).i64("passed_unestimated"), Some(1));
-        l.waits(H, "; passed by 1 later job while it cannot be estimated");
+        l.waits(H, "; passed by 1 short job while its start cannot be estimated");
         let log = std::fs::read_to_string(l.f.state.dir().join(memlog::FILE)).unwrap();
         let admitted = log.lines().map(|t| serde_json::from_str::<serde_json::Value>(t).unwrap()).find(|v| v["id"] == J && v["decision"] == "admitted").unwrap();
         assert_eq!((&admitted["passed_head"], &admitted["head_start_unknown"]), (&json!(H), &json!(true)), "{admitted}");
@@ -1953,30 +1953,28 @@ mod tests {
         json!({"name": format!("short{submitted}"), "mem_limit": format!("{mb}M"), "eta": eta, "submitted": submitted})
     }
 
-    /// A job that passed and overran holds memory with no known end: past the limit only a short job passes, so overruns of
-    /// long jobs do not chain.
+    /// A job that passed and overran holds memory with no known end: only a short job passes then, so overruns of long jobs do
+    /// not chain.
     #[test]
-    fn past_the_limit_only_a_short_job_passes_while_a_job_the_head_needs_is_past_its_eta() {
+    fn no_long_job_passes_while_a_job_the_head_needs_is_past_its_eta() {
         let mut l = Line::new("exec_bf_chain", &[], Some("2h"));
         l.start(J, "sleep 30", short(200, "1s", 2.0));
         wait_until("the first short job runs past its eta", || {
             let r = l.f.rec(J);
             r.state() == "running" && r.f64("started").is_some_and(|t| when::now() > t + 1.0)
         });
-        l.f.state.update_job(H, |r| r.set("start_unknown_since", 1.0)).unwrap();
         l.start(K, "echo k", short(100, "11m", 3.0));
-        l.waits(K, "cannot pass it: short2 is past its eta, so big's start cannot be estimated; for over 20 min");
+        l.waits(K, "cannot pass it: short2 is past its eta, so big's start cannot be estimated: only a job with an eta of 10 min or less may pass");
         assert_eq!(l.f.rec(K).state(), "waiting");
         l.finish();
     }
 
-    /// Past the limit, a 10 h job 1 min over its eta does not let a 9 h job pass.
+    /// A 10 h job 1 min over its eta does not let a 9 h job pass.
     #[test]
     fn a_holder_just_past_a_long_eta_lets_no_long_job_pass() {
         let mut l = Line::with("exec_bf_over_10h", &[], Some("10h"), &|f| {
             f.state.update_job(B, |r| r.set("started", when::now() - 36060.0)).unwrap();
         });
-        l.f.state.update_job(H, |r| r.set("start_unknown_since", 1.0)).unwrap();
         l.start(J, "echo j", short(200, "9h", 2.0));
         l.waits(J, "cannot pass it: hb is past its eta");
         assert_eq!(l.f.rec(J).state(), "waiting");
