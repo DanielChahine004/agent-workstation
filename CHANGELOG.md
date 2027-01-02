@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A job that waits long to start is no longer silent: once it has waited over 15 minutes and over its `--eta` (over 15 minutes alone when its start cannot be estimated), `job wait` returns 97 once with the waiting reason and the ways out, and the job's runner sends the session that submitted it one message (the way `job tell` does; the dashboard delivers it).
 - `job wait --through-stall` is refused for a job that no `job wait` has yet returned 97 (maybe stuck) for, naming each such job: a flag given from the start hid a stall. `job wait` also returns 97, once for each job, when it passes twice its `--eta`, even while it prints PROGRESS lines and with `--through-stall`.
 - On a wide window, the page behind a session's side panel scrolls again (the panel still scrolls by itself, and a phone's sheet still holds the page still), and the panel's header no longer pushes "Open in Claude" off its edge: a long name is cut with an ellipsis.
 - A job of yours is never drawn in the grey that means other users: a cluster job whose session had been idle for 15 minutes turned grey, as did your load on a machine with no job of yours. Idle sessions and their projects now keep a colour (grey means only what is not yours), a job has one colour everywhere, and a waiting cluster job shows it too.

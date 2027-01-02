@@ -15,7 +15,7 @@ use super::backend::UNIT_PREFIX_KEY;
 use super::choose::{runner_kind, Kind};
 use super::posix::{Posix, MEMORY_MAX_ENV};
 use super::systemd::{jobs_slice_of, Systemd};
-use super::{cgroup, commit::{self, CodeState}, diskfloor, diskio, env, memcheck, notmoved, preflight, quiet, reason, review, sealstat, slots, survivors};
+use super::{cgroup, commit::{self, CodeState}, diskfloor, diskio, env, longwait, memcheck, notmoved, preflight, quiet, reason, review, sealstat, slots, survivors};
 use crate::core::config::{config_path, Config};
 use crate::core::record::{JobRecord, JobState, JOB_FAULT_EXIT, EXPECTED_NO_KEY, EXPECT_FAIL_KEY, LIVE, SCORE_ENV, SETUP_BROKEN_ENV, SETUP_BROKEN_EXIT};
 use super::jobscan::runner_jobs;
@@ -364,10 +364,15 @@ fn request_tell(ctx: &Ctx, id: &str, session: &str, rec: &JobRecord, n: u32, now
     // fallback: a record with no step serves none
     let step = rec.str("step").unwrap_or("none");
     let text = format!("Job {id} (step {step}) has run over 2 h with no review. It keeps running: do not stop it for this. Have a fresh agent review it now, and pass --review AGENT_ID to any further run of over 2 h.");
-    let dir = crate::web::tell::dir(ctx.state.dir());
+    queue_tell(ctx.state, &format!("long-{id}-{n}.json"), id, session, &text, now)
+}
+
+/// One message of the job manager about job `id` to `session`, as the request file `name` the dashboard delivers.
+pub(crate) fn queue_tell(state: &State, name: &str, id: &str, session: &str, text: &str, now: f64) -> Result<PathBuf> {
+    let dir = crate::web::tell::dir(state.dir());
     create_dir_all(&dir)?;
     let request = serde_json::json!({"id": id, "t": now, "from": "job manager", "to": session, "text": text, "state": "queued"});
-    let path = dir.join(format!("long-{id}-{n}.json"));
+    let path = dir.join(name);
     write_atomic(&path, request.to_string().as_bytes(), Mode::Default)?;
     Ok(path)
 }
@@ -616,6 +621,8 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         r.set("unit_pid", pid);
     })?;
 
+    // every wait before the command starts (--after, disk, slot, memory, GPU, machine queue) is looked at from here
+    let lookout = longwait::Watch::start(ctx.cfg.state(), id.to_string(), ctx.timing.after_poll);
     let after = rec.after()?;
     if !after.is_empty() {
         // --after: wait until every dependency is done; give up if one of them did not succeed.
@@ -880,6 +887,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         }
         std::thread::sleep(ctx.timing.child_poll);
     };
+    drop(lookout);
     let oom0: OomSnapshot = ctx.be.oom_snapshot(&cg);
     // an --on job's `cmd` is the script the tool made: the header leads with the words the user gave
     let command = match on_view(&rec) {

@@ -71,6 +71,9 @@ struct Holder {
     end: std::result::Result<f64, String>,
 }
 
+/// In every waiting reason that gives no expected start; `longwait` looks for it.
+pub const NO_ESTIMATE: &str = "start cannot be estimated";
+
 /// The blocked head: its expected start and the jobs it waits on, or why that cannot be estimated.
 struct Head {
     passed: Passed,
@@ -190,7 +193,7 @@ fn bar(w: &JobRecord, head: &Head, gpu_taken: bool, v: &View) -> Option<String> 
     let name = &head.passed.name;
     let start = match &head.start {
         Ok((start, _)) => *start,
-        Err(why) => return Some(format!("{why}, so {name}'s start cannot be estimated")),
+        Err(why) => return Some(format!("{why}, so {name}'s {NO_ESTIMATE}")),
     };
     if w.state() == "paused" {
         return Some("it is paused".into());
@@ -283,7 +286,7 @@ pub fn decide(me: &JobRecord, need: &(memcheck::Reservation, String), jobs: &[Jo
                 Ok((at, _)) if at <= now => "its expected start has passed".into(),
                 Ok((at, on)) if on.is_empty() => format!("expected to start {}", in_time(at - now)),
                 Ok((at, on)) => format!("expected to start {}, when {} {}", in_time(at - now), on.join(", "), if on.len() == 1 { "ends" } else { "end" }),
-                Err(why) => format!("start cannot be estimated: {why}"),
+                Err(why) => format!("{NO_ESTIMATE}: {why}"),
             };
             Verdict::Wait(format!("{line}; {when}"))
         }

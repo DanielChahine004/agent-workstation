@@ -9,7 +9,8 @@ options:
                    means the job is STILL RUNNING, not stopped; a job that itself failed with exit
                    code 97 makes `job wait` exit 1). Refused until a `job wait` has returned 97 for
                    the job: read its log first. A job past twice its --eta also gets exit 97, once,
-                   with or without this flag
+                   with or without this flag. So does a job not started after 15 min and its --eta (15 min
+                   alone when its start cannot be estimated)
   --fail-fast      return at the first job that fails, stops, is skipped or lost, or is held
                    behind a chain that can never run, with its cause and log; run it in the
                    background so the session is woken when a job fails

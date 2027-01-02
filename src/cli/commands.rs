@@ -15,6 +15,7 @@ use crate::core::when::{self, local_zone, parse_since};
 use crate::run::survivors;
 use crate::run::control::{pause_job, reconcile, resume_job, stop_job};
 use crate::run::launch::launch;
+use crate::run::longwait::{self, long_wait, LongWait};
 use crate::run::memcap::{self, Admission, JobId, MemCap, Outcome, Refusal};
 use crate::run::memcheck;
 use crate::run::oom::gb;
@@ -437,8 +438,10 @@ const OVERRUN_REPORTED_KEY: &str = "overrun_reported_at";
 /// A job is told as overrunning once it has run this many times its `--eta`.
 const OVERRUN_FACTOR: f64 = 2.0;
 
-/// Why `job wait` returns for a job that is still running.
+/// Why `job wait` returns for a job that has not ended.
 struct Alarm {
+    /// A long wait to start, not told before.
+    long_wait: Option<LongWait>,
     /// The stall mark's text, unless `--through-stall` hides it.
     quiet: Option<String>,
     /// Not told before.
@@ -463,20 +466,29 @@ fn new_overrun(j: &JobRecord, now: f64) -> Option<Overrun> {
 }
 
 fn alarm_of(j: &JobRecord, through_stall: bool, now: f64) -> Option<Alarm> {
-    let quiet = if through_stall { None } else { stall_note(j, now) };
+    let long_wait = long_wait(j, now).filter(|_| j.f64(longwait::REPORTED_KEY).is_none());
+    // the flag waits through a running job's report only: a long wait to start, once told, does not hide the first stall
+    let seen = j.f64(STALL_REPORTED_KEY).is_some() || j.f64(OVERRUN_REPORTED_KEY).is_some();
+    let quiet = if through_stall && seen { None } else { stall_note(j, now) };
     let overrun = new_overrun(j, now);
-    (quiet.is_some() || overrun.is_some()).then_some(Alarm { quiet, overrun })
+    (long_wait.is_some() || quiet.is_some() || overrun.is_some()).then_some(Alarm { long_wait, quiet, overrun })
 }
 
-/// Print why the wait returns while job `j` goes on, and keep on its record what was told. `ids`: every job this wait is for.
+/// Print why the wait returns while job `j` is not over, and keep on its record what was told. `ids`: every job this wait is for.
 fn report_alarm(ctx: &Ctx, j: &JobRecord, alarm: &Alarm, ids: &[String]) -> Res<i32> {
     let (id, now) = (j.id(), when::now());
+    if let Some(long) = &alarm.long_wait {
+        println!("{} (exit {STALL_EXIT})", long.line(j, &keep_waiting(ctx, id, ids, "`")?));
+        flush();
+        ctx.state.update_job(id, |r| r.set(longwait::REPORTED_KEY, now))?;
+        return Ok(STALL_EXIT);
+    }
     let over = alarm.overrun.as_ref().map(|o| format!("past twice its --eta: {}, ran {}", o.eta, fmt_dur(Some(o.ran_s))));
     let (what, again) = match &alarm.quiet {
         Some(note) => {
             // fallback: message text only; with no overrun there is nothing to add
             let also = over.map(|o| format!(" It is {o}.")).unwrap_or_default();
-            (format!(". {note}, low activity, past the expected time of {}.{also}", pystr(j.get("eta"))), keep_waiting(ctx, id, ids)?)
+            (format!(". {note}, low activity, past the expected time of {}.{also}", pystr(j.get("eta"))), keep_waiting(ctx, id, ids, "")?)
         }
         // the overrun is told once, so the same wait without a flag goes on and still catches a stall
         // fallback: message text only; an alarm with no quiet note always holds an overrun
@@ -498,18 +510,19 @@ fn report_alarm(ctx: &Ctx, j: &JobRecord, alarm: &Alarm, ids: &[String]) -> Res<
 
 /// A live or held job that no `job wait` has returned 97 for: `--through-stall` is not accepted for it.
 fn never_reported(j: &JobRecord) -> bool {
-    !JobState::parse(j.state()).is_some_and(JobState::has_ended) && j.f64(STALL_REPORTED_KEY).is_none() && j.f64(OVERRUN_REPORTED_KEY).is_none()
+    !JobState::parse(j.state()).is_some_and(JobState::has_ended) && [STALL_REPORTED_KEY, OVERRUN_REPORTED_KEY, longwait::REPORTED_KEY].iter().all(|k| j.f64(k).is_none())
 }
 
-/// The command that waits through the stall just told for `told`: the flag only for the jobs it will be accepted for.
-fn keep_waiting(ctx: &Ctx, told: &str, ids: &[String]) -> Res<String> {
+/// The command that waits on after the report just made for `told`, each command between `quote`s: the flag only for the jobs
+/// it will be accepted for.
+fn keep_waiting(ctx: &Ctx, told: &str, ids: &[String], quote: &str) -> Res<String> {
     let (mut with, mut without): (Vec<&str>, Vec<&str>) = (vec![], vec![]);
     for id in ids {
         if id != told && never_reported(&ctx.state.read_job(id)?) { without.push(id) } else { with.push(id) }
     }
-    let mut out = format!("job wait {} --through-stall", with.join(" "));
+    let mut out = format!("{quote}job wait {} --through-stall{quote}", with.join(" "));
     if !without.is_empty() {
-        out.push_str(&format!(", and for the jobs not yet reported: job wait {}", without.join(" ")));
+        out.push_str(&format!(", and for the jobs not yet reported: {quote}job wait {}{quote}", without.join(" ")));
     }
     Ok(out)
 }
