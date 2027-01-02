@@ -1454,7 +1454,10 @@ pub fn queue_wait(state: &State, be: &dyn Backend, id: &str, rec: &JobRecord, st
     }
     state.update_job(id, |r| {
         r.set("state", "waiting");
-        r.set("queued_at", when::now());
+        // kept when set: a runner that moved to an updated binary joins again and keeps its place
+        if r.f64("queued_at").is_none() {
+            r.set("queued_at", when::now());
+        }
     })?;
     loop {
         if stopped() {
