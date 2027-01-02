@@ -2,8 +2,18 @@
 //! `state/queue_watch_events.jsonl` and one message by the `job tell` path. An episode ends once its condition has been
 //! false for [`CLEAR_AFTER`].
 
-use crate::run::queuewatch::Check;
-use std::path::Path;
+use super::tell::queue;
+use crate::core::config::Config;
+use crate::core::record::JobRecord;
+use crate::core::state::{append, write_atomic, Mode};
+use super::App;
+use std::sync::Arc;
+use crate::run::platform::budget_here;
+use crate::run::queuewatch::{judge, Check, Figures, Finding, Kind, Limits, To};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The sender of the messages.
@@ -12,19 +22,146 @@ pub const EVENTS_FILE: &str = "queue_watch_events.jsonl";
 /// A condition that was false this long is over: its next truth is a new episode.
 pub const CLEAR_AFTER: Duration = Duration::from_secs(10 * 60);
 
+const EPISODES_FILE: &str = "queue_watch.json";
+
+/// A message queued and not yet known to be delivered.
+#[derive(Debug, Serialize, Deserialize)]
+struct Pending {
+    to: String,
+    path: PathBuf,
+}
+
+/// A finding that was raised and has not been over for [`CLEAR_AFTER`].
+#[derive(Debug, Serialize, Deserialize)]
+struct Episode {
+    kind: Kind,
+    jobs: Vec<String>,
+    last_true: f64,
+    pending: Vec<Pending>,
+}
+
+/// Whom a message was for, and why it could not be queued, if it could not.
+#[derive(Debug, Serialize)]
+struct Told {
+    to: String,
+    error: Option<String>,
+}
+
+/// One line of [`EVENTS_FILE`].
+#[derive(Serialize)]
+#[serde(tag = "event", rename_all = "kebab-case")]
+enum Event<'a> {
+    Raised { t: f64, kind: Kind, jobs: &'a [String], figures: &'a Figures, told: &'a [Told] },
+    /// The dashboard could not deliver a message that was queued.
+    TellFailed { t: f64, kind: Kind, jobs: &'a [String], to: &'a str, error: &'a str },
+}
+
+fn record(state_dir: &Path, event: &Event) -> Result<(), String> {
+    let mut line = serde_json::to_string(event).map_err(|e| e.to_string())?;
+    line.push('\n');
+    append(&state_dir.join(EVENTS_FILE), line.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn load(path: &Path) -> Result<BTreeMap<String, Episode>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}; remove it to start the watch's episodes afresh", path.display()))
+}
+
+/// Queues the finding's message and says whom it is for.
+fn tell(state_dir: &Path, f: &Finding, tell_to: Option<&str>) -> (Vec<Told>, Vec<Pending>) {
+    let to = match &f.to {
+        To::Owner(Some(session)) => session.as_str(),
+        To::Owner(None) => {
+            let why = "the job's record names no session";
+            crate::core::fallback::used("queue watch tell", format!("{}: {why}", f.key), "the event alone");
+            return (vec![Told { to: String::new(), error: Some(why.into()) }], vec![]);
+        }
+        To::Watcher => match tell_to {
+            Some(name) => name,
+            None => return (vec![], vec![]), // no `queue_watch_tell`: the event alone, as documented
+        },
+    };
+    match queue(state_dir, SENDER, to, &f.text) {
+        Ok((_, path)) => (vec![Told { to: to.into(), error: None }], vec![Pending { to: to.into(), path }]),
+        Err(why) => {
+            crate::core::fallback::used("queue watch tell", format!("{to}: {why}"), "the event alone, with the error");
+            (vec![Told { to: to.into(), error: Some(why) }], vec![])
+        }
+    }
+}
+
+/// Records each queued message the dashboard has since failed to deliver, and forgets those whose fate is known.
+fn follow(state_dir: &Path, e: &mut Episode, now: f64) -> Result<(), String> {
+    let mut still = vec![];
+    for p in std::mem::take(&mut e.pending) {
+        let text = match std::fs::read_to_string(&p.path) {
+            Ok(t) => t,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue, // the dashboard removes old requests
+            Err(err) => return Err(format!("cannot read {}: {err}", p.path.display())),
+        };
+        let r: Value = serde_json::from_str(&text).map_err(|err| format!("{}: {err}", p.path.display()))?;
+        match r["state"].as_str() {
+            Some("sent") => {}
+            Some("failed") => {
+                let why = r["why"].as_str().unwrap_or("no reason was recorded"); // fallback: a failure with no reason says so
+                crate::core::fallback::used("queue watch tell", format!("{}: {why}", p.to), "the event alone, with the error");
+                record(state_dir, &Event::TellFailed { t: now, kind: e.kind, jobs: &e.jobs, to: &p.to, error: why })?;
+            }
+            _ => still.push(p),
+        }
+    }
+    e.pending = still;
+    Ok(())
+}
+
+/// The verdict now on the records `jobs`, with this machine's limits.
+pub fn look(cfg: &Config, jobs: &[&JobRecord], now: f64) -> crate::core::Result<[Check; 4]> {
+    let limits = Limits { mem_cap: cfg.mem_cap()?, cores: budget_here(cfg.reserve_threads, cfg.host_reserve)? };
+    judge(jobs, limits, now)
+}
+
+/// The dashboard's timer: one look at the server's records, and what is new raised and told.
+pub fn timer(app: &App) -> Result<String, String> {
+    let scan = app.records().map_err(|e| e.to_string())?;
+    let now = crate::core::when::now();
+    let checks = look(&app.ctx.cfg, &scan.jobs.iter().map(Arc::as_ref).collect::<Vec<_>>(), now).map_err(|e| e.to_string())?;
+    pass(app.ctx.state.dir(), &checks, app.ctx.cfg.queue_watch_tell.as_deref(), now)
+}
+
 /// One look: raise what is new. Returns a line for the log.
 pub fn pass(state_dir: &Path, checks: &[Check], tell_to: Option<&str>, now: f64) -> Result<String, String> {
-    // fallback: a stub of the tests-only commit, which only panics
-    let _ = (state_dir, checks, tell_to, now);
-    todo!("queue watch: pass")
+    let path = state_dir.join(EPISODES_FILE);
+    let mut episodes = load(&path)?;
+    for e in episodes.values_mut() {
+        follow(state_dir, e, now)?;
+    }
+    let mut raised = vec![];
+    for f in checks.iter().flat_map(|c| &c.findings) {
+        if let Some(e) = episodes.get_mut(&f.key) {
+            e.last_true = now;
+            continue;
+        }
+        let (told, pending) = tell(state_dir, f, tell_to);
+        record(state_dir, &Event::Raised { t: now, kind: f.kind, jobs: &f.jobs, figures: &f.figures, told: &told })?;
+        episodes.insert(f.key.clone(), Episode { kind: f.kind, jobs: f.jobs.clone(), last_true: now, pending });
+        raised.push(f.key.as_str());
+    }
+    episodes.retain(|_, e| now - e.last_true < CLEAR_AFTER.as_secs_f64());
+    let text = serde_json::to_string(&episodes).map_err(|e| e.to_string())?;
+    write_atomic(&path, text.as_bytes(), Mode::Default).map_err(|e| e.to_string())?;
+    let new = if raised.is_empty() { "nothing new".to_string() } else { format!("raised {}", raised.join(", ")) };
+    Ok(format!("{new}; {} open", episodes.len()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::testutil::scratch;
-    use crate::run::queuewatch::{Figures, Finding, Kind, To};
-    use serde_json::{json, Value};
+    use serde_json::json;
 
     const T: f64 = 1_798_880_421.0;
 

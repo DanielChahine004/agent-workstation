@@ -291,6 +291,7 @@ pub static REPOINT: Spec = Spec {
     optional_pos: 0,
     remainder: false,
 };
+pub static WATCH: Spec = Spec { cmd: "watch", opts: &[HELP], pos: &[], optional_pos: 0, remainder: false };
 pub static TOP: Spec = Spec { cmd: "top", opts: &[HELP], pos: &[], optional_pos: 0, remainder: false };
 pub static JSON: Spec = Spec { cmd: "json", opts: &[HELP], pos: &[], optional_pos: 0, remainder: false };
 pub static PRUNE: Spec = Spec { cmd: "prune", opts: &[HELP], pos: &["days"], optional_pos: 1, remainder: false };
@@ -431,6 +432,7 @@ pub fn spec_of(cmd: &str) -> Option<&'static Spec> {
         "start" => &START,
         "repoint" => &REPOINT,
         "top" => &TOP,
+        "watch" => &WATCH,
         "json" => &JSON,
         "prune" => &PRUNE,
         "auto-held" => &AUTO_HELD,
@@ -462,7 +464,7 @@ pub const NOT_BUILT: &[&str] = &["connector", "upstream", "approval", "workflows
 /// The names the top-level usage lists.
 pub const CHOICES: &[&str] = &[
     "run", "_exec", "ls", "list", "top", "start", "hold-ok", "needs-ok", "auto-held", "repoint", "again", "reattach", "show", "stop", "pause", "resume", "mem", "wait", "logs", "json", "du", "serve",
-    "use", "update", "version", "mcp", "connector", "who", "upstream", "approval", "workflows", "plan", "page", "nudge", "memguard", "watchdog", "backup", "prune", "loop", "away", "agent", "tell", "testproof", "features", "perf-probe", "mem-log",
+    "use", "update", "version", "mcp", "connector", "who", "upstream", "approval", "workflows", "plan", "page", "nudge", "memguard", "watchdog", "backup", "prune", "loop", "away", "agent", "tell", "testproof", "features", "perf-probe", "mem-log", "watch",
 ];
 
 /// Whether the commands in [`NOT_BUILT`] are listed: only where `python_cli` is configured, since elsewhere they cannot run.
