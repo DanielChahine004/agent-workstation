@@ -168,6 +168,7 @@ A fallback (a substitute for a step that could not be done) is named on stderr. 
 | `mem_cap` | `JOBS_MEM_CAP` | 75 % of RAM | Memory all jobs together may use. |
 | `disk_floor` | `JOB_DISK_FLOOR` | `15G` | No job starts below this much free disk; `0` off. |
 | `disk_warn` | `JOB_DISK_WARN` | `55G` | One low-disk notice below this; `0` off. |
+| `disk_warn_note` | `JOB_DISK_WARN_NOTE` | `Nothing to tap here: freeing space is done from the PC.` | The last line of the low-disk notice: who acts and what you do, such as `Owner: NAME; options come by question.` |
 | `analytics_history` | `JOB_ANALYTICS_HISTORY` | `analytics/history.jsonl` of the state folder, if there | A history file another tool keeps writing. Once it is old, the Machine tab says when it was last written, under the drives. A file set here and missing is named in the dashboard's log. |
 | `analytics_history_stale_after` | `JOB_ANALYTICS_HISTORY_STALE_AFTER` | `26h` | How old the last write of `analytics_history` is before the line shows. |
 | `vpn_warn_before` | `JOB_VPN_WARN_BEFORE` | `30m` | Warning before the `[vpn] limit`. |
@@ -247,7 +248,7 @@ A cut-off question is neither listed nor answerable until the same `tool_use_id`
 
 A job is refused, and a waiting one is not started, while a disk it would fill has less than `disk_floor` free (`JOB_DISK_FLOOR`; default `15G`; `0` turns it off): the disk of the job's folder, of the state folder and, under WSL, the Windows drive holding the WSL disk file. `--force-disk` lets one job through and is noted on it. A `job run --on` job is not held to it (only its log is written here); the machine's own limit is `min_free_gb`.
 
-Under `disk_warn` free (`JOB_DISK_WARN`; default `55G`; `0` turns it off; must be above `disk_floor`) on the state folder's disk or the Windows drive holding the WSL disk file, the dashboard server raises one notice, which the push alerts send to the phone. It is raised again only after that disk has had more than the line plus 5 GB free, and it clears itself; nothing dismisses it.
+Under `disk_warn` free (`JOB_DISK_WARN`; default `55G`; `0` turns it off; must be above `disk_floor`) on the state folder's disk or the Windows drive holding the WSL disk file, the dashboard server raises one notice, which the push alerts send to the phone. While it stands, its figures are those of the latest reading, and its last line is `disk_warn_note`, or without one says that there is nothing to tap. It is raised again only after that disk has had more than the line plus 5 GB free, and it clears itself; nothing dismisses it.
 
 Named slots are for what only so many jobs may use at once, such as build folders: `job run --slot build` (repeatable) waits in the queue until one is free, first come first served, reserving no memory, and reads `waiting: build slot, used by ...`. The command gets `JOB_SLOT_BUILD` (0 up) and, with `paths`, `JOB_SLOT_BUILD_PATH`. A slot is free once its job has ended or is gone.
 ```

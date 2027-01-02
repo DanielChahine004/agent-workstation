@@ -1235,6 +1235,7 @@ a.signin { color: var(--accent); font-weight: 600; white-space: nowrap; }
 .vpnre-t { font-weight: 600; }
 .wrow .vpnre { justify-content: flex-start; }
 .wrow .wt { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 6px 0; }
+.wrow .wt.lines { white-space: pre-line; }
 .wrow .wa { flex: none; font-size: 0.78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .wrow .wdone { flex: none; min-width: 44px; min-height: 44px; margin: 0 -6px 0 0; padding: 0 8px; background: none; border: 0; font: inherit; font-size: 0.82rem; font-weight: 600; color: var(--accent); cursor: pointer; }
 .plwait { font-size: 0.72rem; font-weight: 600; padding: 1px 8px; border-radius: 999px; color: var(--queue); border: 1px solid var(--queue); background: color-mix(in srgb, var(--queue) 14%, transparent); white-space: nowrap; }
@@ -5992,7 +5993,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     const T = st.t, ok = (u) => /^https:\/\//.test(u || "");
     const html = waitModel(st).map((p) => `<article class="wproj"><h3 class="wph">${esc(p.label)}<span>${p.n}</span></h3>${p.ses.map((se) =>
       (se.name ? `<div class="wses"><span class="wsn">${esc(se.name)}</span>${ok(se.open_url) ? `<a class="aopen" href="${esc(se.open_url)}" target="_blank" rel="noopener" aria-label="Open ${esc(se.name)} in Claude" title="Open in Claude"><span class="aoi">${SPARK}<span class="aol">Open in Claude</span></span></a>` : ""}</div>` : "") +
-      se.rows.map((r) => `<div class="wrow"><span class="wt">${r.fixed ? esc(r.text) + signinA(r.url) + (r.id === "vpn:down" ? window.vpnReHtml(false) : "") : fileInline(r.md || r.text, { proj: r.pj })}</span><span class="wa">${esc(wAge(T - r.t))}</span>${r.fixed ? "" : `<button type="button" class="wdone" data-wdone="${esc(r.id)}">Done</button>`}</div>`).join("")).join("")}</article>`).join("");
+      se.rows.map((r) => `<div class="wrow"><span class="wt${r.id.startsWith("disk:") ? " lines" : ""}">${r.fixed ? esc(r.text) + signinA(r.url) + (r.id === "vpn:down" ? window.vpnReHtml(false) : "") : fileInline(r.md || r.text, { proj: r.pj })}</span><span class="wa">${esc(wAge(T - r.t))}</span>${r.fixed ? "" : `<button type="button" class="wdone" data-wdone="${esc(r.id)}">Done</button>`}</div>`).join("")).join("")}</article>`).join("");
     const g = waitGroups(st), n = waitCount(st), nb = g.approve.filter((r) => r.batch).length;
     const groups = wGroup("Answer", g.answer) + wGroup("Approve a plan", g.approve, nb >= 2 ? `<button type="button" class="wbatch" data-wbatch>Approve the ${nb} in-repo plans</button>` : "")
       + wGroup("Review", g.review) + wGroup("Reply or fetch", g.reply)
