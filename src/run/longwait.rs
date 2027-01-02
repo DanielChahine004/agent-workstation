@@ -1,0 +1,108 @@
+//! A job that has waited long to start. `job wait` returns for it once, and the job's runner tells the session that submitted
+//! it once, through the same request `job tell` writes: both ask [`long_wait`] and say [`LongWait::line`].
+
+use super::backfill::NO_ESTIMATE;
+use super::control::clock_start;
+use crate::cli::out::wait_notes;
+use crate::core::record::{lane_of, JobRecord, Lane};
+use crate::core::state::State;
+use crate::core::units::fmt_dur;
+use crate::core::when;
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// A wait is long once it is over this and over the job's own `--eta`, or over this with no estimate of its start.
+const LONG_WAIT: Duration = Duration::from_secs(15 * 60);
+/// Record key: when a `job wait` returned for this job's long wait.
+pub const REPORTED_KEY: &str = "long_wait_reported_at";
+/// Record key: when the runner queued the message about this job's long wait to its session.
+const TOLD_KEY: &str = "long_wait_told_at";
+
+/// A job that has waited long and has not started.
+pub struct LongWait {
+    waited_s: f64,
+    /// The state and the waiting notes, as `job ls` shows them.
+    reason: String,
+}
+
+impl LongWait {
+    /// What is said of job `j`; `wait_on`: how to wait on, with its commands quoted.
+    pub fn line(&self, j: &JobRecord, wait_on: &str) -> String {
+        let id = j.id();
+        // a job already submitted to a cluster machine has no other place to suggest
+        let elsewhere = if j.str("on").is_some_and(|m| !m.is_empty()) {
+            String::new()
+        } else {
+            format!("; or, if the job can run on a cluster machine, stop it (job stop {id}) and submit it again with job run --on MACHINE")
+        };
+        format!("{id} still waiting after {}, not started. Reason: {}. Ways out: wait on with {wait_on}{elsewhere}.", fmt_dur(Some(self.waited_s)), self.reason)
+    }
+}
+
+/// The long wait of a job that is starting, waiting or queued; None for any other job and for a wait that is not long yet.
+pub fn long_wait(j: &JobRecord, now: f64) -> Option<LongWait> {
+    if lane_of(j.state()) != Some(Lane::Queued) {
+        return None;
+    }
+    let waited_s = now - clock_start(j);
+    let least = LONG_WAIT.as_secs_f64();
+    if waited_s <= least {
+        return None;
+    }
+    let reason = format!("{} {}", j.state(), wait_notes(j, now)).trim_end().to_string();
+    // fallback: a job with no clear eta has the 15 minutes alone
+    let eta_s = j.str("eta").and_then(when::eta_seconds).unwrap_or(0.0);
+    (waited_s > eta_s || reason.contains(NO_ESTIMATE)).then_some(LongWait { waited_s, reason })
+}
+
+/// The runner's look-out while its job waits to start; dropping it ends the look-out.
+pub struct Watch {
+    stop: Option<Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Watch {
+    /// Look at job `id` every `every` until it starts, ends, or its session has been told.
+    pub fn start(state: State, id: String, every: Duration) -> Watch {
+        let (stop, stopped) = channel::<()>();
+        let thread = std::thread::spawn(move || {
+            while stopped.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
+                match look(&state, &id) {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(e) => {
+                        // fallback: a look that fails is logged, and the job goes on waiting
+                        crate::core::fallback::used("long-wait tell", format!("{id}: {e}"), "tried again later");
+                    }
+                }
+            }
+        });
+        Watch { stop: Some(stop), thread: Some(thread) }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.stop = None; // the thread sees the channel close
+        if let Some(Err(_)) = self.thread.take().map(JoinHandle::join) {
+            // fallback: the job runs on; the panic's own text is on stderr, in the job's log
+            crate::core::fallback::used("long-wait tell", "the look-out panicked".to_string(), "no message to the session");
+        }
+    }
+}
+
+/// One look. True: nothing is left to look for.
+fn look(state: &State, id: &str) -> crate::core::Result<bool> {
+    let rec = state.read_job(id)?;
+    // fallback: a record with no session has nobody to tell
+    let session = rec.str("session").unwrap_or("");
+    if session.is_empty() || rec.f64(TOLD_KEY).is_some() || matches!(lane_of(rec.state()), Some(Lane::Running)) {
+        return Ok(true);
+    }
+    let now = when::now();
+    let Some(long) = long_wait(&rec, now) else { return Ok(false) };
+    super::exec::queue_tell(state, &format!("wait-{id}.json"), id, session, &long.line(&rec, &format!("`job wait {id}`")), now)?;
+    state.update_job(id, |r| r.set(TOLD_KEY, now))?;
+    Ok(true)
+}

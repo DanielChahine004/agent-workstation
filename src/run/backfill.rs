@@ -93,6 +93,9 @@ struct Holder {
     end: std::result::Result<f64, String>,
 }
 
+/// In every waiting reason that gives no expected start; `longwait` looks for it.
+pub const NO_ESTIMATE: &str = "start cannot be estimated";
+
 /// The blocked head: its expected start and the jobs it waits on, or why that cannot be estimated.
 struct Head {
     id: String,
@@ -244,10 +247,10 @@ fn bar(w: &JobRecord, head: &Head, gpu_taken: bool, v: &View) -> Option<String> 
         }
         Err(why) => {
             if head.passed_since.is_some_and(|since| now - since > PASSING_MAX_S) {
-                return Some(format!("{why}, so {name}'s start cannot be estimated; it was first passed over {} min ago, so nothing passes it now", minutes(PASSING_MAX_S)));
+                return Some(format!("{why}, so {name}'s {NO_ESTIMATE}; it was first passed over {} min ago, so nothing passes it now", minutes(PASSING_MAX_S)));
             }
             if eta_of(w).is_none_or(|eta| eta > SHORT_PASS_ETA_S) {
-                return Some(format!("{why}, so {name}'s start cannot be estimated: only a job with an eta of {} min or less may pass", minutes(SHORT_PASS_ETA_S)));
+                return Some(format!("{why}, so {name}'s {NO_ESTIMATE}: only a job with an eta of {} min or less may pass", minutes(SHORT_PASS_ETA_S)));
             }
         }
     }
@@ -341,7 +344,7 @@ pub fn decide(me: &JobRecord, need: &(memcheck::Reservation, String), jobs: &[Jo
             let when = match start {
                 Ok((at, on)) if on.is_empty() => format!("expected to start {}", in_time(at - now)),
                 Ok((at, on)) => format!("expected to start {}, when {} {}", in_time(at - now), on.join(", "), if on.len() == 1 { "ends" } else { "end" }),
-                Err(why) => format!("start cannot be estimated: {why}{}", passes_of(me, now)),
+                Err(why) => format!("{NO_ESTIMATE}: {why}{}", passes_of(me, now)),
             };
             Verdict::Wait(format!("{line}; {when}"))
         }
