@@ -900,7 +900,8 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id
     if why.is_some() || rec.get(MEM_RESERVE_WHY_KEY).is_some() {
         state.update_job(id, |r| record_why(r, why.as_ref()))?;
     }
-    let mut waited = false;
+    // a wait already on the record is this job's own, begun before its runner moved to an updated binary: no second "queued"
+    let mut waited = rec.str("mem_wait").is_some() && !rec.contains(super::gpuauto::WAIT_KEY);
     let mut looks = 0u32;
     loop {
         if stopped() {
@@ -938,7 +939,12 @@ pub fn wait_for_memory(state: &State, be: &dyn Backend, probe: &dyn GpuProbe, id
             Verdict::Wait(why) => why,
         };
         if !waited {
-            state.update_job(id, |r| r.set("state", "waiting"))?;
+            state.update_job(id, |r| {
+                r.set("state", "waiting");
+                // a job that waits holds no claim (one queued for the GPU that checks again had one)
+                r.remove("mem_admitted");
+                r.remove("mem_claim");
+            })?;
             waited = true;
         }
         set_wait(state, id, Some(&why))?;

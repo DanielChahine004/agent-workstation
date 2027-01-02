@@ -8,6 +8,7 @@ use super::lockout;
 use crate::cli::text::{on_view, Ending, Expect, PASSED_UNEXPECTEDLY, facts};
 use crate::core::exit_cause::{self, classify, ExitCause, Facts, Manager};
 use super::backend::{Backend, OomSnapshot};
+use super::handover::{self, Handover};
 use super::gpu::{wait_for_gpu, GpuProbe, NvidiaSmi, Turn};
 use super::gpuidle;
 use super::on;
@@ -131,6 +132,9 @@ impl Stop {
 /// Install SIGTERM and SIGINT handlers before anything else, so an early `job stop` is still recorded as `stopped`.
 pub fn install_signals() -> Result<Arc<Stop>> {
     let stop = Arc::new(Stop::default());
+    // held while the watching thread starts, so that it never takes them: at a handover the main thread holds them again and
+    // a stop stays pending for the successor, whose mask this call then opens
+    handover::hold_stop_signals(true)?;
     let mut sigs = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT])
         .map_err(|e| Error::Other(format!("cannot install signal handlers: {e}")))?;
     let s = stop.clone();
@@ -139,6 +143,7 @@ pub fn install_signals() -> Result<Arc<Stop>> {
             s.request();
         }
     });
+    handover::hold_stop_signals(false)?;
     Ok(stop)
 }
 
@@ -149,6 +154,8 @@ pub struct Ctx<'a> {
     pub probe: &'a dyn GpuProbe,
     pub timing: Timing,
     pub home: &'a Path,
+    /// The watch of the installed binary; None: the runner stays on the one it runs (the in-process tests).
+    pub handover: Option<&'a Handover>,
 }
 
 /// Entry point of `job _exec ID`. Exit 0 when the end was recorded (whatever the command's exit); 1 when the runner itself
@@ -196,12 +203,16 @@ fn setup_and_run(cfg: &Config, state: &State, id: &str, stop: &Stop) -> Result<(
     let (be, probe): (Box<dyn Backend>, Box<dyn GpuProbe>) = match runner_kind()? {
         Kind::Posix => {
             // The runner leads its own session (a launcher's `sh` is gone) and, on Linux, adopts the command's orphans.
-            rustix::process::setsid().map_err(|e| Error::Other(format!("cannot start a session for the runner: {e}")))?;
+            // a runner that moved to an updated binary leads it already, and a session leader may not start another
+            let me = rustix::process::getpid();
+            if rustix::process::getsid(None).map_err(|e| Error::Other(format!("cannot read the runner's session: {e}")))? != me {
+                rustix::process::setsid().map_err(|e| Error::Other(format!("cannot start a session for the runner: {e}")))?;
+            }
             #[cfg(target_os = "linux")]
             rustix::process::set_child_subreaper(Some(rustix::process::getpid())).map_err(|e| Error::Other(format!("cannot become a child subreaper: {e}")))?;
             // fallback: a record with no unit prefix is Python's, whose prefix is `job-`
             let prefix = rec.str(UNIT_PREFIX_KEY).unwrap_or(super::backend::DEFAULT_UNIT_PREFIX).to_string();
-            let mut be = Posix::new(cfg.clone(), cfg_path, exe, &prefix);
+            let mut be = Posix::new(cfg.clone(), cfg_path, exe.clone(), &prefix);
             if let Some(m) = env_opt(MEMORY_MAX_ENV)? {
                 be = be.with_memory_max(&m);
             }
@@ -218,11 +229,12 @@ fn setup_and_run(cfg: &Config, state: &State, id: &str, stop: &Stop) -> Result<(
                 .and_then(|n| n.strip_suffix(&format!("{id}.service")))
                 .ok_or_else(|| Error::Other(format!("not running in a unit named <prefix>{id}.service (cgroup {cg})")))?
                 .to_string();
-            (Box::new(Systemd::new(cfg.clone(), cfg_path, exe, &prefix, &jobs_slice)), Box::new(NvidiaSmi::new(cfg, &jobs_slice)))
+            (Box::new(Systemd::new(cfg.clone(), cfg_path, exe.clone(), &prefix, &jobs_slice)), Box::new(NvidiaSmi::new(cfg, &jobs_slice)))
         }
     };
     let home = std::env::var("HOME").map(std::path::PathBuf::from).map_err(|_| Error::Config("HOME is not set".into()))?;
-    let ctx = Ctx { state, cfg, be: &*be, probe: &*probe, timing: Timing::default(), home: &home };
+    let handover = Handover::new(exe);
+    let ctx = Ctx { state, cfg, be: &*be, probe: &*probe, timing: Timing::default(), home: &home, handover: Some(&handover) };
     run(&ctx, id, stop)
 }
 
@@ -519,12 +531,20 @@ fn hidden_at_start(ctx: &Ctx, id: &str) -> Result<Vec<String>> {
     Ok(if posix { vec![] } else { found.folders })
 }
 
+/// Asked at the top of every turn of a wait: was a stop requested? Before that, a replaced binary takes the runner over.
+fn stop_asked(ctx: &Ctx, id: &str, stop: &Stop) -> bool {
+    if let Some(h) = ctx.handover {
+        h.look(ctx.state, id, &|| stop.is_set());
+    }
+    stop.is_set()
+}
+
 /// Wait while a disk this job would fill is under the floor, saying which on the record (`disk_wait`). False: stopped meanwhile.
 fn wait_for_disk(ctx: &Ctx, id: &str, rec: &JobRecord, stop: &Stop) -> Result<bool> {
     let mut waited = false;
     let go = loop {
         let Some(low) = diskfloor::low_for(ctx.cfg, rec)? else { break true };
-        if stop.is_set() {
+        if stop_asked(ctx, id, stop) {
             break false;
         }
         mark_disk_wait(ctx, id, &low)?;
@@ -621,7 +641,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         // --after: wait until every dependency is done; give up if one of them did not succeed.
         state.update_job(id, |r| r.set("state", "waiting"))?;
         loop {
-            if stop.is_set() {
+            if stop_asked(ctx, id, stop) {
                 let note = stop_note(state, id, &format!("while waiting for {}", after.join(", ")))?;
                 state.update_job(id, |r| {
                     r.set("state", "stopped");
@@ -686,7 +706,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             for k in ["started", "queued_at", "cgroup", "unit_pid", "gpu_wait", "launched", "note", diskio::WRITTEN_KEY, diskio::READ_KEY, diskio::SOURCE_KEY, diskio::MISSES_KEY, diskio::UNMEASURED_KEY] {
                 r.set(k, Value::Null);
             }
-            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", slots::HELD_KEY, slots::WAIT_KEY, slots::QUEUED_KEY, notmoved::KEY] {
+            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", slots::HELD_KEY, slots::WAIT_KEY, slots::QUEUED_KEY, notmoved::KEY, handover::COUNT_KEY, handover::FAILED_KEY] {
                 r.remove(k);
             }
         })?;
@@ -712,7 +732,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
                 crate::core::fallback::used("not-moved reason", format!("{id}: {e}"), "no reason recorded this time");
             }
         }
-        stop.is_set()
+        stop_asked(ctx, id, stop)
     };
     // the disk floor before the waits, and again after them: a job under it takes no memory claim and no GPU
     let (stated, reserved, gpu_lock, claims) = loop {
@@ -737,7 +757,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             if let Some(name) = asked.iter().find(|n| !ctx.cfg.slots.contains_key(n)) {
                 return back_to_held(slots::unknown(name.as_str(), &ctx.cfg.slots));
             }
-            match slots::wait_for_slots(state, ctx.be, id, &ctx.cfg.slots, &|| stop.is_set(), ctx.timing.gpu_poll)? {
+            match slots::wait_for_slots(state, ctx.be, id, &ctx.cfg.slots, &|| stop_asked(ctx, id, stop), ctx.timing.gpu_poll)? {
                 Some(c) => claims = c,
                 None => {
                     let note = stop_note(state, id, "while waiting for a slot")?;
@@ -786,7 +806,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         let mut gpu_lock: Option<FileLock> = None;
         // the machine's own queue, not the PC's GPU one
         if let Some(on_name) = &on_name {
-            if !on::queue_wait(state, ctx.be, id, &rec, &|| stop.is_set(), ctx.timing.gpu_poll)? {
+            if !on::queue_wait(state, ctx.be, id, &rec, &|| stop_asked(ctx, id, stop), ctx.timing.gpu_poll)? {
                 let note = stop_note(state, id, &format!("while waiting for {on_name}"))?;
                 state.update_job(id, |r| {
                     r.set("state", "stopped");
@@ -1376,7 +1396,7 @@ mod tests {
 
     impl Fx {
         fn ctx(&self) -> Ctx<'_> {
-            Ctx { state: &self.state, cfg: &self.cfg, be: &self.fake, probe: &self.probe, timing: fast(), home: &self.home }
+            Ctx { state: &self.state, cfg: &self.cfg, be: &self.fake, probe: &self.probe, timing: fast(), home: &self.home, handover: None }
         }
 
         fn submit(&self, id: &str, cmd: &str, extra: serde_json::Value) {

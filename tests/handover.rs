@@ -139,7 +139,7 @@ fn three_waiters_move_to_the_new_binary_once_and_start_in_the_order_they_were_su
     for (id, pid) in ids.iter().zip(pids) {
         let r = f.rec(id);
         assert_eq!((r["handovers"].as_u64(), f.pid(id), r["state"].as_str()), (Some(1), pid, Some("waiting")), "{r}");
-        assert_eq!(f.log(id).matches("moved to the updated job binary").count(), 1, "{}", f.log(id));
+        assert_eq!(f.log(id).matches("moving to the updated job binary").count(), 1, "{}", f.log(id));
     }
     f.release();
     for id in &ids {
