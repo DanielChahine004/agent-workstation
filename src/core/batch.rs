@@ -82,6 +82,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_plan_with_a_destructive_command_is_approved_on_its_own() {
+        for plan in ["git push -f", "push -f origin main", "git push -fu origin x", "rm -rf runs", "git branch -D old", "git branch -d old", "git clean -fd"] {
+            let step = serde_json::json!({"state": "planned", "in_repo": true, "plan": plan});
+            assert!(why_not(step.as_object().expect("an object")).is_some(), "{plan}");
+        }
+    }
+
+    #[test]
     fn a_plan_that_forces_or_drops_is_approved_on_its_own() {
         for plan in ["time both", "force a rerun", "drop the slow kernel"] {
             let step = serde_json::json!({"state": "planned", "in_repo": true, "plan": plan});

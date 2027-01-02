@@ -1511,6 +1511,7 @@ fn job_help_lists_away() {
 fn the_fixed_words_park_what_goes_out_and_let_the_work_pass() {
     let park = [
         "Ship it to Dr X?", "Put it on the shared project?", "File an issue on Geant4?", "Run gh pr create?", "Run rm runs/old/*.root now?", "Run git branch -D old?",
+        "git push -f", "push -f origin main", "git push -fu origin x", "rm -rf runs", "git branch -D old", "git branch -d old", "git clean -fd",
         "Run git checkout -- . first?", "Forward the PDF?", "Share with collaborators?", "Notify the authors?", "Put the paper on arXiv?", "Resubmit it?", "Repost it?",
         "Respond to the reviewer?", "Get rid of the old data?", "Land the branch on master?",
         "scp the file over?", "rsync the folder across?", "cp the fit to Alex's folder?", "Copy it to the shared folder?", "Announce the result?", "cc Alex on it?",
