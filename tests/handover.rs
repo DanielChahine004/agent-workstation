@@ -228,12 +228,12 @@ fn a_systemd_units_runner_moves_too_and_its_job_runs() {
 }
 
 /// The waiter stays, says why once, and its job runs when there is room.
-fn assert_goes_on_with_the_old_binary(name: &str, new_binary: &str, cause: &str) {
+fn assert_goes_on_with_the_old_binary(name: &str, new_binary: impl Fn(&Fx) -> String, cause: &str) {
     let f = Fx::new(name);
     f.holder();
     let id = f.waiter("kept");
     let old = f.installed_inode();
-    f.deploy(new_binary);
+    f.deploy(new_binary(&f));
     f.until("the failure to be recorded", || f.rec(&id)["handover_failed"].is_object());
     std::thread::sleep(TWO_LOOKS);
     let (r, log) = (f.rec(&id), f.log(&id));
@@ -248,13 +248,18 @@ fn assert_goes_on_with_the_old_binary(name: &str, new_binary: &str, cause: &str)
 
 #[test]
 fn a_new_binary_that_cannot_take_over_leaves_the_waiter_waiting_with_the_cause_in_its_log() {
-    assert_goes_on_with_the_old_binary("refused", "#!/bin/sh\necho broken on purpose >&2\nexit 1\n", "broken on purpose");
+    assert_goes_on_with_the_old_binary("refused", |_| "#!/bin/sh\necho broken on purpose >&2\nexit 1\n".into(), "broken on purpose");
 }
 
 #[test]
 fn a_failed_exec_leaves_the_waiter_waiting_with_the_cause_in_its_log() {
-    // it answers that it can take over, then stops being executable: the exec itself fails
-    assert_goes_on_with_the_old_binary("noexec", "#!/bin/sh\nchmod a-x \"$0\"\necho 1\n", "Permission denied");
+    // it answers that it can take over and takes its interpreter away: the file is the one asked, and the exec itself fails
+    let script = |f: &Fx| {
+        let interpreter = f.dir.join("interpreter");
+        std::os::unix::fs::symlink("/bin/sh", &interpreter).unwrap();
+        format!("#!{i}\nrm '{i}'\necho 1\n", i = interpreter.display())
+    };
+    assert_goes_on_with_the_old_binary("noexec", script, "No such file or directory");
 }
 
 /// A GPU job past the memory check keeps its runner: checking memory again could take it out of the GPU line.
@@ -300,15 +305,20 @@ fn a_stop_sent_between_the_check_and_the_exec_stops_the_job() {
     let f = Fx::new("window");
     f.holder();
     let id = f.waiter("never");
+    stop_between_check_and_exec(&f, &id);
+}
+
+/// Deploys this `job`, holds the waiter `id` between its check and its exec, stops it there and lets it go on.
+fn stop_between_check_and_exec(f: &Fx, id: &str) {
     let log = f.dir.join("state/logs").join(format!("{id}.log"));
     let (aside, fifo) = (log.with_extension("aside"), log.with_extension("fifo"));
     std::fs::rename(&log, &aside).unwrap();
     let c = std::ffi::CString::new(log.to_str().unwrap()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo: {}", std::io::Error::last_os_error());
     f.deploy_job();
-    f.until("the move to be under way", || f.rec(&id)["handovers"] == 1);
+    f.until("the move to be under way", || f.rec(id)["handovers"] == 1);
     std::thread::sleep(Duration::from_millis(500));
-    let mut stop = f.command(common::job_path(), &["stop", &id]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    let mut stop = f.command(common::job_path(), &["stop", id]).stdout(std::process::Stdio::null()).spawn().unwrap();
     std::thread::sleep(Duration::from_secs(2));
     std::fs::rename(&log, &fifo).unwrap();
     std::fs::rename(&aside, &log).unwrap();
@@ -316,7 +326,7 @@ fn a_stop_sent_between_the_check_and_the_exec_stops_the_job() {
     let line = std::fs::read_to_string(&fifo).unwrap();
     assert!(line.contains("moving to the updated job binary"), "{line}");
     assert!(stop.wait().unwrap().success());
-    f.ends_as(&id, "stopped");
+    f.ends_as(id, "stopped");
     assert_eq!(f.order(), "", "the command never started");
 }
 
@@ -449,4 +459,140 @@ fn twenty_waiters_move_once_each_and_start_once_each_in_order() {
     for id in &ids {
         assert_eq!((f.rec(id)["handovers"].as_u64(), f.log(id).matches("moving to the updated").count()), (Some(1), 1), "{}", f.log(id));
     }
+}
+
+/// A stand-in whose question hangs; it notes in `asked` that it was asked.
+fn hanging(asked: &std::path::Path) -> String {
+    format!("#!/bin/sh\n: > '{}'\nexec sleep 60\n", asked.display())
+}
+
+/// A rollback renamed in while the new file is asked must not be run unasked.
+#[test]
+fn a_file_renamed_in_while_the_new_one_is_asked_is_not_run_unasked() {
+    let f = Fx::new("swapped");
+    f.holder();
+    let id = f.waiter("kept");
+    let old = f.installed_inode();
+    let (older, asked) = (f.dir.join("install/older"), f.dir.join("older_ran"));
+    write_exe(&older, format!("#!/bin/sh\necho \"$1\" >> '{}'\nexit 1\n", asked.display()), 0o755).unwrap();
+    f.deploy(format!("#!/bin/sh\nmv '{}' \"$0\"\necho 1\n", older.display()));
+    f.until("the older build to be asked and refused", || f.rec(&id)["handover_failed"].is_object());
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "_handover\n");
+    assert_eq!((f.runs_inode(&id), f.rec(&id)["handovers"].as_u64()), (old, None), "{}", f.log(&id));
+    f.release();
+    f.ends_as(&id, "done");
+}
+
+/// `job use` and the automatic update rename a new link over the install path. The runner of a kept version follows that
+/// link; one started from elsewhere (a build under work) keeps to its own file.
+#[test]
+fn a_runner_of_a_job_use_install_follows_the_switched_link() {
+    let mut f = Fx::new("jobuse");
+    let versions = f.dir.join("versions");
+    let job = std::fs::read(common::job_path()).unwrap();
+    for v in ["v1", "v2"] {
+        std::fs::create_dir_all(versions.join(v)).unwrap();
+        write_exe(&versions.join(v).join("job"), &job, 0o755).unwrap();
+    }
+    std::fs::remove_file(&f.installed).unwrap();
+    std::os::unix::fs::symlink(versions.join("v1/job"), &f.installed).unwrap();
+    std::fs::write(f.dir.join("install.json"), serde_json::json!({"kind": "posix", "exe": f.installed, "pids": [], "units": []}).to_string()).unwrap();
+    f.env.push(("JOB_VERSIONS_DIR", versions.display().to_string()));
+    f.holder();
+    let id = f.waiter("switched");
+    let dev = f.dir.join("dev/job");
+    std::fs::create_dir_all(dev.parent().unwrap()).unwrap();
+    write_exe(&dev, &job, 0o755).unwrap();
+    let o = f.command(dev.to_str().unwrap(), &["run", "--why", "handover test", "--step", "none", "--eta", "1m", "--queue", "--project", "handover", "--mem", "800M", "--", "true"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let other = String::from_utf8_lossy(&o.stdout).split_whitespace().next().unwrap().to_string();
+    f.until("the other to wait", || f.rec(&other)["mem_wait"].is_string());
+    let link = f.installed.with_file_name(".job-link");
+    std::os::unix::fs::symlink(versions.join("v2/job"), &link).unwrap();
+    std::fs::rename(link, &f.installed).unwrap();
+    let new = f.installed_inode();
+    f.until("the waiter to move", || f.runs_inode(&id) == new);
+    std::thread::sleep(TWO_LOOKS);
+    assert_eq!(f.runs_inode(&other), std::fs::metadata(&dev).unwrap().ino());
+    f.release();
+    f.ends_as(&id, "done");
+}
+
+/// A question that hung leaves the threads that read its answer: none of them may take a stop sent to the runner.
+#[test]
+fn a_stop_is_not_taken_by_a_thread_a_hung_question_left_behind() {
+    let f = Fx::new("reader");
+    f.holder();
+    let id = f.waiter("never");
+    // the sleeper leaves the probe's process group and holds its output open, so the readers live on
+    f.deploy("#!/bin/sh\nsetsid sleep 60 &\nexit 0\n");
+    f.until("the question to be given up", || f.rec(&id)["handover_failed"].is_object());
+    stop_between_check_and_exec(&f, &id);
+}
+
+#[test]
+fn a_question_with_no_answer_is_given_up_after_10_s() {
+    let f = Fx::new("cap");
+    f.holder();
+    let id = f.waiter("kept");
+    let asked = f.dir.join("asked");
+    f.deploy(hanging(&asked));
+    f.until("the question", || asked.exists());
+    f.until_within(Duration::from_secs(20), "it to be given up", || f.rec(&id)["handover_failed"].is_object());
+    f.release();
+    f.ends_as(&id, "done");
+}
+
+#[test]
+fn a_stop_while_the_new_binary_does_not_answer_ends_the_job_at_once() {
+    let f = Fx::new("hung");
+    f.holder();
+    let id = f.waiter("never");
+    let asked = f.dir.join("asked");
+    f.deploy(hanging(&asked));
+    f.until("the question", || asked.exists());
+    let t = Instant::now();
+    let mut stop = f.command(common::job_path(), &["stop", &id]).stdout(std::process::Stdio::null()).spawn().unwrap();
+    f.ends_as(&id, "stopped");
+    assert!(t.elapsed() < Duration::from_secs(8), "the stop took {:?}", t.elapsed());
+    assert!(stop.wait().unwrap().success());
+    assert!(f.rec(&id)["handover_failed"].is_null(), "{}", f.rec(&id));
+}
+
+#[test]
+fn a_pause_while_the_new_binary_is_asked_is_no_failed_try() {
+    let f = Fx::new("paused");
+    f.holder();
+    let id = f.waiter("paused");
+    let asked = f.dir.join("asked");
+    let real = f.dir.join("install/job.real");
+    write_exe(&real, std::fs::read(common::job_path()).unwrap(), 0o755).unwrap();
+    // hangs the first time, is this `job` afterwards
+    f.deploy(format!("#!/bin/sh\nif [ ! -e '{m}' ]; then : > '{m}'; exec sleep 60; fi\nexec '{r}' \"$@\"\n", m = asked.display(), r = real.display()));
+    f.until("the question", || asked.exists());
+    f.job(&["pause", &id]);
+    std::thread::sleep(Duration::from_secs(32));
+    f.job(&["resume", &id]);
+    let new = std::fs::metadata(&real).unwrap().ino();
+    f.until("the next try", || f.runs_inode(&id) == new);
+    assert!(f.rec(&id)["handover_failed"].is_null(), "{}", f.rec(&id));
+    f.release();
+    f.ends_as(&id, "done");
+}
+
+/// A file system hands a freed inode number to the next file, so a file is more than its device and inode.
+#[test]
+fn a_good_build_in_the_inode_of_a_refused_file_is_asked() {
+    let f = Fx::new("inode");
+    f.holder();
+    let id = f.waiter("later");
+    f.deploy("#!/bin/sh\necho broken on purpose >&2\nexit 1\n");
+    f.until("the refusal", || f.rec(&id)["handover_failed"].is_object());
+    let refused = f.installed_inode();
+    // written in place: the same device and inode
+    write_exe(&f.installed, std::fs::read(common::job_path()).unwrap(), 0o755).unwrap();
+    assert_eq!(f.installed_inode(), refused);
+    f.until("the waiter to move", || f.runs_inode(&id) == refused);
+    f.release();
+    f.ends_as(&id, "done");
 }
