@@ -1772,6 +1772,7 @@ mod tests {
             std::fs::write(base.join("run.py"), "old\n").unwrap();
             std::fs::write(base.join("built.so"), "compiled\n").unwrap();
             std::fs::write(base.join(".job_commit"), format!("{}\n", self.pushed)).unwrap();
+            std::fs::write(base.join(".job_files"), "pixi.lock\npixi.toml\nrun.py\n").unwrap();
             let shared = self.dir.join("shared_env");
             std::fs::create_dir_all(&shared).unwrap();
             std::os::unix::fs::symlink(&shared, base.join(".pixi")).unwrap();
@@ -1878,6 +1879,76 @@ mod tests {
         assert_eq!((again.code, again.env), (p.code, p.env), "a second run reuses both folders");
         let left: Vec<_> = std::fs::read_dir(f.home.join("w")).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n.to_str().unwrap().starts_with('.')).collect();
         assert!(left.is_empty(), "no temporary folder is left: {left:?}");
+    }
+
+    // Seen 2 Jan 2027: one branch's test files ran in every later gate of branches that do not hold them.
+    // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_the_new_commit_no_longer_holds_is_not_carried_into_its_code_folder() {
+        let f = fx("on_stale");
+        std::fs::create_dir_all(f.repo.join("sub/deep")).unwrap();
+        std::fs::write(f.repo.join("a.txt"), "a\n").unwrap();
+        std::fs::write(f.repo.join("sub/deep/gone é x.txt"), "gone\n").unwrap();
+        let a = f.commit("kept.txt", "kept\n");
+        sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
+        let old = PathBuf::from(f.prepared(&a).unwrap().code);
+        std::fs::write(old.join("data.bin"), "untracked\n").unwrap();
+        std::fs::remove_file(f.repo.join("a.txt")).unwrap();
+        std::fs::remove_dir_all(f.repo.join("sub")).unwrap();
+        let b = f.commit("b.txt", "b\n");
+        sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
+        let p = f.prepared(&b).unwrap();
+        let new = PathBuf::from(&p.code);
+        for (file, text) in [("b.txt", "b\n"), ("kept.txt", "kept\n"), ("run.py", "print(1)\n"), ("data.bin", "untracked\n")] {
+            assert_eq!(std::fs::read_to_string(new.join(file)).unwrap(), text, "{file}");
+        }
+        assert!(!new.join("a.txt").exists() && !new.join("sub").exists(), "files of the base's commit that the new one does not hold are gone, with the folders they leave empty");
+        assert!(old.join("a.txt").exists() && old.join("sub/deep/gone é x.txt").exists(), "the base is only read");
+        assert!(p.note.contains(&format!("made from {} and commit", old.display())), "{}", p.note);
+    }
+
+    // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_code_folder_without_a_file_list_is_no_base_and_its_reuse_is_warned_of() {
+        let f = fx("on_unlisted");
+        let base = f.base();
+        let list = base.join(".job_files");
+        if list.exists() {
+            std::fs::remove_file(list).unwrap();
+        }
+        let p = f.prepared(&f.pushed).unwrap();
+        let d = PathBuf::from(&p.code);
+        assert!(!d.join("built.so").exists() && d.join("run.py").exists(), "nothing is copied from a folder whose tracked files are unknown");
+        assert!(p.note.contains(&format!("alone: no earlier code folder of this repo has a list of its commit's files (.job_files; newest: {})", base.display())), "{}", p.note);
+        assert!(!f.prepared(&f.pushed).unwrap().note.contains("may hold files of other commits"), "a folder with its list is reused without a warning");
+        std::fs::remove_file(d.join(".job_files")).unwrap();
+        let again = f.prepared(&f.pushed).unwrap();
+        assert!(again.note.contains(&format!("{} has no .job_files: it was made before the list was kept and may hold files of other commits", d.display())), "{}", again.note);
+    }
+
+    // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_to_remove_behind_a_link_out_of_the_code_folder_is_refused_and_left() {
+        let f = fx("on_link");
+        std::fs::create_dir_all(f.repo.join("sub")).unwrap();
+        std::fs::write(f.repo.join("sub/x.txt"), "x\n").unwrap();
+        let a = f.commit("kept.txt", "kept\n");
+        sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
+        let old = PathBuf::from(f.prepared(&a).unwrap().code);
+        let outside = f.dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("x.txt"), "precious\n").unwrap();
+        std::fs::remove_dir_all(old.join("sub")).unwrap();
+        std::os::unix::fs::symlink(&outside, old.join("sub")).unwrap();
+        std::fs::remove_dir_all(f.repo.join("sub")).unwrap();
+        let b = f.commit("b.txt", "b\n");
+        sh(&f.repo, "git", &["push", "-q", "origin", "main"]);
+        let e = text(f.prepared(&b));
+        assert!(e.contains("sub/x.txt") && e.contains("link out of the code folder"), "{e}");
+        assert_eq!(std::fs::read_to_string(outside.join("x.txt")).unwrap(), "precious\n");
     }
 
     // Linux only: runs the probe script of a cluster machine (Linux) and uses /dev/shm
