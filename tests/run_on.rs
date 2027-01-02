@@ -1730,7 +1730,7 @@ impl Fx {
         std::fs::read_to_string(self.remote.join(f)).unwrap_or_default()
     }
 
-    /// Run `true` on node1 to its end; the job's id. Panics when the job did not succeed.
+    /// Run `cmd` on node1 to its end; the job's id. Panics when the job did not succeed.
     fn ok_on(&mut self, extra: &[&str], cmd: &str) -> String {
         let mut a = vec!["--on", "node1", "--wait", "--retry"];
         a.extend_from_slice(extra);

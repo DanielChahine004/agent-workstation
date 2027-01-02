@@ -11,6 +11,7 @@ use crate::core::when::{self, eta_seconds};
 use crate::run::backend::stamp;
 use crate::run::commit::CodeState;
 use crate::run::diskfloor;
+use crate::run::externals;
 use crate::run::env::{ensure_pyhook, job_path, make_env, scrub_env};
 use crate::run::lockout;
 use crate::run::memlog;
@@ -589,8 +590,8 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     let (hold, gpu) = (p.flag("hold"), p.flag("gpu"));
     let on_name = p.val("on").filter(|o| !o.is_empty()).map(String::from);
-    if on_name.is_none() && (p.val("code").is_some() || p.val("fetch_to").is_some() || p.flag("share") || p.val("gpu_mem").is_some()) {
-        return die("job run: --code, --fetch-to, --share and --gpu-mem only go with --on MACHINE");
+    if on_name.is_none() && (p.val("code").is_some() || p.val("fetch_to").is_some() || p.flag("share") || p.val("gpu_mem").is_some() || !p.all("external").is_empty()) {
+        return die("job run: --code, --fetch-to, --share, --gpu-mem and --external only go with --on MACHINE");
     }
     if on_name.is_some() && p.flag("here") {
         return die("job run: --here and --on contradict: one keeps the job on this PC, the other runs it on a machine");
@@ -732,7 +733,8 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         let commit = on::resolve_code(&cwd, p.val("code").filter(|c| !c.is_empty()))?;
         on::check_words(&cwd, &commit, &words)?;
         let program = progcheck::remote_program(&words);
-        let on::Prepared { code: code_dir, env: env_dir, threads: m_threads, note } = on::prepare_code(&["ssh"], &m, &cwd, &commit, &words, program.as_ref())?;
+        let flags = externals::parse_flags(&p.all("external"), &current_dir()?)?;
+        let on::Prepared { code: code_dir, env: env_dir, threads: m_threads, note, externals } = on::prepare_code(&["ssh"], &m, &cwd, &commit, &words, program.as_ref(), &flags)?;
         eprintln!("job run --on: {note}");
         // the machine's threads, not the PC's: half of them unless --threads or the machine's max_threads says
         let asked = p.int("threads").filter(|t| *t != 0).map(u32::try_from).transpose().map_err(|e| Fail::from(crate::core::Error::Other(format!("job run: --threads: {e}"))))?;
@@ -753,11 +755,14 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
             ("fetch_to", fetch_to),
             ("run_cmd", json!(cmd)),
         ];
+        if !externals.is_empty() {
+            on_rec.push(("externals", Value::Array(externals.iter().map(externals::External::record).collect())));
+        }
         if gpu {
             // the machine's GPU, not the PC's: the record's `gpu` (the PC's GPU queue) stays false
             on_rec.push(("on_gpu", json!(true)));
         }
-        cmd = on::remote_command(&m, &code_dir, &project, threads as u32, &words, 5, &on::Asks { env: Some(&env_dir), commit: Some(&commit), pick, disk, score: p.flag("score"), alive: ctx.cfg.ssh_alive });
+        cmd = on::remote_command(&m, &code_dir, &project, threads as u32, &words, 5, &on::Asks { env: Some(&env_dir), commit: Some(&commit), externals: &externals, pick, disk, score: p.flag("score"), alive: ctx.cfg.ssh_alive });
     }
     let mut after: Vec<String> = Vec::new();
     for key in p.all("after") {

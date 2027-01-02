@@ -16,6 +16,7 @@ pub(crate) mod fake;
 #[cfg(test)]
 mod memadmit_tests;
 pub mod exec;
+pub mod externals;
 pub mod gpu;
 pub mod gpuauto;
 pub mod gpuidle;

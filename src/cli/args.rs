@@ -213,6 +213,7 @@ pub static RUN: Spec = Spec {
         o(&["--code"], "code", Kind::Value),
         o(&["--fetch"], "fetch", Kind::Append),
         o(&["--fetch-to"], "fetch_to", Kind::Value),
+        o(&["--external"], "external", Kind::Append),
         o(&["--share"], "share", Kind::Flag),
         o(&["--slot"], "slot", Kind::Append),
         o(&["--eta"], "eta", Kind::Value),
