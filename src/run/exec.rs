@@ -8,7 +8,7 @@ use super::lockout;
 use crate::cli::text::{on_view, Ending, Expect, PASSED_UNEXPECTEDLY, facts};
 use crate::core::exit_cause::{self, classify, ExitCause, Facts, Manager};
 use super::backend::{Backend, OomSnapshot};
-use super::handover::{self, Handover};
+use super::handover::{self, Handover, HeldStopSignals};
 use super::gpu::{wait_for_gpu, GpuProbe, NvidiaSmi, Turn};
 use super::gpuidle;
 use super::on;
@@ -87,13 +87,15 @@ impl Default for Timing {
 #[derive(Debug, Default)]
 pub struct Stop {
     flag: AtomicBool,
+    /// Raised by the signal handler itself, before the watching thread has run.
+    signalled: Arc<AtomicBool>,
     at: Mutex<Option<Instant>>,
     child_pgid: AtomicI32,
 }
 
 impl Stop {
     pub fn is_set(&self) -> bool {
-        self.flag.load(Ordering::SeqCst)
+        self.flag.load(Ordering::SeqCst) || self.signalled.load(Ordering::SeqCst)
     }
 
     /// The process group a stop signals from now on (a group leader's pid).
@@ -134,7 +136,10 @@ pub fn install_signals() -> Result<Arc<Stop>> {
     let stop = Arc::new(Stop::default());
     // held while the watching thread starts, so that it never takes them: at a handover the main thread holds them again and
     // a stop stays pending for the successor, whose mask this call then opens
-    handover::hold_stop_signals(true)?;
+    let held = HeldStopSignals::hold()?;
+    for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
+        signal_hook::flag::register(sig, stop.signalled.clone()).map_err(|e| Error::Other(format!("cannot install signal handlers: {e}")))?;
+    }
     let mut sigs = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT])
         .map_err(|e| Error::Other(format!("cannot install signal handlers: {e}")))?;
     let s = stop.clone();
@@ -143,7 +148,7 @@ pub fn install_signals() -> Result<Arc<Stop>> {
             s.request();
         }
     });
-    handover::hold_stop_signals(false)?;
+    held.release()?;
     Ok(stop)
 }
 
@@ -233,7 +238,7 @@ fn setup_and_run(cfg: &Config, state: &State, id: &str, stop: &Stop) -> Result<(
         }
     };
     let home = std::env::var("HOME").map(std::path::PathBuf::from).map_err(|_| Error::Config("HOME is not set".into()))?;
-    let handover = Handover::new(exe);
+    let handover = Handover::new(exe, cfg.handover_retry);
     let ctx = Ctx { state, cfg, be: &*be, probe: &*probe, timing: Timing::default(), home: &home, handover: Some(&handover) };
     run(&ctx, id, stop)
 }
@@ -561,12 +566,15 @@ fn wait_for_disk(ctx: &Ctx, id: &str, rec: &JobRecord, stop: &Stop) -> Result<bo
 
 fn mark_disk_wait(ctx: &Ctx, id: &str, low: &diskfloor::Low) -> Result<()> {
     let why = low.why();
-    if ctx.state.read_job(id)?.str("disk_wait") != Some(why.as_str()) {
+    let rec = ctx.state.read_job(id)?;
+    if rec.str("disk_wait") != Some(why.as_str()) || rec.contains("mem_wait") {
         ctx.state.update_job(id, |r| {
             if r.state() != "paused" {
                 r.set("state", "waiting");
             }
             r.set("disk_wait", why.clone());
+            // a job that waits for disk space is no memory waiter: a runner that moved may arrive here as one
+            r.remove("mem_wait");
         })?;
     }
     Ok(())
@@ -706,7 +714,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             for k in ["started", "queued_at", "cgroup", "unit_pid", "gpu_wait", "launched", "note", diskio::WRITTEN_KEY, diskio::READ_KEY, diskio::SOURCE_KEY, diskio::MISSES_KEY, diskio::UNMEASURED_KEY] {
                 r.set(k, Value::Null);
             }
-            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, slots::HELD_KEY, slots::WAIT_KEY, slots::QUEUED_KEY, notmoved::KEY, handover::COUNT_KEY, handover::FAILED_KEY] {
+            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, slots::HELD_KEY, slots::WAIT_KEY, slots::QUEUED_KEY, notmoved::KEY, "mem_wait", gpuauto::WAIT_KEY, handover::COUNT_KEY, handover::CHECKED_KEY, handover::FAILED_KEY] {
                 r.remove(k);
             }
         })?;
@@ -734,6 +742,17 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         }
         stop_asked(ctx, id, stop)
     };
+    // a runner that took over a wait past the start checks does not repeat them before waiting on; they run again before the start
+    let mut checked_before = rec.bool(handover::CHECKED_KEY) == Some(true);
+    if checked_before {
+        state.update_job(id, |r| {
+            r.remove(handover::CHECKED_KEY);
+        })?;
+        // also said now: it may move again before it reaches them
+        if let Some(h) = ctx.handover {
+            h.checks_passed();
+        }
+    }
     // the disk floor before the waits, and again after them: a job under it takes no memory claim and no GPU
     let (stated, reserved, gpu_lock, claims) = loop {
         if !wait_for_disk(ctx, id, &rec, stop)? {
@@ -747,8 +766,13 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             return Ok(());
         }
         // before waiting for memory: a job that can never fit goes back to held, not into the wait
-        if let Some(why) = preflight::preflight(state, ctx.be, &rec, disks(&rec)?.as_ref(), ctx.cfg.disk_floor, ctx.home, memcheck::SizeRule::of(ctx.cfg))? {
-            return back_to_held(why);
+        if !std::mem::take(&mut checked_before) {
+            if let Some(why) = preflight::preflight(state, ctx.be, &rec, disks(&rec)?.as_ref(), ctx.cfg.disk_floor, ctx.home, memcheck::SizeRule::of(ctx.cfg))? {
+                return back_to_held(why);
+            }
+        }
+        if let Some(h) = ctx.handover {
+            h.checks_passed();
         }
         // the named slots first: a job waiting for one reserves no memory and holds no GPU
         let asked = slots::asked(&rec)?;
@@ -786,7 +810,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             return Ok(());
         }
         // before the GPU queue: never hold the GPU while waiting for memory
-        let mem_wait = if is_on { Some((memcheck::StatedNeed(on::ON_MEM), memcheck::Reservation(on::ON_MEM))) } else { memcheck::wait_for_memory(state, ctx.be, ctx.probe, id, &rec, ctx.cfg.backfill, memcheck::SizeRule::of(ctx.cfg), &stopped, ctx.timing.mem_wait, memlog::Limits::of(ctx.cfg))? };
+        let mem_wait = if is_on { Some((memcheck::StatedNeed(on::ON_MEM), memcheck::Reservation(on::ON_MEM))) } else { memcheck::wait_for_memory(state, ctx.be, ctx.probe, id, &rec, ctx.cfg.backfill, memcheck::SizeRule::of(ctx.cfg), &stopped, ctx.timing.mem_wait, memlog::Limits::of(ctx.cfg))?.filter(|_| !stop.is_set()) };
         let (stated, reserved) = match mem_wait {
             Some(n) => n,
             None => {
