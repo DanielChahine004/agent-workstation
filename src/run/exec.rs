@@ -364,14 +364,14 @@ fn request_tell(ctx: &Ctx, id: &str, session: &str, rec: &JobRecord, n: u32, now
     // fallback: a record with no step serves none
     let step = rec.str("step").unwrap_or("none");
     let text = format!("Job {id} (step {step}) has run over 2 h with no review. It keeps running: do not stop it for this. Have a fresh agent review it now, and pass --review AGENT_ID to any further run of over 2 h.");
-    queue_tell(ctx.state, &format!("long-{id}-{n}.json"), id, session, &text, now)
+    queue_tell(ctx.state, &format!("long-{id}-{n}.json"), "job manager", id, session, &text, now)
 }
 
-/// One message of the job manager about job `id` to `session`, as the request file `name` the dashboard delivers.
-pub(crate) fn queue_tell(state: &State, name: &str, id: &str, session: &str, text: &str, now: f64) -> Result<PathBuf> {
+/// One message of the job manager, signed `from`, about job `id` to `session`, as the request file `name` the dashboard delivers.
+pub(crate) fn queue_tell(state: &State, name: &str, from: &str, id: &str, session: &str, text: &str, now: f64) -> Result<PathBuf> {
     let dir = crate::web::tell::dir(state.dir());
     create_dir_all(&dir)?;
-    let request = serde_json::json!({"id": id, "t": now, "from": "job manager", "to": session, "text": text, "state": "queued"});
+    let request = serde_json::json!({"id": id, "t": now, "from": from, "to": session, "text": text, "state": "queued"});
     let path = dir.join(name);
     write_atomic(&path, request.to_string().as_bytes(), Mode::Default)?;
     Ok(path)
