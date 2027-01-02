@@ -1517,7 +1517,7 @@ fn the_fixed_words_park_what_goes_out_and_let_the_work_pass() {
         "Tell Alex the number?", "Ping the group?", "Write it in Slack?", "Say so on Teams?", "Post it in the channel?", "mv new.h5 over the results?", "mv out.csv onto the data?",
         "chmod the folder?", "chown it to root?", "scancel the array?", "pkill the solver?", "kill 12345?", "kill the job?", "pip install numba?", "conda install cuda?", "apt install htop?", "Run it with sudo?",
         "Reply to Maria?", "Send this to the journal?", "Start the journal submission?", "Remove the old branch?", "Merge the PR?", "Release v2?", "Tag v1.0?", "Force the update of main?", "Submit the manuscript?",
-        "Force it through?", "Drop the log of the runs?",
+        "Force it through?", "Drop the datapoints?",
     ];
     let pass = [
         "Which colour map for figure 3?", "Run the 40-minute scan now?", "Use 22 threads?", "Fit with a Gaussian or a Voigt profile?", "Bin the energies at 1 keV or 5 keV?",
