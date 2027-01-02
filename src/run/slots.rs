@@ -18,6 +18,8 @@ pub const ASK_KEY: &str = "slot_ask";
 pub const HELD_KEY: &str = "slot_held";
 /// Why the job still waits: `build slot, used by ID (why), ..`.
 pub const WAIT_KEY: &str = "slot_wait";
+/// When the job took its slots; the queue watch reckons from it how long a waiting job has held one.
+pub const HELD_AT_KEY: &str = "slot_held_at";
 /// When the job joined the queue: its place in line.
 pub const QUEUED_KEY: &str = "slot_queued_at";
 
@@ -132,6 +134,7 @@ pub fn wait_for_slots(state: &State, be: &dyn Backend, id: &str, slots: &Slots, 
             match turn {
                 Some(Turn::Take(claims)) => {
                     me.remove(WAIT_KEY);
+                    me.set(HELD_AT_KEY, when::now());
                     me.set(HELD_KEY, claims.iter().map(|c| json!({"name": c.name.as_str(), "index": c.index.0})).collect::<Vec<_>>());
                     state.write_job(&g, &mut me)?;
                     return Ok(Some(claims));

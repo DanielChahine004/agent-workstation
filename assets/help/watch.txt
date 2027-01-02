@@ -1,0 +1,8 @@
+usage: job watch [-h]
+
+Prints the queue watch's verdict now, from the job records: queue stalled, blocking overrun, idle machine with waiters, slot held
+long. Each line says yes or no with the measured figures; under a yes, who would be told and the message. Records and tells
+nothing: `job serve` does that every 5 minutes, once per episode.
+
+options:
+  -h, --help  show this help message and exit
