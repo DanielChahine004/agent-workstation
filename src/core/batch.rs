@@ -74,3 +74,17 @@ pub fn why_not(step: &Map<String, Value>) -> Option<&'static str> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plan_that_forces_or_drops_is_approved_on_its_own() {
+        for plan in ["time both", "force a rerun", "drop the slow kernel"] {
+            let step = serde_json::json!({"state": "planned", "in_repo": true, "plan": plan});
+            let why = why_not(step.as_object().expect("an object"));
+            assert_eq!(why.is_some(), plan != "time both", "{plan}: {why:?}");
+        }
+    }
+}

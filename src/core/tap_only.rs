@@ -33,26 +33,38 @@ pub fn needs_tap(texts: &[&str]) -> bool {
 mod tests {
     use super::*;
 
+    // The words of the phone connector's list and their verdicts, ported one for one from its tests; a change to either list
+    // belongs in both.
+    const WARNS: &[&str] = &[
+        "merge", "Merged", "merging the branch", "delete", "deletion", "remove", "removal", "wipe", "wiping the disk", "drop the branch",
+        "drop the data", "the branch is dropped", "drop it", "Drop", "force-push", "force push", "force-pushed", "force the push",
+        "push --force", "git push with --force-with-lease", "rewrite history", "rewriting the git history", "reset --hard",
+        "a hard reset", "post upstream", "upstreaming", "post it to the PR", "posting the comment", "publish", "publishes",
+        "migrate", "data migration", "shut down", "shutting down", "shut WSL down", "wsl --shutdown", "stop the jobs",
+        "stopping all jobs", "kill the job", "--force-mem", "run it with --force-mem",
+        "Merge the branch now?", "Delete the old runs?", "Force-push", "Post to upstream", "Delete them",
+        // not in the connector's tests: its pattern misses this one
+        "git push -f",
+    ];
+    const SILENT: &[&str] = &[
+        "objective", "the project objectives", "force a rerun", "brute force", "drop the idea", "dropdown", "a dropdown menu",
+        "postpone", "postprocess", "post-processing", "post processing", "post-mortem", "posterior", "start it now", "emerged",
+        "Shall the new session draft the objective for your project?",
+    ];
+
+    #[test]
+    fn each_word_of_the_rule_has_its_verdict() {
+        let missed: Vec<&str> = WARNS.iter().copied().filter(|t| !needs_tap(&[t])).collect();
+        let warned: Vec<&str> = SILENT.iter().copied().filter(|t| needs_tap(&[t])).collect();
+        assert!(missed.is_empty() && warned.is_empty(), "no warning for {missed:?}; a warning for {warned:?}");
+    }
+
     #[test]
     fn any_one_text_is_enough_and_word_starts_count() {
-        for t in ["Merge it?", "deleted", "Force-push?", "force push", "run with --force-mem", "wsl --shutdown", "stop the other jobs", "change the OBJECTIVE", "Update the objectives."] {
+        for t in ["Merge it?", "deleted", "Force-push?", "run with --force-mem", "wsl --shutdown", "stop the other jobs"] {
             assert!(needs_tap(&["harmless", t]), "{t}");
         }
         assert!(!needs_tap(&["Which way?", "left", "emerge", "enforced", "compost"]));
         assert!(!needs_tap(&[]));
-    }
-
-    #[test]
-    fn the_pattern_is_the_hooks() {
-        let Some(path) = std::env::var_os("TAP_ONLY_HOOK_FILE") else {
-            eprintln!("skipped: TAP_ONLY_HOOK_FILE is unset, so the pattern is not compared with the hook's file");
-            return;
-        };
-        let src = std::fs::read_to_string(&path).expect("TAP_ONLY_HOOK_FILE is readable");
-        let call = src.split_once("IRREVERSIBLE = re.compile(").expect("the hook defines IRREVERSIBLE").1;
-        let (strings, _) = call.split_once("re.I)").expect("the hook matches without case");
-        // the Python raw strings r"..." of the call, joined
-        let theirs: String = strings.lines().filter_map(|l| l.trim().strip_prefix("r\"")).map(|l| &l[..l.rfind('"').expect("a closed string")]).collect();
-        assert_eq!(PATTERN, theirs);
     }
 }
