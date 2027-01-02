@@ -342,7 +342,16 @@ fn split_note(entry: &str) -> String {
 /// Run `pixi` read-only for the job: its stdout as JSON. None, noted on stderr and logged, when pixi cannot answer: the
 /// job's own `pixi run` then tells.
 fn pixi_json(args: &[&str], manifest: Option<&str>, env: Option<&str>, path: &str, cwd: &Path) -> Option<Value> {
-    let mut c = Command::new("pixi");
+    let found = match crate::core::testrun::program_on("pixi", Some(path.as_ref())) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("job run: the command after `pixi run` was not checked: {e}");
+            // fallback: an environment pixi cannot describe is left to the job's own `pixi run`
+            crate::core::fallback::used("pixi program check", e, "not checked");
+            return None;
+        }
+    };
+    let mut c = Command::new(found);
     c.args(args);
     if let Some(m) = manifest {
         c.args(["--manifest-path", m]);

@@ -101,6 +101,7 @@ pub fn run(j: &Job, limit_s: f64) -> Result<Ended, CardError> {
     let bad = |what: &str, e: std::io::Error| CardError::new(500, format!("{what}: {e}"));
     // a file, not a pipe: a program it leaves in the background would hold a pipe open for ever
     let log = std::fs::File::create(&j.log).map_err(|e| bad("cannot write its output file", e))?;
+    crate::core::testrun::git_push(&j.args, &j.dir).map_err(|e| CardError::new(500, e))?;
     let mut c = Command::new(rules::system("git")?);
     rules::clean(&mut c).args(&j.args).current_dir(&j.dir).process_group(0);
     c.stdout(log.try_clone().map_err(|e| bad("cannot write its output file", e))?).stderr(log);

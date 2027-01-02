@@ -222,7 +222,7 @@ pub fn label_of(vd: &Path, bin: &Path) -> (Option<String>, String) {
 fn run_bin(bin: &Path, args: &[&str]) -> R<crate::run::proc::Out> {
     let mut tries = 0;
     loop {
-        match crate::run::proc::run(std::process::Command::new(bin).args(args), Some(Duration::from_secs(15))) {
+        match crate::run::proc::run(std::process::Command::new(crate::core::testrun::program(bin)?).args(args), Some(Duration::from_secs(15))) {
             Err(e) if e.to_string().contains("Text file busy") && tries < 50 => {  // fallback: a binary busy for a moment is tried again up to fifty times, then refused below
                 tries += 1;
                 std::thread::sleep(Duration::from_millis(100));

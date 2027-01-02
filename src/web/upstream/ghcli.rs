@@ -41,7 +41,7 @@ fn exe() -> Result<PathBuf, String> {
 type Out3 = (Option<i32>, Vec<u8>, Vec<u8>);
 
 fn run(args: &[String]) -> Result<Out3, String> {
-    let mut c = Command::new(exe()?);
+    let mut c = Command::new(crate::core::testrun::program(exe()?)?);
     c.args(args).env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1");
     match capture(&mut c, TIMEOUT_S) {
         Ok(d) => Ok((d.code, d.stdout, d.stderr)),

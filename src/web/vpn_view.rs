@@ -522,8 +522,9 @@ impl Views {
         let ((stdin, their_in), (stdout, their_out)) = (socket()?, socket()?);
         self.record.add("view opened").map_err(|e| Refused::Failed(format!("the record cannot be written: {e}")))?;
         let (hold, reading) = (Hold::new(), Hold::new());
+        let helper = crate::core::testrun::program(&self.cfg.cmd).map_err(Refused::Failed)?;
         // stderr is dropped: the helper could repeat there what it was sent
-        let spawned = Command::new(job).args(["_supervise", "--watch", &std::process::id().to_string(), "--stdin-first", "--"]).arg(&self.cfg.cmd).args(["vpn", "view", "--token", &token]).stdin(Stdio::from(OwnedFd::from(their_in))).stdout(Stdio::from(OwnedFd::from(their_out))).stderr(Stdio::null()).process_group(0).spawn();
+        let spawned = Command::new(job).args(["_supervise", "--watch", &std::process::id().to_string(), "--stdin-first", "--"]).arg(helper).args(["vpn", "view", "--token", &token]).stdin(Stdio::from(OwnedFd::from(their_in))).stdout(Stdio::from(OwnedFd::from(their_out))).stderr(Stdio::null()).process_group(0).spawn();
         let child = match spawned {
             Ok(c) => c,
             Err(e) => {

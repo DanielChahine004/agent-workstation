@@ -576,7 +576,7 @@ pub struct Reply {
 
 /// One ssh call to the machine with `script` as the remote command line and `stdin` as its input. The one place that touches the network.
 pub fn ssh_run(ssh: &[&str], m: &Machine, script: &str, stdin: Vec<u8>, timeout: Duration) -> Result<Reply> {
-    let mut child = Command::new(ssh[0])
+    let mut child = Command::new(crate::core::testrun::program(ssh[0]).map_err(Error::Other)?)
         .args(&ssh[1..])
         .args(SSH_OPTS)
         .arg(&m.ssh)
@@ -1537,10 +1537,12 @@ fn fetch_results(ssh: &[&str], rsync: &[&str], machines: (&Path, &[String], SshA
         None => Path::new(cwd).join("results"),
     };
     std::fs::create_dir_all(&dest).map_err(|e| Error::io("create", &dest, e))?;
+    // rsync starts the ssh of `-e` itself
+    crate::core::testrun::program(ssh[0]).map_err(Error::Other)?;
     let e_arg = ssh.iter().chain(SSH_OWN_OPTS.iter()).map(|s| sq(s)).chain(alive.opts().iter().map(|s| sq(s))).collect::<Vec<_>>().join(" ");
     let mut got: Vec<String> = Vec::new();
     for g in patterns {
-        let r = Command::new(rsync[0])
+        let r = Command::new(crate::core::testrun::program(rsync[0]).map_err(Error::Other)?)
             .args(&rsync[1..])
             .args(["-a", "--out-format=%n", "-e", &e_arg])
             .arg(format!("{}:{code_dir}/results/{g}", m.ssh))

@@ -265,7 +265,7 @@ fn call_within(limit: Duration, dry: bool, prog: &str, args: &[&str]) -> Res<()>
         println!("dry-run: would run: {line}");
         return Ok(());
     }
-    let mut c = if prog == "systemctl" { userbus::command(prog) } else { std::process::Command::new(prog) };
+    let mut c = if prog == "systemctl" { userbus::command(prog) } else { std::process::Command::new(crate::core::testrun::program(prog).map_err(Fail::Msg)?) };
     let o = proc::run(c.args(args), Some(limit))?;
     if !o.succeeded() {
         return Err(Fail::Msg(format!("`{line}` failed: {}", o.stderr.trim())));
@@ -512,6 +512,10 @@ fn install_claude(home: &Path) {
         println!("Claude Code is already installed ({})", v["version"].as_str().unwrap_or("version unknown"));
         return;
     }
+    if let Err(why) = crate::web::setup::installer_may_run() {
+        println!("Claude Code was not installed ({why})");
+        return;
+    }
     println!("installing Claude Code (Anthropic's official installer; skip it with --no-claude)...");
     let mut cmd = std::process::Command::new("/bin/bash");
     cmd.arg("-c").arg(crate::web::setup::installer_command());
@@ -544,8 +548,16 @@ fn wait_for_port(port: u16, state_dir: &Path) -> Res<()> {
 fn open_browser(url: &str) {
     for opener in ["wslview", "xdg-open", "open"] {
         let null = || std::process::Stdio::null();
+        let found = match crate::core::testrun::program(opener) {
+            Ok(p) => p,
+            // fallback: an opener that may not run is skipped, said, and the next one is tried
+            Err(e) => {
+                eprintln!("job install: {e}");
+                continue;
+            }
+        };
         // fallback: an opener that is not installed is skipped, and the next one is tried
-        let Ok(mut child) = std::process::Command::new(opener).arg(url).stdin(null()).stdout(null()).stderr(null()).spawn() else {
+        let Ok(mut child) = std::process::Command::new(found).arg(url).stdin(null()).stdout(null()).stderr(null()).spawn() else {
             continue;
         };
         // a short wait tells a failing opener (no display) from a working one
@@ -586,7 +598,7 @@ fn linger(dry: bool, user: &str, tty: bool) -> Res<()> {
         println!("dry-run: if it says no and a terminal exists: sudo loginctl enable-linger {user} (terminal: {})", if tty { "yes" } else { "no" });
         return Ok(());
     }
-    let o = proc::run(std::process::Command::new("loginctl").args(show), Some(Duration::from_secs(10)))?;
+    let o = proc::run(std::process::Command::new(crate::core::testrun::program("loginctl").map_err(Fail::Msg)?).args(show), Some(Duration::from_secs(10)))?;
     if !o.succeeded() {
         return Err(Fail::Msg(format!("job install: loginctl show-user failed: {}", o.stderr.trim())));
     }
@@ -594,7 +606,7 @@ fn linger(dry: bool, user: &str, tty: bool) -> Res<()> {
         Ok(None) => Ok(()),
         Ok(Some(cmd)) => {
             println!("linger is off for {user}; running `{cmd}`");
-            let st = std::process::Command::new("sudo").args(["loginctl", "enable-linger", user]).status().map_err(|e| Error::Other(format!("cannot run sudo: {e}")))?;
+            let st = std::process::Command::new(crate::core::testrun::program("sudo").map_err(Fail::Msg)?).args(["loginctl", "enable-linger", user]).status().map_err(|e| Error::Other(format!("cannot run sudo: {e}")))?;
             if st.success() {
                 Ok(())
             } else {
@@ -614,7 +626,7 @@ fn start_detached(dry: bool, exe: &Path, sub: &str, name: &str, state_dir: &Path
     }
     let out = state::open_append(&log)?;
     let err = out.try_clone().map_err(|e| Error::io("duplicate", &log, e))?;
-    let mut child = std::process::Command::new(exe)
+    let mut child = std::process::Command::new(crate::core::testrun::program(exe).map_err(Fail::Msg)?)
         .arg(sub)
         .env("JOB_CONFIG", cfg)
         // this install chose posix because no systemd user manager answers, and a started `job serve` would otherwise choose systemd and stop

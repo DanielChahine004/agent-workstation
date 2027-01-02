@@ -392,7 +392,7 @@ fn over_tailscale(search: &Search, forwarded_for: Option<&str>) -> String {
         let last = list.split(',').next_back().expect("a split has a last part").trim();
         let ip: std::net::IpAddr = last.parse().map_err(|e| format!("{last:?} is not an address: {e}"))?;
         let program = search.tailscale().ok_or("tailscale is not found")?;
-        let out = crate::run::proc::run(std::process::Command::new(program).args(["whois", "--json", &ip.to_string()]), Some(CALL_TIMEOUT)).map_err(|e| e.to_string())?;
+        let out = crate::run::proc::run(std::process::Command::new(crate::core::testrun::program(program)?).args(["whois", "--json", &ip.to_string()]), Some(CALL_TIMEOUT)).map_err(|e| e.to_string())?;
         if !out.succeeded() {
             return Err(format!("tailscale whois {ip} failed: {}", out.stderr.trim()));
         }
