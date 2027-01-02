@@ -652,15 +652,6 @@ const ENV_LOCK: &str = "echo \"env=$PIXI_ENV lock=$(cat \"$PIXI_ENV/installed_lo
 
 #[cfg(target_os = "linux")]
 impl Fx {
-    /// Commit `text` as `file` and push it.
-    fn push(&self, file: &str, text: &str) -> String {
-        std::fs::write(self.repo.join(file), text).unwrap();
-        sh(&self.repo, "git", &["add", "-A"]);
-        sh(&self.repo, "git", &["commit", "-qm", "next"]);
-        sh(&self.repo, "git", &["push", "-q", "origin", "main"]);
-        sh(&self.repo, "git", &["rev-parse", "HEAD"])
-    }
-
     /// The environment folder of job `id`: the one its code folder lies in.
     fn env_of(&self, id: &str) -> PathBuf {
         let code = self.show(id)["code_dir"].as_str().unwrap().to_string();
@@ -1713,15 +1704,13 @@ impl Fx {
         sh(&repo, "git", &["rev-parse", "HEAD"])
     }
 
-    /// Commit and push `files` in the project; the commit's id.
-    fn push(&self, files: &[(&str, &str)]) -> String {
-        for (f, body) in files {
-            let at = self.repo.join(f);
-            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::fs::write(at, body).unwrap();
-        }
+    /// Commit `text` as `file` and push it.
+    fn push(&self, file: &str, text: &str) -> String {
+        let at = self.repo.join(file);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
         sh(&self.repo, "git", &["add", "-A"]);
-        sh(&self.repo, "git", &["commit", "-qm", "pin"]);
+        sh(&self.repo, "git", &["commit", "-qm", "next"]);
         sh(&self.repo, "git", &["push", "-q", "origin", "main"]);
         sh(&self.repo, "git", &["rev-parse", "HEAD"])
     }
@@ -1765,7 +1754,7 @@ fn a_pinned_external_repo_is_built_on_the_machine_and_the_run_sees_it() {
     let want = fx.external("extrepo", &[("app.txt", "version one\n")]);
     // a later commit of the external is not what is pinned
     fx.external("extrepo", &[("app.txt", "version two\n")]);
-    fx.push(&[("job_externals.toml", &pin(&want, BUILD))]);
+    fx.push("job_externals.toml", &pin(&want, BUILD));
     let id = fx.ok_on(&["--threads", "3"], "echo ext=$JOB_EXT_EXTREPO; cat \"$JOB_EXT_EXTREPO\"/app.txt \"$JOB_EXT_EXTREPO\"/.job_commit \"$JOB_EXT_EXTREPO\"/built.txt");
     let dirs = fx.ext_dirs("extrepo");
     assert_eq!(dirs.len(), 1, "{dirs:?}");
@@ -1785,7 +1774,7 @@ fn a_pinned_external_repo_is_built_on_the_machine_and_the_run_sees_it() {
 fn two_jobs_with_the_same_pin_build_once_wherever_the_repo_is_named_from() {
     let mut fx = Fx::new("extonce");
     let want = fx.external("elsewhere", &[("app.txt", "one\n")]);
-    fx.push(&[("job_externals.toml", &pin(&want, BUILD))]);
+    fx.push("job_externals.toml", &pin(&want, BUILD));
     let at = fx.repo.parent().unwrap().join("elsewhere");
     fx.ok_on(&["--external", &format!("extrepo={}", at.display())], "true");
     fx.env.push(("JOB_EXTERNAL_EXTREPO", at.display().to_string()));
@@ -1801,7 +1790,7 @@ fn two_jobs_with_the_same_pin_build_once_wherever_the_repo_is_named_from() {
 fn a_new_commit_build_text_or_main_environment_gives_a_new_external_folder() {
     let mut fx = Fx::new("extkey");
     let one = fx.external("extrepo", &[("app.txt", "one\n")]);
-    fx.push(&[("job_externals.toml", &pin(&one, BUILD))]);
+    fx.push("job_externals.toml", &pin(&one, BUILD));
     fx.ok_on(&[], "true");
     let first = fx.ext_dirs("extrepo").remove(0);
     let two = fx.external("extrepo", &[("app.txt", "two\n")]);
@@ -1812,7 +1801,7 @@ fn a_new_commit_build_text_or_main_environment_gives_a_new_external_folder() {
         ("pixi.lock", "lock two\n".to_string()),
     ];
     for (i, (file, body)) in changes.iter().enumerate() {
-        fx.push(&[(file, body)]);
+        fx.push(file, body);
         fx.ok_on(&[], "true");
         assert_eq!(fx.ext_dirs("extrepo").len(), i + 2, "change {i}: {:?}", fx.ext_dirs("extrepo"));
     }
@@ -1828,7 +1817,7 @@ fn a_failed_external_build_refuses_the_job_and_the_next_job_builds_again() {
     let mut fx = Fx::new("extfail");
     let want = fx.external("extrepo", &[("app.txt", "one\n")]);
     let build = r#"echo tried >> "$HOME/builds"; echo "compiler says boom"; [ -e "$HOME/build_ok" ] || exit 7"#;
-    fx.push(&[("job_externals.toml", &pin(&want, build))]);
+    fx.push("job_externals.toml", &pin(&want, build));
     let (o, id) = fx.run(&["--on", "node1", "--wait"], &[": > \"$HOME/ran\""]);
     assert!(!o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
     let s = fx.show(&id);
@@ -1860,14 +1849,14 @@ fn a_bad_external_pin_is_refused_with_its_cause() {
         (pin(&want, "true"), &["--external", "typo=/nowhere"], "\"typo\""),
     ];
     for (body, extra, cause) in cases {
-        fx.push(&[("job_externals.toml", &body)]);
+        fx.push("job_externals.toml", &body);
         let mut a = vec!["--on", "node1", "--retry"];
         a.extend_from_slice(extra);
         let (o, _) = fx.run(&a, &["true"]);
         assert!(!o.status.success() && text(&o.stderr).contains(cause), "{body:?} {extra:?}: {}{}", text(&o.stdout), text(&o.stderr));
     }
     // the missing repo's refusal names the three places tried
-    fx.push(&[("job_externals.toml", &format!("[gone]\ncommit = \"{want}\"\nbuild = \"true\"\n"))]);
+    fx.push("job_externals.toml", &format!("[gone]\ncommit = \"{want}\"\nbuild = \"true\"\n"));
     let (o, _) = fx.run(&["--on", "node1", "--retry"], &["true"]);
     let e = text(&o.stderr);
     assert!(e.contains("--external gone=PATH") && e.contains("JOB_EXTERNAL_GONE") && e.contains(&fx.repo.parent().unwrap().join("gone").display().to_string()), "{e}");
@@ -1881,11 +1870,11 @@ fn a_bad_external_pin_is_refused_with_its_cause() {
 fn an_externals_pixi_manifest_is_taken_out_and_the_commits_own_rule_stays() {
     let mut fx = Fx::new("extmanifest");
     let want = fx.external("extrepo", &[("app.txt", "one\n"), ("pixi.toml", "[workspace]\nname = \"ext\"\n"), ("pixi.lock", "lock ext\n")]);
-    fx.push(&[("job_externals.toml", &pin(&want, "true"))]);
+    fx.push("job_externals.toml", &pin(&want, "true"));
     fx.ok_on(&[], "true");
     let dir = fx.ext_dirs("extrepo").remove(0);
     assert!(dir.join("app.txt").exists() && !dir.join("pixi.toml").exists() && !dir.join("pixi.lock").exists(), "{}", dir.display());
-    fx.push(&[("sub/pixi.toml", "[workspace]\nname = \"two\"\n")]);
+    fx.push("sub/pixi.toml", "[workspace]\nname = \"two\"\n");
     let (o, _) = fx.run(&["--on", "node1", "--retry"], &["true"]);
     assert!(!o.status.success() && text(&o.stderr).contains("holds a second pixi manifest, sub/pixi.toml"), "{}", text(&o.stderr));
 }
