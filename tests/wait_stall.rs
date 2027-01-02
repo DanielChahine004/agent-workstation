@@ -81,7 +81,14 @@ impl Fx {
         std::fs::write(&log, "PROGRESS 1/10 fit\n").unwrap();
         let mut r = json!({"id": id, "name": id, "state": "running", "unit_prefix": "other-", "cmd": "fit", "submitted": now() - ran, "started": now() - ran, "log": log.to_str().unwrap()});
         r.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        std::fs::write(self.path(id), r.to_string()).unwrap();
+        self.put(id, &r);
+    }
+
+    /// Written whole: a `job wait` may be reading the record.
+    fn put(&self, id: &str, r: &Value) {
+        let tmp = self.path(id).with_extension("tmp");
+        std::fs::write(&tmp, r.to_string()).unwrap();
+        std::fs::rename(tmp, self.path(id)).unwrap();
     }
 
     fn record(&self, id: &str) -> Value {
@@ -92,9 +99,7 @@ impl Fx {
         let mut r = self.record(id);
         r["state"] = json!("done");
         r["exit"] = json!(0);
-        let tmp = self.path(id).with_extension("tmp");
-        std::fs::write(&tmp, r.to_string()).unwrap();
-        std::fs::rename(tmp, self.path(id)).unwrap();
+        self.put(id, &r);
     }
 
     fn wait(&self, args: &[&str]) -> Waiting {
@@ -229,7 +234,7 @@ fn no_eta_and_paused_time_make_no_overrun() {
 fn waiting(fx: &Fx, id: &str, waited: f64, reason: &str, extra: Value) {
     let mut r = json!({"id": id, "name": id, "state": "waiting", "unit_prefix": "other-", "cmd": "fit", "submitted": now() - waited, "mem_wait": reason});
     r.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-    std::fs::write(fx.path(id), r.to_string()).unwrap();
+    fx.put(id, &r);
 }
 
 const NO_MEM: &str = "too little memory: this job needs 4.0 GB";
