@@ -8,7 +8,8 @@ transcripts read are the made-up ones written here; every expected count follows
 tabs (unread answers of the last day, no number at none), the list (Unread first, then by day; a message to every session as one
 row; a session's launch brief left out), one unread number in the pill, the title, the Unread heading and the dotted rows, a
 row opening with its whole question and marking itself read, More, the open row and the place held across a redraw and across
-closing the sheet, the empty, building and unreadable states, no sideways scroll, and no JavaScript error. Runs under a Python with
+closing the sheet, the answer's first line on a closed row, the search box and session choice (kept across a redraw, over more
+rows than one page of the route), the empty, building and unreadable states, no sideways scroll, and no JavaScript error. Runs under a Python with
 playwright (PAGE_TEST_PYTHON, see run_smoke.sh).
 """
 import argparse, datetime, json, os, shutil, subprocess, sys, tempfile, time
@@ -155,6 +156,10 @@ def main():
             want(pg.inner_text("#sh-title").replace("\n", " ").endswith("4 unread · 1 working"), f"the counts beside the title: {pg.inner_text('#sh-title')!r}")
             still(pg, "the list")
             shot(pg, "list")
+            lines = pg.evaluate("[...document.querySelectorAll('.ak-r')].map((e) => [e.dataset.ak, e.querySelector('.ak-al')?.textContent ?? null])")
+            lines = dict(lines)
+            want(lines["s-alpha:a1"] == "Line 1 of a long made-up answer." and lines["s-beta:b1"] == "Only beta.txt." and lines["s-eta:h1"] is None,
+                 f"a closed row shows its answer's first line, one with no answer none: {lines}")
 
             alpha = '.ak-r[data-ak="s-alpha:a1"]'
             pg.click(alpha + " .ak-h")
@@ -196,6 +201,29 @@ def main():
             everyone = '.ak-r[data-ak="s-eps:e1"]'
             pg.click(everyone + " .ak-h")
             numbers(pg, "the message to all opened", 3)   # beta, delta's second and the question added while reading
+            # the search and the session choice filter the list, and a poll's redraw takes neither them nor the focus
+            questions = lambda: text(pg, ".ak-q")
+            pg.fill("#asked-q", "BETA.TXT")   # only the answer holds it
+            want(questions() == ["Which beta file failed?"], f"search finds words of an answer: {questions()}")
+            pg.fill("#asked-q", "no such words anywhere")
+            want(questions() == [] and "No question or answer matches." in pg.inner_text("#asked-body"), "an empty result says so")
+            pg.fill("#asked-q", "")
+            pg.select_option("#asked-who", "s-beta")
+            want(questions() == ["Which beta file failed?"], f"one session's rows: {questions()}")
+            pg.select_option("#asked-who", "s-zeta")
+            want(questions() == ["Status, everyone?"], f"a message to all is found by any of its sessions: {questions()}")
+            pg.select_option("#asked-who", "s-iota")
+            pg.fill("#asked-q", "reading")
+            pg.focus("#asked-q")
+            add(claude, "s-iota", "Iota session", [typed("i2", UnixS(time.time()), "Another one while reading the list?")])
+            pg.wait_for_function("document.getElementById('asked-body').textContent.includes('Another one while reading')", timeout=40000)
+            kept = pg.evaluate("[document.getElementById('asked-q').value, document.getElementById('asked-who').value, document.activeElement.id]")
+            want(kept == ["reading", "s-iota", "asked-q"], f"a redraw keeps the words, the session and the focus: {kept}")
+            still(pg, "a filtered list")
+            pg.fill("#asked-q", "")
+            pg.select_option("#asked-who", "")
+            want(len(questions()) > 5, "all sessions and no words: the whole list again")
+
             beta = '.ak-r[data-ak="s-beta:b1"]'
             pg.click(beta + " .ak-h")
             pg.wait_for_selector(beta + " .ak-a")
@@ -238,6 +266,13 @@ def main():
             ids = wide.evaluate("fetch('/api/asked?limit=500').then((r) => r.json()).then((d) => d.rows.filter((r) => r.unread).map((r) => r.id))")
             wide.evaluate("(ids) => fetch('/api/asked/seen', { method: 'POST', headers: { 'X-Requested-By': 'jobs-dashboard', 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) })", ids)
             pg.wait_for_function("document.getElementById('askedpill-n').textContent === '' && document.getElementById('askedpill-dot').hidden", timeout=15000)
+
+            # more rows than one page of the route (500): the search still finds the oldest
+            old = UnixS(time.time() - 5 * 86400)
+            add(claude, "s-many", "Many session", [typed("m0", old, "The needle question from long ago?")]
+                + [typed(f"m{i}", UnixS(old + i), f"Filler question number {i} of many?") for i in range(1, 521)])
+            pg.fill("#asked-q", "needle")
+            pg.wait_for_function("document.getElementById('asked-body').textContent.includes('The needle question from long ago?')", timeout=60000)
             br.close()
     finally:
         srv.terminate()

@@ -447,3 +447,21 @@ fn of_many_transcripts_only_the_one_that_grew_is_read() {
     let snap = index.refresh(*NOW);
     assert_eq!((index.bytes_read - first, snap.pass_bytes), (line.len() as u64, line.len() as u64));
 }
+
+/// The page searches every row of the window: pages asked with `before` give each row once, past the most one page holds (500).
+#[test]
+fn the_pages_of_the_route_give_every_row_once() {
+    let w = World::new("pages");
+    let now = wall();
+    let lines: Vec<Value> = (0..520).map(|i| typed(&format!("u{i}"), now - 3000.0 + f64::from(i), "is this one listed?")).collect();
+    w.add("s", &lines);
+    let app = app(&w);
+    app.asked.refresh_now(wall());
+    let first = get(&app, "/api/asked?limit=500");
+    assert_eq!((first["rows"].as_array().unwrap().len(), first["more"].as_bool()), (500, Some(true)));
+    let last = first["rows"][499]["id"].as_str().unwrap().to_string();
+    let rest = get(&app, &format!("/api/asked?limit=500&before={last}"));
+    assert_eq!((rest["rows"].as_array().unwrap().len(), rest["more"].as_bool()), (20, Some(false)));
+    let ids: std::collections::HashSet<String> = [&first, &rest].iter().flat_map(|v| v["rows"].as_array().unwrap()).map(|r| r["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids.len(), 520);
+}
