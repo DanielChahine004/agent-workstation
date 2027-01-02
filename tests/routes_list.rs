@@ -166,11 +166,12 @@ fn the_server_reads_the_body_of_every_route_that_takes_one() {
 /// The GET examples that made-up state cannot answer with 200, each with the whole answer expected: a made-up id that nothing has, a
 /// part no fresh install has, or a route that is not the page's. A new route whose example does not answer 200 is added here only when
 /// its answer is not about a query parameter.
-const NOT_200: [(&str, u16, &str); 15] = [
+const NOT_200: [(&str, u16, &str); 16] = [
     ("/api/cores", 503, "no sample yet"),
     ("/api/status", 503, "no sample yet"),
     ("/api/voice-question/next", 204, ""),
     ("/api/app-preview/<slug>", 404, "no preview"),
+    ("/app-file/<slug>", 404, "no such file"),
     ("/apps/<name>/", 404, "no app none"),
     ("/api/command-files/<id>", 404, "no command card 00000000 is waiting"),
     ("/api/command-output/<id>", 404, "no command card 00000000"),
