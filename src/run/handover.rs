@@ -7,10 +7,14 @@
 //! `queued_at`), and it holds no lock but the record lock, which the exec closes. A job admitted to memory, one queued for the
 //! GPU included, keeps its runner: the successor would check its memory again and could take it out of line.
 //!
+//! The file followed is the one the runner was installed as: its own path, or the install path of `install.json` where that
+//! is a link that `job use` and the automatic update switch ([`watched_path`]).
+//!
 //! Before that, the new file is asked whether it can take the job over (`job _handover ID`): an older binary (a rollback) does
 //! not know the question, and would leave the stop signals blocked.
 
 use super::proc;
+use crate::core::config::Config;
 use crate::core::record::JobRecord;
 use crate::core::state::State;
 use crate::core::{fallback, Error, Result};
@@ -34,12 +38,53 @@ pub const CHECKED_KEY: &str = "handover_checked";
 pub const FAILED_KEY: &str = "handover_failed";
 /// A file that did not take over is asked once more after this long (a loaded machine may not answer in time), then no more.
 pub const RETRY_AFTER: Duration = Duration::from_secs(600);
-/// How long the new binary has to answer.
-const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+/// How long the new binary has to answer. Well under the unit's `TimeoutStopSec` (30 s).
+const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
-/// A file by device and inode.
+/// One state of a file. Device and inode alone do not tell two builds apart: a file system hands a freed inode to the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileId(u64, u64);
+struct FileId {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    /// Seconds and nanoseconds, of the content and of the inode.
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl FileId {
+    /// Of the file at `path`, links followed.
+    fn of(path: &Path) -> Result<FileId> {
+        let m = std::fs::metadata(path).map_err(|e| Error::io("read", path, e))?;
+        Ok(FileId { dev: m.dev(), ino: m.ino(), size: m.size(), modified: (m.mtime(), m.mtime_nsec()), changed: (m.ctime(), m.ctime_nsec()) })
+    }
+}
+
+/// The path whose file the runner started from `own` follows: the install path of `install.json` where this runner's file is
+/// installed through it (the path leads to it, or it is one of the versions `job use` keeps), else `own`.
+pub fn watched_path(cfg: &Config, home: &Path, own: PathBuf) -> PathBuf {
+    match install_path(cfg, home, &own) {
+        Ok(Some(install)) => install,
+        Ok(None) => own,
+        Err(why) => {
+            fallback::used("install path of a runner", why, "the runner's own path: a switched link is not followed");
+            own
+        }
+    }
+}
+
+fn install_path(cfg: &Config, home: &Path, own: &Path) -> Result<Option<PathBuf>> {
+    let said = |f: crate::cli::ctx::Fail| Error::Other(crate::cli::ctx::describe(&f));
+    // none: this machine was not set up with `job install`, so nothing switches a link
+    if !crate::cli::install::manifest_path().map_err(said)?.exists() {
+        return Ok(None);
+    }
+    let install = crate::cli::install::read_manifest().map_err(said)?.exe;
+    let versions = crate::cli::versions::versions_dir(cfg, home);
+    // no such folder: `job use` has kept no version yet
+    let kept = versions.canonicalize().is_ok_and(|d| own.starts_with(d));
+    Ok((kept || crate::core::exe::is_running(&install)?).then_some(install))
+}
 
 /// An installed file that did not take over.
 #[derive(Debug, Clone, Copy)]
@@ -52,7 +97,8 @@ struct Refused {
 /// The runner's watch of the installed binary.
 #[derive(Debug)]
 pub struct Handover {
-    installed: PathBuf,
+    /// See [`watched_path`].
+    watched: PathBuf,
     retry_after: Duration,
     refused: Cell<Option<Refused>>,
     /// The start checks have passed, in this runner or the one it took over from.
@@ -60,8 +106,8 @@ pub struct Handover {
 }
 
 impl Handover {
-    pub fn new(installed: PathBuf, retry_after: Duration) -> Handover {
-        Handover { installed, retry_after, refused: Cell::new(None), checked: Cell::new(false) }
+    pub fn new(watched: PathBuf, retry_after: Duration) -> Handover {
+        Handover { watched, retry_after, refused: Cell::new(None), checked: Cell::new(false) }
     }
 
     /// The start checks have passed: a successor need not repeat them before the waits.
@@ -79,20 +125,22 @@ impl Handover {
     }
 
     fn try_move(&self, state: &State, id: &str, stopping: &dyn Fn() -> bool) -> Result<()> {
-        if stopping() || crate::core::exe::is_running(&self.installed)? {
+        if stopping() || crate::core::exe::is_running(&self.watched)? {
             return Ok(());
         }
-        let file = match std::fs::metadata(&self.installed) {
-            Ok(m) => FileId(m.dev(), m.ino()),
+        // the file itself, not a link to it: what is asked is what is run, however the link is switched meanwhile
+        let target = match self.watched.canonicalize() {
+            Ok(t) => t,
             // an update renames over the file, so this is a removal: there is nothing to move to, and the wait goes on
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Error::Other(format!("the job binary {} was removed", self.installed.display()))),
-            Err(e) => return Err(Error::io("read", &self.installed, e)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Error::Other(format!("the job binary {} was removed", self.watched.display()))),
+            Err(e) => return Err(Error::io("read", &self.watched, e)),
         };
+        let file = FileId::of(&target)?;
         let refused = self.refused.get().filter(|r| r.file == file);
         if refused.is_some_and(|r| r.times > 1 || r.at.elapsed() < self.retry_after) || !may_move(&state.read_job(id)?) {
             return Ok(());
         }
-        if let Err(why) = self.move_to_installed(state, id, stopping) {
+        if let Err(why) = self.ask_and_move(state, id, &target, file, stopping) {
             // fallback: none before: the first refusal of this file
             self.refused.set(Some(Refused { file, at: Instant::now(), times: refused.map_or(0, |r| r.times) + 1 }));
             self.record_failure(state, id, &why.to_string())?;
@@ -100,15 +148,15 @@ impl Handover {
         Ok(())
     }
 
-    /// Returns `Ok` only when the job turned out not to be movable after all.
-    fn move_to_installed(&self, state: &State, id: &str, stopping: &dyn Fn() -> bool) -> Result<()> {
-        let answer = proc::run(Command::new(&self.installed).args(["_handover", id]), Some(ANSWER_WITHIN))?;
-        if !answer.succeeded() || answer.stdout.trim() != PROTOCOL {
-            return Err(Error::Other(format!(
-                "the new binary cannot take over (`job _handover {id}` answered {:?}, expected {PROTOCOL:?}): {}",
-                answer.stdout.trim(),
-                answer.stderr.trim()
-            )));
+    /// Ask `target` (the state `file`) whether it can take over and run it if so. `Ok` when the runner stays for a reason that
+    /// is not the file's: a stop, a pause, another file by now, or a job that may not move any more.
+    fn ask_and_move(&self, state: &State, id: &str, target: &Path, file: FileId, stopping: &dyn Fn() -> bool) -> Result<()> {
+        let paused_before = state.read_job(id)?.f64("paused_sec");
+        if let Err(why) = ask(target, id, stopping) {
+            // a stop ended the question, or a pause ran out its time (the asked process is frozen with the job)
+            let rec = state.read_job(id)?;
+            let interrupted = stopping() || rec.state() == "paused" || rec.f64("paused_sec") != paused_before;
+            return if interrupted { Ok(()) } else { Err(why) };
         }
         // held across the exec, which closes it: no pause or other change of the record comes between the check and the move
         let g = state.lock_db()?;
@@ -126,15 +174,21 @@ impl Handover {
             rec.set(CHECKED_KEY, true);
         }
         state.write_job(&g, &mut rec)?;
-        let failed = match super::exec::append_log(state, id, "moving to the updated job binary; it keeps its place in line") {
-            Ok(()) => {
-                fallback::flush();
-                exec(&self.installed)
+        let stayed = super::exec::append_log(state, id, "moving to the updated job binary; it keeps its place in line").and_then(|()| -> Result<Option<Error>> {
+            fallback::flush();
+            // The last look before the exec: a file renamed in since it was asked (a rollback) is not run unasked. Not
+            // `fexecve` of one open file: macOS has none, and what is left is the moment between this look and the exec.
+            if FileId::of(target)? != file || FileId::of(&self.watched)? != file {
+                super::exec::append_log(state, id, "the job binary changed again meanwhile, so it looks once more")?;
+                return Ok(None);
             }
-            Err(e) => e,
-        };
+            Ok(Some(exec(target)))
+        });
         state.write_job(&g, &mut before)?;
-        Err(failed)
+        match stayed {
+            Ok(None) => Ok(()),
+            Ok(Some(failed)) | Err(failed) => Err(failed),
+        }
     }
 
     fn record_failure(&self, state: &State, id: &str, why: &str) -> Result<()> {
@@ -151,6 +205,19 @@ impl Handover {
 /// A job that waits and was not yet admitted to memory. A paused one keeps its runner.
 fn may_move(rec: &JobRecord) -> bool {
     matches!(rec.state(), "starting" | "waiting") && !rec.contains("mem_admitted")
+}
+
+/// Ask the binary at `target` whether it can take over job `id`; a stop ends the question at once.
+fn ask(target: &Path, id: &str, stopping: &dyn Fn() -> bool) -> Result<()> {
+    let answer = proc::run_group_unless(Command::new(target).args(["_handover", id]), ANSWER_WITHIN, stopping)?;
+    if !answer.succeeded() || answer.stdout.trim() != PROTOCOL {
+        return Err(Error::Other(format!(
+            "the new binary cannot take over (`job _handover {id}` answered {:?}, expected {PROTOCOL:?}): {}",
+            answer.stdout.trim(),
+            answer.stderr.trim()
+        )));
+    }
+    Ok(())
 }
 
 /// Replace this process by `path`, with the same arguments and environment. Returns only the cause when it cannot.
@@ -172,49 +239,60 @@ fn exec(path: &Path) -> Error {
     Error::io("exec", path, std::io::Error::last_os_error())
 }
 
-/// SIGTERM and SIGINT blocked for the calling thread until this is dropped. A blocked signal stays pending across an exec.
+/// SIGTERM and SIGINT blocked for the calling thread until this is dropped, which restores the mask it found. A blocked
+/// signal stays pending across an exec; a thread started meanwhile has them blocked for good.
 #[must_use]
-pub struct HeldStopSignals(());
+pub struct HeldStopSignals {
+    found: libc::sigset_t,
+}
 
 impl HeldStopSignals {
     pub fn hold() -> Result<HeldStopSignals> {
-        mask_stop_signals(libc::SIG_BLOCK)?;
-        Ok(HeldStopSignals(()))
+        Ok(HeldStopSignals { found: change_mask(libc::SIG_BLOCK, &stop_signals())? })
     }
 
-    /// Unblock, also what the predecessor of an exec left blocked.
+    /// Unblock both, also what the predecessor of an exec left blocked.
     pub fn release(self) -> Result<()> {
         std::mem::forget(self);
-        mask_stop_signals(libc::SIG_UNBLOCK)
+        change_mask(libc::SIG_UNBLOCK, &stop_signals()).map(|_| ())
     }
 }
 
 impl Drop for HeldStopSignals {
     fn drop(&mut self) {
-        if let Err(e) = mask_stop_signals(libc::SIG_UNBLOCK) {
+        if let Err(e) = change_mask(libc::SIG_SETMASK, &self.found) {
             eprintln!("job: a stop may not reach this runner: {e}");
         }
     }
 }
 
-fn mask_stop_signals(how: libc::c_int) -> Result<()> {
-    // SAFETY: the set is initialised by `sigemptyset` before use; the calls read and write only it and this thread's mask.
-    let rc = unsafe {
+fn stop_signals() -> libc::sigset_t {
+    // SAFETY: the set is initialised by `sigemptyset` before it is used; the calls write only it.
+    unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
         libc::sigaddset(&mut set, libc::SIGTERM);
         libc::sigaddset(&mut set, libc::SIGINT);
-        libc::pthread_sigmask(how, &set, std::ptr::null_mut())
+        set
+    }
+}
+
+/// Change this thread's signal mask and return the one it had.
+fn change_mask(how: libc::c_int, set: &libc::sigset_t) -> Result<libc::sigset_t> {
+    // SAFETY: `set` is an initialised set and `had` is written by the call; only this thread's mask changes.
+    let (rc, had) = unsafe {
+        let mut had: libc::sigset_t = std::mem::zeroed();
+        (libc::pthread_sigmask(how, set, &mut had), had)
     };
     if rc != 0 {
         return Err(Error::Other(format!("cannot change the signal mask: {}", std::io::Error::from_raw_os_error(rc))));
     }
-    Ok(())
+    Ok(had)
 }
 
 /// `job _handover ID`: can this binary take over the waiting job? It reads what its runner would read and prints [`PROTOCOL`].
 pub fn answer(id: &str) -> Result<()> {
-    let state = crate::core::config::Config::load()?.state();
+    let state = Config::load()?.state();
     state.read_job(id)?;
     state.read_env(id)?;
     let (has, reads) = (crate::core::versions::state_format(state.dir()).map_err(|e| Error::Other(e.to_string()))?, crate::core::versions::STATE_FORMAT);

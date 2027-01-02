@@ -1,5 +1,6 @@
 //! Subprocess helper: run a command, capture its output, give up after a time limit.
 
+use super::handover::HeldStopSignals;
 use crate::core::{Error, Result};
 use std::io::{ErrorKind, Read, Write};
 use std::process::{Command, Stdio};
@@ -23,21 +24,27 @@ impl Out {
 /// Run `cmd`, wait at most `limit` (None = no limit). A command that cannot start, or that is still running at the limit
 /// (it is killed), is an error naming the command.
 pub fn run(cmd: &mut Command, limit: Option<Duration>) -> Result<Out> {
-    start(cmd, None, limit, false)
+    start(cmd, None, limit, false, None)
+}
+
+/// As [`run_group`], and also killed whole as soon as `give_up` says so.
+pub fn run_group_unless(cmd: &mut Command, limit: Duration, give_up: &dyn Fn() -> bool) -> Result<Out> {
+    use std::os::unix::process::CommandExt;
+    start(cmd.process_group(0), None, Some(limit), true, Some(give_up))
 }
 
 /// As [`run`], in a process group of its own that is killed whole at the limit: nothing the command started is left behind.
 pub fn run_group(cmd: &mut Command, limit: Duration) -> Result<Out> {
     use std::os::unix::process::CommandExt;
-    start(cmd.process_group(0), None, Some(limit), true)
+    start(cmd.process_group(0), None, Some(limit), true, None)
 }
 
 /// `run`, with `input` on the command's stdin.
 pub fn run_with_input(cmd: &mut Command, input: Vec<u8>, limit: Option<Duration>) -> Result<Out> {
-    start(cmd, Some(input), limit, false)
+    start(cmd, Some(input), limit, false, None)
 }
 
-fn start(cmd: &mut Command, input: Option<Vec<u8>>, limit: Option<Duration>, group: bool) -> Result<Out> {
+fn start(cmd: &mut Command, input: Option<Vec<u8>>, limit: Option<Duration>, group: bool, give_up: Option<&dyn Fn() -> bool>) -> Result<Out> {
     let what = format!("{:?}", cmd.get_program());
     let mut child = cmd
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -47,6 +54,10 @@ fn start(cmd: &mut Command, input: Option<Vec<u8>>, limit: Option<Duration>, gro
         .map_err(|e| Error::Other(format!("cannot run {what}: {e}")))?;
     let mut so = child.stdout.take().expect("piped");
     let mut se = child.stderr.take().expect("piped");
+    // The threads below may outlive this call (a grandchild holds the pipes), so they start with the stop signals blocked: a
+    // runner moving to an updated binary blocks them on its own thread, and one of these must not take them then (run/handover.rs).
+    // The child is spawned already, with the caller's mask.
+    let held = HeldStopSignals::hold()?;
     let t_in = input.map(|bytes| {
         let mut si = child.stdin.take().expect("piped");
         std::thread::spawn(move || si.write_all(&bytes))
@@ -59,6 +70,7 @@ fn start(cmd: &mut Command, input: Option<Vec<u8>>, limit: Option<Duration>, gro
         let mut b = Vec::new();
         se.read_to_end(&mut b).map(|_| b)
     });
+    drop(held);
     let start = Instant::now();
     let mut ended = None;
     let status = loop {
@@ -69,7 +81,8 @@ fn start(cmd: &mut Command, input: Option<Vec<u8>>, limit: Option<Duration>, gro
         if let Some(s) = ended.filter(|_| t_out.is_finished() && t_err.is_finished()) {
             break s;
         }
-        if limit.is_some_and(|l| start.elapsed() > l) {
+        let given_up = give_up.is_some_and(|g| g());
+        if given_up || limit.is_some_and(|l| start.elapsed() > l) {
             if group {
                 // fallback: the group may be gone already; the timeout error that follows is the result
                 let _ = rustix::process::kill_process_group(rustix::process::Pid::from_child(&child), rustix::process::Signal::KILL);
@@ -79,7 +92,8 @@ fn start(cmd: &mut Command, input: Option<Vec<u8>>, limit: Option<Duration>, gro
             // fallback: the child is being killed for a timeout; the timeout error that follows is the result
             let _ = child.wait();
             // the readers are left to end when the last holder of the pipes does
-            return Err(Error::Other(format!("{what} timed out after {} s", start.elapsed().as_secs())));
+            let how = if given_up { "was given up" } else { "timed out" };
+            return Err(Error::Other(format!("{what} {how} after {} s", start.elapsed().as_secs())));
         }
         std::thread::sleep(Duration::from_millis(10));
     };
