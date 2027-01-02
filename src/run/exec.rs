@@ -3,6 +3,7 @@
 
 use super::memlog;
 use super::gpuauto;
+use super::{owncpu, platform};
 use super::linklost;
 use super::lockout;
 use crate::cli::text::{on_view, Ending, Expect, PASSED_UNEXPECTEDLY, facts};
@@ -686,7 +687,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             for k in ["started", "queued_at", "cgroup", "unit_pid", "gpu_wait", "launched", "note", diskio::WRITTEN_KEY, diskio::READ_KEY, diskio::SOURCE_KEY, diskio::MISSES_KEY, diskio::UNMEASURED_KEY] {
                 r.set(k, Value::Null);
             }
-            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, slots::HELD_KEY, slots::WAIT_KEY, slots::QUEUED_KEY, notmoved::KEY] {
+            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, slots::HELD_KEY, slots::WAIT_KEY, slots::QUEUED_KEY, owncpu::WAIT_KEY, owncpu::QUEUED_KEY, owncpu::TURN_KEY, notmoved::KEY] {
                 r.remove(k);
             }
         })?;
@@ -730,7 +731,23 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         if let Some(why) = preflight::preflight(state, ctx.be, &rec, disks(&rec)?.as_ref(), ctx.cfg.disk_floor, ctx.home, memcheck::SizeRule::of(ctx.cfg))? {
             return back_to_held(why);
         }
-        // the named slots first: a job waiting for one reserves no memory and holds no GPU
+        // its session's cores first: a job waiting for them holds no slot, no memory and no GPU
+        if owncpu::applies(&rec) {
+            let half = owncpu::half_of(platform::budget_here(ctx.cfg.reserve_threads, ctx.cfg.host_reserve)?);
+            let rule = owncpu::Rule { half, window: owncpu::WINDOW };
+            if !owncpu::wait_for_cores(state, ctx.be, id, rule, &|| stop.is_set(), ctx.timing.mem_wait)? {
+                let note = stop_note(state, id, "while waiting for your other jobs' cores")?;
+                state.update_job(id, |r| {
+                    r.set("state", "stopped");
+                    r.set("ended", when::now());
+                    r.set("note", note.clone());
+                    r.remove(owncpu::WAIT_KEY);
+                })?;
+                remove_file(&state.env_path(id))?;
+                return Ok(());
+            }
+        }
+        // then the named slots: a job waiting for one reserves no memory and holds no GPU
         let asked = slots::asked(&rec)?;
         let mut claims = vec![];
         if !asked.is_empty() {
@@ -823,7 +840,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         }
         drop(gpu_lock);
         state.update_job(id, |r| {
-            for k in ["mem_admitted", "mem_claim", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, "queued_at", "gpu_wait", slots::HELD_KEY, slots::QUEUED_KEY] {
+            for k in ["mem_admitted", "mem_claim", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, "queued_at", "gpu_wait", slots::HELD_KEY, slots::QUEUED_KEY, owncpu::QUEUED_KEY, owncpu::TURN_KEY] {
                 r.remove(k);
             }
         })?;
@@ -1776,7 +1793,7 @@ mod tests {
         f.cfg.reserve_threads = u32::MAX;
         let f = std::sync::Arc::new(f);
         f.submit(B, "sleep 9", json!({"state": "running", "session": "s", "threads": 20, "started": when::now(), "cgroup": "/cg/b"}));
-        f.submit(A, "echo go", json!({"session": "s", "threads": 20, "queue": true, "submitted": 1.0}));
+        f.submit(A, "echo go", json!({"session": "s", "threads": 20, "queue": true}));
         let g = f.clone();
         let t = std::thread::spawn(move || run(&g.ctx(), A, &Stop::default()).unwrap());
         wait_until("the cores wait", || f.rec(A).str("cores_wait").is_some() || f.rec(A).state() == "done");
@@ -1784,7 +1801,7 @@ mod tests {
         assert_eq!((r.state(), r.str("cores_wait")), ("waiting", Some("your job 1217-120000-aa02 is using 20 cores")), "{}", r.to_text());
         assert!(!r.contains("mem_wait"), "{}", r.to_text());
         const C: &str = "1217-120000-aa03";
-        f.submit(C, "echo other", json!({"session": "t", "threads": 20, "queue": true, "submitted": 2.0}));
+        f.submit(C, "echo other", json!({"session": "t", "threads": 20, "queue": true}));
         run(&f.ctx(), C, &Stop::default()).unwrap();
         assert_eq!(f.rec(C).state(), "done");
         f.state.update_job(B, |r| r.set("state", "done")).unwrap();

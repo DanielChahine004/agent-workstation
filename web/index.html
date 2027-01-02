@@ -2722,6 +2722,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     else if (run) { bar = `<div class="sweep" aria-hidden="true"><i></i></div>`; stat = `Running for ${span(j.elapsed)}`; }
     else if (j.state === "paused") { bar = `<div class="bar"><i style="width:${p ? (p.frac * 100).toFixed(1) : 0}%;background:var(--jc);opacity:.5"></i></div>`; stat = `${j.auto_paused ? "Paused by memory guard" : "Paused"}${p ? " at " + Math.round(p.frac * 100) + "%" : ""}${j.wait_note ? " · " + esc(j.wait_note) : ""}`; }
     else if (j.state === "link-lost") stat = linkLine(j);
+    else if (j.cores_wait) stat = `Waiting: ${j.cores_wait}`;
     else if (j.slot_wait) stat = `Waiting: ${j.slot_wait}`;
     else if (j.mem_wait) stat = `Waiting for memory: ${j.mem_wait}`;
     else if (j.disk_wait) stat = `Waiting for disk space: ${j.disk_wait}`;
@@ -7143,6 +7144,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
           <button type="button" class="danger" data-act="stop" data-id="${esc(j.id)}"${pend ? " disabled" : ""}>Stop…</button></div>` : "";
       const pendLine = pend ? `<div class="pendline">${esc(pend.text)}</div>` : "";
       const waitTxt = j.state === "link-lost" ? `<div class="hint">${esc(linkLine(j))}.</div>`
+        : j.cores_wait ? `<div class="hint">Waiting: ${esc(j.cores_wait)}.</div>`
         : j.slot_wait ? `<div class="hint">Waiting: ${esc(j.slot_wait)}.</div>`
         : j.idle_note && j.state === "running" ? `<div class="hint">${esc(sentence(j.idle_note))}.</div>`
         : j.mem_wait ? `<div class="hint">Waiting for memory: ${esc(j.mem_wait)}.</div>`
