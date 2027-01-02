@@ -21,6 +21,8 @@ pub struct Fake {
     pub launch_other: std::sync::atomic::AtomicBool,
     /// Run once, inside the next `is_active`: what another command does between the guard's job list and its action.
     pub meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Run at every `jobs_cap`, which each memory reading asks: what happens to the job during one of its checks.
+    pub at_jobs_cap: Mutex<Option<Box<dyn FnMut() + Send>>>,
     /// The machine's free memory (default: plenty).
     pub avail: AtomicU64,
     /// CPU time used per job id (usec); `stats` gives it as that job's reading.
@@ -56,7 +58,7 @@ pub struct Fake {
 
 impl Fake {
     pub fn new() -> Fake {
-        Fake { cap: 12 << 30, held: AtomicU64::new(0), avail: AtomicU64::new(64 << 30), cg_cpu: Default::default(), meanwhile: Default::default(), live: Mutex::new(Some(HashSet::new())), cgroup: "/fake.slice/job-test.service".into(), prefix: "job-".into(), launch_other: Default::default(), cg_held: Default::default(), unreadable: Default::default(), active: Default::default(), oom: Default::default(), acts: Default::default(), no_slice: Default::default(), stats: Default::default(), survivors: Default::default(), mem_max: Default::default(), set_mem_fails: Default::default(), mem_readback: Default::default(), note_fails: Default::default(), reclaim_leaves: Default::default(), reclaims: Default::default() }
+        Fake { cap: 12 << 30, held: AtomicU64::new(0), avail: AtomicU64::new(64 << 30), cg_cpu: Default::default(), meanwhile: Default::default(), at_jobs_cap: Default::default(), live: Mutex::new(Some(HashSet::new())), cgroup: "/fake.slice/job-test.service".into(), prefix: "job-".into(), launch_other: Default::default(), cg_held: Default::default(), unreadable: Default::default(), active: Default::default(), oom: Default::default(), acts: Default::default(), no_slice: Default::default(), stats: Default::default(), survivors: Default::default(), mem_max: Default::default(), set_mem_fails: Default::default(), mem_readback: Default::default(), note_fails: Default::default(), reclaim_leaves: Default::default(), reclaims: Default::default() }
     }
 }
 
@@ -135,6 +137,9 @@ impl Backend for Fake {
         self.stats.lock().unwrap().clone()
     }
     fn jobs_cap(&self) -> Result<u64> {
+        if let Some(f) = self.at_jobs_cap.lock().unwrap().as_mut() {
+            f();
+        }
         Ok(self.cap)
     }
     fn mem_avail(&self) -> Result<u64> {
