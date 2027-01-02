@@ -36,7 +36,7 @@ pub enum Kind {
 #[serde(untagged)]
 pub enum Figures {
     Stalled { waiting: usize, chained: usize, oldest_wait_s: f64, since_start_s: Option<f64> },
-    Overrun { eta_s: f64, ran_s: f64, blocked: usize },
+    Overrun { eta_s: f64, ran_s: f64, blocked: usize, more: usize },
     Idle { waiting: usize, longest_wait_s: f64, held_bytes: u64, mem_cap: u64, threads: u64, cores: u32 },
     Slot { slot: String, held_s: f64, waiting: usize },
 }
@@ -220,7 +220,7 @@ fn overrun(running: &[&JobRecord], queued: &[Waiter], now: f64) -> Check {
             dur(ran_s),
             blocked.len(),
         );
-        let figures = Figures::Overrun { eta_s, ran_s, blocked: blocked.len() };
+        let figures = Figures::Overrun { eta_s, ran_s, blocked: blocked.len(), more: 0 };
         let jobs = std::iter::once(id.to_string()).chain(blocked).collect();
         findings.push(Finding { key: format!("blocking-overrun:{id}"), kind: Kind::BlockingOverrun, jobs, figures, to: owner(r), text: message });
     }
@@ -365,9 +365,9 @@ mod tests {
         assert_eq!(stalled.findings[0].figures, Figures::Stalled { waiting: 14, chained: 2, oldest_wait_s: 11760.0, since_start_s: Some(10860.0) });
         assert_eq!(over.findings.len(), 1);
         let f = &over.findings[0];
-        assert_eq!(f.key, format!("blocking-overrun:{H11}"));
+        assert_eq!(f.key, "blocking-overrun:session:s-pet");
         assert_eq!(f.to, To::Owner(Some("s-pet".into())));
-        assert_eq!(f.figures, Figures::Overrun { eta_s: 5400.0, ran_s: 10860.0, blocked: 12 });
+        assert_eq!(f.figures, Figures::Overrun { eta_s: 5400.0, ran_s: 10860.0, blocked: 12, more: 0 });
         assert_eq!(
             f.text,
             format!("Your job h11_scores.sh head ({H11}) has run 3h01m, over twice its --eta 1h30m, and 12 waiting job(s) cannot start or pass because of it. Clear it: check `job logs {H11}`; if it is stuck or has given what you need, `job stop {H11}` and chain your runs with --after; else give an honest --eta next time.")
@@ -405,14 +405,45 @@ mod tests {
         assert!(!holds(&jobs)[0]);
     }
 
+    /// A waiter whose line names `ids`.
+    fn held_by(id: &str, ids: &str) -> Value {
+        with(wait(id, 60.0), "mem_wait", format!("too little memory; held by running {ids}"))
+    }
+
     #[test]
-    fn overrun_needs_twice_the_eta_and_a_waiter_held_up() {
-        let hold = with(wait("w", 60.0), "mem_wait", "too little memory; held by running r");
-        let over = vec![run("r", 1201.0, "10m", 8 * G, 20), hold.clone()];
-        assert!(holds(&over)[1]);
-        assert!(!holds(&[run("r", 1199.0, "10m", 8 * G, 20), hold.clone()])[1], "not past twice");
-        assert!(!holds(&[run("r", 1201.0, "10m", 8 * G, 20), with(wait("w", 60.0), "slot_wait", "build slot, used by z")])[1], "nobody waits on it");
-        assert!(!holds(&[with(run("r", 1201.0, "10m", 8 * G, 20), "paused_sec", 100.0), hold])[1], "paused time does not count");
+    fn overrun_needs_twice_the_eta_an_hour_past_it_and_a_waiter_held_up() {
+        let r = |ran: f64, eta: &str| run("r", ran, eta, 8 * G, 20);
+        let w = || held_by("w", "r");
+        // eta 10 min: an hour past it is 4200 s
+        assert!(holds(&[r(4201.0, "10m"), w()])[1]);
+        assert!(!holds(&[r(4199.0, "10m"), w()])[1], "under 60 min past its eta");
+        // eta 2 h: twice it is 14400 s
+        assert!(holds(&[r(14401.0, "2h"), w()])[1]);
+        assert!(!holds(&[r(14399.0, "2h"), w()])[1], "an hour past, not twice");
+        assert!(!holds(&[r(4201.0, "10m"), with(wait("w", 60.0), "slot_wait", "build slot, used by z")])[1], "nobody waits on it");
+        assert!(!holds(&[with(r(4201.0, "10m"), "paused_sec", 100.0), w()])[1], "paused time does not count");
+        assert!(!holds(&[with(r(4201.0, "10m"), "on", "node"), w()])[1], "a cluster job frees no local memory");
+    }
+
+    #[test]
+    fn one_overrun_finding_per_owner_session_names_the_worst() {
+        let over = |id: &str, ran: f64, session: &str| with(run(id, ran, "10m", G, 1), "session", session);
+        let two = [over("r1", 4300.0, "s-o"), over("r2", 9000.0, "s-o"), held_by("w", "r1, r2")];
+        let [_, c, _, _] = checks(&two);
+        assert_eq!(c.findings.len(), 1);
+        let f = &c.findings[0];
+        assert_eq!((f.key.as_str(), &f.to), ("blocking-overrun:session:s-o", &To::Owner(Some("s-o".into()))));
+        assert_eq!(f.figures, Figures::Overrun { eta_s: 600.0, ran_s: 9000.0, blocked: 1, more: 1 });
+        assert_eq!(
+            f.text,
+            "Your job r2 (r2) has run 2h30m, over twice its --eta 10m and 60 min past it, and 1 waiting job cannot start or pass because of it. 1 more of your jobs is also over. Clear it: check `job logs r2`; if it is stuck or has given what you need, `job stop r2` and chain your runs with --after; else give an honest --eta next time."
+        );
+        let mut three = two.to_vec();
+        three.push(over("r3", 5000.0, "s-o"));
+        let [_, c, _, _] = checks(&three);
+        assert!(c.findings[0].text.contains(" 2 more of your jobs are also over. "), "{}", c.findings[0].text);
+        let [_, c, _, _] = checks(&[over("r1", 4300.0, "s-o"), over("r2", 9000.0, "s-p"), held_by("w", "r1, r2")]);
+        assert_eq!(c.findings.len(), 2);
     }
 
     #[test]
@@ -430,9 +461,11 @@ mod tests {
         let [_, _, c, _] = checks(&dead);
         assert_eq!(
             c.findings[0].text,
-            "Machine idle with waiters: 1 jobs have waited up to 15m01s while running jobs hold 0B of the 12.0G memory cap and 0 of the 20 job cores. Waiting reasons: 1 --after chain. Clear it: find the slot, lock or --after job they wait on in `job ls`, then stop or resubmit it."
+            "Machine idle with waiters: 1 job has waited up to 15m01s while running jobs hold 0B of the 12.0G memory cap and 0 of the 20 job cores. Waiting reasons: 1 --after chain. Clear it: find the slot, lock or --after job they wait on in `job ls`, then stop or resubmit it."
         );
         assert_eq!(c.findings[0].to, To::Watcher);
+        let [_, _, c, _] = checks(&[wait("a", 901.0), wait("b", 901.0)]);
+        assert!(c.findings[0].text.contains(": 2 jobs have waited up to "), "{}", c.findings[0].text);
     }
 
     fn slot_case(held_ago: f64) -> Vec<Value> {
@@ -450,8 +483,12 @@ mod tests {
         assert_eq!(f.figures, Figures::Slot { slot: "build".into(), held_s: 960.0, waiting: 1 });
         assert_eq!(
             f.text,
-            "Your job b (b) has held the build slot for 16m00s while itself waiting, and 1 job(s) wait for that slot. Clear it: `job stop b` and submit it again once it can start, or lower its --mem so it can start now."
+            "Your job b (b) has held the build slot for 16m00s while itself waiting, and 1 job waits for that slot. Clear it: `job stop b` and submit it again once it can start, or lower its --mem so it can start now."
         );
+        let mut two = slot_case(960.0);
+        two.push(with(with(wait("p", 60.0), "slot_ask", json!(["build"])), "slot_wait", "build slot, used by b"));
+        let [_, _, _, c] = checks(&two);
+        assert!(c.findings[0].text.contains("and 2 jobs wait for that slot."), "{}", c.findings[0].text);
         assert!(!holds(&slot_case(899.0))[3], "held under 15 min");
         let mut alone = slot_case(960.0);
         alone.remove(1);
@@ -462,6 +499,6 @@ mod tests {
         let mut old = slot_case(960.0);
         old[0].as_object_mut().unwrap().remove("slot_held_at");
         let [_, _, _, c] = checks(&old);
-        assert!(c.findings.is_empty() && c.measured.contains("1 holder(s) with no slot_held_at"), "{}", c.measured);
+        assert!(c.findings.is_empty() && c.measured.contains("1 holder with no slot_held_at"), "{}", c.measured);
     }
 }
