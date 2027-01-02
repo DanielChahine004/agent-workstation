@@ -7,7 +7,7 @@ src/web/usecount.rs and nothing else; a failing post changes nothing a person se
 The server is stub_server.py (it needs no `job` binary); `/api/use` is answered here. --web takes the page from another folder
 (to run the check on another version of web/index.html).
 """
-import argparse, http.client, json, re, subprocess, sys, urllib.error, urllib.request
+import argparse, http.client, json, re, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
 from typing import NewType
 
@@ -48,6 +48,11 @@ def main() -> None:
         posts.append((r.method, r.headers, r.post_data or ""))
         route.fulfill(status=answer["status"], content_type="application/json", body="{}")
 
+    def cluster(route) -> None:
+        """One made-up cluster machine that does not answer (the stand-in server has no cluster): the node sheet needs one."""
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(
+            {"cluster_nodes": ["made-up"], "cluster_label": "CLUSTER", "t": time.time(), "nodes": {"made-up": {"ok": False}}}))
+
     srv = subprocess.Popen([sys.executable, str(HERE / "stub_server.py"), a.web], stdout=subprocess.PIPE, text=True)
     try:
         base = srv.stdout.readline().split()[-1]
@@ -59,6 +64,7 @@ def main() -> None:
                 """A new phone-sized page at `url`, once it has its first status."""
                 ctx = br.new_context(viewport={"width": 390, "height": 800}, service_workers="block")
                 ctx.route("**/api/use", use)
+                ctx.route("**/api/cluster/nodes", cluster)
                 if url.startswith(AWAY):
                     def away(route) -> None:
                         """Serve the stub's files under another host name."""
@@ -112,10 +118,13 @@ def main() -> None:
                       ("project", {"t": "project", "label": "alpha"}), ("bp", {"t": "bp"}),
                       *[(k, {"t": k}) for k in ("jobs", "q", "held", "plan", "wait", "ws", "away", "tok", "chat")],
                       ("page", {"t": "page", "name": "none", "label": "None"}), ("node", {"t": "node", "name": "made-up"})]
+            pg.wait_for_function("document.querySelector('#cl-map').textContent.includes('not reachable')")   # the machine is known
             for kind, nav in sheets:
-                if kind == "node":   # the stand-in has no cluster machine for map.js to draw: its drawing is not under test here
-                    pg.evaluate("window.nodeSheetDraw = () => {}")
                 one(f"the {kind} sheet", f"sheet:{kind}", lambda: pg.evaluate("(n) => window.openSheet(n)", nav))
+                if kind == "node":   # a status poll redraws the open sheet: sent here, so that it does not depend on the poll's timing
+                    pg.evaluate("window.dispatchEvent(new CustomEvent('status', { detail: window.__lastStatus }))")
+                    drawn = pg.inner_text("#node-body")
+                    want("made-up not reachable" in drawn, f"the node sheet shows its machine: {drawn!r}")
 
             # the dialogs beside the sheets, each through the page's own way in: a row, button or link made up and tapped
             def tap(html: str) -> None:
