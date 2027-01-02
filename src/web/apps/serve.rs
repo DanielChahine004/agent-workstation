@@ -9,7 +9,7 @@
 //! puts a per-app token (`X-App-Token`) on those calls; a call from another site's frame has none and gets 403, so no other page
 //! can reach an add-on through the visitor's browser (see `origin_rule`).
 
-use super::{manifest, proxy, FolderApp};
+use super::{file_app::Refused, manifest, proxy, FolderApp};
 use crate::web::http::{asset_reply, host_ok, netloc, Out, Req};
 use crate::web::App;
 use std::sync::Arc;
@@ -122,11 +122,12 @@ pub fn get(app: &Arc<App>, req: &Req) -> Out {
 
 /// `/app-file/<slug>`: an owner's own file. The ETag is a hash of the bytes. `X-Offline-File` tells the service worker to keep
 /// the answer. A refused entry is 422, not 5xx: the worker takes 5xx for an unreachable machine and would show its old copy.
+/// A file that is gone is 410: then the worker does show its copy.
 fn own_file(app: &Arc<App>, req: &Req, slug: &str) -> Out {
     let Some(entry) = app.apps.file_app(slug) else { return Out::text(404, "no such file") };
     let (f, body) = match entry.and_then(|f| f.read().map(|b| (f, b))) {
         Ok(x) => x,
-        Err(e) => return Out::text(422, &e),
+        Err(e) => return Out::text(if matches!(e, Refused::Gone(_)) { 410 } else { 422 }, e.why()),
     };
     let ct = mime(&f.file.to_string_lossy());
     let policy = f.policy();

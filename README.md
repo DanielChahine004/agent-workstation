@@ -396,11 +396,15 @@ job app ls [--json]                                         # every app, what it
 ```
 - Where: project apps in `<project root>/<project>/apps/<name>/` (tile grouped under the project's name), system apps in the config key `apps_dir` (`JOB_APPS_DIR`, default `~/.local/share/job-rs/apps`; group "Workstation"). The folder name is the address: lower-case letters, digits, single hyphens.
 - Link tiles (a public https address, with a preview picture, opened inside the dashboard when the site allows framing) are `apps.json` (config key `apps_json`, `JOB_APPS_JSON`; same file as the Python workstation's). Previews are made by the command in `app_previews_cmd` (`JOB_APP_PREVIEWS_CMD`), run as `CMD --apps <apps_json> --dir <app_previews_dir>`; without it tiles show icons.
-- Your own file as a tile: an `apps.json` entry with `file`, the absolute path of a self-contained document (`html`, `pdf`, `png`, `jpg`, `svg` or `txt`, at most 20 MB), and `offline`, `true` to keep a copy on the phone:
+- Your own file as a tile (a self-contained `html`, `pdf`, `png`, `jpg`, `svg` or `txt` document, at most 20 MB), in three steps:
+  1. Say where your `apps.json` is: add `apps_json = "/home/you/apps.json"` to `~/.config/job/config.toml` (a key set already stays as it is).
+  2. Add the entry to that file, with the file's absolute path; `"offline": true` keeps a copy on the phone, and left out it is `false`:
 ```json
 {"apps": [{"name": "Field guide", "group": "Reading", "file": "/home/you/guide.html", "offline": true}]}
 ```
-  The tile opens it at `/app-file/<slug>` (go back with the phone's back gesture). An HTML file runs no script and loads nothing: styles, pictures and fonts must be inside it. With `offline` true, one visit of the dashboard stores it, a changed file replaces the copy at the next visit, and it opens with the computer off or no network. A refused entry shows as an error tile that says why.
+  3. Restart the dashboard, which reads the config key at its start (later edits of `apps.json` need no restart): `systemctl --user restart jobs-dashboard` (macOS: `launchctl kickstart -k gui/$(id -u)/local.job.dashboard`).
+
+  The tile opens the file at `/app-file/<slug>` (go back with the phone's back gesture). An HTML file runs no script and loads nothing: styles, pictures and fonts must be inside it, and a tile whose file holds a script says its buttons are switched off. With `offline` true, one visit of the dashboard stores it and the tile says "on this phone" with the copy's date; a changed file replaces the copy at the next visit, and it opens with the computer off, with no network, or after the file has gone from the computer. A refused entry shows as an error tile; a tap shows the whole reason.
 - A missing or broken `app.toml` shows the tile with its error. Nothing is hidden and nothing falls back.
 
 `app.toml` (every key optional, but the file must declare at least one of `page`, `url`, `command`, `api`, `inject`, `service_worker`; any other key is an error):

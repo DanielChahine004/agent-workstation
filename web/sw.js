@@ -7,7 +7,8 @@
 // answer) reloads once; a page request that finds that fetch still running waits for it (up to 3 s), so the reload gets the
 // new build.
 // Own files (/app-file/, an apps.json entry with "file"): each marked offline is stored when the Apps list is refreshed, in a
-// cache of their own, asked again with its ETag, and dropped when the list no longer names it.
+// cache of their own, asked again with its ETag, and dropped when the list no longer names it. A file gone from the PC (410)
+// keeps opening from that copy.
 // First status (FIRST_STATUS): asked for when a navigation to the page starts, handed to that page's first request, never stored.
 // Fonts (/fonts/): stored on first use, then answered from the store (the name changes if the file does).
 // The rest (icons, Apps lists, previews): fetched live as before (network first) and the stored copy follows. When the
@@ -43,6 +44,7 @@ async function keepPreviews(cache) {
 }
 const FILES_CACHE = "files-v1";   // the page reads it too, to say which file tiles open without the PC
 const UNSAVED = "Not saved on this phone yet: open it once while connected.";
+const NOT_KEPT = "This file is not kept on the phone.";
 // The live answer for an own file, asked with the stored copy's ETag (304: unchanged). It is stored when the server marks it
 // for offline use, and the stored copy is dropped when a new answer is not so marked.
 async function askFile(files, path, kept) {
@@ -73,6 +75,12 @@ function keepListed(cache) {
   const run = () => keepEach([keepPreviews(cache), syncFiles(cache)]);
   return (refreshing = refreshing.then(run, run));
 }
+// Why there is no copy to show: the stored list knows a file that is not kept; of any other it is only known not to be saved.
+async function noCopy(path) {
+  const list = await (await caches.open(KEEP_CACHE)).match("/api/apps");
+  const tile = list && (await list.json()).find((a) => a.file && a.url === path);
+  return tile && !tile.offline ? NOT_KEPT : UNSAVED;
+}
 // A request for an own file: the live answer, or the stored copy when the PC can't be reached (as for "the rest" below).
 async function ownFile(path) {
   const files = await caches.open(FILES_CACHE), kept = await files.match(path);
@@ -80,9 +88,9 @@ async function ownFile(path) {
   live.catch(() => {});   // the PC being unreachable, answered below
   try {
     const res = await (kept ? Promise.race([live, new Promise((ok) => setTimeout(() => ok(null), 4000))]) : live);
-    if (res && res.status < 500 && res.status !== 304) return res;
+    if (res && res.status < 500 && res.status !== 304 && !(res.status === 410 && kept)) return res;
   } catch (err) { /* no connection: the stored copy below */ }
-  return (await files.match(path)) || new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><p>' + UNSAVED + "</p>",
+  return (await files.match(path)) || new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><p>' + (await noCopy(path)) + "</p>",
     { status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } });
 }
 // The fonts the page draws Latin text with (the two Latin subsets of each family), so a page opened with the PC hung is not held up by them.

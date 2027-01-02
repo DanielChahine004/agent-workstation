@@ -182,11 +182,15 @@ def main():
             before = node.bounding_box()["y"]
             time.sleep(7)
             want(node.evaluate("(e) => e.isConnected") and abs(node.bounding_box()["y"] - before) < 2, f"the later answer moves nothing: {before} -> {node.bounding_box()}")
+            # Chromium may hold back a script call while a navigation is on its way, so the page itself notes what the tile read
+            pg.evaluate("""() => { sessionStorage.removeItem('said'); new MutationObserver(() => {
+                if (document.getElementById('appgrid').textContent.includes('opening…')) sessionStorage.setItem('said', 'opening');
+              }).observe(document.getElementById('appgrid'), { childList: true, subtree: true }); }""")
             pg.click(TILE, no_wait_after=True)
-            says("Field guide", "opening…", 2000)
             pg.wait_for_selector("#ed", timeout=30000)
-            pg.go_back()
+            pg.go_back()   # the file's own page is sandboxed and has no storage to ask
             pg.wait_for_selector(TILE, timeout=30000)
+            want(pg.evaluate("sessionStorage.getItem('said')") == "opening", "a tapped file tile says it is opening")
             want("opening…" not in text("Field guide"), "back on the list, the tile no longer says it is opening")
             hung.close()
             ctx.set_offline(True)

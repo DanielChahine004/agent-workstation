@@ -23,7 +23,7 @@ pub mod supervise;
 
 use crate::core::config::Config;
 use crate::core::when;
-use file_app::FileApp;
+use file_app::{FileApp, Refused};
 use manifest::{Manifest, RunMode};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -40,7 +40,7 @@ const PREVIEW_TIMEOUT_S: u64 = 900;
 /// One `apps.json` entry that makes a tile.
 enum Entry {
     Link(Map<String, Value>),
-    File(Result<FileApp, String>, Map<String, Value>),
+    File(Result<FileApp, Refused>, Map<String, Value>),
 }
 
 fn is_file_entry(o: &Map<String, Value>) -> bool {
@@ -48,7 +48,7 @@ fn is_file_entry(o: &Map<String, Value>) -> bool {
 }
 
 /// The tile of a file entry. It names the address under the dashboard, never the path on this machine.
-fn file_tile(slug: &str, f: Result<FileApp, String>, raw: &Map<String, Value>) -> Value {
+fn file_tile(slug: &str, f: Result<FileApp, Refused>, raw: &Map<String, Value>) -> Value {
     let mut t = Map::new();
     t.insert("slug".into(), json!(slug));
     for k in ["name", "group", "note", "icon"] {
@@ -62,8 +62,17 @@ fn file_tile(slug: &str, f: Result<FileApp, String>, raw: &Map<String, Value>) -
     t.insert("offline".into(), json!(raw.get("offline") == Some(&Value::Bool(true))));
     t.insert("folder".into(), json!(false));
     t.insert("img".into(), Value::Null);
-    if let Err(e) = f {
-        t.insert("error".into(), json!(e));
+    match f.and_then(|f| f.has_scripts()) {
+        Ok(true) => {
+            t.insert("scripts_off".into(), json!(true));
+        }
+        Ok(false) => {}
+        Err(e) => {
+            t.insert("error".into(), json!(e.why()));
+            if matches!(e, Refused::Gone(_)) {
+                t.insert("missing".into(), json!(true));
+            }
+        }
     }
     Value::Object(t)
 }
@@ -382,7 +391,7 @@ impl Apps {
     }
 
     /// The file tile of this slug: none when no file tile has it, the error when its entry or file is refused.
-    pub fn file_app(&self, slug: &str) -> Option<Result<FileApp, String>> {
+    pub fn file_app(&self, slug: &str) -> Option<Result<FileApp, Refused>> {
         self.entries().0.into_iter().find_map(|(s, e)| match e {
             Entry::File(f, _) if s == slug => Some(f),
             _ => None,
@@ -569,7 +578,7 @@ impl Apps {
 
     /// The preview picture of a link tile (a known slug only).
     pub fn preview_file(&self, slug: &str) -> Option<PathBuf> {
-        let known = self.list(when::now()).iter().any(|t| t["slug"] == slug && t.get("folder") != Some(&Value::Bool(true)) && t.get("file").is_none() && t.get("error").is_none());
+        let known = self.entries().0.iter().any(|(s, e)| s == slug && matches!(e, Entry::Link(_)));
         let f = self.previews_dir.join(format!("{slug}.jpg"));
         (known && manifest::name_ok(slug) && f.is_file()).then_some(f)
     }

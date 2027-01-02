@@ -180,6 +180,7 @@ button:focus-visible, summary:focus-visible, .chart:focus-visible { outline: 2px
 .appn, .appd { margin: 0 6px; overflow-wrap: break-word; }
 .appn { font-size: 0.76rem; font-weight: 600; line-height: 1.2; margin-top: 3px; }
 .appd { font-size: 11px; color: var(--muted); line-height: 1.3; }
+.appd + .appd { margin-top: 4px; }   /* two notes, not one sentence */
 .appi svg { width: 20px; height: 20px; fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .rfilter { width: 100%; box-sizing: border-box; margin: 0 0 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line);
   background: var(--panel); color: var(--ink); font: inherit; }
@@ -1919,6 +1920,8 @@ html[data-apps] body.pcdown #notice { display: none; }   /* the Apps tab says it
 .appt.off .appp { opacity: .35; }
 .appt.off .appd { font-size: 0.72rem; line-height: 1.2; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }   /* an error never stretches the row: three lines, the whole text in the title */
 .appt.off .appd.whole { -webkit-line-clamp: unset; }   /* what to do about it is read whole */
+.appt.off[data-err] { cursor: pointer; }
+#notice .su-btn { min-height: 44px; }
 .appt .apx, .appt .apo { position: absolute; top: 4px; right: 4px; z-index: 1; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 6px; font-size: 11px; line-height: 1; }
 .appt .apx { background: var(--panel); color: var(--muted); box-shadow: 0 0 0 1px var(--line); }
 .appt .apo { width: 10px; height: 10px; top: 6px; right: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 2px var(--panel); }
@@ -3942,7 +3945,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     if (k === "tree") { setTimeout(() => { tr.label = (pdDoc(th) || {}).label || th; trProbe(th).then(trOpen); }, 0); return; }   // later: tr is set up further down this script; the map needs no status
     setTimeout(() => openSheet(k === "q" ? { t: "q" } : k === "chat" ? { t: "chat", thread: th } : { t: k, id }, d.log ? id : null), 0);
   };
-  document.addEventListener("click", (ev) => { const b = ev.target.closest(".tab[data-go]"); if (b) { if (shOpen) closeSheet(() => setTab(b.dataset.go, "push")); else setTab(b.dataset.go, "push"); } });
+  document.addEventListener("click", (ev) => { const b = ev.target.closest(".tab[data-go], #notice [data-go]"); if (b) { if (shOpen) closeSheet(() => setTab(b.dataset.go, "push")); else setTab(b.dataset.go, "push"); } });
   // Swipe left / right anywhere on the page to move between tabs (not inside something that scrolls sideways or a dialog).
   (() => {
     // While the finger is down and moving sideways, the tab highlight follows it part of the way to the next tab;
@@ -4090,6 +4093,8 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
   function sideMode(slow) { sideSlow = slow; }
   window.sideFeed = sideFeed;   // map.js: the machines
   document.addEventListener("visibilitychange", () => { if (!document.hidden) for (const f of sideFeeds) f.had = -1; });
+  // Under the "not answering" notice: the own files the phone holds still open (`saved`, read for the Apps tab).
+  const savedLine = () => saved.size ? '<p>Your saved files still open: <button type="button" class="su-btn" data-go="apps">Apps</button></p>' : "";
   function notice(html) {
     const n = $("notice");
     if (!html) { setHide(n, true); if (n.firstChild) { n.innerHTML = ""; innerMemo.delete(n); } return; }
@@ -4108,6 +4113,7 @@ window.JOB_LIVE = Object.values(window.JOB_LANES).flat();
     const was = pcDown;
     pcDown = down;
     document.body.classList.toggle("pcdown", down);
+    if (down) readSaved();   // for the notice's line about saved files
     if (down || was) document.dispatchEvent(new CustomEvent("reach", { detail: { back: was && !down } }));
   }
 
@@ -6914,17 +6920,45 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   document.addEventListener("input", (e) => { if (e.target && e.target.id === "repofilter") renderRepos(); });
   { const rd = $("repodet"); try { rd.open = localStorage.getItem("jobs-repoopen") === "1"; } catch (e) {}
     rd.addEventListener("toggle", () => { try { localStorage.setItem("jobs-repoopen", rd.open ? "1" : "0"); } catch (e) {} }); }
-  // The own files whose copy the service worker holds on this phone (its cache "files-v1"): with the PC unreachable, only these open.
-  let saved = new Set();
+  // The own files whose copy the service worker holds on this phone (its cache "files-v1"), each with the date of that copy:
+  // their tiles say so, and with the PC unreachable or the file gone only these open.
+  let saved = new Map();
   async function readSaved() {
-    const now = (await (await caches.open("files-v1")).keys()).map((r) => new URL(r.url).pathname);
-    if (now.length === saved.size && now.every((p) => saved.has(p))) return;
-    saved = new Set(now);
+    if (!("caches" in window)) return;   // no cache storage: nothing is saved, and no tile says otherwise
+    const now = new Map((await (await caches.open("files-v1")).matchAll()).map((r) => [new URL(r.url).pathname, pvDay(Date.parse(r.headers.get("Date")) / 1000)]));
+    if (now.size === saved.size && [...now].every(([p, d]) => saved.get(p) === d)) return;
+    saved = now;
+    if (curTab === "apps") renderApps();
+  }
+  // The service worker's stored tile list, shown while the live one is on its way: a hung PC takes long to not answer. It is not
+  // called a stored copy (the line above the tiles) until the worker itself answers with it.
+  async function readStoredList() {
+    if (!("caches" in window)) return;
+    const r = await (await caches.open("offline-v1")).match("/api/apps");
+    if (!r) return;
+    const list = await r.json();
+    if (apps.data) return;   // the live answer came first
+    apps.data = list; apps.at = Date.parse(r.headers.get("Date"));
     renderApps();
   }
+  const errorOpen = new Set();   // slugs of error tiles opened to their whole text
+  let opening = null;   // address of the tapped file tile, until the page changes
+  const toggleError = (ev) => { const t = ev.target.closest && ev.target.closest("#appgrid [data-err]"); if (!t) return false;
+    if (!errorOpen.delete(t.dataset.err)) errorOpen.add(t.dataset.err);
+    renderApps(); return true; };
+  document.addEventListener("keydown", (ev) => { if ((ev.key === "Enter" || ev.key === " ") && toggleError(ev)) ev.preventDefault(); });
+  document.addEventListener("click", (ev) => {
+    if (toggleError(ev)) return;
+    const f = ev.target.closest && ev.target.closest("#appgrid a[data-file]");
+    if (!f || ev.button || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;   // those open another tab: this page stays
+    opening = f.dataset.file;
+    setTimeout(renderApps);   // later: a link replaced during its own click is not followed
+  });
+  window.addEventListener("pageshow", () => { if (opening) { opening = null; renderApps(); } });   // back to this page from the file
   function renderApps() {
     renderRepos();
-    if (pcDown && "caches" in window) readSaved();   // no cache storage: nothing is saved, and the tiles say so
+    readSaved();
+    if (!apps.data) readStoredList();
     renderStored();
     if (!apps.busy && Date.now() - apps.t > (apps.stored ? 10000 : 60000)) {
       apps.busy = true;
@@ -6938,14 +6972,22 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
     // a tile whose site allows framing opens in the viewer (data-av); any other opens in the browser and carries the ↗ mark
     const openSlugs = av.open.map((x) => x.slug);
     setHTML("appgrid", groups.map((e, gi) => `<div class="appgl">${esc(e.g)}</div><div class="appg">` +
-      e.a.map((a) => { if (a.error) return `<div class="appt off" title="${esc(a.error)}"><span class="appp"><span class="appi" style="background:var(${APP_PAL[gi % APP_PAL.length]})">${appIcon(a)}</span></span><span class="appn">${esc(a.name || a.slug)}</span><span class="appd">${esc(a.error)}</span></div>`;
+      e.a.map((a) => {
+      const copy = a.file && a.offline ? saved.get(a.url) : undefined;
+      const gone = a.missing && copy;   // gone from the PC, and the phone's copy still opens
+      if (a.error && !gone) return `<div class="appt off" data-err="${esc(a.slug)}" role="button" tabindex="0" aria-expanded="${errorOpen.has(a.slug)}" title="${esc(a.error)}"><span class="appp"><span class="appi" style="background:var(${APP_PAL[gi % APP_PAL.length]})">${appIcon(a)}</span></span><span class="appn">${esc(a.name || a.slug)}</span><span class="appd${errorOpen.has(a.slug) ? " whole" : ""}">${esc(a.error)}</span></div>`;
       // a file tile opens in this window, not in the viewer: the service worker answers no sandboxed frame
-      const off = pcDown && onPc(a.url) && !(a.file && saved.has(a.url)); return (off ? '<a class="appt off" aria-disabled="true"' :
-        `<a class="appt${openSlugs.includes(a.slug) ? " on" : ""}" href="${esc(a.url)}"${a.embed === true ? ` data-av="${esc(a.slug)}"` : a.file ? "" : ' target="_blank" rel="noopener"'}`) + `${a.note ? ` title="${esc(a.note)}"` : ""}>` +
+      const off = pcDown && onPc(a.url) && !copy;
+      const lines = off ? [a.file && a.offline ? "not saved on this phone yet: open it once while connected" : "PC unreachable"]
+        : [a.addon && (a.addon.error || a.addon.pending),
+          a.file && opening === a.url ? "opening…" : gone ? `file missing on the PC; copy from ${copy}` : copy && `on this phone, ${copy}`,
+          a.scripts_off && "buttons in this file are switched off"];   // last: before the mark it would read "switched off on this phone"
+      return (off ? '<a class="appt off" aria-disabled="true"' :
+        `<a class="appt${openSlugs.includes(a.slug) ? " on" : ""}" href="${esc(a.url)}"${a.embed === true ? ` data-av="${esc(a.slug)}"` : a.file ? ` data-file="${esc(a.url)}"` : ' target="_blank" rel="noopener"'}`) + `${a.note ? ` title="${esc(a.note)}"` : ""}>` +
         (off || a.file ? "" : a.embed === true ? (openSlugs.includes(a.slug) ? '<span class="apo" aria-label="open"></span>' : "") : '<span class="apx" aria-label="opens in browser" title="Opens in browser">↗</span>') + `<span class="appp">` +
         (a.img ? `<img src="${esc(a.img)}" alt="" loading="lazy" decoding="async">` : "") +
         `<span class="appi" style="background:var(${APP_PAL[gi % APP_PAL.length]})">${appIcon(a)}</span></span>` +
-        `<span class="appn">${esc(a.name || a.url)}</span>${off ? (a.file && a.offline ? '<span class="appd whole">not saved on this phone yet: open it once while connected</span>' : '<span class="appd">PC unreachable</span>') : a.addon && (a.addon.error || a.addon.pending) ? `<span class="appd">${esc(a.addon.error || a.addon.pending)}</span>` : ""}</a>`; }).join("") + "</div>").join(""));
+        `<span class="appn">${esc(a.name || a.url)}</span>${lines.filter(Boolean).map((l) => `<span class="appd${off && a.file ? " whole" : ""}">${esc(l)}</span>`).join("")}</a>`; }).join("") + "</div>").join(""));
     if (!av.restored) {   // after a reload: the app that was showing opens again, at its start address
       av.restored = true;
       let last = null; try { last = localStorage.getItem(AV_LAST); } catch (e) {}
@@ -7008,7 +7050,7 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
   });
   document.addEventListener("reach", (e) => { if (e.detail.back) apps.t = repos.t = 0; if (curTab === "apps") renderApps(); });
   document.addEventListener("showapps", () => renderApps());
-  setTimeout(() => { if (curTab === "apps") renderApps(); });   // the stored tiles need no status answer
+  setTimeout(() => { readSaved(); if (curTab === "apps") renderApps(); });   // the stored tiles need no status answer
   $("avback").addEventListener("click", closeApp);
   $("avmenu").addEventListener("click", () => { const p = $("avpop"); p.hidden = !p.hidden; $("avmenu").setAttribute("aria-expanded", String(!p.hidden)); });
 
@@ -9150,10 +9192,10 @@ ${group("Loaded, by full size × loads", loaded)}${group("No load, by full size"
         sideSay(null);   // no version to go by: the side routes are polled
         setLive("down", "Not answering");
         reach(reached);
-        if (failed("status")) notice(pcDown && tsOpen() ? `<strong>Can't reach your PC.</strong><p>Is Tailscale on on this device?</p><p><a class="su-btn pri" href="${tsOpen()}">Open Tailscale</a></p><details><summary>details</summary><p>Or the PC is off or asleep. On the PC: <code>systemctl --user restart jobs-dashboard</code>. Jobs, agents and machine are hidden until it answers.</p></details>`
+        if (failed("status")) notice((pcDown && tsOpen() ? `<strong>Can't reach your PC.</strong><p>Is Tailscale on on this device?</p><p><a class="su-btn pri" href="${tsOpen()}">Open Tailscale</a></p><details><summary>details</summary><p>Or the PC is off or asleep. On the PC: <code>systemctl --user restart jobs-dashboard</code>. Jobs, agents and machine are hidden until it answers.</p></details>`
           : `<strong>The jobs service is not answering.</strong>` + (pcDown
           ? `<p>The PC may be off, or this device off Tailscale. On the PC: <code>systemctl --user restart jobs-dashboard</code>.</p><p>Jobs, agents and machine are hidden until it answers.</p>`
-          : `<p>WSL may be stopped, or the service needs a restart: <code>systemctl --user restart jobs-dashboard</code>.</p>`));
+          : `<p>WSL may be stopped, or the service needs a restart: <code>systemctl --user restart jobs-dashboard</code>.</p>`)) + savedLine());
       } finally { busy = false; }
       if (atOnce) { atOnce = false; setTimeout(pull, 0); }
     };
