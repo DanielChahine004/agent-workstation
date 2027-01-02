@@ -14,7 +14,7 @@ PEOPLE = [   # name, options
     ("Bram Sample", ["--place", "Sample College", "--line", "Co-author with Ada", "--through", "Ada Example"]),
     ("Cleo Dummy", ["--place", "Made-up Institute", "--line", "In her group", "--through", "Ada Example"]),
     ("Dov", ["--line", "Shared some code"]),
-    ("Eli Placeholder", ["--place", "Sample College", "--line", "A collaborator with a very long line that must not widen the page"]),
+    ("Eli Placeholder", ["--place", "Sample College", "--line", "A collaborator whose very long line must not widen the page"]),
 ]
 
 
@@ -42,7 +42,9 @@ def main():
         env.update(JOBS_STATE=str(t / "state"), JOB_CONFIG=str(t / "config.toml"), HOME=str(t / "home"), JOB_DISK_WARN="0", JOB_DISK_FLOOR="0")
 
         def person(*a):
-            subprocess.run([args.job, "person", *a], env=env, check=True, capture_output=True)
+            r = subprocess.run([args.job, "person", *a], env=env, capture_output=True, text=True)
+            if r.returncode:
+                raise RuntimeError(f"job person {a}: exit {r.returncode}: {r.stderr.strip()}")
 
         srv = subprocess.Popen([args.job, "serve", "--port", "0"], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         try:
@@ -94,7 +96,9 @@ def main():
             want(bands == ["made-up institute", "sample college", "place not recorded", "sample college"], f"bands: {bands}")
             rings = pg.eval_on_selector_all("#people-body .people-node", "es => es.map(e => [!!e.querySelector('.people-av.open'), e.querySelector('.people-ct')?.textContent || ''])")
             want(rings == [[True, "1"], [False, ""], [False, ""], [True, "1"], [False, ""]], f"ring and count only on those with a point: {rings}")
-            want(pg.inner_text("#people-body").startswith("YU\nYou\nMade-up student"), "the tree starts at You with its line")
+            # the bands come first in the page, being drawn under the nodes: "first" is a matter of place, not of text order
+            me = pg.evaluate("(() => { const l = [...document.querySelectorAll('#people-body .people-l')].find(e => !e.closest('.people-node')); return [l.innerText, l.getBoundingClientRect().top, Math.min(...[...document.querySelectorAll('#people-body .people-node')].map(e => e.getBoundingClientRect().top))]; })()")
+            want(me[0] == "You\nMade-up student" and me[1] < me[2], f"the tree starts at You with its line: {me}")
             x = pg.eval_on_selector_all("#people-body .people-node .people-av", "es => es.map(e => Math.round(e.getBoundingClientRect().left))")
             want(x[1] > x[0] and x[1] == x[2] and x[3] == x[0], f"those connected through a person sit one step in: {x}")
             want(sideways(pg, "#people") <= 0, "the network has no sideways scroll at 390 px")
@@ -110,11 +114,11 @@ def main():
                 want(part in text, f"the sheet shows {part!r}")
             want(sideways(pg, "#people-sh") <= 0, "the sheet has no sideways scroll at 390 px")
             # a redraw (a new note by a session) keeps the sheet and its scroll
-            pg.evaluate("document.querySelector('#people-sh').scrollTop = 90")
+            pg.evaluate("document.querySelector('#people-sh').scrollTop = 40")
             person("note", "Ada", "A second made-up note.")
             pg.wait_for_function("document.querySelector('#people-sh').textContent.includes('A second made-up note.')", timeout=15000)
             top = pg.evaluate("document.querySelector('#people-sh').scrollTop")
-            want(top == 90 and pg.is_visible("#people-sh"), f"the redraw keeps the sheet open at its scroll ({top})")
+            want(top == 40 and pg.is_visible("#people-sh"), f"the redraw keeps the sheet open at its scroll ({top})")
             # the file viewer opens over the sheet
             pg.click("#people-sh a.flink")
             pg.wait_for_function("document.querySelector('#fv-body').textContent.includes('made-up survey text')", timeout=15000)

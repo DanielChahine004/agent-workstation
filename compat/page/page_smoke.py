@@ -302,14 +302,14 @@ def main():
         dropped = sorted({p for p in asked if any(re.search(d, p) for d in DROPPED)})
         go_bad = bool(a.job) and not (go_card and go_card["go"] and go_card["go"]["visible"] and not go_card["go"]["disabled"] and go_card["new_visible"]
                                       and not go_card["new_disabled"] and go_card["fits"] and go_card["title"] == "Smoke test session" and go_card.get("after_dismiss") == 0)
-        apps_bad = bool(a.stub_page) and stub_tiles != ["Made-up app"]
+        apps_bad = bool(a.stub_page) and stub_tiles != ["Made-up app", "People"]   # People is the page's own tile, last
         if a.job:
             ar = apps_report
             tl = [t for t in ar["tiles"] if t["name"] not in ("Escape test", "Probe")]   # the escape test's own tile is checked in header_390
             names = [t["name"] for t in tl]
-            apps_bad = not (names == ["Made-up app", "Sample add-on"] and ar["groups"] == ["Fixture", "Samples"] and tl[0]["ext"] and tl[1]["av"] == "sample"
+            apps_bad = not (names == ["Made-up app", "Sample add-on", "People"] and ar["groups"] == ["Fixture", "Samples", "Workstation"] and tl[0]["ext"] and tl[1]["av"] == "sample"
                             and ar["inject_ran"] and ar.get("viewer_page", "").startswith("server pid") and ar["viewer_open"] and ar["viewer_name"] == "Sample add-on"
-                            and "allow-same-origin" not in (ar["viewer_sandbox"] or "") and ar["viewer_shut"] and [n for n in ar["tiles_after_removal"] if n not in ("Escape test", "Probe")] == ["Made-up app"]
+                            and "allow-same-origin" not in (ar["viewer_sandbox"] or "") and ar["viewer_shut"] and [n for n in ar["tiles_after_removal"] if n not in ("Escape test", "Probe")] == ["Made-up app", "People"]
                             and ar["push_bell"] and ar["push_panel"]["open"] and ar["push_panel"]["state"] == ar["push_panel"]["want"] and ar["push_panel"]["btn"] == "Enable" and ar["push_key_len"] == 87)
         header_bad = False
         if a.job:
