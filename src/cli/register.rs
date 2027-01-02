@@ -11,6 +11,7 @@ use crate::core::when::{self, eta_seconds};
 use crate::run::backend::stamp;
 use crate::run::commit::CodeState;
 use crate::run::diskfloor;
+use crate::run::idlenode::{self, Ask, Threads, UnixSecs, WaitsFor};
 use crate::run::env::{ensure_pyhook, job_path, make_env, scrub_env};
 use crate::run::lockout;
 use crate::run::memlog;
@@ -940,6 +941,10 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
     }
     ctx.state.write_job(&g, &mut rec)?;
     drop(g);
+    // a held job or one with --after waits for its turn, not for this PC
+    if !hold && after.is_empty() && on_name.is_none() {
+        say_idle_cluster(ctx, p, &rec, &jobs);
+    }
     if let Some(job) = &parent {
         let taken = match (step_flag, eta) {
             (None, None) => "--step and --eta taken from",
@@ -949,6 +954,30 @@ pub fn register(ctx: &Ctx, p: &Parsed) -> Res<(JobRecord, Option<String>)> {
         eprintln!("job run: {taken} job {}", job.id());
     }
     Ok((rec, how))
+}
+
+/// Name an idle cluster machine when the job just registered will wait for memory or the GPU here. `jobs` are the others.
+/// The job is already registered, so nothing here stops it.
+fn say_idle_cluster(ctx: &Ctx, p: &Parsed, rec: &JobRecord, jobs: &[JobRecord]) {
+    let gpu = rec.bool("gpu") == Some(true);
+    let ask = Ask {
+        mem: memcheck::mem_limit(rec).map_or(idlenode::UNSTATED_ASK, memlog::Bytes), // fallback: no --mem is taken as the documented 4 GB ask
+        gpu,
+        // fallback: no --threads, or 0, asks no particular count of the machine
+        threads: p.int("threads").and_then(|t| u32::try_from(t).ok()).filter(|t| *t > 0).map(Threads),
+    };
+    let now = UnixSecs(when::now());
+    let nodes = idlenode::idle_now(&ctx.state, &ctx.cfg.machines_file, &ctx.cfg.never_on, now, &ask);
+    if nodes.is_empty() {
+        return;
+    }
+    match ctx.be().and_then(|be| Ok(memcheck::waits_at_start(be, rec, jobs, ctx.cfg.backfill, memcheck::SizeRule::of(&ctx.cfg))?)) {
+        Ok(true) => idlenode::say(&ctx.state, rec.id(), WaitsFor::Memory, now, &nodes),
+        // the PC's GPU runs one job at a time: any other live GPU job is ahead of this one
+        Ok(false) if gpu && jobs.iter().any(|j| j.bool("gpu") == Some(true) && j.is_live()) => idlenode::say(&ctx.state, rec.id(), WaitsFor::Gpu, now, &nodes),
+        Ok(false) => {}
+        Err(e) => crate::core::fallback::used("whether the job will wait here", format!("{e:?}"), "no cluster machine named"),
+    }
 }
 
 #[cfg(test)]
