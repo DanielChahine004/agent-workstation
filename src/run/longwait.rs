@@ -19,9 +19,6 @@ pub const REPORTED_KEY: &str = "long_wait_reported_at";
 /// Record key: when the runner queued the message about this job's long wait to its session.
 const TOLD_KEY: &str = "long_wait_told_at";
 
-/// Who the message to the session is from.
-const SENDER: &str = "Job manager";
-
 /// A job that has waited long and has not started.
 pub struct LongWait {
     waited_s: f64,
@@ -123,7 +120,7 @@ fn look(state: &State, id: &str) -> Result<bool> {
     }
     let now = when::now();
     let Some(long) = long_wait(state, &rec, now)? else { return Ok(false) };
-    super::exec::queue_tell(state, &format!("wait-{id}.json"), SENDER, id, session, &long.line(&rec, &format!("`job wait {id}`")), now)?;
+    super::exec::queue_tell(state, &format!("wait-{id}.json"), id, session, &long.line(&rec, &format!("`job wait {id}`")), now)?;
     state.update_job(id, |r| r.set(TOLD_KEY, now))?;
     Ok(true)
 }

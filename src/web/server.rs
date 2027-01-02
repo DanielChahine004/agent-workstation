@@ -537,17 +537,22 @@ fn act_on(app: &Arc<App>, s: &Sample, done: &mpsc::Sender<f64>) {
     }
 }
 
-/// The in-server timers (design section 1): the nightly backup, the hourly away nudge (at :24, not Persistent) and the health
-/// checks (every 5 minutes). The upstream poll belongs to the stage that builds it.
+/// The in-server timers (design section 1): the nightly backup, the hourly away nudge (at :24, not Persistent), and the health
+/// checks and the queue watch (every 5 minutes). The upstream poll belongs to the stage that builds it.
 fn timer_table(app: &Arc<App>) -> Vec<Timer> {
     let ctx = &app.ctx;
     let (src, dest, keep) = (ctx.state.dir().to_path_buf(), ctx.cfg.backups_dir.clone(), ctx.cfg.backups_keep as usize);
-    let (nudge_app, health_app, update_app) = (Arc::clone(app), Arc::clone(app), Arc::clone(app));
+    let (nudge_app, health_app, update_app, watch_app) = (Arc::clone(app), Arc::clone(app), Arc::clone(app), Arc::clone(app));
     let mut table = vec![Timer {
         name: "health",
         schedule: Schedule::Every { minutes: 5 },
         persistent: false,
         action: Box::new(move || super::health::pass(&health_app)),
+    }, Timer {
+        name: "queue-watch",
+        schedule: Schedule::Every { minutes: 5 },
+        persistent: false,
+        action: Box::new(move || super::queue_watch::timer(&watch_app)),
     }, Timer {
         name: "update",
         schedule: Schedule::Every { minutes: 5 },

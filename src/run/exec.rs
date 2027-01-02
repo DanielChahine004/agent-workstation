@@ -364,14 +364,17 @@ fn request_tell(ctx: &Ctx, id: &str, session: &str, rec: &JobRecord, n: u32, now
     // fallback: a record with no step serves none
     let step = rec.str("step").unwrap_or("none");
     let text = format!("Job {id} (step {step}) has run over 2 h with no review. It keeps running: do not stop it for this. Have a fresh agent review it now, and pass --review AGENT_ID to any further run of over 2 h.");
-    queue_tell(ctx.state, &format!("long-{id}-{n}.json"), "job manager", id, session, &text, now)
+    queue_tell(ctx.state, &format!("long-{id}-{n}.json"), id, session, &text, now)
 }
 
-/// One message of the job manager, signed `from`, about job `id` to `session`, as the request file `name` the dashboard delivers.
-pub(crate) fn queue_tell(state: &State, name: &str, from: &str, id: &str, session: &str, text: &str, now: f64) -> Result<PathBuf> {
+/// The sender of every message the job manager sends to a session.
+pub const SENDER: &str = "Job manager";
+
+/// One message of the job manager about job `id` to `session`, as the request file `name` the dashboard delivers.
+pub(crate) fn queue_tell(state: &State, name: &str, id: &str, session: &str, text: &str, now: f64) -> Result<PathBuf> {
     let dir = crate::web::tell::dir(state.dir());
     create_dir_all(&dir)?;
-    let request = serde_json::json!({"id": id, "t": now, "from": from, "to": session, "text": text, "state": "queued"});
+    let request = serde_json::json!({"id": id, "t": now, "from": SENDER, "to": session, "text": text, "state": "queued"});
     let path = dir.join(name);
     write_atomic(&path, request.to_string().as_bytes(), Mode::Default)?;
     Ok(path)
@@ -693,7 +696,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             for k in ["started", "queued_at", "cgroup", "unit_pid", "gpu_wait", "launched", "note", diskio::WRITTEN_KEY, diskio::READ_KEY, diskio::SOURCE_KEY, diskio::MISSES_KEY, diskio::UNMEASURED_KEY] {
                 r.set(k, Value::Null);
             }
-            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, slots::HELD_KEY, slots::WAIT_KEY, slots::QUEUED_KEY, notmoved::KEY] {
+            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, slots::HELD_KEY, slots::HELD_AT_KEY, slots::WAIT_KEY, slots::QUEUED_KEY, notmoved::KEY] {
                 r.remove(k);
             }
         })?;
@@ -830,7 +833,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         }
         drop(gpu_lock);
         state.update_job(id, |r| {
-            for k in ["mem_admitted", "mem_claim", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, "queued_at", "gpu_wait", slots::HELD_KEY, slots::QUEUED_KEY] {
+            for k in ["mem_admitted", "mem_claim", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, "queued_at", "gpu_wait", slots::HELD_KEY, slots::HELD_AT_KEY, slots::QUEUED_KEY] {
                 r.remove(k);
             }
         })?;
@@ -1493,6 +1496,7 @@ mod tests {
             let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
             assert_eq!((v["to"].as_str(), v["state"].as_str()), (Some("sess-1"), Some("queued")));
             assert!(v["text"].as_str().unwrap().contains(A));
+            assert_eq!(v["from"], "Job manager");
             // what `job tell` itself would refuse, the server would not deliver
             assert_eq!(crate::web::tell::refusal(v["from"].as_str().unwrap(), v["text"].as_str().unwrap()), None);
             v["state"] = json!(state);

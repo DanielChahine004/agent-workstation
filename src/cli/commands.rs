@@ -14,6 +14,7 @@ use crate::core::units::{fmt_bytes, fmt_dur};
 use crate::core::when::{self, local_zone, parse_since};
 use crate::run::survivors;
 use crate::run::control::{pause_job, reconcile, resume_job, stop_job};
+use crate::run::queuewatch::{To, OVERRUN_FACTOR};
 use crate::run::launch::launch;
 use crate::run::longwait::{self, long_wait, LongWait};
 use crate::run::memcap::{self, Admission, JobId, MemCap, Outcome, Refusal};
@@ -435,8 +436,6 @@ const WAIT_POLL: Duration = Duration::from_millis(1000);
 const STALL_REPORTED_KEY: &str = "stall_reported_at";
 /// Record key: when a `job wait` returned 97 for this job because it passed twice its `--eta`. Told once for each job.
 const OVERRUN_REPORTED_KEY: &str = "overrun_reported_at";
-/// A job is told as overrunning once it has run this many times its `--eta`.
-const OVERRUN_FACTOR: f64 = 2.0;
 
 /// Why `job wait` returns for a job that has not ended.
 struct Alarm {
@@ -1227,6 +1226,25 @@ pub fn cmd_serve(ctx: Ctx, p: &Parsed) -> Res<i32> {
         crate::core::versions::write_format(&ctx.cfg.state_dir, &run.tag.or(run.commit).unwrap_or_else(|| "a build from source".into()))?;  // fallback: a build with no marker is named by this phrase in the state format file
     }
     crate::web::server::serve(ctx, &host, port)
+}
+
+/// `job watch`: the queue watch's verdict now, printed; nothing is recorded or told.
+pub fn cmd_watch(ctx: &Ctx) -> Res<i32> {
+    let jobs = ctx.jobs()?;
+    let tell_to = ctx.cfg.queue_watch_tell.as_deref();
+    for c in crate::web::queue_watch::look(&ctx.cfg, &jobs.iter().collect::<Vec<_>>(), when::now())? {
+        println!("{}: {}: {}", c.kind.title(), if c.findings.is_empty() { "no" } else { "yes" }, c.measured);
+        for f in c.findings {
+            let to = match &f.to {
+                To::Owner(Some(session)) => format!("session {session}"),
+                To::Owner(None) => "nobody (the job's record names no session)".to_string(),
+                // fallback: with no `queue_watch_tell` the line says that nobody is told
+                To::Watcher => tell_to.map_or_else(|| "nobody (queue_watch_tell is not set)".to_string(), String::from),
+            };
+            println!("  to {to}: {}", f.text);
+        }
+    }
+    Ok(0)
 }
 
 /// `job memguard`: the long-running memory guard (its own process; Python's `cmd_memguard`).

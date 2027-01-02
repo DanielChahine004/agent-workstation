@@ -193,6 +193,7 @@ A fallback (a substitute for a step that could not be done) is named on stderr. 
 | `bugs_ledger_cmd` | `JOB_BUGS_LEDGER` | none | Your bug-ledger command, for Bugs & PRs. |
 | `python_cli` | `JOB_PYTHON_CLI` | none | A Python CLI that runs the commands not built into `job`. |
 | `testproof_cmd` | `JOB_TESTPROOF_CMD` | Cargo's test command | See `job testproof`. |
+| `queue_watch_tell` | `JOB_QUEUE_WATCH_TELL` | none | The session the queue watch tells of a stalled queue or an idle machine. |
 | `upstream_owner` | `JOB_UPSTREAM_OWNER` | `Upstream manager` | The session told of failing CI. |
 | `github_owner` | `JOB_GITHUB_OWNER` | none | The GitHub user whose repositories are listed. |
 | `upstream_wake_session` | `JOB_UPSTREAM_WAKE_SESSION` | none | The session woken for upstream news. |
@@ -263,6 +264,17 @@ A held `--gpu` job of this PC marked `--auto-ok` (or released by `job hold-ok`) 
 Each job's record holds the bytes its processes read from and wrote to disk (`read_bytes`, `written_bytes`, with `io_source`): `job show ID` prints them and `job top` has a `WRITTEN` column. Where they cannot be measured (macOS, `--on`, the posix back-end), it says why.
 
 Jobs waiting for memory start first come, first served, with one exception (`backfill`, `JOB_BACKFILL`; default `true`): while the first of them cannot start, a later job that fits now and whose `--eta` ends before the first one's expected start (reckoned from the running jobs' etas, and never moved later once reckoned) starts ahead of it. Where that start cannot be estimated (a job holding memory has no eta, is past it, is paused or cannot be read, or the expected start has passed), a later job that fits now and has an `--eta` of 10 minutes or less starts ahead of it, oldest first; 30 minutes after the first one did, nothing more passes. The first job's waiting line says how many passed it, and `job mem-log` which jobs passed. A `--gpu` job does not pass while the GPU is in use. `backfill = false` keeps strict order.
+
+**Queue watch.** Every 5 minutes `job serve` judges the local job records and sends one message per episode, from `Job manager`, by the `job tell` path. A job that `--after`s a live one is not counted as stalled or idle. `job watch` prints the verdict now.
+
+| Condition | Holds when | Told |
+|---|---|---|
+| queue stalled | 3 or more jobs wait, the oldest over 30 min, no job started for 20 min | `queue_watch_tell` |
+| blocking overrun | a run here is past twice its `--eta` and 60 min past it, and a waiting job cannot start or pass because of it, or the head's start cannot be estimated | the run's session: one message, naming the worst run |
+| idle machine with waiters | a wait of over 15 min while running jobs hold under a quarter of the memory cap and of the job cores (GPU waits left out) | `queue_watch_tell` |
+| slot held long | a waiting job has held a `--slot` for over 15 min while others wait for it | the holder's session |
+
+A stalled queue and an idle machine open at once send one message. An episode (overrun: one per session) ends once its condition has been false for 10 min; 60 min for a stalled queue and an idle machine. Each is a line of `queue_watch_events.jsonl` in the state folder, with who was told and why a message failed. With no `queue_watch_tell`, its two conditions are recorded only.
 
 A job that has waited 2 minutes for memory or the GPU says why it stays on this PC and would not move to a cluster machine (`job ls`, `job show`, its card; looked at again every 5 minutes; nothing is moved yet): `[autoon]` `reasons = false` turns this off. A job moves only with `--fetch`, never with `--here`, `--check`, `--score`, `--review` or `--timing` or when it names a `sealed` folder; its commit must be in its upstream branch and its tracked files unchanged. Files that do not matter to runs are listed in `job.toml` at the root of the project's repository:
 ```
