@@ -1,9 +1,9 @@
 //! Admission against the jobs cap: what running and paused jobs may still take and what they hold both count.
 //! Every expected verdict is the sum written beside it: over running and long-paused jobs max(held, min(reservation,
-//! 1.5 x peak)) (the whole reservation where no peak is recorded), plus the new job's need, against the 12 GB cap.
+//! PEAK_KEEP_FACTOR x peak)) (the whole reservation where no peak is recorded), plus the new job's need, against the 12 GB cap.
 
 use super::fake::{Fake, Probe};
-use super::memcheck::{wait_for_memory, SizeRule};
+use super::memcheck::{wait_for_memory, SizeRule, PEAK_KEEP_FACTOR};
 use crate::core::record::JobRecord;
 use crate::core::state::State;
 use crate::core::testutil::scratch;
@@ -13,6 +13,11 @@ use std::time::Duration;
 /// Tenths of a GB, in bytes.
 fn tenths(n: u64) -> u64 {
     n * (1u64 << 30) / 10
+}
+
+/// What an aged job with a peak of `peak` tenths of a GB is kept at, its reservation aside.
+fn at_keep_factor(peak: u64) -> u64 {
+    (tenths(peak) as f64 * PEAK_KEEP_FACTOR) as u64
 }
 
 /// The waiting line of a new job with `--mem need` beside `running` `(reservation, held)` and `paused` `(held)` jobs,
@@ -90,15 +95,16 @@ fn kept_for(j: &JobRecord, held: u64) -> u64 {
 }
 
 #[test]
-fn an_aged_job_is_kept_at_one_and_a_half_times_its_peak_and_never_above_its_reservation() {
+fn an_aged_job_is_kept_at_the_keep_factor_times_its_peak_and_never_above_its_reservation() {
     let be = Fake::new();
-    // reserved 8.0, holds 2.5, peak 2.8: kept at 1.5 x 2.8 = 4.2 in all, not 8.0 and not nothing
+    // reserved 8.0, holds 2.5, peak 2.8: kept at PEAK_KEEP_FACTOR x 2.8 in all, not 8.0 and not nothing
     let kept = kept_for(&aged(&be, "a", "running", 80, 25, Some(28)), 25);
-    assert!((kept + tenths(25)).abs_diff(tenths(42)) < 8, "{kept}");
-    // holds 5 at a peak of 5 with 6 reserved: 1.5 x 5 is above the reservation, so 6
-    let kept = kept_for(&aged(&be, "b", "running", 60, 50, Some(50)), 50);
-    assert!((kept + tenths(50)).abs_diff(tenths(60)) < 8, "{kept}");
-    // it outgrew 1.5 x its recorded peak before the guard wrote it: what it holds counts
+    assert!((kept + tenths(25)).abs_diff(at_keep_factor(28)) < 8, "{kept}");
+    // holds 5 at a peak of 5 with 5.2 reserved: PEAK_KEEP_FACTOR x 5 is above the reservation, so 5.2
+    assert!(at_keep_factor(50) > tenths(52));
+    let kept = kept_for(&aged(&be, "b", "running", 52, 50, Some(50)), 50);
+    assert!((kept + tenths(50)).abs_diff(tenths(52)) < 8, "{kept}");
+    // it outgrew PEAK_KEEP_FACTOR x its recorded peak before the guard wrote it: what it holds counts
     assert_eq!(kept_for(&aged(&be, "c", "running", 80, 30, Some(10)), 30), 0);
     // no peak on the record: the whole reservation, a counted fallback
     let before = crate::core::fallback::own::count();
@@ -127,9 +133,9 @@ fn admit_beside(name: &str, be: &Fake, jobs: Vec<JobRecord>, used: u64, need: &s
 
 #[test]
 fn a_long_paused_job_keeps_its_figure_so_its_room_is_not_given_away() {
-    // P reserved 8, holds 2 paused, peak 4: kept at 6; 6 + 7 = 13 > 12, though 2 + 7 = 9 are held
+    // P reserved 6, holds 2 paused, peak 6: kept at 6; 6 + 7 = 13 > 12, though 2 + 7 = 9 are held
     let be = Fake::new();
-    let p = aged(&be, "1217-100000-aa00", "paused", 80, 20, Some(40));
+    let p = aged(&be, "1217-100000-aa00", "paused", 60, 20, Some(60));
     let (w, _) = admit_beside("memadmit_paused_keeps", &be, vec![p], 20, "7G");
     let w = w.expect("the paused job's room is not free");
     assert!(w.contains("4.0 GB reserved by running or paused jobs and not held yet"), "{w}");
@@ -141,16 +147,17 @@ fn reviewers_jobs(be: &Fake) -> Vec<JobRecord> {
 }
 
 #[test]
-fn with_r_kept_at_3_and_paused_p_at_4_5_a_job_of_4_5_starts_and_one_of_4_6_waits() {
-    // 3 + 4.5 + 4.5 = 12 <= 12
+fn a_job_that_just_fits_beside_what_running_r_and_paused_p_are_kept_at_starts_and_a_larger_one_waits() {
+    // in MiB, rounded down: the cap less what R and P are each kept at
+    let fits = (tenths(120) - at_keep_factor(20) - at_keep_factor(30)) >> 20;
     let be = Fake::new();
-    let (w, line) = admit_beside("memadmit_reviewer_fits", &be, reviewers_jobs(&be), 50, "4608M");
+    let (w, line) = admit_beside("memadmit_reviewer_fits", &be, reviewers_jobs(&be), 50, &format!("{fits}M"));
     assert_eq!(w, None);
     // the log says what was counted and the peak it came from
     let jobs: Vec<_> = line["jobs"].as_array().unwrap().iter().map(|j| (j["counted"].as_u64().unwrap(), j["peak"].as_u64())).collect();
-    assert_eq!(jobs, [(tenths(20) * 3 / 2 - tenths(20), Some(tenths(20))), (tenths(30) * 3 / 2 - tenths(30), Some(tenths(30)))], "{line}");
+    assert_eq!(jobs, [(at_keep_factor(20) - tenths(20), Some(tenths(20))), (at_keep_factor(30) - tenths(30), Some(tenths(30)))], "{line}");
     let be = Fake::new();
-    assert!(admit_beside("memadmit_reviewer_waits", &be, reviewers_jobs(&be), 50, "4700M").0.is_some());
+    assert!(admit_beside("memadmit_reviewer_waits", &be, reviewers_jobs(&be), 50, &format!("{}M", fits + 100)).0.is_some());
 }
 
 #[test]
@@ -189,7 +196,7 @@ fn a_job_paused_after_it_was_let_past_keeps_what_it_was_admitted_at() {
 #[test]
 fn what_a_paused_job_has_in_swap_is_kept_for_its_return() {
     let be = Fake::new();
-    // reserved 4, peak 1, holds 0.5 with 2.5 more in swap: the 2.5 come back, though 1.5 x the peak is only 1.5
+    // reserved 4, peak 1, holds 0.5 with 2.5 more in swap: the 2.5 come back, though PEAK_KEEP_FACTOR x the peak is only about 1
     let mut j = aged(&be, "a", "paused", 40, 5, Some(10));
     j.set("mem_swapped", tenths(25));
     assert_eq!(kept_for(&j, 5), tenths(25));
@@ -208,4 +215,20 @@ fn a_job_holding_more_than_it_reserved_is_kept_at_a_quarter_above_what_it_holds_
     j.set("mem_limit", "8G");
     j.set("started", 990.0);
     assert!(kept_for(&j, 30).abs_diff(tenths(30) / 4) < 8, "{}", kept_for(&j, 30));
+}
+
+/// The decision of 2 Jan 2027, on a real job: 2 h old, holding 0.8 GiB, peak 4.62 GiB, reservation 7.0 GiB.
+#[test]
+fn an_aged_job_is_counted_at_a_tenth_above_its_peak_or_at_what_it_holds() {
+    let gib = |x: f64| (x * (1u64 << 30) as f64) as u64;
+    let be = Fake::new();
+    let mut j = aged(&be, "a", "running", 70, 8, None);
+    j.set("held_peak", gib(4.62));
+    let counted = |held: f64| {
+        gib(held) + super::memcheck::kept(std::slice::from_ref(&j), "", 1.0 + 2.0 * 3600.0, &|_| Some(gib(held))).of_cap().0
+    };
+    // 4.62 x 1.1 = 5.082, not the 6.93 of 1.5 x
+    assert!(counted(0.8).abs_diff(gib(5.082)) < 8, "{}", counted(0.8) as f64 / gib(1.0) as f64);
+    // holds 5.5, above 1.1 x its peak: counted at what it holds
+    assert_eq!(counted(5.5), gib(5.5));
 }
