@@ -224,3 +224,66 @@ fn no_eta_and_paused_time_make_no_overrun() {
     fx.done(B);
     assert_eq!(w.end().0, Some(0));
 }
+
+/// A job not started yet: submitted `waited` seconds ago, showing `reason` as its wait for memory.
+fn waiting(fx: &Fx, id: &str, waited: f64, reason: &str, extra: Value) {
+    let mut r = json!({"id": id, "name": id, "state": "waiting", "unit_prefix": "other-", "cmd": "fit", "submitted": now() - waited, "mem_wait": reason});
+    r.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    std::fs::write(fx.path(id), r.to_string()).unwrap();
+}
+
+const NO_MEM: &str = "too little memory: this job needs 4.0 GB";
+
+#[test]
+fn a_long_wait_to_start_is_reported_once_with_its_reason_and_ways_out() {
+    let fx = Fx::new("longwait");
+    // 2 h 04 min and what the test takes, under a minute
+    waiting(&fx, A, 7440.0, NO_MEM, json!({"eta": "10m"}));
+    let (code, out, _) = fx.wait(&[A]).end();
+    let want = format!(
+        "{A} still waiting after 2h04m, not started. Reason: waiting [Waiting for memory: {NO_MEM}]. Ways out: wait on with `job wait {A} --through-stall`; or, if the job can run on a cluster machine, stop it (job stop {A}) and submit it again with job run --on MACHINE. (exit 97)\n"
+    );
+    assert_eq!((code, out), (Some(97), want));
+    assert!(fx.record(A)["long_wait_reported_at"].is_f64());
+    let mut plain = fx.wait(&[A]);
+    let mut through = fx.wait(&["--through-stall", A]);
+    assert!(plain.still_waiting() && through.still_waiting());
+    fx.done(A);
+    assert_eq!((plain.end().0, through.end().0), (Some(0), Some(0)));
+}
+
+#[test]
+fn a_wait_with_no_estimate_is_reported_after_fifteen_minutes_whatever_the_eta() {
+    let fx = Fx::new("noestimate");
+    let unknown = "too little memory; start cannot be estimated: b has no eta";
+    // under its eta of 1h, and the start can be estimated: not told
+    waiting(&fx, A, 1200.0, NO_MEM, json!({"eta": "1h"}));
+    // no estimate, but under 15 min: not told
+    waiting(&fx, B, 800.0, unknown, json!({"eta": "1h"}));
+    let mut w = fx.wait(&[A, B]);
+    assert!(w.still_waiting());
+    waiting(&fx, C, 1200.0, unknown, json!({"eta": "1h"}));
+    let (code, out, _) = fx.wait(&[C]).end();
+    assert_eq!(code, Some(97), "{out}");
+    assert!(out.starts_with(&format!("{C} still waiting after 20m0")) && out.contains(unknown), "{out}");
+}
+
+#[test]
+fn a_job_with_no_eta_is_told_after_fifteen_minutes_and_a_cluster_job_is_offered_no_machine() {
+    let fx = Fx::new("onwait");
+    waiting(&fx, A, 1000.0, NO_MEM, json!({"on": "m1"}));
+    let (code, out, _) = fx.wait(&[A]).end();
+    assert_eq!(code, Some(97), "{out}");
+    assert!(out.contains("still waiting after 16m4") && !out.contains("--on MACHINE"), "{out}");
+}
+
+#[test]
+fn a_reported_long_wait_does_not_hide_the_first_stall() {
+    let fx = Fx::new("wait-then-stall");
+    let mut r = quiet();
+    r["long_wait_reported_at"] = json!(now() - 100.0);
+    fx.running(A, 30.0, r);
+    let (code, out, _) = fx.wait(&["--through-stall", A]).end();
+    assert_eq!(code, Some(97), "{out}");
+    assert!(out.contains("May be stuck"), "{out}");
+}

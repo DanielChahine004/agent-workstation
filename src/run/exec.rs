@@ -1417,6 +1417,33 @@ mod tests {
     }
 
     #[test]
+    fn a_job_that_has_waited_long_to_start_tells_its_session_once() {
+        let f = fx("exec_long_wait");
+        f.submit(B, "true", json!({"state": "held"}));
+        f.submit(A, "true", json!({"session": "sess-1", "after": [B], "eta": "10m", "submitted": when::now() - 3600.0}));
+        let dir = crate::web::tell::dir(f.state.dir());
+        let requests = || -> Vec<serde_json::Value> {
+            let all = std::fs::read_dir(&dir).map(|d| d.map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect::<Vec<_>>()).unwrap_or_default();
+            all.iter().map(|p| serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()).collect()
+        };
+        std::thread::scope(|s| {
+            let runner = s.spawn(|| run(&f.ctx(), A, &Stop::default()).unwrap());
+            wait_until("the request", || !requests().is_empty());
+            std::thread::sleep(Duration::from_millis(300)); // ten looks: no second request
+            let all = requests();
+            f.state.update_job(B, |r| r.set("state", "done")).unwrap();
+            runner.join().unwrap();
+            assert_eq!(all.len(), 1, "{all:?}");
+            let (v, text) = (&all[0], all[0]["text"].as_str().unwrap());
+            assert_eq!((v["from"].as_str(), v["to"].as_str(), v["state"].as_str()), (Some("job manager"), Some("sess-1"), Some("queued")));
+            assert!(text.starts_with(&format!("{A} still waiting after 1h00m, not started. Reason: waiting [")) && text.contains("that job is held") && text.contains(&format!("`job wait {A}`")), "{text}");
+            // what `job tell` itself would refuse, the server would not deliver
+            assert_eq!(crate::web::tell::refusal("job manager", text), None);
+        });
+        assert!(f.rec(A).f64("long_wait_told_at").is_some());
+    }
+
+    #[test]
     fn a_job_over_the_long_limit_with_no_review_is_marked_once_its_session_was_told() {
         let f = fx("exec_unreviewed");
         f.submit(A, "sleep 2; echo end", json!({"session": "sess-1", "step": "arms"}));
