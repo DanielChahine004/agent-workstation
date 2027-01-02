@@ -51,6 +51,9 @@ pub struct Config {
     /// whitespace, e.g. `/usr/bin/python3 /home/user/opt/jobs/job.py`. None means such a command fails naming this key.
     pub python_cli: Option<String>,
     pub upstream_owner: Option<String>,
+    /// Title of the session the queue watch tells of a stalled queue and of an idle machine with waiters (`queue_watch_tell`);
+    /// none means those are recorded and told to nobody.
+    pub queue_watch_tell: Option<String>,
     /// The GitHub user whose repositories `/api/repos` lists (Python `REPOS_OWNER`); none means that route says so.
     pub github_owner: Option<String>,
     pub upstream_wake_session: Option<String>,
@@ -310,6 +313,7 @@ const KEYS: &[(&str, &str, Kind)] = &[
     ("python_cli", "JOB_PYTHON_CLI", Kind::Str),
     ("testproof_cmd", "JOB_TESTPROOF_CMD", Kind::Str),
     ("upstream_owner", "JOB_UPSTREAM_OWNER", Kind::Str),
+    ("queue_watch_tell", "JOB_QUEUE_WATCH_TELL", Kind::Str),
     ("github_owner", "JOB_GITHUB_OWNER", Kind::Str),
     ("upstream_wake_session", "JOB_UPSTREAM_WAKE_SESSION", Kind::Str),
     ("exp_build_file", "JOB_EXP_BUILD_FILE", Kind::Path),
@@ -580,6 +584,7 @@ impl Config {
             python_cli: t.str("python_cli")?,
             testproof_cmd: t.str("testproof_cmd")?,
             upstream_owner: t.str("upstream_owner")?,
+            queue_watch_tell: t.str("queue_watch_tell")?,
             github_owner: t.str("github_owner")?,
             upstream_wake_session: t.str("upstream_wake_session")?,
             exp_build_file: t.path("exp_build_file")?,

@@ -693,7 +693,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
             for k in ["started", "queued_at", "cgroup", "unit_pid", "gpu_wait", "launched", "note", diskio::WRITTEN_KEY, diskio::READ_KEY, diskio::SOURCE_KEY, diskio::MISSES_KEY, diskio::UNMEASURED_KEY] {
                 r.set(k, Value::Null);
             }
-            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, slots::HELD_KEY, slots::WAIT_KEY, slots::QUEUED_KEY, notmoved::KEY] {
+            for k in ["mem_admitted", "mem_claim", "backfill_past", "backfill_note", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, slots::HELD_KEY, slots::HELD_AT_KEY, slots::WAIT_KEY, slots::QUEUED_KEY, notmoved::KEY] {
                 r.remove(k);
             }
         })?;
@@ -830,7 +830,7 @@ pub fn run(ctx: &Ctx, id: &str, stop: &Stop) -> Result<()> {
         }
         drop(gpu_lock);
         state.update_job(id, |r| {
-            for k in ["mem_admitted", "mem_claim", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, "queued_at", "gpu_wait", slots::HELD_KEY, slots::QUEUED_KEY] {
+            for k in ["mem_admitted", "mem_claim", "backfill_start", backfill::PASSED_SINCE_KEY, backfill::PASSED_BY_KEY, "queued_at", "gpu_wait", slots::HELD_KEY, slots::HELD_AT_KEY, slots::QUEUED_KEY] {
                 r.remove(k);
             }
         })?;

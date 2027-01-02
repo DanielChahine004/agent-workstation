@@ -217,6 +217,7 @@ fn run(args: &[String]) -> Res<i32> {
         "run" => commands::cmd_run(&ctx, &p),
         "ls" => commands::cmd_ls(&ctx, &p),
         "top" => commands::cmd_top(&ctx),
+        "watch" => commands::cmd_watch(&ctx),
         "show" => commands::cmd_show(&ctx, &p),
         "logs" => commands::cmd_logs(&ctx, &p),
         "wait" if p.pos.len() == 1 && !p.flag("fail_fast") => commands::cmd_wait(&ctx, p.id(), p.flag("through_stall")),

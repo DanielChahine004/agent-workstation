@@ -20,6 +20,7 @@ pub fn help(cmd: &str) -> Option<&'static str> {
         "reattach" => include_str!("../../assets/help/reattach.txt"),
         "repoint" => include_str!("../../assets/help/repoint.txt"),
         "top" => include_str!("../../assets/help/top.txt"),
+        "watch" => include_str!("../../assets/help/watch.txt"),
         "show" => include_str!("../../assets/help/show.txt"),
         "json" => include_str!("../../assets/help/json.txt"),
         "prune" => include_str!("../../assets/help/prune.txt"),
