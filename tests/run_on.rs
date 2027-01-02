@@ -1690,3 +1690,202 @@ fn the_last_attempt_inside_the_window_is_not_cut_short() {
     fx.touch("go");
     fx.wait_state(&id, "done");
 }
+
+// ------------------------------------------------------- externals: a second pinned repo beside the commit (job_externals.toml)
+
+/// What the fixture's externals tests share: a second repo `extrepo` beside the project, and the project's pin of it.
+impl Fx {
+    /// Write `files` into the repo beside the project called `name` (made on the first call) and commit them; the commit's id.
+    fn external(&self, name: &str, files: &[(&str, &str)]) -> String {
+        let repo = self.repo.parent().unwrap().join(name);
+        if !repo.join(".git").exists() {
+            std::fs::create_dir_all(&repo).unwrap();
+            sh(&repo, "git", &["init", "-q", "-b", "main"]);
+            for (k, v) in [("user.email", "t@t"), ("user.name", "t")] {
+                sh(&repo, "git", &["config", k, v]);
+            }
+        }
+        for (f, body) in files {
+            std::fs::write(repo.join(f), body).unwrap();
+        }
+        sh(&repo, "git", &["add", "-A"]);
+        sh(&repo, "git", &["commit", "-qm", "external"]);
+        sh(&repo, "git", &["rev-parse", "HEAD"])
+    }
+
+    /// Commit and push `files` in the project; the commit's id.
+    fn push(&self, files: &[(&str, &str)]) -> String {
+        for (f, body) in files {
+            let at = self.repo.join(f);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, body).unwrap();
+        }
+        sh(&self.repo, "git", &["add", "-A"]);
+        sh(&self.repo, "git", &["commit", "-qm", "pin"]);
+        sh(&self.repo, "git", &["push", "-q", "origin", "main"]);
+        sh(&self.repo, "git", &["rev-parse", "HEAD"])
+    }
+
+    /// The machine's folders of external `name`, in name order.
+    fn ext_dirs(&self, name: &str) -> Vec<PathBuf> {
+        let at = self.remote.join("w/ext").join(name);
+        if !at.exists() {
+            return Vec::new();
+        }
+        let mut out: Vec<PathBuf> = std::fs::read_dir(at).unwrap().map(|e| e.unwrap().path()).collect();
+        out.sort();
+        out
+    }
+
+    fn read_remote(&self, f: &str) -> String {
+        std::fs::read_to_string(self.remote.join(f)).unwrap_or_default()
+    }
+
+    /// Run `true` on node1 to its end; the job's id. Panics when the job did not succeed.
+    fn ok_on(&mut self, extra: &[&str], cmd: &str) -> String {
+        let mut a = vec!["--on", "node1", "--wait", "--retry"];
+        a.extend_from_slice(extra);
+        let (o, id) = self.run(&a, &[cmd]);
+        assert!(o.status.success(), "{}{}{}", text(&o.stdout), text(&o.stderr), text(&self.job(&["logs", &id]).stdout));
+        id
+    }
+}
+
+fn pin(commit: &str, build: &str) -> String {
+    format!("[extrepo]\ncommit = \"{commit}\"\nbuild = '{build}'\n")
+}
+
+const BUILD: &str = r#"echo built >> "$HOME/builds"; echo "threads=$JOB_THREADS" > built.txt"#;
+
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pinned_external_repo_is_built_on_the_machine_and_the_run_sees_it() {
+    let mut fx = Fx::new("extrun");
+    let want = fx.external("extrepo", &[("app.txt", "version one\n")]);
+    // a later commit of the external is not what is pinned
+    fx.external("extrepo", &[("app.txt", "version two\n")]);
+    fx.push(&[("job_externals.toml", &pin(&want, BUILD))]);
+    let id = fx.ok_on(&["--threads", "3"], "echo ext=$JOB_EXT_EXTREPO; cat \"$JOB_EXT_EXTREPO\"/app.txt \"$JOB_EXT_EXTREPO\"/.job_commit \"$JOB_EXT_EXTREPO\"/built.txt");
+    let dirs = fx.ext_dirs("extrepo");
+    assert_eq!(dirs.len(), 1, "{dirs:?}");
+    let log = text(&fx.job(&["logs", &id]).stdout);
+    assert!(log.contains(&format!("ext={}\nversion one\n{want}\nthreads=3\n", dirs[0].display())), "{log}");
+    assert!(!dirs[0].join(".git").exists(), ".git stays on the PC");
+    let write = std::fs::metadata(dirs[0].join("app.txt")).unwrap().permissions().mode() & 0o222;
+    assert_eq!(write, 0, "a ready external is read-only");
+    let show = fx.show(&id);
+    let key = dirs[0].file_name().unwrap().to_str().unwrap().strip_prefix("x_").unwrap().to_string();
+    assert_eq!(show["externals"], serde_json::json!([{"name": "extrepo", "commit": want, "key": key}]), "{show}");
+}
+
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn two_jobs_with_the_same_pin_build_once_wherever_the_repo_is_named_from() {
+    let mut fx = Fx::new("extonce");
+    let want = fx.external("elsewhere", &[("app.txt", "one\n")]);
+    fx.push(&[("job_externals.toml", &pin(&want, BUILD))]);
+    let at = fx.repo.parent().unwrap().join("elsewhere");
+    fx.ok_on(&["--external", &format!("extrepo={}", at.display())], "true");
+    fx.env.push(("JOB_EXTERNAL_EXTREPO", at.display().to_string()));
+    let id = fx.ok_on(&[], "cat \"$JOB_EXT_EXTREPO\"/app.txt");
+    assert!(text(&fx.job(&["logs", &id]).stdout).contains("\none\n"));
+    assert_eq!(fx.read_remote("builds"), "built\n");
+    assert_eq!(fx.ext_dirs("extrepo").len(), 1);
+}
+
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_commit_build_text_or_main_environment_gives_a_new_external_folder() {
+    let mut fx = Fx::new("extkey");
+    let one = fx.external("extrepo", &[("app.txt", "one\n")]);
+    fx.push(&[("job_externals.toml", &pin(&one, BUILD))]);
+    fx.ok_on(&[], "true");
+    let first = fx.ext_dirs("extrepo").remove(0);
+    let two = fx.external("extrepo", &[("app.txt", "two\n")]);
+    let other_build = format!("{BUILD}; true");
+    let changes: [(&str, String); 3] = [
+        ("job_externals.toml", pin(&two, BUILD)),
+        ("job_externals.toml", pin(&two, &other_build)),
+        ("pixi.lock", "lock two\n".to_string()),
+    ];
+    for (i, (file, body)) in changes.iter().enumerate() {
+        fx.push(&[(file, body)]);
+        fx.ok_on(&[], "true");
+        assert_eq!(fx.ext_dirs("extrepo").len(), i + 2, "change {i}: {:?}", fx.ext_dirs("extrepo"));
+    }
+    assert_eq!(fx.read_remote("builds"), "built\n".repeat(4));
+    assert_eq!(std::fs::read_to_string(first.join("app.txt")).unwrap(), "one\n", "the old folder is untouched");
+    assert_eq!(std::fs::read_to_string(first.join(".job_commit")).unwrap(), format!("{one}\n"));
+}
+
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_external_build_refuses_the_job_and_the_next_job_builds_again() {
+    let mut fx = Fx::new("extfail");
+    let want = fx.external("extrepo", &[("app.txt", "one\n")]);
+    let build = r#"echo tried >> "$HOME/builds"; echo "compiler says boom"; [ -e "$HOME/build_ok" ] || exit 7"#;
+    fx.push(&[("job_externals.toml", &pin(&want, build))]);
+    let (o, id) = fx.run(&["--on", "node1", "--wait"], &[": > \"$HOME/ran\""]);
+    assert!(!o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+    let s = fx.show(&id);
+    assert_eq!(s["exit"].as_i64(), Some(78), "setup broken: {s}");
+    let log = text(&fx.job(&["logs", &id]).stdout);
+    assert!(log.contains("compiler says boom\n") && log.contains("external extrepo: refused: its build failed") && log.contains("(exit 7)"), "{log}");
+    assert!(!fx.remote.join("ran").exists(), "the command did not run");
+    let dir = fx.ext_dirs("extrepo").remove(0);
+    assert!(!dir.join(".ready").exists() && !dir.join(".installing").exists(), "no ready mark and no lock left");
+    std::fs::write(fx.remote.join("build_ok"), "").unwrap();
+    fx.ok_on(&[], "true");
+    assert_eq!(fx.read_remote("builds"), "tried\ntried\n");
+    assert!(dir.join(".ready").exists());
+}
+
+#[test]
+fn a_bad_external_pin_is_refused_with_its_cause() {
+    let mut fx = Fx::new("extbad");
+    let want = fx.external("extrepo", &[("app.txt", "one\n")]);
+    let absent = "0123456789012345678901234567890123456789";
+    let cases: [(String, &[&str], &str); 8] = [
+        (pin(&want[..12], "true"), &[], "full 40-character commit id"),
+        (pin("main", "true"), &[], "full 40-character commit id"),
+        (pin(absent, "true"), &[], "holds commit"),
+        (format!("[gone]\ncommit = \"{want}\"\nbuild = \"true\"\n"), &[], "JOB_EXTERNAL_GONE"),
+        (format!("{}branch = \"main\"\n", pin(&want, "true")), &[], "unknown key \"branch\""),
+        ("[extrepo".to_string(), &[], "not valid TOML"),
+        (format!("[Ext-Repo]\ncommit = \"{want}\"\nbuild = \"true\"\n"), &[], "[a-z0-9_]"),
+        (pin(&want, "true"), &["--external", "typo=/nowhere"], "\"typo\""),
+    ];
+    for (body, extra, cause) in cases {
+        fx.push(&[("job_externals.toml", &body)]);
+        let mut a = vec!["--on", "node1", "--retry"];
+        a.extend_from_slice(extra);
+        let (o, _) = fx.run(&a, &["true"]);
+        assert!(!o.status.success() && text(&o.stderr).contains(cause), "{body:?} {extra:?}: {}{}", text(&o.stdout), text(&o.stderr));
+    }
+    // the missing repo's refusal names the three places tried
+    fx.push(&[("job_externals.toml", &format!("[gone]\ncommit = \"{want}\"\nbuild = \"true\"\n"))]);
+    let (o, _) = fx.run(&["--on", "node1", "--retry"], &["true"]);
+    let e = text(&o.stderr);
+    assert!(e.contains("--external gone=PATH") && e.contains("JOB_EXTERNAL_GONE") && e.contains(&fx.repo.parent().unwrap().join("gone").display().to_string()), "{e}");
+    assert!(!fx.state.join("jobs").exists() || std::fs::read_dir(fx.state.join("jobs")).unwrap().count() == 0, "a refused run leaves no record");
+    assert!(!fx.remote.join("w/ext").exists(), "nothing reached the machine");
+}
+
+// Linux only: the stand-in ssh runs the Linux probe script of a cluster machine (`nproc`, GNU tools)
+#[cfg(target_os = "linux")]
+#[test]
+fn an_externals_pixi_manifest_is_taken_out_and_the_commits_own_rule_stays() {
+    let mut fx = Fx::new("extmanifest");
+    let want = fx.external("extrepo", &[("app.txt", "one\n"), ("pixi.toml", "[workspace]\nname = \"ext\"\n"), ("pixi.lock", "lock ext\n")]);
+    fx.push(&[("job_externals.toml", &pin(&want, "true"))]);
+    fx.ok_on(&[], "true");
+    let dir = fx.ext_dirs("extrepo").remove(0);
+    assert!(dir.join("app.txt").exists() && !dir.join("pixi.toml").exists() && !dir.join("pixi.lock").exists(), "{}", dir.display());
+    fx.push(&[("sub/pixi.toml", "[workspace]\nname = \"two\"\n")]);
+    let (o, _) = fx.run(&["--on", "node1", "--retry"], &["true"]);
+    assert!(!o.status.success() && text(&o.stderr).contains("holds a second pixi manifest, sub/pixi.toml"), "{}", text(&o.stderr));
+}
